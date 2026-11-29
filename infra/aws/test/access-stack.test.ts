@@ -1,4 +1,3 @@
-import type { App } from "aws-cdk-lib";
 import { Template } from "aws-cdk-lib/assertions";
 import { describe, expect, it } from "vitest";
 import { ACCESS_OUTPUTS } from "../src/access-stack.ts";
@@ -23,7 +22,8 @@ interface Resource {
   readonly Properties: Record<string, unknown>;
 }
 
-const stacks = defineStacks(committedApp());
+const app = committedApp();
+const stacks = defineStacks(app);
 const template = Template.fromStack(stacks.access);
 const resources = template.toJSON()["Resources"] as Record<string, Resource>;
 
@@ -70,7 +70,7 @@ describe("the access stack", () => {
   });
 
   it("deploys with the caller's own credentials, publishing nothing to a bootstrap bucket", () => {
-    const assembly = (stacks.access.node.root as App).synth();
+    const assembly = app.synth();
     const artifact = assembly.getStackByName(ACCESS_STACK_NAME);
     expect(artifact.assumeRoleArn).toBeUndefined();
     expect(artifact.cloudFormationExecutionRoleArn).toBeUndefined();
