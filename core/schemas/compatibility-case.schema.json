@@ -2,21 +2,22 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://parallax.dev/schemas/compatibility-case.schema.json",
   "title": "Parallax Compatibility Case (m-case-format)",
-  "description": "The case envelope, grouped as given / when / then. Identity and routing (`model`, `tags`, `lane`) plus the explicit `shape` discriminator and the optional `compileEligibility` declaration (present only to mark a case RUN-ONLY for the compile sweep) stay top-level; everything else is bucketed into `given` (ambient world-state before the action: `fixtures`, `apply`, `corrupt`, `fault`, `sessionDefault`, and the Database Root's configured `databaseOptions`), `when` (the action under test and how the client performs it: `objectQuery` | `writeSequence` | `scenario` | `concurrency` | `boundary` | `edit` | `attempts` | `write`, plus context `uow` / `stream` / `mutation` / `equivalentEncodings`), and `then` (everything the case asserts: `statements`, `referenceSql`, `rows`, `graph`, `tableState`, `affectedRows`, `errorClass`, `nativeCode`, `outcome`, edit `result` / `carry` / `source`, `rejectedRule`, `evolution`, `schema`, `databaseCalls`, `tolerance`). Every SQL statement — golden or naive — is a `{sql, binds}` statement entry (`$defs/statementEntry`): its `sql` is a dialect-keyed map (`postgres` / `mariadb`) at golden locations (`then.statements`, per-step `statements`) and a plain string at naive locations (`given.apply`); `binds` is authored once per statement and defaults to `[]`. A case is one of ten shapes, named by the required top-level `shape`: a `read` case (a queryable `when.objectQuery`, asserting `then.rows` / `then.graph`); a `writeSequence` case (ordered DML under `when.writeSequence`, asserting `then.tableState`); a `scenario` case (m-unit-work — ordered steps under `when.scenario`, golden SQL per step); a `conflict` case (m-concurrency — a single-attempt observation-requiring keyed write against a non-temporal target asserted by `then.affectedRows`, or an ordered `when.attempts` retry sequence); an `error` case (m-db-error — `then.errorClass` + `then.nativeCode`, triggered by top-level `then.statements` or a `when.concurrency` choreography); a `concurrencySuccess` case (a `when.concurrency` choreography with NO `then.errorClass` — the m-concurrency behavioral read lock and the two-session isolation witnesses); a `boundary` case (m-auto-retry bounded automatic retry — `when.boundary` ordered actions + `then.outcome`, on the `api-conformance` lane, carrying no golden SQL); an `edit` case (m-edit — one native edited value derived from `when.edit.source`, asserting `then.result`, `then.carry`, and `then.source`, on the `api-conformance` lane, carrying no golden SQL); or a `rejected` case (m-value-object / m-predicate / m-object-query negative validation — a schema-valid `when.objectQuery` OR a `when.write` a model-aware validator MUST refuse PRE-SQL, naming the violated normative rule in `then.rejectedRule`, carrying no golden SQL); or an `evolution` case (m-model-evolution — the complete difference between the two accepted models `when.evolve` names, asserted in `then.evolution` and, for a unilateral expectation, in `then.schema` keyed by Dialect Identity, carrying no top-level `model` and no golden SQL). Every case carries an optional `lane` (`harness` default | `api-conformance`): a `harness`-lane case executes as today, while an `api-conformance`-lane case (every boundary and edit case, plus the read-lock matrix reads) is schema-validated by the harness but satisfied by each language's API Conformance Suite.",
+  "description": "The case envelope, grouped as given / when / then. Identity and routing (`model`, `tags`, `lane`) plus the explicit `shape` discriminator and the optional `compileEligibility` declaration (present only to mark a case RUN-ONLY for the compile sweep) stay top-level; everything else is bucketed into `given` (ambient world-state before the action: `fixtures`, `apply`, `corrupt`, `fault`, `sessionDefault`, and the Database Root's configured `databaseOptions`), `when` (the action under test and how the client performs it: `objectQuery` | `writeSequence` | `scenario` | `concurrency` | `boundary` | `edit` | `attempts` | `write`, plus context `uow` / `stream` / `page` / `mutation` / `equivalentEncodings`), and `then` (everything the case asserts: `statements`, `referenceSql`, `rows`, `graph`, `page`, `tableState`, `affectedRows`, `errorClass`, `nativeCode`, `outcome`, edit `result` / `carry` / `source`, `rejectedRule`, `evolution`, `schema`, `databaseCalls`, `tolerance`). Every SQL statement — golden or naive — is a `{sql, binds}` statement entry (`$defs/statementEntry`): its `sql` is a dialect-keyed map (`postgres` / `mariadb`) at golden locations (`then.statements`, per-step `statements`) and a plain string at naive locations (`given.apply`); `binds` is authored once per statement and defaults to `[]`. A case is one of ten shapes, named by the required top-level `shape`: a `read` case (a queryable `when.objectQuery`, asserting `then.rows` / `then.graph`); a `writeSequence` case (ordered DML under `when.writeSequence`, asserting `then.tableState`); a `scenario` case (m-unit-work — ordered steps under `when.scenario`, golden SQL per step); a `conflict` case (m-concurrency — a single-attempt observation-requiring keyed write against a non-temporal target asserted by `then.affectedRows`, or an ordered `when.attempts` retry sequence); an `error` case (m-db-error — `then.errorClass` + `then.nativeCode`, triggered by top-level `then.statements` or a `when.concurrency` choreography); a `concurrencySuccess` case (a `when.concurrency` choreography with NO `then.errorClass` — the m-concurrency behavioral read lock and the two-session isolation witnesses); a `boundary` case (m-auto-retry bounded automatic retry — `when.boundary` ordered actions + `then.outcome`, on the `api-conformance` lane, carrying no golden SQL); an `edit` case (m-edit — one native edited value derived from `when.edit.source`, asserting `then.result`, `then.carry`, and `then.source`, on the `api-conformance` lane, carrying no golden SQL); or a `rejected` case (m-value-object / m-predicate / m-object-query negative validation — a schema-valid `when.objectQuery` OR a `when.write` a model-aware validator MUST refuse PRE-SQL, naming the violated normative rule in `then.rejectedRule`, carrying no golden SQL); or an `evolution` case (m-model-evolution — the complete difference between the two accepted models `when.evolve` names, asserted in `then.evolution` and, for a unilateral expectation, in `then.schema` keyed by Dialect Identity, carrying no top-level `model` and no golden SQL). Every case carries an optional `lane` (`harness` default | `api-conformance`): a `harness`-lane case executes as today, while an `api-conformance`-lane case (every boundary and edit case, plus the read-lock matrix reads) is schema-validated by the harness but satisfied by each language's API Conformance Suite.",
   "type": "object",
   "additionalProperties": false,
   "required": ["tags", "shape"],
   "oneOf": [
     {
-      "description": "A read case: a queryable Object Query with expected rows or an expected object graph. The optional `when.stream` context member makes the read STREAMED — the roots are delivered one at a time in the Continuation Order over keyset-paged root statements of `when.stream.batchSize` positions each — and is admitted beside `then.graph` and beside a milestone-set `then.graphs`, never beside `then.rows`, which has no streamed peer. A streamed read states `then.storedDataIssues` exactly as its eager peer does: the delivery publishes the same classified positions at the same ordinals.",
+      "description": "A read case: a queryable Object Query with expected rows or an expected object graph. The optional `when.stream` context member makes the read STREAMED — the roots are delivered one at a time in the Continuation Order over keyset-paged root statements of `when.stream.batchSize` positions each — and is admitted beside `then.graph` and beside a milestone-set `then.graphs`, never beside `then.rows`, which has no streamed peer. A streamed read states `then.storedDataIssues` exactly as its eager peer does: the delivery publishes the same classified positions at the same ordinals. The optional `when.page` context member makes the read PAGED instead — one atomic page of `when.page.size` roots after `when.page.offset` roots of the Continuation Order — admitted beside the same two graph members, never beside `then.rows`, and always beside the `then.page` observation it requires. A read is delivered one way, so `when.stream` and `when.page` never appear together.",
       "required": ["shape", "when", "then"],
       "properties": {
         "shape": { "const": "read" },
         "when": {
           "required": ["objectQuery"],
           "propertyNames": {
-            "enum": ["objectQuery", "uow", "stream", "sharingScope", "equivalentEncodings"]
-          }
+            "enum": ["objectQuery", "uow", "stream", "page", "sharingScope", "equivalentEncodings"]
+          },
+          "not": { "required": ["stream", "page"] }
         },
         "then": {
           "required": ["statements"],
@@ -39,6 +40,30 @@
                 "anyOf": [{ "required": ["graph"] }, { "required": ["graphs"] }]
               }
             }
+          }
+        },
+        {
+          "if": {
+            "required": ["when"],
+            "properties": { "when": { "required": ["page"] } }
+          },
+          "then": {
+            "properties": {
+              "then": {
+                "required": ["page"],
+                "anyOf": [{ "required": ["graph"] }, { "required": ["graphs"] }]
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "required": ["then"],
+            "properties": { "then": { "required": ["page"] } }
+          },
+          "then": {
+            "required": ["when"],
+            "properties": { "when": { "required": ["page"] } }
           }
         }
       ]
@@ -492,7 +517,7 @@
       }
     },
     {
-      "description": "`then.databaseCalls` may declare ZERO only where a case can cost nothing: a `read` stating an empty `then.statements`, which reads a position with no concrete subtype and so issues no statement (the conditional below pins it to zero); a `scenario`, whose total is the SUM of its steps' own counts and is therefore zero exactly when every step costs nothing (a keyed write action step observes a value's provenance and emits no statement either way); a `rejected` case, which a validator refuses PRE-SQL and which therefore always costs zero; and a case whose `then.outcome` is `boundary-failed`, whose boundary never opened — the callback never ran, and begin, commit, and rollback are no Database Call, so nothing it did reached the database as a counted Database Call. The outcome qualifies in BOTH forms it may be stated in: directly, or as a dialect-keyed map whose EVERY named dialect fails to open, since a count states one number for every dialect the case claims anything about and a map naming one that opened states a case costing more there. Every other case asserts one operation that reaches the database — a read's golden SQL, a writeSequence's ordered DML, a conflict attempt, the statement an error case raises, a boundary case's own body — so zero states an impossible total there and stays a schema violation rather than a later harness failure.",
+      "description": "`then.databaseCalls` may declare ZERO only where a case can cost nothing: a `read` stating an empty `then.statements`, which reads a position with no concrete subtype or pages at or past its declared `limit` and so issues no statement (the conditional below pins it to zero); a `scenario`, whose total is the SUM of its steps' own counts and is therefore zero exactly when every step costs nothing (a keyed write action step observes a value's provenance and emits no statement either way); a `rejected` case, which a validator refuses PRE-SQL and which therefore always costs zero; and a case whose `then.outcome` is `boundary-failed`, whose boundary never opened — the callback never ran, and begin, commit, and rollback are no Database Call, so nothing it did reached the database as a counted Database Call. The outcome qualifies in BOTH forms it may be stated in: directly, or as a dialect-keyed map whose EVERY named dialect fails to open, since a count states one number for every dialect the case claims anything about and a map naming one that opened states a case costing more there. Every other case asserts one operation that reaches the database — a read's golden SQL, a writeSequence's ordered DML, a conflict attempt, the statement an error case raises, a boundary case's own body — so zero states an impossible total there and stays a schema violation rather than a later harness failure.",
       "if": {
         "allOf": [
           {
@@ -541,7 +566,7 @@
       }
     },
     {
-      "description": "An empty `then.statements` belongs to the `read` shape alone (m-case-format *Structurally empty reads*). A read whose queried position has no concrete subtype issues no statement, and states so: zero declared Database Calls, no naive `referenceSql` (no statement can read a position no table describes), and no `storedDataIssues` (no row reaches delivery). Every other shape asserts at least one statement wherever it authors `then.statements`. Whether the queried position is in fact empty is a model-aware fact the schema cannot see, so a validator holding the model establishes it.",
+      "description": "An empty `then.statements` belongs to the `read` shape alone (m-case-format *Structurally empty reads*). A read whose queried position has no concrete subtype issues no statement, and so does a page whose `when.page.offset` is at or past the query's declared `limit`; each states so: zero declared Database Calls, no naive `referenceSql` (no statement runs for one to cross-check), and no `storedDataIssues` (no row reaches delivery). Every other shape asserts at least one statement wherever it authors `then.statements`. Whether the queried position is in fact empty, or the page in fact spent, is a model- and query-aware fact the schema cannot see, so a validator holding the model establishes it.",
       "if": {
         "required": ["then"],
         "properties": {
@@ -633,6 +658,14 @@
       "then": {
         "properties": { "shape": { "const": "boundary" } }
       }
+    },
+    {
+      "description": "`then.page` belongs to the `read` shape alone, beside the `when.page` it observes (m-case-format *Paged reads*). A scenario's paged read step states its roots in its own ordered `expectRows` and has no `then` observation of its own, so a `then.page` anywhere else would author an oracle no executor grades.",
+      "if": {
+        "required": ["then"],
+        "properties": { "then": { "required": ["page"] } }
+      },
+      "then": { "properties": { "shape": { "const": "read" } } }
     },
     {
       "description": "`when.edit` belongs to the `edit` shape alone.",
@@ -807,7 +840,7 @@
       }
     },
     "when": {
-      "description": "The action under test and how the client performs it. Exactly one action member is present per shape (`objectQuery` | `writeSequence` | `scenario` | `concurrency` | `boundary` | `edit` | `attempts`, plus the single-attempt conflict's `write`); the context members (`uow`, `stream`, `mutation`, `equivalentEncodings`) describe the unit-of-work mode, the streamed delivery, the written verb, and alternate surface encodings.",
+      "description": "The action under test and how the client performs it. Exactly one action member is present per shape (`objectQuery` | `writeSequence` | `scenario` | `concurrency` | `boundary` | `edit` | `attempts`, plus the single-attempt conflict's `write`); the context members (`uow`, `stream`, `page`, `mutation`, `equivalentEncodings`) describe the unit-of-work mode, the streamed or paged delivery, the written verb, and alternate surface encodings.",
       "type": "object",
       "additionalProperties": false,
       "properties": {
@@ -850,6 +883,10 @@
         "stream": {
           "description": "The streamed delivery context of a read case (m-read-delivery *Streamed delivery*): its presence makes the read STREAMED rather than eager, exactly as `when.uow.concurrency` makes a read's mode prescriptive rather than descriptive. A streamed read keyset-pages its root positions in the Continuation Order and deep-fetches one page at a time, so its `then.statements` is the concatenation of the pages' own `1 + L` groups and its result is the roots the eager read of the same Object Query publishes, at the same pins — `then.graph` for a single-instant read, delivered in the same order, and for a milestone-set read the same per-milestone `then.graphs` the eager read states, each delivered root standing at its own edge. A milestone set is graded as that partition rather than as a sequence, because the two orders agree over one key's history and generally not across several: the eager read ranks by milestone across every key, the stream by the primary key or an authored Sort Key before the edge. Sibling of the action member, never a query clause — a page size is how the client consumes the result, not part of the Object Query the corpus canonicalizes and round-trips.",
           "$ref": "#/$defs/streamContext"
+        },
+        "page": {
+          "description": "The paged delivery context of a read case (m-read-delivery *Paged delivery*): its presence makes the read deliver ONE atomic page — the `size` roots that follow `offset` roots of the Continuation Order, within any declared `limit` — rather than the whole result or a stream. Its `then.statements` is that page's own `1 + L` group, or empty where `offset` is at or past the declared `limit`, and its result is that page's roots in Continuation Order, beside the required `then.page` observation. Sibling of the action member, never a query clause: the Object Query carries no offset, and a position counted in the Continuation Order belongs to the delivery.",
+          "$ref": "#/$defs/pageContext"
         },
         "sharingScope": {
           "description": "The Sharing Scope a read case's read runs at (m-snapshot-read *Node sharing*): `root`, what a case omitting the member reads at, or `page`. Sibling of the action member, never a query clause, because a Sharing Scope is how the client asks for a result to be published and not part of the Object Query the corpus canonicalizes and round-trips. It changes no statement and no Wire document, so it is authored in twin pairs (m-case-format *Sharing scope twins*).",
@@ -1134,6 +1171,22 @@
                 }
               },
               {
+                "description": "A `page` step is a READ step inside a `uow` group under the restrictions a `stream` step carries, for the same reasons (m-case-format *Paged read steps*): `objectQuery`, because a page is how a READ is consumed; `uow`, because the paged step exists to run a page inside a unit of work, where it flushes, locks, and records evidence; and neither `objectQuery.includes` nor `expectGraph`, because the step's own content oracle is its ordered `expectRows`, which carries roots. A read is delivered one way, so a step carries `stream` or `page`, never both.",
+                "if": { "required": ["page"] },
+                "then": {
+                  "required": ["objectQuery", "uow"],
+                  "allOf": [
+                    { "not": { "required": ["expectGraph"] } },
+                    { "not": { "required": ["stream"] } },
+                    {
+                      "properties": {
+                        "objectQuery": { "not": { "required": ["includes"] } }
+                      }
+                    }
+                  ]
+                }
+              },
+              {
                 "description": "`expectGraph` has two placements (m-case-format *Relationship contents at a step*). On an `action: access` step it states what the already-materialized relationship view still holds, proving that view survived intervening actions. On a read carrying `objectQuery.includes` it states the graph that read itself materialized, including the group's mid-transaction state where applicable. Access names its materializing read (`on`) and navigated relationship (`path`); the source read's Include Paths must cover that path. No write or other action admits this graph observation.",
                 "if": { "required": ["expectGraph"] },
                 "then": {
@@ -1223,6 +1276,10 @@
               "stream": {
                 "description": "The streamed-delivery context member's SECOND placement (m-case-format *Streamed read steps*): this READ step's `objectQuery` is delivered one root at a time rather than resolved eagerly, and the step's own `statements` are the delivery's pages — each page's `1 + L` group, concatenated — so its `databaseCalls` is that list's length. Its `expectRows` are the roots the delivery published across every page. This is what lets a `uow`-grouped write step name it with `on` and settle against the observation the DELIVERY recorded, which is the corpus's own statement that claim scope is derived from evidence data rather than from the value it travelled on.",
                 "$ref": "#/$defs/streamContext"
+              },
+              "page": {
+                "description": "The paged-delivery context member's SECOND placement (m-case-format *Paged read steps*): this READ step's `objectQuery` is delivered as one atomic page rather than whole, and the step's own `statements` are that page's one root statement. Its `expectRows` are the page's roots, compared in Continuation Order. A step states no `hasNext`: that observation is a `read` case's `then.page`.",
+                "$ref": "#/$defs/pageContext"
               },
               "write": {
                 "description": "A WRITE step has two structured forms, disjoint by JSON type: a single predicate-selected `$defs/predicateWrite` instruction, or an ordered `$defs/bufferedWriteSequence` of keyed instructions accumulated and flushed together. The buffer can mix objects and mutation kinds; same-object folding is the runtime coalescing rule, not a shape constraint. A buffer may also carry target submissions whose cost its document states, and under `grading: state` any target or predicate submission (`$defs/submission`). The requested operation feeds compilation and API no-drift checks independently of the golden `statements`, which remain the expected lowering rather than an input used to infer the write.",
@@ -1524,11 +1581,15 @@
       "additionalProperties": false,
       "properties": {
         "statements": {
-          "description": "The golden SQL an implementation is expected to emit, as an ordered list of `{sql, binds}` statement entries. Each entry's `sql` is a dialect-keyed map (`postgres` / `mariadb`) and its `binds` are authored once (dialect-agnostic), defaulting to `[]`. For a deep-fetch read the list has one entry per relationship/deep-fetch level; for a writeSequence one entry per DML statement. The per-level binds for a deep-fetch child level are the distinct parent keys gathered from the previous level, which the harness asserts equal the authored binds. The list is empty only for a `read` whose queried position has no concrete subtype; the top-level `allOf` confines that form to such a read.",
+          "description": "The golden SQL an implementation is expected to emit, as an ordered list of `{sql, binds}` statement entries. Each entry's `sql` is a dialect-keyed map (`postgres` / `mariadb`) and its `binds` are authored once (dialect-agnostic), defaulting to `[]`. For a deep-fetch read the list has one entry per relationship/deep-fetch level; for a writeSequence one entry per DML statement. The per-level binds for a deep-fetch child level are the distinct parent keys gathered from the previous level, which the harness asserts equal the authored binds. The list is empty only for a `read` whose queried position has no concrete subtype or whose page starts at or past its declared `limit`; the top-level `allOf` confines that form to such a read.",
           "$ref": "#/$defs/goldenStatementSequence"
         },
         "referenceSql": {
           "$ref": "#/$defs/referenceSql"
+        },
+        "page": {
+          "description": "What a paged read (`when.page`) observed beyond its roots: whether a root follows the page. Required beside `when.page` and admitted nowhere else.",
+          "$ref": "#/$defs/pageObservation"
         },
         "rows": {
           "description": "The rows the query must return against the fixture data (single-statement / flat-result cases). Every row of an inheritance participant additionally carries a `_type` key holding its concrete Entity's canonical name (m-inheritance *Materialized field keys*), NOT projected as SQL, and an ABSTRACT-target read's rows state it alongside the full concrete-superset columns (non-applicable subtype columns are null). Row objects stay open, so `_type` needs no separate schema property.",
@@ -1807,7 +1868,7 @@
           ]
         },
         "databaseCalls": {
-          "description": "Declared number of SQL statements for the operation. For a deep-fetch read case this MUST equal the number of authored/executed `then.statements` for each dialect; child SQL is omitted when an earlier level gathers no parent keys, a level's target position has no concrete subtype, or a level is a back-reference. For a writeSequence case it MUST equal the number of ordered DML statements; for a scenario case it MUST equal the SUM of the steps' per-step databaseCalls — which is ZERO for a scenario whose every step costs none (a keyed write action step observes a value's provenance and emits no statement either way). A `rejected` case costs zero too: its input is refused pre-SQL, so the top-level `allOf` pins it to 0 rather than merely admitting it. A case whose `then.outcome` is `boundary-failed` costs zero as well, its boundary having never opened and its callback never run, and so does a `read` stating an empty `then.statements`, whose queried position has no concrete subtype. Those two shapes, that one outcome, and that one read are the whole of the relaxation — the same `allOf` keeps the minimum of 1 everywhere else — and the default of 1 below describes the shapes that reach the database, so a consumer deriving an effective count for an undeclared `rejected` case reads ZERO rather than that default.",
+          "description": "Declared number of SQL statements for the operation. For a deep-fetch read case this MUST equal the number of authored/executed `then.statements` for each dialect; child SQL is omitted when an earlier level gathers no parent keys, a level's target position has no concrete subtype, or a level is a back-reference. For a writeSequence case it MUST equal the number of ordered DML statements; for a scenario case it MUST equal the SUM of the steps' per-step databaseCalls — which is ZERO for a scenario whose every step costs none (a keyed write action step observes a value's provenance and emits no statement either way). A `rejected` case costs zero too: its input is refused pre-SQL, so the top-level `allOf` pins it to 0 rather than merely admitting it. A case whose `then.outcome` is `boundary-failed` costs zero as well, its boundary having never opened and its callback never run, and so does a `read` stating an empty `then.statements`, whose queried position has no concrete subtype or whose page starts at or past its declared `limit`. Those two shapes, that one outcome, and that one read are the whole of the relaxation — the same `allOf` keeps the minimum of 1 everywhere else — and the default of 1 below describes the shapes that reach the database, so a consumer deriving an effective count for an undeclared `rejected` case reads ZERO rather than that default.",
           "type": "integer",
           "minimum": 0,
           "default": 1
@@ -2480,6 +2541,33 @@
           "type": "integer",
           "minimum": 1
         }
+      }
+    },
+    "pageContext": {
+      "description": "The paged-delivery context member, in either of its two placements (m-case-format *Paged reads*): a `read` case's `when`, and a scenario READ step. It means one thing in both — the read delivers one atomic page of the Continuation Order — and differs only in where that page's statements are authored. Like `streamContext` it names no representation and is closed around its window. Both fields are required: a case states the window it prescribes rather than relying on any surface's default offset.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["size", "offset"],
+      "properties": {
+        "size": {
+          "description": "The most roots the page delivers, counted in ROOT positions and never in included relationship rows.",
+          "type": "integer",
+          "minimum": 1
+        },
+        "offset": {
+          "description": "The number of Continuation Order roots before the page, counted from the start of the result.",
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "pageObservation": {
+      "description": "What a paged read observed beyond its roots (m-read-delivery *Paged delivery*). `hasNext` is whether a root follows the page. A group, so a later observation joins beside it additively.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["hasNext"],
+      "properties": {
+        "hasNext": { "type": "boolean" }
       }
     },
     "storedDataIssueCode": {
@@ -3208,7 +3296,7 @@
       "items": { "not": { "required": ["purpose"] } }
     },
     "goldenStatementSequence": {
-      "description": "An ordered list of golden statement entries, possibly empty — `then.statements`' own form, where only an ordinary `read` of a position with no concrete subtype may state that it issues none (m-case-format *Structurally empty reads*); every other location requires at least one entry through `goldenStatements`.",
+      "description": "An ordered list of golden statement entries, possibly empty — `then.statements`' own form, where only an ordinary `read` of a position with no concrete subtype, or a page at or past its declared `limit`, may state that it issues none (m-case-format *Structurally empty reads*); every other location requires at least one entry through `goldenStatements`.",
       "type": "array",
       "items": {
         "allOf": [

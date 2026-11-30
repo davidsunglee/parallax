@@ -13,6 +13,7 @@ from .case import Case, Model, load_model_metadata
 from .database_binding import PhysicalTable
 from .inheritance import Family, resolve_clamped_narrow
 from .references import split_reference
+from .sql_join_back import join_back_candidate
 from .sql_tables import physical_table_of
 from .temporality import temporal_axes
 
@@ -193,6 +194,12 @@ class ReadLocks:
                 "(flavor, target, placement, spelling)"
             )
         if isinstance(tree, exp.Select):
+            if tree.args.get("offset"):
+                return (
+                    "lock consistency: a locking select skips no rows with `offset`, because "
+                    "its lock would cover them; select the page window in an unlocked "
+                    "candidate relation and join back to t0"
+                )
             sources = _direct_tables(tree)
             if dialect == "mariadb" and len(sources) != 1:
                 return "lock consistency: MariaDB shared lock must cover only the physical root"
@@ -216,7 +223,9 @@ def _read_tables(tree: Expr, *, branch: bool = False) -> set[PhysicalTable]:
     """The physical tables one emitted read selects from.
 
     A ``union all`` branch may read its variant's tag-filtered partition of a
-    shared table through a derived table, as a table-per-hierarchy document read does.
+    shared table through a derived table, as a table-per-hierarchy document read does,
+    and a locking offset page reads its window through an unlocked candidate relation
+    it joins back to the same physical root.
     """
     if isinstance(tree, exp.Subquery):
         return _read_tables(tree.this, branch=branch)
@@ -230,10 +239,20 @@ def _read_tables(tree: Expr, *, branch: bool = False) -> set[PhysicalTable]:
             inner = source.this.this
             if branch and isinstance(inner, exp.Select) and not tree.args.get("joins"):
                 return _read_tables(inner)
-            if isinstance(inner, exp.Union):
-                tables = _read_tables(inner)
-                joined = {physical_table_of(table) for table in _direct_tables(tree)}
-                if joined and joined != tables:
-                    raise ValueError("wrapped continuation joins a different physical root")
-                return tables
+            derived = join_back_candidate(tree) or (inner if isinstance(inner, exp.Union) else None)
+            if derived is not None:
+                return _derived_root_tables(tree, derived)
     raise ValueError(f"unsupported read source {tree.key!r}")
+
+
+def _derived_root_tables(select: exp.Select, derived: Expr) -> set[PhysicalTable]:
+    """The tables a derived relation reads, which any base row it joins back to repeats.
+
+    A locking offset page always joins its candidate relation back to its root; a
+    wrapped union joins back only where it locks.
+    """
+    tables = _read_tables(derived)
+    joined = {physical_table_of(table) for table in _direct_tables(select)}
+    if (joined or isinstance(derived, exp.Select)) and joined != tables:
+        raise ValueError("a derived read joins back to a different physical root")
+    return tables

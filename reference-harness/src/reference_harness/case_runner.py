@@ -3557,9 +3557,10 @@ def _run_executed(case: Case, db: DatabaseProvider | None) -> None:
         _run_error(case, db, dialect)
     elif case.is_concurrency_success:
         _run_concurrency_success(case, db, dialect)
-    elif dialect in case.golden_dialects or _reads_no_concrete(case):
-        # A read of a position with no concrete subtype authors no statement in
-        # any dialect, and its empty observation is graded like any other read's.
+    elif dialect in case.golden_dialects or _issues_no_statement(case):
+        # A read of a position with no concrete subtype, and a page at or past its
+        # declared limit, author no statement in any dialect, and their empty
+        # observation is graded like any other read's.
         _run_statement_golden(case, db, dialect)
     else:
         # No golden SQL for this dialect: nothing to execute against it. The
@@ -3567,8 +3568,10 @@ def _run_executed(case: Case, db: DatabaseProvider | None) -> None:
         _assert_dialect_agnostic_layers(case)
 
 
-def _reads_no_concrete(case: Case) -> bool:
-    return case.shape == "read" and reads_no_concrete(case.object_query, case.model.entity_defs)
+def _issues_no_statement(case: Case) -> bool:
+    return case.shape == "read" and (
+        reads_no_concrete(case.object_query, case.model.entity_defs) or case.pages_past_its_limit
+    )
 
 
 def _assert_dialect_agnostic_layers(case: Case) -> None:

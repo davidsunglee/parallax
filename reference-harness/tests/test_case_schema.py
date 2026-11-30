@@ -812,8 +812,71 @@ def _streamed_milestone_graphs_case() -> dict[str, Any]:
     return doc
 
 
+_PAGED_ORDERS = "select t0.id from orders t0 order by t0.id asc limit ? offset ?"
+
+
+def _paged_read_case(**page: Any) -> dict[str, Any]:
+    return {
+        "model": "models/orders.yaml",
+        "tags": ["m-read-delivery"],
+        "shape": "read",
+        "when": {
+            "objectQuery": {"target": "Order", "predicate": {"true": {}}},
+            "page": {"size": 2, "offset": 2, **page},
+        },
+        "then": {
+            "statements": [
+                {
+                    "sql": {"postgres": _PAGED_ORDERS},
+                    "binds": [3, 2],
+                }
+            ],
+            "graph": {"Order": [{"id": 3}, {"id": 42}]},
+            "page": {"hasNext": False},
+            "databaseCalls": 1,
+        },
+    }
+
+
+def _paged_milestone_graphs_case() -> dict[str, Any]:
+    doc = _paged_read_case()
+    doc["when"]["objectQuery"]["temporal"] = {"transaction-time": {"history": {}}}
+    doc["then"].pop("graph")
+    doc["then"]["graphs"] = [
+        {
+            "pin": {"transaction-time": "2024-01-01T00:00:00Z"},
+            "graph": {"Order": [{"id": 1}]},
+        }
+    ]
+    return doc
+
+
+def _paged_past_its_limit_case() -> dict[str, Any]:
+    """A page starting at its query's declared `limit`: no statement, no root, no next."""
+    doc = _paged_read_case()
+    doc["when"]["objectQuery"]["limit"] = 2
+    doc["then"] = {
+        "statements": [],
+        "graph": {"Order": []},
+        "page": {"hasNext": False},
+        "databaseCalls": 0,
+    }
+    return doc
+
+
+def _paged_scenario_step_case() -> dict[str, Any]:
+    """A scenario whose grouped find is one page, and the write it licenses."""
+    doc = _settled_write_scenario_case()
+    doc["when"]["scenario"][0]["page"] = {"size": 1, "offset": 0}
+    return doc
+
+
 VALID_CASES = {
     "read": _read_case,
+    "read-paged": _paged_read_case,
+    "read-paged-graphs": _paged_milestone_graphs_case,
+    "read-paging-past-its-limit": _paged_past_its_limit_case,
+    "scenario-paged-step": _paged_scenario_step_case,
     "writeSequence": _write_sequence_case,
     "scenario": _scenario_case,
     "scenario-settled-write": _settled_write_scenario_case,
@@ -1859,7 +1922,157 @@ def _streamed_step_naming_a_representation() -> dict[str, Any]:
     return doc
 
 
+def _paged_without_its_observation() -> dict[str, Any]:
+    doc = _paged_read_case()
+    del doc["then"]["page"]
+    return doc
+
+
+def _page_observation_without_paging() -> dict[str, Any]:
+    doc = _read_case()
+    doc["then"].pop("rows")
+    doc["then"]["graph"] = {"Order": [{"id": 1}]}
+    doc["then"]["page"] = {"hasNext": False}
+    return doc
+
+
+def _page_observation_on_a_scenario() -> dict[str, Any]:
+    doc = _paged_scenario_step_case()
+    doc["then"]["page"] = {"hasNext": False}
+    return doc
+
+
+def _paged_beside_rows() -> dict[str, Any]:
+    doc = _paged_read_case()
+    doc["then"].pop("graph")
+    doc["then"]["rows"] = [{"id": 3}]
+    return doc
+
+
+def _paged_and_streamed() -> dict[str, Any]:
+    doc = _paged_read_case()
+    doc["when"]["stream"] = {"batchSize": 2}
+    return doc
+
+
+def _paged_without_size() -> dict[str, Any]:
+    doc = _paged_read_case()
+    del doc["when"]["page"]["size"]
+    return doc
+
+
+def _paged_without_offset() -> dict[str, Any]:
+    doc = _paged_read_case()
+    del doc["when"]["page"]["offset"]
+    return doc
+
+
+def _paged_naming_a_representation() -> dict[str, Any]:
+    return _paged_read_case(purpose="typed")
+
+
+def _page_observation_without_has_next() -> dict[str, Any]:
+    doc = _paged_read_case()
+    doc["then"]["page"] = {}
+    return doc
+
+
+def _page_observation_stating_a_count() -> dict[str, Any]:
+    doc = _paged_read_case()
+    doc["then"]["page"] = {"hasNext": False, "total": 4}
+    return doc
+
+
+def _page_observation_with_a_string_fact() -> dict[str, Any]:
+    doc = _paged_read_case()
+    doc["then"]["page"] = {"hasNext": "false"}
+    return doc
+
+
+def _paged_write_sequence() -> dict[str, Any]:
+    doc = _write_sequence_case()
+    doc["when"]["page"] = {"size": 2, "offset": 0}
+    return doc
+
+
+def _paged_step_without_a_group() -> dict[str, Any]:
+    doc = _paged_scenario_step_case()
+    del doc["when"]["scenario"][0]["uow"]
+    return doc
+
+
+def _paged_write_step() -> dict[str, Any]:
+    doc = _paged_scenario_step_case()
+    doc["when"]["scenario"][1]["page"] = {"size": 1, "offset": 0}
+    return doc
+
+
+def _paged_step_including_a_level() -> dict[str, Any]:
+    doc = _paged_scenario_step_case()
+    doc["when"]["scenario"][0]["objectQuery"]["includes"] = [
+        {"segments": [{"rel": "Position.legs"}]}
+    ]
+    return doc
+
+
+def _paged_step_stating_relationship_contents() -> dict[str, Any]:
+    doc = _paged_step_including_a_level()
+    doc["when"]["scenario"][0].pop("expectRows")
+    doc["when"]["scenario"][0]["expectGraph"] = {"Position": [{"id": 1}]}
+    return doc
+
+
+def _paged_and_streamed_step() -> dict[str, Any]:
+    doc = _paged_scenario_step_case()
+    doc["when"]["scenario"][0]["stream"] = {"batchSize": 1}
+    return doc
+
+
+def _paged_step_zero_size() -> dict[str, Any]:
+    doc = _paged_scenario_step_case()
+    doc["when"]["scenario"][0]["page"] = {"size": 0, "offset": 0}
+    return doc
+
+
+_MALFORMED_PAGE_WINDOWS = {
+    "paged-zero-size": {"size": 0},
+    "paged-negative-size": {"size": -1},
+    "paged-fractional-size": {"size": 1.5},
+    "paged-boolean-size": {"size": True},
+    "paged-string-size": {"size": "2"},
+    "paged-null-size": {"size": None},
+    "paged-negative-offset": {"offset": -1},
+    "paged-fractional-offset": {"offset": 0.5},
+    "paged-boolean-offset": {"offset": False},
+    "paged-string-offset": {"offset": "0"},
+    "paged-null-offset": {"offset": None},
+}
+
+
+@pytest.mark.parametrize("label", sorted(_MALFORMED_PAGE_WINDOWS))
+def test_schema_rejects_a_malformed_page_window(label: str) -> None:
+    assert not _is_valid(_paged_read_case(**_MALFORMED_PAGE_WINDOWS[label]))
+
+
 REJECTED_CASES = {
+    "paged-without-its-observation": _paged_without_its_observation,
+    "page-observation-without-paging": _page_observation_without_paging,
+    "page-observation-on-a-scenario": _page_observation_on_a_scenario,
+    "paged-beside-rows": _paged_beside_rows,
+    "paged-and-streamed": _paged_and_streamed,
+    "paged-without-size": _paged_without_size,
+    "paged-without-offset": _paged_without_offset,
+    "paged-naming-a-representation": _paged_naming_a_representation,
+    "page-observation-without-has-next": _page_observation_without_has_next,
+    "page-observation-stating-a-count": _page_observation_stating_a_count,
+    "page-observation-with-a-string-fact": _page_observation_with_a_string_fact,
+    "paged-write-sequence": _paged_write_sequence,
+    "paged-step-without-a-group": _paged_step_without_a_group,
+    "paged-write-step": _paged_write_step,
+    "paged-step-including-a-level": _paged_step_including_a_level,
+    "paged-step-stating-relationship-contents": _paged_step_stating_relationship_contents,
+    "paged-and-streamed-step": _paged_and_streamed_step,
+    "paged-step-zero-size": _paged_step_zero_size,
     "write-value-step-with-golden-statements": _write_value_step_with_golden_statements,
     "write-value-step-costing-a-database-call": _write_value_step_costing_a_database_call,
     "write-value-step-accepting-an-insert": _write_value_step_accepting_an_insert,

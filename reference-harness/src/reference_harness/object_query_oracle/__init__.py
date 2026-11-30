@@ -7,8 +7,8 @@ the case authored, and compares every authored observable. It either returns
 without a value or raises :class:`..case_assertions.CaseFailure` naming the case —
 there is no partial pass and no result to inspect.
 
-A caller states a case and an executor and nothing else. Eager versus streamed
-delivery, Includes, Temporal Selection, Snapshot Graph assembly, and milestone
+A caller states a case and an executor and nothing else. Whole-result, paged, or
+streamed delivery, Includes, Temporal Selection, Snapshot Graph assembly, and milestone
 partitioning are decided inside, because each of them is a property of the read
 the case already authored rather than a choice orchestration gets to make.
 

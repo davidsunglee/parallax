@@ -7,14 +7,17 @@ The rules (m-sql, ``core/spec/m-sql.md``):
 1. Table-alias scheme ``t0, t1, …`` assigned in **source order** (the left-to-right
    textual order table sources first appear, reading the statement as written —
    including correlated ``EXISTS`` subquery tables, which continue the outer
-   numbering and do NOT restart per subquery); columns always alias-qualified.
+   numbering and do NOT restart per subquery); columns always alias-qualified. A
+   wrapped ``union all``'s branches and a locking offset page's candidate relation
+   are scopes of their own, each restarting the sequence.
    ``and`` / ``or`` chains are reassociated to a left-deep spine (they are
    associative) so a grouped predicate has one canonical shape.
 2. Lowercase keywords and unquoted identifiers.
 3. Whitespace collapsed to single spaces; trimmed.
 4. Literal parameters rendered as ``?`` bind placeholders.
 5. Deterministic clause order
-   (``select … from … where … order by … limit … offset …``).
+   (``select … from … where … order by … limit … offset …``); an offset literal
+   other than the optimizer fence's ``offset 0`` is a parameter.
 
 The golden SQL stored in a case **must already be a fixed point**:
 ``normalize(sql) == sql`` for each statement's dialect text. The m-case-format
@@ -43,6 +46,7 @@ from sqlglot.parser import Parser
 from sqlglot.tokenizer_core import Token, TokenType
 
 from .sql_canonical import NonCanonicalError, sqlglot_dialect
+from .sql_join_back import join_back_candidate
 from .sql_wrapped_union import assert_union_tail_wrapped, wrapped_union_source
 
 # Token types that carry a value / identifier and MUST keep their original case
@@ -367,6 +371,12 @@ def _limit_parameter(node: exp.Limit) -> bool:
     return isinstance(node.expression, exp.Literal)
 
 
+def _offset_parameter(node: exp.Offset) -> bool:
+    """An offset literal is a parameter, save the optimizer fence's ``offset 0``."""
+    literal = node.expression
+    return isinstance(literal, exp.Literal) and not (not literal.is_string and literal.this == "0")
+
+
 # Each node kind whose literal operand is a parameter, searched kind by kind in
 # this order.
 _PARAMETER_LITERAL_RULES: tuple[tuple[type[Expr], Callable[[Any], bool]], ...] = (
@@ -374,6 +384,7 @@ _PARAMETER_LITERAL_RULES: tuple[tuple[type[Expr], Callable[[Any], bool]], ...] =
     (exp.In, _listed_parameter),
     (exp.Between, _bound_parameter),
     (exp.Limit, _limit_parameter),
+    (exp.Offset, _offset_parameter),
 )
 
 
@@ -407,9 +418,9 @@ def _canonical_select_scopes(tree: Expr, dialect: str) -> list[exp.Select]:
     keeps its own canonical shape, so it contributes no scope.
     """
     if isinstance(tree, exp.Select):
-        wrapped = wrapped_union_source(tree, dialect)
-        if wrapped is not None:
-            return [tree, *_canonical_select_scopes(wrapped, dialect)]
+        nested = _nested_scope(tree, dialect)
+        if nested is not None:
+            return [tree, *_canonical_select_scopes(nested, dialect)]
         return [tree]
     if isinstance(tree, exp.SetOperation):
         if not is_union_all(tree):
@@ -425,6 +436,16 @@ def _canonical_select_scopes(tree: Expr, dialect: str) -> list[exp.Select]:
             scopes.extend(_canonical_select_scopes(side, dialect))
         return scopes
     return []
+
+
+def _nested_scope(select: exp.Select, dialect: str) -> Expr | None:
+    """The derived relation *select* reads as a scope of its own, else ``None``.
+
+    A wrapped ``union all`` and a locking offset page's candidate relation each
+    restart rule 1's alias sequence, so the outer select owns nothing inside them.
+    """
+    wrapped = wrapped_union_source(select, dialect)
+    return wrapped if wrapped is not None else join_back_candidate(select)
 
 
 def _assert_select_canonical(select: exp.Select, dialect: str) -> None:
@@ -443,13 +464,13 @@ def _assert_select_canonical(select: exp.Select, dialect: str) -> None:
     exactly the false negative that used to force such a chain to be hand-folded
     right-nested.
     """
-    # A wrapped `union all` is scored as its own branch scopes, so the outer select
-    # owns nothing inside it.
-    wrapped = wrapped_union_source(select, dialect)
+    # A wrapped `union all` and a join-back candidate relation are scored as scopes of
+    # their own, so the outer select owns nothing inside them.
+    scope = _nested_scope(select, dialect)
     nested = (
         set()
-        if wrapped is None
-        else {id(node) for node in (*wrapped.find_all(exp.Table), *wrapped.find_all(exp.Column))}
+        if scope is None
+        else {id(node) for node in (*scope.find_all(exp.Table), *scope.find_all(exp.Column))}
     )
     # A row-lock suffix (`for share of t0`) references an existing alias and
     # sqlglot models that reference as its own Table node; it is not a FROM

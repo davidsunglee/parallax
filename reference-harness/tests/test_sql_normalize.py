@@ -391,6 +391,7 @@ def _facts(
     document_aliases: frozenset[str] = frozenset(),
     order_keys: tuple[WrapOrderKey, ...] = (),
     limit: int | None = None,
+    offset: int | None = None,
     binds: tuple[object, ...] | None = None,
     lock_table: str | None = None,
     physical_identity: tuple[tuple[str, str], ...] = (),
@@ -400,6 +401,7 @@ def _facts(
         document_aliases=document_aliases,
         order_keys=order_keys,
         limit=limit,
+        offset=offset,
         binds=binds,
         lock_table=lock_table,
         physical_identity=physical_identity,
@@ -801,6 +803,125 @@ def test_the_caps_bind_is_the_row_count_the_read_asked_for() -> None:
     for binds in ((3,), (2, 3), ()):
         with pytest.raises(NonCanonicalError):
             wrapped_union_source(capped, "postgres", _facts(order_keys=key, limit=2, binds=binds))
+
+
+# An unlocked offset page carries its window as the wrap's outer tail: the requested
+# root count, then the roots it skips, both bound after every branch bind.
+
+
+@pytest.mark.parametrize("dialect", ["postgres", "mariadb"])
+def test_an_offset_pages_window_rides_the_unlocked_wraps_tail(dialect: str) -> None:
+    paged = _TITLE_WRAP.format(tail="u.title asc limit ? offset ?")
+    assert is_canonical(paged, dialect)
+    key = (_title_key(descending=False, nulls_first=False, nullable=False),)
+    tree = sqlglot.parse_one(paged, read=sqlglot_dialect(dialect))
+    facts = _facts(order_keys=key, limit=3, offset=4, binds=("filter", 3, 4))
+    assert wrapped_union_source(tree, dialect, facts) is not None
+
+
+@pytest.mark.parametrize("dialect", ["postgres", "mariadb"])
+@pytest.mark.parametrize(
+    "tail",
+    [
+        pytest.param("u.title asc limit ? offset 2", id="literal-offset"),
+        pytest.param("u.title asc offset ?", id="offset-without-cap"),
+        pytest.param("u.title asc limit ? offset u.id", id="column-offset"),
+    ],
+)
+def test_a_wrap_skips_only_a_bound_offset_beside_its_cap(dialect: str, tail: str) -> None:
+    assert not is_canonical(_TITLE_WRAP.format(tail=tail), dialect)
+
+
+@pytest.mark.parametrize("dialect", ["postgres", "mariadb"])
+def test_the_wraps_offset_and_its_bind_are_the_pages_own(dialect: str) -> None:
+    key = (_title_key(descending=False, nulls_first=False, nullable=False),)
+    paged = sqlglot.parse_one(
+        _TITLE_WRAP.format(tail="u.title asc limit ? offset ?"), read=sqlglot_dialect(dialect)
+    )
+    capped = sqlglot.parse_one(
+        _TITLE_WRAP.format(tail="u.title asc limit ?"), read=sqlglot_dialect(dialect)
+    )
+    for statement, facts in (
+        (paged, _facts(order_keys=key, limit=3, binds=(3, 4))),
+        (capped, _facts(order_keys=key, limit=3, offset=4, binds=(3, 4))),
+        (paged, _facts(order_keys=key, limit=3, offset=4, binds=(4, 3))),
+        (paged, _facts(order_keys=key, limit=3, offset=4, binds=(3, 5))),
+    ):
+        with pytest.raises(NonCanonicalError):
+            wrapped_union_source(statement, dialect, facts)
+
+
+def test_a_locking_wrap_skips_no_rows() -> None:
+    with pytest.raises(NonCanonicalError, match="skips no roots"):
+        wrapped_union_source(
+            sqlglot.parse_one(
+                _LOCKED_WRAP.replace("limit ? for share", "limit ? offset ? for share"),
+                read="postgres",
+            ),
+            "postgres",
+        )
+
+
+def test_an_unwrapped_union_skipping_rows_is_not_canonical() -> None:
+    assert not is_canonical(f"{_TPCS_ROOT_UNION} limit ? offset ?", "postgres")
+
+
+# Outside a wrap, an offset page binds its offset; the optimizer fence's literal
+# `offset 0` stays the one structural offset.
+
+
+def test_an_offset_page_binds_its_window() -> None:
+    sql = "select t0.id from px.account t0 order by t0.id asc limit ? offset ?"
+    assert is_canonical(sql, "postgres")
+    assert is_canonical(sql, "mariadb")
+
+
+def test_an_inline_offset_literal_is_a_parameter() -> None:
+    with pytest.raises(NonCanonicalError, match="rule 4"):
+        normalize("select t0.id from px.account t0 order by t0.id asc limit ? offset 3")
+
+
+def test_the_optimizer_fence_keeps_its_literal_offset() -> None:
+    assert is_canonical("select t0.id from (select * from px.account t0 offset 0) p1", "postgres")
+
+
+# A locking page selects its window in an unlocked candidate relation `p` and joins
+# it back to the base row it locks; the candidate is a scope of its own.
+
+_JOIN_BACK_PAGE = (
+    "select t0.id, t0.version from "
+    "(select t0.id from px.account t0 where t0.owner = ? order by t0.id asc limit ? offset ?) p "
+    "join px.account t0 on p.id = t0.id order by t0.id asc {lock}"
+)
+_LOCK = {"postgres": "for share of t0", "mariadb": "lock in share mode"}
+
+
+@pytest.mark.parametrize("dialect", ["postgres", "mariadb"])
+def test_a_join_back_page_restarts_its_candidates_alias_sequence(dialect: str) -> None:
+    sql = _JOIN_BACK_PAGE.format(lock=_LOCK[dialect])
+    assert normalize(sql, dialect) == sql
+
+
+@pytest.mark.parametrize("dialect", ["postgres", "mariadb"])
+@pytest.mark.parametrize(
+    ("was", "now"),
+    [
+        pytest.param(") p join", ") q join", id="candidate-alias"),
+        pytest.param("on p.id = t0.id", "on p.id = t0.id or p.id is null", id="identity-join"),
+        pytest.param("join px.account t0", "left join px.account t0", id="outer-join"),
+        pytest.param("t0.version from", "p.id from", id="candidate-projection"),
+        pytest.param("limit ? offset ?) p", "limit ?) p", id="candidate-without-offset"),
+        pytest.param("order by t0.id asc", "order by t0.id asc limit ?", id="outer-cap"),
+    ],
+)
+def test_a_malformed_join_back_page_is_not_canonical(dialect: str, was: str, now: str) -> None:
+    head, found, tail = _JOIN_BACK_PAGE.format(lock=_LOCK[dialect]).rpartition(was)
+    assert found
+    assert not is_canonical(head + now + tail, dialect)
+
+
+def test_an_unlocked_join_back_is_not_canonical() -> None:
+    assert not is_canonical(_JOIN_BACK_PAGE.format(lock="").strip(), "postgres")
 
 
 _DOCUMENT_KEY_WRAP = (

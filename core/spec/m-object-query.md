@@ -50,7 +50,8 @@ occurs at most once, which is a property of a JSON object rather than a rule a
 validator restates.
 
 An Object Query carries **no result form**: it always requests full objects.
-There is no `distinct`, and no `offset` or pagination. It selects no fields and
+There is no `distinct`, and no `offset` or pagination: a page counted in roots is
+a delivery of the query (`m-read-delivery` *Paged delivery*), never a clause of it. It selects no fields and
 computes no aggregate values, and internal SQL row projections stay implementation
 details of object hydration.
 
@@ -308,6 +309,9 @@ A streamed delivery reads one page at a time (`m-read-delivery`). Each page stat
 of a streamed delivery captures one coordinate per Continuation Order term; a
 continuing one additionally admits only the roots after its predecessor's coordinate.
 A read that is no page of a streamed delivery, an eager read included, captures none.
-Neither changes the base query: a page's seek is not an authored comparison, and the
-query's own Predicate is carried through unchanged. Coordinates are
-`m-read-delivery`'s, and the capture and seek forms are `m-sql`'s.
+A paged delivery's page is such a read: it is positioned by a count of Continuation
+Order roots, so it captures no coordinate and seeks nothing. None of these changes
+the base query: a page's seek is not an authored comparison, its offset is no
+clause the query gains, and the query's own Predicate is carried through unchanged.
+Coordinates and positions are `m-read-delivery`'s, and the capture, seek, and offset
+forms are `m-sql`'s.

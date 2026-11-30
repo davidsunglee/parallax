@@ -71,6 +71,7 @@ MIRRORED_DEFS = frozenset(
         "lifecycleStreamStarted",
         "lifecycleStreamFinished",
         "lifecycleFailure",
+        "pageObservation",
     }
 )
 

@@ -1385,6 +1385,15 @@
       "propertyNames": {"enum": ["postgres", "mariadb"]},
       "additionalProperties": {"$ref": "#/$defs/migrationObservationCell"}
     },
+    "pageObservation": {
+      "description": "What a paged read observed beyond its roots (m-read-delivery *Paged delivery*). `hasNext` is whether a root follows the page. A group, so a later observation joins beside it additively.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["hasNext"],
+      "properties": {
+        "hasNext": { "type": "boolean" }
+      }
+    },
     "observations": {
       "type": "object",
       "additionalProperties": false,
@@ -1402,6 +1411,10 @@
           "type": "array",
           "minItems": 1,
           "items": { "$ref": "#/$defs/milestoneGraphObservation" }
+        },
+        "page": {
+          "description": "What a paged read reported beyond its roots (m-conformance-adapter *Paged reads*), compared against the case's `then.page`: the implementation's own `hasNext` fact as its public page result states it, never a value recomputed from the roots. Reported exactly for a case carrying `when.page`; optional and additive, so existing run outputs stay valid.",
+          "$ref": "#/$defs/pageObservation"
         },
         "tableState": {
           "description": "Observed logical table state, read back once a write-sequence, conflict, or scenario run finished, keyed by each table's resolved location qualifier and then its resolved physical name. Modeled scalar cells and declared document leaves use m-wire canonical output for their resolved declarations.",

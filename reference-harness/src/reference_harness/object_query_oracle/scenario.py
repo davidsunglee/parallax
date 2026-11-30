@@ -8,7 +8,7 @@ from typing import Any
 
 from ..case import Case, Entity, entry_pairs, frozen_view
 from ..case_assertions import CaseFailure, coerce_identity_key, reported_against, rows_equal
-from . import execute, graph, includes, materialize, retained, row, stream
+from . import execute, graph, includes, materialize, page, retained, row, stream
 from .executor import ReadExecutor
 
 
@@ -27,6 +27,8 @@ class ScenarioRowObservations:
 
             if "stream" in step:
                 observation = self._deliver(step_index, step, reader)
+            elif "page" in step:
+                observation = self._page(step_index, step, reader)
             elif "action" in step:
                 observation = self._act(step_index, step, pairs)
             elif pairs:
@@ -84,6 +86,33 @@ class ScenarioRowObservations:
                 rows=delivered, nodes=delivery.nodes, entity=entity, includes=None
             )
         return self._read_observation(entity, delivered, None)
+
+    def _page(
+        self, step_index: int, step: Mapping[str, Any], reader: ReadExecutor
+    ) -> retained.Observation:
+        """A paged read step: its one root statement is the page its window names.
+
+        The step is handed to the placement-neutral page oracle as the read it is,
+        so its window is graded exactly as a paged read case's is, inside the `uow`
+        group's own held session. A step states no ``hasNext``; its ``expectRows``
+        are compared in order, and its ``referenceSql`` is the ordered whole the page
+        is a slice of. A paged step declares no Include Path, so it retains the nodes
+        the page graded each root as.
+        """
+        entity = self._read_entity(step_index)
+        if entity is None:  # pragma: no cover - the schema requires a page step's objectQuery
+            raise CaseFailure(
+                f"{self._case.path.name}: scenario[{step_index}] page step resolved no entity"
+            )
+        source = f"scenario[{step_index}].statements"
+        step_read = _step_as_read(self._case, step_index)
+        delivery = page.deliver_page(step_read, reader, source)
+        reference_sql = _reference_sql_for(step, reader.dialect)
+        if reference_sql is not None:
+            page.assert_reference_slice(step_read, reader, reference_sql, delivery, entity, source)
+        return retained.Observation(
+            rows=delivery.root_rows, nodes=delivery.nodes, entity=entity, includes=None
+        )
 
     def _query(
         self,
@@ -308,12 +337,11 @@ class ScenarioRowObservations:
         expect = step.get("expectRows")
         entity = observation.entity
         stated = observation.stated_rows(case.model)
+        ordered = "stream" in step or "page" in step
         if expect is not None and not (
-            rows_equal(stated, expect, case.tolerance, ordered="stream" in step)
+            rows_equal(stated, expect, case.tolerance, ordered=ordered)
             if entity is None
-            else row.rows_equal(
-                stated, expect, case.model, entity, case.tolerance, ordered="stream" in step
-            )
+            else row.rows_equal(stated, expect, case.model, entity, case.tolerance, ordered=ordered)
         ):
             raise CaseFailure(
                 f"{case.path.name}: scenario[{step_index}] rows != expectRows.\n"
@@ -478,7 +506,7 @@ def _step_as_read(case: Case, step_index: int) -> Case:
     step = case.scenario[step_index]
     return _as_read(
         case,
-        {key: step[key] for key in ("objectQuery", "stream") if key in step},
+        {key: step[key] for key in ("objectQuery", "stream", "page") if key in step},
         step.get("statements", []),
         grouped=isinstance(step.get("uow"), str),
     )

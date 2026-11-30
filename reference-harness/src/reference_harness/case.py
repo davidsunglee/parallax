@@ -689,6 +689,26 @@ def entry_statements(entries: Any, dialect: str) -> list[str]:
     return [sql for _entry, sql in _lowered_entries(entries, dialect)]
 
 
+@dataclass(frozen=True, slots=True)
+class PageWindow:
+    """The window a paged read prescribes (``page``): ``size`` roots after ``offset``."""
+
+    size: int
+    offset: int
+
+    @classmethod
+    def of(cls, owner: Mapping[str, Any]) -> PageWindow | None:
+        """The window a read's ``when`` or a scenario read step authors, if any."""
+        page = owner.get("page")
+        if not isinstance(page, Mapping):
+            return None
+        return cls(size=int(page["size"]), offset=int(page["offset"]))
+
+    def spends(self, limit: object) -> bool:
+        """Whether the page starts at or past *limit*, so it issues no statement."""
+        return isinstance(limit, int) and self.offset >= limit
+
+
 def names_earlier_step(source: int, step_index: int) -> bool:
     """Whether a Scenario step's ``on`` index names a real EARLIER step.
 
@@ -882,7 +902,7 @@ class Case:
         Holds exactly one action member per shape (``objectQuery`` | ``writeSequence``
         | ``scenario`` | ``concurrency`` | ``boundary`` | ``edit`` |
         ``attempts`` | ``write``) plus the context members ``uow`` / ``stream`` /
-        ``mutation`` / ``equivalentEncodings``.
+        ``page`` / ``mutation`` / ``equivalentEncodings``.
         """
         return self.raw.get("when", {})
 
@@ -891,9 +911,9 @@ class Case:
         """The assertions group: everything the case asserts after the action runs.
 
         Holds ``statements`` (the golden SQL entries), ``referenceSql``, the observed
-        data (``rows`` / ``graph`` / ``tableState``), the counts/codes (``affectedRows``
-        / ``errorClass`` / ``nativeCode`` / ``databaseCalls``), the boundary ``outcome``,
-        and the comparison ``tolerance``.
+        data (``rows`` / ``graph`` / ``tableState``), a paged read's ``page``, the
+        counts/codes (``affectedRows`` / ``errorClass`` / ``nativeCode`` /
+        ``databaseCalls``), the boundary ``outcome``, and the comparison ``tolerance``.
         """
         return self.raw.get("then", {})
 
@@ -1029,6 +1049,25 @@ class Case:
         underivable, and no default could stand in for one the case never named.
         """
         return int(self.when["stream"]["batchSize"])
+
+    @property
+    def page(self) -> PageWindow | None:
+        """The window a paged read case delivers (``when.page``), or ``None`` for none.
+
+        The member is PRESCRIPTIVE (`m-case-format` *Paged reads*): its presence states
+        the read delivers one atomic page of the Continuation Order, so
+        ``then.statements`` is that page's own ``1 + L`` group.
+        """
+        return PageWindow.of(self.when)
+
+    @property
+    def pages_past_its_limit(self) -> bool:
+        """Whether a paged read case starts at or past its declared ``limit``.
+
+        Such a page issues no statement (`m-case-format` *Structurally empty reads*).
+        """
+        page = self.page
+        return page is not None and page.spends(self.object_query.get("limit"))
 
     @property
     def is_write_sequence(self) -> bool:

@@ -81,7 +81,8 @@ makes the comparison deterministic and language-neutral. The rules:
    the first sub-select's table is `t1`) and **sibling** sub-selects do **not**
    restart — two independent `EXISTS` in one predicate alias `t1` and `t2`, a
    sub-select nested inside `t1` aliases `t2`. (The per-branch restart to `t0`
-   applies only across the independent branches of a `union all`, below.) Column
+   applies only across the independent branches of a `union all`, below, and to
+   the candidate relation a locking offset page joins back from, *Offset pages*.) Column
    references are always qualified by alias (`t0.id`, never bare `id`). Because
    `and` / `or` are associative, a grouped predicate is stored in its **left-deep**
    spine — `a or b or c`, never the right-nested `a or (b or c)` — so a chain has
@@ -96,8 +97,10 @@ makes the comparison deterministic and language-neutral. The rules:
    normalized statement.
 5. **Deterministic clause order.** Clauses appear in the fixed order
    `select … from … [where …] [order by …] [limit …]
-   [offset …]`. The optimizer-fence form is the only read that emits `offset`:
-   its dialect-owned fenced branch ends in the literal clause `offset 0`.
+   [offset …]`. Two reads emit `offset`: an offset page's window binds it as
+   `offset ?` directly after its `limit ?` (*Offset pages*), and the
+   optimizer-fence form's dialect-owned fenced branch ends in the literal clause
+   `offset 0`.
 
 These rules are normative;
 `reference-harness/src/reference_harness/sql_normalize.py` is the comparator every
@@ -121,7 +124,7 @@ order, or whose columns are not alias-qualified (rule 1), and **any** statement
 carrying an inline literal where a `?` bind belongs (rule 4), is not canonical.
 Three literals are *not* parameters and remain canonical: the `1 = 0`
 `none`-identity, the `select 1` `EXISTS` probe, and the optimizer-fence
-`offset 0`. DML keeps its own canonical shape — an **unaliased** target table with
+`offset 0`; any other offset is a parameter and crosses as `offset ?`. DML keeps its own canonical shape — an **unaliased** target table with
 **bare** columns (`update balance set out_z = ? where bal_id = ?`) — so rule 1
 applies to reads only, the key selection a readless write nests among them.
 
@@ -632,10 +635,68 @@ placeholder.
 
 The query's ordering and cap fields lower into the fixed clause order
 (rule 5):
-`select … from … [where …] [order by …] [limit …]`. `orderBy` and `limit`
-therefore always follow any predicate. A paging read's capture cells sit inside
-the select list and its seek inside the `where` clause, so the clause order is the
-same one every read has.
+`select … from … [where …] [order by …] [limit …] [offset …]`. `orderBy` and
+`limit` therefore always follow any predicate. A paging read's capture cells sit
+inside the select list and its seek inside the `where` clause, and an offset page's
+offset follows its cap, so the clause order is the same one every read has.
+
+### Offset pages
+
+A page of a paged delivery (`m-read-delivery` *Paged delivery*) is the ordinary
+read of its query in the Continuation Order, carrying one **window**: `limit ?`
+binding the root count the page requests, then `offset ?` binding the roots it
+skips. Both are always bound, an offset of `0` included, so every page of a query
+is one statement text. The page captures no coordinate and carries no seek, and
+the query's own predicate, ordering, and projection lower exactly as they do for
+any read of it. A page issuing no statement emits nothing.
+
+An **unlocked** page carries the window as its outermost tail:
+
+```sql
+select t0.id, t0.owner, t0.balance, t0.version from px.account t0
+where t0.owner = ? order by t0.id asc limit ? offset ?
+```
+
+Its binds are the authored predicate and temporal binds, then the ordering
+clause's path binds, then the requested count, then the offset. A wrapped `union
+all` (*Ordered or limited abstract read*, *Variant partitioning for a
+non-uniform path*) carries `limit ? offset ?` on its outer select alone, after
+every branch bind, and each Relational Document Layout branch keeps its
+optimizer fence unchanged.
+
+A **locking** page must not put the window on the locking select: both dialects
+lock what a locking select scans, which includes every row an `offset` skips.
+It selects the window in an **unlocked candidate relation** `p` instead — the
+query's predicate, the Continuation Order, and `limit ? offset ?` over the read's
+physical base Table, projecting the candidate identities — and joins it back to
+that Table as `t0` on EVERY column of its `physical_primary_key`, in canonical key
+order, exactly as the two-arm locking continuation does (*Continuation
+coordinates*). The outer select projects payload and revision evidence from `t0`,
+orders by the Continuation Order over `t0`, carries no predicate, cap, or offset
+of its own, and ends with the dialect's shared-row-lock suffix:
+
+```sql
+select t0.id, t0.owner, t0.balance, t0.version from
+  (select t0.id from px.account t0 where t0.owner = ? order by t0.id asc limit ? offset ?) p
+  join px.account t0 on p.id = t0.id
+order by t0.id asc for share of t0                     -- MariaDB: … lock in share mode
+```
+
+The candidate relation restarts rule 1's alias sequence, as a wrapped union's
+branches do. It returns no state the page publishes, and the predicate is not
+re-applied outside it. The form is one statement and one atomic shared-lock
+acquisition covering exactly the delivered roots and the lookahead. The key rules
+of the two-arm form carry over: a temporal key includes every physical edge
+component, a table-per-hierarchy or single-concrete read joins its shared or
+concrete Table's complete key, an encoded key compares the base key through the
+same lossless projection, and a variant-partitioned read's tag-filtered branches
+and the window both sit inside the candidate relation. A table-per-concrete-subtype
+union has no single base Table and remains refused for locking.
+
+A locking page's binds follow its text: any outer projection binds first, then the
+candidate relation's predicate and temporal binds, its ordering path binds, the
+requested count, and the offset, then the identity join's encoded key binds, then
+the outer ordering's path binds.
 
 ## Relationship predicates
 
@@ -2516,7 +2577,8 @@ identity needed for the join, so casts remain isolated in tag-disjoint branches
 while the returned base rows—not a materialized derived result—are locked in one
 atomic acquisition. Ordering, limit, projection order, result form, and document
 decoding retain the same outer-read rules as an unpartitioned TPH
-read.
+read, save that a locking offset page selects its window inside its candidate
+relation rather than on the locking select (*Offset pages*).
 
 Partitioning is required rather than merely preferred, because the alternative
 was measured not to hold. Wrapping the cast in a tag-aware `case` is not

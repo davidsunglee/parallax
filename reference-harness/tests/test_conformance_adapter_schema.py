@@ -101,6 +101,31 @@ def test_run_rejects_milestone_set_graph_entry_without_graph() -> None:
     assert list(_validator().iter_errors(_valid_run(observations)))
 
 
+# --- paged read observations ---------------------------------------------------
+
+
+@pytest.mark.parametrize("has_next", [True, False])
+def test_run_accepts_a_pages_own_next_root_fact(has_next: bool) -> None:
+    observations = {
+        "databaseCalls": 1,
+        "graph": {"Order": [{"id": 3}]},
+        "page": {"hasNext": has_next},
+    }
+
+    assert list(_validator().iter_errors(_valid_run(observations))) == []
+
+
+@pytest.mark.parametrize(
+    "page",
+    [{}, {"hasNext": "true"}, {"hasNext": None}, {"hasNext": True, "total": 4}],
+    ids=["missing-fact", "string-fact", "null-fact", "extra-member"],
+)
+def test_run_rejects_a_malformed_page_observation(page: dict) -> None:
+    observations = {"databaseCalls": 1, "graph": {"Order": []}, "page": page}
+
+    assert list(_validator().iter_errors(_valid_run(observations)))
+
+
 # --- application lifecycle errors ---------------------------------------------
 
 
