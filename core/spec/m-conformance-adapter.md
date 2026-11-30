@@ -416,7 +416,9 @@ assert different things:
   when every position conformed. A read case carrying `when.stream` reports the
   same result observation its unstreamed peer would — `graph`, or `graphs` for a
   milestone-set read — delivered rather than materialized whole, and reports
-  `storedDataIssues` for it on the same terms (see *Streamed reads*, below)
+  `storedDataIssues` for it on the same terms (see *Streamed reads*, below). A
+  read case carrying `when.page` reports the page's roots the same way, plus its
+  `page` observation (see *Paged reads*, below)
 - write-sequence cases report `tableState`
 - conflict cases report `affectedRows` and MAY report `tableState`
 - scenario cases report `databaseCalls`, plus
@@ -527,6 +529,37 @@ run-only: its later pages bind coordinates read off an earlier page's result,
 which is the `query-result-dependent` criterion, so the adapter answers the
 defined `status: "run-only"` envelope for one exactly as it does for a deep
 fetch.
+
+### Paged reads (`when.page`)
+
+A `read` case carrying `when.page` (`m-case-format` *Paged reads*) is satisfied by
+the implementation's own **paged** read, opened over the case's `when.objectQuery`
+with the declared `size` and `offset`, and by nothing else. Running an eager read and
+slicing its result, or a stream and stopping it, is a conformance failure even where
+the roots match: what the case states is the one page statement and its window. The
+case names no representation, and an adapter drives whichever paged read it exposes
+and reports:
+
+- **`observations.graph`** or **`observations.graphs`** — the page's roots in
+  Continuation Order, in the shape an eager graph read reports; a milestone-set page
+  groups its roots by milestone rank exactly as a streamed milestone-set delivery
+  does.
+- **`observations.page`** — `{ hasNext }`, the implementation's own fact as its
+  public page result states it, never a value recomputed from the roots or the
+  statements. It is compared to `then.page`.
+- **`observations.storedDataIssues`**, **`observations.databaseCalls`**, and
+  **`emissions`** on the terms an eager graph read reports them: the page's one root
+  statement followed by the child levels its kept roots reached, or none for a page
+  issuing no statement.
+
+A **scenario read step** carrying `page` (`m-case-format` *Paged read steps*) is
+satisfied the same way inside its `uow` group's unit of work: the adapter reads that
+step's page and reports its statement under the step's pointer and its roots as the
+step's `stepRows` entry, in Continuation Order. A step reports no `hasNext`.
+
+Under `compile`, a page is compiled as an eager read is: paging alone does not make a
+case run-only, because its statement binds its window rather than anything a result
+decides.
 
 ### Sharing scope (`when.sharingScope`)
 
@@ -738,6 +771,7 @@ same rules as `m-case-format`:
 - deep-fetch graphs compare to `then.graph`
 - milestone-set snapshot graphs compare in authored order to `then.graphs`, with
   each observation's `pin` and `graph` compared to the corresponding oracle entry
+- a paged read's `page` observation compares member for member to `then.page`
 - write table state compares to `then.tableState`
 - conflict affected rows compare to `then.affectedRows`
 - Database Calls compare to the case's declared `then.databaseCalls`, and for a

@@ -3,7 +3,8 @@ wraps its ``union all`` as (m-sql).
 
 A ``union all`` carries no clause tail of its own, so the table-per-concrete-subtype
 lowering of a read that authored Sort Keys or a cap wraps the whole union as the
-derived table ``u`` and applies the result-shape tail against that alias. PostgreSQL's
+derived table ``u`` and applies the result-shape tail against that alias. An
+unlocked offset page's tail is the same one plus its ``offset ?``. PostgreSQL's
 two-arm locking continuation additionally joins ``u`` back to its one physical base
 Table and locks that Table alias. This module holds what recognizing and grading both
 forms takes: the model and query facts no statement carries (:class:`WrapFacts`,
@@ -30,10 +31,11 @@ from .sql_canonical import NonCanonicalError, sqlglot_dialect
 # The alias m-sql gives the derived table a result-shaping or locking read wraps its
 # union as, and the ordinary clauses either wrap may carry outward. The locking form's
 # one base-table join and lock are validated separately because they are not clauses
-# the table-per-concrete-subtype result-shape form admits.
+# the table-per-concrete-subtype result-shape form admits, and an offset page's
+# `offset ?` because it rides only beside the cap of an unlocked wrap.
 _WRAP_ALIAS = "u"
 _WRAP_TAIL = ("order", "limit")
-_WRAP_FORBIDDEN = ("where", "group", "having", "distinct", "offset")
+_WRAP_FORBIDDEN = ("where", "group", "having", "distinct")
 
 
 @dataclass(frozen=True, slots=True)
@@ -71,20 +73,23 @@ class WrapFacts:
     supplies them so the wrap is graded against the read it lowers, rather than
     against the widest shape SQL alone admits.
 
-    ``limit`` is the authored cap itself, not merely whether one exists, so the tail's
-    cap bind is compared with the row count the query asked for. ``binds`` is the whole
-    statement's bind list in order. The outer projection binds first; the join,
-    ordering, and cap binds follow every branch (m-sql). ``None`` where the caller has
-    no bind list to grade against. ``lock_table`` and ``physical_identity`` are
-    present together for PostgreSQL's locking continuation: each identity pair is
-    the derived result alias and base Column, in the Table Layout's physical-key
-    order. ``identity_binds`` carries the structural binds those key expressions
-    require in the same order.
+    ``limit`` is the cap itself, not merely whether one exists, so the tail's cap bind
+    is compared with the row count the read asked for — an offset page's requested
+    root count rather than the query's authored one. ``offset`` is an offset page's
+    skipped root count, present exactly for one, whose bind follows the cap's.
+    ``binds`` is the whole statement's bind list in order. The outer projection binds
+    first; the join, ordering, cap, and offset binds follow every branch (m-sql).
+    ``None`` where the caller has no bind list to grade against. ``lock_table`` and
+    ``physical_identity`` are present together for PostgreSQL's locking continuation:
+    each identity pair is the derived result alias and base Column, in the Table
+    Layout's physical-key order. ``identity_binds`` carries the structural binds those
+    key expressions require in the same order.
     """
 
     document_aliases: frozenset[str]
     order_keys: tuple[WrapOrderKey, ...]
     limit: int | None = None
+    offset: int | None = None
     binds: tuple[object, ...] | None = None
     lock_table: str | None = None
     physical_identity: tuple[tuple[str, str], ...] = ()
@@ -604,6 +609,8 @@ def _assert_wrap_binds(facts: WrapFacts, expected: list[_OrderTerm], dialect: st
     ]
     if facts.limit is not None:
         values.append(facts.limit)
+    if facts.offset is not None:
+        values.append(facts.offset)
     if not values:
         return
     found = list(facts.binds)[len(facts.binds) - len(values) :]
@@ -611,7 +618,8 @@ def _assert_wrap_binds(facts: WrapFacts, expected: list[_OrderTerm], dialect: st
         raise NonCanonicalError(
             f"wrapped `union all`: the outer wrap binds {values!r} in {dialect} — the "
             f"locking identity projection(s), the Document path(s) its `order by` "
-            f"extracts under, then the read's cap, after every branch bind — got "
+            f"extracts under, then the read's cap and any offset, after every branch "
+            f"bind — got "
             f"{found!r} (m-sql / m-dialect / m-object-query)"
         )
 
@@ -702,17 +710,31 @@ def _assert_wrap_order_shape(terms: list[Expr], union: exp.SetOperation, dialect
 
 
 def _assert_wrap_cap_shape(select: exp.Select) -> None:
-    """A cap is exactly ``limit ?`` (m-sql).
+    """A cap is exactly ``limit ?``, and an offset exactly ``offset ?`` after one (m-sql).
 
-    The row count crosses as a bind, so a literal, an arithmetic fold, a function
-    call, and a column are all caps the emitter never writes — and a column or a
-    non-deterministic function makes the capped row set depend on the data it caps.
+    The row counts cross as binds, so a literal, an arithmetic fold, a function call,
+    and a column are all caps or offsets the emitter never writes — and a column or a
+    non-deterministic function makes the selected row set depend on the data it
+    selects. Only an offset page skips roots, and it always caps them too.
     """
     limit = select.args.get("limit")
     if limit is not None and not isinstance(limit.expression, exp.Placeholder):
         raise NonCanonicalError(
             f"wrapped `union all`: the cap is `limit ?` — the row count crosses as a bind, "
             f"never as a literal, an expression, or a column — got {limit.sql()!r} (m-sql)"
+        )
+    offset = select.args.get("offset")
+    if offset is None:
+        return
+    if not isinstance(offset.expression, exp.Placeholder):
+        raise NonCanonicalError(
+            f"wrapped `union all`: an offset page skips `offset ?` — the root count crosses "
+            f"as a bind — got {offset.sql()!r} (m-sql)"
+        )
+    if limit is None:
+        raise NonCanonicalError(
+            "wrapped `union all`: only an offset page skips roots, and it always caps them "
+            "with `limit ?` first (m-sql)"
         )
 
 
@@ -744,6 +766,12 @@ def _assert_wrap_tail(
         raise NonCanonicalError(
             f"wrapped `union all`: the read {'declares' if capped else 'declares no'} "
             f"`limit`, but the outer select carries {'none' if capped else 'one'} (m-sql)"
+        )
+    skips = facts.offset is not None
+    if bool(select.args.get("offset")) is not skips:
+        raise NonCanonicalError(
+            f"wrapped `union all`: the read {'is' if skips else 'is not'} an offset page, but "
+            f"the outer select carries {'no' if skips else 'an'} `offset ?` (m-sql)"
         )
     expected = [term for key in facts.order_keys for term in _expected_order_terms(key, seam)]
     _assert_authored_wrap_order(terms, dialect, expected)
@@ -862,6 +890,11 @@ def wrapped_union_source(
             "wrapped `union all`: joins and locks belong only to the PostgreSQL "
             "physical-identity locking form"
         )
+    if locked and select.args.get("offset"):
+        raise NonCanonicalError(
+            "wrapped `union all`: a locking select skips no roots, because its lock would "
+            "cover the rows it skips; an offset page selects its window unlocked (m-sql)"
+        )
     if locked:
         arm = _assert_locked_projection(select, union, facts)
         _assert_locked_tail(select, arm, dialect, facts)
@@ -878,7 +911,7 @@ def assert_union_tail_wrapped(union: exp.SetOperation) -> None:
     wraps the whole union as the derived table ``u`` and applies the tail against that
     alias (m-sql), so a tail hung on the union is a second spelling of the wrap.
     """
-    tail = [clause for clause in _WRAP_TAIL if union.args.get(clause)]
+    tail = [clause for clause in (*_WRAP_TAIL, "offset") if union.args.get(clause)]
     if tail:
         raise NonCanonicalError(
             f"a `union all` carrying {tail} must wrap the whole union as the derived "

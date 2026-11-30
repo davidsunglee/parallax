@@ -296,6 +296,53 @@ def test_wrapped_stream_continuation_grades_only_outer_physical_lock(
         )
 
 
+_CANDIDATE = "(select t0.id from px.account t0 order by t0.id asc limit ? offset ?) p"
+_JOIN_BACK = (
+    f"select t0.id, t0.version from {_CANDIDATE} join px.account t0 on p.id = t0.id "
+    "order by t0.id asc"
+)
+
+
+@pytest.mark.parametrize("dialect", ["postgres", "mariadb"])
+def test_a_locking_page_locks_only_the_base_row_it_joins_back_to(
+    tmp_path: Path, dialect: str
+) -> None:
+    root = _corpus(
+        tmp_path,
+        [_step(f"{_JOIN_BACK} {_SHARED[dialect]}", dialect=dialect)],
+        concurrency="locking",
+    )
+    assert lint_tree(root) == []
+
+
+@pytest.mark.parametrize("dialect", ["postgres", "mariadb"])
+def test_a_locking_select_skipping_rows_is_rejected(tmp_path: Path, dialect: str) -> None:
+    sql = f"{_ACCOUNT} order by t0.id asc limit ? offset ? {_SHARED[dialect]}"
+    errors = _lock_errors(_corpus(tmp_path, [_step(sql, dialect=dialect)], concurrency="locking"))
+    assert len(errors) == 1
+    assert "skips no rows with `offset`" in errors[0]
+
+
+@pytest.mark.parametrize("dialect", ["postgres", "mariadb"])
+@pytest.mark.parametrize(
+    ("label", "was", "now"),
+    [
+        ("outer-offset", "order by t0.id asc", "order by t0.id asc limit ? offset ?"),
+        ("foreign-root", "join px.account t0", "join px.wallet t0"),
+        ("inner-lock", "offset ?) p", "offset ? for share of t1) p"),
+        ("payload-from-candidate", "t0.version from", "p.version from"),
+    ],
+)
+def test_a_malformed_join_back_page_is_rejected(
+    tmp_path: Path, dialect: str, label: str, was: str, now: str
+) -> None:
+    head, found, tail = f"{_JOIN_BACK} {_SHARED[dialect]}".rpartition(was)
+    assert found, label
+    sql = head + now + tail
+    errors = _lock_errors(_corpus(tmp_path, [_step(sql, dialect=dialect)], concurrency="locking"))
+    assert len(errors) == 1, label
+
+
 @pytest.mark.parametrize(
     "sql", ["select t0.id from unknown t0", "select u.id from (select t0.id from px.account t0) u"]
 )

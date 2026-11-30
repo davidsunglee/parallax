@@ -1,10 +1,11 @@
 # m-read-delivery — Read Delivery
 
 `m-read-delivery` turns a validated, adopted read into a judged, identity-first
-**Page** of Entity States and delivers it — whole, or streamed one bounded Page
-at a time — to the lifecycle **Publication** that turns Page states into that
-lifecycle's values. It owns each level's shared-lock decision, statement execution
-and Page assembly, stored-data judgement, and whole-result and streamed delivery.
+**Page** of Entity States and delivers it — whole, as one counted page, or
+streamed one bounded Page at a time — to the lifecycle **Publication** that turns
+Page states into that lifecycle's values. It owns each level's shared-lock
+decision, statement execution and Page assembly, stored-data judgement, and
+whole-result, paged, and streamed delivery.
 Per the dependency graph it depends on `m-read-planning` for pure flat-read and
 include planning, `m-sql` for the statements it
 executes, `m-document-codec` for stored-document judgement, `m-db-port` for the
@@ -23,7 +24,8 @@ included.
 ## Publication
 
 A **Publication** is the lifecycle behavior delivery invokes to turn a Page's
-judged states into published values. An eager read uses one Publication once, and
+judged states into published values. An eager or paged read uses one Publication
+once, and
 a stream reuses one across every Page it reads until the delivery ends, on
 exhaustion, failure, or early close alike. Publication runs inside the enclosing
 Read or Stream activity, and no Page outlives that activity. Only a writable
@@ -225,8 +227,9 @@ the fetched rows of the whole Page to decide whether its roots may share nodes;
 that comparison refuses nothing, and unequal stored values still coexist across
 the roots of a Page that does not share.
 
-A **Page** is the bounded result of one eager read or one streamed batch. Eager
-delivery uses one Page for its whole database-ordered result. A stream drops each
+A **Page** is the bounded result of one eager read, one paged read, or one
+streamed batch. Eager delivery uses one Page for its whole database-ordered result,
+and paged delivery one Page for the slice it delivers. A stream drops each
 Page before it reads the next. Identity and correlation are judged for every
 fetched row; every other member's payload is judged only where a root requests it.
 
@@ -251,8 +254,8 @@ result root rather than such a failure: a checked eager result contains every
 valid and invalid root in result order, and a default accessor reports every
 invalid root from that same fully prepared sequence.
 
-This atomicity is specific to eager delivery. A stream retains the root-local
-publication boundary stated below: once one root has crossed it, a later root's
+Paged delivery publishes its one Page with this same atomicity (*Paged
+delivery*). A stream retains the root-local publication boundary stated below: once one root has crossed it, a later root's
 failure cannot recall the published prefix. A Shared Graph's roots
 (`m-snapshot-read` *Node sharing*) are built together, and each still crosses its
 own delivery boundary.
@@ -629,11 +632,79 @@ A **participating** delivery — one inside a transaction — acquires nothing a
 all: it runs on the attempt's connection, and it is one more thing running on
 that connection rather than a second borrower of it.
 
-A read or page that issues no statement because its position has no concrete
-subtype keeps every one of these obligations. A standalone one still takes and
+A read or page that issues no statement — because its position has no concrete
+subtype, or because a paged read starts at or past its declared `limit` (*Paged
+delivery*) — keeps every one of these obligations. A standalone one still takes and
 returns its lease, and fails if acquisition does; a participating one still
 forces out the writes its unit of work buffered before it reads. Issuing no
 statement is not connection-free execution.
+
+## Paged delivery
+
+A read may also be delivered as one **page**: the roots at a counted position in
+the Continuation Order (*Streamed delivery*). A page is stated by a **size**, the
+most roots it delivers, and an **offset**, the number of roots of that order
+before it, and delivers the `[offset, offset + size)` slice of the order together
+with whether another root follows that slice. A count needs a total order to count
+in, which the query's own Sort Keys do not promise, so the position belongs to the
+delivery and the Object Query gains no offset (`m-object-query` *Paging*). Both
+count root positions, never included relationship rows, and a milestone-set page
+counts each milestone as its own root.
+
+A page is an ordinary read of a bounded root query, so `m-read-planning`'s
+`1 + L` ceiling applies to it once, and it publishes its one Page with
+whole-result delivery's atomicity (*Whole-result delivery*). It runs under the
+conditions, and keeps the obligations, a whole-result read of the same query has:
+one acquisition when standalone, the attempt's connection when participating
+(*The connection a delivery holds*), the shared-lock decision per level (*The
+shared-lock decision*), and in a writable attempt a forced flush before it reads
+and the write evidence of a single-instant page's roots, retained from the page's
+own statement in that attempt. The position grants nothing: it selects which rows
+the statement returns, and every authority comes from what the statement read. A
+milestone-set page answers the empty pin, each root standing at its own milestone
+pin, and retains no write evidence, exactly as the whole result of the same query
+does. Delivery adds no capability and removes none for a page, as for a stream.
+
+**Order and `limit`.** A page follows the Continuation Order, so over stable data
+it is exactly the slice of a stream of the same query its window names, and an
+unordered `limit` becomes specified on a page as it does on a stream (*Where a
+stream diverges from a whole-result read*). A declared `limit` caps the whole
+result, and pages slice within it.
+
+**Lookahead and the next root.** A page asks for its size plus one **lookahead**
+root, or, where the declared `limit` leaves no more than a page after the offset,
+exactly that remainder, reading nothing the limit excludes. It delivers the first
+`size` roots its statement returned, and another root follows it exactly where the
+statement returned more than `size`, so a page the limit capped has none after it.
+The lookahead root is decided on and dropped: it is not deep-fetched, converted,
+classified, retained as evidence, or published. An offset past the end of an
+unlimited result issues its statement and delivers no root. A page whose offset is
+at or past the declared `limit` issues no statement, delivers no root, and has no
+root after it, and so does a page of a position with no concrete subtype; neither
+is connection-free (*The connection a delivery holds*).
+
+**No tie rule.** A page captures no coordinate and seeks nothing, so where storage
+has lost a constraint the order rests on, two tied roots are delivered in whatever
+order the page's statement returned them, and may swap between two reads of the
+same page. A page never refuses at a tie (*Ending a delivery at a tie*).
+
+**Stability.** A page is stable within itself and promises nothing across pages.
+No pin is held between them: a Latest query reads Latest at every page, and a
+caller that needs pages to agree states a finite instant in the query it restates
+for each. A root inserted or deleted before the offset shifts every later page, so
+across pages a root may repeat or be missed even under primary-key order. A
+standalone page adopts its own Model Edition and Read Policy route as any standalone
+read does, so two pages may read under different editions, and a retried attempt
+reads its page at the same position afresh.
+
+**Locks.** A locking page locks the roots its statement selected — the delivered
+roots and the lookahead — and none the offset skipped. The statement that selects
+the page takes the lock, as every `m-sql` page form does (`m-sql` *Offset pages*).
+
+**Cost.** At most `1 + L` statements per page. Database work grows with the
+offset, since the database still walks the roots it skips. Size and offset are
+execution values rather than plan structure, so one prepared read serves every
+page of a query.
 
 ## Database Calls
 
@@ -641,7 +712,8 @@ Delivery is `m-read-planning`'s contract observed through the Page: **at most
 `1 + L` statements** for `L` distinct relationship hops, one statement per
 non-empty level, empty parent-key levels, levels at a position with no concrete
 subtype, and back-reference levels issuing no child SQL. A read whose root position has no concrete
-subtype issues none at all and delivers a Page with no roots. Constructing the
+subtype issues none at all and delivers a Page with no roots, and so does a page
+starting at or past its declared `limit`. Constructing the
 query is side-effect-free; the single explicit execution is the only moment the
 database is touched.
 

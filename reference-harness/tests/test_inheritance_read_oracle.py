@@ -1731,3 +1731,57 @@ def test_a_position_with_no_concrete_observes_no_root() -> None:
     )
 
     assert "graph.Prototype must observe no root" in problem
+
+
+def _empty_page_problems(
+    target: str, then: dict[str, Any], *, offset: int, limit: int | None = 2
+) -> list[str]:
+    query: dict[str, Any] = {"target": target, "predicate": {"true": {}}}
+    if limit is not None:
+        query["limit"] = limit
+    case = {
+        "shape": "read",
+        "when": {"objectQuery": query, "page": {"size": 2, "offset": offset}},
+        "then": then,
+    }
+    return _structurally_empty_read_problems(case, Family(_dormant_defs()))
+
+
+_SPENT_PAGE = {"statements": [], "graph": {"Widget": []}, "page": {"hasNext": False}}
+
+
+@pytest.mark.parametrize("offset", [2, 5])
+def test_a_page_at_or_past_its_limit_authors_no_statement(offset: int) -> None:
+    assert _empty_page_problems("Widget", _SPENT_PAGE, offset=offset) == []
+    statement = {"sql": {"postgres": "select t0.id from widget t0"}}
+
+    (problem,) = _empty_page_problems(
+        "Widget", {**_SPENT_PAGE, "statements": [statement]}, offset=offset
+    )
+
+    assert f"offset {offset} is at or past the declared limit 2" in problem
+    assert "then.statements must be empty" in problem
+
+
+@pytest.mark.parametrize("limit", [3, None])
+def test_a_page_below_its_limit_still_authors_its_statement(limit: int | None) -> None:
+    (problem,) = _empty_page_problems("Widget", _SPENT_PAGE, offset=2, limit=limit)
+
+    assert "the page starts below its declared limit" in problem
+
+
+@pytest.mark.parametrize("target", ["Widget", "Prototype"])
+def test_a_page_issuing_no_statement_has_no_next_root(target: str) -> None:
+    then = {**_SPENT_PAGE, "graph": {target: []}, "page": {"hasNext": True}}
+
+    (problem,) = _empty_page_problems(target, then, offset=2)
+
+    assert "then.page.hasNext must be false" in problem
+
+
+def test_a_page_issuing_no_statement_observes_no_root() -> None:
+    (problem,) = _empty_page_problems(
+        "Widget", {**_SPENT_PAGE, "graph": {"Widget": [{"id": 1}]}}, offset=2
+    )
+
+    assert "graph.Widget must observe no root" in problem

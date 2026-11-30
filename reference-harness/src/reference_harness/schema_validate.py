@@ -46,7 +46,13 @@ from jsonschema import Draft202012Validator
 from jsonschema.exceptions import best_match
 from referencing import Registry
 
-from .case import Entity, names_earlier_step, states_revision, temporal_corruption_refusal
+from .case import (
+    Entity,
+    PageWindow,
+    names_earlier_step,
+    states_revision,
+    temporal_corruption_refusal,
+)
 from .corpus_yaml import read_corpus_yaml
 from .execution_validate import validate_execution
 from .inheritance import (
@@ -621,9 +627,11 @@ def _structurally_empty_read_problems(case: dict[str, Any], family: Family | Non
     """Whether a read's empty statement list and its result position agree.
 
     A position with no concrete subtype issues no statement and returns nothing
-    (`m-case-format` *Structurally empty reads*), while every other position
-    issues its statement even when no stored row matches. The schema admits the
-    empty list on any read; only the model says which position is empty.
+    (`m-case-format` *Structurally empty reads*), and so does a page starting at or
+    past its query's declared ``limit``, while every other read issues its statement
+    even when no stored row matches. The schema admits the empty list on any read;
+    only the model and the query say which read issues none, and a page issuing none
+    is followed by no root.
     """
     when, then = case.get("when"), case.get("then")
     query = when.get("objectQuery") if isinstance(when, dict) else None
@@ -634,19 +642,31 @@ def _structurally_empty_read_problems(case: dict[str, Any], family: Family | Non
     if position is None or not isinstance(statements, list):
         return []
     target = query.get("target")
-    if position and not statements:
+    window = PageWindow.of(when) if isinstance(when, dict) else None
+    limit = query.get("limit")
+    spent = (
+        f"the page's offset {window.offset} is at or past the declared limit {limit}"
+        if window is not None and window.spends(limit)
+        else None
+    )
+    if position and spent is None:
+        if statements:
+            return []
         return [
             f"then.statements is empty, but {target!r} resolves to the concrete "
-            f"subtype(s) {list(position)}; a read of a position with a concrete subtype "
-            f"issues its statement even when no stored row matches"
+            f"subtype(s) {list(position)}"
+            f"{'' if window is None else ' and the page starts below its declared limit'}; "
+            f"such a read issues its statement even when no stored row matches"
         ]
-    if position:
-        return []
+    reason = spent if position and spent else f"{target!r} resolves to no concrete subtype"
     if statements:
-        return [
-            f"{target!r} resolves to no concrete subtype, so the read issues no statement "
-            f"and then.statements must be empty"
-        ]
+        return [f"{reason}, so the read issues no statement and then.statements must be empty"]
+    observed_page = then.get("page")
+    problems = (
+        [f"{reason}, so no root follows the page and then.page.hasNext must be false"]
+        if isinstance(observed_page, dict) and observed_page.get("hasNext") is not False
+        else []
+    )
     graph = then.get("graph")
     nonempty = [
         member
@@ -661,8 +681,8 @@ def _structurally_empty_read_problems(case: dict[str, Any], family: Family | Non
         if observed != []
     ]
     return [
-        f"{target!r} resolves to no concrete subtype, so {member} must observe no root"
-        for member in nonempty
+        *problems,
+        *(f"{reason}, so {member} must observe no root" for member in nonempty),
     ]
 
 

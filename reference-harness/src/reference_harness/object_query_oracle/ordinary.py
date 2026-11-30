@@ -11,7 +11,7 @@ from ..case import Case, Entity
 from ..case_assertions import CaseFailure
 from ..inheritance import STRATEGY_TPCS, STRATEGY_TPH, query_position, reads_no_concrete
 from ..sql_canonical import sqlglot_dialect
-from . import execute, graph, includes, materialize, row, stream
+from . import execute, graph, includes, materialize, page, row, stream
 from .executor import ReadExecutor
 
 
@@ -31,15 +31,18 @@ def assert_case_read(case: Case, reader: ReadExecutor) -> None:
     Delivery is chosen here and stated nowhere else: a caller supplies a case and a
     reader, never a strategy.
     """
-    # The branch order is a precedence declaration: streaming wins over Includes,
-    # Includes over milestone sets, milestone sets over single graphs, and everything
-    # over flat rows. Delivery precedes every result member because the delivery, not
-    # the member, decides how `then.statements` reads.
+    # The branch order is a precedence declaration: a streamed or paged delivery wins
+    # over Includes, Includes over milestone sets, milestone sets over single graphs,
+    # and everything over flat rows. Delivery precedes every result member because the
+    # delivery, not the member, decides how `then.statements` reads.
     if reads_no_concrete(case.object_query, case.model.entity_defs):
         _assert_no_concrete_read(case)
         return
     if case.is_streamed:
-        _assert_stream(case, reader)
+        _assert_delivered(case, reader, stream.deliver_stream(case, reader, "then.statements"))
+        return
+    if case.page is not None:
+        _assert_delivered(case, reader, page.deliver_page(case, reader, "then.statements"))
         return
     if includes.query_has_includes(case.object_query):
         _assert_deep_fetch(case, reader)
@@ -57,10 +60,17 @@ def _assert_no_concrete_read(case: Case) -> None:
     """Assert a read of a position with no concrete subtype: nothing delivered.
 
     No table describes the position, so there is no statement to execute — eager,
-    streamed, or with Includes beneath it — and the authored observation is
-    compared against the empty delivery each result member's own oracle grades.
+    streamed, paged, or with Includes beneath it — and the authored observation is
+    compared against the empty delivery each result member's own oracle grades. A
+    page of it is followed by no root.
     """
     root_entity = _graphs_root_entity(case)
+    observed_page = case.then.get("page")
+    if isinstance(observed_page, dict) and observed_page.get("hasNext") is not False:
+        raise CaseFailure(
+            f"{case.path.name}: a position with no concrete subtype has no root after any "
+            f"page, but then.page is {observed_page!r}"
+        )
     graph_specs = case.expected_graphs
     if graph_specs is not None:
         graph.assert_milestone_partition(case, root_entity, [], [], graph_specs)
@@ -133,14 +143,15 @@ def _assert_flat_equivalence(case: Case, reader: ReadExecutor) -> None:
             )
 
 
-def _assert_stream(case: Case, reader: ReadExecutor) -> None:
-    """Assert a streamed READ CASE: the delivery its pages state, then its result.
+def _assert_delivered(case: Case, reader: ReadExecutor, delivered: stream.DeliveredRoots) -> None:
+    """Assert a streamed or paged READ CASE's result, once its delivery is graded.
 
-    The delivery itself — the page partition and the properties derived from it —
-    is :func:`..stream.deliver_stream`'s; what this adds is the case-level result
-    oracle a `read` shape carries. The published roots are the concatenation of
-    the pages', compared to the case's own result member exactly as an eager
-    read's are, and to the independent ``then.referenceSql`` row set beside it.
+    The delivery itself — a stream's page partition, a page's window, and the
+    properties derived from either — is :mod:`.stream`'s or :mod:`.page`'s; what this
+    adds is the case-level result oracle a `read` shape carries. The published roots
+    are compared to the case's own result member exactly as an eager read's are, and
+    to the independent ``then.referenceSql`` beside it: a stream's whole row set, or
+    the ordered slice of the whole a page states it delivered.
 
     A milestone-set delivery states ``then.graphs`` instead, and is graded by the
     same partition oracle the eager milestone-set read is: a delivery publishes
@@ -149,7 +160,6 @@ def _assert_stream(case: Case, reader: ReadExecutor) -> None:
     disjointness rule the eager form states holds unchanged.
     """
     dialect = reader.dialect
-    delivered = stream.deliver_stream(case, reader, "then.statements")
     root_entity = _graphs_root_entity(case)
     graph_specs = case.expected_graphs
     if graph_specs is not None:
@@ -168,7 +178,11 @@ def _assert_stream(case: Case, reader: ReadExecutor) -> None:
     graph.assert_family_tag_issues(case, delivered.issues)
 
     reference_sql = case.reference_sql_for(dialect)
-    if reference_sql is not None:
+    if reference_sql is not None and case.page is not None:
+        page.assert_reference_slice(
+            case, reader, reference_sql, delivered, root_entity, "then.statements"
+        )
+    elif reference_sql is not None:
         reference = materialize.materialize_read(
             case, execute.reference_rows(reader, reference_sql)
         )

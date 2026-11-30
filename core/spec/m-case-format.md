@@ -141,12 +141,12 @@ and routing (`model`, `tags`, `lane`) plus the explicit `shape` discriminator st
   **action** member per shape (`objectQuery` | `writeSequence` | `scenario` |
   `concurrency` | `boundary` | `edit` | `attempts`, plus the
   single-attempt conflict's `write`); the **context** members (`uow`, `stream`,
-  `sharingScope`, `mutation`, `equivalentEncodings`) describe the unit-of-work mode,
-  the streamed delivery, the Sharing Scope, the written verb, and alternate surface
-  encodings.
+  `page`, `sharingScope`, `mutation`, `equivalentEncodings`) describe the
+  unit-of-work mode, the streamed or paged delivery, the Sharing Scope, the written
+  verb, and alternate surface encodings.
 - **`then`** — everything the case asserts: the golden `statements`, the naive
   `referenceSql`, the observed data (`rows` / `graph` / the per-milestone `graphs` /
-  `tableState`), the counts and codes (`affectedRows` / `errorClass` / `nativeCode` /
+  `tableState`), a paged read's `page`, the counts and codes (`affectedRows` / `errorClass` / `nativeCode` /
   `databaseCalls`), the classified `storedDataIssues`, the portable boundary
   `outcome`, the edit `result` / `carry` / preserved `source`, the described
   `evolution` and its per-dialect `schema` or `migration`, and the numeric-comparison
@@ -161,7 +161,8 @@ A case is one of **ten shapes**, named by the required top-level `shape`:
 
 - **`read`** — a queryable `when.objectQuery` naming its own `target`,
   asserting `then.rows` or a deep-fetch `then.graph`; a `when.stream` context
-  member makes the same read a **streamed** one (see *Streamed reads*, below).
+  member makes the same read a **streamed** one (see *Streamed reads*, below), and a
+  `when.page` member a **paged** one (see *Paged reads*, below).
 - **`writeSequence`** — ordered DML under `when.writeSequence`, asserting the
   resulting `then.tableState` (`m-temporal-write` temporal writes and
   `m-unit-work` buffered collapse).
@@ -400,7 +401,7 @@ in decimal space under any authored `tolerance`.
 | `given.databaseOptions` | `given` | no | the transaction option defaults the Database Root every unit of work of the case runs through is CONFIGURED with at connect — the same three fields as `when.uow` (`retry`, `concurrency`, `isolation`) under the same definitions; a field the case omits is the root's built-in default (the built-in Retry Policy / `optimistic` / `read-committed`), and no field may be `null`. Configuration, not a request: an outer invocation resolves each option as its explicit `when.uow` value, else this root value, and a joining call compares against the ACTIVE transaction's resolved values, never against this record (see *Root configuration*, below) |
 | `when.objectQuery` | `when` | read / rejected | a canonical `m-object-query` document, validated against the Object Query schema; it names its own queried `target` (see *Read targeting*, below) |
 | `when.writeSequence` | `when` | writeSequence | an ordered list of mutations a write case realizes: `insert` / `amend` / `terminate` (Transaction-Time-Only and Bitemporal; the plain Bitemporal writes are unbounded Valid-Time rectangle splits), `delete`, plus `insertUntil` / `amendUntil` / `terminateUntil` for bounded Bitemporal rectangle splits |
-| `when.scenario` | `when` | scenario | an ordered list of read / committed-write / lifecycle-**action** steps (`action` + `on`, plus `set` / `path` and the per-step lifecycle observables `expectRows` / `expectError` / `sameObjectAs`, plus `expectGraph` in either of its two placements — an `access` step or an include-bearing read step), each carrying its own per-step golden `statements`, and a `uow`-grouped find the Flush its call ran as its `flush` (see *Which step a statement belongs to*, below); a `uow`-grouped read step MAY carry `stream`, making its own statements the pages of a streamed delivery (see *Streamed read steps*, below), and each submission of a `uow`-grouped write step MAY carry `on`, naming the read step it settles against or the insert whose value it writes through (see *Settling against a grouped find*, below) |
+| `when.scenario` | `when` | scenario | an ordered list of read / committed-write / lifecycle-**action** steps (`action` + `on`, plus `set` / `path` and the per-step lifecycle observables `expectRows` / `expectError` / `sameObjectAs`, plus `expectGraph` in either of its two placements — an `access` step or an include-bearing read step), each carrying its own per-step golden `statements`, and a `uow`-grouped find the Flush its call ran as its `flush` (see *Which step a statement belongs to*, below); a `uow`-grouped read step MAY carry `stream`, making its own statements the pages of a streamed delivery (see *Streamed read steps*, below), or `page`, making its one statement a paged read (see *Paged read steps*, below), and each submission of a `uow`-grouped write step MAY carry `on`, naming the read step it settles against or the insert whose value it writes through (see *Settling against a grouped find*, below) |
 | `when.concurrency` | `when` | error / concurrencySuccess | a two-connection, barrier-separated `rounds` choreography; each node step carries per-step golden `statements`, except a `kind: commit` step, which carries none because what it performs is that node's own commit. A statement step MAY declare `blocks`, and a `write` step MAY state `affectedRows` (see *Error cases*, below) |
 | `when.boundary` | `when` | boundary | an ordered list of portable unit-of-work actions (`read` / `amend`, plus `join` — open a joined unit of work that shares the current one, the actions after it running inside that joined boundary, optionally naming the `accessMode` its entrypoint selects and any of the three transaction options — `retry`, `concurrency`, `isolation` — THAT joining call explicitly requests) |
 | `when.edit` | `when` | edit | the native edit under test: `source.origin` is `constructed` or `read`; a constructed source carries its whole authored `value`, while a read source carries the canonical `objectQuery` that produces its containing Entity; optional `source.path` names the Value Object occurrence to edit instead of that Entity. Optional `set` maps canonical member names to complete assigned values; omitting it spells a change-free edit |
@@ -413,13 +414,15 @@ in decimal space under any authored `tolerance`.
 | `when.uow.accessMode` | `when.uow` | no | admitted on `read` and `boundary` cases alone: the Access Mode (`m-db-port`) the outer invocation's entrypoint selects (`m-execution` *Read-only transactions*) — `read-write`, the default when omitted, or `read-only`, whose request names no `concurrency`. **Prescriptive** like `isolation`: an API Conformance Suite invokes the matching entrypoint. No root configures it, because the mode is the entrypoint's rather than an option |
 | `when.uow.isolation` | `when.uow` | no | the portable Isolation Level (`m-db-port`) every held session or `uow` group the case opens is opened at — `read-committed` \| `repeatable-read` \| `serializable`, the core serialized values. **Prescriptive**: the harness opens each held session at it through the provider seam, and an API Conformance Suite passes it to each group's own transaction. Omitted means the invocation requests the Database Root's configured default (`given.databaseOptions.isolation`, built-in `read-committed`), which the harness resolves the same way for the sessions it holds. A case never names an engine's own level or a session variable |
 | `when.stream` | `when` or a scenario read step | no | the streamed delivery of a `read` case (`{batchSize}`) — its presence makes the read streamed rather than eager, and its `batchSize` is the page size in ROOT positions; admitted only beside `then.graph`, and in its second placement on a `uow`-grouped scenario read step whose own `statements` are the delivery's pages (see *Streamed reads* and *Streamed read steps*, below) |
+| `when.page` | `when` or a scenario read step | no | the paged delivery of a `read` case (`{size, offset}`) — its presence makes the read deliver one atomic page of the Continuation Order: the `size` roots after the first `offset`, within any declared `limit`. Admitted only beside `then.graph` / `then.graphs` and the required `then.page`, never beside `when.stream`, and in its second placement on a `uow`-grouped scenario read step whose one statement is the page (see *Paged reads* and *Paged read steps*, below) |
 | `when.sharingScope` | `when` | no | the Sharing Scope a `read` case's read runs at (`m-snapshot-read` *Node sharing*) — `root`, what omitting it means, or `page`; **prescriptive** like `when.uow.isolation`, and authored in twin pairs (see *Sharing scope twins*, below) |
 | `when.equivalentEncodings` | `when` or a scenario read step | no | alternate authoring encodings of the sibling `objectQuery`; each MUST normalize and canonicalize to it |
-| `then.statements` | `then` | yes* | the golden SQL an impl must emit — an ordered list of `{sql, binds}` statement entries (dialect-keyed map form), one per deep-fetch level or write-sequence DML step; empty only for a read whose result position has no concrete subtype (see *Structurally empty reads*, below). *Absent for scenario / attempts cases, whose golden SQL lives per step; disallowed on boundary and edit cases |
+| `then.statements` | `then` | yes* | the golden SQL an impl must emit — an ordered list of `{sql, binds}` statement entries (dialect-keyed map form), one per deep-fetch level or write-sequence DML step; empty only for a read whose result position has no concrete subtype, or a page starting at or past its declared `limit` (see *Structurally empty reads*, below). *Absent for scenario / attempts cases, whose golden SQL lives per step; disallowed on boundary and edit cases |
 | `then.referenceSql` | `then` | conditional | an independent naive oracle (see below) — a plain string, OR a dialect-keyed map where the naive spelling is dialect-specific; for a deep fetch it is the naive single-statement oracle for the **root** row set |
 | `then.rows` | `then` | read | the rows the query must return (single-statement / flat-result cases) |
 | `then.graph` | `then` | read | the assembled object graph a deep fetch must produce (one of `then.rows` / `then.graph` / `then.graphs` is REQUIRED for a read case) |
 | `then.graphs` | `then` | read | an ORDERED array of per-milestone graphs a `history` / `asOfRange` snapshot read materializes (see *Milestone-set graphs*, below) — each entry `{pin, graph}`; coexists with `then.graph` exactly as `then.rows` does |
+| `then.page` | `then` | paged read | what a paged read observed beyond its roots, `{hasNext}`: whether a root follows the page. Required exactly beside `when.page` (see *Paged reads*, below) |
 | `then.storedDataIssues` | `then` | read | the stored-data diagnoses a graph-form read publishes for the result positions whose stored state contradicted the declared model — one `{ordinal, hydrated, issues}` entry per invalid position, in result order (see *Classified stored data*, below) |
 | `then.tableState` | `then` | writeSequence | the resulting table state a writeSequence, conflict, scenario, or `when.concurrency` case asserts once its writes have run, keyed by each table's resolved location qualifier and then its resolved physical name — `px` under the corpus default binding (REQUIRED for a writeSequence case and a state-graded scenario) |
 | `binding` | top level | no | the Database Binding every database-backed observation resolves the case's model under, keyed by Dialect Identity, each value a binding document (`m-database-binding`); a dialect it does not name, and every case without one, uses that dialect's corpus default binding (`bindings/default.yaml`, placing everything in `px`). Golden SQL, naive SQL, and `then.tableState` name every table exactly as the binding places it |
@@ -437,7 +440,7 @@ in decimal space under any authored `tolerance`.
 | `then.schema` | `then` | unilateral evolution | the Schema Delta expectation for every supported Dialect, keyed by Dialect Identity; each cell is exactly one of `delta` (that dialect's ordered `statements` and `createdIndices`) or `unsupported` (the complete ordered physical operations it cannot render). REQUIRED of a UNILATERAL `evolution` expectation, which is exactly what schema generation accepts, and FORBIDDEN on a coordinated one, which is not an accepted input |
 | `then.migration` | `then` | coordinated evolution | the Coordinated Migration expectation for every supported Dialect, keyed by Dialect Identity; each cell is exactly one of `steps` (that dialect's ordered steps, each a generated `statement` or a `manual` action, with its `causedBy` operations) or `unsupported` (the complete ordered physical operations it cannot render). REQUIRED of a COORDINATED `evolution` expectation, which is exactly what coordinated migration accepts, and FORBIDDEN on a unilateral one (see *Evolution cases*, below) |
 | `then.executionLifecycle` | `then` | no | the transient execution-lifecycle oracle (`m-execution-lifecycle`) — normalized Root Executions and their ordered Started and Finished events (see *The execution lifecycle oracle*, below); disallowed on a `rejected` case, which reaches no database |
-| `then.databaseCalls` | `then` | no | the DATABASE CALLS the case costs — every statement presented to the port, a FAILED, not-executed, or unconfirmed one included, with transaction demarcation (begin, commit, rollback) counting none, exactly as `m-execution-lifecycle` counts them, so a case authoring both this and `then.executionLifecycle` states one number twice and the two MUST agree. Default `1` for the shapes that reach the database, `0` for a `rejected` case and for an `evolution` case. For a deep-fetch case it MUST equal the authored/executed `then.statements` count (child SQL is omitted after an empty parent-key level, at a level whose target position has no concrete subtype, and at a back-reference level); for a write sequence it MUST equal the ordered DML statement count PLUS its reservation statements PLUS the resolving reads the sequence owes (see *Resolving reads a write owes*, below); for a scenario the SUM of per-step Database Calls — `0` where every step costs none; for a RETRY-shaped case (a `when.attempts` conflict, or a `boundary` case whose fault is retried) the sum across EVERY attempt, not the last one's alone, each attempt's own resolving read included. A `rejected` case is refused pre-SQL and an `evolution` case describes two accepted models without executing anything, so each costs `0` declared or not: the count a consumer derives for one that omits the field is `0`, not the global default, which is why every such case in the corpus omits it. Those three shapes, one outcome, and one read are the whole of the relaxation — a case whose `then.outcome` is `boundary-failed` costs `0` too, its boundary having never opened and its callback never run, in either form that outcome may be stated in: directly, or as a dialect-keyed map whose EVERY named dialect fails to open, since one count answers for every dialect the case claims anything about; and a read whose result position has no concrete subtype declares `0` beside its empty `then.statements` (see *Structurally empty reads*, below) — and every other case asserts one operation that reaches the database |
+| `then.databaseCalls` | `then` | no | the DATABASE CALLS the case costs — every statement presented to the port, a FAILED, not-executed, or unconfirmed one included, with transaction demarcation (begin, commit, rollback) counting none, exactly as `m-execution-lifecycle` counts them, so a case authoring both this and `then.executionLifecycle` states one number twice and the two MUST agree. Default `1` for the shapes that reach the database, `0` for a `rejected` case and for an `evolution` case. For a deep-fetch case it MUST equal the authored/executed `then.statements` count (child SQL is omitted after an empty parent-key level, at a level whose target position has no concrete subtype, and at a back-reference level); for a write sequence it MUST equal the ordered DML statement count PLUS its reservation statements PLUS the resolving reads the sequence owes (see *Resolving reads a write owes*, below); for a scenario the SUM of per-step Database Calls — `0` where every step costs none; for a RETRY-shaped case (a `when.attempts` conflict, or a `boundary` case whose fault is retried) the sum across EVERY attempt, not the last one's alone, each attempt's own resolving read included. A `rejected` case is refused pre-SQL and an `evolution` case describes two accepted models without executing anything, so each costs `0` declared or not: the count a consumer derives for one that omits the field is `0`, not the global default, which is why every such case in the corpus omits it. Those three shapes, one outcome, and one read are the whole of the relaxation — a case whose `then.outcome` is `boundary-failed` costs `0` too, its boundary having never opened and its callback never run, in either form that outcome may be stated in: directly, or as a dialect-keyed map whose EVERY named dialect fails to open, since one count answers for every dialect the case claims anything about; and a read whose result position has no concrete subtype, or whose page starts at or past its declared `limit`, declares `0` beside its empty `then.statements` (see *Structurally empty reads*, below) — and every other case asserts one operation that reaches the database |
 | `then.tolerance` | `then` | no | absolute numeric comparison tolerance; omit for exact comparison (the default). Declare only where an inexact numeric representation requires it |
 
 #### How a case spells an Entity
@@ -581,14 +584,22 @@ then:
 `then.rows: []`, a `then.graph` whose root list is empty, or `then.graphs: []`.
 The case carries no `referenceSql`, since no naive statement can read a position
 no table describes, and no `storedDataIssues`, since no row reaches delivery.
-Includes and a `when.stream` member change none of this: there are no root rows
-to fetch beneath, and a delivery ends at its first page.
+Includes and a `when.stream` or `when.page` member change none of this: there are
+no root rows to fetch beneath, a delivery ends at its first page, and a page states
+`then.page: { hasNext: false }`.
+
+A paged read is the one other read that issues no statement: a page whose
+`when.page.offset` is at or past the query's declared `limit` (`m-read-delivery`
+*Paged delivery*). Its case authors the same empty observation, for the same
+reasons — no statement runs for a naive one to cross-check, and no row reaches
+delivery — beside `then.page: { hasNext: false }`. Its emptiness follows from the
+declared limit and the position alone, which is what grades it.
 
 The relaxation is the ordinary `read` shape's alone, and the schema can only
-admit it. Model-aware validation decides it: an empty statement list is valid
-exactly where the reader's result position is empty, a position that is empty
-authors no statement, and a live position authors and executes its statement
-even when no stored row matches. A live root whose Include targets an empty
+admit it. Model- and query-aware validation decides it: an empty statement list
+is valid exactly where the reader's result position is empty or its page starts at
+or past its declared limit, such a read authors no statement, and every other read
+authors and executes its statement even when no stored row matches. A live root whose Include targets an empty
 position needs nothing new: the root and every live level author their
 statements, the empty level authors none, and `then.graph` shows the requested
 view loaded empty (`[]`) or null.
@@ -681,9 +692,10 @@ the pages are authored: a `read` case's whole `then.statements`, a step's own
 
 **What the case asserts is the whole delivery, page boundaries included.**
 `then.statements` is the ordered concatenation of the pages' own statement
-groups: each page is an eager deep fetch of a bounded root query, so a page costs
-the ordinary `1 + L` — its root statement plus one statement per child level
-`m-read-planning` does not elide — and the page loop adds nothing to that ceiling. The root
+groups: each page is an ordinary read of a bounded root query (`m-read-delivery`),
+so a page costs the ordinary `1 + L` — its root statement plus one statement per
+child level `m-read-planning` does not elide — and the page loop adds nothing to
+that ceiling. The root
 statements are **not one repeating text**: the first page's carries no seek
 conjunct, so it differs from every later page's; two continuing pages differ from
 each other wherever their coordinates differ in NULLNESS, a null one being sought
@@ -739,6 +751,71 @@ their shared claim covers.
 `then.databaseCalls` needs no rule of its own: every authored page statement
 executes, so the deep-fetch rule (the count equals the authored statement count)
 already holds across pages.
+
+#### Paged reads (`when.page`)
+
+A read case is **paged** when its `when` carries the context member **`page`**,
+whose fields **`size`** and **`offset`** state the window the client asks for: the
+`size` roots of the Continuation Order that follow the first `offset`, within any
+declared `limit` (`m-read-delivery` *Paged delivery*). Both are required and count
+root positions, never included relationship rows; `size` is at least `1` and
+`offset` at least `0`. Like `when.stream`, the member is **prescriptive** and names
+no representation, and a read is delivered one way, so a case never carries both.
+
+`when.page` is admitted beside `then.graph` and beside a milestone-set
+`then.graphs`, never beside `then.rows`, and always beside **`then.page`**, the
+group of what the page observed beyond its roots. Its one member, **`hasNext`**,
+states whether a root follows the page; a later observation joins it additively.
+
+```yaml
+when:
+  objectQuery: { target: parallax.compatibility.Order, predicate: { "true": {} } }
+  page: { size: 2, offset: 2 }
+then:
+  statements: [ … one root statement binding [ …, 3, 2 ] … ]
+  referenceSql: select id, … from px.orders order by id
+  graph: { Order: [ … the two roots … ] }
+  page: { hasNext: false }
+  databaseCalls: 1
+```
+
+`then.statements` is that one page's own `1 + L` group — its root statement and one
+statement per child level its kept roots reach — or empty where `offset` is at or
+past the declared `limit` (*Structurally empty reads*, above). The result member
+states the page's roots in the Continuation Order. What is graded independently of
+the SQL text:
+
+- **The window is bound.** The root statement binds its requested root count and
+  then the offset in its one `limit ? offset ?` window (`m-sql` *Offset pages*).
+  The count is `size` plus the one lookahead root, or — where the declared `limit`
+  leaves no more than a page after the offset — exactly that remainder. The
+  statement returns no more rows than it asked for, and the page keeps the first
+  `size`.
+- **The next root is derived.** `then.page.hasNext` is true exactly where the
+  statement returned more than `size` rows, so it is false for a page the limit
+  capped, a page issuing no statement, and a page of a position with no concrete
+  subtype.
+- **The lookahead reaches nothing.** Child levels gather keys from the kept roots
+  alone, so a level fetching the lookahead root's children binds keys the page does
+  not reach, and every listed child statement must run.
+- **No coordinate is captured.** A page is no page of a streamed delivery and its
+  statement carries no capture cell (`m-object-query` *Paging*).
+
+A paged case's **`referenceSql`** is the **ordered whole** the page is a slice of:
+the naive read of the same query with its own `order by` over the Continuation
+Order and no `limit` or `offset`, so the database orders it and no decoded value is
+re-sorted. The harness bounds it by any declared `limit`, takes its
+`[offset, offset + size)` slice, and compares that slice with the delivered roots
+**position by position**, because which ordered slice arrived is the page's claim;
+it also derives `hasNext` a second way, from whether the bounded whole holds more
+than `offset + size` roots. Whether a paged case must carry the reference follows
+the ordinary `referenceSql` policy (the oracle question, below); a page issuing no statement
+carries none.
+
+A paged case needs no compile-eligibility declaration on account of paging: a page
+binds nothing its own result decides, so only what makes any read
+query-result-dependent — Include levels binding gathered keys — makes a paged one so
+(*Compile eligibility*, below).
 
 #### Sharing scope twins (`when.sharingScope`)
 
@@ -1593,8 +1670,8 @@ Continuation Order coordinates each page after the first seeks from, and the
 page that came back short of what it asked for and so ended the delivery. Its `expectRows` are the
 roots the delivery published, across every page, in delivery order.
 
-That order is **compared positionally**, which no other row oracle is: `then.rows`
-and every eager step's `expectRows` state a result set, whose order the case does
+That order is **compared positionally**, as a paged step's is and no whole-result
+row oracle is: `then.rows` and every find step's `expectRows` state a result set, whose order the case does
 not fix (*The layered assertion model*, layer 2), while a delivery's order IS the
 Continuation Order the stream exists to hold to. Its page partition alone cannot
 grade it — the seek coordinates pin only the root each page ended on, leaving a
@@ -1630,6 +1707,22 @@ page-per-entry list.
 A case carrying a streamed step is **query-result-dependent** and therefore
 `run-only` (see *Compile eligibility*), for the reason a streamed `read` case is:
 each continuing page binds coordinates read off the previous page's own result.
+
+#### Paged read steps (`page`)
+
+A scenario READ step MAY carry the same **`page`** context member a `read` case's
+`when` does, with the same fields and meaning (*Paged reads*, above): the step's
+`objectQuery` is delivered as one atomic page, and its one golden statement is that
+page's root statement, bound and graded as a paged case's is — inside the unit of
+work its `uow` group runs, so it observes the group's flushed writes and, under
+Locking, takes the shared lock in the page's own statement (`m-sql` *Offset pages*).
+A step states no `hasNext`: that observation is a `read` case's `then.page`. Its
+`expectRows` are the page's roots, compared positionally in the Continuation
+Order as a streamed step's are, and its `referenceSql` is the ordered whole the page
+is a slice of. The step carries the restrictions a streamed step does, for the same
+reasons: it declares `uow`, its query declares no `includes`, and it states no
+`expectGraph`. It carries `stream` or `page`, never both, and it issues its root
+statement, so a page at or past its declared `limit` is a `read` case's form.
 
 #### Predicate-selected write instruction
 
@@ -3128,7 +3221,8 @@ executing SQL, so only `run` grades it. Two criteria make a case run-only:
   first binds the Continuation Order coordinates of the root the previous page
   delivered last, so **every** case carrying a `stream` member — a streamed
   `read` case or a scenario carrying a streamed read step — is run-only, including
-  one declaring no includes at all. Stored state is a query result whoever left it:
+  one declaring no includes at all. A `page` member is not such a criterion: a page
+  binds its window, never a value its own result decides. Stored state is a query result whoever left it:
   a write that settles against a stored milestone, binds a range to stored rows, or
   acquires a stored row under Locking is run-only, whether `given` fixtures or an
   earlier entry stored it. `then` expectations are never fed back.

@@ -59,8 +59,8 @@ def _stream_page(
 ) -> _StreamPage:
     """Execute one page of a streamed read and publish the roots it keeps.
 
-    A page IS an eager read of a bounded root query (`m-snapshot-read` *Streamed
-    delivery*), so it is graded by the graders an eager read of the same Object
+    Each page is an ordinary read of a bounded root query (`m-read-delivery`
+    *Streamed delivery*), so it is graded by the graders any read of the same Object
     Query gets: the deep-fetch levels and their assembly where the query declares
     Include Paths, the single-statement instance-form materialization where it
     declares none. What the page adds is that it consumes a PREFIX of *levels* and
@@ -124,10 +124,10 @@ def _binds_equal(
 
 
 @dataclass(frozen=True, slots=True)
-class StreamDelivery:
-    """What one streamed delivery published: its root rows, the graph nodes
-    assembled from them, and each root's unknown-family-tag diagnoses, concatenated
-    across every page in delivery order."""
+class DeliveredRoots:
+    """What one delivery published: its root rows, the graph nodes assembled from
+    them, and each root's unknown-family-tag diagnoses, every field per root in
+    delivery order — concatenated across every page of a stream."""
 
     root_rows: list[materialize.PublishedRow]
     nodes: list[dict[str, Any] | None]
@@ -205,7 +205,7 @@ def _unlocked_first_page(case: Case, source: str, first_root_sql: str) -> str:
 
 # One page loop: each page's expected binds, arms, and seek shapes are measured
 # against the cursor, carried binds, and shapes the pages before it established.
-def deliver_stream(case: Case, reader: ReadExecutor, source: str) -> StreamDelivery:  # noqa: C901
+def deliver_stream(case: Case, reader: ReadExecutor, source: str) -> DeliveredRoots:  # noqa: C901
     """Execute a streamed delivery page by page and assert the pages it authored.
 
     A streamed statement list is the pages' own ``1 + L`` groups concatenated
@@ -414,4 +414,4 @@ def deliver_stream(case: Case, reader: ReadExecutor, source: str) -> StreamDeliv
             f"short of what it asked for, so nothing follows it."
         )
 
-    return StreamDelivery(root_rows=root_rows, nodes=nodes, issues=issues)
+    return DeliveredRoots(root_rows=root_rows, nodes=nodes, issues=issues)
