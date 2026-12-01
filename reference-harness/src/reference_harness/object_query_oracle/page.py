@@ -33,6 +33,8 @@ from .executor import ReadExecutor
 from .stream import DeliveredRoots
 
 _CAPTURE_ALIAS = re.compile(r"parallax_seek_\d+")
+_PAGE_RANK = "parallax_page_rank"
+_PAGE_ORDER_PREFIX = "parallax_page_order_"
 
 
 def requested_rows(window: PageWindow, limit: int | None) -> int:
@@ -67,8 +69,8 @@ def deliver_page(
 
     Where the read authors ``then.page``, its ``hasNext`` is graded against the fact
     derived here. A scenario step states none; its ordered rows grade it instead.
-    An independent reference grades which slice arrived and is required for a
-    nontrivial page that executes a root statement.
+    An independent reference proves the window is uniquely determined and grades
+    which slice arrived whenever a page executes a root statement.
     """
     window = _window(case)
     dialect = reader.dialect
@@ -95,13 +97,14 @@ def deliver_page(
 
     requested = requested_rows(window, limit)
     (root_sql, root_binds), levels = entries[0], entries[1:]
-    window_select = _assert_window(
-        case, source, dialect, root_sql, root_binds, requested, window.offset
-    )
-    root_entity = case.model.entity(query["target"])
+    _assert_window(case, source, dialect, root_sql, root_binds, requested, window.offset)
     if reference_sql is None:
-        _assert_reference_optional(case, source, root_entity, window_select)
+        raise CaseFailure(
+            f"{case.path.name}: {source} requires referenceSql to prove the page window "
+            f"is uniquely determined."
+        )
 
+    root_entity = case.model.entity(query["target"])
     returned = materialize.materialize_read(
         case, execute.query_rows(case, reader, root_sql, root_binds)
     )
@@ -112,6 +115,8 @@ def deliver_page(
             f"bounds what its statement may answer."
         )
     kept = returned[: window.size]
+    _assert_has_next(case, f"{source}'s root statement", has_next=len(returned) > window.size)
+    _assert_reference_slice(case, reader, reference_sql, kept, root_entity, source)
     if includes.query_has_includes(query):
         steps = includes.fetch_steps(case.model, query)
         executed = includes.execute_fetch_levels(case, reader, source, query, steps, kept, levels)
@@ -130,23 +135,7 @@ def deliver_page(
             )
         nodes = [graph.graph_node(case, root_entity, published) for published in kept]
         issues = graph.root_issues(kept)
-    _assert_has_next(case, f"{source}'s root statement", has_next=len(returned) > window.size)
-    if reference_sql is not None:
-        _assert_reference_slice(case, reader, reference_sql, kept, root_entity, source)
     return DeliveredRoots(root_rows=kept, nodes=nodes, issues=issues)
-
-
-def _assert_reference_optional(
-    case: Case, source: str, entity: Entity, window_select: exp.Select
-) -> None:
-    if (
-        entity.is_temporal
-        or includes.query_has_includes(case.object_query)
-        or window_select.find(exp.Join, exp.Subquery, exp.Exists, exp.SetOperation) is not None
-    ):
-        raise CaseFailure(
-            f"{case.path.name}: {source} requires referenceSql for a nontrivial page."
-        )
 
 
 def _assert_reference_slice(
@@ -157,23 +146,31 @@ def _assert_reference_slice(
     root_entity: Entity,
     source: str,
 ) -> None:
-    """Grade the page against the independently ordered whole it is a slice of.
-
-    The naive reference states the whole result in its own ``order by`` over the
-    Continuation Order, with no ``limit`` or ``offset``, so the database orders it and
-    no decoded value is re-sorted here. Bounded by any declared ``limit``, its
-    ``[offset, offset + size)`` slice must equal the delivered roots POSITION BY
-    POSITION — a page's claim is which ordered slice arrived — and where the read
-    authors ``then.page`` a root follows the page exactly where the bounded whole holds
-    more than ``offset + size`` roots, a second derivation of ``hasNext``.
-    """
     window = _window(case)
     dialect = reader.dialect
-    _refuse_an_unordered_reference(case, source, dialect, reference_sql)
-    whole = materialize.materialize_read(case, execute.reference_rows(reader, reference_sql))
+    where = f"{case.path.name}: {source} ({dialect}) paged referenceSql"
+    ranked = reader.query(_ranked_reference_sql(where, dialect, reference_sql))
     limit = object_query_limit(case.object_query)
-    bounded = whole if limit is None else whole[:limit]
-    expected = bounded[window.offset : window.offset + window.size]
+    stop = window.offset + window.size
+    bounded_count = len(ranked) if limit is None else min(limit, len(ranked))
+    end = min(stop, bounded_count)
+    if window.offset < end:
+        # Either neighbor can swap with a kept root, even across the declared limit.
+        for index in range(max(1, window.offset), min(len(ranked), end + 1)):
+            if ranked[index - 1][_PAGE_RANK] == ranked[index][_PAGE_RANK]:
+                raise CaseFailure(
+                    f"{where} has an indeterminate page window [{window.offset}:{end}]: "
+                    f"adjacent roots at offsets {index - 1} and {index} share a "
+                    f"Continuation Order coordinate. Author a uniquely determined page window."
+                )
+    whole = materialize.materialize_read(
+        case,
+        [
+            {key: value for key, value in record.items() if not _is_page_order_cell(key)}
+            for record in ranked
+        ],
+    )
+    expected = whole[window.offset : end]
     projected = execute.project_like(kept, whole)
     if not row.rows_equal(
         expected, projected, case.model, root_entity, case.tolerance, ordered=True
@@ -184,9 +181,7 @@ def _assert_reference_slice(
             f"  reference slice: {expected!r}\n"
             f"  delivered:       {kept!r}"
         )
-    _assert_has_next(
-        case, f"{source}'s referenceSql", has_next=len(bounded) > window.offset + window.size
-    )
+    _assert_has_next(case, f"{source}'s referenceSql", has_next=bounded_count > stop)
 
 
 def _window(case: Case) -> PageWindow:
@@ -216,7 +211,7 @@ def _assert_window(
     binds: Sequence[Any],
     requested: int,
     offset: int,
-) -> exp.Select:
+) -> None:
     where = f"{case.path.name}: {source} ({dialect}) root statement"
     tree = parse_indexed_statement(sql, dialect)
     if not isinstance(tree, exp.Select):
@@ -250,7 +245,6 @@ def _assert_window(
             f"page's size plus its lookahead root, or the declared limit's remainder after "
             f"the offset, then the offset itself."
         )
-    return window_select
 
 
 def _assert_continuation_order(
@@ -354,21 +348,53 @@ def _refuse_capture_cells(tree: exp.Select, where: str) -> None:
         )
 
 
-def _refuse_an_unordered_reference(case: Case, source: str, dialect: str, sql: str) -> None:
-    """A page's reference orders its whole result itself, and bounds none of it."""
+def _ranked_reference_sql(where: str, dialect: str, sql: str) -> str:
+    engine = sqlglot_dialect(dialect)
     try:
-        tree = sqlglot.parse_one(sql, read=sqlglot_dialect(dialect))
+        tree = sqlglot.parse_one(sql, read=engine)
         scope = build_scope(tree)
         bounded = _bounded_sources(scope) if scope is not None else set()
     except SqlglotError as error:
-        raise CaseFailure(f"{case.path.name}: referenceSql does not parse: {error}") from error
-    if scope is None or not tree.args.get("order") or bounded:
+        raise CaseFailure(f"{where} does not parse: {error}") from error
+    order = tree.args.get("order")
+    if (
+        not isinstance(tree, exp.Query)
+        or scope is None
+        or not isinstance(order, exp.Order)
+        or bounded
+    ):
         raise CaseFailure(
-            f"{case.path.name}: {source} ({dialect}) paged referenceSql must state the whole "
+            f"{where} must state the whole "
             f"result in its own `order by` over the Continuation Order, with no `limit` or "
             f"`offset`, so the page can be graded as its slice"
             f"{'' if not bounded else f' — its row sources carry {sorted(bounded)}'}."
         )
+    _assert_reference_order_columns(where, tree, order)
+    order_sql = order.sql(dialect=engine)
+    tree.set("order", None)
+    return (
+        f"select page_reference.*, dense_rank() over ({order_sql}) as {_PAGE_RANK} "
+        f"from ({tree.sql(dialect=engine)}) as page_reference {order_sql}"
+    )
+
+
+def _assert_reference_order_columns(where: str, tree: exp.Query, order: exp.Order) -> None:
+    names = tree.named_selects
+    if len(names) != len(tree.selects) or "*" in names or len(set(names)) != len(names):
+        raise CaseFailure(f"{where} must explicitly project uniquely named columns.")
+    if any(name.lower() == _PAGE_RANK for name in names):
+        raise CaseFailure(f"{where} uses the reserved output name `{_PAGE_RANK}`.")
+    for term in order.expressions:
+        key = term.this
+        if not isinstance(key, exp.Column) or len(key.parts) != 1 or key.name not in names:
+            raise CaseFailure(
+                f"{where} must order by unqualified output names. "
+                f"Project additional order expressions as `{_PAGE_ORDER_PREFIX}<name>`."
+            )
+
+
+def _is_page_order_cell(name: str) -> bool:
+    return name == _PAGE_RANK or name.startswith(_PAGE_ORDER_PREFIX)
 
 
 def _bounded_sources(root: Scope) -> set[str]:

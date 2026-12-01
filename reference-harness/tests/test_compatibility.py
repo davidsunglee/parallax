@@ -39,6 +39,7 @@ from reference_harness._case_execution import CaseExecution
 from reference_harness.case import Case, dialect_executed_cases, discover_cases
 from reference_harness.case_assertions import CaseFailure
 from reference_harness.case_runner import run_case
+from reference_harness.object_query_oracle import assert_case_read
 from reference_harness.providers import available_dialects, mariadb
 from reference_harness.provisioning import provision
 
@@ -379,6 +380,53 @@ def _damaged(stem: str) -> Case:
 
 def _statements(case: Case) -> list[dict[str, Any]]:
     return case.then["statements"]
+
+
+@pytest.mark.parametrize(
+    ("offset", "size", "limit", "indeterminate"),
+    [
+        pytest.param(0, 2, None, True, id="tie-inside"),
+        pytest.param(0, 1, None, True, id="tie-at-end"),
+        pytest.param(1, 1, None, True, id="tie-at-start"),
+        pytest.param(0, 2, 1, True, id="tie-across-limit"),
+        pytest.param(2, 2, None, False, id="tie-outside"),
+    ],
+)
+def test_a_portable_page_requires_unique_positions_in_its_window(
+    provider, offset: int, size: int, limit: int | None, indeterminate: bool
+) -> None:
+    case = _damaged("m-snapshot-read-029-page-invariance-batch-size-twin-2")
+    dialect = provider.dialect
+    del case.raw["when"]["stream"]
+    case.raw["when"]["page"] = {"offset": offset, "size": size}
+    if limit is not None:
+        case.object_query["limit"] = limit
+    golden = _statements(case)[0]
+    sql = golden["sql"][dialect].replace(", t0.id parallax_seek_0", "")
+    requested = size + 1 if limit is None else limit - offset
+    binds = [*golden["binds"][dialect][:-1], requested, offset]
+    case.raw["then"]["statements"] = [{"sql": {dialect: f"{sql} offset ?"}, "binds": binds}]
+    case.raw["then"]["page"] = {"hasNext": limit is None}
+    case.raw["then"]["databaseCalls"] = 1
+    reference = case.then["referenceSql"].replace(
+        "select id,", "select id, id as parallax_page_order_id,"
+    )
+    case.raw["then"]["referenceSql"] = f"{reference} order by parallax_page_order_id"
+    case.raw["then"]["graph"]["Order"] = case.then["graph"]["Order"][1:3]
+
+    provision(case, provider)
+    drop_key = "drop constraint orders_pkey" if dialect == "postgres" else "drop primary key"
+    provider.apply_ddl([f"alter table px.orders {drop_key}"])
+    provider.execute(
+        "insert into px.orders (id, name, sku, qty, price, active, ordered_on) "
+        "select id, 'Twin', sku, qty, price, active, ordered_on from px.orders where id = 1"
+    )
+
+    if indeterminate:
+        with pytest.raises(CaseFailure, match="indeterminate page window.*share a Continuation"):
+            assert_case_read(case, provider)
+    else:
+        assert_case_read(case, provider)
 
 
 def test_a_resident_branch_that_dropped_its_grouping_is_not_authorable(provider) -> None:
