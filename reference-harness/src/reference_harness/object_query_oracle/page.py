@@ -155,9 +155,9 @@ def _assert_reference_window(
     _refuse_an_unordered_reference(where, dialect, reference_sql)
     whole = materialize.materialize_read(case, execute.reference_rows(reader, reference_sql))
     limit = object_query_limit(case.object_query)
-    bounded = whole if limit is None else whole[:limit]
     stop = window.offset + requested_rows(window, limit)
-    _refuse_tied_neighbors(case, where, root_entity, bounded, max(window.offset - 1, 0), stop)
+    _refuse_tied_neighbors(case, where, root_entity, whole, max(window.offset - 1, 0), stop + 1)
+    bounded = whole if limit is None else whole[:limit]
     expected = bounded[window.offset : stop]
     if not row.rows_equal(
         expected,
@@ -179,18 +179,18 @@ def _refuse_tied_neighbors(
     case: Case,
     where: str,
     root_entity: Entity,
-    bounded: Sequence[materialize.PublishedRow],
+    whole: Sequence[materialize.PublishedRow],
     first: int,
     stop: int,
 ) -> None:
-    """Refuse two adjacent roots of ``bounded[first:stop]`` sharing an identity.
+    """Refuse two adjacent roots of ``whole[first:stop]`` sharing an identity.
 
     The Continuation Order ends in the identity, plus the milestone edge for a
     milestone-set read, so only roots sharing it can tie.
     """
     edge = seek.milestone_edge_columns(case.object_query, root_entity)
     identities = []
-    for published in bounded[first:stop]:
+    for published in whole[first:stop]:
         entity = materialize.variant_entity(case.model, root_entity, published)
         columns = (entity.identity_column, *edge)
         missing = [column for column in columns if column not in published]

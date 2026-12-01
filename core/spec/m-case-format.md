@@ -806,12 +806,12 @@ whole** the page is a slice of. It is the naive read of the same query with its 
 `order by` over the Continuation Order and no `limit` or `offset`, and it projects
 each root's identity. A page issuing no statement carries no reference.
 
-The page's window must be uniquely determined. Portable storage keeps the
-constraints the model describes, so the Continuation Order is total over it and no
-two roots share a position (`m-read-delivery` *Streamed delivery*). The harness refuses
-a page whose window — its roots, the root before its offset, and its lookahead
-root — holds adjacent roots sharing an identity, plus the milestone edge for a
-milestone-set read. Binding tests against a real database prove tie behavior over
+The page's window must be uniquely determined. In the ordered whole, adjacent
+roots must have distinct identities from the row before `offset` through the
+first row after the requested rows, wherever those rows exist. The scan includes
+the row after a lookahead or immediately beyond a declared `limit` when it caps
+the request. For a milestone-set read, adjacent roots must differ by identity or
+milestone edge. Binding tests against a real database prove tie behavior over
 storage with a lost constraint (see
 [*No tie rule*](m-read-delivery.md#paged-delivery)).
 
