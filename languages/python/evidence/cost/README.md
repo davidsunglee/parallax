@@ -20,7 +20,7 @@ recoverable from Git as described under
 [retired comparison bases](#retired-comparison-bases).
 
 The current portfolio is one clean collection with no replacement adjustment:
-five exact member matrices and 3,263 readings, with no collector failures,
+three exact member matrices and 2,480 readings, with no collector failures,
 member errors, or incomplete cells. It supersedes the November 16 capture
 because renaming the stream keyword `batch_size` to `page_size` changed the
 executable source of the Snapshot delivery live-read workload, which a digest
@@ -29,10 +29,19 @@ identities and source hashes. Snapshot delivery is authoritative under its
 embedded Budget Contract; the other members have their own protocols and are
 non-authoritative.
 
+The collection also measured instance-state and lifecycle overhead. Both members
+are retired: neither was gated, instance-state measured a completed
+representation change against a fixture of the deleted publication path, and
+lifecycle overhead had no stable timing baseline. Their envelopes and conditions
+were removed from the committed capture without touching any other byte; the
+collection's 3,263 readings and both members' envelopes remain in the raw
+archive below, and [durations](current/durations.json) still carry their
+collection spans.
+
 The collection ran from 10:41:33 to 11:24:47 EST on December 1 (43m14s), from
 a clean checkout. The host was a Mac17,4 (Apple M5, 10 cores, 32 GiB), macOS
 27.2.1, with CPython 3.14.10 and 3.15.2 and PostgreSQL 18.6 for Snapshot
-delivery; lifecycle overhead ran on 3.15.2 alone. The dependency lock differs
+delivery. The dependency lock differs
 from the outgoing capture's; among runtime dependencies it moves psycopg to
 3.3.9, Pydantic to 2.14.4, and sqlglot to 30.33.0. Load average was not sampled
 during this collection. Child checkpoints and complete-member envelopes were
@@ -106,9 +115,7 @@ retains with its last root falls 34–59% on `conventional-fanout`,
 `bitemporal-current`, and page peaks move from −12.8% to +1.3%. This capture
 does not separate those timing and heap movements from host state. The other Snapshot delivery timings are within
 noise in 112 of 160 cells, 27 faster and 21 slower, and write-lowering timings
-in 160 of 220, 47 slower and 13 faster. Ungated instance-state compact
-projection transient and peak bytes grow 582–798 B (+15–30%) on every scenario
-under a changed reading instrument.
+in 160 of 220, 47 slower and 13 faster.
 
 The raw collection and checkpoints are outside Git in
 `~/.local/share/parallax/evidence/canonical-cost-4f625ae6e/final-canonical-cost-4f625ae6e.tar.gz`,
@@ -119,11 +126,15 @@ gate-derivation scripts, the bisection diagnostics, and the scheduled
 write-lowering captures of main read beside them are in
 `final-canonical-cost-4f625ae6e-review/`, verified by `SHA256SUMS` (manifest
 SHA-256 `3e587ba604260a4080e1236c7be11245940d9d0b8d52fb91003ff933cf07df0b`).
-The current portfolio SHA-256 is
-`8c3799e05c34b1ea715c8b4d9128aefde19831b498ad4bfd88fcb23a9f6a6b95`,
+The collected portfolio SHA-256 was
+`8c3799e05c34b1ea715c8b4d9128aefde19831b498ad4bfd88fcb23a9f6a6b95` and its
+conditions SHA-256
+`60cfc9f8eb2f3f75bb6150a81306d4ff3d5197529443c59df6a82d4448d739d4`; with the
+retired members removed, the committed portfolio SHA-256 is
+`52beff5a4eb65e7561e881989bd6551b89d2865919e05ec6f0c4179a5ba4c9bd` and
 conditions SHA-256 is
-`60cfc9f8eb2f3f75bb6150a81306d4ff3d5197529443c59df6a82d4448d739d4`,
-and durations SHA-256 is
+`660e1bb87b628c210a6db6e9c14bcb91752ecfa2757bdf30f6d54780d4c4cf26`.
+The durations SHA-256 is
 `1524e036248b8d63a0ffa803ede555767577bb34354617ecaf533a5b9bd48316`.
 
 The following comparison and page-sharing sections describe the November 7
@@ -360,12 +371,6 @@ Isolated cell readers use a fresh child interpreter, `PYTHONHASHSEED=0`, three
 warm-ups, and nine measured samples per cell. The value is the median; samples
 inside the envelope allow the verifier to recompute it. Structural matrices run
 on both supported minors, with scalar-type families on the newest alone.
-Lifecycle overhead instead uses 200 warm-ups and 3,000 interleaved plain/observed
-pairs on the captured primary runtime (3.15.2 in the November 7 capture). Its p95 differences include scheduler and collection differences
-between arms and do not bound dispatch-tail latency. With the in-memory port,
-relative observation overhead uses a small denominator; database latency changes
-that ratio without changing dispatch work. A stable quiet-machine lifecycle
-timing baseline remains open as [D-94](../../docs/deferred-ledger.md#d-94--the-execution-lifecycle-overhead-baseline-lacks-stable-quiet-machine-timings).
 
 Timing changes within 5% and byte changes within 3% are noise allowances in the
 comparison tool; counts are exact. These allowances came from repeated quiet
@@ -381,15 +386,6 @@ windows, after 200 seam warm-ups. They measure newly reachable bytes at the name
 production stage. Shared subtrees count once; checkpoints are not additive.
 The high-water mark is a net rise over a window floor, not cumulative allocation.
 Warmed shared class/model metadata already belongs to that floor.
-
-Instance-state comparisons take all arms in one child on one tree, so both sums
-in `1 - sum(after) / sum(before)` use the same object layout. Mixing a frozen
-legacy sum from an older layout with a current compact sum charges slots to one
-arm alone and distorts the result. The legacy publication fixture and the
-ordinary validating constructor answer different comparisons. Ordinary values
-carry no synthetic lifecycle state; published values include the state they
-actually retain. Instance-state decoded payload leaves are allocated before the
-window and excluded structurally: a node counts its references, not those leaves.
 
 Window boundaries matter. Keyed writes include the public verb through commit,
 production bind adaptation, and driver serialization, but exclude the preceding
@@ -455,9 +451,8 @@ uv run --project languages/python python languages/python/tools/cost_report.py \
   --redigest languages/python/evidence/cost/current/portfolio.json
 ```
 
-The command selects each stale digest family independently: the shared one the
-Snapshot, lifecycle, and instance-state members record, write lowering's, and
-feature boundaries'. One rule proves every family. The producing commit's own
+The command selects each stale digest family independently: Snapshot
+delivery's, write lowering's, and feature boundaries'. One rule proves every family. The producing commit's own
 digest code, run in a checkout of that commit through its frozen environment,
 must reproduce the recorded digest, and HEAD's digest code must give the
 producing commit's measured inputs exactly HEAD's digest. No older digest

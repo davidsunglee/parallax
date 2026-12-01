@@ -554,32 +554,9 @@ python-test-replication:
 # fail a merge. That is deliberate — nothing in this repository is enforced
 # against elapsed time, and every CI job runs the floating `ubuntu-latest` label.
 [metadata("runtime:medium")]
-[doc("Execution lifecycle dispatch and overhead against the same workload unobserved.")]
-python-report-lifecycle-overhead:
-    cd {{python}} && uv run python tools/lifecycle_overhead.py
-
-[metadata("runtime:medium")]
 [doc("Complete Snapshot delivery Budget Contract portfolio and geometry read families on every supported CPython minor, as one Cost Report Envelope.")]
 python-report-snapshot-delivery:
     cd {{python}} && uv run python tools/snapshot_delivery_overhead.py
-
-# A `report` for the same reason as its neighbour above: a total in bytes is
-# machine- and interpreter-relative, so what it prints is evidence rather than a
-# verdict, and it belongs to no aggregate. It measures three arms — the fixture
-# that reproduced publication before the flip, the shipping publication path, and
-# ordinary validating construction — over every supported CPython minor, running
-# a child of its own for each, so it costs more than its neighbours and still
-# gates nothing: the two comparisons the measurement contract names are DISPLAYED
-# as an escalation block and reach no exit code, and the only thing it exits
-# non-zero on is a matrix cell it has no reading for. The aggregates divide the
-# first two arms; the third states what a published node costs against one a
-# caller built, and enters neither. What grades those comparisons is
-# `tests/unit/core/entity/test_instance_state_baseline.py`, which `python-test-dbfree` owns
-# and which feeds them doctored readings.
-[metadata("runtime:medium")]
-[doc("Retained published Entity state under each backing over the canonical mix, on every supported minor.")]
-python-report-instance-state:
-    cd {{python}} && uv run python tools/instance_state_overhead.py
 
 [metadata("runtime:medium")]
 [doc("Structural write evidence: keyed writes through driver serialization, the public Wire insert, and model preparation, on every supported CPython minor.")]

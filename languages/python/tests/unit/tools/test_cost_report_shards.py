@@ -161,8 +161,6 @@ def test_the_plan_splits_snapshot_by_workload_heaviest_first_and_keeps_the_other
                 {GEOMETRY_GROUP, SCALAR_GROUP, PLAN_GROUP, "stress-columns", "stress-document"}
             ),
         ),
-        ("lifecycle-overhead", "lifecycle-overhead", None),
-        ("instance-state", "instance-state", None),
         ("write-lowering", "write-lowering", None),
         ("feature-boundary", "feature-boundary", None),
     ]

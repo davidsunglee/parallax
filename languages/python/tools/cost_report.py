@@ -35,9 +35,8 @@ established as comparable: clean producing trees, equal workload, contract,
 lock, sampling, and host facts, equal control and instrument sources and
 interpreter identities as the ``conditions.json`` written beside each
 portfolio records them, and every cell present on both sides in the same
-window, unit, and sample count, with the cells a report owner declares
-head-only the one permitted difference. Every missing or incomparable cell is
-named rather than folded into a ratio.
+window, unit, and sample count. Every missing or incomparable cell is named
+rather than folded into a ratio.
 
 Collection records how long each member took beside what it measured: a
 ``durations.json`` sidecar of spans taken outside every measured window, folded
@@ -84,8 +83,6 @@ from typing import Final, cast
 from jsonschema import ValidationError
 
 import feature_boundary_overhead as feature_report
-import instance_state_overhead as instance_report
-import lifecycle_overhead as lifecycle_report
 import write_lowering_overhead as write_report
 from capture_journal import CaptureJournal, capture_identity, journal_root
 from durations import Span, Spans, render
@@ -152,16 +149,8 @@ path it writes may land here; a member script's own diagnostic is printed and
 writes nothing anywhere."""
 SNAPSHOT_SUBJECT: Final = "snapshot-delivery"
 WRITE_SUBJECT: Final = write_report.SUBJECT
-INSTANCE_STATE_SUBJECT: Final = instance_report.SUBJECT
 FEATURE_SUBJECT: Final = feature_report.SUBJECT
-LIFECYCLE_SUBJECT: Final = lifecycle_report.SUBJECT
-REQUIRABLE_MEMBERS: Final = (
-    SNAPSHOT_SUBJECT,
-    WRITE_SUBJECT,
-    INSTANCE_STATE_SUBJECT,
-    FEATURE_SUBJECT,
-    LIFECYCLE_SUBJECT,
-)
+REQUIRABLE_MEMBERS: Final = (SNAPSHOT_SUBJECT, WRITE_SUBJECT, FEATURE_SUBJECT)
 """The subjects ``--require-member`` accepts: each has a report owner that
 declares its exact matrix, which is what requiring a member checks it against."""
 TIMING_NOISE_ALLOWANCE: Final = 0.05
@@ -207,8 +196,6 @@ MEMBERS: Final = (
         SNAPSHOT_SUBJECT,
         required=True,
     ),
-    Member("python-report-lifecycle-overhead", "lifecycle_overhead.py", LIFECYCLE_SUBJECT),
-    Member("python-report-instance-state", "instance_state_overhead.py", "instance-state"),
     Member(
         "python-report-write-lowering",
         "write_lowering_overhead.py",
@@ -248,18 +235,6 @@ MEMBER_SOURCES: Final[Mapping[str, MemberSources]] = {
             "tests/unit/_workload_spelling_support.py",
         ),
     ),
-    LIFECYCLE_SUBJECT: MemberSources(
-        ("tools/lifecycle_overhead.py", "tools/production_origins.py"), ()
-    ),
-    INSTANCE_STATE_SUBJECT: MemberSources(
-        (
-            "tools/instance_state_overhead.py",
-            "tools/instance_state_reading.py",
-            "tools/production_origins.py",
-            "tests/unit/memory_instruments.py",
-        ),
-        ("tests/unit/_instance_state_support.py",),
-    ),
     WRITE_SUBJECT: MemberSources(
         (
             "tools/write_lowering_overhead.py",
@@ -281,30 +256,7 @@ MEMBER_SOURCES: Final[Mapping[str, MemberSources]] = {
     ),
 }
 """Every member's sources, by subject. Two captures are comparable over a
-member only when its controls agree exactly; its instruments must agree too
-unless the member declares head-only cells, since the instrument measuring a
-head-only cell has no before revision to agree with."""
-
-HEAD_ONLY: Final[Mapping[str, frozenset[str]]] = {
-    INSTANCE_STATE_SUBJECT: instance_report.HEAD_ONLY_CELLS,
-}
-"""The cells each report owner declares as measured on a comparison's head
-side alone; a subject absent here declares none."""
-
-HEAD_ONLY_SOURCE_TRANSITIONS: Final[Mapping[str, Mapping[str, tuple[str, str]]]] = {
-    INSTANCE_STATE_SUBJECT: {
-        "tools/instance_state_overhead.py": (
-            "0018771c970a1fc376be8034f31dbc442df8cda9a89c0f11d84dce786e7c44e1",
-            "f32bc540af6d8be02d46a2ebbbbdd47b9cf8347fd7a282b656fdedb02a81339b",
-        ),
-        "tools/instance_state_reading.py": (
-            "d69dae5771c70eefb13d4e4385b25254b004a090ea036afb747158778c805d1b",
-            "52423172aecbbef289fc090e5015f292b95709708c05df094f9902b9913a1855",
-        ),
-    }
-}
-"""Exact source revisions permitted to differ because they introduce the
-declared head-only cells. Every other instrument remains byte-comparable."""
+member only when its controls and instruments agree exactly."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -395,8 +347,6 @@ def validate_matrix(
         validate_write_lowering_matrix(document, minors)
     if subject == FEATURE_SUBJECT:
         feature_report.validate_matrix(document, minors)
-    if subject == LIFECYCLE_SUBJECT:
-        lifecycle_report.validate_matrix(document)
 
 
 def _readings(document: Document) -> Sequence[Document]:
@@ -554,69 +504,6 @@ def validate_write_lowering_matrix(
             )
         if _number(reading_document["value"]) != statistics.median(samples):
             raise ValueError(f"{_spelled(address)} value disagrees with its sample median")
-
-
-def validate_instance_state_matrix(
-    document: Document,
-    runtimes: Sequence[str] | None = None,
-    *,
-    include_head_only: bool = True,
-) -> None:
-    """Validate the exact instance-state matrix its report owner declares over
-    every supported runtime: each scenario's readings under every variant, each
-    runtime's aggregates and operation ratios, their units, and the advisory
-    comparisons recomputed from the readings they compare."""
-    minors = tuple(runtimes) if runtimes is not None else supported_minors()
-    readings = _indexed(_readings(document), label="instance-state reading")
-    expected = instance_report.expected_addresses(minors)
-    if not include_head_only:
-        expected = frozenset(
-            (workload, cell)
-            for workload, cell in expected
-            if cell not in instance_report.HEAD_ONLY_CELLS
-        )
-    _exact(
-        (("", workload, cell) for workload, cell in expected),
-        readings,
-        label="instance-state reading",
-    )
-    comparisons = _indexed(
-        cast("Sequence[Document]", document["comparisons"]), label="instance-state comparison"
-    )
-    _exact(
-        (("", workload, cell) for workload, cell in instance_report.expected_comparisons(minors)),
-        comparisons,
-        label="instance-state comparison",
-    )
-    for address, reading_document in readings.items():
-        _runtime, _workload, cell = address
-        expected_unit = instance_report.unit_of(cell)
-        if reading_document["unit"] != expected_unit:
-            raise ValueError(
-                f"{_spelled(address)} reading unit {reading_document['unit']!r}, "
-                f"expected {expected_unit!r}"
-            )
-        if "window" in reading_document:
-            raise ValueError(f"{_spelled(address)} names a window; the matrix reads none")
-        if _samples(reading_document):
-            raise ValueError(f"{_spelled(address)} carries samples; each reading is one value")
-        _number(reading_document["value"])
-    for address, comparison_document in comparisons.items():
-        _runtime, workload, cell = address
-        value = _number(readings[address]["value"])
-        aggregate = cell == instance_report.AGGREGATE_COMPARISON
-        fields = {
-            "operator": "at-least" if aggregate else "at-most",
-            "limit": instance_report.AGGREGATE_TARGET
-            if aggregate
-            else instance_report.REGRESSION_LIMIT,
-            "unit": "ratio",
-        }
-        limit = float(fields["limit"])
-        fields["outcome"] = (
-            "within" if (value >= limit if aggregate else value <= limit) else "outside"
-        )
-        _match_comparison(f"{workload}.{cell}", comparison_document, fields)
 
 
 class _ExpectedPostgres:
@@ -1227,11 +1114,7 @@ def is_diagnostic(document: Document) -> bool:
 
 _OPTIONAL_REQUIREMENTS: Final[
     tuple[tuple[str, Callable[[Document], None], Callable[[], str]], ...]
-] = (
-    (INSTANCE_STATE_SUBJECT, validate_instance_state_matrix, workload_digest),
-    (FEATURE_SUBJECT, feature_report.validate_matrix, feature_report.workload_digest),
-    (LIFECYCLE_SUBJECT, lifecycle_report.validate_matrix, workload_digest),
-)
+] = ((FEATURE_SUBJECT, feature_report.validate_matrix, feature_report.workload_digest),)
 """Each member verification holds only when required: its subject, its owner's
 exact matrix, and the workload digest it must be current against."""
 
@@ -1599,11 +1482,9 @@ def _load(path: Path) -> Document:
 
 @dataclass(frozen=True, slots=True)
 class Compatibility:
-    """Why two captures are not comparable over the required members, and what
-    was accepted about them where they are."""
+    """Why two captures are not comparable over the required members."""
 
     failures: tuple[str, ...]
-    notes: tuple[str, ...]
 
 
 PROVENANCE_CONDITIONS: Final = (
@@ -1633,20 +1514,16 @@ def compatibility(
 ) -> Compatibility:
     """Whether ``base`` and ``head`` are matched captures over ``subjects``:
     each member present once and valid on both sides, produced from clean
-    trees under equal provenance facts, through equal control sources and, unless
-    the member declares head-only cells, equal instruments, on interpreters of
-    one identity, with every cell on both sides in the same window, unit, and
-    sample count. A cell declared head-only is noted rather than refused."""
+    trees under equal provenance facts, through equal control sources and
+    instruments, on interpreters of one identity, with every cell on both sides
+    in the same window, unit, and sample count."""
     active = contract or BudgetContract.load()
     failures: list[str] = []
-    notes: list[str] = []
     for subject in subjects:
-        member_failures, member_notes = _member_compatibility(
+        failures += _member_compatibility(
             subject, base, head, base_conditions, head_conditions, active
         )
-        failures += member_failures
-        notes += member_notes
-    return Compatibility(tuple(failures), tuple(notes))
+    return Compatibility(tuple(failures))
 
 
 def _comparable_envelope(
@@ -1661,8 +1538,6 @@ def _comparable_envelope(
     try:
         validate(envelope)
         validate_matrix(envelope, subject, contract)
-        if subject == INSTANCE_STATE_SUBJECT:
-            validate_instance_state_matrix(envelope, include_head_only=side != BASE)
     except (KeyError, TypeError, ValueError, ValidationError) as error:
         return None, [f"{side}: the {subject} envelope is invalid: {error}"]
     failures: list[str] = []
@@ -1681,14 +1556,13 @@ def _member_compatibility(
     base_conditions: Conditions | None,
     head_conditions: Conditions | None,
     contract: BudgetContract,
-) -> tuple[list[str], list[str]]:
+) -> list[str]:
     failures: list[str] = []
-    notes: list[str] = []
     base_envelope, base_failures = _comparable_envelope(BASE, base, subject, contract)
     head_envelope, head_failures = _comparable_envelope(HEAD, head, subject, contract)
     failures += base_failures + head_failures
     if base_envelope is None or head_envelope is None:
-        return failures, notes
+        return failures
     base_provenance = _provenance(base_envelope) or {}
     head_provenance = _provenance(head_envelope) or {}
     for field in PROVENANCE_CONDITIONS:
@@ -1717,27 +1591,20 @@ def _member_compatibility(
     if all(conditions is not None for _side, conditions in recorded):
         (_base, base_recorded), (_head, head_recorded) = recorded
         assert base_recorded is not None and head_recorded is not None
-        failures += _source_differences(subject, base_recorded, head_recorded, notes)
+        failures += _source_differences(subject, base_recorded, head_recorded)
         failures += _runtime_differences(subject, runtimes, base_recorded, head_recorded)
-    failures += _pair_differences(subject, base_envelope, head_envelope, notes)
-    return failures, notes
+    failures += _pair_differences(subject, base_envelope, head_envelope)
+    return failures
 
 
-def _pair_differences(subject: str, base: Document, head: Document, notes: list[str]) -> list[str]:
+def _pair_differences(subject: str, base: Document, head: Document) -> list[str]:
     failures: list[str] = []
-    head_only = HEAD_ONLY.get(subject, frozenset())
     base_pairs = _pairs(base)
     head_pairs = _pairs(head)
     for address in sorted(base_pairs.keys() - head_pairs.keys()):
         failures.append(f"{subject} {_spelled_pair(address)} is missing on head")
     for address in sorted(head_pairs.keys() - base_pairs.keys()):
-        if address[3] in head_only:
-            notes.append(f"{subject} {_spelled_pair(address)} is head-only")
-        else:
-            failures.append(
-                f"{subject} {_spelled_pair(address)} is present on head alone and not "
-                "declared head-only"
-            )
+        failures.append(f"{subject} {_spelled_pair(address)} is present on head alone")
     for address in sorted(base_pairs.keys() & head_pairs.keys()):
         previous = base_pairs[address]
         current = head_pairs[address]
@@ -1756,26 +1623,14 @@ def _pair_differences(subject: str, base: Document, head: Document, notes: list[
     return failures
 
 
-def _source_differences(
-    subject: str, base: MemberConditions, head: MemberConditions, notes: list[str]
-) -> list[str]:
+def _source_differences(subject: str, base: MemberConditions, head: MemberConditions) -> list[str]:
     sources = MEMBER_SOURCES[subject]
     failures: list[str] = []
     for path in sources.controls:
         if base.sources.get(path) != head.sources.get(path):
             failures.append(f"the {subject} control source {path} differs between the captures")
-    permitted = HEAD_ONLY_SOURCE_TRANSITIONS.get(subject, {})
     for path in sources.instruments:
-        before = base.sources.get(path)
-        after = head.sources.get(path)
-        if before == after:
-            continue
-        if permitted.get(path) == (before, after):
-            notes.append(
-                f"the {subject} instrument {path} differs between the captures; permitted "
-                "because this exact source transition introduces its declared head-only cells"
-            )
-        else:
+        if base.sources.get(path) != head.sources.get(path):
             failures.append(f"the {subject} instrument {path} differs between the captures")
     return failures
 
@@ -1807,12 +1662,11 @@ def _runtime_differences(
     return failures
 
 
-def compatibility_preface(subjects: Sequence[str], checked: Compatibility) -> list[str]:
+def compatibility_preface(subjects: Sequence[str]) -> list[str]:
     """What a comparison that required compatibility states above its table."""
     return [
         f"Compatibility established over {', '.join(subjects)}: clean producing trees, equal "
-        "provenance, control sources, and interpreter identities, and every cell paired.",
-        *(f"- {note}" for note in checked.notes),
+        "provenance, control sources, and interpreter identities, and every cell paired."
     ]
 
 
@@ -2215,7 +2069,7 @@ def _nothing_beyond_inputs(_checkout: Path, _runner: ProgramRunner) -> None:
 DIGEST_PROOFS: Final[tuple[DigestProof, ...]] = (
     DigestProof(
         "Snapshot",
-        frozenset({SNAPSHOT_SUBJECT, LIFECYCLE_SUBJECT, INSTANCE_STATE_SUBJECT}),
+        frozenset({SNAPSHOT_SUBJECT}),
         lambda: workload_digest(),
         _workload_digest_program("parallax.conformance.workloads", "workload_digest"),
         _admit_snapshot,
@@ -4879,7 +4733,7 @@ def _run_compare(parser: argparse.ArgumentParser, args: argparse.Namespace) -> i
         for failure in checked.failures:
             print(failure, file=sys.stderr)
         return 1
-    print(compare(base, head, [*compatibility_preface(subjects, checked), *amendments]), end="")
+    print(compare(base, head, [*compatibility_preface(subjects), *amendments]), end="")
     return 0
 
 

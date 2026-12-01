@@ -54,7 +54,7 @@ type Document = dict[str, Any]
 
 SNAPSHOT = SHARDS[0]
 WRITE = next(shard for shard in SHARDS if shard.subject == "write-lowering")
-LIFECYCLE = next(shard for shard in SHARDS if shard.subject == "lifecycle-overhead")
+FEATURE = next(shard for shard in SHARDS if shard.subject == "feature-boundary")
 
 
 @pytest.fixture(scope="module")
@@ -265,9 +265,9 @@ def test_duplicate_unexpected_and_malformed_inputs_are_failures_that_lose_nothin
 ) -> None:
     request = _pr_request(head_commit)
     root = tmp_path / "inputs"
-    write_capture(root, "first", LIFECYCLE, HEAD, request, envelopes[LIFECYCLE.subject])
-    write_capture(root, "second", LIFECYCLE, HEAD, request, envelopes[LIFECYCLE.subject])
-    write_capture(root, "first", LIFECYCLE, BASE, request, envelopes[LIFECYCLE.subject])
+    write_capture(root, "first", FEATURE, HEAD, request, envelopes[FEATURE.subject])
+    write_capture(root, "second", FEATURE, HEAD, request, envelopes[FEATURE.subject])
+    write_capture(root, "first", FEATURE, BASE, request, envelopes[FEATURE.subject])
     rogue = Shard("rogue", MEMBERS[2])
     write_capture(root, "first", rogue, HEAD, request, envelopes[rogue.subject])
     broken = write_capture(root, "first", WRITE, HEAD, request, envelopes[WRITE.subject])
@@ -284,26 +284,26 @@ def test_duplicate_unexpected_and_malformed_inputs_are_failures_that_lose_nothin
     assembly = assemble(captures, SHARDS, request)
     assert sorted((f.code, f.shard, f.side, f.source) for f in assembly.failures) == sorted(
         [
-            ("duplicate-capture", LIFECYCLE.id, HEAD, f"first/head/{LIFECYCLE.id}"),
-            ("duplicate-capture", LIFECYCLE.id, HEAD, f"second/head/{LIFECYCLE.id}"),
+            ("duplicate-capture", FEATURE.id, HEAD, f"first/head/{FEATURE.id}"),
+            ("duplicate-capture", FEATURE.id, HEAD, f"second/head/{FEATURE.id}"),
             ("unexpected-shard", "rogue", HEAD, "first/head/rogue"),
             ("input-malformed", None, None, f"first/head/{WRITE.id}"),
             ("request-mismatch", SNAPSHOT.id, HEAD, f"first/head/{SNAPSHOT.id}"),
         ]
     )
-    lifecycle = _entry(assembly, LIFECYCLE)
-    assert _codes(lifecycle) == [("head-duplicate", HEAD)]
-    assert lifecycle.head is None and lifecycle.base is not None
-    assert lifecycle.pairing == "unavailable"
-    assert sorted(lifecycle.sources) == sorted(
-        [f"first/base/{LIFECYCLE.id}", f"first/head/{LIFECYCLE.id}", f"second/head/{LIFECYCLE.id}"]
+    feature = _entry(assembly, FEATURE)
+    assert _codes(feature) == [("head-duplicate", HEAD)]
+    assert feature.head is None and feature.base is not None
+    assert feature.pairing == "unavailable"
+    assert sorted(feature.sources) == sorted(
+        [f"first/base/{FEATURE.id}", f"first/head/{FEATURE.id}", f"second/head/{FEATURE.id}"]
     )
     assert _codes(_entry(assembly, WRITE)) == [("head-missing", HEAD), ("base-missing", BASE)]
     assert _codes(_entry(assembly, SNAPSHOT)) == [("head-missing", HEAD), ("base-missing", BASE)]
     out = tmp_path / "assembled"
     write_assembly(assembly, root, captures, out)
     assert (out / "raw" / "first" / "head" / "rogue" / CAPTURE_FILE).exists()
-    assert (out / "raw" / "second" / "head" / LIFECYCLE.id / CAPTURE_FILE).exists()
+    assert (out / "raw" / "second" / "head" / FEATURE.id / CAPTURE_FILE).exists()
     assert (out / "raw" / "first" / "head" / WRITE.id / CAPTURE_FILE).read_text("utf-8") == "{"
     assert (out / "raw" / stranger.relative_to(root) / CAPTURE_FILE).exists()
     assert "## Collection failures" in assembly.summary()
@@ -314,18 +314,18 @@ def test_a_corrupt_durations_sidecar_leaves_the_evidence_compared_and_the_timing
 ) -> None:
     request = _pr_request(head_commit)
     root = tmp_path / "inputs"
-    head = write_capture(root, "a", LIFECYCLE, HEAD, request, envelopes[LIFECYCLE.subject])
-    base = write_capture(root, "a", LIFECYCLE, BASE, request, envelopes[LIFECYCLE.subject])
+    head = write_capture(root, "a", FEATURE, HEAD, request, envelopes[FEATURE.subject])
+    base = write_capture(root, "a", FEATURE, BASE, request, envelopes[FEATURE.subject])
     (head / DURATIONS_FILE).write_text("[]", encoding="utf-8")
     (base / DURATIONS_FILE).unlink()
     assembly = assemble(discover(root), SHARDS, request)
-    entry = _entry(assembly, LIFECYCLE)
+    entry = _entry(assembly, FEATURE)
     assert entry.reasons == () and entry.pairing == "same-runner"
     assert _rows(entry, "| within noise |")
     assert [(item.name, item.reason) for item in assembly.durations.unavailable] == [
-        (f"{LIFECYCLE.id}/base", "no durations sidecar arrived"),
+        (f"{FEATURE.id}/base", "no durations sidecar arrived"),
         (
-            f"{LIFECYCLE.id}/head",
+            f"{FEATURE.id}/head",
             f"the durations sidecar does not decode: {head / DURATIONS_FILE} does not hold a "
             "durations document",
         ),
@@ -347,10 +347,8 @@ def test_invalid_provenance_a_diagnostic_and_a_missing_envelope_are_collection_f
     dirty["authority"] = "non-authoritative"
     write_capture(root, "a", WRITE, HEAD, request, dirty)
     write_capture(root, "a", WRITE, BASE, request, envelopes[WRITE.subject])
-    write_capture(
-        root, "a", LIFECYCLE, HEAD, request, envelopes[LIFECYCLE.subject], commit="e" * 40
-    )
-    write_capture(root, "a", LIFECYCLE, BASE, request, envelopes[LIFECYCLE.subject])
+    write_capture(root, "a", FEATURE, HEAD, request, envelopes[FEATURE.subject], commit="e" * 40)
+    write_capture(root, "a", FEATURE, BASE, request, envelopes[FEATURE.subject])
     diagnostic: Document = {"diagnostic": True, "subject": SNAPSHOT.subject, "readings": []}
     write_capture(root, "a", SNAPSHOT, HEAD, request, diagnostic)
     write_capture(root, "a", SNAPSHOT, BASE, request, None)
@@ -359,18 +357,18 @@ def test_invalid_provenance_a_diagnostic_and_a_missing_envelope_are_collection_f
     assert _codes(write) == [("provenance-dirty", HEAD)]
     assert write.head is None and write.base is not None and write.pairing == "unavailable"
     assert write.comparison == ("No head envelope is available; nothing was compared.",)
-    lifecycle = _entry(assembly, LIFECYCLE)
-    assert _codes(lifecycle) == [("commit-mismatch", HEAD), ("provenance-commit-mismatch", HEAD)]
-    assert f"measured {'e' * 40}, expected {head_commit}" in lifecycle.reasons[0].message
-    assert f"produced at {head_commit}, the capture says {'e' * 40}" in lifecycle.reasons[1].message
+    feature = _entry(assembly, FEATURE)
+    assert _codes(feature) == [("commit-mismatch", HEAD), ("provenance-commit-mismatch", HEAD)]
+    assert f"measured {'e' * 40}, expected {head_commit}" in feature.reasons[0].message
+    assert f"produced at {head_commit}, the capture says {'e' * 40}" in feature.reasons[1].message
     snapshot = _entry(assembly, SNAPSHOT)
     assert _codes(snapshot) == [("diagnostic", HEAD), ("envelope-missing", BASE)]
     assert "exit 1: gone" in snapshot.reasons[1].message
     assert sorted((f.code, f.shard, f.side) for f in assembly.failures) == sorted(
         [
             ("provenance-dirty", WRITE.id, HEAD),
-            ("commit-mismatch", LIFECYCLE.id, HEAD),
-            ("provenance-commit-mismatch", LIFECYCLE.id, HEAD),
+            ("commit-mismatch", FEATURE.id, HEAD),
+            ("provenance-commit-mismatch", FEATURE.id, HEAD),
             ("diagnostic", SNAPSHOT.id, HEAD),
             ("envelope-missing", SNAPSHOT.id, BASE),
         ]
@@ -511,10 +509,10 @@ def test_a_changed_workload_or_protocol_makes_the_whole_shard_incomparable(
 ) -> None:
     request = _pr_request(head_commit)
     root = tmp_path / "inputs"
-    other_workloads = deepcopy(envelopes[LIFECYCLE.subject])
+    other_workloads = deepcopy(envelopes[FEATURE.subject])
     other_workloads["provenance"]["workloadDigest"] = "0" * 64
-    write_capture(root, "a", LIFECYCLE, BASE, request, other_workloads)
-    write_capture(root, "a", LIFECYCLE, HEAD, request, envelopes[LIFECYCLE.subject])
+    write_capture(root, "a", FEATURE, BASE, request, other_workloads)
+    write_capture(root, "a", FEATURE, HEAD, request, envelopes[FEATURE.subject])
     other_protocol = deepcopy(envelopes[WRITE.subject])
     other_protocol["provenance"]["sampling"] = {
         **other_protocol["provenance"]["sampling"],
@@ -523,10 +521,10 @@ def test_a_changed_workload_or_protocol_makes_the_whole_shard_incomparable(
     write_capture(root, "a", WRITE, BASE, request, other_protocol)
     write_capture(root, "a", WRITE, HEAD, request, envelopes[WRITE.subject])
     assembly = assemble(discover(root), SHARDS, request)
-    lifecycle = _entry(assembly, LIFECYCLE)
-    assert _codes(lifecycle) == [("workload-digest-mismatch", BASE)]
-    assert len(_rows(lifecycle, "unavailable: incompatible (workload-digest-mismatch")) == len(
-        envelopes[LIFECYCLE.subject]["readings"]
+    feature = _entry(assembly, FEATURE)
+    assert _codes(feature) == [("workload-digest-mismatch", BASE)]
+    assert len(_rows(feature, "unavailable: incompatible (workload-digest-mismatch")) == len(
+        envelopes[FEATURE.subject]["readings"]
     )
     write = _entry(assembly, WRITE)
     assert _codes(write) == [("sampling-mismatch", BASE)]
@@ -539,19 +537,15 @@ def test_a_base_from_another_invocation_is_never_paired_with_the_head(
 ) -> None:
     request = _pr_request(head_commit)
     root = tmp_path / "inputs"
-    write_capture(
-        root, "a", LIFECYCLE, HEAD, request, envelopes[LIFECYCLE.subject], pair="attempt-2"
-    )
-    write_capture(
-        root, "a", LIFECYCLE, BASE, request, envelopes[LIFECYCLE.subject], pair="attempt-1"
-    )
+    write_capture(root, "a", FEATURE, HEAD, request, envelopes[FEATURE.subject], pair="attempt-2")
+    write_capture(root, "a", FEATURE, BASE, request, envelopes[FEATURE.subject], pair="attempt-1")
     assembly = assemble(discover(root), SHARDS, request)
-    entry = _entry(assembly, LIFECYCLE)
+    entry = _entry(assembly, FEATURE)
     assert _codes(entry) == [("pair-mismatch", BASE)]
     assert entry.pairing == "unavailable"
     assert entry.base is not None and entry.head is not None
     assert len(_rows(entry, "unavailable: base unavailable (pair-mismatch")) == len(
-        envelopes[LIFECYCLE.subject]["readings"]
+        envelopes[FEATURE.subject]["readings"]
     )
     assert assembly.failures == ()
 
@@ -576,7 +570,7 @@ def test_every_head_cell_is_named_when_the_base_is_unavailable_by_marker(
         ),
         encoding="utf-8",
     )
-    write_capture(root, "a", LIFECYCLE, HEAD, request, envelopes[LIFECYCLE.subject])
+    write_capture(root, "a", FEATURE, HEAD, request, envelopes[FEATURE.subject])
     assembly = assemble(discover(root), SHARDS, request)
     write = _entry(assembly, WRITE)
     assert _codes(write) == [("missing-base-support", BASE)]
@@ -586,10 +580,10 @@ def test_every_head_cell_is_named_when_the_base_is_unavailable_by_marker(
     )
     assert len(rows) == len(envelopes[WRITE.subject]["readings"])
     assert write.sources == (f"a/base/{WRITE.id}", f"a/head/{WRITE.id}")
-    lifecycle = _entry(assembly, LIFECYCLE)
-    assert _codes(lifecycle) == [("base-missing", BASE)]
-    assert len(_rows(lifecycle, "unavailable: base unavailable (base-missing")) == len(
-        envelopes[LIFECYCLE.subject]["readings"]
+    feature = _entry(assembly, FEATURE)
+    assert _codes(feature) == [("base-missing", BASE)]
+    assert len(_rows(feature, "unavailable: base unavailable (base-missing")) == len(
+        envelopes[FEATURE.subject]["readings"]
     )
     assert assembly.failures == ()
     stale = {**json.loads(marker.read_text(encoding="utf-8")), "baseCommit": "b" * 40}
@@ -738,11 +732,11 @@ def test_missing_or_unsupported_history_is_unavailable_and_never_a_failure(
     document["shards"] = [
         {**entry, "head": {"portfolio": {}, "capture": {}}} if entry["id"] == WRITE.id else entry
         for entry in document["shards"]
-        if entry["id"] != LIFECYCLE.id
+        if entry["id"] != FEATURE.id
     ]
     (previous / "portfolio.json").write_text(json.dumps(document), encoding="utf-8")
     renamed = assemble(captures, SHARDS, request, History.load(previous))
-    assert _codes(_entry(renamed, LIFECYCLE)) == [("history-missing-shard", BASE)]
+    assert _codes(_entry(renamed, FEATURE)) == [("history-missing-shard", BASE)]
     assert _codes(_entry(renamed, WRITE)) == [("history-invalid", BASE)]
     assert _codes(_entry(renamed, SNAPSHOT)) == []
     assert _entry(renamed, SNAPSHOT).pairing == "cross-runner"
@@ -751,7 +745,7 @@ def test_missing_or_unsupported_history_is_unavailable_and_never_a_failure(
     document["shards"] = [
         *document["shards"],
         snapshot_entry,
-        {"id": LIFECYCLE.id, "head": 5},
+        {"id": FEATURE.id, "head": 5},
     ]
     (previous / "portfolio.json").write_text(json.dumps(document), encoding="utf-8")
     ambiguous = assemble(captures, SHARDS, request, History.load(previous))
@@ -760,8 +754,8 @@ def test_missing_or_unsupported_history_is_unavailable_and_never_a_failure(
         f"the previous assembly holds 2 entries for {SNAPSHOT.id!r}"
     )
     assert _entry(ambiguous, SNAPSHOT).pairing == "unavailable"
-    assert _codes(_entry(ambiguous, LIFECYCLE)) == [("history-invalid", BASE)]
-    assert "previous head is not an object" in _entry(ambiguous, LIFECYCLE).reasons[0].message
+    assert _codes(_entry(ambiguous, FEATURE)) == [("history-invalid", BASE)]
+    assert "previous head is not an object" in _entry(ambiguous, FEATURE).reasons[0].message
     assert ambiguous.failures == ()
 
 
@@ -785,13 +779,13 @@ def test_history_is_refused_for_a_pull_request_and_a_stray_base_is_a_failure(
     nightly = _nightly_request(head_commit, request_id="night-3")
     captures = _nightly(root, nightly, sliced)
     write_capture(
-        root, "stray", LIFECYCLE, BASE, nightly, envelopes[LIFECYCLE.subject], commit=head_commit
+        root, "stray", FEATURE, BASE, nightly, envelopes[FEATURE.subject], commit=head_commit
     )
     assembly = assemble(discover(root), SHARDS, nightly)
     assert [(f.code, f.shard, f.source) for f in assembly.failures] == [
-        ("unexpected-base", LIFECYCLE.id, f"stray/base/{LIFECYCLE.id}")
+        ("unexpected-base", FEATURE.id, f"stray/base/{FEATURE.id}")
     ]
-    assert _codes(_entry(assembly, LIFECYCLE)) == [("base-not-requested", BASE)]
+    assert _codes(_entry(assembly, FEATURE)) == [("base-not-requested", BASE)]
     del captures
     missing = tmp_path / "no-request"
     missing.mkdir()

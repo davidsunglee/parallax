@@ -545,32 +545,6 @@ it is the prerequisite for such a case, and the refusal's own tests
 `tests/unit/conformance/_mechanism/test_given_state.py::test_given_corrupt_refuses_a_temporal_entity_before_reading_anything`)
 are what have to change first, since they pin the restriction this entry lifts.
 
-### D-94 — The execution lifecycle overhead baseline lacks stable quiet-machine timings
-
-*Low — current observations do not establish repeatable timing on a quiet
-machine.* Relates to
-[`cost evidence`](../evidence/cost/README.md),
-`docs/adr/0060-execution-observability-is-transient-and-provider-driven.md`,
-`just python-report-lifecycle-overhead`. Owner: this target.
-
-**What.** The original 20-event table was withdrawn when connection bracketing
-raised the workload to 28 events. The current portfolio's lifecycle member
-records that 28-event workload, but its host was active and quiet-machine timing
-stability has not been established. Retaining those observations does not
-settle ADR 0060's reproducible timing baseline.
-
-**Why it is deferred rather than fixed.** Three consecutive runs on the machine
-available disagreed by 40% at p50 on the unobserved variant, against a method whose
-own rule is a few percent between runs of the same code. A table recorded there
-would publish that machine rather than this change, and republishing a number
-under conditions the method rejects is worse than publishing none. Nothing was
-waived: the recipe is a `report`, gates nothing, and belongs to no aggregate.
-
-**When.** Run `just python-report-lifecycle-overhead` on a quiet machine and
-confirm that repeated p50 readings of the same code agree within the method's
-few-percent tolerance. Retain the conditions and five configurations under the
-measurement retention rule, with an explicit conclusion that closes this gap.
-
 ### D-95 — `m-edit` and `m-navigate` are implemented on the Typed surface alone, so a class-free consumer derives an edited copy of its own
 
 *Medium — a normative module reaches one of two declared peer interfaces, and the
@@ -628,6 +602,7 @@ an unrelated obligation.
 
 ## Forwarding pointers
 
+- **D-94** → retired with the lifecycle-overhead cost member by [COR-314](https://linear.app/flimflam/issue/COR-314). Its timing-only report and recipe are deleted, so no instrument remains to take the quiet-machine baseline the entry asked for.
 - **D-78** → closed by COR-177. Native key reservations run through public inserts in the ordinary Execution Lifecycle, the framework-marker write lane and its `{increment}` / `{computed}` markers are retired, and no public verb reads a one-key document at a scalar member as anything but a type mismatch.
 - **D-72** → closed by [COR-223](https://linear.app/flimflam/issue/COR-223/make-predicate-writes-readless-only-and-add-replace-where). A predicate write is one readless statement and preparation refuses every target that would need its rows read (`core/spec/m-batch-write.md`), so no write stages a read that could meet an issue-bearing row.
 - **D-97** → fixed. `parallax.core.internal.base.nearest_binary32_of_spelling` rounds a decimal to binary32 once by parsing to binary64 and narrowing, reading the exact decimal only when the parse is exactly a binary32 midpoint — the only place the two roundings can differ — so `_shortest_float`'s candidates and Float32 membership no longer build an exact ratio.
@@ -692,3 +667,4 @@ carry at all — needs the entry it stood for:
 - `.humanlayer/tasks/cor-142-measure-and-remove-per-row-document-shape-derivation-in-the-flpf4g/review-loop/phase-2/round-01/remediation.md` — D-98.
 - `.humanlayer/tasks/cor-188-float32-hot-paths/deferred-ledger.md` — D-97.
 - `.humanlayer/tasks/cor-177-implement-pooled-primary-keys-blzykt/deferred-ledger.md` — D-78.
+- `.humanlayer/tasks/cor-314-delete-retired-cost-evidence/deferred-ledger.md` — D-94.
