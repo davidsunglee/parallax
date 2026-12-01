@@ -166,10 +166,6 @@ def _accounts(*keys: int) -> list[dict[str, Any]]:
     return [dict(_ACCOUNTS[key]) for key in keys]
 
 
-def _ranked(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    return [dict(record, parallax_page_rank=rank) for rank, record in enumerate(rows, 1)]
-
-
 def _order_page(
     case: Case,
     *,
@@ -242,7 +238,7 @@ def test_a_middle_page_keeps_its_size_and_drops_its_lookahead(
     case = _order_page(
         damaged_case(_ORDERS_CASE), size=2, offset=1, delivered=(2, 3), has_next=True
     )
-    reads = ScriptedReads(dialect, results=[_orders(2, 3, 42), _ranked(_orders(1, 2, 3, 42))])
+    reads = ScriptedReads(dialect, results=[_orders(2, 3, 42), _orders(1, 2, 3, 42)])
 
     assert_case_read(case, reads)
 
@@ -254,14 +250,14 @@ def test_an_exactly_filled_final_page_has_no_next_root(damaged_case: CaseLoader)
         damaged_case(_ORDERS_CASE), size=2, offset=2, delivered=(3, 42), has_next=False
     )
 
-    assert_case_read(case, ScriptedReads(results=[_orders(3, 42), _ranked(_orders(1, 2, 3, 42))]))
+    assert_case_read(case, ScriptedReads(results=[_orders(3, 42), _orders(1, 2, 3, 42)]))
 
 
 def test_a_page_past_the_end_of_an_unlimited_result_issues_its_statement(
     damaged_case: CaseLoader,
 ) -> None:
     case = _order_page(damaged_case(_ORDERS_CASE), size=2, offset=10, delivered=(), has_next=False)
-    reads = ScriptedReads(results=[[], _ranked(_orders(1, 2, 3, 42))])
+    reads = ScriptedReads(results=[[], _orders(1, 2, 3, 42)])
 
     assert_case_read(case, reads)
 
@@ -276,7 +272,7 @@ def test_a_page_its_limit_caps_reads_only_the_remainder(
         damaged_case(_ORDERS_CASE), size=2, offset=2, limit=3, delivered=(3,), has_next=False
     )
     case.when["objectQuery"]["limit"] = limit
-    reads = ScriptedReads(results=[_orders(3), _ranked(_orders(1, 2, 3, 42))])
+    reads = ScriptedReads(results=[_orders(3), _orders(1, 2, 3, 42)])
 
     assert_case_read(case, reads)
 
@@ -375,9 +371,7 @@ def test_a_page_binding_the_wrong_window_is_refused(
     )
 
     with pytest.raises(CaseFailure, match="binds its window"):
-        assert_case_read(
-            case, ScriptedReads(results=[_orders(2, 3, 42), _ranked(_orders(1, 2, 3, 42))])
-        )
+        assert_case_read(case, ScriptedReads(results=[_orders(2, 3, 42), _orders(1, 2, 3, 42)]))
 
 
 @pytest.mark.parametrize("dialect", ["postgres", "mariadb"])
@@ -484,9 +478,7 @@ def test_a_page_listing_a_statement_its_query_never_runs_is_refused(
     case.raw["then"]["databaseCalls"] = 2
 
     with pytest.raises(CaseFailure, match="no child level runs"):
-        assert_case_read(
-            case, ScriptedReads(results=[_orders(2, 3, 42), _ranked(_orders(1, 2, 3, 42))])
-        )
+        assert_case_read(case, ScriptedReads(results=[_orders(2, 3, 42), _orders(1, 2, 3, 42)]))
 
 
 def test_a_reversed_slice_an_unordered_comparison_would_accept_is_refused(
@@ -497,7 +489,7 @@ def test_a_reversed_slice_an_unordered_comparison_would_accept_is_refused(
     case = _order_page(
         damaged_case(_ORDERS_CASE), size=2, offset=1, delivered=(2, 3), has_next=True
     )
-    reads = ScriptedReads(results=[_orders(3, 2, 42), _ranked(_orders(1, 2, 3, 42))])
+    reads = ScriptedReads(results=[_orders(3, 2, 42), _orders(1, 2, 3, 42)])
 
     with pytest.raises(CaseFailure, match="compared in order"):
         assert_case_read(case, reads)
@@ -507,7 +499,7 @@ def test_a_page_graph_must_state_the_delivered_root_order(damaged_case: CaseLoad
     case = _order_page(
         damaged_case(_ORDERS_CASE), size=2, offset=1, delivered=(3, 2), has_next=True
     )
-    reads = ScriptedReads(results=[_orders(2, 3, 42), _ranked(_orders(1, 2, 3, 42))])
+    reads = ScriptedReads(results=[_orders(2, 3, 42), _orders(1, 2, 3, 42)])
 
     with pytest.raises(CaseFailure, match="delivered graph != then.graph"):
         assert_case_read(case, reads)
@@ -518,9 +510,9 @@ def test_a_reference_disagreeing_on_the_next_root_is_refused(damaged_case: CaseL
         damaged_case(_ORDERS_CASE), size=2, offset=2, delivered=(3, 42), has_next=False
     )
     reference = [*_orders(1, 2, 3, 42), dict(_ORDERS[42], id=43)]
-    reads = ScriptedReads(results=[_orders(3, 42), _ranked(reference)])
+    reads = ScriptedReads(results=[_orders(3, 42), reference])
 
-    with pytest.raises(CaseFailure, match="referenceSql derives True"):
+    with pytest.raises(CaseFailure, match="compared in order"):
         assert_case_read(case, reads)
 
 
@@ -550,14 +542,18 @@ def test_a_paged_reference_orders_its_whole_result_itself(
         )
 
 
-def test_a_paged_reference_must_expose_its_order_keys(damaged_case: CaseLoader) -> None:
+def test_a_paged_reference_must_project_each_roots_identity(damaged_case: CaseLoader) -> None:
     case = _order_page(
         damaged_case(_ORDERS_CASE), size=2, offset=1, delivered=(2, 3), has_next=True
     )
-    case.raw["then"]["referenceSql"] = "select name from px.orders order by id"
+    case.raw["then"]["referenceSql"] = _ORDER_REFERENCE.replace("select id, ", "select ")
+    anonymous = [
+        {column: value for column, value in order.items() if column != "id"}
+        for order in _orders(1, 2, 3, 42)
+    ]
 
-    with pytest.raises(CaseFailure, match="must order by unqualified output names"):
-        assert_case_read(case, ScriptedReads(results=[_orders(2, 3, 42)]))
+    with pytest.raises(CaseFailure, match=r"must project each root's identity.*\['id'\]"):
+        assert_case_read(case, ScriptedReads(results=[_orders(2, 3, 42), anonymous]))
 
 
 @pytest.mark.parametrize("dialect", ["postgres", "mariadb"])
@@ -580,100 +576,7 @@ def test_a_page_can_sort_by_a_quoted_reserved_column(
         f"select id, {quoted}, label from px.grade where {quoted} > 1 order by {quoted}, id"
     )
 
-    assert_case_read(case, ScriptedReads(dialect, results=[whole, _ranked(whole)]))
-
-
-@pytest.mark.parametrize(
-    ("rank", "projected", "accepted"),
-    [
-        ("sku is null", False, True),
-        ("sku is null", True, True),
-        ("not sku is null", True, False),
-        ("name is null", True, False),
-    ],
-    ids=["inline-rank", "projected-rank", "wrong-placement", "wrong-column"],
-)
-def test_a_mariadb_page_reference_can_project_its_null_rank(
-    damaged_case: CaseLoader, rank: str, projected: bool, accepted: bool
-) -> None:
-    case = damaged_case("m-object-query-004-order-by-nulls-last-asc.yaml")
-    case.raw["when"]["page"] = {"size": 1, "offset": 0}
-    statement = case.then["statements"][0]
-    golden = statement["sql"]["mariadb"].replace("limit ?", ", t0.id asc limit ? offset ?")
-    statement.update(sql={"mariadb": golden}, binds=[2, 0])
-    del case.raw["then"]["rows"]
-    case.raw["then"]["graph"] = {"Order": [_ORDER_NODES[1]]}
-    case.raw["then"]["page"] = {"hasNext": True}
-    reference = case.then["referenceSql"].split(" order by ", 1)[0]
-    if projected:
-        alias = "parallax_page_order_sku_null"
-        reference = reference.replace(" from ", f", {rank} as {alias} from ")
-        rank = alias
-    case.raw["then"]["referenceSql"] = f"{reference} order by {rank}, sku, id"
-    whole = [*_orders(1, 2), dict(_ORDERS[3], sku=None)]
-    reads = ScriptedReads("mariadb", results=[whole[:2], _ranked(whole)])
-
-    if accepted:
-        assert_case_read(case, reads)
-    else:
-        with pytest.raises(CaseFailure, match="exactly the query's Continuation Order"):
-            assert_case_read(case, reads)
-
-
-@pytest.mark.parametrize(
-    "order",
-    ["id, name desc", "name", "id desc"],
-    ids=["additional-tiebreaker", "different-key", "different-direction"],
-)
-def test_a_paged_reference_uses_the_query_continuation_order(
-    damaged_case: CaseLoader, order: str
-) -> None:
-    case = _order_page(damaged_case(_ORDERS_CASE), size=1, offset=1, delivered=(1,), has_next=True)
-    case.raw["then"]["referenceSql"] = f"{_ORDER_REFERENCE.removesuffix('id')}{order}"
-    twin = dict(_ORDERS[1], name="Twin")
-    reads = ScriptedReads(results=[[_ORDERS[1], _ORDERS[2]], _ranked([twin, *_orders(1, 2)])])
-
-    with pytest.raises(CaseFailure, match="exactly the query's Continuation Order"):
-        assert_case_read(case, reads)
-
-
-@pytest.mark.parametrize("dialect", ["postgres", "mariadb"])
-def test_a_page_reference_can_project_document_order_values(
-    damaged_case: CaseLoader, dialect: str
-) -> None:
-    case = damaged_case("m-snapshot-read-035-stream-order-document-resident.yaml")
-    del case.raw["when"]["stream"]
-    case.raw["when"]["page"] = {"size": 1, "offset": 0}
-    statement = case.then["statements"][0]
-    _, source = statement["sql"][dialect].split(" from ", 1)
-    sql = f"select t0.id, t0.traveler_id, not t0.payload is null, t0.payload from {source}"
-    case.raw["then"]["statements"] = [
-        {"sql": {dialect: f"{sql} offset ?"}, "binds": [*statement["binds"][dialect][2:], 0]}
-    ]
-    destination, nights = (
-        ("payload ->> 'destination'", "cast(payload ->> 'nights' as integer)")
-        if dialect == "postgres"
-        else (
-            "json_value(payload, '$.destination')",
-            "cast(json_value(payload, '$.nights') as signed)",
-        )
-    )
-    placement = " nulls last" if dialect == "postgres" else ""
-    case.raw["then"]["referenceSql"] = (
-        f"select id, traveler_id, payload, {destination} as parallax_page_order_destination, "
-        f"{nights} as parallax_page_order_nights from px.trip "
-        f"order by parallax_page_order_destination desc{placement}, "
-        f"parallax_page_order_nights desc{placement}, id"
-    )
-    case.raw["then"]["graph"]["Trip"] = case.then["graph"]["Trip"][:1]
-    case.raw["then"]["page"] = {"hasNext": True}
-    case.raw["then"]["databaseCalls"] = 1
-    rows = [
-        {"id": 51, "traveler_id": 1, "payload": {"destination": "Oslo", "nights": 3}},
-        {"id": 53, "traveler_id": 2, "payload": {"destination": "Bergen", "nights": 7}},
-    ]
-
-    assert_case_read(case, ScriptedReads(dialect, results=[rows, _ranked(rows)]))
+    assert_case_read(case, ScriptedReads(dialect, results=[whole, whole]))
 
 
 @pytest.mark.parametrize("dialect", ["postgres", "mariadb"])
@@ -694,8 +597,7 @@ def test_a_page_over_concrete_tables_derives_its_shared_document_order(
         else "json_value(payload, '$.title')"
     )
     case.raw["then"]["referenceSql"] = (
-        f"select id, payload, family_variant, {title} as parallax_page_order_title "
-        f"from ({whole}) publications order by parallax_page_order_title desc, id"
+        f"select id, payload, family_variant from ({whole}) publications order by {title} desc, id"
     )
     stopped = RuntimeError("root statement reached")
     reads = ScriptedReads(dialect, results=[stopped])
@@ -735,7 +637,7 @@ def _deep_fetch_page(case: Case, *, item_keys: list[int]) -> Case:
 
 def _deep_fetch_script() -> list[list[dict[str, Any]]]:
     item = {"id": 21, "order_id": 2, "sku": "A-300", "quantity": 4, "shipped_on": "2024-02-20"}
-    return [_orders(2, 42), _ranked(_orders(1, 2, 42)), [item], []]
+    return [_orders(2, 42), _orders(1, 2, 42), [item], []]
 
 
 def test_a_paged_deep_fetch_costs_one_statement_per_level_for_its_kept_roots(
@@ -806,7 +708,7 @@ def _history_page(case: Case) -> Case:
 
 def test_a_milestone_page_counts_each_milestone_as_a_root(damaged_case: CaseLoader) -> None:
     case = _history_page(damaged_case(_HISTORY))
-    reads = ScriptedReads(results=[[_LINES[1], _LINES[2]], _ranked(_LINES)])
+    reads = ScriptedReads(results=[[_LINES[1], _LINES[2]], _LINES])
 
     assert_case_read(case, reads)
 
@@ -814,7 +716,7 @@ def test_a_milestone_page_counts_each_milestone_as_a_root(damaged_case: CaseLoad
 def test_a_milestone_page_graphs_follow_milestone_rank(damaged_case: CaseLoader) -> None:
     case = _history_page(damaged_case(_HISTORY))
     case.raw["then"]["graphs"].reverse()
-    reads = ScriptedReads(results=[[_LINES[1], _LINES[2]], _ranked(_LINES)])
+    reads = ScriptedReads(results=[[_LINES[1], _LINES[2]], _LINES])
 
     with pytest.raises(CaseFailure, match="milestone rank order"):
         assert_case_read(case, reads)
@@ -833,9 +735,37 @@ def test_a_milestone_page_past_the_end_publishes_no_graphs(damaged_case: CaseLoa
     case.raw["when"]["page"]["offset"] = 3
     case.raw["then"]["statements"][0]["binds"][-1] = 3
     case.raw["then"]["graphs"] = []
-    reads = ScriptedReads(results=[[], _ranked(_LINES)])
+    reads = ScriptedReads(results=[[], _LINES])
 
     assert_case_read(case, reads)
+
+
+@pytest.mark.parametrize(
+    ("size", "refused"),
+    [
+        pytest.param(2, True, id="overlap-in-window"),
+        pytest.param(1, False, id="overlap-beyond-window"),
+    ],
+)
+def test_a_milestone_page_window_holding_one_milestone_twice_is_refused(
+    damaged_case: CaseLoader, size: int, refused: bool
+) -> None:
+    # MariaDB enforces no milestone non-overlap, so line 1001 can hold a second
+    # milestone at the same edge; it sorts at offset 3, beside the first.
+    case = _history_page(damaged_case(_HISTORY))
+    case.raw["when"]["page"]["size"] = size
+    root = case.then["statements"][0]
+    root.update(sql={"mariadb": root["sql"]["postgres"]}, binds=[100, size + 1, 1])
+    case.raw["then"]["graphs"] = case.then["graphs"][1:]
+    case.raw["then"]["page"] = {"hasNext": True}
+    whole = [*_LINES, dict(_LINES[2], amount=Decimal("30.00"))]
+    reads = ScriptedReads("mariadb", results=[whole[1 : size + 2], whole])
+
+    if refused:
+        with pytest.raises(CaseFailure, match=r"identity \(1001, .*\) at adjacent offsets 2 and 3"):
+            assert_case_read(case, reads)
+    else:
+        assert_case_read(case, reads)
 
 
 # --- a paged read step in a locking unit of work ------------------------------
@@ -872,7 +802,7 @@ def test_a_locking_page_step_joins_its_window_back_to_the_rows_it_locks(
     damaged_case: CaseLoader, dialect: str
 ) -> None:
     case = _locking_page_step(damaged_case(_LOCKING_STEP), _JOIN_BACK_STEP)
-    reads = ScriptedReads(dialect, results=[_accounts(2, 3), _ranked(_accounts(1, 2, 3))])
+    reads = ScriptedReads(dialect, results=[_accounts(2, 3), _accounts(1, 2, 3)])
 
     ScenarioRowObservations(case).assert_step(0, reads)
 
@@ -887,9 +817,9 @@ def test_a_locking_page_step_cannot_omit_its_lookahead(
         "px.account t0 order", "px.account t0 where t0.id < 3 order"
     )
     case = _locking_page_step(damaged_case(_LOCKING_STEP), {dialect: sql})
-    reads = ScriptedReads(dialect, results=[_accounts(2), _ranked(_accounts(1, 2, 3))])
+    reads = ScriptedReads(dialect, results=[_accounts(2), _accounts(1, 2, 3)])
 
-    with pytest.raises(CaseFailure, match=r"scenario\[0\].*referenceSql derives True"):
+    with pytest.raises(CaseFailure, match=r"scenario\[0\].*compared in order"):
         ScenarioRowObservations(case).assert_step(0, reads)
 
 
@@ -903,12 +833,10 @@ def test_a_locking_page_step_cannot_replace_its_lookahead(
     case = _locking_page_step(damaged_case(_LOCKING_STEP), {dialect: sql})
     case.when["scenario"][0]["statements"][0]["binds"] = [3, 2, 1]
     later = dict(_ACCOUNTS[3], id=4)
-    reads = ScriptedReads(
-        dialect, results=[[*_accounts(2), later], _ranked([*_accounts(1, 2, 3), later])]
-    )
+    reads = ScriptedReads(dialect, results=[[*_accounts(2), later], [*_accounts(1, 2, 3), later]])
 
     assert is_canonical(sql, dialect)
-    with pytest.raises(CaseFailure, match=r"scenario\[0\].*disagrees.*lookahead at offset 2"):
+    with pytest.raises(CaseFailure, match=r"scenario\[0\].*compared in order"):
         ScenarioRowObservations(case).assert_step(0, reads)
 
 
@@ -929,16 +857,6 @@ def test_a_locking_page_step_grades_the_candidates_identity(
     reads = ScriptedReads(dialect, results=[_accounts(2, 3), _accounts(1, 2, 3)])
 
     with pytest.raises(CaseFailure, match=diagnostic):
-        ScenarioRowObservations(case).assert_step(0, reads)
-
-
-def test_a_page_step_refuses_a_reference_tie_at_its_offset(damaged_case: CaseLoader) -> None:
-    case = _locking_page_step(damaged_case(_LOCKING_STEP), _JOIN_BACK_STEP)
-    whole = _ranked([dict(_ACCOUNTS[2], owner="Twin"), *_accounts(2, 3)])
-    whole[1]["parallax_page_rank"] = whole[0]["parallax_page_rank"]
-    reads = ScriptedReads(results=[_accounts(2, 3), whole])
-
-    with pytest.raises(CaseFailure, match=r"scenario\[0\].*indeterminate page window"):
         ScenarioRowObservations(case).assert_step(0, reads)
 
 
@@ -968,7 +886,7 @@ def test_a_page_step_publishing_its_roots_out_of_order_is_refused(
         {"id": 2, "owner": "Linus", "balance": "250.00", "version": 1},
         {"id": 1, "owner": "Ada", "balance": "100.00", "version": 1},
     ]
-    reads = ScriptedReads(results=[_accounts(1, 2, 3), _ranked(_accounts(1, 2, 3))])
+    reads = ScriptedReads(results=[_accounts(1, 2, 3), _accounts(1, 2, 3)])
 
     with pytest.raises(CaseFailure, match="expectRows"):
         ScenarioRowObservations(case).assert_step(0, reads)

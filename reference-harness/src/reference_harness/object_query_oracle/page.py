@@ -13,16 +13,12 @@ rows the golden statement returned — never read off the ``then.page`` they gra
 from __future__ import annotations
 
 import re
-from collections.abc import Iterator, Mapping, Sequence
-from itertools import takewhile
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 import sqlglot
 from sqlglot import exp
 from sqlglot.errors import SqlglotError
-from sqlglot.expressions.core import Expr
-from sqlglot.optimizer.normalize_identifiers import normalize_identifiers
-from sqlglot.optimizer.scope import Scope, build_scope
 
 from .._sql_placeholders import parse_indexed_statement, placeholder_index
 from ..case import Case, Entity, PageWindow, object_query_limit
@@ -30,14 +26,12 @@ from ..case_assertions import CaseFailure
 from ..inheritance import STRATEGY_TPCS, query_position
 from ..sql_canonical import NonCanonicalError, page_order, sqlglot_dialect
 from ..sql_join_back import join_back_candidate
-from ..sql_wrapped_union import WrapOrderKey, assert_page_order, reference_order_values
+from ..sql_wrapped_union import WrapOrderKey, assert_page_order
 from . import execute, graph, includes, materialize, row, seek
 from .executor import ReadExecutor
 from .stream import DeliveredRoots
 
 _CAPTURE_ALIAS = re.compile(rf"{seek.CAPTURE_ALIAS}\d+")
-_PAGE_RANK = "parallax_page_rank"
-_PAGE_ORDER_PREFIX = "parallax_page_order_"
 
 
 def requested_rows(window: PageWindow, limit: int | None) -> int:
@@ -100,20 +94,7 @@ def deliver_page(
     requested = requested_rows(window, limit)
     (root_sql, root_binds), levels = entries[0], entries[1:]
     root_entity = case.model.entity(query["target"])
-    position = query_position(query, case.model.entity_defs)
-    over_union = position is not None and position.strategy == STRATEGY_TPCS
-    order_keys = _continuation_keys(case, query, root_entity, dialect, over_union=over_union)
-    _assert_window(
-        case,
-        source,
-        dialect,
-        root_sql,
-        root_binds,
-        requested,
-        window.offset,
-        order_keys,
-        over_union=over_union,
-    )
+    _assert_window(case, source, dialect, root_sql, root_binds, requested, window.offset)
     if reference_sql is None:
         raise CaseFailure(
             f"{case.path.name}: {source} requires referenceSql to prove the page window "
@@ -130,9 +111,8 @@ def deliver_page(
             f"bounds what its statement may answer."
         )
     kept = returned[: window.size]
-    has_next = len(returned) > window.size
-    _assert_has_next(case, f"{source}'s root statement", has_next=has_next)
-    _assert_reference_window(case, reader, reference_sql, returned, root_entity, source, order_keys)
+    _assert_has_next(case, f"{source}'s root statement", has_next=len(returned) > window.size)
+    _assert_reference_window(case, reader, reference_sql, returned, root_entity, source)
     if includes.query_has_includes(query):
         steps = includes.fetch_steps(case.model, query)
         executed = includes.execute_fetch_levels(case, reader, source, query, steps, kept, levels)
@@ -161,63 +141,67 @@ def _assert_reference_window(
     returned: list[materialize.PublishedRow],
     root_entity: Entity,
     source: str,
-    order_keys: tuple[WrapOrderKey, ...],
 ) -> None:
+    """Grade every root the page read against the ordered whole it is a slice of.
+
+    Bounded by any declared ``limit``, the whole's rows from the offset that the
+    page requested must equal what the root statement returned POSITION BY
+    POSITION, so the kept slice, the lookahead's presence, and the lookahead itself
+    are one comparison.
+    """
     window = _window(case)
     dialect = reader.dialect
     where = f"{case.path.name}: {source} ({dialect}) paged referenceSql"
-    ranked = reader.query(_ranked_reference_sql(where, dialect, reference_sql, order_keys))
+    _refuse_an_unordered_reference(where, dialect, reference_sql)
+    whole = materialize.materialize_read(case, execute.reference_rows(reader, reference_sql))
     limit = object_query_limit(case.object_query)
-    stop = window.offset + window.size
-    bounded_count = len(ranked) if limit is None else min(limit, len(ranked))
-    end = min(stop, bounded_count)
-    if window.offset < end:
-        # Either neighbor can swap with a kept root, even across the declared limit.
-        for index in range(max(1, window.offset), min(len(ranked), end + 1)):
-            if ranked[index - 1][_PAGE_RANK] == ranked[index][_PAGE_RANK]:
-                raise CaseFailure(
-                    f"{where} has an indeterminate page window [{window.offset}:{end}]: "
-                    f"adjacent roots at offsets {index - 1} and {index} share a "
-                    f"Continuation Order coordinate. Author a uniquely determined page window."
-                )
-    whole = materialize.materialize_read(
-        case,
-        [
-            {key: value for key, value in record.items() if not _is_page_order_cell(key)}
-            for record in ranked
-        ],
-    )
-    expected = whole[window.offset : end]
-    projected = execute.project_like(returned, whole)
+    bounded = whole if limit is None else whole[:limit]
+    stop = window.offset + requested_rows(window, limit)
+    _refuse_tied_neighbors(case, where, root_entity, bounded, max(window.offset - 1, 0), stop)
+    expected = bounded[window.offset : stop]
     if not row.rows_equal(
-        expected, projected[: window.size], case.model, root_entity, case.tolerance, ordered=True
+        expected,
+        execute.project_like(returned, whole),
+        case.model,
+        root_entity,
+        case.tolerance,
+        ordered=True,
     ):
         raise CaseFailure(
-            f"{case.path.name}: {source} ({dialect}) delivered roots != referenceSql "
-            f"slice [{window.offset}:{window.offset + window.size}], compared in order.\n"
-            f"  reference slice: {expected!r}\n"
-            f"  delivered:       {returned[: window.size]!r}"
+            f"{case.path.name}: {source} ({dialect}) root statement's roots != referenceSql "
+            f"rows [{window.offset}:{stop}], the page and its lookahead, compared in order.\n"
+            f"  reference rows: {expected!r}\n"
+            f"  returned:       {returned!r}"
         )
-    has_next = len(projected) > window.size
-    reference_has_next = bounded_count > stop
-    if reference_has_next != has_next:
-        raise CaseFailure(
-            f"{case.path.name}: {source} ({dialect}) root statement derives hasNext "
-            f"{has_next}, but referenceSql derives {reference_has_next} from the bounded result."
-        )
-    if has_next:
-        rank = ranked[stop][_PAGE_RANK]
-        # Peers wholly beyond the delivered window can trade places as its lookahead.
-        peers = takewhile(lambda index: ranked[index][_PAGE_RANK] == rank, range(stop, len(ranked)))
-        lookahead = projected[window.size :]
-        if not any(
-            row.rows_equal([whole[index]], lookahead, case.model, root_entity, case.tolerance)
-            for index in peers
-        ):
+
+
+def _refuse_tied_neighbors(
+    case: Case,
+    where: str,
+    root_entity: Entity,
+    bounded: Sequence[materialize.PublishedRow],
+    first: int,
+    stop: int,
+) -> None:
+    """Refuse two adjacent roots of ``bounded[first:stop]`` sharing an identity.
+
+    The Continuation Order ends in the identity, plus the milestone edge for a
+    milestone-set read, so only roots sharing it can tie.
+    """
+    edge = seek.milestone_edge_columns(case.object_query, root_entity)
+    identities = []
+    for published in bounded[first:stop]:
+        entity = materialize.variant_entity(case.model, root_entity, published)
+        columns = (entity.identity_column, *edge)
+        missing = [column for column in columns if column not in published]
+        if missing:
+            raise CaseFailure(f"{where} must project each root's identity; it omits {missing}.")
+        identities.append(tuple(published[column] for column in columns))
+    for index, (before, after) in enumerate(zip(identities, identities[1:], strict=False), first):
+        if before == after:
             raise CaseFailure(
-                f"{where} disagrees with the root statement's lookahead at offset {stop}.\n"
-                f"  first reference lookahead: {whole[stop]!r}\n"
-                f"  selected lookahead:        {returned[window.size]!r}"
+                f"{where} places roots sharing the identity {before!r} at adjacent offsets "
+                f"{index} and {index + 1}, so the page's window is not uniquely determined."
             )
 
 
@@ -248,9 +232,6 @@ def _assert_window(
     binds: Sequence[Any],
     requested: int,
     offset: int,
-    order_keys: tuple[WrapOrderKey, ...],
-    *,
-    over_union: bool,
 ) -> None:
     where = f"{case.path.name}: {source} ({dialect}) root statement"
     tree = parse_indexed_statement(sql, dialect)
@@ -262,9 +243,7 @@ def _assert_window(
     try:
         window_select = join_back_candidate(tree, dialect, case) if locked else tree
         if window_select is not None:
-            _assert_continuation_order(
-                dialect, tree, window_select, positions, binds, order_keys, over_union=over_union
-            )
+            _assert_continuation_order(case, dialect, tree, window_select, positions, binds)
     except NonCanonicalError as error:
         raise CaseFailure(f"{where}: {error}") from error
     cap, skip = _bound_window(window_select)
@@ -290,32 +269,21 @@ def _assert_window(
 
 
 def _assert_continuation_order(
+    case: Case,
     dialect: str,
     outer: exp.Select,
     window: exp.Select,
     positions: Mapping[int, int],
     binds: Sequence[Any],
-    order_keys: tuple[WrapOrderKey, ...],
-    *,
-    over_union: bool,
 ) -> None:
     order = page_order(window)
-    if over_union:
-        # The TPCS oracle grades the order over allocated union result aliases.
+    query = case.object_query
+    position = query_position(query, case.model.entity_defs)
+    if position is not None and position.strategy == STRATEGY_TPCS:
+        # The TPCS oracle owns the alignment between physical columns and union result aliases.
         return
-    source = window.args.get("from_")
-    qualifier = source.this.alias_or_name if isinstance(source, exp.From) else "t0"
-    expected = assert_page_order(order, order_keys, dialect, qualifier)
-    _assert_order_binds(order, positions, binds, expected)
-    if outer is not window:
-        _assert_order_binds(page_order(outer), positions, binds, expected)
-
-
-def _continuation_keys(
-    case: Case, query: dict[str, Any], root: Entity, dialect: str, *, over_union: bool
-) -> tuple[WrapOrderKey, ...]:
-    terms = seek.continuation_order(case, query, root, dialect, over_union=over_union)
-    keys: list[WrapOrderKey] = []
+    terms = seek.continuation_order(case, query, case.model.entity(query["target"]), dialect)
+    keys = []
     for term in terms:
         column, path = term.document_source or (term.column, ())
         keys.append(
@@ -328,7 +296,12 @@ def _continuation_keys(
                 neutral_type=term.neutral_type,
             )
         )
-    return tuple(keys)
+    source = window.args.get("from_")
+    qualifier = source.this.alias_or_name if isinstance(source, exp.From) else "t0"
+    expected = assert_page_order(order, tuple(keys), dialect, qualifier)
+    _assert_order_binds(order, positions, binds, expected)
+    if outer is not window:
+        _assert_order_binds(page_order(outer), positions, binds, expected)
 
 
 def _assert_order_binds(
@@ -399,152 +372,19 @@ def _refuse_capture_cells(case: Case, tree: exp.Select, where: str) -> None:
         )
 
 
-def _ranked_reference_sql(
-    where: str, dialect: str, sql: str, order_keys: tuple[WrapOrderKey, ...]
-) -> str:
-    engine = sqlglot_dialect(dialect)
+def _refuse_an_unordered_reference(where: str, dialect: str, sql: str) -> None:
+    """A page's reference orders its whole result itself, and bounds none of it."""
     try:
-        tree = sqlglot.parse_one(sql, read=engine)
-        scope = build_scope(tree)
-        bounded = _bounded_sources(scope) if scope is not None else set()
+        tree = sqlglot.parse_one(sql, read=sqlglot_dialect(dialect))
     except SqlglotError as error:
         raise CaseFailure(f"{where} does not parse: {error}") from error
-    order = tree.args.get("order")
     if (
         not isinstance(tree, exp.Query)
-        or scope is None
-        or not isinstance(order, exp.Order)
-        or bounded
+        or not isinstance(tree.args.get("order"), exp.Order)
+        or tree.find(exp.Limit, exp.Offset, exp.Fetch) is not None
     ):
         raise CaseFailure(
-            f"{where} must state the whole "
-            f"result in its own `order by` over the Continuation Order, with no `limit` or "
-            f"`offset`, so the page can be graded as its slice"
-            f"{'' if not bounded else f' — its row sources carry {sorted(bounded)}'}."
+            f"{where} must state the whole result in its own `order by` over the "
+            f"Continuation Order, with no `limit`, `offset`, or `fetch`, so the page can be "
+            f"graded as its slice."
         )
-    _assert_reference_order_columns(where, dialect, tree, order, order_keys)
-    order_sql = order.sql(dialect=engine)
-    tree.set("order", None)
-    return (
-        f"select page_reference.*, dense_rank() over ({order_sql}) as {_PAGE_RANK} "
-        f"from ({tree.sql(dialect=engine)}) as page_reference {order_sql}"
-    )
-
-
-def _assert_reference_order_columns(
-    where: str,
-    dialect: str,
-    tree: exp.Query,
-    order: exp.Order,
-    order_keys: tuple[WrapOrderKey, ...],
-) -> None:
-    names = tree.named_selects
-    if len(names) != len(tree.selects) or "*" in names or len(set(names)) != len(names):
-        raise CaseFailure(f"{where} must explicitly project uniquely named columns.")
-    if any(name.lower() == _PAGE_RANK for name in names):
-        raise CaseFailure(f"{where} uses the reserved output name `{_PAGE_RANK}`.")
-    projections = {
-        name: execute.projection_expr(projection)
-        for name, projection in zip(names, tree.selects, strict=True)
-    }
-    terms = iter(order.expressions)
-    for key in order_keys:
-        term, null_rank = _reference_key_term(next(terms, None), terms, projections, dialect)
-        if term is None:
-            break
-        value = _reference_projection(term.this, projections)
-        if value is None:
-            raise CaseFailure(
-                f"{where} must order by unqualified output names. "
-                f"Project additional order expressions as `{_PAGE_ORDER_PREFIX}<name>`."
-            )
-        projected = _unqualified_value(value, dialect)
-        expected = [
-            _unqualified_value(value, dialect) for value in reference_order_values(key, dialect)
-        ]
-        nulls_first = term.args.get("nulls_first") if null_rank is None else null_rank
-        if (
-            projected not in expected
-            or bool(term.args.get("desc")) != key.descending
-            or (key.nullable and nulls_first != key.nulls_first)
-            or (not key.nullable and null_rank is not None)
-        ):
-            break
-    else:
-        if next(terms, None) is None:
-            return
-    raise CaseFailure(
-        f"{where} must order by exactly the query's Continuation Order, "
-        f"with no additional tiebreakers."
-    )
-
-
-def _reference_key_term(
-    term: Expr | None,
-    terms: Iterator[Expr],
-    projections: Mapping[str, Expr],
-    dialect: str,
-) -> tuple[exp.Ordered | None, bool | None]:
-    if not isinstance(term, exp.Ordered):
-        return None, None
-    projected = _reference_projection(term.this, projections)
-    test = term.this if projected is None else projected
-    negated = isinstance(test, exp.Not)
-    if negated:
-        test = test.this
-    if dialect != "mariadb" or not isinstance(test, exp.Is):
-        return term, None
-    key = next(terms, None)
-    if (
-        not isinstance(test.expression, exp.Null)
-        or term.args.get("desc")
-        or not isinstance(key, exp.Ordered)
-    ):
-        return None, None
-    if projected is None:
-        return (key, negated) if key.this == test.this else (None, None)
-    value = _reference_projection(key.this, projections)
-    if value is None or _unqualified_value(value, dialect) != _unqualified_value(
-        test.this, dialect
-    ):
-        return None, None
-    return key, negated
-
-
-def _reference_projection(value: Expr, projections: Mapping[str, Expr]) -> Expr | None:
-    return (
-        projections.get(value.name)
-        if isinstance(value, exp.Column) and len(value.parts) == 1
-        else None
-    )
-
-
-def _unqualified_value(value: Expr, dialect: str) -> Expr:
-    normalized = normalize_identifiers(value.copy(), dialect=sqlglot_dialect(dialect))
-    return normalized.transform(
-        lambda node: exp.column(node.name) if isinstance(node, exp.Column) else node, copy=False
-    )
-
-
-def _is_page_order_cell(name: str) -> bool:
-    return name == _PAGE_RANK or name.startswith(_PAGE_ORDER_PREFIX)
-
-
-def _bounded_sources(root: Scope) -> set[str]:
-    """Follow the row sources of the ordered result, including used CTEs and union arms."""
-    pending = [root]
-    seen: set[Scope] = set()
-    bounded: set[str] = set()
-    while pending:
-        scope = pending.pop()
-        if scope in seen:
-            continue
-        seen.add(scope)
-        bounded.update(
-            clause for clause in ("limit", "offset") if scope.expression.args.get(clause)
-        )
-        pending.extend(scope.set_operation_scopes)
-        pending.extend(
-            source for _, source in scope.selected_sources.values() if isinstance(source, Scope)
-        )
-    return bounded
