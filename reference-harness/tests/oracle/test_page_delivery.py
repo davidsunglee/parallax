@@ -580,7 +580,7 @@ def test_a_page_can_sort_by_a_quoted_reserved_column(
 
 
 @pytest.mark.parametrize("dialect", ["postgres", "mariadb"])
-def test_a_page_over_concrete_tables_derives_its_shared_document_order(
+def test_a_page_over_concrete_tables_reaches_root_execution(
     damaged_case: CaseLoader, dialect: str
 ) -> None:
     case = damaged_case("m-inheritance-136-tpcs-union-vo-projection.yaml")
@@ -741,30 +741,32 @@ def test_a_milestone_page_past_the_end_publishes_no_graphs(damaged_case: CaseLoa
 
 
 @pytest.mark.parametrize(
-    ("size", "refused"),
+    ("size", "limit", "requested"),
     [
-        pytest.param(2, True, id="overlap-in-window"),
-        pytest.param(1, False, id="overlap-beyond-window"),
+        pytest.param(2, None, 3, id="overlap-in-requested-rows"),
+        pytest.param(1, None, 2, id="overlap-after-lookahead"),
+        pytest.param(2, 3, 2, id="overlap-after-limit"),
     ],
 )
-def test_a_milestone_page_window_holding_one_milestone_twice_is_refused(
-    damaged_case: CaseLoader, size: int, refused: bool
+def test_a_milestone_page_refuses_a_repeated_edge_at_or_inside_its_boundary(
+    damaged_case: CaseLoader, size: int, limit: int | None, requested: int
 ) -> None:
     # MariaDB enforces no milestone non-overlap, so line 1001 can hold a second
     # milestone at the same edge; it sorts at offset 3, beside the first.
     case = _history_page(damaged_case(_HISTORY))
     case.raw["when"]["page"]["size"] = size
+    if limit is not None:
+        case.object_query["limit"] = limit
     root = case.then["statements"][0]
-    root.update(sql={"mariadb": root["sql"]["postgres"]}, binds=[100, size + 1, 1])
-    case.raw["then"]["graphs"] = case.then["graphs"][1:]
-    case.raw["then"]["page"] = {"hasNext": True}
-    whole = [*_LINES, dict(_LINES[2], amount=Decimal("30.00"))]
-    reads = ScriptedReads("mariadb", results=[whole[1 : size + 2], whole])
+    root.update(sql={"mariadb": root["sql"]["postgres"]}, binds=[100, requested, 1])
+    if size == 1:
+        case.raw["then"]["graphs"] = case.then["graphs"][1:]
+    case.raw["then"]["page"] = {"hasNext": requested > size}
+    overlap = dict(_LINES[2], amount=Decimal("30.00"), out_z="2024-03-01T00:00:00+00:00")
+    whole = [*_LINES, overlap]
+    reads = ScriptedReads("mariadb", results=[whole[1 : 1 + requested], whole])
 
-    if refused:
-        with pytest.raises(CaseFailure, match=r"identity \(1001, .*\) at adjacent offsets 2 and 3"):
-            assert_case_read(case, reads)
-    else:
+    with pytest.raises(CaseFailure, match=r"identity \(1001, .*\) at adjacent offsets 2 and 3"):
         assert_case_read(case, reads)
 
 
