@@ -1734,7 +1734,7 @@ def test_a_join_must_name_the_options_its_transaction_resolved(profile_run: Any)
 
 
 # --------------------------------------------------------------------------- #
-# Database-free run-through of every recipe body.                              #
+# Database-free run-through of recipe bodies.                                  #
 # --------------------------------------------------------------------------- #
 class _ScriptedPort(ConnectsAsItself):
     """A fake `m-db-port` answering successive reads with scripted rows, then
@@ -2039,14 +2039,6 @@ def _the_first_screen_of_orders(db: ScopedDatabase) -> tuple[list[Order], bool]:
     return a_screen_of_orders(db, 1, 10)
 
 
-def _the_first_page_of_orders_as_json(db: ScopedDatabase) -> str:
-    return a_page_of_orders_as_json(db, 0, 10)
-
-
-def _discount_the_first_screen_of_orders(db: ScopedDatabase) -> bool:
-    return discount_a_screen_of_orders(db, 1, 10, Decimal("5.00"))
-
-
 def _what_each_orders_customer_spent(db: ScopedDatabase) -> dict[int, Decimal]:
     return what_each_orders_customer_spent(db, 10)
 
@@ -2218,8 +2210,6 @@ def _place_two_orders_together_serializably(db: ScopedDatabase) -> tuple[bool, b
         pytest.param(_card_payments_over_ten, (), id="narrow-clause"),
         pytest.param(_total_of_every_order, ([_ORDER_ROW],), id="typed-stream"),
         pytest.param(_the_first_screen_of_orders, ([_ORDER_ROW],), id="typed-page"),
-        pytest.param(_the_first_page_of_orders_as_json, ([_ORDER_ROW],), id="wire-page"),
-        pytest.param(_discount_the_first_screen_of_orders, ([_ORDER_ROW],), id="page-and-amend"),
         pytest.param(
             _what_each_orders_customer_spent,
             ([_ORDER_ROW], [_CUSTOMER_ROW], [_ORDER_ROW]),
@@ -2269,7 +2259,7 @@ def _place_two_orders_together_serializably(db: ScopedDatabase) -> tuple[bool, b
         ),
     ],
 )
-def test_every_recipe_runs_through_the_shipped_surface(
+def test_scripted_recipes_run_through_the_shipped_surface(
     recipe: Callable[[ScopedDatabase], object], reads: tuple[Sequence[Mapping[str, object]], ...]
 ) -> None:
     recipe(

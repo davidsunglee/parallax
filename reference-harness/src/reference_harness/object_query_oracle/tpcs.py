@@ -47,12 +47,14 @@ from ..storage_layout import (
     PositionColumn,
     PositionLayoutView,
 )
+from ..temporality import temporal_axes
 from .execute import (
     assert_lists_every_key,
     assert_union_all_only,
     document_presence_ordinals,
     key_membership,
     projection_expr,
+    scans_an_axis,
     string_literal_value,
     union_branch_selects,
 )
@@ -328,22 +330,22 @@ def _read_tail(case: Case) -> tuple[list[dict[str, Any]], int | None, int | None
     """The Sort Keys, cap, and offset an abstract read's wrap applies.
 
     An eager read applies what its query authored. A page applies its Continuation
-    Order — the authored Sort Keys, then the primary key unless one already names it
-    — capped at the rows it requests and skipping its offset (m-read-delivery
-    *Paged delivery*).
+    Order (m-read-delivery), capped at the rows it requests and skipping its offset.
     """
     query = case.object_query
     sort_keys = list(query.get("orderBy") or [])
     window = case.page
     if window is None:
         return sort_keys, query.get("limit"), None
-    key = next(
-        attribute["name"]
-        for attribute in case.model.entity(query["target"]).attributes
-        if attribute.get("primaryKey")
-    )
-    if all(sort_key["attr"].rpartition(".")[2] != key for sort_key in sort_keys):
-        sort_keys.append({"attr": f"{query['target']}.{key}"})
+    target = query["target"]
+    entity = case.model.entity(target)
+    appended = [
+        next(attribute["name"] for attribute in entity.attributes if attribute.get("primaryKey"))
+    ]
+    if scans_an_axis(query):
+        appended.extend(axis.start.name for axis in temporal_axes(entity.runtime_facts))
+    named = {sort_key["attr"].rpartition(".")[2] for sort_key in sort_keys}
+    sort_keys.extend({"attr": f"{target}.{member}"} for member in appended if member not in named)
     return sort_keys, window.requested_rows(object_query_limit(query)), window.offset
 
 

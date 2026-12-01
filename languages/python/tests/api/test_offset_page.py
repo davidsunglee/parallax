@@ -18,8 +18,9 @@ from typing import Any, assert_type
 import pytest
 
 from parallax.conformance import case_format, engine, provision
+from parallax.conformance._lifecycle_observation import LifecycleObservation
 from parallax.conformance.graph_models import INVOICE_MODEL, InvoiceLine
-from parallax.conformance.guide_models import Address, Customer
+from parallax.conformance.guide_models import Address, Customer, Product
 from parallax.conformance.guide_models import Order as GuideOrder
 from parallax.conformance.read_models import (
     DOCUMENT_MODEL,
@@ -45,6 +46,7 @@ from parallax.core import (
     Attr,
     DomainModel,
     Entity,
+    ExecutionLifecycleProvider,
     ObjectQuery,
     UnsupportedError,
     UsageError,
@@ -91,6 +93,8 @@ def _seeded(
     profile_run: Any,
     case_file: str = "m-read-delivery-002-a-first-page-reads-one-root-past-its-size.yaml",
     model: DomainModel = ACCOUNT_MODEL,
+    *,
+    lifecycle_provider: ExecutionLifecycleProvider | None = None,
 ) -> ScopedDatabase:
     case = case_format.load_case(case_format.default_cases_dir() / case_file)
     profile_run.reset(
@@ -98,7 +102,11 @@ def _seeded(
         provision.load_fixtures(engine.case_setup_model_ref(case)),
         TEST_BINDING,
     )
-    return own_root(connect(profile_run.port, model, binding=TEST_BINDING)).using_database_login()
+    return own_root(
+        connect(
+            profile_run.port, model, binding=TEST_BINDING, lifecycle_provider=lifecycle_provider
+        )
+    ).using_database_login()
 
 
 def _in_each_context[T](db: ScopedDatabase, read: Callable[[_Reads], T]) -> list[T]:
@@ -120,6 +128,18 @@ def test_every_context_reads_the_same_typed_and_wire_window(profile_run: Any) ->
     assert _in_each_context(db, wire) == [([2, 3], False)] * 3
     assert db.page(_ACCOUNTS, size=2).has_next is True
     assert db.page(_ACCOUNTS, size=2, offset=7).results() == []
+
+
+def test_invalid_page_options_issue_no_postgres_statement(profile_run: Any) -> None:
+    observation = LifecycleObservation()
+    db = _seeded(profile_run, lifecycle_provider=observation.provider)
+
+    with pytest.raises(ValueError, match=r"^size"):
+        db.page(_ACCOUNTS, size=0)
+    with pytest.raises(ValueError, match=r"^offset"):
+        db.page(_ACCOUNTS, size=1, offset=-1)
+
+    assert observation.database_calls == 0
 
 
 def test_a_page_is_a_sibling_envelope_of_a_snapshot(profile_run: Any) -> None:
@@ -186,6 +206,31 @@ def test_a_page_of_invalid_stored_data_is_refused_or_carried_with_its_fact(
     assert projected.has_next is True
     (wire_record,) = projected.checked().results()
     assert isinstance(wire_record, InvalidData)
+
+
+def test_a_page_classifies_a_missing_required_document_attribute(profile_run: Any) -> None:
+    model = DomainModel(Product)
+    profile_run.reset(
+        model_of(model),
+        {"Product": [{"sku": sku, "name": "Green tea"} for sku in ("TEA-1", "TEA-2")]},
+        TEST_BINDING,
+    )
+    with closing(profile_run.control()) as control:
+        control.execute_write(
+            "update px.product set payload = payload - 'name' where sku = 'TEA-2'", ()
+        )
+    db = own_root(connect(profile_run.port, model, binding=TEST_BINDING)).using_database_login()
+    query = Product.where(Product.all)
+
+    assert [product.sku for product in db.page(query, size=1).results()] == ["TEA-1"]
+    page = db.page(query, size=1, offset=1)
+    with pytest.raises(InvalidDataError):
+        page.results()
+    (typed,) = page.checked().results()
+    (wire,) = db.wire.page(query, size=1, offset=1).checked().results()
+    for record in (typed, wire):
+        assert isinstance(record, InvalidData)
+        assert {issue.code for issue in record.issues} == {"stored-data-attribute-null"}
 
 
 def test_a_page_scope_page_shares_one_node_per_logical_row(profile_run: Any) -> None:

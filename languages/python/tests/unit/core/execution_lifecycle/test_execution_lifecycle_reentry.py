@@ -279,16 +279,14 @@ def _database_entry_points(db: ScopedDatabase) -> dict[str, _Work]:
     the spelling it was handed straight through, and lowering it to the
     canonical node is one of the call's own arguments the refusal precedes.
 
-    A stream takes the sentinel and its default page size for the same reason:
-    the refusal precedes the ``page_size`` validation exactly as it precedes
-    the query's own judgement, so naming a size here would only pin a second
-    verb's argument.
+    Streams take an invalid size to check that re-entry also precedes scalar
+    validation.
     """
     return {
         "find": lambda: db.find(UNUSED),
-        "stream": lambda: db.stream(UNUSED),
+        "stream": lambda: db.stream(UNUSED, page_size=0),
         "wire.find": lambda: db.wire.find(UNUSED),
-        "wire.stream": lambda: db.wire.stream(UNUSED),
+        "wire.stream": lambda: db.wire.stream(UNUSED, page_size=0),
         "transact": lambda: db.transact(UNUSED),
     }
 
@@ -306,9 +304,9 @@ def _transaction_entry_points(tx: TxnContext) -> dict[str, _Work]:
     """
     return {
         "find": lambda: tx.find(UNUSED),
-        "stream": lambda: tx.stream(UNUSED),
+        "stream": lambda: tx.stream(UNUSED, page_size=0),
         "wire.find": lambda: tx.wire.find(UNUSED),
-        "wire.stream": lambda: tx.wire.stream(UNUSED),
+        "wire.stream": lambda: tx.wire.stream(UNUSED, page_size=0),
         "insert": lambda: tx.insert(UNUSED, valid_from=NO_START, until=FIXED),
         "amend": lambda: tx.amend(UNUSED, until=FIXED),
         "amend_if": lambda: tx.amend_if(
@@ -340,7 +338,8 @@ def _refused(entries: dict[str, _Work]) -> list[str]:
     for name, work in entries.items():
         try:
             work()
-        except UsageError:
+        except UsageError as error:
+            assert error.code == "lifecycle-reentered"
             refused.append(name)
     return refused
 
@@ -381,9 +380,9 @@ def test_every_public_entry_point_of_the_handle_and_its_transaction_refuses() ->
 
     db.transact(body)
 
+    assert provider.reported == []
     assert refused["database"] == list(_database_entry_points(db))
     assert refused["transaction"] == list(_transaction_entry_points(opened[0]))
-    assert provider.reported == [], "no verb raised anything but the refusal"
     assert [type(op) for op in port.calls] == [BeginCall, WriteCall, CommitCall], (
         "no refused verb reached the port: the one statement is the body's own insert"
     )
