@@ -29,7 +29,7 @@ judges a timing delta against one explicit noise allowance.
 Two opt-in checks tighten either mode. ``--verify ... --require-member
 SUBJECT`` also holds that member to the exact matrix its report owner declares,
 as :func:`verify` states, so a capture the evidence audit needs whole cannot
-pass on the general collector's optional-member policy. ``--compare BASE HEAD
+pass with a member that verification otherwise leaves unchecked. ``--compare BASE HEAD
 --require-compatible`` refuses to print arithmetic until the two captures are
 established as comparable: clean producing trees, equal workload, contract,
 lock, sampling, and host facts, equal control and instrument sources and

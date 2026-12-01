@@ -621,7 +621,7 @@ def test_a_non_keyed_case_reports_no_pass_observations() -> None:
         assert isinstance(_reading(case), report.ChildReading)
         assert isinstance(
             report._decoded(  # pyright: ignore[reportPrivateUsage] - child protocol under test
-                json.dumps(_child_document(case, {"calls": {"encodeMany": 1.0}})), case
+                json.dumps(_child_document(case, {"calls": {"encodeManagedMany": 1.0}})), case
             ),
             str,
         )
