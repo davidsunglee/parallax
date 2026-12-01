@@ -1938,8 +1938,8 @@ def _clean_producer(subject: str, provenance: Document) -> None:
 
 @dataclass(frozen=True, slots=True)
 class DigestProof:
-    """How a stale workload digest one family of members records is proven to
-    identify what HEAD's digest definition identifies.
+    """How a stale workload digest one member records is proven to identify
+    what HEAD's digest definition identifies.
 
     Every family is held to one rule: the producing commit's own digest code,
     run by ``digest_program`` in that commit's checkout, reproduces the
@@ -1951,7 +1951,7 @@ class DigestProof:
     """
 
     family: str
-    subjects: frozenset[str]
+    subject: str
     current: Callable[[], str]
     digest_program: str
     admit: Callable[[str, Sequence[Document], Conditions], Document]
@@ -2069,7 +2069,7 @@ def _nothing_beyond_inputs(_checkout: Path, _runner: ProgramRunner) -> None:
 DIGEST_PROOFS: Final[tuple[DigestProof, ...]] = (
     DigestProof(
         "Snapshot",
-        frozenset({SNAPSHOT_SUBJECT}),
+        SNAPSHOT_SUBJECT,
         lambda: workload_digest(),
         _workload_digest_program("parallax.conformance.workloads", "workload_digest"),
         _admit_snapshot,
@@ -2078,7 +2078,7 @@ DIGEST_PROOFS: Final[tuple[DigestProof, ...]] = (
     ),
     DigestProof(
         "write-lowering",
-        frozenset({WRITE_SUBJECT}),
+        WRITE_SUBJECT,
         lambda: write_report.lowering_support.write_lowering_digest(),
         _workload_digest_program("tests.unit._write_lowering_support", "write_lowering_digest"),
         _admit_write,
@@ -2087,7 +2087,7 @@ DIGEST_PROOFS: Final[tuple[DigestProof, ...]] = (
     ),
     DigestProof(
         "feature-boundary",
-        frozenset({FEATURE_SUBJECT}),
+        FEATURE_SUBJECT,
         lambda: feature_report.workload_digest(),
         _workload_digest_program("tests.unit._feature_boundary_support", "workload_digest"),
         _admit_feature,
@@ -2096,7 +2096,7 @@ DIGEST_PROOFS: Final[tuple[DigestProof, ...]] = (
     ),
 )
 """Every workload digest family :func:`redigest` can re-state, each with the
-members recording it."""
+member recording it."""
 
 
 def _stale_families(
@@ -2107,7 +2107,7 @@ def _stale_families(
         provenances = [
             cast("Document", member["provenance"])
             for member in members
-            if member["subject"] in proof.subjects
+            if member["subject"] == proof.subject
         ]
         recorded = {str(provenance["workloadDigest"]) for provenance in provenances}
         if len(recorded) > 1:
@@ -2166,7 +2166,7 @@ def _redigest_revisions(
                     proof, recorded, commit, conditions, workspace, runner
                 )
                 for member in members:
-                    if member["subject"] in proof.subjects:
+                    if member["subject"] == proof.subject:
                         revisions[str(member["subject"])] = (recorded, current)
     except subprocess.CalledProcessError as error:
         raise ValueError(

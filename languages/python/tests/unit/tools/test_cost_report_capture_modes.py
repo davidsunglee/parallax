@@ -696,7 +696,7 @@ def _stale_capture(
     envelopes = member_envelopes(contract)
     restated: dict[str, str] = {}
     for subject, envelope in envelopes.items():
-        (proof,) = (proof for proof in cost_report.DIGEST_PROOFS if subject in proof.subjects)
+        (proof,) = (proof for proof in cost_report.DIGEST_PROOFS if proof.subject == subject)
         provenance = _on_authority_host(Provenance.from_document(envelope["provenance"]), contract)
         document = {**provenance.document(), "commit": PRODUCING_COMMIT}
         document["workloadDigest"] = proof.current()
@@ -812,7 +812,7 @@ def test_redigest_restates_every_stale_family_in_one_disclosed_adjustment(
         "workloadDigests": sorted(
             (
                 {
-                    "members": sorted(PROOFS[family].subjects),
+                    "members": [PROOFS[family].subject],
                     "atCapture": capture.producing[family],
                     "redigestedUnder": PROOFS[family].current(),
                 }
@@ -834,7 +834,7 @@ def test_redigest_restates_only_the_stale_family(
     capture = _stale_capture(tmp_path, monkeypatch, stale=(family,))
     before = capture.files()
     assert cost_report.main(["--redigest", str(capture.portfolio)]) == 0
-    assert set(capture.restated) == PROOFS[family].subjects
+    assert set(capture.restated) == {PROOFS[family].subject}
     assert_redigest_preserved(before, capture.portfolio.parent, capture.restated)
     adjustment = json.loads((capture.portfolio.parent / "conditions.json").read_text())[
         "adjustment"
