@@ -13,12 +13,14 @@ rows the golden statement returned — never read off the ``then.page`` they gra
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from typing import Any
 
 import sqlglot
 from sqlglot import exp
 from sqlglot.errors import SqlglotError
+from sqlglot.expressions.core import Expr
+from sqlglot.optimizer.normalize_identifiers import normalize_identifiers
 from sqlglot.optimizer.scope import Scope, build_scope
 
 from .._sql_placeholders import parse_indexed_statement, placeholder_index
@@ -27,12 +29,12 @@ from ..case_assertions import CaseFailure
 from ..inheritance import STRATEGY_TPCS, query_position
 from ..sql_canonical import NonCanonicalError, page_order, sqlglot_dialect
 from ..sql_join_back import join_back_candidate
-from ..sql_wrapped_union import WrapOrderKey, assert_page_order
+from ..sql_wrapped_union import WrapOrderKey, assert_page_order, reference_order_values
 from . import execute, graph, includes, materialize, row, seek
 from .executor import ReadExecutor
 from .stream import DeliveredRoots
 
-_CAPTURE_ALIAS = re.compile(r"parallax_seek_\d+")
+_CAPTURE_ALIAS = re.compile(rf"{seek.CAPTURE_ALIAS}\d+")
 _PAGE_RANK = "parallax_page_rank"
 _PAGE_ORDER_PREFIX = "parallax_page_order_"
 
@@ -67,10 +69,9 @@ def deliver_page(
     so a level fetching its children fails the authored binds, and every child level
     the case lists must run. A page captures no coordinate.
 
-    Where the read authors ``then.page``, its ``hasNext`` is graded against the fact
-    derived here. A scenario step states none; its ordered rows grade it instead.
     An independent reference proves the window is uniquely determined and grades
-    which slice arrived whenever a page executes a root statement.
+    the slice and lookahead whenever a page executes a root statement. A read
+    that authors ``then.page`` also states the derived ``hasNext`` fact.
     """
     window = _window(case)
     dialect = reader.dialect
@@ -97,14 +98,17 @@ def deliver_page(
 
     requested = requested_rows(window, limit)
     (root_sql, root_binds), levels = entries[0], entries[1:]
-    _assert_window(case, source, dialect, root_sql, root_binds, requested, window.offset)
+    root_entity = case.model.entity(query["target"])
+    order_keys = _continuation_keys(case, query, root_entity, dialect)
+    _assert_window(
+        case, source, dialect, root_sql, root_binds, requested, window.offset, order_keys
+    )
     if reference_sql is None:
         raise CaseFailure(
             f"{case.path.name}: {source} requires referenceSql to prove the page window "
             f"is uniquely determined."
         )
 
-    root_entity = case.model.entity(query["target"])
     returned = materialize.materialize_read(
         case, execute.query_rows(case, reader, root_sql, root_binds)
     )
@@ -115,8 +119,16 @@ def deliver_page(
             f"bounds what its statement may answer."
         )
     kept = returned[: window.size]
-    _assert_has_next(case, f"{source}'s root statement", has_next=len(returned) > window.size)
-    _assert_reference_slice(case, reader, reference_sql, kept, root_entity, source)
+    has_next = len(returned) > window.size
+    _assert_has_next(case, f"{source}'s root statement", has_next=has_next)
+    reference_has_next = _reference_slice_has_next(
+        case, reader, reference_sql, kept, root_entity, source, order_keys
+    )
+    if reference_has_next != has_next:
+        raise CaseFailure(
+            f"{case.path.name}: {source} ({dialect}) root statement derives hasNext "
+            f"{has_next}, but referenceSql derives {reference_has_next} from the bounded result."
+        )
     if includes.query_has_includes(query):
         steps = includes.fetch_steps(case.model, query)
         executed = includes.execute_fetch_levels(case, reader, source, query, steps, kept, levels)
@@ -138,18 +150,19 @@ def deliver_page(
     return DeliveredRoots(root_rows=kept, nodes=nodes, issues=issues)
 
 
-def _assert_reference_slice(
+def _reference_slice_has_next(
     case: Case,
     reader: ReadExecutor,
     reference_sql: str,
     kept: list[materialize.PublishedRow],
     root_entity: Entity,
     source: str,
-) -> None:
+    order_keys: tuple[WrapOrderKey, ...],
+) -> bool:
     window = _window(case)
     dialect = reader.dialect
     where = f"{case.path.name}: {source} ({dialect}) paged referenceSql"
-    ranked = reader.query(_ranked_reference_sql(where, dialect, reference_sql))
+    ranked = reader.query(_ranked_reference_sql(where, dialect, reference_sql, order_keys))
     limit = object_query_limit(case.object_query)
     stop = window.offset + window.size
     bounded_count = len(ranked) if limit is None else min(limit, len(ranked))
@@ -181,7 +194,7 @@ def _assert_reference_slice(
             f"  reference slice: {expected!r}\n"
             f"  delivered:       {kept!r}"
         )
-    _assert_has_next(case, f"{source}'s referenceSql", has_next=bounded_count > stop)
+    return bounded_count > stop
 
 
 def _window(case: Case) -> PageWindow:
@@ -211,18 +224,21 @@ def _assert_window(
     binds: Sequence[Any],
     requested: int,
     offset: int,
+    order_keys: tuple[WrapOrderKey, ...],
 ) -> None:
     where = f"{case.path.name}: {source} ({dialect}) root statement"
     tree = parse_indexed_statement(sql, dialect)
     if not isinstance(tree, exp.Select):
         raise CaseFailure(f"{where} is no select; a page reads in its Continuation Order.")
-    positions = _bind_positions(tree)
-    _refuse_capture_cells(tree, where)
+    positions = _bind_positions(tree, dialect)
+    _refuse_capture_cells(case, tree, where)
     locked = bool(tree.args.get("locks"))
     try:
         window_select = join_back_candidate(tree, dialect, case) if locked else tree
         if window_select is not None:
-            _assert_continuation_order(case, dialect, tree, window_select, positions, binds)
+            _assert_continuation_order(
+                case, dialect, tree, window_select, positions, binds, order_keys
+            )
     except NonCanonicalError as error:
         raise CaseFailure(f"{where}: {error}") from error
     cap, skip = _bound_window(window_select)
@@ -254,6 +270,7 @@ def _assert_continuation_order(
     window: exp.Select,
     positions: Mapping[int, int],
     binds: Sequence[Any],
+    order_keys: tuple[WrapOrderKey, ...],
 ) -> None:
     order = page_order(window)
     query = case.object_query
@@ -261,8 +278,19 @@ def _assert_continuation_order(
     if position is not None and position.strategy == STRATEGY_TPCS:
         # The TPCS oracle owns the alignment between physical columns and union result aliases.
         return
-    terms = seek.continuation_order(case, query, case.model.entity(query["target"]), dialect)
-    keys = []
+    source = window.args.get("from_")
+    qualifier = source.this.alias_or_name if isinstance(source, exp.From) else "t0"
+    expected = assert_page_order(order, order_keys, dialect, qualifier)
+    _assert_order_binds(order, positions, binds, expected)
+    if outer is not window:
+        _assert_order_binds(page_order(outer), positions, binds, expected)
+
+
+def _continuation_keys(
+    case: Case, query: dict[str, Any], root: Entity, dialect: str
+) -> tuple[WrapOrderKey, ...]:
+    terms = seek.continuation_order(case, query, root, dialect)
+    keys: list[WrapOrderKey] = []
     for term in terms:
         column, path = term.document_source or (term.column, ())
         keys.append(
@@ -275,12 +303,7 @@ def _assert_continuation_order(
                 neutral_type=term.neutral_type,
             )
         )
-    source = window.args.get("from_")
-    qualifier = source.this.alias_or_name if isinstance(source, exp.From) else "t0"
-    expected = assert_page_order(order, tuple(keys), dialect, qualifier)
-    _assert_order_binds(order, positions, binds, expected)
-    if outer is not window:
-        _assert_order_binds(page_order(outer), positions, binds, expected)
+    return tuple(keys)
 
 
 def _assert_order_binds(
@@ -308,14 +331,14 @@ def _indexed_binds(
     )
 
 
-def _bind_positions(tree: exp.Select) -> dict[int, int]:
+def _bind_positions(tree: exp.Select, dialect: str) -> dict[int, int]:
     positions = {}
     for node in tree.find_all(exp.Placeholder):
         index = placeholder_index(node)
         if index is not None:
             positions[id(node)] = index
             node.set("this", None)
-            node.set("jdbc", True)
+            node.set("jdbc", True if dialect == "postgres" else None)
     return positions
 
 
@@ -334,12 +357,15 @@ def _bound_window(
     )
 
 
-def _refuse_capture_cells(tree: exp.Select, where: str) -> None:
+def _refuse_capture_cells(case: Case, tree: exp.Select, where: str) -> None:
+    reserved = seek.authored_result_names(case)
     captured = [
         cell.alias
         for select in tree.find_all(exp.Select)
         for cell in select.expressions
-        if isinstance(cell, exp.Alias) and _CAPTURE_ALIAS.fullmatch(cell.alias)
+        if isinstance(cell, exp.Alias)
+        and _CAPTURE_ALIAS.fullmatch(cell.alias)
+        and cell.alias not in reserved
     ]
     if captured:
         raise CaseFailure(
@@ -348,7 +374,9 @@ def _refuse_capture_cells(tree: exp.Select, where: str) -> None:
         )
 
 
-def _ranked_reference_sql(where: str, dialect: str, sql: str) -> str:
+def _ranked_reference_sql(
+    where: str, dialect: str, sql: str, order_keys: tuple[WrapOrderKey, ...]
+) -> str:
     engine = sqlglot_dialect(dialect)
     try:
         tree = sqlglot.parse_one(sql, read=engine)
@@ -369,7 +397,7 @@ def _ranked_reference_sql(where: str, dialect: str, sql: str) -> str:
             f"`offset`, so the page can be graded as its slice"
             f"{'' if not bounded else f' — its row sources carry {sorted(bounded)}'}."
         )
-    _assert_reference_order_columns(where, tree, order)
+    _assert_reference_order_columns(where, dialect, tree, order, order_keys)
     order_sql = order.sql(dialect=engine)
     tree.set("order", None)
     return (
@@ -378,19 +406,78 @@ def _ranked_reference_sql(where: str, dialect: str, sql: str) -> str:
     )
 
 
-def _assert_reference_order_columns(where: str, tree: exp.Query, order: exp.Order) -> None:
+def _assert_reference_order_columns(
+    where: str,
+    dialect: str,
+    tree: exp.Query,
+    order: exp.Order,
+    order_keys: tuple[WrapOrderKey, ...],
+) -> None:
     names = tree.named_selects
     if len(names) != len(tree.selects) or "*" in names or len(set(names)) != len(names):
         raise CaseFailure(f"{where} must explicitly project uniquely named columns.")
     if any(name.lower() == _PAGE_RANK for name in names):
         raise CaseFailure(f"{where} uses the reserved output name `{_PAGE_RANK}`.")
-    for term in order.expressions:
-        key = term.this
-        if not isinstance(key, exp.Column) or len(key.parts) != 1 or key.name not in names:
+    projections = dict(zip(names, tree.selects, strict=True))
+    terms = iter(order.expressions)
+    for key in order_keys:
+        term, null_rank = _reference_key_term(next(terms, None), terms, dialect)
+        if term is None:
+            break
+        column = term.this
+        if not isinstance(column, exp.Column) or len(column.parts) != 1 or column.name not in names:
             raise CaseFailure(
                 f"{where} must order by unqualified output names. "
                 f"Project additional order expressions as `{_PAGE_ORDER_PREFIX}<name>`."
             )
+        projected = _unqualified_value(execute.projection_expr(projections[column.name]), dialect)
+        expected = [
+            _unqualified_value(value, dialect) for value in reference_order_values(key, dialect)
+        ]
+        nulls_first = term.args.get("nulls_first") if null_rank is None else null_rank
+        if (
+            projected not in expected
+            or bool(term.args.get("desc")) != key.descending
+            or (key.nullable and nulls_first != key.nulls_first)
+            or (not key.nullable and null_rank is not None)
+        ):
+            break
+    else:
+        if next(terms, None) is None:
+            return
+    raise CaseFailure(
+        f"{where} must order by exactly the query's Continuation Order, "
+        f"with no additional tiebreakers."
+    )
+
+
+def _reference_key_term(
+    term: Expr | None, terms: Iterator[Expr], dialect: str
+) -> tuple[exp.Ordered | None, bool | None]:
+    if not isinstance(term, exp.Ordered):
+        return None, None
+    test = term.this
+    negated = isinstance(test, exp.Not)
+    if negated:
+        test = test.this
+    if dialect != "mariadb" or not isinstance(test, exp.Is):
+        return term, None
+    key = next(terms, None)
+    if (
+        not isinstance(test.expression, exp.Null)
+        or term.args.get("desc")
+        or not isinstance(key, exp.Ordered)
+        or key.this != test.this
+    ):
+        return None, None
+    return key, negated
+
+
+def _unqualified_value(value: Expr, dialect: str) -> Expr:
+    normalized = normalize_identifiers(value.copy(), dialect=sqlglot_dialect(dialect))
+    return normalized.transform(
+        lambda node: exp.column(node.name) if isinstance(node, exp.Column) else node, copy=False
+    )
 
 
 def _is_page_order_cell(name: str) -> bool:

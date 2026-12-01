@@ -1,7 +1,7 @@
 """The order a streamed delivery advances by, and the seek each page must spell.
 
-:mod:`.stream` is this module's only caller. It drives pages and proves the
-delivery exhausted; what happens here is the derivation those pages are graded
+:mod:`.stream` drives pages and proves the delivery exhausted; what happens
+here is the derivation those pages are graded
 against — the Continuation Order composed from the query and the model, the seek
 expression and bind list one cursor composes, and the refusal of a page whose own
 text spells something else.
@@ -605,6 +605,15 @@ CAPTURE_ALIAS = "parallax_seek_"
 """The framework-owned result alias prefix a page captures each coordinate under."""
 
 
+def authored_result_names(case: Case) -> set[str]:
+    """Column and document member spellings reserved from coordinate capture."""
+    return {slot.column for table in case.model.storage_layout.tables for slot in table.columns} | {
+        member.column
+        for entity in case.model.entities
+        for member in case.model.storage_layout.document(entity.canonical_name).members
+    }
+
+
 def capture_aliases(case: Case, terms: list[ContinuationTerm]) -> list[str]:
     """The result alias each term's coordinate cell is projected under, in order.
 
@@ -617,12 +626,7 @@ def capture_aliases(case: Case, terms: list[ContinuationTerm]) -> list[str]:
     two cells under one result key would be one entry in the row a page returns,
     and a fan-out would overwrite the raw capture cell outright.
     """
-    reserved = {slot.column for table in case.model.storage_layout.tables for slot in table.columns}
-    reserved |= {
-        member.column
-        for entity in case.model.entities
-        for member in case.model.storage_layout.document(entity.canonical_name).members
-    }
+    reserved = authored_result_names(case)
     aliases: list[str] = []
     index = 0
     for _term in terms:

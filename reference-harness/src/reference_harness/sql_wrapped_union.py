@@ -27,6 +27,7 @@ from sqlglot import exp
 from sqlglot.expressions.core import Expr
 
 from .database_binding import PhysicalTable
+from .ddl_builder import quote_identifier
 from .sql_canonical import NonCanonicalError, page_order, sqlglot_dialect
 from .sql_tables import physical_table_of
 
@@ -517,24 +518,34 @@ def _path_binds(path: tuple[str, ...], seam: _DialectSeam) -> tuple[str, ...]:
     return path if seam.path_binds_per_segment else ("$." + ".".join(path),)
 
 
-def _key_spelling(key: WrapOrderKey, seam: _DialectSeam, qualifier: str) -> str:
+def _key_spelling(
+    key: WrapOrderKey, dialect: str, qualifier: str, *, literal_paths: bool = False
+) -> str:
     """How *key* names its value: the union result alias, or the extraction over it.
 
     A member the layout placed inside a Structured Column has no result alias of its
     own, so the key lowers to the same extraction and typed cast a predicate over that
     member takes, against the union alias (m-sql).
     """
-    column = f"{qualifier}.{key.alias}"
+    seam = _DIALECT_SEAM[dialect]
+    column = quote_identifier(key.alias, dialect)
+    if qualifier:
+        column = f"{quote_identifier(qualifier, dialect)}.{column}"
     if not key.document_path:
         return column
-    holes = ", ".join(["?"] * len(_path_binds(key.document_path, seam)))
-    extraction = f"{seam.extraction}({column}, {holes})"
+    path_binds = _path_binds(key.document_path, seam)
+    arguments = (
+        [exp.Literal.string(bind).sql(dialect=sqlglot_dialect(dialect)) for bind in path_binds]
+        if literal_paths
+        else ["?"] * len(path_binds)
+    )
+    extraction = f"{seam.extraction}({column}, {', '.join(arguments)})"
     target = _extraction_cast(key.neutral_type, seam)
     return extraction if target is None else f"cast({extraction} as {target})"
 
 
 def _expected_order_terms(
-    key: WrapOrderKey, seam: _DialectSeam, qualifier: str = _WRAP_ALIAS
+    key: WrapOrderKey, dialect: str, qualifier: str = _WRAP_ALIAS
 ) -> list[_OrderTerm]:
     """The terms *key* lowers to under *seam* (``m-dialect`` *NULL ordering*).
 
@@ -546,7 +557,8 @@ def _expected_order_terms(
     the dialect's own compensation — a suffix on the term, or a boolean rank term
     before it.
     """
-    spelling = _key_spelling(key, seam, qualifier)
+    seam = _DIALECT_SEAM[dialect]
+    spelling = _key_spelling(key, dialect, qualifier)
     binds = _path_binds(key.document_path, seam)
     native = key.descending == seam.null_is_largest
     requested = key.nulls_first if key.nullable else native
@@ -652,18 +664,35 @@ def _assert_wrap_binds(facts: WrapFacts, expected: list[_OrderTerm], dialect: st
 
 def order_key_binds(keys: tuple[WrapOrderKey, ...], dialect: str) -> tuple[str, ...]:
     """The Document paths *keys* bind after every branch bind, in term order."""
-    seam = _DIALECT_SEAM[dialect]
     return tuple(
-        bind for key in keys for term in _expected_order_terms(key, seam) for bind in term.binds
+        bind for key in keys for term in _expected_order_terms(key, dialect) for bind in term.binds
     )
+
+
+def reference_order_values(key: WrapOrderKey, dialect: str) -> tuple[Expr, ...]:
+    """Unqualified spellings of the coordinate with literal paths in reference SQL."""
+    engine = sqlglot_dialect(dialect)
+    spelling = _key_spelling(key, dialect, "", literal_paths=True)
+    values = [sqlglot.parse_one(spelling, read=engine)]
+    if dialect == "postgres" and key.document_path:
+        *parents, leaf = (
+            exp.Literal.string(segment).sql(dialect=engine) for segment in key.document_path
+        )
+        document = " -> ".join((quote_identifier(key.alias, dialect), *parents))
+        extracted = f"{document} ->> {leaf}"
+        target = _extraction_cast(key.neutral_type, _DIALECT_SEAM[dialect])
+        alternative = extracted if target is None else f"cast({extracted} as {target})"
+        values.append(sqlglot.parse_one(alternative, read=engine))
+        if key.neutral_type == "int32":
+            values.append(sqlglot.parse_one(f"cast({extracted} as integer)", read=engine))
+    return tuple(values)
 
 
 def assert_page_order(
     order: exp.Order, keys: tuple[WrapOrderKey, ...], dialect: str, qualifier: str
 ) -> tuple[str, ...]:
     """Grade the page's Continuation Order and return its expected path binds."""
-    seam = _DIALECT_SEAM[dialect]
-    expected = [term for key in keys for term in _expected_order_terms(key, seam, qualifier)]
+    expected = [term for key in keys for term in _expected_order_terms(key, dialect, qualifier)]
     _assert_authored_wrap_order(order.expressions, dialect, expected)
     return tuple(bind for term in expected for bind in term.binds)
 
@@ -792,8 +821,7 @@ def _assert_wrap_tail(
     if facts is None:
         _assert_wrap_order_shape(terms, union, dialect)
         return
-    seam = _DIALECT_SEAM.get(dialect)
-    if seam is None:
+    if dialect not in _DIALECT_SEAM:
         raise NonCanonicalError(
             f"wrapped `union all`: m-dialect fixes no `order by` seam for {dialect!r}, so "
             f"the authored Sort Keys cannot be graded against it"
@@ -810,7 +838,7 @@ def _assert_wrap_tail(
             f"wrapped `union all`: the read {'is' if skips else 'is not'} an offset page, but "
             f"the outer select carries {'no' if skips else 'an'} `offset ?` (m-sql)"
         )
-    expected = [term for key in facts.order_keys for term in _expected_order_terms(key, seam)]
+    expected = [term for key in facts.order_keys for term in _expected_order_terms(key, dialect)]
     _assert_authored_wrap_order(terms, dialect, expected)
     _assert_wrap_binds(facts, expected, dialect)
 
@@ -839,7 +867,7 @@ def _assert_locked_tail(
         if cell is None:
             raise NonCanonicalError("a locking continuation omits an ordering coordinate")
         value = cell.this if isinstance(cell, exp.Alias) else cell
-        for term in _expected_order_terms(key, seam):
+        for term in _expected_order_terms(key, dialect):
             expected.append(replace(term, expression=value.sql(dialect=sqlglot_dialect(dialect))))
     terms = [] if order is None else list(order.expressions)
     _assert_authored_wrap_order(terms, dialect, expected)

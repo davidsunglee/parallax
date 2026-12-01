@@ -20,6 +20,7 @@ from reference_harness.case import Case, PageWindow
 from reference_harness.case_assertions import CaseFailure
 from reference_harness.object_query_oracle import assert_case_read
 from reference_harness.object_query_oracle.page import requested_rows
+from reference_harness.sql_normalize import is_canonical
 from reference_harness.unit_work_scenario.observations import ScenarioRowObservations
 
 from .conftest import ScriptedReads
@@ -450,6 +451,27 @@ def test_a_page_capturing_coordinates_is_refused(damaged_case: CaseLoader) -> No
         assert_case_read(case, ScriptedReads(results=[_orders(2, 3, 42)]))
 
 
+@pytest.mark.parametrize("dialect", ["postgres", "mariadb"])
+def test_a_page_allows_a_modeled_capture_like_alias_in_a_union(
+    damaged_case: CaseLoader, dialect: str
+) -> None:
+    case = damaged_case("m-inheritance-134-tpcs-union-ordered.yaml")
+    memo = next(entity for entity in case.model.entity_defs if entity["name"] == "Memo")
+    body = next(attribute for attribute in memo["attributes"] if attribute["name"] == "body")
+    body["column"] = "parallax_seek_0"
+    case.raw["when"]["page"] = {"size": 1, "offset": 0}
+    case.raw["then"]["referenceSql"] = "select id from px.memo order by id"
+    statement = case.then["statements"][0]
+    sql = statement["sql"][dialect].replace("body", "parallax_seek_0")
+    sql += ", u.id asc limit ? offset ?"
+    statement.update(sql={dialect: sql}, binds=[2, 0])
+    assert is_canonical(sql, dialect)
+    reads = ScriptedReads(dialect, results=[RuntimeError("union reached the reader")])
+
+    with pytest.raises(RuntimeError, match="union reached the reader"):
+        assert_case_read(case, reads)
+
+
 def test_a_page_listing_a_statement_its_query_never_runs_is_refused(
     damaged_case: CaseLoader,
 ) -> None:
@@ -536,6 +558,85 @@ def test_a_paged_reference_must_expose_its_order_keys(damaged_case: CaseLoader) 
 
     with pytest.raises(CaseFailure, match="must order by unqualified output names"):
         assert_case_read(case, ScriptedReads(results=[_orders(2, 3, 42)]))
+
+
+@pytest.mark.parametrize("dialect", ["postgres", "mariadb"])
+def test_a_page_can_sort_by_a_quoted_reserved_column(
+    damaged_case: CaseLoader, dialect: str
+) -> None:
+    case = damaged_case("m-descriptor-001-quoted-reserved-identifier.yaml")
+    case.object_query["orderBy"] = [{"attr": "parallax.compatibility.Grade.ordinal"}]
+    case.raw["when"]["page"] = {"size": 1, "offset": 0}
+    quoted = '"order"' if dialect == "postgres" else "`order`"
+    statement = case.then["statements"][0]
+    sql = f"{statement['sql'][dialect]} order by t0.{quoted} asc, t0.id asc limit ? offset ?"
+    statement.update(sql={dialect: sql}, binds=[1, 2, 0])
+    whole = case.raw["then"].pop("rows")
+    case.raw["then"]["graph"] = {
+        "Grade": [{"id": 2, "ordinal": 2, "label": "mid"}],
+    }
+    case.raw["then"]["page"] = {"hasNext": True}
+    case.raw["then"]["referenceSql"] = (
+        f"select id, {quoted}, label from px.grade where {quoted} > 1 order by {quoted}, id"
+    )
+
+    assert_case_read(case, ScriptedReads(dialect, results=[whole, _ranked(whole)]))
+
+
+@pytest.mark.parametrize(
+    "order",
+    ["id, name desc", "name", "id desc"],
+    ids=["additional-tiebreaker", "different-key", "different-direction"],
+)
+def test_a_paged_reference_uses_the_query_continuation_order(
+    damaged_case: CaseLoader, order: str
+) -> None:
+    case = _order_page(damaged_case(_ORDERS_CASE), size=1, offset=1, delivered=(1,), has_next=True)
+    case.raw["then"]["referenceSql"] = f"{_ORDER_REFERENCE.removesuffix('id')}{order}"
+    twin = dict(_ORDERS[1], name="Twin")
+    reads = ScriptedReads(results=[[_ORDERS[1], _ORDERS[2]], _ranked([twin, *_orders(1, 2)])])
+
+    with pytest.raises(CaseFailure, match="exactly the query's Continuation Order"):
+        assert_case_read(case, reads)
+
+
+@pytest.mark.parametrize("dialect", ["postgres", "mariadb"])
+def test_a_page_reference_can_project_document_order_values(
+    damaged_case: CaseLoader, dialect: str
+) -> None:
+    case = damaged_case("m-snapshot-read-035-stream-order-document-resident.yaml")
+    del case.raw["when"]["stream"]
+    case.raw["when"]["page"] = {"size": 1, "offset": 0}
+    statement = case.then["statements"][0]
+    _, source = statement["sql"][dialect].split(" from ", 1)
+    sql = f"select t0.id, t0.traveler_id, not t0.payload is null, t0.payload from {source}"
+    case.raw["then"]["statements"] = [
+        {"sql": {dialect: f"{sql} offset ?"}, "binds": [*statement["binds"][dialect][2:], 0]}
+    ]
+    destination, nights = (
+        ("payload ->> 'destination'", "cast(payload ->> 'nights' as integer)")
+        if dialect == "postgres"
+        else (
+            "json_value(payload, '$.destination')",
+            "cast(json_value(payload, '$.nights') as signed)",
+        )
+    )
+    placement = " nulls last" if dialect == "postgres" else ""
+    case.raw["then"]["referenceSql"] = (
+        f"select id, traveler_id, payload, {destination} as parallax_page_order_destination, "
+        f"{nights} as parallax_page_order_nights from px.trip "
+        f"order by parallax_page_order_destination desc{placement}, "
+        f"parallax_page_order_nights desc{placement}, id"
+    )
+    case.raw["then"]["graph"]["Trip"] = case.then["graph"]["Trip"][:1]
+    case.raw["then"]["page"] = {"hasNext": True}
+    case.raw["then"]["databaseCalls"] = 1
+    rows = [
+        {"id": 51, "traveler_id": 1, "payload": {"destination": "Oslo", "nights": 3}},
+        {"id": 53, "traveler_id": 2, "payload": {"destination": "Bergen", "nights": 7}},
+    ]
+
+    assert_case_read(case, ScriptedReads(dialect, results=[rows, _ranked(rows)]))
 
 
 # --- a page's Include levels and milestone roots ------------------------------
@@ -709,6 +810,20 @@ def test_a_locking_page_step_joins_its_window_back_to_the_rows_it_locks(
     ScenarioRowObservations(case).assert_step(0, reads)
 
     assert reads.calls[0] == (_JOIN_BACK_STEP[dialect], (2, 1))
+
+
+@pytest.mark.parametrize("dialect", ["postgres", "mariadb"])
+def test_a_locking_page_step_cannot_omit_its_lookahead(
+    damaged_case: CaseLoader, dialect: str
+) -> None:
+    sql = _JOIN_BACK_STEP[dialect].replace(
+        "px.account t0 order", "px.account t0 where t0.id < 3 order"
+    )
+    case = _locking_page_step(damaged_case(_LOCKING_STEP), {dialect: sql})
+    reads = ScriptedReads(dialect, results=[_accounts(2), _ranked(_accounts(1, 2, 3))])
+
+    with pytest.raises(CaseFailure, match=r"scenario\[0\].*referenceSql derives True"):
+        ScenarioRowObservations(case).assert_step(0, reads)
 
 
 @pytest.mark.parametrize("dialect", ["postgres", "mariadb"])
