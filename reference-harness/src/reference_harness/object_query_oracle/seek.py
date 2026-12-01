@@ -270,30 +270,26 @@ def _read_resolved_entities(case: Case, query: dict[str, Any], root: Entity) -> 
 
 
 def _resolved_document_member(
-    case: Case, query: dict[str, Any], root: Entity, address: MemberAddress
+    case: Case, query: dict[str, Any], root: Entity, address: MemberAddress, *, over_union: bool
 ) -> tuple[str, DocumentMember] | None:
-    """The ONE Structured Column and member a resident Sort Key extracts from.
+    """The common Structured Column and member a resident Sort Key extracts from.
 
-    A seek spells its extraction against a single Table's document column, so the
-    read has to resolve the member to one — which is a question about the Tables
-    the read reaches, not about the position's abstractness. A table-per-hierarchy
-    family shares ONE Table, so a member resident in its document is resolved
-    there however many branches the read partitions into. A tableless root has no
-    Table to extract from, and a table-per-concrete-subtype family places the same
-    member in a Structured Column per branch, so neither resolves to one and both
-    are refused by name rather than derived from.
+    A seek extracts from one physical Table. The order over a wrapped union can
+    extract from the common projection of its branches' Structured Columns.
     """
-    slots: set[tuple[str, str]] = set()
-    resolved: tuple[str, DocumentMember] | None = None
+    tables: set[str] = set()
+    placements: set[tuple[str, DocumentMember]] = set()
     for entity in _read_resolved_entities(case, query, root):
         document = case.model.storage_layout.document(entity.canonical_name)
         document_column, members = document.column, document.members
         member = next((member for member in members if member.address == address), None)
         if not document_column or member is None:
             continue
-        slots.add((entity.table, document_column))
-        resolved = document_column, member
-    return resolved if len(slots) == 1 else None
+        tables.add(entity.table)
+        placements.add((document_column, member))
+    if len(placements) != 1 or (not over_union and len(tables) != 1):
+        return None
+    return placements.pop()
 
 
 def _document_resident_members(case: Case, entity: Entity) -> set[MemberAddress]:
@@ -327,7 +323,7 @@ def _read_document_resident_members(case: Case, query: dict[str, Any]) -> set[Me
 
 
 def continuation_order(
-    case: Case, query: dict[str, Any], root: Entity, dialect: str
+    case: Case, query: dict[str, Any], root: Entity, dialect: str, *, over_union: bool = False
 ) -> list[ContinuationTerm]:
     """The Continuation Order *query* is delivered in (`m-snapshot-read`).
 
@@ -341,8 +337,8 @@ def continuation_order(
     Residence is not part of that order and changes none of it: what it changes
     is how each term is spelled and bound, so it is resolved here — per dialect,
     the two extractions differing in both — and carried on the term. A resident
-    member the read resolves to no single Structured Column is refused by name,
-    since no one extraction spells it.
+    member must resolve to one Structured Column, either on a single Table or
+    shared by the branches' projection when ``over_union`` is set.
     """
     terms: list[ContinuationTerm] = []
     names_the_key = False
@@ -369,13 +365,12 @@ def continuation_order(
                 )
             )
             continue
-        resolved = _resolved_document_member(case, query, root, address)
+        resolved = _resolved_document_member(case, query, root, address, over_union=over_union)
         if resolved is None:
+            source = "across the union's branches" if over_union else "on one physical Table"
             raise CaseFailure(
                 f"{case.path.name}: the Continuation Order names the document-resident member "
-                f"{key['attr']}, which this read resolves to no single Structured Column — an "
-                f"extraction is spelled against ONE Table's document, and this read reaches no "
-                f"Table holding it, or more than one"
+                f"{key['attr']}, which resolves to no single Structured Column {source}."
             )
         document_column, member = resolved
         terms.append(

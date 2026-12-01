@@ -584,6 +584,43 @@ def test_a_page_can_sort_by_a_quoted_reserved_column(
 
 
 @pytest.mark.parametrize(
+    ("rank", "projected", "accepted"),
+    [
+        ("sku is null", False, True),
+        ("sku is null", True, True),
+        ("not sku is null", True, False),
+        ("name is null", True, False),
+    ],
+    ids=["inline-rank", "projected-rank", "wrong-placement", "wrong-column"],
+)
+def test_a_mariadb_page_reference_can_project_its_null_rank(
+    damaged_case: CaseLoader, rank: str, projected: bool, accepted: bool
+) -> None:
+    case = damaged_case("m-object-query-004-order-by-nulls-last-asc.yaml")
+    case.raw["when"]["page"] = {"size": 1, "offset": 0}
+    statement = case.then["statements"][0]
+    golden = statement["sql"]["mariadb"].replace("limit ?", ", t0.id asc limit ? offset ?")
+    statement.update(sql={"mariadb": golden}, binds=[2, 0])
+    del case.raw["then"]["rows"]
+    case.raw["then"]["graph"] = {"Order": [_ORDER_NODES[1]]}
+    case.raw["then"]["page"] = {"hasNext": True}
+    reference = case.then["referenceSql"].split(" order by ", 1)[0]
+    if projected:
+        alias = "parallax_page_order_sku_null"
+        reference = reference.replace(" from ", f", {rank} as {alias} from ")
+        rank = alias
+    case.raw["then"]["referenceSql"] = f"{reference} order by {rank}, sku, id"
+    whole = [*_orders(1, 2), dict(_ORDERS[3], sku=None)]
+    reads = ScriptedReads("mariadb", results=[whole[:2], _ranked(whole)])
+
+    if accepted:
+        assert_case_read(case, reads)
+    else:
+        with pytest.raises(CaseFailure, match="exactly the query's Continuation Order"):
+            assert_case_read(case, reads)
+
+
+@pytest.mark.parametrize(
     "order",
     ["id, name desc", "name", "id desc"],
     ids=["additional-tiebreaker", "different-key", "different-direction"],
@@ -637,6 +674,36 @@ def test_a_page_reference_can_project_document_order_values(
     ]
 
     assert_case_read(case, ScriptedReads(dialect, results=[rows, _ranked(rows)]))
+
+
+@pytest.mark.parametrize("dialect", ["postgres", "mariadb"])
+def test_a_page_over_concrete_tables_derives_its_shared_document_order(
+    damaged_case: CaseLoader, dialect: str
+) -> None:
+    case = damaged_case("m-inheritance-136-tpcs-union-vo-projection.yaml")
+    case.raw["when"]["page"] = {"size": 1, "offset": 0}
+    statement = case.then["statements"][0]
+    sql = f"{statement['sql'][dialect]}, u.id asc limit ? offset ?"
+    binds = [*statement["binds"][dialect], 2, 0]
+    statement.update(sql={dialect: sql}, binds=binds)
+    case.raw["then"]["page"] = {"hasNext": True}
+    whole = case.then["referenceSql"]
+    title = (
+        "jsonb_extract_path_text(payload, 'title')"
+        if dialect == "postgres"
+        else "json_value(payload, '$.title')"
+    )
+    case.raw["then"]["referenceSql"] = (
+        f"select id, payload, family_variant, {title} as parallax_page_order_title "
+        f"from ({whole}) publications order by parallax_page_order_title desc, id"
+    )
+    stopped = RuntimeError("root statement reached")
+    reads = ScriptedReads(dialect, results=[stopped])
+
+    assert is_canonical(sql, dialect)
+    with pytest.raises(RuntimeError, match="root statement reached"):
+        assert_case_read(case, reads)
+    assert [sent_binds for _, sent_binds in reads.calls] == [tuple(binds)]
 
 
 # --- a page's Include levels and milestone roots ------------------------------
@@ -823,6 +890,25 @@ def test_a_locking_page_step_cannot_omit_its_lookahead(
     reads = ScriptedReads(dialect, results=[_accounts(2), _ranked(_accounts(1, 2, 3))])
 
     with pytest.raises(CaseFailure, match=r"scenario\[0\].*referenceSql derives True"):
+        ScenarioRowObservations(case).assert_step(0, reads)
+
+
+@pytest.mark.parametrize("dialect", ["postgres", "mariadb"])
+def test_a_locking_page_step_cannot_replace_its_lookahead(
+    damaged_case: CaseLoader, dialect: str
+) -> None:
+    sql = _JOIN_BACK_STEP[dialect].replace(
+        "px.account t0 order", "px.account t0 where t0.id <> ? order"
+    )
+    case = _locking_page_step(damaged_case(_LOCKING_STEP), {dialect: sql})
+    case.when["scenario"][0]["statements"][0]["binds"] = [3, 2, 1]
+    later = dict(_ACCOUNTS[3], id=4)
+    reads = ScriptedReads(
+        dialect, results=[[*_accounts(2), later], _ranked([*_accounts(1, 2, 3), later])]
+    )
+
+    assert is_canonical(sql, dialect)
+    with pytest.raises(CaseFailure, match=r"scenario\[0\].*disagrees.*lookahead at offset 2"):
         ScenarioRowObservations(case).assert_step(0, reads)
 
 
