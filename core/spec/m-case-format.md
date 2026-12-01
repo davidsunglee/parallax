@@ -801,16 +801,28 @@ the SQL text:
 - **No coordinate is captured.** A page is no page of a streamed delivery and its
   statement carries no capture cell (`m-object-query` *Paging*).
 
-A paged case's **`referenceSql`** is the **ordered whole** the page is a slice of:
-the naive read of the same query with its own `order by` over the Continuation
-Order and no `limit` or `offset`, so the database orders it and no decoded value is
-re-sorted. The harness bounds it by any declared `limit`, takes its
+A paged case that issues a statement requires **`referenceSql`**, the **ordered
+whole** the page is a slice of. It is the naive read of the same query with its own
+`order by` over the Continuation Order and no `limit` or `offset`. The reference
+explicitly projects uniquely named columns and orders by unqualified output
+names. Where a sort expression needs a separate output, project it as
+`parallax_page_order_<name>` so it contributes to the order alone. The name
+`parallax_page_rank` is reserved for the harness. A page issuing no statement
+carries no reference.
+
+The page's window in the bounded ordered whole must be uniquely determined. No two
+roots that fall in or straddle the window may share a Continuation Order
+coordinate. This includes a peer just beyond a declared `limit` that cuts the
+window short, since it could replace the last root in the window. The harness
+checks peers using the database's ordering semantics. Binding tests against a
+real database prove tie behavior over storage with a lost constraint (see
+[*No tie rule*](m-read-delivery.md#paged-delivery)).
+
+The harness bounds the ordered whole by any declared `limit`, takes its
 `[offset, offset + size)` slice, and compares that slice with the delivered roots
 **position by position**, because which ordered slice arrived is the page's claim;
 it also derives `hasNext` a second way, from whether the bounded whole holds more
-than `offset + size` roots. Whether a paged case must carry the reference follows
-the ordinary `referenceSql` policy (the oracle question, below); a page issuing no statement
-carries none.
+than `offset + size` roots.
 
 A paged case needs no compile-eligibility declaration on account of paging: a page
 binds nothing its own result decides, so only what makes any read
@@ -1090,7 +1102,8 @@ confidence the golden SQL is correct. (This is Reladomo's own
 
 **Policy.** `then.referenceSql` is **REQUIRED for non-trivial cases** (joins, deep
 fetch, temporal predicates) and **OPTIONAL for trivial single-table
-predicate cases** where `then.rows` is obviously verifiable by eye.
+predicate cases** where `then.rows` is obviously verifiable by eye. Paged cases
+follow [*Paged reads*](#paged-reads-whenpage).
 
 ## The layered assertion model
 
@@ -1718,8 +1731,9 @@ work its `uow` group runs, so it observes the group's flushed writes and, under
 Locking, takes the shared lock in the page's own statement (`m-sql` *Offset pages*).
 A step states no `hasNext`: that observation is a `read` case's `then.page`. Its
 `expectRows` are the page's roots, compared positionally in the Continuation
-Order as a streamed step's are, and its `referenceSql` is the ordered whole the page
-is a slice of. The step carries the restrictions a streamed step does, for the same
+Order as a streamed step's are. Its required `referenceSql` follows *Paged reads*,
+including the uniquely determined window and positional slice comparison. The step
+carries the restrictions a streamed step does, for the same
 reasons: it declares `uow`, its query declares no `includes`, and it states no
 `expectGraph`. It carries `stream` or `page`, never both, and it issues its root
 statement, so a page at or past its declared `limit` is a `read` case's form.
@@ -1790,7 +1804,7 @@ write whose target is versioned or temporal before its predicate is judged
 (`set-based-write-target-unsupported`, `m-batch-write`), and a predicate-selected
 inheritance-family write before SQL, as `m-inheritance` requires.
 
-A non-trivial scenario read MAY carry `referenceSql`,
+A non-trivial scenario read without `page` MAY carry `referenceSql`,
 with the same string-or-dialect-map shape
 as `then.referenceSql`; it is self-contained (rather than reusing golden binds)
 and must agree with its golden rows as the third oracle.
