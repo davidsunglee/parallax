@@ -1,5 +1,10 @@
 # Execution observability is transient and provider-driven
 
+*Superseded in part (2026-12, [ADR 0100](0100-lifecycle-dispatch-cost-is-guarded-by-allocation-and-retention-not-timing.md)):*
+the Python implementation's reproducible timing baseline, its dispatch and
+end-to-end timing budgets and their ratchet, and the performance budgets among
+what language suites prove are withdrawn. The rest of this decision stands.
+
 Parallax exposes execution observability as a synchronous stream of immutable
 Started and Finished events, not as provenance retained by results or active
 transactions. A composition root accepts one Execution Lifecycle Provider. For
