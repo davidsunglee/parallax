@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import datetime as dt
 from collections.abc import Callable, Mapping, Sequence
+from contextlib import closing
 from decimal import Decimal
 from pathlib import Path
 from typing import Any, cast
@@ -59,6 +60,7 @@ from parallax.core._execution._options import (
 )
 from parallax.core.internal.base import UsageError
 from parallax.core.internal.concurrency import ConcurrencyPreference
+from parallax.core.internal.db_error import DatabaseError
 from parallax.core.internal.db_port import IsolationLevel
 from parallax.core.internal.entity import UnloadedRelationshipError
 from parallax.core.internal.entity._model import class_index, model_of
@@ -1537,16 +1539,39 @@ def test_every_graph_story_mirrors_an_active_case_exactly_once() -> None:
 _READ_STORY_IDS = [story.case_id for story in READ_STORIES]
 
 
+def _assert_read_story_database_calls(
+    case_id: str, db: _CountingDatabase, then: dict[str, Any]
+) -> None:
+    assert db.observation.database_calls == then.get("databaseCalls", 1), case_id
+
+
 @pytest.mark.parametrize("story", READ_STORIES, ids=_READ_STORY_IDS)
 def test_read_story_runs_through_the_shipped_surface(story: ReadStory, profile_run: Any) -> None:
     meta = _reset_for(story.case_id, profile_run)
     db = _counting_connect(profile_run.port, meta)
+    case = case_document(corpus_case(story.case_id))
+    then = case["then"]
+    expected_rows = cast("list[dict[str, Any]]", then["rows"])
+    expected_concurrency = case["when"].get("uow", {}).get("concurrency")
+
+    def find_and_probe(tx: TxnContext) -> Snapshot[Any]:
+        found = tx.find(story.build())
+        (row,) = expected_rows
+        probe = "select id from px.account where id = ? for no key update nowait"
+        with closing(profile_run.control()) as peer:
+            if expected_concurrency == "locking":
+                with pytest.raises(DatabaseError) as failure:
+                    peer.execute(probe, [row["id"]])
+                assert failure.value.category == "lockWaitTimeout"
+            else:
+                assert peer.execute(probe, [row["id"]]) == [(row["id"],)]
+        return found
+
+    assert (story.concurrency is None) == (expected_concurrency is None), story.case_id
     if story.concurrency is not None:
-        snapshot = db.transact(lambda tx: tx.find(story.build()), concurrency=story.concurrency)
+        snapshot = db.transact(find_and_probe, concurrency=story.concurrency)
     else:
         snapshot = db.find(story.build())
-    then = cast("dict[str, Any]", case_document(corpus_case(story.case_id))["then"])
-    expected_rows = cast("list[dict[str, Any]]", then["rows"])
     expects_type = any("_type" in row for row in expected_rows)
     observed_rows = [
         instance_row(
@@ -1556,8 +1581,7 @@ def test_read_story_runs_through_the_shipped_surface(story: ReadStory, profile_r
         for instance in snapshot.results()
     ]
     compare_rows(observed_rows, expected_rows)
-    if "databaseCalls" in then:
-        assert db.database_calls == [then["databaseCalls"]], story.case_id
+    _assert_read_story_database_calls(story.case_id, db, then)
 
 
 @pytest.mark.parametrize("story", ACCOUNT_PAGE_STORIES, ids=lambda story: story.case_id)
@@ -1583,7 +1607,7 @@ def test_page_story_runs_through_the_shipped_surface(
         CollectionKinds(engine.load_case_metamodel(case), ordered_roots=True),
     )
     assert page.has_next is then["page"]["hasNext"], story.case_id
-    assert db.observation.database_calls == then["databaseCalls"], story.case_id
+    _assert_read_story_database_calls(story.case_id, db, then)
 
 
 def test_every_read_story_mirrors_an_active_case_exactly_once() -> None:

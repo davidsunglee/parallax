@@ -406,14 +406,6 @@ READ_STORIES: Final[tuple[ReadStory, ...]] = (
         "query = Account.where(Account.all)",
     ),
     # -- m-concurrency (runtime object-find lock/omit pair), account.yaml ---- #
-    # The `api-conformance`-lane runtime half of
-    # the read-lock matrix — `tx.find` inside a `db.transact` of the declared
-    # mode. `m-concurrency-045` (the harness-lane single-connection golden) and
-    # `-050`/`-051` (the two-session behavioral proofs) need no idiomatic
-    # story: they need no `db.transact` Concurrency Preference CONFIGURATION to
-    # demonstrate (the harness proof runs the golden verbatim; the two-session
-    # proofs are a concurrency property this generic single-session runner
-    # cannot hold open) — see `api_suite.CASE_SKIP_REASONS`.
     ReadStory(
         "m-concurrency-046",
         "A locking-mode object find carries the shared read lock",
