@@ -1,8 +1,9 @@
 """The README's and the Python Guide's teaching recipes against real Postgres.
 
 Each recipe's source is a published snippet, so these tests grade the outcome a
-reader is told to expect. The database-free run-through at the end drives every
-recipe body through the shipped surface over a scripted port.
+reader is told to expect. The database-free run-through at the end drives the
+recipe bodies it lists through the shipped surface over a scripted port; the
+rest are witnessed only against Postgres.
 """
 
 from __future__ import annotations
