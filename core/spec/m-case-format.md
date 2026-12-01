@@ -803,26 +803,23 @@ the SQL text:
 
 A paged case that issues a statement requires **`referenceSql`**, the **ordered
 whole** the page is a slice of. It is the naive read of the same query with its own
-`order by` over the Continuation Order and no `limit` or `offset`. The reference
-explicitly projects uniquely named columns and orders by unqualified output
-names. Where a sort expression needs a separate output, project it as
-`parallax_page_order_<name>` so it contributes to the order alone. The name
-`parallax_page_rank` is reserved for the harness. A page issuing no statement
-carries no reference.
+`order by` over the Continuation Order and no `limit` or `offset`, and it projects
+each root's identity. A page issuing no statement carries no reference.
 
-The page's window in the bounded ordered whole must be uniquely determined. No two
-roots that fall in or straddle the window may share a Continuation Order
-coordinate. This includes a peer just beyond a declared `limit` that cuts the
-window short, since it could replace the last root in the window. The harness
-checks peers using the database's ordering semantics. Binding tests against a
-real database prove tie behavior over storage with a lost constraint (see
+The page's window must be uniquely determined. Portable storage keeps the
+constraints the model describes, so the Continuation Order is total over it and no
+two roots share a position (`m-read-delivery` *Streamed delivery*). The harness refuses
+a page whose window — its roots, the root before its offset, and its lookahead
+root — holds adjacent roots sharing an identity, plus the milestone edge for a
+milestone-set read. Binding tests against a real database prove tie behavior over
+storage with a lost constraint (see
 [*No tie rule*](m-read-delivery.md#paged-delivery)).
 
-The harness bounds the ordered whole by any declared `limit`, takes its
-`[offset, offset + size)` slice, and compares that slice with the delivered roots
-**position by position**, because which ordered slice arrived is the page's claim;
-it also derives `hasNext` a second way, from whether the bounded whole holds more
-than `offset + size` roots.
+The harness bounds the ordered whole by any declared `limit`, takes the rows the
+page requested from its offset — its `size` roots and any lookahead root — and
+compares them with the rows the root statement returned **position by position**,
+because which ordered slice arrived is the page's claim. The same comparison derives
+`hasNext` a second way and grades which root the lookahead is.
 
 A paged case needs no compile-eligibility declaration on account of paging: a page
 binds nothing its own result decides, so only what makes any read

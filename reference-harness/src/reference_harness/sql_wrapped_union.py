@@ -518,9 +518,7 @@ def _path_binds(path: tuple[str, ...], seam: _DialectSeam) -> tuple[str, ...]:
     return path if seam.path_binds_per_segment else ("$." + ".".join(path),)
 
 
-def _key_spelling(
-    key: WrapOrderKey, dialect: str, qualifier: str, *, literal_paths: bool = False
-) -> str:
+def _key_spelling(key: WrapOrderKey, dialect: str, qualifier: str) -> str:
     """How *key* names its value: the union result alias, or the extraction over it.
 
     A member the layout placed inside a Structured Column has no result alias of its
@@ -528,18 +526,11 @@ def _key_spelling(
     member takes, against the union alias (m-sql).
     """
     seam = _DIALECT_SEAM[dialect]
-    column = quote_identifier(key.alias, dialect)
-    if qualifier:
-        column = f"{quote_identifier(qualifier, dialect)}.{column}"
+    column = f"{quote_identifier(qualifier, dialect)}.{quote_identifier(key.alias, dialect)}"
     if not key.document_path:
         return column
-    path_binds = _path_binds(key.document_path, seam)
-    arguments = (
-        [exp.Literal.string(bind).sql(dialect=sqlglot_dialect(dialect)) for bind in path_binds]
-        if literal_paths
-        else ["?"] * len(path_binds)
-    )
-    extraction = f"{seam.extraction}({column}, {', '.join(arguments)})"
+    holes = ", ".join(["?"] * len(_path_binds(key.document_path, seam)))
+    extraction = f"{seam.extraction}({column}, {holes})"
     target = _extraction_cast(key.neutral_type, seam)
     return extraction if target is None else f"cast({extraction} as {target})"
 
@@ -667,25 +658,6 @@ def order_key_binds(keys: tuple[WrapOrderKey, ...], dialect: str) -> tuple[str, 
     return tuple(
         bind for key in keys for term in _expected_order_terms(key, dialect) for bind in term.binds
     )
-
-
-def reference_order_values(key: WrapOrderKey, dialect: str) -> tuple[Expr, ...]:
-    """Unqualified spellings of the coordinate with literal paths in reference SQL."""
-    engine = sqlglot_dialect(dialect)
-    spelling = _key_spelling(key, dialect, "", literal_paths=True)
-    values = [sqlglot.parse_one(spelling, read=engine)]
-    if dialect == "postgres" and key.document_path:
-        *parents, leaf = (
-            exp.Literal.string(segment).sql(dialect=engine) for segment in key.document_path
-        )
-        document = " -> ".join((quote_identifier(key.alias, dialect), *parents))
-        extracted = f"{document} ->> {leaf}"
-        target = _extraction_cast(key.neutral_type, _DIALECT_SEAM[dialect])
-        alternative = extracted if target is None else f"cast({extracted} as {target})"
-        values.append(sqlglot.parse_one(alternative, read=engine))
-        if key.neutral_type == "int32":
-            values.append(sqlglot.parse_one(f"cast({extracted} as integer)", read=engine))
-    return tuple(values)
 
 
 def assert_page_order(
