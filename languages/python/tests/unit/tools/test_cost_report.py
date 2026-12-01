@@ -1062,7 +1062,7 @@ def test_compare_pairs_identical_addresses_and_names_every_other_cell() -> None:
             _reading("case", "elapsedUs", 100.0, "us/row", runtime="3.13"),
             _reading("case", "retainedBytes", 1000.0, "B/row"),
             _reading("case", "transientBytes", 10.0, "B/row"),
-            _reading("case", "calls.encodeMany", 1.0, "calls/row"),
+            _reading("case", "calls.encodeManagedMany", 1.0, "calls/row"),
             _reading("case", "peak", 1000.0, "B/row"),
             _reading("only-base", "elapsedUs", 1.0, "us/row"),
             _reading("case", "elapsedUs", 5.0, "us/row", window="other"),
@@ -1076,7 +1076,7 @@ def test_compare_pairs_identical_addresses_and_names_every_other_cell() -> None:
             _reading("case", "elapsedUs", 120.0, "us/row", runtime="3.13"),
             _reading("case", "retainedBytes", 900.0, "B/row"),
             _reading("case", "transientBytes", 10.0, "B"),
-            _reading("case", "calls.encodeMany", 2.0, "calls/row"),
+            _reading("case", "calls.encodeManagedMany", 2.0, "calls/row"),
             _reading("case", "peak", 1020.0, "B/row"),
             _reading("only-head", "elapsedUs", 1.0, "us/row"),
         ),
@@ -1098,7 +1098,7 @@ def test_compare_pairs_identical_addresses_and_names_every_other_cell() -> None:
     assert row("| 3.14 | w | case | retainedBytes |").endswith(
         "| 1000.000 | 900.000 | -100.000 B/row (-10.00%) | 3 | smaller |"
     )
-    assert row("| 3.14 | w | case | calls.encodeMany |").endswith("| 3 | changed |")
+    assert row("| 3.14 | w | case | calls.encodeManagedMany |").endswith("| 3 | changed |")
     assert row("| 3.14 | w | case | peak |").endswith("| 3 | within noise |")
     assert (
         "| 3.14 | w | case | transientBytes | | | | | incomparable: B/row against B |" in rendered
@@ -1171,7 +1171,7 @@ def test_the_frozen_allowances_and_write_sampling_remain_comparable() -> None:
     assert (write_report.WARMUPS, write_report.MEASURED) == (3, 9)
     assert write_report.samples_expected("elapsedUs") == 9
     assert write_report.samples_expected("retainedBytes") == 1
-    assert write_report.samples_expected("calls.encodeMany") == 1
+    assert write_report.samples_expected("calls.encodeManagedMany") == 1
 
 
 def test_a_diagnostic_reading_set_is_never_verifiable_evidence(tmp_path: Path) -> None:
@@ -1311,7 +1311,7 @@ def test_requiring_feature_boundaries_keeps_historical_portfolios_valid() -> Non
     assert "matrix" in failure and "missing" in failure
 
 
-def test_collection_refuses_an_inexact_feature_matrix_through_the_matrix_validator() -> None:
+def test_the_matrix_validator_holds_feature_boundary_to_its_exact_matrix() -> None:
     contract = BudgetContract.load()
     document = cast("dict[str, Any]", feature_report.canary(contract).document())
     cost_report.validate_matrix(document, feature_report.SUBJECT, contract)

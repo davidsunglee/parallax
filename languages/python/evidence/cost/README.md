@@ -36,7 +36,11 @@ lifecycle overhead had no stable timing baseline. Their envelopes and conditions
 were removed from the committed capture without touching any other byte; the
 collection's 3,263 readings and both members' envelopes remain in the raw
 archive below, and [durations](current/durations.json) still carry their
-collection spans.
+collection spans. Lifecycle overhead ran on 3.15.2 alone. Against the outgoing
+capture, instance-state compact projection transient and peak bytes grew
+582–798 B (+15–30%) on every scenario under a changed reading instrument. Read
+both members' archived readings with the method and interpretation limits in
+[this account's last revision that carried them](https://github.com/davidsunglee/parallax/blob/e68dba49efb2214e4d2eb9d871d03adde4ca26b8/languages/python/evidence/cost/README.md#method-and-interpretation).
 
 The collection ran from 10:41:33 to 11:24:47 EST on December 1 (43m14s), from
 a clean checkout. The host was a Mac17,4 (Apple M5, 10 cores, 32 GiB), macOS

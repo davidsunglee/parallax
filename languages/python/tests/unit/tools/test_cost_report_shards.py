@@ -68,7 +68,7 @@ OTHERS = tuple(member for member in MEMBERS if member is not SNAPSHOT)
 SNAPSHOT_SHARDS = tuple(shard for shard in SHARDS if shard.member is SNAPSHOT)
 OTHER_SHARDS = tuple(shard for shard in SHARDS if shard.member is not SNAPSHOT)
 WHOLE_SNAPSHOT = Shard(SNAPSHOT.subject, SNAPSHOT)
-LIFECYCLE = next(shard for shard in SHARDS if shard.member is MEMBERS[1])
+WRITE_LOWERING = next(shard for shard in SHARDS if shard.member.subject == "write-lowering")
 
 
 @pytest.fixture(scope="module")
@@ -331,7 +331,7 @@ def test_missing_or_malformed_metadata_leaves_every_runtime_unavailable(
     contract: BudgetContract, envelopes: dict[str, dict[str, Any]]
 ) -> None:
     run, _invoked = _member_runner(contract, envelopes, metadata=False)
-    absent = collect_shard(LIFECYCLE, run)
+    absent = collect_shard(WRITE_LOWERING, run)
     assert absent.runtimes == dict.fromkeys(
         supported_minors(), RuntimeUnavailable("the member wrote no metadata sidecar")
     )
@@ -341,7 +341,7 @@ def test_missing_or_malformed_metadata_leaves_every_runtime_unavailable(
         Path(metadata_path).write_text('{"schemaVersion": 1, "runtimes": []}', encoding="utf-8")
         return (0, json.dumps(envelopes[member.subject]), "")
 
-    broken = collect_shard(LIFECYCLE, malformed)
+    broken = collect_shard(WRITE_LOWERING, malformed)
     assert all(isinstance(status, RuntimeUnavailable) for status in broken.runtimes.values())
     assert all(
         "runtimes is not an object" in cast("RuntimeUnavailable", status).reason
@@ -353,7 +353,7 @@ def test_missing_or_malformed_metadata_leaves_every_runtime_unavailable(
         write_metadata(Path(metadata_path), member.subject, {"9.99": _identities()["3.14"]})
         return (0, json.dumps(envelopes[member.subject]), "")
 
-    incomplete = collect_shard(LIFECYCLE, partial)
+    incomplete = collect_shard(WRITE_LOWERING, partial)
     assert incomplete.runtimes == dict.fromkeys(
         supported_minors(), RuntimeUnavailable("the member recorded no identity for this runtime")
     )
@@ -492,9 +492,12 @@ def test_a_written_shard_is_a_legacy_portfolio_with_its_capture_beside_it(
 ) -> None:
     request = local_request("sharded")
     result = ShardResult(
-        LIFECYCLE, MemberResult(MEMBERS[1], envelopes[MEMBERS[1].subject]), Spans(), _identities()
+        WRITE_LOWERING,
+        MemberResult(WRITE_LOWERING.member, envelopes[WRITE_LOWERING.member.subject]),
+        Spans(),
+        _identities(),
     )
-    out = tmp_path / HEAD / LIFECYCLE.id
+    out = tmp_path / HEAD / WRITE_LOWERING.id
     write_shard(result, request, HEAD, request.head_commit, "pair-1", out)
     assert sorted(path.name for path in out.iterdir()) == sorted(
         ["portfolio.json", "summary.md", DURATIONS_FILE, CAPTURE_FILE]
@@ -505,8 +508,8 @@ def test_a_written_shard_is_a_legacy_portfolio_with_its_capture_beside_it(
     capture = Capture.from_document(json.loads((out / CAPTURE_FILE).read_text(encoding="utf-8")))
     assert capture.request == request
     assert (capture.shard_id, capture.subject, capture.workloads, capture.side) == (
-        LIFECYCLE.id,
-        MEMBERS[1].subject,
+        WRITE_LOWERING.id,
+        WRITE_LOWERING.member.subject,
         None,
         HEAD,
     )
@@ -631,12 +634,17 @@ def test_a_failed_required_head_exits_non_zero_after_writing_every_shard(
         else:
             assert len(portfolio["members"]) == 1
 
-    def optional_failure(member: Member) -> tuple[int, str, str] | None:
-        return None if member.required_for_capture else (9, "", "optional report unavailable")
-
-    run, _invoked = _member_runner(contract, envelopes, failing=optional_failure)
-    monkeypatch.setattr(cost_report, "run_member", run)
-    assert cost_report.main(["--shard", ALL_SHARDS, "--out", str(tmp_path / "optional")]) == 0
+    optional = Shard(
+        "optional", Member("python-report-optional", "optional_overhead.py", "optional")
+    )
+    run, _invoked = _member_runner(
+        contract, envelopes, failing=lambda _member: (9, "", "optional report unavailable")
+    )
+    out = tmp_path / "optional"
+    assert run_shards([optional.id], local_request("sharded"), out, run, plan=(optional,)) == 0
+    portfolio = json.loads((out / HEAD / optional.id / "portfolio.json").read_text("utf-8"))
+    assert portfolio["members"] == []
+    assert portfolio["failures"][0]["required"] is False
 
 
 @pytest.mark.parametrize("sharded", [False, True], ids=["sequential", "sharded"])
@@ -709,23 +717,27 @@ def test_each_invocation_pairs_its_base_and_head_under_a_fresh_id(
         patch.setattr(cost_report, "base_worktree", worktree)
         for attempt in ("first", "second"):
             assert (
-                run_shards([LIFECYCLE.id], request, tmp_path / attempt, run, base_runner, SHARDS)
+                run_shards(
+                    [WRITE_LOWERING.id], request, tmp_path / attempt, run, base_runner, SHARDS
+                )
                 == 0
             )
     assert seen == [head, head]
     pairs = {
         Capture.from_document(
-            json.loads((tmp_path / attempt / HEAD / LIFECYCLE.id / CAPTURE_FILE).read_text("utf-8"))
+            json.loads(
+                (tmp_path / attempt / HEAD / WRITE_LOWERING.id / CAPTURE_FILE).read_text("utf-8")
+            )
         ).pair_id
         for attempt in ("first", "second")
     }
     assert len(pairs) == 2
     marker = json.loads(
-        (tmp_path / "first" / BASE / LIFECYCLE.id / UNAVAILABLE_FILE).read_text("utf-8")
+        (tmp_path / "first" / BASE / WRITE_LOWERING.id / UNAVAILABLE_FILE).read_text("utf-8")
     )
     assert marker["reason"]["code"] == "missing-base-support"
     assert marker["baseCommit"] == head
-    assert not (tmp_path / "first" / BASE / LIFECYCLE.id / CAPTURE_FILE).exists()
+    assert not (tmp_path / "first" / BASE / WRITE_LOWERING.id / CAPTURE_FILE).exists()
 
 
 # --------------------------------------------------------------------------- #
@@ -767,10 +779,10 @@ def test_a_request_must_agree_with_the_checkout_layout_and_base(
     for arguments, message in (
         (["--shard", ALL_SHARDS, "--request", str(request)], "sequential layout"),
         (
-            ["--shard", LIFECYCLE.id, "--request", str(request), "--base-commit", "HEAD~1"],
+            ["--shard", WRITE_LOWERING.id, "--request", str(request), "--base-commit", "HEAD~1"],
             "disagrees with the request",
         ),
-        (["--shard", LIFECYCLE.id, "--base-commit", "not-a-ref"], "is not a commit"),
+        (["--shard", WRITE_LOWERING.id, "--base-commit", "not-a-ref"], "is not a commit"),
     ):
         with pytest.raises(SystemExit) as error:
             cost_report.main([*arguments, "--out", str(tmp_path / "out")])
@@ -780,14 +792,14 @@ def test_a_request_must_agree_with_the_checkout_layout_and_base(
     moved.write(request)
     with pytest.raises(SystemExit) as error:
         cost_report.main(
-            ["--shard", LIFECYCLE.id, "--request", str(request), "--out", str(tmp_path)]
+            ["--shard", WRITE_LOWERING.id, "--request", str(request), "--out", str(tmp_path)]
         )
     assert error.value.code == 2
     assert "is not the checkout's" in capsys.readouterr().err
     request.write_text("{}", encoding="utf-8")
     with pytest.raises(SystemExit) as error:
         cost_report.main(
-            ["--shard", LIFECYCLE.id, "--request", str(request), "--out", str(tmp_path)]
+            ["--shard", WRITE_LOWERING.id, "--request", str(request), "--out", str(tmp_path)]
         )
     assert error.value.code == 2
     assert "does not hold a request" in capsys.readouterr().err
@@ -906,23 +918,23 @@ def test_the_base_measures_itself_in_a_detached_worktree_that_is_removed_afterwa
     out = tmp_path / "reports" / BASE
     result = measure_base(
         commit,
-        LIFECYCLE.id,
+        WRITE_LOWERING.id,
         out,
         request,
         "shared-pair",
         tool,
         lambda commit: cost_report.base_worktree(commit, repo),
     )
-    assert result == BaseResult(LIFECYCLE.id, commit, None, result.capture)
+    assert result == BaseResult(WRITE_LOWERING.id, commit, None, result.capture)
     assert result.measured
     assert [arguments for _workspace, arguments in tool.calls] == [
         ["--plan", "--layout", "sharded"],
-        ["--shard", LIFECYCLE.id, "--out", tool.calls[1][1][3]],
+        ["--shard", WRITE_LOWERING.id, "--out", tool.calls[1][1][3]],
     ]
     assert tool.checkouts[0] == tool.checkouts[1]
     assert not tool.checkouts[0].exists()
     assert _no_worktrees_left(repo)
-    imported = out / LIFECYCLE.id
+    imported = out / WRITE_LOWERING.id
     assert sorted(path.name for path in imported.iterdir()) == sorted(
         [
             "portfolio.json",
@@ -985,7 +997,7 @@ def test_an_unavailable_base_records_its_distinct_reason_and_leaves_no_worktree(
     out = tmp_path / BASE
     result = measure_base(
         commit,
-        LIFECYCLE.id,
+        WRITE_LOWERING.id,
         out,
         request,
         "pair",
@@ -998,15 +1010,15 @@ def test_an_unavailable_base_records_its_distinct_reason_and_leaves_no_worktree(
     assert not result.measured and result.capture is None
     assert _no_worktrees_left(repo)
     assert all(not checkout.exists() for checkout in runner.checkouts)
-    marker = json.loads((out / LIFECYCLE.id / UNAVAILABLE_FILE).read_text(encoding="utf-8"))
+    marker = json.loads((out / WRITE_LOWERING.id / UNAVAILABLE_FILE).read_text(encoding="utf-8"))
     assert marker == {
         "schemaVersion": 1,
-        "shard": LIFECYCLE.id,
+        "shard": WRITE_LOWERING.id,
         "side": BASE,
         "baseCommit": commit,
         "reason": {"code": code, "message": result.reason.message},
     }
-    assert sorted(path.name for path in (out / LIFECYCLE.id).iterdir()) == [UNAVAILABLE_FILE]
+    assert sorted(path.name for path in (out / WRITE_LOWERING.id).iterdir()) == [UNAVAILABLE_FILE]
 
 
 def test_a_commit_git_cannot_check_out_is_an_unavailable_base(
@@ -1020,7 +1032,7 @@ def test_a_commit_git_cannot_check_out_is_an_unavailable_base(
 
     result = measure_base(
         "f" * 40,
-        LIFECYCLE.id,
+        WRITE_LOWERING.id,
         tmp_path / BASE,
         request,
         "pair",

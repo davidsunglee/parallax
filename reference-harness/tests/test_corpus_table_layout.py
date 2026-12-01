@@ -28,12 +28,13 @@ def _corpus_models() -> Iterator[tuple[str, Model]]:
 
 def test_every_corpus_layout_holds_exactly_the_tables_its_concrete_entities_reach() -> None:
     for relative_path, model in _corpus_models():
-        row_owning_tables = {
-            view.layout.mapping_owner
-            for entity in model.entities
-            if not entity.is_abstract
-            and (view := model.storage_layout.entity(entity.canonical_name)) is not None
-        }
+        row_owning_tables: set[str] = set()
+        for entity in model.entities:
+            if entity.is_abstract:
+                continue
+            view = model.storage_layout.entity(entity.canonical_name)
+            assert view is not None, f"{relative_path}: {entity.canonical_name} has no layout"
+            row_owning_tables.add(view.layout.mapping_owner)
         layout_tables = sorted(layout.mapping_owner for layout in model.storage_layout.tables)
         assert layout_tables == sorted(row_owning_tables), relative_path
 
