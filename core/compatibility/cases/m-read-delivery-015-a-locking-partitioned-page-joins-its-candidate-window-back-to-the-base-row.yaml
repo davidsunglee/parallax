@@ -1,0 +1,42 @@
+model: models/document-layout.yaml
+tags: [m-read-delivery, m-concurrency, m-inheritance, m-storage-layout, m-sql, m-dialect, m-document-codec, m-predicate, paged-delivery, read, table-per-hierarchy, document-layout, narrow, predicate, union-all, type-key, graph, instance-form, slice-snapshot-1]
+shape: read
+when:
+  uow:
+    concurrency: locking
+  objectQuery:
+    target: parallax.compatibility.Payment
+    predicate:
+      or:
+        operands:
+          - narrow:
+              to:
+                - parallax.compatibility.CardPayment
+              operand:
+                eq:
+                  path: parallax.compatibility.CardPayment.detail
+                  value: visa-4242
+          - narrow:
+              to:
+                - parallax.compatibility.CashPayment
+              operand:
+                greaterThan:
+                  path: parallax.compatibility.CashPayment.detail
+                  value: "10.00"
+  page: { size: 1, offset: 1 }
+then:
+  statements:
+    - sql:
+        postgres: select t0.id, t0.kind, not t0.payload is null, t0.payload from (select u.id from (select p1.id, p1.kind, p1.payload from (select * from px.payment_document t0 where t0.kind = ? offset 0) p1 where jsonb_extract_path_text(p1.payload, ?) = ? or 1 = 0 union all select p2.id, p2.kind, p2.payload from (select * from px.payment_document t0 where t0.kind = ? offset 0) p2 where 1 = 0 or cast(jsonb_extract_path_text(p2.payload, ?) as decimal(18, 2)) > ?) u order by u.id asc limit ? offset ?) p join px.payment_document t0 on p.id = t0.id order by t0.id asc for share of t0
+        mariadb: select t0.id, t0.kind, not t0.payload is null, t0.payload from (select u.id from (select p1.id, p1.kind, p1.payload from (select * from px.payment_document t0 where t0.kind = ? limit ?) p1 where json_value(p1.payload, ?) = ? or 1 = 0 union all select p2.id, p2.kind, p2.payload from (select * from px.payment_document t0 where t0.kind = ? limit ?) p2 where 1 = 0 or cast(json_value(p2.payload, ?) as decimal(18, 2)) > ?) u order by u.id asc limit ? offset ?) p join px.payment_document t0 on p.id = t0.id order by t0.id asc lock in share mode
+      binds:
+        postgres: [card, detail, visa-4242, cash, detail, '10.00', 2, 1]
+        mariadb: [card, 18446744073709551615, '$.detail', visa-4242, cash, 18446744073709551615, '$.detail', '10.00', 2, 1]
+  referenceSql:
+    postgres: select id, kind, payload from (select id, kind, payload from px.payment_document where kind = 'card' and payload ->> 'detail' = 'visa-4242' union all select id, kind, payload from px.payment_document where kind = 'cash' and (payload ->> 'detail')::decimal(18,2) > 10.00) u order by id
+    mariadb: select id, kind, payload from (select id, kind, payload from px.payment_document where kind = 'card' and json_value(payload, '$.detail') = 'visa-4242' union all select id, kind, payload from px.payment_document where kind = 'cash' and cast(json_value(payload, '$.detail') as decimal(18,2)) > 10.00) u order by id
+  graph:
+    Payment:
+      - { id: 2, detail: "12.50", _type: parallax.compatibility.CashPayment }
+  page: { hasNext: false }
+  databaseCalls: 1

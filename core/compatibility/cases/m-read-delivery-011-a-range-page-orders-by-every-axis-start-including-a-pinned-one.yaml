@@ -1,0 +1,34 @@
+model: models/position.yaml
+tags: [m-read-delivery, m-sql, m-temporal-read, paged-delivery, read, temporal, as-of-range, bitemporal, edge-pinned, graph, slice-snapshot-1]
+shape: read
+when:
+  objectQuery:
+    target: parallax.compatibility.Position
+    predicate:
+      eq:
+        path: parallax.compatibility.Position.id
+        value: 1
+    temporal:
+      transaction-time:
+        asOf: latest
+      valid-time:
+        asOfRange:
+          start: "2024-03-01T00:00:00.000000Z"
+          end: "2024-07-01T00:00:00.000000Z"
+  page: { size: 1, offset: 0 }
+then:
+  statements:
+    - sql:
+        postgres: select t0.pos_id, t0.acct_num, t0.val, t0.from_z, t0.thru_z, t0.in_z, t0.out_z from px.position t0 where t0.pos_id = ? and t0.from_z < ? and t0.thru_z > ? and t0.out_z = ? order by t0.pos_id asc, t0.from_z asc, t0.in_z asc limit ? offset ?
+        mariadb: select t0.pos_id, t0.acct_num, t0.val, t0.from_z, t0.thru_z, t0.in_z, t0.out_z from px.position t0 where t0.pos_id = ? and t0.from_z < ? and t0.thru_z > ? and t0.out_z = ? order by t0.pos_id asc, t0.from_z asc, t0.in_z asc limit ? offset ?
+      binds: [1, "2024-07-01T00:00:00.000000Z", "2024-03-01T00:00:00.000000Z", infinity, 2, 0]
+  referenceSql:
+    postgres: "select pos_id, acct_num, val, from_z, thru_z, in_z, out_z from px.position where pos_id = 1 and from_z < '2024-07-01T00:00:00+00:00'::timestamptz and thru_z > '2024-03-01T00:00:00+00:00'::timestamptz and out_z = 'infinity'::timestamptz order by pos_id, from_z, in_z"
+    mariadb: "select pos_id, acct_num, val, from_z, thru_z, in_z, out_z from px.position where pos_id = 1 and from_z < '2024-07-01 00:00:00' and thru_z > '2024-03-01 00:00:00' and out_z > '9000-01-01' order by pos_id, from_z, in_z"
+  graphs:
+    - pin: { valid-time: "2024-01-01T00:00:00.000000Z", transaction-time: "2024-04-01T00:00:00.000000Z" }
+      graph:
+        Position:
+          - { id: 1, acctNum: A, value: "100.00", validStart: "2024-01-01T00:00:00.000000Z", validEnd: "2024-06-01T00:00:00.000000Z", txStart: "2024-04-01T00:00:00.000000Z", txEnd: infinity }
+  page: { hasNext: true }
+  databaseCalls: 1

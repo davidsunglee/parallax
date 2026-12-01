@@ -16,6 +16,7 @@ from unittest.mock import patch
 import pytest
 
 from parallax.conformance._lifecycle_recording import RecordingLifecycleProvider
+from parallax.conformance.dormant_position_models import DORMANT_POSITION_COLUMNS, Concept
 from parallax.conformance.graph_models import POLICY_MODEL, Policy
 from parallax.conformance.guide_models import Customer, Order
 from parallax.conformance.scripted_clock import FixedClock
@@ -222,6 +223,20 @@ def test_a_participating_page_at_its_limit_still_flushes_first() -> None:
 
     page = account_db(port).transact(fn)
     assert (page.results(), page.has_next) == ([], False)
+
+
+def test_a_page_of_a_position_with_no_concrete_still_leases_and_issues_no_statement() -> None:
+    port = ScriptedAdapter()
+    db = own_root(connect(port, DORMANT_POSITION_COLUMNS, binding=TEST_BINDING))
+    query = Concept.where(Concept.all)
+
+    typed = db.using_database_login().page(query, size=2, offset=1)
+    wired = db.using_database_login().wire.page(query, size=2, offset=1)
+
+    assert (typed.results(), typed.has_next) == ([], False)
+    assert (wired.results(), wired.has_next) == ([], False)
+    assert port.calls == []
+    assert port.acquisitions == 2
 
 
 _SCANS = [

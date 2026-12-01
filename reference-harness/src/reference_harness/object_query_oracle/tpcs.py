@@ -28,7 +28,7 @@ import sqlglot
 from sqlglot import exp
 
 from .._declared_contributor import DeclaredContributor
-from ..case import Case, Model
+from ..case import Case, Model, object_query_limit
 from ..case_assertions import CaseFailure
 from ..ddl_builder import declared_contributors, placeholder_cast_type
 from ..inheritance import Family
@@ -123,7 +123,7 @@ def _union_all_body(case: Case, tree: Any, dialect: str, facts: WrapFacts) -> An
     there. A golden wrapping its union in any other shape is refused here instead
     of being unwrapped and graded on its branches alone. *facts* carry what the
     statement alone cannot settle and this caller does know: the layout tier behind
-    each result alias, the Sort Keys and cap the read authored, and this dialect's
+    each result alias, the order, cap, and any offset its tail applies, and this dialect's
     bind list, without which the outer tail is graded only for shape, a presence pair
     over a scalar reads as the Document read pair, and any same-arity tail bind passes.
     """
@@ -324,6 +324,29 @@ def _wrap_facts(
     )
 
 
+def _read_tail(case: Case) -> tuple[list[dict[str, Any]], int | None, int | None]:
+    """The Sort Keys, cap, and offset an abstract read's wrap applies.
+
+    An eager read applies what its query authored. A page applies its Continuation
+    Order — the authored Sort Keys, then the primary key unless one already names it
+    — capped at the rows it requests and skipping its offset (m-read-delivery
+    *Paged delivery*).
+    """
+    query = case.object_query
+    sort_keys = list(query.get("orderBy") or [])
+    window = case.page
+    if window is None:
+        return sort_keys, query.get("limit"), None
+    key = next(
+        attribute["name"]
+        for attribute in case.model.entity(query["target"]).attributes
+        if attribute.get("primaryKey")
+    )
+    if all(sort_key["attr"].rpartition(".")[2] != key for sort_key in sort_keys):
+        sort_keys.append({"attr": f"{query['target']}.{key}"})
+    return sort_keys, window.requested_rows(object_query_limit(query)), window.offset
+
+
 def assert_union_shape(
     case: Case,
     view: PositionLayoutView,
@@ -349,18 +372,12 @@ def assert_union_shape(
     states is instance-form (`m-sql` *Read projection*), whichever result member
     asserts it, so a position holding a Value Object slot is graded on carrying it.
 
-    An ordered or limited read additionally wraps its union, and the wrap's own shape
-    is graded against the same facts: which result alias holds a `Document`, and the
-    Sort Keys and cap the Object Query authored, each rendered as the dialect under
-    test spells it.
+    An ordered, limited, or paged read additionally wraps its union, and the wrap's own
+    shape is graded against the same facts: which result alias holds a `Document`, and
+    the tail :func:`_read_tail` derives, each rendered as the dialect under test spells it.
     """
-    facts = _wrap_facts(
-        case,
-        view,
-        branch_variants,
-        case.object_query.get("orderBy") or [],
-        case.object_query.get("limit"),
-    )
+    sort_keys, limit, offset = _read_tail(case)
+    facts = replace(_wrap_facts(case, view, branch_variants, sort_keys, limit), offset=offset)
     for dialect in sorted(case.golden_dialects):
         statements = case.golden_statements(dialect)
         if not statements:

@@ -1,0 +1,30 @@
+model: models/document-layout.yaml
+tags: [m-read-delivery, m-storage-layout, m-sql, m-dialect, paged-delivery, read, orderBy, ordering, nullable, json, document-layout, cast, graph, materialization, slice-snapshot-1]
+shape: read
+when:
+  objectQuery:
+    target: parallax.compatibility.Trip
+    predicate:
+      "true": {}
+    orderBy:
+      - attr: parallax.compatibility.Trip.destination
+        direction: desc
+      - attr: parallax.compatibility.Trip.nights
+        direction: desc
+  page: { size: 1, offset: 1 }
+then:
+  statements:
+    - sql:
+        postgres: select t0.id, t0.traveler_id, not t0.payload is null, t0.payload from px.trip t0 order by jsonb_extract_path_text(t0.payload, ?) desc nulls last, cast(jsonb_extract_path_text(t0.payload, ?) as bigint) desc nulls last, t0.id asc limit ? offset ?
+        mariadb: select t0.id, t0.traveler_id, not t0.payload is null, t0.payload from px.trip t0 order by json_value(t0.payload, ?) desc, cast(json_value(t0.payload, ?) as signed) desc, t0.id asc limit ? offset ?
+      binds:
+        postgres: [destination, nights, 2, 1]
+        mariadb: ['$.destination', '$.nights', 2, 1]
+  referenceSql:
+    postgres: select id, traveler_id, payload ->> 'destination' as destination, cast(payload ->> 'nights' as integer) as nights from px.trip order by payload ->> 'destination' desc nulls last, cast(payload ->> 'nights' as integer) desc nulls last, id
+    mariadb: select id, traveler_id, json_value(payload, '$.destination') as destination, cast(json_value(payload, '$.nights') as signed) as nights from px.trip order by json_value(payload, '$.destination') is null, json_value(payload, '$.destination') desc, cast(json_value(payload, '$.nights') as signed) is null, cast(json_value(payload, '$.nights') as signed) desc, id
+  graph:
+    Trip:
+      - { id: 53, travelerId: 2, destination: Bergen, nights: 7 }
+  page: { hasNext: true }
+  databaseCalls: 1

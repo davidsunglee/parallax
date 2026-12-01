@@ -1,0 +1,52 @@
+model: models/orders.yaml
+tags: [m-read-delivery, m-read-planning, m-sql, paged-delivery, read, to-many, relationship, graph, materialization, slice-snapshot-1]
+shape: read
+compileEligibility:
+  mode: run-only
+  reason: query-result-dependent
+  note: "deep-fetch child levels - the Order.items and OrderItem.statuses key binds are gathered from the roots the page kept, so the child emissions depend on a query result"
+when:
+  objectQuery:
+    target: parallax.compatibility.Order
+    predicate:
+      in:
+        path: parallax.compatibility.Order.id
+        values: [1, 2, 42]
+    includes:
+      - segments:
+          - rel: parallax.compatibility.Order.items
+          - rel: parallax.compatibility.OrderItem.statuses
+  page: { size: 1, offset: 1 }
+then:
+  statements:
+    - sql:
+        postgres: select t0.id, t0.name, t0.sku, t0.qty, t0.price, t0.active, t0.ordered_on from px.orders t0 where t0.id = any(cast(? as bigint[])) order by t0.id asc limit ? offset ?
+        mariadb: select t0.id, t0.name, t0.sku, t0.qty, t0.price, t0.active, t0.ordered_on from px.orders t0 where t0.id in (?, ?, ?) order by t0.id asc limit ? offset ?
+      binds: { postgres: [[1, 2, 42], 2, 1], mariadb: [1, 2, 42, 2, 1] }
+    - sql:
+        postgres: select t0.id, t0.order_id, t0.sku, t0.quantity, t0.shipped_on from px.order_item t0 where t0.order_id = any(cast(? as bigint[])) order by t0.id desc
+        mariadb: select t0.id, t0.order_id, t0.sku, t0.quantity, t0.shipped_on from px.order_item t0 where t0.order_id in (?) order by t0.id desc
+      binds: { postgres: [[2]], mariadb: [2] }
+    - sql:
+        postgres: select t0.id, t0.order_id, t0.order_item_id, t0.code from px.order_status t0 where t0.order_item_id = any(cast(? as bigint[])) order by t0.code asc
+        mariadb: select t0.id, t0.order_id, t0.order_item_id, t0.code from px.order_status t0 where t0.order_item_id in (?) order by t0.code asc
+      binds: { postgres: [[21]], mariadb: [21] }
+  referenceSql: select id, name, sku, qty, price, active, ordered_on from px.orders where id in (1, 2, 42) order by id
+  graph:
+    Order:
+      - id: 2
+        name: Linus
+        sku: B-200
+        qty: 10
+        price: "20.00"
+        active: true
+        orderedOn: 2024-02-10
+        items:
+          - id: 21
+            orderId: 2
+            sku: A-300
+            quantity: 4
+            shippedOn: 2024-02-20
+            statuses: []
+  page: { hasNext: true }
+  databaseCalls: 3

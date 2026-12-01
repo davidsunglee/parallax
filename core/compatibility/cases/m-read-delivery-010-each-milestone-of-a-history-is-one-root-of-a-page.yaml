@@ -1,0 +1,28 @@
+model: models/invoice.yaml
+tags: [m-read-delivery, m-sql, m-temporal-read, paged-delivery, read, temporal, history, edge-pinned, graph, audit-only, slice-snapshot-1]
+shape: read
+when:
+  objectQuery:
+    target: parallax.compatibility.InvoiceLine
+    predicate:
+      eq:
+        path: parallax.compatibility.InvoiceLine.invoiceId
+        value: 100
+    temporal:
+      transaction-time:
+        history: {}
+  page: { size: 1, offset: 1 }
+then:
+  statements:
+    - sql:
+        postgres: select t0.id, t0.invoice_id, t0.amount, t0.in_z, t0.out_z from px.invoice_line t0 where t0.invoice_id = ? order by t0.id asc, t0.in_z asc limit ? offset ?
+        mariadb: select t0.id, t0.invoice_id, t0.amount, t0.in_z, t0.out_z from px.invoice_line t0 where t0.invoice_id = ? order by t0.id asc, t0.in_z asc limit ? offset ?
+      binds: [100, 2, 1]
+  referenceSql: select id, invoice_id, amount, in_z, out_z from px.invoice_line where invoice_id = 100 order by id, in_z
+  graphs:
+    - pin: { transaction-time: "2024-04-01T00:00:00.000000Z" }
+      graph:
+        InvoiceLine:
+          - { id: 1000, invoiceId: 100, amount: "75.00", txStart: "2024-04-01T00:00:00.000000Z", txEnd: infinity }
+  page: { hasNext: true }
+  databaseCalls: 1

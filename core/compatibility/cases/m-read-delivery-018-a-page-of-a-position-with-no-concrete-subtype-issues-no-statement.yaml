@@ -1,0 +1,15 @@
+model: models/dormant-position-layout-twin-columns.yaml
+tags: [m-read-delivery, m-inheritance, m-sql, paged-delivery, read, table-per-concrete-subtype, dormant-position, graph, slice-snapshot-1]
+shape: read
+when:
+  objectQuery:
+    target: parallax.compatibility.Concept
+    predicate:
+      "true": {}
+  page: { size: 2, offset: 1 }
+then:
+  statements: []
+  graph:
+    Concept: []
+  page: { hasNext: false }
+  databaseCalls: 0
