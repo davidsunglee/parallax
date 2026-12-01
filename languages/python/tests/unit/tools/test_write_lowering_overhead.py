@@ -129,25 +129,7 @@ def test_the_matrix_names_every_keyed_response_and_model_case_once() -> None:
     assert tuple(target) == report.TARGET_CASE_NAMES
     assert tuple(cross_object) == report.CROSS_OBJECT_CASE_NAMES
     assert tuple(batch) == report.BATCH_CASE_NAMES
-    legacy_keyed = [name for name in keyed if name not in target and name not in scalar_keyed]
-    assert (*legacy_keyed, *report.RETIRED_WINDOWS, report.MODEL_CASE) == report.LEGACY_CASE_NAMES
-    assert report.CASE_COVERAGES == {
-        "current": report.CASE_NAMES,
-        "legacy": report.LEGACY_CASE_NAMES,
-    }
     assert len(supported_minors()) == 2
-
-
-def test_a_retired_case_is_carried_by_an_envelope_but_read_by_no_child() -> None:
-    assert not set(report.RETIRED_WINDOWS) & set(report.WINDOWS)
-    assert not set(report.RETIRED_WINDOWS.values()) & set(report.WINDOW_DESCRIPTIONS)
-    assert report.ENVELOPE_WINDOWS == {**report.WINDOWS, **report.RETIRED_WINDOWS}
-    for case in report.RETIRED_WINDOWS:
-        assert report.selected_cases([case]) == ()
-        assert all(
-            report.unit_of(report.ENVELOPE_WINDOWS[case], metric).endswith("/row")
-            for metric in report.METRICS
-        )
 
 
 def test_twenty_categorical_cases_cross_every_layout_and_ingress() -> None:
@@ -296,54 +278,6 @@ def test_a_changed_ancestor_patches_one_root_leaf_and_carries_every_other_member
             detach_json_container(cast("Mapping[str, object]", successor)["items"])
             == predecessor["items"]
         )
-
-
-def test_the_counter_vocabularies_differ_only_in_the_retired_and_renamed_counters() -> None:
-    assert report.CALL_VOCABULARIES == {
-        "current": report.CALL_NAMES,
-        "managed": report.MANAGED_CALL_NAMES,
-        "legacy": report.LEGACY_CALL_NAMES,
-    }
-    assert len(report.CALL_NAMES) == len(set(report.CALL_NAMES)) == 5
-    assert len(report.MANAGED_CALL_NAMES) == len(set(report.MANAGED_CALL_NAMES)) == 7
-    assert len(report.LEGACY_CALL_NAMES) == len(set(report.LEGACY_CALL_NAMES)) == 7
-    assert set(report.MANAGED_CALL_NAMES) - set(report.CALL_NAMES) == {
-        "shapeOfDeclaration",
-        "entityShape",
-    }
-    assert set(report.CALL_NAMES) <= set(report.MANAGED_CALL_NAMES)
-    assert set(report.MANAGED_CALL_NAMES) - set(report.LEGACY_CALL_NAMES) == {
-        "encodeManagedDocument",
-        "encodeManagedMany",
-    }
-    assert set(report.LEGACY_CALL_NAMES) - set(report.MANAGED_CALL_NAMES) == {
-        "encodeDocument",
-        "encodeMany",
-    }
-    keyed = [case.name for case in lowering_support.CASES]
-    current = report.expected_addresses(("3.15",))
-    managed = report.expected_addresses(("3.15",), report.MANAGED_CALL_NAMES)
-    legacy = report.expected_addresses(("3.15",), report.LEGACY_CALL_NAMES)
-    assert current == report.expected_addresses(("3.15",), report.CALL_NAMES)
-    uncounted = {address for address in current if not address[2].startswith("calls.")}
-    assert uncounted == {address for address in managed if not address[2].startswith("calls.")}
-    assert uncounted == {address for address in legacy if not address[2].startswith("calls.")}
-    assert managed - current == {
-        ("3.15", case, f"calls.{name}")
-        for case in keyed
-        for name in ("shapeOfDeclaration", "entityShape")
-    }
-    assert current < managed
-    assert managed - legacy == {
-        ("3.15", case, f"calls.{name}")
-        for case in keyed
-        for name in ("encodeManagedDocument", "encodeManagedMany")
-    }
-    assert legacy - managed == {
-        ("3.15", case, f"calls.{name}")
-        for case in keyed
-        for name in ("encodeDocument", "encodeMany")
-    }
 
 
 def test_scalar_type_inserts_cross_every_measured_type_layout_and_ingress_beside_wire_control() -> (
@@ -654,9 +588,6 @@ def test_child_output_decodes_from_its_final_line() -> None:
         {"samples": {"elapsedUs": [1.0], "transientBytes": [-1.0], "retainedBytes": [1.0]}},
         {"calls": {}},
         {"calls": {**dict.fromkeys(report.CALL_NAMES, 1.0), "extra": 1.0}},
-        {"calls": dict.fromkeys(report.LEGACY_CALL_NAMES, 1.0)},
-        {"calls": dict.fromkeys(report.MANAGED_CALL_NAMES, 1.0)},
-        {"calls": dict.fromkeys((*report.CALL_NAMES, *report.LEGACY_CALL_NAMES), 1.0)},
         {"calls": {name: 1.0 for name in report.CALL_NAMES if name != "encodeManagedMany"}},
         {"warmups": report.WARMUPS + 1},
         {"retainedWarmups": 0},
@@ -1086,25 +1017,6 @@ def test_the_family_model_is_its_own_preparation_beside_the_structural_model() -
     assert report.WINDOWS[report.MODEL_FAMILY_CASE] == report.MODEL_WINDOW
     assert not set(lowering_support.FAMILY_ENTITY_CLASSES) & set(lowering_support.ENTITY_CLASSES)
     assert {cls.__name__ for cls in lowering_support.FAMILY_ENTITY_CLASSES} == {"Pet", "Dog", "Cat"}
-
-
-def test_the_legacy_coverage_drops_the_later_cases_and_carries_the_retired_ones() -> None:
-    runtimes = supported_minors()
-    current = report.expected_addresses(runtimes)
-    legacy = report.expected_addresses(runtimes, report.CALL_NAMES, report.LEGACY_CASE_NAMES)
-    assert {case for _runtime, case, _cell in current - legacy} == {
-        *report.CONTROL_CASE_NAMES,
-        *report.SCALAR_TYPE_CASE_NAMES,
-        *report.TARGET_CASE_NAMES,
-        *report.CROSS_OBJECT_CASE_NAMES,
-        *report.BATCH_CASE_NAMES,
-    }
-    assert legacy - current == {
-        (runtime, case, metric)
-        for runtime in runtimes
-        for case in report.RETIRED_WINDOWS
-        for metric in report.METRICS
-    }
 
 
 def test_the_scalar_type_cases_are_read_on_the_newest_supported_minor_alone() -> None:

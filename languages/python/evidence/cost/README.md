@@ -10,8 +10,14 @@ owns what belongs in Git and how future runs are stored.
 | Capture | Role | Producing commit | Captured |
 |---|---|---|---|
 | [current](current/portfolio.json) | Current verification input and memory-gate basis | `4f625ae6ed19d423e446ce43b3ae80ab852cfa4f` | 2026-12-01 |
-| [structural-metadata-before](structural-metadata-before/portfolio.json) | Fixed recovery reference | `b7abe2d055fd3e0974829616f2de99b94ad5af97` | 2026-09-16 |
-| [structural-metadata-after](structural-metadata-after/portfolio.json) | Fixed regression comparison base | `1636e9f0ce072dce25ddd1ebeabd0b1368b65031` | 2026-09-17 |
+
+The September structural-metadata comparison bases are retired from the working
+tree. `structural-metadata-before`, the fixed recovery reference, was produced
+at `b7abe2d055fd3e0974829616f2de99b94ad5af97` on 2026-09-16, and
+`structural-metadata-after`, the fixed regression comparison base, at
+`1636e9f0ce072dce25ddd1ebeabd0b1368b65031` on 2026-09-17. They remain
+recoverable from Git as described under
+[retired comparison bases](#retired-comparison-bases).
 
 The current portfolio is one clean collection with no replacement adjustment:
 five exact member matrices and 3,263 readings, with no collector failures,
@@ -419,12 +425,13 @@ clean checkout and matching authority; `--diagnostic` produces explicitly
 non-canonical observations. Consult [testing](../../TESTING.md) for verification
 ownership and focused iteration commands.
 
-Generate a comparison on demand:
+Generate a comparison on demand, here of a run directory's capture against the
+current one:
 
 ```sh
 uv run --project languages/python python languages/python/tools/cost_report.py \
-  --compare languages/python/evidence/cost/structural-metadata-before/portfolio.json \
-  languages/python/evidence/cost/current/portfolio.json > /tmp/cost-comparison.md
+  --compare languages/python/evidence/cost/current/portfolio.json \
+  /tmp/parallax-cost-run/portfolio.json > /tmp/cost-comparison.md
 ```
 
 For an authority-only contract correction, first copy the capture directory,
@@ -438,7 +445,7 @@ uv run --project languages/python python languages/python/tools/cost_report.py \
 Reclassification rewrites that portfolio, records the adjustment in conditions,
 and regenerates its summary without taking measurements. It requires the same
 authority minor, unchanged observations, and no prior adjustment. It does not
-require separate member JSON files. Do not reclassify the fixed historical bases.
+require separate member JSON files.
 
 When the workload digest's definition changes without changing what was
 measured, re-state a capture's digest instead of recapturing:
@@ -477,7 +484,7 @@ instrument hashes remain unchanged. It refuses a changed Budget Contract, a
 prior adjustment, missing producing history or source proof, proof output of
 the wrong shape, or a meaningful workload or frozen-input change and writes
 nothing. Use a new capture for a
-changed measured workload. Do not amend the fixed historical bases.
+changed measured workload.
 
 When a capture fails to produce required members, replace all failed subjects
 in one run while retaining every complete member envelope:
@@ -506,6 +513,8 @@ replacement, the original and replacement commits, failed subjects, and
 collection intervals. Verification accepts differing producer commits only as
 that adjustment assigns them. An already adjusted input cannot be replaced.
 
+### Retired comparison bases
+
 The former previous/COR-191 comparisons can be reconstructed using Git revisions
 `3535d3e0f` and `dc65ef88`. Export both `portfolio.json` and `conditions.json`
 from `languages/python/docs/structural-metadata-envelope/recovered/` at the
@@ -514,6 +523,21 @@ with the current one. A shallow clone may need those revisions fetched first.
 The remaining working-tree files alone do not reproduce those historical views.
 The complete retired measurement account remains in
 [Git history](https://github.com/davidsunglee/parallax/blob/c7dd36498c31aed00647126bd9c6c99a8c9c5cc7/languages/python/docs/structural-metadata-envelope/README.md).
+
+The September structural-metadata bases were last committed at
+`e68dba49efb2214e4d2eb9d871d03adde4ca26b8`, each as a lone `portfolio.json`.
+Export one into a temporary directory:
+
+```sh
+mkdir -p /tmp/structural-metadata-before
+git show e68dba49efb2214e4d2eb9d871d03adde4ca26b8:languages/python/evidence/cost/structural-metadata-before/portfolio.json \
+  > /tmp/structural-metadata-before/portfolio.json
+```
+
+They were captured on CPython 3.13 and 3.14 under counter and case names the
+current cost tool no longer reads, so compare against them with the tool of
+that period: run `--compare` from a checkout of
+`e68dba49efb2214e4d2eb9d871d03adde4ca26b8`.
 
 ## Deferred-plan gate warmups
 

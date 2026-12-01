@@ -51,7 +51,6 @@ from parallax.conformance.budget import (
 )
 from parallax.conformance.cost_envelope import CostReportEnvelope, validate
 from snapshot_delivery_overhead import (
-    WIDE_FANOUT_GROUP,
     ChildReading,
     addresses,
     build_envelope,
@@ -59,7 +58,6 @@ from snapshot_delivery_overhead import (
     expanded_cells,
     expected_readings,
     is_memory_cell,
-    is_publication_cell,
     scalar_cells,
     unit,
 )
@@ -599,11 +597,7 @@ def test_snapshot_matrix_validation_requires_every_scaling_root_count() -> None:
         (_wrong_window, "reading window is not"),
         (_remove_samples, "has 0 samples, expected"),
         (_forge_value, "disagrees with its sample median"),
-        (
-            _drop_a_runtime,
-            "reading matrix is not exact under any one case coverage and counter vocabulary; "
-            "against the legacy cases and current counters: missing CPython",
-        ),
+        (_drop_a_runtime, "write-lowering reading matrix is not exact: missing CPython"),
         (_add_comparison, "declares no comparisons"),
     ],
 )
@@ -614,134 +608,6 @@ def test_write_lowering_matrix_validation_rejects_semantic_forgeries(
     mutate(document)
     with pytest.raises(ValueError, match=message):
         validate_write_lowering_matrix(document)
-
-
-_RENAMED_COUNTERS = {
-    "calls.encodeDocument": "calls.encodeManagedDocument",
-    "calls.encodeMany": "calls.encodeManagedMany",
-}
-
-
-def _historical(name: str, member: str) -> dict[str, Any]:
-    path = cost_report.EVIDENCE_DIRECTORY / f"structural-metadata-{name}" / "portfolio.json"
-    portfolio = cast("dict[str, Any]", json.loads(path.read_text(encoding="utf-8")))
-    if member == "portfolio":
-        return portfolio
-    return next(envelope for envelope in portfolio["members"] if envelope["subject"] == member)
-
-
-def _counter_readings(document: dict[str, Any]) -> list[dict[str, Any]]:
-    return [
-        reading
-        for reading in cast("list[dict[str, Any]]", document["readings"])
-        if str(reading["cell"]).startswith("calls.")
-    ]
-
-
-def _rename_counters(
-    document: dict[str, Any],
-    names: dict[str, str],
-    *,
-    runtime: str | None = None,
-    workload: str | None = None,
-) -> None:
-    for reading in _counter_readings(document):
-        if runtime is not None and reading["runtime"] != runtime:
-            continue
-        if workload is not None and reading["workload"] != workload:
-            continue
-        reading["cell"] = names.get(str(reading["cell"]), reading["cell"])
-
-
-_RETIRED_COUNTERS = ("calls.shapeOfDeclaration", "calls.entityShape")
-
-
-def _add_retired_counters(
-    document: dict[str, Any], *, runtime: str | None = None, workload: str | None = None
-) -> None:
-    readings = cast("list[dict[str, Any]]", document["readings"])
-    for reading in _counter_readings(document):
-        if reading["cell"] != "calls.occurrenceShape":
-            continue
-        if runtime is not None and reading["runtime"] != runtime:
-            continue
-        if workload is not None and reading["workload"] != workload:
-            continue
-        readings.extend({**deepcopy(reading), "cell": cell} for cell in _RETIRED_COUNTERS)
-
-
-def _to_managed(document: dict[str, Any]) -> None:
-    _add_retired_counters(document)
-
-
-def _to_legacy(document: dict[str, Any]) -> None:
-    _to_managed(document)
-    _rename_counters(document, {new: old for old, new in _RENAMED_COUNTERS.items()})
-
-
-# The two retained captures carry the legacy counter vocabulary on every keyed
-# case and both runtimes. Their original workload and Budget Contract digests
-# remain untouched when the source defining a workload or the contract later
-# changes without a recapture, and verification names each mismatch rather than
-# presenting the old readings as current evidence.
-@pytest.mark.parametrize("name", ["before", "after"])
-@pytest.mark.usefixtures("committed_cost_evidence")
-def test_each_retained_historical_portfolio_preserves_its_original_provenance(
-    name: str,
-) -> None:
-    write = _historical(name, write_report.SUBJECT)
-    validate_write_lowering_matrix(write)
-    counters = {str(reading["cell"]) for reading in _counter_readings(write)}
-    assert counters == {f"calls.{name}" for name in write_report.LEGACY_CALL_NAMES}
-    portfolio = cast(
-        "dict[str, Any]",
-        json.loads(
-            (
-                cost_report.EVIDENCE_DIRECTORY / f"structural-metadata-{name}" / "portfolio.json"
-            ).read_text(encoding="utf-8")
-        ),
-    )
-    assert verify(portfolio) == [
-        "the snapshot-delivery envelope's workload digest is stale",
-        "the snapshot-delivery envelope's Budget Contract digest is stale",
-        "the write-lowering envelope's workload digest is stale",
-        "the write-lowering envelope's Budget Contract digest is stale",
-    ]
-
-
-@pytest.mark.parametrize(
-    "capture", ["current", "structural-metadata-before", "structural-metadata-after"]
-)
-@pytest.mark.usefixtures("committed_cost_evidence")
-def test_retained_portfolios_keep_their_captured_runtime_generation(capture: str) -> None:
-    portfolio = json.loads(
-        (cost_report.EVIDENCE_DIRECTORY / capture / "portfolio.json").read_text()
-    )
-    for member in portfolio["members"]:
-        envelope, failures = cost_report._comparable_envelope(  # pyright: ignore[reportPrivateUsage] - historical-reader seam
-            cost_report.HEAD if capture == "current" else cost_report.BASE,
-            portfolio,
-            member["subject"],
-            BudgetContract.load(),
-        )
-        assert failures == []
-        assert envelope == member
-        scope = cost_report._captured_runtime_scope(member)  # pyright: ignore[reportPrivateUsage] - historical-reader seam
-        if member["subject"] == "snapshot-delivery":
-            if scope != supported_minors():
-                with pytest.raises(ValueError, match="matrix is not exact"):
-                    validate_snapshot_matrix(member, BudgetContract.load(), current=True)
-            forged = deepcopy(member)
-            _forge_outcome(forged)
-            with pytest.raises(ValueError, match="comparison outcome"):
-                validate_snapshot_matrix(forged, BudgetContract.load())
-            missing = deepcopy(member)
-            missing["readings"] = [r for r in missing["readings"] if r["runtime"] != scope[0]]
-            with pytest.raises(ValueError, match=f"missing CPython {scope[0]}"):
-                validate_snapshot_matrix(missing, BudgetContract.load())
-        if member["subject"] == write_report.SUBJECT and scope != supported_minors():
-            with pytest.raises(ValueError, match="not exact"):
-                validate_write_lowering_matrix(member, current=True)
 
 
 def test_a_diagnostic_runtime_subset_does_not_change_scalar_eligibility() -> None:
@@ -772,68 +638,15 @@ def test_a_diagnostic_runtime_subset_does_not_change_scalar_eligibility() -> Non
         validate_write_lowering_matrix(write, (prior,))
 
 
-def test_a_complete_matrix_verifies_under_any_whole_vocabulary_and_no_mixture() -> None:
-    contract = BudgetContract.load()
-    current = _complete_write(contract)
+def test_a_write_matrix_is_exact_under_the_current_counters_alone() -> None:
+    current = _complete_write(BudgetContract.load())
     validate_write_lowering_matrix(current)
-    assert {str(reading["cell"]) for reading in _counter_readings(current)} == {
+    counters = [r for r in current["readings"] if str(r["cell"]).startswith("calls.")]
+    assert {str(reading["cell"]) for reading in counters} == {
         f"calls.{name}" for name in write_report.CALL_NAMES
     }
-    managed = deepcopy(current)
-    _to_managed(managed)
-    validate_write_lowering_matrix(managed)
-    assert {str(reading["cell"]) for reading in _counter_readings(managed)} == {
-        f"calls.{name}" for name in write_report.MANAGED_CALL_NAMES
-    }
-    with pytest.raises(ValueError, match="not exact under any one case coverage"):
-        validate_write_lowering_matrix(managed, current=True)
-    legacy = deepcopy(current)
-    _to_legacy(legacy)
-    validate_write_lowering_matrix(legacy)
-    assert {str(reading["cell"]) for reading in _counter_readings(legacy)} == {
-        f"calls.{name}" for name in write_report.LEGACY_CALL_NAMES
-    }
-    runtimes = supported_minors()
+    runtime = supported_minors()[0]
     keyed = next(case for case, window in write_report.WINDOWS.items() if window == "keyed-write")
-    refused = "not exact under any one case coverage and counter vocabulary"
-
-    one_case_legacy = deepcopy(current)
-    _rename_counters(
-        one_case_legacy, {new: old for old, new in _RENAMED_COUNTERS.items()}, workload=keyed
-    )
-    with pytest.raises(
-        ValueError, match=f"{refused}; against the current cases and current counters"
-    ):
-        validate_write_lowering_matrix(one_case_legacy)
-
-    one_runtime_legacy = deepcopy(current)
-    _rename_counters(
-        one_runtime_legacy,
-        {new: old for old, new in _RENAMED_COUNTERS.items()},
-        runtime=runtimes[0],
-    )
-    with pytest.raises(ValueError, match=refused):
-        validate_write_lowering_matrix(one_runtime_legacy)
-
-    one_case_managed = deepcopy(current)
-    _add_retired_counters(one_case_managed, workload=keyed)
-    with pytest.raises(
-        ValueError,
-        match=f"{refused}; against the current cases and current counters: "
-        f"unexpected CPython {runtimes[0]} {keyed}.calls.entityShape",
-    ):
-        validate_write_lowering_matrix(one_case_managed)
-
-    union = deepcopy(current)
-    readings = cast("list[dict[str, Any]]", union["readings"])
-    for reading in _counter_readings(current):
-        if reading["cell"] in _RENAMED_COUNTERS.values():
-            legacy_name = next(
-                old for old, new in _RENAMED_COUNTERS.items() if new == reading["cell"]
-            )
-            readings.append({**deepcopy(reading), "cell": legacy_name})
-    with pytest.raises(ValueError, match=f"{refused}.*unexpected .*calls.encodeDocument"):
-        validate_write_lowering_matrix(union)
 
     one_counter_short = deepcopy(current)
     readings = cast("list[dict[str, Any]]", one_counter_short["readings"])
@@ -841,57 +654,21 @@ def test_a_complete_matrix_verifies_under_any_whole_vocabulary_and_no_mixture() 
         reading
         for reading in readings
         if (reading["runtime"], reading["workload"], reading["cell"])
-        != (runtimes[0], keyed, "calls.encodeManagedMany")
+        != (runtime, keyed, "calls.encodeManagedMany")
     ]
     with pytest.raises(
         ValueError,
-        match=f"{refused}; against the current cases and current counters: "
-        f"missing CPython {runtimes[0]} {keyed}.calls.encodeManagedMany$",
+        match="write-lowering reading matrix is not exact: "
+        f"missing CPython {runtime} {keyed}.calls.encodeManagedMany$",
     ):
         validate_write_lowering_matrix(one_counter_short)
 
     unknown_counter = deepcopy(current)
     cast("list[dict[str, Any]]", unknown_counter["readings"]).append(
-        {**deepcopy(_counter_readings(current)[0]), "cell": "calls.encodeCandidate"}
+        {**deepcopy(counters[0]), "cell": "calls.encodeCandidate"}
     )
-    with pytest.raises(ValueError, match=f"{refused}.*unexpected .*calls.encodeCandidate"):
+    with pytest.raises(ValueError, match=r"unexpected .*calls\.encodeCandidate"):
         validate_write_lowering_matrix(unknown_counter)
-
-
-@pytest.mark.usefixtures("committed_cost_evidence")
-def test_compare_pairs_every_unchanged_address_across_the_counter_rename() -> None:
-    after = _historical("after", "portfolio")
-    base = _portfolio(_snapshot_of(after), _write_of(after))
-    write = deepcopy(_write_of(after))
-    _rename_counters(write, _RENAMED_COUNTERS)
-    validate_write_lowering_matrix(write)
-    rendered = compare(base, _portfolio(_snapshot_of(after), write))
-    lines = rendered.splitlines()
-    keyed_cases = [
-        case
-        for case in write_report.LEGACY_CASE_NAMES
-        if write_report.ENVELOPE_WINDOWS[case] == write_report.KEYED_WINDOW
-    ]
-    unmatched = len(keyed_cases) * len(supported_minors())
-    missing_on_head = [line for line in lines if line.endswith("| missing on head |")]
-    missing_on_base = [line for line in lines if line.endswith("| missing on base |")]
-    assert len(missing_on_head) == 2 * unmatched
-    assert len(missing_on_base) == 2 * unmatched
-    assert all(
-        "| calls.encodeDocument |" in line or "| calls.encodeMany |" in line
-        for line in missing_on_head
-    )
-    assert all(
-        "| calls.encodeManagedDocument |" in line or "| calls.encodeManagedMany |" in line
-        for line in missing_on_base
-    )
-    paired = [line for line in lines if line.startswith("| 3.1") and "missing on" not in line]
-    write_readings = cast("list[dict[str, Any]]", _write_of(after)["readings"])
-    unchanged = [r for r in write_readings if str(r["cell"]) not in _RENAMED_COUNTERS]
-    snapshot_readings = cast("list[dict[str, Any]]", _snapshot_of(after)["readings"])
-    assert len(paired) == len(unchanged) + len(snapshot_readings)
-    assert all(line.endswith(("| within noise |", "| exact |")) for line in paired)
-    assert "incomparable" not in rendered
 
 
 # --------------------------------------------------------------------------- #
@@ -1490,45 +1267,6 @@ def test_diagnostic_options_are_fenced_from_verification_and_collection(
 # --------------------------------------------------------------------------- #
 # Required members: a member held to the exact matrix its owner declares      #
 # --------------------------------------------------------------------------- #
-def _without_publication(snapshot: dict[str, Any]) -> None:
-    for field in ("readings", "comparisons"):
-        documents = cast("list[dict[str, Any]]", snapshot[field])
-        documents[:] = [
-            d
-            for d in documents
-            if d["workload"] != WIDE_FANOUT_GROUP and not is_publication_cell(str(d["cell"]))
-        ]
-
-
-def _without_scalar_types(snapshot: dict[str, Any]) -> None:
-    _without_publication(snapshot)
-    readings = cast("list[dict[str, Any]]", snapshot["readings"])
-    readings[:] = [
-        r for r in readings if not str(r["workload"]).startswith(("scalar-", "live-read-"))
-    ]
-
-
-def _without_controls(snapshot: dict[str, Any]) -> None:
-    _without_scalar_types(snapshot)
-    readings = cast("list[dict[str, Any]]", snapshot["readings"])
-    readings[:] = [r for r in readings if not str(r["workload"]).startswith("control-")]
-
-
-def _to_legacy_cases(write: dict[str, Any]) -> None:
-    readings = cast("list[dict[str, Any]]", write["readings"])
-    keyed = [
-        r
-        for r in readings
-        if r["workload"] == write_report.LEGACY_CASE_NAMES[0] and r["cell"] in write_report.METRICS
-    ]
-    readings[:] = [r for r in readings if r["workload"] in write_report.LEGACY_CASE_NAMES]
-    readings.extend(
-        {**deepcopy(reading), "workload": case, "window": window}
-        for case, window in write_report.RETIRED_WINDOWS.items()
-        for reading in keyed
-    )
-
-
 def _with_instance_state(document: dict[str, Any], contract: BudgetContract) -> dict[str, Any]:
     member = complete_instance_state(contract)
     _clean(member, contract, authoritative=False)
@@ -1550,52 +1288,6 @@ def _without_instance_head_only(document: dict[str, Any]) -> None:
         for reading in readings
         if cast("str", reading["cell"]) not in cost_report.HEAD_ONLY["instance-state"]
     ]
-
-
-def test_a_capture_under_the_legacy_write_cases_verifies_but_cannot_be_required_current(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    contract = BudgetContract.load()
-    monkeypatch.setattr(cost_report, "is_published", _published)
-    document = _verifiable(contract)
-    _to_legacy_cases(_write_of(document))
-    assert verify(document) == []
-    assert verify(document, required=["snapshot-delivery"]) == []
-    (write_failure,) = verify(document, required=[write_report.SUBJECT])
-    assert write_failure.startswith(
-        "the write-lowering envelope is invalid: write-lowering reading matrix is not exact "
-        "under any one case coverage and counter vocabulary; against the current cases and "
-        "current counters: missing CPython"
-    )
-    assert next(iter(write_report.RETIRED_WINDOWS)) in write_failure
-    readings = cast("list[dict[str, Any]]", _write_of(document)["readings"])
-    keyed = next(r for r in readings if r["workload"] == write_report.LEGACY_CASE_NAMES[0])
-    readings.append({**deepcopy(keyed), "workload": write_report.TARGET_CASE_NAMES[0]})
-    (mixed,) = verify(document)
-    assert "write-lowering reading matrix is not exact" in mixed
-
-
-def test_a_capture_without_the_scalar_types_verifies_but_cannot_be_required_current(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    contract = BudgetContract.load()
-    monkeypatch.setattr(cost_report, "is_published", _published)
-    document = _verifiable(contract)
-    _without_scalar_types(_snapshot_of(document))
-    assert verify(document) == []
-    (snapshot_failure,) = verify(document, required=["snapshot-delivery"])
-    assert snapshot_failure.startswith(
-        "the snapshot-delivery envelope is invalid: Snapshot reading matrix is not exact: "
-        "missing CPython"
-    )
-    assert "scalar-" in snapshot_failure
-    _without_controls(_snapshot_of(document))
-    readings = cast("list[dict[str, Any]]", _snapshot_of(document)["readings"])
-    readings.append(
-        {**deepcopy(readings[0]), "workload": "scalar-float64", "cell": "columns.peakKiB"}
-    )
-    (mixed,) = verify(document)
-    assert "Snapshot reading matrix is not exact" in mixed
 
 
 def test_a_scalar_type_reading_is_required_on_its_one_runtime_and_refused_on_any_other(
@@ -1623,41 +1315,6 @@ def test_a_scalar_type_reading_is_required_on_its_one_runtime_and_refused_on_any
         readings.remove(scalar_readings[0])
         (missing,) = verify(document)
         assert f"missing CPython {newest} {scalar_readings[0]['workload']}" in missing
-
-
-def test_a_capture_without_the_control_group_verifies_but_cannot_be_required_current(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    contract = BudgetContract.load()
-    monkeypatch.setattr(cost_report, "is_published", _published)
-    document = _verifiable(contract)
-    assert verify(document, required=["snapshot-delivery", write_report.SUBJECT]) == []
-    _without_controls(_snapshot_of(document))
-    assert verify(document) == []
-    (snapshot_failure,) = verify(document, required=["snapshot-delivery"])
-    assert snapshot_failure.startswith(
-        "the snapshot-delivery envelope is invalid: Snapshot reading matrix is not exact: "
-        "missing CPython"
-    )
-    assert "control-" in snapshot_failure
-
-
-def test_a_capture_without_the_publication_cells_verifies_but_cannot_be_required_current(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    contract = BudgetContract.load()
-    monkeypatch.setattr(cost_report, "is_published", _published)
-    document = _verifiable(contract)
-    snapshot = _snapshot_of(document)
-    comparisons = cast("list[dict[str, Any]]", snapshot["comparisons"])
-    publication = [c for c in comparisons if is_publication_cell(str(c["cell"]))]
-    _without_publication(snapshot)
-    assert verify(document) == []
-    (snapshot_failure,) = verify(document, required=["snapshot-delivery"])
-    assert "missing CPython" in snapshot_failure
-    assert "wide-fanout" in snapshot_failure
-    comparisons.append(publication[0])
-    assert any("comparison matrix is not exact" in error for error in verify(document))
 
 
 def test_requiring_instance_state_holds_it_to_its_owners_complete_matrix(
@@ -2271,7 +1928,7 @@ def test_a_malformed_conditions_sidecar_is_a_usage_error(
     assert "does not decode" in capsys.readouterr().err
 
 
-def test_live_read_matrix_rejects_partial_or_duplicate_additions_but_reads_old_captures(
+def test_live_read_matrix_rejects_partial_or_duplicate_additions(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     contract = BudgetContract.load()
@@ -2290,8 +1947,3 @@ def test_live_read_matrix_rejects_partial_or_duplicate_additions_but_reads_old_c
         reading for reading in readings if not reading["workload"].startswith("live-read-")
     ]
     assert any("matrix is not exact" in error for error in verify(document))
-    _without_publication(_snapshot_of(document))
-    assert verify(document) == []
-    assert any(
-        "matrix is not exact" in error for error in verify(document, required=["snapshot-delivery"])
-    )

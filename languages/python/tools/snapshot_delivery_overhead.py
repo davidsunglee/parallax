@@ -83,7 +83,6 @@ from parallax.conformance.cost_envelope import (
 from parallax.conformance.provision import Provisioner
 from parallax.conformance.workloads import (
     GEOMETRY_LEVELS,
-    PUBLICATION_PREFIX,
     STRUCTURAL_LAYOUTS,
     WIDE_FANOUT_CELLS,
     WIDE_FANOUT_WORKLOAD,
@@ -477,75 +476,31 @@ def _reading(
     )
 
 
-def is_publication_cell(path: str) -> bool:
-    return path.startswith(PUBLICATION_PREFIX)
-
-
-def addresses(
-    contract: BudgetContract,
-    runtimes: Sequence[str],
-    *,
-    controls: bool = True,
-    scalar_types: bool = True,
-    live_reads: bool = True,
-    publication: bool = True,
-    runtime_scope: Sequence[str] | None = None,
-) -> tuple[Address, ...]:
-    """Every (runtime, workload, cell) address a complete envelope carries,
-    the scalar-type reads scoped to ``runtime_scope`` (current support by default);
-    without ``publication``, the matrix a capture taken before the sharing-scope
-    publication cells and the wide fan-out group existed carries; without
-    ``scalar_types`` as well, the one taken before the scalar-type reads existed,
-    and without ``controls`` too, the one taken before the control group existed.
-    Those last two also omit ``live_reads``, which adds only elapsed readings
-    against PostgreSQL."""
-    scalar_runtimes = scalar_type_runtimes(
-        supported_minors() if runtime_scope is None else runtime_scope
-    )
-    contract_cells = tuple(
-        cell
-        for cell in expanded_cells(contract)
-        if publication or not is_publication_cell(cell.path)
-    )
-    leading = (*contract_cells, *geometry_cells())
-    scalars = scalar_cells() if scalar_types else ()
+def addresses(contract: BudgetContract, runtimes: Sequence[str]) -> tuple[Address, ...]:
+    """Every (runtime, workload, cell) address a complete envelope carries, the
+    scalar-type reads on the supported minors the scalar-type manifest scopes
+    them to."""
+    scalar_runtimes = scalar_type_runtimes(supported_minors())
+    leading = (*expanded_cells(contract), *geometry_cells())
     trailing = (
         *plan_cells(),
-        *(control_cells(contract) if controls else ()),
-        *(live_read_cells() if live_reads else ()),
-        *(wide_fanout_cells() if publication else ()),
+        *control_cells(contract),
+        *live_read_cells(),
+        *wide_fanout_cells(),
     )
     return tuple(
         (runtime, cell.workload, cell.path)
         for runtime in runtimes
-        for cell in (*leading, *(scalars if runtime in scalar_runtimes else ()), *trailing)
+        for cell in (*leading, *(scalar_cells() if runtime in scalar_runtimes else ()), *trailing)
     )
 
 
 def selected_addresses(
-    contract: BudgetContract,
-    runtimes: Sequence[str],
-    selected: Selection,
-    *,
-    controls: bool = True,
-    scalar_types: bool = True,
-    live_reads: bool = True,
-    publication: bool = True,
-    runtime_scope: Sequence[str] | None = None,
+    contract: BudgetContract, runtimes: Sequence[str], selected: Selection
 ) -> tuple[Address, ...]:
     """The addresses among :func:`addresses` that ``selected`` keeps."""
     return tuple(
-        address
-        for address in addresses(
-            contract,
-            runtimes,
-            controls=controls,
-            scalar_types=scalar_types,
-            live_reads=live_reads,
-            publication=publication,
-            runtime_scope=runtime_scope,
-        )
-        if selected(address[1], address[2])
+        address for address in addresses(contract, runtimes) if selected(address[1], address[2])
     )
 
 

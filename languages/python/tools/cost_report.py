@@ -119,7 +119,6 @@ from snapshot_delivery_overhead import (
     every_cell,
     expanded_cells,
     expected_readings,
-    is_publication_cell,
     is_scaling_cell,
     selected_addresses,
     window_of,
@@ -145,13 +144,12 @@ WORKSPACE: Final = Path(__file__).resolve().parents[1]
 PORTFOLIO_VERSION: Final = 1
 CANONICAL_PORTFOLIO: Final = Path("languages/python/evidence/cost/current/portfolio.json")
 """The repository's current cost portfolio and CI's verification input, relative
-to the repository root. Other captures in the cost evidence directory are
-retained comparison bases, not verification inputs."""
+to the repository root."""
 
 EVIDENCE_DIRECTORY: Final = (WORKSPACE.parents[1] / CANONICAL_PORTFOLIO).resolve().parents[1]
-"""Where the committed captures live, the current one and its comparison bases
-alike. A diagnostic run is not evidence, so no path it writes may land here; a
-member script's own diagnostic is printed and writes nothing anywhere."""
+"""Where the committed captures live. A diagnostic run is not evidence, so no
+path it writes may land here; a member script's own diagnostic is printed and
+writes nothing anywhere."""
 SNAPSHOT_SUBJECT: Final = "snapshot-delivery"
 WRITE_SUBJECT: Final = write_report.SUBJECT
 INSTANCE_STATE_SUBJECT: Final = instance_report.SUBJECT
@@ -380,15 +378,6 @@ def _decoded(member: Member, output: str, selected: Selection = every_cell) -> D
     return document
 
 
-def _captured_runtime_scope(document: Document) -> tuple[str, ...]:
-    """Recover the supported generation ending at the captured authority minor,
-    independently of which readings a complete capture or diagnostic kept."""
-    contract = Provenance.from_document(cast("Document", document["provenance"])).contract()
-    major, newest = (int(part) for part in authority_minor(contract.authority).split("."))
-    width = len(supported_minors())
-    return tuple(f"{major}.{minor}" for minor in range(newest - width + 1, newest + 1))
-
-
 def validate_matrix(
     document: Document,
     subject: str,
@@ -398,8 +387,8 @@ def validate_matrix(
 ) -> None:
     """Validate a subject's owned reading matrix against
     ``contract``, the addresses ``selected``, and the ``runtimes`` measured,
-    the captured supported generation unless named; other subjects have none."""
-    minors = _captured_runtime_scope(document) if runtimes is None else runtimes
+    every supported minor unless named; other subjects have none."""
+    minors = supported_minors() if runtimes is None else runtimes
     if subject == SNAPSHOT_SUBJECT:
         validate_snapshot_matrix(document, contract, selected, minors)
     if subject == WRITE_SUBJECT:
@@ -455,53 +444,18 @@ def _samples(document: Document) -> tuple[float, ...]:
     return tuple(_number(value) for value in cast("Sequence[object]", document["samples"]))
 
 
-_HISTORICAL_GENERATIONS: Final = (
-    (True, True, True),
-    (False, True, True),
-    (False, True, False),
-    (False, False, False),
-)
-"""Each historical Snapshot matrix, newest first, as whether it carries live
-reads, controls, and scalar types; none carries the publication cells."""
-
-
 def validate_snapshot_matrix(
     document: Document,
     contract: BudgetContract,
     selected: Selection = every_cell,
     runtimes: Sequence[str] | None = None,
-    *,
-    current: bool = False,
 ) -> None:
     """Validate the exact contract-derived Snapshot report matrix on every
     supported runtime among the addresses ``selected``, with comparisons of the
-    selected contract cells on the authority runtime alone.
-
-    The matrix is exact at one of its historical generations: before the
-    sharing-scope publication cells, and before them, live reads, scalar types,
-    or controls as well. Partial additions never form a generation; ``current``
-    accepts the complete current matrix alone."""
-    scope = supported_minors() if current else _captured_runtime_scope(document)
-    minors = tuple(runtimes) if runtimes is not None else scope
-    expected = selected_addresses(contract, minors, selected, runtime_scope=scope)
+    selected contract cells on the authority runtime alone."""
+    minors = tuple(runtimes) if runtimes is not None else supported_minors()
+    expected = selected_addresses(contract, minors, selected)
     readings = _indexed(_readings(document), label="Snapshot reading")
-    publication = True
-    if not current and set(readings) != set(expected):
-        for live_reads, controls, scalars in _HISTORICAL_GENERATIONS:
-            earlier = selected_addresses(
-                contract,
-                minors,
-                selected,
-                controls=controls,
-                scalar_types=scalars,
-                live_reads=live_reads,
-                publication=False,
-                runtime_scope=scope,
-            )
-            if set(readings) == set(earlier):
-                expected = earlier
-                publication = False
-                break
     _exact(expected, readings, label="Snapshot reading")
     comparisons = _indexed(
         cast("Sequence[Document]", document["comparisons"]), label="Snapshot comparison"
@@ -510,7 +464,6 @@ def validate_snapshot_matrix(
         (cell.workload, cell.path): cell
         for cell in expanded_cells(contract)
         if selected(cell.workload, cell.path)
-        and (publication or not is_publication_cell(cell.path))
     }
     _exact(
         (("", workload, path) for workload, path in contract_cells),
@@ -518,7 +471,7 @@ def validate_snapshot_matrix(
         label="Snapshot comparison",
     )
     memory_children = contract.memory_children
-    comparison_runtime = authority_minor(contract.authority) if current else scope[-1]
+    comparison_runtime = authority_minor(contract.authority)
     for address in expected:
         runtime, workload, path = address
         reading_document = readings[address]
@@ -572,45 +525,17 @@ def _match_comparison(label: str, comparison: Document, expected: Mapping[str, o
 
 
 def validate_write_lowering_matrix(
-    document: Document, runtimes: Sequence[str] | None = None, *, current: bool = False
+    document: Document, runtimes: Sequence[str] | None = None
 ) -> None:
-    """Validate the exact runtime-by-case write matrix, its windows, and units.
-
-    The matrix is exact under one whole case coverage and one whole counter
-    vocabulary: the current ones a child answers, or the legacy ones the
-    retained captures were taken under, across every case on every runtime. A
-    matrix that mixes two anywhere, or carries a case or counter from neither,
-    is exact under none. ``current`` accepts the current coverage and
-    vocabulary alone."""
+    """Validate the exact runtime-by-case write matrix, its windows, and units."""
     readings = _indexed(_readings(document), label="write-lowering reading")
-    scope = supported_minors() if current else _captured_runtime_scope(document)
-    minors = tuple(runtimes) if runtimes is not None else scope
-    coverages = {"current": write_report.CASE_NAMES} if current else write_report.CASE_COVERAGES
-    vocabularies = (
-        {"current": write_report.CALL_NAMES} if current else write_report.CALL_VOCABULARIES
-    )
-    matrices = {
-        (coverage, vocabulary): write_report.expected_addresses(
-            minors, call_names, case_names, runtime_scope=scope
-        )
-        for coverage, case_names in coverages.items()
-        for vocabulary, call_names in vocabularies.items()
-    }
-    found = frozenset(readings)
-    if found not in matrices.values():
-        (coverage, vocabulary), expected = min(
-            matrices.items(), key=lambda item: len(item[1] ^ found)
-        )
-        raise ValueError(
-            "write-lowering reading matrix is not exact under any one case coverage and "
-            f"counter vocabulary; against the {coverage} cases and {vocabulary} counters: "
-            f"{', '.join(_inexact(expected, found))}"
-        )
+    minors = tuple(runtimes) if runtimes is not None else supported_minors()
+    _exact(write_report.expected_addresses(minors), readings, label="write-lowering reading")
     if cast("Sequence[object]", document.get("comparisons", ())):
         raise ValueError("write-lowering evidence declares no comparisons")
     for address, reading_document in readings.items():
         _runtime, case, cell = address
-        window = write_report.ENVELOPE_WINDOWS[case]
+        window = write_report.WINDOWS[case]
         if reading_document.get("window") != window:
             raise ValueError(f"{_spelled(address)} reading window is not {window!r}")
         expected_unit = (
@@ -1325,11 +1250,11 @@ def verify(
     verified member must instead name exactly the commit it assigns that
     member; :func:`replace_member` proved the rest when it was made.
 
-    ``required`` names members held to their owners' exact current matrices
-    beyond that: optional members must then be present, complete, clean,
-    current, and produced at the same commit, and a member every verification
-    already requires must carry its current matrix rather than any coverage it
-    once carried. A name outside :data:`REQUIRABLE_MEMBERS` is a ``ValueError``,
+    ``required`` names members held to their owners' exact matrices beyond
+    that: optional members must then be present, complete, clean, current, and
+    produced at the same commit, while a member every verification already
+    requires is held to its exact matrix either way. A name outside
+    :data:`REQUIRABLE_MEMBERS` is a ``ValueError``,
     and a member neither in :data:`REQUIRED_SUBJECTS` nor named in ``required``
     is not verified at all.
 
@@ -1349,9 +1274,7 @@ def verify(
     snapshot, failures = _valid_member(
         document,
         SNAPSHOT_SUBJECT,
-        lambda member: validate_snapshot_matrix(
-            member, active, current=SNAPSHOT_SUBJECT in required
-        ),
+        lambda member: validate_snapshot_matrix(member, active),
     )
     if snapshot is None:
         return failures
@@ -1359,7 +1282,7 @@ def verify(
     write, write_failures = _valid_member(
         document,
         WRITE_SUBJECT,
-        lambda member: validate_write_lowering_matrix(member, current=WRITE_SUBJECT in required),
+        validate_write_lowering_matrix,
     )
     failures += write_failures
     if write is None:
@@ -1739,9 +1662,7 @@ def _comparable_envelope(
         validate(envelope)
         validate_matrix(envelope, subject, contract)
         if subject == INSTANCE_STATE_SUBJECT:
-            validate_instance_state_matrix(
-                envelope, _captured_runtime_scope(envelope), include_head_only=side != BASE
-            )
+            validate_instance_state_matrix(envelope, include_head_only=side != BASE)
     except (KeyError, TypeError, ValueError, ValidationError) as error:
         return None, [f"{side}: the {subject} envelope is invalid: {error}"]
     failures: list[str] = []

@@ -143,14 +143,6 @@ def test_addresses_cross_every_runtime_with_contract_and_geometry_cells() -> Non
         for runtime, workload, _cell in expected
         if workload.startswith(report.SCALAR_PREFIX)
     } == {"3.15"}
-    before_scalar_types = addresses(contract, ("3.14", "3.15"), scalar_types=False)
-    assert set(before_scalar_types) == set(expected) - {
-        address for address in expected if address[1].startswith(report.SCALAR_PREFIX)
-    }
-    without = addresses(contract, ("3.14", "3.15"), controls=False, scalar_types=False)
-    assert set(without) == set(before_scalar_types) - {
-        address for address in expected if address[1].startswith(report.CONTROL_PREFIX)
-    }
     assert window_of("live.eager.maxMs") == LIVE_WINDOW
     assert window_of("providerFreeCpu.eager.maxMs") == PROVIDER_FREE_WINDOW
     assert window_of("stress.maxUsPerProjection") == STRESS_WINDOW
