@@ -989,7 +989,7 @@ def test_a_milestone_root_with_an_undecoded_start_publishes_at_the_whole_empty_p
 
     snapshot = db.find(query)
     direct = db.wire.find(query).result()
-    with db.wire.stream(query, batch_size=10) as stream:
+    with db.wire.stream(query, page_size=10) as stream:
         (streamed,) = stream
 
     assert pin_of(snapshot.result()) == Pin()
@@ -2197,10 +2197,10 @@ def test_typed_and_wire_reads_share_resolved_include_work_within_each_delivery_m
     (eager_child,) = child_compiles
     assert isinstance(eager_child.predicate.predicate, ResolvedMembership)
 
-    with db.stream(query, batch_size=2) as stream:
+    with db.stream(query, page_size=2) as stream:
         assert [order.id for order in stream] == [1, 2, 3]
     paged = (len(resolutions), len(child_compiles))
-    with db.wire.stream(query, batch_size=2) as wire_stream:
+    with db.wire.stream(query, page_size=2) as wire_stream:
         assert [node["id"] for node in wire_stream] == [1, 2, 3]
 
     # The first page plans apart from the eager read and compiles its own child
@@ -2237,7 +2237,7 @@ def _delivered(surface: Any, query: Any, delivery: str) -> list[Any]:
     """Every root ``surface`` delivers for ``query``, eagerly or streamed."""
     if delivery == "find":
         return list(surface.find(query).results())
-    with surface.stream(query, batch_size=10) as stream:
+    with surface.stream(query, page_size=10) as stream:
         return list(stream)
 
 

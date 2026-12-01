@@ -626,7 +626,7 @@ def _eager_rate_history(database: ScopedDatabase) -> None:
 
 
 def _streamed_rate_history(database: ScopedDatabase) -> None:
-    with database.stream(_rate_history(), batch_size=len(_RATE_MILESTONES) + 1) as stream:
+    with database.stream(_rate_history(), page_size=len(_RATE_MILESTONES) + 1) as stream:
         assert [edge_of(root).tx_time for root in stream] == [_OPENED, _LATER]
 
 

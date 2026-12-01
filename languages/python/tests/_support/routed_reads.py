@@ -77,9 +77,9 @@ def _identities(found: Sequence[object]) -> list[int]:
 type Streamed = Callable[[Any, type[Ledger] | type[Folio]], SnapshotStream[Any]]
 
 STREAMS: Final[Mapping[str, Streamed]] = {
-    "typed": lambda reader, entity: reader.stream(everything(entity), batch_size=1),
+    "typed": lambda reader, entity: reader.stream(everything(entity), page_size=1),
     "wire": lambda reader, entity: reader.wire.stream(
-        canonical_document(everything(entity), MODEL), batch_size=1
+        canonical_document(everything(entity), MODEL), page_size=1
     ),
 }
 """A one-row-per-page stream in each representation, from a scope or a transaction."""

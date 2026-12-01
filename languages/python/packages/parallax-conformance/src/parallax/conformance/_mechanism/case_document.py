@@ -116,9 +116,9 @@ class ByFind:
 
 @dataclass(frozen=True, slots=True)
 class ByStream:
-    """A read streamed one root at a time, ``batch_size`` roots per page."""
+    """A read streamed one root at a time, ``page_size`` roots per page."""
 
-    batch_size: int
+    page_size: int
 
 
 @dataclass(frozen=True, slots=True)

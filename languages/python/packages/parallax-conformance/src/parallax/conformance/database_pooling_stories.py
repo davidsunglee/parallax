@@ -339,7 +339,7 @@ def the_pool_reports_its_own_capacity_and_stops_when_the_handle_closes(
         watch = provider.watch
         assert watch is not None
         at_rest = watch.read()
-        with db.stream(Account.where(Account.all), batch_size=1) as roots:
+        with db.stream(Account.where(Account.all), page_size=1) as roots:
             next(iter(roots))
             while_working = watch.read()
     assert at_rest is not None

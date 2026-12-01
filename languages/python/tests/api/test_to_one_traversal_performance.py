@@ -1331,7 +1331,7 @@ def _public(db: ScopedDatabase, server: _Server, workload: Workload) -> list[int
     changed — restored before returning."""
     query = workload.query()
     if workload.kind == "read":
-        with db.stream(query, batch_size=10_000) as roots:
+        with db.stream(query, page_size=10_000) as roots:
             return [root.id for root in roots]
     if workload.kind == "update":
         db.transact(lambda tx: tx.amend_where(query, Item.flagged.set(True)))

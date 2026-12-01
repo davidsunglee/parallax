@@ -87,8 +87,8 @@ def planned_read(
             match delivery:
                 case ByFind():
                     return source.wire.find(query)
-                case ByStream(batch_size=batch_size):
-                    with source.wire.stream(query, batch_size=batch_size) as stream:
+                case ByStream(page_size=page_size):
+                    with source.wire.stream(query, page_size=page_size) as stream:
                         return list(stream)
                 case ByPage(size=size, offset=offset):
                     return source.wire.page(query, size=size, offset=offset)

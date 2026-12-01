@@ -38,7 +38,7 @@ __all__ = [
     "StreamDelivery",
     "StreamRead",
     "StreamScope",
-    "check_batch_size",
+    "check_page_size",
 ]
 
 
@@ -124,7 +124,7 @@ read's bracket as a value: ``StopIteration`` is an ordinary exception, and a
 bracket that notes ordinary failures would otherwise note it."""
 
 
-def check_batch_size(batch_size: int) -> None:
+def check_page_size(page_size: int) -> None:
     """Refuse anything but a positive built-in ``int`` page size.
 
     ``limit``'s rule, applied to the other count a read can carry: ``type(x) is
@@ -132,8 +132,8 @@ def check_batch_size(batch_size: int) -> None:
     the page size 1. The refusal happens at the call that named the size, before
     any plan, any page, and any I/O.
     """
-    if type(batch_size) is not int or batch_size < 1:
-        raise ValueError(f"batch_size requires a positive built-in int (got {batch_size!r})")
+    if type(page_size) is not int or page_size < 1:
+        raise ValueError(f"page_size requires a positive built-in int (got {page_size!r})")
 
 
 STREAM_STATE_INVALID: Final = "stream-state-invalid"
@@ -185,8 +185,8 @@ class StreamDelivery[R: StreamRead[Any], Q: QueryClauses, P: Publication[Any, An
 
     __slots__ = (
         "_activity",
-        "_batch_size",
         "_failure",
+        "_page_size",
         "_pages",
         "_pin",
         "_plan",
@@ -204,12 +204,12 @@ class StreamDelivery[R: StreamRead[Any], Q: QueryClauses, P: Publication[Any, An
         scope: StreamScope[R, Q, Any],
         publication_for: Callable[[Any], P],
         *,
-        batch_size: int,
+        page_size: int,
     ) -> None:
         self._query = query
         self._scope = scope
         self._publication_for = publication_for
-        self._batch_size = batch_size
+        self._page_size = page_size
         self._state: _State = _CREATED
         self._read: R | None = None
         self._publication: P | None = None
@@ -243,11 +243,11 @@ class StreamDelivery[R: StreamRead[Any], Q: QueryClauses, P: Publication[Any, An
         try:
             resolved = self._scope.resolved(read, self._query)
             pages = continuation.plan(resolved, read.meta)
-            self._plan = StreamPlan(pages, self._batch_size, resolved.limit)
+            self._plan = StreamPlan(pages, self._page_size, resolved.limit)
             self._pin = resolved_query_pin(resolved.temporal) if pages.milestones is None else Pin()
             self._read = read
             self._activity = read.open_stream(
-                self._query.target, publication.representation, self._batch_size
+                self._query.target, publication.representation, self._page_size
             ).__enter__()
         except BaseException:
             self._release_publication()

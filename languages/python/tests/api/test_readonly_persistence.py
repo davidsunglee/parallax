@@ -214,7 +214,7 @@ def test_reads_of_read_only_rows_are_unaffected(
     with _database(profile_run) as db:
 
         def eager_and_streamed(tx: TxnContext) -> list[list[tuple[int, str]]]:
-            with tx.stream(query, batch_size=1) as typed, tx.wire.stream(query) as wire:
+            with tx.stream(query, page_size=1) as typed, tx.wire.stream(query) as wire:
                 return [
                     sorted((row.id, row.title) for row in tx.find(query).results()),
                     sorted((row.id, row.title) for row in typed),
@@ -225,9 +225,9 @@ def test_reads_of_read_only_rows_are_unaffected(
                     sorted((_int(row["id"]), _str(row["title"])) for row in wire),
                 ]
 
-        with db.stream(query, batch_size=1) as typed:
+        with db.stream(query, page_size=1) as typed:
             standalone_stream = sorted((row.id, row.title) for row in typed)
-        with db.wire.stream(query, batch_size=1) as wire:
+        with db.wire.stream(query, page_size=1) as wire:
             standalone_wire_stream = sorted((_int(row["id"]), _str(row["title"])) for row in wire)
 
         assert db.transact(eager_and_streamed) == [stored] * 4

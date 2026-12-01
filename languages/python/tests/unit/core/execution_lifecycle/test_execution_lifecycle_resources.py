@@ -478,7 +478,7 @@ def test_a_consumer_pause_between_pages_is_outside_every_page_hold(
 
     with _db(adapter, recorder, ORDERS_MODEL) as _root_db:
         db = _root_db.using_database_login()
-        with db.stream(_active_orders(), batch_size=2) as stream:
+        with db.stream(_active_orders(), page_size=2) as stream:
             for root in stream:
                 del root
                 clock.burn(3)
@@ -774,7 +774,7 @@ def test_a_root_that_quarantined_a_fanout_keeps_no_part_of_it_alive() -> None:
 
     with _db(adapter, provider, ORDERS_MODEL) as _root_db:
         db = _root_db.using_database_login()
-        with db.stream(_active_orders(), batch_size=2) as stream:
+        with db.stream(_active_orders(), page_size=2) as stream:
             for order in stream:
                 del order
                 held = {

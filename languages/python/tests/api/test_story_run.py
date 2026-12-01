@@ -1049,12 +1049,12 @@ def test_an_older_reader_diagnoses_a_stored_subtype_it_does_not_compose(
     assert db.database_calls == [1]
 
     query = Beast.where(Beast.all).order_by(Beast.id.asc())
-    with db.stream(query, batch_size=2) as stream:
+    with db.stream(query, page_size=2) as stream:
         delivered: list[Any] = []
         with pytest.raises(InvalidDataError):
             delivered.extend(stream)
     assert [beast.name for beast in delivered] == ["Akela"]
-    with db.wire.stream(query, batch_size=2) as wire_stream:
+    with db.wire.stream(query, page_size=2) as wire_stream:
         streamed = list(wire_stream.checked())
     _unknown_tag(streamed[1], "bear")
     assert [cast("WireEntity", streamed[index])["name"] for index in (0, 2)] == [
@@ -1083,11 +1083,11 @@ def test_a_broad_include_diagnoses_a_child_subtype_its_reader_does_not_compose(
     assert db.database_calls == [2]
 
     query = Keeper.where(Keeper.all).order_by(Keeper.id.asc()).include(Keeper.beasts)
-    with db.stream(query, batch_size=1) as stream:
+    with db.stream(query, page_size=1) as stream:
         streamed = list(stream.checked())
     assert [type(root).__name__ for root in streamed] == ["Keeper", "InvalidData", "Keeper"]
     _unknown_tag(streamed[1], "bear")
-    with db.wire.stream(query, batch_size=1) as wire_stream:
+    with db.wire.stream(query, page_size=1) as wire_stream:
         wired = list(wire_stream.checked())
     _unknown_tag(wired[1], "bear")
 
@@ -1163,9 +1163,9 @@ def test_a_subtype_with_no_composed_concrete_reads_no_roots_without_a_statement(
     assert db.database_calls == [0]
     query = Prototype.where(Prototype.all)
     assert db.wire.find(query).results() == []
-    with db.stream(query, batch_size=2) as stream:
+    with db.stream(query, page_size=2) as stream:
         assert list(stream) == []
-    with db.wire.stream(query, batch_size=2) as wire_stream:
+    with db.wire.stream(query, page_size=2) as wire_stream:
         assert list(wire_stream) == []
     assert db.observation.database_calls == 0
 

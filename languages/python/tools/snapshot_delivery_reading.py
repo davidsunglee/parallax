@@ -465,7 +465,7 @@ def _eager(database: ScopedDatabase, workload: Workload) -> int:
 
 def _streamed(database: ScopedDatabase, workload: Workload, page_size: int) -> int:
     count = 0
-    with database.wire.stream(workload.query, batch_size=page_size) as stream:
+    with database.wire.stream(workload.query, page_size=page_size) as stream:
         for _root in stream:
             count += 1
     return count
@@ -479,7 +479,7 @@ def _last_streamed(
     collect_at_page_boundary: bool,
 ) -> object:
     latest: object | None = None
-    with database.wire.stream(workload.query, batch_size=page_size) as stream:
+    with database.wire.stream(workload.query, page_size=page_size) as stream:
         for count, root in enumerate(stream, start=1):
             latest = root
             if collect_at_page_boundary and count % page_size == 0:
@@ -490,7 +490,7 @@ def _last_streamed(
 
 
 def _first(database: ScopedDatabase, workload: Workload, page_size: int) -> object:
-    with database.wire.stream(workload.query, batch_size=page_size) as stream:
+    with database.wire.stream(workload.query, page_size=page_size) as stream:
         return next(iter(stream))
 
 
@@ -1017,11 +1017,11 @@ def _lane_work(
         if form == "eager":
             return lambda: view.find(cast("Any", wire_query))
         return lambda: _last_root(
-            view.stream(cast("Any", wire_query), batch_size=control_support.PAGE_SIZE)
+            view.stream(cast("Any", wire_query), page_size=control_support.PAGE_SIZE)
         )
     if form == "eager":
         return lambda: database.find(typed_query)
-    return lambda: _last_root(database.stream(typed_query, batch_size=control_support.PAGE_SIZE))
+    return lambda: _last_root(database.stream(typed_query, page_size=control_support.PAGE_SIZE))
 
 
 def _measured_work(
@@ -1116,9 +1116,9 @@ class _FanoutRead:
     def stream(self, page_size: int) -> SnapshotStream[Any]:
         if self._lane == "wire":
             return self._database.wire.stream(
-                self._wire_query, batch_size=page_size, sharing_scope=self._scope
+                self._wire_query, page_size=page_size, sharing_scope=self._scope
             )
-        return self._database.stream(self._query, batch_size=page_size, sharing_scope=self._scope)
+        return self._database.stream(self._query, page_size=page_size, sharing_scope=self._scope)
 
     def delivered(self, stream: SnapshotStream[Any], root: Any) -> object:
         return cast("object", stream.wire(root)) if self._lane == "projected" else root

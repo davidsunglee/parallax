@@ -456,7 +456,7 @@ Page.
         │
         └ stream
               construct  SnapshotStream → ExecutionScope.stream or the attempt's stream:
-                         convert_query, check_batch_size; no read begins
+                         check_page_size, convert_query; no read begins
               enter      StreamDelivery.enter: begin → publication_for → resolved
                          (the shared gate) → continuation.plan → StreamPlan, Pin and
                          milestone shape; no page planned → Stream activity
@@ -547,7 +547,7 @@ exhausted, failed or stopped early.
 - `parallax.core._execution._read_pipeline:ReadInputs`
 - `parallax.core._execution._scope:ExecutionScope.stream`
 - `parallax.core._execution._transaction._attempt:_TxnAttemptBase.stream`
-- `parallax.core.internal.read_delivery._stream:check_batch_size`
+- `parallax.core.internal.read_delivery._stream:check_page_size`
 - `parallax.core.internal.read_delivery._stream:StreamDelivery.enter`
 - `parallax.core.internal.read_delivery._stream:_continuation_tie_refusal`
 - `parallax.core.internal.read_delivery._paging:StreamPlan`

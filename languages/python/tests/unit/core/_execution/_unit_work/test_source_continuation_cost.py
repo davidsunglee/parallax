@@ -194,7 +194,7 @@ def test_a_streamed_reads_unresolved_sources_hold_nothing_of_the_unit_of_work() 
     seen: list[tuple[int, bool, bool]] = []
 
     def run(tx: Any) -> None:
-        with tx.stream(mm.Person.where(mm.Person.id >= 1), batch_size=BATCH) as stream:
+        with tx.stream(mm.Person.where(mm.Person.id >= 1), page_size=BATCH) as stream:
             first = next(iter(stream))
             gc.collect()
             objects = tracked_objects()
@@ -307,7 +307,7 @@ def _temporal_read_holds_nothing_for_continuation(delivery: str) -> None:
         if delivery == "eager":
             published = tx.find(_CURRENT).results()
         else:
-            with tx.stream(_CURRENT, batch_size=BATCH) as stream:
+            with tx.stream(_CURRENT, page_size=BATCH) as stream:
                 published = list(stream)
         held.append(_held_for_continuation())
         _amended(tx, published[:_WRITTEN])

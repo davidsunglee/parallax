@@ -186,7 +186,7 @@ def test_a_whole_eager_read_and_each_delivery_page_need_one_slot(profile_run: An
     ) as _root_db:
         db = _root_db.using_database_login()
         assert _accounts(db)
-        with db.stream(Account.where(Account.all), batch_size=1) as roots:
+        with db.stream(Account.where(Account.all), page_size=1) as roots:
             assert list(roots)
         assert db.wire.find({"target": "Account", "predicate": {"true": {}}}).results()
 
@@ -204,7 +204,7 @@ def test_an_exhausted_delivery_gives_its_slot_back_before_its_scope_ends(
         binding=TEST_BINDING,
     ) as _root_db:
         db = _root_db.using_database_login()
-        with db.stream(Account.where(Account.all), batch_size=1) as roots:
+        with db.stream(Account.where(Account.all), page_size=1) as roots:
             assert list(roots)
             assert _accounts(db)
 
@@ -219,7 +219,7 @@ def test_an_independent_read_uses_the_only_slot_between_delivery_pages(profile_r
         binding=TEST_BINDING,
     ) as _root_db:
         db = _root_db.using_database_login()
-        with db.stream(Account.where(Account.all), batch_size=1) as roots:
+        with db.stream(Account.where(Account.all), page_size=1) as roots:
             next(iter(roots))
             assert _accounts(db)
 
@@ -235,7 +235,7 @@ def test_a_transaction_and_its_participating_work_share_one_slot(profile_run: An
 
         def body(tx: TxnContext) -> int:
             found = tx.find(Account.where(Account.all)).results()
-            with tx.stream(Account.where(Account.all), batch_size=1) as roots:
+            with tx.stream(Account.where(Account.all), page_size=1) as roots:
                 streamed = list(roots)
             return len(found) + len(streamed)
 
@@ -282,7 +282,7 @@ def test_typed_and_wire_operations_have_the_same_lifetimes(profile_run: Any) -> 
         db = _root_db.using_database_login()
         node: dict[str, object] = {"target": "Account", "predicate": {"true": {}}}
         assert db.wire.find(node).results()
-        with db.wire.stream(node, batch_size=1) as roots:
+        with db.wire.stream(node, page_size=1) as roots:
             assert list(roots)
             # Released at exhaustion on the Wire lane exactly as on the typed
             # one: the two share one lifetime implementation.
@@ -363,12 +363,12 @@ def _drained(stream: Any) -> list[Any]:
 
 _READERS: dict[str, Callable[[Any, Any], list[Any]]] = {
     "typed-eager": lambda db, query: list(db.find(query).results()),
-    "typed-stream": lambda db, query: _drained(db.stream(query, batch_size=10)),
+    "typed-stream": lambda db, query: _drained(db.stream(query, page_size=10)),
     "wire-eager": lambda db, query: list(
         db.wire.find(canonical_document(query, _FIRST_USE_MODEL)).results()
     ),
     "wire-stream": lambda db, query: _drained(
-        db.wire.stream(canonical_document(query, _FIRST_USE_MODEL), batch_size=10)
+        db.wire.stream(canonical_document(query, _FIRST_USE_MODEL), page_size=10)
     ),
 }
 

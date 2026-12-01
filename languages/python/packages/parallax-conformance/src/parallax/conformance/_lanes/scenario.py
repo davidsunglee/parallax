@@ -1413,8 +1413,8 @@ def _group_read(
         case ByFind():
             snapshot = tx.wire.find(query)
             read = _StepRead(tuple(snapshot.checked().results()), snapshot)
-        case ByStream(batch_size=batch_size):
-            with tx.wire.stream(query, batch_size=batch_size) as delivery:
+        case ByStream(page_size=page_size):
+            with tx.wire.stream(query, page_size=page_size) as delivery:
                 read = _StepRead(tuple(delivery.checked()), None)
         case ByPage(size=size, offset=offset):
             page = tx.wire.page(query, size=size, offset=offset)

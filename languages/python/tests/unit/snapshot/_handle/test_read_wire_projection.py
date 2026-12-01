@@ -546,7 +546,7 @@ def test_a_paused_stream_binds_a_requested_position_at_any_depth() -> None:
             ScriptedAdapter(*deep.deep_order_reads()), ORDERS_MODEL, binding=TEST_BINDING
         ),
     )
-    with root.using_database_login().stream(deep.deep_order_query(), batch_size=10) as stream:
+    with root.using_database_login().stream(deep.deep_order_query(), page_size=10) as stream:
         order = next(iter(stream))
         _project_at_every_depth(stream.wire, order)
         _refuse_unrequested_positions(stream.wire, order)
@@ -765,7 +765,7 @@ def _projected_policy(delivery: str) -> tuple[Any, WireEntity]:
         policy = typed.result()
         projected = typed.wire(policy)
     else:
-        with db.stream(_POLICY_QUERY, batch_size=10) as stream:
+        with db.stream(_POLICY_QUERY, page_size=10) as stream:
             streamed = [(node, stream.wire(node)) for node in stream]
         ((policy, projected),) = streamed
     root.close()
@@ -837,7 +837,7 @@ def test_each_projected_milestone_root_keeps_its_own_milestone_pin(delivery: str
     if delivery == "eager":
         projected = db.find(query).wire().results()
     else:
-        with db.stream(query, batch_size=10) as stream:
+        with db.stream(query, page_size=10) as stream:
             projected = [stream.wire(node) for node in stream]
     root.close()
 
@@ -861,7 +861,7 @@ def test_a_deep_narrowed_projected_node_keeps_its_roots_pin_on_its_own_edge(deli
         keeper = typed.result()
         projected = typed.wire(keeper)
     else:
-        with db.stream(deep.temporal_query(), batch_size=10) as stream:
+        with db.stream(deep.temporal_query(), page_size=10) as stream:
             ((keeper, projected),) = [(node, stream.wire(node)) for node in stream]
     root.close()
 

@@ -315,7 +315,7 @@ def test_a_stream_publishes_the_same_tuples_as_an_eager_read(
     )
     query = entity.where(entity.id >= 1).order_by(entity.id.asc())
 
-    with db.stream(query, batch_size=2) as streamed:
+    with db.stream(query, page_size=2) as streamed:
         streamed_tags = [(row.tags, row.lines) for row in streamed]
 
     eager = [(row.tags, row.lines) for row in db.find(query).results()]

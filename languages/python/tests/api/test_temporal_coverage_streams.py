@@ -295,7 +295,7 @@ def test_each_page_flush_shares_the_coverage_reads_of_the_writes_its_page_delive
     calls = FlushCalls()
 
     def fn(tx: TxnContext) -> None:
-        for root in _streamed(tx, layout, representation, batch_size=_PAGE):
+        for root in _streamed(tx, layout, representation, page_size=_PAGE):
             _amend(tx, root, amount=150)
 
     _db(profile_run, calls).transact(fn, concurrency=concurrency)
@@ -346,7 +346,7 @@ def test_streamed_sources_written_again_after_their_flushes_read_no_coverage(
 
     def fn(tx: TxnContext) -> None:
         kept: list[Any] = []
-        for root in _streamed(tx, layout, representation, batch_size=_PAGE):
+        for root in _streamed(tx, layout, representation, page_size=_PAGE):
             _amend(tx, root, amount=150)
             if _key(root) in kept_keys:
                 kept.append(root)
@@ -437,7 +437,7 @@ def test_a_ready_groups_many_milestones_close_in_one_grouped_effect_and_open_in_
     ).using_database_login()
 
     def fn(tx: TxnContext) -> None:
-        for root in _streamed(tx, layout, representation, batch_size=_PAGE):
+        for root in _streamed(tx, layout, representation, page_size=_PAGE):
             _amend(tx, root, amount=150)
 
     db.transact(fn)

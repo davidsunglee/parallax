@@ -688,7 +688,7 @@ def test_a_streamed_root_fetched_before_an_own_change_cannot_write_its_stale_sta
 
     def edit(tx: TxnContext) -> None:
         stream = (
-            tx.stream(entity.where(entity.id >= 1), batch_size=2)
+            tx.stream(entity.where(entity.id >= 1), page_size=2)
             if representation == "typed"
             else tx.wire.stream(
                 {
@@ -697,7 +697,7 @@ def test_a_streamed_root_fetched_before_an_own_change_cannot_write_its_stale_sta
                     "temporal": {"transaction-time": {"asOf": "latest"}},
                     "orderBy": [{"attr": f"{name}.id", "direction": "asc"}],
                 },
-                batch_size=2,
+                page_size=2,
             )
         )
         with stream as roots:

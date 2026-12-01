@@ -607,8 +607,8 @@ _CHECKED_WIRE_STREAMS: Final = pytest.mark.parametrize(
 def test_a_stream_shares_within_each_page_and_never_across_one(profile_run: Any) -> None:
     db = _db(profile_run)
     whole = _delivered(db.stream(_REPEATED, sharing_scope="page"))
-    paged = _delivered(db.stream(_REPEATED, batch_size=_SPLITTING_THE_ROOTS, sharing_scope="page"))
-    at_root = _delivered(db.stream(_REPEATED, batch_size=_SPLITTING_THE_ROOTS))
+    paged = _delivered(db.stream(_REPEATED, page_size=_SPLITTING_THE_ROOTS, sharing_scope="page"))
+    at_root = _delivered(db.stream(_REPEATED, page_size=_SPLITTING_THE_ROOTS))
 
     assert _nodes(whole) == _NODES_AT_PAGE_SCOPE
     assert _nodes(paged) == _NODES_ACROSS_TWO_PAGES
@@ -625,8 +625,8 @@ def test_a_wire_stream_shares_within_each_page_and_never_across_one(
 ) -> None:
     db = _db(profile_run)
     whole = drain(open_stream(db, _REPEATED, sharing_scope="page"))
-    paged = drain(open_stream(db, _REPEATED, batch_size=_SPLITTING_THE_ROOTS, sharing_scope="page"))
-    at_root = drain(open_stream(db, _REPEATED, batch_size=_SPLITTING_THE_ROOTS))
+    paged = drain(open_stream(db, _REPEATED, page_size=_SPLITTING_THE_ROOTS, sharing_scope="page"))
+    at_root = drain(open_stream(db, _REPEATED, page_size=_SPLITTING_THE_ROOTS))
 
     assert _documents(whole) == _DOCUMENTS_AT_PAGE_SCOPE
     assert _documents(paged) == _DOCUMENTS_ACROSS_TWO_PAGES
@@ -667,7 +667,7 @@ def test_a_stream_shares_wherever_it_runs(profile_run: Any, run: Any) -> None:
 def test_a_delivered_root_already_carries_all_it_will_ever_carry(profile_run: Any) -> None:
     db = _db(profile_run)
 
-    with db.stream(_REPEATED, batch_size=_SPLITTING_THE_ROOTS, sharing_scope="page") as stream:
+    with db.stream(_REPEATED, page_size=_SPLITTING_THE_ROOTS, sharing_scope="page") as stream:
         roots = iter(stream)
         first = next(roots)
         on_this_page = _by_id(first.customer.orders, _ORDER_IDS[1])
@@ -742,7 +742,7 @@ def test_an_invalid_root_on_a_later_page_keeps_its_place_in_the_result(profile_r
     )
 
     def delivered(**scope: SharingScope) -> list[Any]:
-        return _checked(db.stream(_BESIDE_AN_INVALID_ROOT, batch_size=_ROOTS, **scope))
+        return _checked(db.stream(_BESIDE_AN_INVALID_ROOT, page_size=_ROOTS, **scope))
 
     at_page = delivered(sharing_scope="page")
     at_root = delivered()

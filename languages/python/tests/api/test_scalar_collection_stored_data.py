@@ -96,7 +96,7 @@ def _checked_eager(db: ScopedDatabase, layout: Layout) -> object:
 
 def _checked_streamed(db: ScopedDatabase, layout: Layout) -> object:
     entity = _ENTITIES[layout]
-    with db.stream(entity.where(entity.id == 1), batch_size=1) as stream:
+    with db.stream(entity.where(entity.id == 1), page_size=1) as stream:
         (record,) = list(stream.checked())
     return record
 
@@ -173,7 +173,7 @@ def test_default_access_refuses_an_invalid_collection_rather_than_shortening_it(
 
     with pytest.raises(InvalidDataError):
         db.find(query).result()
-    with pytest.raises(InvalidDataError), db.stream(query, batch_size=1) as stream:
+    with pytest.raises(InvalidDataError), db.stream(query, page_size=1) as stream:
         list(stream)
 
 

@@ -508,9 +508,9 @@ class StreamStarted(_Event):
     """A stream over ``target`` opened and is about to be iterated.
 
     Constructing a stream emits nothing: this is delivered only once context
-    entry has succeeded. ``batch_size`` is the positive page size the stream
-    requests, which is what makes its Stream Batch children countable against a
-    result the events never size. ``edition`` is the Model Edition a
+    entry has succeeded. ``batch_size`` is the stream's ``page_size``, keeping
+    the core lifecycle vocabulary; it is what makes its Stream Batch children
+    countable against a result the events never size. ``edition`` is the Model Edition a
     standalone stream adopted at entry, and ``None`` for a participating
     stream, whose attempt already stated the edition it inherits.
     """

@@ -3,12 +3,12 @@
 A read returns immutable values: frozen instances of your own entity classes, with the
 relationships you asked for already loaded. Following one of those relationships never
 runs another query. Building a query runs nothing either; the database is touched only
-when you hand the query to `find` or `stream`.
+when you hand the query to `find`, `page` or `stream`.
 
 This chapter starts with the question every read answers first, where it runs, and then
-builds queries, loads graphs and chooses result shapes. After that it covers streaming
-large results, sharing rows across results, reading history, and the Wire API, which
-delivers the same reads as plain mappings. The examples use the shop model from [Modeling](02-modeling.md) and these
+builds queries, loads graphs and chooses result shapes. After that it covers reading
+one page at a time and streaming large results, sharing rows across results, reading
+history, and the Wire API, which delivers the same reads as plain mappings. The examples use the shop model from [Modeling](02-modeling.md) and these
 imports:
 
 <!-- example: reading-imports -->
@@ -69,7 +69,7 @@ transaction and hands its callback a `ReadOnlyTxnContext`, usually called `rtx`,
 can read but has no write verbs. `db.transact(callback)` opens a read-write one and hands
 its callback the `TxnContext`, `tx`, from
 [Getting started](01-getting-started.md#write-in-a-transaction). Both contexts have
-`find` and `stream`, which read inside the transaction. Which of the three you choose
+`find`, `page` and `stream`, which read inside the transaction. Which of the three you choose
 decides what a read sees, what it locks, and whether you can write what it returned.
 
 In short: a standalone read is the simplest and locks nothing. A read-only transaction
@@ -80,7 +80,7 @@ them before each read, so the read sees them. The table spells out the details, 
 which later chapters explain: [Writing](04-writing.md) covers pending writes and target
 writes, and [Transactions](05-transactions.md) covers isolation and locking.
 
-|  | Standalone: `db.find`, `db.stream` | Read-only: `db.read_only(...)` | Read-write: `db.transact(...)` |
+|  | Standalone: `db.find`, `db.page`, `db.stream` | Read-only: `db.read_only(...)` | Read-write: `db.transact(...)` |
 | -- | -- | -- | -- |
 | Transaction | None. Each read borrows its own connection, and a stream borrows one for each page | One read-only transaction | One read-write transaction |
 | Do several reads agree? | No. Each read sees the database as it is when that read runs | Only at Repeatable Read or Serializable: on PostgreSQL, every read in the transaction then sees one snapshot of the database. At the default, Read Committed, each read sees the latest commits | As for read-only. A read also sees the transaction's own writes |
@@ -95,7 +95,7 @@ Both kinds of transaction run at Read Committed unless you pass `isolation=`, as
 default. [Modeling](02-modeling.md#optimistic-lock-versions) explains the two concurrency
 strategies, and [Transactions](05-transactions.md#isolation-levels) explains the isolation levels.
 
-A read through `db` never joins a transaction: `db.find` and `db.stream` make a
+A read through `db` never joins a transaction: `db.find`, `db.page` and `db.stream` make a
 standalone read on their own connection wherever you call them, even inside a callback.
 To read inside the transaction, use the context the callback receives: `rtx.find` in a
 read-only transaction, `tx.find` in a read-write one.
@@ -232,7 +232,7 @@ A stream's lifetime depends on where it runs. A standalone stream can stay open 
 as you like, while one inside a transaction ends with the transaction attempt. And a
 stream ordered by a column that a write can change can skip a row, or deliver it twice,
 when that column changes underneath it, even when the write comes from your own loop.
-[Eager and streaming delivery](#eager-and-streaming-delivery) explains both.
+[Eager, paged and streaming delivery](#eager-paged-and-streaming-delivery) explains both.
 
 ## Predicates, ordering and limits
 
@@ -297,15 +297,12 @@ def a_screen_of_orders(
 ```
 <!-- /example -->
 
-A page follows the query's sort keys and then the primary key. A declared limit caps the
-whole result, and a page starting at or past it comes back empty without issuing a
-statement. When the page issues a statement, the database still reads every row before
-the offset, so a deep page costs more than an early one. Pages agree with each other
-only while nothing changes: a row inserted or deleted before the offset shifts every
-later page, so a result can repeat or be missed. For a walk that stays stable while rows
-change, filter past the last key you showed, as in
-`Order.where(Order.id > last_id).order_by(Order.id.asc()).limit(20)`. To work through a
-large result in one go, stream it.
+A page follows the query's sort keys and then the primary key. The query itself has no
+offset: where a page starts belongs to the call that reads it, so one query serves
+`find`, `page` and `stream` alike. A declared limit caps the whole result, not each page,
+and a page starting at or past it comes back empty without issuing a statement.
+[Eager, paged and streaming delivery](#eager-paged-and-streaming-delivery) covers what a
+page costs and when two pages can disagree.
 
 A to-many relationship is filtered with a quantifier: `.any(p)` matches when at least one
 related object satisfies `p`, `.all(p)` when every one does, and `.none(p)` when none
@@ -486,20 +483,21 @@ document missing its `name` comes back with `data` set to `None`, because `name`
 optional. A value built from invalid data can't license a write; you author any
 correction yourself.
 
-## Eager and streaming delivery
+## Eager, paged and streaming delivery
 
 `find` is eager: it reads the whole result before handing you any of it, and either
 every result arrives or none does. That is the right default for anything that fits
-comfortably in memory. `stream` delivers the same results one at a time, reading them a
-page at a time, so the memory it holds doesn't grow with the number of results. Use it
-for results too large to hold at once:
+comfortably in memory. `page` is eager too, over one slice of the result, for a caller
+that shows or serves part of a result per request. `stream` delivers the same results
+one at a time, reading them a page at a time, so the memory it holds doesn't grow with
+the number of results. Use it for results too large to hold at once:
 
 <!-- example: stream-a-large-result -->
 ```python
 def total_of_every_order(db: ScopedDatabase, page: int) -> Decimal:
     """Add up every order while holding only one page of them at a time."""
     total = Decimal("0.00")
-    with db.stream(Order.where(Order.all), batch_size=page) as orders:
+    with db.stream(Order.where(Order.all), page_size=page) as orders:
         for order in orders:
             total += order.total
     return total
@@ -511,7 +509,7 @@ order. It has no `.results()`. Keeping every value it hands you would rebuild th
 result in memory; this loop keeps only a running total. It adds the totals up itself
 because a query always returns whole entities: Parallax has no aggregates, grouping or
 projections, and no way to run SQL you write. For a sum the database should compute, run
-your own SQL on a connection of your own. `batch_size` sets how many
+your own SQL on a connection of your own. `page_size` sets how many
 results each page reads, 1024 by default. It counts results, not their included
 relationships, and it changes how many statements a stream issues, never which results
 arrive or in what order.
@@ -544,7 +542,7 @@ def add_a_surcharge_to_every_order(db: ScopedDatabase, surcharge: Decimal, page:
 
     def apply(tx: TxnContext) -> int:
         amended = 0
-        with tx.stream(Order.where(Order.all), batch_size=page) as orders:
+        with tx.stream(Order.where(Order.all), page_size=page) as orders:
             for order in orders:
                 tx.amend(order.edit(total=order.total + surcharge))
                 amended += 1
@@ -581,6 +579,73 @@ Inside a transaction, the isolation level adds its own guarantees across pages, 
 [table above](#where-a-read-runs) shows. A shared row lock doesn't help here: it protects
 rows already read, not rows the stream has yet to reach.
 
+### One page per request
+
+A stream lives inside one `with` block, so it can't serve a caller that keeps nothing
+between requests, such as a list endpoint of an HTTP API. `page` can: each call is a
+read of its own, and the request carries the position. `size` is required, because no
+page size is a neutral default. `offset` counts results, not pages, and defaults to `0`,
+so `size=25, offset=150` starts where `size=50, offset=150` does. Both are keyword-only
+built-in integers, `size` positive and `offset` nonnegative, and anything else raises
+`ValueError` before the call runs a statement. Through Wire, a page is an API response:
+
+<!-- example: serve-a-page-as-json -->
+```python
+def a_page_of_orders_as_json(db: ScopedDatabase, offset: int, size: int) -> str:
+    """One page of a JSON list endpoint: the request carries the position, not a cursor."""
+    page = db.wire.page(Order.where(Order.all), size=size, offset=offset)
+    return json.dumps({"data": page.results(), "hasNext": page.has_next})
+```
+<!-- /example -->
+
+To answer `has_next`, a page reads one result past its `size` where the query's limit
+allows, and discards it unread. `has_next` is all a page says about what follows: there
+is no total count, so a page can't say "page 7 of 23", and no continuation to resume
+from. Like a standalone `find`, a standalone page adopts the model edition current when
+it runs and borrows its own connection, so two pages of one query can read under
+different editions. It reports the ordinary
+[Read lifecycle events](../../../../core/spec/m-execution-lifecycle.md#read-flush-and-database-call-events),
+with no size or offset among their fields.
+
+The database still reads every row before the offset, so a deep page costs more than an
+early one. The size and offset reach the database as parameters, so one cached plan serves
+every page of a query; on PostgreSQL, a generic prepared plan estimates a parameterized
+`LIMIT` and `OFFSET` roughly, and can choose a worse plan for a deep page.
+
+Pages agree with each other only while nothing changes, because nothing is held between
+them. A Latest query reads the latest data on every page, and a row inserted or deleted
+before the offset shifts every later page, so a result can repeat or be missed even in
+primary-key order. For pages to agree, state a finite instant in the query you send with
+every page; that is a selection you make, not a snapshot Parallax keeps for you
+([paged delivery](../../../../core/spec/m-read-delivery.md#paged-delivery)). For a
+forward walk that stays stable while rows change, filter past the last key you showed, as
+in `Order.where(Order.id > last_id).order_by(Order.id.asc()).limit(20)`. To work through a
+large result in one go, stream it.
+
+Inside a transaction, `rtx.page` and `tx.page` are ordinary reads of the attempt. A page
+in `transact` sends your pending writes first and takes the shared locks the locking
+strategy requires, on the rows it returns and the one it read past, but not on the rows
+the offset skipped. Its results can license a write in the same attempt, except from a
+history or range read, and a retried attempt reads the page again:
+
+<!-- example: page-and-amend-in-a-transaction -->
+```python
+def discount_a_screen_of_orders(
+    db: ScopedDatabase, screen: int, per_screen: int, discount: Decimal
+) -> bool:
+    """Take ``discount`` off every order on one screen; answer whether a later one has any."""
+
+    def apply(tx: TxnContext) -> bool:
+        offset = (screen - 1) * per_screen
+        page = tx.page(Order.where(Order.all), size=per_screen, offset=offset)
+        for order in page.results():
+            tx.amend(order.edit(total=order.total - discount))
+        return page.has_next
+
+    return db.transact(apply)
+```
+<!-- /example -->
+
 ## Sharing rows across results
 
 When many results reach the same rows, each result normally builds its own copy of
@@ -603,9 +668,9 @@ rather than the results times what each one reaches. Wire reads take the same op
 build one mapping for each row and requested shape. `Snapshot.wire()` and
 `SnapshotStream.wire()` need no option, because they render the values already built.
 
-Sharing stops at the page. `find` reads one page, so a whole result can share, and each
-page of a stream shares only within itself, so `batch_size` changes what shares. Nothing
-ever shares across two reads. A stream finishes building a page before it hands you that
+Sharing stops at the page. `find` and `page` each read one page, so their whole result
+can share, and each page of a stream shares only within itself, so `page_size` changes
+what shares. Nothing ever shares across two reads. A stream finishes building a page before it hands you that
 page's first result, and nothing changes a result after you've received it:
 
 <!-- example: stream-with-rows-shared-per-page -->
@@ -614,7 +679,7 @@ def what_each_orders_customer_spent(db: ScopedDatabase, page: int) -> dict[int, 
     """Total each order's customer, building each page's repeated rows once."""
     query = Order.where(Order.all).include(Order.customer.orders)
     spent: dict[int, Decimal] = {}
-    with db.stream(query, batch_size=page, sharing_scope="page") as orders:
+    with db.stream(query, page_size=page, sharing_scope="page") as orders:
         for order in orders:
             if order.customer is not None:
                 totals = (placed.total for placed in order.customer.orders)
@@ -640,7 +705,7 @@ Three things depend on what your code does afterwards, so the choice is yours:
   it on its page, so a stream that keeps one result per page can hold the whole result.
 - **Request what you read.** A shared object can have a relationship loaded that you
   never asked for at that position, because another result loaded it, and whether it
-  does varies with your data and `batch_size`. `order.customer.orders[i].customer` under
+  does varies with your data and `page_size`. `order.customer.orders[i].customer` under
   `Order.customer.orders` raises `UnloadedRelationshipError` at `"root"`, and works at
   `"page"` only when that order is also a result on the same page. Include
   `Order.customer.orders.customer` and it loads in either mode, with no extra statement.
@@ -807,8 +872,8 @@ A value read at a finite Valid Time and the latest Transaction Time stays writab
 Wire is the second representation of a read. It returns immutable mappings in canonical
 form instead of instances of your classes, ready to serialize or to hand to code that has
 no entity classes. Every scope and transaction context has a `wire` with the same read
-verbs, so `db.wire.find`, `db.wire.stream`, `rtx.wire.find` and `tx.wire.find` read
-exactly where their Typed counterparts do.
+verbs, so `db.wire.find`, `db.wire.page`, `db.wire.stream`, `rtx.wire.find` and
+`tx.wire.find` read exactly where their Typed counterparts do.
 
 A Wire read accepts the same Typed query:
 
@@ -862,7 +927,7 @@ def export_customers(db: ScopedDatabase, out: TextIO, page: int) -> int:
     """Write each customer, with its orders, as one line of JSON; answer how many."""
     written = 0
     query = Customer.where(Customer.all).include(Customer.orders)
-    with db.wire.stream(query, batch_size=page) as customers:
+    with db.wire.stream(query, page_size=page) as customers:
         for customer in customers:
             out.write(json.dumps(customer) + "\n")
             written += 1
@@ -934,8 +999,8 @@ conditioned on the milestone a Wire read returned.
   [predicates](../../../../core/spec/m-predicate.md) define queries, and
   [snapshot reads](../../../../core/spec/m-snapshot-read.md) define the values a read
   returns, including identity within a result.
-- [Read delivery](../../../../core/spec/m-read-delivery.md) defines eager and streamed
-  delivery,
+- [Read delivery](../../../../core/spec/m-read-delivery.md) defines eager,
+  [paged](../../../../core/spec/m-read-delivery.md#paged-delivery) and streamed delivery,
   [invalid stored data](../../../../core/spec/m-read-delivery.md#invalid-stored-data) and
   [what a stream promises under concurrent writes](../../../../core/spec/m-read-delivery.md#stability-under-concurrent-writing).
 - [Temporal reads](../../../../core/spec/m-temporal-read.md) define the two time axes

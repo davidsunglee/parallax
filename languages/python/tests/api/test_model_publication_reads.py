@@ -91,7 +91,7 @@ def test_a_publication_during_a_stream_leaves_every_page_on_a(profile_run: Any) 
     db = own_root(connect(_seeded(profile_run), serving)).using_database_login()
     delivered: list[int] = []
 
-    with db.stream(Account.where(Account.id >= 1), batch_size=1) as stream:
+    with db.stream(Account.where(Account.id >= 1), page_size=1) as stream:
         assert stream.edition == "2026-09-a"
         for account in stream:
             delivered.append(account.id)

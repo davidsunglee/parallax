@@ -104,20 +104,20 @@ class StreamPlan:
     bounding it.
 
     Fixed for a delivery's whole life: ``pages`` derives each page's query,
-    ``batch_size`` is how many roots a page may DELIVER — what its statement
+    ``page_size`` is how many roots a page may DELIVER — what its statement
     asks for is :meth:`request_for`'s answer — and ``limit`` is the authored cap
     the delivery may never read past. Carrying them as one value leaves the
     stream holding a position and nothing else.
     """
 
     pages: ContinuationPlan
-    batch_size: int
+    page_size: int
     limit: int | None
 
     def request_for(self, preceding: int) -> PageRequest:
         """What the page after ``preceding`` delivered roots asks the database for.
 
-        A page reads one root PAST its batch, which is what proves exhaustion
+        A page reads one root PAST its page size, which is what proves exhaustion
         without a terminal statement that returns nothing and what puts the
         first root of the next page inside this page's own tie scan — a tie
         with it would otherwise be stepped straight over by a strict seek.
@@ -128,7 +128,7 @@ class StreamPlan:
         a boundary tie. The tie there goes undetected, and no later seek exists
         that could skip it.
         """
-        return PageRequest.for_page(self.batch_size, self.limit, preceding)
+        return PageRequest.for_page(self.page_size, self.limit, preceding)
 
 
 @dataclass(frozen=True, slots=True)

@@ -325,7 +325,7 @@ def test_a_standalone_read_and_stream_under_a_configured_root_open_no_transactio
     ) as _root_db:
         db = _root_db.using_database_login()
         found = db.find(Account.where(Account.id == 1)).result()
-        with db.stream(Account.where(Account.id == 1), batch_size=1) as delivery:
+        with db.stream(Account.where(Account.id == 1), page_size=1) as delivery:
             streamed = list(delivery)
         assert seen == []
         transacted = db.transact(_read_one)

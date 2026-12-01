@@ -257,7 +257,7 @@ def test_a_transaction_and_a_stream_keep_the_mapping_they_adopted_across_a_remov
     db.transact(lambda tx: [tx.insert(Refund(id=key, invoice_id=1)) for key in (1, 2, 3)])
     streamed: list[int] = []
 
-    with db.stream(Refund.where(Refund.id > 0), batch_size=1) as stream:
+    with db.stream(Refund.where(Refund.id > 0), page_size=1) as stream:
         for refund in stream:
             streamed.append(refund.id)
             if refund.id == 1:

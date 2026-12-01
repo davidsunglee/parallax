@@ -205,7 +205,7 @@ def test_a_stream_acquires_at_its_first_page_and_not_at_scope_entry() -> None:
     adapter = ScriptedAdapter(Read(rows=[_order_row(1)]), Read(rows=[]))
     with _db(adapter, ORDERS_MODEL) as _root_db:
         db = _root_db.using_database_login()
-        delivery = db.stream(_orders_query(), batch_size=2)
+        delivery = db.stream(_orders_query(), page_size=2)
         assert adapter.acquisitions == 0
         with delivery as roots:
             assert adapter.acquisitions == 0
@@ -217,7 +217,7 @@ def test_a_stream_closed_before_its_first_page_releases_nothing() -> None:
     adapter = ScriptedAdapter()
     with _db(adapter, ORDERS_MODEL) as _root_db:
         db = _root_db.using_database_login()
-        with db.stream(_orders_query(), batch_size=2):
+        with db.stream(_orders_query(), page_size=2):
             pass
     assert (adapter.acquisitions, adapter.cleanups) == (0, [])
 
@@ -227,7 +227,7 @@ def test_a_failed_stream_releases_where_it_failed() -> None:
     adapter = ScriptedAdapter(Read(raises=failure))
     with _db(adapter, ORDERS_MODEL) as _root_db, pytest.raises(DatabaseError):
         db = _root_db.using_database_login()
-        with db.stream(_orders_query(), batch_size=2) as roots:
+        with db.stream(_orders_query(), page_size=2) as roots:
             list(roots)
     assert adapter.cleanups == [Returned()]
 
@@ -282,10 +282,10 @@ def test_an_empty_stream_leases_only_the_page_it_consumes() -> None:
     adapter = ScriptedAdapter()
     with _db(adapter, DORMANT_POSITION_COLUMNS) as _root_db:
         db = _root_db.using_database_login()
-        with db.stream(_prototypes(), batch_size=2):
+        with db.stream(_prototypes(), page_size=2):
             pass
         assert adapter.acquisitions == 0
-        with db.stream(_prototypes(), batch_size=2) as roots:
+        with db.stream(_prototypes(), page_size=2) as roots:
             assert list(roots) == []
             assert adapter.cleanups == [Returned()]
 
@@ -370,7 +370,7 @@ def test_a_stream_that_cannot_acquire_its_first_page_fails_the_delivery() -> Non
         pytest.raises(ConnectionAcquisitionError) as raised,
     ):
         db = _root_db.using_database_login()
-        with db.stream(_orders_query(), batch_size=2) as roots:
+        with db.stream(_orders_query(), page_size=2) as roots:
             list(roots)
 
     assert raised.value is refusal

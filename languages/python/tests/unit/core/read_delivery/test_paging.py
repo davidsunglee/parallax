@@ -43,12 +43,12 @@ order through to the refusal without reading it, and which Attributes are in it 
 """
 
 
-def _page_plan(*, batch_size: int, limit: int | None = None) -> StreamPlan:
+def _page_plan(*, page_size: int, limit: int | None = None) -> StreamPlan:
     entity = entity_of(ORDERS, "Order")
     query = object_query(entity.identity, TrueNode(), limit=limit)
     return StreamPlan(
         continuation.plan(validate_object_query(entity, query, ORDERS), ORDERS),
-        batch_size,
+        page_size,
         limit,
     )
 
@@ -65,7 +65,7 @@ def test_an_uncapped_page_asks_for_one_root_more_than_it_delivers(preceding: int
     # The lookahead root, at every position of the delivery: it is what proves
     # exhaustion without a terminal statement, and what puts the first root of the
     # next page inside this page's own tie scan.
-    assert _page_plan(batch_size=8).request_for(preceding) == PageRequest(
+    assert _page_plan(page_size=8).request_for(preceding) == PageRequest(
         size=9, lookahead=True, preceding=preceding
     )
 
@@ -73,7 +73,7 @@ def test_an_uncapped_page_asks_for_one_root_more_than_it_delivers(preceding: int
 def test_a_limit_further_than_a_page_away_still_leaves_room_for_the_lookahead() -> None:
     # The extra root is inside the limit, so reading it crosses no boundary: 40
     # roots are still undelivered and the page delivers 8 of them.
-    assert _page_plan(batch_size=8, limit=50).request_for(10) == PageRequest(
+    assert _page_plan(page_size=8, limit=50).request_for(10) == PageRequest(
         size=9, lookahead=True, preceding=10
     )
 
@@ -84,14 +84,14 @@ def test_the_final_page_a_limit_caps_asks_for_the_remainder_and_no_lookahead(
 ) -> None:
     # An authored limit is a hard database-read boundary rather than a filter, so
     # the page it caps reads no root the limit excludes — not even to inspect one.
-    plan = _page_plan(batch_size=8, limit=50)
+    plan = _page_plan(page_size=8, limit=50)
     assert plan.request_for(50 - remaining) == PageRequest(
         size=remaining, lookahead=False, preceding=50 - remaining
     )
 
 
 def test_the_smallest_page_still_reads_two_roots() -> None:
-    assert _page_plan(batch_size=1).request_for(0) == PageRequest(
+    assert _page_plan(page_size=1).request_for(0) == PageRequest(
         size=2, lookahead=True, preceding=0
     )
 

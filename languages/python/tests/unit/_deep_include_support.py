@@ -318,11 +318,11 @@ def _sole_streamed(stream: Any) -> Any:
 
 
 def _streamed(reader: Any) -> Any:
-    return _sole_streamed(reader.stream(deep_order_query(), batch_size=10))
+    return _sole_streamed(reader.stream(deep_order_query(), page_size=10))
 
 
 def _wire_streamed(reader: Any) -> Any:
-    return _sole_streamed(reader.wire.stream(deep_order_query(), batch_size=10))
+    return _sole_streamed(reader.wire.stream(deep_order_query(), page_size=10))
 
 
 DEEP_READS: Final = [

@@ -780,7 +780,7 @@ def test_a_source_keeps_its_pin_through_projection_and_streaming(delivery: str) 
         if delivery == "projected":
             tx.wire.amend(tx.find(query).wire().result(), {"value": "150.00"})
             return
-        with tx.stream(query, batch_size=1) as stream:
+        with tx.stream(query, page_size=1) as stream:
             for source in stream:
                 tx.amend(source.edit(value=Decimal("150.00")))
 

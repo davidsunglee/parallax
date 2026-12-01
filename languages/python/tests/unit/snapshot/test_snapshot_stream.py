@@ -8,7 +8,7 @@ Four claims bound the suite. The state table IS the enforcement, so every one of
 its cells is graded rather than only the reachable ones. Statement accounting is
 what makes "each page is an ordinary read of a bounded root query" observable:
 each nonempty page costs the same `1 + L` a whole eager read costs, and the
-lookahead root a page reads past its batch is what ends the delivery without a
+lookahead root a page reads past its page size is what ends the delivery without a
 terminal root statement, even where the delivered roots fill the final page
 exactly.
 Identity is root-local, which is a NARROWING of what an eager read happens to do
@@ -19,7 +19,7 @@ delivery: a delivery advances on the coordinate the database evaluated, so a roo
 whose sort key contradicts the model is published and the delivery continues past
 it, from whatever position and page size it lands in. A direct leading Column's
 NULL tail is retained by a second continuing-page branch, which is what keeps
-``batch_size`` a performance dial even when storage lost a constraint.
+``page_size`` a performance dial even when storage lost a constraint.
 """
 
 from __future__ import annotations
@@ -66,6 +66,7 @@ from parallax.core.internal.temporal_read import Edge, Pin
 from parallax.core.internal.wire import encode_wire
 from parallax.snapshot import (
     Database,
+    ReadOnlyTxnContext,
     ScopedDatabase,
     TxnContext,
     WireEntity,
@@ -226,7 +227,7 @@ def test_an_iterator_retained_past_the_scope_reads_nothing_and_yields_nothing() 
     # issues no statement, publishes no root, and leaves the closed state
     # standing rather than settling an exhausted one over it.
     port = ScriptedAdapter()
-    stream = _orders(port).stream(_all_orders(), batch_size=1)
+    stream = _orders(port).stream(_all_orders(), page_size=1)
     with stream:
         roots = iter(stream)
     assert _reads(port) == []
@@ -241,7 +242,7 @@ def test_a_partly_drained_stream_does_not_resume_past_its_scope() -> None:
     # generator holds a live cursor, and it still reaches no page once the scope
     # that answered it has closed.
     port = ScriptedAdapter(Read(rows=[_order_row(1)]))
-    stream = _orders(port).stream(_all_orders(), batch_size=1)
+    stream = _orders(port).stream(_all_orders(), page_size=1)
     with stream:
         roots = iter(stream)
         assert next(roots).id == 1
@@ -258,7 +259,7 @@ def test_every_advance_past_the_scope_refuses_again_rather_than_ending(view: str
     # named error every time rather than an empty iteration after the first. The
     # refusal is about the stream rather than a read, so no edition is noted.
     port = ScriptedAdapter(Read(rows=[_order_row(1), _order_row(2)]), Read(rows=[]))
-    stream = _orders(port).stream(_all_orders(), batch_size=1)
+    stream = _orders(port).stream(_all_orders(), page_size=1)
     with stream:
         roots = iter(stream) if view == "default" else stream.checked()
     for _ in range(3):
@@ -276,7 +277,7 @@ def test_an_exhausted_view_ends_inside_its_scope_and_refuses_outside_it() -> Non
     # `StopIteration` while its scope stands, so the iterator protocol holds. The
     # scope rule then applies to it like everything else the stream exposes.
     port = ScriptedAdapter(Read(rows=[_order_row(1)]), Read(rows=[]))
-    stream = _orders(port).stream(_all_orders(), batch_size=1)
+    stream = _orders(port).stream(_all_orders(), page_size=1)
     with stream:
         roots = iter(stream)
         assert [root.id for root in roots] == [1]
@@ -293,7 +294,7 @@ def test_the_pin_answers_before_the_first_page_and_matches_the_eager_read() -> N
     # caller was already told.
     port = ScriptedAdapter(Read(rows=[_order_row(1), _order_row(2)]))
     eager = _orders(ScriptedAdapter(Read(rows=[_order_row(1)]))).find(_all_orders())
-    with _orders(port).stream(_all_orders(), batch_size=2) as stream:
+    with _orders(port).stream(_all_orders(), page_size=2) as stream:
         assert stream.pin == eager.pin
         assert stream.edition
         assert _reads(port) == []
@@ -361,7 +362,7 @@ def test_a_typed_stream_binds_its_query_once_at_entry_for_every_page(
     port = ScriptedAdapter(Transact(*reads)) if participating else ScriptedAdapter(*reads)
 
     def deliver(reads_from: ScopedDatabase | TxnContext) -> list[int]:
-        stream = reads_from.stream(_all_orders(), batch_size=2)
+        stream = reads_from.stream(_all_orders(), page_size=2)
         assert bindings == []
         with stream:
             assert bindings == _ONE_BINDING
@@ -391,7 +392,7 @@ def test_a_deep_include_binds_once_at_entry_and_reaches_its_leaf_on_every_page(
     query = _all_orders().include(Order.items.statuses)
 
     def deliver(reads_from: ScopedDatabase | TxnContext) -> list[int]:
-        stream = reads_from.stream(query, batch_size=1)
+        stream = reads_from.stream(query, page_size=1)
         assert bindings == []
         with stream:
             assert bindings == _ONE_BINDING
@@ -429,26 +430,62 @@ def test_a_participating_stream_validates_its_page_size_at_the_call() -> None:
 
     def body(tx: TxnContext) -> None:
         with pytest.raises(ValueError, match="positive built-in int"):
-            tx.stream(_all_orders(), batch_size=0)
+            tx.stream(_all_orders(), page_size=0)
         with pytest.raises(ValueError, match="positive built-in int"):
-            tx.wire.stream(_all_orders(), batch_size=0)
+            tx.wire.stream(_all_orders(), page_size=0)
 
     _orders(port).transact(body)
     assert _reads(port) == []
 
 
 # --------------------------------------------------------------------------- #
-# `batch_size` validation — `limit`'s idiom, at the call.                      #
+# `page_size` validation — `limit`'s idiom, at the call.                      #
 # --------------------------------------------------------------------------- #
 @pytest.mark.parametrize("size", [0, -1, True, 1.5, "10", None])
-def test_a_batch_size_that_is_not_a_positive_int_is_refused_at_the_call(size: object) -> None:
+def test_a_page_size_that_is_not_a_positive_int_is_refused_at_the_call(size: object) -> None:
     # An identity check, so nothing is coerced and `True` is not the page size 1.
     # The refusal lands at the call, before a plan or a page exists.
     port = ScriptedAdapter()
     with pytest.raises(ValueError, match="positive built-in int"):
-        _orders(port).stream(_all_orders(), batch_size=cast("int", size))
+        _orders(port).stream(_all_orders(), page_size=cast("int", size))
     with pytest.raises(ValueError, match="positive built-in int"):
-        _orders(port).wire.stream(_all_orders(), batch_size=cast("int", size))
+        _orders(port).wire.stream(_all_orders(), page_size=cast("int", size))
+    assert _reads(port) == []
+
+
+def test_the_retired_batch_size_keyword_is_refused_on_every_stream_door() -> None:
+    stale: dict[str, Any] = {"batch_size": 2}
+    port = ScriptedAdapter(Transact(), Transact())
+    db = _orders(port)
+
+    def attempt(reads: ScopedDatabase | ReadOnlyTxnContext | TxnContext) -> None:
+        with pytest.raises(TypeError, match="batch_size"):
+            reads.stream(_all_orders(), **stale)
+        with pytest.raises(TypeError, match="batch_size"):
+            reads.wire.stream(_all_orders(), **stale)
+
+    attempt(db)
+    db.read_only(attempt)
+    db.transact(attempt)
+    assert _reads(port) == []
+
+
+def test_a_bad_page_size_is_judged_after_the_sharing_scope_and_before_a_malformed_wire_query() -> (
+    None
+):
+    malformed: Any = {"target": Order.identity.canonical}
+    port = ScriptedAdapter(Transact())
+    db = _orders(port)
+    with pytest.raises(ValueError, match=r"^sharing_scope"):
+        db.stream(_all_orders(), page_size=0, sharing_scope=cast("Any", "everything"))
+    with pytest.raises(ValueError, match=r"^page_size"):
+        db.wire.stream(malformed, page_size=0)
+
+    def fn(tx: TxnContext) -> None:
+        with pytest.raises(ValueError, match=r"^page_size"):
+            tx.wire.stream(malformed, page_size=0)
+
+    db.transact(fn)
     assert _reads(port) == []
 
 
@@ -477,7 +514,7 @@ def test_the_default_page_delivers_1024_root_positions_and_asks_for_one_more(
 def test_an_explicit_page_size_still_governs_delivery_and_lookahead(namespace: str) -> None:
     rows = [_order_row(order_id) for order_id in range(1, 1026)]
     port = ScriptedAdapter(*paged_reads(rows, size=1000))
-    assert _delivered_ids(_orders(port), namespace, batch_size=1000) == list(range(1, 1026))
+    assert _delivered_ids(_orders(port), namespace, page_size=1000) == list(range(1, 1026))
     assert [read.binds[-1] for read in _reads(port)] == [1001, 1001]
 
 
@@ -488,7 +525,7 @@ def test_a_result_with_no_roots_costs_one_statement() -> None:
     # A page with no roots gathers no parent keys, so no child level issues SQL
     # and the short page proves exhaustion in the same breath.
     port = ScriptedAdapter(Read(rows=[]))
-    with _orders(port).stream(_all_orders().include(Order.items), batch_size=2) as stream:
+    with _orders(port).stream(_all_orders().include(Order.items), page_size=2) as stream:
         assert list(stream) == []
     assert len(_reads(port)) == 1
 
@@ -503,7 +540,7 @@ def test_each_nonempty_page_costs_one_plus_l_and_a_short_page_ends_the_stream() 
         Read(rows=[_order_row(3)]),
         Read(rows=[_item_row(12, 3)]),
     )
-    with _orders(port).stream(_all_orders().include(Order.items), batch_size=2) as stream:
+    with _orders(port).stream(_all_orders().include(Order.items), page_size=2) as stream:
         assert _ids(iter(stream)) == [1, 2, 3]
     assert len(_reads(port)) == 4
 
@@ -545,7 +582,7 @@ def _keepers_with_beasts() -> ObjectQuery[Keeper, Keeper]:
 
 def test_a_streamed_unknown_child_tag_fails_its_root_after_the_published_prefix() -> None:
     port = _partially_composed_keepers()
-    with db_for(COMPOSED_BEAST_READER, port).stream(_keepers_with_beasts(), batch_size=1) as stream:
+    with db_for(COMPOSED_BEAST_READER, port).stream(_keepers_with_beasts(), page_size=1) as stream:
         delivered: list[Keeper] = []
         with pytest.raises(InvalidDataError) as refused:
             delivered.extend(stream)
@@ -564,11 +601,11 @@ def test_a_streamed_unknown_child_tag_fails_its_root_after_the_published_prefix(
 
 def test_a_streamed_unknown_child_tag_arrives_as_a_record_in_both_namespaces() -> None:
     with db_for(COMPOSED_BEAST_READER, _partially_composed_keepers()).stream(
-        _keepers_with_beasts(), batch_size=1
+        _keepers_with_beasts(), page_size=1
     ) as stream:
         typed = list(stream.checked())
     with db_for(COMPOSED_BEAST_READER, _partially_composed_keepers()).wire.stream(
-        _keepers_with_beasts(), batch_size=1
+        _keepers_with_beasts(), page_size=1
     ) as stream:
         wired = list(stream.checked())
 
@@ -605,9 +642,9 @@ def test_a_dormant_root_streams_to_exhaustion_without_a_statement(
     port = ScriptedAdapter()
     db = db_for(model, port)
 
-    with db.stream(query, batch_size=2) as stream:
+    with db.stream(query, page_size=2) as stream:
         typed = list(stream)
-    with db.wire.stream(query, batch_size=2) as stream:
+    with db.wire.stream(query, page_size=2) as stream:
         wired = list(stream.checked())
 
     assert (typed, wired) == ([], [])
@@ -620,7 +657,7 @@ def test_a_dormant_root_streams_to_exhaustion_without_a_statement(
 # --------------------------------------------------------------------------- #
 def test_typed_projection_is_available_only_while_paused_at_a_delivered_root() -> None:
     port = ScriptedAdapter(Read(rows=[_order_row(1)]))
-    stream = _orders(port).stream(_all_orders(), batch_size=2)
+    stream = _orders(port).stream(_all_orders(), page_size=2)
 
     with raises_code(UsageError, "stream-state-invalid", match="paused at a root"):
         stream.wire(cast("Any", object()))
@@ -659,7 +696,7 @@ def test_typed_projection_is_available_only_while_paused_at_a_delivered_root() -
 
 def test_projection_refusals_are_recoverable_and_preserve_same_page_entries() -> None:
     port = ScriptedAdapter(Read(rows=[_order_row(1)]))
-    with _orders(port).stream(_all_orders(), batch_size=2) as stream:
+    with _orders(port).stream(_all_orders(), page_size=2) as stream:
         roots = iter(stream)
         order = next(roots)
         projected = stream.wire(order)
@@ -678,7 +715,7 @@ def test_projection_refuses_a_concrete_at_the_wrong_requested_position() -> None
         Read(rows=[_order_row(1)]),
         Read(rows=[_item_row(10, 1)]),
     )
-    with _orders(port).stream(_all_orders().include(Order.items), batch_size=2) as stream:
+    with _orders(port).stream(_all_orders().include(Order.items), page_size=2) as stream:
         roots = iter(stream)
         order = next(roots)
         item = order.items[0]
@@ -691,7 +728,7 @@ def test_projection_refuses_a_concrete_at_the_wrong_requested_position() -> None
 
 def test_projection_identity_resets_at_an_actual_page_transition() -> None:
     port = ScriptedAdapter(*paged_reads([_order_row(1), _order_row(2)], size=1))
-    with _orders(port).stream(_all_orders(), batch_size=1) as stream:
+    with _orders(port).stream(_all_orders(), page_size=1) as stream:
         roots = iter(stream)
         first = next(roots)
         first_page = stream.wire(first)
@@ -706,7 +743,7 @@ def test_projection_identity_resets_at_an_actual_page_transition() -> None:
 
 def test_a_wire_stream_is_not_a_projection_receiver() -> None:
     port = ScriptedAdapter(Read(rows=[_order_row(1)]))
-    stream = _orders(port).wire.stream(_all_orders(), batch_size=2)
+    stream = _orders(port).wire.stream(_all_orders(), page_size=2)
     with raises_code(UsageError, "stream-state-invalid", match="paused at a root"):
         cast("Any", stream).wire(cast("Any", object()))
 
@@ -728,7 +765,7 @@ def test_projection_scalar_reuse_rotates_on_unprojected_delivery_pages(
     monkeypatch.setattr(wire_materialize, "encode_managed_wire", counting_encode)
     rows = [_order_row(index) for index in range(1, 4)]
     with _orders(ScriptedAdapter(*paged_reads(rows, size=1))).stream(
-        _all_orders(), batch_size=1
+        _all_orders(), page_size=1
     ) as stream:
         roots = iter(stream)
         stream.wire(next(roots))
@@ -757,7 +794,7 @@ def test_checked_stream_projection_preserves_both_invalid_record_forms() -> None
     )
     query = vo.Customer.where(vo.Customer.id == 1)
 
-    with database.stream(query, batch_size=2) as stream:
+    with database.stream(query, page_size=2) as stream:
         hydrated = cast("InvalidData[vo.Customer]", next(stream.checked()))
         projected = stream.wire(hydrated)
         assert isinstance(projected, InvalidData)
@@ -768,7 +805,7 @@ def test_checked_stream_projection_preserves_both_invalid_record_forms() -> None
         }
         assert replace(projected, data=hydrated.data) == hydrated
 
-    with database.stream(query, batch_size=2) as stream:
+    with database.stream(query, page_size=2) as stream:
         nonhydrated = cast("InvalidData[vo.Customer]", next(stream.checked()))
         projected = stream.wire(nonhydrated)
         assert projected == nonhydrated
@@ -789,7 +826,7 @@ def test_one_wire_encoder_reuses_equal_expensive_values_across_pages_and_not_del
 
     for _ in range(2):
         port = ScriptedAdapter(*paged_reads(rows, size=1))
-        with _orders(port).wire.stream(_all_orders(), batch_size=1) as stream:
+        with _orders(port).wire.stream(_all_orders(), page_size=1) as stream:
             assert [root["id"] for root in stream] == [1, 2, 3]
 
     assert encoded.count(Decimal("10.50")) == 2
@@ -829,7 +866,7 @@ def test_an_exhausted_wire_stream_releases_its_encoder(
 ) -> None:
     created = _observe_wire_encoders(monkeypatch)
     with _orders(ScriptedAdapter(Read(rows=[_order_row(1)]))).wire.stream(
-        _all_orders(), batch_size=1
+        _all_orders(), page_size=1
     ) as stream:
         assert [root["id"] for root in stream] == [1]
         gc.collect()
@@ -845,7 +882,7 @@ def test_a_failed_wire_stream_releases_its_encoder(
     port = ScriptedAdapter(Read(rows=[_order_row(1), _order_row(2)]), Read(raises=failure))
 
     with (
-        _orders(port).wire.stream(_all_orders(), batch_size=1) as stream,
+        _orders(port).wire.stream(_all_orders(), page_size=1) as stream,
         pytest.raises(DatabaseError),
     ):
         list(stream)
@@ -860,7 +897,7 @@ def test_closing_a_wire_stream_early_releases_its_encoder(
 ) -> None:
     created = _observe_wire_encoders(monkeypatch)
     stream = _orders(ScriptedAdapter(Read(rows=[_order_row(1), _order_row(2)]))).wire.stream(
-        _all_orders(), batch_size=1
+        _all_orders(), page_size=1
     )
     with stream:
         roots = iter(stream)
@@ -876,7 +913,7 @@ def test_typed_projection_releases_its_encoder_on_exhaustion(
 ) -> None:
     created = _observe_wire_encoders(monkeypatch)
     with _orders(ScriptedAdapter(Read(rows=[_order_row(1)]))).stream(
-        _all_orders(), batch_size=1
+        _all_orders(), page_size=1
     ) as stream:
         roots = iter(stream)
         stream.wire(next(roots))
@@ -894,7 +931,7 @@ def test_typed_projection_releases_its_encoder_on_delivery_failure(
     port = ScriptedAdapter(Read(rows=[_order_row(1), _order_row(2)]), Read(raises=failure))
 
     with (
-        _orders(port).stream(_all_orders(), batch_size=1) as stream,
+        _orders(port).stream(_all_orders(), page_size=1) as stream,
         pytest.raises(DatabaseError),
     ):
         roots = iter(stream)
@@ -911,7 +948,7 @@ def test_closing_a_typed_stream_early_releases_projection_state(
 ) -> None:
     created = _observe_wire_encoders(monkeypatch)
     stream = _orders(ScriptedAdapter(Read(rows=[_order_row(1), _order_row(2)]))).stream(
-        _all_orders(), batch_size=1
+        _all_orders(), page_size=1
     )
     with stream:
         root = next(iter(stream))
@@ -930,7 +967,7 @@ def test_page_projection_does_not_retain_an_external_typed_graph() -> None:
     external_ref = weakref.ref(external)
 
     with _orders(ScriptedAdapter(Read(rows=[_order_row(1)]))).stream(
-        _all_orders(), batch_size=2
+        _all_orders(), page_size=2
     ) as stream:
         current = next(iter(stream))
         projected = stream.wire(external)
@@ -950,7 +987,7 @@ def test_a_provider_failure_on_a_later_page_preserves_the_published_prefix() -> 
     delivered: list[int] = []
 
     with (
-        _orders(port).stream(_all_orders(), batch_size=1) as stream,
+        _orders(port).stream(_all_orders(), page_size=1) as stream,
         pytest.raises(DatabaseError) as raised,
     ):
         for root in stream:
@@ -985,7 +1022,7 @@ def test_a_delivery_compiles_each_structural_statement_once(
         Read(rows=[_item_row(14, 5)]),
     )
 
-    with _orders(port).stream(_all_orders().include(Order.items), batch_size=2) as stream:
+    with _orders(port).stream(_all_orders().include(Order.items), page_size=2) as stream:
         assert _ids(iter(stream)) == [1, 2, 3, 4, 5]
 
     assert root_compiles == 2
@@ -993,7 +1030,7 @@ def test_a_delivery_compiles_each_structural_statement_once(
 
 
 def test_a_result_that_is_an_exact_multiple_of_the_page_costs_no_terminal_statement() -> None:
-    # A page reads one root past its batch, so a result that fills its last page
+    # A page reads one root past its page size, so a result that fills its last page
     # exactly comes back SHORT of what that page asked for — exhaustion is proved
     # by the statement that delivered the roots rather than by an extra one
     # returning nothing.
@@ -1001,7 +1038,7 @@ def test_a_result_that_is_an_exact_multiple_of_the_page_costs_no_terminal_statem
         Read(rows=[_order_row(1), _order_row(2)]),
         Read(rows=[_item_row(10, 1), _item_row(11, 2)]),
     )
-    with _orders(port).stream(_all_orders().include(Order.items), batch_size=2) as stream:
+    with _orders(port).stream(_all_orders().include(Order.items), page_size=2) as stream:
         assert _ids(iter(stream)) == [1, 2]
     assert len(_reads(port)) == 2
 
@@ -1013,28 +1050,28 @@ def test_a_delivered_limit_ends_the_stream_without_a_further_statement() -> None
         Read(rows=[_order_row(1), _order_row(2)]), Read(rows=[_item_row(10, 1), _item_row(11, 2)])
     )
     query = _all_orders().include(Order.items).limit(2)
-    with _orders(port).stream(query, batch_size=2) as stream:
+    with _orders(port).stream(query, page_size=2) as stream:
         assert _ids(iter(stream)) == [1, 2]
     assert len(_reads(port)) == 2
 
 
 def test_a_limit_narrower_than_the_page_sizes_the_page_it_caps() -> None:
     port = ScriptedAdapter(Read(rows=[_order_row(1)]))
-    with _orders(port).stream(_all_orders().limit(1), batch_size=100) as stream:
+    with _orders(port).stream(_all_orders().limit(1), page_size=100) as stream:
         assert _ids(iter(stream)) == [1]
     assert _reads(port)[0].binds[-1] == 1
 
 
 def test_a_limit_wider_than_the_result_still_ends_on_the_short_page() -> None:
     port = ScriptedAdapter(Read(rows=[_order_row(1)]))
-    with _orders(port).stream(_all_orders().limit(50), batch_size=2) as stream:
+    with _orders(port).stream(_all_orders().limit(50), page_size=2) as stream:
         assert _ids(iter(stream)) == [1]
     assert len(_reads(port)) == 1
 
 
 def test_leaving_the_loop_early_reads_no_further_page() -> None:
     port = ScriptedAdapter(Read(rows=[_order_row(1), _order_row(2)]))
-    with _orders(port).stream(_all_orders(), batch_size=2) as stream:
+    with _orders(port).stream(_all_orders(), page_size=2) as stream:
         for root in stream:
             assert root.id == 1
             break
@@ -1046,7 +1083,7 @@ def test_a_later_page_seeks_past_the_last_root_of_the_page_before_it() -> None:
     # next page's seek binds is the coordinate the database evaluated for the last
     # root the page before it kept.
     port = ScriptedAdapter(*paged_reads([_order_row(index) for index in (1, 2, 5)], size=2))
-    with _orders(port).stream(_all_orders(), batch_size=2) as stream:
+    with _orders(port).stream(_all_orders(), page_size=2) as stream:
         assert _ids(iter(stream)) == [1, 2, 5]
     first, second = _reads(port)
     assert "t0.id >" not in first.sql
@@ -1062,10 +1099,10 @@ def test_shared_provenance_lasts_one_page_and_no_longer(namespace: str) -> None:
     port = ScriptedAdapter(*paged_reads([_order_row(index) for index in (1, 2, 3)], size=2))
     db = _orders(port)
     if namespace == "typed":
-        with db.stream(_all_orders(), batch_size=2) as roots:
+        with db.stream(_all_orders(), page_size=2) as roots:
             provenance = [_typed_provenance(root) for root in roots]
     else:
-        with db.wire.stream(_all_orders(), batch_size=2) as rows:
+        with db.wire.stream(_all_orders(), page_size=2) as rows:
             provenance = [cast("Any", _entity(row))._provenance for row in rows]
     first, second, third = provenance
     assert first is second
@@ -1080,13 +1117,13 @@ def _typed_provenance(node: object) -> object:
 
 
 # --------------------------------------------------------------------------- #
-# `batch_size` is a dial alone over storage the model describes.               #
+# `page_size` is a dial alone over storage the model describes.               #
 # --------------------------------------------------------------------------- #
 @pytest.mark.parametrize("size", [1, 2, 3, 5])
 def test_the_root_sequence_is_the_same_at_every_page_size(size: int) -> None:
     rows = [_order_row(index) for index in range(1, 4)]
     port = ScriptedAdapter(*paged_reads(rows, size=size))
-    with _orders(port).stream(_all_orders(), batch_size=size) as stream:
+    with _orders(port).stream(_all_orders(), page_size=size) as stream:
         assert _ids(iter(stream)) == [1, 2, 3]
 
 
@@ -1102,14 +1139,14 @@ def _leading_null_query() -> ObjectQuery[Order, Order]:
     return Order.where(Order.all).order_by(Order.active.asc())
 
 
-@pytest.mark.parametrize("size", [1, 2, 8], ids=lambda size: f"batch-{size}")
+@pytest.mark.parametrize("size", [1, 2, 8], ids=lambda size: f"page-{size}")
 def test_a_leading_null_root_at_a_page_boundary_is_delivered_at_every_page_size(
     size: int,
 ) -> None:
     rows = _leading_null_rows()
     port = ScriptedAdapter(*paged_reads(rows, size=size))
 
-    with _orders(port).stream(_leading_null_query(), batch_size=size) as stream:
+    with _orders(port).stream(_leading_null_query(), page_size=size) as stream:
         published = list(stream.checked())
 
     assert all(isinstance(root, Order) for root in published)
@@ -1121,11 +1158,11 @@ def test_a_leading_null_root_at_a_page_boundary_is_delivered_at_every_page_size(
 def test_default_and_checked_views_deliver_the_same_leading_null_sequence() -> None:
     rows = _leading_null_rows()
     checked_port = ScriptedAdapter(*paged_reads(rows, size=1))
-    with _orders(checked_port).stream(_leading_null_query(), batch_size=1) as stream:
+    with _orders(checked_port).stream(_leading_null_query(), page_size=1) as stream:
         checked = list(stream.checked())
 
     throwing_port = ScriptedAdapter(*paged_reads(rows, size=1))
-    with _orders(throwing_port).stream(_leading_null_query(), batch_size=1) as stream:
+    with _orders(throwing_port).stream(_leading_null_query(), page_size=1) as stream:
         delivered = list(stream)
 
     assert all(isinstance(root, Order) for root in checked)
@@ -1155,7 +1192,7 @@ def test_a_within_root_diamond_is_one_node_under_find_and_under_stream() -> None
     eager = _orders(_diamond_pages()).find(query).results()[0]
     assert eager.items[0] is eager.items_by_ship_date[0]
 
-    with _orders(_diamond_pages()).stream(query, batch_size=2) as stream:
+    with _orders(_diamond_pages()).stream(query, page_size=2) as stream:
         streamed = next(iter(stream))
     assert streamed.items[0] is streamed.items_by_ship_date[0]
 
@@ -1167,7 +1204,7 @@ def test_a_within_root_diamond_publishes_the_same_wire_value_under_both() -> Non
     # `stream`. What root scoping may not change is the VALUE either publishes.
     query = _all_orders().include(Order.items, Order.items_by_ship_date)
     eager = _entity(_orders(_diamond_pages()).wire.find(query).results()[0])
-    with _orders(_diamond_pages()).wire.stream(query, batch_size=2) as stream:
+    with _orders(_diamond_pages()).wire.stream(query, page_size=2) as stream:
         streamed = _entity(next(iter(stream)))
     assert streamed == eager
     assert (
@@ -1187,7 +1224,7 @@ def test_a_back_reference_closes_the_cycle_under_find_and_under_stream() -> None
     eager = _orders(_back_reference_pages()).find(query).results()[0]
     assert eager.items[0].order is eager
 
-    with _orders(_back_reference_pages()).stream(query, batch_size=2) as stream:
+    with _orders(_back_reference_pages()).stream(query, page_size=2) as stream:
         streamed = next(iter(stream))
     assert streamed.items[0].order is streamed
 
@@ -1197,7 +1234,7 @@ def test_a_back_reference_publishes_the_same_wire_value_under_both() -> None:
     # closing a pointer cycle, and a streamed read unwinds the identical tree.
     query = _all_orders().include(Order.items.order)
     eager = _entity(_orders(_back_reference_pages()).wire.find(query).results()[0])
-    with _orders(_back_reference_pages()).wire.stream(query, batch_size=2) as stream:
+    with _orders(_back_reference_pages()).wire.stream(query, page_size=2) as stream:
         streamed = _entity(next(iter(stream)))
     assert streamed == eager
     items = cast("list[Mapping[str, object]]", streamed["items"])
@@ -1222,7 +1259,7 @@ def test_a_to_one_two_roots_reach_is_one_node_under_find_and_one_per_root_stream
     eager = _orders(_shared_to_one_pages()).find(_shared_query()).results()
     assert eager[0].order is not eager[1].order
 
-    with _orders(_shared_to_one_pages()).stream(_shared_query(), batch_size=2) as stream:
+    with _orders(_shared_to_one_pages()).stream(_shared_query(), page_size=2) as stream:
         streamed = list(stream)
     first, second = streamed[0].order, streamed[1].order
     assert first is not second
@@ -1238,7 +1275,7 @@ def test_a_to_one_two_roots_reach_diverges_the_same_way_in_the_wire_namespace() 
     ]
     assert eager[0]["order"] is not eager[1]["order"]
 
-    with _orders(_shared_to_one_pages()).wire.stream(_shared_query(), batch_size=2) as stream:
+    with _orders(_shared_to_one_pages()).wire.stream(_shared_query(), page_size=2) as stream:
         streamed = [_entity(root) for root in stream]
     first = cast("Mapping[str, object]", streamed[0]["order"])
     second = cast("Mapping[str, object]", streamed[1]["order"])
@@ -1290,7 +1327,7 @@ def _milestone_pages(*, size: int) -> ScriptedAdapter:
     return ScriptedAdapter(*paged_reads(_MILESTONES, size=size))
 
 
-@pytest.mark.parametrize("size", [1, 2, 3], ids=lambda size: f"batch-{size}")
+@pytest.mark.parametrize("size", [1, 2, 3], ids=lambda size: f"page-{size}")
 def test_a_streamed_milestone_set_publishes_every_milestone_at_its_own_milestone_pin(
     size: int,
 ) -> None:
@@ -1299,7 +1336,7 @@ def test_a_streamed_milestone_set_publishes_every_milestone_at_its_own_milestone
     # both axes, never at the page's own pin and never at another milestone's —
     # at every page size, because the pin is a property of the root rather than
     # of the page it arrived in.
-    with _positions(_milestone_pages(size=size)).stream(_all_milestones(), batch_size=size) as (
+    with _positions(_milestone_pages(size=size)).stream(_all_milestones(), page_size=size) as (
         stream
     ):
         assert stream.pin == Pin()
@@ -1321,13 +1358,13 @@ def test_a_streamed_milestone_set_publishes_every_milestone_at_its_own_milestone
     ]
 
 
-@pytest.mark.parametrize("size", [1, 2, 3], ids=lambda size: f"batch-{size}")
+@pytest.mark.parametrize("size", [1, 2, 3], ids=lambda size: f"page-{size}")
 def test_each_wire_streamed_milestone_root_answers_its_own_milestone_pin(size: int) -> None:
     with _positions(_milestone_pages(size=size)).wire.stream(
-        _all_milestones(), batch_size=size
+        _all_milestones(), page_size=size
     ) as stream:
         direct = list(stream)
-    with _positions(_milestone_pages(size=size)).stream(_all_milestones(), batch_size=size) as (
+    with _positions(_milestone_pages(size=size)).stream(_all_milestones(), page_size=size) as (
         stream
     ):
         projected = [stream.wire(root) for root in stream]
@@ -1347,7 +1384,7 @@ def test_a_streamed_milestone_set_seeks_past_the_edge_of_the_root_it_ended_on() 
     # milestone, as the database evaluated the edge term for it and the page
     # captured it.
     port = _milestone_pages(size=1)
-    with _positions(port).stream(_all_milestones(), batch_size=1) as stream:
+    with _positions(port).stream(_all_milestones(), page_size=1) as stream:
         assert len(list(stream)) == 3
     binds = [op.binds for op in _reads(port)]
     assert binds[0] == (1, 2)
@@ -1363,7 +1400,7 @@ def test_a_streamed_milestone_set_delivers_what_the_whole_result_read_does() -> 
     # milestone rank — same roots, same order, same pin on each, and the same absence
     # of retained write evidence, a milestone view being read-only either way.
     eager = _positions(ScriptedAdapter(Read(rows=list(_MILESTONES)))).find(_all_milestones())
-    with _positions(_milestone_pages(size=1)).stream(_all_milestones(), batch_size=1) as stream:
+    with _positions(_milestone_pages(size=1)).stream(_all_milestones(), page_size=1) as stream:
         streamed = list(stream)
     published = eager.results()
     assert [root.value for root in streamed] == [root.value for root in published]
@@ -1384,9 +1421,7 @@ def test_a_wire_streamed_milestone_root_retains_no_more_than_its_typed_peer() ->
     # provenance — the pin included — in its Read Evidence rather than in lifecycle
     # state, so a hint carrying the QUERY's coordinates would make a Wire-streamed
     # historical root writable where its Typed peer is refused.
-    with _positions(_milestone_pages(size=2)).wire.stream(
-        _all_milestones(), batch_size=2
-    ) as stream:
+    with _positions(_milestone_pages(size=2)).wire.stream(_all_milestones(), page_size=2) as stream:
         roots = [_entity(root) for root in stream]
     assert [root["value"] for root in roots] == ["90.00", "100.00", "200.00"]
     assert [read_evidence_of(root) for root in roots] == [None, None, None]
@@ -1405,7 +1440,7 @@ def test_a_streamed_history_with_includes_is_refused_before_any_io() -> None:
         ),
         own_root(Database(RefusingAdapter(), POLICY_MODEL, binding=TEST_BINDING))
         .using_database_login()
-        .stream(query, batch_size=2),
+        .stream(query, page_size=2),
     ):
         pass  # pragma: no cover - the gate refuses at scope entry
 
@@ -1431,7 +1466,7 @@ def test_a_tie_publishes_the_prefix_before_it_and_then_refuses() -> None:
     port = _tied_pages()
     delivered: list[object] = []
     with (
-        _orders(port).stream(_all_orders(), batch_size=2) as stream,
+        _orders(port).stream(_all_orders(), page_size=2) as stream,
         raises_code(
             InvalidDataError,
             _TIE,
@@ -1450,7 +1485,7 @@ def test_a_tie_ends_the_throwing_view_the_same_way() -> None:
     # is published, so a tie ends both — and neither tied root is published,
     # converted, or classified by either.
     with (
-        _orders(_tied_pages()).stream(_all_orders(), batch_size=2) as stream,
+        _orders(_tied_pages()).stream(_all_orders(), page_size=2) as stream,
         raises_code(InvalidDataError, _TIE, match="not total"),
     ):
         assert _ids(iter(stream)) == [1]
@@ -1465,7 +1500,7 @@ def test_a_tie_found_on_a_later_page_keeps_every_root_before_it() -> None:
     )
     delivered: list[object] = []
     with (
-        _orders(port).stream(_all_orders(), batch_size=2) as stream,
+        _orders(port).stream(_all_orders(), page_size=2) as stream,
         raises_code(InvalidDataError, _TIE, match="past result 3:") as refusal,
     ):
         delivered.extend(stream)
@@ -1474,7 +1509,7 @@ def test_a_tie_found_on_a_later_page_keeps_every_root_before_it() -> None:
 
 
 def test_a_stream_that_ended_at_a_tie_answers_nothing_further() -> None:
-    with _orders(_tied_pages()).stream(_all_orders(), batch_size=2) as stream:
+    with _orders(_tied_pages()).stream(_all_orders(), page_size=2) as stream:
         with raises_code(InvalidDataError, _TIE):
             list(stream)
         with raises_code(UsageError, "stream-state-invalid", match="single-pass"):
@@ -1486,7 +1521,7 @@ def test_the_refusal_is_frozen_and_keeps_its_coordinate_out_of_what_it_reports()
     # reachable by attribute access, absent from the message and the default repr,
     # and on a refusal nothing may rewrite.
     with (
-        _orders(_tied_pages()).stream(_all_orders(), batch_size=2) as stream,
+        _orders(_tied_pages()).stream(_all_orders(), page_size=2) as stream,
         raises_code(InvalidDataError, _TIE) as raised,
     ):
         list(stream)
@@ -1514,7 +1549,7 @@ def test_a_limit_leaves_a_tie_at_its_own_boundary_undetected() -> None:
     # left of it and never the excluded root a tie would be with. No later seek
     # exists that could skip it.
     port = ScriptedAdapter(Read(rows=[_order_row(1), _order_row(2)]))
-    with _orders(port).stream(_all_orders().limit(2), batch_size=2) as stream:
+    with _orders(port).stream(_all_orders().limit(2), page_size=2) as stream:
         assert _ids(iter(stream)) == [1, 2]
     assert _reads(port)[0].binds[-1] == 2
 
@@ -1532,7 +1567,7 @@ def test_the_lookahead_root_is_never_paired_with_the_page_that_read_it() -> None
         Read(rows=[_order_row(3)]),
         Read(rows=[_item_row(12, 3)]),
     )
-    with _orders(port).stream(_all_orders().include(Order.items), batch_size=2) as stream:
+    with _orders(port).stream(_all_orders().include(Order.items), page_size=2) as stream:
         assert _ids(iter(stream)) == [1, 2, 3]
     reads = _reads(port)
     assert reads[1].binds == (ArrayBind(INT64, [1, 2]),)
@@ -1594,7 +1629,7 @@ def test_a_publication_mid_delivery_leaves_every_later_page_on_the_entered_editi
     )
     db = own_root(Database.connect(port, serving)).using_database_login()
     delivered: list[int] = []
-    with db.stream(_all_orders(), batch_size=1) as stream:
+    with db.stream(_all_orders(), page_size=1) as stream:
         for root in stream:
             delivered.append(root.id)
             if len(delivered) == 1:

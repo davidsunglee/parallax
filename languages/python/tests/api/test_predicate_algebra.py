@@ -367,7 +367,7 @@ def test_shared_joins_page_stream_and_lock_only_their_roots(profile_run: Any) ->
     ordered = query.order_by(Basket.owner_id.asc(), Basket.id.asc())
     eager = [basket.id for basket in db.find(ordered).results()]
     assert eager == [1, 4, 2, 3]
-    with db.stream(ordered, batch_size=1) as streamed:
+    with db.stream(ordered, page_size=1) as streamed:
         assert [basket.id for basket in streamed] == eager
     assert [basket.id for basket in db.find(ordered.limit(2)).results()] == [1, 4]
     assert not any(is_view_loaded(basket, Basket.owner) for basket in db.find(query).results())
@@ -625,7 +625,7 @@ def test_temporal_joins_deliver_wire_streamed_and_paged_roots_alike(profile_run:
     )
     eager = [policy.id for policy in db.find(query).results()]
     assert eager == [2, 1]
-    with db.stream(query, batch_size=1) as streamed:
+    with db.stream(query, page_size=1) as streamed:
         assert [policy.id for policy in streamed] == eager
     assert [policy.id for policy in db.find(query.limit(1)).results()] == [2]
     assert not any(is_view_loaded(policy, Policy.plan) for policy in db.find(query).results())
@@ -718,7 +718,7 @@ def test_owner_results_deliver_wire_streamed_paged_and_root_locked_roots_alike(
     ordered = query.order_by(Crate.id.asc())
     eager = [crate.id for crate in db.find(ordered).results()]
     assert eager == [1, 2, 6]
-    with db.stream(ordered, batch_size=1) as streamed:
+    with db.stream(ordered, page_size=1) as streamed:
         assert [crate.id for crate in streamed] == eager
     assert [crate.id for crate in db.find(ordered.limit(2)).results()] == [1, 2]
     assert not any(is_view_loaded(crate, Crate.shelf) for crate in db.find(query).results())

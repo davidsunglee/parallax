@@ -180,7 +180,7 @@ def test_a_call_from_a_lifecycle_context_is_refused_before_its_model_or_query_is
     provider.work = [
         lambda: db.find(mm.Account.where(mm.Account.id == 7)),
         lambda: db.wire.find(malformed),
-        lambda: db.stream(mm.Account.where(mm.Account.id == 7), batch_size=0),
+        lambda: db.stream(mm.Account.where(mm.Account.id == 7), page_size=0),
         lambda: db.wire.stream(malformed),
         lambda: db.page(mm.Account.where(mm.Account.id == 7), size=0),
         lambda: db.wire.page(malformed, size=0, offset=-1),
@@ -198,7 +198,7 @@ def test_a_standalone_stream_failure_names_the_edition_its_delivery_was_served_u
         connect(port, _ACCOUNT, clock=FixedClock(FIXED), binding=TEST_BINDING)
     ).using_database_login()
 
-    with db.stream(mm.Account.where(mm.Account.id >= 7), batch_size=1) as stream:
+    with db.stream(mm.Account.where(mm.Account.id >= 7), page_size=1) as stream:
         edition = stream.edition
         with pytest.raises(DatabaseError) as raised:
             list(stream)

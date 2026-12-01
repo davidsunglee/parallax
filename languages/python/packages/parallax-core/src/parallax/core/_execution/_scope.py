@@ -41,7 +41,7 @@ from parallax.core.internal.read_delivery._paging import (
 )
 from parallax.core.internal.read_delivery._publication import Publication
 from parallax.core.internal.read_delivery._read_plan import ReadPlanner
-from parallax.core.internal.read_delivery._stream import StreamDelivery, check_batch_size
+from parallax.core.internal.read_delivery._stream import StreamDelivery, check_page_size
 
 __all__ = ["ExecutionScope"]
 
@@ -194,7 +194,7 @@ class ExecutionScope:
     def stream[Q, P: Publication[ReadEvidence, Any, Any]](
         self,
         query: Q,
-        batch_size: int,
+        page_size: int,
         /,
         *,
         representation: ReadRepresentation[Q, P],
@@ -202,17 +202,15 @@ class ExecutionScope:
         """One standalone streamed delivery, constructed and not yet entered.
 
         Re-entry is refused, then this call's own arguments are judged — the
-        query captured, then the page size it was named with — and nothing
+        page size it was named with, then the query captured — and nothing
         model-dependent is: the delivery begins its read at entry, which is
         where its publication is built and its query resolved, once. Constructing
         a delivery begins no read, opens no activity, and reaches no executor.
         """
         refuse_reentry(self._lifecycle)
+        check_page_size(page_size)
         read_query = representation.convert_query(query)
-        check_batch_size(batch_size)
-        return StreamDelivery(
-            read_query, self, representation.publication_for, batch_size=batch_size
-        )
+        return StreamDelivery(read_query, self, representation.publication_for, page_size=page_size)
 
     def begin(self) -> StandaloneRead:
         """One operation's read, adopting the selection current now."""

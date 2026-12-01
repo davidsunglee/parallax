@@ -133,8 +133,7 @@ Typed and Wire `find`, `page`, and `stream` take a keyword-only `sharing_scope`,
 `SharingScope` of `"root"`, the default, or `"page"`, which selects the read's
 Sharing Scope (`m-snapshot-read` *Node sharing*). Any other value raises `ValueError`
 as the call evaluates its arguments, before the query is judged, before any I/O, and
-ahead of the re-entry check a transaction's read makes and a stream's `batch_size`
-check. `Snapshot.wire` and `SnapshotStream.wire` take no option: they render the
+ahead of the re-entry check a transaction's read makes and the scalar checks below. `Snapshot.wire` and `SnapshotStream.wire` take no option: they render the
 published values through the read's include shape.
 
 The envelope is not iterable, indexable, or sized, and exposes no lazy behavior.
@@ -212,9 +211,10 @@ query's Continuation Order (`m-read-delivery` *Paged delivery*) and return a
 and defaults to `0`. Each requires an exact built-in integer — `bool` and integer
 subclasses included in the refusal — `size` a positive one and `offset` a
 nonnegative one, and a refusal raises `ValueError` naming the parameter. The
-binding sets no ceiling on either. A page judges `sharing_scope`, then re-entry,
-then `size`, then `offset`, and only then captures its query, so an invalid
-argument wins over a malformed Wire query and reaches no I/O.
+binding sets no ceiling on either. A stream's keyword-only `page_size` follows
+`size`'s rule. Both verbs judge `sharing_scope`, then re-entry, then their scalar
+options — `size` before `offset` — and only then capture the query, so an invalid
+option wins over a malformed Wire query and reaches no I/O.
 
 `SnapshotPage` is a sibling of `Snapshot`, not a subclass: the same `results()`,
 `checked()`, Typed whole-result and element `wire()`, `pin`, and `edition`, under
@@ -238,8 +238,7 @@ reading `pin` / `edition` outside the entered scope raises
 the checked iterator returns their records. There are no arity accessors or
 whole-stream projection.
 
-`batch_size` requires a positive exact built-in integer;
-it counts root positions. It is a per-call option only. Under `sharing_scope="page"`
+`page_size` counts root positions and is a per-call option only. Under `sharing_scope="page"`
 each page is its own sharing boundary, so it also changes which roots share an
 object and what a shared Typed instance incidentally loaded. Core determines page
 stability and continuation ordering. A non-total continuation raises
