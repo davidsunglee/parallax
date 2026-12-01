@@ -18,8 +18,11 @@ import pytest
 
 from reference_harness.case import Case, PageWindow
 from reference_harness.case_assertions import CaseFailure
+from reference_harness.inheritance import Family
 from reference_harness.object_query_oracle import assert_case_read
+from reference_harness.object_query_oracle.tpcs import assert_union_shape, branch_variants
 from reference_harness.sql_normalize import is_canonical
+from reference_harness.storage_layout import position_view
 from reference_harness.unit_work_scenario.observations import ScenarioRowObservations
 
 from .conftest import ScriptedReads
@@ -605,6 +608,30 @@ def test_a_page_over_concrete_tables_reaches_root_execution(
     with pytest.raises(RuntimeError, match="root statement reached"):
         assert_case_read(case, reads)
     assert [sent_binds for _, sent_binds in reads.calls] == [tuple(binds)]
+
+
+def test_a_page_over_concrete_table_milestones_orders_by_scanned_and_pinned_axes(
+    damaged_case: CaseLoader,
+) -> None:
+    case = damaged_case("m-inheritance-093-tpcs-temporal-union-read.yaml")
+    case.object_query["temporal"]["transaction-time"] = {"history": {}}
+    case.when["page"] = {"size": 1, "offset": 1}
+    pin = case.object_query["temporal"]["valid-time"]["asOf"]
+    statement = case.then["statements"][0]
+    statement["binds"] = [pin, pin, pin, pin, 2, 1]
+    projection = "u.id, u.amount, u.grade, u.spread, u.from_z, u.thru_z, u.in_z, u.out_z"
+    for dialect, sql in statement["sql"].items():
+        union = sql.replace(" and t0.out_z = ?", "")
+        statement["sql"][dialect] = (
+            f"select {projection}, u.family_variant from ({union}) u "
+            "order by u.id asc, u.from_z asc, u.in_z asc limit ? offset ?"
+        )
+    family = Family(case.model.entity_defs)
+    chosen = ["DepositRate", "LoanRate"]
+    view = position_view(case.model.storage_layout, family, chosen)
+    assert view is not None
+
+    assert_union_shape(case, view, branch_variants(case, family, chosen, view))
 
 
 # --- a page's Include levels and milestone roots ------------------------------

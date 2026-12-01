@@ -297,8 +297,8 @@ def a_screen_of_orders(
 ```
 <!-- /example -->
 
-A page follows the query's sort keys and then the primary key. The query itself has no
-offset: where a page starts belongs to the call that reads it, so one query serves
+A page follows the [Continuation Order](../../../../core/spec/m-read-delivery.md#streamed-delivery).
+Pass the offset to the page call, so one query serves
 `find`, `page` and `stream` alike. A declared limit caps the whole result, not each page,
 and a page starting at or past it comes back empty without issuing a statement.
 [Eager, paged and streaming delivery](#eager-paged-and-streaming-delivery) covers what a
@@ -488,9 +488,10 @@ correction yourself.
 `find` is eager: it reads the whole result before handing you any of it, and either
 every result arrives or none does. That is the right default for anything that fits
 comfortably in memory. `page` is eager too, over one slice of the result, for a caller
-that shows or serves part of a result per request. `stream` delivers the same results
-one at a time, reading them a page at a time, so the memory it holds doesn't grow with
-the number of results. Use it for results too large to hold at once:
+that shows or serves part of a result per request. `stream` delivers roots one at a time
+in the [Continuation Order](../../../../core/spec/m-read-delivery.md#streamed-delivery).
+It reads them a page at a time, so the memory it holds doesn't grow with the number of
+results. Use it for results too large to hold at once:
 
 <!-- example: stream-a-large-result -->
 ```python
@@ -510,9 +511,9 @@ result in memory; this loop keeps only a running total. It adds the totals up it
 because a query always returns whole entities: Parallax has no aggregates, grouping or
 projections, and no way to run SQL you write. For a sum the database should compute, run
 your own SQL on a connection of your own. `page_size` sets how many
-results each page reads, 1024 by default. It counts results, not their included
-relationships, and it changes how many statements a stream issues, never which results
-arrive or in what order.
+roots each page can deliver, 1024 by default. Each page can fetch one more as lookahead.
+The size counts roots and leaves out their included relationships. It changes how many
+statements a stream issues while preserving which roots arrive and in what order.
 
 While it runs, a stream holds the page it is working through and the result it last
 handed you. A standalone stream borrows a connection only while it reads a page, so
@@ -598,35 +599,36 @@ def a_page_of_orders_as_json(db: ScopedDatabase, offset: int, size: int) -> str:
 ```
 <!-- /example -->
 
-To answer `has_next`, a page reads one result past its `size` where the query's limit
-allows, and discards it unread. `has_next` is all a page says about what follows: there
-is no total count, so a page can't say "page 7 of 23", and no continuation to resume
-from. Like a standalone `find`, a standalone page adopts the model edition current when
-it runs and borrows its own connection, so two pages of one query can read under
-different editions. It reports the ordinary
+To answer `has_next`, a page can fetch one root past its `size` where the query's limit
+allows, and drops it before converting results. `has_next` reports whether another root
+follows. Total counts and continuation tokens are outside the page result.
+Each standalone page adopts the current model edition and borrows its own
+connection according to the scope's Read Policy, so editions and routes may vary
+between calls. It reports the ordinary
 [Read lifecycle events](../../../../core/spec/m-execution-lifecycle.md#read-flush-and-database-call-events),
 with no size or offset among their fields.
 
-The database still reads every row before the offset, so a deep page costs more than an
-early one. The size and offset reach the database as parameters, so one cached plan serves
+When a page issues a statement, database work grows with the offset because it walks
+the skipped rows.
+The size and offset reach the database as parameters, so one cached plan serves
 every page of a query; on PostgreSQL, a generic prepared plan estimates a parameterized
 `LIMIT` and `OFFSET` roughly, and can choose a worse plan for a deep page.
 
-Pages agree with each other only while nothing changes, because nothing is held between
-them. A Latest query reads the latest data on every page, and a row inserted or deleted
-before the offset shifts every later page, so a result can repeat or be missed even in
-primary-key order. For pages to agree, state a finite instant in the query you send with
-every page; that is a selection you make, not a snapshot Parallax keeps for you
-([paged delivery](../../../../core/spec/m-read-delivery.md#paged-delivery)). For a
-forward walk that stays stable while rows change, filter past the last key you showed, as
+Each page applies the query's temporal selections afresh, including Latest. An insert
+or delete before the offset can repeat or skip a result even in primary-key order.
+Finite instants select what each request reads. A late commit with an earlier
+Transaction Instant can change which roots a finite pin sees.
+See the [counted pages decision](../../../../docs/adr/0099-pages-are-deliveries-positioned-by-count.md).
+For a forward walk that stays stable while rows change, filter past the last key you showed, as
 in `Order.where(Order.id > last_id).order_by(Order.id.asc()).limit(20)`. To work through a
 large result in one go, stream it.
 
 Inside a transaction, `rtx.page` and `tx.page` are ordinary reads of the attempt. A page
 in `transact` sends your pending writes first and takes the shared locks the locking
 strategy requires, on the rows it returns and the one it read past, but not on the rows
-the offset skipped. Its results can license a write in the same attempt, except from a
-history or range read, and a retried attempt reads the page again:
+the offset skipped. Its results follow the ordinary
+[write eligibility rules](../../../../core/spec/m-unit-work.md#current-attempt-source-admission),
+and a retried attempt reads the page again:
 
 <!-- example: page-and-amend-in-a-transaction -->
 ```python

@@ -95,16 +95,9 @@ class WireDatabaseView:
         """Deliver ``query``'s roots one at a time, in the Continuation Order,
         as the scope-bound single-pass peer of :meth:`find`.
 
-        Delivery is the verb and representation stays the namespace: every root
-        this publishes arrives as the frozen
-        :class:`~parallax.snapshot.WireEntity` node ``find``
-        publishes for that root, one at a time instead of all of them, with no
-        format argument anywhere. WHICH roots arrive is the separate claim: over
-        storage the model describes they are ``find``'s roots exactly, and
-        ``page_size`` counts root positions and is a performance dial alone
-        there, exactly as in the Typed namespace, except that a page-scope read
-        shares within each page. :class:`SnapshotStream` states the one stored
-        value outside that, for both namespaces.
+        Each root arrives as a frozen :class:`~parallax.snapshot.WireEntity`.
+        ``page_size`` counts root positions. A page-scope read shares within
+        each page.
         """
         return SnapshotStream(
             self._reads,
