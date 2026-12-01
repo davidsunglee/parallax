@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterator, Mapping, Sequence
+from itertools import takewhile
 from typing import Any
 
 import sqlglot
@@ -70,8 +71,8 @@ def deliver_page(
     the case lists must run. A page captures no coordinate.
 
     An independent reference proves the window is uniquely determined and grades
-    the slice and lookahead whenever a page executes a root statement. A read
-    that authors ``then.page`` also states the derived ``hasNext`` fact.
+    its slice and lookahead whenever a page executes a root statement. A read that
+    authors ``then.page`` also states the derived ``hasNext`` fact.
     """
     window = _window(case)
     dialect = reader.dialect
@@ -99,9 +100,19 @@ def deliver_page(
     requested = requested_rows(window, limit)
     (root_sql, root_binds), levels = entries[0], entries[1:]
     root_entity = case.model.entity(query["target"])
-    order_keys = _continuation_keys(case, query, root_entity, dialect)
+    position = query_position(query, case.model.entity_defs)
+    over_union = position is not None and position.strategy == STRATEGY_TPCS
+    order_keys = _continuation_keys(case, query, root_entity, dialect, over_union=over_union)
     _assert_window(
-        case, source, dialect, root_sql, root_binds, requested, window.offset, order_keys
+        case,
+        source,
+        dialect,
+        root_sql,
+        root_binds,
+        requested,
+        window.offset,
+        order_keys,
+        over_union=over_union,
     )
     if reference_sql is None:
         raise CaseFailure(
@@ -121,14 +132,7 @@ def deliver_page(
     kept = returned[: window.size]
     has_next = len(returned) > window.size
     _assert_has_next(case, f"{source}'s root statement", has_next=has_next)
-    reference_has_next = _reference_slice_has_next(
-        case, reader, reference_sql, kept, root_entity, source, order_keys
-    )
-    if reference_has_next != has_next:
-        raise CaseFailure(
-            f"{case.path.name}: {source} ({dialect}) root statement derives hasNext "
-            f"{has_next}, but referenceSql derives {reference_has_next} from the bounded result."
-        )
+    _assert_reference_window(case, reader, reference_sql, returned, root_entity, source, order_keys)
     if includes.query_has_includes(query):
         steps = includes.fetch_steps(case.model, query)
         executed = includes.execute_fetch_levels(case, reader, source, query, steps, kept, levels)
@@ -150,15 +154,15 @@ def deliver_page(
     return DeliveredRoots(root_rows=kept, nodes=nodes, issues=issues)
 
 
-def _reference_slice_has_next(
+def _assert_reference_window(
     case: Case,
     reader: ReadExecutor,
     reference_sql: str,
-    kept: list[materialize.PublishedRow],
+    returned: list[materialize.PublishedRow],
     root_entity: Entity,
     source: str,
     order_keys: tuple[WrapOrderKey, ...],
-) -> bool:
+) -> None:
     window = _window(case)
     dialect = reader.dialect
     where = f"{case.path.name}: {source} ({dialect}) paged referenceSql"
@@ -184,17 +188,37 @@ def _reference_slice_has_next(
         ],
     )
     expected = whole[window.offset : end]
-    projected = execute.project_like(kept, whole)
+    projected = execute.project_like(returned, whole)
     if not row.rows_equal(
-        expected, projected, case.model, root_entity, case.tolerance, ordered=True
+        expected, projected[: window.size], case.model, root_entity, case.tolerance, ordered=True
     ):
         raise CaseFailure(
             f"{case.path.name}: {source} ({dialect}) delivered roots != referenceSql "
             f"slice [{window.offset}:{window.offset + window.size}], compared in order.\n"
             f"  reference slice: {expected!r}\n"
-            f"  delivered:       {kept!r}"
+            f"  delivered:       {returned[: window.size]!r}"
         )
-    return bounded_count > stop
+    has_next = len(projected) > window.size
+    reference_has_next = bounded_count > stop
+    if reference_has_next != has_next:
+        raise CaseFailure(
+            f"{case.path.name}: {source} ({dialect}) root statement derives hasNext "
+            f"{has_next}, but referenceSql derives {reference_has_next} from the bounded result."
+        )
+    if has_next:
+        rank = ranked[stop][_PAGE_RANK]
+        # Peers wholly beyond the delivered window can trade places as its lookahead.
+        peers = takewhile(lambda index: ranked[index][_PAGE_RANK] == rank, range(stop, len(ranked)))
+        lookahead = projected[window.size :]
+        if not any(
+            row.rows_equal([whole[index]], lookahead, case.model, root_entity, case.tolerance)
+            for index in peers
+        ):
+            raise CaseFailure(
+                f"{where} disagrees with the root statement's lookahead at offset {stop}.\n"
+                f"  first reference lookahead: {whole[stop]!r}\n"
+                f"  selected lookahead:        {returned[window.size]!r}"
+            )
 
 
 def _window(case: Case) -> PageWindow:
@@ -225,6 +249,8 @@ def _assert_window(
     requested: int,
     offset: int,
     order_keys: tuple[WrapOrderKey, ...],
+    *,
+    over_union: bool,
 ) -> None:
     where = f"{case.path.name}: {source} ({dialect}) root statement"
     tree = parse_indexed_statement(sql, dialect)
@@ -237,7 +263,7 @@ def _assert_window(
         window_select = join_back_candidate(tree, dialect, case) if locked else tree
         if window_select is not None:
             _assert_continuation_order(
-                case, dialect, tree, window_select, positions, binds, order_keys
+                dialect, tree, window_select, positions, binds, order_keys, over_union=over_union
             )
     except NonCanonicalError as error:
         raise CaseFailure(f"{where}: {error}") from error
@@ -264,19 +290,18 @@ def _assert_window(
 
 
 def _assert_continuation_order(
-    case: Case,
     dialect: str,
     outer: exp.Select,
     window: exp.Select,
     positions: Mapping[int, int],
     binds: Sequence[Any],
     order_keys: tuple[WrapOrderKey, ...],
+    *,
+    over_union: bool,
 ) -> None:
     order = page_order(window)
-    query = case.object_query
-    position = query_position(query, case.model.entity_defs)
-    if position is not None and position.strategy == STRATEGY_TPCS:
-        # The TPCS oracle owns the alignment between physical columns and union result aliases.
+    if over_union:
+        # The TPCS oracle grades the order over allocated union result aliases.
         return
     source = window.args.get("from_")
     qualifier = source.this.alias_or_name if isinstance(source, exp.From) else "t0"
@@ -287,9 +312,9 @@ def _assert_continuation_order(
 
 
 def _continuation_keys(
-    case: Case, query: dict[str, Any], root: Entity, dialect: str
+    case: Case, query: dict[str, Any], root: Entity, dialect: str, *, over_union: bool
 ) -> tuple[WrapOrderKey, ...]:
-    terms = seek.continuation_order(case, query, root, dialect)
+    terms = seek.continuation_order(case, query, root, dialect, over_union=over_union)
     keys: list[WrapOrderKey] = []
     for term in terms:
         column, path = term.document_source or (term.column, ())
@@ -418,19 +443,22 @@ def _assert_reference_order_columns(
         raise CaseFailure(f"{where} must explicitly project uniquely named columns.")
     if any(name.lower() == _PAGE_RANK for name in names):
         raise CaseFailure(f"{where} uses the reserved output name `{_PAGE_RANK}`.")
-    projections = dict(zip(names, tree.selects, strict=True))
+    projections = {
+        name: execute.projection_expr(projection)
+        for name, projection in zip(names, tree.selects, strict=True)
+    }
     terms = iter(order.expressions)
     for key in order_keys:
-        term, null_rank = _reference_key_term(next(terms, None), terms, dialect)
+        term, null_rank = _reference_key_term(next(terms, None), terms, projections, dialect)
         if term is None:
             break
-        column = term.this
-        if not isinstance(column, exp.Column) or len(column.parts) != 1 or column.name not in names:
+        value = _reference_projection(term.this, projections)
+        if value is None:
             raise CaseFailure(
                 f"{where} must order by unqualified output names. "
                 f"Project additional order expressions as `{_PAGE_ORDER_PREFIX}<name>`."
             )
-        projected = _unqualified_value(execute.projection_expr(projections[column.name]), dialect)
+        projected = _unqualified_value(value, dialect)
         expected = [
             _unqualified_value(value, dialect) for value in reference_order_values(key, dialect)
         ]
@@ -452,11 +480,15 @@ def _assert_reference_order_columns(
 
 
 def _reference_key_term(
-    term: Expr | None, terms: Iterator[Expr], dialect: str
+    term: Expr | None,
+    terms: Iterator[Expr],
+    projections: Mapping[str, Expr],
+    dialect: str,
 ) -> tuple[exp.Ordered | None, bool | None]:
     if not isinstance(term, exp.Ordered):
         return None, None
-    test = term.this
+    projected = _reference_projection(term.this, projections)
+    test = term.this if projected is None else projected
     negated = isinstance(test, exp.Not)
     if negated:
         test = test.this
@@ -467,10 +499,24 @@ def _reference_key_term(
         not isinstance(test.expression, exp.Null)
         or term.args.get("desc")
         or not isinstance(key, exp.Ordered)
-        or key.this != test.this
+    ):
+        return None, None
+    if projected is None:
+        return (key, negated) if key.this == test.this else (None, None)
+    value = _reference_projection(key.this, projections)
+    if value is None or _unqualified_value(value, dialect) != _unqualified_value(
+        test.this, dialect
     ):
         return None, None
     return key, negated
+
+
+def _reference_projection(value: Expr, projections: Mapping[str, Expr]) -> Expr | None:
+    return (
+        projections.get(value.name)
+        if isinstance(value, exp.Column) and len(value.parts) == 1
+        else None
+    )
 
 
 def _unqualified_value(value: Expr, dialect: str) -> Expr:
