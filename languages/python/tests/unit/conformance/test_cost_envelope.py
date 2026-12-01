@@ -112,25 +112,21 @@ def test_validation_uses_the_embedded_contract_not_the_checkout(
     validate(envelope)
 
 
-# The retained captures name producing commits no fresh clone need contain.
+# The committed capture names a producing commit no fresh clone need contain.
 # Validating every committed member while any subprocess is refused pins that an
 # envelope's authority is classified from the envelope alone, never from history.
 @pytest.mark.usefixtures("committed_cost_evidence")
 def test_validation_of_committed_evidence_asks_git_nothing(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    members = [
-        member
-        for capture in ("current", "structural-metadata-before", "structural-metadata-after")
-        for member in cast(
-            "Sequence[Mapping[str, object]]",
-            json.loads(
-                (cost_report.EVIDENCE_DIRECTORY / capture / "portfolio.json").read_text(
-                    encoding="utf-8"
-                )
-            )["members"],
-        )
-    ]
+    members = cast(
+        "Sequence[Mapping[str, object]]",
+        json.loads(
+            (cost_report.EVIDENCE_DIRECTORY / "current" / "portfolio.json").read_text(
+                encoding="utf-8"
+            )
+        )["members"],
+    )
 
     def refuse(command: Sequence[str], **_: object) -> subprocess.CompletedProcess[str]:
         raise AssertionError(f"validation ran {list(command)}")

@@ -28,7 +28,7 @@ FIXTURE: Final = "committed_cost_evidence"
 
 CAPTURES: Final = "evidence/cost/**/*.json"
 """Every capture record retained under the cost evidence directory, relative to the
-Python root: the canonical capture and every comparison base beside it."""
+Python root."""
 
 GATES: Final = "spec/memory-gates.yaml"
 """The memory gates derived from the canonical capture, relative to the Python root."""

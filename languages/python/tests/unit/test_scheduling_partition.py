@@ -111,8 +111,6 @@ def test_the_committed_evidence_is_every_retained_capture_and_the_derived_gates(
     evidence = [
         PY_ROOT / committed_evidence.GATES,
         PY_ROOT / "evidence/cost/current/portfolio.json",
-        PY_ROOT / "evidence/cost/structural-metadata-after/portfolio.json",
-        PY_ROOT / "evidence/cost/structural-metadata-before/portfolio.json",
     ]
     beside = [
         PY_ROOT / "spec/budget-contract.yaml",
@@ -121,7 +119,7 @@ def test_the_committed_evidence_is_every_retained_capture_and_the_derived_gates(
         PY_ROOT / "tests/_support/cost_durations.json",
         REPO_ROOT / "core/schemas/conformance-adapter.schema.json",
     ]
-    assert [committed_evidence.is_committed(str(path)) for path in evidence] == [True] * 4
+    assert [committed_evidence.is_committed(str(path)) for path in evidence] == [True] * 2
     assert [committed_evidence.is_committed(str(path)) for path in beside] == [False] * 5
 
 

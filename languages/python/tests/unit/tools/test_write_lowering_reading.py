@@ -69,7 +69,6 @@ def test_the_observed_functions_are_the_managed_encoders_payload_preparation_cal
         is document_codec.apply_prepared_patches
         is lowering["apply_prepared_patches"]
     )
-    assert not {"encodeDocument", "encodeMany"} & set(OBSERVED_FUNCTIONS)
     assert "encode_managed_document" not in document_codec.__all__
     assert "encode_managed_many" not in document_codec.__all__
     assert not hasattr(document_codec, "encode_managed_document")

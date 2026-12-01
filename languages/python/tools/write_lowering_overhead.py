@@ -74,41 +74,6 @@ CALL_NAMES: Final = (
     "detachJsonContainer",
 )
 """The pass observations a keyed-write child answers, exactly and only."""
-MANAGED_CALL_NAMES: Final = (
-    "shapeOfDeclaration",
-    "entityShape",
-    "occurrenceShape",
-    "encodeManagedDocument",
-    "encodeManagedMany",
-    "applyPatches",
-    "detachJsonContainer",
-)
-"""The vocabulary captures were taken under while the document codec still
-exported ``shape_of_declaration`` and ``entity_shape``; the unified write path
-reached neither, so both counters read zero there and the current vocabulary
-drops them. A historical envelope verifies against this vocabulary whole, and a
-child answering it is refused."""
-LEGACY_CALL_NAMES: Final = (
-    "shapeOfDeclaration",
-    "entityShape",
-    "occurrenceShape",
-    "encodeDocument",
-    "encodeMany",
-    "applyPatches",
-    "detachJsonContainer",
-)
-"""The vocabulary the retained captures were taken under. ``encodeDocument`` and
-``encodeMany`` counted a second, presence-driven document encoder the unified
-write path does not run; the managed names count the managed encoders it does.
-A historical envelope verifies against this vocabulary whole, and a child
-answering it is refused."""
-CALL_VOCABULARIES: Final[Mapping[str, tuple[str, ...]]] = {
-    "current": CALL_NAMES,
-    "managed": MANAGED_CALL_NAMES,
-    "legacy": LEGACY_CALL_NAMES,
-}
-"""Every complete counter vocabulary a write-lowering envelope may carry, by
-the name a validation failure reports it under."""
 METRICS: Final = ("elapsedUs", "transientBytes", "retainedBytes")
 FLUSH_UNITS: Final[Mapping[str, str]] = {
     "plan.elapsedUs": "us",
@@ -262,52 +227,12 @@ BATCH_CASE_NAMES: Final = tuple(BATCH_ROWS)
 CASE_UNITS: Final[Mapping[str, int]] = {**CROSS_OBJECT_OBJECTS, **BATCH_ROWS}
 """The units a child must divide each multi-unit case's readings by; every
 other case's are its own."""
-RETIRED_WINDOWS: Final[Mapping[str, str]] = {
-    "acquisition.rows-8.columns": "predicate-acquisition",
-    "acquisition.rows-32.columns": "predicate-acquisition",
-    "acquisition.rows-128.columns": "predicate-acquisition",
-    "acquisition.rows-8.document": "predicate-acquisition",
-    "acquisition.rows-32.document": "predicate-acquisition",
-    "acquisition.rows-128.document": "predicate-acquisition",
-}
-"""The cases the retained legacy captures read that no child reads any more,
-and the window each was read over."""
-ENVELOPE_WINDOWS: Final[Mapping[str, str]] = {**WINDOWS, **RETIRED_WINDOWS}
-"""Every case a write-lowering envelope may carry, and the window it was read
-over."""
-LEGACY_CASE_NAMES: Final = (
-    *(
-        name
-        for name in CASE_NAMES
-        if WINDOWS[name] == KEYED_WINDOW
-        and name not in TARGET_CASE_NAMES
-        and name not in SCALAR_TYPE_CASE_NAMES
-    ),
-    *RETIRED_WINDOWS,
-    MODEL_CASE,
-)
-"""The case set the retained captures were taken over."""
-CASE_COVERAGES: Final[Mapping[str, tuple[str, ...]]] = {
-    "current": CASE_NAMES,
-    "legacy": LEGACY_CASE_NAMES,
-}
-"""Every complete case set a write-lowering envelope may carry, by the name a
-validation failure reports it under; a matrix is exact under one whole case
-set and one whole counter vocabulary."""
 
 
-def runtime_cases(
-    runtime: str,
-    case_names: Sequence[str] = CASE_NAMES,
-    *,
-    runtime_scope: Sequence[str] | None = None,
-) -> tuple[str, ...]:
+def runtime_cases(runtime: str, case_names: Sequence[str] = CASE_NAMES) -> tuple[str, ...]:
     """The cases among ``case_names`` read on ``runtime``: the scalar-type cases
-    only on the minors the scalar-type manifest scopes them to within
-    ``runtime_scope`` (current support by default)."""
-    if runtime in scalar_type_runtimes(
-        supported_minors() if runtime_scope is None else runtime_scope
-    ):
+    only on the supported minors the scalar-type manifest scopes them to."""
+    if runtime in scalar_type_runtimes(supported_minors()):
         return tuple(case_names)
     return tuple(case for case in case_names if case not in SCALAR_TYPE_CASE_NAMES)
 
@@ -584,22 +509,15 @@ def case_readings(runtime: str, reading: ChildReading) -> tuple[Reading, ...]:
     )
 
 
-def expected_addresses(
-    runtimes: Sequence[str],
-    call_names: Sequence[str] = CALL_NAMES,
-    case_names: Sequence[str] = CASE_NAMES,
-    *,
-    runtime_scope: Sequence[str] | None = None,
-) -> frozenset[tuple[str, str, str]]:
-    """Every (runtime, case, cell) address a complete envelope over
-    ``case_names`` carries whose keyed-write cases count ``call_names``."""
+def expected_addresses(runtimes: Sequence[str]) -> frozenset[tuple[str, str, str]]:
+    """Every (runtime, case, cell) address a complete envelope carries."""
     addresses: set[tuple[str, str, str]] = set()
     for runtime in runtimes:
-        for case in runtime_cases(runtime, case_names, runtime_scope=runtime_scope):
-            window = ENVELOPE_WINDOWS[case]
+        for case in runtime_cases(runtime):
+            window = WINDOWS[case]
             addresses.update((runtime, case, metric) for metric in metrics_of(window, case))
             if window == KEYED_WINDOW:
-                addresses.update((runtime, case, f"calls.{name}") for name in call_names)
+                addresses.update((runtime, case, f"calls.{name}") for name in CALL_NAMES)
     return frozenset(addresses)
 
 
