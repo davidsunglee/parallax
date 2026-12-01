@@ -766,7 +766,10 @@ def test_a_milestone_page_refuses_a_repeated_edge_at_or_inside_its_boundary(
     whole = [*_LINES, overlap]
     reads = ScriptedReads("mariadb", results=[whole[1 : 1 + requested], whole])
 
-    with pytest.raises(CaseFailure, match=r"identity \(1001, .*\) at adjacent offsets 2 and 3"):
+    with pytest.raises(
+        CaseFailure,
+        match=r"identity \(1001, .*\) at adjacent offsets 2 and 3; .* must differ in identity",
+    ):
         assert_case_read(case, reads)
 
 
