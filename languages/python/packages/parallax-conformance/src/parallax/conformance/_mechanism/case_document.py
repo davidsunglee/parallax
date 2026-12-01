@@ -141,13 +141,12 @@ def delivery_of(carrier: Mapping[str, object], where: str) -> CaseDelivery:
     scenario READ step — so a delivery is read one way in both, and ``where``
     names the placement a malformed one is reported at.
     """
-    stream = carrier.get("stream")
-    page = carrier.get("page")
-    if stream is not None and page is not None:
+    if "stream" in carrier and "page" in carrier:
         raise UnclassifiedEngineError(
             f"{where}: a read is delivered by `stream` or by `page`, never both"
         )
-    if stream is not None:
+    if "stream" in carrier:
+        stream = carrier["stream"]
         size = _count(stream, "batchSize")
         if size is None or size < 1:
             raise UnclassifiedEngineError(
@@ -155,7 +154,8 @@ def delivery_of(carrier: Mapping[str, object], where: str) -> CaseDelivery:
                 f"`batchSize` (got {stream!r})"
             )
         return ByStream(size)
-    if page is not None:
+    if "page" in carrier:
+        page = carrier["page"]
         size, offset = _count(page, "size"), _count(page, "offset")
         if size is None or size < 1 or offset is None or offset < 0:
             raise UnclassifiedEngineError(

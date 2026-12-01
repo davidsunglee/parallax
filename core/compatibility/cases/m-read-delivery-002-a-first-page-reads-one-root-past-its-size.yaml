@@ -1,6 +1,3 @@
-# A first page binds its offset as 0 and asks for one root more than its size
-# (m-read-delivery *Paged delivery*): the third account comes back, is dropped
-# before publication, and is what says another root follows.
 model: models/account.yaml
 tags: [m-read-delivery, m-sql, paged-delivery, read, graph, slice-snapshot-1]
 shape: read

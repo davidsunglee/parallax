@@ -6,12 +6,12 @@ A new `page(query, *, size, offset=0)` verb on `db`, `rtx`, `tx`, and each `.wir
 page of a query's results: `size` roots, starting `offset` roots in, in the same order a
 stream delivers them. It returns a `SnapshotPage`, which has `results()`, `checked()`,
 `wire()`, `pin`, `edition`, and `has_next`, whether another root follows the page, but no
-`result()` or `result_or_none()`. A page reads one root past its size to answer `has_next`;
-a declared `limit` caps the whole result, so a page at or past it is empty and issues no
-statement. Inside a transaction a page is an ordinary read: it flushes pending writes first,
-takes the shared locks the transaction's preference calls for on the rows it returns and
-the extra root it read, and its roots license a later write. A bad `size` or `offset` raises
-`ValueError` before anything runs.
+`result()` or `result_or_none()`. A declared `limit` caps the whole result, so a page at
+or past it is empty and issues no statement. Inside a transaction a page is an ordinary
+read. In a writable attempt it flushes pending writes first, and roots from single-instant
+pages license a later write in that attempt. A locking page takes shared locks on the
+delivered roots and any lookahead root. A bad `size` or `offset` raises `ValueError`
+before anything runs.
 
 `tx.insert(instance)` now returns a value typed as the entity class you passed, instead
 of `None`, carrying the insertion's licence, so `customer = tx.insert(Customer(...))`

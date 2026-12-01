@@ -9,16 +9,34 @@ from __future__ import annotations
 
 import datetime as dt
 from collections.abc import Callable
-from typing import Any, cast
+from decimal import Decimal
+from typing import Any, Never, cast
+from unittest.mock import patch
 
 import pytest
 
 from parallax.conformance._lifecycle_recording import RecordingLifecycleProvider
 from parallax.conformance.graph_models import POLICY_MODEL, Policy
+from parallax.conformance.guide_models import Customer, Order
 from parallax.conformance.scripted_clock import FixedClock
-from parallax.core import LATEST, TX_TIME, ConnectionAcquisitionError, UnsupportedError, UsageError
-from parallax.core.execution_lifecycle import ReadFailed, ReadFinished, ReadStarted
-from parallax.core.internal.db_port import MappingRow
+from parallax.core import (
+    LATEST,
+    TX_TIME,
+    ConnectionAcquisitionError,
+    DomainModel,
+    UnsupportedError,
+    UsageError,
+)
+from parallax.core.execution_lifecycle import (
+    DatabaseCallFinished,
+    DatabaseReadCompleted,
+    DirectFailure,
+    ReadFailed,
+    ReadFinished,
+    ReadStarted,
+)
+from parallax.core.internal.base import INT64
+from parallax.core.internal.db_port import ArrayBind, MappingRow
 from parallax.core.internal.object_query._fluent import ObjectQuery
 from parallax.snapshot import (
     CheckedSnapshotPage,
@@ -29,6 +47,7 @@ from parallax.snapshot import (
     TxnContext,
     connect,
 )
+from parallax.snapshot._handle import _read
 from tests._support import mirrored_models as mm
 from tests._support.bindings import TEST_BINDING
 from tests._support.db_port import (
@@ -58,10 +77,6 @@ _WIRE_ACCOUNTS: dict[str, object] = {
     "target": "parallax.compatibility.Account",
     "predicate": {"true": {}},
 }
-_PAGE_SQL = (
-    "select t0.id, t0.owner, t0.balance, t0.version from px.account t0 "
-    "order by t0.id asc limit ? offset ?"
-)
 
 
 class _Count(int):
@@ -91,6 +106,18 @@ def _in_every_context(port: ScriptedAdapter, attempt: Callable[[_Reads], None]) 
     attempt(db)
     db.read_only(attempt)
     db.transact(attempt)
+
+
+def _recording_db(port: ScriptedAdapter, recorder: RecordingLifecycleProvider) -> ScopedDatabase:
+    return own_root(
+        connect(
+            port,
+            ACCOUNT,
+            clock=FixedClock(FIXED),
+            lifecycle_provider=recorder,
+            binding=TEST_BINDING,
+        )
+    ).using_database_login()
 
 
 @pytest.mark.parametrize("door", _DOORS)
@@ -171,15 +198,7 @@ def test_both_scalars_are_judged_before_a_malformed_wire_query() -> None:
 def test_a_page_at_its_limit_still_leases_and_completes_its_read() -> None:
     recorder = RecordingLifecycleProvider()
     port = ScriptedAdapter()
-    db = own_root(
-        connect(
-            port,
-            ACCOUNT,
-            clock=FixedClock(FIXED),
-            lifecycle_provider=recorder,
-            binding=TEST_BINDING,
-        )
-    ).using_database_login()
+    db = _recording_db(port, recorder)
 
     page = db.page(_ACCOUNTS.limit(2), size=2, offset=2)
 
@@ -197,11 +216,12 @@ def test_a_participating_page_at_its_limit_still_flushes_first() -> None:
 
     def fn(tx: TxnContext) -> SnapshotPage[mm.Account]:
         tx.insert(new_account())
-        return tx.page(_ACCOUNTS.limit(1), size=3, offset=5)
+        page = tx.page(_ACCOUNTS.limit(1), size=3, offset=5)
+        assert port.calls == [BeginCall(), WriteCall(INSERT_SQL, (7, "Newton", 5.00, 1))]
+        return page
 
     page = account_db(port).transact(fn)
     assert (page.results(), page.has_next) == ([], False)
-    assert port.calls == [BeginCall(), WriteCall(INSERT_SQL, (7, "Newton", 5.00, 1)), CommitCall()]
 
 
 _SCANS = [
@@ -239,15 +259,7 @@ def test_a_page_whose_lease_fails_reports_the_failed_read() -> None:
     recorder = RecordingLifecycleProvider()
     refusal = ConnectionAcquisitionError("the pool is exhausted", reason="timeout")
     port = ScriptedAdapter(acquisition_failures=[refusal])
-    db = own_root(
-        connect(
-            port,
-            ACCOUNT,
-            clock=FixedClock(FIXED),
-            lifecycle_provider=recorder,
-            binding=TEST_BINDING,
-        )
-    ).using_database_login()
+    db = _recording_db(port, recorder)
 
     with pytest.raises(ConnectionAcquisitionError) as caught:
         db.page(_ACCOUNTS, size=2)
@@ -258,6 +270,48 @@ def test_a_page_whose_lease_fails_reports_the_failed_read() -> None:
     assert isinstance(finished, ReadFinished)
     assert isinstance(finished.outcome, ReadFailed)
     assert port.calls == []
+
+
+@pytest.mark.parametrize(
+    ("door", "publication"),
+    [
+        pytest.param(_typed, _read.TypedPublication, id="typed"),
+        pytest.param(_wire, _read.WirePublication, id="wire"),
+    ],
+)
+def test_a_page_whose_publication_fails_releases_and_reports_the_failed_read(
+    door: _Door,
+    publication: type[_read.TypedPublication] | type[_read.WirePublication],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    recorder = RecordingLifecycleProvider()
+    port = ScriptedAdapter(Read(rows=[NEW_ROW]))
+    db = _recording_db(port, recorder)
+    failure = RuntimeError("page publication failed")
+
+    def fail_publication(*args: object, **kwargs: object) -> Never:
+        raise failure
+
+    monkeypatch.setattr(_read, "_publish_in_scope", fail_publication)
+    with (
+        pytest.raises(RuntimeError) as caught,
+        patch.object(
+            publication, "release", autospec=True, side_effect=publication.release
+        ) as release,
+    ):
+        door(db, 1, 0)
+
+    assert caught.value is failure
+    release.assert_called_once()
+    assert len(port.cleanups) == 1
+    (root,) = recorder.roots
+    (call,) = [event for event in root.events if isinstance(event, DatabaseCallFinished)]
+    assert call.outcome == DatabaseReadCompleted(returned_rows=1)
+    finished = root.events[-1]
+    assert isinstance(finished, ReadFinished)
+    assert isinstance(finished.outcome, ReadFailed)
+    assert isinstance(finished.outcome.failure, DirectFailure)
+    assert finished.outcome.failure.diagnostic.message == str(failure)
 
 
 def _scoped(*rows: MappingRow) -> ScopedDatabase:
@@ -299,7 +353,26 @@ def test_a_wire_page_answers_no_projection() -> None:
         cast("Any", page).wire()
 
 
-def test_the_page_statement_binds_its_cap_and_offset() -> None:
-    port = ScriptedAdapter(Read(rows=[NEW_ROW]))
-    account_db(port).page(_ACCOUNTS, size=2, offset=6)
-    assert port.calls == [ReadCall(_PAGE_SQL, (3, 6), read_only=True)]
+def test_an_offset_page_fetches_and_publishes_only_its_kept_roots_includes() -> None:
+    order = {
+        "id": 10,
+        "customer_id": 7,
+        "placed_on": dt.date(2024, 4, 1),
+        "total": Decimal("5.00"),
+        "version": 1,
+    }
+    port = ScriptedAdapter(
+        Read(rows=[order, {**order, "id": 11, "customer_id": 8}]),
+        Read(rows=[{"id": 7, "name": "Ada", "email": None}]),
+    )
+    db = own_root(connect(port, DomainModel(Customer, Order), binding=TEST_BINDING))
+
+    page = db.using_database_login().page(Order.where(Order.all).include(Order.customer), size=1)
+
+    (kept,) = page.results()
+    assert kept.id == 10
+    assert kept.customer is not None and kept.customer.id == 7
+    assert page.has_next is True
+    _, included = port.calls
+    assert isinstance(included, ReadCall)
+    assert included.binds == (ArrayBind(INT64, [7]),)

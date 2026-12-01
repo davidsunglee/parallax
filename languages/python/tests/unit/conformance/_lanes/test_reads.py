@@ -822,8 +822,29 @@ def test_a_paged_case_refuses_a_malformed_window(size: object, offset: object) -
     assert port.executed == []
 
 
-def test_a_case_declaring_both_deliveries_is_refused() -> None:
-    case = _doctored(_STREAM_CASE_ID, page={"size": 2, "offset": 0})
+@pytest.mark.parametrize(
+    ("case_id", "member", "message"),
+    [
+        (_STREAM_CASE_ID, "stream", "positive integer `batchSize`"),
+        ("m-read-delivery-002", "page", "a paged delivery declares"),
+    ],
+)
+def test_a_case_with_a_blank_delivery_is_refused(case_id: str, member: str, message: str) -> None:
+    case = _doctored(case_id, **{member: None})
+    with pytest.raises(UnclassifiedEngineError, match=message):
+        reads.run_graph_case(case, FakeDbPort([]))
+
+
+@pytest.mark.parametrize(
+    ("stream", "page"),
+    [
+        ({"batchSize": 2}, {"size": 2, "offset": 0}),
+        ({"batchSize": 2}, None),
+        (None, {"size": 2, "offset": 0}),
+    ],
+)
+def test_a_case_declaring_both_deliveries_is_refused(stream: object, page: object) -> None:
+    case = _doctored(_STREAM_CASE_ID, stream=stream, page=page)
     with pytest.raises(UnclassifiedEngineError, match="by `stream` or by `page`, never both"):
         reads.run_graph_case(case, FakeDbPort([]))
 

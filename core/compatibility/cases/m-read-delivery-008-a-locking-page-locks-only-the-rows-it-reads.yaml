@@ -1,6 +1,3 @@
-# A locking page selects its window unlocked and locks only the rows it returns
-# by joining them back to their Table (m-sql *Offset pages*): its delivered root
-# and its lookahead root, never the root its offset skips.
 model: models/account.yaml
 tags: [m-read-delivery, m-sql, m-concurrency, m-dialect, paged-delivery, read, graph, slice-snapshot-1]
 shape: read

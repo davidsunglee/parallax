@@ -1,6 +1,3 @@
-# A declared limit caps the whole result, so a page asks for only what the limit
-# leaves after its offset and reads no lookahead root: the limit, not the
-# database, says no root follows.
 model: models/account.yaml
 tags: [m-read-delivery, m-sql, paged-delivery, read, graph, slice-snapshot-1]
 shape: read

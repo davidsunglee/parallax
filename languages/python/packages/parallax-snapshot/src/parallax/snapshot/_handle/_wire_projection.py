@@ -29,7 +29,6 @@ from parallax.snapshot._publication._wire_render import WireRenderer
 
 __all__ = ["TypedWireProjection", "TypedWireSource", "projection_position"]
 
-_EAGER: Final = "Snapshot.wire"
 _STREAMED: Final = "SnapshotStream.wire"
 
 
@@ -46,7 +45,7 @@ class TypedWireProjection:
     """Typed-to-Wire projection of published Typed values under one include shape.
 
     The constructor fixes the operation refusals name and how long rendered
-    outputs are reused. :meth:`for_call` serves one ``Snapshot.wire`` call: one
+    outputs are reused. :meth:`for_call` serves one envelope's ``wire()`` call: one
     renderer, strong identity memo, and encoder for the whole call.
     :meth:`for_delivery` serves one Typed stream: the reader, renderer, and weak
     identity memo last one Page, while the encoder rotates across Pages. The
@@ -84,12 +83,12 @@ class TypedWireProjection:
         self._encoder = None
 
     @classmethod
-    def for_call(cls, source: TypedWireSource) -> TypedWireProjection:
+    def for_call(cls, source: TypedWireSource, *, operation: str) -> TypedWireProjection:
         return cls(
             source.construction,
             source.wire,
             source.includes,
-            operation=_EAGER,
+            operation=operation,
             new_memo=InstanceIdentityMemo,
         )
 

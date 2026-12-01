@@ -44,7 +44,12 @@ from parallax.conformance.read_models import (
     SheetDeposit,
     SheetLoan,
 )
-from parallax.conformance.read_stories import READ_STORIES, ReadStory
+from parallax.conformance.read_stories import (
+    ACCOUNT_PAGE_STORIES,
+    READ_STORIES,
+    AccountPageStory,
+    ReadStory,
+)
 from parallax.conformance.stories import WRITE_STORIES, WriteStory
 from parallax.conformance.story_models import Order, OrderStatus
 from parallax.core import LATEST, DomainModel, Entity, ObjectQuery, Pin
@@ -66,6 +71,7 @@ from parallax.snapshot import (
     ScopedDatabase,
     SharingScope,
     Snapshot,
+    SnapshotPage,
     TxnContext,
     WireEntity,
     connect,
@@ -634,11 +640,13 @@ def _access_expect_graph(case_id: str) -> dict[str, Any]:
     return cast("dict[str, Any]", graphs[0])
 
 
-def _projected_roots(snapshot: Snapshot[Any]) -> list[object]:
+def _projected_roots(snapshot: Snapshot[Any] | SnapshotPage[Any]) -> list[object]:
     return cast("list[object]", snapshot.wire().checked().results())
 
 
-def _projected_nodes(snapshot: Snapshot[Any]) -> list[Mapping[str, object] | None]:
+def _projected_nodes(
+    snapshot: Snapshot[Any] | SnapshotPage[Any],
+) -> list[Mapping[str, object] | None]:
     return [envelope.graph_root(root) for root in _projected_roots(snapshot)]
 
 
@@ -1334,7 +1342,9 @@ def _read_case_query(case_id: str) -> tuple[Any, Any]:
     return model, scenario_lane.step_query({"objectQuery": when["objectQuery"]}, model)
 
 
-def _projected_graph(case_id: str, snapshot: Snapshot[Any]) -> dict[str, list[object]]:
+def _projected_graph(
+    case_id: str, snapshot: Snapshot[Any] | SnapshotPage[Any]
+) -> dict[str, list[object]]:
     model, query = _read_case_query(case_id)
     return {
         envelope.graph_root_key(query.target.canonical, model): cast(
@@ -1641,21 +1651,47 @@ def test_read_story_runs_through_the_shipped_surface(story: ReadStory, profile_r
         for instance in snapshot.results()
     ]
     compare_rows(observed_rows, expected_rows)
+    _assert_read_story_statements(story.case_id, port, then)
+
+
+@pytest.mark.parametrize("story", ACCOUNT_PAGE_STORIES, ids=lambda story: story.case_id)
+def test_page_story_runs_through_the_shipped_surface(
+    story: AccountPageStory, profile_run: Any
+) -> None:
+    meta = _reset_for(story.case_id, profile_run)
+    port = _StatementCapturePort(profile_run.port)
+    db = own_root(connect(port, meta, binding=TEST_BINDING)).using_database_login()
+    query = story.build()
+    if story.concurrency is None:
+        page = db.page(query, size=story.size, offset=story.offset)
+    else:
+        page = db.transact(
+            lambda tx: tx.page(query, size=story.size, offset=story.offset),
+            concurrency=story.concurrency,
+        )
+
+    case = corpus_case(story.case_id)
+    then = case_document(case)["then"]
+    compare_graph(
+        _projected_graph(story.case_id, page),
+        then["graph"],
+        CollectionKinds(engine.load_case_metamodel(case), ordered_roots=True),
+    )
+    assert page.has_next is then["page"]["hasNext"], story.case_id
+    _assert_read_story_statements(story.case_id, port, then)
+
+
+def _assert_read_story_statements(
+    case_id: str, port: _StatementCapturePort, then: dict[str, Any]
+) -> None:
     expected_database_calls = then.get("databaseCalls")
     if expected_database_calls is not None:
-        assert len(port.statements) == expected_database_calls, story.case_id
+        assert len(port.statements) == expected_database_calls, case_id
 
-    # Grade the statements this story's find actually executed against the
-    # case's authored Postgres golden
-    # dialect) — asserting the `for share of t0` lock suffix's presence
-    # (`m-concurrency-046`) or absence (`m-concurrency-049`/every other read story)
-    # exactly as authored, reusing the SAME driver-SQL translation and
-    # exact-Decimal bind comparison every other run lane uses rather than an
-    # ad hoc string match.
     golden_statements = then.get("statements")
-    assert golden_statements is not None, story.case_id
+    assert golden_statements is not None, case_id
     golden_statements = cast("list[dict[str, Any]]", golden_statements)
-    assert len(port.statements) == len(golden_statements), (story.case_id, port.statements)
+    assert len(port.statements) == len(golden_statements), (case_id, port.statements)
     for (sql, binds), entry in zip(port.statements, golden_statements, strict=True):
         golden_sql = entry["sql"]
         golden_text = (
@@ -1663,7 +1699,7 @@ def test_read_story_runs_through_the_shipped_surface(story: ReadStory, profile_r
             if isinstance(golden_sql, dict)
             else golden_sql
         )
-        assert sql == cast("str", golden_text), story.case_id
+        assert sql == cast("str", golden_text), case_id
         golden_binds = entry.get("binds", [])
         if isinstance(golden_binds, dict):
             golden_binds = cast("dict[str, object]", golden_binds)["postgres"]

@@ -215,10 +215,7 @@ def compare_rows(observed: list[dict[str, Any]], expected: list[dict[str, Any]])
 def compare_rows_in_order(observed: list[dict[str, Any]], expected: list[dict[str, Any]]) -> None:
     """Positional row comparison, with :func:`compare_rows`' own value semantics.
 
-    The oracle for a row sequence whose ORDER the case states — a streamed step's
-    published roots, which arrive in the delivery's Continuation Order across every
-    page (`m-case-format` *Streamed read steps*). Every other row oracle compares as
-    a multiset, so this is the one comparator a reordered delivery fails.
+    Paged and streamed scenario steps state the roots in Continuation Order.
     """
     obs = [_wire_row(row) for row in observed]
     exp = [_wire_row(row) for row in expected]
@@ -270,10 +267,9 @@ class CollectionKinds:
     """The model a graph observation is graded against, and where it sits in it.
 
     `m-case-format` ("Graph comparison distinguishes collection kinds") compares a
-    root result set and a relationship collection as MULTISETS and a Value Object
-    `many` occurrence POSITIONALLY, because that occurrence's element order is
-    semantic (`m-value-object`) and its duplicates stay distinct. Both are arrays
-    of objects in an assembled graph, so nothing in the value tells them apart:
+    root result set and a relationship collection as MULTISETS. A Value Object
+    `many` occurrence is compared POSITIONALLY, as are a page's roots when
+    ``ordered_roots`` is set. All are arrays of objects in an assembled graph:
     only the declaration at the key does, and comparison walks the model beside
     the value.
 
@@ -284,6 +280,7 @@ class CollectionKinds:
 
     model: Metamodel
     entity: str | None = None
+    ordered_roots: bool = False
 
 
 type _Level = _Roots | _Node | _Occurrence
@@ -313,10 +310,11 @@ class _Roots:
     """A root-keyed graph: each key one Entity's own name, each value its result set."""
 
     model: Metamodel
+    ordered: bool
 
     def key(self, name: str) -> _Key:
         level = _entity_level(self.model, name)
-        return _UNDECLARED if level is None else _Key(False, level)
+        return _UNDECLARED if level is None else _Key(self.ordered, level)
 
 
 @dataclass(frozen=True, slots=True)
@@ -490,7 +488,7 @@ def _unordered_equal(
 
 def _root_key(kinds: CollectionKinds) -> _Key:
     if kinds.entity is None:
-        return _Key(None, _Roots(kinds.model))
+        return _Key(None, _Roots(kinds.model, kinds.ordered_roots))
     level = _entity_level(kinds.model, kinds.entity)
     assert level is not None, f"{kinds.entity!r} names no Entity the graded model declares"
     return _Key(None, level)
