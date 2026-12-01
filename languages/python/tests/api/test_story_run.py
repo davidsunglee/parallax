@@ -46,9 +46,9 @@ from parallax.conformance.read_models import (
     SheetLoan,
 )
 from parallax.conformance.read_stories import (
-    ACCOUNT_PAGE_STORIES,
+    PAGE_STORIES,
     READ_STORIES,
-    AccountPageStory,
+    PageStory,
     ReadStory,
 )
 from parallax.conformance.stories import WRITE_STORIES, WriteStory
@@ -1584,10 +1584,17 @@ def test_read_story_runs_through_the_shipped_surface(story: ReadStory, profile_r
     _assert_read_story_database_calls(story.case_id, db, then)
 
 
-@pytest.mark.parametrize("story", ACCOUNT_PAGE_STORIES, ids=lambda story: story.case_id)
-def test_page_story_runs_through_the_shipped_surface(
-    story: AccountPageStory, profile_run: Any
-) -> None:
+def _milestones_in_order(graphs: list[dict[str, Any]]) -> dict[str, list[object]]:
+    """A milestone-set page's roots in delivery order: its rank-ordered groups joined."""
+    roots: dict[str, list[object]] = {}
+    for group in graphs:
+        for key, nodes in group["graph"].items():
+            roots.setdefault(key, []).extend(nodes)
+    return roots
+
+
+@pytest.mark.parametrize("story", PAGE_STORIES, ids=lambda story: story.case_id)
+def test_page_story_runs_through_the_shipped_surface(story: PageStory, profile_run: Any) -> None:
     meta = _reset_for(story.case_id, profile_run)
     db = _counting_connect(profile_run.port, meta)
     query = story.build()
@@ -1603,7 +1610,7 @@ def test_page_story_runs_through_the_shipped_surface(
     then = case_document(case)["then"]
     compare_graph(
         _projected_graph(story.case_id, page),
-        then["graph"],
+        then["graph"] if "graph" in then else _milestones_in_order(then["graphs"]),
         CollectionKinds(engine.load_case_metamodel(case), ordered_roots=True),
     )
     assert page.has_next is then["page"]["hasNext"], story.case_id

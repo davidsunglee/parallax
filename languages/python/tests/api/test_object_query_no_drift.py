@@ -46,7 +46,7 @@ from parallax.conformance.read_models import (
     Ticket,
     WildBoar,
 )
-from parallax.conformance.read_stories import ACCOUNT_PAGE_STORIES, READ_STORIES, AccountPageStory
+from parallax.conformance.read_stories import PAGE_STORIES, READ_STORIES, PageStory
 from parallax.conformance.story_models import ORDERS_MODEL, Order
 from parallax.conformance.vo_models import (
     Branch,
@@ -76,7 +76,7 @@ BUILDERS: dict[str, Callable[[], ObjectQuery[Any, Any]]] = {
     # read examples: derived from the SAME `build()` the real-database runner
     # executes (`read_stories.READ_STORIES`) — see this file's own docstring.
     **{story.case_id: story.build for story in READ_STORIES},
-    **{story.case_id: story.build for story in ACCOUNT_PAGE_STORIES},
+    **{story.case_id: story.build for story in PAGE_STORIES},
     # Deep-fetch include paths (m-read-planning) that also drive an executable graph
     # story (`parallax.conformance.graph_stories`) — the SAME query expression;
     # this entry is the query-shape no-drift half, the story is the execution half.
@@ -284,6 +284,7 @@ _UNFINISHED: frozenset[str] = frozenset(
         "m-inheritance-161",
         "m-navigate-007",
         "m-navigate-011",
+        "m-read-delivery-012",
         "m-snapshot-read-004",
         "m-snapshot-read-005",
         "m-snapshot-read-011",
@@ -307,9 +308,9 @@ def test_the_idiomatic_query_builds_the_corpus_object_query(case_id: str) -> Non
     assert canonical_document(BUILDERS[case_id](), model) == _case_query(case_id)
 
 
-@pytest.mark.parametrize("story", ACCOUNT_PAGE_STORIES, ids=lambda story: story.case_id)
+@pytest.mark.parametrize("story", PAGE_STORIES, ids=lambda story: story.case_id)
 def test_the_idiomatic_page_uses_the_corpus_window_and_transaction_request(
-    story: AccountPageStory,
+    story: PageStory,
 ) -> None:
     when = case_document(corpus_case(story.case_id))["when"]
     assert when["page"] == {"size": story.size, "offset": story.offset}

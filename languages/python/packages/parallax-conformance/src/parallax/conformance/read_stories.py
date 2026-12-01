@@ -8,7 +8,7 @@ from typing import Any, Final
 
 from parallax.conformance.dormant_position_document_models import Concept as DocumentConcept
 from parallax.conformance.dormant_position_models import Concept
-from parallax.conformance.graph_models import Coverage, Policy
+from parallax.conformance.graph_models import Coverage, InvoiceLine, Policy
 from parallax.conformance.read_models import (
     Animal,
     CardPayment,
@@ -21,14 +21,14 @@ from parallax.conformance.read_models import (
     Person,
 )
 from parallax.conformance.read_models import Balance as _Balance
-from parallax.conformance.story_models import Account, Order, OrderItem, OrderStatus
-from parallax.core import LATEST, ObjectQuery
+from parallax.conformance.story_models import Account, Order, OrderItem, OrderStatus, Position
+from parallax.core import LATEST, TX_TIME, ObjectQuery
 from parallax.core.internal.concurrency import ConcurrencyPreference
 
 __all__ = [
-    "ACCOUNT_PAGE_STORIES",
+    "PAGE_STORIES",
     "READ_STORIES",
-    "AccountPageStory",
+    "PageStory",
     "ReadStory",
     "read_story_snippet",
 ]
@@ -87,40 +87,155 @@ def read_story_snippet(story: ReadStory) -> str:
 
 
 @dataclass(frozen=True, slots=True)
-class AccountPageStory:
+class PageStory:
+    """One corpus page case read through the Typed ``page`` verb.
+
+    ``query`` is the snippet's ``query = ...`` reading of what ``build`` returns, and
+    ``concurrency`` opts the page into a ``db.transact`` attempt of that mode.
+    """
+
     case_id: str
     title: str
+    build: Callable[[], ObjectQuery[Any, Any]]
+    query: str
     size: int
     offset: int
-    limit: int | None = None
     concurrency: ConcurrencyPreference | None = None
-
-    def build(self) -> ObjectQuery[Account, Account]:
-        query = Account.where(Account.all)
-        return query if self.limit is None else query.limit(self.limit)
 
     @property
     def snippet(self) -> str:
-        query = "query = Account.where(Account.all)"
-        if self.limit is not None:
-            query += f".limit({self.limit})"
         page = f"page(query, size={self.size}, offset={self.offset})"
         if self.concurrency is None:
-            return f"{query}\nresult = db.{page}"
+            return f"{self.query}\nresult = db.{page}"
         return (
-            f'{query}\nresult = db.transact(lambda tx: tx.{page}, concurrency="{self.concurrency}")'
+            f"{self.query}\n"
+            f'result = db.transact(lambda tx: tx.{page}, concurrency="{self.concurrency}")'
         )
 
 
-ACCOUNT_PAGE_STORIES: Final = (
-    AccountPageStory("m-read-delivery-002", "Read the first page", size=2, offset=0),
-    AccountPageStory("m-read-delivery-003", "Read a middle page", size=1, offset=1),
-    AccountPageStory("m-read-delivery-004", "Read an exactly full final page", size=2, offset=1),
-    AccountPageStory("m-read-delivery-005", "Read past the end", size=2, offset=3),
-    AccountPageStory("m-read-delivery-006", "Read within a limit", size=2, offset=1, limit=2),
-    AccountPageStory("m-read-delivery-007", "Read at a spent limit", size=2, offset=2, limit=2),
-    AccountPageStory(
-        "m-read-delivery-008", "Read a locking page", size=1, offset=1, concurrency="locking"
+_ACCOUNTS = "query = Account.where(Account.all)"
+_LIMITED_ACCOUNTS = "query = Account.where(Account.all).limit(2)"
+_LATEST_LINES = "query = InvoiceLine.where(InvoiceLine.invoice_id == 100).as_of(tx_time=LATEST)"
+
+PAGE_STORIES: Final = (
+    PageStory(
+        "m-read-delivery-002",
+        "Read the first page",
+        lambda: Account.where(Account.all),
+        _ACCOUNTS,
+        size=2,
+        offset=0,
+    ),
+    PageStory(
+        "m-read-delivery-003",
+        "Read a middle page",
+        lambda: Account.where(Account.all),
+        _ACCOUNTS,
+        size=1,
+        offset=1,
+    ),
+    PageStory(
+        "m-read-delivery-004",
+        "Read an exactly full final page",
+        lambda: Account.where(Account.all),
+        _ACCOUNTS,
+        size=2,
+        offset=1,
+    ),
+    PageStory(
+        "m-read-delivery-005",
+        "Read past the end",
+        lambda: Account.where(Account.all),
+        _ACCOUNTS,
+        size=2,
+        offset=3,
+    ),
+    PageStory(
+        "m-read-delivery-006",
+        "Read within a limit",
+        lambda: Account.where(Account.all).limit(2),
+        _LIMITED_ACCOUNTS,
+        size=2,
+        offset=1,
+    ),
+    PageStory(
+        "m-read-delivery-007",
+        "Read at a spent limit",
+        lambda: Account.where(Account.all).limit(2),
+        _LIMITED_ACCOUNTS,
+        size=2,
+        offset=2,
+    ),
+    PageStory(
+        "m-read-delivery-008",
+        "Read a locking page",
+        lambda: Account.where(Account.all),
+        _ACCOUNTS,
+        size=1,
+        offset=1,
+        concurrency="locking",
+    ),
+    PageStory(
+        "m-read-delivery-009",
+        "Page a query whose null placement decides the window",
+        lambda: Order.where(Order.all).order_by(Order.active.desc(), Order.sku.asc().nulls_first()),
+        "query = Order.where(Order.all).order_by(\n"
+        "    Order.active.desc(), Order.sku.asc().nulls_first()\n"
+        ")",
+        size=2,
+        offset=1,
+    ),
+    PageStory(
+        "m-read-delivery-010",
+        "Page a history, one milestone per root",
+        lambda: InvoiceLine.where(InvoiceLine.invoice_id == 100).history(TX_TIME),
+        "query = InvoiceLine.where(InvoiceLine.invoice_id == 100).history(TX_TIME)",
+        size=1,
+        offset=1,
+    ),
+    PageStory(
+        "m-read-delivery-011",
+        "Page a valid-time range at the latest transaction time",
+        lambda: (
+            Position.where(Position.id == 1)
+            .as_of(tx_time=LATEST)
+            .as_of_range(
+                valid_time=(
+                    dt.datetime(2024, 3, 1, tzinfo=dt.UTC),
+                    dt.datetime(2024, 7, 1, tzinfo=dt.UTC),
+                )
+            )
+        ),
+        "query = Position.where(Position.id == 1).as_of(tx_time=LATEST).as_of_range(\n"
+        "    valid_time=(datetime(2024, 3, 1, tzinfo=UTC), datetime(2024, 7, 1, tzinfo=UTC))\n"
+        ")",
+        size=1,
+        offset=0,
+    ),
+    PageStory(
+        "m-read-delivery-012",
+        "Page roots and include their relationships",
+        lambda: Order.where(Order.id.in_([1, 2, 42])).include(Order.items.statuses),
+        "query = Order.where(Order.id.in_([1, 2, 42])).include(Order.items.statuses)",
+        size=1,
+        offset=1,
+    ),
+    PageStory(
+        "m-read-delivery-017",
+        "Read a locking page of a temporal entity",
+        lambda: InvoiceLine.where(InvoiceLine.invoice_id == 100).as_of(tx_time=LATEST),
+        _LATEST_LINES,
+        size=1,
+        offset=1,
+        concurrency="locking",
+    ),
+    PageStory(
+        "m-read-delivery-018",
+        "Page a position with no composed concrete",
+        lambda: Concept.where(Concept.all),
+        "query = Concept.where(Concept.all)",
+        size=2,
+        offset=1,
     ),
 )
 

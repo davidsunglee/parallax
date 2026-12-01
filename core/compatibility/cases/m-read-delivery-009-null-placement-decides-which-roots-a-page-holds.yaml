@@ -1,0 +1,30 @@
+model: models/orders.yaml
+tags: [m-read-delivery, m-sql, m-dialect, paged-delivery, read, graph, orderBy, ordering, nulls, nullable, slice-snapshot-1]
+shape: read
+when:
+  objectQuery:
+    target: parallax.compatibility.Order
+    predicate:
+      "true": {}
+    orderBy:
+      - attr: parallax.compatibility.Order.active
+        direction: desc
+      - attr: parallax.compatibility.Order.sku
+        direction: asc
+        nulls: first
+  page: { size: 2, offset: 1 }
+then:
+  statements:
+    - sql:
+        postgres: select t0.id, t0.name, t0.sku, t0.qty, t0.price, t0.active, t0.ordered_on from px.orders t0 order by t0.active desc, t0.sku asc nulls first, t0.id asc limit ? offset ?
+        mariadb: select t0.id, t0.name, t0.sku, t0.qty, t0.price, t0.active, t0.ordered_on from px.orders t0 order by t0.active desc, t0.sku asc, t0.id asc limit ? offset ?
+      binds: [3, 1]
+  referenceSql:
+    postgres: select id, name, sku, qty, price, active, ordered_on from px.orders order by active desc, sku asc nulls first, id
+    mariadb: select id, name, sku, qty, price, active, ordered_on from px.orders order by active desc, sku asc, id
+  graph:
+    Order:
+      - { id: 1, name: Ada, sku: A-100, qty: 5, price: "10.50", active: true, orderedOn: 2024-01-05 }
+      - { id: 42, name: Grace, sku: A-999, qty: 30, price: "99.99", active: true, orderedOn: 2024-06-30 }
+  page: { hasNext: true }
+  databaseCalls: 1

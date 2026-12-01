@@ -44,7 +44,7 @@ from parallax.conformance.guide_models import (
     TicketNote,
 )
 from parallax.conformance.read_models import Balance
-from parallax.conformance.read_stories import ACCOUNT_PAGE_STORIES, READ_STORIES, read_story_snippet
+from parallax.conformance.read_stories import PAGE_STORIES, READ_STORIES, read_story_snippet
 from parallax.conformance.stories import WRITE_STORIES, story_snippet
 from parallax.conformance.story_models import Account, OrderStatus
 
@@ -955,7 +955,7 @@ EXAMPLES: Final[list[Example]] = [
     # reads are executed graph stories; see GRAPH_STORIES below)
     # are reasoned-skipped; see CASE_SKIP_REASONS.
     *(Example(story.case_id, story.title, read_story_snippet(story)) for story in READ_STORIES),
-    *(Example(story.case_id, story.title, story.snippet) for story in ACCOUNT_PAGE_STORIES),
+    *(Example(story.case_id, story.title, story.snippet) for story in PAGE_STORIES),
     # The developer transaction surface: each write example is
     # an executable story (`parallax.conformance.stories`) — the snippet is the
     # story's own source, the real-Postgres suite executes it through the shipped
@@ -2123,6 +2123,26 @@ _STREAMED_DELIVERY_REASON: Final[str] = (
     "graded against the shipped surface by `tests/unit/test_snapshot_stream.py`"
 )
 
+_PAGED_DOCUMENT_LAYOUT_REASON: Final[str] = (
+    "a page over models/document-layout.yaml, whose classes live in the test-support "
+    "mirror rather than in this package, so no story can be written against them here. "
+    "Its developer spelling is the `page` call the executed paged stories already show; "
+    "what it pins is the window's placement in SQL — after document ordering paths, on "
+    "a partitioned or concrete-table union's outer select, or inside the candidate a "
+    "locking partitioned page joins back from. The compile sweep holds production's "
+    "`db.wire.page` statements to each golden, and the run sweep drives the same door "
+    "against real Postgres, grading every statement, the ordered roots, and `hasNext`"
+)
+
+_PAGED_STEP_REASON: Final[str] = (
+    "a paged read step in a locking unit of work, whose claim is the step's own statement "
+    "order: the buffered insert flushes before the page's join-back statement reads and "
+    "locks its window. The run sweep drives the scenario's `tx.wire.page` against real "
+    "Postgres and compares every statement and the ordered roots; the Typed page's flush, "
+    "write license, retry, and locks are graded against the shipped surface by "
+    "`tests/api/test_offset_page.py`"
+)
+
 _SHARING_SCOPE_TWIN_REASON: Final[str] = (
     "the corpus's sharing-scope twins, whose claim is that a Sharing Scope moves no "
     "statement and no Wire document: the run sweep grades each arm at its own scope against "
@@ -2639,6 +2659,7 @@ CASE_SKIP_REASONS: Final[dict[str, str]] = {
     "m-unit-work-023": _OBSERVED_STATE_COALESCING_REASON,
     "m-unit-work-024": _OBSERVED_GENERATION_REASON,
     "m-unit-work-030": _STREAMED_EVIDENCE_REASON,
+    "m-unit-work-100": _PAGED_STEP_REASON,
     "m-unit-work-025": _OBSERVED_STATE_COALESCING_REASON,
     "m-unit-work-026": _OBJECT_CLAIM_COALESCING_REASON,
     "m-unit-work-027": _OBJECT_CLAIM_COALESCING_REASON,
@@ -3019,6 +3040,7 @@ CASE_SKIP_REASONS: Final[dict[str, str]] = {
     "m-snapshot-read-014": _MILESTONE_SET_GRAPH_SIBLING_REASON,
     # -- m-snapshot-read: the composition case on an unmirrored model --------- #
     # -- m-read-delivery: the paged-delivery lane ---------------------------- #
+    **{f"m-read-delivery-{n:03d}": _PAGED_DOCUMENT_LAYOUT_REASON for n in range(13, 17)},
     # -- m-snapshot-read: the streamed-delivery lane ------------------------- #
     "m-snapshot-read-027": _STREAMED_DELIVERY_REASON,
     "m-snapshot-read-028": _STREAMED_DELIVERY_REASON,

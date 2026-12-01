@@ -708,6 +708,16 @@ class PageWindow:
         """Whether the page starts at or past *limit*, so it issues no statement."""
         return limit is not None and self.offset >= limit
 
+    def requested_rows(self, limit: int | None) -> int:
+        """The root rows a page below its *limit* asks for.
+
+        The page's ``size`` plus the one lookahead root that decides whether another root
+        follows — or, where the declared limit leaves no more than a page after the
+        offset, exactly that remainder, reading nothing the limit excludes.
+        """
+        lookahead = self.size + 1
+        return lookahead if limit is None else min(lookahead, limit - self.offset)
+
 
 def object_query_limit(query: Mapping[str, Any]) -> int | None:
     """Read a schema-valid limit as a count, including integral JSON numbers like ``2.0``."""

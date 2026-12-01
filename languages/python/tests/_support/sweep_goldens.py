@@ -115,7 +115,9 @@ _CANONICAL_ENTITY_SPELLING_READS: Final[frozenset[str]] = frozenset({"m-predicat
 _EXECUTION_LIFECYCLE_READS: Final[frozenset[str]] = frozenset(
     {"m-execution-lifecycle-001", "m-read-delivery-001"}
 )
-_PAGED_READS: Final[frozenset[str]] = frozenset(f"m-read-delivery-{n:03d}" for n in range(2, 9))
+_PAGED_READS: Final[frozenset[str]] = frozenset(
+    f"m-read-delivery-{n:03d}" for n in (*range(2, 12), *range(13, 19))
+)
 _CORRUPT_STORED_STATE_READS: Final[frozenset[str]] = frozenset({"m-snapshot-read-049"})
 _PARTIAL_COMPOSITION_READS: Final[frozenset[str]] = frozenset(
     {"m-inheritance-147", "m-inheritance-151", "m-inheritance-152"}
@@ -184,6 +186,7 @@ _READLESS_PREDICATE_WRITE_SCENARIOS: Final[frozenset[str]] = frozenset(
 )
 _GROUPED_PREDICATE_WRITE_SCENARIOS: Final[frozenset[str]] = frozenset({"m-batch-write-011"})
 _WRITE_GROUP_SCENARIOS: Final[frozenset[str]] = frozenset({"m-unit-work-058"})
+_PAGED_READ_STEP_SCENARIOS: Final[frozenset[str]] = frozenset({"m-unit-work-100"})
 _LOCKING_FALLBACK_SCENARIOS: Final[frozenset[str]] = frozenset({"m-concurrency-023"})
 _NULL_VALUE_OBJECT_SCENARIOS: Final[frozenset[str]] = frozenset(
     f"m-value-object-{n:03d}" for n in (76, 77, 78)
@@ -298,6 +301,7 @@ WRITE_EXERCISED: Final[frozenset[str]] = (
     | _READLESS_PREDICATE_WRITE_SCENARIOS
     | _GROUPED_PREDICATE_WRITE_SCENARIOS
     | _WRITE_GROUP_SCENARIOS
+    | _PAGED_READ_STEP_SCENARIOS
     | _LOCKING_FALLBACK_SCENARIOS
     | _NULL_VALUE_OBJECT_SCENARIOS
     | _OBJECT_CLAIM_COALESCING_SCENARIOS

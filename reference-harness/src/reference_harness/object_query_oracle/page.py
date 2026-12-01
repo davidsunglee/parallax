@@ -34,17 +34,6 @@ from .stream import DeliveredRoots
 _CAPTURE_ALIAS = re.compile(rf"{seek.CAPTURE_ALIAS}\d+")
 
 
-def requested_rows(window: PageWindow, limit: int | None) -> int:
-    """The root rows a page below its *limit* asks for.
-
-    The page's ``size`` plus the one lookahead root that decides whether another root
-    follows — or, where the declared limit leaves no more than a page after the
-    offset, exactly that remainder, reading nothing the limit excludes.
-    """
-    lookahead = window.size + 1
-    return lookahead if limit is None else min(lookahead, limit - window.offset)
-
-
 def deliver_page(
     case: Case, reader: ReadExecutor, source: str, *, reference_sql: str | None
 ) -> DeliveredRoots:
@@ -91,7 +80,7 @@ def deliver_page(
             f"its limit issues its root statement even when no stored row matches."
         )
 
-    requested = requested_rows(window, limit)
+    requested = window.requested_rows(limit)
     (root_sql, root_binds), levels = entries[0], entries[1:]
     root_entity = case.model.entity(query["target"])
     _assert_window(case, source, dialect, root_sql, root_binds, requested, window.offset)
@@ -155,7 +144,7 @@ def _assert_reference_window(
     _refuse_an_unordered_reference(where, dialect, reference_sql)
     whole = materialize.materialize_read(case, execute.reference_rows(reader, reference_sql))
     limit = object_query_limit(case.object_query)
-    stop = window.offset + requested_rows(window, limit)
+    stop = window.offset + window.requested_rows(limit)
     _refuse_tied_neighbors(case, where, root_entity, whole, max(window.offset - 1, 0), stop + 1)
     bounded = whole if limit is None else whole[:limit]
     expected = bounded[window.offset : stop]

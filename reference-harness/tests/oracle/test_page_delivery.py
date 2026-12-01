@@ -1,9 +1,9 @@
 """Paged delivery through ``assert_case_read`` and a Scenario's paged read step.
 
-No shipped case pages yet, so each test restates a shipped streamed read as the
-page of it a window names: one root statement in the Continuation Order carrying
-``limit ? offset ?``, the ``then.page`` observation, and a reference ordering the
-whole result. The scripted adapter decides what the page and its reference return,
+Most tests restate a shipped streamed read as the page of it a window names: one
+root statement in the Continuation Order carrying ``limit ? offset ?``, the
+``then.page`` observation, and a reference ordering the whole result; the rest damage
+a shipped page. The scripted adapter decides what the page and its reference return,
 so a test can hand back a plausible result reached the wrong way and assert the
 page is refused anyway.
 """
@@ -19,7 +19,6 @@ import pytest
 from reference_harness.case import Case, PageWindow
 from reference_harness.case_assertions import CaseFailure
 from reference_harness.object_query_oracle import assert_case_read
-from reference_harness.object_query_oracle.page import requested_rows
 from reference_harness.sql_normalize import is_canonical
 from reference_harness.unit_work_scenario.observations import ScenarioRowObservations
 
@@ -179,7 +178,7 @@ def _order_page(
 ) -> Case:
     """`m-snapshot-read-029`'s read of orders 1, 2, 3, 42, restated as one page of it."""
     requested, skipped = window or (
-        requested_rows(PageWindow(size, offset), limit),
+        PageWindow(size, offset).requested_rows(limit),
         offset,
     )
     query = dict(case.when["objectQuery"])
@@ -225,7 +224,7 @@ def _order_page(
 def test_a_page_asks_for_its_size_and_a_lookahead_within_its_limit(
     size: int, offset: int, limit: int | None, requested: int
 ) -> None:
-    assert requested_rows(PageWindow(size, offset), limit) == requested
+    assert PageWindow(size, offset).requested_rows(limit) == requested
 
 
 # --- pages graded through the statements they author --------------------------
@@ -906,3 +905,68 @@ def test_a_page_step_requires_an_authored_row_observation(damaged_case: CaseLoad
 
     with pytest.raises(CaseFailure, match="requires expectRows"):
         ScenarioRowObservations(case).assert_step(0, reads)
+
+
+_PARTITIONED_LOCKING_PAGE = (
+    "m-read-delivery-015-a-locking-partitioned-page-joins-its-candidate-window-back-to-the-"
+    "base-row.yaml"
+)
+
+
+@pytest.mark.parametrize("dialect", ["postgres", "mariadb"])
+@pytest.mark.parametrize(
+    ("damage", "diagnostic"),
+    [
+        (("select u.id from", "select u.id, u.kind from"), "joined identity cells"),
+        (
+            (") u order by u.id asc limit ? offset ?) p", ") u order by u.id asc) p"),
+            "candidate relation carries the window",
+        ),
+        (("p.id = t0.id order by t0.id asc", "p.id = t0.id order by t0.kind asc"), "repeat"),
+    ],
+)
+def test_a_locking_partitioned_page_grades_its_union_candidate(
+    damaged_case: CaseLoader, dialect: str, damage: tuple[str, str], diagnostic: str
+) -> None:
+    case = damaged_case(_PARTITIONED_LOCKING_PAGE)
+    statement = case.then["statements"][0]
+    statement["sql"][dialect] = statement["sql"][dialect].replace(*damage)
+
+    with pytest.raises(CaseFailure, match=diagnostic):
+        assert_case_read(case, ScriptedReads(dialect, results=[]))
+
+
+_CONCRETE_TABLES_PAGE = "m-read-delivery-016-a-page-over-concrete-tables-windows-their-union.yaml"
+_PUBLICATIONS = {
+    10: {"id": 10, "payload": {"title": "Systems", "detail": "ISBN-10", "pages": 320}},
+    20: {"id": 20, "payload": {"title": "Frames", "detail": 850, "minutes": 95}},
+}
+
+
+def _publications(*keys: int) -> list[dict[str, Any]]:
+    variant = {10: "Book", 20: "Film"}
+    return [_PUBLICATIONS[key] | {"family_variant": variant[key]} for key in keys]
+
+
+@pytest.mark.parametrize("dialect", ["postgres", "mariadb"])
+def test_a_page_over_concrete_tables_wraps_its_union_in_its_continuation_order(
+    damaged_case: CaseLoader, dialect: str
+) -> None:
+    case = damaged_case(_CONCRETE_TABLES_PAGE)
+
+    assert_case_read(
+        case, ScriptedReads(dialect, results=[_publications(20), _publications(10, 20)])
+    )
+
+
+@pytest.mark.parametrize("dialect", ["postgres", "mariadb"])
+def test_a_page_over_concrete_tables_omitting_its_primary_key_term_is_refused(
+    damaged_case: CaseLoader, dialect: str
+) -> None:
+    case = damaged_case(_CONCRETE_TABLES_PAGE)
+    statement = case.then["statements"][0]
+    statement["sql"][dialect] = statement["sql"][dialect].replace(", u.id asc limit", " limit")
+    reads = ScriptedReads(dialect, results=[_publications(20), _publications(10, 20)])
+
+    with pytest.raises(CaseFailure, match="does not wrap its `union all`"):
+        assert_case_read(case, reads)
