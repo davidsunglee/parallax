@@ -307,16 +307,22 @@ def test_element_projection_accepts_an_external_published_node_without_membershi
     assert read_evidence_of(projected) is state.provenance.read_evidence
 
 
-def test_element_projection_refuses_edited_and_unpublished_values() -> None:
+@pytest.mark.parametrize(
+    ("page", "operation"), [(False, r"Snapshot\.wire"), (True, r"SnapshotPage\.wire")]
+)
+def test_element_projection_refuses_edited_and_unpublished_values(
+    page: bool, operation: str
+) -> None:
     root, db = _database(Read(rows=[_customer_row()]))
-    snapshot = db.find(vo.Customer.where(vo.Customer.id == 1))
-    customer = snapshot.result()
+    query = vo.Customer.where(vo.Customer.id == 1)
+    snapshot = db.page(query, size=1) if page else db.find(query)
+    customer = snapshot.results()[0]
     root.close()
 
-    with raises_code(UsageError, "snapshot-wire-input-edited"):
+    with raises_code(UsageError, "snapshot-wire-input-edited", match=operation):
         snapshot.wire(customer.edit(name="Grace"), at=vo.Customer.depots)
 
-    with raises_code(UsageError, "snapshot-node-required"):
+    with raises_code(UsageError, "snapshot-node-required", match=operation):
         snapshot.wire(
             vo.Customer(id=2, name="Lin", address=None),
             at=vo.Customer.depots,

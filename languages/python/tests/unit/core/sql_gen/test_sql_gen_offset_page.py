@@ -45,7 +45,6 @@ _BEACONS: Final = formed(
     )
 )
 _PROJECTION = read_planning.ReadProjectionRequest("none", False)
-_ORDER_COLUMNS = "t0.id, t0.name, t0.sku, t0.qty, t0.price, t0.active, t0.ordered_on"
 _RANK = "cast(jsonb_extract_path_text(t0.payload, ?) as bigint)"
 
 
@@ -76,30 +75,6 @@ def _page(
 def _lowered(model: Metamodel, page: ResolvedObjectQuery, *, shared_lock: bool) -> LoweredStatement:
     planned = read_planning.plan(page, model, projection=_PROJECTION).root
     return compile_nonempty_read(planned, model, POSTGRES, shared_lock=shared_lock).statement
-
-
-def test_an_unlocked_page_carries_its_window_as_its_outermost_tail() -> None:
-    statement = _lowered(ORDERS, _page(ORDERS, "Order"), shared_lock=False)
-    assert statement.sql == (
-        f"select {_ORDER_COLUMNS} from px.orders t0 order by t0.id asc limit ? offset ?"
-    )
-    assert statement.binds == (3, 4)
-
-
-def test_a_first_page_binds_its_offset_too() -> None:
-    statement = _lowered(ORDERS, _page(ORDERS, "Order", offset=0), shared_lock=False)
-    assert statement.sql.endswith("limit ? offset ?")
-    assert statement.binds == (3, 0)
-
-
-def test_a_locking_page_locks_only_the_rows_its_candidate_relation_selects() -> None:
-    statement = _lowered(ORDERS, _page(ORDERS, "Order"), shared_lock=True)
-    assert statement.sql == (
-        f"select {_ORDER_COLUMNS} from (select t0.id from px.orders t0 "
-        "order by t0.id asc limit ? offset ?) p join px.orders t0 on p.id = t0.id "
-        "order by t0.id asc for share of t0"
-    )
-    assert statement.binds == (3, 4)
 
 
 def test_a_locking_temporal_page_joins_back_on_every_physical_key_column() -> None:

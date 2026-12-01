@@ -22,6 +22,8 @@ from parallax.core.internal.read_delivery import _acquired_rows, _page_reader
 from parallax.core.internal.read_delivery._page import (
     InvalidDataError,
     Page,
+    PageBuilder,
+    SourceLevel,
     entity_state,
     page_rows,
 )
@@ -573,9 +575,9 @@ def test_page_continuation_collects_only_the_retained_root_prefix(
     assert all(entity_state(recorded, root).findings == () for root in recorded.roots)
 
 
-def test_an_offset_page_converts_collects_and_publishes_only_its_kept_roots() -> None:
-    # The lookahead root's document is malformed: anything that converted,
-    # judged, or observed it would record a finding or an origin for it.
+def test_an_offset_page_converts_and_collects_only_its_kept_roots(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     query = _query(
         {"asOf": shared.day(0).strftime("%Y-%m-%dT%H:%M:%S.%fZ")}, entity_name="ShareDoc"
     )
@@ -590,10 +592,21 @@ def test_an_offset_page_converts_collects_and_publishes_only_its_kept_roots() ->
         for key in (6, 7, 8)
     ]
     rows[-1]["payload"] = StructuredDocument({"amount": "invalid", "label": "invalid"})
+    converted: list[object] = []
+    record = ReadRowConverter.record_row
+
+    def record_row(
+        converter: ReadRowConverter, row: Row, builder: PageBuilder, *, source: SourceLevel
+    ) -> tuple[int, EntityIdentity, object | None]:
+        converted.append(row[0])
+        return record(converter, row, builder, source=source)
+
+    monkeypatch.setattr(ReadRowConverter, "record_row", record_row)
     with ScriptedAdapter(Read(rows)) as port:
         result = read_page(plan, PageReadContext(port, INERT, collector), request)
 
     assert result.outcome == PageOutcome(2, None, exhausted=False, tie=None)
+    assert converted == [6, 7]
     recorded = page_rows(result.page)
     assert len(recorded.roots) == 2
     assert all(entity_state(recorded, root).findings == () for root in recorded.roots)

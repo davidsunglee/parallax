@@ -46,7 +46,7 @@ from parallax.conformance.read_models import (
     Ticket,
     WildBoar,
 )
-from parallax.conformance.read_stories import READ_STORIES
+from parallax.conformance.read_stories import ACCOUNT_PAGE_STORIES, READ_STORIES, AccountPageStory
 from parallax.conformance.story_models import ORDERS_MODEL, Order
 from parallax.conformance.vo_models import (
     Branch,
@@ -76,6 +76,7 @@ BUILDERS: dict[str, Callable[[], ObjectQuery[Any, Any]]] = {
     # read examples: derived from the SAME `build()` the real-database runner
     # executes (`read_stories.READ_STORIES`) — see this file's own docstring.
     **{story.case_id: story.build for story in READ_STORIES},
+    **{story.case_id: story.build for story in ACCOUNT_PAGE_STORIES},
     # Deep-fetch include paths (m-read-planning) that also drive an executable graph
     # story (`parallax.conformance.graph_stories`) — the SAME query expression;
     # this entry is the query-shape no-drift half, the story is the execution half.
@@ -304,6 +305,15 @@ def _case_query(case_id: str) -> dict[str, Any]:
 def test_the_idiomatic_query_builds_the_corpus_object_query(case_id: str) -> None:
     model = CLASS_MODELS[Path(corpus_case(case_id).model).stem]
     assert canonical_document(BUILDERS[case_id](), model) == _case_query(case_id)
+
+
+@pytest.mark.parametrize("story", ACCOUNT_PAGE_STORIES, ids=lambda story: story.case_id)
+def test_the_idiomatic_page_uses_the_corpus_window_and_concurrency(
+    story: AccountPageStory,
+) -> None:
+    when = case_document(corpus_case(story.case_id))["when"]
+    assert when["page"] == {"size": story.size, "offset": story.offset}
+    assert when.get("uow", {}).get("concurrency") == story.concurrency
 
 
 @pytest.mark.parametrize("case_id", sorted(BUILDERS.keys() - _UNFINISHED))

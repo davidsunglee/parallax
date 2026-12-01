@@ -297,15 +297,15 @@ def a_screen_of_orders(
 ```
 <!-- /example -->
 
-A page follows the query's sort keys and then the primary key, and reads one result past
-its size to answer `has_next`, so it can't tell you how many pages there are. A declared
-limit caps the whole result, and a page starting at or past it comes back empty without
-reading anything. The database still reads every row before the offset, so a deep page
-costs more than an early one. Pages agree with each other only while nothing changes: a
-row inserted or deleted before the offset shifts every later page, so a result can repeat
-or be missed. For a walk that stays stable while rows change, filter past the last key you
-showed, as in `Order.where(Order.id > last_id).order_by(Order.id.asc()).limit(20)`. To
-work through a large result in one go, stream it.
+A page follows the query's sort keys and then the primary key. A declared limit caps the
+whole result, and a page starting at or past it comes back empty without issuing a
+statement. When the page issues a statement, the database still reads every row before
+the offset, so a deep page costs more than an early one. Pages agree with each other
+only while nothing changes: a row inserted or deleted before the offset shifts every
+later page, so a result can repeat or be missed. For a walk that stays stable while rows
+change, filter past the last key you showed, as in
+`Order.where(Order.id > last_id).order_by(Order.id.asc()).limit(20)`. To work through a
+large result in one go, stream it.
 
 A to-many relationship is filtered with a quantifier: `.any(p)` matches when at least one
 related object satisfies `p`, `.all(p)` when every one does, and `.none(p)` when none

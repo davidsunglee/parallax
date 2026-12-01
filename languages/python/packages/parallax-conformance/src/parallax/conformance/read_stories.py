@@ -25,7 +25,13 @@ from parallax.conformance.story_models import Account, Order, OrderItem, OrderSt
 from parallax.core import LATEST, ObjectQuery
 from parallax.core.internal.concurrency import ConcurrencyPreference
 
-__all__ = ["READ_STORIES", "ReadStory", "read_story_snippet"]
+__all__ = [
+    "ACCOUNT_PAGE_STORIES",
+    "READ_STORIES",
+    "AccountPageStory",
+    "ReadStory",
+    "read_story_snippet",
+]
 
 
 @dataclass(frozen=True, slots=True)
@@ -78,6 +84,45 @@ def read_story_snippet(story: ReadStory) -> str:
         f"{story.snippet}\ndb.transact(lambda tx: tx.find(query), "
         f'concurrency="{story.concurrency}")'
     )
+
+
+@dataclass(frozen=True, slots=True)
+class AccountPageStory:
+    case_id: str
+    title: str
+    size: int
+    offset: int
+    limit: int | None = None
+    concurrency: ConcurrencyPreference | None = None
+
+    def build(self) -> ObjectQuery[Account, Account]:
+        query = Account.where(Account.all)
+        return query if self.limit is None else query.limit(self.limit)
+
+    @property
+    def snippet(self) -> str:
+        query = "query = Account.where(Account.all)"
+        if self.limit is not None:
+            query += f".limit({self.limit})"
+        page = f"page(query, size={self.size}, offset={self.offset})"
+        if self.concurrency is None:
+            return f"{query}\nresult = db.{page}"
+        return (
+            f'{query}\nresult = db.transact(lambda tx: tx.{page}, concurrency="{self.concurrency}")'
+        )
+
+
+ACCOUNT_PAGE_STORIES: Final = (
+    AccountPageStory("m-read-delivery-002", "Read the first page", size=2, offset=0),
+    AccountPageStory("m-read-delivery-003", "Read a middle page", size=1, offset=1),
+    AccountPageStory("m-read-delivery-004", "Read an exactly full final page", size=2, offset=1),
+    AccountPageStory("m-read-delivery-005", "Read past the end", size=2, offset=3),
+    AccountPageStory("m-read-delivery-006", "Read within a limit", size=2, offset=1, limit=2),
+    AccountPageStory("m-read-delivery-007", "Read at a spent limit", size=2, offset=2, limit=2),
+    AccountPageStory(
+        "m-read-delivery-008", "Read a locking page", size=1, offset=1, concurrency="locking"
+    ),
+)
 
 
 READ_STORIES: Final[tuple[ReadStory, ...]] = (

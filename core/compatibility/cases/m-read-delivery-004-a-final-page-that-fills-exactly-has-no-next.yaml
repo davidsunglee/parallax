@@ -1,5 +1,3 @@
-# A final page that fills exactly asks for its lookahead root and gets none back,
-# so one statement proves no root follows it.
 model: models/account.yaml
 tags: [m-read-delivery, m-sql, paged-delivery, read, graph, slice-snapshot-1]
 shape: read

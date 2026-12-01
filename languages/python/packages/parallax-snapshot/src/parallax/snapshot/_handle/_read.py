@@ -169,26 +169,27 @@ class _PublishedRoots[T]:
         """Publish this Typed envelope, or one eligible node, in canonical Wire form."""
         source = self._source
         owner = type(self).__name__
+        operation = f"{owner}.wire"
         if source is None:
             raise inspection_refusal(
                 SNAPSHOT_WIRE_ENVELOPE_INELIGIBLE,
-                f"{owner}.wire",
+                operation,
                 f"Wire projection is available only on a Typed {owner}",
             )
         if value is _WIRE_ALL:
             if at is not _WIRE_AT_OMITTED:
-                raise TypeError(f"whole-result {owner}.wire() accepts no at= position")
+                raise TypeError(f"whole-result {operation}() accepts no at= position")
             roots = cast("tuple[object, ...]", self._roots)
             rebuild = self._with_roots()
             del self
-            projection = TypedWireProjection.for_call(source)
+            projection = TypedWireProjection.for_call(source, operation=operation)
             try:
                 return rebuild(projection.project_roots(roots))
             finally:
                 roots = ()
                 projection.release()
         del self
-        projection = TypedWireProjection.for_call(source)
+        projection = TypedWireProjection.for_call(source, operation=operation)
         try:
             return projection.project(
                 value,
@@ -328,8 +329,7 @@ class SnapshotPage[T](_PublishedRoots[T]):
 
     @property
     def has_next(self) -> bool:
-        """Whether a root follows this page in the query's Continuation Order,
-        as the page's own statement found when it read one root past it."""
+        """Whether a root follows this page within the query's result in Continuation Order."""
         return self._has_next
 
     def checked(self) -> CheckedSnapshotPage[T]:

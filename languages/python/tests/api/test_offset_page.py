@@ -188,11 +188,11 @@ def test_a_writable_page_licenses_an_amend_and_no_other_does(profile_run: Any) -
         tx.wire.amend(node, {"balance": "11.00"})
 
     db.transact(amend_from_its_own_page)
-    assert [account.balance for account in db.find(_ACCOUNTS).results()] == [
-        Decimal("100.00"),
-        Decimal("251.00"),
-        Decimal("11.00"),
-    ]
+    assert {account.id: account.balance for account in db.find(_ACCOUNTS).results()} == {
+        1: Decimal("100.00"),
+        2: Decimal("251.00"),
+        3: Decimal("11.00"),
+    }
 
     (standalone,) = db.page(_ACCOUNTS, size=1).results()
     (read_only,) = db.read_only(lambda rtx: rtx.page(_ACCOUNTS, size=1).results())

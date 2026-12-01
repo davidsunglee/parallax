@@ -44,7 +44,7 @@ from parallax.conformance.guide_models import (
     TicketNote,
 )
 from parallax.conformance.read_models import Balance
-from parallax.conformance.read_stories import READ_STORIES, read_story_snippet
+from parallax.conformance.read_stories import ACCOUNT_PAGE_STORIES, READ_STORIES, read_story_snippet
 from parallax.conformance.stories import WRITE_STORIES, story_snippet
 from parallax.conformance.story_models import Account, OrderStatus
 
@@ -955,6 +955,7 @@ EXAMPLES: Final[list[Example]] = [
     # reads are executed graph stories; see GRAPH_STORIES below)
     # are reasoned-skipped; see CASE_SKIP_REASONS.
     *(Example(story.case_id, story.title, read_story_snippet(story)) for story in READ_STORIES),
+    *(Example(story.case_id, story.title, story.snippet) for story in ACCOUNT_PAGE_STORIES),
     # The developer transaction surface: each write example is
     # an executable story (`parallax.conformance.stories`) — the snippet is the
     # story's own source, the real-Postgres suite executes it through the shipped
@@ -2122,18 +2123,6 @@ _STREAMED_DELIVERY_REASON: Final[str] = (
     "graded against the shipped surface by `tests/unit/test_snapshot_stream.py`"
 )
 
-_PAGED_DELIVERY_REASON: Final[str] = (
-    "the corpus's paged-delivery lane, whose claim is the WINDOW rather than the values "
-    "published: the count a page asks for, lookahead root included, the offset it binds, "
-    "the join-back a locking page locks through, and the `hasNext` its own statement "
-    "found. The compile sweep holds production's `db.wire.page` statements to each golden, "
-    "and the run sweep drives the same door against real Postgres, grading every "
-    "statement, the result, and the `hasNext` the page itself reported. The Typed and "
-    "Wire `page` doors on every reading context, the envelope surface, argument refusal, "
-    "write licensing, and the skipped root a locking page leaves writable are graded "
-    "against the shipped surface by `tests/api/test_offset_page.py`"
-)
-
 _SHARING_SCOPE_TWIN_REASON: Final[str] = (
     "the corpus's sharing-scope twins, whose claim is that a Sharing Scope moves no "
     "statement and no Wire document: the run sweep grades each arm at its own scope against "
@@ -3030,7 +3019,6 @@ CASE_SKIP_REASONS: Final[dict[str, str]] = {
     "m-snapshot-read-014": _MILESTONE_SET_GRAPH_SIBLING_REASON,
     # -- m-snapshot-read: the composition case on an unmirrored model --------- #
     # -- m-read-delivery: the paged-delivery lane ---------------------------- #
-    **{f"m-read-delivery-{n:03d}": _PAGED_DELIVERY_REASON for n in range(2, 9)},
     # -- m-snapshot-read: the streamed-delivery lane ------------------------- #
     "m-snapshot-read-027": _STREAMED_DELIVERY_REASON,
     "m-snapshot-read-028": _STREAMED_DELIVERY_REASON,

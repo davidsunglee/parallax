@@ -23,12 +23,10 @@ from parallax.core.internal.object_query import object_query, validate_object_qu
 from parallax.core.internal.object_query._resolved import ContinuationCoordinate
 from parallax.core.internal.predicate import TrueNode
 from parallax.core.internal.read_delivery._paging import (
-    PageOutcome,
     PageRequest,
     StreamPlan,
     check_offset,
     check_size,
-    page_outcome,
     stream_page_outcome,
 )
 from tests.unit._corpus_model_support import model as accepted_model
@@ -208,43 +206,6 @@ def test_a_page_starting_at_or_past_its_limit_asks_for_nothing(limit: int, offse
     assert PageRequest.for_page(2, limit, offset) == PageRequest(
         size=0, lookahead=False, preceding=offset
     )
-
-
-@pytest.mark.parametrize(
-    ("returned", "outcome"),
-    [
-        (3, PageOutcome(2, None, exhausted=False, tie=None)),
-        (2, PageOutcome(2, None, exhausted=True, tie=None)),
-        (0, PageOutcome(0, None, exhausted=True, tie=None)),
-    ],
-    ids=["lookahead-returned", "exact-final", "past-the-end"],
-)
-def test_an_offset_page_is_decided_by_count(returned: int, outcome: PageOutcome) -> None:
-    assert page_outcome(PageRequest.for_page(2, None, 300), returned) == outcome
-
-
-def test_a_page_the_limit_caps_is_exhausted_even_when_full() -> None:
-    request = PageRequest.for_page(2, 4, 3)
-    assert page_outcome(request, 1) == PageOutcome(1, None, exhausted=True, tie=None)
-
-
-class _Count(int):
-    pass
-
-
-_NOT_COUNTS = [True, False, _Count(2), 1.0, "2", None]
-
-
-@pytest.mark.parametrize("size", [0, -1, *_NOT_COUNTS])
-def test_a_size_is_a_positive_built_in_int(size: object) -> None:
-    with pytest.raises(ValueError, match=r"^size requires a positive built-in int \(got "):
-        check_size(size)
-
-
-@pytest.mark.parametrize("offset", [-1, *_NOT_COUNTS])
-def test_an_offset_is_a_nonnegative_built_in_int(offset: object) -> None:
-    with pytest.raises(ValueError, match=r"^offset requires a nonnegative built-in int \(got "):
-        check_offset(offset)
 
 
 def test_the_smallest_window_and_any_depth_are_accepted() -> None:

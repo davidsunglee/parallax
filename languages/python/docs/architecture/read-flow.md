@@ -49,7 +49,6 @@ Typed find/page/    ObjectQuery → typed_read_query             TypedRepresenta
 Wire find/page/     mapping → deserialize → ObjectQueryNode    WireRepresentation    read_whole_result /
   stream            ObjectQueryNode → itself                   .at(scope)            read_offset_page /
                     ObjectQuery → typed_read_query                                   StreamDelivery
-                    ObjectQuery → typed_read_query
                       → AuthoredQuery
 ```
 
@@ -452,8 +451,8 @@ Page.
         │     → continuation.plan(...).offset_page(offset, limit=request size)
         │     → ReadPlanner.plan → read_page with the request: no statement for an
         │     empty request; otherwise a root statement in the Continuation Order
-        │     reading one lookahead root, page_outcome by count, trim, fetch and
-        │     convert the kept roots → the publication's from_page → SnapshotPage
+        │     requesting lookahead as the declared limit permits → page_outcome by count
+        │     → trim, fetch and convert the kept roots → from_page → SnapshotPage
         │
         └ stream
               construct  SnapshotStream → ExecutionScope.stream or the attempt's stream:

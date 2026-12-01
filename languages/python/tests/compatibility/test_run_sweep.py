@@ -158,6 +158,20 @@ def _is_streamed(case: case_format.Case) -> bool:
     return isinstance(when, dict) and "stream" in when
 
 
+def _read_graph_kinds(case: case_format.Case, model: Metamodel) -> CollectionKinds:
+    return CollectionKinds(model, ordered_roots="page" in case_document(case)["when"])
+
+
+def test_page_graph_grading_refuses_reversed_roots() -> None:
+    case = next(c for c in _CASES if c.case_id == "m-read-delivery-002")
+    graph = case_document(case)["then"]["graph"]
+    kinds = _read_graph_kinds(case, engine.load_case_metamodel(case))
+    compare_graph(graph, graph, kinds)
+
+    with pytest.raises(AssertionError, match="graph mismatch"):
+        compare_graph({"Account": graph["Account"][::-1]}, graph, kinds)
+
+
 # A page's root statement carries the page's own bound; a child level inside one
 # never does, a page size bounding root positions and never the rows a level
 # gathers (`m-snapshot-read`).
@@ -311,19 +325,20 @@ def test_run_sweep(case: case_format.Case, profile: Profile, profile_run: Any) -
     if "rows" in then:
         compare_rows(observations["rows"], then["rows"])
     elif "graph" in then:
-        compare_graph(observations["graph"], then["graph"], CollectionKinds(model))
+        compare_graph(observations["graph"], then["graph"], _read_graph_kinds(case, model))
         compare_stored_data_issues(
             observations.get("storedDataIssues"), then.get("storedDataIssues")
         )
     elif "graphs" in then:
         expected_graphs = then["graphs"]
         observed_graphs = observations["graphs"]
+        kinds = _read_graph_kinds(case, model)
         assert len(observed_graphs) == len(expected_graphs), case.case_id
         for observed_entry, expected_entry in zip(observed_graphs, expected_graphs, strict=True):
             assert wire_value_deep(observed_entry["pin"]) == wire_value_deep(
                 expected_entry["pin"]
             ), case.case_id
-            compare_graph(observed_entry["graph"], expected_entry["graph"], CollectionKinds(model))
+            compare_graph(observed_entry["graph"], expected_entry["graph"], kinds)
 
 
 def _reads_a_graph_with_includes(case: case_format.Case) -> bool:
@@ -367,7 +382,7 @@ def test_a_graph_read_states_the_same_at_page_scope(
     then = cast("dict[str, Any]", case_document(case)["then"])
     _grade_read_emissions(case, profile, model, [emission.to_json() for emission in emissions])
     assert database_calls == then.get("databaseCalls", 1), case.case_id
-    compare_graph(graph, then["graph"], CollectionKinds(model))
+    compare_graph(graph, then["graph"], _read_graph_kinds(case, model))
     compare_stored_data_issues(stored_data_issues, then.get("storedDataIssues"))
 
 
@@ -822,19 +837,15 @@ def _grade_step_rows(
     returned: a streamed step's entry is its whole delivery's roots, a deep-fetch
     step's is its roots alone, and a mutation's is its derived Wire mapping.
 
-    A STREAMED step is the one row oracle compared POSITIONALLY: its `expectRows`
-    are the roots the delivery published across every page IN DELIVERY ORDER
-    (`m-case-format` *Streamed read steps*), and that order is the Continuation
-    Order the delivery exists to hold to, so a delivery that published the right
-    roots in the wrong sequence must fail. Every other step compares through the
-    same order-insensitive comparator the rest of the corpus's row oracles use.
+    Paged and streamed steps publish roots in the Continuation Order, so their
+    `expectRows` compare positionally.
 
     The pointer list is asserted whole, so a lane that stopped driving a step fails
     on the list rather than passing on the steps it still answers — the same rule
     :func:`_grade_step_graphs` follows.
     """
     expected = [
-        (f"/scenario/{index}", step.get("expectRows"), "stream" in step)
+        (f"/scenario/{index}", step.get("expectRows"), "stream" in step or "page" in step)
         for index, step in enumerate(steps)
         if "objectQuery" in step or (step.get("action") == "mutate" and "expectRows" in step)
     ]
@@ -843,10 +854,10 @@ def _grade_step_rows(
         case.case_id,
         observed,
     )
-    for entry, (_at, expected_rows, streamed) in zip(observed, expected, strict=True):
+    for entry, (_at, expected_rows, ordered) in zip(observed, expected, strict=True):
         if expected_rows is None:
             continue
-        compare = compare_rows_in_order if streamed else compare_rows
+        compare = compare_rows_in_order if ordered else compare_rows
         compare(entry["rows"], expected_rows)
 
 
@@ -947,11 +958,19 @@ def test_grade_step_rows_accepts_a_delivery_that_published_its_roots_in_order() 
     _grade_step_rows(case, model, steps, envelope)
 
 
-def test_grade_step_rows_refuses_a_delivery_that_published_its_roots_reordered() -> None:
-    # The roots are the SAME three; only the sequence the delivery handed them over
-    # in changed, which the Continuation Order fixes (`m-case-format` *Streamed read
-    # steps*). A multiset comparison accepts this run.
+@pytest.mark.parametrize("delivery", ["stream", "page"])
+def test_grade_step_rows_refuses_a_delivery_that_published_its_roots_reordered(
+    delivery: str,
+) -> None:
     case, model, steps = _step_rows_oracle_case()
+    if delivery == "page":
+        steps = [
+            {key: value for key, value in step.items() if key != "stream"}
+            | {"page": {"size": 3, "offset": 0}}
+            if "stream" in step
+            else step
+            for step in steps
+        ]
     envelope = _step_rows_envelope(steps)
     rows = envelope["observations"]["stepRows"][0]["rows"]
     rows[0], rows[-1] = rows[-1], rows[0]
