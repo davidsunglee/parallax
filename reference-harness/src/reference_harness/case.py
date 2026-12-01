@@ -704,9 +704,17 @@ class PageWindow:
             return None
         return cls(size=int(page["size"]), offset=int(page["offset"]))
 
-    def spends(self, limit: object) -> bool:
+    def spends(self, limit: int | None) -> bool:
         """Whether the page starts at or past *limit*, so it issues no statement."""
-        return isinstance(limit, int) and self.offset >= limit
+        return limit is not None and self.offset >= limit
+
+
+def object_query_limit(query: Mapping[str, Any]) -> int | None:
+    """Read a schema-valid limit as a count, including integral JSON numbers like ``2.0``."""
+    limit = query.get("limit")
+    if type(limit) is int or (isinstance(limit, float) and limit.is_integer()):
+        return int(limit)
+    return None
 
 
 def names_earlier_step(source: int, step_index: int) -> bool:
@@ -1067,7 +1075,7 @@ class Case:
         Such a page issues no statement (`m-case-format` *Structurally empty reads*).
         """
         page = self.page
-        return page is not None and page.spends(self.object_query.get("limit"))
+        return page is not None and page.spends(object_query_limit(self.object_query))
 
     @property
     def is_write_sequence(self) -> bool:

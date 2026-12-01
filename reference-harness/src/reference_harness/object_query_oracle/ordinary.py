@@ -42,7 +42,10 @@ def assert_case_read(case: Case, reader: ReadExecutor) -> None:
         _assert_delivered(case, reader, stream.deliver_stream(case, reader, "then.statements"))
         return
     if case.page is not None:
-        _assert_delivered(case, reader, page.deliver_page(case, reader, "then.statements"))
+        delivered = page.deliver_page(
+            case, reader, "then.statements", reference_sql=case.reference_sql_for(reader.dialect)
+        )
+        _assert_delivered(case, reader, delivered)
         return
     if includes.query_has_includes(case.object_query):
         _assert_deep_fetch(case, reader)
@@ -149,9 +152,9 @@ def _assert_delivered(case: Case, reader: ReadExecutor, delivered: stream.Delive
     The delivery itself — a stream's page partition, a page's window, and the
     properties derived from either — is :mod:`.stream`'s or :mod:`.page`'s; what this
     adds is the case-level result oracle a `read` shape carries. The published roots
-    are compared to the case's own result member exactly as an eager read's are, and
-    to the independent ``then.referenceSql`` beside it: a stream's whole row set, or
-    the ordered slice of the whole a page states it delivered.
+    are compared to the case's own result member with ordered roots for a page.
+    The page oracle already grades the independent reference slice, so here the
+    reference comparison applies to streams' whole row sets.
 
     A milestone-set delivery states ``then.graphs`` instead, and is graded by the
     same partition oracle the eager milestone-set read is: a delivery publishes
@@ -162,14 +165,15 @@ def _assert_delivered(case: Case, reader: ReadExecutor, delivered: stream.Delive
     dialect = reader.dialect
     root_entity = _graphs_root_entity(case)
     graph_specs = case.expected_graphs
+    ordered = case.page is not None
     if graph_specs is not None:
         graph.assert_milestone_partition(
-            case, root_entity, delivered.root_rows, delivered.nodes, graph_specs
+            case, root_entity, delivered.root_rows, delivered.nodes, graph_specs, ordered=ordered
         )
     else:
         assembled = {root_entity.name: delivered.nodes}
         expected = case.expected_graph or {}
-        if not graph.graphs_equal(assembled, expected, case.model):
+        if not graph.graphs_equal(assembled, expected, case.model, ordered_roots=ordered):
             raise CaseFailure(
                 f"{case.path.name}: delivered graph != then.graph.\n"
                 f"  delivered: {assembled!r}\n"
@@ -177,18 +181,12 @@ def _assert_delivered(case: Case, reader: ReadExecutor, delivered: stream.Delive
             )
     graph.assert_family_tag_issues(case, delivered.issues)
 
-    reference_sql = case.reference_sql_for(dialect)
-    if reference_sql is not None and case.page is not None:
-        page.assert_reference_slice(
-            case, reader, reference_sql, delivered, root_entity, "then.statements"
-        )
-    elif reference_sql is not None:
+    reference_sql = case.reference_sql_for(dialect) if not ordered else None
+    if reference_sql is not None:
         reference = materialize.materialize_read(
             case, execute.reference_rows(reader, reference_sql)
         )
-        delivered_projection = [
-            execute.project_like(item, reference) for item in delivered.root_rows
-        ]
+        delivered_projection = execute.project_like(delivered.root_rows, reference)
         if not row.rows_equal(
             reference, delivered_projection, case.model, root_entity, case.tolerance
         ):
@@ -252,7 +250,7 @@ def _assert_deep_fetch(case: Case, reader: ReadExecutor) -> None:
         reference = materialize.materialize_read(
             case, execute.reference_rows(reader, reference_sql)
         )
-        root_projection = [execute.project_like(row, root_rows) for row in reference]
+        root_projection = execute.project_like(reference, root_rows)
         root_entity = case.model.entity(query["target"])
         if not row.rows_equal(root_projection, root_rows, case.model, root_entity, case.tolerance):
             raise CaseFailure(
@@ -311,12 +309,10 @@ def _assert_graphs(case: Case, reader: ReadExecutor) -> None:
 
     reference_sql = case.reference_sql_for(dialect)
     if reference_sql is not None:
-        reference = [
-            execute.project_like(row, root_rows)
-            for row in materialize.materialize_read(
-                case, execute.reference_rows(reader, reference_sql)
-            )
-        ]
+        reference = execute.project_like(
+            materialize.materialize_read(case, execute.reference_rows(reader, reference_sql)),
+            root_rows,
+        )
         if not row.rows_equal(reference, root_rows, case.model, root_entity, case.tolerance):
             raise CaseFailure(
                 f"{case.path.name}: referenceSql rows != then.statements milestone rows.\n"

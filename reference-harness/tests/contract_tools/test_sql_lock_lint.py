@@ -316,6 +316,18 @@ def test_a_locking_page_locks_only_the_base_row_it_joins_back_to(
 
 
 @pytest.mark.parametrize("dialect", ["postgres", "mariadb"])
+def test_join_back_requires_the_complete_physical_key(tmp_path: Path, dialect: str) -> None:
+    sql = _JOIN_BACK.replace("select t0.id from", "select t0.version from")
+    sql = sql.replace("p.id = t0.id", "p.version = t0.version")
+    step = _step(f"{sql} {_SHARED[dialect]}", dialect=dialect)
+    step["page"] = {"size": 1, "offset": 0}
+    errors = _lock_errors(_corpus(tmp_path, [step], concurrency="locking"))
+
+    assert len(errors) == 1
+    assert "complete physical key" in errors[0]
+
+
+@pytest.mark.parametrize("dialect", ["postgres", "mariadb"])
 def test_a_locking_select_skipping_rows_is_rejected(tmp_path: Path, dialect: str) -> None:
     sql = f"{_ACCOUNT} order by t0.id asc limit ? offset ? {_SHARED[dialect]}"
     errors = _lock_errors(_corpus(tmp_path, [_step(sql, dialect=dialect)], concurrency="locking"))

@@ -1734,7 +1734,7 @@ def test_a_position_with_no_concrete_observes_no_root() -> None:
 
 
 def _empty_page_problems(
-    target: str, then: dict[str, Any], *, offset: int, limit: int | None = 2
+    target: str, then: dict[str, Any], *, offset: int, limit: int | float | None = 2
 ) -> list[str]:
     query: dict[str, Any] = {"target": target, "predicate": {"true": {}}}
     if limit is not None:
@@ -1751,12 +1751,13 @@ _SPENT_PAGE = {"statements": [], "graph": {"Widget": []}, "page": {"hasNext": Fa
 
 
 @pytest.mark.parametrize("offset", [2, 5])
-def test_a_page_at_or_past_its_limit_authors_no_statement(offset: int) -> None:
-    assert _empty_page_problems("Widget", _SPENT_PAGE, offset=offset) == []
+@pytest.mark.parametrize("limit", [2, 2.0], ids=["integer", "integral-number"])
+def test_a_page_at_or_past_its_limit_authors_no_statement(offset: int, limit: int | float) -> None:
+    assert _empty_page_problems("Widget", _SPENT_PAGE, offset=offset, limit=limit) == []
     statement = {"sql": {"postgres": "select t0.id from widget t0"}}
 
     (problem,) = _empty_page_problems(
-        "Widget", {**_SPENT_PAGE, "statements": [statement]}, offset=offset
+        "Widget", {**_SPENT_PAGE, "statements": [statement]}, offset=offset, limit=limit
     )
 
     assert f"offset {offset} is at or past the declared limit 2" in problem

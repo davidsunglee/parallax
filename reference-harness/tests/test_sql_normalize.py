@@ -866,6 +866,12 @@ def test_an_unwrapped_union_skipping_rows_is_not_canonical() -> None:
     assert not is_canonical(f"{_TPCS_ROOT_UNION} limit ? offset ?", "postgres")
 
 
+@pytest.mark.parametrize("dialect", ["postgres", "mariadb"])
+def test_a_wrapped_offset_page_needs_an_order(dialect: str) -> None:
+    sql = _TITLE_WRAP.split(" order by ")[0] + " limit ? offset ?"
+    assert not is_canonical(sql, dialect)
+
+
 # Outside a wrap, an offset page binds its offset; the optimizer fence's literal
 # `offset 0` stays the one structural offset.
 
@@ -876,9 +882,10 @@ def test_an_offset_page_binds_its_window() -> None:
     assert is_canonical(sql, "mariadb")
 
 
-def test_an_inline_offset_literal_is_a_parameter() -> None:
+@pytest.mark.parametrize("offset", [0, 3])
+def test_an_inline_offset_literal_is_a_parameter(offset: int) -> None:
     with pytest.raises(NonCanonicalError, match="rule 4"):
-        normalize("select t0.id from px.account t0 order by t0.id asc limit ? offset 3")
+        normalize(f"select t0.id from px.account t0 order by t0.id asc limit ? offset {offset}")
 
 
 def test_the_optimizer_fence_keeps_its_literal_offset() -> None:
@@ -908,9 +915,12 @@ def test_a_join_back_page_restarts_its_candidates_alias_sequence(dialect: str) -
     [
         pytest.param(") p join", ") q join", id="candidate-alias"),
         pytest.param("on p.id = t0.id", "on p.id = t0.id or p.id is null", id="identity-join"),
+        pytest.param("on p.id = t0.id", "using (id)", id="using-join"),
         pytest.param("join px.account t0", "left join px.account t0", id="outer-join"),
         pytest.param("t0.version from", "p.id from", id="candidate-projection"),
         pytest.param("limit ? offset ?) p", "limit ?) p", id="candidate-without-offset"),
+        pytest.param("order by t0.id asc ", "", id="missing-order"),
+        pytest.param("order by t0.id asc", "order by t0.id desc", id="different-order"),
         pytest.param("order by t0.id asc", "order by t0.id asc limit ?", id="outer-cap"),
     ],
 )
@@ -922,6 +932,32 @@ def test_a_malformed_join_back_page_is_not_canonical(dialect: str, was: str, now
 
 def test_an_unlocked_join_back_is_not_canonical() -> None:
     assert not is_canonical(_JOIN_BACK_PAGE.format(lock="").strip(), "postgres")
+
+
+@pytest.mark.parametrize(
+    ("dialect", "extraction", "barrier"),
+    [("postgres", "jsonb_extract_path_text", "offset 0"), ("mariadb", "json_value", "limit ?")],
+)
+def test_a_partitioned_page_candidate_projects_only_identity(
+    dialect: str, extraction: str, barrier: str
+) -> None:
+    def branch(alias: str) -> str:
+        return (
+            f"select {alias}.id, {alias}.payload from "
+            f"(select * from px.account t0 where t0.kind = ? {barrier}) {alias} "
+            f"where {extraction}({alias}.payload, ?) = ?"
+        )
+
+    candidates = f"{branch('p1')} union all {branch('p2')}"
+    sql = (
+        "select t0.id, not t0.payload is null, t0.payload from "
+        f"(select u.id from ({candidates}) u "
+        f"order by {extraction}(u.payload, ?) asc, u.id asc limit ? offset ?) p "
+        "join px.account t0 on p.id = t0.id "
+        f"order by {extraction}(t0.payload, ?) asc, t0.id asc {_LOCK[dialect]}"
+    )
+    assert is_canonical(sql, dialect)
+    assert not is_canonical(sql.replace("select p2.id", "select p2.owner id"), dialect)
 
 
 _DOCUMENT_KEY_WRAP = (

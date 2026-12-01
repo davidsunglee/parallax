@@ -45,7 +45,7 @@ from sqlglot.expressions.core import Expr, Expression
 from sqlglot.parser import Parser
 from sqlglot.tokenizer_core import Token, TokenType
 
-from .sql_canonical import NonCanonicalError, sqlglot_dialect
+from .sql_canonical import NonCanonicalError, page_order, sqlglot_dialect
 from .sql_join_back import join_back_candidate
 from .sql_wrapped_union import assert_union_tail_wrapped, wrapped_union_source
 
@@ -372,9 +372,22 @@ def _limit_parameter(node: exp.Limit) -> bool:
 
 
 def _offset_parameter(node: exp.Offset) -> bool:
-    """An offset literal is a parameter, save the optimizer fence's ``offset 0``."""
     literal = node.expression
-    return isinstance(literal, exp.Literal) and not (not literal.is_string and literal.this == "0")
+    return isinstance(literal, exp.Literal) and not _optimizer_fence(node)
+
+
+def _optimizer_fence(offset: exp.Offset) -> bool:
+    """PostgreSQL's tag-filtered, derived Table barrier has the sole literal offset."""
+    select = offset.parent
+    return (
+        offset.expression == exp.Literal.number(0)
+        and isinstance(select, exp.Select)
+        and isinstance(select.parent, exp.Subquery)
+        and select.expressions == [exp.Star()]
+        and isinstance(select.args.get("from_"), exp.From)
+        and isinstance(select.args["from_"].this, exp.Table)
+        and not any(select.args.get(clause) for clause in ("order", "limit", "locks"))
+    )
 
 
 # Each node kind whose literal operand is a parameter, searched kind by kind in
@@ -403,7 +416,9 @@ def is_union_all(node: exp.SetOperation) -> bool:
     return isinstance(node, exp.Union) and not node.args.get("distinct")
 
 
-def _canonical_select_scopes(tree: Expr, dialect: str) -> list[exp.Select]:
+def _canonical_select_scopes(
+    tree: Expr, dialect: str, *, page_candidate: bool = False
+) -> list[tuple[exp.Select, Expr | None]]:
     """The independent SELECT scopes rule 1 applies to, in first-appearance order.
 
     A plain read is one scope (itself). A ``union all`` is lowered by the
@@ -418,10 +433,19 @@ def _canonical_select_scopes(tree: Expr, dialect: str) -> list[exp.Select]:
     keeps its own canonical shape, so it contributes no scope.
     """
     if isinstance(tree, exp.Select):
-        nested = _nested_scope(tree, dialect)
-        if nested is not None:
-            return [tree, *_canonical_select_scopes(nested, dialect)]
-        return [tree]
+        wrapped = wrapped_union_source(tree, dialect, identity_only=page_candidate)
+        if wrapped is not None:
+            return [(tree, wrapped), *_canonical_select_scopes(wrapped, dialect)]
+        candidate = join_back_candidate(tree, dialect)
+        if candidate is not None:
+            return [
+                (tree, candidate),
+                *_canonical_select_scopes(candidate, dialect, page_candidate=True),
+            ]
+        offset = tree.args.get("offset")
+        if isinstance(offset, exp.Offset) and isinstance(offset.expression, exp.Placeholder):
+            page_order(tree)
+        return [(tree, None)]
     if isinstance(tree, exp.SetOperation):
         if not is_union_all(tree):
             raise NonCanonicalError(
@@ -431,24 +455,14 @@ def _canonical_select_scopes(tree: Expr, dialect: str) -> list[exp.Select]:
                 f"`intersect` / `except` are not emitted"
             )
         assert_union_tail_wrapped(tree)
-        scopes: list[exp.Select] = []
+        scopes: list[tuple[exp.Select, Expr | None]] = []
         for side in (tree.this, tree.expression):
             scopes.extend(_canonical_select_scopes(side, dialect))
         return scopes
     return []
 
 
-def _nested_scope(select: exp.Select, dialect: str) -> Expr | None:
-    """The derived relation *select* reads as a scope of its own, else ``None``.
-
-    A wrapped ``union all`` and a locking offset page's candidate relation each
-    restart rule 1's alias sequence, so the outer select owns nothing inside them.
-    """
-    wrapped = wrapped_union_source(select, dialect)
-    return wrapped if wrapped is not None else join_back_candidate(select)
-
-
-def _assert_select_canonical(select: exp.Select, dialect: str) -> None:
+def _assert_select_canonical(select: exp.Select, scope: Expr | None) -> None:
     """Enforce m-sql rule 1 over one SELECT scope (a read or one union branch).
 
     Aliases must be ``t0, t1, …`` in **source order** — the left-to-right textual
@@ -466,7 +480,6 @@ def _assert_select_canonical(select: exp.Select, dialect: str) -> None:
     """
     # A wrapped `union all` and a join-back candidate relation are scored as scopes of
     # their own, so the outer select owns nothing inside them.
-    scope = _nested_scope(select, dialect)
     nested = (
         set()
         if scope is None
@@ -504,8 +517,8 @@ def _assert_canonical(tree: Expr, dialect: str) -> None:
         raise NonCanonicalError(
             f"inline literal where a ? bind is required (m-sql rule 4): {literal.sql()!r}"
         )
-    for select in _canonical_select_scopes(tree, dialect):
-        _assert_select_canonical(select, dialect)
+    for select, scope in _canonical_select_scopes(tree, dialect):
+        _assert_select_canonical(select, scope)
 
 
 # MariaDB's shared-row-lock suffix (m-dialect). sqlglot's ``mysql`` dialect parses both

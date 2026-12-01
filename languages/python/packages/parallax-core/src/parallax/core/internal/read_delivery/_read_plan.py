@@ -554,7 +554,8 @@ def _plan_uncached(
     if kind == "milestone_set" and isinstance(query, ResolvedObjectQuery) and query.paging is None:
         if query.includes:  # pragma: no cover - query validation rejects milestone includes
             raise ValueError("a milestone-set (history / asOfRange) read carries no fetch steps")
-        query = continuation.plan(query, model.meta).ordered()
+        assert milestones is not None
+        query = continuation.plan(query, model.meta, milestones=milestones).ordered()
     versioning = concurrency.concurrency_facet_of(model.meta)
     projection = read_planning.ReadProjectionRequest("all", True)
     if isinstance(query, read_planning.PlannedEntityQuery):

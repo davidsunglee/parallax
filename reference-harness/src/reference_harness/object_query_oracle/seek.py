@@ -88,6 +88,7 @@ class ContinuationTerm:
     placement: Literal["first", "last"]
     neutral_type: str
     document_resident: bool
+    document_source: tuple[str, tuple[str, ...]] | None = None
 
 
 _NULL_IS_LARGEST = {"postgres": True, "mariadb": False}
@@ -241,6 +242,7 @@ def _resident_term(
         nullable=nullable,
         placement=_emitted_placement(dialect, direction=direction, nulls=nulls, nullable=nullable),
         neutral_type=member.type_spelling or "string",
+        document_source=(document_column, member.path),
     )
 
 

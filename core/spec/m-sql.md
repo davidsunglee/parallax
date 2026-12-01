@@ -657,12 +657,13 @@ select t0.id, t0.owner, t0.balance, t0.version from px.account t0
 where t0.owner = ? order by t0.id asc limit ? offset ?
 ```
 
-Its binds are the authored predicate and temporal binds, then the ordering
-clause's path binds, then the requested count, then the offset. A wrapped `union
-all` (*Ordered or limited abstract read*, *Variant partitioning for a
-non-uniform path*) carries `limit ? offset ?` on its outer select alone, after
-every branch bind, and each Relational Document Layout branch keeps its
-optimizer fence unchanged.
+Its binds follow SQL text order (rule 4), including any projection binds before
+the predicate and temporal binds of a single-table read. The requested count
+and offset follow the ordering clause's path binds. A wrapped `union all`
+(*Ordered or limited abstract read*, *Variant partitioning for a non-uniform
+path*) carries `limit ? offset ?` on its outer select alone, after every branch
+bind, and each Relational Document Layout branch keeps its optimizer fence
+unchanged.
 
 A **locking** page must not put the window on the locking select: both dialects
 lock what a locking select scans, which includes every row an `offset` skips.

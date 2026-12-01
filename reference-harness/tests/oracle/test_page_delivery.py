@@ -263,10 +263,14 @@ def test_a_page_past_the_end_of_an_unlimited_result_issues_its_statement(
     assert reads.calls[0][1] == ([1, 2, 3, 42], 3, 10)
 
 
-def test_a_page_its_limit_caps_reads_only_the_remainder(damaged_case: CaseLoader) -> None:
+@pytest.mark.parametrize("limit", [3, 3.0])
+def test_a_page_its_limit_caps_reads_only_the_remainder(
+    damaged_case: CaseLoader, limit: int | float
+) -> None:
     case = _order_page(
         damaged_case(_ORDERS_CASE), size=2, offset=2, limit=3, delivered=(3,), has_next=False
     )
+    case.when["objectQuery"]["limit"] = limit
     reads = ScriptedReads(results=[_orders(3), _orders(1, 2, 3, 42)])
 
     assert_case_read(case, reads)
@@ -274,7 +278,10 @@ def test_a_page_its_limit_caps_reads_only_the_remainder(damaged_case: CaseLoader
     assert reads.calls[0][1] == ([1, 2, 3, 42], 1, 2)
 
 
-def test_a_page_at_its_limit_issues_no_statement(damaged_case: CaseLoader) -> None:
+@pytest.mark.parametrize("limit", [3, 3.0])
+def test_a_page_at_its_limit_issues_no_statement(
+    damaged_case: CaseLoader, limit: int | float
+) -> None:
     case = _order_page(
         damaged_case(_ORDERS_CASE),
         size=2,
@@ -284,6 +291,7 @@ def test_a_page_at_its_limit_issues_no_statement(damaged_case: CaseLoader) -> No
         has_next=False,
         statements=[],
     )
+    case.when["objectQuery"]["limit"] = limit
     reads = ScriptedReads()
 
     assert_case_read(case, reads)
@@ -365,6 +373,36 @@ def test_a_page_binding_the_wrong_window_is_refused(
         assert_case_read(case, ScriptedReads(results=[_orders(2, 3, 42)]))
 
 
+@pytest.mark.parametrize("dialect", ["postgres", "mariadb"])
+def test_a_nested_window_cannot_substitute_for_the_root_window(
+    damaged_case: CaseLoader, dialect: str
+) -> None:
+    case = _order_page(damaged_case(_ORDERS_CASE), size=1, offset=0, delivered=(1,), has_next=False)
+    root = case.then["statements"][0]
+    root["sql"][dialect] = (
+        f"select {_ORDER_COLUMNS} from px.orders t0 where exists "
+        "(select 1 from px.orders t1 where t1.id = t0.id limit ? offset ?) "
+        "order by t0.id asc limit ? offset 0"
+    )
+    root["binds"][dialect] = [2, 0, 1]
+
+    with pytest.raises(CaseFailure, match="on its outermost select"):
+        assert_case_read(case, ScriptedReads(dialect, results=[_orders(1), _orders(1)]))
+
+
+@pytest.mark.parametrize("dialect", ["postgres", "mariadb"])
+@pytest.mark.parametrize("ordering", ["", "order by t0.name asc, t0.id asc "])
+def test_a_page_sql_orders_by_its_queries_continuation_order(
+    damaged_case: CaseLoader, dialect: str, ordering: str
+) -> None:
+    case = _order_page(damaged_case(_ORDERS_CASE), size=1, offset=0, delivered=(1,), has_next=False)
+    root = case.then["statements"][0]
+    root["sql"][dialect] = root["sql"][dialect].replace("order by t0.id asc ", ordering)
+
+    with pytest.raises(CaseFailure, match="order by"):
+        assert_case_read(case, ScriptedReads(dialect, results=[_orders(1), _orders(1)]))
+
+
 def test_a_page_returning_more_roots_than_it_asked_for_is_refused(
     damaged_case: CaseLoader,
 ) -> None:
@@ -435,6 +473,16 @@ def test_a_reversed_slice_an_unordered_comparison_would_accept_is_refused(
         assert_case_read(case, reads)
 
 
+def test_a_page_graph_must_state_the_delivered_root_order(damaged_case: CaseLoader) -> None:
+    case = _order_page(
+        damaged_case(_ORDERS_CASE), size=2, offset=1, delivered=(3, 2), has_next=True
+    )
+    reads = ScriptedReads(results=[_orders(2, 3, 42), _orders(1, 2, 3, 42)])
+
+    with pytest.raises(CaseFailure, match="delivered graph != then.graph"):
+        assert_case_read(case, reads)
+
+
 def test_a_reference_disagreeing_on_the_next_root_is_refused(damaged_case: CaseLoader) -> None:
     case = _order_page(
         damaged_case(_ORDERS_CASE), size=2, offset=2, delivered=(3, 42), has_next=False
@@ -451,11 +499,14 @@ def test_a_reference_disagreeing_on_the_next_root_is_refused(damaged_case: CaseL
         _ORDER_REFERENCE.removesuffix(" order by id"),
         f"{_ORDER_REFERENCE} limit 4",
         f"{_ORDER_REFERENCE} limit 4 offset 1",
+        f"select * from ({_ORDER_REFERENCE} limit 4) picked order by id",
+        f"with picked as ({_ORDER_REFERENCE} limit 4) select * from picked order by id",
     ],
-    ids=["unordered", "bounded", "skipping"],
+    ids=["unordered", "bounded", "skipping", "bounded-source", "bounded-cte"],
 )
+@pytest.mark.parametrize("dialect", ["postgres", "mariadb"])
 def test_a_paged_reference_orders_its_whole_result_itself(
-    damaged_case: CaseLoader, reference: str
+    damaged_case: CaseLoader, reference: str, dialect: str
 ) -> None:
     case = _order_page(
         damaged_case(_ORDERS_CASE), size=2, offset=1, delivered=(2, 3), has_next=True
@@ -463,7 +514,9 @@ def test_a_paged_reference_orders_its_whole_result_itself(
     case.raw["then"]["referenceSql"] = reference
 
     with pytest.raises(CaseFailure, match="its own `order by`"):
-        assert_case_read(case, ScriptedReads(results=[_orders(2, 3, 42), _orders(1, 2, 3, 42)]))
+        assert_case_read(
+            case, ScriptedReads(dialect, results=[_orders(2, 3, 42), _orders(1, 2, 3, 42)])
+        )
 
 
 # --- a page's Include levels and milestone roots ------------------------------
@@ -486,6 +539,7 @@ def _deep_fetch_page(case: Case, *, item_keys: list[int]) -> Case:
             {"sql": {"postgres": statuses["sql"]["postgres"]}, "binds": [[21]]},
         ],
         "graph": {"Order": [graph]},
+        "referenceSql": f"{case.then['referenceSql']} order by id",
         "page": {"hasNext": True},
         "databaseCalls": 3,
     }
@@ -501,11 +555,19 @@ def test_a_paged_deep_fetch_costs_one_statement_per_level_for_its_kept_roots(
     damaged_case: CaseLoader,
 ) -> None:
     case = _deep_fetch_page(damaged_case(_DEEP_FETCH), item_keys=[2])
-    reads = ScriptedReads(results=_deep_fetch_script())
+    reads = ScriptedReads(results=[*_deep_fetch_script(), _orders(1, 2, 42)])
 
     assert_case_read(case, reads)
 
-    assert len(reads.calls) == 3
+    assert len(reads.calls) == 4
+
+
+def test_a_paged_deep_fetch_requires_an_independent_reference(damaged_case: CaseLoader) -> None:
+    case = _deep_fetch_page(damaged_case(_DEEP_FETCH), item_keys=[2])
+    del case.raw["then"]["referenceSql"]
+
+    with pytest.raises(CaseFailure, match="requires referenceSql"):
+        assert_case_read(case, ScriptedReads(results=_deep_fetch_script()))
 
 
 def test_a_paged_deep_fetch_gathering_its_lookahead_roots_children_is_refused(
@@ -526,8 +588,7 @@ def test_a_paged_deep_fetch_listing_an_unused_level_is_refused(damaged_case: Cas
         assert_case_read(case, ScriptedReads(results=_deep_fetch_script()))
 
 
-def test_a_milestone_page_counts_each_milestone_as_a_root(damaged_case: CaseLoader) -> None:
-    case = damaged_case(_HISTORY)
+def _history_page(case: Case) -> Case:
     root = (
         "select t0.id, t0.invoice_id, t0.amount, t0.in_z, t0.out_z from px.invoice_line t0 "
         "where t0.invoice_id = ? order by t0.id asc, t0.in_z asc limit ? offset ?"
@@ -551,7 +612,39 @@ def test_a_milestone_page_counts_each_milestone_as_a_root(damaged_case: CaseLoad
         "page": {"hasNext": False},
         "databaseCalls": 1,
     }
+    return case
+
+
+def test_a_milestone_page_counts_each_milestone_as_a_root(damaged_case: CaseLoader) -> None:
+    case = _history_page(damaged_case(_HISTORY))
     reads = ScriptedReads(results=[[_LINES[1], _LINES[2]], [dict(line) for line in _LINES]])
+
+    assert_case_read(case, reads)
+
+
+def test_a_milestone_page_graphs_follow_milestone_rank(damaged_case: CaseLoader) -> None:
+    case = _history_page(damaged_case(_HISTORY))
+    case.raw["then"]["graphs"].reverse()
+    reads = ScriptedReads(results=[[_LINES[1], _LINES[2]], [dict(line) for line in _LINES]])
+
+    with pytest.raises(CaseFailure, match="milestone rank order"):
+        assert_case_read(case, reads)
+
+
+def test_a_milestone_page_requires_an_independent_reference(damaged_case: CaseLoader) -> None:
+    case = _history_page(damaged_case(_HISTORY))
+    del case.raw["then"]["referenceSql"]
+
+    with pytest.raises(CaseFailure, match="requires referenceSql"):
+        assert_case_read(case, ScriptedReads())
+
+
+def test_a_milestone_page_past_the_end_publishes_no_graphs(damaged_case: CaseLoader) -> None:
+    case = _history_page(damaged_case(_HISTORY))
+    case.raw["when"]["page"]["offset"] = 3
+    case.raw["then"]["statements"][0]["binds"][-1] = 3
+    case.raw["then"]["graphs"] = []
+    reads = ScriptedReads(results=[[], [dict(line) for line in _LINES]])
 
     assert_case_read(case, reads)
 
@@ -598,6 +691,26 @@ def test_a_locking_page_step_joins_its_window_back_to_the_rows_it_locks(
 
 
 @pytest.mark.parametrize("dialect", ["postgres", "mariadb"])
+@pytest.mark.parametrize(
+    ("candidate", "identity", "diagnostic"),
+    [
+        ("t0.id, t0.owner parallax_seek_0", "p.id = t0.id", "captures no coordinate"),
+        ("t0.owner", "p.owner = t0.owner", "complete physical key"),
+    ],
+)
+def test_a_locking_page_step_grades_the_candidates_identity(
+    damaged_case: CaseLoader, dialect: str, candidate: str, identity: str, diagnostic: str
+) -> None:
+    sql = _JOIN_BACK_STEP[dialect].replace("select t0.id from", f"select {candidate} from")
+    sql = sql.replace("p.id = t0.id", identity)
+    case = _locking_page_step(damaged_case(_LOCKING_STEP), {dialect: sql})
+    reads = ScriptedReads(dialect, results=[_accounts(2, 3), _accounts(1, 2, 3)])
+
+    with pytest.raises(CaseFailure, match=diagnostic):
+        ScenarioRowObservations(case).assert_step(0, reads)
+
+
+@pytest.mark.parametrize("dialect", ["postgres", "mariadb"])
 def test_a_locking_page_step_skipping_on_its_locking_select_is_refused(
     damaged_case: CaseLoader, dialect: str
 ) -> None:
@@ -627,4 +740,15 @@ def test_a_page_step_publishing_its_roots_out_of_order_is_refused(
     reads = ScriptedReads(results=[_accounts(1, 2, 3)])
 
     with pytest.raises(CaseFailure, match="expectRows"):
+        ScenarioRowObservations(case).assert_step(0, reads)
+
+
+def test_a_page_step_requires_an_authored_row_observation(damaged_case: CaseLoader) -> None:
+    case = _locking_page_step(damaged_case(_LOCKING_STEP), _JOIN_BACK_STEP)
+    step = case.when["scenario"][0]
+    del step["expectRows"]
+    del step["referenceSql"]
+    reads = ScriptedReads(results=[_accounts(1, 2)])
+
+    with pytest.raises(CaseFailure, match="requires expectRows"):
         ScenarioRowObservations(case).assert_step(0, reads)
