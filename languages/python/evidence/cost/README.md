@@ -9,111 +9,116 @@ owns what belongs in Git and how future runs are stored.
 
 | Capture | Role | Producing commit | Captured |
 |---|---|---|---|
-| [current](current/portfolio.json) | Current verification input and memory-gate basis | `0253277ec9cebb8a582b06959134324a8ed126ce` | 2026-11-16 |
+| [current](current/portfolio.json) | Current verification input and memory-gate basis | `4f625ae6ed19d423e446ce43b3ae80ab852cfa4f` | 2026-12-01 |
 | [structural-metadata-before](structural-metadata-before/portfolio.json) | Fixed recovery reference | `b7abe2d055fd3e0974829616f2de99b94ad5af97` | 2026-09-16 |
 | [structural-metadata-after](structural-metadata-after/portfolio.json) | Fixed regression comparison base | `1636e9f0ce072dce25ddd1ebeabd0b1368b65031` | 2026-09-17 |
 
 The current portfolio is one clean collection with no replacement adjustment:
 five exact member matrices and 3,263 readings, with no collector failures,
-member errors, or incomplete cells. It supersedes the November 14 capture
-because retiring database-computed and registry key allocation changed the
-measured flush and the write-lowering workload's executable source, which a
-digest restatement cannot cover. [Conditions](current/conditions.json) record
-runtime identities and source hashes. Snapshot delivery is authoritative under
-its embedded Budget Contract; the other members have their own protocols and
-are non-authoritative.
+member errors, or incomplete cells. It supersedes the November 16 capture
+because renaming the stream keyword `batch_size` to `page_size` changed the
+executable source of the Snapshot delivery live-read workload, which a digest
+restatement cannot cover. [Conditions](current/conditions.json) record runtime
+identities and source hashes. Snapshot delivery is authoritative under its
+embedded Budget Contract; the other members have their own protocols and are
+non-authoritative.
 
-The collection ran from 13:05:47 to 13:47:22 EST on November 16 (41m35s), from
+The collection ran from 10:41:33 to 11:24:47 EST on December 1 (43m14s), from
 a clean checkout. The host was a Mac17,4 (Apple M5, 10 cores, 32 GiB), macOS
 27.2.1, with CPython 3.14.10 and 3.15.2 and PostgreSQL 18.6 for Snapshot
-delivery; lifecycle overhead ran on 3.15.2 alone. The dependency lock is the
-outgoing capture's. The one-minute load average sampled during collection had
-a median of 4.1 (range 1.6–6.7). Child checkpoints and complete-member
-envelopes were saved atomically during collection;
-[durations](current/durations.json) retain collection telemetry. Verification
-reports `firstResult.page1` timing advisories for `duplicate-include` and
-`versioned-document`, the four `repeated-fanout` publication timing
-advisories, and eight streamed-memory scaling advisories.
+delivery; lifecycle overhead ran on 3.15.2 alone. The dependency lock differs
+from the outgoing capture's; among runtime dependencies it moves psycopg to
+3.3.9, Pydantic to 2.14.4, and sqlglot to 30.33.0. Load average was not sampled
+during this collection. Child checkpoints and complete-member envelopes were
+saved atomically during collection; [durations](current/durations.json) retain
+collection telemetry. Verification reports three `repeated-fanout` publication
+timing advisories, seven streamed-memory scaling advisories, no first-result
+timing advisory; against the outgoing gates it also reported the three
+memory-gate advisories described below.
 
-The write-lowering workload digest and control source, the Snapshot delivery
-and lifecycle-overhead instrument sources, and the operating-system version
-changed, so `--compare --require-compatible` refuses the pair; the movement
-below comes from a plain `--compare`. The instrument changes add the key
-reservation methods of the provider interface to their sole-connection
-providers and change no measured window. Every count reading in every member,
-including write-lowering statements and invocations, is unchanged. The
-unchanged 1.10-headroom derivation keeps all 410 memory-gate addresses: 37
-ceilings rise, 93 fall, and 280 are unchanged. No fresh reading exceeds its
-outgoing ceiling.
+Snapshot delivery's workload digest, its live-read and materialization control
+sources, and its reading instrument changed, as did the write-lowering control
+source and both members' dependency lock, so `--compare --require-compatible`
+refuses the pair; the movement below comes from a plain `--compare`. Every count
+reading in every member is unchanged. The unchanged 1.10-headroom derivation
+keeps all 410 memory-gate addresses: 144 ceilings rise, 159 fall, and 107 are
+unchanged. Three fresh readings exceeded their outgoing ceilings: CPython 3.14
+transient bytes of `txtime.target-replace.columns.typed`,
+`txtime.target-replace.columns.wire`, and `txtime.target-patch.columns.wire`,
+16,821–16,853 B/row against 16,752–16,788. This capture's rederivation raises
+those ceilings by 10.4–10.5%, to 18,504–18,539.
 
-Write-lowering byte movements were attributed by reading representative
-cells (`txtime.changed.columns.typed`, `geometry.many-0.columns.typed`, and
-`bitemporal.interior.document.wire`) on CPython 3.15 at every commit between the
-pre-change base `426444b65feaa34ce011e5f5fcca9a934b70a7c6` and the producing
-commit; bytes are deterministic at a commit, and the base reproduced the
-outgoing values. Transaction-time changed, Bitemporal interior, target, and
-ancestor keyed writes use 498–770 B/row (2.6–7.9%) fewer transient bytes on
-both runtimes; the representatives fall at
-`c3cde3c10fa6eea736c97e73594d8ad6dcf64cfb`, which retired MAX and registry
-allocation together with the allocated-key plumbing of write planning, lowering,
-and execution, and these ceilings fall by up to 7.9%. Thirty-five Typed keyed-write transient readings grow by 88 B/row
-(+0.2–1.6%); the representative grows at
-`f7427298c901dcac6bc7d4340ee80daf70fe1921`, which added native allocation to
-the insert path. `batch.insert.2` grows 44 B/row (+0.9%), `batch.insert.8`
-11 B/row, and the family Wire insert response 56 B/row (+0.9%), all within
-noise. The largest derived rise is `bitemporal.interior.document.wire` retained bytes, 1,056 to
-1,092 B/row (+3.4%): CPython 3.14 reads 992 B/row, as the November 13 capture
-did, where the November 14 capture read 942. Diagnostic readings at the
-pre-change base and at the outgoing producing commit both read 992 on the same
-host, so this ceiling returns to its November 13 value without a code effect.
-Snapshot delivery ceilings move by at most 0.08%.
+Target-write byte movements were attributed by reading
+`txtime.target-replace.columns.typed` on both runtimes, with
+`txtime.target-replace.document.typed` and
+`bitemporal.target-replace.columns.typed` as cross-checks at the larger steps,
+through write-lowering diagnostics at bisected commits between the outgoing
+retention commit `1ad97f652b4db7a820c7e136df1b3703e1d0e4ef` and the producing
+commit; bytes are deterministic at a commit, and the retention commit
+reproduced the outgoing values. Most of the growth arrives at
+`99fd41a06a0df8dd57c9c882d87d54e2f6871f30`, which put read and bind policy
+behind the acquisition span interface: the representative's transient bytes
+grow 1,512 B/row on both runtimes, 15,213 to 16,725 on 3.14 and 15,131 to
+16,643 on 3.15, and the cross-checks grow by 1,512 and 1,568 B/row. Smaller
+steps move both runtimes alike: −16 B/row on 3.14 and −64 on 3.15 at
+`48805e305bc6d9443d2e86741d29cf2e374ed013`, which formed acquisition spans in
+one module; +80 at `b6e978a04fb8c24e38fe85c34c49b7ac583b0bd1`, which deleted
+the test-only seams in read delivery; +40 at
+`0cc761ed3549bb4106e8a566001860613f728f5c`, which carried write authority
+through temporal intents; +224 at `f9ab661e253f836057ad9c747e0cdc916aadda41`,
+which gave a target write's authority its revision condition; and −248 at
+`b4ce5c85a2d505448673ef4d966ace662837f1ab`, which reused a target condition's
+stated key. Two 8 B/row steps between them cancel. The representative's net
+movement is 15,229 to 16,821 B/row (+10.5%) on 3.14 and 15,195 to 16,739
+(+10.2%) on 3.15. Its retained bytes grow 80 B/row (+7.5%): 24 at
+`a8b278b6429410687cc1e07316335748942c3ee5`, which licensed every write through
+one authority, and 56 at `f9ab661e2`. The other target writes move with it:
+Transaction-time Document targets by 8.8–9.1% transient bytes, and Bitemporal
+targets by 7.6–8.2% transient and 6.9–7.1% retained bytes.
 
-Provider-free, control, read-plan, and write-lowering timings are mostly within
-noise or faster. Live Snapshot delivery is slower on both runtimes: 69 of 70
-live and first-result `maxMs` readings, by 0.4–121% (median 58%), with
-page-32 streams and first results moving most. The live instrument reads
-through a `PostgresAdapter` runtime, whose startup at the producing commit also
-opens the reservation pool: two idle threads beside the writer pool's four, and
-no server connection, because reads reserve no keys. Twelve alternating
-diagnostic rounds on CPython 3.15, on the same host, measured the pre-change
-base, which has no reservation pool, the producing commit, and the producing
-commit with its reservation pool closed after startup. The base reproduces this
-capture's slower readings, for example `conventional-fanout` page32 at a median
-of 14.5 ms against 15.1 here and 8.1 outgoing, and all three read
-outgoing-like values only in occasional runs, as the outgoing producing commit
-also does. Same-round pairs show no effect of the pool or its threads: the
-producing commit is slower than the base in 94 of 180 live and first-result
-pairs (median ratio 1.004) and slower than the closed-pool variant in 93 (1.003).
-Per-workload medians against the base still differ within the noise allowance,
-by +3.7% on `conventional-fanout` and −2.8% on `versioned-document`. The
-movement against the outgoing capture is therefore a host-state difference, not
-a code effect, and it is advisory: timing is never gated. Ungated live-window
-streamed heap moved as well, for example
-`document-heavy` page-1 peaks +8.5–13.3% and `bitemporal-current` page-1 peaks
-+11.5% on 3.14 and −20.1% on 3.15. Repeated diagnostic runs of unchanged code
-vary these readings by similar amounts (`versioned-document` page-1 peak
-28.6–32.1 KiB), and the pre-change base reads the larger `document-heavy`
-values.
+Transaction-time unchanged Wire writes use 41% fewer transient bytes, 2,937 to
+1,712 B/row on 3.14 and 2,905 to 1,712 on 3.15, and their ceilings fall 41.7%;
+most of that fall, to 1,792 and 1,768, arrives at
+`1c57340549791794f63c0b70014ddf5753d60807`, which routed every write through
+its family's preparation entry, and the rest by
+`4b420ae3321f509bfc8d5daae5d97380ad6ee327`. The following movements were not
+attributed to commits. Changed, Bitemporal interior, and ancestor keyed writes
+retain 40 B/row more (+3.4–5.9%) on both runtimes. Cross-object Bitemporal
+deferred and requesting plans retain 13.0–13.2% less, and Transaction-time
+cross-object plans about 4% more. Typed geometry, scalar, and batch transient
+readings move by at most 1.6%.
+
+Snapshot delivery ceilings fall in 123 places, by up to 3.3%, led by
+`read-many-0` peaks and control plan readings, and rise in six by at most
+0.04%. Live and first-result Snapshot timings are faster on both runtimes: all
+50 live `maxMs` readings by 12–55% (median 40%) and all 20 first-result `maxMs`
+readings by 37–62% (median 51%), with page-32 streams moving most; for example,
+`conventional-fanout` page32 reads 6.9 ms against 15.1 outgoing. Ungated
+live-window streamed heap is mostly smaller: the heap a drained page-128 stream
+retains with its last root falls 34–59% on `conventional-fanout`,
+`duplicate-include`, `document-heavy`, and `versioned-document` and 11–39% on
+`bitemporal-current`, and page peaks move from −12.8% to +1.3%. This capture
+does not separate those timing and heap movements from host state. The other Snapshot delivery timings are within
+noise in 112 of 160 cells, 27 faster and 21 slower, and write-lowering timings
+in 160 of 220, 47 slower and 13 faster. Ungated instance-state compact
+projection transient and peak bytes grow 582–798 B (+15–30%) on every scenario
+under a changed reading instrument.
 
 The raw collection and checkpoints are outside Git in
-`~/.local/share/parallax/evidence/cor-177/final-canonical-cost-0253277ec.tar.gz`,
+`~/.local/share/parallax/evidence/canonical-cost-4f625ae6e/final-canonical-cost-4f625ae6e.tar.gz`,
 1,963 files, archive SHA-256
-`f45c870f3eb2bfe61c7d74ccd8f786fe387c3999ae5e27bcb408aa8878402508`. The
-collector and verification logs, load samples, outgoing capture and gates,
-comparisons, gate-derivation script, and the attribution diagnostics are beside
-it in `final-canonical-cost-0253277ec-review/`, verified by `SHA256SUMS`
-(manifest SHA-256
-`7898b8d7e69492a758405b4f7cd5e437d274ee2b2c7be16dd053a8fa046d9c4e`). The
-reservation-pool diagnostic, with its runs, thread and session probes, scripts,
-and the throwaway patch that closes the pool, is in
-`live-delivery-reservation-pool-0253277ec/` (manifest SHA-256
-`efdec3ced19fadb3d7be951df8ccd8ad5853bcf63e73b739cf18198db7274a29`).
+`8ea23e3a68a494cbbc31e7d789a4321c9c8d33fd477048e1059f5b4a68bd4d29`. The
+collector and verification logs, outgoing capture and gates, comparisons,
+gate-derivation scripts, the bisection diagnostics, and the scheduled
+write-lowering captures of main read beside them are in
+`final-canonical-cost-4f625ae6e-review/`, verified by `SHA256SUMS` (manifest
+SHA-256 `3e587ba604260a4080e1236c7be11245940d9d0b8d52fb91003ff933cf07df0b`).
 The current portfolio SHA-256 is
-`e3eac920edf33f03227a559fdc613e70a97adb8d280b62243cae4e695b1c8863`,
+`8c3799e05c34b1ea715c8b4d9128aefde19831b498ad4bfd88fcb23a9f6a6b95`,
 conditions SHA-256 is
-`0c21d80999d9f7f909d51cee4c46aac355c9aa020a820dfb4fd861752814e89d`,
+`60cfc9f8eb2f3f75bb6150a81306d4ff3d5197529443c59df6a82d4448d739d4`,
 and durations SHA-256 is
-`fc966dd82cce1ea5d687d024dd4a87dd7bdf6cfa561849242b85dcf18c0d16d8`.
+`1524e036248b8d63a0ffa803ede555767577bb34354617ecaf533a5b9bd48316`.
 
 The following comparison and page-sharing sections describe the November 7
 capture. Their historical observations remain tied to its retained archive.
@@ -256,6 +261,31 @@ The index identifies accepted `paired/final-02/writes.json`,
 individual hashes and script commits. The bounded source diagnostic is in
 `diagnosis/`, with raw `timing-01/result.json` SHA-256
 `50c0e31b00691e51af03dd9746df58c9f3ad01a76e1954091ca1f3afed27fd64`.
+
+The superseded November 16 capture was one clean collection at
+`0253277ec9cebb8a582b06959134324a8ed126ce`, taken because retiring
+database-computed and registry key allocation changed the measured flush and
+the write-lowering workload's executable source. Its 410 derived ceilings rose
+in 37 places and fell in 93 against its predecessor, and no reading exceeded its
+previous ceiling. Transaction-time changed, Bitemporal interior, target, and
+ancestor keyed writes used 498–770 B/row fewer transient bytes at
+`c3cde3c10fa6eea736c97e73594d8ad6dcf64cfb`, which retired MAX and registry
+allocation, and Typed keyed writes grew 88 B/row at
+`f7427298c901dcac6bc7d4340ee80daf70fe1921`, which added native allocation to
+the insert path. Its live Snapshot delivery timings were slower than its
+predecessor's; alternating diagnostic rounds against the pre-change base and a
+variant with the reservation pool closed showed no effect of the pool, so that
+movement was read as host state. Its raw collection and checkpoints are outside
+Git in
+`~/.local/share/parallax/evidence/cor-177/final-canonical-cost-0253277ec.tar.gz`,
+archive SHA-256
+`f45c870f3eb2bfe61c7d74ccd8f786fe387c3999ae5e27bcb408aa8878402508`; its
+review files are in `final-canonical-cost-0253277ec-review/`, whose
+`SHA256SUMS` digest is
+`7898b8d7e69492a758405b4f7cd5e437d274ee2b2c7be16dd053a8fa046d9c4e`, and the
+reservation-pool diagnostic is in `live-delivery-reservation-pool-0253277ec/`,
+whose `SHA256SUMS` digest is
+`efdec3ced19fadb3d7be951df8ccd8ad5853bcf63e73b739cf18198db7274a29`.
 
 The superseded November 14 capture was one clean collection at
 `55aaae5de00d9b6d4d794392ce9af2b2970f4aa3`, taken because the one-object
