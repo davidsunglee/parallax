@@ -8,8 +8,9 @@ stream delivers them. It returns a `SnapshotPage`, which has `results()`, `check
 `wire()`, `pin`, `edition`, and `has_next`, whether another root follows the page, but no
 `result()` or `result_or_none()`. A declared `limit` caps the whole result, so a page at
 or past it is empty and issues no statement. Inside a transaction a page is an ordinary
-read. In a writable attempt it flushes pending writes first, and roots from single-instant
-pages license a later write in that attempt. A locking page takes shared locks on the
+read. In a writable attempt it flushes pending writes first. Page roots follow the
+[same write eligibility rules as other read results](guide/03-reading.md#where-a-read-runs).
+A locking page takes shared locks on the
 delivered roots and any lookahead root. A bad `size` or `offset` raises `ValueError`
 before anything runs.
 
