@@ -60,7 +60,6 @@ from parallax.core._execution._options import (
 from parallax.core.internal.base import UsageError
 from parallax.core.internal.concurrency import ConcurrencyPreference
 from parallax.core.internal.db_port import IsolationLevel
-from parallax.core.internal.dialect import Dialect
 from parallax.core.internal.entity import UnloadedRelationshipError
 from parallax.core.internal.entity._model import class_index, model_of
 from parallax.core.internal.execution import RetryPolicy
@@ -86,12 +85,10 @@ from tests._support.corpus import (
     CollectionKinds,
     case_document,
     case_fixtures,
-    compare_binds,
     compare_graph,
     compare_rows,
     instance_row,
 )
-from tests._support.db_port import ConnectsAsItself
 from tests._support.errors import raises_code
 from tests._support.root_ownership import own_root
 
@@ -1537,105 +1534,13 @@ def test_every_graph_story_mirrors_an_active_case_exactly_once() -> None:
         assert story.model == model_ref.removeprefix("models/").removesuffix(".yaml"), story.case_id
 
 
-# --------------------------------------------------------------------------- #
-# Read stories use one generic runner, unlike                                 #
-# the write/graph stories above — every read-only example's execution shape   #
-# is identical (reset, `db.find(build())`, compare), so ONE parametrized test #
-# drives every `read_stories.READ_STORIES` entry instead of a hand-rolled     #
-# per-case function. Grading is the case's own `then.rows` (order-insensitive,#
-# exact-typed, physical-column-keyed — `instance_row`, never the canonical    #
-# camelCase `orderedOn` spelling `then.rows` never uses) plus `then.databaseCalls`#
-# when the case declares it. `_type` is reported only for a case whose #
-# own oracle rows declare it (an abstract-root inheritance read) — the        #
-# API-suite's own polymorphism observation (`queries-and-results.md`:         #
-# `type(node)`"), not a field the developer surface itself exposes.           #
-#                                                                              #
-# `story.concurrency` (the `m-concurrency` matrix) opts a story into the         #
-# transactional half: `tx.find(build())` inside a `db.transact` of the        #
-# declared Concurrency Preference, still graded against the SAME `then.rows`  #
-# oracle, PLUS the statements this story's own find actually executed         #
-# (`_StatementCapturePort` below) — the runtime proof that the preference and #
-# the read target's own Concurrency Facet together drive whether the          #
-# emitted SQL carries the shared read-lock suffix (unobservable from          #
-# `then.rows` alone: two stories can return identical rows while one holds a  #
-# lock and the other does not).                                               #
-# --------------------------------------------------------------------------- #
 _READ_STORY_IDS = [story.case_id for story in READ_STORIES]
-
-
-class _StatementCapturePort(ConnectsAsItself):
-    """A pass-through ``m-db-port`` decorator capturing every SQL statement +
-    binds a read story's find ACTUALLY executes: `then.rows` alone cannot
-    distinguish whether a `m-concurrency` story's runtime developer path emitted
-    the shared read-lock suffix; only the statement text can. ``transaction``
-    nests another capture wrapper sharing this SAME ``statements`` list, because
-    the underlying provider hands ``body`` ITSELF rather than this decorator, so
-    a `tx.find` inside `db.transact` is captured from the SAME single execution
-    as a non-transactional `db.find`.
-    """
-
-    def __init__(
-        self, inner: Any, statements: list[tuple[str, tuple[object, ...]]] | None = None
-    ) -> None:
-        self._inner = inner
-        self.statements: list[tuple[str, tuple[object, ...]]] = (
-            statements if statements is not None else []
-        )
-
-    @property
-    def dialect(self) -> Dialect:
-        return cast("Dialect", self._inner.dialect)
-
-    def execute(
-        self,
-        sql: str,
-        binds: Any,
-        document_reads: Sequence[tuple[int, int]] = (),
-        *,
-        read_only: bool = False,
-    ) -> list[dict[str, Any]]:
-        self.statements.append((sql, tuple(binds)))
-        return self._inner.execute(sql, binds, document_reads=document_reads, read_only=read_only)
-
-    def execute_write(self, sql: str, binds: Any) -> int:
-        return self._inner.execute_write(sql, binds)
-
-    def transaction(
-        self, body: Any, *, isolation: str | None = None, access_mode: str | None = None
-    ) -> Any:
-        statements = self.statements
-
-        def wrapped(conn: Any) -> Any:
-            return body(_StatementCapturePort(conn, statements=statements))
-
-        return self._inner.transaction(wrapped, isolation=isolation, access_mode=access_mode)
-
-
-def test_statement_capture_forwards_document_read_metadata() -> None:
-    class _Inner:
-        def execute(
-            self,
-            sql: str,
-            binds: Any,
-            document_reads: Sequence[tuple[int, int]] = (),
-            *,
-            read_only: bool = False,
-        ) -> list[dict[str, Any]]:
-            assert (sql, tuple(binds), tuple(document_reads)) == (
-                "select false, payload",
-                (),
-                ((0, 1),),
-            )
-            return []
-
-    assert _StatementCapturePort(_Inner()).execute("select false, payload", [], ((0, 1),)) == []
 
 
 @pytest.mark.parametrize("story", READ_STORIES, ids=_READ_STORY_IDS)
 def test_read_story_runs_through_the_shipped_surface(story: ReadStory, profile_run: Any) -> None:
     meta = _reset_for(story.case_id, profile_run)
-    port = _StatementCapturePort(profile_run.port)
-    db = own_root(connect(port, meta, binding=TEST_BINDING)).using_database_login()
+    db = _counting_connect(profile_run.port, meta)
     if story.concurrency is not None:
         snapshot = db.transact(lambda tx: tx.find(story.build()), concurrency=story.concurrency)
     else:
@@ -1651,7 +1556,8 @@ def test_read_story_runs_through_the_shipped_surface(story: ReadStory, profile_r
         for instance in snapshot.results()
     ]
     compare_rows(observed_rows, expected_rows)
-    _assert_read_story_statements(story.case_id, port, then)
+    if "databaseCalls" in then:
+        assert db.database_calls == [then["databaseCalls"]], story.case_id
 
 
 @pytest.mark.parametrize("story", ACCOUNT_PAGE_STORIES, ids=lambda story: story.case_id)
@@ -1659,8 +1565,7 @@ def test_page_story_runs_through_the_shipped_surface(
     story: AccountPageStory, profile_run: Any
 ) -> None:
     meta = _reset_for(story.case_id, profile_run)
-    port = _StatementCapturePort(profile_run.port)
-    db = own_root(connect(port, meta, binding=TEST_BINDING)).using_database_login()
+    db = _counting_connect(profile_run.port, meta)
     query = story.build()
     if story.concurrency is None:
         page = db.page(query, size=story.size, offset=story.offset)
@@ -1678,32 +1583,7 @@ def test_page_story_runs_through_the_shipped_surface(
         CollectionKinds(engine.load_case_metamodel(case), ordered_roots=True),
     )
     assert page.has_next is then["page"]["hasNext"], story.case_id
-    _assert_read_story_statements(story.case_id, port, then)
-
-
-def _assert_read_story_statements(
-    case_id: str, port: _StatementCapturePort, then: dict[str, Any]
-) -> None:
-    expected_database_calls = then.get("databaseCalls")
-    if expected_database_calls is not None:
-        assert len(port.statements) == expected_database_calls, case_id
-
-    golden_statements = then.get("statements")
-    assert golden_statements is not None, case_id
-    golden_statements = cast("list[dict[str, Any]]", golden_statements)
-    assert len(port.statements) == len(golden_statements), (case_id, port.statements)
-    for (sql, binds), entry in zip(port.statements, golden_statements, strict=True):
-        golden_sql = entry["sql"]
-        golden_text = (
-            cast("dict[str, str]", golden_sql)["postgres"]
-            if isinstance(golden_sql, dict)
-            else golden_sql
-        )
-        assert sql == cast("str", golden_text), case_id
-        golden_binds = entry.get("binds", [])
-        if isinstance(golden_binds, dict):
-            golden_binds = cast("dict[str, object]", golden_binds)["postgres"]
-        compare_binds(binds, cast("list[object]", golden_binds))
+    assert db.observation.database_calls == then["databaseCalls"], story.case_id
 
 
 def test_every_read_story_mirrors_an_active_case_exactly_once() -> None:

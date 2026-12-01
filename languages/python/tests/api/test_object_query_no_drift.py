@@ -308,12 +308,17 @@ def test_the_idiomatic_query_builds_the_corpus_object_query(case_id: str) -> Non
 
 
 @pytest.mark.parametrize("story", ACCOUNT_PAGE_STORIES, ids=lambda story: story.case_id)
-def test_the_idiomatic_page_uses_the_corpus_window_and_concurrency(
+def test_the_idiomatic_page_uses_the_corpus_window_and_transaction_request(
     story: AccountPageStory,
 ) -> None:
     when = case_document(corpus_case(story.case_id))["when"]
     assert when["page"] == {"size": story.size, "offset": story.offset}
-    assert when.get("uow", {}).get("concurrency") == story.concurrency
+    uow = when.get("uow")
+    if story.concurrency is None:
+        assert uow is None
+    else:
+        request = {"concurrency": story.concurrency}
+        assert uow in (request, {**request, "accessMode": "read-write"})
 
 
 @pytest.mark.parametrize("case_id", sorted(BUILDERS.keys() - _UNFINISHED))
