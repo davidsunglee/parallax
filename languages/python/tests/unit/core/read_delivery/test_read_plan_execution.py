@@ -9,7 +9,7 @@ import pytest
 from parallax.conformance.story_models import ORDERS_MODEL
 from parallax.core._execution._read_query import resolve_read_query
 from parallax.core.execution_lifecycle._activity import INERT
-from parallax.core.internal import read_planning
+from parallax.core.internal import continuation, read_planning
 from parallax.core.internal.base import INFINITY, INT64, InternalError, StructuredDocument
 from parallax.core.internal.db_port import ArrayBind, Bind, DocumentReadOrdinals, Row
 from parallax.core.internal.dialect import POSTGRES
@@ -30,7 +30,7 @@ from parallax.core.internal.read_delivery._page_reader import (
     PageResult,
     read_page,
 )
-from parallax.core.internal.read_delivery._paging import PagingParameters
+from parallax.core.internal.read_delivery._paging import PageRequest
 from parallax.core.internal.read_delivery._read_plan import EmptyRead, ReadPlan, ReadPlanCache
 from parallax.core.internal.read_delivery._row_converter import ReadRowConverter
 from parallax.core.internal.sql_gen._compile import CompiledRead
@@ -83,20 +83,18 @@ def _query(
     )
 
 
-def _plan(
-    cache: ReadPlanCache,
-    query: ResolvedObjectQuery,
-    *,
-    paging: PagingParameters | None = None,
-) -> ReadPlan:
+def _plan(cache: ReadPlanCache, query: ResolvedObjectQuery) -> ReadPlan:
     return cache.plan(
         edition="edition-a",
         model=_TEMPORAL,
         dialect=ScriptedAdapter().dialect,
         query=query,
         preference="optimistic",
-        paging=paging,
     )
+
+
+def _first_page(cache: ReadPlanCache, query: ResolvedObjectQuery, request: PageRequest) -> ReadPlan:
+    return _plan(cache, continuation.plan(query, _TEMPORAL.meta).stream_page(limit=request.size))
 
 
 def _root(plan: ReadPlan) -> tuple[CompiledRead, ReadRowConverter]:
@@ -189,7 +187,7 @@ def test_an_unpaged_read_does_not_extract_per_row_coordinates(
         context: PageReadContext[str] = PageReadContext(port, INERT)
         result = read_page(plan, context)
 
-    assert result.continuation is None
+    assert result.outcome is None
     assert result.page.root_count == 3
     recorded = page_rows(result.page)
     assert [entity_state(recorded, root).member_row[0] for root in recorded.roots] == [1, 2, 3]
@@ -207,7 +205,7 @@ def test_a_paging_root_without_an_evaluated_coordinate_is_refused() -> None:
             match="returned a root carrying no evaluated coordinate",
         ),
     ):
-        read_page(plan, PageReadContext(port, INERT, collector), PagingParameters(3, True, 0))
+        read_page(plan, PageReadContext(port, INERT, collector), PageRequest(3, True, 0))
 
     assert collector.observed == collector.sealed == []
 
@@ -247,18 +245,14 @@ def test_milestone_policy_supplies_shape_and_suppresses_a_supplied_collector(
         *(axis.start_attribute for axis in ranked_axes(shape)),
     )
     assert tuple(term.member.identity for term in plan.query.order_by) == expected_order
-    streamed = _plan(
-        ReadPlanCache(), _query(selection), paging=PagingParameters.for_page(2, None, 0)
-    )
-    assert streamed.continuation is not None
+    pages = continuation.plan(_query(selection), shared.MODEL)
+    assert pages.milestones is shape
+    streamed = _plan(ReadPlanCache(), pages.stream_page(limit=3))
+    assert (streamed.kind, streamed.milestones) == ("milestone_set", shape)
     assert tuple(term.member.identity for term in streamed.query.order_by) == expected_order
-    assert (
-        tuple(term.member.identity for term in streamed.continuation.first(limit=2).order_by)
-        == expected_order
-    )
     assert plan.pin == result.page.pin == Pin()
     assert collector.observed == collector.sealed == []
-    assert result.origins == {} and result.documents is None and result.continuation is None
+    assert result.origins == {} and result.documents is None and result.outcome is None
 
 
 def test_warm_milestone_plans_reuse_ordering_with_current_ranges_and_independent_pages() -> None:
@@ -543,16 +537,11 @@ def test_page_continuation_collects_only_the_retained_root_prefix(
     keys: tuple[int, ...],
     kept: int,
 ) -> None:
-    paging = PagingParameters(size=3, lookahead=True, emitted=0)
-    plan = ReadPlanCache().plan(
-        edition="edition-a",
-        model=_TEMPORAL,
-        dialect=ScriptedAdapter().dialect,
-        query=_query(
-            {"asOf": shared.day(0).strftime("%Y-%m-%dT%H:%M:%S.%fZ")}, entity_name="ShareDoc"
-        ),
-        preference="optimistic",
-        paging=paging,
+    request = PageRequest(size=3, lookahead=True, preceding=0)
+    plan = _first_page(
+        ReadPlanCache(),
+        _query({"asOf": shared.day(0).strftime("%Y-%m-%dT%H:%M:%S.%fZ")}, entity_name="ShareDoc"),
+        request,
     )
     collector = _Collector("retained")
     rows = [
@@ -562,18 +551,18 @@ def test_page_continuation_collects_only_the_retained_root_prefix(
     for row in rows[kept:]:
         row["payload"] = StructuredDocument({"amount": "invalid", "label": "invalid"})
     with ScriptedAdapter(Read(rows)) as port:
-        result = read_page(plan, PageReadContext(port, INERT, collector), paging)
+        result = read_page(plan, PageReadContext(port, INERT, collector), request)
 
-    continuation = result.continuation
-    assert continuation is not None
-    assert continuation.delivered == kept
-    assert continuation.exhausted is (keys[-1] == keys[-2])
-    assert (continuation.tie is not None) is (keys[-1] == keys[-2])
+    outcome = result.outcome
+    assert outcome is not None
+    assert outcome.delivered == kept
+    assert outcome.exhausted is (keys[-1] == keys[-2])
+    assert (outcome.tie is not None) is (keys[-1] == keys[-2])
     assert len(page_rows(result.page).roots) == kept
     assert [index for index, _, _ in collector.observed] == list(range(kept))
     assert result.origins == {index: "retained" for index in range(kept)}
-    assert continuation.resume_from is not None
-    assert continuation.resume_from.carriers == (kept,)
+    assert outcome.resume_from is not None
+    assert outcome.resume_from.carriers == (kept,)
     recorded = page_rows(result.page)
     assert all(entity_state(recorded, root).findings == () for root in recorded.roots)
 
@@ -582,8 +571,8 @@ def test_page_continuation_collects_only_the_retained_root_prefix(
 def test_a_malformed_discarded_root_is_refused_before_any_root_is_converted(
     keys: tuple[int, ...], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    paging = PagingParameters(size=3, lookahead=True, emitted=0)
-    plan = _plan(ReadPlanCache(), _query({"asOf": "latest"}), paging=paging)
+    request = PageRequest(size=3, lookahead=True, preceding=0)
+    plan = _first_page(ReadPlanCache(), _query({"asOf": "latest"}), request)
     collector = _Collector("must stay unused")
     rows = [
         shared.physical_row(shared.ShareCols, shared.rectangle(shared.ShareCols, key, 0, None, key))
@@ -605,7 +594,7 @@ def test_a_malformed_discarded_root_is_refused_before_any_root_is_converted(
 
         monkeypatch.setattr(port, "execute", malformed)
         with pytest.raises(ValueError, match="does not match row arity"):
-            read_page(plan, PageReadContext(port, INERT, collector), paging)
+            read_page(plan, PageReadContext(port, INERT, collector), request)
 
     assert collector.observed == collector.sealed == []
 

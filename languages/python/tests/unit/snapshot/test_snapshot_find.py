@@ -106,9 +106,9 @@ from parallax.core.internal.read_delivery._page import (
     page_rows,
 )
 from parallax.core.internal.read_delivery._page_reader import (
-    EagerPageResult,
     HistoryPageResult,
     PageReadContext,
+    PageResult,
     read_page,
 )
 from parallax.core.internal.read_delivery._read_plan import ReadPlan, ReadPlanCache
@@ -219,7 +219,7 @@ def _rows(page: Page) -> PageRows:
     return page_rows(page)
 
 
-def _root(result: EagerPageResult[ReadEvidence]) -> int:
+def _root(result: PageResult[ReadEvidence]) -> int:
     return _valid_root(_rows(result.page))
 
 
@@ -276,7 +276,7 @@ def _planned(query: ObjectQueryNode, model: Metamodel, port: DatabaseConnection)
 
 def _find(
     query: ObjectQueryNode, model: Metamodel, port: DatabaseConnection
-) -> EagerPageResult[ReadEvidence]:
+) -> PageResult[ReadEvidence]:
     return read_page(_planned(query, model, port), PageReadContext(port, INERT))
 
 

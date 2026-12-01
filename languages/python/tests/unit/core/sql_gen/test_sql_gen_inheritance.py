@@ -1727,7 +1727,7 @@ def test_a_fixed_identity_refuses_an_identity_carrier() -> None:
     )
     paged = compile_nonempty_read(
         read_planning.plan(
-            plan.first(limit=2),
+            plan.stream_page(limit=2),
             ANIMAL,
             projection=read_planning.ReadProjectionRequest("none", False),
         ).root,

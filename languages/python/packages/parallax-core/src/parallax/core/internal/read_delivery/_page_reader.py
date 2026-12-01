@@ -34,7 +34,11 @@ from parallax.core.internal.read_delivery._page import (
     PageBuilder,
     SourceLevel,
 )
-from parallax.core.internal.read_delivery._paging import PagingParameters, TieFound, page_decision
+from parallax.core.internal.read_delivery._paging import (
+    PageOutcome,
+    PageRequest,
+    stream_page_outcome,
+)
 from parallax.core.internal.read_delivery._read_plan import (
     EmptyRead,
     ReadPlan,
@@ -50,11 +54,9 @@ from parallax.core.internal.temporal_read import TemporalShape
 
 __all__ = [
     "EMPTY_PAGE_ORIGIN_COLLECTOR",
-    "EagerPageResult",
     "EmptyPageOriginCollector",
     "FetchedRowObserver",
     "HistoryPageResult",
-    "PageContinuation",
     "PageOriginCollector",
     "PageReadContext",
     "PageResult",
@@ -103,23 +105,12 @@ class PageReadContext[Origin]:
 
 
 @dataclass(frozen=True, slots=True)
-class PageContinuation:
-    delivered: int
-    resume_from: ContinuationCoordinate | None
-    exhausted: bool
-    tie: TieFound | None
-
-
-@dataclass(frozen=True, slots=True)
 class PageResult[Origin]:
     page: Page
     includes: read_planning.IncludeTree
     origins: Mapping[int, Origin] = MappingProxyType({})
     documents: tuple[object | None, ...] | None = None
-    continuation: PageContinuation | None = None
-
-
-type EagerPageResult[Origin] = PageResult[Origin]
+    outcome: PageOutcome | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -214,9 +205,14 @@ def _recorded_rows(
 def read_page[Origin](
     plan: ReadPlan,
     context: PageReadContext[Origin],
-    paging: PagingParameters | None = None,
+    request: PageRequest | None = None,
 ) -> PageResult[Origin]:
-    """Execute, record, and seal one plan-driven Page."""
+    """Execute, record, and seal one plan-driven Page.
+
+    A ``request`` reads a page of a delivery: its outcome is decided from the
+    root rows alone, and only the roots it delivers are recorded, fetched,
+    converted, or observed.
+    """
     collector = context.origin_collector if plan.collects_evidence else EMPTY_PAGE_ORIGIN_COLLECTOR
     root = plan.root_read()
     if isinstance(root, EmptyRead):
@@ -226,11 +222,11 @@ def read_page[Origin](
             plan.include_tree(),
             collector.origins_for(page),
             None,
-            PageContinuation(0, None, True, None) if paging is not None else None,
+            PageOutcome(0, None, exhausted=True, tie=None) if request is not None else None,
         )
     root_read = _read_root(plan, root, context)
-    continuation_result = None
-    if paging is not None:
+    outcome = None
+    if request is not None:
         captured = row_coordinates(root[0].result_contract, root_read.rows)
         if any(coordinate is None for coordinate in captured):
             raise InternalError(
@@ -240,15 +236,9 @@ def read_page[Origin](
         coordinates = cast("tuple[ContinuationCoordinate, ...]", captured)
         assert isinstance(plan.query, ResolvedObjectQuery)
         terms = tuple(term.member.identity for term in plan.query.order_by)
-        verdict = page_decision(paging, terms, coordinates)
-        root_read.rows = root_read.rows[: verdict.keep]
-        continuation_result = PageContinuation(
-            verdict.keep,
-            coordinates[verdict.keep - 1] if verdict.keep else None,
-            verdict.exhausted,
-            verdict.tie,
-        )
-    return _build_page(root_read, context, collector, continuation_result)
+        outcome = stream_page_outcome(request, terms, coordinates)
+        root_read.rows = root_read.rows[: outcome.delivered]
+    return _build_page(root_read, context, collector, outcome)
 
 
 def _read_root[Origin](
@@ -289,7 +279,7 @@ def _build_page[Origin](
     root_read: _RootRead,
     context: PageReadContext[Origin],
     origin_collector: PageOriginCollector[Origin],
-    continuation_result: PageContinuation | None,
+    outcome: PageOutcome | None,
 ) -> PageResult[Origin]:
     plan = root_read.plan
     meta = plan.model.meta
@@ -356,6 +346,4 @@ def _build_page[Origin](
             fetch_refs[fetch.index] = child_refs
 
     page = builder.finish(root_refs, plan.pin)
-    return PageResult(
-        page, includes, origin_collector.origins_for(page), documents, continuation_result
-    )
+    return PageResult(page, includes, origin_collector.origins_for(page), documents, outcome)

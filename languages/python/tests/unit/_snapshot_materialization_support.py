@@ -92,8 +92,8 @@ from parallax.core.internal.object_query._resolved import ResolvedObjectQuery
 from parallax.core.internal.read_delivery._page import ABSENT, Page, page_rows
 from parallax.core.internal.read_delivery._page_reader import (
     EMPTY_PAGE_ORIGIN_COLLECTOR,
-    EagerPageResult,
     PageReadContext,
+    PageResult,
     _build_page,  # pyright: ignore[reportPrivateUsage]
     _read_root,  # pyright: ignore[reportPrivateUsage]
     _RootRead,  # pyright: ignore[reportPrivateUsage]
@@ -583,7 +583,7 @@ def read_root(
 
 def build_page(
     model: CatalogedModel, root: _RootRead, port: StressPort
-) -> EagerPageResult[ReadEvidence]:
+) -> PageResult[ReadEvidence]:
     """One whole Page built from an executed ``root``: its rows converted, every
     fetch rendered, executed on ``port``, converted, and attached, and the Page's
     read sources retained. ``root`` is consumed."""
@@ -594,7 +594,7 @@ def build_page(
 
 def batch(
     model: CatalogedModel, validated: ResolvedObjectQuery, plan: ReadPlan, port: StressPort
-) -> EagerPageResult[ReadEvidence]:
+) -> PageResult[ReadEvidence]:
     """One whole standalone find of ``validated`` over ``port``."""
     return build_page(model, read_root(model, validated, plan, port), port)
 

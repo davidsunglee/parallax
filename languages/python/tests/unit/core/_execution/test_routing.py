@@ -51,14 +51,14 @@ _TARGET: Final[ActivityTarget] = _Target()
 
 
 def _read(scope: ExecutionScope) -> None:
-    scope.begin().eager(_TARGET, "typed", lambda _activity, _inputs: None)
+    scope.begin().run_read(_TARGET, "typed", lambda _activity, _inputs: None)
 
 
 def _two_pages(scope: ExecutionScope) -> None:
     read = scope.begin()
     with read.open_stream(_TARGET, "wire", 5) as stream:
-        read.paged(stream.batch(), lambda _calls, _inputs: None)
-        read.paged(stream.batch(), lambda _calls, _inputs: None)
+        read.run_stream_batch(stream.batch(), lambda _calls, _inputs: None)
+        read.run_stream_batch(stream.batch(), lambda _calls, _inputs: None)
 
 
 # --------------------------------------------------------------------------- #
@@ -277,8 +277,8 @@ def test_a_failed_acquisition_s_selection_is_recorded_too() -> None:
 
     with read.open_stream(_TARGET, "wire", 5) as stream:
         with pytest.raises(ConnectionAcquisitionError):
-            read.paged(stream.batch(), lambda _calls, _inputs: None)
-        read.paged(stream.batch(), lambda _calls, _inputs: None)
+            read.run_stream_batch(stream.batch(), lambda _calls, _inputs: None)
+        read.run_stream_batch(stream.batch(), lambda _calls, _inputs: None)
 
     assert adapter.requested_policies == ["reader_preferred", "writer_only"]
 

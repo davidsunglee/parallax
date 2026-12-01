@@ -415,7 +415,7 @@ class TxnContext:
         retains no evidence at all: its roots stand at coordinates no keyed
         write may address.
         """
-        return self._attempt.read(query, representation=TypedRepresentation.at(sharing_scope))
+        return self._attempt.find(query, representation=TypedRepresentation.at(sharing_scope))
 
     @property
     def wire(self) -> WireTransactionView:
@@ -553,7 +553,7 @@ class ReadOnlyTxnContext:
         """Run ``query`` inside this transaction and return ``Snapshot[S]``,
         taking no participation lock and retaining no Read Evidence. Otherwise
         identical to :meth:`TxnContext.find`."""
-        return self._attempt.read(query, representation=TypedRepresentation.at(sharing_scope))
+        return self._attempt.find(query, representation=TypedRepresentation.at(sharing_scope))
 
     def stream[S](
         self,

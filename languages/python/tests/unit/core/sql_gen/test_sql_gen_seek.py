@@ -114,7 +114,7 @@ def test_a_text_compared_resident_carrier_crosses_as_the_text_it_already_is() ->
     # text from it would decode a value the coordinate exists precisely to avoid
     # decoding, and a corrupt one has no managed form to decode into at all.
     plan = _planned(DOCUMENT_LAYOUT, "Traveler", OrderKey(attr=_TRAVELER_JOINED))
-    node = plan.after(ContinuationCoordinate(("2024-01-05", 1)), limit=2)
+    node = plan.stream_page(after=ContinuationCoordinate(("2024-01-05", 1)), limit=2)
     statement = _lowered(DOCUMENT_LAYOUT, node)
     assert statement.sql.endswith(
         "where (jsonb_extract_path_text(t0.payload, ?) > ? "
@@ -142,7 +142,7 @@ def test_a_coordinate_the_ordering_placed_last_admits_no_root() -> None:
     # runs, returns no root, and the delivery exhausts on the short page — rather
     # than a refusal or a statement the loop skips.
     plan = _planned(ORDERS, "Order", OrderKey(attr=_ORDER_NAME))
-    node = plan.after(ContinuationCoordinate((None, None)), limit=2)
+    node = plan.stream_page(after=ContinuationCoordinate((None, None)), limit=2)
     statement = _lowered(ORDERS, node)
     assert statement.sql.endswith("where 1 = 0 order by t0.name asc, t0.id asc limit ?")
     assert statement.binds == (2,)
@@ -155,7 +155,7 @@ def test_the_appended_key_still_captures_a_cell_of_its_own() -> None:
     # for too thin a slice to be worth being wrong about.
     compiled = compile_entity_query(
         read_planning.plan(
-            _planned(ORDERS, "Order").first(limit=2), ORDERS, projection=_PROJECTION
+            _planned(ORDERS, "Order").stream_page(limit=2), ORDERS, projection=_PROJECTION
         ).root,
         ORDERS,
         POSTGRES,
@@ -193,7 +193,7 @@ def test_an_open_temporal_bound_carrier_reports_the_canonical_infinity_literal()
     # already takes — instead of being re-encoded as a `timestamp`. The Latest
     # terms ahead of the seek bind the same managed sentinel.
     plan = _planned(POSITIONS, "Position", OrderKey(attr=_POSITION_VALID_END))
-    node = plan.after(ContinuationCoordinate((INFINITY, 1)), limit=2)
+    node = plan.stream_page(after=ContinuationCoordinate((INFINITY, 1)), limit=2)
     statement = _lowered(POSITIONS, node)
     assert statement.sql.startswith("select u.")
     assert (
@@ -220,14 +220,14 @@ def test_a_non_nullable_terms_branch_follows_the_emitted_placement_not_the_decla
     # since such a NULL is ranked by the clause whatever the declaration says.
     ascending = _lowered(
         ORDERS,
-        _planned(ORDERS, "Order", OrderKey(attr=_ORDER_ACTIVE)).after(
-            ContinuationCoordinate((True, 1)), limit=2
+        _planned(ORDERS, "Order", OrderKey(attr=_ORDER_ACTIVE)).stream_page(
+            after=ContinuationCoordinate((True, 1)), limit=2
         ),
     )
     descending = _lowered(
         ORDERS,
-        _planned(ORDERS, "Order", OrderKey(attr=_ORDER_ACTIVE, direction="desc")).after(
-            ContinuationCoordinate((True, 1)), limit=2
+        _planned(ORDERS, "Order", OrderKey(attr=_ORDER_ACTIVE, direction="desc")).stream_page(
+            after=ContinuationCoordinate((True, 1)), limit=2
         ),
     )
     assert "t0.active > ? or t0.active is null" in ascending.sql
@@ -241,8 +241,8 @@ def test_the_hoisted_leading_range_keeps_its_null_tail_in_a_second_branch() -> N
     # and the outer order and cap merge the two into one continuing page.
     statement = _lowered(
         ORDERS,
-        _planned(ORDERS, "Order", OrderKey(attr=_ORDER_ACTIVE)).after(
-            ContinuationCoordinate((True, 1)), limit=2
+        _planned(ORDERS, "Order", OrderKey(attr=_ORDER_ACTIVE)).stream_page(
+            after=ContinuationCoordinate((True, 1)), limit=2
         ),
     )
     assert "where t0.active >= ? and (t0.active > ? or t0.active is null or " in statement.sql
@@ -254,7 +254,7 @@ def test_the_hoisted_leading_range_keeps_its_null_tail_in_a_second_branch() -> N
 def test_a_single_term_continuation_order_hoists_its_direct_range() -> None:
     statement = _lowered(
         ORDERS,
-        _planned(ORDERS, "Order").after(ContinuationCoordinate((1,)), limit=2),
+        _planned(ORDERS, "Order").stream_page(after=ContinuationCoordinate((1,)), limit=2),
     )
 
     assert "where t0.id >= ? and (t0.id > ? or t0.id is null)" in statement.sql
@@ -269,7 +269,7 @@ def test_a_null_tail_wrapper_preserves_structured_document_presence() -> None:
     # before the document so adapter folding observes the first page's ordinals
     # and payload, rather than mistaking the document itself for its presence flag.
     plan = _planned(DOCUMENT_LAYOUT, "Charter")
-    node = plan.after(ContinuationCoordinate((1,)), limit=2)
+    node = plan.stream_page(after=ContinuationCoordinate((1,)), limit=2)
     compiled = compile_entity_query(
         read_planning.plan(
             node,
@@ -294,7 +294,7 @@ def test_a_postgres_locking_continuation_joins_the_ordinary_physical_identity() 
     # back to the base row, whose protected state supplies the returned payload.
     statement = _lowered(
         ORDERS,
-        _planned(ORDERS, "Order").after(ContinuationCoordinate((1,)), limit=2),
+        _planned(ORDERS, "Order").stream_page(after=ContinuationCoordinate((1,)), limit=2),
         shared_lock=True,
     )
 
@@ -306,7 +306,7 @@ def test_a_postgres_locking_continuation_joins_the_ordinary_physical_identity() 
 
 
 def test_seek_null_tail_shared_lock_uses_the_dialects_placement() -> None:
-    node = _planned(ORDERS, "Order").after(ContinuationCoordinate((1,)), limit=2)
+    node = _planned(ORDERS, "Order").stream_page(after=ContinuationCoordinate((1,)), limit=2)
     postgres = _lowered(ORDERS, node, shared_lock=True)
     mariadb = _lowered(ORDERS, node, shared_lock=True, dialect=_MARIADB)
 
@@ -324,7 +324,7 @@ def test_a_postgres_locking_continuation_joins_the_inheritance_physical_identity
     # seek binds and the cap while preserving their textual order.
     statement = _lowered(
         PAYMENT,
-        _planned(PAYMENT, "CardPayment").after(ContinuationCoordinate((1,)), limit=2),
+        _planned(PAYMENT, "CardPayment").stream_page(after=ContinuationCoordinate((1,)), limit=2),
         shared_lock=True,
     )
 
@@ -336,7 +336,7 @@ def test_a_postgres_locking_continuation_joins_the_inheritance_physical_identity
 def test_a_postgres_locking_continuation_refuses_multiple_concrete_tables() -> None:
     page = _planned(
         TRAVERSAL, "Vehicle", OrderKey(attr="parallax.compatibility.Vehicle.dealerId")
-    ).after(ContinuationCoordinate((3, 1)), limit=2)
+    ).stream_page(after=ContinuationCoordinate((3, 1)), limit=2)
     with raises_code(UnsupportedError, INHERITANCE_LOCKING_READ_UNSUPPORTED):
         _lowered(TRAVERSAL, page, shared_lock=True)
 
@@ -353,9 +353,9 @@ def test_a_postgres_locking_single_concrete_continuation_keeps_its_result_contra
         narrow_to=(car.canonical,) if target == "Vehicle" else None,
         order_by=(OrderKey(attr="parallax.compatibility.Vehicle.dealerId"),),
     )
-    node = continuation.plan(validate_object_query(entity, query, TRAVERSAL), TRAVERSAL).after(
-        ContinuationCoordinate((3, 1)), limit=2
-    )
+    node = continuation.plan(
+        validate_object_query(entity, query, TRAVERSAL), TRAVERSAL
+    ).stream_page(after=ContinuationCoordinate((3, 1)), limit=2)
     planned = read_planning.plan(node, TRAVERSAL, projection=_PROJECTION).root
     compiled = compile_entity_query(planned, TRAVERSAL, POSTGRES, shared_lock=True)
     unlocked = compile_entity_query(planned, TRAVERSAL, POSTGRES)
@@ -400,8 +400,8 @@ def test_a_postgres_locking_history_joins_every_temporal_identity_column() -> No
     # milestone while the branch and outer cap binds retain their established order.
     statement = _lowered(
         POSITIONS,
-        _planned(POSITIONS, "Position", OrderKey(attr=_POSITION_VALID_END)).after(
-            ContinuationCoordinate((INFINITY, 1)), limit=2
+        _planned(POSITIONS, "Position", OrderKey(attr=_POSITION_VALID_END)).stream_page(
+            after=ContinuationCoordinate((INFINITY, 1)), limit=2
         ),
         shared_lock=True,
     )
@@ -506,7 +506,7 @@ def test_a_null_tail_wrapper_delivers_its_rows_with_or_without_the_base_row_lock
     )
     compiled = compile_entity_query(
         read_planning.plan(
-            plan.after(ContinuationCoordinate((10, 1)), limit=3),
+            plan.stream_page(after=ContinuationCoordinate((10, 1)), limit=3),
             projection_support.MATRIX_META,
             projection=read_planning.ReadProjectionRequest("all" if instance else "none", False),
         ).root,
@@ -575,8 +575,8 @@ def test_a_null_tail_wrapper_delivers_its_rows_with_or_without_the_base_row_lock
 def test_a_nullable_direct_leading_term_uses_the_same_seekable_two_branch_shape() -> None:
     statement = _lowered(
         ORDERS,
-        _planned(ORDERS, "Order", OrderKey(attr=_ORDER_SKU, nulls="last")).after(
-            ContinuationCoordinate(("A-100", 1)), limit=2
+        _planned(ORDERS, "Order", OrderKey(attr=_ORDER_SKU, nulls="last")).stream_page(
+            after=ContinuationCoordinate(("A-100", 1)), limit=2
         ),
     )
 
@@ -626,8 +626,8 @@ def test_a_document_resident_leading_term_hoists_no_range() -> None:
     model = formed(_RESIDENT_KEY)
     statement = _lowered(
         model,
-        _planned(model, "Beacon", OrderKey(attr="Beacon.rank")).after(
-            ContinuationCoordinate((7, 1)), limit=2
+        _planned(model, "Beacon", OrderKey(attr="Beacon.rank")).stream_page(
+            after=ContinuationCoordinate((7, 1)), limit=2
         ),
     )
     seek = statement.sql.partition(" where ")[2].partition(" order by ")[0]
@@ -649,7 +649,7 @@ def test_a_capture_alias_a_resident_member_spelling_claims_is_allocated_past() -
     model = formed(_SEEK_SPELLED_MEMBER)
     compiled = compile_entity_query(
         read_planning.plan(
-            _planned(model, "Beacon", OrderKey(attr="Beacon.parallax_seek_0")).first(limit=2),
+            _planned(model, "Beacon", OrderKey(attr="Beacon.parallax_seek_0")).stream_page(limit=2),
             model,
             projection=_PROJECTION,
         ).root,
@@ -676,7 +676,7 @@ def test_a_corrupt_text_compared_carrier_still_reports_the_text_it_crossed_as() 
     # case corrupting a member the Continuation Order names authors its pages from
     # exactly this (`m-case-format` *Corrupting stored state*).
     plan = _planned(DOCUMENT_LAYOUT, "Traveler", OrderKey(attr=_TRAVELER_JOINED))
-    node = plan.after(ContinuationCoordinate(("0000-13-99", 1)), limit=2)
+    node = plan.stream_page(after=ContinuationCoordinate(("0000-13-99", 1)), limit=2)
     statement = _lowered(DOCUMENT_LAYOUT, node)
     assert statement.wire_binds()[2] == "0000-13-99"
 
@@ -688,7 +688,7 @@ def test_a_direct_column_carrier_outside_its_declared_type_has_no_reported_form(
     # Conforming DDL cannot store one — the Column's own type refuses it — so no
     # corpus case can author this, and the statement itself still lowers.
     plan = _planned(ORDERS, "Order", OrderKey(attr=_ORDER_NAME))
-    node = plan.after(ContinuationCoordinate((object(), 1)), limit=2)
+    node = plan.stream_page(after=ContinuationCoordinate((object(), 1)), limit=2)
     statement = _lowered(ORDERS, node)
     with raises_code(UsageError, "wire-encoding-failed"):
         statement.wire_binds()
@@ -709,8 +709,8 @@ def test_each_continuing_branch_joins_its_own_shared_sources_beneath_the_root_lo
         Comparison(op="eq", subject=FieldSubject("OrderItem.order.name"), value="Ada"),
         order_by=(OrderKey(attr="parallax.compatibility.OrderItem.shippedOn"),),
     )
-    node = continuation.plan(validate_object_query(entity, query, ORDERS), ORDERS).after(
-        ContinuationCoordinate((dt.date(2024, 2, 15), 11)), limit=2
+    node = continuation.plan(validate_object_query(entity, query, ORDERS), ORDERS).stream_page(
+        after=ContinuationCoordinate((dt.date(2024, 2, 15), 11)), limit=2
     )
     reuse = record_plan_reuse(monkeypatch)
     compiled = compile_entity_query(
@@ -764,8 +764,8 @@ def test_both_continuing_branches_of_a_family_page_keep_the_tag_guard_after_the_
             )
         ),
     )
-    node = continuation.plan(validate_object_query(entity, query, PAYMENT), PAYMENT).after(
-        ContinuationCoordinate((1,)), limit=2
+    node = continuation.plan(validate_object_query(entity, query, PAYMENT), PAYMENT).stream_page(
+        after=ContinuationCoordinate((1,)), limit=2
     )
     reuse = record_plan_reuse(monkeypatch)
     statement = _lowered(PAYMENT, node)
@@ -800,9 +800,9 @@ def test_both_continuing_branches_of_a_union_render_its_branch_roots_through_fre
         Comparison(op="eq", subject=FieldSubject("Vehicle.dealer.name"), value="Ada"),
         order_by=(OrderKey(attr="parallax.compatibility.Vehicle.dealerId"),),
     )
-    node = continuation.plan(validate_object_query(entity, query, TRAVERSAL), TRAVERSAL).after(
-        ContinuationCoordinate((3, 1)), limit=2
-    )
+    node = continuation.plan(
+        validate_object_query(entity, query, TRAVERSAL), TRAVERSAL
+    ).stream_page(after=ContinuationCoordinate((3, 1)), limit=2)
     reuse = record_plan_reuse(monkeypatch)
     statement = _lowered(TRAVERSAL, node)
     for table in ("traversal_bike", "traversal_car"):
@@ -847,8 +847,8 @@ def _template_pages() -> list[object]:
         plan: continuation.ContinuationPlan, cold: tuple[object, ...], current: tuple[object, ...]
     ) -> tuple[ResolvedObjectQuery, ResolvedObjectQuery]:
         return (
-            plan.after(ContinuationCoordinate(cold), limit=2),
-            plan.after(ContinuationCoordinate(current), limit=5),
+            plan.stream_page(after=ContinuationCoordinate(cold), limit=2),
+            plan.stream_page(after=ContinuationCoordinate(current), limit=5),
         )
 
     orders = _planned(ORDERS, "Order")
@@ -861,7 +861,11 @@ def _template_pages() -> list[object]:
     february, march = dt.date(2024, 2, 15), dt.date(2024, 3, 1)
     return [
         pytest.param(
-            orders.first(limit=2), orders.first(limit=5), ORDERS, None, id="first-page-cap"
+            orders.stream_page(limit=2),
+            orders.stream_page(limit=5),
+            ORDERS,
+            None,
+            id="first-page-cap",
         ),
         pytest.param(*after(orders, (1,), (9,)), ORDERS, None, id="direct-hoisted-range"),
         pytest.param(*after(orders, (1,), (9,)), ORDERS, True, id="locking-outer-join"),
@@ -1014,9 +1018,9 @@ def test_an_unpaged_template_renders_its_compiled_read_without_inputs() -> None:
 
 def test_a_page_template_refuses_missing_current_inputs() -> None:
     plan = _planned(ORDERS, "Order")
-    continued = plan.after(ContinuationCoordinate((1,)), limit=2)
+    continued = plan.stream_page(after=ContinuationCoordinate((1,)), limit=2)
     first = compile_template(
-        read_planning.plan(plan.first(limit=2), ORDERS, projection=_PROJECTION).root,
+        read_planning.plan(plan.stream_page(limit=2), ORDERS, projection=_PROJECTION).root,
         bound_model(ORDERS),
         POSTGRES,
     )
@@ -1029,6 +1033,6 @@ def test_a_page_template_refuses_missing_current_inputs() -> None:
     with raises_code(InternalError, SQL_GENERATION_FAILED, match="current page cap"):
         first.render()
     with raises_code(InternalError, SQL_GENERATION_FAILED, match="current seek"):
-        after.render(query=plan.first(limit=2))
+        after.render(query=plan.stream_page(limit=2))
     with raises_code(InternalError, SQL_GENERATION_FAILED, match="until its template renders"):
         after.compiled.statement.wire_binds()

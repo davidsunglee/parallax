@@ -23,9 +23,8 @@ from parallax.core._execution._read_pipeline import (
     ReadInputs,
     ReadQuery,
     ReadRepresentation,
-    plan_stream,
     read_graph,
-    read_page,
+    read_stream_page,
     resolved,
 )
 from parallax.core._execution._transaction._lifetime import TxnAttemptLifetime
@@ -96,9 +95,9 @@ from parallax.core.internal.read_delivery._page import ABSENT, release_page_rows
 from parallax.core.internal.read_delivery._page_reader import (
     PageReadContext,
     PageResult,
+    read_page,
 )
-from parallax.core.internal.read_delivery._page_reader import read_page as read_planned_page
-from parallax.core.internal.read_delivery._paging import At, PagingPlan
+from parallax.core.internal.read_delivery._paging import StreamPlan, StreamPosition
 from parallax.core.internal.read_delivery._publication import Publication
 from parallax.core.internal.read_delivery._read_plan import ReadPlan, ReadPlanner
 from parallax.core.internal.read_delivery._stream import StreamDelivery, check_batch_size
@@ -264,7 +263,7 @@ class _TxnAttemptBase:
 
     # Reads.
 
-    def read[Q, Eager](
+    def find[Q, Eager](
         self,
         query: Q,
         /,
@@ -312,25 +311,15 @@ class _TxnAttemptBase:
     def resolved(self, read: Self, query: ReadQuery, /) -> ResolvedObjectQuery:
         return resolved(read, query)
 
-    def planned(self, read: Self, query: ResolvedObjectQuery, batch_size: int, /) -> ReadPlan:
-        return plan_stream(
-            read,
-            query,
-            batch_size,
-            self._planner,
-            dialect=self._connection.dialect,
-            preference=self._inputs.preference,
-        )
-
-    def page(
+    def page_at(
         self,
         read: Self,
-        paging: PagingPlan,
-        at: At,
+        plan: StreamPlan,
+        position: StreamPosition,
         batch: StreamBatchActivity,
         /,
     ) -> PageResult[ReadEvidence]:
-        return read_page(read, paging, at, batch, self._planner)
+        return read_stream_page(read, plan, position, batch, self._planner)
 
     @property
     def selected(self) -> SelectedReadModel:
@@ -359,7 +348,7 @@ class _TxnAttemptBase:
         invocation, which notes the attempt's edition."""
         return body()
 
-    def eager[T](
+    def run_read[T](
         self,
         target: ActivityTarget,
         purpose: ResultRepresentation,
@@ -384,7 +373,7 @@ class _TxnAttemptBase:
         with self._activity.read(target, purpose) as read:
             return body(read, self._inputs)
 
-    def paged[T](
+    def run_stream_batch[T](
         self, batch: StreamBatchActivity, body: Callable[[DatabaseCallScope, ReadInputs], T], /
     ) -> T:
         """Run one page's ``body`` once the page is admitted, inside ``batch``,
@@ -751,7 +740,7 @@ class TxnAttempt(_TxnAttemptBase):
         layout = entity_layout(model.meta, entity)
         if layout is None:  # pragma: no cover - a write target always owns rows
             raise ValueError(f"{entity.identity.canonical}: write target has no Table")
-        stage = read_planned_page(plan, PageReadContext(self._connection, calls))
+        stage = read_page(plan, PageReadContext(self._connection, calls))
         page = stage.page
         rows = (
             admitted_member_rows(page)

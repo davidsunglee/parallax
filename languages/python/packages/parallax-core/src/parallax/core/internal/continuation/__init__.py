@@ -14,15 +14,21 @@ from parallax.core.internal.metamodel import (
 from parallax.core.internal.object_query._resolved import (
     ContinuationCoordinate,
     ContinuationTerm,
-    Paging,
     ResolvedObjectQuery,
     ResolvedOrderTerm,
     ResolvedSeek,
+    StreamPaging,
     derive_page,
     resolved_order_term,
 )
+from parallax.core.internal.temporal_read import (
+    TemporalShape,
+    ranked_axes,
+    scans_resolved_axis,
+    temporal_facet_of,
+)
 
-__all__ = ["ContinuationPlan", "ordered", "plan"]
+__all__ = ["ContinuationPlan", "plan"]
 
 
 CONTINUATION_PLANNING_FAILED: Final = "continuation-planning-failed"
@@ -53,32 +59,50 @@ class ContinuationPlan:
     """One query's page nodes, in the Continuation Order it advances by.
 
     Holds none of a stream's state: it answers nodes off the query and terms
-    :func:`plan` formed it from, while the cursor, the emitted count, and the
+    :func:`plan` formed it from, while the cursor, the delivered count, and the
     exhaustion verdict all belong to the loop that consumes it. Nothing mutates
     it, so two pages of one plan are two values and the plan is the same
     afterwards.
     """
 
-    __slots__ = ("_model", "_query", "_terms")
+    __slots__ = ("_milestones", "_model", "_query", "_terms")
 
     def __init__(
-        self, model: Metamodel, query: ResolvedObjectQuery, terms: tuple[_Term, ...]
+        self,
+        model: Metamodel,
+        query: ResolvedObjectQuery,
+        terms: tuple[_Term, ...],
+        milestones: TemporalShape | None,
     ) -> None:
         self._model = model
         self._query = query
         self._terms = terms
+        self._milestones = milestones
 
-    def first(self, *, limit: int) -> ResolvedObjectQuery:
-        """The first page: the caller's query, ordered and capped at ``limit``.
+    @property
+    def milestones(self) -> TemporalShape | None:
+        """The Temporal Shape whose As-Of Axis starts the order appends for a
+        milestone-set read, and ``None`` for a read at one instant."""
+        return self._milestones
 
-        It carries paging without a seek, which is what makes it capture the
-        coordinates a later page will advance from while admitting every root
-        the caller's own predicate does.
+    def stream_page(
+        self, *, after: ContinuationCoordinate | None = None, limit: int
+    ) -> ResolvedObjectQuery:
+        """One page of a streamed delivery: the caller's query, ordered, capped
+        at ``limit``, and capturing the coordinates a later page advances from.
+
+        Without ``after`` the page starts at the beginning and admits every root
+        the caller's own predicate does. With it, the page admits only the roots
+        the Continuation Order places after the root that stood at ``after``.
         """
-        return self._page(Paging(), limit=limit)
+        return self._page(StreamPaging(seek=self._seek_after(after)), limit=limit)
 
-    def after(self, coordinate: ContinuationCoordinate, *, limit: int) -> ResolvedObjectQuery:
-        """The page following the root that stood at ``coordinate``.
+    def ordered(self) -> ResolvedObjectQuery:
+        """The query in Continuation Order without paging capture or a cap."""
+        return replace(self._query, order_by=tuple(term.resolved for term in self._terms))
+
+    def _seek_after(self, after: ContinuationCoordinate | None) -> ResolvedSeek | None:
+        """The seek past ``after``, or none from the beginning.
 
         The coordinate is the whole Continuation Order's worth of carriers the
         database evaluated for that root, positionally — never a selection a
@@ -87,20 +111,17 @@ class ContinuationPlan:
         is measured against and in what precedence, and m-sql expands that into
         the comparisons a page actually admits roots through.
         """
-        if len(coordinate.carriers) != len(self._terms):
+        if after is None:
+            return None
+        if len(after.carriers) != len(self._terms):
             raise InternalError(
                 CONTINUATION_PLANNING_FAILED,
                 f"the Continuation Order has {len(self._terms)} term(s) and the coordinate "
-                f"carries {len(coordinate.carriers)}",
+                f"carries {len(after.carriers)}",
             )
-        seek = ResolvedSeek(tuple(term.portable for term in self._terms), coordinate)
-        return self._page(Paging(seek=seek), limit=limit)
+        return ResolvedSeek(tuple(term.portable for term in self._terms), after)
 
-    def ordered(self) -> ResolvedObjectQuery:
-        """The query in Continuation Order without paging capture or a cap."""
-        return replace(self._query, order_by=tuple(term.resolved for term in self._terms))
-
-    def _page(self, paging: Paging, *, limit: int) -> ResolvedObjectQuery:
+    def _page(self, paging: StreamPaging, *, limit: int) -> ResolvedObjectQuery:
         return derive_page(
             self._query,
             paging=paging,
@@ -109,12 +130,7 @@ class ContinuationPlan:
         )
 
 
-def plan(
-    query: ResolvedObjectQuery,
-    model: Metamodel,
-    *,
-    milestone_attributes: tuple[AttributeIdentity, ...] = (),
-) -> ContinuationPlan:
+def plan(query: ResolvedObjectQuery, model: Metamodel) -> ContinuationPlan:
     """``query``'s page plan against ``model``, in its Continuation Order.
 
     The Continuation Order is the query's authored Sort Keys in the precedence it
@@ -132,29 +148,30 @@ def plan(
     """
     entity = query.root
     key = _family_view(entity, model).primary_key.identity
+    milestones = _milestones(query, model)
+    edge = () if milestones is None else (axis.start_attribute for axis in ranked_axes(milestones))
     terms = [_term_from_resolved(term) for term in query.order_by]
-    for identity in (key, *milestone_attributes):
+    for identity in (key, *edge):
         if all(term.identity != identity for term in terms):
             terms.append(
                 _term_from_resolved(
                     resolved_order_term(_attribute(identity, model), direction="asc", nulls="last")
                 )
             )
-    return ContinuationPlan(model, query, tuple(terms))
+    return ContinuationPlan(model, query, tuple(terms), milestones)
 
 
-def ordered(
-    query: ResolvedObjectQuery,
-    model: Metamodel,
-    *,
-    milestone_attributes: tuple[AttributeIdentity, ...] = (),
-) -> ResolvedObjectQuery:
-    """``query`` ordered by its Continuation Order without making it a page.
-
-    Eager milestone-set delivery needs the same deterministic root sequence as a
-    stream while retaining one ordinary, uncaptured database result.
-    """
-    return plan(query, model, milestone_attributes=milestone_attributes).ordered()
+def _milestones(query: ResolvedObjectQuery, model: Metamodel) -> TemporalShape | None:
+    """The Temporal Shape of a read scanning an As-Of Axis; ``None`` at one instant."""
+    if not scans_resolved_axis(query.temporal):
+        return None
+    shape = temporal_facet_of(model).shape(query.root.identity)
+    if shape is None:  # pragma: no cover - the Temporal Facet covers every accepted Entity
+        raise InternalError(
+            CONTINUATION_PLANNING_FAILED,
+            f"{query.root.identity.canonical}: the model declares no Temporal Shape",
+        )
+    return shape
 
 
 def _term_from_resolved(term: ResolvedOrderTerm) -> _Term:

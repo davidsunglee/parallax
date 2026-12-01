@@ -6,10 +6,11 @@ materializers — so what these assert is what a streamed read answers.
 
 Four claims bound the suite. The state table IS the enforcement, so every one of
 its cells is graded rather than only the reachable ones. Statement accounting is
-what makes "a page is an eager read" observable: each nonempty page costs the
-same `1 + L` a whole eager read costs, and the lookahead root a page reads past
-its batch is what ends the delivery without a terminal root statement, even where
-the delivered roots fill the final page exactly.
+what makes "each page is an ordinary read of a bounded root query" observable:
+each nonempty page costs the same `1 + L` a whole eager read costs, and the
+lookahead root a page reads past its batch is what ends the delivery without a
+terminal root statement, even where the delivered roots fill the final page
+exactly.
 Identity is root-local, which is a NARROWING of what an eager read happens to do
 rather than a second identity rule, so the within-root half is asserted to agree
 with ``find`` and the cross-root half to diverge from it, in both namespaces.
@@ -314,6 +315,25 @@ def test_the_read_gate_runs_at_entry_and_before_any_io() -> None:
         stream.__enter__()
 
 
+def test_an_entered_stream_left_unconsumed_compiles_nothing_and_reaches_no_port(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Entry gates the query and derives the order every page is read in; the
+    # first page is planned, compiled, and given a connection only once a view
+    # advances into it, exactly as every later page is.
+    compiled: list[object] = []
+    compile_template = cast("Callable[..., Any]", vars(_read_plan)["compile_template"])
+
+    def counting_compile(query: Any, *args: Any, **kwargs: Any) -> Any:
+        compiled.append(query)
+        return compile_template(query, *args, **kwargs)
+
+    monkeypatch.setattr(_read_plan, "compile_template", counting_compile)
+    with _orders(RefusingAdapter()).stream(_all_orders().include(Order.items)) as stream:
+        assert "state='open'" in repr(stream)
+    assert compiled == []
+
+
 _ONE_BINDING: Final = ["parallax.compatibility.Order", "includes"]
 
 
@@ -470,7 +490,7 @@ def test_an_explicit_page_size_still_governs_delivery_and_lookahead(namespace: s
 
 
 # --------------------------------------------------------------------------- #
-# Statement accounting: a page is an eager read of a bounded root query.       #
+# Statement accounting: each page is an ordinary read of a bounded root query. #
 # --------------------------------------------------------------------------- #
 def test_a_result_with_no_roots_costs_one_statement() -> None:
     # A page with no roots gathers no parent keys, so no child level issues SQL

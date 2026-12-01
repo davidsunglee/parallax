@@ -112,14 +112,14 @@ class ResolvedSeek:
 
 
 @dataclass(frozen=True, slots=True)
-class Paging:
+class StreamPaging:
     """That a read is one page of a streamed delivery, and where that page starts.
 
-    Present at all means the read captures a coordinate per ordering term; a
-    ``seek`` additionally means it skips everything already delivered. One field
-    rather than two booleans, because capturing nothing while seeking from
-    somewhere is not a state that means anything: a first page is ``Paging()``
-    and an eager read carries no ``Paging`` at all.
+    A stream page captures a coordinate per ordering term; a ``seek``
+    additionally means it skips everything already delivered. One field rather
+    than two booleans, because capturing nothing while seeking from somewhere is
+    not a state that means anything: a first page is ``StreamPaging()`` and an
+    eager read carries no paging at all.
     """
 
     seek: ResolvedSeek | None = None
@@ -150,7 +150,7 @@ class ResolvedObjectQuery:
     includes: tuple[ResolvedIncludePath, ...]
     narrow_to: tuple[CompiledEntity, ...] | None
     limit: int | None
-    paging: Paging | None = None
+    paging: StreamPaging | None = None
 
 
 def resolved_order_term(
@@ -166,7 +166,7 @@ def resolved_order_term(
 def derive_page(
     base: ResolvedObjectQuery,
     *,
-    paging: Paging,
+    paging: StreamPaging,
     order_by: tuple[ResolvedOrderTerm, ...],
     limit: int,
 ) -> ResolvedObjectQuery:

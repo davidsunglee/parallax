@@ -46,8 +46,8 @@ def test_locking_continuation_binds_document_coordinates_in_projection_order(
         ),
     )
     pages = continuation.plan(validate_object_query(entity, query, metamodel), metamodel)
-    cold = pages.after(ContinuationCoordinate((1, 0, 50)), limit=1)
-    current = pages.after(ContinuationCoordinate((1, 1, 52)), limit=2)
+    cold = pages.stream_page(after=ContinuationCoordinate((1, 0, 50)), limit=1)
+    current = pages.stream_page(after=ContinuationCoordinate((1, 1, 52)), limit=2)
     template = compile_template(
         read_planning.plan(
             cold, metamodel, projection=read_planning.ReadProjectionRequest("none", False)
@@ -84,9 +84,9 @@ def test_a_narrowed_abstract_continuation_locks_its_concrete_rows(
         narrow_to=("parallax.compatibility.Car",),
         order_by=(OrderKey(attr="parallax.compatibility.Vehicle.dealerId"),),
     )
-    page = continuation.plan(validate_object_query(entity, query, metamodel), metamodel).after(
-        ContinuationCoordinate((3, 1)), limit=2
-    )
+    page = continuation.plan(
+        validate_object_query(entity, query, metamodel), metamodel
+    ).stream_page(after=ContinuationCoordinate((3, 1)), limit=2)
     compiled = compile_read(
         read_planning.plan(
             page, metamodel, projection=read_planning.ReadProjectionRequest("none", False)
