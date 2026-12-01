@@ -22,7 +22,7 @@ from parallax.core.internal.object_query import ObjectQueryNode, deserialize
 from parallax.core.internal.object_query._fluent import ObjectQuery, typed_read_query
 from parallax.core.internal.read_delivery import STREAM_STATE_INVALID, InvalidData
 from parallax.core.internal.read_delivery._page import Page, invalid_result_refusal
-from parallax.core.internal.read_delivery._page_reader import EagerPageResult, HistoryPageResult
+from parallax.core.internal.read_delivery._page_reader import HistoryPageResult, PageResult
 from parallax.core.internal.temporal_read import Pin, TemporalShape
 from parallax.snapshot._handle._errors import (
     SNAPSHOT_CLASS_BACKED_MODEL_REQUIRED,
@@ -438,7 +438,7 @@ class TypedPublication:
         if projection is not None:
             projection.release()
 
-    def from_find(self, result: EagerPageResult[ReadEvidence], /) -> Snapshot[Any]:
+    def from_find(self, result: PageResult[ReadEvidence], /) -> Snapshot[Any]:
         """``result``'s Page as a Snapshot at that read's own pin."""
         return _eager_snapshot(
             self,
@@ -536,7 +536,7 @@ class WirePublication:
         if encoder is not None:
             encoder.release()
 
-    def from_find(self, result: EagerPageResult[ReadEvidence], /) -> Snapshot[Any]:
+    def from_find(self, result: PageResult[ReadEvidence], /) -> Snapshot[Any]:
         """``result``'s Page as a Snapshot at that read's own pin."""
         return _eager_snapshot(
             self, result.page, result.includes, result.page.pin, None, origins=result.origins

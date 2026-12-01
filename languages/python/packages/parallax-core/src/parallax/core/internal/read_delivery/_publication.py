@@ -6,7 +6,7 @@ from typing import Protocol
 from parallax.core.execution_lifecycle._events import ResultRepresentation
 from parallax.core.internal import read_planning
 from parallax.core.internal.read_delivery._page import Page
-from parallax.core.internal.read_delivery._page_reader import EagerPageResult, HistoryPageResult
+from parallax.core.internal.read_delivery._page_reader import HistoryPageResult, PageResult
 from parallax.core.internal.temporal_read import TemporalShape
 
 __all__ = ["Publication", "RootsOf"]
@@ -65,6 +65,6 @@ class Publication[Origin, Eager](Protocol):
     @property
     def release(self) -> Callable[[], None]: ...
 
-    def from_find(self, result: EagerPageResult[Origin], /) -> Eager: ...
+    def from_find(self, result: PageResult[Origin], /) -> Eager: ...
 
     def from_history(self, result: HistoryPageResult, /) -> Eager: ...

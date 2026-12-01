@@ -63,7 +63,7 @@ class WireDatabaseView:
         re-entry, then the read begun, then the spelling it was handed captured
         and resolved under the read's selection.
         """
-        return self._reads.read(query, representation=WireRepresentation.at(sharing_scope))
+        return self._reads.find(query, representation=WireRepresentation.at(sharing_scope))
 
     def stream(
         self,

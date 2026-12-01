@@ -10,6 +10,7 @@ from parallax.core.execution_lifecycle._activity import (
     StreamBatchActivity,
 )
 from parallax.core.execution_lifecycle._events import ResultRepresentation
+from parallax.core.internal import continuation
 from parallax.core.internal.base import UsageError
 from parallax.core.internal.metamodel import Metamodel
 from parallax.core.internal.object_query import QueryClauses
@@ -24,13 +25,13 @@ from parallax.core.internal.read_delivery._page import (
     invalid_result_refusal,
 )
 from parallax.core.internal.read_delivery._page_reader import PageResult
-from parallax.core.internal.read_delivery._paging import At, PagingPlan, TieFound
-from parallax.core.internal.read_delivery._publication import Publication
-from parallax.core.internal.read_delivery._read_plan import ReadPlan
-from parallax.core.internal.temporal_read import (
-    Pin,
-    TemporalShape,
+from parallax.core.internal.read_delivery._paging import (
+    ContinuationTie,
+    StreamPlan,
+    StreamPosition,
 )
+from parallax.core.internal.read_delivery._publication import Publication
+from parallax.core.internal.temporal_read import Pin, resolved_query_pin
 
 __all__ = [
     "STREAM_STATE_INVALID",
@@ -78,24 +79,22 @@ class StreamScope[R, Q, Origin](Protocol):
 
     The scope begins the delivery's one read, resolves the query it captured
     under that read's selection, and reads each page inside that read's own
-    bracket: a
-    standalone page leases its own connection, while a participating one runs
-    inside its unit of work's read gate, so buffered writes reach the database
-    before the page that must see them. A page is handed its own Stream Batch
-    UNENTERED, because where that scope opens is part of the same answer.
+    bracket: a standalone page leases its own connection, while a participating
+    one runs inside its unit of work's read gate, so buffered writes reach the
+    database before the page that must see them. Each page, the first included,
+    is planned there too. A page is handed its own Stream Batch UNENTERED,
+    because where that scope opens is part of the same answer.
     """
 
     def begin(self) -> R: ...
 
     def resolved(self, read: R, query: Q, /) -> ResolvedObjectQuery: ...
 
-    def planned(self, read: R, query: ResolvedObjectQuery, batch_size: int, /) -> ReadPlan: ...
-
-    def page(
+    def page_at(
         self,
         read: R,
-        paging: PagingPlan,
-        at: At,
+        plan: StreamPlan,
+        position: StreamPosition,
         batch: StreamBatchActivity,
         /,
     ) -> PageResult[Origin]: ...
@@ -147,7 +146,7 @@ reported.
 """
 
 
-def _continuation_tie_refusal(tie: TieFound) -> InvalidDataError:
+def _continuation_tie_refusal(tie: ContinuationTie) -> InvalidDataError:
     """The refusal of a delivery that reached two roots stored at ONE coordinate.
 
     Not a :data:`STREAM_STATE_INVALID` refusal: nothing about the stream was
@@ -188,10 +187,9 @@ class StreamDelivery[R: StreamRead[Any], Q: QueryClauses, P: Publication[Any, An
         "_activity",
         "_batch_size",
         "_failure",
-        "_milestones",
         "_pages",
-        "_paging",
         "_pin",
+        "_plan",
         "_publication",
         "_publication_for",
         "_query",
@@ -215,28 +213,28 @@ class StreamDelivery[R: StreamRead[Any], Q: QueryClauses, P: Publication[Any, An
         self._state: _State = _CREATED
         self._read: R | None = None
         self._publication: P | None = None
-        self._paging: PagingPlan | None = None
+        self._plan: StreamPlan | None = None
         self._pages: Generator[object] | None = None
         self._pin: Pin = Pin()
-        self._milestones: TemporalShape | None = None
         self._activity: StreamActivity = INERT
         self._failure: BaseException | None = None
 
     def enter(self) -> P:
         """Open the delivery's scope: begin its read, build its publication,
-        gate the query, plan its pages, and start observing it.
+        gate the query, derive its Continuation Order, and start observing it.
 
         Everything deterministic happens here and nothing reaches the database:
         the read is begun, which is where a standalone stream adopts the
         selection every page will be served under; then the publication, which
         is where a selection that cannot publish this representation refuses;
         then the read gate, which resolves the captured query under that
-        selection once for every page, the page plan, and the pin the delivery
-        will answer for itself — the query's own lowered as-of coordinates where it reads
-        one instant, and the empty pin where it scans an axis. Each is a refusal
-        a caller can earn and keeps its own type, so all of them precede the
-        stream's own activity — a refused stream opens no Root Execution and
-        calls no Provider.
+        selection once for every page, the Continuation Order every page is
+        derived in, and the pin the delivery will answer for itself — the
+        query's own lowered as-of coordinates where it reads one instant, and
+        the empty pin where it scans an axis. Each is a refusal a caller can
+        earn and keeps its own type, so all of them precede the stream's own
+        activity — a refused stream opens no Root Execution and calls no
+        Provider. No page is planned or compiled until it is read.
         """
         self._require(_ENTER_ONCE, _CREATED)
         read = self._scope.begin()
@@ -244,11 +242,9 @@ class StreamDelivery[R: StreamRead[Any], Q: QueryClauses, P: Publication[Any, An
         self._publication = publication
         try:
             resolved = self._scope.resolved(read, self._query)
-            plan = self._scope.planned(read, resolved, self._batch_size)
-            assert plan.continuation is not None
-            self._paging = PagingPlan(plan, self._batch_size, resolved.limit)
-            self._milestones = plan.milestones
-            self._pin = plan.pin
+            pages = continuation.plan(resolved, read.meta)
+            self._plan = StreamPlan(pages, self._batch_size, resolved.limit)
+            self._pin = resolved_query_pin(resolved.temporal) if pages.milestones is None else Pin()
             self._read = read
             self._activity = read.open_stream(
                 self._query.target, publication.representation, self._batch_size
@@ -433,27 +429,28 @@ class StreamDelivery[R: StreamRead[Any], Q: QueryClauses, P: Publication[Any, An
         it, so what a stream costs an observer is two events per page plus two
         for itself.
         """
-        paging = self._paging
+        plan = self._plan
         publication = self._publication
         read = self._read
         # Draining is reachable from an entered scope alone.
-        if paging is None or publication is None or read is None:  # pragma: no cover - see above
+        if plan is None or publication is None or read is None:  # pragma: no cover - see above
             raise UsageError(STREAM_STATE_INVALID, _IN_SCOPE)
+        milestones = plan.pages.milestones
         coordinate: ContinuationCoordinate | None = None
-        emitted = 0
+        delivered = 0
         while True:
-            page = self._scope.page(
+            page = self._scope.page_at(
                 read,
-                paging,
-                At(coordinate, emitted),
+                plan,
+                StreamPosition(coordinate, delivered),
                 self._activity.batch(),
             )
             roots = publication.roots_of(
                 page.page,
                 page.includes,
-                ordinal_offset=emitted,
+                ordinal_offset=delivered,
                 origins=page.origins,
-                milestones=self._milestones,
+                milestones=milestones,
             )
             for root in roots:
                 if not checked and isinstance(root, InvalidData):
@@ -461,14 +458,13 @@ class StreamDelivery[R: StreamRead[Any], Q: QueryClauses, P: Publication[Any, An
                         (cast("InvalidData[object]", root),), edition=publication.edition
                     )
                 yield root
-            outcome = page.continuation
+            outcome = page.outcome
             assert outcome is not None
-            delivered = outcome.delivered
             resume_from = outcome.resume_from
             tie = outcome.tie
             exhausted = outcome.exhausted
+            delivered += outcome.delivered
             del page
-            emitted += delivered
             if resume_from is not None:
                 coordinate = resume_from
             if tie is not None:

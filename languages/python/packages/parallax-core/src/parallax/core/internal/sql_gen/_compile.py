@@ -25,11 +25,11 @@ from parallax.core.internal.metamodel import (
 )
 from parallax.core.internal.navigate import TemporallyResolvedPredicate
 from parallax.core.internal.object_query._resolved import (
-    Paging,
     ResolvedAsOfSelection,
     ResolvedObjectQuery,
     ResolvedRangeSelection,
     ResolvedSeek,
+    StreamPaging,
 )
 from parallax.core.internal.predicate._execution_values import predicate_operands
 from parallax.core.internal.predicate._resolved import disjunctive
@@ -278,7 +278,8 @@ def _execution_value(
                 case _:
                     return _gathered(keys)
         case ("paging", at):
-            seek = None if query is None or query.paging is None else query.paging.seek
+            paging = None if query is None else query.paging
+            seek = paging.seek if isinstance(paging, StreamPaging) else None
             if seek is None:
                 raise InternalError(
                     SQL_GENERATION_FAILED, "a continuing read template requires its current seek"
@@ -390,10 +391,11 @@ def _compile_read(
     """Lower ``query`` once; a ``deferred`` read binds its page's and its
     predicate's execution values as markers."""
     page_deferred = deferred and query.paging is not None
+    captures = isinstance(query.paging, StreamPaging)
     storage = storage_layout_facet_of(resolved.meta)
     facet = inheritance_facet_of(resolved.meta)
     terms = _lowered_terms(query.order_by, _reserved_result_keys(resolved.meta, storage))
-    seek = None if query.paging is None else query.paging.seek
+    seek = query.paging.seek if isinstance(query.paging, StreamPaging) else None
     two_branches = (
         seek is not None and query.limit is not None and _needs_null_tail(seek, storage, dialect)
     )
@@ -462,9 +464,7 @@ def _compile_read(
         query.entity.identity,
         query.projection,
         select_list.document_reads,
-        select_list.result_contract(
-            read_shape, facet, query.projection, terms if query.paging is not None else ()
-        ),
+        select_list.result_contract(read_shape, facet, query.projection, terms if captures else ()),
     )
 
 
@@ -672,15 +672,15 @@ def _emit_coordinates(
     select_list: _SelectListBuilder,
     terms: tuple[_LoweredTerm, ...],
     subject: _TermSubject,
-    paging: Paging | None,
+    paging: StreamPaging | None,
 ) -> None:
-    """Emit this read's hidden coordinate cells, none where it pages nowhere.
+    """Emit this read's hidden coordinate cells, none unless it is a stream page.
 
     Each captures the expression the ``order by`` clause compares, through the
     same ``subject``, so what a row carries back is what the database ordered
     it by.
     """
-    if paging is None:
+    if not isinstance(paging, StreamPaging):
         return
     for term in terms:
         select_list.emit_coordinate(term, subject(term.member).compared)
@@ -690,7 +690,7 @@ def _render_seek(
     terms: tuple[_LoweredTerm, ...],
     scope: _EntityRowScope,
     subject: _TermSubject,
-    paging: Paging | None,
+    paging: StreamPaging | None,
     ctx: StatementBuilder[_EntityRowScope],
     *,
     null_tail: bool = False,
@@ -703,7 +703,7 @@ def _render_seek(
     against, asked here rather than there because resolving would bind an
     extraction's path segments ahead of text that may not be emitted.
     """
-    if paging is None or paging.seek is None:
+    if not isinstance(paging, StreamPaging) or paging.seek is None:
         return ""
     if null_tail:
         if not terms:  # pragma: no cover - a NULL tail is selected from its leading term
@@ -884,7 +884,7 @@ def _render_single_table_read(
     statement_plan: _StatementPlan,
     entity: CompiledEntity,
     terms: tuple[_LoweredTerm, ...],
-    paging: Paging | None,
+    paging: StreamPaging | None,
     limit: int | None,
     resolved: ResolvedBinding,
     facet: InheritanceFacet,
@@ -936,7 +936,7 @@ def _render_tph_partitioned_read(
     statement_plan: _StatementPlan,
     entity: CompiledEntity,
     terms: tuple[_LoweredTerm, ...],
-    paging: Paging | None,
+    paging: StreamPaging | None,
     limit: int | None,
     resolved: ResolvedBinding,
     facet: InheritanceFacet,
@@ -1079,7 +1079,7 @@ def _render_tpcs_union_read(
     statement_plan: _StatementPlan,
     entity: CompiledEntity,
     terms: tuple[_LoweredTerm, ...],
-    paging: Paging | None,
+    paging: StreamPaging | None,
     limit: int | None,
     resolved: ResolvedBinding,
     facet: InheritanceFacet,

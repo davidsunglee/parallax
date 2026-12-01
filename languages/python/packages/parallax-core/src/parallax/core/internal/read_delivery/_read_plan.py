@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import threading
 from collections import OrderedDict
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, replace
 from decimal import Decimal
 from typing import Final, Literal, NamedTuple, Protocol
@@ -22,7 +22,9 @@ from parallax.core.internal.object_query._resolved import (
     ResolvedLatestSelection,
     ResolvedObjectQuery,
     ResolvedRangeSelection,
+    ResolvedSeek,
     ResolvedTemporalSelection,
+    StreamPaging,
 )
 from parallax.core.internal.predicate._execution_values import ExecutionValueSources
 from parallax.core.internal.predicate._resolved import (
@@ -53,7 +55,6 @@ from parallax.core.internal.read_delivery._page import (
     SourceLevel,
     ViewSchema,
 )
-from parallax.core.internal.read_delivery._paging import PagingParameters
 from parallax.core.internal.read_delivery._row_converter import ReadRowConverter, bind
 from parallax.core.internal.read_planning._include_tree import build_include_tree
 from parallax.core.internal.sql_gen._compile import (
@@ -125,23 +126,6 @@ class _ReadPreparation:
     fetch_rows: tuple[ReadRowConverter | None, ...]
 
 
-class _DeferredRead:
-    __slots__ = ("_build", "_lock", "_prepared")
-
-    def __init__(self, build: Callable[[], _ReadPreparation]) -> None:
-        self._build: Callable[[], _ReadPreparation] | None = build
-        self._lock = threading.Lock()
-        self._prepared: _ReadPreparation | None = None
-
-    def get(self) -> _ReadPreparation:
-        with self._lock:
-            if self._prepared is None:
-                assert self._build is not None
-                self._prepared = self._build()
-                self._build = None
-            return self._prepared
-
-
 @dataclass(frozen=True, slots=True)
 class ReadPlan:
     model: CatalogedModel
@@ -150,30 +134,25 @@ class ReadPlan:
     milestones: TemporalShape | None
     query: ResolvedObjectQuery | read_planning.PlannedEntityQuery
     pin: Pin
-    _prepared: _ReadPreparation | _DeferredRead
-    continuation: continuation.ContinuationPlan | None = None
+    _prepared: _ReadPreparation
 
     @property
     def collects_evidence(self) -> bool:
         return self.kind == "single_instant" and self.purpose == "publication"
 
-    def _preparation(self) -> _ReadPreparation:
-        prepared = self._prepared
-        return prepared.get() if isinstance(prepared, _DeferredRead) else prepared
-
     @property
     def fetch_count(self) -> int:
-        return len(self._preparation().query_plan.fetch_steps)
+        return len(self._prepared.query_plan.fetch_steps)
 
     def root_read(self) -> tuple[CompiledRead, ReadRowConverter] | EmptyRead:
-        prepared = self._preparation()
+        prepared = self._prepared
         if isinstance(prepared.root, EmptyRead):
             return prepared.root
         assert prepared.root_rows is not None
         return prepared.root, prepared.root_rows
 
     def page_builder(self) -> PageBuilder:
-        prepared = self._preparation()
+        prepared = self._prepared
         schema = prepared.schema
         if schema is None:
             schema = ViewSchema.of(repeating_levels=prepared.repeating)
@@ -182,18 +161,18 @@ class ReadPlan:
     def ready_fetches(self, completed: set[int]) -> tuple[int, ...]:
         return tuple(
             index
-            for index, step in enumerate(self._preparation().query_plan.fetch_steps)
+            for index, step in enumerate(self._prepared.query_plan.fetch_steps)
             if index not in completed
             and (isinstance(step.parent, read_planning.RootRef) or step.parent.index in completed)
         )
 
     def fetch_step(self, index: int) -> read_planning.FetchStep:
-        return self._preparation().query_plan.fetch_steps[index]
+        return self._prepared.query_plan.fetch_steps[index]
 
     def prepared_fetch(
         self, index: int
     ) -> tuple[CompiledTemplate, ReadRowConverter] | EmptyRead | None:
-        prepared = self._preparation()
+        prepared = self._prepared
         fetch = prepared.fetches[index]
         if fetch is None or isinstance(fetch, EmptyRead):
             return fetch
@@ -202,7 +181,7 @@ class ReadPlan:
         return fetch, rows
 
     def include_tree(self) -> read_planning.IncludeTree:
-        return self._preparation().query_plan.includes
+        return self._prepared.query_plan.includes
 
 
 class ReadPlanner(Protocol):
@@ -214,8 +193,6 @@ class ReadPlanner(Protocol):
         dialect: Dialect,
         query: ResolvedObjectQuery,
         preference: ConcurrencyPreference | None,
-        paging: PagingParameters | None = None,
-        policy: ReadPlan | None = None,
     ) -> ReadPlan: ...
 
     def plan_acquisition(
@@ -336,17 +313,6 @@ def _read_plan_key(
     purpose: ReadPurpose = "publication",
     coverage_shared_lock: bool | None = None,
 ) -> _ReadPlanKey:
-    paging = query.paging
-    delivery: tuple[object, ...]
-    if paging is None:
-        delivery = (query.limit, None)
-    else:
-        delivery = (
-            None,
-            "first"
-            if paging.seek is None
-            else ("after", continuation_pattern(paging.seek.coordinate)),
-        )
     return _ReadPlanKey(
         edition,
         _Identity(model),
@@ -363,10 +329,31 @@ def _read_plan_key(
             )
         ),
         preference,
-        delivery,
+        _delivery_key(query),
         purpose,
         coverage_shared_lock,
     )
+
+
+def _delivery_key(
+    query: ResolvedObjectQuery | read_planning.PlannedEntityQuery,
+) -> tuple[object, ...]:
+    """What a read's delivery adds to its plan's identity.
+
+    A whole result's limit is structure its plan compiles in. A stream page
+    renders its cap and seek carriers, so only where it starts keys its plan.
+    """
+    match query.paging:
+        case None:
+            return ("whole", query.limit)
+        case StreamPaging(seek=seek):
+            return ("stream", _start_shape(seek))
+
+
+def _start_shape(seek: ResolvedSeek | None) -> object:
+    """Where a page starts, as far as its SQL text depends on it: the beginning,
+    or the null pattern of the coordinate it seeks past."""
+    return None if seek is None else continuation_pattern(seek.coordinate)
 
 
 def _query_key(query: ResolvedObjectQuery) -> tuple[object, ...]:
@@ -567,13 +554,7 @@ def _plan_uncached(
     if kind == "milestone_set" and isinstance(query, ResolvedObjectQuery) and query.paging is None:
         if query.includes:  # pragma: no cover - query validation rejects milestone includes
             raise ValueError("a milestone-set (history / asOfRange) read carries no fetch steps")
-        query = continuation.ordered(
-            query,
-            model.meta,
-            milestone_attributes=tuple(axis.start_attribute for axis in ranked_axes(milestones))
-            if milestones is not None
-            else (),
-        )
+        query = continuation.plan(query, model.meta).ordered()
     versioning = concurrency.concurrency_facet_of(model.meta)
     projection = read_planning.ReadProjectionRequest("all", True)
     if isinstance(query, read_planning.PlannedEntityQuery):
@@ -789,51 +770,15 @@ class ReadPlanCache:
         dialect: Dialect,
         query: ResolvedObjectQuery,
         preference: ConcurrencyPreference | None,
-        paging: PagingParameters | None = None,
-        policy: ReadPlan | None = None,
     ) -> ReadPlan:
-        if paging is not None:
-            kind: ReadKind = (
-                "milestone_set" if scans_resolved_axis(query.temporal) else "single_instant"
-            )
-            milestones = (
-                _milestones(model, query.root.identity) if kind == "milestone_set" else None
-            )
-            edge = (
-                ()
-                if milestones is None
-                else tuple(axis.start_attribute for axis in ranked_axes(milestones))
-            )
-            pages = continuation.plan(query, model.meta, milestone_attributes=edge)
-            page_query = pages.first(limit=paging.size)
-            plan = ReadPlan(
-                model,
-                kind,
-                "publication",
-                milestones,
-                page_query,
-                resolved_query_pin(query.temporal) if kind == "single_instant" else Pin(),
-                _DeferredRead(
-                    lambda: self.plan(
-                        edition=edition,
-                        model=model,
-                        dialect=dialect,
-                        query=page_query,
-                        preference=preference,
-                        policy=plan,
-                    )._preparation()  # pyright: ignore[reportPrivateUsage] - same-module preparation
-                ),
-                pages,
-            )
-            return plan
         return self._cached(
             edition=edition,
             model=model,
             dialect=dialect,
             query=query,
             preference=preference,
-            kind=policy.kind if policy is not None else None,
-            milestones=policy.milestones if policy is not None else None,
+            kind=None,
+            milestones=None,
             purpose="publication",
             coverage_shared_lock=None,
         )

@@ -52,8 +52,8 @@ from parallax.core.internal.concurrency import ConcurrencyPreference
 from parallax.core.internal.db_port import MappingRow
 from parallax.core.internal.planned_step import TemporalObservation
 from parallax.core.internal.read_delivery._page_reader import (
-    EagerPageResult,
     PageReadContext,
+    PageResult,
     read_page,
 )
 from parallax.core.internal.read_delivery._publication import Publication
@@ -115,7 +115,7 @@ class _RecordedFind:
     """
 
     participation: object | None
-    result: EagerPageResult[Any]
+    result: PageResult[Any]
 
 
 def _recording_find(recorded: list[_RecordedFind]) -> Callable[..., object]:

@@ -158,11 +158,11 @@ def _shares_preparation(rendered: _read_plan.ReadPlan, prepared: _read_plan.Read
     """Whether ``rendered`` reuses everything ``prepared`` prepared but its root."""
     return (
         _root(rendered)[1] is _root(prepared)[1]
-        and rendered._preparation().schema is prepared._preparation().schema
-        and rendered._preparation().fetches is prepared._preparation().fetches
-        and rendered._preparation().fetch_rows is prepared._preparation().fetch_rows
-        and rendered._preparation().correlations is prepared._preparation().correlations
-        and rendered._preparation().query_plan is prepared._preparation().query_plan
+        and rendered._prepared.schema is prepared._prepared.schema
+        and rendered._prepared.fetches is prepared._prepared.fetches
+        and rendered._prepared.fetch_rows is prepared._prepared.fetch_rows
+        and rendered._prepared.correlations is prepared._prepared.correlations
+        and rendered._prepared.query_plan is prepared._prepared.query_plan
     )
 
 
@@ -661,9 +661,9 @@ def _key(query: ResolvedObjectQuery, **fields: Any) -> _read_plan._ReadPlanKey:
 def test_same_family_ignores_only_the_delivery_discriminator() -> None:
     pages = continuation.plan(_query(), _META)
     unpaged = _key(_query())
-    first = _key(pages.first(limit=3))
-    after = _key(pages.after(ContinuationCoordinate((1,)), limit=3))
-    null_after = _key(pages.after(ContinuationCoordinate((None,)), limit=3))
+    first = _key(pages.stream_page(limit=3))
+    after = _key(pages.stream_page(after=ContinuationCoordinate((1,)), limit=3))
+    null_after = _key(pages.stream_page(after=ContinuationCoordinate((None,)), limit=3))
 
     assert len({first, after, null_after}) == 3
     assert first.same_family(after)
@@ -695,21 +695,21 @@ def test_an_unpaged_query_keeps_its_authored_limit_in_its_family() -> None:
 def test_a_family_member_reuses_its_familys_preparation_but_plans_its_own_root() -> None:
     cache = ReadPlanCache()
     pages = continuation.plan(_query(), _META)
-    first = _plan(cache, pages.first(limit=3))
+    first = _plan(cache, pages.stream_page(limit=3))
     _plan(cache, _query(2))
 
-    after = _plan(cache, pages.after(ContinuationCoordinate((1,)), limit=3))
+    after = _plan(cache, pages.stream_page(after=ContinuationCoordinate((1,)), limit=3))
 
     assert _root(after)[1] is not _root(first)[1]
-    assert after._preparation().schema is first._preparation().schema
-    assert after._preparation().fetches is first._preparation().fetches
+    assert after._prepared.schema is first._prepared.schema
+    assert after._prepared.fetches is first._prepared.fetches
 
 
 def test_equal_coordinate_values_of_distinct_exact_types_keep_cold_and_warm_binds() -> None:
     cache = ReadPlanCache(capacity=4)
     pages = continuation.plan(_query(), _META)
-    with_boolean = pages.after(ContinuationCoordinate((True,)), limit=3)
-    with_integer = pages.after(ContinuationCoordinate((1,)), limit=3)
+    with_boolean = pages.stream_page(after=ContinuationCoordinate((True,)), limit=3)
+    with_integer = pages.stream_page(after=ContinuationCoordinate((1,)), limit=3)
 
     cold = _plan(cache, with_boolean)
     warm = _plan(cache, with_integer)
@@ -764,9 +764,9 @@ def test_concurrency_preferences_have_independent_entries() -> None:
 def test_continuation_values_share_one_null_pattern_template_without_stale_binds() -> None:
     cache = ReadPlanCache()
     pages = continuation.plan(_query(), _META)
-    first = _plan(cache, pages.first(limit=3))
-    after_one = _plan(cache, pages.after(ContinuationCoordinate((1,)), limit=3))
-    after_two = _plan(cache, pages.after(ContinuationCoordinate((2,)), limit=3))
+    first = _plan(cache, pages.stream_page(limit=3))
+    after_one = _plan(cache, pages.stream_page(after=ContinuationCoordinate((1,)), limit=3))
+    after_two = _plan(cache, pages.stream_page(after=ContinuationCoordinate((2,)), limit=3))
 
     after_one_root, after_one_rows = _root(after_one)
     after_two_root, after_two_rows = _root(after_two)
@@ -784,8 +784,8 @@ def test_first_page_limits_share_one_template_without_stale_binds() -> None:
     cache = ReadPlanCache()
     pages = continuation.plan(_query(), _META)
 
-    three = _plan(cache, pages.first(limit=3))
-    five = _plan(cache, pages.first(limit=5))
+    three = _plan(cache, pages.stream_page(limit=3))
+    five = _plan(cache, pages.stream_page(limit=5))
 
     three_root, _ = _root(three)
     five_root, _ = _root(five)
@@ -800,8 +800,8 @@ def test_continuation_null_patterns_use_distinct_templates() -> None:
     cache = ReadPlanCache()
     pages = continuation.plan(_query(), _META)
 
-    non_null = _plan(cache, pages.after(ContinuationCoordinate((1,)), limit=3))
-    null = _plan(cache, pages.after(ContinuationCoordinate((None,)), limit=3))
+    non_null = _plan(cache, pages.stream_page(after=ContinuationCoordinate((1,)), limit=3))
+    null = _plan(cache, pages.stream_page(after=ContinuationCoordinate((None,)), limit=3))
 
     assert null is not non_null
     assert cache._statistics().misses == 2
@@ -809,7 +809,9 @@ def test_continuation_null_patterns_use_distinct_templates() -> None:
 
 def test_a_continuation_replans_its_template_for_a_new_effective_lock_variant() -> None:
     cache = ReadPlanCache()
-    continued = continuation.plan(_query(), _META).after(ContinuationCoordinate((1,)), limit=3)
+    continued = continuation.plan(_query(), _META).stream_page(
+        after=ContinuationCoordinate((1,)), limit=3
+    )
 
     standalone = _plan(cache, continued)
     locking = _plan(cache, continued, preference="locking")
@@ -821,7 +823,9 @@ def test_a_continuation_replans_its_template_for_a_new_effective_lock_variant() 
 
 
 def _after(carrier: object) -> ResolvedObjectQuery:
-    return continuation.plan(_query(), _META).after(ContinuationCoordinate((carrier,)), limit=3)
+    return continuation.plan(_query(), _META).stream_page(
+        after=ContinuationCoordinate((carrier,)), limit=3
+    )
 
 
 def _blocking_renders(
@@ -1009,7 +1013,7 @@ def test_a_hit_renders_after_its_entry_is_evicted(monkeypatch: pytest.MonkeyPatc
 
     assert _read_plan._ReadPlanCacheStatistics(1, 1, 1, 2, 1) == cache._statistics()
     assert _root(rendered)[0].statement == _root(_plan(ReadPlanCache(0), _after(2)))[0].statement
-    assert rendered._preparation().fetches is cached._preparation().fetches
+    assert rendered._prepared.fetches is cached._prepared.fetches
 
 
 @pytest.mark.parametrize(("model", "valued"), _VALUED.values(), ids=_VALUED.keys())
@@ -1046,7 +1050,7 @@ def test_callers_of_one_pending_key_each_render_their_own_values(
     for value, delivered in zip((10, 20, 30, 40), plans, strict=True):
         expected = _root(_plan(uncached_planner, valued(value), model=model))[0].statement
         assert _root(delivered)[0].statement == expected
-    assert len({id(delivered._preparation().schema) for delivered in plans}) == 1
+    assert len({id(delivered._prepared.schema) for delivered in plans}) == 1
     assert cache._statistics() == _read_plan._ReadPlanCacheStatistics(
         _read_plan.DEFAULT_READ_PLAN_CACHE_CAPACITY, 1, 3, 1, 0
     )
@@ -1055,7 +1059,7 @@ def test_callers_of_one_pending_key_each_render_their_own_values(
 def test_capacity_zero_compiles_its_root_concretely_and_defers_only_child_keys() -> None:
     pages = continuation.plan(_with_items(), _META)
 
-    plan = _plan(ReadPlanCache(0), pages.after(ContinuationCoordinate((1,)), limit=2))
+    plan = _plan(ReadPlanCache(0), pages.stream_page(after=ContinuationCoordinate((1,)), limit=2))
 
     assert _root(plan)[0].statement.execution_value_positions() == ()
     template = cast("CompiledTemplate", _child_work(plan))
@@ -1141,7 +1145,7 @@ def test_concurrent_cold_callers_plan_one_shared_value(
 def test_a_back_reference_has_no_executable_child_read() -> None:
     initial = _plan(ReadPlanCache(), _query())
     plan = replace(
-        initial, _prepared=replace(initial._preparation(), fetches=(None,), fetch_rows=(None,))
+        initial, _prepared=replace(initial._prepared, fetches=(None,), fetch_rows=(None,))
     )
 
     assert plan.prepared_fetch(0) is None
@@ -1353,12 +1357,12 @@ def test_retained_child_work_is_resolved_and_compiled_once_per_plan_family(
     cache = ReadPlanCache()
     pages = continuation.plan(_with_items(), _META)
 
-    first = _plan(cache, pages.first(limit=2))
+    first = _plan(cache, pages.stream_page(limit=2))
     assert calls == {"root": 1, "child": 1, "compile": 1}
-    assert _plan(cache, pages.first(limit=3)).fetch_step(0) is first.fetch_step(0)
+    assert _plan(cache, pages.stream_page(limit=3)).fetch_step(0) is first.fetch_step(0)
     assert calls == {"root": 1, "child": 1, "compile": 1}
 
-    after = _plan(cache, pages.after(ContinuationCoordinate((1,)), limit=2))
+    after = _plan(cache, pages.stream_page(after=ContinuationCoordinate((1,)), limit=2))
     assert calls == {"root": 2, "child": 1, "compile": 1}
     assert after.fetch_step(0) is first.fetch_step(0)
     assert after.include_tree() is first.include_tree()
@@ -1613,7 +1617,7 @@ def test_a_dormant_root_prepares_no_statement_converter_or_child_work() -> None:
         EMPTY_READ,
     ]
     assert isinstance(plan.fetch_step(1), read_planning.BackReferenceFetchStep)
-    assert plan._preparation().correlations == ((), (), ())
+    assert plan._prepared.correlations == ((), (), ())
 
 
 def test_direct_and_template_compilation_share_the_empty_read_outcome() -> None:
@@ -1642,7 +1646,7 @@ def test_an_empty_include_target_prepares_no_child_work_or_routing_demand() -> N
     by_view = {
         _view_name(plan, index): (
             plan.prepared_fetch(index),
-            plan._preparation().correlations[index + 1],
+            plan._prepared.correlations[index + 1],
         )
         for index in range(plan.fetch_count)
     }
@@ -1653,7 +1657,7 @@ def test_an_empty_include_target_prepares_no_child_work_or_routing_demand() -> N
     assert isinstance(live, tuple)
     assert live_correlations == (_gadget_member("workbenchId"),)
     workbench_id = AttributeIdentity(EntityIdentity("parallax.compatibility", "Workbench"), "id")
-    assert plan._preparation().correlations[0] == (workbench_id,)
+    assert plan._prepared.correlations[0] == (workbench_id,)
 
 
 def _view_name(plan: _read_plan.ReadPlan, index: int) -> str:
@@ -1666,18 +1670,20 @@ def test_a_dormant_page_carries_no_root_template() -> None:
     cache = ReadPlanCache()
     pages = continuation.plan(_dormant_query(_TO_EMPTY_ANCESTRY), _DORMANT_META)
 
-    first = _plan(cache, pages.first(limit=3), model=_DORMANT)
-    after = _plan(cache, pages.after(ContinuationCoordinate((1,)), limit=3), model=_DORMANT)
+    first = _plan(cache, pages.stream_page(limit=3), model=_DORMANT)
+    after = _plan(
+        cache, pages.stream_page(after=ContinuationCoordinate((1,)), limit=3), model=_DORMANT
+    )
 
     assert isinstance(first.root_read(), EmptyRead)
     assert isinstance(after.root_read(), EmptyRead)
     assert after is not first
-    assert after._preparation().fetches is first._preparation().fetches
-    assert after._preparation().fetch_rows is first._preparation().fetch_rows
-    assert after._preparation().correlations is first._preparation().correlations
-    assert after._preparation().schema is first._preparation().schema
+    assert after._prepared.fetches is first._prepared.fetches
+    assert after._prepared.fetch_rows is first._prepared.fetch_rows
+    assert after._prepared.correlations is first._prepared.correlations
+    assert after._prepared.schema is first._prepared.schema
     assert [entry.root_template for entry in cache._entries.values()] == [None, None]
-    assert _plan(cache, pages.first(limit=5), model=_DORMANT)._preparation() is first._preparation()
+    assert _plan(cache, pages.stream_page(limit=5), model=_DORMANT)._prepared is first._prepared
 
 
 def test_cached_and_uncached_dormant_plans_agree() -> None:
@@ -1691,7 +1697,7 @@ def test_cached_and_uncached_dormant_plans_agree() -> None:
     assert [uncached.fetch_step(index) for index in range(uncached.fetch_count)] == [
         cached.fetch_step(index) for index in range(cached.fetch_count)
     ]
-    assert uncached._preparation().correlations == cached._preparation().correlations
+    assert uncached._prepared.correlations == cached._prepared.correlations
     assert [type(uncached.prepared_fetch(index)) for index in range(uncached.fetch_count)] == [
         type(cached.prepared_fetch(index)) for index in range(cached.fetch_count)
     ]
@@ -2231,7 +2237,7 @@ def test_direct_compilation_and_write_reads_bind_their_values_concretely() -> No
     paged = continuation.plan(
         _corpus_query(_CORPUS_ORDERS, "Order", {"in": {"path": "Order.id", "values": [1, 2]}}),
         _CORPUS_ORDERS,
-    ).after(ContinuationCoordinate((1,)), limit=2)
+    ).stream_page(after=ContinuationCoordinate((1,)), limit=2)
 
     direct = compile_read(
         read_planning.plan(paged, _CORPUS_ORDERS, projection=_ROW_PROJECTION).root,

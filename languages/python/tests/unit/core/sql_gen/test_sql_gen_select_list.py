@@ -158,7 +158,7 @@ def _continuing(limit: int = 2) -> CompiledRead:
     )
     return compile_entity_query(
         read_planning.plan(
-            plan.after(ContinuationCoordinate((1,)), limit=limit),
+            plan.stream_page(after=ContinuationCoordinate((1,)), limit=limit),
             ORDERS,
             projection=read_planning.ReadProjectionRequest("none", False),
         ).root,

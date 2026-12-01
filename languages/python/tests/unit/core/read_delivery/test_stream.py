@@ -21,26 +21,17 @@ from parallax.core.execution_lifecycle._activity import (
 )
 from parallax.core.execution_lifecycle._events import ResultRepresentation
 from parallax.core.internal import read_planning
-from parallax.core.internal.dialect import POSTGRES
-from parallax.core.internal.entity._layout import CatalogedModel
 from parallax.core.internal.metamodel import AttributeIdentity, Metamodel
 from parallax.core.internal.object_query import ObjectQueryNode, deserialize, validate_object_query
 from parallax.core.internal.object_query._resolved import ResolvedObjectQuery
 from parallax.core.internal.planned_step import ObjectKey
 from parallax.core.internal.read_delivery import InvalidData, InvalidDataError, StoredDataIssue
 from parallax.core.internal.read_delivery._page import Page, PageBuilder, ViewSchema
-from parallax.core.internal.read_delivery._page_reader import (
-    EagerPageResult,
-    HistoryPageResult,
-    PageContinuation,
-    PageResult,
-)
-from parallax.core.internal.read_delivery._paging import At, PagingParameters, PagingPlan
+from parallax.core.internal.read_delivery._page_reader import HistoryPageResult, PageResult
+from parallax.core.internal.read_delivery._paging import PageOutcome, StreamPlan, StreamPosition
 from parallax.core.internal.read_delivery._publication import RootsOf
-from parallax.core.internal.read_delivery._read_plan import ReadPlan, ReadPlanCache
 from parallax.core.internal.read_delivery._stream import StreamDelivery
 from parallax.core.internal.temporal_read import Pin, TemporalShape
-from tests._support.bindings import TEST_BINDING
 from tests.unit._corpus_model_support import model as accepted_model
 from tests.unit._corpus_model_support import target as entity_of
 
@@ -74,7 +65,7 @@ class _Stream:
 
 
 class _Read:
-    """A begun read that owns nothing and brackets nothing."""
+    """A read execution that owns nothing and brackets nothing."""
 
     def __init__(self) -> None:
         self.released: list[BaseException | None] = []
@@ -119,32 +110,22 @@ class _Scope:
         del read
         return validate_object_query(entity_of(ORDERS, "Order"), node, ORDERS)
 
-    def planned(self, read: _Read, query: ResolvedObjectQuery, batch_size: int, /) -> ReadPlan:
-        return ReadPlanCache(0).plan(
-            edition=read.edition,
-            model=CatalogedModel(read.meta, TEST_BINDING),
-            dialect=POSTGRES,
-            query=query,
-            preference=None,
-            paging=PagingParameters.for_page(batch_size=batch_size, limit=query.limit, emitted=0),
-        )
-
-    def page(
+    def page_at(
         self,
         read: _Read,
-        paging: PagingPlan,
-        at: At,
+        plan: StreamPlan,
+        position: StreamPosition,
         batch: StreamBatchActivity,
         /,
     ) -> PageResult[object]:
-        del read, paging, at, batch
+        del read, plan, position, batch
         roots = self._pages.pop(0)
         builder = PageBuilder(ViewSchema.of())
         return PageResult(
             page=builder.finish((), Pin()),
             includes=_INCLUDES,
             origins={},
-            continuation=PageContinuation(roots, None, not self._pages, None),
+            outcome=PageOutcome(roots, None, exhausted=not self._pages, tie=None),
         )
 
 
@@ -195,7 +176,7 @@ class _Publication:
 
         return release
 
-    def from_find(self, result: EagerPageResult[object], /) -> object:  # pragma: no cover
+    def from_find(self, result: PageResult[object], /) -> object:  # pragma: no cover
         raise NotImplementedError
 
     def from_history(self, result: HistoryPageResult, /) -> object:  # pragma: no cover

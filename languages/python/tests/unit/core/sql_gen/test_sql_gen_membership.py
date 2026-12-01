@@ -127,7 +127,9 @@ def _orders_page(
             }
         },
     )
-    return continuation.plan(query, ORDERS).after(ContinuationCoordinate(coordinate), limit=limit)
+    return continuation.plan(query, ORDERS).stream_page(
+        after=ContinuationCoordinate(coordinate), limit=limit
+    )
 
 
 @_DIALECTS
@@ -165,7 +167,9 @@ def test_a_null_tail_page_renders_its_membership_in_both_branches(dialect: Diale
             _membership("in", "Order.id", ids),
             orderBy=[{"attr": "parallax.compatibility.Order.active"}],
         )
-        return continuation.plan(query, ORDERS).after(ContinuationCoordinate(coordinate), limit=2)
+        return continuation.plan(query, ORDERS).stream_page(
+            after=ContinuationCoordinate(coordinate), limit=2
+        )
 
     template = _assert_renders_as_direct(
         page([1, 2], (True, 1)),

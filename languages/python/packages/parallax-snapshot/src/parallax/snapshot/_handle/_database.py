@@ -153,7 +153,7 @@ class ScopedDatabase:
     ) -> Snapshot[S]:
         return cast(
             "Snapshot[S]",
-            self._execution.read(query, representation=TypedRepresentation.at(sharing_scope)),
+            self._execution.find(query, representation=TypedRepresentation.at(sharing_scope)),
         )
 
     def stream[S](

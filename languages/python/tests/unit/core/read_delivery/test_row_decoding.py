@@ -77,7 +77,7 @@ def test_a_coordinate_is_read_only_off_a_row_of_the_contracts_width() -> None:
     )
     compiled = compile_entity_query(
         read_planning.plan(
-            plan.first(limit=2),
+            plan.stream_page(limit=2),
             ORDERS,
             projection=read_planning.ReadProjectionRequest("none", False),
         ).root,

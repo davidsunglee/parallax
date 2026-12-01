@@ -65,8 +65,8 @@ class SnapshotStream[T]:
 
     def __enter__(self) -> SnapshotStream[T]:
         """Open the stream's scope: the delivery begins its read, builds this
-        stream's publication, gates the query, plans its pages, and starts
-        observing it. Nothing reaches the database."""
+        stream's publication, gates the query, derives the order its pages are
+        read in, and starts observing it. Nothing reaches the database."""
         self._publication = self._delivery.enter()
         return self
 

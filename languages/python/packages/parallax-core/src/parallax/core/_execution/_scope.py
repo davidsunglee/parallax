@@ -13,9 +13,8 @@ from parallax.core._execution._read_pipeline import (
     ReadQuery,
     ReadRepresentation,
     StandaloneRead,
-    plan_stream,
     read_graph,
-    read_page,
+    read_stream_page,
     resolved,
 )
 from parallax.core._execution._routing import OperationRouting, resolved_read_policy
@@ -30,13 +29,12 @@ from parallax.core.execution_lifecycle._activity import (
 from parallax.core.internal.auto_retry import RetryPolicy
 from parallax.core.internal.concurrency import ConcurrencyPreference
 from parallax.core.internal.db_port import IsolationLevel, Route, RouteCapabilities, RoutePolicy
-from parallax.core.internal.dialect import Dialect
 from parallax.core.internal.execution_authority._authority import ExecutionAuthority
 from parallax.core.internal.object_query._resolved import ResolvedObjectQuery
 from parallax.core.internal.read_delivery._page_reader import PageResult
-from parallax.core.internal.read_delivery._paging import At, PagingPlan
+from parallax.core.internal.read_delivery._paging import StreamPlan, StreamPosition
 from parallax.core.internal.read_delivery._publication import Publication
-from parallax.core.internal.read_delivery._read_plan import ReadPlan, ReadPlanner
+from parallax.core.internal.read_delivery._read_plan import ReadPlanner
 from parallax.core.internal.read_delivery._stream import StreamDelivery, check_batch_size
 
 __all__ = ["ExecutionScope"]
@@ -72,7 +70,6 @@ class ExecutionScope:
 
     __slots__ = (
         "_authority",
-        "_dialect",
         "_lifecycle",
         "_options",
         "_planner",
@@ -90,14 +87,12 @@ class ExecutionScope:
         read_policy: RoutePolicy,
         *,
         routes: Mapping[Route, RouteCapabilities],
-        dialect: Dialect,
         lifecycle: InstalledLifecycle | None,
         serving: ServingModel,
         planner: ReadPlanner,
     ) -> None:
         self._runner = runner
         self._authority = authority
-        self._dialect = dialect
         self._options = options
         self._read_policy: RoutePolicy = read_policy
         self._routes = routes
@@ -112,7 +107,6 @@ class ExecutionScope:
             options,
             read_policy,
             routes=self._routes,
-            dialect=self._dialect,
             lifecycle=self._lifecycle,
             serving=self._serving,
             planner=self._planner,
@@ -142,7 +136,7 @@ class ExecutionScope:
         refused without I/O where the runtime declares no route to honor it."""
         return self._derived(self._options, resolved_read_policy(read_policy, self._routes))
 
-    def read[Q, Eager](
+    def find[Q, Eager](
         self,
         query: Q,
         /,
@@ -201,22 +195,15 @@ class ExecutionScope:
     def resolved(self, read: StandaloneRead, query: ReadQuery, /) -> ResolvedObjectQuery:
         return resolved(read, query)
 
-    def planned(
-        self, read: StandaloneRead, query: ResolvedObjectQuery, batch_size: int, /
-    ) -> ReadPlan:
-        return plan_stream(
-            read, query, batch_size, self._planner, dialect=self._dialect, preference=None
-        )
-
-    def page(
+    def page_at(
         self,
         read: StandaloneRead,
-        paging: PagingPlan,
-        at: At,
+        plan: StreamPlan,
+        position: StreamPosition,
         batch: StreamBatchActivity,
         /,
     ) -> PageResult[ReadEvidence]:
-        return read_page(read, paging, at, batch, self._planner)
+        return read_stream_page(read, plan, position, batch, self._planner)
 
     def transact[Tx, T](
         self,

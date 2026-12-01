@@ -1,26 +1,24 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from dataclasses import dataclass, replace
 
+from parallax.core.internal.continuation import ContinuationPlan
 from parallax.core.internal.metamodel import AttributeIdentity
 from parallax.core.internal.object_query._resolved import ContinuationCoordinate
 
-if TYPE_CHECKING:
-    from parallax.core.internal.read_delivery._read_plan import ReadPlan
-
 __all__ = [
-    "At",
-    "PageVerdict",
-    "PagingParameters",
-    "PagingPlan",
-    "TieFound",
-    "page_decision",
+    "ContinuationTie",
+    "PageOutcome",
+    "PageRequest",
+    "StreamPlan",
+    "StreamPosition",
+    "page_outcome",
+    "stream_page_outcome",
 ]
 
 
 @dataclass(frozen=True, slots=True)
-class PagingParameters:
+class PageRequest:
     """How many roots one page asks for, and how its answer is to be read.
 
     ``lookahead`` is the whole difference between the two kinds of page. With
@@ -29,23 +27,24 @@ class PagingParameters:
     a final page there is no such root to ask for, and a full result proves
     nothing about what follows — the authored limit settles it instead.
 
-    ``emitted`` travels with them because a tie's ordinal counts from the start
-    of the delivery rather than from the start of this page.
+    ``preceding`` counts the roots before this page, because the limit's
+    remainder and a tie's ordinal both count from the start of the result
+    rather than from the start of this page.
     """
 
     size: int
     lookahead: bool
-    emitted: int
+    preceding: int
 
     @classmethod
-    def for_page(cls, batch_size: int, limit: int | None, emitted: int) -> PagingParameters:
-        if limit is None or limit - emitted > batch_size:
-            return cls(size=batch_size + 1, lookahead=True, emitted=emitted)
-        return cls(size=limit - emitted, lookahead=False, emitted=emitted)
+    def for_page(cls, size: int, limit: int | None, preceding: int) -> PageRequest:
+        if limit is None or limit - preceding > size:
+            return cls(size=size + 1, lookahead=True, preceding=preceding)
+        return cls(size=limit - preceding, lookahead=False, preceding=preceding)
 
 
 @dataclass(frozen=True, slots=True)
-class TieFound:
+class ContinuationTie:
     """Two adjacent roots one page's statement evaluated to ONE coordinate.
 
     The Continuation Order is total over storage the model describes, so this is
@@ -63,37 +62,40 @@ class TieFound:
 
 
 @dataclass(frozen=True, slots=True)
-class PageVerdict:
-    """Which of a page's roots survive, and what the delivery does after them.
+class PageOutcome:
+    """Which of a page's roots survive, and what follows them.
 
-    ``keep`` is the count taken from the FRONT of what the statement returned:
-    the discarded lookahead root and every root from a tie onwards are the same
-    kind of thing to everything downstream — read, never converted.
+    ``delivered`` is the count taken from the FRONT of what the statement
+    returned: the discarded lookahead root and every root from a tie onwards are
+    the same kind of thing to everything downstream — read, never converted.
+    ``resume_from`` is the coordinate the database evaluated for the last
+    delivered root of a stream page, and ``None`` where none was delivered.
     """
 
-    keep: int
+    delivered: int
+    resume_from: ContinuationCoordinate | None
     exhausted: bool
-    tie: TieFound | None
+    tie: ContinuationTie | None
 
 
 @dataclass(frozen=True, slots=True)
-class PagingPlan:
-    """How one delivery pages: its page nodes and the two counts bounding them.
+class StreamPlan:
+    """How one delivery pages: its Continuation Order and the two counts
+    bounding it.
 
-    The continuation and bounds are fixed for a delivery's whole life —
+    Fixed for a delivery's whole life: ``pages`` derives each page's query,
     ``batch_size`` is how many roots a page may DELIVER — what its statement
-    asks for is :meth:`parameters_for`'s answer — ``limit`` is the authored
-    cap the delivery may never read past, and ``read_plan`` owns the continuation
-    that turns either into a node. Carrying them as one value leaves the stream holding a
-    position and nothing else.
+    asks for is :meth:`request_for`'s answer — and ``limit`` is the authored cap
+    the delivery may never read past. Carrying them as one value leaves the
+    stream holding a position and nothing else.
     """
 
-    read_plan: ReadPlan
+    pages: ContinuationPlan
     batch_size: int
     limit: int | None
 
-    def parameters_for(self, emitted: int) -> PagingParameters:
-        """What the page after ``emitted`` asks the database for.
+    def request_for(self, preceding: int) -> PageRequest:
+        """What the page after ``preceding`` delivered roots asks the database for.
 
         A page reads one root PAST its batch, which is what proves exhaustion
         without a terminal statement that returns nothing and what puts the
@@ -106,11 +108,11 @@ class PagingPlan:
         a boundary tie. The tie there goes undetected, and no later seek exists
         that could skip it.
         """
-        return PagingParameters.for_page(self.batch_size, self.limit, emitted)
+        return PageRequest.for_page(self.batch_size, self.limit, preceding)
 
 
 @dataclass(frozen=True, slots=True)
-class At:
+class StreamPosition:
     """Where a delivery stands: what it last delivered, and how much.
 
     ``coordinate`` is absent on the first page alone. It is the coordinate the
@@ -119,15 +121,27 @@ class At:
     """
 
     coordinate: ContinuationCoordinate | None
-    emitted: int
+    delivered: int
 
 
-def page_decision(
-    request: PagingParameters,
+def page_outcome(request: PageRequest, returned: int) -> PageOutcome:
+    """What a page of ``returned`` roots delivers, by count alone.
+
+    A full lookahead page keeps all but its last root and is followed by
+    another; a short page, or one the authored limit capped, is the last.
+    """
+    if request.lookahead and returned == request.size:
+        return PageOutcome(request.size - 1, None, exhausted=False, tie=None)
+    return PageOutcome(returned, None, exhausted=True, tie=None)
+
+
+def stream_page_outcome(
+    request: PageRequest,
     terms: tuple[AttributeIdentity, ...],
     coordinates: tuple[ContinuationCoordinate, ...],
-) -> PageVerdict:
-    """Which of the roots a page returned it may deliver, and what follows them.
+) -> PageOutcome:
+    """Which of the roots a stream page returned it may deliver, and where the
+    next page resumes.
 
     A scan over the coordinates and nothing else. Sameness is the coordinate's
     own rule — comparing carriers here would put a provider judgment where no
@@ -146,16 +160,17 @@ def page_decision(
     """
     for index in range(1, len(coordinates)):
         if coordinates[index] == coordinates[index - 1]:
-            keep = index - 1
-            return PageVerdict(
-                keep=keep,
+            kept = index - 1
+            return PageOutcome(
+                kept,
+                coordinates[kept - 1] if kept else None,
                 exhausted=True,
-                tie=TieFound(
+                tie=ContinuationTie(
                     terms=terms,
-                    ordinal=request.emitted + keep,
-                    coordinate=coordinates[keep].snapshot(),
+                    ordinal=request.preceding + kept,
+                    coordinate=coordinates[kept].snapshot(),
                 ),
             )
-    if request.lookahead and len(coordinates) == request.size:
-        return PageVerdict(keep=request.size - 1, exhausted=False, tie=None)
-    return PageVerdict(keep=len(coordinates), exhausted=True, tie=None)
+    outcome = page_outcome(request, len(coordinates))
+    delivered = outcome.delivered
+    return replace(outcome, resume_from=coordinates[delivered - 1] if delivered else None)

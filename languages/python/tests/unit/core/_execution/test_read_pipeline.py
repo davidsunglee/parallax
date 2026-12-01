@@ -1,4 +1,4 @@
-"""The two production begun reads, each through every capability it offers.
+"""The two production read executions, each through every capability it offers.
 
 A standalone read is what an Execution Scope begins for one operation, and a
 participating read is the Attempt itself. Each is a bracket around a body the
@@ -243,14 +243,14 @@ def test_a_standalone_begin_adopts_once_per_operation_and_retains_it() -> None:
 
 
 # --------------------------------------------------------------------------- #
-# eager: the standalone bracket                                                #
+# run_read: the standalone bracket                                             #
 # --------------------------------------------------------------------------- #
 def test_a_standalone_eager_read_runs_inside_a_read_root_of_its_own() -> None:
     provider = RecordingLifecycleProvider()
     body = _Body(provider)
 
     assert (
-        _scope(ScriptedAdapter(), provider=provider).begin().eager(_TARGET, "typed", body)
+        _scope(ScriptedAdapter(), provider=provider).begin().run_read(_TARGET, "typed", body)
         is _ANSWER
     )
 
@@ -280,7 +280,7 @@ def test_a_standalone_body_is_handed_its_own_connection_and_no_preference_or_led
     adapter = ScriptedAdapter()
     body = _Body()
 
-    _scope(adapter).begin().eager(_TARGET, "typed", body)
+    _scope(adapter).begin().run_read(_TARGET, "typed", body)
 
     handed = body.only.inputs
     assert (handed.preference, handed.evidence_context) == (None, None)
@@ -304,7 +304,7 @@ def test_a_standalone_read_notes_its_edition_on_a_failure_the_root_saw_first() -
         raise boom
 
     with pytest.raises(RuntimeError) as raised:
-        _scope(ScriptedAdapter(), provider=provider).begin().eager(_TARGET, "typed", failing)
+        _scope(ScriptedAdapter(), provider=provider).begin().run_read(_TARGET, "typed", failing)
     assert raised.value is boom
     assert boom.__notes__ == ["raised in a read under model edition 'test'"]
     (root,) = provider.roots
@@ -326,7 +326,7 @@ def test_a_standalone_read_notes_its_edition_on_a_failure_the_root_saw_first() -
 
     def run(attempt: TxnAttempt) -> None:
         with pytest.raises(RuntimeError) as raised:
-            attempt.eager(_TARGET, "typed", failing_inside)
+            attempt.run_read(_TARGET, "typed", failing_inside)
         assert raised.value is participating
         assert not hasattr(participating, "__notes__")
 
@@ -343,13 +343,13 @@ def test_a_standalone_read_lets_a_control_flow_exception_pass_untouched(
         raise raised
 
     with pytest.raises(fatal) as escaped:
-        _scope(ScriptedAdapter()).begin().eager(_TARGET, "typed", interrupting)
+        _scope(ScriptedAdapter()).begin().run_read(_TARGET, "typed", interrupting)
     assert escaped.value is raised
     assert escaped.value.__cause__ is None
 
 
 # --------------------------------------------------------------------------- #
-# eager: the participating bracket                                             #
+# run_read: the participating bracket                                          #
 # --------------------------------------------------------------------------- #
 def test_a_participating_eager_read_force_flushes_before_its_body_runs() -> None:
     # `uow.read` flushes what is buffered and only then runs what it was handed,
@@ -360,7 +360,7 @@ def test_a_participating_eager_read_force_flushes_before_its_body_runs() -> None
 
     def run(attempt: TxnAttempt) -> None:
         attempt.uow.buffer_insert(account_insert(9), insertion_advice=None)
-        assert attempt.eager(_TARGET, "typed", body) is _ANSWER
+        assert attempt.run_read(_TARGET, "typed", body) is _ANSWER
 
     _participating(run, adapter, provider=provider)
 
@@ -379,7 +379,7 @@ def test_a_participating_read_opens_inside_the_flush_as_its_activitys_ordered_si
 
     def run(attempt: TxnAttempt) -> None:
         attempt.uow.buffer_insert(account_insert(9), insertion_advice=None)
-        attempt.eager(_TARGET, "typed", body)
+        attempt.run_read(_TARGET, "typed", body)
 
     _participating(run, adapter, provider=provider)
 
@@ -419,9 +419,9 @@ def test_a_participating_body_is_handed_the_attempts_connection_preference_and_a
     paged = _Body()
 
     def run(attempt: TxnAttempt) -> None:
-        attempt.eager(_TARGET, "typed", eager)
+        attempt.run_read(_TARGET, "typed", eager)
         with attempt.open_stream(_TARGET, "typed", 5) as stream:
-            attempt.paged(stream.batch(), paged)
+            attempt.run_stream_batch(stream.batch(), paged)
         for handed in (eager.only.inputs, paged.only.inputs):
             assert handed.preference == "locking"
             assert handed.evidence_context is attempt.uow.source_registry
@@ -479,7 +479,7 @@ def test_a_participating_stream_is_a_child_of_the_current_attempt() -> None:
 
 
 # --------------------------------------------------------------------------- #
-# paged: one page's own bracket                                                #
+# run_stream_batch: one page's own bracket                                     #
 # --------------------------------------------------------------------------- #
 def test_a_standalone_page_enters_its_batch_around_the_body_and_flushes_nothing() -> None:
     provider = RecordingLifecycleProvider()
@@ -487,7 +487,7 @@ def test_a_standalone_page_enters_its_batch_around_the_body_and_flushes_nothing(
 
     read = _scope(ScriptedAdapter(), provider=provider).begin()
     with read.open_stream(_TARGET, "typed", 5) as stream:
-        assert read.paged(stream.batch(), body) is _ANSWER
+        assert read.run_stream_batch(stream.batch(), body) is _ANSWER
 
     (root,) = provider.roots
     # The page's Stream Batch starts before its lease, and the body runs only
@@ -523,7 +523,7 @@ def test_every_participating_page_flushes_first_and_opens_its_batch_inside_that_
     def run(attempt: TxnAttempt) -> None:
         with attempt.open_stream(_TARGET, "typed", 5) as stream:
             attempt.uow.buffer_insert(account_insert(9), insertion_advice=None)
-            attempt.paged(stream.batch(), body)
+            attempt.run_stream_batch(stream.batch(), body)
 
     _participating(run, adapter, provider=provider)
 

@@ -63,7 +63,7 @@ attempt. A retry constructs a fresh attempt; a joining call reuses the active on
 `ExecutionScope` never looks for an active transaction, so calling `db.find` inside a
 callback still runs a standalone read on its own connection. The three lane objects —
 `StandaloneRead`, `ReadOnlyTxnAttempt` and `TxnAttempt` — all satisfy one protocol,
-`BegunRead`, which supplies the bracket a read runs inside; everything after the
+`ReadExecution`, which supplies the bracket a read runs inside; everything after the
 capture is the same code for every lane and both representations. Typed and Wire reads
 share one instance-form plan. Row form belongs to a write's acquisition, which passes
 its described read through `ReadPlanner.plan_acquisition` and consumes judged member
@@ -88,7 +88,7 @@ caches its preparation, while acquisition keeps its activity and consumption bra
 - `parallax.core._execution._transaction._runner:TransactionRunner.read_only`
 - `parallax.core._execution._scope:ExecutionScope`
 - `parallax.core._execution._read_pipeline:StandaloneRead`
-- `parallax.core._execution._read_pipeline:BegunRead`
+- `parallax.core._execution._read_pipeline:ReadExecution`
 - `parallax.core._execution._transaction._attempt:ReadOnlyTxnAttempt`
 - `parallax.core._execution._transaction._attempt:TxnAttempt`
 - `parallax.snapshot._handle._transaction:ReadOnlyTxnContext`
@@ -123,7 +123,7 @@ caches its preparation, while acquisition keeps its activity and consumption bra
 An eager graph read, from the lane's entry point to the sealed Page:
 
 ```text
- ExecutionScope.read / ReadOnlyTxnAttempt.read / TxnAttempt.read
+ ExecutionScope.find / ReadOnlyTxnAttempt.find / TxnAttempt.find
    │ refuse_reentry
    │ the read's selection: ExecutionScope.begin adopts one (AdoptedExecution)
    │   → SelectedReadModel; an attempt reuses the one it adopted at open
@@ -141,7 +141,7 @@ An eager graph read, from the lane's entry point to the sealed Page:
    │ resolve the target → validate_object_query → refuse deferred_features
    ▼
  ResolvedObjectQuery
-   │ BegunRead.eager — the lane's bracket, entered only after the gate:
+   │ ReadExecution.run_read — the lane's bracket, entered only after the gate:
    │   StandaloneRead      open the Read root, then lease this operation's connection
    │   ReadOnlyTxnAttempt  TxnAttemptLifetime.ensure_open, Read activity, attempt's connection
    │   TxnAttempt          UnitOfWork.read flushes pending writes, Read activity,
@@ -150,7 +150,7 @@ An eager graph read, from the lane's entry point to the sealed Page:
    ▼
  ReadPlanner.plan(edition, model, dialect, query, preference)            _read_plan
    │ decide kind, milestone shape and evidence eligibility
-   │ milestone set: supply milestone attributes to continuation.ordered
+   │ milestone set: order by continuation.plan(query, model).ordered()
    ▼
  ReadPlanCache: hit → reuse; miss → build below, once per key
    ├ read_planning.plan → ObjectQueryPlan
@@ -174,7 +174,7 @@ An eager graph read, from the lane's entry point to the sealed Page:
  PageReadContext(connection, calls, fresh origin collector)             _page_reader
    │ deliver_find / deliver_history(plan, context, publication)          _delivery
    ▼
- read_page(plan, context, optional paging)                              _page_reader
+ read_page(plan, context, optional PageRequest)                         _page_reader
    ▼
  execute_read(connection, CompiledRead, calls)                          _fetch
    LoweredStatement + document-read ordinals → canonical SQL → DatabaseConnection.execute
@@ -235,10 +235,10 @@ raw documents for acquisition. Validation and read admission stay outside the ca
 
 ### Symbols
 
-- `parallax.core._execution._scope:ExecutionScope.read`
+- `parallax.core._execution._scope:ExecutionScope.find`
 - `parallax.core._execution._scope:ExecutionScope.begin`
 - `parallax.core._execution._scope:ExecutionScope.resolved`
-- `parallax.core._execution._transaction._attempt:_TxnAttemptBase.read`
+- `parallax.core._execution._transaction._attempt:_TxnAttemptBase.find`
 - `parallax.core._execution._transaction._attempt:_TxnAttemptBase.resolved`
 - `parallax.core.execution_lifecycle._activity:refuse_reentry`
 - `parallax.core._execution._adoption:AdoptedExecution`
@@ -257,7 +257,7 @@ raw documents for acquisition. Validation and read admission stay outside the ca
 - `parallax.core.internal.object_query.validate:validate_object_query`
 - `parallax.core._execution._features:deferred_features`
 - `parallax.core.internal.object_query._resolved:ResolvedObjectQuery`
-- `parallax.core._execution._read_pipeline:BegunRead.eager`
+- `parallax.core._execution._read_pipeline:ReadExecution.run_read`
 - `parallax.core._execution._transaction._lifetime:TxnAttemptLifetime.ensure_open`
 - `parallax.core._execution._unit_work.uow:UnitOfWork.read`
 - `parallax.core._execution._read_pipeline:ReadInputs`
@@ -436,7 +436,7 @@ Page.
         │     → Snapshot at the plan's current Pin
         │
         ├ eager milestone set (history / as_of_range)
-        │     ReadPlanner.plan: decide kind → continuation.ordered
+        │     ReadPlanner.plan: decide kind → continuation.plan(...).ordered()
         │     → ReadPlan + PageReadContext → deliver_history → read_page
         │     → root-only Page → HistoryPageResult → the publication's from_history
         │     → Snapshot with an empty Pin; each root at its own milestone edge
@@ -445,17 +445,20 @@ Page.
               construct  SnapshotStream → ExecutionScope.stream or the attempt's stream:
                          convert_query, check_batch_size; no read begins
               enter      StreamDelivery.enter: begin → publication_for → resolved
-                         (the shared gate) → planned → ReadPlan with kind, Pin and
-                         continuation.plan; SQL preparation deferred → Stream activity
-              each page  read_page, inside the lane's BegunRead.paged bracket and a
-                         Stream Batch:
-                           first ReadPlan / ContinuationPlan.after → ReadPlanner.plan
-                           → PageReadContext + PagingParameters → _page_reader.read_page
+                         (the shared gate) → continuation.plan → StreamPlan, Pin and
+                         milestone shape; no page planned → Stream activity
+              each page  read_stream_page, inside the lane's
+                         ReadExecution.run_stream_batch bracket and a Stream Batch:
+                           StreamPlan.request_for(delivered) → PageRequest
+                           → ContinuationPlan.stream_page(after=position, limit=size)
+                           → ReadPlanner.plan, the first page included
+                           → PageReadContext + PageRequest → _page_reader.read_page
                            → root statement, reading one lookahead root;
                              row_coordinates reads each root's coordinate cells
-                           → page_decision: keep a strictly ordered prefix, detect a tie
+                           → stream_page_outcome: keep a strictly ordered prefix,
+                             detect a tie
                            → convert and fetch levels for the kept roots
-                           → PageResult with PageContinuation
+                           → PageResult with PageOutcome
                              (delivered, resume_from, exhausted, tie)
               publish    outside the batch: roots_of for this Page; roots handed over
                          one at a time
@@ -512,33 +515,33 @@ exhausted, failed or stopped early.
 - `parallax.core.internal.object_query._fluent:ObjectQuery.history`
 - `parallax.core.internal.object_query._fluent:ObjectQuery.as_of_range`
 - `parallax.core.internal.read_delivery._delivery:deliver_history`
-- `parallax.core.internal.continuation:ordered`
 - `parallax.core.internal.continuation:plan`
-- `parallax.core.internal.continuation:ContinuationPlan.first`
-- `parallax.core.internal.continuation:ContinuationPlan.after`
+- `parallax.core.internal.continuation:ContinuationPlan.ordered`
+- `parallax.core.internal.continuation:ContinuationPlan.stream_page`
+- `parallax.core.internal.continuation:ContinuationPlan.milestones`
 - `parallax.core.internal.read_delivery._page_reader:PageReadContext`
-- `parallax.core.internal.read_delivery._paging:PagingParameters`
+- `parallax.core.internal.read_delivery._paging:PageRequest`
 - `parallax.core.internal.read_delivery._page_reader:read_page`
-- `parallax.core.internal.read_delivery._page_reader:PageContinuation.delivered`
-- `parallax.core.internal.read_delivery._page_reader:PageContinuation.resume_from`
-- `parallax.core.internal.read_delivery._page_reader:PageContinuation.exhausted`
-- `parallax.core.internal.read_delivery._page_reader:PageContinuation.tie`
+- `parallax.core.internal.read_delivery._paging:PageOutcome.delivered`
+- `parallax.core.internal.read_delivery._paging:PageOutcome.resume_from`
+- `parallax.core.internal.read_delivery._paging:PageOutcome.exhausted`
+- `parallax.core.internal.read_delivery._paging:PageOutcome.tie`
 - `parallax.snapshot._handle._stream:SnapshotStream`
 - `parallax.core.internal.read_delivery._read_plan:ReadPlanner.plan`
 - `parallax.core.internal.read_delivery._read_plan:ReadPlan.collects_evidence`
-- `parallax.core.internal.read_delivery._stream:StreamScope.planned`
+- `parallax.core.internal.read_delivery._stream:StreamScope.page_at`
 - `parallax.core._execution._read_pipeline:ReadInputs`
 - `parallax.core._execution._scope:ExecutionScope.stream`
 - `parallax.core._execution._transaction._attempt:_TxnAttemptBase.stream`
 - `parallax.core.internal.read_delivery._stream:check_batch_size`
 - `parallax.core.internal.read_delivery._stream:StreamDelivery.enter`
 - `parallax.core.internal.read_delivery._stream:_continuation_tie_refusal`
-- `parallax.core.internal.read_delivery._paging:PagingPlan`
-- `parallax.core.internal.read_delivery._paging:At`
-- `parallax.core.internal.read_delivery._paging:page_decision`
+- `parallax.core.internal.read_delivery._paging:StreamPlan`
+- `parallax.core.internal.read_delivery._paging:StreamPosition`
+- `parallax.core.internal.read_delivery._paging:stream_page_outcome`
 - `parallax.core.internal.read_delivery._row_decoding:row_coordinates`
-- `parallax.core._execution._read_pipeline:read_page`
-- `parallax.core._execution._read_pipeline:BegunRead.paged`
+- `parallax.core._execution._read_pipeline:read_stream_page`
+- `parallax.core._execution._read_pipeline:ReadExecution.run_stream_batch`
 - `parallax.core._execution._read_pipeline:_page_origin_collector`
 - `parallax.core._execution._page_origins:ReadEvidenceCollector`
 - `parallax.core.internal.read_delivery._page_reader:EMPTY_PAGE_ORIGIN_COLLECTOR`

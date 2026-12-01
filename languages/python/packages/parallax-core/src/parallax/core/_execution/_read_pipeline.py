@@ -25,7 +25,6 @@ from parallax.core.execution_lifecycle._activity import (
 from parallax.core.execution_lifecycle._events import ResultRepresentation
 from parallax.core.internal.concurrency import ConcurrencyPreference
 from parallax.core.internal.db_port import DatabaseConnection
-from parallax.core.internal.dialect import Dialect
 from parallax.core.internal.entity._authored_resolver import typed_query_interpretation
 from parallax.core.internal.entity._expressions import AuthoredQuery
 from parallax.core.internal.metamodel import Metamodel
@@ -37,23 +36,22 @@ from parallax.core.internal.read_delivery._page_reader import (
     PageOriginCollector,
     PageReadContext,
     PageResult,
+    read_page,
 )
-from parallax.core.internal.read_delivery._page_reader import read_page as read_planned_page
-from parallax.core.internal.read_delivery._paging import At, PagingParameters, PagingPlan
+from parallax.core.internal.read_delivery._paging import StreamPlan, StreamPosition
 from parallax.core.internal.read_delivery._publication import Publication
 from parallax.core.internal.read_delivery._read_plan import ReadPlan, ReadPlanner
 from parallax.core.internal.read_delivery._stream import StreamRead
 
 __all__ = [
-    "BegunRead",
+    "ReadExecution",
     "ReadInputs",
     "ReadQuery",
     "ReadRepresentation",
     "StandaloneRead",
     "interpreted",
-    "plan_stream",
     "read_graph",
-    "read_page",
+    "read_stream_page",
     "resolved",
 ]
 
@@ -107,39 +105,39 @@ class ReadInputs:
     evidence_context: ReadEvidenceContext | None
 
 
-class BegunRead(StreamRead[SelectedReadModel], Protocol):
-    """One operation's read, begun: the selection it is served under, and the
-    bracket everything done under that selection runs inside.
+class ReadExecution(StreamRead[SelectedReadModel], Protocol):
+    """The setting an operation's reads run in: the selection they are served
+    under, and the bracket each one runs inside.
 
     Each capability that executes is handed one operation's body and runs it
     inside its own bracket, which is where the force-flush, the activity
     opening, the activity's parentage, and — for a standalone read — the
     edition note an escaping failure takes live. Nothing that calls it needs
     to know which lane it is, and nothing here decides anything about the
-    query. Every call of one begun read runs under the one selection it began
-    with, by construction rather than by threading a parameter.
+    query. Every call of one read execution runs under the one selection it
+    began with, by construction rather than by threading a parameter.
     """
 
-    def eager[T](
+    def run_read[T](
         self,
         target: ActivityTarget,
         purpose: ResultRepresentation,
         body: Callable[[ReadActivity, ReadInputs], T],
         /,
     ) -> T:
-        """Run one whole-result read's ``body`` inside this lane's bracket."""
+        """Run one Read activity's ``body`` inside this lane's bracket."""
         ...
 
-    def paged[T](
+    def run_stream_batch[T](
         self, batch: StreamBatchActivity, body: Callable[[DatabaseCallScope, ReadInputs], T], /
     ) -> T:
-        """Run one page's ``body`` inside this lane's bracket and inside
+        """Run one stream page's ``body`` inside this lane's bracket and inside
         ``batch``, which this opens rather than the loop above."""
         ...
 
 
 def read_graph[Eager](
-    read: BegunRead,
+    read: ReadExecution,
     query: ReadQuery,
     publication: Publication[ReadEvidence, Eager],
     planner: ReadPlanner,
@@ -173,83 +171,56 @@ def read_graph[Eager](
             return deliver_history(plan, context, publication)
         return deliver_find(plan, context, publication)
 
-    return read.eager(query.target, publication.representation, published)
+    return read.run_read(query.target, publication.representation, published)
 
 
-def resolved(read: BegunRead, query: ReadQuery, /) -> ResolvedObjectQuery:
+def resolved(read: ReadExecution, query: ReadQuery, /) -> ResolvedObjectQuery:
     """``query`` through the shared read gate, under the selection ``read`` adopted."""
     return resolve_read_query(interpreted(read.selected, query), model=read.meta)
 
 
-def plan_stream(
-    read: BegunRead,
-    query: ResolvedObjectQuery,
-    batch_size: int,
-    planner: ReadPlanner,
-    /,
-    *,
-    dialect: Dialect,
-    preference: ConcurrencyPreference | None,
-) -> ReadPlan:
-    parameters = PagingParameters.for_page(batch_size, query.limit, 0)
-    return planner.plan(
-        edition=read.selected.edition,
-        model=read.selected.model,
-        dialect=dialect,
-        query=query,
-        preference=preference,
-        paging=parameters,
-    )
-
-
-def read_page(
-    read: BegunRead,
-    paging: PagingPlan,
-    at: At,
+def read_stream_page(
+    read: ReadExecution,
+    stream_plan: StreamPlan,
+    position: StreamPosition,
     batch: StreamBatchActivity,
     planner: ReadPlanner,
     /,
 ) -> PageResult[ReadEvidence]:
-    """One page of a delivery, read inside its begun read's own bracket.
+    """One page of a delivery, derived at ``position`` and read inside the
+    delivery's own read bracket.
 
-    A page IS an eager read of a bounded root query, so it threads the same
-    connection, Concurrency Preference, and evidence context an eager graph
-    read does — and takes its model from the read the delivery was begun as,
-    which holds the one selection it was opened under. A standalone page leases
-    its own connection; a participating page uses the attempt's. The page's
-    origin collector is selected inside that bracket, after any read gate.
+    Each page is an ordinary read of a bounded root query, so it is planned on
+    the ordinary cached path and threads the same connection, Concurrency
+    Preference, and evidence context a whole-result read does — and takes its
+    model from the read the delivery was begun as, which holds the one
+    selection it was opened under. A standalone page leases its own connection;
+    a participating page uses the attempt's. The page's origin collector is
+    selected inside that bracket, after any read gate.
     """
     selected = read.selected
-    model = selected.model
 
     def body(calls: DatabaseCallScope, inputs: ReadInputs) -> PageResult[ReadEvidence]:
-        parameters = paging.parameters_for(at.emitted)
-        first_plan = paging.read_plan
-        if at.coordinate is None:
-            plan = first_plan
-        else:
-            pages = first_plan.continuation
-            assert pages is not None
-            query = pages.after(at.coordinate, limit=parameters.size)
-            plan = planner.plan(
-                edition=selected.edition,
-                model=model,
-                dialect=inputs.connection.dialect,
-                query=query,
-                preference=inputs.preference,
-                policy=first_plan,
-            )
-        return read_planned_page(
+        request = stream_plan.request_for(position.delivered)
+        query = stream_plan.pages.stream_page(after=position.coordinate, limit=request.size)
+        plan = planner.plan(
+            edition=selected.edition,
+            model=selected.model,
+            dialect=inputs.connection.dialect,
+            query=query,
+            preference=inputs.preference,
+        )
+        return read_page(
             plan,
             PageReadContext(
                 inputs.connection,
                 calls,
                 _page_origin_collector(plan, inputs.evidence_context),
             ),
-            parameters,
+            request,
         )
 
-    return read.paged(batch, body)
+    return read.run_stream_batch(batch, body)
 
 
 def _page_origin_collector(
@@ -299,7 +270,7 @@ class StandaloneRead:
         self.selected = selected
         self.routing = routing
 
-    def eager[T](
+    def run_read[T](
         self,
         target: ActivityTarget,
         purpose: ResultRepresentation,
@@ -358,7 +329,7 @@ class StandaloneRead:
     def release(self, failure: BaseException | None, /) -> None:
         del failure
 
-    def paged[T](
+    def run_stream_batch[T](
         self, batch: StreamBatchActivity, body: Callable[[DatabaseCallScope, ReadInputs], T], /
     ) -> T:
         with batch as calls:
