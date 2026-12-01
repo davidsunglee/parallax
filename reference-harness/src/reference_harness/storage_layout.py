@@ -3,7 +3,7 @@
 The reference harness derives these immutable values directly from frozen core
 descriptor declarations and inheritance family facts. It does not import a
 language implementation. The graph supplies deterministic physical claim
-validation and structural layout baselines.
+validation.
 """
 
 from __future__ import annotations
