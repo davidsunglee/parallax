@@ -115,6 +115,7 @@ _CANONICAL_ENTITY_SPELLING_READS: Final[frozenset[str]] = frozenset({"m-predicat
 _EXECUTION_LIFECYCLE_READS: Final[frozenset[str]] = frozenset(
     {"m-execution-lifecycle-001", "m-read-delivery-001"}
 )
+_PAGED_READS: Final[frozenset[str]] = frozenset(f"m-read-delivery-{n:03d}" for n in range(2, 9))
 _CORRUPT_STORED_STATE_READS: Final[frozenset[str]] = frozenset({"m-snapshot-read-049"})
 _PARTIAL_COMPOSITION_READS: Final[frozenset[str]] = frozenset(
     {"m-inheritance-147", "m-inheritance-151", "m-inheritance-152"}
@@ -149,6 +150,7 @@ COMPILE_EXERCISED: Final[frozenset[str]] = (
     | _PATH_AND_QUANTIFIER_READS
     | _CANONICAL_ENTITY_SPELLING_READS
     | _EXECUTION_LIFECYCLE_READS
+    | _PAGED_READS
     | _CORRUPT_STORED_STATE_READS
     | _PARTIAL_COMPOSITION_READS
     | _DORMANT_POSITION_READS

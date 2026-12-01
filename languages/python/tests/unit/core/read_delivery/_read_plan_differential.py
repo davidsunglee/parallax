@@ -13,6 +13,7 @@ from typing import Any, Final, cast
 
 from parallax.conformance import _case_ingress, case_format, engine
 from parallax.core._execution._read_query import resolve_read_query
+from parallax.core.internal import continuation
 from parallax.core.internal.base import Date as DateType
 from parallax.core.internal.base import Float32 as Float32Type
 from parallax.core.internal.base import Int32 as Int32Type
@@ -44,6 +45,7 @@ from parallax.core.internal.predicate._resolved import (
     ResolvedRange,
     ResolvedStringMatch,
 )
+from parallax.core.internal.read_delivery._paging import PageRequest
 from parallax.core.internal.sql_gen._compile import CompiledRead
 from parallax.core.internal.temporal_read import scans_resolved_axis
 from tests._support.binary32 import narrowed
@@ -76,10 +78,16 @@ def _when(case: case_format.Case) -> Mapping[str, object]:
 
 
 def corpus_read(case: case_format.Case) -> CorpusRead:
-    """``case``'s read as the binding resolves it before planning."""
+    """``case``'s read as the binding resolves it before planning: its offset
+    page where it states one."""
     meta = engine.load_case_metamodel(case)
     node = _case_ingress.normalize_case_query(deserialize(_when(case)["objectQuery"]), meta)
     query = resolve_read_query(node, model=meta)
+    window = _when(case).get("page")
+    if isinstance(window, Mapping):
+        size, offset = cast("int", window["size"]), cast("int", window["offset"])
+        request = PageRequest.for_page(size, query.limit, offset)
+        query = continuation.plan(query, meta).offset_page(offset, limit=request.size)
     return CorpusRead(case, meta, query)
 
 

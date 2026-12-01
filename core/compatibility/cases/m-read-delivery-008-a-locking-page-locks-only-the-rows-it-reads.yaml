@@ -1,0 +1,26 @@
+# A locking page selects its window unlocked and locks only the rows it returns
+# by joining them back to their Table (m-sql *Offset pages*): its delivered root
+# and its lookahead root, never the root its offset skips.
+model: models/account.yaml
+tags: [m-read-delivery, m-sql, m-concurrency, m-dialect, paged-delivery, read, graph, slice-snapshot-1]
+shape: read
+when:
+  uow:
+    concurrency: locking
+  objectQuery:
+    target: parallax.compatibility.Account
+    predicate:
+      "true": {}
+  page: { size: 1, offset: 1 }
+then:
+  statements:
+    - sql:
+        postgres: select t0.id, t0.owner, t0.balance, t0.version from (select t0.id from px.account t0 order by t0.id asc limit ? offset ?) p join px.account t0 on p.id = t0.id order by t0.id asc for share of t0
+        mariadb: select t0.id, t0.owner, t0.balance, t0.version from (select t0.id from px.account t0 order by t0.id asc limit ? offset ?) p join px.account t0 on p.id = t0.id order by t0.id asc lock in share mode
+      binds: [2, 1]
+  referenceSql: select id, owner, balance, version from px.account order by id
+  graph:
+    Account:
+      - { id: 2, owner: Linus, balance: "250.00", version: 1 }
+  page: { hasNext: true }
+  databaseCalls: 1

@@ -1,0 +1,23 @@
+# A page in the middle of its result skips the roots before its offset and still
+# reads its lookahead root, so a root follows it.
+model: models/account.yaml
+tags: [m-read-delivery, m-sql, paged-delivery, read, graph, slice-snapshot-1]
+shape: read
+when:
+  objectQuery:
+    target: parallax.compatibility.Account
+    predicate:
+      "true": {}
+  page: { size: 1, offset: 1 }
+then:
+  statements:
+    - sql:
+        postgres: select t0.id, t0.owner, t0.balance, t0.version from px.account t0 order by t0.id asc limit ? offset ?
+        mariadb: select t0.id, t0.owner, t0.balance, t0.version from px.account t0 order by t0.id asc limit ? offset ?
+      binds: [2, 1]
+  referenceSql: select id, owner, balance, version from px.account order by id
+  graph:
+    Account:
+      - { id: 2, owner: Linus, balance: "250.00", version: 1 }
+  page: { hasNext: true }
+  databaseCalls: 1

@@ -10,9 +10,13 @@ from parallax.core.internal.concurrency import ConcurrencyPreference
 from parallax.snapshot import SharingScope
 
 __all__ = [
+    "ByFind",
+    "ByPage",
+    "ByStream",
+    "CaseDelivery",
     "RunOnly",
-    "batch_size_of",
     "concurrency",
+    "delivery_of",
     "eligibility",
     "has_action_step",
     "scenario_steps",
@@ -105,29 +109,66 @@ def concurrency(case: case_format.Case) -> ConcurrencyPreference:
     return case_format.effective_options(case).concurrency
 
 
-def batch_size_of(carrier: Mapping[str, object], where: str) -> int | None:
-    """The page size the `stream` context member on ``carrier`` requests, or
-    ``None`` where it carries no such member and the read is therefore eager.
+@dataclass(frozen=True, slots=True)
+class ByFind:
+    """A read delivered whole."""
 
-    One reader for the member's two placements (`m-case-format` *Streamed
-    reads*): a `read` case's own ``when``, and a scenario READ step. The member
-    means one thing in both, so a page size is read one way in both, and
-    ``where`` names the placement a malformed one is reported at.
+
+@dataclass(frozen=True, slots=True)
+class ByStream:
+    """A read streamed one root at a time, ``batch_size`` roots per page."""
+
+    batch_size: int
+
+
+@dataclass(frozen=True, slots=True)
+class ByPage:
+    """One page of a read: ``size`` roots, ``offset`` roots into its order."""
+
+    size: int
+    offset: int
+
+
+type CaseDelivery = ByFind | ByStream | ByPage
+
+
+def delivery_of(carrier: Mapping[str, object], where: str) -> CaseDelivery:
+    """How the read ``carrier`` states is delivered: whole, streamed by its
+    `stream` member, or paged by its `page` member (`m-case-format` *Streamed
+    reads*, *Paged reads*).
+
+    One reader for both placements — a `read` case's own ``when``, and a
+    scenario READ step — so a delivery is read one way in both, and ``where``
+    names the placement a malformed one is reported at.
     """
     stream = carrier.get("stream")
-    if stream is None:
-        return None
-    size = (
-        cast("Mapping[str, object]", stream).get("batchSize")
-        if isinstance(stream, Mapping)
-        else None
-    )
-    if not isinstance(size, int) or isinstance(size, bool) or size < 1:
+    page = carrier.get("page")
+    if stream is not None and page is not None:
         raise UnclassifiedEngineError(
-            f"{where}: a streamed delivery declares a positive integer "
-            f"`stream.batchSize` (got {size!r})"
+            f"{where}: a read is delivered by `stream` or by `page`, never both"
         )
-    return int(size)
+    if stream is not None:
+        size = _count(stream, "batchSize")
+        if size is None or size < 1:
+            raise UnclassifiedEngineError(
+                f"{where}.stream: a streamed delivery declares a positive integer "
+                f"`batchSize` (got {stream!r})"
+            )
+        return ByStream(size)
+    if page is not None:
+        size, offset = _count(page, "size"), _count(page, "offset")
+        if size is None or size < 1 or offset is None or offset < 0:
+            raise UnclassifiedEngineError(
+                f"{where}.page: a paged delivery declares a positive integer `size` and a "
+                f"nonnegative integer `offset` (got {page!r})"
+            )
+        return ByPage(size, offset)
+    return ByFind()
+
+
+def _count(member: object, name: str) -> int | None:
+    value = cast("Mapping[str, object]", member).get(name) if isinstance(member, Mapping) else None
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
 
 
 def sharing_scope(case: case_format.Case) -> SharingScope:

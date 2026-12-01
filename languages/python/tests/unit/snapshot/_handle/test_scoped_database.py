@@ -37,7 +37,7 @@ def test_root_and_scope_expose_disjoint_ownership_and_execution_surfaces() -> No
     assert not hasattr(scoped, "using_database_login")
     # The facade composes its Execution Scope rather than inheriting it, so the
     # scope's internal read and delivery operations are no user method.
-    for internal in ("read", "begin", "validated", "page"):
+    for internal in ("read", "begin", "validated", "page_at"):
         assert not hasattr(scoped, internal)
 
 

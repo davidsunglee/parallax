@@ -1,0 +1,25 @@
+# A first page binds its offset as 0 and asks for one root more than its size
+# (m-read-delivery *Paged delivery*): the third account comes back, is dropped
+# before publication, and is what says another root follows.
+model: models/account.yaml
+tags: [m-read-delivery, m-sql, paged-delivery, read, graph, slice-snapshot-1]
+shape: read
+when:
+  objectQuery:
+    target: parallax.compatibility.Account
+    predicate:
+      "true": {}
+  page: { size: 2, offset: 0 }
+then:
+  statements:
+    - sql:
+        postgres: select t0.id, t0.owner, t0.balance, t0.version from px.account t0 order by t0.id asc limit ? offset ?
+        mariadb: select t0.id, t0.owner, t0.balance, t0.version from px.account t0 order by t0.id asc limit ? offset ?
+      binds: [3, 0]
+  referenceSql: select id, owner, balance, version from px.account order by id
+  graph:
+    Account:
+      - { id: 1, owner: Ada, balance: "100.00", version: 1 }
+      - { id: 2, owner: Linus, balance: "250.00", version: 1 }
+  page: { hasNext: true }
+  databaseCalls: 1

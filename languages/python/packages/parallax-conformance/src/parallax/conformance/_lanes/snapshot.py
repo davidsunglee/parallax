@@ -27,6 +27,7 @@ from parallax.conformance._lanes.scenario import (
 )
 from parallax.conformance._lifecycle_observation import LifecycleRun
 from parallax.conformance._mechanism import case_document, envelope
+from parallax.conformance._mechanism.case_document import ByFind
 from parallax.conformance._mechanism.dialects import dialect_for
 from parallax.conformance._mechanism.envelope import (
     READ_ERRORS,
@@ -155,7 +156,7 @@ def compile_scenario(
                     emissions.extend(
                         Emission(f"/scenario/{index}/objectQuery", statement)
                         for statement in planned_read(
-                            serving, options, dialect, step_query(step, model)
+                            serving, options, dialect, step_query(step, model), delivery=ByFind()
                         )
                     )
     except (*READ_ERRORS, *LOWERING_ERRORS) as exc:

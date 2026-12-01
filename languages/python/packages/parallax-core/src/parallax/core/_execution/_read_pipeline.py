@@ -23,6 +23,7 @@ from parallax.core.execution_lifecycle._activity import (
     open_stream_root,
 )
 from parallax.core.execution_lifecycle._events import ResultRepresentation
+from parallax.core.internal import continuation
 from parallax.core.internal.concurrency import ConcurrencyPreference
 from parallax.core.internal.db_port import DatabaseConnection
 from parallax.core.internal.entity._authored_resolver import typed_query_interpretation
@@ -30,7 +31,6 @@ from parallax.core.internal.entity._expressions import AuthoredQuery
 from parallax.core.internal.metamodel import Metamodel
 from parallax.core.internal.object_query import ObjectQueryNode, QueryInput
 from parallax.core.internal.object_query._resolved import ResolvedObjectQuery
-from parallax.core.internal.read_delivery._delivery import deliver_find, deliver_history
 from parallax.core.internal.read_delivery._page_reader import (
     EMPTY_PAGE_ORIGIN_COLLECTOR,
     PageOriginCollector,
@@ -38,10 +38,11 @@ from parallax.core.internal.read_delivery._page_reader import (
     PageResult,
     read_page,
 )
-from parallax.core.internal.read_delivery._paging import StreamPlan, StreamPosition
+from parallax.core.internal.read_delivery._paging import PageRequest, StreamPlan, StreamPosition
 from parallax.core.internal.read_delivery._publication import Publication
 from parallax.core.internal.read_delivery._read_plan import ReadPlan, ReadPlanner
 from parallax.core.internal.read_delivery._stream import StreamRead
+from parallax.core.internal.temporal_read import TemporalShape
 
 __all__ = [
     "ReadExecution",
@@ -50,8 +51,9 @@ __all__ = [
     "ReadRepresentation",
     "StandaloneRead",
     "interpreted",
-    "read_graph",
+    "read_offset_page",
     "read_stream_page",
+    "read_whole_result",
     "resolved",
 ]
 
@@ -60,14 +62,15 @@ type ReadQuery = ObjectQueryNode | AuthoredQuery
 canonical Object Query, or a Typed query's authored state."""
 
 
-class ReadRepresentation[Q, P: Publication[ReadEvidence, Any]](Protocol):
+class ReadRepresentation[Q, P: Publication[ReadEvidence, Any, Any]](Protocol):
     """The two steps a lifecycle supplies one read in one representation.
 
     :meth:`convert_query` captures the caller's query spelling before any
     selection is adopted, judging nothing model-dependent. :meth:`publication_for`
     builds the fresh delivery-scoped Publication once the selection is adopted,
-    and is where a selection that cannot publish the representation refuses: an
-    eager read asks it before converting the query, and a stream at entry.
+    and is where a selection that cannot publish the representation refuses: a
+    whole-result read asks it before converting the query, a page after, and a
+    stream at entry.
     """
 
     def convert_query(self, query: Q, /) -> ReadQuery: ...
@@ -136,30 +139,63 @@ class ReadExecution(StreamRead[SelectedReadModel], Protocol):
         ...
 
 
-def read_graph[Eager](
+def read_whole_result[Eager](
     read: ReadExecution,
     query: ReadQuery,
-    publication: Publication[ReadEvidence, Eager],
+    publication: Publication[ReadEvidence, Eager, Any],
     planner: ReadPlanner,
 ) -> Eager:
-    """The eager graph-form tail every representation and both lanes run.
+    """The whole-result tail every representation and both lanes run.
 
-    The gate, the milestone-set dispatch, and the delivery entry are the read;
-    the publication decides only how its result is stated. The gate precedes
-    the bracket, and therefore a participating read's force-flush. A
-    milestone-set read retains no evidence at all, so its roots stand at
-    coordinates no keyed write may address. Each eager Page's origin collector
-    is selected inside the bracket, after any read gate.
+    The gate precedes the bracket, and therefore a participating read's
+    force-flush. A milestone-set read retains no evidence at all, so its roots
+    stand at coordinates no keyed write may address.
     """
-    selected = read.selected
-    checked = resolve_read_query(interpreted(selected, query), model=selected.model.meta)
+    checked = resolved(read, query)
+    return _read_one_page(read, query, checked, None, publication, publication.from_find, planner)
 
-    def published(activity: ReadActivity, inputs: ReadInputs) -> Eager:
+
+def read_offset_page[Paged](
+    read: ReadExecution,
+    query: ReadQuery,
+    size: int,
+    offset: int,
+    publication: Publication[ReadEvidence, Any, Paged],
+    planner: ReadPlanner,
+) -> Paged:
+    """One page of ``query``'s Continuation Order, ``offset`` roots in, read in
+    the whole-result read's own bracket.
+
+    The gate precedes the bracket exactly as it does for a whole result. A page
+    starting at or past the query's limit asks for no root, so it issues no
+    statement — but it is read inside the bracket all the same, which still
+    leases, flushes, and completes its Read.
+    """
+    checked = resolved(read, query)
+    request = PageRequest.for_page(size, checked.limit, offset)
+    page = continuation.plan(checked, read.meta).offset_page(offset, limit=request.size)
+    return _read_one_page(read, query, page, request, publication, publication.from_page, planner)
+
+
+def _read_one_page[T](
+    read: ReadExecution,
+    query: ReadQuery,
+    planned: ResolvedObjectQuery,
+    request: PageRequest | None,
+    publication: Publication[ReadEvidence, Any, Any],
+    publish: Callable[[PageResult[ReadEvidence], TemporalShape | None], T],
+    planner: ReadPlanner,
+) -> T:
+    """Read ``planned`` as one Page inside one Read activity and hand it to
+    ``publish``; the Page's origin collector is selected inside the bracket."""
+    selected = read.selected
+
+    def published(activity: ReadActivity, inputs: ReadInputs) -> T:
         plan = planner.plan(
             edition=selected.edition,
             model=selected.model,
             dialect=inputs.connection.dialect,
-            query=checked,
+            query=planned,
             preference=inputs.preference,
         )
         context = PageReadContext(
@@ -167,9 +203,7 @@ def read_graph[Eager](
             activity,
             _page_origin_collector(plan, inputs.evidence_context),
         )
-        if plan.kind == "milestone_set":
-            return deliver_history(plan, context, publication)
-        return deliver_find(plan, context, publication)
+        return publish(read_page(plan, context, request), plan.milestones)
 
     return read.run_read(query.target, publication.representation, published)
 
@@ -226,7 +260,7 @@ def read_stream_page(
 def _page_origin_collector(
     plan: ReadPlan, evidence_context: ReadEvidenceContext | None
 ) -> PageOriginCollector[ReadEvidence]:
-    """The origin collector one eager Page or stream Page reads through.
+    """The origin collector one whole-result, offset, or stream Page reads through.
 
     A read with no evidence context collects no Read Evidence, and neither does
     a read scanning an As-Of Axis, whose roots stand at no single observed
@@ -250,9 +284,9 @@ class StandaloneRead:
     adopted, so everything done through it runs under that one selection
     however long a delivery through it takes.
 
-    It is also where a standalone operation's connection policy lives. An eager
-    read brackets one around its whole execution; each delivery page brackets a
-    lease inside its own Stream Batch. Every lease asks ``routing``, which a
+    It is also where a standalone operation's connection policy lives. A
+    whole-result read or a page brackets one around its whole execution; each
+    stream page brackets a lease inside its own Stream Batch. Every lease asks ``routing``, which a
     stream holds across all of its pages.
     """
 

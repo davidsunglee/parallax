@@ -5,8 +5,10 @@ from parallax.core.internal.wire import WireValue
 from parallax.snapshot._handle._database import Database, ScopedDatabase, connect
 from parallax.snapshot._handle._read import (
     CheckedSnapshot,
+    CheckedSnapshotPage,
     SharingScope,
     Snapshot,
+    SnapshotPage,
 )
 from parallax.snapshot._handle._stream import SnapshotStream
 from parallax.snapshot._handle._transaction import ReadOnlyTxnContext, TxnContext
@@ -31,11 +33,13 @@ from parallax.snapshot._publication._wire import (
 
 __all__ = [
     "CheckedSnapshot",
+    "CheckedSnapshotPage",
     "Database",
     "ReadOnlyTxnContext",
     "ScopedDatabase",
     "SharingScope",
     "Snapshot",
+    "SnapshotPage",
     "SnapshotStream",
     "TxnContext",
     "WireChanges",

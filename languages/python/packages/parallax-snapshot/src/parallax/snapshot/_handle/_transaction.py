@@ -11,6 +11,7 @@ from parallax.core.internal.object_query._fluent import ObjectQuery
 from parallax.snapshot._handle._read import (
     SharingScope,
     Snapshot,
+    SnapshotPage,
     TypedRepresentation,
 )
 from parallax.snapshot._handle._stream import DEFAULT_BATCH_SIZE, SnapshotStream
@@ -417,6 +418,27 @@ class TxnContext:
         """
         return self._attempt.find(query, representation=TypedRepresentation.at(sharing_scope))
 
+    def page[S](
+        self,
+        query: ObjectQuery[Any, S],
+        *,
+        size: int,
+        offset: int = 0,
+        sharing_scope: SharingScope = "root",
+    ) -> SnapshotPage[S]:
+        """Run one participating page of ``query`` and return ``SnapshotPage[S]``.
+
+        An ordinary read of this attempt, as :meth:`find` is: it force-flushes
+        pending writes first, takes the shared row locks this transaction's
+        Concurrency Preference calls for — on the page's roots and its lookahead
+        root, never the roots ``offset`` skips — and retains Read Evidence on a
+        single-instant page's roots, so they license a later keyed write. A
+        retried callback reads the same position afresh.
+        """
+        return self._attempt.page(
+            query, size, offset, representation=TypedRepresentation.at(sharing_scope)
+        )
+
     @property
     def wire(self) -> WireTransactionView:
         """This transaction's Wire read and write interface.
@@ -554,6 +576,20 @@ class ReadOnlyTxnContext:
         taking no participation lock and retaining no Read Evidence. Otherwise
         identical to :meth:`TxnContext.find`."""
         return self._attempt.find(query, representation=TypedRepresentation.at(sharing_scope))
+
+    def page[S](
+        self,
+        query: ObjectQuery[Any, S],
+        *,
+        size: int,
+        offset: int = 0,
+        sharing_scope: SharingScope = "root",
+    ) -> SnapshotPage[S]:
+        """Run one page of ``query`` inside this transaction, taking no
+        participation lock and retaining no Read Evidence."""
+        return self._attempt.page(
+            query, size, offset, representation=TypedRepresentation.at(sharing_scope)
+        )
 
     def stream[S](
         self,

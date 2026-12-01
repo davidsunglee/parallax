@@ -17,6 +17,7 @@ from parallax.core.internal.metamodel import EntityIdentity
 from parallax.core.internal.object_query._resolved import (
     ContinuationCoordinate,
     ResolvedObjectQuery,
+    StreamPaging,
 )
 from parallax.core.internal.read_delivery._fetch import (
     attach_back_reference,
@@ -37,6 +38,7 @@ from parallax.core.internal.read_delivery._page import (
 from parallax.core.internal.read_delivery._paging import (
     PageOutcome,
     PageRequest,
+    page_outcome,
     stream_page_outcome,
 )
 from parallax.core.internal.read_delivery._read_plan import (
@@ -50,13 +52,11 @@ from parallax.core.internal.read_delivery._row_converter import (
 from parallax.core.internal.read_delivery._row_decoding import row_coordinates
 from parallax.core.internal.sql_gen._compile import CompiledRead
 from parallax.core.internal.sql_gen._context import SQL_GENERATION_FAILED
-from parallax.core.internal.temporal_read import TemporalShape
 
 __all__ = [
     "EMPTY_PAGE_ORIGIN_COLLECTOR",
     "EmptyPageOriginCollector",
     "FetchedRowObserver",
-    "HistoryPageResult",
     "PageOriginCollector",
     "PageReadContext",
     "PageResult",
@@ -111,13 +111,6 @@ class PageResult[Origin]:
     origins: Mapping[int, Origin] = MappingProxyType({})
     documents: tuple[object | None, ...] | None = None
     outcome: PageOutcome | None = None
-
-
-@dataclass(frozen=True, slots=True)
-class HistoryPageResult:
-    page: Page
-    milestones: TemporalShape
-    includes: read_planning.IncludeTree
 
 
 @dataclass(slots=True)
@@ -211,11 +204,13 @@ def read_page[Origin](
 
     A ``request`` reads a page of a delivery: its outcome is decided from the
     root rows alone, and only the roots it delivers are recorded, fetched,
-    converted, or observed.
+    converted, or observed. A request for no roots — a page starting at or past
+    its limit — issues no statement, as a position with no concrete subtype
+    does; either way the caller's bracket has already leased or flushed.
     """
     collector = context.origin_collector if plan.collects_evidence else EMPTY_PAGE_ORIGIN_COLLECTOR
     root = plan.root_read()
-    if isinstance(root, EmptyRead):
+    if isinstance(root, EmptyRead) or (request is not None and request.size == 0):
         page = plan.page_builder().finish((), plan.pin)
         return PageResult(
             page,
@@ -227,18 +222,30 @@ def read_page[Origin](
     root_read = _read_root(plan, root, context)
     outcome = None
     if request is not None:
-        captured = row_coordinates(root[0].result_contract, root_read.rows)
-        if any(coordinate is None for coordinate in captured):
-            raise InternalError(
-                SQL_GENERATION_FAILED,
-                "a paging read returned a root carrying no evaluated coordinate",
-            )
-        coordinates = cast("tuple[ContinuationCoordinate, ...]", captured)
-        assert isinstance(plan.query, ResolvedObjectQuery)
-        terms = tuple(term.member.identity for term in plan.query.order_by)
-        outcome = stream_page_outcome(request, terms, coordinates)
+        outcome = _page_outcome(plan, root[0], root_read.rows, request)
         root_read.rows = root_read.rows[: outcome.delivered]
     return _build_page(root_read, context, collector, outcome)
+
+
+def _page_outcome(
+    plan: ReadPlan, compiled: CompiledRead, rows: list[Row], request: PageRequest
+) -> PageOutcome:
+    """What a page's root rows decide: by count alone for an offset page, which
+    captures nothing, and from the coordinates the database evaluated for a
+    stream page."""
+    query = plan.query
+    assert isinstance(query, ResolvedObjectQuery)
+    if not isinstance(query.paging, StreamPaging):
+        return page_outcome(request, len(rows))
+    captured = row_coordinates(compiled.result_contract, rows)
+    if any(coordinate is None for coordinate in captured):
+        raise InternalError(
+            SQL_GENERATION_FAILED,
+            "a paging read returned a root carrying no evaluated coordinate",
+        )
+    coordinates = cast("tuple[ContinuationCoordinate, ...]", captured)
+    terms = tuple(term.member.identity for term in query.order_by)
+    return stream_page_outcome(request, terms, coordinates)
 
 
 def _read_root[Origin](

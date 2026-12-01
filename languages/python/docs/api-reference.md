@@ -415,10 +415,12 @@ Connect to a database, run transactions, and read results.
 ### Classes
 
 - `CheckedSnapshot`: A `Snapshot` whose roots are `T | InvalidData[T]`, so reads continue past bad rows.
+- `CheckedSnapshotPage`: A `SnapshotPage` whose roots are `T | InvalidData[T]`, so reads continue past bad rows.
 - `Database`: A connected database; close it, or use it as a context manager.
 - `ReadOnlyTxnContext`: The read-only transaction context handed to a ``db.read_only`` callback.
 - `ScopedDatabase`: A database view bound to a principal's authority; it holds no connection.
 - `Snapshot`: The result of a `find`: immutable result roots and the ways to read them.
+- `SnapshotPage`: The result of a `page`: one atomic slice of a query's Continuation Order.
 - `SnapshotStream`: A single-pass stream of results; use it inside a `with` block.
 - `TxnContext`: The writable transaction context handed to a ``db.transact`` callback.
 - `WireDatabaseView`: The Wire read interface: `db.wire`, and `rtx.wire` in a read-only transaction.

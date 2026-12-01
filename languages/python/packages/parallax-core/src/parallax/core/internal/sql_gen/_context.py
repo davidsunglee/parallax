@@ -281,14 +281,14 @@ class ContinuationCarrierForm:
 
 
 @dataclass(frozen=True, slots=True)
-class PageCapForm:
-    """A page's cap, bound structurally."""
+class PageWindowForm:
+    """A page's cap or offset, bound structurally."""
 
     typed_slot: ClassVar[None] = None
     expands: ClassVar[bool] = False
 
 
-PAGE_CAP: Final = PageCapForm()
+PAGE_WINDOW: Final = PageWindowForm()
 
 
 @dataclass(frozen=True, slots=True)
@@ -347,7 +347,7 @@ type ExecutionValueForm = (
     | ComparisonTextForm
     | AffixForm
     | ContinuationCarrierForm
-    | PageCapForm
+    | PageWindowForm
     | GatheredKeysForm
     | MembershipForm
 )

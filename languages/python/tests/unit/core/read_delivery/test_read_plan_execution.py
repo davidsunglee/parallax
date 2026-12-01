@@ -30,7 +30,7 @@ from parallax.core.internal.read_delivery._page_reader import (
     PageResult,
     read_page,
 )
-from parallax.core.internal.read_delivery._paging import PageRequest
+from parallax.core.internal.read_delivery._paging import PageOutcome, PageRequest
 from parallax.core.internal.read_delivery._read_plan import EmptyRead, ReadPlan, ReadPlanCache
 from parallax.core.internal.read_delivery._row_converter import ReadRowConverter
 from parallax.core.internal.sql_gen._compile import CompiledRead
@@ -194,7 +194,13 @@ def test_an_unpaged_read_does_not_extract_per_row_coordinates(
 
 
 def test_a_paging_root_without_an_evaluated_coordinate_is_refused() -> None:
-    plan = _plan(ReadPlanCache(), _query({"asOf": "latest"}))
+    # A stream page read through a plan that compiled no capture cell.
+    request = PageRequest(3, True, 0)
+    query = _query({"asOf": "latest"})
+    plan = replace(
+        _plan(ReadPlanCache(), query),
+        query=continuation.plan(query, _TEMPORAL.meta).stream_page(limit=request.size),
+    )
     collector = _Collector("must stay unused")
     row = shared.physical_row(shared.ShareCols, shared.rectangle(shared.ShareCols, 1, 0, None, 3))
     with (
@@ -205,7 +211,7 @@ def test_a_paging_root_without_an_evaluated_coordinate_is_refused() -> None:
             match="returned a root carrying no evaluated coordinate",
         ),
     ):
-        read_page(plan, PageReadContext(port, INERT, collector), PageRequest(3, True, 0))
+        read_page(plan, PageReadContext(port, INERT, collector), request)
 
     assert collector.observed == collector.sealed == []
 
@@ -565,6 +571,34 @@ def test_page_continuation_collects_only_the_retained_root_prefix(
     assert outcome.resume_from.carriers == (kept,)
     recorded = page_rows(result.page)
     assert all(entity_state(recorded, root).findings == () for root in recorded.roots)
+
+
+def test_an_offset_page_converts_collects_and_publishes_only_its_kept_roots() -> None:
+    # The lookahead root's document is malformed: anything that converted,
+    # judged, or observed it would record a finding or an origin for it.
+    query = _query(
+        {"asOf": shared.day(0).strftime("%Y-%m-%dT%H:%M:%S.%fZ")}, entity_name="ShareDoc"
+    )
+    request = PageRequest.for_page(2, None, 5)
+    plan = _plan(
+        ReadPlanCache(),
+        continuation.plan(query, _TEMPORAL.meta).offset_page(5, limit=request.size),
+    )
+    collector = _Collector("retained")
+    rows = [
+        shared.physical_row(shared.ShareDoc, shared.rectangle(shared.ShareDoc, key, 0, None, key))
+        for key in (6, 7, 8)
+    ]
+    rows[-1]["payload"] = StructuredDocument({"amount": "invalid", "label": "invalid"})
+    with ScriptedAdapter(Read(rows)) as port:
+        result = read_page(plan, PageReadContext(port, INERT, collector), request)
+
+    assert result.outcome == PageOutcome(2, None, exhausted=False, tie=None)
+    recorded = page_rows(result.page)
+    assert len(recorded.roots) == 2
+    assert all(entity_state(recorded, root).findings == () for root in recorded.roots)
+    assert [index for index, _, _ in collector.observed] == [0, 1]
+    assert result.origins == {0: "retained", 1: "retained"}
 
 
 @pytest.mark.parametrize("keys", [(1, 2, 3), (1, 2, 2)], ids=["lookahead", "tie"])

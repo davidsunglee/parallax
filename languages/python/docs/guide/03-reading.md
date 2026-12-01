@@ -278,12 +278,34 @@ defines each operation.
 Rows sort exactly as you ask, with nulls last unless a key says otherwise, as
 `Customer.email.asc().nulls_first()` does; nothing is added to break ties. Without
 `order_by`, `find` returns its results in no particular order, and `limit` returns some
-of the matching rows, but which ones is unspecified. A stream and a history read are the
-exceptions: they follow the primary key, as later sections show.
-Parallax has no offset, so a limit is a cap rather than a way to page. To show results a
-screen at a time, filter past the last key you showed, as in
-`Order.where(Order.id > last_id).order_by(Order.id.asc()).limit(20)`. To work through a
-large result in one go, stream it.
+of the matching rows, but which ones is unspecified. A stream, a page and a history read
+are the exceptions: they follow the primary key, as later sections show.
+
+A limit caps a result rather than paging through it. To show results a screen at a time,
+read one page with `page`: `size` results, starting `offset` results in. It returns a
+`SnapshotPage`, whose `has_next` says whether another result follows:
+
+<!-- example: show-results-a-screen-at-a-time -->
+```python
+def a_screen_of_orders(
+    db: ScopedDatabase, screen: int, per_screen: int
+) -> tuple[list[Order], bool]:
+    """Screen ``screen`` of the orders, newest first, and whether a later one has any."""
+    query = Order.where(Order.all).order_by(Order.placed_on.desc())
+    page = db.page(query, size=per_screen, offset=(screen - 1) * per_screen)
+    return page.results(), page.has_next
+```
+<!-- /example -->
+
+A page follows the query's sort keys and then the primary key, and reads one result past
+its size to answer `has_next`, so it can't tell you how many pages there are. A declared
+limit caps the whole result, and a page starting at or past it comes back empty without
+reading anything. The database still reads every row before the offset, so a deep page
+costs more than an early one. Pages agree with each other only while nothing changes: a
+row inserted or deleted before the offset shifts every later page, so a result can repeat
+or be missed. For a walk that stays stable while rows change, filter past the last key you
+showed, as in `Order.where(Order.id > last_id).order_by(Order.id.asc()).limit(20)`. To
+work through a large result in one go, stream it.
 
 A to-many relationship is filtered with a quantifier: `.any(p)` matches when at least one
 related object satisfies `p`, `.all(p)` when every one does, and `.none(p)` when none

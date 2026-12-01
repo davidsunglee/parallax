@@ -43,6 +43,7 @@ from parallax.conformance.guide_recipes import (
     StorePickup,
     a_scope_for_reports,
     a_scope_for_slow_conflicts,
+    a_screen_of_orders,
     a_wire_price_and_its_pin,
     add_a_customer_from_json,
     add_a_surcharge_to_every_order,
@@ -1364,6 +1365,20 @@ def test_an_unloaded_customer_is_told_apart_from_a_missing_one(profile_run: Any)
     assert who_placed(db.find(Order.where(Order.id == 10)).result()) == "not loaded"
 
 
+def test_a_screen_of_orders_reads_one_page_and_says_whether_another_follows(
+    profile_run: Any,
+) -> None:
+    db = _shop(profile_run)
+    _seed_customers(db)
+
+    screens = [a_screen_of_orders(db, screen, 2) for screen in (1, 2, 3)]
+    assert [([order.id for order in orders], more) for orders, more in screens] == [
+        ([11, 12], True),
+        ([10], False),
+        ([], False),
+    ]
+
+
 @pytest.mark.parametrize("page", [1, 2, 100])
 def test_a_stream_adds_up_every_order(profile_run: Any, page: int) -> None:
     db = _shop(profile_run)
@@ -1994,6 +2009,10 @@ def _total_of_every_order(db: ScopedDatabase) -> Decimal:
     return total_of_every_order(db, 10)
 
 
+def _the_first_screen_of_orders(db: ScopedDatabase) -> tuple[list[Order], bool]:
+    return a_screen_of_orders(db, 1, 10)
+
+
 def _what_each_orders_customer_spent(db: ScopedDatabase) -> dict[int, Decimal]:
     return what_each_orders_customer_spent(db, 10)
 
@@ -2164,6 +2183,7 @@ def _place_two_orders_together_serializably(db: ScopedDatabase) -> tuple[bool, b
         pytest.param(_card_payments_ending_in_4242, (), id="is-a-narrowing"),
         pytest.param(_card_payments_over_ten, (), id="narrow-clause"),
         pytest.param(_total_of_every_order, ([_ORDER_ROW],), id="typed-stream"),
+        pytest.param(_the_first_screen_of_orders, ([_ORDER_ROW],), id="typed-page"),
         pytest.param(
             _what_each_orders_customer_spent,
             ([_ORDER_ROW], [_CUSTOMER_ROW], [_ORDER_ROW]),
@@ -2434,6 +2454,7 @@ def test_every_recipe_the_module_exports_has_a_driver() -> None:
             table_statements,
             the_shops_binding,
             the_shops_binding_as_configured,
+            a_screen_of_orders,
             total_of_every_order,
             tracked_deliveries_for,
             what_each_orders_customer_spent,

@@ -31,13 +31,14 @@ type ExecutionValueSource = (
     | tuple[Literal["temporal"], TemporalDimension, Literal["coordinate", "start", "end"]]
     | tuple[Literal["paging"], int]
     | tuple[Literal["limit"]]
+    | tuple[Literal["offset"]]
     | tuple[Literal["keys"]]
 )
 """Where a template obtains one execution value when it renders.
 
 An authored predicate operand by its canonical ordinal, a temporal selection's
-bound, a continuation carrier by its term position, a page's cap, or a child
-read's gathered parent keys.
+bound, a continuation carrier by its term position, a page's cap, a paged
+delivery's offset, or a child read's gathered parent keys.
 """
 
 _CATEGORY_ORDER: dict[str, int] = {
@@ -45,7 +46,8 @@ _CATEGORY_ORDER: dict[str, int] = {
     "temporal": 1,
     "paging": 2,
     "limit": 3,
-    "keys": 4,
+    "offset": 4,
+    "keys": 5,
 }
 
 

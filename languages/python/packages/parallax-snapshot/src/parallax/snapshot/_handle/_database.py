@@ -33,6 +33,7 @@ from parallax.snapshot._handle._errors import SNAPSHOT_CLASS_BACKED_MODEL_REQUIR
 from parallax.snapshot._handle._read import (
     SharingScope,
     Snapshot,
+    SnapshotPage,
     TypedRepresentation,
 )
 from parallax.snapshot._handle._stream import DEFAULT_BATCH_SIZE, SnapshotStream
@@ -154,6 +155,21 @@ class ScopedDatabase:
         return cast(
             "Snapshot[S]",
             self._execution.find(query, representation=TypedRepresentation.at(sharing_scope)),
+        )
+
+    def page[S](
+        self,
+        query: ObjectQuery[Any, S],
+        *,
+        size: int,
+        offset: int = 0,
+        sharing_scope: SharingScope = "root",
+    ) -> SnapshotPage[S]:
+        return cast(
+            "SnapshotPage[S]",
+            self._execution.page(
+                query, size, offset, representation=TypedRepresentation.at(sharing_scope)
+            ),
         )
 
     def stream[S](

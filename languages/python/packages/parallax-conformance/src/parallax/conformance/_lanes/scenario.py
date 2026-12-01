@@ -19,6 +19,7 @@ from parallax.conformance._lifecycle_observation import (
     lifecycle_run,
 )
 from parallax.conformance._mechanism import case_document, envelope
+from parallax.conformance._mechanism.case_document import ByFind, ByPage, ByStream
 from parallax.conformance._mechanism.dialects import dialect_for
 from parallax.conformance._mechanism.envelope import (
     Emission,
@@ -764,6 +765,7 @@ def _compile_find(
         context.options,
         dialect,
         step_query(step, context.model),
+        delivery=case_document.delivery_of(step, "a scenario read step"),
         transaction=context.requests if isinstance(step.get("uow"), str) else None,
     )
 
@@ -1304,9 +1306,8 @@ class _StepRead:
     ``roots`` is the step's own result positions in the order it published them —
     a delivery's pages concatenated where the step streamed — which is what its
     `expectRows` states. ``graph`` is the eager Snapshot the step materialized,
-    which only an `expectGraph` reads and which a streamed step has none of: a
-    delivery assembles no whole result, and the format admits that oracle on no
-    streamed step.
+    which only an `expectGraph` reads and which a streamed or paged step has none
+    of: the format admits that oracle on no such step.
     """
 
     roots: tuple[object, ...]
@@ -1403,17 +1404,21 @@ def _group_read(
     step: Mapping[str, object],
     index: int,
 ) -> _StepRead:
-    """One `uow` group's find step, through ``tx.wire.find`` or, for a step
-    carrying `stream`, ``tx.wire.stream`` at its page size — recording into
-    the submitter the checked values a later write may use."""
-    model = context.model
-    batch_size = case_document.batch_size_of(step, f"/scenario/{index}/stream")
-    if batch_size is None:
-        snapshot = tx.wire.find(step_query(step, model))
-        read = _StepRead(tuple(snapshot.checked().results()), snapshot)
-    else:
-        with tx.wire.stream(step_query(step, model), batch_size=batch_size) as delivery:
-            read = _StepRead(tuple(delivery.checked()), None)
+    """One `uow` group's find step, through ``tx.wire.find``, or the
+    ``tx.wire.stream`` or ``tx.wire.page`` a step carrying `stream` or `page`
+    names — recording into the submitter the checked values a later write may
+    use."""
+    query = step_query(step, context.model)
+    match case_document.delivery_of(step, f"/scenario/{index}"):
+        case ByFind():
+            snapshot = tx.wire.find(query)
+            read = _StepRead(tuple(snapshot.checked().results()), snapshot)
+        case ByStream(batch_size=batch_size):
+            with tx.wire.stream(query, batch_size=batch_size) as delivery:
+                read = _StepRead(tuple(delivery.checked()), None)
+        case ByPage(size=size, offset=offset):
+            page = tx.wire.page(query, size=size, offset=offset)
+            read = _StepRead(tuple(page.checked().results()), None)
     submitter.record_find(index, read.graph if read.graph is not None else read.roots)
     return read
 
