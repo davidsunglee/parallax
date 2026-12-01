@@ -26,7 +26,9 @@ import sqlglot
 from sqlglot import exp
 from sqlglot.expressions.core import Expr
 
-from .sql_canonical import NonCanonicalError, sqlglot_dialect
+from .database_binding import PhysicalTable
+from .sql_canonical import NonCanonicalError, page_order, sqlglot_dialect
+from .sql_tables import physical_table_of
 
 # The alias m-sql gives the derived table a result-shaping or locking read wraps its
 # union as, and the ordinary clauses either wrap may carry outward. The locking form's
@@ -268,7 +270,38 @@ def _first_select(node: Expr) -> exp.Select:
     return node
 
 
-def _physical_expression(expression: Expr, scope: exp.Select, table: str) -> Expr:
+def _select_branches(node: Expr) -> list[exp.Select]:
+    if isinstance(node, exp.Subquery):
+        return _select_branches(node.this)
+    if isinstance(node, exp.SetOperation):
+        return [*_select_branches(node.this), *_select_branches(node.expression)]
+    return [_first_select(node)]
+
+
+def _physical_column(column: exp.Column, relation: exp.Subquery, table: PhysicalTable) -> Expr:
+    branches = _select_branches(relation.this)
+    first = branches[0]
+    for index, cell in enumerate(first.expressions):
+        if cell.alias_or_name == column.name:
+            values = []
+            for branch in branches:
+                if index >= len(branch.expressions):
+                    raise NonCanonicalError("every branch must project the locked row expression")
+                projected = branch.expressions[index]
+                value = projected.this if isinstance(projected, exp.Alias) else projected
+                values.append(physical_expression(value, branch, table))
+            if all(value == values[0] for value in values[1:]):
+                return values[0]
+            break
+        if isinstance(cell, exp.Star) and len(branches) == 1:
+            source = first.args.get("from_")
+            if isinstance(source, exp.From):
+                qualified = exp.column(column.this.copy(), table=source.this.alias_or_name)
+                return physical_expression(qualified, first, table)
+    raise NonCanonicalError("a locking expression must resolve to its physical base Table")
+
+
+def physical_expression(expression: Expr, scope: exp.Select, table: PhysicalTable) -> Expr:
     """Resolve a selected expression through derived aliases to the locked Table."""
     source = scope.args.get("from_")
     relation = source.this if isinstance(source, exp.From) else None
@@ -278,20 +311,11 @@ def _physical_expression(expression: Expr, scope: exp.Select, table: str) -> Exp
             return node
         if relation is None or node.table != relation.alias_or_name:
             raise NonCanonicalError("a locking projection must read only its physical base row")
-        if isinstance(relation, exp.Table) and relation.name == table:
-            return exp.column(node.name, table="t0", quoted=node.this.args.get("quoted", False))
+        if isinstance(relation, exp.Table) and physical_table_of(relation) == table:
+            return exp.column(node.this.copy(), table="t0")
         if isinstance(relation, exp.Subquery):
-            inner = _first_select(relation.this)
-            for cell in inner.expressions:
-                if cell.alias_or_name == node.name:
-                    value = cell.this if isinstance(cell, exp.Alias) else cell
-                    return _physical_expression(value, inner, table)
-                if isinstance(cell, exp.Star):
-                    inner_source = inner.args["from_"].this
-                    return _physical_expression(
-                        exp.column(node.name, table=inner_source.alias_or_name), inner, table
-                    )
-        raise NonCanonicalError("a locking projection must resolve to its physical base Table")
+            return _physical_column(node, relation, table)
+        raise NonCanonicalError("a locking expression must resolve to its physical base Table")
 
     return expression.transform(resolve)
 
@@ -301,10 +325,10 @@ def _assert_locked_projection(
 ) -> exp.Select:
     """Payload and coordinates repeat the arm's projection from the locked row."""
     arm = _first_select(union)
-    table = select.args["joins"][0].this.name
+    table = physical_table_of(select.args["joins"][0].this)
     expected: list[Expr] = []
     for cell in arm.expressions:
-        physical = _physical_expression(cell, arm, table)
+        physical = physical_expression(cell, arm, table)
         if cell.alias_or_name and physical.alias_or_name != cell.alias_or_name:
             physical = exp.alias_(physical, cell.alias_or_name)
         expected.append(physical)
@@ -493,14 +517,14 @@ def _path_binds(path: tuple[str, ...], seam: _DialectSeam) -> tuple[str, ...]:
     return path if seam.path_binds_per_segment else ("$." + ".".join(path),)
 
 
-def _key_spelling(key: WrapOrderKey, seam: _DialectSeam) -> str:
+def _key_spelling(key: WrapOrderKey, seam: _DialectSeam, qualifier: str) -> str:
     """How *key* names its value: the union result alias, or the extraction over it.
 
     A member the layout placed inside a Structured Column has no result alias of its
     own, so the key lowers to the same extraction and typed cast a predicate over that
     member takes, against the union alias (m-sql).
     """
-    column = f"{_WRAP_ALIAS}.{key.alias}"
+    column = f"{qualifier}.{key.alias}"
     if not key.document_path:
         return column
     holes = ", ".join(["?"] * len(_path_binds(key.document_path, seam)))
@@ -509,7 +533,9 @@ def _key_spelling(key: WrapOrderKey, seam: _DialectSeam) -> str:
     return extraction if target is None else f"cast({extraction} as {target})"
 
 
-def _expected_order_terms(key: WrapOrderKey, seam: _DialectSeam) -> list[_OrderTerm]:
+def _expected_order_terms(
+    key: WrapOrderKey, seam: _DialectSeam, qualifier: str = _WRAP_ALIAS
+) -> list[_OrderTerm]:
     """The terms *key* lowers to under *seam* (``m-dialect`` *NULL ordering*).
 
     A non-nullable key holds no ``NULL`` under conforming storage, so it lowers to the
@@ -520,7 +546,7 @@ def _expected_order_terms(key: WrapOrderKey, seam: _DialectSeam) -> list[_OrderT
     the dialect's own compensation — a suffix on the term, or a boolean rank term
     before it.
     """
-    spelling = _key_spelling(key, seam)
+    spelling = _key_spelling(key, seam, qualifier)
     binds = _path_binds(key.document_path, seam)
     native = key.descending == seam.null_is_largest
     requested = key.nulls_first if key.nullable else native
@@ -632,6 +658,16 @@ def order_key_binds(keys: tuple[WrapOrderKey, ...], dialect: str) -> tuple[str, 
     )
 
 
+def assert_page_order(
+    order: exp.Order, keys: tuple[WrapOrderKey, ...], dialect: str, qualifier: str
+) -> tuple[str, ...]:
+    """Grade the page's Continuation Order and return its expected path binds."""
+    seam = _DIALECT_SEAM[dialect]
+    expected = [term for key in keys for term in _expected_order_terms(key, seam, qualifier)]
+    _assert_authored_wrap_order(order.expressions, dialect, expected)
+    return tuple(bind for term in expected for bind in term.binds)
+
+
 def _assert_directed_key(term: Expr | None) -> None:
     """One ``order by`` key term spells its direction.
 
@@ -736,6 +772,7 @@ def _assert_wrap_cap_shape(select: exp.Select) -> None:
             "wrapped `union all`: only an offset page skips roots, and it always caps them "
             "with `limit ?` first (m-sql)"
         )
+    page_order(select)
 
 
 def _assert_wrap_tail(
@@ -781,10 +818,10 @@ def _assert_wrap_tail(
 def _assert_locked_tail(
     select: exp.Select, arm: exp.Select, dialect: str, facts: WrapFacts | None
 ) -> None:
-    table = select.args["joins"][0].this.name
+    table = physical_table_of(select.args["joins"][0].this)
     order = select.args.get("order")
     arm_order = arm.args.get("order")
-    expected_order = None if arm_order is None else _physical_expression(arm_order, arm, table)
+    expected_order = None if arm_order is None else physical_expression(arm_order, arm, table)
     if order != expected_order:
         raise NonCanonicalError(
             "wrapped `union all`: a locking continuation orders by its physical-row expressions"
@@ -831,7 +868,11 @@ def _assert_locked_tail(
 
 
 def wrapped_union_source(
-    select: exp.Select, dialect: str, facts: WrapFacts | None = None
+    select: exp.Select,
+    dialect: str,
+    facts: WrapFacts | None = None,
+    *,
+    identity_only: bool = False,
 ) -> exp.SetOperation | None:
     """The set operation *select* wraps as m-sql's derived table ``u``, else ``None``.
 
@@ -861,6 +902,8 @@ def wrapped_union_source(
     *facts* are the model and query facts no statement carries; supplying them turns
     the permissive readings a statement alone supports into the single shape the read
     behind it lowers to (:class:`WrapFacts`).
+    A locking offset page's unlocked candidate selects only identity cells through
+    its wrap. Other union result aliases remain available to its ordering clause.
     """
     source = select.args.get("from_")
     inner = source.this if isinstance(source, exp.From) else None
@@ -895,13 +938,30 @@ def wrapped_union_source(
             "wrapped `union all`: a locking select skips no roots, because its lock would "
             "cover the rows it skips; an offset page selects its window unlocked (m-sql)"
         )
+    _assert_wrap_output(select, union, dialect, facts, locked=locked, identity_only=identity_only)
+    return union
+
+
+def _assert_wrap_output(
+    select: exp.Select,
+    union: exp.SetOperation,
+    dialect: str,
+    facts: WrapFacts | None,
+    *,
+    locked: bool,
+    identity_only: bool,
+) -> None:
     if locked:
         arm = _assert_locked_projection(select, union, facts)
         _assert_locked_tail(select, arm, dialect, facts)
-    else:
+        return
+    if not identity_only:
         _assert_wrap_projection(select, union.named_selects, facts)
-        _assert_wrap_tail(select, union, dialect, facts)
-    return union
+    elif any(_wrap_column(cell) not in union.named_selects for cell in select.expressions):
+        raise NonCanonicalError(
+            "wrapped `union all`: a locking page candidate selects its identity through `u`"
+        )
+    _assert_wrap_tail(select, union, dialect, facts)
 
 
 def assert_union_tail_wrapped(union: exp.SetOperation) -> None:

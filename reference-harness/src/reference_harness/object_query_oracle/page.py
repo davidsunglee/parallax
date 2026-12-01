@@ -19,18 +19,19 @@ from typing import Any
 import sqlglot
 from sqlglot import exp
 from sqlglot.errors import SqlglotError
+from sqlglot.optimizer.scope import Scope, build_scope
 
-from ..case import Case, Entity, PageWindow
+from .._sql_placeholders import parse_indexed_statement, placeholder_index
+from ..case import Case, Entity, PageWindow, object_query_limit
 from ..case_assertions import CaseFailure
-from ..sql_canonical import NonCanonicalError, sqlglot_dialect
+from ..inheritance import STRATEGY_TPCS, query_position
+from ..sql_canonical import NonCanonicalError, page_order, sqlglot_dialect
 from ..sql_join_back import join_back_candidate
-from . import execute, graph, includes, materialize, row
+from ..sql_wrapped_union import WrapOrderKey, assert_page_order
+from . import execute, graph, includes, materialize, row, seek
 from .executor import ReadExecutor
 from .stream import DeliveredRoots
 
-# The one window clause a page statement carries: the requested root count, then
-# the roots it skips, both as binds (`m-sql` *Offset pages*).
-_WINDOW = " limit ? offset ?"
 _CAPTURE_ALIAS = re.compile(r"parallax_seek_\d+")
 
 
@@ -45,7 +46,9 @@ def requested_rows(window: PageWindow, limit: int | None) -> int:
     return lookahead if limit is None else min(lookahead, limit - window.offset)
 
 
-def deliver_page(case: Case, reader: ReadExecutor, source: str) -> DeliveredRoots:
+def deliver_page(
+    case: Case, reader: ReadExecutor, source: str, *, reference_sql: str | None
+) -> DeliveredRoots:
     """Execute a paged read's statements and publish the roots its window keeps.
 
     ``case`` is the READ the page belongs to — in its second placement a scenario
@@ -64,11 +67,13 @@ def deliver_page(case: Case, reader: ReadExecutor, source: str) -> DeliveredRoot
 
     Where the read authors ``then.page``, its ``hasNext`` is graded against the fact
     derived here. A scenario step states none; its ordered rows grade it instead.
+    An independent reference grades which slice arrived and is required for a
+    nontrivial page that executes a root statement.
     """
     window = _window(case)
     dialect = reader.dialect
     query = case.object_query
-    limit = query.get("limit")
+    limit = object_query_limit(query)
     entries = [
         (sql, case.statement_binds(index, dialect))
         for index, sql in enumerate(case.golden_statements(dialect))
@@ -90,7 +95,12 @@ def deliver_page(case: Case, reader: ReadExecutor, source: str) -> DeliveredRoot
 
     requested = requested_rows(window, limit)
     (root_sql, root_binds), levels = entries[0], entries[1:]
-    _assert_window(case, source, dialect, root_sql, root_binds, requested, window.offset)
+    window_select = _assert_window(
+        case, source, dialect, root_sql, root_binds, requested, window.offset
+    )
+    root_entity = case.model.entity(query["target"])
+    if reference_sql is None:
+        _assert_reference_optional(case, source, root_entity, window_select)
 
     returned = materialize.materialize_read(
         case, execute.query_rows(case, reader, root_sql, root_binds)
@@ -102,7 +112,6 @@ def deliver_page(case: Case, reader: ReadExecutor, source: str) -> DeliveredRoot
             f"bounds what its statement may answer."
         )
     kept = returned[: window.size]
-    root_entity = case.model.entity(query["target"])
     if includes.query_has_includes(query):
         steps = includes.fetch_steps(case.model, query)
         executed = includes.execute_fetch_levels(case, reader, source, query, steps, kept, levels)
@@ -122,14 +131,29 @@ def deliver_page(case: Case, reader: ReadExecutor, source: str) -> DeliveredRoot
         nodes = [graph.graph_node(case, root_entity, published) for published in kept]
         issues = graph.root_issues(kept)
     _assert_has_next(case, f"{source}'s root statement", has_next=len(returned) > window.size)
+    if reference_sql is not None:
+        _assert_reference_slice(case, reader, reference_sql, kept, root_entity, source)
     return DeliveredRoots(root_rows=kept, nodes=nodes, issues=issues)
 
 
-def assert_reference_slice(
+def _assert_reference_optional(
+    case: Case, source: str, entity: Entity, window_select: exp.Select
+) -> None:
+    if (
+        entity.is_temporal
+        or includes.query_has_includes(case.object_query)
+        or window_select.find(exp.Join, exp.Subquery, exp.Exists, exp.SetOperation) is not None
+    ):
+        raise CaseFailure(
+            f"{case.path.name}: {source} requires referenceSql for a nontrivial page."
+        )
+
+
+def _assert_reference_slice(
     case: Case,
     reader: ReadExecutor,
     reference_sql: str,
-    delivered: DeliveredRoots,
+    kept: list[materialize.PublishedRow],
     root_entity: Entity,
     source: str,
 ) -> None:
@@ -147,10 +171,10 @@ def assert_reference_slice(
     dialect = reader.dialect
     _refuse_an_unordered_reference(case, source, dialect, reference_sql)
     whole = materialize.materialize_read(case, execute.reference_rows(reader, reference_sql))
-    limit = case.object_query.get("limit")
+    limit = object_query_limit(case.object_query)
     bounded = whole if limit is None else whole[:limit]
     expected = bounded[window.offset : window.offset + window.size]
-    projected = [execute.project_like(published, whole) for published in delivered.root_rows]
+    projected = execute.project_like(kept, whole)
     if not row.rows_equal(
         expected, projected, case.model, root_entity, case.tolerance, ordered=True
     ):
@@ -158,7 +182,7 @@ def assert_reference_slice(
             f"{case.path.name}: {source} ({dialect}) delivered roots != referenceSql "
             f"slice [{window.offset}:{window.offset + window.size}], compared in order.\n"
             f"  reference slice: {expected!r}\n"
-            f"  delivered:       {delivered.root_rows!r}"
+            f"  delivered:       {kept!r}"
         )
     _assert_has_next(
         case, f"{source}'s referenceSql", has_next=len(bounded) > window.offset + window.size
@@ -192,58 +216,141 @@ def _assert_window(
     binds: Sequence[Any],
     requested: int,
     offset: int,
-) -> None:
-    """The root statement's one window binds the requested count, then the offset.
-
-    An unlocked page carries ``limit ? offset ?`` as its outermost tail. A locking
-    page carries it inside the unlocked candidate relation it joins back from, and
-    no cap or offset on the locking select, which would lock the skipped rows. The
-    window's binds sit where its holes do in the text. A page captures no
-    coordinate: no projected cell is a ``parallax_seek_N`` capture.
-    """
+) -> exp.Select:
     where = f"{case.path.name}: {source} ({dialect}) root statement"
-    if sql.count(_WINDOW) != 1:
-        raise CaseFailure(
-            f"{where} must carry exactly one `limit ? offset ?` window — the requested root "
-            f"count and the roots it skips, both bound (m-sql)."
-        )
-    try:
-        tree = sqlglot.parse_one(sql, read=sqlglot_dialect(dialect))
-    except SqlglotError as error:
-        raise CaseFailure(f"{where} does not parse: {error}") from error
+    tree = parse_indexed_statement(sql, dialect)
     if not isinstance(tree, exp.Select):
         raise CaseFailure(f"{where} is no select; a page reads in its Continuation Order.")
+    positions = _bind_positions(tree)
+    _refuse_capture_cells(tree, where)
     locked = bool(tree.args.get("locks"))
     try:
-        window_select = join_back_candidate(tree) if locked else tree
+        window_select = join_back_candidate(tree, dialect, case) if locked else tree
+        if window_select is not None:
+            _assert_continuation_order(case, dialect, tree, window_select, positions, binds)
     except NonCanonicalError as error:
-        raise CaseFailure(f"{where} is a malformed join-back page: {error}") from error
-    if window_select is None or not (
-        window_select.args.get("limit") and window_select.args.get("offset")
-    ):
+        raise CaseFailure(f"{where}: {error}") from error
+    cap, skip = _bound_window(window_select)
+    if window_select is None or cap is None or skip is None:
         placement = (
-            "locks, so its window belongs inside the unlocked candidate relation it joins back from"
+            "inside the unlocked candidate relation it joins back from"
             if locked
-            else "does not lock, so its window belongs on its outermost select"
+            else "on its outermost select"
         )
-        raise CaseFailure(f"{where} {placement} (m-sql).")
-    captured = [
-        cell.alias
-        for cell in tree.expressions
-        if isinstance(cell, exp.Alias) and _CAPTURE_ALIAS.fullmatch(cell.alias)
-    ]
-    if captured:
-        raise CaseFailure(
-            f"{where} projects capture cell(s) {captured}; a page is no page of a streamed "
-            f"delivery and captures no coordinate (m-object-query *Paging*)."
-        )
-    at = sql[: sql.index(_WINDOW)].count("?")
-    found = list(binds[at : at + 2])
-    if found != [requested, offset]:
+        raise CaseFailure(f"{where} must carry `limit ? offset ?` {placement} (m-sql).")
+    if any(
+        other.expression is not skip and isinstance(other.expression, exp.Placeholder)
+        for other in tree.find_all(exp.Offset)
+    ):
+        raise CaseFailure(f"{where} must carry exactly one `limit ? offset ?` window (m-sql).")
+    found = _indexed_binds(binds, positions, (cap, skip))
+    if found != (requested, offset):
         raise CaseFailure(
             f"{where} binds its window as {found!r}, not [{requested}, {offset}] — the "
             f"page's size plus its lookahead root, or the declared limit's remainder after "
             f"the offset, then the offset itself."
+        )
+    return window_select
+
+
+def _assert_continuation_order(
+    case: Case,
+    dialect: str,
+    outer: exp.Select,
+    window: exp.Select,
+    positions: Mapping[int, int],
+    binds: Sequence[Any],
+) -> None:
+    order = page_order(window)
+    query = case.object_query
+    position = query_position(query, case.model.entity_defs)
+    if position is not None and position.strategy == STRATEGY_TPCS:
+        # The TPCS oracle owns the alignment between physical columns and union result aliases.
+        return
+    terms = seek.continuation_order(case, query, case.model.entity(query["target"]), dialect)
+    keys = []
+    for term in terms:
+        column, path = term.document_source or (term.column, ())
+        keys.append(
+            WrapOrderKey(
+                alias=column,
+                descending=term.direction == "desc",
+                nulls_first=term.nulls == "first",
+                nullable=term.nullable,
+                document_path=path,
+                neutral_type=term.neutral_type,
+            )
+        )
+    source = window.args.get("from_")
+    qualifier = source.this.alias_or_name if isinstance(source, exp.From) else "t0"
+    expected = assert_page_order(order, tuple(keys), dialect, qualifier)
+    _assert_order_binds(order, positions, binds, expected)
+    if outer is not window:
+        _assert_order_binds(page_order(outer), positions, binds, expected)
+
+
+def _assert_order_binds(
+    order: exp.Order,
+    positions: Mapping[int, int],
+    binds: Sequence[Any],
+    expected: tuple[str, ...],
+) -> None:
+    holes = sorted(order.find_all(exp.Placeholder), key=lambda node: positions.get(id(node), -1))
+    found = _indexed_binds(binds, positions, holes)
+    if found != expected:
+        raise NonCanonicalError(
+            f"the page's Continuation Order must bind the declared paths {expected!r}, "
+            f"got {found!r} (m-sql)"
+        )
+
+
+def _indexed_binds(
+    binds: Sequence[Any], positions: Mapping[int, int], holes: Sequence[exp.Placeholder]
+) -> tuple[Any, ...]:
+    return tuple(
+        binds[index]
+        for node in holes
+        if (index := positions.get(id(node), -1)) in range(len(binds))
+    )
+
+
+def _bind_positions(tree: exp.Select) -> dict[int, int]:
+    positions = {}
+    for node in tree.find_all(exp.Placeholder):
+        index = placeholder_index(node)
+        if index is not None:
+            positions[id(node)] = index
+            node.set("this", None)
+            node.set("jdbc", True)
+    return positions
+
+
+def _bound_window(
+    select: exp.Select | None,
+) -> tuple[exp.Placeholder | None, exp.Placeholder | None]:
+    if select is None:
+        return None, None
+    limit = select.args.get("limit")
+    offset = select.args.get("offset")
+    cap = limit.expression if isinstance(limit, exp.Limit) else None
+    skip = offset.expression if isinstance(offset, exp.Offset) else None
+    return (
+        cap if isinstance(cap, exp.Placeholder) else None,
+        skip if isinstance(skip, exp.Placeholder) else None,
+    )
+
+
+def _refuse_capture_cells(tree: exp.Select, where: str) -> None:
+    captured = [
+        cell.alias
+        for select in tree.find_all(exp.Select)
+        for cell in select.expressions
+        if isinstance(cell, exp.Alias) and _CAPTURE_ALIAS.fullmatch(cell.alias)
+    ]
+    if captured:
+        raise CaseFailure(
+            f"{where} projects capture cell(s) {captured}; a page captures no coordinate "
+            f"(m-object-query *Paging*)."
         )
 
 
@@ -251,13 +358,34 @@ def _refuse_an_unordered_reference(case: Case, source: str, dialect: str, sql: s
     """A page's reference orders its whole result itself, and bounds none of it."""
     try:
         tree = sqlglot.parse_one(sql, read=sqlglot_dialect(dialect))
+        scope = build_scope(tree)
+        bounded = _bounded_sources(scope) if scope is not None else set()
     except SqlglotError as error:
         raise CaseFailure(f"{case.path.name}: referenceSql does not parse: {error}") from error
-    bounded = [clause for clause in ("limit", "offset") if tree.args.get(clause)]
-    if not tree.args.get("order") or bounded:
+    if scope is None or not tree.args.get("order") or bounded:
         raise CaseFailure(
             f"{case.path.name}: {source} ({dialect}) paged referenceSql must state the whole "
             f"result in its own `order by` over the Continuation Order, with no `limit` or "
             f"`offset`, so the page can be graded as its slice"
-            f"{'' if not bounded else f' — it carries {bounded}'}."
+            f"{'' if not bounded else f' — its row sources carry {sorted(bounded)}'}."
         )
+
+
+def _bounded_sources(root: Scope) -> set[str]:
+    """Follow the row sources of the ordered result, including used CTEs and union arms."""
+    pending = [root]
+    seen: set[Scope] = set()
+    bounded: set[str] = set()
+    while pending:
+        scope = pending.pop()
+        if scope in seen:
+            continue
+        seen.add(scope)
+        bounded.update(
+            clause for clause in ("limit", "offset") if scope.expression.args.get(clause)
+        )
+        pending.extend(scope.set_operation_scopes)
+        pending.extend(
+            source for _, source in scope.selected_sources.values() if isinstance(source, Scope)
+        )
+    return bounded

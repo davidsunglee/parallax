@@ -50,6 +50,7 @@ from .case import (
     Entity,
     PageWindow,
     names_earlier_step,
+    object_query_limit,
     states_revision,
     temporal_corruption_refusal,
 )
@@ -643,7 +644,7 @@ def _structurally_empty_read_problems(case: dict[str, Any], family: Family | Non
         return []
     target = query.get("target")
     window = PageWindow.of(when) if isinstance(when, dict) else None
-    limit = query.get("limit")
+    limit = object_query_limit(query)
     spent = (
         f"the page's offset {window.offset} is at or past the declared limit {limit}"
         if window is not None and window.spends(limit)
@@ -1161,6 +1162,10 @@ def _validate_case(
     if case_problem is None and isinstance(case, dict):
         errors.extend(f"{scope.label}: {problem}" for problem in validate_execution(case))
         errors.extend(f"{scope.label}: {problem}" for problem in retry_policy_problems(case))
+        errors.extend(
+            f"{scope.label}: {problem}"
+            for problem in _structurally_empty_read_problems(case, scope.family)
+        )
     # The action under test lives under `when`; a read or rejected case's
     # Object Query and each scenario step's own are canonical
     # m-object-query documents that must also validate against that schema.
@@ -1186,10 +1191,6 @@ def _validate_case(
                 _validate_scenario_step(when["scenario"], index, step, scope, errors)
     if isinstance(case, dict):
         _validate_case_model_references(compatibility_root, case, scope, errors)
-        errors.extend(
-            f"{scope.label}: {problem}"
-            for problem in _structurally_empty_read_problems(case, scope.family)
-        )
 
 
 def _validate_case_edit(edit: dict[str, Any], scope: _CaseScope, errors: list[str]) -> None:

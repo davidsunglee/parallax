@@ -315,23 +315,15 @@ def test_the_read_gate_runs_at_entry_and_before_any_io() -> None:
         stream.__enter__()
 
 
-def test_an_entered_stream_left_unconsumed_compiles_nothing_and_reaches_no_port(
+def test_an_entered_stream_left_unconsumed_plans_nothing_and_reaches_no_port(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # Entry gates the query and derives the order every page is read in; the
-    # first page is planned, compiled, and given a connection only once a view
-    # advances into it, exactly as every later page is.
-    compiled: list[object] = []
-    compile_template = cast("Callable[..., Any]", vars(_read_plan)["compile_template"])
+    def refuse_plan(*args: object, **kwargs: object) -> None:
+        pytest.fail("entering a stream invoked the read planner")
 
-    def counting_compile(query: Any, *args: Any, **kwargs: Any) -> Any:
-        compiled.append(query)
-        return compile_template(query, *args, **kwargs)
-
-    monkeypatch.setattr(_read_plan, "compile_template", counting_compile)
+    monkeypatch.setattr(_read_plan.ReadPlanCache, "plan", refuse_plan)
     with _orders(RefusingAdapter()).stream(_all_orders().include(Order.items)) as stream:
         assert "state='open'" in repr(stream)
-    assert compiled == []
 
 
 _ONE_BINDING: Final = ["parallax.compatibility.Order", "includes"]

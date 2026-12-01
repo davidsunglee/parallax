@@ -98,7 +98,7 @@ class ContinuationPlan:
         return self._page(StreamPaging(seek=self._seek_after(after)), limit=limit)
 
     def ordered(self) -> ResolvedObjectQuery:
-        """The query in Continuation Order without paging capture or a cap."""
+        """The query in Continuation Order, retaining any authored limit."""
         return replace(self._query, order_by=tuple(term.resolved for term in self._terms))
 
     def _seek_after(self, after: ContinuationCoordinate | None) -> ResolvedSeek | None:
@@ -130,7 +130,9 @@ class ContinuationPlan:
         )
 
 
-def plan(query: ResolvedObjectQuery, model: Metamodel) -> ContinuationPlan:
+def plan(
+    query: ResolvedObjectQuery, model: Metamodel, *, milestones: TemporalShape | None = None
+) -> ContinuationPlan:
     """``query``'s page plan against ``model``, in its Continuation Order.
 
     The Continuation Order is the query's authored Sort Keys in the precedence it
@@ -145,10 +147,14 @@ def plan(query: ResolvedObjectQuery, model: Metamodel) -> ContinuationPlan:
     family's own As-Of Axis starts in canonical axis rank — Valid Time before
     Transaction Time. Every one of those is an ordinary Attribute, so the edge
     lowers and seeks exactly as an authored Sort Key does.
+
+    A caller that already resolved a milestone-set read's Temporal Shape can
+    supply it as ``milestones``.
     """
     entity = query.root
     key = _family_view(entity, model).primary_key.identity
-    milestones = _milestones(query, model)
+    if milestones is None:
+        milestones = _milestones(query, model)
     edge = () if milestones is None else (axis.start_attribute for axis in ranked_axes(milestones))
     terms = [_term_from_resolved(term) for term in query.order_by]
     for identity in (key, *edge):

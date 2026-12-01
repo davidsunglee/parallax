@@ -8,6 +8,8 @@ speak the same refusal without either depending on the other.
 
 from __future__ import annotations
 
+from sqlglot import exp
+
 # Map a parallax dialect identifier to the sqlglot dialect that parses/renders it.
 # ``mariadb`` has no dedicated sqlglot dialect; MariaDB is MySQL-protocol-compatible
 # and sqlglot's ``mysql`` dialect parses + renders the SQL we need, so the MariaDB
@@ -37,3 +39,10 @@ class NonCanonicalError(ValueError):
     ``normalize`` would return a lowercase-but-non-canonical statement unchanged
     and ``is_canonical`` / ``sql_lint`` would wrongly accept it as a fixture.
     """
+
+
+def page_order(select: exp.Select) -> exp.Order:
+    order = select.args.get("order")
+    if not isinstance(order, exp.Order) or not order.expressions:
+        raise NonCanonicalError("an offset page must order by its Continuation Order (m-sql)")
+    return order

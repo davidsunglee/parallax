@@ -115,6 +115,14 @@ def test_run_accepts_a_pages_own_next_root_fact(has_next: bool) -> None:
     assert list(_validator().iter_errors(_valid_run(observations))) == []
 
 
+@pytest.mark.parametrize("calls", [0, 1])
+def test_run_accepts_a_milestone_page_with_no_roots(calls: int) -> None:
+    observations = {"databaseCalls": calls, "graphs": [], "page": {"hasNext": False}}
+    run = {**_valid_run(observations), "caseShape": "read"}
+
+    assert _validator().is_valid(run)
+
+
 @pytest.mark.parametrize(
     "page",
     [{}, {"hasNext": "true"}, {"hasNext": None}, {"hasNext": True, "total": 4}],

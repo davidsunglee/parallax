@@ -477,19 +477,19 @@ def reference_rows(reader: ReadExecutor, sql: str) -> list[dict[str, Any]]:
     return reader.query(sql)
 
 
-def project_like(row: dict[str, Any], template_rows: Sequence[dict[str, Any]]) -> dict[str, Any]:
-    """Keep only the columns the golden root projection carries.
+def project_like(
+    rows: Sequence[dict[str, Any]], template_rows: Sequence[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """Keep only the columns that appear in the comparison's template rows.
 
-    An independent oracle states its own naive SELECT, so it may project more than
-    the golden read's roots do; what it is graded on is the root set the golden
-    published, not the columns a second formulation chose to carry. The roots of a
-    heterogeneous document read carry each variant's own members, so the columns
-    kept are every published root's, not the first one's.
+    A heterogeneous document read carries each variant's own members, so every
+    template row contributes its columns. An empty template leaves the rows
+    intact.
     """
-    if not template_rows:
-        return row
+    if not rows or not template_rows:
+        return list(rows)
     keep = {key for template in template_rows for key in template}
-    return {key: value for key, value in row.items() if key in keep}
+    return [{key: value for key, value in row.items() if key in keep} for row in rows]
 
 
 # --- Temporal Selection -----------------------------------------------------

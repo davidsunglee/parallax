@@ -149,10 +149,10 @@ An eager graph read, from the lane's entry point to the sealed Page:
    │ → ReadInputs(connection, preference, evidence_context)
    ▼
  ReadPlanner.plan(edition, model, dialect, query, preference)            _read_plan
-   │ decide kind, milestone shape and evidence eligibility
-   │ milestone set: order by continuation.plan(query, model).ordered()
    ▼
  ReadPlanCache: hit → reuse; miss → build below, once per key
+   ├ decide kind, milestone shape and evidence eligibility
+   ├ milestone set: reuse the resolved shape to derive Continuation Order
    ├ read_planning.plan → ObjectQueryPlan
    │     root: PlannedEntityQuery
    │     includes: IncludeTree

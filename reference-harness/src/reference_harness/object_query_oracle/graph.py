@@ -324,11 +324,14 @@ def graphs_equal(
     left: Mapping[str, list[Any]],
     right: Mapping[str, list[Any]],
     model: Model | None = None,
+    *,
+    ordered_roots: bool = False,
 ) -> bool:
     """Compare assembled graphs while preserving semantic collection order.
 
-    Entity result sets and relationship collections are multisets. A Value
-    Object occurrence with ``multiplicity: many`` is different: its authored
+    Entity result sets are multisets unless their delivery states an order.
+    Relationship collections remain multisets. A Value Object occurrence with
+    ``multiplicity: many`` is different: its authored
     document order is semantic, so its elements compare positionally. Passing
     the model enables that distinction; the model-free form remains useful for
     generic graph comparison that contains relationships only.
@@ -340,19 +343,27 @@ def graphs_equal(
     ``None``. Null equals null and nothing else, which is what keeps
     loaded-null distinct from a node.
     """
-    if model is None:
+    if model is None and not ordered_roots:
         return _generic_values_equal(left, right)
     if left.keys() != right.keys():
         return False
-    comparison = _ModelGraphComparison(model)
-    return all(
-        multiset_matches(
-            left[entity_name],
-            right[entity_name],
-            partial(comparison.node_or_null, entity=model.entity(entity_name)),
+    for entity_name, actual in left.items():
+        expected = right[entity_name]
+        matches = (
+            _generic_values_equal
+            if model is None
+            else partial(
+                _ModelGraphComparison(model).node_or_null, entity=model.entity(entity_name)
+            )
         )
-        for entity_name in left
-    )
+        if ordered_roots:
+            if len(actual) != len(expected) or not all(
+                matches(a, b) for a, b in zip(actual, expected, strict=True)
+            ):
+                return False
+        elif not multiset_matches(actual, expected, matches):
+            return False
+    return True
 
 
 def _generic_values_equal(a: Any, b: Any) -> bool:
@@ -481,15 +492,14 @@ def assert_milestone_partition(
     root_rows: Sequence[dict[str, Any]],
     nodes: Sequence[dict[str, Any] | None],
     graph_specs: list[dict[str, Any]],
+    *,
+    ordered: bool = False,
 ) -> None:
     """Assert ``then.graphs`` against milestone rows and the nodes built from them.
 
-    Shared by the two ways a milestone set reaches a result: one whole read that
-    materializes a graph per milestone, and one streamed delivery that publishes
-    each milestone root on its own at its own milestone pin. What `then.graphs` states
-    is the same either way — which milestones the read reached and what each
-    carries — so the partition, its disjointness, and the per-graph comparison are
-    one oracle, and ``nodes`` is positionally aligned with ``root_rows``.
+    ``nodes`` is positionally aligned with ``root_rows``. For a page, roots
+    within each pin keep their delivered order and the entries follow chronological
+    milestone rank.
     """
     # An as-of attribute's from-column is the edge coordinate a pin keys on (per axis,
     # keyed by the ATTRIBUTE name the pin uses — `transaction-time` / `valid-time`).
@@ -509,13 +519,13 @@ def assert_milestone_partition(
     for graph_index, spec in enumerate(graph_specs):
         pin = spec["pin"]
         expected = spec["graph"]
-        for attr_name in pin:
-            if attr_name not in from_column_by_attr:
-                raise CaseFailure(
-                    f"{case.path.name}: then.graphs[{graph_index}].pin names as-of attribute "
-                    f"{attr_name!r}, which {root_entity.name} does not declare "
-                    f"(declared: {sorted(from_column_by_attr)})."
-                )
+        attr_name = next((name for name in pin if name not in from_column_by_attr), None)
+        if attr_name is not None:
+            raise CaseFailure(
+                f"{case.path.name}: then.graphs[{graph_index}].pin names as-of attribute "
+                f"{attr_name!r}, which {root_entity.name} does not declare "
+                f"(declared: {sorted(from_column_by_attr)})."
+            )
         pin_key = tuple(sorted(pin.items()))
         if pin_key in seen_pins:
             raise CaseFailure(
@@ -553,7 +563,7 @@ def assert_milestone_partition(
         for index in group:
             owner[index] = graph_index
         assembled = {root_entity.name: [nodes[index] for index in group]}
-        if not graphs_equal(assembled, expected, case.model):
+        if not graphs_equal(assembled, expected, case.model, ordered_roots=ordered):
             raise CaseFailure(
                 f"{case.path.name}: then.graphs[{graph_index}] (pin {pin!r}) assembled graph "
                 f"!= expected.\n"
@@ -568,3 +578,20 @@ def assert_milestone_partition(
             f"pin — every milestone MUST be pinned into exactly one graph.\n"
             f"  unmatched: {stray!r}"
         )
+    if ordered:
+        _assert_milestone_order(case, from_column_by_attr, graph_specs)
+
+
+def _assert_milestone_order(
+    case: Case, axes: Mapping[str, str], graph_specs: list[dict[str, Any]]
+) -> None:
+    ranks = [
+        tuple(
+            portable_literal.decode(spec["pin"][axis], "timestamp")
+            for axis in axes
+            if axis in spec["pin"]
+        )
+        for spec in graph_specs
+    ]
+    if ranks != sorted(ranks):
+        raise CaseFailure(f"{case.path.name}: then.graphs entries are out of milestone rank order.")

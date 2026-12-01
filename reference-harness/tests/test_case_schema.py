@@ -13,12 +13,14 @@ This fixture set is the regression gate for the grouped layout.
 from __future__ import annotations
 
 import json
+import shutil
 from pathlib import Path
 from typing import Any
 
 import pytest
 from jsonschema import Draft202012Validator
 
+from reference_harness.schema_validate import validate_tree
 from reference_harness.schemas import build_registry, load_schemas
 
 _SCHEMA_PATH = (
@@ -1949,6 +1951,12 @@ def _paged_beside_rows() -> dict[str, Any]:
     return doc
 
 
+def _paged_graph_and_rows() -> dict[str, Any]:
+    doc = _paged_read_case()
+    doc["then"]["rows"] = [{"id": 3}]
+    return doc
+
+
 def _paged_and_streamed() -> dict[str, Any]:
     doc = _paged_read_case()
     doc["when"]["stream"] = {"batchSize": 2}
@@ -1998,6 +2006,12 @@ def _paged_write_sequence() -> dict[str, Any]:
 def _paged_step_without_a_group() -> dict[str, Any]:
     doc = _paged_scenario_step_case()
     del doc["when"]["scenario"][0]["uow"]
+    return doc
+
+
+def _paged_step_without_expected_rows() -> dict[str, Any]:
+    doc = _paged_scenario_step_case()
+    del doc["when"]["scenario"][0]["expectRows"]
     return doc
 
 
@@ -2054,11 +2068,42 @@ def test_schema_rejects_a_malformed_page_window(label: str) -> None:
     assert not _is_valid(_paged_read_case(**_MALFORMED_PAGE_WINDOWS[label]))
 
 
+@pytest.mark.parametrize("spent", [False, True], ids=["executed", "spent"])
+def test_schema_accepts_a_milestone_page_with_no_roots(spent: bool) -> None:
+    doc = _paged_milestone_graphs_case()
+    doc["then"]["graphs"] = []
+    if spent:
+        doc["when"]["objectQuery"]["limit"] = 2
+        doc["then"]["statements"] = []
+        doc["then"]["databaseCalls"] = 0
+
+    assert _is_valid(doc)
+
+
+@pytest.mark.parametrize("invalid_window", [{"offset": 2}, {"size": [], "offset": 2}])
+def test_static_validation_reports_a_malformed_page_window(
+    tmp_path: Path, invalid_window: dict[str, Any]
+) -> None:
+    core = tmp_path / "core"
+    compat = core / "compatibility"
+    (compat / "cases").mkdir(parents=True)
+    (compat / "models").mkdir()
+    shutil.copytree(_SCHEMA_PATH.parent, core / "schemas")
+    model = Path("models/orders.yaml")
+    shutil.copyfile(_SCHEMA_PATH.parents[1] / "compatibility" / model, compat / model)
+    doc = _paged_read_case()
+    doc["when"]["page"] = invalid_window
+    (compat / "cases" / "invalid-window.yaml").write_text(json.dumps(doc), encoding="utf-8")
+
+    assert any("case invalid-window.yaml:" in error for error in validate_tree(compat))
+
+
 REJECTED_CASES = {
     "paged-without-its-observation": _paged_without_its_observation,
     "page-observation-without-paging": _page_observation_without_paging,
     "page-observation-on-a-scenario": _page_observation_on_a_scenario,
     "paged-beside-rows": _paged_beside_rows,
+    "paged-graph-and-rows": _paged_graph_and_rows,
     "paged-and-streamed": _paged_and_streamed,
     "paged-without-size": _paged_without_size,
     "paged-without-offset": _paged_without_offset,
@@ -2068,6 +2113,7 @@ REJECTED_CASES = {
     "page-observation-with-a-string-fact": _page_observation_with_a_string_fact,
     "paged-write-sequence": _paged_write_sequence,
     "paged-step-without-a-group": _paged_step_without_a_group,
+    "paged-step-without-expected-rows": _paged_step_without_expected_rows,
     "paged-write-step": _paged_write_step,
     "paged-step-including-a-level": _paged_step_including_a_level,
     "paged-step-stating-relationship-contents": _paged_step_stating_relationship_contents,

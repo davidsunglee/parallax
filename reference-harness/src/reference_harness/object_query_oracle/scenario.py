@@ -77,7 +77,7 @@ class ScenarioRowObservations:
             materialized = materialize.materialize_read(step_read, reference)
             self._assert_reference_rows(
                 step_index,
-                [execute.project_like(row, delivered) for row in materialized],
+                execute.project_like(materialized, delivered),
                 delivered,
                 entity,
             )
@@ -99,6 +99,10 @@ class ScenarioRowObservations:
         is a slice of. A paged step declares no Include Path, so it retains the nodes
         the page graded each root as.
         """
+        if step.get("expectRows") is None:
+            raise CaseFailure(
+                f"{self._case.path.name}: scenario[{step_index}] page step requires expectRows"
+            )
         entity = self._read_entity(step_index)
         if entity is None:  # pragma: no cover - the schema requires a page step's objectQuery
             raise CaseFailure(
@@ -106,10 +110,9 @@ class ScenarioRowObservations:
             )
         source = f"scenario[{step_index}].statements"
         step_read = _step_as_read(self._case, step_index)
-        delivery = page.deliver_page(step_read, reader, source)
-        reference_sql = _reference_sql_for(step, reader.dialect)
-        if reference_sql is not None:
-            page.assert_reference_slice(step_read, reader, reference_sql, delivery, entity, source)
+        delivery = page.deliver_page(
+            step_read, reader, source, reference_sql=_reference_sql_for(step, reader.dialect)
+        )
         return retained.Observation(
             rows=delivery.root_rows, nodes=delivery.nodes, entity=entity, includes=None
         )

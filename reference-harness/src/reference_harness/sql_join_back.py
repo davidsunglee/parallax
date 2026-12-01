@@ -1,38 +1,32 @@
-"""The join-back form a locking offset page takes (m-sql *Offset pages*).
-
-A database locks what its locking select scans, so a locking page selects its
-window — order, requested count, and offset — in an UNLOCKED candidate relation
-``p`` and joins it back to its physical base Table as ``t0``, which alone carries
-the lock, the projection, and the ordering. The candidate relation is a scope of
-its own, restarting its ``t0, t1, …`` sequence as a wrapped union's branches do.
-
-:func:`join_back_candidate` recognizes the form from a statement alone and grades
-every shape a statement settles; the physical identity it joins on is a model fact
-the graders holding the model check.
-"""
+"""The join-back form a locking offset page takes (m-sql *Offset pages*)."""
 
 from __future__ import annotations
+
+from typing import TYPE_CHECKING
 
 from sqlglot import exp
 from sqlglot.expressions.core import Expr
 
-from .sql_canonical import NonCanonicalError
+from .sql_canonical import NonCanonicalError, page_order
+from .sql_tables import physical_table_of, referenced_layout
+from .sql_wrapped_union import physical_expression
+from .storage_layout import AttributeContributor
+
+if TYPE_CHECKING:
+    from .case import Case
 
 _CANDIDATE_ALIAS = "p"
 _OUTER_FORBIDDEN = ("where", "group", "having", "distinct", "limit", "offset")
 
 
-def join_back_candidate(select: exp.Select) -> exp.Select | None:
+def join_back_candidate(
+    select: exp.Select, dialect: str, case: Case | None = None
+) -> exp.Select | None:
     """The unlocked candidate relation *select* joins back to ``t0``, else ``None``.
 
-    ``None`` means *select* is not the join-back form at all: it does not take a
-    derived SELECT as its ``from`` source beside exactly one join. Anything that does
-    is judged as the form and raises :class:`NonCanonicalError` unless it is the form
-    in full: the candidate aliased ``p`` carries the window ``limit ? offset ?`` and no
-    lock; the one unqualified inner join names the base Table as ``t0`` and equates
-    candidate and base columns only; the outer select reads every cell and ordering
-    term from ``t0``, carries no filter, cap, or offset of its own, and ends with the
-    lock the form exists for.
+    A derived SELECT beside one join is judged as the page's join-back form.
+    Where the caller holds the case, the model fixes which physical columns the
+    statement must join on and in which order.
     """
     source = select.args.get("from_")
     relation = source.this if isinstance(source, exp.From) else None
@@ -45,27 +39,32 @@ def join_back_candidate(select: exp.Select) -> exp.Select | None:
         return None
     candidate = relation.this
     if relation.alias != _CANDIDATE_ALIAS:
-        raise NonCanonicalError(
-            f"join-back page: the candidate relation is aliased {_CANDIDATE_ALIAS!r}, got "
-            f"{relation.alias or None!r} (m-sql)"
-        )
+        raise NonCanonicalError("join-back page: the candidate relation must be aliased p (m-sql)")
     join = joins[0]
+    base = _join_base(join)
+    _assert_candidate_identity(candidate, base, join.args.get("on"), dialect, case)
+    _assert_locking_window(select, candidate, base)
+    return candidate
+
+
+def _join_base(join: exp.Join) -> exp.Table:
     base = join.this
     if (
         join.args.get("side") is not None
         or join.args.get("kind") is not None
+        or join.args.get("method") is not None
+        or join.args.get("using")
         or not isinstance(base, exp.Table)
         or base.alias != "t0"
     ):
         raise NonCanonicalError(
             "join-back page: the candidate joins back to its base Table as `t0` through "
-            "one unqualified inner `join` (m-sql)"
+            "one unqualified inner `join` with `on` (m-sql)"
         )
-    if not all(_candidate_identity(term) for term in _conjuncts(join.args.get("on"))):
-        raise NonCanonicalError(
-            "join-back page: the join equates candidate identity columns with the base "
-            "row's and nothing else (m-sql)"
-        )
+    return base
+
+
+def _assert_locking_window(select: exp.Select, candidate: exp.Select, base: exp.Table) -> None:
     if not select.args.get("locks"):
         raise NonCanonicalError(
             "join-back page: the form exists for the lock its outer select ends with; an "
@@ -88,12 +87,11 @@ def join_back_candidate(select: exp.Select) -> exp.Select | None:
         raise NonCanonicalError(
             "join-back page: the candidate relation carries the window `limit ? offset ?` (m-sql)"
         )
-    order = select.args.get("order")
-    outer_cells = [*select.expressions, *([] if order is None else order.expressions)]
+    outer_order = page_order(select)
     foreign = sorted(
         {
             column.table
-            for cell in outer_cells
+            for cell in [*select.expressions, *outer_order.expressions]
             for column in cell.find_all(exp.Column)
             if column.table != "t0"
         }
@@ -103,7 +101,59 @@ def join_back_candidate(select: exp.Select) -> exp.Select | None:
             f"join-back page: the locking select reads its cells and ordering from the "
             f"locked base row `t0` alone, never from {foreign} (m-sql)"
         )
-    return candidate
+    candidate_order = physical_expression(page_order(candidate), candidate, physical_table_of(base))
+    if outer_order != candidate_order:
+        raise NonCanonicalError(
+            "join-back page: the locking select must repeat the candidate's Continuation Order"
+        )
+
+
+def _assert_candidate_identity(
+    candidate: exp.Select, base: exp.Table, on: Expr | None, dialect: str, case: Case | None
+) -> None:
+    keys = [_identity_equality(term, dialect) for term in _conjuncts(on)]
+    if not keys or any(key is None for key in keys):
+        raise NonCanonicalError(
+            "join-back page: `on` must equate candidate and base physical-key columns (m-sql)"
+        )
+    identities = [key for key in keys if key is not None]
+    aliases = [alias for alias, _, _ in identities]
+    if len(set(aliases)) != len(aliases) or aliases != candidate.named_selects:
+        raise NonCanonicalError(
+            "join-back page: the candidate must project exactly the joined identity cells "
+            "in physical-key order (m-sql)"
+        )
+    table = physical_table_of(base)
+    for cell, (_, _, base_expression) in zip(candidate.expressions, identities, strict=True):
+        value = cell.this if isinstance(cell, exp.Alias) else cell
+        if physical_expression(value, candidate, table) != base_expression:
+            raise NonCanonicalError(
+                "join-back page: candidate and base must use the same physical-key expressions"
+            )
+    if case is not None:
+        expected = _model_keys(case, base, dialect)
+        found = [(column, alias != column) for alias, column, _ in identities]
+        if found != expected:
+            raise NonCanonicalError(
+                f"join-back page: physical key {found!r} must match the Table Layout's "
+                f"complete physical key in order {expected!r} (m-sql)"
+            )
+
+
+def _model_keys(case: Case, base: exp.Table, dialect: str) -> list[tuple[str, bool]]:
+    layout = referenced_layout(case, base, dialect)
+    if layout is None:
+        raise NonCanonicalError("join-back page: the base Table is outside the case's layout")
+    keys = []
+    for slot in layout.physical_primary_key:
+        contributor = slot.contributor
+        attribute = (
+            case.model.entity(contributor.owner).attribute_by_name(contributor.name)
+            if isinstance(contributor, AttributeContributor)
+            else {}
+        )
+        keys.append((slot.column, attribute.get("type") == "bytes"))
+    return keys
 
 
 def _conjuncts(expression: Expr | None) -> list[Expr]:
@@ -112,15 +162,28 @@ def _conjuncts(expression: Expr | None) -> list[Expr]:
     return [] if expression is None else [expression]
 
 
-def _candidate_identity(term: Expr) -> bool:
-    """Whether *term* equates one candidate column with an expression over ``t0``."""
+def _base_key(expression: Expr, dialect: str) -> tuple[str, str] | None:
+    if isinstance(expression, exp.Column) and expression.table == "t0":
+        return expression.name, expression.name
+    if dialect == "postgres":
+        encoded = isinstance(expression, exp.Encode) and isinstance(
+            expression.args.get("charset"), exp.Placeholder
+        )
+    else:
+        encoded = isinstance(expression, exp.Hex)
+    column = expression.this
+    if encoded and isinstance(column, exp.Column) and column.table == "t0":
+        return f"{column.name}_hex", column.name
+    return None
+
+
+def _identity_equality(term: Expr, dialect: str) -> tuple[str, str, Expr] | None:
     if not isinstance(term, exp.EQ):
-        return False
+        return None
     for candidate, base in ((term.this, term.expression), (term.expression, term.this)):
-        if (
-            isinstance(candidate, exp.Column)
-            and candidate.table == _CANDIDATE_ALIAS
-            and {column.table for column in base.find_all(exp.Column)} == {"t0"}
-        ):
-            return True
-    return False
+        if not isinstance(candidate, exp.Column) or candidate.table != _CANDIDATE_ALIAS:
+            continue
+        key = _base_key(base, dialect)
+        if key is not None and candidate.name == key[0]:
+            return *key, base
+    return None

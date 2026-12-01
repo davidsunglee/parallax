@@ -143,7 +143,12 @@ class ReadLocks:
         if self.mapping_error:
             raise ValueError(self.mapping_error)
         placed = self._placed(dialect)
-        tables = _read_tables(tree)
+        tables = _read_tables(
+            tree,
+            candidate=join_back_candidate(tree, dialect, self.case)
+            if isinstance(tree, exp.Select)
+            else None,
+        )
         names: set[str] = set()
         for table in sorted(tables, key=lambda table: (table.qualifier, table.name)):
             matches = placed.get(table, set())
@@ -219,7 +224,9 @@ def _direct_tables(select: exp.Select) -> list[exp.Table]:
     return [node for node in nodes if isinstance(node, exp.Table)]
 
 
-def _read_tables(tree: Expr, *, branch: bool = False) -> set[PhysicalTable]:
+def _read_tables(
+    tree: Expr, *, branch: bool = False, candidate: exp.Select | None = None
+) -> set[PhysicalTable]:
     """The physical tables one emitted read selects from.
 
     A ``union all`` branch may read its variant's tag-filtered partition of a
@@ -239,7 +246,7 @@ def _read_tables(tree: Expr, *, branch: bool = False) -> set[PhysicalTable]:
             inner = source.this.this
             if branch and isinstance(inner, exp.Select) and not tree.args.get("joins"):
                 return _read_tables(inner)
-            derived = join_back_candidate(tree) or (inner if isinstance(inner, exp.Union) else None)
+            derived = candidate or (inner if isinstance(inner, exp.Union) else None)
             if derived is not None:
                 return _derived_root_tables(tree, derived)
     raise ValueError(f"unsupported read source {tree.key!r}")
