@@ -1,0 +1,22 @@
+# A page starting past the end of an unlimited result still issues its statement
+# and comes back empty.
+model: models/account.yaml
+tags: [m-read-delivery, m-sql, paged-delivery, read, graph, slice-snapshot-1]
+shape: read
+when:
+  objectQuery:
+    target: parallax.compatibility.Account
+    predicate:
+      "true": {}
+  page: { size: 2, offset: 3 }
+then:
+  statements:
+    - sql:
+        postgres: select t0.id, t0.owner, t0.balance, t0.version from px.account t0 order by t0.id asc limit ? offset ?
+        mariadb: select t0.id, t0.owner, t0.balance, t0.version from px.account t0 order by t0.id asc limit ? offset ?
+      binds: [3, 3]
+  referenceSql: select id, owner, balance, version from px.account order by id
+  graph:
+    Account: []
+  page: { hasNext: false }
+  databaseCalls: 1

@@ -9,6 +9,7 @@ from parallax.core._execution._transaction._attempt import ReadOnlyTxnAttempt, T
 from parallax.snapshot._handle._read import (
     SharingScope,
     Snapshot,
+    SnapshotPage,
     WireQuery,
     WireRepresentation,
 )
@@ -64,6 +65,25 @@ class WireDatabaseView:
         and resolved under the read's selection.
         """
         return self._reads.find(query, representation=WireRepresentation.at(sharing_scope))
+
+    def page(
+        self,
+        query: WireQuery,
+        *,
+        size: int,
+        offset: int = 0,
+        sharing_scope: SharingScope = "root",
+    ) -> SnapshotPage[WireEntity]:
+        """Read one page of ``query``'s Continuation Order, ``size`` roots
+        starting ``offset`` roots in, as the Wire peer of the Typed ``page``.
+
+        The refusal order: re-entry, then ``size``, ``offset``, and the spelling
+        the query was handed, before the read is begun and the query resolved
+        under its selection.
+        """
+        return self._reads.page(
+            query, size, offset, representation=WireRepresentation.at(sharing_scope)
+        )
 
     def stream(
         self,

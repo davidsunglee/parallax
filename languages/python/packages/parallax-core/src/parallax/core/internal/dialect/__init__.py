@@ -418,6 +418,10 @@ class Dialect:
         """The row-limit clause (the count rides as a `?` bind)."""
         return "limit ?"
 
+    def offset_clause(self) -> str:
+        """The row-offset clause following a page's limit (the count rides as a `?` bind)."""
+        return "offset ?"
+
     def optimizer_fence(self) -> tuple[str, list[object]]:
         """Prevent a discriminator-filtered derived table from being flattened."""
         return "offset 0", []

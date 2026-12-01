@@ -3,6 +3,7 @@ from __future__ import annotations
 from collections.abc import Callable, Sequence
 
 from parallax.conformance._lifecycle_observation import LifecycleObservation
+from parallax.conformance._mechanism.case_document import ByFind, ByPage, ByStream, CaseDelivery
 from parallax.conformance._mechanism.sole_connection import ConnectsAsItself, body_outcome
 from parallax.conformance._mechanism.transaction_control import read_only, transact
 from parallax.conformance.case_format import TransactionKeywords, read_only_keywords
@@ -66,23 +67,31 @@ def planned_read(
     dialect: Dialect,
     query: ObjectQueryNode,
     *,
+    delivery: CaseDelivery,
     transaction: TransactionKeywords | None = None,
     access_mode: AccessMode = "read_write",
 ) -> tuple[LoweredStatement, ...]:
     """The read statements production issues for ``query`` before any row arrives.
 
-    The read is the public ``wire.find``, inside a transaction with
-    ``transaction``'s keywords when given, opened through the entrypoint
-    ``access_mode`` selects, so the lock suffix is the one that transaction's
-    resolved preference and the target's Concurrency Facet produce, or none
-    at all in a read-only one.
+    The read is the public ``wire.find``, ``wire.stream``, or ``wire.page``
+    ``delivery`` names, inside a transaction with ``transaction``'s keywords
+    when given, opened through the entrypoint ``access_mode`` selects, so the
+    lock suffix is the one that transaction's resolved preference and the
+    target's Concurrency Facet produce, or none at all in a read-only one.
     """
     observation = LifecycleObservation()
     with observation.connect(_EmptyDatabase(dialect), serving, options=options) as root:
         db = root.using_database_login()
 
         def read(source: ScopedDatabase | TxnContext | ReadOnlyTxnContext) -> object:
-            return source.wire.find(query)
+            match delivery:
+                case ByFind():
+                    return source.wire.find(query)
+                case ByStream(batch_size=batch_size):
+                    with source.wire.stream(query, batch_size=batch_size) as stream:
+                        return list(stream)
+                case ByPage(size=size, offset=offset):
+                    return source.wire.page(query, size=size, offset=offset)
 
         if transaction is None:
             read(db)

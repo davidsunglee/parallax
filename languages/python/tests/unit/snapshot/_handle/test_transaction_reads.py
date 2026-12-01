@@ -56,7 +56,7 @@ from parallax.core.internal.read_delivery._page_reader import (
     PageResult,
     read_page,
 )
-from parallax.core.internal.read_delivery._publication import Publication
+from parallax.core.internal.read_delivery._paging import PageRequest
 from parallax.core.internal.read_delivery._read_plan import ReadPlan
 from parallax.core.internal.unit_work import (
     STALE_WRITE,
@@ -119,27 +119,27 @@ class _RecordedFind:
 
 
 def _recording_find(recorded: list[_RecordedFind]) -> Callable[..., object]:
-    """A whole-result delivery stand-in recording the evidence context each Page read's
+    """A Page reader stand-in recording the evidence context each Page read's
     projection collector was built over.
 
-    Spelled with the delivery's full signature rather than ``*args`` so the
+    Spelled with the reader's full signature rather than ``*args`` so the
     recorded parameter is the real one — a rename or a move to a positional
     parameter fails here rather than silently recording ``None`` forever.
     """
 
     def recording(
-        plan: ReadPlan, context: PageReadContext[Any], publication: Publication[Any, Any]
-    ) -> object:
+        plan: ReadPlan, context: PageReadContext[Any], request: PageRequest | None = None
+    ) -> PageResult[Any]:
         evidence_context: ReadEvidenceContext | None = getattr(
             context.origin_collector, "_evidence_context", None
         )
-        result = read_page(plan, context)
+        result = read_page(plan, context, request)
         recorded.append(
             _RecordedFind(
                 None if evidence_context is None else evidence_context.participation, result
             )
         )
-        return publication.from_find(result)
+        return result
 
     return recording
 
@@ -170,7 +170,7 @@ def test_every_attached_level_row_retains_its_own_evidence() -> None:
     port = ScriptedAdapter(Transact(Read(rows=[policy_row]), Read(rows=[coverage_row])))
     db = db_for(POLICY_MODEL, port)
     with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(read_pipeline_module, "deliver_find", _recording_find(calls))
+        patch.setattr(read_pipeline_module, "read_page", _recording_find(calls))
         db.transact(
             lambda tx: tx.find(
                 Policy.where(Policy.id == 1).as_of(valid_time=LATEST).include(Policy.coverages)

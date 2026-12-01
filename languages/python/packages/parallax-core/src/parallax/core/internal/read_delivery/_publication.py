@@ -6,7 +6,7 @@ from typing import Protocol
 from parallax.core.execution_lifecycle._events import ResultRepresentation
 from parallax.core.internal import read_planning
 from parallax.core.internal.read_delivery._page import Page
-from parallax.core.internal.read_delivery._page_reader import HistoryPageResult, PageResult
+from parallax.core.internal.read_delivery._page_reader import PageResult
 from parallax.core.internal.temporal_read import TemporalShape
 
 __all__ = ["Publication", "RootsOf"]
@@ -37,19 +37,20 @@ class RootsOf[Origin](Protocol):
     ) -> Iterator[object]: ...
 
 
-class Publication[Origin, Eager](Protocol):
+class Publication[Origin, Eager, Paged](Protocol):
     """How one delivery turns its Pages' judged states into lifecycle values.
 
-    Delivery-scoped: an eager read uses it once and a stream reuses it across
-    every bounded Page, then :attr:`release` drops any representation-specific
-    reuse state. Delivery invokes it inside the read or stream activity that
-    owns the Page, so no Page outlives the operation that read it. Delivery
-    releases it before any terminal failure reaches the consumer, including a
-    refused root, so a :attr:`roots_of` iterator may still be suspended at the
-    root it last published when :attr:`release` runs.
-    :meth:`from_find` and :meth:`from_history` compose :attr:`roots_of` into an
-    eager envelope, so neither is a conversion that could drift from the
-    streamed one. ``representation`` is the purpose the activity reports,
+    Delivery-scoped: a whole-result read or a page uses it once and a stream
+    reuses it across every bounded Page, then :attr:`release` drops any
+    representation-specific reuse state. Delivery invokes it inside the read or
+    stream activity that owns the Page, so no Page outlives the operation that
+    read it. Delivery releases it before any terminal failure reaches the
+    consumer, including a refused root, so a :attr:`roots_of` iterator may still
+    be suspended at the root it last published when :attr:`release` runs.
+    :meth:`from_find` and :meth:`from_page` compose :attr:`roots_of` into an
+    envelope, so neither is a conversion that could drift from the streamed
+    one; ``milestones`` is the target family's Temporal Shape for a
+    milestone-set read. ``representation`` is the purpose the activity reports,
     and ``edition`` the Model Edition every published envelope is stamped with.
     """
 
@@ -65,6 +66,10 @@ class Publication[Origin, Eager](Protocol):
     @property
     def release(self) -> Callable[[], None]: ...
 
-    def from_find(self, result: PageResult[Origin], /) -> Eager: ...
+    def from_find(
+        self, result: PageResult[Origin], milestones: TemporalShape | None, /
+    ) -> Eager: ...
 
-    def from_history(self, result: HistoryPageResult, /) -> Eager: ...
+    def from_page(
+        self, result: PageResult[Origin], milestones: TemporalShape | None, /
+    ) -> Paged: ...

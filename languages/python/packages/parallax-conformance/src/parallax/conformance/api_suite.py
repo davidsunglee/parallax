@@ -619,6 +619,11 @@ RECIPES: Final[list[Recipe]] = [
         snippet=_sources(guide_recipes.largest_orders_since, guide_recipes.customers_named),
     ),
     Recipe(
+        recipe_id="show-results-a-screen-at-a-time",
+        title="Show results a screen at a time",
+        snippet=_sources(guide_recipes.a_screen_of_orders),
+    ),
+    Recipe(
         recipe_id="quantify-over-a-relationship",
         title="Filter on a to-many relationship with one quantifier or two",
         snippet=_sources(
@@ -2117,6 +2122,18 @@ _STREAMED_DELIVERY_REASON: Final[str] = (
     "graded against the shipped surface by `tests/unit/test_snapshot_stream.py`"
 )
 
+_PAGED_DELIVERY_REASON: Final[str] = (
+    "the corpus's paged-delivery lane, whose claim is the WINDOW rather than the values "
+    "published: the count a page asks for, lookahead root included, the offset it binds, "
+    "the join-back a locking page locks through, and the `hasNext` its own statement "
+    "found. The compile sweep holds production's `db.wire.page` statements to each golden, "
+    "and the run sweep drives the same door against real Postgres, grading every "
+    "statement, the result, and the `hasNext` the page itself reported. The Typed and "
+    "Wire `page` doors on every reading context, the envelope surface, argument refusal, "
+    "write licensing, and the skipped root a locking page leaves writable are graded "
+    "against the shipped surface by `tests/api/test_offset_page.py`"
+)
+
 _SHARING_SCOPE_TWIN_REASON: Final[str] = (
     "the corpus's sharing-scope twins, whose claim is that a Sharing Scope moves no "
     "statement and no Wire document: the run sweep grades each arm at its own scope against "
@@ -3012,6 +3029,8 @@ CASE_SKIP_REASONS: Final[dict[str, str]] = {
     "m-snapshot-read-013": _MILESTONE_SET_GRAPH_SIBLING_REASON,
     "m-snapshot-read-014": _MILESTONE_SET_GRAPH_SIBLING_REASON,
     # -- m-snapshot-read: the composition case on an unmirrored model --------- #
+    # -- m-read-delivery: the paged-delivery lane ---------------------------- #
+    **{f"m-read-delivery-{n:03d}": _PAGED_DELIVERY_REASON for n in range(2, 9)},
     # -- m-snapshot-read: the streamed-delivery lane ------------------------- #
     "m-snapshot-read-027": _STREAMED_DELIVERY_REASON,
     "m-snapshot-read-028": _STREAMED_DELIVERY_REASON,

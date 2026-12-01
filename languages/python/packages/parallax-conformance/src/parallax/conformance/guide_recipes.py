@@ -68,6 +68,7 @@ __all__ = [
     "StorePickup",
     "a_scope_for_reports",
     "a_scope_for_slow_conflicts",
+    "a_screen_of_orders",
     "a_wire_price_and_its_pin",
     "add_a_customer_from_json",
     "add_a_surcharge_to_every_order",
@@ -836,6 +837,15 @@ def who_placed(order: Order) -> str:
     if order.customer is None:
         return "no customer"
     return order.customer.name
+
+
+def a_screen_of_orders(
+    db: ScopedDatabase, screen: int, per_screen: int
+) -> tuple[list[Order], bool]:
+    """Screen ``screen`` of the orders, newest first, and whether a later one has any."""
+    query = Order.where(Order.all).order_by(Order.placed_on.desc())
+    page = db.page(query, size=per_screen, offset=(screen - 1) * per_screen)
+    return page.results(), page.has_next
 
 
 def total_of_every_order(db: ScopedDatabase, page: int) -> Decimal:

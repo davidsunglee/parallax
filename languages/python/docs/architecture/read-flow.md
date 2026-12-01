@@ -38,15 +38,17 @@ Database (root) — owns, through RootResources, the runtime, the Serving Model,
        └ db.transact(fn)  → TransactionRunner.transact
              → TxnAttempt per attempt         → transaction_for       → tx  → fn(tx)
 
-rtx.find / rtx.stream / rtx.wire.* → the ReadOnlyTxnAttempt
- tx.find /  tx.stream /  tx.wire.* → the TxnAttempt
+rtx.find / rtx.page / rtx.stream / rtx.wire.* → the ReadOnlyTxnAttempt
+ tx.find /  tx.page /  tx.stream /  tx.wire.* → the TxnAttempt
 
 public spelling     captured as (convert_query)                representation        graph execution
 ──────────────────  ─────────────────────────────────────────  ────────────────────  ───────────────────────
-Typed find/stream   ObjectQuery → typed_read_query             TypedRepresentation   read_graph /
-                      → AuthoredQuery                          .at(scope)            StreamDelivery
-Wire find/stream    mapping → deserialize → ObjectQueryNode    WireRepresentation    read_graph /
-                    ObjectQueryNode → itself                   .at(scope)            StreamDelivery
+Typed find/page/    ObjectQuery → typed_read_query             TypedRepresentation   read_whole_result /
+  stream              → AuthoredQuery                          .at(scope)            read_offset_page /
+                                                                                     StreamDelivery
+Wire find/page/     mapping → deserialize → ObjectQueryNode    WireRepresentation    read_whole_result /
+  stream            ObjectQueryNode → itself                   .at(scope)            read_offset_page /
+                    ObjectQuery → typed_read_query                                   StreamDelivery
                     ObjectQuery → typed_read_query
                       → AuthoredQuery
 ```
@@ -114,7 +116,8 @@ caches its preparation, while acquisition keeps its activity and consumption bra
 - `parallax.core._execution._read_pipeline:ReadRepresentation`
 - `parallax.snapshot._handle._read:TypedRepresentation.at`
 - `parallax.snapshot._handle._read:WireRepresentation.at`
-- `parallax.core._execution._read_pipeline:read_graph`
+- `parallax.core._execution._read_pipeline:read_whole_result`
+- `parallax.core._execution._read_pipeline:read_offset_page`
 - `parallax.core.internal.read_delivery._acquired_rows:publishable_member_rows`
 - `parallax.core.internal.read_delivery._stream:StreamDelivery`
 
@@ -131,7 +134,7 @@ An eager graph read, from the lane's entry point to the sealed Page:
    │   (the Typed one refuses a selection with no EntityGraphConstruction)
    │ representation.convert_query(query) → ReadQuery: AuthoredQuery | ObjectQueryNode
    ▼
- read_graph(read, query, publication, planner)                        _read_pipeline
+ read_whole_result(read, query, publication, planner)                 _read_pipeline
    │ interpreted(selected, query)
    │   ObjectQueryNode → itself
    │   AuthoredQuery   → typed_query_interpretation: InterpretedQuery with lazy
@@ -169,10 +172,11 @@ An eager graph read, from the lane's entry point to the sealed Page:
    ├ bind(model, result_contract, projection) → a ReadRowConverter per compiled read
    └ ReadPlan: kind + purpose + milestone shape + prepared read work
    │ rendered for this query: current Pin and query values; predicate operands, finite
-   │ temporal bounds, and a stream page's cap and seek coordinate are bound
+   │ temporal bounds, a page's cap and offset, and a stream page's seek coordinate
+   │ are bound
    ▼
  PageReadContext(connection, calls, fresh origin collector)             _page_reader
-   │ deliver_find / deliver_history(plan, context, publication)          _delivery
+   │ publication.from_find(read_page(plan, context), plan.milestones)   _read_pipeline
    ▼
  read_page(plan, context, optional PageRequest)                         _page_reader
    ▼
@@ -264,8 +268,6 @@ raw documents for acquisition. Validation and read admission stay outside the ca
 - `parallax.core._execution._read_pipeline:ReadInputs.connection`
 - `parallax.core._execution._read_pipeline:ReadInputs.preference`
 - `parallax.core._execution._read_pipeline:ReadInputs.evidence_context`
-- `parallax.core.internal.read_delivery._delivery:deliver_find`
-- `parallax.core.internal.read_delivery._delivery:deliver_history`
 - `parallax.core.internal.read_delivery._page_reader:PageReadContext`
 - `parallax.core.internal.read_delivery._page_reader:read_page`
 - `parallax.core.internal.read_delivery._read_plan:ReadPlanner.plan`
@@ -321,7 +323,7 @@ raw documents for acquisition. Validation and read admission stay outside the ca
 ## From Page to application values
 
 ```text
- PageResult / HistoryPageResult (Page + IncludeTree; publication origins where eligible)
+ PageResult (Page + IncludeTree; publication origins where eligible; a page's outcome)
               │
               ▼
  TypedPublication | WirePublication
@@ -350,9 +352,11 @@ raw documents for acquisition. Validation and read admission stay outside the ca
               │
               ▼
  conforming value | InvalidData[value]
-              ├ eager: from_find / from_history → Snapshot[T] / Snapshot[WireEntity]
+              ├ eager: from_find → Snapshot[T] / Snapshot[WireEntity]
               │          result() and results() raise InvalidDataError for an invalid root;
               │          checked() → CheckedSnapshot, with InvalidData in band
+              ├ page:  from_page → SnapshotPage[T] / SnapshotPage[WireEntity], the same
+              │          composition plus has_next; checked() → CheckedSnapshotPage
               └ stream: SnapshotStream iteration raises InvalidDataError at an invalid
                          root; SnapshotStream.checked yields InvalidData in band
 ```
@@ -390,14 +394,13 @@ Page.
 
 ### Symbols
 
-- `parallax.core.internal.read_delivery._page_reader:HistoryPageResult`
 - `parallax.core.internal.read_delivery._page_reader:PageResult`
 - `parallax.snapshot._handle._read:TypedPublication.roots_of`
 - `parallax.snapshot._handle._read:WirePublication.roots_of`
 - `parallax.snapshot._handle._read:TypedPublication.from_find`
-- `parallax.snapshot._handle._read:TypedPublication.from_history`
+- `parallax.snapshot._handle._read:TypedPublication.from_page`
 - `parallax.snapshot._handle._read:WirePublication.from_find`
-- `parallax.snapshot._handle._read:WirePublication.from_history`
+- `parallax.snapshot._handle._read:WirePublication.from_page`
 - `parallax.snapshot._publication._root_publication:publish_roots`
 - `parallax.snapshot._publication._root_publication:publish_shared_roots`
 - `parallax.core.internal.read_delivery._page._rows:page_schedule`
@@ -415,10 +418,12 @@ Page.
 - `parallax.core._stored_data:InvalidDataError`
 - `parallax.snapshot._handle._read:Snapshot`
 - `parallax.snapshot._handle._read:Snapshot.result`
-- `parallax.snapshot._handle._read:Snapshot.results`
+- `parallax.snapshot._handle._read:_PublishedRoots.results`
 - `parallax.snapshot._handle._read:Snapshot.checked`
-- `parallax.snapshot._handle._read:Snapshot.wire`
+- `parallax.snapshot._handle._read:_PublishedRoots.wire`
 - `parallax.snapshot._handle._read:CheckedSnapshot`
+- `parallax.snapshot._handle._read:SnapshotPage`
+- `parallax.snapshot._handle._read:CheckedSnapshotPage`
 - `parallax.snapshot._handle._stream:SnapshotStream`
 - `parallax.snapshot._handle._stream:SnapshotStream.checked`
 - `parallax.snapshot._handle._stream:SnapshotStream.wire`
@@ -431,15 +436,24 @@ Page.
  ResolvedObjectQuery
         │
         ├ eager, one instant
-        │     ReadPlanner.plan → ReadPlan + PageReadContext → deliver_find
-        │     → read_page → PageResult → TypedPublication / WirePublication.from_find
+        │     ReadPlanner.plan → ReadPlan + PageReadContext → read_page
+        │     → PageResult → TypedPublication / WirePublication.from_find
         │     → Snapshot at the plan's current Pin
         │
         ├ eager milestone set (history / as_of_range)
         │     ReadPlanner.plan: decide kind → continuation.plan(...).ordered()
-        │     → ReadPlan + PageReadContext → deliver_history → read_page
-        │     → root-only Page → HistoryPageResult → the publication's from_history
+        │     → ReadPlan + PageReadContext → read_page → root-only Page
+        │     → the publication's from_find with the plan's milestone shape
         │     → Snapshot with an empty Pin; each root at its own milestone edge
+        │
+        ├ page (read_offset_page, in the eager bracket)
+        │     PageRequest.for_page(size, limit, offset) → a request for no root
+        │     at or past the limit
+        │     → continuation.plan(...).offset_page(offset, limit=request size)
+        │     → ReadPlanner.plan → read_page with the request: no statement for an
+        │     empty request; otherwise a root statement in the Continuation Order
+        │     reading one lookahead root, page_outcome by count, trim, fetch and
+        │     convert the kept roots → the publication's from_page → SnapshotPage
         │
         └ stream
               construct  SnapshotStream → ExecutionScope.stream or the attempt's stream:
@@ -467,8 +481,8 @@ Page.
               milestone-set stream: the same pages, root-only, each root at its own
                          edge, and an empty delivery Pin
 
- connection  StandaloneRead → one lease around an eager read, held until its result
-                              exists; one lease per stream page, returned before
+ connection  StandaloneRead → one lease around an eager read or a page, held until
+                              its result exists; one lease per stream page, returned before
                               that page's roots are published
              ReadOnlyTxnAttempt / TxnAttempt → the attempt's own connection;
                               a TxnAttempt flushes pending writes before every read
@@ -514,7 +528,8 @@ exhausted, failed or stopped early.
 
 - `parallax.core.internal.object_query._fluent:ObjectQuery.history`
 - `parallax.core.internal.object_query._fluent:ObjectQuery.as_of_range`
-- `parallax.core.internal.read_delivery._delivery:deliver_history`
+- `parallax.core.internal.continuation:ContinuationPlan.offset_page`
+- `parallax.core.internal.read_delivery._paging:page_outcome`
 - `parallax.core.internal.continuation:plan`
 - `parallax.core.internal.continuation:ContinuationPlan.ordered`
 - `parallax.core.internal.continuation:ContinuationPlan.stream_page`

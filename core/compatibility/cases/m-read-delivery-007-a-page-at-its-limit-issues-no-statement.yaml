@@ -1,0 +1,18 @@
+# A page starting at its declared limit has nothing left to read: it issues no
+# statement and no root follows it (m-case-format *Structurally empty reads*).
+model: models/account.yaml
+tags: [m-read-delivery, m-sql, paged-delivery, read, graph, slice-snapshot-1]
+shape: read
+when:
+  objectQuery:
+    target: parallax.compatibility.Account
+    predicate:
+      "true": {}
+    limit: 2
+  page: { size: 2, offset: 2 }
+then:
+  statements: []
+  graph:
+    Account: []
+  page: { hasNext: false }
+  databaseCalls: 0

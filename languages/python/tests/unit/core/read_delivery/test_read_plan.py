@@ -796,6 +796,48 @@ def test_first_page_limits_share_one_template_without_stale_binds() -> None:
     assert cache._statistics().misses == 1
 
 
+def test_offset_pages_share_one_template_without_stale_binds() -> None:
+    cache = ReadPlanCache()
+    pages = continuation.plan(_query(), _META)
+
+    first = _plan(cache, pages.offset_page(0, limit=3))
+    later = _plan(cache, pages.offset_page(40, limit=6))
+    capped = _plan(cache, pages.offset_page(7, limit=1))
+
+    assert [_root(plan)[0].statement.binds for plan in (first, later, capped)] == [
+        (1, 3, 0),
+        (1, 6, 40),
+        (1, 1, 7),
+    ]
+    assert _root(first)[0].statement.sql.endswith("order by t0.id asc limit ? offset ?")
+    assert cache._statistics().misses == 1
+    assert cache._statistics().hits == 2
+
+
+def test_offset_pages_stream_pages_and_whole_results_key_apart() -> None:
+    cache = ReadPlanCache()
+    pages = continuation.plan(_query(), _META)
+
+    offset = _plan(cache, pages.offset_page(0, limit=3))
+    stream = _plan(cache, pages.stream_page(limit=3))
+    whole = _plan(cache, pages.ordered())
+
+    assert cache._statistics().misses == 3
+    assert "parallax_seek_0" not in _root(offset)[0].statement.sql
+    assert "parallax_seek_0" in _root(stream)[0].statement.sql
+    assert "offset" not in _root(whole)[0].statement.sql
+
+
+def test_an_offset_template_refuses_to_render_without_its_offset() -> None:
+    cache = ReadPlanCache()
+    pages = continuation.plan(_query(), _META)
+    _plan(cache, pages.offset_page(0, limit=3))
+    template = next(delivery.root_template for delivery in cache._entries.values())
+    assert template is not None
+    with raises_code(InternalError, SQL_GENERATION_FAILED, match="its current offset"):
+        template.render(query=pages.stream_page(limit=3))
+
+
 def test_continuation_null_patterns_use_distinct_templates() -> None:
     cache = ReadPlanCache()
     pages = continuation.plan(_query(), _META)

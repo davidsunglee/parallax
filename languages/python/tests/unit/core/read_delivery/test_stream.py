@@ -27,7 +27,7 @@ from parallax.core.internal.object_query._resolved import ResolvedObjectQuery
 from parallax.core.internal.planned_step import ObjectKey
 from parallax.core.internal.read_delivery import InvalidData, InvalidDataError, StoredDataIssue
 from parallax.core.internal.read_delivery._page import Page, PageBuilder, ViewSchema
-from parallax.core.internal.read_delivery._page_reader import HistoryPageResult, PageResult
+from parallax.core.internal.read_delivery._page_reader import PageResult
 from parallax.core.internal.read_delivery._paging import PageOutcome, StreamPlan, StreamPosition
 from parallax.core.internal.read_delivery._publication import RootsOf
 from parallax.core.internal.read_delivery._stream import StreamDelivery
@@ -176,10 +176,14 @@ class _Publication:
 
         return release
 
-    def from_find(self, result: PageResult[object], /) -> object:  # pragma: no cover
+    def from_find(
+        self, result: PageResult[object], milestones: TemporalShape | None, /
+    ) -> object:  # pragma: no cover
         raise NotImplementedError
 
-    def from_history(self, result: HistoryPageResult, /) -> object:  # pragma: no cover
+    def from_page(
+        self, result: PageResult[object], milestones: TemporalShape | None, /
+    ) -> object:  # pragma: no cover
         raise NotImplementedError
 
 

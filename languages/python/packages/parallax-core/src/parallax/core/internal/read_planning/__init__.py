@@ -33,6 +33,7 @@ from parallax.core.internal.navigate import (
     resolve_temporal_visibility,
 )
 from parallax.core.internal.object_query._resolved import (
+    Paging,
     ResolvedAsOfSelection,
     ResolvedHistorySelection,
     ResolvedIncludePath,
@@ -41,7 +42,6 @@ from parallax.core.internal.object_query._resolved import (
     ResolvedObjectQuery,
     ResolvedOrderTerm,
     ResolvedTemporalSelection,
-    StreamPaging,
     resolved_order_term,
 )
 from parallax.core.internal.predicate import SubtypeSelection
@@ -189,7 +189,7 @@ class PlannedEntityQuery:
     narrow_to: tuple[EntityIdentity, ...] | None = None
     order_by: tuple[ResolvedOrderTerm, ...] = ()
     limit: int | None = None
-    paging: StreamPaging | None = None
+    paging: Paging | None = None
     execution_value_sources: ExecutionValueSources | None = field(
         default=None, compare=False, repr=False
     )

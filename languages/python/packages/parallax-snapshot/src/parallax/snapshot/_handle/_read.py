@@ -3,7 +3,7 @@ from __future__ import annotations
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from types import MappingProxyType
-from typing import Any, Final, Literal, NoReturn, cast, overload
+from typing import TYPE_CHECKING, Any, Final, Literal, NoReturn, cast, overload
 
 from parallax.core._execution._publication import SelectedReadModel
 from parallax.core._execution._read_pipeline import ReadQuery
@@ -22,7 +22,7 @@ from parallax.core.internal.object_query import ObjectQueryNode, deserialize
 from parallax.core.internal.object_query._fluent import ObjectQuery, typed_read_query
 from parallax.core.internal.read_delivery import STREAM_STATE_INVALID, InvalidData
 from parallax.core.internal.read_delivery._page import Page, invalid_result_refusal
-from parallax.core.internal.read_delivery._page_reader import HistoryPageResult, PageResult
+from parallax.core.internal.read_delivery._page_reader import PageResult
 from parallax.core.internal.temporal_read import Pin, TemporalShape
 from parallax.snapshot._handle._errors import (
     SNAPSHOT_CLASS_BACKED_MODEL_REQUIRED,
@@ -44,8 +44,10 @@ __all__ = [
     "WIRE",
     "WIRE_PAGE_SHARED",
     "CheckedSnapshot",
+    "CheckedSnapshotPage",
     "SharingScope",
     "Snapshot",
+    "SnapshotPage",
     "SnapshotPublication",
     "TypedPublication",
     "TypedRepresentation",
@@ -100,7 +102,115 @@ _WIRE_ALL = object()
 _WIRE_AT_OMITTED = object()
 
 
-class Snapshot[T]:
+class _PublishedRoots[T]:
+    """What a whole result and a page share: immutable published roots, the
+    stored-data refusal guarding them, Wire projection, and where the read
+    stood. Private storage, never named in a public signature."""
+
+    __slots__ = ("_edition", "_invalid", "_pin", "_roots", "_source")
+
+    _roots: tuple[T | InvalidData[T], ...]
+    _invalid: tuple[InvalidData[object], ...]
+    _pin: Pin
+    _edition: str
+    _source: TypedWireSource | None
+
+    def __init__(
+        self,
+        roots: tuple[T | InvalidData[T], ...],
+        pin: Pin,
+        edition: str,
+        source: TypedWireSource | None = None,
+    ) -> None:
+        self._roots = roots
+        self._invalid = _invalid_records(roots)
+        self._pin = pin
+        self._edition = edition
+        self._source = source
+
+    def results(self) -> list[T]:
+        """Every matched root as an ordinary ``list[T]`` the caller owns (a
+        fresh copy per call — this accessor is unaffected by node immutability).
+
+        Eager access aggregates: every invalid root is reported together, in
+        result order, rather than one refusal per call.
+        """
+        self._require_valid()
+        return cast("list[T]", list(self._roots))
+
+    @property
+    def pin(self) -> Pin:
+        """The query's OWN lowered as-of coordinates: only
+        genuinely pinned axes — a scanned (``history`` / ``as_of_range``) axis
+        is absent, per the core rule that a scan is not a pin."""
+        return self._pin
+
+    @property
+    def edition(self) -> str:
+        """The Model Edition the read that published this result adopted.
+
+        Stamped when the result was built and retained for as long as the
+        result is: reading it consults no Serving Model, so a publication
+        landing after the read changes nothing here.
+        """
+        return self._edition
+
+    def _with_roots(self) -> Callable[[tuple[object, ...]], object]:
+        """How whole-result Wire projection rebuilds this envelope's own kind
+        over projected roots, holding no reference to this envelope."""
+        raise NotImplementedError  # pragma: no cover - every envelope states its own
+
+    def wire(
+        self,
+        value: object = _WIRE_ALL,
+        *,
+        at: IncludePath[Entity, Any] | object | None = _WIRE_AT_OMITTED,
+    ) -> object:
+        """Publish this Typed envelope, or one eligible node, in canonical Wire form."""
+        source = self._source
+        owner = type(self).__name__
+        if source is None:
+            raise inspection_refusal(
+                SNAPSHOT_WIRE_ENVELOPE_INELIGIBLE,
+                f"{owner}.wire",
+                f"Wire projection is available only on a Typed {owner}",
+            )
+        if value is _WIRE_ALL:
+            if at is not _WIRE_AT_OMITTED:
+                raise TypeError(f"whole-result {owner}.wire() accepts no at= position")
+            roots = cast("tuple[object, ...]", self._roots)
+            rebuild = self._with_roots()
+            del self
+            projection = TypedWireProjection.for_call(source)
+            try:
+                return rebuild(projection.project_roots(roots))
+            finally:
+                roots = ()
+                projection.release()
+        del self
+        projection = TypedWireProjection.for_call(source)
+        try:
+            return projection.project(
+                value,
+                None if at is _WIRE_AT_OMITTED else cast("IncludePath[Entity, Any] | None", at),
+            )
+        finally:
+            projection.release()
+
+    def _require_valid(self) -> None:
+        """Refuse once arity is settled, carrying exactly the roots in range.
+
+        An accessor that already narrowed to one root has narrowed this tuple to
+        that root's own record too, so the singular accessors report one and
+        ``results()`` reports them all without either restating the rule. The
+        refusal carries this result's own edition, because it is raised
+        whenever the accessor is reached rather than while the read ran.
+        """
+        if self._invalid:
+            raise invalid_result_refusal(self._invalid, edition=self._edition)
+
+
+class Snapshot[T](_PublishedRoots[T]):
     """The result of a `find`: immutable result roots and the ways to read them.
 
     The Python reification of a core Snapshot Graph: ``db.find`` /
@@ -128,26 +238,7 @@ class Snapshot[T]:
     union is partitioned with ordinary collection operations.
     """
 
-    __slots__ = ("_edition", "_invalid", "_pin", "_roots", "_source")
-
-    _roots: tuple[T | InvalidData[T], ...]
-    _invalid: tuple[InvalidData[object], ...]
-    _pin: Pin
-    _edition: str
-    _source: TypedWireSource | None
-
-    def __init__(
-        self,
-        roots: tuple[T | InvalidData[T], ...],
-        pin: Pin,
-        edition: str,
-        source: TypedWireSource | None = None,
-    ) -> None:
-        self._roots = roots
-        self._invalid = _invalid_records(roots)
-        self._pin = pin
-        self._edition = edition
-        self._source = source
+    __slots__ = ()
 
     def result(self) -> T:
         """The single matched root; raises on zero, on more than one, and on
@@ -163,16 +254,6 @@ class Snapshot[T]:
         self._require_valid()
         return cast("T | None", root)
 
-    def results(self) -> list[T]:
-        """Every matched root as an ordinary ``list[T]`` the caller owns (a
-        fresh copy per call — this accessor is unaffected by node immutability).
-
-        Eager access aggregates: every invalid root is reported together, in
-        result order, rather than one refusal per call.
-        """
-        self._require_valid()
-        return cast("list[T]", list(self._roots))
-
     def checked(self) -> CheckedSnapshot[T]:
         """This result's checked view — the same roots, delivered in band.
 
@@ -181,104 +262,124 @@ class Snapshot[T]:
         """
         return CheckedSnapshot(self._roots, self._pin, self._edition)
 
-    @overload
-    def wire[R: Entity](self: Snapshot[R]) -> Snapshot[WireEntity]: ...
+    # Typed overloads alone: the shared implementation must not hold the envelope
+    # while it projects, so no override may wrap it.
+    if TYPE_CHECKING:
 
-    @overload
-    def wire[R: Entity](
-        self: Snapshot[R],
-        value: Entity,
-        *,
-        at: IncludePath[Entity, Any] | None = None,
-    ) -> WireEntity: ...
+        @overload
+        def wire[R: Entity](self: Snapshot[R]) -> Snapshot[WireEntity]: ...
 
-    @overload
-    def wire[R: Entity, E: Entity](
-        self: Snapshot[R],
-        value: InvalidData[E],
-        *,
-        at: IncludePath[Entity, Any] | None = None,
-    ) -> InvalidData[WireEntity]: ...
+        @overload
+        def wire[R: Entity](
+            self: Snapshot[R],
+            value: Entity,
+            *,
+            at: IncludePath[Entity, Any] | None = None,
+        ) -> WireEntity: ...
 
-    def wire(
-        self,
-        value: object = _WIRE_ALL,
-        *,
-        at: IncludePath[Entity, Any] | object | None = _WIRE_AT_OMITTED,
-    ) -> Snapshot[WireEntity] | WireEntity | InvalidData[WireEntity]:
-        """Publish this Typed result, or one eligible node, in canonical Wire form."""
-        source = self._source
-        if source is None:
-            raise inspection_refusal(
-                SNAPSHOT_WIRE_ENVELOPE_INELIGIBLE,
-                "Snapshot.wire",
-                "Wire projection is available only on a Typed Snapshot",
-            )
-        if value is _WIRE_ALL:
-            if at is not _WIRE_AT_OMITTED:
-                raise TypeError("whole-result Snapshot.wire() accepts no at= position")
-            roots = cast("tuple[object, ...]", self._roots)
-            pin = self._pin
-            edition = self._edition
-            del self
-            projection = TypedWireProjection.for_call(source)
-            try:
-                return Snapshot(projection.project_roots(roots), pin, edition)
-            finally:
-                roots = ()
-                projection.release()
-        del self
-        projection = TypedWireProjection.for_call(source)
-        try:
-            return projection.project(
-                value,
-                None if at is _WIRE_AT_OMITTED else cast("IncludePath[Entity, Any] | None", at),
-            )
-        finally:
-            projection.release()
+        @overload
+        def wire[R: Entity, E: Entity](
+            self: Snapshot[R],
+            value: InvalidData[E],
+            *,
+            at: IncludePath[Entity, Any] | None = None,
+        ) -> InvalidData[WireEntity]: ...
 
-    @property
-    def pin(self) -> Pin:
-        """The query's OWN lowered as-of coordinates: only
-        genuinely pinned axes — a scanned (``history`` / ``as_of_range``) axis
-        is absent, per the core rule that a scan is not a pin."""
-        return self._pin
+        def wire(
+            self,
+            value: object = ...,
+            *,
+            at: IncludePath[Entity, Any] | object | None = ...,
+        ) -> Snapshot[WireEntity] | WireEntity | InvalidData[WireEntity]: ...
 
-    @property
-    def edition(self) -> str:
-        """The Model Edition the read that published this result adopted.
-
-        Stamped when the result was built and retained for as long as the
-        result is: reading it consults no Serving Model, so a publication
-        landing after the read changes nothing here.
-        """
-        return self._edition
+    def _with_roots(self) -> Callable[[tuple[object, ...]], object]:
+        pin, edition = self._pin, self._edition
+        return lambda roots: Snapshot(roots, pin, edition)
 
     def __repr__(self) -> str:
         return f"Snapshot(roots={len(self._roots)}, pin={self._pin!r})"
 
-    def _require_valid(self) -> None:
-        """Refuse once arity is settled, carrying exactly the roots in range.
 
-        An accessor that already narrowed to one root has narrowed this tuple to
-        that root's own record too, so the singular accessors report one and
-        ``results()`` reports them all without either restating the rule. The
-        refusal carries this result's own edition, because it is raised
-        whenever the accessor is reached rather than while the read ran.
-        """
-        if self._invalid:
-            raise invalid_result_refusal(self._invalid, edition=self._edition)
+class SnapshotPage[T](_PublishedRoots[T]):
+    """The result of a `page`: one atomic slice of a query's Continuation Order.
 
+    A sibling of :class:`Snapshot`, not a kind of one: the same :meth:`results`,
+    :meth:`checked`, :meth:`wire`, :attr:`pin`, and :attr:`edition`, plus
+    :attr:`has_next`, and no singular accessor. Like a Snapshot it is not
+    iterable, sized, or indexable, and it retains no lifecycle of the read.
 
-class CheckedSnapshot[T]:
-    """A `Snapshot` whose roots are `T | InvalidData[T]`, so reads continue past bad rows.
-
-    The whole eager checked surface: the same three arity accessors, the same
-    :attr:`pin`, the same :attr:`edition`, and nothing else. It shares the
-    result storage rather than owning a second copy of it, does no I/O, and
-    refuses nothing a default accessor would have accepted — an invalid root
-    simply arrives as its record instead of raising.
+    A milestone-set page answers the empty :attr:`pin`, and each of its roots
+    stands at its own milestone's pin.
     """
+
+    __slots__ = ("_has_next",)
+
+    def __init__(
+        self,
+        roots: tuple[T | InvalidData[T], ...],
+        pin: Pin,
+        edition: str,
+        source: TypedWireSource | None = None,
+        *,
+        has_next: bool,
+    ) -> None:
+        super().__init__(roots, pin, edition, source)
+        self._has_next = has_next
+
+    @property
+    def has_next(self) -> bool:
+        """Whether a root follows this page in the query's Continuation Order,
+        as the page's own statement found when it read one root past it."""
+        return self._has_next
+
+    def checked(self) -> CheckedSnapshotPage[T]:
+        """This page's checked view — the same roots, delivered in band, with no I/O."""
+        return CheckedSnapshotPage(self._roots, self._pin, self._edition, has_next=self._has_next)
+
+    # Typed overloads alone: the shared implementation must not hold the envelope
+    # while it projects, so no override may wrap it.
+    if TYPE_CHECKING:
+
+        @overload
+        def wire[R: Entity](self: SnapshotPage[R]) -> SnapshotPage[WireEntity]: ...
+
+        @overload
+        def wire[R: Entity](
+            self: SnapshotPage[R],
+            value: Entity,
+            *,
+            at: IncludePath[Entity, Any] | None = None,
+        ) -> WireEntity: ...
+
+        @overload
+        def wire[R: Entity, E: Entity](
+            self: SnapshotPage[R],
+            value: InvalidData[E],
+            *,
+            at: IncludePath[Entity, Any] | None = None,
+        ) -> InvalidData[WireEntity]: ...
+
+        def wire(
+            self,
+            value: object = ...,
+            *,
+            at: IncludePath[Entity, Any] | object | None = ...,
+        ) -> SnapshotPage[WireEntity] | WireEntity | InvalidData[WireEntity]: ...
+
+    def _with_roots(self) -> Callable[[tuple[object, ...]], object]:
+        pin, edition, has_next = self._pin, self._edition, self._has_next
+        return lambda roots: SnapshotPage(roots, pin, edition, has_next=has_next)
+
+    def __repr__(self) -> str:
+        return (
+            f"SnapshotPage(roots={len(self._roots)}, pin={self._pin!r}, "
+            f"has_next={self._has_next!r})"
+        )
+
+
+class _CheckedRoots[T]:
+    """What both checked views share: the envelope's own roots tuple, in band,
+    and where the read stood."""
 
     __slots__ = ("_edition", "_pin", "_roots")
 
@@ -290,16 +391,6 @@ class CheckedSnapshot[T]:
         self._roots = roots
         self._pin = pin
         self._edition = edition
-
-    def result(self) -> T | InvalidData[T]:
-        """The single matched root, valid or classified; raises on zero or more
-        than one."""
-        return cast("T | InvalidData[T]", _sole(self._roots, empty_is_absence=False))
-
-    def result_or_none(self) -> T | InvalidData[T] | None:
-        """The single matched root, valid or classified, or ``None`` on zero;
-        raises on more than one."""
-        return _sole(self._roots, empty_is_absence=True)
 
     def results(self) -> list[T | InvalidData[T]]:
         """Every matched root, valid or classified, as a fresh ``list`` the
@@ -314,8 +405,64 @@ class CheckedSnapshot[T]:
     def edition(self) -> str:
         return self._edition
 
+
+class CheckedSnapshot[T](_CheckedRoots[T]):
+    """A `Snapshot` whose roots are `T | InvalidData[T]`, so reads continue past bad rows.
+
+    The whole eager checked surface: the same three arity accessors, the same
+    :attr:`pin`, the same :attr:`edition`, and nothing else. It shares the
+    result storage rather than owning a second copy of it, does no I/O, and
+    refuses nothing a default accessor would have accepted — an invalid root
+    simply arrives as its record instead of raising.
+    """
+
+    __slots__ = ()
+
+    def result(self) -> T | InvalidData[T]:
+        """The single matched root, valid or classified; raises on zero or more
+        than one."""
+        return cast("T | InvalidData[T]", _sole(self._roots, empty_is_absence=False))
+
+    def result_or_none(self) -> T | InvalidData[T] | None:
+        """The single matched root, valid or classified, or ``None`` on zero;
+        raises on more than one."""
+        return _sole(self._roots, empty_is_absence=True)
+
     def __repr__(self) -> str:
         return f"CheckedSnapshot(roots={len(self._roots)}, pin={self._pin!r})"
+
+
+class CheckedSnapshotPage[T](_CheckedRoots[T]):
+    """A `SnapshotPage` whose roots are `T | InvalidData[T]`, so reads continue past bad rows.
+
+    It shares the page's roots rather than copying them, does no I/O, and
+    forwards :attr:`has_next`, :attr:`pin`, and :attr:`edition` unchanged. It
+    has no singular accessor, :meth:`~SnapshotPage.wire`, or
+    :meth:`~SnapshotPage.checked`.
+    """
+
+    __slots__ = ("_has_next",)
+
+    def __init__(
+        self,
+        roots: tuple[T | InvalidData[T], ...],
+        pin: Pin,
+        edition: str,
+        *,
+        has_next: bool,
+    ) -> None:
+        super().__init__(roots, pin, edition)
+        self._has_next = has_next
+
+    @property
+    def has_next(self) -> bool:
+        return self._has_next
+
+    def __repr__(self) -> str:
+        return (
+            f"CheckedSnapshotPage(roots={len(self._roots)}, pin={self._pin!r}, "
+            f"has_next={self._has_next!r})"
+        )
 
 
 AT_PAUSED_ROOT: Final = (
@@ -438,34 +585,24 @@ class TypedPublication:
         if projection is not None:
             projection.release()
 
-    def from_find(self, result: PageResult[ReadEvidence], /) -> Snapshot[Any]:
-        """``result``'s Page as a Snapshot at that read's own pin."""
-        return _eager_snapshot(
-            self,
-            result.page,
-            result.includes,
-            result.page.pin,
-            TypedWireSource(self._construction, self._selected.wire, result.includes),
-            origins=result.origins,
+    def from_find(
+        self, result: PageResult[ReadEvidence], milestones: TemporalShape | None, /
+    ) -> Snapshot[Any]:
+        """``result``'s Page as a Snapshot (:func:`_atomic_roots`)."""
+        roots, pin = _atomic_roots(self, result, milestones)
+        return Snapshot(roots, pin, self.edition, self._wire_source(result))
+
+    def from_page(
+        self, result: PageResult[ReadEvidence], milestones: TemporalShape | None, /
+    ) -> SnapshotPage[Any]:
+        """``result``'s Page as a SnapshotPage (:func:`_atomic_roots`)."""
+        roots, pin = _atomic_roots(self, result, milestones)
+        return SnapshotPage(
+            roots, pin, self.edition, self._wire_source(result), has_next=_has_next(result)
         )
 
-    def from_history(self, result: HistoryPageResult, /) -> Snapshot[Any]:
-        """Every milestone's roots as ONE ordered result.
-
-        Each milestone root is classified on its own, at its own milestone's
-        edge, while a classified root's ordinal names its position in the flat
-        published result. A milestone-set read carries no Include Path (`m-case-format`),
-        so every root publishes root-only, and the outer pin
-        is empty because a scan is not a pin.
-        """
-        return _eager_snapshot(
-            self,
-            result.page,
-            result.includes,
-            Pin(),
-            TypedWireSource(self._construction, self._selected.wire, result.includes),
-            milestones=result.milestones,
-        )
+    def _wire_source(self, result: PageResult[ReadEvidence]) -> TypedWireSource:
+        return TypedWireSource(self._construction, self._selected.wire, result.includes)
 
 
 class WirePublication:
@@ -536,17 +673,19 @@ class WirePublication:
         if encoder is not None:
             encoder.release()
 
-    def from_find(self, result: PageResult[ReadEvidence], /) -> Snapshot[Any]:
-        """``result``'s Page as a Snapshot at that read's own pin."""
-        return _eager_snapshot(
-            self, result.page, result.includes, result.page.pin, None, origins=result.origins
-        )
+    def from_find(
+        self, result: PageResult[ReadEvidence], milestones: TemporalShape | None, /
+    ) -> Snapshot[Any]:
+        """``result``'s Page as a Snapshot (:func:`_atomic_roots`)."""
+        roots, pin = _atomic_roots(self, result, milestones)
+        return Snapshot(roots, pin, self.edition)
 
-    def from_history(self, result: HistoryPageResult, /) -> Snapshot[Any]:
-        """Every milestone's roots as ONE ordered result, at the empty pin."""
-        return _eager_snapshot(
-            self, result.page, result.includes, Pin(), None, milestones=result.milestones
-        )
+    def from_page(
+        self, result: PageResult[ReadEvidence], milestones: TemporalShape | None, /
+    ) -> SnapshotPage[Any]:
+        """``result``'s Page as a SnapshotPage (:func:`_atomic_roots`)."""
+        roots, pin = _atomic_roots(self, result, milestones)
+        return SnapshotPage(roots, pin, self.edition, has_next=_has_next(result))
 
 
 def _publish_in_scope[T](
@@ -583,30 +722,40 @@ def _publish_in_scope[T](
     )
 
 
-def _eager_snapshot(
+def _atomic_roots(
     publication: SnapshotPublication,
-    page: Page,
-    includes: read_planning.IncludeTree,
-    pin: Pin,
-    source: TypedWireSource | None,
-    *,
-    origins: Mapping[int, ReadEvidence] = MappingProxyType({}),
-    milestones: TemporalShape | None = None,
-) -> Snapshot[Any]:
-    """``publication``'s one atomic publication of ``page``, released however it ends."""
+    result: PageResult[ReadEvidence],
+    milestones: TemporalShape | None,
+) -> tuple[tuple[object, ...], Pin]:
+    """``publication``'s one atomic publication of ``result``'s Page, released
+    however it ends, beside the pin its envelope answers.
+
+    A milestone-set read's roots are each classified at their own milestone's
+    edge, while a classified root's ordinal names its position in the flat
+    result; it carries no Include Path (`m-case-format`), so every root
+    publishes root-only, and its envelope's pin is empty because a scan is not
+    a pin. Any other read's envelope answers that read's own pin.
+    """
     try:
-        return Snapshot(
-            tuple(
-                publication.roots_of(
-                    page, includes, atomic=True, origins=origins, milestones=milestones
-                )
-            ),
-            pin,
-            publication.edition,
-            source,
+        roots = tuple(
+            publication.roots_of(
+                result.page,
+                result.includes,
+                atomic=True,
+                origins=result.origins,
+                milestones=milestones,
+            )
         )
     finally:
         publication.release()
+    return roots, Pin() if milestones is not None else result.page.pin
+
+
+def _has_next(result: PageResult[ReadEvidence]) -> bool:
+    outcome = result.outcome
+    if outcome is None:  # pragma: no cover - a page is always read with its request
+        raise InternalError(SNAPSHOT_MATERIALIZATION_FAILED, "a page was read with no outcome")
+    return not outcome.exhausted
 
 
 type WireQuery = ObjectQuery[Any, Any] | ObjectQueryNode | Mapping[str, object]

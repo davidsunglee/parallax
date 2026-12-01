@@ -17,6 +17,7 @@ from parallax.core.internal.metamodel import (
     TemporalDimension,
 )
 from parallax.core.internal.object_query._resolved import (
+    OffsetPaging,
     ResolvedAsOfSelection,
     ResolvedHistorySelection,
     ResolvedLatestSelection,
@@ -341,13 +342,16 @@ def _delivery_key(
     """What a read's delivery adds to its plan's identity.
 
     A whole result's limit is structure its plan compiles in. A stream page
-    renders its cap and seek carriers, so only where it starts keys its plan.
+    renders its cap and seek carriers, so only where it starts keys its plan;
+    an offset page renders its cap and offset, so every one shares one plan.
     """
     match query.paging:
         case None:
             return ("whole", query.limit)
         case StreamPaging(seek=seek):
             return ("stream", _start_shape(seek))
+        case OffsetPaging():
+            return ("offset", None)
 
 
 def _start_shape(seek: ResolvedSeek | None) -> object:
@@ -360,7 +364,7 @@ def _query_key(query: ResolvedObjectQuery) -> tuple[object, ...]:
     """Everything about ``query`` its compiled plan depends on.
 
     The predicate's operands, a finite temporal selection's bounds, a page's
-    cap, and its seek coordinate are execution values its templates render, so
+    cap, offset, and seek coordinate are execution values its templates render, so
     only their structure is part of the key. Members and positions are named by
     identity: the model the key also names fixes the metadata behind each.
     """

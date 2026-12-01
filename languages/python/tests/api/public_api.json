@@ -319,11 +319,13 @@
   ],
   "parallax.snapshot": [
     "CheckedSnapshot",
+    "CheckedSnapshotPage",
     "Database",
     "ReadOnlyTxnContext",
     "ScopedDatabase",
     "SharingScope",
     "Snapshot",
+    "SnapshotPage",
     "SnapshotStream",
     "TxnContext",
     "WireChanges",

@@ -25,6 +25,8 @@ from parallax.core.internal.metamodel import (
 )
 from parallax.core.internal.navigate import TemporallyResolvedPredicate
 from parallax.core.internal.object_query._resolved import (
+    OffsetPaging,
+    Paging,
     ResolvedAsOfSelection,
     ResolvedObjectQuery,
     ResolvedRangeSelection,
@@ -36,7 +38,7 @@ from parallax.core.internal.predicate._resolved import disjunctive
 from parallax.core.internal.read_planning import PlannedEntityQuery, ResolvedReadProjection
 from parallax.core.internal.sql_gen._context import (
     EXPANDING_PLACEHOLDER,
-    PAGE_CAP,
+    PAGE_WINDOW,
     SQL_GENERATION_FAILED,
     ExecutionValuePositions,
     GatheredKeysForm,
@@ -291,6 +293,13 @@ def _execution_value(
                     SQL_GENERATION_FAILED, "a paged read template requires its current page cap"
                 )
             return query.limit
+        case ("offset",):
+            paging = None if query is None else query.paging
+            if not isinstance(paging, OffsetPaging):
+                raise InternalError(
+                    SQL_GENERATION_FAILED, "an offset page's template requires its current offset"
+                )
+            return paging.offset
         case source:  # pragma: no cover - authored operands stream in one traversal
             raise InternalError(
                 SQL_GENERATION_FAILED, f"no execution value renders from {source!r}"
@@ -326,8 +335,8 @@ def compile_template(
     result_form: _ResultForm = "row",
     shared_lock: bool = False,
 ) -> CompiledTemplate | EmptyRead:
-    """Compile a read once, deferring to rendering its page's cap and seek
-    carriers, its gathered parent keys, and the predicate operands and finite
+    """Compile a read once, deferring to rendering its page's cap, offset, and
+    seek carriers, its gathered parent keys, and the predicate operands and finite
     temporal bounds its planned query's execution-value sources name."""
     compiled = _compile_read(
         query, resolved, dialect, result_form=result_form, shared_lock=shared_lock, deferred=True
@@ -417,6 +426,25 @@ def _compile_read(
     )
     read_shape = statement_plan.read_shape
     assert isinstance(read_shape, (_SingleTableReadPlan, _TpcsUnionReadPlan))
+    if shared_lock and isinstance(query.paging, OffsetPaging):
+        statement, select_list = _locking_offset_page(
+            query,
+            read_shape,
+            statement_plan,
+            terms,
+            resolved,
+            facet,
+            storage,
+            dialect,
+            deferred=page_deferred,
+        )
+        return CompiledRead(
+            statement,
+            query.entity.identity,
+            query.projection,
+            select_list.document_reads,
+            select_list.result_contract(read_shape, facet, query.projection, ()),
+        )
     statement, select_list = _render_read_branch(
         query,
         read_shape,
@@ -490,6 +518,21 @@ def _union_null_tail(
         resolved, facet, storage, dialect
     )
     outer_alias = "u"
+    source = f"(({ordinary.sql}) union all ({null_tail.sql})) {outer_alias}"
+    if shared_lock:
+        if not isinstance(read_shape, _SingleTableReadPlan):  # pragma: no cover
+            raise InternalError(
+                SQL_GENERATION_FAILED, "a locking continuation requires a single physical table"
+            )
+        return _join_back_locking(
+            statement_ctx,
+            read_shape,
+            query,
+            terms,
+            _DerivedRelation((ordinary, null_tail), source, outer_alias, select_list),
+            deferred=deferred,
+            outer_cap=True,
+        )
     outer_list = select_list.select_through(outer_alias)
     ordering = ", ".join(
         dialect.null_order(
@@ -499,35 +542,11 @@ def _union_null_tail(
         else f"{dialect.qualified(outer_alias, term.alias)} {term.term.direction}"
         for term in terms
     )
-    source = f"(({ordinary.sql}) union all ({null_tail.sql})) {outer_alias}"
-    lock_suffix = ""
-    scope: _EntityRowScope | None = None
-    if shared_lock:
-        if not isinstance(read_shape, _SingleTableReadPlan):  # pragma: no cover
-            raise InternalError(
-                SQL_GENERATION_FAILED, "a locking continuation requires a single physical table"
-            )
-        layout = read_shape.layout.branches[0].layout
-        scope = _EntityRowScope(statement_ctx, query.entity, layout)
-        outer_list = _select_list(read_shape, dialect, scope.alias)
-        statement_ctx.bind_structural_all(outer_list.binds)
-        _emit_coordinates(outer_list, terms, scope.subject_for, query.paging)
     statement_ctx.append_fragment(ordinary)
     statement_ctx.append_fragment(null_tail)
-    if scope is not None:
-        base_join, lock_suffix = _shared_lock_base_join(
-            statement_ctx,
-            select_list,
-            scope.layout,
-            dialect,
-            outer_alias,
-        )
-        source += base_join
-        ordering = _order_clause(terms, scope.subject_for, dialect).removeprefix("order by ")
     _bind_limit(statement_ctx, query.limit, deferred=deferred)
     statement = statement_ctx.finish(
-        f"select {outer_list.sql} from {source} order by {ordering} "
-        f"{dialect.limit_clause()}{lock_suffix}"
+        f"select {outer_list.sql} from {source} order by {ordering} {dialect.limit_clause()}"
     )
     return _normalize(statement), outer_list
 
@@ -548,31 +567,115 @@ def _needs_null_tail(seek: ResolvedSeek, storage: _StorageLayoutFacet, dialect: 
     return _emits_null_tail(seek, dialect, leading_resident=leading_resident)
 
 
-def _shared_lock_base_join[RowScope](
-    ctx: StatementBuilder[RowScope],
-    select_list: _SelectListBuilder,
-    layout: _TableLayout,
-    dialect: Dialect,
-    outer_alias: str,
-) -> tuple[str, str]:
-    """The join from a wrapped union back to the target's base Table, matched on
-    every physical key Column under the alias ``select_list`` emitted it as,
-    and the lock suffix naming that Table; the key cells' binds are appended to
-    ``ctx`` in join order."""
-    base_alias = "t0"
+@dataclass(frozen=True, slots=True)
+class _DerivedRelation:
+    """An unlocked relation a locking read selects its rows through.
+
+    ``fragments`` are its statements in text order, ``source`` its aliased
+    ``from`` text, and ``cells`` the select list it projects, which names the
+    physical key cells the join back matches on.
+    """
+
+    fragments: tuple[LoweredStatement, ...]
+    source: str
+    alias: str
+    cells: _SelectListBuilder
+
+
+def _join_back_locking(
+    ctx: StatementBuilder[_EntityRowScope],
+    plan: _SingleTableReadPlan,
+    query: PlannedEntityQuery,
+    terms: tuple[_LoweredTerm, ...],
+    derived: _DerivedRelation,
+    *,
+    deferred: bool,
+    outer_cap: bool,
+) -> tuple[LoweredStatement, _SelectListBuilder]:
+    """The locking select over ``derived`` (m-sql *Continuation coordinates*,
+    *Offset pages*): joined back to the target's base Table as ``t0`` on every
+    physical key Column, projecting payload and any coordinates from that locked
+    row, ordered over it, and ending with the shared-row lock.
+
+    Its binds follow its text: the projection's, the derived relation's, the
+    identity join's encoded keys, then the ordering's. An ``outer_cap`` recaps
+    the joined rows, as a two-arm continuation needs; an offset page's window
+    already sits inside ``derived`` and must not be applied to the locking
+    select, which would lock every row it skips.
+    """
+    dialect = ctx.dialect
+    layout = plan.layout.branches[0].layout
+    scope = _EntityRowScope(ctx, query.entity, layout)
+    outer_list = _select_list(plan, dialect, scope.alias)
+    ctx.bind_structural_all(outer_list.binds)
+    _emit_coordinates(outer_list, terms, scope.subject_for, query.paging)
+    for fragment in derived.fragments:
+        ctx.append_fragment(fragment)
     join_terms: list[str] = []
     for slot in layout.physical_primary_key:
         if not isinstance(slot.contributor, AttributeIdentity):  # pragma: no cover
             raise InternalError(
                 SQL_GENERATION_FAILED, "a physical primary-key column must be Attribute-owned"
             )
-        alias, neutral_type = select_list.selected_scalar(slot.contributor)
-        base = dialect.render_scalar(base_alias, slot.column.name, neutral_type)
+        alias, neutral_type = derived.cells.selected_scalar(slot.contributor)
+        base = dialect.render_scalar(scope.alias, slot.column.name, neutral_type)
         ctx.bind_structural_all(base.binds)
-        join_terms.append(f"{dialect.qualified(outer_alias, alias)} = {base.expression_sql}")
-    return (
-        f" join {ctx.table_sql(layout)} {base_alias} on " + " and ".join(join_terms),
-        f" {dialect.shared_lock_suffix(base_alias)}",
+        join_terms.append(f"{dialect.qualified(derived.alias, alias)} = {base.expression_sql}")
+    parts = [
+        f"select {outer_list.sql}",
+        f"from {derived.source} join {ctx.table_sql(layout)} {scope.alias}",
+        "on " + " and ".join(join_terms),
+        _order_clause(terms, scope.subject_for, dialect),
+    ]
+    if outer_cap:
+        parts.append(dialect.limit_clause())
+        _bind_limit(ctx, query.limit, deferred=deferred)
+    parts.append(dialect.shared_lock_suffix(scope.alias))
+    return _normalize(ctx.finish(" ".join(part for part in parts if part))), outer_list
+
+
+def _locking_offset_page(
+    query: PlannedEntityQuery,
+    plan: _SingleTableReadPlan | _TpcsUnionReadPlan,
+    statement_plan: _StatementPlan,
+    terms: tuple[_LoweredTerm, ...],
+    resolved: ResolvedBinding,
+    facet: InheritanceFacet,
+    storage: _StorageLayoutFacet,
+    dialect: Dialect,
+    *,
+    deferred: bool,
+) -> tuple[LoweredStatement, _SelectListBuilder]:
+    """A locking offset page (m-sql *Offset pages*): the page's own unlocked
+    read, projecting only the physical key, as the candidate relation ``p`` its
+    locking select joins back from."""
+    if not isinstance(plan, _SingleTableReadPlan):  # pragma: no cover - refused while planning
+        raise InternalError(
+            SQL_GENERATION_FAILED, "a locking offset page requires a single physical table"
+        )
+    candidate, cells = _render_read_branch(
+        query,
+        plan,
+        statement_plan,
+        terms,
+        resolved,
+        facet,
+        storage,
+        dialect,
+        shared_lock=False,
+        null_tail=False,
+        deferred=deferred,
+        identities=True,
+    )
+    alias = "p"
+    return _join_back_locking(
+        StatementBuilder(resolved, facet, storage, dialect),
+        plan,
+        query,
+        terms,
+        _DerivedRelation((candidate,), f"({candidate.sql}) {alias}", alias, cells),
+        deferred=deferred,
+        outer_cap=False,
     )
 
 
@@ -672,7 +775,7 @@ def _emit_coordinates(
     select_list: _SelectListBuilder,
     terms: tuple[_LoweredTerm, ...],
     subject: _TermSubject,
-    paging: StreamPaging | None,
+    paging: Paging | None,
 ) -> None:
     """Emit this read's hidden coordinate cells, none unless it is a stream page.
 
@@ -690,7 +793,7 @@ def _render_seek(
     terms: tuple[_LoweredTerm, ...],
     scope: _EntityRowScope,
     subject: _TermSubject,
-    paging: StreamPaging | None,
+    paging: Paging | None,
     ctx: StatementBuilder[_EntityRowScope],
     *,
     null_tail: bool = False,
@@ -752,10 +855,12 @@ def _append_read_tail(
     shared_lock: bool,
     *,
     deferred: bool,
+    paging: Paging | None,
 ) -> None:
-    """Append the ``order by`` / ``limit`` / shared-lock tail (m-sql) to the select
-    reading ``scope``'s rows: a single-table read, or the outer select over a
-    partitioned or union read.
+    """Append the ``order by`` / ``limit`` / ``offset`` / shared-lock tail (m-sql)
+    to the select reading ``scope``'s rows: a single-table read, or the outer
+    select over a partitioned or union read. Only an offset page carries
+    ``offset``, directly after its ``limit``.
 
     An ordering key that omitted `direction` or `nulls` already carries the
     schema defaults `asc` and `last` by the time it reaches here.
@@ -772,6 +877,12 @@ def _append_read_tail(
     if limit is not None:
         parts.append(scope.dialect.limit_clause())
         _bind_limit(scope.ctx, limit, deferred=deferred)
+        if isinstance(paging, OffsetPaging):
+            parts.append(scope.dialect.offset_clause())
+            if deferred:
+                scope.ctx.bind_deferred(("offset",), PAGE_WINDOW)
+            else:
+                scope.ctx.bind_structural(paging.offset)
     if shared_lock:
         # The shared-row-lock suffix is the last thing in the statement (after any
         # `where` / `order by` / `limit`).
@@ -783,7 +894,7 @@ def _bind_limit[RowScope](
 ) -> None:
     """Bind a read's ``limit``; a ``deferred`` read leaves its page's cap to rendering."""
     if deferred:
-        ctx.bind_deferred(("limit",), PAGE_CAP)
+        ctx.bind_deferred(("limit",), PAGE_WINDOW)
     else:
         ctx.bind_structural(limit)
 
@@ -801,12 +912,15 @@ def _render_read_branch(
     shared_lock: bool,
     null_tail: bool,
     deferred: bool,
+    identities: bool = False,
 ) -> tuple[LoweredStatement, _SelectListBuilder]:
     """Render one ordinary or NULL-tail branch of ``query`` from its one physical
     plan and one statement plan, through builders of this branch's own: its
     statement and its outermost select list.
 
-    The finalized physical shape decides the renderer.
+    The finalized physical shape decides the renderer. An ``identities`` read
+    projects only its physical key, as a locking offset page's candidate
+    relation does.
     """
     entity = query.entity
     paging = query.paging
@@ -842,6 +956,7 @@ def _render_read_branch(
                 shared_lock,
                 null_tail,
                 deferred=deferred,
+                identities=identities,
             )
         case _SingleTableReadPlan():
             return _render_single_table_read(
@@ -858,6 +973,7 @@ def _render_read_branch(
                 shared_lock,
                 null_tail,
                 deferred=deferred,
+                identities=identities,
             )
 
 
@@ -879,12 +995,28 @@ def _select_list(
     return select_list
 
 
+def _identity_list(
+    plan: _SingleTableReadPlan, layout: _TableLayout, dialect: Dialect, alias: str
+) -> _SelectListBuilder:
+    """The cells of ``layout``'s physical key, in key order, as ``plan`` selects them."""
+    columns = {column.contributor: column for column in plan.columns}
+    select_list = _SelectListBuilder(dialect)
+    for slot in layout.physical_primary_key:
+        column = columns.get(slot.contributor)
+        if column is None:  # pragma: no cover - a read selects its own physical key
+            raise InternalError(
+                SQL_GENERATION_FAILED, f"{slot.column.name}: a read selects no such key column"
+            )
+        select_list.emit(column, table_alias=alias)
+    return select_list
+
+
 def _render_single_table_read(
     plan: _SingleTableReadPlan,
     statement_plan: _StatementPlan,
     entity: CompiledEntity,
     terms: tuple[_LoweredTerm, ...],
-    paging: StreamPaging | None,
+    paging: Paging | None,
     limit: int | None,
     resolved: ResolvedBinding,
     facet: InheritanceFacet,
@@ -894,6 +1026,7 @@ def _render_single_table_read(
     null_tail: bool,
     *,
     deferred: bool,
+    identities: bool,
 ) -> tuple[LoweredStatement, _SelectListBuilder]:
     """Render one SELECT over the plan's one Table (m-sql "Inheritance —
     table-per-hierarchy lowering" and "… — table-per-concrete-subtype
@@ -906,7 +1039,11 @@ def _render_single_table_read(
     """
     ctx: StatementBuilder[_EntityRowScope] = StatementBuilder(resolved, facet, storage, dialect)
     scope = _EntityRowScope(ctx, entity, _table_layout(storage, facet, plan.concrete_types[0]))
-    select_list = _select_list(plan, dialect, scope.alias)
+    select_list = (
+        _identity_list(plan, scope.layout, dialect, scope.alias)
+        if identities
+        else _select_list(plan, dialect, scope.alias)
+    )
     ctx.bind_structural_all(select_list.binds)
     _emit_coordinates(select_list, terms, scope.subject_for, paging)
     parts = [f"select {select_list.sql}", f"from {ctx.table_sql(plan.root_table)} {scope.alias}"]
@@ -927,7 +1064,9 @@ def _render_single_table_read(
         where_terms.append(tag_sql)
         ctx.bind_framework_all(tag_binds)
     _append_where(parts, *where_terms)
-    _append_read_tail(parts, scope, terms, scope.subject_for, limit, shared_lock, deferred=deferred)
+    _append_read_tail(
+        parts, scope, terms, scope.subject_for, limit, shared_lock, deferred=deferred, paging=paging
+    )
     return _normalize(ctx.finish(" ".join(parts))), select_list
 
 
@@ -936,7 +1075,7 @@ def _render_tph_partitioned_read(
     statement_plan: _StatementPlan,
     entity: CompiledEntity,
     terms: tuple[_LoweredTerm, ...],
-    paging: StreamPaging | None,
+    paging: Paging | None,
     limit: int | None,
     resolved: ResolvedBinding,
     facet: InheritanceFacet,
@@ -946,6 +1085,7 @@ def _render_tph_partitioned_read(
     null_tail: bool,
     *,
     deferred: bool,
+    identities: bool,
 ) -> tuple[LoweredStatement, _SelectListBuilder]:
     """Render one tag-disjoint branch per selected TPH document variant."""
     branch_sqls: list[str] = []
@@ -1036,6 +1176,7 @@ def _render_tph_partitioned_read(
             limit,
             shared_lock,
             deferred=deferred,
+            paging=paging,
         )
         return _normalize(statement_ctx.finish(" ".join(parts))), select_list
 
@@ -1051,7 +1192,8 @@ def _render_tph_partitioned_read(
     outer_scope = _EntityRowScope(
         statement_ctx, entity, layout, alias="u", wrapped=branch_list.scalar_cells()
     )
-    select_list = branch_list.select_through(outer_scope.alias)
+    key = tuple(slot.contributor for slot in layout.physical_primary_key)
+    select_list = branch_list.select_through(outer_scope.alias, only=key if identities else None)
     _emit_coordinates(select_list, terms, outer_scope.subject_for, paging)
     parts = [f"select {select_list.sql}", f"from ({union}) {outer_scope.alias}"]
     for branch in branches:
@@ -1069,7 +1211,14 @@ def _render_tph_partitioned_read(
         ),
     )
     _append_read_tail(
-        parts, outer_scope, terms, outer_scope.subject_for, limit, False, deferred=deferred
+        parts,
+        outer_scope,
+        terms,
+        outer_scope.subject_for,
+        limit,
+        False,
+        deferred=deferred,
+        paging=paging,
     )
     return _normalize(statement_ctx.finish(" ".join(parts))), select_list
 
@@ -1079,7 +1228,7 @@ def _render_tpcs_union_read(
     statement_plan: _StatementPlan,
     entity: CompiledEntity,
     terms: tuple[_LoweredTerm, ...],
-    paging: StreamPaging | None,
+    paging: Paging | None,
     limit: int | None,
     resolved: ResolvedBinding,
     facet: InheritanceFacet,
@@ -1177,7 +1326,14 @@ def _render_tpcs_union_read(
         ),
     )
     _append_read_tail(
-        outer_parts, outer_scope, terms, tail_subject, limit, False, deferred=deferred
+        outer_parts,
+        outer_scope,
+        terms,
+        tail_subject,
+        limit,
+        False,
+        deferred=deferred,
+        paging=paging,
     )
     statement_ctx = StatementBuilder(resolved, facet, storage, dialect)
     statement_ctx.append_fragment(capture_ctx.finish(""))

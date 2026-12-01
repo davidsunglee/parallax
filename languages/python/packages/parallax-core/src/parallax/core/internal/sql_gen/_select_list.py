@@ -189,15 +189,27 @@ class SelectListBuilder:
             f"{expression} {term.alias}", _Cell(term.alias, role, False, term.alias, None, None)
         )
 
-    def select_through(self, alias: str, *, document_pairs: bool = True) -> SelectListBuilder:
-        """An enclosing select over this list as the derived table ``alias``.
+    def select_through(
+        self,
+        alias: str,
+        *,
+        document_pairs: bool = True,
+        only: Sequence[ColumnContributor] | None = None,
+    ) -> SelectListBuilder:
+        """An enclosing select over this list as the derived table ``alias``,
+        or over just the cells carrying ``only``'s contributors, in that order.
 
         Each cell is referenced by the name this list gave it, so nothing is
         rendered or encoded again; a document cell becomes a presence/value
         pair exactly where the enclosing list expands pairs.
         """
         outer = SelectListBuilder(self._dialect, document_pairs=document_pairs)
-        for cell in self._cells:
+        cells = (
+            self._cells
+            if only is None
+            else [cell for role in only for cell in self._cells if cell.role == role]
+        )
+        for cell in cells:
             reference = self._dialect.qualified(alias, cell.alias)
             if cell.document:
                 outer._emit_document(*self._dialect.render_document_pair(reference), cell)

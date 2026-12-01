@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import datetime as dt
 from collections.abc import Callable, Sequence
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from decimal import Decimal
 from typing import Any, Final, cast
 
@@ -106,7 +106,6 @@ from parallax.core.internal.read_delivery._page import (
     page_rows,
 )
 from parallax.core.internal.read_delivery._page_reader import (
-    HistoryPageResult,
     PageReadContext,
     PageResult,
     read_page,
@@ -114,7 +113,7 @@ from parallax.core.internal.read_delivery._page_reader import (
 from parallax.core.internal.read_delivery._read_plan import ReadPlan, ReadPlanCache
 from parallax.core.internal.read_planning import RelationshipViewKey
 from parallax.core.internal.sql_gen import _compile as sql_compile
-from parallax.core.internal.temporal_read import Pin, valid_time_coverage
+from parallax.core.internal.temporal_read import Pin, TemporalShape, valid_time_coverage
 from parallax.core.internal.unit_work import ReadEvidence
 from parallax.descriptor._records import Entity as DescriptorEntity
 from parallax.descriptor._records import Inheritance
@@ -280,13 +279,18 @@ def _find(
     return read_page(_planned(query, model, port), PageReadContext(port, INERT))
 
 
+@dataclass(frozen=True, slots=True)
+class _HistoryRead:
+    page: Page
+    milestones: TemporalShape
+
+
 def _find_history(
     query: ObjectQueryNode, model: Metamodel, port: DatabaseConnection
-) -> HistoryPageResult:
+) -> _HistoryRead:
     plan = _planned(query, model, port)
     assert plan.milestones is not None
-    stage = read_page(plan, PageReadContext(port, INERT))
-    return HistoryPageResult(stage.page, plan.milestones, stage.includes)
+    return _HistoryRead(read_page(plan, PageReadContext(port, INERT)).page, plan.milestones)
 
 
 class QueuePort(ConnectsAsItself):
@@ -1085,7 +1089,7 @@ _RATE_FROM = dt.datetime(2024, 1, 1, tzinfo=_UTC)
 _RATE_UNTIL = dt.datetime(2024, 6, 1, tzinfo=_UTC)
 
 
-def _deposit_rate_history() -> HistoryPageResult:
+def _deposit_rate_history() -> _HistoryRead:
     """Two Transaction-Time milestones of one `DepositRate`, the first bounded
     on Valid Time and the second open."""
     port = QueuePort(
@@ -1842,7 +1846,7 @@ def test_a_guarded_include_of_a_dormant_target_loads_only_its_admitted_parents()
     assert _view(rows, spice, "drafts") is ABSENT
 
 
-def _dormant_rate_history(port: DatabaseConnection) -> HistoryPageResult:
+def _dormant_rate_history(port: DatabaseConnection) -> _HistoryRead:
     rate = records("rate")
     dormant_rate = DescriptorEntity(
         name="DormantRate",

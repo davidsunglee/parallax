@@ -14,6 +14,8 @@ from parallax.core.internal.metamodel import (
 from parallax.core.internal.object_query._resolved import (
     ContinuationCoordinate,
     ContinuationTerm,
+    OffsetPaging,
+    Paging,
     ResolvedObjectQuery,
     ResolvedOrderTerm,
     ResolvedSeek,
@@ -97,6 +99,11 @@ class ContinuationPlan:
         """
         return self._page(StreamPaging(seek=self._seek_after(after)), limit=limit)
 
+    def offset_page(self, offset: int, *, limit: int) -> ResolvedObjectQuery:
+        """One page of a paged delivery: the caller's query, ordered, skipping
+        ``offset`` roots, capped at ``limit``, and capturing nothing."""
+        return self._page(OffsetPaging(offset), limit=limit)
+
     def ordered(self) -> ResolvedObjectQuery:
         """The query in Continuation Order, retaining any authored limit."""
         return replace(self._query, order_by=tuple(term.resolved for term in self._terms))
@@ -121,7 +128,7 @@ class ContinuationPlan:
             )
         return ResolvedSeek(tuple(term.portable for term in self._terms), after)
 
-    def _page(self, paging: StreamPaging, *, limit: int) -> ResolvedObjectQuery:
+    def _page(self, paging: Paging, *, limit: int) -> ResolvedObjectQuery:
         return derive_page(
             self._query,
             paging=paging,

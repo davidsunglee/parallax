@@ -129,7 +129,7 @@ interval, or `TemporalBound.INFINITY` while that axis is current.
 `edge_of` answers a temporal node's milestone `Edge`. The answer is stable: a node
 and every edit of it answer equal `Edge` values, however often they are inspected.
 
-Typed and Wire `find` and `stream` take a keyword-only `sharing_scope`, a
+Typed and Wire `find`, `page`, and `stream` take a keyword-only `sharing_scope`, a
 `SharingScope` of `"root"`, the default, or `"page"`, which selects the read's
 Sharing Scope (`m-snapshot-read` *Node sharing*). Any other value raises `ValueError`
 as the call evaluates its arguments, before the query is judged, before any I/O, and
@@ -203,6 +203,25 @@ an exact requested prefix and admit the concrete value. Compatible published
 nodes need not have been delivered by that envelope. Edited inputs are refused,
 even for empty edits. Whole-result projection takes no position override, and
 Wire envelopes cannot project again.
+
+## Pages
+
+`scope.page`, `rtx.page`, `tx.page`, and their Wire peers read one page of a
+query's Continuation Order (`m-read-delivery` *Paged delivery*) and return a
+`SnapshotPage[T]`. `size` is required and keyword-only; `offset` is keyword-only
+and defaults to `0`. Each requires an exact built-in integer — `bool` and integer
+subclasses included in the refusal — `size` a positive one and `offset` a
+nonnegative one, and a refusal raises `ValueError` naming the parameter. The
+binding sets no ceiling on either. A page judges `sharing_scope`, then re-entry,
+then `size`, then `offset`, and only then captures its query, so an invalid
+argument wins over a malformed Wire query and reaches no I/O.
+
+`SnapshotPage` is a sibling of `Snapshot`, not a subclass: the same `results()`,
+`checked()`, Typed whole-result and element `wire()`, `pin`, and `edition`, under
+the eager envelope rules above, plus `has_next`, and no `result()` or
+`result_or_none()`. Its checked view, `CheckedSnapshotPage`, shares the page's
+roots and forwards `has_next`, `pin`, and `edition`. A whole-result `wire()` of a
+Typed page is a Wire page with the same `has_next`.
 
 ## Streams
 

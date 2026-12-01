@@ -13,8 +13,9 @@ from parallax.core._execution._read_pipeline import (
     ReadQuery,
     ReadRepresentation,
     StandaloneRead,
-    read_graph,
+    read_offset_page,
     read_stream_page,
+    read_whole_result,
     resolved,
 )
 from parallax.core._execution._routing import OperationRouting, resolved_read_policy
@@ -32,7 +33,12 @@ from parallax.core.internal.db_port import IsolationLevel, Route, RouteCapabilit
 from parallax.core.internal.execution_authority._authority import ExecutionAuthority
 from parallax.core.internal.object_query._resolved import ResolvedObjectQuery
 from parallax.core.internal.read_delivery._page_reader import PageResult
-from parallax.core.internal.read_delivery._paging import StreamPlan, StreamPosition
+from parallax.core.internal.read_delivery._paging import (
+    StreamPlan,
+    StreamPosition,
+    check_offset,
+    check_size,
+)
 from parallax.core.internal.read_delivery._publication import Publication
 from parallax.core.internal.read_delivery._read_plan import ReadPlanner
 from parallax.core.internal.read_delivery._stream import StreamDelivery, check_batch_size
@@ -141,7 +147,7 @@ class ExecutionScope:
         query: Q,
         /,
         *,
-        representation: ReadRepresentation[Q, Publication[ReadEvidence, Eager]],
+        representation: ReadRepresentation[Q, Publication[ReadEvidence, Eager, Any]],
     ) -> Eager:
         """One standalone whole-result read, published in ``representation``.
 
@@ -156,9 +162,36 @@ class ExecutionScope:
         refuse_reentry(self._lifecycle)
         read = self.begin()
         publication = representation.publication_for(read.selected)
-        return read_graph(read, representation.convert_query(query), publication, self._planner)
+        return read_whole_result(
+            read, representation.convert_query(query), publication, self._planner
+        )
 
-    def stream[Q, P: Publication[ReadEvidence, Any]](
+    def page[Q, Paged](
+        self,
+        query: Q,
+        size: int,
+        offset: int,
+        /,
+        *,
+        representation: ReadRepresentation[Q, Publication[ReadEvidence, Any, Paged]],
+    ) -> Paged:
+        """One standalone page of ``query``, ``offset`` roots into its
+        Continuation Order, published in ``representation``.
+
+        Re-entry is refused first, then this call's own arguments are judged —
+        the size, the offset, then the query captured — before the read is
+        begun and its publication built, so a refused argument adopts nothing
+        and reaches no executor.
+        """
+        refuse_reentry(self._lifecycle)
+        check_size(size)
+        check_offset(offset)
+        read_query = representation.convert_query(query)
+        read = self.begin()
+        publication = representation.publication_for(read.selected)
+        return read_offset_page(read, read_query, size, offset, publication, self._planner)
+
+    def stream[Q, P: Publication[ReadEvidence, Any, Any]](
         self,
         query: Q,
         batch_size: int,

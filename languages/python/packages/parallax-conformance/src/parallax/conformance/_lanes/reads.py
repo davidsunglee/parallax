@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
 from typing import cast
 
 from parallax.conformance import _case_ingress, case_format
@@ -12,6 +13,7 @@ from parallax.conformance._lifecycle_observation import (
     lifecycle_run,
 )
 from parallax.conformance._mechanism import case_document, envelope
+from parallax.conformance._mechanism.case_document import ByFind, ByPage, ByStream, CaseDelivery
 from parallax.conformance._mechanism.dialects import dialect_for
 from parallax.conformance._mechanism.envelope import READ_ERRORS, Emission, UnclassifiedEngineError
 from parallax.conformance._mechanism.flat_rows import flat_rows, omitted_value_objects
@@ -44,20 +46,17 @@ from parallax.snapshot import (
     Database,
     ReadOnlyTxnContext,
     ScopedDatabase,
-    Snapshot,
     TxnContext,
-    WireEntity,
     pin_of,
 )
 
 __all__ = [
+    "ObservedDelivery",
     "case_database",
     "compile_read_case",
     "run_graph_case",
     "run_graphs_case",
     "run_read_case",
-    "run_stream_case",
-    "run_streamed_graphs_case",
 ]
 
 
@@ -117,10 +116,10 @@ def compile_read_case(case: case_format.Case, dialect_name: str) -> tuple[list[E
     """Compile a read case to its ordered emissions and Database Call count.
 
     The statements are the ones production's own read issues for the case's
-    query over a database holding no rows, run exactly as :func:`run_read_case`
-    runs it: inside a transaction opened with the case's `when.uow` keywords
-    when it carries that block, so the shared-row-lock suffix is the one that
-    transaction resolves.
+    query over a database holding no rows, delivered as the case states and run
+    exactly as the run lane runs it: inside a transaction opened with the case's
+    `when.uow` keywords when it carries that block, so the shared-row-lock
+    suffix is the one that transaction resolves.
     """
     if case.shape != "read":
         raise UnclassifiedEngineError(
@@ -135,6 +134,7 @@ def compile_read_case(case: case_format.Case, dialect_name: str) -> tuple[list[E
             case_format.database_options(case),
             dialect_for(dialect_name),
             query,
+            delivery=_delivery(case),
             transaction=case_format.transaction_keywords(case) if _is_transactional(case) else None,
             access_mode=case_format.access_mode(case),
         )
@@ -170,13 +170,13 @@ def run_read_case(
     """
     model = load_case_metamodel(case)
     query = _read_query(case, model)
-    snapshot, observed = _wire_read(case, query, model, port, lifecycle_run(lifecycle))
+    delivered = _deliver(case, query, ByFind(), port, lifecycle)
     omitted = omitted_value_objects(model, query)
-    roots = [_conforming_row(case, omitted, root) for root in snapshot.checked().results()]
+    roots = [_conforming_row(case, omitted, root) for root in delivered.roots]
     return (
-        _read_emissions(observed),
+        _read_emissions(delivered.observed),
         flat_rows(model, query, roots, value_objects=False),
-        observed.database_calls,
+        delivered.observed.database_calls,
     )
 
 
@@ -238,235 +238,159 @@ def _outermost_occurrence(member: MemberIdentity | None) -> ValueObjectIdentity 
     return ValueObjectIdentity(occurrence.entity, occurrence.path[:1])
 
 
-# read, so every level's compile, execute, convert, merge, classify, and unwind #
-# is production's and a `then.graph` observation IS a Wire result. What is left #
+@dataclass(frozen=True, slots=True)
+class ObservedDelivery:
+    """What one delivery of a case's read published and ran.
+
+    ``roots`` are the checked roots in delivery order; ``has_next`` is a page's
+    own fact, as production reported it, and ``None`` for any other delivery.
+    """
+
+    roots: list[object]
+    observed: LifecycleObservation
+    has_next: bool | None
 
 
-def _wire_read(
+def _delivery(case: case_format.Case) -> CaseDelivery:
+    return case_document.delivery_of(case_document.when(case), f"{case.path.name}: when")
+
+
+def _deliver(
     case: case_format.Case,
     query: ObjectQueryNode,
-    model: AcceptedMetamodel,
+    delivery: CaseDelivery,
     port: CaseDatabase,
-    lifecycle: LifecycleRun,
-) -> tuple[Snapshot[WireEntity], LifecycleObservation]:
-    """One Wire read of the case's own Object Query, and what it ran.
+    lifecycle: LifecycleRun | None,
+) -> ObservedDelivery:
+    """One Wire delivery of the case's own Object Query on the surface
+    :func:`_case_read` selects, at the Sharing Scope the case declares, and what
+    it ran.
 
-    The whole lane is ``wire.find`` on the surface :func:`_case_read` selects, at
-    the Sharing Scope the case declares:
-    target resolution, validation, deep-fetch planning, per-level compilation
-    and execution, row conversion, projection merging, root classification, and
-    the finite include-tree unwind are production's, and a scanning read answers
-    the milestone-set form from the same call, exactly as ``find`` does. The
-    statements and the Database Call count come back beside the result rather than
-    on it, because a Snapshot retains nothing about the execution that produced
-    it.
+    The whole lane is production's ``wire.find``, ``wire.stream``, or
+    ``wire.page``: target resolution, validation, planning, per-level
+    compilation and execution, row conversion, projection merging, root
+    classification, the include-tree unwind, and a page's ``has_next``. The
+    statements and the Database Call count come back beside the result rather
+    than on it, because no envelope retains the execution that produced it. A
+    streamed delivery's roots are accumulated for reporting, which is the
+    harness's memory rather than a claim about production's.
     """
-    observed = lifecycle.observation()
+    observed = lifecycle_run(lifecycle).observation()
     apply_given_corrupt(case, load_case_setup_metamodel(case), port)
+    scope = case_document.sharing_scope(case)
+
+    def delivered(reader: _Reader) -> tuple[list[object], bool | None]:
+        roots: list[object] = []
+        match delivery:
+            case ByFind():
+                roots.extend(reader.wire.find(query, sharing_scope=scope).checked().results())
+                return roots, None
+            case ByStream(batch_size=batch_size):
+                with reader.wire.stream(
+                    query, batch_size=batch_size, sharing_scope=scope
+                ) as stream:
+                    roots.extend(stream.checked())
+                return roots, None
+            case ByPage(size=size, offset=offset):
+                page = reader.wire.page(query, size=size, offset=offset, sharing_scope=scope)
+                roots.extend(page.checked().results())
+                return roots, page.has_next
+
     with case_database(case, port, observed) as root:
         db = root.using_database_login()
         try:
-            return (
-                _case_read(
-                    case,
-                    db,
-                    lambda reader: reader.wire.find(
-                        query, sharing_scope=case_document.sharing_scope(case)
-                    ),
-                ),
-                observed,
-            )
+            roots, has_next = _case_read(case, db, delivered)
         except READ_ERRORS as exc:
             raise UnclassifiedEngineError(f"{case.path.name}: {exc}") from exc
+    return ObservedDelivery(roots, observed, has_next)
 
 
 def run_graph_case(
     case: case_format.Case,
     port: CaseDatabase,
     lifecycle: LifecycleRun | None = None,
-) -> tuple[list[Emission], dict[str, list[MappingRow | None]], int, list[dict[str, object]] | None]:
-    """Run a single-graph deep-fetch / snapshot read, reporting the Wire result
-    production published as the wire `then.graph` shape (root-class-keyed) and,
-    for a root whose stored state contradicted the model, the record it published
-    in place of itself.
+) -> tuple[
+    list[Emission],
+    dict[str, list[MappingRow | None]],
+    int,
+    list[dict[str, object]] | None,
+    bool | None,
+]:
+    """Run a single-graph read as the case delivers it, reporting the Wire result
+    production published as the wire `then.graph` shape (root-class-keyed), the
+    record a root whose stored state contradicted the model published in place
+    of itself, and a page's own ``has_next``.
+
+    Delivery is the verb and representation is not, so there is one entry point
+    rather than a Typed and a Wire one: no corpus model composes Entity Classes,
+    which puts the Typed lane out of reach for every delivery. The Typed/Wire
+    equivalence is stated where it can be executed, in each language's API
+    Conformance Suite.
     """
     model = load_case_metamodel(case)
     query = _read_query(case, model)
-    snapshot, observed = _wire_read(case, query, model, port, lifecycle_run(lifecycle))
+    delivery = _delivery(case)
     if not _is_single_graph(case, query, model):
         raise UnclassifiedEngineError(
             f"{case.path.name}: a `then.graph` case read a milestone SET — "
             "a milestone-set read asserts `then.graphs`"
         )
-    roots = snapshot.checked().results()
+    delivered = _deliver(case, query, delivery, port, lifecycle)
+    roots = delivered.roots
     return (
-        _read_emissions(observed),
+        _read_emissions(delivered.observed),
         {
             envelope.graph_root_key(query.target.canonical, model): [
                 envelope.graph_root(root) for root in roots
             ]
         },
-        observed.database_calls,
+        delivered.observed.database_calls,
         _stored_data_records(roots, model),
+        delivered.has_next,
     )
-
-
-def _stream_batch_size(case: case_format.Case) -> int:
-    when = case.document.get("when")
-    size = (
-        case_document.batch_size_of(
-            cast("Mapping[str, object]", when), f"{case.path.name}: when.stream"
-        )
-        if isinstance(when, Mapping)
-        else None
-    )
-    if size is None:
-        raise UnclassifiedEngineError(
-            f"{case.path.name}: a streamed case declares `when.stream.batchSize`"
-        )
-    return size
-
-
-def run_stream_case(
-    case: case_format.Case,
-    port: CaseDatabase,
-    lifecycle: LifecycleRun | None = None,
-) -> tuple[list[Emission], dict[str, list[MappingRow | None]], int, list[dict[str, object]] | None]:
-    """Run a streamed read through ``wire.stream`` and report what it delivered.
-
-    The whole lane is production's streamed read at the case's own declared page
-    size: the page plan, each page's `1 + L` execution, per-root publication, and
-    the exhaustion verdict. Running the EAGER read and reporting its result would
-    match `then.graph` and none of the page partition the case actually states,
-    so the streamed entry point is the only one this dispatches to.
-
-    Delivery is the verb and representation is not, so there is one entry point
-    rather than a Typed and a Wire one: no corpus model composes Entity Classes,
-    which puts the Typed lane out of reach for `find` and `stream` alike — the
-    same reason :func:`run_graph_case` drives the Wire read. The Typed/Wire
-    equivalence is stated where it can be executed, in each language's API
-    Conformance Suite.
-
-    Its statements and Database Calls come off the delivered lifecycle exactly as
-    every other lane's do: a Snapshot Stream publishes one Stream Batch per page
-    and every page's Database Calls under it, and each of those carries the
-    canonical Lowered Statement it borrowed. Nothing here observes at the
-    database port, which carries the driver's own text.
-    """
-    model = load_case_metamodel(case)
-    query = _read_query(case, model)
-    if not _is_single_graph(case, query, model):
-        raise UnclassifiedEngineError(
-            f"{case.path.name}: a streamed `then.graph` case read a milestone SET — "
-            "a milestone-set delivery asserts `then.graphs`"
-        )
-    roots, observed = _wire_delivery(case, query, model, port, lifecycle)
-    return (
-        _read_emissions(observed),
-        {
-            envelope.graph_root_key(query.target.canonical, model): [
-                envelope.graph_root(root) for root in roots
-            ]
-        },
-        observed.database_calls,
-        _stored_data_records(roots, model),
-    )
-
-
-def run_streamed_graphs_case(
-    case: case_format.Case,
-    port: CaseDatabase,
-    lifecycle: LifecycleRun | None = None,
-) -> tuple[list[Emission], list[dict[str, object]], int]:
-    """Run one streamed milestone-set read and report its flat roots as authored entries.
-
-    :func:`run_stream_case`'s milestone peer, standing to it exactly as
-    :func:`run_graphs_case` stands to :func:`run_graph_case`. The delivery is the
-    same one — production's streamed read at the case's declared page size — and
-    what differs is only the authored observation shape: the flat delivery
-    publishes one root per milestone, each standing at its own milestone pin, so
-    the `{pin, graph}` entries are recovered from those pins rather than from a
-    second read per milestone.
-    """
-    model = load_case_metamodel(case)
-    query = _read_query(case, model)
-    if _is_single_graph(case, query, model):
-        raise UnclassifiedEngineError(
-            f"{case.path.name}: a streamed `then.graphs` case read a single instant — "
-            "a single-instant delivery asserts `then.graph`"
-        )
-    roots, observed = _wire_delivery(case, query, model, port, lifecycle)
-    root_key = envelope.graph_root_key(query.target.canonical, model)
-    entity = declaring_metadata(model, query.target.canonical)
-    graphs_wire: list[dict[str, object]] = [
-        {"pin": ActualWireProjection(model).pin(pin), "graph": {root_key: milestone_roots}}
-        for pin, milestone_roots in _milestone_groups(entity, roots)
-    ]
-    return _read_emissions(observed), graphs_wire, observed.database_calls
-
-
-def _wire_delivery(
-    case: case_format.Case,
-    query: ObjectQueryNode,
-    model: AcceptedMetamodel,
-    port: CaseDatabase,
-    lifecycle: LifecycleRun | None,
-) -> tuple[list[object], LifecycleObservation]:
-    """One streamed Wire delivery of ``query`` on the surface :func:`_case_read`
-    selects, at the Sharing Scope the case declares, drained, and what it ran.
-
-    The roots are accumulated for reporting, which is the harness's memory rather
-    than a claim about production's: what the caller grades is the roots the
-    delivery published, and that needs the whole delivery in hand.
-    """
-    observed = lifecycle_run(lifecycle).observation()
-    apply_given_corrupt(case, load_case_setup_metamodel(case), port)
-    with case_database(case, port, observed) as root:
-        db = root.using_database_login()
-
-        def drained(reader: _Reader) -> list[object]:
-            with reader.wire.stream(
-                query,
-                batch_size=_stream_batch_size(case),
-                sharing_scope=case_document.sharing_scope(case),
-            ) as delivery:
-                return list(delivery.checked())
-
-        try:
-            return _case_read(case, db, drained), observed
-        except READ_ERRORS as exc:
-            raise UnclassifiedEngineError(f"{case.path.name}: {exc}") from exc
 
 
 def run_graphs_case(
     case: case_format.Case,
     port: CaseDatabase,
     lifecycle: LifecycleRun | None = None,
-) -> tuple[list[Emission], list[dict[str, object]], int]:
-    """Run a milestone-set (`history` / `asOfRange`) snapshot read, reporting
-    production's ordered per-milestone roots as the wire `then.graphs` shape: an
-    array of `{pin, graph}` entries, each pin keyed by declared as-of dimension
-    spelling.
+) -> tuple[list[Emission], list[dict[str, object]], int, bool | None]:
+    """Run a milestone-set (`history` / `asOfRange`) read as the case delivers
+    it, reporting production's per-milestone roots as the wire `then.graphs`
+    shape — an array of `{pin, graph}` entries, each pin keyed by declared as-of
+    dimension spelling — and a page's own ``has_next``.
 
-    A milestone-set Wire Snapshot publishes every milestone's roots in ONE
-    ordered result (`m-snapshot-read`), so the per-milestone partition is
-    recovered from each root's own retained milestone pin rather than from a
-    second read per milestone.
+    Every form publishes one root per milestone at its own retained milestone
+    pin, so the entries are recovered from those pins rather than from a second
+    read per milestone: partitioned in result order for a whole result
+    (:func:`_milestone_partition`), and grouped by milestone rank for a stream or
+    a page, which arrive in the Continuation Order (:func:`_milestone_groups`).
     """
     model = load_case_metamodel(case)
     query = _read_query(case, model)
-    snapshot, observed = _wire_read(case, query, model, port, lifecycle_run(lifecycle))
+    delivery = _delivery(case)
     if _is_single_graph(case, query, model):
         raise UnclassifiedEngineError(
             f"{case.path.name}: a `then.graphs` case read a single instant — "
             "a single-instant read asserts `then.graph`"
         )
+    delivered = _deliver(case, query, delivery, port, lifecycle)
     root_key = envelope.graph_root_key(query.target.canonical, model)
+    groups = (
+        _milestone_partition(delivered.roots)
+        if isinstance(delivery, ByFind)
+        else _milestone_groups(declaring_metadata(model, query.target.canonical), delivered.roots)
+    )
     graphs_wire: list[dict[str, object]] = [
         {"pin": ActualWireProjection(model).pin(pin), "graph": {root_key: roots}}
-        for pin, roots in _milestone_partition(snapshot.checked().results())
+        for pin, roots in groups
     ]
-    return _read_emissions(observed), graphs_wire, observed.database_calls
+    return (
+        _read_emissions(delivered.observed),
+        graphs_wire,
+        delivered.observed.database_calls,
+        delivered.has_next,
+    )
 
 
 def _is_single_graph(
@@ -504,7 +428,8 @@ def _milestone_partition(roots: Sequence[object]) -> list[tuple[Pin, list[Mappin
 def _milestone_groups(
     entity: CompiledEntity, roots: Sequence[object]
 ) -> list[tuple[Pin, list[MappingRow | None]]]:
-    """One streamed milestone-set delivery grouped back into its own graphs.
+    """One milestone-set delivery in the Continuation Order grouped back into
+    its own graphs.
 
     Deliberately NOT :func:`_milestone_partition`'s adjacency rule. A delivery
     arrives in the Continuation Order — the key, then the edge — so two roots of

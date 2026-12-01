@@ -172,7 +172,7 @@ def _continuation_tie_refusal(tie: ContinuationTie) -> InvalidDataError:
     )
 
 
-class StreamDelivery[R: StreamRead[Any], Q: QueryClauses, P: Publication[Any, Any]]:
+class StreamDelivery[R: StreamRead[Any], Q: QueryClauses, P: Publication[Any, Any, Any]]:
     """One scope-bound, single-pass streamed delivery.
 
     It owns the delivery's whole state machine: entry, the one selected view,

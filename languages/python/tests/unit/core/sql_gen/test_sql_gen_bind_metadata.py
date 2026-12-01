@@ -40,7 +40,7 @@ from parallax.core.internal.sql_gen import _compile as sql_compile
 from parallax.core.internal.sql_gen._compile import CompiledTemplate
 from parallax.core.internal.sql_gen._context import (
     EXPANDING_PLACEHOLDER,
-    PAGE_CAP,
+    PAGE_WINDOW,
     SQL_GENERATION_FAILED,
     AffixForm,
     ComparisonTextForm,
@@ -375,7 +375,7 @@ _TEXT_CARRIER = ContinuationCarrierForm(STRING, "COMPARISON_TEXT")
 
 def test_groups_follow_canonical_source_order_and_substitute_in_any_stream_order() -> None:
     builder = _builder()
-    builder.bind_deferred(("limit",), PAGE_CAP)
+    builder.bind_deferred(("limit",), PAGE_WINDOW)
     builder.bind_deferred(("paging", 1), _TEXT_CARRIER)
     builder.bind_managed(7, INT64)
     builder.bind_deferred(("paging", 0), _CARRIER)
@@ -514,7 +514,7 @@ def test_a_statement_without_markers_retains_no_positions() -> None:
     [
         (("keys",), GatheredKeysForm(FLOAT32, False)),
         (("keys",), GatheredKeysForm(FLOAT32, True)),
-        (("limit",), PAGE_CAP),
+        (("limit",), PAGE_WINDOW),
         (("paging", 0), _CARRIER),
     ],
     ids=["keys", "key-array", "page-cap", "carrier"],

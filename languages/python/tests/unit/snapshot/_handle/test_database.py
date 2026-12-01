@@ -172,7 +172,7 @@ class _ReenteringProvider:
 def test_a_call_from_a_lifecycle_context_is_refused_before_its_model_or_query_is_judged() -> None:
     # Each call would earn a refusal of its own outside the context: a Typed read
     # of a classless model, a Wire spelling no deserializer accepts, and a page
-    # size no stream takes.
+    # size or offset no delivery takes.
     provider = _ReenteringProvider()
     db = _classless(ScriptedAdapter(Read(rows=[NEW_ROW])), lifecycle_provider=provider)
     target = mm.Account.identity.canonical
@@ -182,11 +182,13 @@ def test_a_call_from_a_lifecycle_context_is_refused_before_its_model_or_query_is
         lambda: db.wire.find(malformed),
         lambda: db.stream(mm.Account.where(mm.Account.id == 7), batch_size=0),
         lambda: db.wire.stream(malformed),
+        lambda: db.page(mm.Account.where(mm.Account.id == 7), size=0),
+        lambda: db.wire.page(malformed, size=0, offset=-1),
     ]
 
     db.wire.find({"target": target, "predicate": {"true": {}}}).result()
 
-    assert provider.answered == ["lifecycle-reentered"] * 4
+    assert provider.answered == ["lifecycle-reentered"] * 6
 
 
 def test_a_standalone_stream_failure_names_the_edition_its_delivery_was_served_under() -> None:

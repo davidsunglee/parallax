@@ -551,6 +551,53 @@ def test_every_partitioned_tph_statement_delivers_the_same_rows(
     )
 
 
+def _ticket_page(*, shared_lock: bool) -> str:
+    bound = bound_model(TICKETS)
+    entity = target(TICKETS, "Ticket")
+    query = oq.validate_object_query(
+        entity, oq.object_query(entity.identity, _TICKET_PREDICATE), bound.meta
+    )
+    page = continuation.plan(query, bound.meta).offset_page(1, limit=3)
+    compiled = compile_nonempty_read(
+        read_planning.plan_root(
+            page, bound.meta, projection=read_planning.ReadProjectionRequest("all", True)
+        ),
+        bound,
+        POSTGRES,
+        result_form="instance",
+        shared_lock=shared_lock,
+    )
+    assert compiled.statement.binds == ("card", "detail", "visa", "cash", 0, 3, 1)
+    assert compiled.document_reads == ((2, 3),)
+    return compiled.statement.sql
+
+
+def test_a_partitioned_page_windows_its_wrapped_union() -> None:
+    assert _ticket_page(shared_lock=False) == (
+        "select u.id, u.kind, not u.payload is null, u.payload from ("
+        "select p1.id, p1.kind, p1.payload from "
+        + _CARD_BRANCH.format(table="t0")
+        + " union all select p2.id, p2.kind, p2.payload from "
+        + _CASH_BRANCH.format(table="t0")
+        + ") u order by u.id asc limit ? offset ?"
+    )
+
+
+def test_a_locking_partitioned_page_keeps_its_branches_and_window_inside_the_candidate() -> None:
+    # A cap or offset on the locking select would lock every row it skipped, so
+    # the tag-filtered branches and the window both sit inside the candidate
+    # relation, and the locking select reads the base row it joins back to.
+    assert _ticket_page(shared_lock=True) == (
+        "select t0.id, t0.kind, not t0.payload is null, t0.payload from ("
+        "select u.id from (select p1.id, p1.kind, p1.payload from "
+        + _CARD_BRANCH.format(table="t0")
+        + " union all select p2.id, p2.kind, p2.payload from "
+        + _CASH_BRANCH.format(table="t0")
+        + ") u order by u.id asc limit ? offset ?) p join px.ticket t0 on p.id = t0.id "
+        "order by t0.id asc for share of t0"
+    )
+
+
 def test_tph_document_classification_uses_only_the_tagged_variant_shape() -> None:
     compiled = compile_read(
         oa.TrueNode(),

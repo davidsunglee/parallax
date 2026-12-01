@@ -58,7 +58,9 @@ from parallax.core.internal.object_query import (
 from parallax.core.internal.object_query._nodes import TemporalDimension
 from parallax.core.internal.object_query._resolved import (
     ContinuationCoordinate,
+    OffsetPaging,
     ResolvedObjectQuery,
+    StreamPaging,
 )
 from parallax.core.internal.predicate import (
     Comparison,
@@ -1206,5 +1208,16 @@ def test_the_page_node_is_a_fresh_value_rather_than_a_mutated_query() -> None:
     assert query.limit is None
     assert first is not later
     assert first.predicate == ResolvedConstant(True)
-    assert first.paging is not None
-    assert first.paging.seek is None
+    assert first.paging == StreamPaging()
+
+
+def test_an_offset_page_is_the_query_in_continuation_order_positioned_by_count() -> None:
+    entity = entity_of(ORDERS, "Order")
+    query: ObjectQueryNode = object_query(entity.identity, TrueNode(), limit=9)
+    resolved = validate_object_query(entity, query, ORDERS)
+    plan = continuation.plan(resolved, ORDERS)
+    page = plan.offset_page(4, limit=3)
+    assert page.paging == OffsetPaging(4)
+    assert page.limit == 3
+    assert page.order_by == plan.ordered().order_by
+    assert page.predicate == resolved.predicate

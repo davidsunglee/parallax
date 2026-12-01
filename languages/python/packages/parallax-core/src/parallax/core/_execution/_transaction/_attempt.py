@@ -23,8 +23,9 @@ from parallax.core._execution._read_pipeline import (
     ReadInputs,
     ReadQuery,
     ReadRepresentation,
-    read_graph,
+    read_offset_page,
     read_stream_page,
+    read_whole_result,
     resolved,
 )
 from parallax.core._execution._transaction._lifetime import TxnAttemptLifetime
@@ -97,7 +98,12 @@ from parallax.core.internal.read_delivery._page_reader import (
     PageResult,
     read_page,
 )
-from parallax.core.internal.read_delivery._paging import StreamPlan, StreamPosition
+from parallax.core.internal.read_delivery._paging import (
+    StreamPlan,
+    StreamPosition,
+    check_offset,
+    check_size,
+)
 from parallax.core.internal.read_delivery._publication import Publication
 from parallax.core.internal.read_delivery._read_plan import ReadPlan, ReadPlanner
 from parallax.core.internal.read_delivery._stream import StreamDelivery, check_batch_size
@@ -268,7 +274,7 @@ class _TxnAttemptBase:
         query: Q,
         /,
         *,
-        representation: ReadRepresentation[Q, Publication[ReadEvidence, Eager]],
+        representation: ReadRepresentation[Q, Publication[ReadEvidence, Eager, Any]],
     ) -> Eager:
         """One participating whole-result read, published in ``representation``.
 
@@ -280,9 +286,34 @@ class _TxnAttemptBase:
         """
         refuse_reentry(self._lifecycle)
         publication = representation.publication_for(self._read)
-        return read_graph(self, representation.convert_query(query), publication, self._planner)
+        return read_whole_result(
+            self, representation.convert_query(query), publication, self._planner
+        )
 
-    def stream[Q, P: Publication[ReadEvidence, Any]](
+    def page[Q, Paged](
+        self,
+        query: Q,
+        size: int,
+        offset: int,
+        /,
+        *,
+        representation: ReadRepresentation[Q, Publication[ReadEvidence, Any, Paged]],
+    ) -> Paged:
+        """One participating page of ``query``, ``offset`` roots into its
+        Continuation Order, published in ``representation``.
+
+        Re-entry is refused first, then the size, the offset, and the query
+        captured, before the publication is built over this attempt's selection
+        and before the read is admitted.
+        """
+        refuse_reentry(self._lifecycle)
+        check_size(size)
+        check_offset(offset)
+        read_query = representation.convert_query(query)
+        publication = representation.publication_for(self._read)
+        return read_offset_page(self, read_query, size, offset, publication, self._planner)
+
+    def stream[Q, P: Publication[ReadEvidence, Any, Any]](
         self,
         query: Q,
         batch_size: int,

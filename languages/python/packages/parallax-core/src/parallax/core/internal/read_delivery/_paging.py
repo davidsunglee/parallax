@@ -12,9 +12,28 @@ __all__ = [
     "PageRequest",
     "StreamPlan",
     "StreamPosition",
+    "check_offset",
+    "check_size",
     "page_outcome",
     "stream_page_outcome",
 ]
+
+
+def check_size(size: object) -> None:
+    """Refuse anything but a positive built-in ``int`` page size.
+
+    ``type(x) is not int`` is an IDENTITY check, so nothing is coerced and
+    ``True`` is not the size 1.
+    """
+    if type(size) is not int or size < 1:
+        raise ValueError(f"size requires a positive built-in int (got {size!r})")
+
+
+def check_offset(offset: object) -> None:
+    """Refuse anything but a nonnegative built-in ``int`` offset, as
+    :func:`check_size` refuses a size."""
+    if type(offset) is not int or offset < 0:
+        raise ValueError(f"offset requires a nonnegative built-in int (got {offset!r})")
 
 
 @dataclass(frozen=True, slots=True)
@@ -27,9 +46,10 @@ class PageRequest:
     a final page there is no such root to ask for, and a full result proves
     nothing about what follows — the authored limit settles it instead.
 
-    ``preceding`` counts the roots before this page, because the limit's
-    remainder and a tie's ordinal both count from the start of the result
-    rather than from the start of this page.
+    ``preceding`` counts the roots before this page — delivered by a stream, or
+    skipped by an offset — because the limit's remainder and a tie's ordinal
+    both count from the start of the result rather than from the start of this
+    page. A page starting at or past the limit asks for nothing.
     """
 
     size: int
@@ -40,7 +60,7 @@ class PageRequest:
     def for_page(cls, size: int, limit: int | None, preceding: int) -> PageRequest:
         if limit is None or limit - preceding > size:
             return cls(size=size + 1, lookahead=True, preceding=preceding)
-        return cls(size=limit - preceding, lookahead=False, preceding=preceding)
+        return cls(size=max(limit - preceding, 0), lookahead=False, preceding=preceding)
 
 
 @dataclass(frozen=True, slots=True)

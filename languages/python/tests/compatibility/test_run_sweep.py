@@ -132,6 +132,27 @@ def _grade_execution_lifecycle(then: dict[str, Any], observations: dict[str, Any
     )
 
 
+def _grade_page(then: dict[str, Any], observations: dict[str, Any]) -> None:
+    """The page fact the adapter reported against `then.page`, where a case pages.
+
+    Reported exactly where the case authors it, so a case stating no page has
+    no observation to grade and a paged case cannot leave its fact ungraded.
+    """
+    assert observations.get("page") == then.get("page"), (observations.get("page"), then)
+
+
+def test_a_wrong_page_fact_fails_its_grade() -> None:
+    _grade_page({"page": {"hasNext": True}}, {"page": {"hasNext": True}})
+    _grade_page({}, {})
+    for then, observations in (
+        ({"page": {"hasNext": True}}, {"page": {"hasNext": False}}),
+        ({"page": {"hasNext": False}}, {}),
+        ({}, {"page": {"hasNext": False}}),
+    ):
+        with pytest.raises(AssertionError):
+            _grade_page(then, observations)
+
+
 def _is_streamed(case: case_format.Case) -> bool:
     when = case_document(case).get("when", {})
     return isinstance(when, dict) and "stream" in when
@@ -285,6 +306,7 @@ def test_run_sweep(case: case_format.Case, profile: Profile, profile_run: Any) -
     observations = envelope["observations"]
     assert observations["databaseCalls"] == then.get("databaseCalls", 1), case.case_id
     _grade_execution_lifecycle(then, observations)
+    _grade_page(then, observations)
 
     if "rows" in then:
         compare_rows(observations["rows"], then["rows"])
@@ -338,10 +360,7 @@ def test_a_graph_read_states_the_same_at_page_scope(
         engine.case_binding(case),
     )
 
-    run_case = (
-        engine.run_stream_case if "stream" in case_document(case)["when"] else engine.run_graph_case
-    )
-    emissions, graph, database_calls, stored_data_issues = run_case(
+    emissions, graph, database_calls, stored_data_issues, _has_next = engine.run_graph_case(
         _at_page_scope(case), profile_run.port
     )
 
@@ -361,7 +380,7 @@ def _orders_rendered(profile_run: Any, run_case: Any, case_id: str) -> int:
         provision.load_fixtures(engine.case_setup_model_ref(case)),
         engine.case_binding(case),
     )
-    _, graph, _, _ = run_case(case, profile_run.port)
+    _, graph, _, _, _ = run_case(case, profile_run.port)
     return len({id(cast("dict[str, Any]", root)["order"]) for root in graph["OrderItem"]})
 
 
@@ -371,8 +390,8 @@ def test_a_case_declaring_a_scope_reads_at_that_scope(profile_run: Any) -> None:
 
 
 def test_a_streamed_case_declaring_a_scope_reads_at_that_scope(profile_run: Any) -> None:
-    assert _orders_rendered(profile_run, engine.run_stream_case, "m-snapshot-read-062") == 4
-    assert _orders_rendered(profile_run, engine.run_stream_case, "m-snapshot-read-063") == 3
+    assert _orders_rendered(profile_run, engine.run_graph_case, "m-snapshot-read-062") == 4
+    assert _orders_rendered(profile_run, engine.run_graph_case, "m-snapshot-read-063") == 3
 
 
 # The scenario cases that ALSO declare `compileEligibility: run-only` and ALSO use

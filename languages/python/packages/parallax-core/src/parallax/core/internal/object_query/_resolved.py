@@ -126,6 +126,21 @@ class StreamPaging:
 
 
 @dataclass(frozen=True, slots=True)
+class OffsetPaging:
+    """That a read is one page of a paged delivery, positioned ``offset`` roots
+    into its Continuation Order.
+
+    Named for how it positions rather than for lacking a seek: it captures no
+    coordinate and skips by count alone.
+    """
+
+    offset: int
+
+
+type Paging = StreamPaging | OffsetPaging
+
+
+@dataclass(frozen=True, slots=True)
 class ResolvedIncludeSegment:
     relationship: RelationshipIdentity
     target: CompiledEntity
@@ -150,7 +165,7 @@ class ResolvedObjectQuery:
     includes: tuple[ResolvedIncludePath, ...]
     narrow_to: tuple[CompiledEntity, ...] | None
     limit: int | None
-    paging: StreamPaging | None = None
+    paging: Paging | None = None
 
 
 def resolved_order_term(
@@ -166,14 +181,14 @@ def resolved_order_term(
 def derive_page(
     base: ResolvedObjectQuery,
     *,
-    paging: StreamPaging,
+    paging: Paging,
     order_by: tuple[ResolvedOrderTerm, ...],
     limit: int,
 ) -> ResolvedObjectQuery:
     """Derive one page without re-resolving any accepted clause.
 
-    The seek rides on ``paging`` rather than on the predicate: a coordinate is a
-    physical carrier the database evaluated, while a resolved predicate holds
+    A position rides on ``paging`` rather than on the predicate: a coordinate is
+    a physical carrier the database evaluated, while a resolved predicate holds
     only managed operands. A page's own predicate is therefore the caller's,
     untouched.
     """

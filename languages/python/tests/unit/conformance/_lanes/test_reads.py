@@ -305,7 +305,7 @@ def test_an_issue_under_an_included_nodes_value_object_is_refused_before_flatten
 ) -> None:
     monkeypatch.setattr(reads, "flat_rows", _flattening_refused)
     case = _load_case("m-storage-layout-027")
-    _emissions, _graph, _calls, records = reads.run_graph_case(
+    _emissions, _graph, _calls, records, _has_next = reads.run_graph_case(
         case, _classified_item_port(root_profile)
     )
     assert records is not None
@@ -370,7 +370,7 @@ def test_an_issue_on_an_included_node_of_the_roots_own_family_is_refused_before_
 ) -> None:
     monkeypatch.setattr(reads, "flat_rows", _flattening_refused)
     case = _same_family_reentry_case()
-    _emissions, _graph, _calls, records = reads.run_graph_case(
+    _emissions, _graph, _calls, records, _has_next = reads.run_graph_case(
         case, _same_family_reentry_port(None, _WRONG_KIND_TAG)
     )
     assert records is not None
@@ -510,7 +510,7 @@ def test_run_graph_case_wraps_a_temporal_read_error_from_the_find_executor() -> 
         reads.run_graph_case(case, QueueDbPort([]))
 
 
-def test_run_streamed_graphs_case_groups_a_delivery_back_into_milestone_ranked_graphs() -> None:
+def test_a_streamed_graphs_case_groups_a_delivery_back_into_milestone_ranked_graphs() -> None:
     # A delivery publishes ROOTS, in the Continuation Order — the key, then the
     # edge — so two objects standing at one milestone reach the caller in two
     # runs. The observation groups them wherever they fall and ranks the entries
@@ -535,7 +535,7 @@ def test_run_streamed_graphs_case_groups_a_delivery_back_into_milestone_ranked_g
         ]
     )
     case = _doctored("m-snapshot-read-013", stream={"batchSize": 1})
-    emissions, graphs, database_calls = reads.run_streamed_graphs_case(case, port)
+    emissions, graphs, database_calls, _has_next = reads.run_graphs_case(case, port)
     assert database_calls == 3
     assert len(emissions) == 3
     assert [_entry(g, "pin")["transaction-time"] for g in graphs] == [
@@ -547,7 +547,7 @@ def test_run_streamed_graphs_case_groups_a_delivery_back_into_milestone_ranked_g
     ] == [["50.00", "25.00"], ["75.00"]]
 
 
-def test_run_streamed_graphs_case_ranks_a_milestone_delivered_after_a_later_one() -> None:
+def test_a_streamed_graphs_case_ranks_a_milestone_delivered_after_a_later_one() -> None:
     def line(key: int, in_z: dt.datetime) -> MappingRow:
         return {
             "id": key,
@@ -561,14 +561,14 @@ def test_run_streamed_graphs_case_ranks_a_milestone_delivered_after_a_later_one(
         [[line(1000, _APRIL), line(1001, _JANUARY)], [line(1001, _JANUARY)]],
     )
     case = _doctored("m-snapshot-read-013", stream={"batchSize": 1})
-    _emissions, graphs, _calls = reads.run_streamed_graphs_case(case, port)
+    _emissions, graphs, _calls, _has_next = reads.run_graphs_case(case, port)
     assert [_entry(g, "pin")["transaction-time"] for g in graphs] == [
         "2024-01-01T00:00:00.000000Z",
         "2024-04-01T00:00:00.000000Z",
     ]
 
 
-def test_run_streamed_graphs_case_ranks_valid_time_before_transaction_time() -> None:
+def test_a_streamed_graphs_case_ranks_valid_time_before_transaction_time() -> None:
     def position(key: int, from_z: dt.datetime, in_z: dt.datetime) -> MappingRow:
         return {
             "pos_id": key,
@@ -586,7 +586,8 @@ def test_run_streamed_graphs_case_ranks_valid_time_before_transaction_time() -> 
             [position(2, _JANUARY, _APRIL)],
         ]
     )
-    _emissions, graphs, _calls = reads.run_streamed_graphs_case(_case("m-snapshot-read-037"), port)
+    case = _case("m-snapshot-read-037")
+    _emissions, graphs, _calls, _has_next = reads.run_graphs_case(case, port)
     assert [_entry(g, "pin") for g in graphs] == [
         {
             "valid-time": "2024-01-01T00:00:00.000000Z",
@@ -625,7 +626,7 @@ def test_run_graphs_case_closes_a_partition_wherever_the_pin_changes() -> None:
             ]
         ]
     )
-    _emissions, graphs, _calls = reads.run_graphs_case(_case("m-snapshot-read-013"), port)
+    _emissions, graphs, _calls, _ = reads.run_graphs_case(_case("m-snapshot-read-013"), port)
     assert [_entry(g, "pin")["transaction-time"] for g in graphs] == [
         "2024-01-01T00:00:00.000000Z",
         "2024-04-01T00:00:00.000000Z",
@@ -641,7 +642,7 @@ def test_a_milestone_observation_states_the_pin_production_retained_rather_than_
 
     monkeypatch.setattr(reads, "pin_of", retained)
     port = QueueDbPort([[_invoice_line("50.00", _JANUARY, INFINITY)]])
-    _emissions, graphs, _calls = reads.run_graphs_case(_case("m-snapshot-read-013"), port)
+    _emissions, graphs, _calls, _ = reads.run_graphs_case(_case("m-snapshot-read-013"), port)
     assert [_entry(g, "pin") for g in graphs] == [
         {"transaction-time": "2030-01-01T00:00:00.000000Z"}
     ]
@@ -653,7 +654,7 @@ def _run_eager_milestones(port: QueueDbPort) -> object:
 
 def _run_streamed_milestones(port: QueueDbPort) -> object:
     case = _doctored("m-snapshot-read-013", stream={"batchSize": 10})
-    return reads.run_streamed_graphs_case(case, port)
+    return reads.run_graphs_case(case, port)
 
 
 _MILESTONE_LANES: Final = pytest.mark.parametrize(
@@ -711,7 +712,7 @@ def test_a_hydrated_diagnostic_milestone_root_observes_its_own_retained_pin() ->
         ),
         model="models/branch.yaml",
     )
-    _emissions, graphs, _calls = reads.run_graphs_case(case, QueueDbPort([[row]]))
+    _emissions, graphs, _calls, _has_next = reads.run_graphs_case(case, QueueDbPort([[row]]))
     assert [_entry(g, "pin") for g in graphs] == [
         {
             "valid-time": "2024-01-01T00:00:00.000000Z",
@@ -775,8 +776,9 @@ def test_run_graphs_case_refuses_a_case_whose_read_answers_one_graph() -> None:
 
 
 # --------------------------------------------------------------------------- #
-# Streamed delivery (m-case-format "Streamed reads"): the three inputs the      #
-# streamed run lane refuses before or during the delivery.                      #
+# Streamed and paged delivery (m-case-format *Streamed reads*, *Paged reads*):  #
+# the inputs the graph lanes refuse before or during a delivery, and the page   #
+# fact they report.                                                             #
 # --------------------------------------------------------------------------- #
 def _doctored(case_id: str, **members: Any) -> case_format.Case:
     """*case_id*'s case with its `when` members replaced, reaching the engine
@@ -790,52 +792,61 @@ def _doctored(case_id: str, **members: Any) -> case_format.Case:
 _STREAM_CASE_ID: Final[str] = "m-snapshot-read-029"
 
 
-def test_run_stream_case_refuses_a_page_size_that_is_not_a_positive_int() -> None:
-    case = _doctored(_STREAM_CASE_ID, stream={"batchSize": 0})
-    with pytest.raises(UnclassifiedEngineError, match="positive integer"):
-        reads.run_stream_case(case, FakeDbPort([]))
-
-
-def test_run_stream_case_refuses_a_case_declaring_no_delivery() -> None:
-    # The streamed entry point is dispatched on the member's presence, so a case
-    # reaching it without one is a mis-authored corpus rather than an eager read.
-    # It is refused by name rather than falling back to a page size nobody asked
-    # for — which would report a delivery the case never stated.
+def _paged(size: object, offset: object) -> case_format.Case:
+    """The streamed case's read delivered as one page instead."""
     case = _load_case(_STREAM_CASE_ID)
-    when = cast("Mapping[str, Any]", case.document["when"])
-    document = dict(case.document)
-    document["when"] = {key: value for key, value in when.items() if key != "stream"}
+    when = {
+        key: value
+        for key, value in cast("Mapping[str, Any]", case.document["when"]).items()
+        if key != "stream"
+    }
+    document = {**case.document, "when": {**when, "page": {"size": size, "offset": offset}}}
+    return dataclasses.replace(case, document=document)
 
-    with pytest.raises(
-        UnclassifiedEngineError, match=re.escape("declares `when.stream.batchSize`")
-    ):
-        reads.run_stream_case(dataclasses.replace(case, document=document), FakeDbPort([]))
+
+def test_a_streamed_case_refuses_a_page_size_that_is_not_a_positive_int() -> None:
+    case = _doctored(_STREAM_CASE_ID, stream={"batchSize": 0})
+    with pytest.raises(UnclassifiedEngineError, match="positive integer `batchSize`"):
+        reads.run_graph_case(case, FakeDbPort([]))
 
 
-def test_run_stream_case_refuses_a_milestone_set_read() -> None:
-    # The two streamed lanes answer the two result members, exactly as the two
-    # eager ones do: a milestone-set delivery publishes one root per milestone at
-    # its own milestone pin, which is `then.graphs`, so the `then.graph` lane refuses
-    # it rather than reporting one flat graph the case never stated.
+@pytest.mark.parametrize(
+    ("size", "offset"),
+    [(0, 0), (2, -1), (True, 0), (2, None)],
+    ids=["zero-size", "negative-offset", "bool-size", "missing-offset"],
+)
+def test_a_paged_case_refuses_a_malformed_window(size: object, offset: object) -> None:
+    port = FakeDbPort([])
+    with pytest.raises(UnclassifiedEngineError, match="a paged delivery declares"):
+        reads.run_graph_case(_paged(size, offset), port)
+    assert port.executed == []
+
+
+def test_a_case_declaring_both_deliveries_is_refused() -> None:
+    case = _doctored(_STREAM_CASE_ID, page={"size": 2, "offset": 0})
+    with pytest.raises(UnclassifiedEngineError, match="by `stream` or by `page`, never both"):
+        reads.run_graph_case(case, FakeDbPort([]))
+
+
+def test_a_streamed_milestone_set_read_is_refused_by_the_graph_lane() -> None:
+    # A milestone-set delivery publishes one root per milestone at its own
+    # milestone pin, which is `then.graphs`, so the `then.graph` lane refuses it
+    # rather than reporting one flat graph the case never stated.
     case = _doctored("m-snapshot-read-013", stream={"batchSize": 2})
     with pytest.raises(UnclassifiedEngineError, match=re.escape("asserts `then.graphs`")):
-        reads.run_stream_case(case, FakeDbPort([]))
+        reads.run_graph_case(case, FakeDbPort([]))
 
 
-def test_run_streamed_graphs_case_refuses_a_single_instant_read() -> None:
-    # And the converse: a delivery of a single-instant read publishes roots at
-    # one pin the query itself states, so there is no milestone partition to
-    # report and the case's own member says so.
+def test_a_streamed_single_instant_read_is_refused_by_the_graphs_lane() -> None:
     case = _doctored(_STREAM_CASE_ID)
     with pytest.raises(UnclassifiedEngineError, match=re.escape("asserts `then.graph`")):
-        reads.run_streamed_graphs_case(case, FakeDbPort([]))
+        reads.run_graphs_case(case, FakeDbPort([]))
 
 
-def test_run_stream_case_reports_a_refused_delivery_as_an_engine_error() -> None:
-    # The delivery's own refusals reach the caller as the lane's error rather
-    # than as an implementation exception. A Sort Key naming a member outside the
-    # read's own position is refused by the gate the stream crosses at scope
-    # entry, so it is raised before any statement runs.
+def test_a_refused_delivery_is_reported_as_an_engine_error() -> None:
+    # A Sort Key naming a member outside the read's own position is refused by
+    # the gate the stream crosses at scope entry, so it is raised before any
+    # statement runs.
     case = _doctored(
         _STREAM_CASE_ID,
         objectQuery={
@@ -848,8 +859,26 @@ def test_run_stream_case_reports_a_refused_delivery_as_an_engine_error() -> None
     )
     port = FakeDbPort([])
     with pytest.raises(UnclassifiedEngineError):
-        reads.run_stream_case(case, port)
+        reads.run_graph_case(case, port)
     assert port.executed == []
+
+
+@pytest.mark.parametrize(
+    ("returned", "has_next"),
+    [((1, 2, 3), True), ((1, 2), False)],
+    ids=["lookahead-returned", "exact-final"],
+)
+def test_a_paged_case_reports_the_pages_own_has_next(
+    returned: tuple[int, ...], has_next: bool
+) -> None:
+    # Two roots arrive either way; only the page itself knows whether its
+    # lookahead root came back.
+    port = FakeDbPort([], read_script=[[_order(order_id) for order_id in returned]])
+    emissions, graph, calls, _records, reported = reads.run_graph_case(_paged(2, 0), port)
+    assert [cast("Mapping[str, object]", root)["id"] for root in graph["Order"]] == [1, 2]
+    assert reported is has_next
+    assert calls == len(emissions) == 1
+    assert emissions[0].sql.endswith("order by t0.id asc limit ? offset ?")
 
 
 # --------------------------------------------------------------------------- #
@@ -920,9 +949,9 @@ def test_a_read_only_case_plans_and_runs_in_a_read_only_boundary_taking_no_lock(
 _GRAPH_RUNS: Final = [
     pytest.param(reads.run_graph_case, "m-snapshot-read-001", {}, id="graph"),
     pytest.param(reads.run_graphs_case, "m-snapshot-read-013", {}, id="graphs"),
-    pytest.param(reads.run_stream_case, _STREAM_CASE_ID, {}, id="stream"),
+    pytest.param(reads.run_graph_case, _STREAM_CASE_ID, {}, id="stream"),
     pytest.param(
-        reads.run_streamed_graphs_case,
+        reads.run_graphs_case,
         "m-snapshot-read-013",
         {"stream": {"batchSize": 2}},
         id="streamed-graphs",
@@ -992,7 +1021,7 @@ def test_a_retried_streamed_case_reports_only_the_succeeding_attempts_roots() ->
         ],
     )
     case = _doctored(_STREAM_CASE_ID, uow={"accessMode": "read-only", "isolation": "serializable"})
-    _, graph, _, _ = reads.run_stream_case(case, port)
+    _, graph, _, _, _ = reads.run_graph_case(case, port)
     assert [cast("Mapping[str, object]", root)["id"] for root in graph["Order"]] == [1, 2, 3, 42]
     assert port.modes == ["read_only", "read_only"]
 

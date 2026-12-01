@@ -238,34 +238,37 @@ def _read_observations(
     over that same read) — a case satisfies its `then` requirement with exactly
     one, so exactly one of these three run lanes ever answers it.
 
-    ``when.stream`` selects WITHIN each graph lane rather than beside them,
-    because it names the DELIVERY and not the result: a streamed case reports the
-    same observation its eager peer does — ``graph``, or ``graphs`` for a
-    milestone-set read — and running the eager read to produce it would match the
-    case's result while producing none of the page partition the case states
-    (`m-conformance-adapter` *Streamed reads*). Its ``emissions`` are the
-    delivery's own — every page's statements in execution order, read off the
-    Database Calls the Snapshot Stream publishes, like every other lane's.
+    ``when.stream`` and ``when.page`` select WITHIN each graph lane rather than
+    beside them, because they name the DELIVERY and not the result: a streamed or
+    paged case reports the same observation its eager peer does — ``graph``, or
+    ``graphs`` for a milestone-set read — and running the eager read to produce it
+    would match the case's result while producing none of the delivery the case
+    states (`m-conformance-adapter` *Streamed reads*, *Paged reads*). Its
+    ``emissions`` are the delivery's own, read off the Database Calls it
+    published, and a page adds ``page.hasNext`` exactly as production reported it.
     """
     then = case.document.get("then")
-    when = case.document.get("when")
-    streamed = isinstance(when, Mapping) and "stream" in when
+    observations: dict[str, Any]
+    has_next: bool | None
     if isinstance(then, Mapping) and "graphs" in then:
-        run_graphs = engine.run_streamed_graphs_case if streamed else engine.run_graphs_case
-        emissions, graphs, database_calls = run_graphs(case, port, lifecycle)
-        return {
-            "emissions": emissions,
-            "observations": {"graphs": graphs, "databaseCalls": database_calls},
-        }
-    if streamed or (isinstance(then, Mapping) and "graph" in then):
-        run = engine.run_stream_case if streamed else engine.run_graph_case
-        graph_emissions, graph, database_calls, stored_data_issues = run(case, port, lifecycle)
-        observations: dict[str, Any] = {"graph": graph, "databaseCalls": database_calls}
+        emissions, graphs, database_calls, has_next = engine.run_graphs_case(case, port, lifecycle)
+        observations = {"graphs": graphs, "databaseCalls": database_calls}
+    elif isinstance(then, Mapping) and "graph" in then:
+        emissions, graph, database_calls, stored_data_issues, has_next = engine.run_graph_case(
+            case, port, lifecycle
+        )
+        observations = {"graph": graph, "databaseCalls": database_calls}
         if stored_data_issues is not None:
             observations["storedDataIssues"] = stored_data_issues
-        return {"emissions": graph_emissions, "observations": observations}
-    emissions, rows, database_calls = engine.run_read_case(case, port, lifecycle)
-    return {"emissions": emissions, "observations": {"rows": rows, "databaseCalls": database_calls}}
+    else:
+        emissions, rows, database_calls = engine.run_read_case(case, port, lifecycle)
+        return {
+            "emissions": emissions,
+            "observations": {"rows": rows, "databaseCalls": database_calls},
+        }
+    if has_next is not None:
+        observations["page"] = {"hasNext": has_next}
+    return {"emissions": emissions, "observations": observations}
 
 
 def _scenario_observations(run: engine.ScenarioRun) -> dict[str, Any]:
