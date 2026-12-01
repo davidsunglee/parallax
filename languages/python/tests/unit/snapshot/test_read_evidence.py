@@ -860,7 +860,7 @@ def _published_by(reader: Any, query: Any, representation: str, delivery: str) -
     surface = reader if representation == "typed" else reader.wire
     if delivery == "find":
         return list(surface.find(query).results())
-    with surface.stream(query, batch_size=10) as stream:
+    with surface.stream(query, page_size=10) as stream:
         return list(stream)
 
 

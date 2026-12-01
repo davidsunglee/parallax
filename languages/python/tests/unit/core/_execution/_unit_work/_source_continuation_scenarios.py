@@ -179,7 +179,7 @@ def _temporal_script(
 def _read(tx: Any, query: Any, delivery: Delivery) -> list[Any]:
     if delivery == "eager":
         return tx.find(query).results()
-    with tx.stream(query, batch_size=BATCH) as stream:
+    with tx.stream(query, page_size=BATCH) as stream:
         return list(stream)
 
 

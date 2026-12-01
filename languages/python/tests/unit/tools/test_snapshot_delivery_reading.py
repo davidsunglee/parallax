@@ -80,8 +80,8 @@ class _Wire:
     def __init__(self, stream: _Stream) -> None:
         self._stream = stream
 
-    def stream(self, _query: object, *, batch_size: int) -> _Stream:
-        del batch_size
+    def stream(self, _query: object, *, page_size: int) -> _Stream:
+        del page_size
         return self._stream
 
 

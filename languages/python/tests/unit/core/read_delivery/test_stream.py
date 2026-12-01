@@ -202,7 +202,7 @@ def _delivery(
         _node(),
         cast("Any", _Scope(read, *pages)),
         lambda _selected: publication,
-        batch_size=2,
+        page_size=2,
     )
     return delivery, read, publication
 

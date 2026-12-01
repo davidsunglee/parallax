@@ -12,7 +12,15 @@ read. In a writable attempt it flushes pending writes first. Page roots follow t
 [same write eligibility rules as other read results](guide/03-reading.md#where-a-read-runs).
 A locking page takes shared locks on the
 delivered roots and any lookahead root. A bad `size` or `offset` raises `ValueError`
-before anything runs.
+before anything runs. A page reports the ordinary Read lifecycle events, which gain no
+size or offset field, and `has_next` is not a total count or a continuation to resume
+from.
+
+`stream`'s `batch_size` keyword is now `page_size`, on every context and `.wire`, with
+the same default of 1024; `batch_size` is no longer accepted, so rename it at each call.
+A bad `page_size` is now refused before the query is judged, as `page`'s arguments are.
+`StreamStarted.batch_size` and the `batch_size` log field keep their names and report the
+stream's `page_size`; `KeySequence`'s `batch_size` is unrelated and unchanged.
 
 `tx.insert(instance)` now returns a value typed as the entity class you passed, instead
 of `None`, carrying the insertion's licence, so `customer = tx.insert(Customer(...))`

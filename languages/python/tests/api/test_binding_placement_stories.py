@@ -228,9 +228,9 @@ def test_a_streamed_include_across_schemas_joins_every_page(profile_run: Any) ->
     db = _provisioned(profile_run)
     _seed_clients(db)
     query = Client.where(Client.all).order_by(Client.id.asc()).include(Client.orders)
-    with db.stream(query, batch_size=2) as stream:
+    with db.stream(query, page_size=2) as stream:
         typed = {client.id: sorted(order.id for order in client.orders) for client in stream}
-    with db.wire.stream(query, batch_size=2) as wire_stream:
+    with db.wire.stream(query, page_size=2) as wire_stream:
         wire = {
             cast("Mapping[str, Any]", node)["id"]: _members(
                 cast("Mapping[str, Any]", node)["orders"], "id"
@@ -330,7 +330,7 @@ def test_a_document_layout_in_a_namespace_schema_reads_and_writes_its_bound_tabl
             "predicate": {"true": {}},
             "orderBy": [{"attr": f"{_name(Profile)}.id"}],
         },
-        batch_size=1,
+        page_size=1,
     ) as stream:
         assert [node["displayName"] for node in stream] == ["Ada", "Bea"]
 

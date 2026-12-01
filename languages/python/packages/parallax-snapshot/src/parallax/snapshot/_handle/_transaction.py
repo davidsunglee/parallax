@@ -14,7 +14,7 @@ from parallax.snapshot._handle._read import (
     SnapshotPage,
     TypedRepresentation,
 )
-from parallax.snapshot._handle._stream import DEFAULT_BATCH_SIZE, SnapshotStream
+from parallax.snapshot._handle._stream import DEFAULT_PAGE_SIZE, SnapshotStream
 from parallax.snapshot._handle._typed_writes import (
     TypedInstanceTargetWriteAdapter,
     TypedKeyedInsertSource,
@@ -462,7 +462,7 @@ class TxnContext:
         self,
         query: ObjectQuery[Any, S],
         *,
-        batch_size: int = DEFAULT_BATCH_SIZE,
+        page_size: int = DEFAULT_PAGE_SIZE,
         sharing_scope: SharingScope = "root",
     ) -> SnapshotStream[S]:
         """Deliver ``query``'s roots one at a time inside this transaction, as
@@ -482,7 +482,7 @@ class TxnContext:
         return SnapshotStream(
             self._attempt,
             query,
-            batch_size,
+            page_size,
             representation=TypedRepresentation.at(sharing_scope),
         )
 
@@ -595,7 +595,7 @@ class ReadOnlyTxnContext:
         self,
         query: ObjectQuery[Any, S],
         *,
-        batch_size: int = DEFAULT_BATCH_SIZE,
+        page_size: int = DEFAULT_PAGE_SIZE,
         sharing_scope: SharingScope = "root",
     ) -> SnapshotStream[S]:
         """Deliver ``query``'s roots one at a time inside this transaction.
@@ -607,7 +607,7 @@ class ReadOnlyTxnContext:
         return SnapshotStream(
             self._attempt,
             query,
-            batch_size,
+            page_size,
             representation=TypedRepresentation.at(sharing_scope),
         )
 

@@ -280,7 +280,7 @@ def _database_entry_points(db: ScopedDatabase) -> dict[str, _Work]:
     canonical node is one of the call's own arguments the refusal precedes.
 
     A stream takes the sentinel and its default page size for the same reason:
-    the refusal precedes the ``batch_size`` validation exactly as it precedes
+    the refusal precedes the ``page_size`` validation exactly as it precedes
     the query's own judgement, so naming a size here would only pin a second
     verb's argument.
     """

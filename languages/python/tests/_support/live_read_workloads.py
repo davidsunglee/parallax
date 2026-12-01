@@ -146,7 +146,7 @@ def read(database: ScopedDatabase, workload: str, lane: Lane, form: Form) -> int
     if form == "eager":
         return len(api.find(query).results())
     count = 0
-    with api.stream(query, batch_size=PAGE_SIZE) as stream:
+    with api.stream(query, page_size=PAGE_SIZE) as stream:
         for _row in stream:
             count += 1
     return count
@@ -248,7 +248,7 @@ def verify(
             if form == "eager":
                 rows = api.find(query).results()
             else:
-                with api.stream(query, batch_size=PAGE_SIZE) as stream:
+                with api.stream(query, page_size=PAGE_SIZE) as stream:
                     rows = tuple(stream)
             actual = tuple(
                 sorted(

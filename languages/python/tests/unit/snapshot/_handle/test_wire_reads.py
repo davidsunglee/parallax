@@ -1370,7 +1370,7 @@ def _published_roots(
     db = own_root(Database.connect(port, model, binding=TEST_BINDING)).using_database_login()
     if delivery == "eager":
         return [_entity(root) for root in db.wire.find(query).results()]
-    with db.wire.stream(query, batch_size=10) as stream:
+    with db.wire.stream(query, page_size=10) as stream:
         return [_entity(root) for root in stream]
 
 
@@ -1520,7 +1520,7 @@ def test_a_deep_narrowed_wire_node_keeps_its_roots_pin_on_its_own_edge(delivery:
     if delivery == "eager":
         root = _entity(db.wire.find(deep.temporal_query()).result())
     else:
-        with db.wire.stream(deep.temporal_query(), batch_size=10) as stream:
+        with db.wire.stream(deep.temporal_query(), page_size=10) as stream:
             (streamed,) = stream
         root = _entity(streamed)
 

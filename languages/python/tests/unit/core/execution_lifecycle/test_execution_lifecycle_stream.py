@@ -181,7 +181,7 @@ def test_a_page_filled_exactly_is_the_last_batch_and_the_stream_still_exhausts()
     # exactly costs no further statement and therefore no further Stream Batch.
     recorder = RecordingLifecycleProvider()
     port = ScriptedAdapter(Read(rows=[_order_row(1), _order_row(2)]))
-    with _orders(port, recorder).stream(_active_orders(), batch_size=2) as stream:
+    with _orders(port, recorder).stream(_active_orders(), page_size=2) as stream:
         assert [root.id for root in stream] == [1, 2]
 
     (root,) = recorder.roots
@@ -199,7 +199,7 @@ def test_a_delivery_that_reaches_no_root_is_still_a_batch_of_its_own() -> None:
     # batch like any other and completes like any other.
     recorder = RecordingLifecycleProvider()
     port = ScriptedAdapter(Read(rows=[]))
-    with _orders(port, recorder).stream(_active_orders(), batch_size=2) as stream:
+    with _orders(port, recorder).stream(_active_orders(), page_size=2) as stream:
         assert list(stream) == []
 
     (root,) = recorder.roots
@@ -240,7 +240,7 @@ def test_the_event_count_grows_with_pages_and_not_with_roots() -> None:
         recorder = RecordingLifecycleProvider()
         rows = [_order_row(identifier) for identifier in range(1, count + 1)]
         port = ScriptedAdapter(*paged_reads(rows, size=size))
-        with _orders(port, recorder).stream(_active_orders(), batch_size=size) as stream:
+        with _orders(port, recorder).stream(_active_orders(), page_size=size) as stream:
             assert len(list(stream)) == count
         (root,) = recorder.roots
         return len(root.events)
@@ -254,7 +254,7 @@ def test_the_event_count_grows_with_pages_and_not_with_roots() -> None:
 def test_breaking_out_of_the_loop_finishes_closed_early() -> None:
     recorder = RecordingLifecycleProvider()
     port = ScriptedAdapter(Read(rows=[_order_row(1), _order_row(2)]))
-    with _orders(port, recorder).stream(_active_orders(), batch_size=2) as stream:
+    with _orders(port, recorder).stream(_active_orders(), page_size=2) as stream:
         for root in stream:
             if root.id == 1:
                 break
@@ -277,7 +277,7 @@ def test_a_caller_exception_inside_the_scope_is_closed_early_and_still_propagate
     stop = RuntimeError("the caller's own")
     with (
         pytest.raises(RuntimeError) as raised,
-        _orders(port, recorder).stream(_active_orders(), batch_size=2) as stream,
+        _orders(port, recorder).stream(_active_orders(), page_size=2) as stream,
     ):
         for _ in stream:
             raise stop
@@ -295,7 +295,7 @@ def test_exhaustion_finishes_the_stream_where_it_was_discovered() -> None:
     # report nothing at all yet.
     recorder = RecordingLifecycleProvider()
     port = ScriptedAdapter(Read(rows=[_order_row(1)]))
-    with _orders(port, recorder).stream(_active_orders(), batch_size=2) as stream:
+    with _orders(port, recorder).stream(_active_orders(), page_size=2) as stream:
         assert len(list(stream)) == 1
         (root,) = recorder.roots
         (finished,) = _of(root, StreamFinished)
@@ -306,7 +306,7 @@ def test_exhaustion_finishes_the_stream_where_it_was_discovered() -> None:
 def test_every_event_of_a_standalone_stream_names_its_root() -> None:
     recorder = RecordingLifecycleProvider()
     port = ScriptedAdapter(Read(rows=[_order_row(1)]))
-    with _orders(port, recorder).stream(_active_orders(), batch_size=2) as stream:
+    with _orders(port, recorder).stream(_active_orders(), page_size=2) as stream:
         assert len(list(stream)) == 1
 
     (root,) = recorder.roots
@@ -322,7 +322,7 @@ def test_once_exhausted_a_later_caller_error_cannot_rewrite_the_outcome() -> Non
     port = ScriptedAdapter(Read(rows=[_order_row(1)]))
     with (
         pytest.raises(RuntimeError),
-        _orders(port, recorder).stream(_active_orders(), batch_size=2) as stream,
+        _orders(port, recorder).stream(_active_orders(), page_size=2) as stream,
     ):
         assert len(list(stream)) == 1
         raise RuntimeError("after the delivery ran out")
@@ -344,7 +344,7 @@ def test_a_page_read_failure_fails_its_batch_first_and_causes_the_stream_failure
     )
     with (
         pytest.raises(DatabaseError),
-        _orders(port, recorder).stream(_active_orders(), batch_size=2) as stream,
+        _orders(port, recorder).stream(_active_orders(), page_size=2) as stream,
     ):
         assert [root.id for root in stream] == [1, 2]
 
@@ -374,7 +374,7 @@ def test_a_transactional_stream_is_a_child_of_the_attempt() -> None:
     )
 
     def fn(tx: TxnContext) -> list[int]:
-        with tx.stream(mm.Account.where(mm.Account.id >= 1), batch_size=2) as stream:
+        with tx.stream(mm.Account.where(mm.Account.id >= 1), page_size=2) as stream:
             return [account.id for account in stream]
 
     assert _accounts(port, recorder).transact(fn) == [1, 2, 3]
@@ -435,7 +435,7 @@ def test_a_pages_dependency_flush_is_that_pages_ordered_sibling() -> None:
     )
 
     def fn(tx: TxnContext) -> None:
-        with tx.stream(mm.Account.where(mm.Account.id >= 1), batch_size=1) as stream:
+        with tx.stream(mm.Account.where(mm.Account.id >= 1), page_size=1) as stream:
             for account in stream:
                 if account.id == 1:
                     tx.amend(account.edit(balance=Decimal("125.00")))
@@ -488,7 +488,7 @@ def test_a_participating_stream_that_the_callback_left_early_is_closed_early() -
     port = ScriptedAdapter(Transact(Read(rows=[_account_row(1), _account_row(2)])))
 
     def fn(tx: TxnContext) -> int:
-        with tx.stream(mm.Account.where(mm.Account.id >= 1), batch_size=2) as stream:
+        with tx.stream(mm.Account.where(mm.Account.id >= 1), page_size=2) as stream:
             for account in stream:
                 return account.id
         return 0  # pragma: no cover - the first root always arrives
@@ -506,7 +506,7 @@ def test_a_declined_stream_root_costs_its_opening_and_delivers_unchanged() -> No
     # does — every page, every root.
     provider = _Declining()
     port = ScriptedAdapter(*paged_reads([_order_row(index) for index in (1, 2, 3)], size=2))
-    with _connected(port, ORDERS_MODEL, provider).stream(_active_orders(), batch_size=2) as stream:
+    with _connected(port, ORDERS_MODEL, provider).stream(_active_orders(), page_size=2) as stream:
         assert [root.id for root in stream] == [1, 2, 3]
     assert [execution.kind for execution in provider.opened] == ["stream"]
     assert [type(op) for op in port.calls] == [ReadCall, ReadCall]
@@ -520,7 +520,7 @@ def test_a_handler_quarantined_mid_delivery_stops_its_events_and_not_the_deliver
     handler = _FailingHandler(fail_at=2)
     provider = _QuarantiningProvider(handler)
     port = ScriptedAdapter(*paged_reads([_order_row(index) for index in (1, 2, 3)], size=2))
-    with _connected(port, ORDERS_MODEL, provider).stream(_active_orders(), batch_size=2) as stream:
+    with _connected(port, ORDERS_MODEL, provider).stream(_active_orders(), page_size=2) as stream:
         assert [root.id for root in stream] == [1, 2, 3]
 
     assert [type(event).__name__ for event in handler.seen] == [
@@ -542,7 +542,7 @@ def test_a_participating_stream_under_a_quarantined_root_opens_no_scope_of_its_o
     port = ScriptedAdapter(Transact(Read(rows=[_account_row(1)])))
 
     def fn(tx: TxnContext) -> list[int]:
-        with tx.stream(mm.Account.where(mm.Account.id >= 1), batch_size=1) as stream:
+        with tx.stream(mm.Account.where(mm.Account.id >= 1), page_size=1) as stream:
             return [account.id for account in stream]
 
     assert _connected(port, ACCOUNT, provider).transact(fn) == [1]
@@ -561,7 +561,7 @@ def test_a_standalone_streams_started_event_carries_the_edition_it_adopted_at_en
         connect(port, serving, clock=FixedClock(_FIXED), lifecycle_provider=recorder)
     ).using_database_login()
 
-    with db.stream(_active_orders(), batch_size=2) as stream:
+    with db.stream(_active_orders(), page_size=2) as stream:
         assert stream.edition == "orders-a"
         assert [root.id for root in stream] == [1, 2, 3]
 

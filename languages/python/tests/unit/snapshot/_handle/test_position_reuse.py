@@ -285,10 +285,10 @@ def test_a_single_page_stream_resolves_only_what_its_plan_has_not(
     spies.clear()
 
     if representation == "typed":
-        with db.stream(read.typed(), batch_size=10) as stream:
+        with db.stream(read.typed(), page_size=10) as stream:
             rows = [_typed_row(root) for root in stream]
     else:
-        with db.wire.stream(read.wire, batch_size=10) as stream:
+        with db.wire.stream(read.wire, page_size=10) as stream:
             rows = [_wire_row(node, read) for node in stream]
 
     assert spies.counts() == read.counts
@@ -322,10 +322,10 @@ def test_a_continuing_stream_resolves_once_per_compiled_page(
     monkeypatch.setattr(sql_compile, "_union_null_tail", recording_union)
 
     if representation == "typed":
-        with db.stream(read.typed(), batch_size=1) as stream:
+        with db.stream(read.typed(), page_size=1) as stream:
             rows = [_typed_row(root) for root in stream]
     else:
-        with db.wire.stream(read.wire, batch_size=1) as stream:
+        with db.wire.stream(read.wire, page_size=1) as stream:
             rows = [_wire_row(node, read) for node in stream]
 
     assert served.misses() == 2

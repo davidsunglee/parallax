@@ -624,6 +624,16 @@ RECIPES: Final[list[Recipe]] = [
         snippet=_sources(guide_recipes.a_screen_of_orders),
     ),
     Recipe(
+        recipe_id="serve-a-page-as-json",
+        title="Serve one page of a result as JSON",
+        snippet=_sources(guide_recipes.a_page_of_orders_as_json),
+    ),
+    Recipe(
+        recipe_id="page-and-amend-in-a-transaction",
+        title="Read one page in a transaction and amend what it returned",
+        snippet=_sources(guide_recipes.discount_a_screen_of_orders),
+    ),
+    Recipe(
         recipe_id="quantify-over-a-relationship",
         title="Filter on a to-many relationship with one quantifier or two",
         snippet=_sources(

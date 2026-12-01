@@ -30,9 +30,9 @@ def _write(profile_run: Any, sql: str) -> None:
         control.close()
 
 
-@pytest.mark.parametrize("batch_size", [1, 2, 8])
+@pytest.mark.parametrize("page_size", [1, 2, 8])
 def test_a_leading_null_under_a_dropped_constraint_is_never_lost_at_a_page_boundary(
-    profile_run: Any, batch_size: int
+    profile_run: Any, page_size: int
 ) -> None:
     _seeded(profile_run)
     _write(profile_run, "alter table px.orders alter column active drop not null")
@@ -41,7 +41,7 @@ def test_a_leading_null_under_a_dropped_constraint_is_never_lost_at_a_page_bound
 
     with connect(profile_run.port, ORDERS_MODEL, binding=TEST_BINDING) as root:
         db = root.using_database_login()
-        with db.stream(query, batch_size=batch_size) as stream:
+        with db.stream(query, page_size=page_size) as stream:
             roots = list(stream.checked())
 
     assert all(isinstance(root, Order) for root in roots)
@@ -59,7 +59,7 @@ def test_moving_an_authored_sort_key_can_skip_or_duplicate_a_root(
 
     with connect(profile_run.port, ORDERS_MODEL, binding=TEST_BINDING) as root:
         db = root.using_database_login()
-        with db.stream(query, batch_size=1) as stream:
+        with db.stream(query, page_size=1) as stream:
             roots = iter(stream)
             delivered = [next(roots).id]
             if movement == "ahead-to-behind":
@@ -88,7 +88,7 @@ def test_a_postgres_locking_stream_continues_and_retains_write_authority(
         db = root.using_database_login()
 
         def deliver_and_update(tx: Any) -> list[int]:
-            with tx.stream(query, batch_size=2) as stream:
+            with tx.stream(query, page_size=2) as stream:
                 roots = list(stream.checked())
             typed = cast("list[Order]", roots)
             tx.amend(typed[0].edit(name="Locked Ada"))

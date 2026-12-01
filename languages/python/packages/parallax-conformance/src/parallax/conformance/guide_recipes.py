@@ -66,6 +66,7 @@ __all__ = [
     "Delivery",
     "PostalDelivery",
     "StorePickup",
+    "a_page_of_orders_as_json",
     "a_scope_for_reports",
     "a_scope_for_slow_conflicts",
     "a_screen_of_orders",
@@ -112,6 +113,7 @@ __all__ = [
     "delete_the_shipments_of",
     "deliveries_for",
     "discontinue_a_tea",
+    "discount_a_screen_of_orders",
     "draft_a_ticket",
     "every_stored_price",
     "export_customers",
@@ -408,7 +410,7 @@ def add_a_surcharge_to_every_order(db: ScopedDatabase, surcharge: Decimal, page:
 
     def apply(tx: TxnContext) -> int:
         amended = 0
-        with tx.stream(Order.where(Order.all), batch_size=page) as orders:
+        with tx.stream(Order.where(Order.all), page_size=page) as orders:
             for order in orders:
                 tx.amend(order.edit(total=order.total + surcharge))
                 amended += 1
@@ -848,10 +850,31 @@ def a_screen_of_orders(
     return page.results(), page.has_next
 
 
+def a_page_of_orders_as_json(db: ScopedDatabase, offset: int, size: int) -> str:
+    """One page of a JSON list endpoint: the request carries the position, not a cursor."""
+    page = db.wire.page(Order.where(Order.all), size=size, offset=offset)
+    return json.dumps({"data": page.results(), "hasNext": page.has_next})
+
+
+def discount_a_screen_of_orders(
+    db: ScopedDatabase, screen: int, per_screen: int, discount: Decimal
+) -> bool:
+    """Take ``discount`` off every order on one screen; answer whether a later one has any."""
+
+    def apply(tx: TxnContext) -> bool:
+        offset = (screen - 1) * per_screen
+        page = tx.page(Order.where(Order.all), size=per_screen, offset=offset)
+        for order in page.results():
+            tx.amend(order.edit(total=order.total - discount))
+        return page.has_next
+
+    return db.transact(apply)
+
+
 def total_of_every_order(db: ScopedDatabase, page: int) -> Decimal:
     """Add up every order while holding only one page of them at a time."""
     total = Decimal("0.00")
-    with db.stream(Order.where(Order.all), batch_size=page) as orders:
+    with db.stream(Order.where(Order.all), page_size=page) as orders:
         for order in orders:
             total += order.total
     return total
@@ -861,7 +884,7 @@ def what_each_orders_customer_spent(db: ScopedDatabase, page: int) -> dict[int, 
     """Total each order's customer, building each page's repeated rows once."""
     query = Order.where(Order.all).include(Order.customer.orders)
     spent: dict[int, Decimal] = {}
-    with db.stream(query, batch_size=page, sharing_scope="page") as orders:
+    with db.stream(query, page_size=page, sharing_scope="page") as orders:
         for order in orders:
             if order.customer is not None:
                 totals = (placed.total for placed in order.customer.orders)
@@ -873,7 +896,7 @@ def export_customers(db: ScopedDatabase, out: TextIO, page: int) -> int:
     """Write each customer, with its orders, as one line of JSON; answer how many."""
     written = 0
     query = Customer.where(Customer.all).include(Customer.orders)
-    with db.wire.stream(query, batch_size=page) as customers:
+    with db.wire.stream(query, page_size=page) as customers:
         for customer in customers:
             out.write(json.dumps(customer) + "\n")
             written += 1

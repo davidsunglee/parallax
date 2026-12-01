@@ -394,12 +394,12 @@ def _ordered(terms: int) -> ObjectQuery[Order, Order]:
 type _Opener = Callable[[ScopedDatabase, int], SnapshotStream[Any]]
 
 
-def _typed_stream(database: ScopedDatabase, batch_size: int) -> SnapshotStream[Any]:
-    return database.stream(_query(), batch_size=batch_size)
+def _typed_stream(database: ScopedDatabase, page_size: int) -> SnapshotStream[Any]:
+    return database.stream(_query(), page_size=page_size)
 
 
-def _wire_stream(database: ScopedDatabase, batch_size: int) -> SnapshotStream[Any]:
-    return database.wire.stream(_query(), batch_size=batch_size)
+def _wire_stream(database: ScopedDatabase, page_size: int) -> SnapshotStream[Any]:
+    return database.wire.stream(_query(), page_size=page_size)
 
 
 class _Namespace(NamedTuple):
@@ -442,7 +442,7 @@ def _draining(namespace: _Namespace, total: int, *, retaining: bool) -> Seam:
     return seam
 
 
-def _paused(namespace: _Namespace, total: int, *, batch_size: int, fanout: int, at: int) -> Seam:
+def _paused(namespace: _Namespace, total: int, *, page_size: int, fanout: int, at: int) -> Seam:
     """A delivery of ``total`` roots sampled while it is still running, holding
     the root at position ``at`` exactly as a caller's loop body holds it.
 
@@ -458,7 +458,7 @@ def _paused(namespace: _Namespace, total: int, *, batch_size: int, fanout: int, 
             _GeneratingPort(total, fanout), ORDERS_MODEL, binding=TEST_BINDING
         ) as root:
             database = root.using_database_login()
-            with namespace.opener(database, batch_size) as stream:
+            with namespace.opener(database, page_size) as stream:
                 for position, _root in enumerate(stream):
                     if position == at:
                         sample()
@@ -467,7 +467,7 @@ def _paused(namespace: _Namespace, total: int, *, batch_size: int, fanout: int, 
     return seam
 
 
-def _projecting_paused(total: int, *, batch_size: int, fanout: int, at: int) -> Seam:
+def _projecting_paused(total: int, *, page_size: int, fanout: int, at: int) -> Seam:
     """A Typed delivery projecting each current root and retaining no output."""
 
     def seam(sample: Callable[[], None]) -> None:
@@ -475,7 +475,7 @@ def _projecting_paused(total: int, *, batch_size: int, fanout: int, at: int) -> 
             _GeneratingPort(total, fanout), ORDERS_MODEL, binding=TEST_BINDING
         ) as root:
             database = root.using_database_login()
-            with database.stream(_query(), batch_size=batch_size) as stream:
+            with database.stream(_query(), page_size=page_size) as stream:
                 for position, published in enumerate(stream):
                     stream.wire(published)
                     if position == at:
@@ -485,7 +485,7 @@ def _projecting_paused(total: int, *, batch_size: int, fanout: int, at: int) -> 
     return seam
 
 
-def _paused_over(terms: int, total: int, *, batch_size: int, fanout: int, at: int) -> Seam:
+def _paused_over(terms: int, total: int, *, page_size: int, fanout: int, at: int) -> Seam:
     """:func:`_paused`'s Typed reading under a Continuation Order of ``terms``
     authored keys, so the term count varies while everything else holds."""
 
@@ -494,7 +494,7 @@ def _paused_over(terms: int, total: int, *, batch_size: int, fanout: int, at: in
             _GeneratingPort(total, fanout), ORDERS_MODEL, binding=TEST_BINDING
         ) as root:
             database = root.using_database_login()
-            with database.stream(_ordered(terms), batch_size=batch_size) as stream:
+            with database.stream(_ordered(terms), page_size=page_size) as stream:
                 for position, _root in enumerate(stream):
                     if position == at:
                         sample()
@@ -503,7 +503,7 @@ def _paused_over(terms: int, total: int, *, batch_size: int, fanout: int, at: in
     return seam
 
 
-def _advancing(namespace: _Namespace, total: int, *, batch_size: int, fanout: int, at: int) -> Span:
+def _advancing(namespace: _Namespace, total: int, *, page_size: int, fanout: int, at: int) -> Span:
     """A delivery run to position ``at``, with the publication of the NEXT root
     alone inside the measured region.
 
@@ -520,7 +520,7 @@ def _advancing(namespace: _Namespace, total: int, *, batch_size: int, fanout: in
             _GeneratingPort(total, fanout), ORDERS_MODEL, binding=TEST_BINDING
         ) as root:
             database = root.using_database_login()
-            with namespace.opener(database, batch_size) as stream:
+            with namespace.opener(database, page_size) as stream:
                 roots = iter(stream)
                 for _ in range(at):
                     next(roots)
@@ -532,7 +532,7 @@ def _advancing(namespace: _Namespace, total: int, *, batch_size: int, fanout: in
     return span
 
 
-def _writing(total: int, *, batch_size: int, at: int, writes: bool) -> Seam:
+def _writing(total: int, *, page_size: int, at: int, writes: bool) -> Seam:
     """A participating delivery of ``total`` roots whose loop writes every root,
     sampled at position ``at`` with that page's writes still buffered.
 
@@ -545,7 +545,7 @@ def _writing(total: int, *, batch_size: int, at: int, writes: bool) -> Seam:
             database = root.using_database_login()
 
             def body(tx: TxnContext) -> None:
-                with tx.stream(Account.where(Account.id >= 1), batch_size=batch_size) as stream:
+                with tx.stream(Account.where(Account.id >= 1), page_size=page_size) as stream:
                     for position, account in enumerate(stream):
                         if writes:
                             tx.amend(account.edit(balance=Decimal("125.00")))
@@ -643,12 +643,12 @@ def _pages_do_not_accumulate_with_the_result(namespace: _Namespace) -> None:
     # generator, whose frame is dropped the moment it returns.
     tracemalloc.start()
     try:
-        paused = _paused(namespace, _LARGE, batch_size=_BATCH, fanout=_FANOUT, at=_AT)
+        paused = _paused(namespace, _LARGE, page_size=_BATCH, fanout=_FANOUT, at=_AT)
         bigger = retained(
-            _paused(namespace, _LARGE * _TENFOLD, batch_size=_BATCH, fanout=_FANOUT, at=_AT)
+            _paused(namespace, _LARGE * _TENFOLD, page_size=_BATCH, fanout=_FANOUT, at=_AT)
         ) - retained(paused)
         later = retained(
-            _paused(namespace, _LARGE, batch_size=_BATCH, fanout=_FANOUT, at=_FURTHER)
+            _paused(namespace, _LARGE, page_size=_BATCH, fanout=_FANOUT, at=_FURTHER)
         ) - retained(paused)
         drained = retained(_draining(namespace, _LARGE, retaining=False)) - retained(
             _draining(namespace, _SMALL, retaining=False)
@@ -687,12 +687,12 @@ def test_a_delivery_holds_one_page_and_one_published_root() -> None:
     # seen to move with the fanout alone and the page kinds with nothing at all.
     for namespace in _NAMESPACES:
         published = _published_kinds(namespace)
-        for batch_size in _PAGE_SIZES:
+        for page_size in _PAGE_SIZES:
             for fanout in _FANOUTS:
                 _, counts = _census(
-                    _paused(namespace, _LARGE, batch_size=batch_size, fanout=fanout, at=_AT)
+                    _paused(namespace, _LARGE, page_size=page_size, fanout=fanout, at=_AT)
                 )
-                where = (namespace.name, batch_size, fanout, counts)
+                where = (namespace.name, page_size, fanout, counts)
                 assert counts.get(Page.__qualname__) == 1, where
                 assert counts.get(PageRows.__qualname__) == 1, where
                 assert counts.get(GraphView.__qualname__) == 1, where
@@ -716,22 +716,20 @@ def test_neither_the_result_size_nor_the_position_reached_moves_what_is_held() -
     # byte differences against the price of a whole root. Here each variant is exact,
     # and growth in the number of pages is growth in `N`.
     for namespace in _NAMESPACES:
-        near = _census(_paused(namespace, _LARGE, batch_size=_BATCH, fanout=_FANOUT, at=_AT))
+        near = _census(_paused(namespace, _LARGE, page_size=_BATCH, fanout=_FANOUT, at=_AT))
         larger = _census(
-            _paused(namespace, _LARGE * _TENFOLD, batch_size=_BATCH, fanout=_FANOUT, at=_AT)
+            _paused(namespace, _LARGE * _TENFOLD, page_size=_BATCH, fanout=_FANOUT, at=_AT)
         )
-        further = _census(
-            _paused(namespace, _LARGE, batch_size=_BATCH, fanout=_FANOUT, at=_FURTHER)
-        )
+        further = _census(_paused(namespace, _LARGE, page_size=_BATCH, fanout=_FANOUT, at=_FURTHER))
         assert near == larger, (namespace.name, near, larger)
         assert near == further, (namespace.name, near, further)
 
-    projected = _census(_projecting_paused(_LARGE, batch_size=_BATCH, fanout=_FANOUT, at=_AT))
+    projected = _census(_projecting_paused(_LARGE, page_size=_BATCH, fanout=_FANOUT, at=_AT))
     projected_larger = _census(
-        _projecting_paused(_LARGE * _TENFOLD, batch_size=_BATCH, fanout=_FANOUT, at=_AT)
+        _projecting_paused(_LARGE * _TENFOLD, page_size=_BATCH, fanout=_FANOUT, at=_AT)
     )
     projected_further = _census(
-        _projecting_paused(_LARGE, batch_size=_BATCH, fanout=_FANOUT, at=_FURTHER)
+        _projecting_paused(_LARGE, page_size=_BATCH, fanout=_FANOUT, at=_FURTHER)
     )
     assert projected == projected_larger, (projected, projected_larger)
     assert projected == projected_further, (projected, projected_further)
@@ -752,26 +750,26 @@ def test_a_wide_continuation_order_costs_the_plan_once_and_retains_fixed_boundar
     # is the same at every width, so nothing a page costs per root grows with the
     # width. Ten times the roots moves neither.
     counts = {
-        (batch_size, terms): _census(
-            _paused_over(terms, _LARGE, batch_size=batch_size, fanout=_FANOUT, at=_AT)
+        (page_size, terms): _census(
+            _paused_over(terms, _LARGE, page_size=page_size, fanout=_FANOUT, at=_AT)
         )
-        for batch_size in _TERM_PAGES
+        for page_size in _TERM_PAGES
         for terms in _TERM_COUNTS
     }
     narrow, wide = _TERM_PAGES
-    for batch_size in _TERM_PAGES:
+    for page_size in _TERM_PAGES:
         for terms in _TERM_COUNTS:
             # The position entering the current Page, the boundary leaving it,
             # and the marker retained by the delivery's one compiled seek
             # template. All three are fixed whatever the Page size or order width.
-            assert counts[batch_size, terms][1]["ContinuationCoordinate"] == 3, (
-                batch_size,
+            assert counts[page_size, terms][1]["ContinuationCoordinate"] == 3, (
+                page_size,
                 terms,
                 counts,
             )
     widths = [
-        counts[batch_size, terms][0].parallax - counts[batch_size, _TERM_COUNTS[0]][0].parallax
-        for batch_size in _TERM_PAGES
+        counts[page_size, terms][0].parallax - counts[page_size, _TERM_COUNTS[0]][0].parallax
+        for page_size in _TERM_PAGES
         for terms in _TERM_COUNTS[1:]
     ]
     assert widths[: len(_TERM_COUNTS) - 1] == widths[len(_TERM_COUNTS) - 1 :], (widths, counts)
@@ -783,7 +781,7 @@ def test_a_wide_continuation_order_costs_the_plan_once_and_retains_fixed_boundar
     assert len(set(pages.values())) == 1, (pages, counts)
     widest = _TERM_COUNTS[-1]
     larger = _census(
-        _paused_over(widest, _LARGE * _TENFOLD, batch_size=wide, fanout=_FANOUT, at=_AT)
+        _paused_over(widest, _LARGE * _TENFOLD, page_size=wide, fanout=_FANOUT, at=_AT)
     )
     assert larger == counts[wide, widest], (larger, counts[wide, widest])
 
@@ -825,20 +823,20 @@ def _publishing_one_root_peaks_at_that_roots_reachable_nodes_not_at_the_pages(
     # passes; `_PEAK_FANOUTS` records where that resolution sits.
     tracemalloc.start()
     try:
-        near = high_water(_advancing(namespace, _LARGE, batch_size=_BATCH, fanout=_FANOUT, at=_AT))
+        near = high_water(_advancing(namespace, _LARGE, page_size=_BATCH, fanout=_FANOUT, at=_AT))
         larger = high_water(
-            _advancing(namespace, _LARGE * _TENFOLD, batch_size=_BATCH, fanout=_FANOUT, at=_AT)
+            _advancing(namespace, _LARGE * _TENFOLD, page_size=_BATCH, fanout=_FANOUT, at=_AT)
         )
         further = high_water(
-            _advancing(namespace, _LARGE, batch_size=_BATCH, fanout=_FANOUT, at=_FURTHER)
+            _advancing(namespace, _LARGE, page_size=_BATCH, fanout=_FANOUT, at=_FURTHER)
         )
         assert abs(near - larger) <= 256, (namespace.name, near, larger)
         assert abs(near - further) <= 256, (namespace.name, near, further)
         by_page = [
             high_water(
-                _advancing(namespace, _PEAK_ROOTS, batch_size=batch_size, fanout=_FANOUT, at=_EARLY)
+                _advancing(namespace, _PEAK_ROOTS, page_size=page_size, fanout=_FANOUT, at=_EARLY)
             )
-            for batch_size in _PEAK_PAGES
+            for page_size in _PEAK_PAGES
         ]
         assert max(by_page) - min(by_page) <= 16 * 1024, (
             namespace.name,
@@ -847,7 +845,7 @@ def _publishing_one_root_peaks_at_that_roots_reachable_nodes_not_at_the_pages(
         )
         by_fanout = [
             high_water(
-                _advancing(namespace, _PEAK_ROOTS, batch_size=_BATCH, fanout=fanout, at=_EARLY)
+                _advancing(namespace, _PEAK_ROOTS, page_size=_BATCH, fanout=fanout, at=_EARLY)
             )
             for fanout in _PEAK_FANOUTS
         ]
@@ -918,15 +916,15 @@ def test_a_writing_loops_buffer_grows_with_the_page_and_not_with_the_result() ->
     tracemalloc.start()
     try:
         buffered: dict[int, int] = {}
-        for batch_size in _PAGE_SIZES:
-            at = 2 * batch_size - 1
+        for page_size in _PAGE_SIZES:
+            at = 2 * page_size - 1
             bounded_total = max(_LARGE, at + 1)
-            small = _writing(bounded_total, batch_size=batch_size, at=at, writes=True)
-            large = _writing(bounded_total * _TENFOLD, batch_size=batch_size, at=at, writes=True)
-            unwritten = _writing(bounded_total, batch_size=batch_size, at=at, writes=False)
+            small = _writing(bounded_total, page_size=page_size, at=at, writes=True)
+            large = _writing(bounded_total * _TENFOLD, page_size=page_size, at=at, writes=True)
+            unwritten = _writing(bounded_total, page_size=page_size, at=at, writes=False)
             held = retained(small)
-            assert abs(held - retained(large)) <= 1024, batch_size
-            buffered[batch_size] = held - retained(unwritten)
+            assert abs(held - retained(large)) <= 1024, page_size
+            buffered[page_size] = held - retained(unwritten)
         # Affine in the page size, which is the bound stated rather than merely
         # ordered: fixed transaction bookkeeping cancels between adjacent variants,
         # leaving the same marginal cost for each additional buffered write. A

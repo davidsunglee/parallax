@@ -196,11 +196,11 @@ def _reads(
     wire = _wire_query(entity, valid, tx)
     typed_rows = [
         list(db.find(typed).results()),
-        _streamed(db.stream(typed, batch_size=1)),
+        _streamed(db.stream(typed, page_size=1)),
     ]
     wire_rows = [
         list(db.wire.find(wire).results()),
-        _streamed(db.wire.stream(wire, batch_size=1)),
+        _streamed(db.wire.stream(wire, page_size=1)),
     ]
     return {
         "typed": [_typed_bounds(row) for rows in typed_rows for row in rows],

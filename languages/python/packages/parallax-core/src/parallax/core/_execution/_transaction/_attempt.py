@@ -106,7 +106,7 @@ from parallax.core.internal.read_delivery._paging import (
 )
 from parallax.core.internal.read_delivery._publication import Publication
 from parallax.core.internal.read_delivery._read_plan import ReadPlan, ReadPlanner
-from parallax.core.internal.read_delivery._stream import StreamDelivery, check_batch_size
+from parallax.core.internal.read_delivery._stream import StreamDelivery, check_page_size
 
 __all__ = [
     "PredicateWriteAdapter",
@@ -316,24 +316,22 @@ class _TxnAttemptBase:
     def stream[Q, P: Publication[ReadEvidence, Any, Any]](
         self,
         query: Q,
-        batch_size: int,
+        page_size: int,
         /,
         *,
         representation: ReadRepresentation[Q, P],
     ) -> StreamDelivery[Self, ReadQuery, P]:
         """One participating streamed delivery, constructed and not yet entered.
 
-        Re-entry is refused, then the query is captured and the page size judged;
+        Re-entry is refused, then the page size judged and the query captured;
         nothing model-dependent happens before the delivery is entered. Each
         page is admitted on its own, so a stream that outlived its attempt
         reads nothing more.
         """
         refuse_reentry(self._lifecycle)
+        check_page_size(page_size)
         read_query = representation.convert_query(query)
-        check_batch_size(batch_size)
-        return StreamDelivery(
-            read_query, self, representation.publication_for, batch_size=batch_size
-        )
+        return StreamDelivery(read_query, self, representation.publication_for, page_size=page_size)
 
     def begin(self) -> Self:
         """The read a participating delivery is begun as: this attempt itself."""

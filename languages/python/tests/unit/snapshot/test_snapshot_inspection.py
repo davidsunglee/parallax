@@ -466,7 +466,7 @@ def _found_root(database: Any, query: Any) -> Any:
 
 
 def _streamed_root(database: Any, query: Any) -> Any:
-    with database.stream(query, batch_size=10) as stream:
+    with database.stream(query, page_size=10) as stream:
         (root,) = list(stream)
     return root
 

@@ -161,10 +161,10 @@ def _read(
     typed_fields: tuple[str, ...],
     wire_fields: tuple[str, ...],
 ) -> dict[str, list[list[tuple[object, ...]]]]:
-    typed_reads = [list(db.find(typed).results()), _streamed(db.stream(typed, batch_size=1))]
+    typed_reads = [list(db.find(typed).results()), _streamed(db.stream(typed, page_size=1))]
     wire_reads = [
         list(db.wire.find(wire).results()),
-        _streamed(db.wire.stream(wire, batch_size=1)),
+        _streamed(db.wire.stream(wire, page_size=1)),
     ]
     return {
         "typed": [

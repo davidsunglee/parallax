@@ -245,7 +245,7 @@ def test_a_typed_stream_projects_each_root_to_wire_through_the_shipped_adapter(
 def test_a_streamed_delivery_answers_the_same_result_at_every_page_size(
     profile_run: Any,
 ) -> None:
-    # The recipe's own claim, against real Postgres: `batch_size` is a dial and
+    # The recipe's own claim, against real Postgres: `page_size` is a dial and
     # nothing else. Seven roots at three page sizes — one that divides the result,
     # one that does not, and one larger than the whole of it — must agree on the
     # summed child quantities and on the roots' order, which is the Continuation
@@ -270,11 +270,11 @@ def test_a_streamed_delivery_is_scope_bound_and_single_pass(profile_run: Any) ->
     db = own_root(connect(profile_run.port, _ORDERS, binding=TEST_BINDING)).using_database_login()
     _seed_streamed_orders(db, 3)
 
-    with db.stream(Order.where(Order.all), batch_size=2) as orders:
+    with db.stream(Order.where(Order.all), page_size=2) as orders:
         assert [order.id for order in orders] == [1, 2, 3]
         with raises_code(UsageError, "stream-state-invalid", match="single-pass"):
             iter(orders)
-    escaped = db.stream(Order.where(Order.all), batch_size=2)
+    escaped = db.stream(Order.where(Order.all), page_size=2)
     with raises_code(UsageError, "stream-state-invalid", match="own scope"):
         escaped.pin  # noqa: B018 - the access itself is the assertion
 

@@ -211,7 +211,7 @@ def test_a_stream_of_an_abstract_target_publishes_the_same_collections(
     root = _FAMILIES[(strategy, layout)][0]
     query = root.where(root.id >= 1).order_by(root.id.asc())
 
-    with db.stream(query, batch_size=2) as streamed:
+    with db.stream(query, page_size=2) as streamed:
         streamed_rows = [_shape(row) for row in streamed]
 
     assert streamed_rows == [_shape(row) for row in db.find(query).results()]

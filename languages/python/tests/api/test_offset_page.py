@@ -340,7 +340,7 @@ def test_pages_laid_end_to_end_and_every_window_equal_one_stream(
     identity: Callable[[Any], object],
 ) -> None:
     db = _seeded(profile_run, case_file, model)
-    with db.stream(query, batch_size=2) as stream:
+    with db.stream(query, page_size=2) as stream:
         streamed = [identity(root) for root in stream]
     assert len(streamed) > 2
 
@@ -476,6 +476,6 @@ def test_an_offset_page_over_a_lost_constraint_has_no_tie_refusal(profile_run: A
     assert [account.id for account in page.results()][1:3] == [2, 2]
     with (
         raises_code(InvalidDataError, "snapshot-stream-continuation-order-not-total"),
-        db.stream(_ACCOUNTS, batch_size=4) as stream,
+        db.stream(_ACCOUNTS, page_size=4) as stream,
     ):
         list(stream)

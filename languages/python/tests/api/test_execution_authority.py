@@ -101,7 +101,7 @@ def test_every_public_execution_path_runs_under_the_selected_authority(
         assert scoped.find(query).result().balance == Decimal("250.00")
         assert scoped.wire.find(_target_node()).result()["balance"] == "250.00"
         with scoped.stream(
-            Account.where(Account.id >= 1).order_by(Account.id.asc()), batch_size=1
+            Account.where(Account.id >= 1).order_by(Account.id.asc()), page_size=1
         ) as stream:
             assert [account.id for account in stream] == [1, 2, 3]
 

@@ -13,7 +13,7 @@ from parallax.snapshot._handle._read import (
     WireQuery,
     WireRepresentation,
 )
-from parallax.snapshot._handle._stream import DEFAULT_BATCH_SIZE, SnapshotStream
+from parallax.snapshot._handle._stream import DEFAULT_PAGE_SIZE, SnapshotStream
 from parallax.snapshot._handle._wire_writes import (
     WireChanges,
     WirePredicateTarget,
@@ -89,7 +89,7 @@ class WireDatabaseView:
         self,
         query: WireQuery,
         *,
-        batch_size: int = DEFAULT_BATCH_SIZE,
+        page_size: int = DEFAULT_PAGE_SIZE,
         sharing_scope: SharingScope = "root",
     ) -> SnapshotStream[WireEntity]:
         """Deliver ``query``'s roots one at a time, in the Continuation Order,
@@ -101,7 +101,7 @@ class WireDatabaseView:
         publishes for that root, one at a time instead of all of them, with no
         format argument anywhere. WHICH roots arrive is the separate claim: over
         storage the model describes they are ``find``'s roots exactly, and
-        ``batch_size`` counts root positions and is a performance dial alone
+        ``page_size`` counts root positions and is a performance dial alone
         there, exactly as in the Typed namespace, except that a page-scope read
         shares within each page. :class:`SnapshotStream` states the one stored
         value outside that, for both namespaces.
@@ -109,7 +109,7 @@ class WireDatabaseView:
         return SnapshotStream(
             self._reads,
             query,
-            batch_size,
+            page_size,
             representation=WireRepresentation.at(sharing_scope),
         )
 

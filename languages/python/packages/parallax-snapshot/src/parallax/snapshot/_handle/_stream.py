@@ -12,23 +12,23 @@ from parallax.core.internal.temporal_read import Pin
 from parallax.snapshot._handle._read import AT_PAUSED_ROOT, SnapshotPublication
 from parallax.snapshot._publication._wire import WireEntity
 
-__all__ = ["DEFAULT_BATCH_SIZE", "SnapshotStream", "StreamExecution"]
+__all__ = ["DEFAULT_PAGE_SIZE", "SnapshotStream", "StreamExecution"]
 
-DEFAULT_BATCH_SIZE: Final = 1024
+DEFAULT_PAGE_SIZE: Final = 1024
 
 
 class StreamExecution(Protocol):
     """The read execution a Snapshot Stream obtains its one delivery from.
 
-    It refuses re-entry, captures ``query`` through ``representation``, and
-    judges the page size before the delivery exists; the delivery builds its
+    It refuses re-entry, judges the page size, and captures ``query`` through
+    ``representation`` before the delivery exists; the delivery builds its
     publication through ``representation`` at entry.
     """
 
     def stream[Q](
         self,
         query: Q,
-        batch_size: int,
+        page_size: int,
         /,
         *,
         representation: ReadRepresentation[Q, SnapshotPublication],
@@ -56,12 +56,12 @@ class SnapshotStream[T]:
         self,
         execution: StreamExecution,
         query: Q,
-        batch_size: int,
+        page_size: int,
         *,
         representation: ReadRepresentation[Q, SnapshotPublication],
     ) -> None:
         self._publication: SnapshotPublication | None = None
-        self._delivery = execution.stream(query, batch_size, representation=representation)
+        self._delivery = execution.stream(query, page_size, representation=representation)
 
     def __enter__(self) -> SnapshotStream[T]:
         """Open the stream's scope: the delivery begins its read, builds this

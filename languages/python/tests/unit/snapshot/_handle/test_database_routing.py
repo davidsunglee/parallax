@@ -66,12 +66,12 @@ def _scope(adapter: ScriptedAdapter, read_policy: RoutePolicy | None = None) -> 
 
 
 def _typed_stream(db: ScopedDatabase) -> list[object]:
-    with db.stream(_query(), batch_size=2) as roots:
+    with db.stream(_query(), page_size=2) as roots:
         return [order.id for order in roots]
 
 
 def _wire_stream(db: ScopedDatabase) -> list[object]:
-    with db.wire.stream(_query(), batch_size=2) as roots:
+    with db.wire.stream(_query(), page_size=2) as roots:
         return list(roots)
 
 
@@ -111,7 +111,7 @@ def test_a_read_only_transaction_requests_the_reader_once_for_everything_inside_
 
     def body(tx: ReadOnlyTxnContext) -> None:
         tx.find(_query()).results()
-        with tx.stream(_query(), batch_size=2) as roots:
+        with tx.stream(_query(), page_size=2) as roots:
             assert [order.id for order in roots] == [1, 2, 3]
         tx.wire.find(_query()).results()
 

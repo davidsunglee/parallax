@@ -620,7 +620,7 @@ def test_streamed_temporal_sources_write_again_after_their_pages_flushed_them(
             query = entity.where(entity.id >= 1)
             if entity in _TERMS:
                 query = query.as_of(valid_time=_JUN)
-            stream = tx.stream(query, batch_size=1)
+            stream = tx.stream(query, page_size=1)
         else:
             temporal: dict[str, object] = {"transaction-time": {"asOf": "latest"}}
             if entity in _TERMS:
@@ -632,7 +632,7 @@ def test_streamed_temporal_sources_write_again_after_their_pages_flushed_them(
                     "temporal": temporal,
                     "orderBy": [{"attr": f"{name}.id", "direction": "asc"}],
                 },
-                batch_size=1,
+                page_size=1,
             )
         sources: list[_Source] = []
         with stream as roots:

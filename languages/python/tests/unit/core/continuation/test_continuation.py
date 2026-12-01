@@ -181,7 +181,7 @@ def test_the_first_page_carries_the_callers_query_unchanged_but_ordered_and_capp
 
 
 def test_the_page_size_is_the_nodes_limit_rather_than_a_clause_of_its_own() -> None:
-    # `batch_size` reaches SQL as the ordinary `limit` clause of one page's own
+    # `page_size` reaches SQL as the ordinary `limit` clause of one page's own
     # query: there is no second capping concept anywhere below the page loop.
     plan = _planned(ORDERS, "Order")
     assert plan.stream_page(limit=1).limit == 1
@@ -836,9 +836,9 @@ def _milestones() -> list[_Row]:
     ]
 
 
-@pytest.mark.parametrize("batch_size", [1, 2, 3, 4, 5, 8, 9], ids=lambda size: f"batch-{size}")
+@pytest.mark.parametrize("page_size", [1, 2, 3, 4, 5, 8, 9], ids=lambda size: f"page-{size}")
 def test_a_milestone_delivery_pages_through_every_boundary_offset_without_skip_or_duplicate(
-    batch_size: int,
+    page_size: int,
 ) -> None:
     # The property the edge exists for, asserted at every boundary offset a page
     # size can land on: eight milestones over two keys, so a page boundary falls
@@ -851,7 +851,7 @@ def test_a_milestone_delivery_pages_through_every_boundary_offset_without_skip_o
         "Position",
         temporal={"transaction-time": History()},
     )
-    delivered = _delivered(POSITION, "Position", plan, _milestones(), batch_size=batch_size)
+    delivered = _delivered(POSITION, "Position", plan, _milestones(), page_size=page_size)
     ranked = _ranked(POSITION, _order(plan.stream_page(limit=1)))
     assert delivered == sorted(_milestones(), key=ranked)
 
@@ -982,12 +982,12 @@ def _delivered(
     plan: continuation.ContinuationPlan,
     rows: Sequence[_Row],
     *,
-    batch_size: int,
+    page_size: int,
 ) -> list[_Row]:
     """Page ``rows`` through ``plan``, advancing on the coordinates it captured.
 
     The production loop's own shape: each page issues its statement, keeps at
-    most ``batch_size`` of what the statement admits in the composed order, and
+    most ``page_size`` of what the statement admits in the composed order, and
     the next page seeks past the LAST kept root's coordinate — the carriers that
     root's ordering expressions evaluated to, read straight off its stored
     values.
@@ -1000,16 +1000,16 @@ def _delivered(
     coordinate: ContinuationCoordinate | None = None
     while True:
         node = (
-            plan.stream_page(limit=batch_size)
+            plan.stream_page(limit=page_size)
             if coordinate is None
-            else plan.stream_page(after=coordinate, limit=batch_size)
+            else plan.stream_page(after=coordinate, limit=page_size)
         )
         statement = _lowered(model, node)
         page = sorted((row for row in rows if _admits(statement, columns, row)), key=ranked)[
-            :batch_size
+            :page_size
         ]
         delivered.extend(page)
-        if len(page) < batch_size:
+        if len(page) < page_size:
             return delivered
         coordinate = ContinuationCoordinate(tuple(page[-1][term] for term in terms))
 
@@ -1046,12 +1046,12 @@ _PAGED_ORDERINGS: tuple[tuple[str, tuple[OrderKey, ...]], ...] = tuple(
 )
 
 
-@pytest.mark.parametrize("batch_size", [1, 2, 3], ids=lambda size: f"batch-{size}")
+@pytest.mark.parametrize("page_size", [1, 2, 3], ids=lambda size: f"page-{size}")
 @pytest.mark.parametrize(
     "order_by", [order for _, order in _PAGED_ORDERINGS], ids=[id for id, _ in _PAGED_ORDERINGS]
 )
 def test_paging_reproduces_the_whole_result_in_the_order_the_first_page_declares(
-    order_by: tuple[OrderKey, ...], batch_size: int
+    order_by: tuple[OrderKey, ...], page_size: int
 ) -> None:
     # The property every branch of the seek exists to satisfy, and the one that
     # catches an off-by-one no node-shape assertion would: evaluating the pages
@@ -1062,9 +1062,7 @@ def test_paging_reproduces_the_whole_result_in_the_order_the_first_page_declares
     rows = _dataset()
     plan = _planned(ORDERS, "Order", order_by=order_by)
     ranked = _ranked(ORDERS, _order(plan.stream_page(limit=1)))
-    assert _delivered(ORDERS, "Order", plan, rows, batch_size=batch_size) == sorted(
-        rows, key=ranked
-    )
+    assert _delivered(ORDERS, "Order", plan, rows, page_size=page_size) == sorted(rows, key=ranked)
 
 
 # --------------------------------------------------------------------------- #
@@ -1083,7 +1081,7 @@ type _Writer = Callable[[Sequence[_MutableRow], Sequence[_MutableRow]], None]
 
 
 def _delivered_under_writes(
-    order_by: tuple[OrderKey, ...], *, batch_size: int, write: _Writer
+    order_by: tuple[OrderKey, ...], *, page_size: int, write: _Writer
 ) -> list[object]:
     """The root ids a delivery yields while ``write`` mutates the dataset.
 
@@ -1103,16 +1101,16 @@ def _delivered_under_writes(
     coordinate: ContinuationCoordinate | None = None
     for _page in range(len(rows) * 2 + 2):
         node = (
-            plan.stream_page(limit=batch_size)
+            plan.stream_page(limit=page_size)
             if coordinate is None
-            else plan.stream_page(after=coordinate, limit=batch_size)
+            else plan.stream_page(after=coordinate, limit=page_size)
         )
         statement = _lowered(ORDERS, node)
         page = sorted((row for row in rows if _admits(statement, columns, row)), key=ranked)[
-            :batch_size
+            :page_size
         ]
         delivered.extend(row[identity] for row in page)
-        if len(page) < batch_size:
+        if len(page) < page_size:
             return delivered
         coordinate = ContinuationCoordinate(tuple(page[-1][term] for term in terms))
         write(page, rows)
@@ -1141,30 +1139,30 @@ def _moves_an_undelivered_root_behind(
             row[_identity(ORDERS, _ORDER_NAME)] = _BEHIND_EVERY_ROOT
 
 
-@pytest.mark.parametrize("batch_size", [1, 2, 3], ids=lambda size: f"batch-{size}")
+@pytest.mark.parametrize("page_size", [1, 2, 3], ids=lambda size: f"page-{size}")
 def test_a_root_whose_ordered_by_member_moves_ahead_of_the_cursor_is_delivered_twice(
-    batch_size: int,
+    page_size: int,
 ) -> None:
     # The duplicate row of the stability table, and the one a writing loop
     # reaches by itself: the cursor names the coordinate the root stood at when
     # it was delivered, so a root moved past that coordinate satisfies the next
     # page's seek all over again. Nothing de-duplicates across a delivery.
     delivered = _delivered_under_writes(
-        (OrderKey(attr=_ORDER_NAME),), batch_size=batch_size, write=_moves_a_delivered_root_ahead
+        (OrderKey(attr=_ORDER_NAME),), page_size=page_size, write=_moves_a_delivered_root_ahead
     )
     assert len(delivered) > len(set(delivered))
 
 
-@pytest.mark.parametrize("batch_size", [1, 2, 3], ids=lambda size: f"batch-{size}")
+@pytest.mark.parametrize("page_size", [1, 2, 3], ids=lambda size: f"page-{size}")
 def test_a_root_whose_ordered_by_member_moves_behind_the_cursor_is_skipped(
-    batch_size: int,
+    page_size: int,
 ) -> None:
     # The skip row, which needs a root the delivery has not reached yet: moved
     # behind the position the delivery already passed, it satisfies no later
     # page's seek and nothing ever sees it.
     delivered = _delivered_under_writes(
         (OrderKey(attr=_ORDER_NAME),),
-        batch_size=batch_size,
+        page_size=page_size,
         write=_moves_an_undelivered_root_behind,
     )
     assert 9 not in delivered

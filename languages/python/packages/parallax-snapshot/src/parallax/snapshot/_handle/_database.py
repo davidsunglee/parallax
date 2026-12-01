@@ -36,7 +36,7 @@ from parallax.snapshot._handle._read import (
     SnapshotPage,
     TypedRepresentation,
 )
-from parallax.snapshot._handle._stream import DEFAULT_BATCH_SIZE, SnapshotStream
+from parallax.snapshot._handle._stream import DEFAULT_PAGE_SIZE, SnapshotStream
 from parallax.snapshot._handle._transaction import (
     ReadOnlyTxnContext,
     TxnContext,
@@ -176,13 +176,13 @@ class ScopedDatabase:
         self,
         query: ObjectQuery[Any, S],
         *,
-        batch_size: int = DEFAULT_BATCH_SIZE,
+        page_size: int = DEFAULT_PAGE_SIZE,
         sharing_scope: SharingScope = "root",
     ) -> SnapshotStream[S]:
         return SnapshotStream(
             self._execution,
             query,
-            batch_size,
+            page_size,
             representation=TypedRepresentation.at(sharing_scope),
         )
 

@@ -41,6 +41,7 @@ from parallax.conformance.guide_recipes import (
     Delivery,
     PostalDelivery,
     StorePickup,
+    a_page_of_orders_as_json,
     a_scope_for_reports,
     a_scope_for_slow_conflicts,
     a_screen_of_orders,
@@ -87,6 +88,7 @@ from parallax.conformance.guide_recipes import (
     delete_the_shipments_of,
     deliveries_for,
     discontinue_a_tea,
+    discount_a_screen_of_orders,
     draft_a_ticket,
     every_stored_price,
     export_customers,
@@ -785,7 +787,7 @@ def test_a_stream_ordered_by_what_its_loop_writes_delivers_an_order_twice(
     def raise_totals_in_total_order(tx: TxnContext) -> list[int]:
         delivered: list[int] = []
         query = Order.where(Order.all).order_by(Order.total.asc())
-        with tx.stream(query, batch_size=1) as orders:
+        with tx.stream(query, page_size=1) as orders:
             for order in orders:
                 delivered.append(order.id)
                 if delivered.count(order.id) > 1:
@@ -1377,6 +1379,30 @@ def test_a_screen_of_orders_reads_one_page_and_says_whether_another_follows(
         ([10], False),
         ([], False),
     ]
+
+
+def test_a_page_of_orders_serves_json_and_says_whether_another_page_follows(
+    profile_run: Any,
+) -> None:
+    db = _shop(profile_run)
+    _seed_customers(db)
+
+    pages = [json.loads(a_page_of_orders_as_json(db, offset, 2)) for offset in (0, 2)]
+    assert [([order["id"] for order in page["data"]], page["hasNext"]) for page in pages] == [
+        ([10, 11], True),
+        ([12], False),
+    ]
+
+
+def test_a_page_read_in_a_transaction_licenses_amending_what_it_returned(
+    profile_run: Any,
+) -> None:
+    db = _shop(profile_run)
+    _seed_customers(db)
+
+    assert discount_a_screen_of_orders(db, 1, 2, Decimal("5.00")) is True
+    totals = {order.id: order.total for order in db.find(Order.where(Order.all)).results()}
+    assert totals == {10: Decimal("145.00"), 11: Decimal("15.00"), 12: Decimal("40.00")}
 
 
 @pytest.mark.parametrize("page", [1, 2, 100])
@@ -2013,6 +2039,14 @@ def _the_first_screen_of_orders(db: ScopedDatabase) -> tuple[list[Order], bool]:
     return a_screen_of_orders(db, 1, 10)
 
 
+def _the_first_page_of_orders_as_json(db: ScopedDatabase) -> str:
+    return a_page_of_orders_as_json(db, 0, 10)
+
+
+def _discount_the_first_screen_of_orders(db: ScopedDatabase) -> bool:
+    return discount_a_screen_of_orders(db, 1, 10, Decimal("5.00"))
+
+
 def _what_each_orders_customer_spent(db: ScopedDatabase) -> dict[int, Decimal]:
     return what_each_orders_customer_spent(db, 10)
 
@@ -2184,6 +2218,8 @@ def _place_two_orders_together_serializably(db: ScopedDatabase) -> tuple[bool, b
         pytest.param(_card_payments_over_ten, (), id="narrow-clause"),
         pytest.param(_total_of_every_order, ([_ORDER_ROW],), id="typed-stream"),
         pytest.param(_the_first_screen_of_orders, ([_ORDER_ROW],), id="typed-page"),
+        pytest.param(_the_first_page_of_orders_as_json, ([_ORDER_ROW],), id="wire-page"),
+        pytest.param(_discount_the_first_screen_of_orders, ([_ORDER_ROW],), id="page-and-amend"),
         pytest.param(
             _what_each_orders_customer_spent,
             ([_ORDER_ROW], [_CUSTOMER_ROW], [_ORDER_ROW]),
@@ -2365,6 +2401,7 @@ def test_every_recipe_the_module_exports_has_a_driver() -> None:
             Delivery,
             PostalDelivery,
             StorePickup,
+            a_page_of_orders_as_json,
             a_scope_for_reports,
             a_scope_for_slow_conflicts,
             a_wire_price_and_its_pin,
@@ -2410,6 +2447,7 @@ def test_every_recipe_the_module_exports_has_a_driver() -> None:
             delete_the_shipments_of,
             deliveries_for,
             discontinue_a_tea,
+            discount_a_screen_of_orders,
             draft_a_ticket,
             every_stored_price,
             export_customers,

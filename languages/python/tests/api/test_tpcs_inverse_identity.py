@@ -44,9 +44,9 @@ def test_equal_key_roots_resolve_the_shared_child_inverse_locally(
             {"attr": "InverseParent.label", "direction": "desc" if reverse else "asc"}
         ]
         with (
-            db.wire.stream(wire_query, batch_size=3)
+            db.wire.stream(wire_query, page_size=3)
             if wire
-            else db.stream(query, batch_size=3) as stream
+            else db.stream(query, page_size=3) as stream
         ):
             roots = list(stream)
     else:
@@ -143,9 +143,9 @@ def test_public_broad_tpcs_children_report_same_root_witness_conflict(
     with raises_code(InvalidDataError, "snapshot-fetched-row-conflict") as failure:
         if streamed:
             with (
-                db.wire.stream(wire_query, batch_size=3)
+                db.wire.stream(wire_query, page_size=3)
                 if wire
-                else db.stream(query, batch_size=3) as stream
+                else db.stream(query, page_size=3) as stream
             ):
                 list(stream)
         elif wire:
@@ -194,7 +194,7 @@ def test_public_wire_deeper_inverse_reuses_each_broad_child_on_a_live_database(
         ],
     }
     if streamed:
-        with db.wire.stream(query, batch_size=3) as stream:
+        with db.wire.stream(query, page_size=3) as stream:
             roots = list(stream)
     else:
         roots = db.wire.find(query).results()
@@ -242,9 +242,7 @@ def test_public_broad_to_one_child_reuses_the_root_link_as_its_inverse(
     )
     if streamed:
         with (
-            db.wire.stream(query, batch_size=3)
-            if wire
-            else db.stream(query, batch_size=3) as stream
+            db.wire.stream(query, page_size=3) if wire else db.stream(query, page_size=3) as stream
         ):
             roots = list(stream)
     else:

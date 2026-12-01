@@ -339,11 +339,11 @@ def _read_readings(db: ScopedDatabase, reader: Reader, entity: type[Any] = Readi
         case "typed-eager":
             return list(db.find(typed).results())
         case "typed-stream":
-            return _drained(db.stream(typed, batch_size=1), expected=expected)
+            return _drained(db.stream(typed, page_size=1), expected=expected)
         case "wire-eager":
             return list(db.wire.find(wire).results())
         case "wire-stream":
-            return _drained(db.wire.stream(wire, batch_size=1), expected=expected)
+            return _drained(db.wire.stream(wire, page_size=1), expected=expected)
 
 
 def _assert_widths_read_back(
@@ -516,12 +516,12 @@ def _lock_and_update_each(
     def lock_and_update(tx: TxnContext) -> list[Any]:
         if representation == "typed":
             query = Marker.where(Marker.all).order_by(Marker.rank.asc())
-            rows = _drained(tx.stream(query, batch_size=1), expected=len(ranked))
+            rows = _drained(tx.stream(query, page_size=1), expected=len(ranked))
             for row in rows:
                 tx.amend(row.edit(name="updated"))
         else:
             wire = _wire_query("Marker", orderBy=_wire_order("Marker", "rank"))
-            rows = _drained(tx.wire.stream(wire, batch_size=1), expected=len(ranked))
+            rows = _drained(tx.wire.stream(wire, page_size=1), expected=len(ranked))
             for node in rows:
                 tx.wire.amend(node, {"name": "updated"})
         return rows
@@ -588,13 +588,13 @@ def test_a_stream_ordered_by_a_float32_key_yields_every_root_exactly_once(
     if representation == "wire":
         name = "Reading" if storage == "column" else "Sheet"
         wire = _wire_query(name, orderBy=_wire_order(name, "f32", direction))
-        stream = db.wire.stream(wire, batch_size=1)
+        stream = db.wire.stream(wire, page_size=1)
     elif storage == "column":
         key = Reading.f32.asc() if direction == "asc" else Reading.f32.desc()
-        stream = db.stream(Reading.where(Reading.all).order_by(key), batch_size=1)
+        stream = db.stream(Reading.where(Reading.all).order_by(key), page_size=1)
     else:
         key = Sheet.f32.asc() if direction == "asc" else Sheet.f32.desc()
-        stream = db.stream(Sheet.where(Sheet.all).order_by(key), batch_size=1)
+        stream = db.stream(Sheet.where(Sheet.all).order_by(key), page_size=1)
     rows = _drained(stream, expected=len(values))
 
     assert sorted(_field(row, "id") for row in rows) == list(range(1, len(values) + 1))
@@ -626,7 +626,7 @@ def test_included_children_correlate_on_integral_identities_with_float32_payload
         query = Parent.where(Parent.all).include(Parent.children).order_by(Parent.id.asc())
         read = [
             list(db.find(query).results()),
-            _drained(db.stream(query, batch_size=1), expected=len(parents)),
+            _drained(db.stream(query, page_size=1), expected=len(parents)),
         ]
     else:
         wire = _wire_query(
@@ -636,7 +636,7 @@ def test_included_children_correlate_on_integral_identities_with_float32_payload
         )
         read = [
             list(db.wire.find(wire).results()),
-            _drained(db.wire.stream(wire, batch_size=1), expected=len(parents)),
+            _drained(db.wire.stream(wire, page_size=1), expected=len(parents)),
         ]
 
     expected = [
@@ -705,9 +705,9 @@ def test_rendering_an_include_page_calls_no_wire_codec(
     )
     readers: tuple[Callable[[], list[Any]], ...] = (
         lambda: list(db.find(query).results()),
-        lambda: _drained(db.stream(query, batch_size=2), expected=len(parents)),
+        lambda: _drained(db.stream(query, page_size=2), expected=len(parents)),
         lambda: list(db.wire.find(wire).results()),
-        lambda: _drained(db.wire.stream(wire, batch_size=2), expected=len(parents)),
+        lambda: _drained(db.wire.stream(wire, page_size=2), expected=len(parents)),
     )
     for read in readers:
         before = renders
@@ -741,10 +741,10 @@ def test_a_family_union_ordered_by_a_shared_float32_key_yields_each_subtype_row_
 
     if representation == "typed":
         key = Asset.value.asc() if direction == "asc" else Asset.value.desc()
-        stream = db.stream(Asset.where(Asset.all).order_by(key), batch_size=1)
+        stream = db.stream(Asset.where(Asset.all).order_by(key), page_size=1)
     else:
         wire = _wire_query("Asset", orderBy=_wire_order("Asset", "value", direction))
-        stream = db.wire.stream(wire, batch_size=1)
+        stream = db.wire.stream(wire, page_size=1)
     rows = _drained(stream, expected=len(bonds) + len(stocks))
 
     values = {key: value for key, (value, _) in bonds.items()} | stocks

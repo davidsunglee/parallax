@@ -112,7 +112,7 @@ def _stream(tx: TxnContext, entity: type[Any], order: str, wire: bool) -> Any:
     if entity is Car:
         query = query.narrow(Car)
     query = query.order_by(getattr(target, order).asc())
-    return (tx.wire if wire else tx).stream(query, batch_size=2)
+    return (tx.wire if wire else tx).stream(query, page_size=2)
 
 
 def _value(source: Any, member: str) -> Any:

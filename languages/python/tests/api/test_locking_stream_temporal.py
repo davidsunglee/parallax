@@ -66,10 +66,10 @@ def test_a_locking_continuation_never_publishes_a_closed_current_milestone(
                     "temporal": {"transaction-time": {"asOf": "latest"}},
                     "orderBy": [{"attr": f"{name}.id", "direction": "asc"}],
                 },
-                batch_size=2,
+                page_size=2,
             )
             if wire
-            else tx.stream(entity.where(entity.all).order_by(entity.id.asc()), batch_size=2)
+            else tx.stream(entity.where(entity.all).order_by(entity.id.asc()), page_size=2)
         )
         with stream as roots:
             iterator: Iterator[Any] = iter(roots)

@@ -173,7 +173,7 @@ def test_a_write_buffered_before_the_delivery_flushes_on_its_first_page() -> Non
 
     def fn(tx: TxnContext) -> None:
         tx.insert(new_account())
-        with tx.stream(_accounts(), batch_size=1) as stream:
+        with tx.stream(_accounts(), page_size=1) as stream:
             assert [account.id for account in stream] == [2]
 
     account_db(port).transact(fn)
@@ -194,7 +194,7 @@ def test_a_write_buffered_mid_delivery_reaches_the_database_before_the_next_page
     )
 
     def fn(tx: TxnContext) -> None:
-        with tx.stream(_accounts(), batch_size=1) as stream:
+        with tx.stream(_accounts(), page_size=1) as stream:
             for account in stream:
                 if account.id == 1:
                     tx.amend(account.edit(balance=Decimal("125.00")))
@@ -226,7 +226,7 @@ def test_an_unversioned_root_its_page_fetched_before_a_keyed_change_writes_nothi
     published: list[mm.Person] = []
 
     def fn(tx: TxnContext) -> None:
-        with tx.stream(mm.Person.where(mm.Person.id >= 1), batch_size=2) as stream:
+        with tx.stream(mm.Person.where(mm.Person.id >= 1), page_size=2) as stream:
             for person in stream:
                 if person.id == 1:
                     other = tx.find(mm.Person.where(mm.Person.id == 2)).result()
@@ -257,7 +257,7 @@ def test_a_read_only_delivery_emits_no_dml_at_all() -> None:
     )
 
     def fn(tx: TxnContext) -> list[int]:
-        with tx.stream(_accounts(), batch_size=2) as stream:
+        with tx.stream(_accounts(), page_size=2) as stream:
             return [account.id for account in stream]
 
     assert account_db(port).transact(fn) == [1, 2, 3]
@@ -282,7 +282,7 @@ def test_a_writing_loop_never_holds_more_than_one_pages_writes(size: int) -> Non
     )
 
     def fn(tx: TxnContext) -> None:
-        with tx.stream(_accounts(), batch_size=size) as stream:
+        with tx.stream(_accounts(), page_size=size) as stream:
             for account in stream:
                 tx.amend(account.edit(balance=Decimal("125.00")))
 
@@ -342,7 +342,7 @@ def test_a_streamed_page_locks_the_unversioned_level_and_not_the_versioned_root(
 
     def fn(tx: TxnContext) -> None:
         query = mx.Consignment.where(mx.Consignment.id == 1).include(mx.Consignment.legs)
-        with tx.stream(query, batch_size=1) as stream:
+        with tx.stream(query, page_size=1) as stream:
             list(stream)
 
     db_for(mx.MIXED_STRATEGY_MODEL, port).transact(fn)
@@ -363,7 +363,7 @@ def test_the_locking_preference_locks_every_level_of_a_streamed_page() -> None:
 
     def fn(tx: TxnContext) -> None:
         query = mx.Consignment.where(mx.Consignment.id == 1).include(mx.Consignment.legs)
-        with tx.stream(query, batch_size=1) as stream:
+        with tx.stream(query, page_size=1) as stream:
             list(stream)
 
     db_for(mx.MIXED_STRATEGY_MODEL, port).transact(fn, concurrency="locking")
@@ -384,7 +384,7 @@ def test_a_locking_delivery_keeps_its_second_page_and_outer_row_authority() -> N
     )
 
     def fn(tx: TxnContext) -> list[int]:
-        with tx.stream(_accounts(), batch_size=1) as stream:
+        with tx.stream(_accounts(), page_size=1) as stream:
             return [account.id for account in stream]
 
     assert account_db(port).transact(fn, concurrency="locking") == [1, 2]
@@ -408,7 +408,7 @@ def test_a_streamed_roots_own_observation_licenses_a_later_keyed_write() -> None
     port = ScriptedAdapter(Transact(Read(rows=[_account_row(1)]), Write()))
 
     def fn(tx: TxnContext) -> None:
-        with tx.stream(_accounts(), batch_size=1) as stream:
+        with tx.stream(_accounts(), page_size=1) as stream:
             accounts = list(stream)
         tx.amend(accounts[0].edit(balance=Decimal("125.00")))
 
@@ -425,9 +425,9 @@ def _first_root(scope: TxnContext | ScopedDatabase, representation: _Representat
     """The first root a one-row-per-page delivery of Account 1 publishes."""
     query = mm.Account.where(mm.Account.id == 1)
     stream = (
-        scope.stream(query, batch_size=1)
+        scope.stream(query, page_size=1)
         if representation == "typed"
-        else scope.wire.stream(query, batch_size=1)
+        else scope.wire.stream(query, page_size=1)
     )
     with stream as delivered:
         return next(iter(delivered))
@@ -526,7 +526,7 @@ def test_a_wire_streamed_value_and_a_typed_find_of_one_row_carry_one_observation
     port = ScriptedAdapter(Transact(Read(rows=[_account_row(1)], times=2)))
 
     def fn(tx: TxnContext) -> tuple[Any, Any]:
-        with tx.wire.stream(mm.Account.where(mm.Account.id == 1), batch_size=1) as stream:
+        with tx.wire.stream(mm.Account.where(mm.Account.id == 1), page_size=1) as stream:
             streamed = next(iter(stream))
         found = tx.find(mm.Account.where(mm.Account.id == 1)).result()
         return cast("Any", read_evidence_of(streamed)), _observation(found)
@@ -544,7 +544,7 @@ def test_a_retained_streamed_child_outlives_its_released_root_and_page() -> None
     port = ScriptedAdapter(Transact(Read(rows=[_POLICY_ROW]), Read(rows=[_COVERAGE_ROW])))
 
     def fn(tx: TxnContext) -> Any:
-        with tx.stream(_POLICY_QUERY, batch_size=1) as stream:
+        with tx.stream(_POLICY_QUERY, page_size=1) as stream:
             child = next(iter(stream)).coverages[0]
         gc.collect()
         return _observation(child)
@@ -561,7 +561,7 @@ def test_releasing_every_streamed_source_makes_the_transactions_index_forget_it(
     port = ScriptedAdapter(Transact(Read(rows=[_POLICY_ROW]), Read(rows=[_COVERAGE_ROW])))
 
     def fn(tx: TxnContext) -> bool:
-        with tx.stream(_POLICY_QUERY, batch_size=1) as stream:
+        with tx.stream(_POLICY_QUERY, page_size=1) as stream:
             roots = list(stream)
         evidence = weakref.ref(_observation(roots[0]).observation)
         assert evidence() is not None
@@ -589,7 +589,7 @@ def test_a_retried_callback_opens_a_fresh_stream_and_observes_the_roots_again() 
     opened: list[SnapshotStream[Any]] = []
 
     def fn(tx: TxnContext) -> None:
-        with tx.stream(_accounts(), batch_size=2) as stream:
+        with tx.stream(_accounts(), page_size=2) as stream:
             opened.append(stream)
             attempts.append([account.id for account in stream])
 
@@ -641,13 +641,13 @@ def test_a_streamed_milestone_root_is_read_only_in_both_namespaces() -> None:
     wire_port = ScriptedAdapter(Transact(Read(rows=list(_POSITION_MILESTONES))))
 
     def typed(tx: TxnContext) -> None:
-        with tx.stream(_milestone_query(), batch_size=2) as stream:
+        with tx.stream(_milestone_query(), page_size=2) as stream:
             root = next(iter(stream))
         with raises_code(UsageError, "transaction-time-pin-read-only"):
             tx.amend(root.edit(value=Decimal("1.00")))
 
     def wire(tx: TxnContext) -> None:
-        with tx.wire.stream(_milestone_query(), batch_size=2) as stream:
+        with tx.wire.stream(_milestone_query(), page_size=2) as stream:
             root = next(iter(stream))
         assert read_evidence_of(root) is None
         with raises_code(UsageError, "transaction-time-pin-read-only"):
@@ -680,7 +680,7 @@ def test_a_participating_stream_inherits_the_attempts_edition_and_notes_no_failu
     seen: list[int] = []
 
     def body(tx: TxnContext) -> None:
-        with tx.stream(_accounts(), batch_size=1) as stream:
+        with tx.stream(_accounts(), page_size=1) as stream:
             assert stream.edition == tx.edition == "ledger-a"
             try:
                 for account in stream:
@@ -716,7 +716,7 @@ def test_a_retry_redelivers_the_prefix_published_by_the_failed_attempt() -> None
     def body(tx: TxnContext) -> list[int]:
         current: list[int] = []
         try:
-            with tx.stream(_accounts(), batch_size=1) as stream:
+            with tx.stream(_accounts(), page_size=1) as stream:
                 for account in stream:
                     current.append(account.id)
                     delivered.append(account.id)

@@ -285,10 +285,8 @@ def _deliver(
             case ByFind():
                 roots.extend(reader.wire.find(query, sharing_scope=scope).checked().results())
                 return roots, None
-            case ByStream(batch_size=batch_size):
-                with reader.wire.stream(
-                    query, batch_size=batch_size, sharing_scope=scope
-                ) as stream:
+            case ByStream(page_size=page_size):
+                with reader.wire.stream(query, page_size=page_size, sharing_scope=scope) as stream:
                     roots.extend(stream.checked())
                 return roots, None
             case ByPage(size=size, offset=offset):

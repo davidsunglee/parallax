@@ -121,7 +121,7 @@ def test_the_context_states_its_edition_and_its_resolved_options() -> None:
 
 def test_a_stream_that_escapes_its_read_only_attempt_reads_no_page() -> None:
     port = ScriptedAdapter(Transact())
-    escaped = account_db(port).read_only(lambda rtx: rtx.stream(_QUERY, batch_size=10))
+    escaped = account_db(port).read_only(lambda rtx: rtx.stream(_QUERY, page_size=10))
     assert isinstance(escaped, SnapshotStream)
     with raises_code(UsageError, TRANSACTION_ESCAPED), escaped as stream:
         next(iter(stream))

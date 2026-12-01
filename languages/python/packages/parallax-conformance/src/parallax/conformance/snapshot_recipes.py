@@ -71,7 +71,7 @@ def publish_typed_stream_as_wire(
     db: ScopedDatabase, page: int, publish: Callable[[WireEntity], None]
 ) -> None:
     """Consume each Wire projection while paused at its Typed root inside the scope."""
-    with db.stream(Order.where(Order.all).include(Order.items), batch_size=page) as orders:
+    with db.stream(Order.where(Order.all).include(Order.items), page_size=page) as orders:
         for order in orders:
             publish(orders.wire(order))
 
@@ -83,12 +83,12 @@ def stream_a_result_one_root_at_a_time(db: ScopedDatabase, page: int) -> tuple[i
     children.
     """
     quantity = 0
-    with db.stream(Order.where(Order.all).include(Order.items), batch_size=page) as orders:
+    with db.stream(Order.where(Order.all).include(Order.items), page_size=page) as orders:
         for order in orders:
             quantity += sum(item.quantity for item in order.items)
 
     names: list[str] = []
-    with db.wire.stream(Order.where(Order.all), batch_size=page) as rows:
+    with db.wire.stream(Order.where(Order.all), page_size=page) as rows:
         for row in rows:
             names.append(str(row["name"]))
     return quantity, names
@@ -99,7 +99,7 @@ def stream_and_write_inside_one_transaction(db: ScopedDatabase, page: int) -> li
     written: list[Decimal] = []
 
     def credit(tx: TxnContext) -> None:
-        with tx.stream(Account.where(Account.id >= 1), batch_size=page) as accounts:
+        with tx.stream(Account.where(Account.id >= 1), page_size=page) as accounts:
             for account in accounts:
                 balance = account.balance + Decimal("10.00")
                 tx.amend(account.edit(balance=balance))

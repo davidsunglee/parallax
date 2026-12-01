@@ -254,7 +254,7 @@ write from there.
 - [Predicates, ordering and limits](../../languages/python/docs/guide/03-reading.md#predicates-ordering-and-limits)
 - [Loading a graph](../../languages/python/docs/guide/03-reading.md#loading-a-graph)
 - [Result shapes](../../languages/python/docs/guide/03-reading.md#result-shapes)
-- [Eager and streaming delivery](../../languages/python/docs/guide/03-reading.md#eager-and-streaming-delivery)
+- [Eager, paged and streaming delivery](../../languages/python/docs/guide/03-reading.md#eager-paged-and-streaming-delivery)
 - [Transaction-Time-Only reads](../../languages/python/docs/guide/03-reading.md#transaction-time-only-reads)
 - [Bitemporal reads](../../languages/python/docs/guide/03-reading.md#bitemporal-reads)
 - [The Wire API](../../languages/python/docs/guide/03-reading.md#the-wire-api)
