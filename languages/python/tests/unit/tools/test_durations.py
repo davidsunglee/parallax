@@ -88,7 +88,7 @@ def test_the_sidecar_round_trips_through_its_versioned_document(tmp_path: Path) 
     spans, clocks = _recorder()
     with spans.span("workload", "conventional-fanout", member="snapshot-delivery", runtime="3.13"):
         clocks.advance(1.25)
-    spans.missing("member", "lifecycle-overhead", "wrote nothing")
+    spans.missing("member", "feature-boundary", "wrote nothing")
     sidecar = tmp_path / "nested" / "durations.json"
     spans.write(sidecar)
     document = json.loads(sidecar.read_text(encoding="utf-8"))
@@ -103,9 +103,7 @@ def test_the_sidecar_round_trips_through_its_versioned_document(tmp_path: Path) 
                 "seconds": 1.25,
             }
         ],
-        "unavailable": [
-            {"scope": "member", "name": "lifecycle-overhead", "reason": "wrote nothing"}
-        ],
+        "unavailable": [{"scope": "member", "name": "feature-boundary", "reason": "wrote nothing"}],
     }
     loaded = Spans.load(sidecar)
     assert loaded.spans == spans.spans
@@ -197,9 +195,9 @@ def test_rendering_names_the_critical_path_and_orders_spans_outermost_first() ->
                 clocks.advance(0.5)
             with spans.span("workload", "conventional-fanout", runtime="3.13", member="s"):
                 clocks.advance(2.0)
-        with spans.span("member", "lifecycle-overhead", member="lifecycle-overhead"):
+        with spans.span("member", "feature-boundary", member="feature-boundary"):
             clocks.advance(1.0)
-    spans.missing("member", "lifecycle-overhead", "the member wrote no durations sidecar")
+    spans.missing("member", "feature-boundary", "the member wrote no durations sidecar")
     rendered = render(spans)
     lines = rendered.splitlines()
     assert lines[0] == "## Durations"
@@ -216,10 +214,10 @@ def test_rendering_names_the_critical_path_and_orders_spans_outermost_first() ->
         "| 0.500 |",
         "| workload | conventional-fanout | member=s, runtime=3.13 | "
         "2026-09-18T12:00:00.500000+00:00 | 2.000 |",
-        "| member | lifecycle-overhead | member=lifecycle-overhead | "
+        "| member | feature-boundary | member=feature-boundary | "
         "2026-09-18T12:00:02.500000+00:00 | 1.000 |",
     ]
-    assert lines[-1] == ("- member `lifecycle-overhead`: the member wrote no durations sidecar")
+    assert lines[-1] == ("- member `feature-boundary`: the member wrote no durations sidecar")
 
 
 def test_rendering_an_empty_recorder_says_so() -> None:

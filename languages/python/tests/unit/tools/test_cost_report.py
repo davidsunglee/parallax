@@ -13,8 +13,6 @@ import pytest
 
 import cost_report
 import feature_boundary_overhead as feature_report
-import instance_state_overhead as instance_report
-import lifecycle_overhead as lifecycle_report
 import write_lowering_overhead as write_report
 from cost_report import (
     COLLECTION_SPAN,
@@ -61,11 +59,7 @@ from snapshot_delivery_overhead import (
     scalar_cells,
     unit,
 )
-from tests.unit.tools._cost_report_support import (
-    complete_instance_state,
-    lifecycle_document,
-    stub_capture_interpreters,
-)
+from tests.unit.tools._cost_report_support import stub_capture_interpreters
 
 
 def _just_report_recipes() -> frozenset[str]:
@@ -182,8 +176,6 @@ def gates_no_reading_reaches(monkeypatch: pytest.MonkeyPatch) -> None:
 def _optional_document(member: Member) -> dict[str, object]:
     if member.subject == feature_report.SUBJECT:
         return feature_report.canary(BudgetContract.load()).document()
-    if member.subject == lifecycle_report.SUBJECT:
-        return dict(lifecycle_document(BudgetContract.load()))
     contract = BudgetContract.load()
     return CostReportEnvelope(
         member.subject, _canary_provenance(contract), "non-authoritative"
@@ -309,7 +301,7 @@ def test_collection_attempts_every_member_and_fails_late_for_a_required_one() ->
 
 
 def test_portfolio_document_preserves_optional_failures() -> None:
-    optional = MEMBERS[1]
+    optional = Member("python-report-optional", "optional_overhead.py", "optional")
     document = portfolio_document((MemberResult(optional, None, "unavailable"),))
     assert document["failures"] == [
         {"recipe": optional.recipe, "required": False, "message": "unavailable"}
@@ -327,9 +319,7 @@ def test_outside_budget_outcomes_do_not_fail_collection() -> None:
             return (0, json.dumps(snapshot), "")
         if member.subject == write_report.SUBJECT:
             return (0, json.dumps(write), "")
-        if member.subject == feature_report.SUBJECT:
-            return (0, json.dumps(_optional_document(member)), "")
-        return (9, "", "optional report unavailable")
+        return (0, json.dumps(_optional_document(member)), "")
 
     collection = collect(run)
     assert not collection.failed_required
@@ -419,14 +409,8 @@ def test_collection_asks_each_member_for_a_sidecar_and_folds_only_what_decodes()
                 encoding="utf-8",
             )
             return (0, json.dumps(snapshot), "")
-        if member.subject == "lifecycle-overhead":
-            sidecar.write_text(_member_sidecar(), encoding="utf-8")
-            return (0, json.dumps(_optional_document(member)), "")
-        if member.subject == "instance-state":
-            sidecar.write_text('{"schemaVersion": 1, "spans": "none"}', encoding="utf-8")
-            return (4, "", "the matrix is incomplete")
         if member.subject == feature_report.SUBJECT:
-            sidecar.write_text(_member_sidecar(), encoding="utf-8")
+            sidecar.write_text('{"schemaVersion": 1, "spans": "none"}', encoding="utf-8")
             return (0, json.dumps(_optional_document(member)), "")
         return (0, json.dumps(write), "")
 
@@ -448,21 +432,18 @@ def test_collection_asks_each_member_for_a_sidecar_and_folds_only_what_decodes()
             {"member": "snapshot-delivery", "runtime": "3.13"},
             4.0,
         ),
-        ("member", "lifecycle-overhead", {"member": "lifecycle-overhead"}, 10.0),
-        ("member", "instance-state", {"member": "instance-state"}, 10.0),
         ("member", write_report.SUBJECT, {"member": write_report.SUBJECT}, 10.0),
         ("member", feature_report.SUBJECT, {"member": feature_report.SUBJECT}, 10.0),
-        ("collection", COLLECTION_SPAN, {}, 50.0),
+        ("collection", COLLECTION_SPAN, {}, 30.0),
     ]
     assert [(entry.name, entry.reason) for entry in collection.durations.unavailable] == [
-        (
-            "instance-state",
-            "the member's durations sidecar does not decode: "
-            f"{asked['instance-state']} spans is not a list",
-        ),
         (write_report.SUBJECT, "the member wrote no durations sidecar"),
+        (
+            feature_report.SUBJECT,
+            "the member's durations sidecar does not decode: "
+            f"{asked[feature_report.SUBJECT]} spans is not a list",
+        ),
     ]
-    assert collection.results[2].failure == "exit 4: the matrix is incomplete"
 
 
 def test_written_output_keeps_one_portfolio_with_conditions_and_durations(
@@ -937,13 +918,13 @@ def test_a_capture_taken_under_other_budget_contract_bytes_is_stale(
     contract = BudgetContract.load()
     monkeypatch.setattr(cost_report, "is_published", _published)
     document = _verifiable(contract)
-    _with_instance_state(document, contract)
-    assert verify(document, contract, required=["instance-state"]) == []
+    _with_feature_boundary(document, contract)
+    assert verify(document, contract, required=[feature_report.SUBJECT]) == []
     commented = BudgetContract.from_bytes(contract.path, contract.authored + b"# no semantics\n")
-    assert verify(document, commented, required=["instance-state"]) == [
+    assert verify(document, commented, required=[feature_report.SUBJECT]) == [
         "the snapshot-delivery envelope's Budget Contract digest is stale",
         "the write-lowering envelope's Budget Contract digest is stale",
-        "the instance-state envelope's Budget Contract digest is stale",
+        "the feature-boundary envelope's Budget Contract digest is stale",
     ]
 
 
@@ -1267,27 +1248,11 @@ def test_diagnostic_options_are_fenced_from_verification_and_collection(
 # --------------------------------------------------------------------------- #
 # Required members: a member held to the exact matrix its owner declares      #
 # --------------------------------------------------------------------------- #
-def _with_instance_state(document: dict[str, Any], contract: BudgetContract) -> dict[str, Any]:
-    member = complete_instance_state(contract)
+def _with_feature_boundary(document: dict[str, Any], contract: BudgetContract) -> None:
+    member = cast("dict[str, Any]", feature_report.canary(contract).document())
     _clean(member, contract, authoritative=False)
     member["provenance"]["commit"] = _snapshot_of(document)["provenance"]["commit"]
     cast("list[dict[str, Any]]", document["members"]).append(member)
-    return member
-
-
-def _instance_of(document: dict[str, Any]) -> dict[str, Any]:
-    return next(
-        m for m in document["members"] if m["subject"] == cost_report.INSTANCE_STATE_SUBJECT
-    )
-
-
-def _without_instance_head_only(document: dict[str, Any]) -> None:
-    readings = cast("list[dict[str, Any]]", _instance_of(document)["readings"])
-    readings[:] = [
-        reading
-        for reading in readings
-        if cast("str", reading["cell"]) not in cost_report.HEAD_ONLY["instance-state"]
-    ]
 
 
 def test_a_scalar_type_reading_is_required_on_its_one_runtime_and_refused_on_any_other(
@@ -1315,42 +1280,6 @@ def test_a_scalar_type_reading_is_required_on_its_one_runtime_and_refused_on_any
         readings.remove(scalar_readings[0])
         (missing,) = verify(document)
         assert f"missing CPython {newest} {scalar_readings[0]['workload']}" in missing
-
-
-def test_requiring_instance_state_holds_it_to_its_owners_complete_matrix(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    contract = BudgetContract.load()
-    monkeypatch.setattr(cost_report, "is_published", _published)
-    document = _verifiable(contract)
-    assert verify(document) == []
-    assert verify(document, required=["instance-state"]) == [
-        "the portfolio has no required instance-state envelope"
-    ]
-    member = _with_instance_state(document, contract)
-    assert verify(document, required=["instance-state"]) == []
-    assert verify(document) == []
-
-    member["provenance"]["dirty"] = True
-    member["provenance"]["workloadDigest"] = "0" * 64
-    monkeypatch.setattr(cost_report, "validate", _no_validation)
-    assert verify(document, required=["instance-state"]) == [
-        "the instance-state envelope was not produced from a clean tree",
-        "the instance-state envelope's workload digest is stale",
-    ]
-    member["provenance"]["dirty"] = False
-    member["provenance"]["workloadDigest"] = _snapshot_of(document)["provenance"]["workloadDigest"]
-    member["provenance"]["commit"] = "f" * 40
-    member["incomplete"] = [{"code": "unavailable", "message": "one scenario"}]
-    assert verify(document, required=["instance-state"]) == [
-        "the instance-state envelope is incomplete",
-        "the instance-state envelope names a different commit from the required members",
-    ]
-    del cast("list[object]", member["readings"])[0]
-    (failure,) = verify(document, required=["instance-state"])
-    assert failure.startswith("the instance-state envelope is invalid: instance-state reading")
-    with pytest.raises(ValueError, match="requirable members are"):
-        verify(document, required=["time-interval-runtime"])
 
 
 def test_requiring_feature_boundaries_keeps_historical_portfolios_valid() -> None:
@@ -1382,87 +1311,13 @@ def test_requiring_feature_boundaries_keeps_historical_portfolios_valid() -> Non
     assert "matrix" in failure and "missing" in failure
 
 
-def test_requiring_lifecycle_overhead_holds_it_to_its_owners_complete_matrix(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_collection_refuses_an_inexact_feature_matrix_through_the_matrix_validator() -> None:
     contract = BudgetContract.load()
-    monkeypatch.setattr(cost_report, "is_published", _published)
-    document = _verifiable(contract)
-    assert verify(document, required=[lifecycle_report.SUBJECT]) == [
-        "the portfolio has no required lifecycle-overhead envelope"
-    ]
-    lifecycle = deepcopy(lifecycle_document(contract))
-    _clean(lifecycle, contract, authoritative=False)
-    lifecycle["provenance"]["commit"] = _snapshot_of(document)["provenance"]["commit"]
-    document["members"].append(lifecycle)
-    assert verify(document, required=[lifecycle_report.SUBJECT]) == []
-    lifecycle["provenance"]["commit"] = "f" * 40
-    assert verify(document, required=[lifecycle_report.SUBJECT]) == [
-        "the lifecycle-overhead envelope names a different commit from the required members"
-    ]
-    lifecycle["provenance"]["commit"] = _snapshot_of(document)["provenance"]["commit"]
-    lifecycle["readings"].pop()
-    assert verify(document) == []
-    (failure,) = verify(document, required=[lifecycle_report.SUBJECT])
-    assert "lifecycle-overhead reading matrix is not exact: missing" in failure
-
-
-def test_collection_refuses_an_inexact_lifecycle_matrix_through_the_matrix_validator() -> None:
-    contract = BudgetContract.load()
-    document = dict(lifecycle_document(contract))
-    cost_report.validate_matrix(document, lifecycle_report.SUBJECT, contract)
-    cast("list[object]", document["comparisons"]).pop()
-    with pytest.raises(ValueError, match="comparison matrix is not exact: missing"):
-        cost_report.validate_matrix(document, lifecycle_report.SUBJECT, contract)
-
-
-def _instance_add_window(document: dict[str, Any]) -> None:
-    cast("list[dict[str, object]]", document["readings"])[0]["window"] = "elsewhere"
-
-
-def _instance_add_samples(document: dict[str, Any]) -> None:
-    cast("list[dict[str, object]]", document["readings"])[0]["samples"] = [1.0]
-
-
-def _instance_drop_runtime(document: dict[str, Any]) -> None:
-    readings = cast("list[dict[str, object]]", document["readings"])
-    readings[:] = [r for r in readings if not str(r["workload"]).startswith("cpython-3.14")]
-
-
-def _instance_add_reading(document: dict[str, Any]) -> None:
-    cast("list[dict[str, object]]", document["readings"]).append(
-        {
-            "workload": "cpython-3.14/shallow",
-            "cell": "compact.unknownProjectionNs",
-            "value": 1,
-            "unit": "ns",
-            "samples": [],
-        }
-    )
-
-
-@pytest.mark.parametrize(
-    ("mutate", "message"),
-    [
-        (_clear_readings, "instance-state reading matrix is not exact"),
-        (_clear_comparisons, "instance-state comparison matrix is not exact"),
-        (_duplicate_reading, "duplicate instance-state reading"),
-        (_wrong_reading_unit, "reading unit"),
-        (_instance_add_window, "names a window"),
-        (_instance_add_samples, "carries samples"),
-        (_forge_outcome, "comparison outcome"),
-        (_instance_drop_runtime, "reading matrix is not exact: missing cpython-3.14"),
-        (_instance_add_reading, "unexpected cpython-3.14/shallow.compact.unknownProjectionNs"),
-    ],
-)
-def test_instance_state_matrix_validation_rejects_semantic_forgeries(
-    mutate: Callable[[dict[str, Any]], None], message: str
-) -> None:
-    document = complete_instance_state(BudgetContract.load())
-    cost_report.validate_instance_state_matrix(document)
-    mutate(document)
-    with pytest.raises(ValueError, match=message):
-        cost_report.validate_instance_state_matrix(document)
+    document = cast("dict[str, Any]", feature_report.canary(contract).document())
+    cost_report.validate_matrix(document, feature_report.SUBJECT, contract)
+    cast("list[object]", document["readings"]).pop()
+    with pytest.raises(ValueError, match="feature-boundary matrix differs: missing"):
+        cost_report.validate_matrix(document, feature_report.SUBJECT, contract)
 
 
 @pytest.mark.usefixtures("gates_no_reading_reaches")
@@ -1470,7 +1325,7 @@ def test_require_member_is_a_verify_or_compare_option_over_requirable_subjects(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     for arguments in (
-        ["--require-member", "instance-state"],
+        ["--require-member", feature_report.SUBJECT],
         ["--verify", "portfolio.json", "--require-member", "time-interval-runtime"],
         ["--require-compatible"],
         ["--verify", "portfolio.json", "--require-compatible"],
@@ -1484,11 +1339,12 @@ def test_require_member_is_a_verify_or_compare_option_over_requirable_subjects(
     document = _verifiable(contract)
     portfolio = tmp_path / "portfolio.json"
     portfolio.write_text(json.dumps(document), encoding="utf-8")
-    assert cost_report.main(["--verify", str(portfolio), "--require-member", "instance-state"]) == 1
-    assert "no required instance-state envelope" in capsys.readouterr().err
-    _with_instance_state(document, contract)
+    required = ["--verify", str(portfolio), "--require-member", feature_report.SUBJECT]
+    assert cost_report.main(required) == 1
+    assert "no required feature-boundary envelope" in capsys.readouterr().err
+    _with_feature_boundary(document, contract)
     portfolio.write_text(json.dumps(document), encoding="utf-8")
-    assert cost_report.main(["--verify", str(portfolio), "--require-member", "instance-state"]) == 0
+    assert cost_report.main(required) == 0
     assert capsys.readouterr().err == ""
 
 
@@ -1605,14 +1461,12 @@ def _capture(
 
 
 def _pair(
-    tmp_path: Path, contract: BudgetContract, *, with_instance_state: bool = False
+    tmp_path: Path, contract: BudgetContract, *, with_feature_boundary: bool = False
 ) -> tuple[Path, Path, dict[str, Any], dict[str, Any], dict[str, Any], dict[str, Any]]:
     base = _verifiable(contract)
+    if with_feature_boundary:
+        _with_feature_boundary(base, contract)
     head = deepcopy(base)
-    if with_instance_state:
-        _with_instance_state(base, contract)
-        _with_instance_state(head, contract)
-        _without_instance_head_only(base)
     base_conditions = cost_report.conditions_document(_identities())
     head_conditions = deepcopy(base_conditions)
     return (
@@ -1634,7 +1488,7 @@ def test_a_matched_pair_is_compared_with_its_compatibility_stated_first(
 ) -> None:
     contract = BudgetContract.load()
     monkeypatch.setattr(cost_report, "is_published", _published)
-    base, head, *_rest = _pair(tmp_path, contract, with_instance_state=True)
+    base, head, *_rest = _pair(tmp_path, contract, with_feature_boundary=True)
     assert (
         cost_report.main(
             [
@@ -1643,7 +1497,7 @@ def test_a_matched_pair_is_compared_with_its_compatibility_stated_first(
                 str(head),
                 "--require-compatible",
                 "--require-member",
-                "instance-state",
+                feature_report.SUBJECT,
             ]
         )
         == 0
@@ -1652,16 +1506,12 @@ def test_a_matched_pair_is_compared_with_its_compatibility_stated_first(
     assert captured.err == ""
     assert captured.out.startswith("# Python cost report comparison\n")
     assert (
-        "Compatibility established over snapshot-delivery, write-lowering, instance-state: "
+        "Compatibility established over snapshot-delivery, write-lowering, feature-boundary: "
         in captured.out
     )
-    assert "## snapshot-delivery" in captured.out and "## instance-state" in captured.out
+    assert "## snapshot-delivery" in captured.out and "## feature-boundary" in captured.out
     assert "incomparable:" not in captured.out
-    assert captured.out.count("missing on base") == (
-        len(supported_minors())
-        * len(instance_report.SCENARIOS)
-        * len(cost_report.HEAD_ONLY["instance-state"])
-    )
+    assert "missing on base" not in captured.out
     assert cost_report.main(["--compare", str(base), str(head)]) == 0
     assert "Compatibility established" not in capsys.readouterr().out
 
@@ -1805,10 +1655,7 @@ def test_an_unmatched_pair_is_refused_before_any_arithmetic(
     assert any(
         line.startswith("the write-lowering envelopes disagree on lockDigest") for line in failures
     )
-    assert any(
-        "projectionUs is present on head alone and not declared head-only" in line
-        for line in failures
-    )
+    assert any("projectionUs is present on head alone" in line for line in failures)
     assert any(
         f"is read in {original_unit} on base and ms/row on head" in line for line in failures
     )
@@ -1824,94 +1671,8 @@ def test_an_unmatched_pair_is_refused_before_any_arithmetic(
         "identities are unknown"
     ]
     _rewrite(head, base_document)
-    assert refused("--require-member", "instance-state")[-1] == (
-        "head: expected one instance-state envelope, found 0"
-    )
-
-
-def test_only_the_exact_head_only_source_transitions_are_noted_rather_than_refused(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    contract = BudgetContract.load()
-    monkeypatch.setattr(cost_report, "is_published", _published)
-    base, head, _base_document, head_document, base_conditions, head_conditions = _pair(
-        tmp_path, contract, with_instance_state=True
-    )
-    members = cast("dict[str, dict[str, Any]]", head_conditions["members"])
-    base_members = cast("dict[str, dict[str, Any]]", base_conditions["members"])
-    transitions = cost_report.HEAD_ONLY_SOURCE_TRANSITIONS["instance-state"]
-    for path, (before, after) in transitions.items():
-        base_members["instance-state"]["sources"][path] = before
-        members["instance-state"]["sources"][path] = after
-    _rewrite(base.parent / cost_report.CONDITIONS_FILE, base_conditions)
-    _rewrite(head, head_document)
-    _rewrite(head.parent / cost_report.CONDITIONS_FILE, head_conditions)
-    monkeypatch.setattr(cost_report, "validate", _no_validation)
-    declared = cost_report.HEAD_ONLY["instance-state"]
-    monkeypatch.setitem(cost_report.HEAD_ONLY, "instance-state", frozenset())
-    monkeypatch.setitem(cost_report.HEAD_ONLY_SOURCE_TRANSITIONS, "instance-state", {})
-    arguments = [
-        "--compare",
-        str(base),
-        str(head),
-        "--require-compatible",
-        "--require-member",
-        "instance-state",
-    ]
-    assert cost_report.main(arguments) == 1
-    refused = capsys.readouterr().err.splitlines()
-    assert set(refused[1:3]) == {
-        "the instance-state instrument tools/instance_state_overhead.py differs between the "
-        "captures",
-        "the instance-state instrument tools/instance_state_reading.py differs between the "
-        "captures",
-    }
-    undeclared = refused[3:]
-    assert len(undeclared) == len(supported_minors()) * len(instance_report.SCENARIOS) * len(
-        declared
-    )
-    assert all("is present on head alone and not declared head-only" in line for line in undeclared)
-    assert any("compact.projectionNs" in line for line in undeclared)
-    monkeypatch.setitem(cost_report.HEAD_ONLY, "instance-state", declared)
-    monkeypatch.setitem(cost_report.HEAD_ONLY_SOURCE_TRANSITIONS, "instance-state", transitions)
-    assert cost_report.main(arguments) == 0
-    printed = capsys.readouterr()
-    assert printed.err == ""
-    assert (
-        "- the instance-state instrument tools/instance_state_reading.py differs between the "
-        "captures; permitted because this exact source transition introduces its declared "
-        "head-only cells" in printed.out
-    )
-    assert (
-        "- instance-state - | - | cpython-3.14/wide | compact.projectionTransientBytes is head-only"
-        in printed.out
-    )
-    members["instance-state"]["sources"]["tests/unit/_instance_state_support.py"] = "0" * 64
-    _rewrite(head.parent / cost_report.CONDITIONS_FILE, head_conditions)
-    assert cost_report.main(arguments) == 1
-    assert (
-        "the instance-state control source tests/unit/_instance_state_support.py differs"
-        in capsys.readouterr().err
-    )
-    members["instance-state"]["sources"]["tests/unit/_instance_state_support.py"] = base_members[
-        "instance-state"
-    ]["sources"]["tests/unit/_instance_state_support.py"]
-    members["instance-state"]["sources"]["tests/unit/memory_instruments.py"] = "0" * 64
-    _rewrite(head.parent / cost_report.CONDITIONS_FILE, head_conditions)
-    assert cost_report.main(arguments) == 1
-    assert (
-        "the instance-state instrument tests/unit/memory_instruments.py differs"
-        in capsys.readouterr().err
-    )
-    members["instance-state"]["sources"]["tests/unit/memory_instruments.py"] = base_members[
-        "instance-state"
-    ]["sources"]["tests/unit/memory_instruments.py"]
-    members["instance-state"]["sources"]["tools/instance_state_reading.py"] = "f" * 64
-    _rewrite(head.parent / cost_report.CONDITIONS_FILE, head_conditions)
-    assert cost_report.main(arguments) == 1
-    assert (
-        "the instance-state instrument tools/instance_state_reading.py differs"
-        in capsys.readouterr().err
+    assert refused("--require-member", feature_report.SUBJECT)[-1] == (
+        "head: expected one feature-boundary envelope, found 0"
     )
 
 

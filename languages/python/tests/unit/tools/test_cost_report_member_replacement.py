@@ -27,7 +27,7 @@ from durations import Spans
 from interpreter_matrix import RuntimeIdentity, RuntimeStatus, supported_minors, write_metadata
 from parallax.conformance.budget import BudgetContract, MemoryGates
 from parallax.conformance.cost_envelope import Provenance, classify_authority
-from tests.unit.tools._cost_report_support import complete_instance_state, member_envelopes
+from tests.unit.tools._cost_report_support import member_envelopes
 
 type Document = dict[str, Any]
 
@@ -70,9 +70,7 @@ def _at(envelope: Document, contract: BudgetContract, commit: str) -> Document:
 @functools.cache
 def _complete_envelopes() -> str:
     contract = BudgetContract.load()
-    envelopes = member_envelopes(contract)
-    envelopes[cost_report.INSTANCE_STATE_SUBJECT] = complete_instance_state(contract)
-    return json.dumps(envelopes)
+    return json.dumps(member_envelopes(contract))
 
 
 def _envelopes(contract: BudgetContract, commit: str) -> dict[str, Document]:
@@ -431,9 +429,7 @@ def test_completed_members_survive_later_failures_and_are_reused(
 
     first = cost_report.collect(interrupted, journal=journal)
     assert [result.member.subject for result in first.results if result.envelope is not None] == [
-        cost_report.LIFECYCLE_SUBJECT,
-        cost_report.INSTANCE_STATE_SUBJECT,
-        cost_report.FEATURE_SUBJECT,
+        cost_report.FEATURE_SUBJECT
     ]
     monkeypatch.setattr(cost_report, "git_head", lambda: ORIGINAL)
     resumed = _Members(envelopes)
@@ -628,10 +624,9 @@ def test_a_checkout_that_cannot_complete_the_capture_is_refused(
         "languages/python/uv.lock",
         "languages/python/tools/interpreter_matrix.py",
         "languages/python/tools/snapshot_delivery_overhead.py",
-        "languages/python/tools/lifecycle_overhead.py",
+        "languages/python/tools/feature_boundary_overhead.py",
         "languages/python/tests/_support/db_port.py",
         "languages/python/tests/_support/document_reads.py",
-        "languages/python/tests/_support/model_capabilities.py",
         "languages/python/tests/_support/__init__.py",
     ],
 )
@@ -717,17 +712,15 @@ def test_member_replacement_is_a_separate_mode_needing_its_capture_and_destinati
 # --------------------------------------------------------------------------- #
 # Verification accepts the commit difference only as a replacement states it. #
 # --------------------------------------------------------------------------- #
-def _verifiable(
-    snapshot_commit: str, write_commit: str, *, instance: str | None = None
-) -> Document:
+def _verifiable(snapshot_commit: str, write_commit: str, *, feature: str | None = None) -> Document:
     contract = BudgetContract.load()
     envelopes = _envelopes(contract, snapshot_commit)
     members = [
         envelopes[SNAPSHOT_SUBJECT],
         _at(envelopes[WRITE_SUBJECT], contract, write_commit),
     ]
-    if instance is not None:
-        members.append(_at(envelopes[cost_report.INSTANCE_STATE_SUBJECT], contract, instance))
+    if feature is not None:
+        members.append(_at(envelopes[cost_report.FEATURE_SUBJECT], contract, feature))
     return {"schemaVersion": 1, "members": members, "failures": []}
 
 
@@ -799,17 +792,17 @@ def test_a_recorded_replacement_also_binds_a_capture_at_one_commit() -> None:
 
 
 def test_a_required_kept_member_must_name_the_original_commit() -> None:
-    required = [cost_report.INSTANCE_STATE_SUBJECT]
-    kept = _verifiable(ORIGINAL, REPLACEMENT, instance=ORIGINAL)
+    required = [cost_report.FEATURE_SUBJECT]
+    kept = _verifiable(ORIGINAL, REPLACEMENT, feature=ORIGINAL)
     assert verify(kept, required=required, replacement=WRITE_REPLACED) == []
-    moved = _verifiable(ORIGINAL, REPLACEMENT, instance=REPLACEMENT)
+    moved = _verifiable(ORIGINAL, REPLACEMENT, feature=REPLACEMENT)
     assert verify(moved, required=required, replacement=WRITE_REPLACED) == [
-        f"the instance-state envelope names commit {REPLACEMENT[:12]}, but the recorded "
+        f"the feature-boundary envelope names commit {REPLACEMENT[:12]}, but the recorded "
         f"replacement of the write-lowering member requires the original commit {ORIGINAL[:12]}"
     ]
     assert verify(kept, required=required) == [
         DIFFERENT_COMMITS,
-        "the instance-state envelope names a different commit from the required members",
+        "the feature-boundary envelope names a different commit from the required members",
     ]
 
 

@@ -13,8 +13,6 @@ from typing import Any, Final, cast
 import pytest
 
 import feature_boundary_reading
-import instance_state_reading
-import lifecycle_overhead
 import production_origins as origins
 import snapshot_delivery_reading
 import write_lowering_reading
@@ -247,18 +245,10 @@ _CHILDREN: Final = [
             [feature_boundary_reading.CASE_NAMES[0], "--warmups", "0", "--measured", "1"]
         ),
     ),
-    (
-        instance_state_reading,
-        "measure",
-        lambda: instance_state_reading.main([instance_state_reading.SCENARIOS[0].name]),
-    ),
 ]
 
 
-@pytest.mark.parametrize(
-    ("module", "measuring", "entry"),
-    [*_CHILDREN, (lifecycle_overhead, "_shape", lambda: lifecycle_overhead.main([]))],
-)
+@pytest.mark.parametrize(("module", "measuring", "entry"), _CHILDREN)
 def test_a_measurement_child_refuses_foreign_production_code_before_measuring(
     monkeypatch: pytest.MonkeyPatch, module: ModuleType, measuring: str, entry: Callable[[], int]
 ) -> None:
@@ -291,7 +281,7 @@ def test_a_measurement_child_refuses_foreign_production_code_loaded_while_measur
         entry()
 
 
-@pytest.mark.parametrize(("module", "measuring", "entry"), _CHILDREN[:3])
+@pytest.mark.parametrize(("module", "measuring", "entry"), _CHILDREN)
 def test_a_measurement_child_reports_what_it_loaded_once_it_has_measured(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],

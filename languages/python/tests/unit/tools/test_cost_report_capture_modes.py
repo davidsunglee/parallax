@@ -35,7 +35,6 @@ from parallax.conformance.workloads import workload_digest
 from tests.unit._workload_digest_support import FEATURE_SOURCE, WRITE_SOURCES
 from tests.unit.tools._cost_report_support import (
     canary_provenance,
-    complete_instance_state,
     identities,
     member_envelopes,
 )
@@ -212,13 +211,13 @@ def test_complete_member_journal_tracks_actual_other_minor_and_support_sources(
 
     monkeypatch.setattr(cost_report, "probe_runtime", probe)
     first = cost_report._member_journal()  # pyright: ignore[reportPrivateUsage] - journal seam
-    first.store({"member": "instance-state"}, {"value": 1})
+    first.store({"member": "feature-boundary"}, {"value": 1})
     document = json.loads(next(tmp_path.rglob("*.json")).read_bytes())
     assert "tests/_support/db_port.py" in document["identity"]["sources"]
     assert "tests/_support/document_reads.py" in document["identity"]["sources"]
     patch = 11
     second = cost_report._member_journal()  # pyright: ignore[reportPrivateUsage] - journal seam
-    assert second.load({"member": "instance-state"}) is None
+    assert second.load({"member": "feature-boundary"}) is None
 
 
 def test_import_preflight_executes_deferred_snapshot_workloads(
@@ -374,7 +373,6 @@ def _capture(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, Bud
         ),
     )
     envelopes = member_envelopes(old)
-    envelopes[cost_report.INSTANCE_STATE_SUBJECT] = complete_instance_state(old)
     for envelope in envelopes.values():
         provenance = _on_authority_host(Provenance.from_document(envelope["provenance"]), current)
         envelope["provenance"] = provenance.document()
@@ -580,12 +578,12 @@ def test_reclassify_preserves_optional_member_failures(
 ) -> None:
     portfolio, _current = _capture(tmp_path, monkeypatch)
     document = json.loads(portfolio.read_text())
-    omitted = "lifecycle-overhead"
+    omitted = "feature-boundary"
     document["members"] = [member for member in document["members"] if member["subject"] != omitted]
     document["failures"] = [
         {
-            "recipe": "python-report-lifecycle-overhead",
-            "required": False,
+            "recipe": "python-report-feature-boundary",
+            "required": True,
             "message": "exit 1: unavailable",
         }
     ]
@@ -696,7 +694,6 @@ def _stale_capture(
         "feature-boundary": _producing_feature_digest(text),
     }
     envelopes = member_envelopes(contract)
-    envelopes[cost_report.INSTANCE_STATE_SUBJECT] = complete_instance_state(contract)
     restated: dict[str, str] = {}
     for subject, envelope in envelopes.items():
         (proof,) = (proof for proof in cost_report.DIGEST_PROOFS if subject in proof.subjects)
@@ -984,7 +981,6 @@ def _rewrite_members(capture: _StaleCapture, edit: Callable[[dict[str, Any]], No
         ("already-current", "already HEAD's"),
         ("adjustment", "already records an adjustment"),
         ("commits", "different producing commits"),
-        ("split-family", "Snapshot members record different workload digests"),
         ("no-snapshot", "no single snapshot-delivery member"),
     ],
 )
@@ -1000,10 +996,6 @@ def test_redigest_refuses_inputs_before_writes(
     def current(member: dict[str, Any]) -> None:
         member["provenance"]["workloadDigest"] = capture.restated[member["subject"]]
 
-    def split(member: dict[str, Any]) -> None:
-        if member["subject"] == cost_report.LIFECYCLE_SUBJECT:
-            member["provenance"]["workloadDigest"] = "e" * 64
-
     if damage == "already-current":
         _rewrite_members(capture, current)
     elif damage == "adjustment":
@@ -1015,8 +1007,6 @@ def test_redigest_refuses_inputs_before_writes(
         document = json.loads(capture.portfolio.read_text())
         document["members"][-1]["provenance"]["commit"] = "d" * 40
         capture.portfolio.write_text(json.dumps(document))
-    elif damage == "split-family":
-        _rewrite_members(capture, split)
     else:
         document = json.loads(capture.portfolio.read_text())
         document["members"] = [

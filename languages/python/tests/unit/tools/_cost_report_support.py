@@ -7,7 +7,6 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from copy import deepcopy
-from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, cast
@@ -16,8 +15,6 @@ import pytest
 
 import cost_report
 import feature_boundary_overhead as feature_report
-import instance_state_overhead as instance_report
-import lifecycle_overhead
 import write_lowering_overhead as write_report
 from cost_report import (
     HEAD,
@@ -35,7 +32,6 @@ from durations import Spans
 from interpreter_matrix import RuntimeIdentity, RuntimeStatus, supported_minors
 from parallax.conformance.budget import BudgetContract
 from parallax.conformance.cost_envelope import (
-    CostReportEnvelope,
     Provenance,
     classify_authority,
 )
@@ -51,7 +47,6 @@ from snapshot_delivery_overhead import (
     selected_addresses,
     unit,
 )
-from tests.unit._instance_state_support import REPORTED, Scenario
 
 type Document = dict[str, Any]
 
@@ -106,67 +101,6 @@ def complete_write(contract: BudgetContract) -> Document:
     ).document()
 
 
-def optional_document(member: Member, contract: BudgetContract) -> Document:
-    return CostReportEnvelope(
-        member.subject, canary_provenance(contract), "non-authoritative"
-    ).document()
-
-
-def _instance_variant(
-    scenario: Scenario, retained: int, ratio: float
-) -> instance_report.MeasurementVariantReading:
-    cells = len(scenario.values) + len(scenario.unloaded)
-    baseline_ns = float(max(cells, 1) * 100)
-    return instance_report.MeasurementVariantReading(
-        cells=cells,
-        retained_bytes=retained,
-        bare_bytes=retained - max(cells, 1),
-        peak_bytes=retained + max(cells, 1),
-        construct_ns=baseline_ns * ratio,
-        call_ns=baseline_ns / max(cells, 1),
-        scaffolding_ns=0.0,
-        read_ns=baseline_ns * ratio,
-        dump_ns=baseline_ns * ratio,
-    )
-
-
-def _instance_reading(scenario: Scenario, contract: BudgetContract) -> instance_report.Reading:
-    scale = max(len(scenario.values) + len(scenario.unloaded), 1)
-    legacy = scale * 100
-    return instance_report.Reading(
-        scenario.name,
-        scenario.summary,
-        len(scenario.values),
-        contract.timing_warmups,
-        _instance_variant(scenario, legacy * 2, 1.0),
-        _instance_variant(scenario, legacy, 1.0),
-        _instance_variant(scenario, legacy // 2, 1.0),
-        instance_report.ProjectionReading(
-            retained_bytes=scale * 10,
-            peak_bytes=scale * 20,
-            projection_ns=scale * 100.0,
-            projection_reuse_ns=scale * 80.0,
-            direct_wire_ns=scale * 90.0,
-        )
-        if scenario in instance_report.SCENARIOS
-        else None,
-    )
-
-
-def complete_instance_state(contract: BudgetContract) -> Document:
-    """A complete instance-state envelope over every supported minor, its
-    compact variant retaining half of the legacy one and moving no operation."""
-    matrix: instance_report.Matrix = {
-        runtime: {scenario.name: _instance_reading(scenario, contract) for scenario in REPORTED}
-        for runtime in supported_minors()
-    }
-    return instance_report.build_envelope(
-        contract,
-        instance_report._provenance(contract, matrix),  # pyright: ignore[reportPrivateUsage] - entrypoint seam
-        matrix,
-    ).document()
-
-
 def clean(document: Document, contract: BudgetContract, commit: str | None = None) -> Document:
     """``document`` as a clean capture at ``commit``, its authority reclassified
     from the provenance it then carries."""
@@ -179,12 +113,6 @@ def clean(document: Document, contract: BudgetContract, commit: str | None = Non
     return cleaned
 
 
-def lifecycle_document(contract: BudgetContract) -> Document:
-    """The lifecycle member's canary: readings and comparisons without a timer."""
-    provenance = replace(canary_provenance(contract), sampling={"timing": {"canary": 2}})
-    return lifecycle_overhead.canary(contract, provenance).document()
-
-
 def member_envelopes(contract: BudgetContract) -> dict[str, Document]:
     """One complete envelope per member, keyed by subject."""
     envelopes: dict[str, Document] = {}
@@ -193,12 +121,8 @@ def member_envelopes(contract: BudgetContract) -> dict[str, Document]:
             envelopes[member.subject] = complete_snapshot(contract)
         elif member.subject == write_report.SUBJECT:
             envelopes[member.subject] = complete_write(contract)
-        elif member.subject == lifecycle_overhead.SUBJECT:
-            envelopes[member.subject] = lifecycle_document(contract)
         elif member.subject == feature_report.SUBJECT:
             envelopes[member.subject] = feature_report.canary(contract).document()
-        else:
-            envelopes[member.subject] = optional_document(member, contract)
     return envelopes
 
 
