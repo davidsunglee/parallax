@@ -201,7 +201,8 @@ def _refuse_tied_neighbors(
         if before == after:
             raise CaseFailure(
                 f"{where} places roots sharing the identity {before!r} at adjacent offsets "
-                f"{index} and {index + 1}, so the page's window is not uniquely determined."
+                f"{index} and {index + 1}; a portable page's neighbouring roots must differ "
+                "in identity, or in milestone edge for a milestone-set read."
             )
 
 
