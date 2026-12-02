@@ -7,7 +7,6 @@ from typing import cast
 from parallax.conformance import case_format
 from parallax.conformance._mechanism.envelope import UnclassifiedEngineError
 from parallax.core.internal.concurrency import ConcurrencyPreference
-from parallax.snapshot import SharingScope
 
 __all__ = [
     "ByFind",
@@ -20,7 +19,6 @@ __all__ = [
     "eligibility",
     "has_action_step",
     "scenario_steps",
-    "sharing_scope",
     "unit_fate",
     "when",
     "write_sequence_entries",
@@ -169,12 +167,6 @@ def delivery_of(carrier: Mapping[str, object], where: str) -> CaseDelivery:
 def _count(member: object, name: str) -> int | None:
     value = cast("Mapping[str, object]", member).get(name) if isinstance(member, Mapping) else None
     return value if isinstance(value, int) and not isinstance(value, bool) else None
-
-
-def sharing_scope(case: case_format.Case) -> SharingScope:
-    """The Sharing Scope the case's read declares (`m-case-format` *Sharing scope
-    twins*), which is `root` where it declares none."""
-    return cast("SharingScope", when(case).get("sharingScope", "root"))
 
 
 def has_action_step(steps: Sequence[Mapping[str, object]]) -> bool:

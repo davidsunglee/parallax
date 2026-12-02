@@ -565,13 +565,11 @@ Under `compile`, a page is compiled as an eager read is: paging alone does not m
 case run-only, because its statement binds its window rather than anything a result
 decides.
 
-### Sharing scope (`when.sharingScope`)
+### Sharing Scope
 
-A `read` case carrying `when.sharingScope` (`m-case-format` *Sharing scope twins*)
-is satisfied by the implementation's own read at that scope, and by nothing else.
-Running the read at another scope is a conformance failure even where every
-observation matches: a case's statements and graph are the same at both scopes, so
-nothing but the adapter's read makes the case mean what it declares.
+A case names no Sharing Scope (`m-case-format` *Sharing Scope invariance*), so the
+adapter runs each read at the default, `root`. Grading a graph read at every other
+Sharing Scope is the binding's own runner's obligation, not the envelope's.
 
 ### Execution lifecycle (`executionLifecycle`)
 

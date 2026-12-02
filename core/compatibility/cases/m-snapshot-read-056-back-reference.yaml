@@ -2,7 +2,7 @@
 # returns to the Order it arrived from, reached here from OrderItem roots so that two
 # roots reach it. A shared Order is a true cycle in a Typed graph, and its document
 # stays finite, because the nested `order` ends where the include path ends. This
-# pair sits on `m-snapshot-read-011`'s lane, which holds a back-reference to an ancestor.
+# case sits on `m-snapshot-read-011`'s lane, which holds a back-reference to an ancestor.
 model: models/orders.yaml
 tags: [m-snapshot-read, m-read-planning, sharing-scope, back-reference, cycle, relationship, graph, slice-snapshot-1]
 shape: read
@@ -28,7 +28,6 @@ when:
           - rel: parallax.compatibility.OrderItem.order
           - rel: parallax.compatibility.Order.items
           - rel: parallax.compatibility.OrderItem.order
-  sharingScope: root
 then:
   statements:
     - sql:

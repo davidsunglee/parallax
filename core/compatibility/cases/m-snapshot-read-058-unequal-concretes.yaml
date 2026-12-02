@@ -29,7 +29,6 @@ when:
       - segments:
           - rel: parallax.compatibility.Folder.documents
             narrowTo: [parallax.compatibility.Memo]
-  sharingScope: root
 then:
   statements:
     - sql:

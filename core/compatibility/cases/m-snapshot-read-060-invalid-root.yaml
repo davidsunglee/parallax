@@ -32,7 +32,6 @@ when:
     includes:
       - segments:
           - rel: parallax.compatibility.Location.customer
-  sharingScope: page
 then:
   statements:
     - sql:

@@ -29,6 +29,7 @@ from parallax.conformance.profile import Profile
 from parallax.core.internal.database_binding import ResolvedBinding
 from parallax.core.internal.db_error import Category, DatabaseError
 from parallax.core.internal.metamodel import Metamodel
+from parallax.snapshot import SharingScope
 from tests._support.bind_positions import assert_zero_signs, statement_bind_positions
 from tests._support.case_corpus import reachable_cases
 from tests._support.corpus import (
@@ -330,36 +331,30 @@ def test_run_sweep(case: case_format.Case, profile: Profile, profile_run: Any) -
             observations.get("storedDataIssues"), then.get("storedDataIssues")
         )
     elif "graphs" in then:
-        expected_graphs = then["graphs"]
-        observed_graphs = observations["graphs"]
-        kinds = _read_graph_kinds(case, model)
-        assert len(observed_graphs) == len(expected_graphs), case.case_id
-        for observed_entry, expected_entry in zip(observed_graphs, expected_graphs, strict=True):
-            assert wire_value_deep(observed_entry["pin"]) == wire_value_deep(
-                expected_entry["pin"]
-            ), case.case_id
-            compare_graph(observed_entry["graph"], expected_entry["graph"], kinds)
+        _compare_graphs(case, model, observations["graphs"], then["graphs"])
 
 
-def _reads_a_graph_with_includes(case: case_format.Case) -> bool:
-    """Whether ``case`` reads one graph with includes, eager or streamed, and leaves
-    its scope open. A milestone-set read states `then.graphs`, and it and a read with
-    no includes never share, so rerunning them at page scope would show nothing."""
-    document = case_document(case)
-    when = cast("dict[str, Any]", document["when"])
-    return (
-        "graph" in document["then"]
-        and "includes" in when["objectQuery"]
-        and "sharingScope" not in when
-    )
+def _compare_graphs(
+    case: case_format.Case,
+    model: Metamodel,
+    observed_graphs: Sequence[dict[str, Any]],
+    expected_graphs: Sequence[dict[str, Any]],
+) -> None:
+    kinds = _read_graph_kinds(case, model)
+    assert len(observed_graphs) == len(expected_graphs), case.case_id
+    for observed_entry, expected_entry in zip(observed_graphs, expected_graphs, strict=True):
+        assert wire_value_deep(observed_entry["pin"]) == wire_value_deep(expected_entry["pin"]), (
+            case.case_id
+        )
+        compare_graph(observed_entry["graph"], expected_entry["graph"], kinds)
 
 
-_PAGE_SCOPE_RERUNS = [case for case in _CASES if _reads_a_graph_with_includes(case)]
+def _reads_a_graph(case: case_format.Case) -> bool:
+    then = case_document(case)["then"]
+    return "graph" in then or "graphs" in then
 
 
-def _at_page_scope(case: case_format.Case) -> case_format.Case:
-    when = {**cast("dict[str, Any]", case_document(case)["when"]), "sharingScope": "page"}
-    return replace(case, document={**case.document, "when": when})
+_PAGE_SCOPE_RERUNS = [case for case in _CASES if _reads_a_graph(case)]
 
 
 @pytest.mark.parametrize("case", _PAGE_SCOPE_RERUNS, ids=[c.case_id for c in _PAGE_SCOPE_RERUNS])
@@ -375,18 +370,23 @@ def test_a_graph_read_states_the_same_at_page_scope(
         engine.case_binding(case),
     )
 
-    emissions, graph, database_calls, stored_data_issues, _has_next = engine.run_graph_case(
-        _at_page_scope(case), profile_run.port
-    )
-
     then = cast("dict[str, Any]", case_document(case)["then"])
+    if "graphs" in then:
+        emissions, graphs, database_calls, _has_next = engine.run_graphs_case(
+            case, profile_run.port, sharing_scope="page"
+        )
+        _compare_graphs(case, model, graphs, then["graphs"])
+    else:
+        emissions, graph, database_calls, stored_data_issues, _has_next = engine.run_graph_case(
+            case, profile_run.port, sharing_scope="page"
+        )
+        compare_graph(graph, then["graph"], _read_graph_kinds(case, model))
+        compare_stored_data_issues(stored_data_issues, then.get("storedDataIssues"))
     _grade_read_emissions(case, profile, model, [emission.to_json() for emission in emissions])
     assert database_calls == then.get("databaseCalls", 1), case.case_id
-    compare_graph(graph, then["graph"], _read_graph_kinds(case, model))
-    compare_stored_data_issues(stored_data_issues, then.get("storedDataIssues"))
 
 
-def _orders_rendered(profile_run: Any, run_case: Any, case_id: str) -> int:
+def _orders_rendered(profile_run: Any, case_id: str, sharing_scope: SharingScope) -> int:
     from parallax.conformance import provision
 
     case = next(c for c in _CASES if c.case_id == case_id)
@@ -395,18 +395,18 @@ def _orders_rendered(profile_run: Any, run_case: Any, case_id: str) -> int:
         provision.load_fixtures(engine.case_setup_model_ref(case)),
         engine.case_binding(case),
     )
-    _, graph, _, _, _ = run_case(case, profile_run.port)
+    _, graph, _, _, _ = engine.run_graph_case(case, profile_run.port, sharing_scope=sharing_scope)
     return len({id(cast("dict[str, Any]", root)["order"]) for root in graph["OrderItem"]})
 
 
-def test_a_case_declaring_a_scope_reads_at_that_scope(profile_run: Any) -> None:
-    assert _orders_rendered(profile_run, engine.run_graph_case, "m-snapshot-read-052") == 3
-    assert _orders_rendered(profile_run, engine.run_graph_case, "m-snapshot-read-053") == 2
+def test_a_graph_read_reads_at_the_scope_it_runs_at(profile_run: Any) -> None:
+    assert _orders_rendered(profile_run, "m-snapshot-read-052", "root") == 3
+    assert _orders_rendered(profile_run, "m-snapshot-read-052", "page") == 2
 
 
-def test_a_streamed_case_declaring_a_scope_reads_at_that_scope(profile_run: Any) -> None:
-    assert _orders_rendered(profile_run, engine.run_graph_case, "m-snapshot-read-062") == 4
-    assert _orders_rendered(profile_run, engine.run_graph_case, "m-snapshot-read-063") == 3
+def test_a_streamed_graph_read_reads_at_the_scope_it_runs_at(profile_run: Any) -> None:
+    assert _orders_rendered(profile_run, "m-snapshot-read-062", "root") == 4
+    assert _orders_rendered(profile_run, "m-snapshot-read-062", "page") == 3
 
 
 # The scenario cases that ALSO declare `compileEligibility: run-only` and ALSO use
