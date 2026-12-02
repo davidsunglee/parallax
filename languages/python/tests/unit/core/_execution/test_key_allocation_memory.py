@@ -2,25 +2,21 @@
 
 Each reading runs inserts through the public verbs over a port that accepts every
 statement and serializes its binds, so what is measured is the framework's side
-of an insert: preparation, publication, buffering, flush, and commit. Three
+of an insert: preparation, publication, buffering, flush, and commit. Two
 attributions are read apart, for a Typed Columns and a Wire Document entity:
 
-* ``results.discarded``: what one transaction of inserts keeps over repeated
-  runs, and allocates and frees again in one, while its callback keeps none of
-  the values it inserted;
-* ``results.retained``: the bytes still reachable while the callback's caller
-  holds the values those inserts carry, beside the same reading with nothing
-  held, so their difference is what the caller's results cost; and
-* ``root.retention``: what a root keeps across further completed transactions,
-  read across a few and across many, which must be the same. Both start after
-  a first stretch of transactions has already carried every counter the root
-  keeps past CPython's cached small integers, so a counter's value growing a
-  digit is not read as the root keeping something per transaction.
+* the bytes still reachable while the callback's caller holds the values those
+  inserts carry, which must exceed the same reading with nothing held; and
+* what a root keeps across further completed transactions, read across a few
+  and across many, which must be the same. Both start after a first stretch of
+  transactions has already carried every counter the root keeps past CPython's
+  cached small integers, so a counter's value growing a digit is not read as
+  the root keeping something per transaction.
 
-Every reading is taken in each mode a check run grades, or in the one mode a
-capture names: ``assigned`` supplies each key, and ``generated`` omits it, so
-each insert takes its key from a KeySequence whose blocks the port answers and
-the root's allocator keeps, and a generated Typed insert answers a new value.
+Every reading is taken in both modes: ``assigned`` supplies each key, and
+``generated`` omits it, so each insert takes its key from a KeySequence whose
+blocks the port answers and the root's allocator keeps, and a generated Typed
+insert answers a new value.
 
 The provider's own pool and connection resources are not here: no connection
 exists over this port.
@@ -38,13 +34,9 @@ from parallax.core.internal.db_port import DocumentReadOrdinals, Row
 from parallax.core.internal.dialect import POSTGRES
 from parallax.snapshot import Database, ScopedDatabase, TxnContext
 from tests._support.bindings import TEST_BINDING
-from tests._support.pooled_key_diagnostic import MODES, Mode, requested, write_readings
 from tests.unit._write_lowering_support import AcceptingPort
 from tests.unit.memory_instruments import (
-    REPEATS,
-    WARMUP,
     Seam,
-    allocation,
     in_a_child_interpreter,
     retained,
     retained_increment,
@@ -52,6 +44,9 @@ from tests.unit.memory_instruments import (
 )
 
 _NAMESPACE: Final = "key.allocation.memory"
+
+type _Mode = Literal["assigned", "generated"]
+_MODES: Final[tuple[_Mode, ...]] = ("assigned", "generated")
 
 
 class Ledger(Entity, table="kam_ledger", namespace=_NAMESPACE):
@@ -83,7 +78,7 @@ class GeneratedLedgerSheet(
     label: Attr[str] = attr(max_length=16)
 
 
-_MODELS: Final[Mapping[Mode, DomainModel]] = {
+_MODELS: Final[Mapping[_Mode, DomainModel]] = {
     "assigned": DomainModel(Ledger, LedgerSheet),
     "generated": DomainModel(GeneratedLedger, GeneratedLedgerSheet),
 }
@@ -93,7 +88,6 @@ _CURSOR_BYTES: Final = 32
 key as a fresh integer each handout, which CPython either allocates or takes
 from its integer free list, so whether a window traces it varies by one
 integer and never grows with the transactions the window spans."""
-_SCHEMA: Final = "parallax.diagnostic.pooled-primary-keys.allocator-memory/1"
 _ROWS: Final = 8
 """Values each measured transaction inserts."""
 _SETTLED: Final = 40
@@ -107,7 +101,6 @@ run reaches."""
 
 type _Representation = Literal["typed", "wire"]
 _REPRESENTATIONS: Final[tuple[_Representation, ...]] = ("typed", "wire")
-_CELLS: Final = {"typed": "columns.typed", "wire": "document.wire"}
 
 
 class _ReservingPort(AcceptingPort):
@@ -136,7 +129,7 @@ class _ReservingPort(AcceptingPort):
         return [(first, _BATCH_SIZE, -(2**63), 2**63 - 1, False, "bigint")]
 
 
-def _insert(tx: TxnContext, mode: Mode, representation: _Representation, key: int) -> object:
+def _insert(tx: TxnContext, mode: _Mode, representation: _Representation, key: int) -> object:
     """Insert ``key``, or a keyless value in generated mode, and answer the
     value that carries the insertion."""
     if representation == "typed":
@@ -149,7 +142,7 @@ def _insert(tx: TxnContext, mode: Mode, representation: _Representation, key: in
 
 
 def _transaction(
-    mode: Mode, representation: _Representation, held: list[object] | None
+    mode: _Mode, representation: _Representation, held: list[object] | None
 ) -> Callable[[TxnContext], None]:
     def body(tx: TxnContext) -> None:
         for key in range(1, _ROWS + 1):
@@ -160,27 +153,13 @@ def _transaction(
     return body
 
 
-def _root(mode: Mode) -> Database[Any]:
+def _root(mode: _Mode) -> Database[Any]:
     port = AcceptingPort() if mode == "assigned" else _ReservingPort()
     return Database.connect(port, _MODELS[mode], binding=TEST_BINDING)
 
 
-def _modes() -> tuple[Mode, ...]:
-    """Every mode a check run grades, or the one a capture names."""
-    mode, out = requested()
-    return MODES if out is None else (mode,)
-
-
-def _discarding(db: ScopedDatabase, mode: Mode, representation: _Representation) -> Seam:
-    def seam(sample: Callable[[], None]) -> None:
-        db.transact(_transaction(mode, representation, None))
-        sample()
-
-    return seam
-
-
 def _holding(
-    db: ScopedDatabase, mode: Mode, representation: _Representation, *, hold: bool
+    db: ScopedDatabase, mode: _Mode, representation: _Representation, *, hold: bool
 ) -> Seam:
     held: list[object] = []
 
@@ -193,7 +172,7 @@ def _holding(
 
 
 def _over_transactions(
-    mode: Mode, representation: _Representation, settled: int, further: int
+    mode: _Mode, representation: _Representation, settled: int, further: int
 ) -> Seam:
     def seam(sample: Callable[[], None]) -> None:
         with _root(mode) as root:
@@ -220,78 +199,33 @@ def _reading[T](reader: Callable[[Seam], T], seam: Seam) -> T:
         tracemalloc.stop()
 
 
-def _record(mode: Mode, cell: str, readings: dict[str, object]) -> None:
-    _, out = requested()
-    if out is not None:
-        write_readings(out, cell, _document(mode, cell, readings))
-
-
-def _document(mode: Mode, cell: str, readings: dict[str, object]) -> dict[str, object]:
-    return {
-        "schema": _SCHEMA,
-        "mode": mode,
-        "cell": cell,
-        "rowsPerTransaction": _ROWS,
-        "warmup": WARMUP,
-        **readings,
-    }
-
-
 @in_a_child_interpreter
 def test_inserted_values_cost_only_while_their_caller_holds_them() -> None:
-    for mode in _modes():
+    for mode in _MODES:
         for representation in _REPRESENTATIONS:
             _read_results(mode, representation)
 
 
-def _read_results(mode: Mode, representation: _Representation) -> None:
+def _read_results(mode: _Mode, representation: _Representation) -> None:
     with _root(mode) as root:
         db = root.using_database_login()
-        kept, transient = _reading(allocation, _discarding(db, mode, representation))
         nothing_held = _reading(retained, _holding(db, mode, representation, hold=False))
         values_held = _reading(retained, _holding(db, mode, representation, hold=True))
     assert values_held > nothing_held
-    cell = _CELLS[representation]
-    _record(
-        mode,
-        f"results.discarded.{cell}",
-        {"keptOverRepeatsBytes": kept, "repeats": REPEATS, "transientBytes": transient},
-    )
-    _record(
-        mode,
-        f"results.retained.{cell}",
-        {
-            "retainedNothingHeldBytes": nothing_held,
-            "retainedValuesHeldBytes": values_held,
-            "heldBytesPerValue": (values_held - nothing_held) / _ROWS,
-        },
-    )
 
 
 @in_a_child_interpreter
 def test_a_root_keeps_nothing_more_for_further_completed_transactions() -> None:
-    for mode in _modes():
+    for mode in _MODES:
         for representation in _REPRESENTATIONS:
             _read_root_retention(mode, representation)
 
 
-def _read_root_retention(mode: Mode, representation: _Representation) -> None:
+def _read_root_retention(mode: _Mode, representation: _Representation) -> None:
     few = _reading(_root_retention, _over_transactions(mode, representation, _SETTLED, _FEW))
     many = _reading(_root_retention, _over_transactions(mode, representation, _SETTLED, _MANY))
     allowance = 0 if mode == "assigned" else _CURSOR_BYTES
     assert abs(many - few) <= allowance, (mode, representation, few, many)
-    _record(
-        mode,
-        f"root.retention.{_CELLS[representation]}",
-        {
-            "settledTransactions": _SETTLED,
-            "warmup": _ROOT_WARMUP,
-            "transactionsFew": _FEW,
-            "transactionsMany": _MANY,
-            "retainedIncrementFewBytes": few,
-            "retainedIncrementManyBytes": many,
-        },
-    )
 
 
 if __name__ == "__main__":
