@@ -57,35 +57,35 @@ with cross-language reach, so neither belongs in an incidental fix.
 `lock == "locking"`, matching the append site's own check, and an ordered or
 limited union wraps as a derived table: `m-inheritance-134` / `-135`.)*
 
-### D-69 — A run-lane skip reason names the story that spells its verb by hand, so its prose can drift from its members
+### D-69 — A run-lane skip reason states by hand which story spells its verb, so its prose can drift from its members
 
 *Should-fix — misleading to a reader; no grade and no coverage partition moves.*
 Relates to `parallax.conformance.api_suite.CASE_SKIP_REASONS`.
 
-**What.** Where a corpus trait decides why a case has no idiomatic example,
-`api_suite.SKIP_FAMILIES` derives the reason and tests hold each family to the
-grader it names. The run-lane cases are still classified by hand: a write or
-read the compile/run lanes grade, whose reason says its developer spelling is a
-verb an exercised story already shows and that what the case adds — a collapse,
-a gate, the table a write routes to, the state a buffered sequence leaves — is
-an emitted-SQL or stored-state contract no caller spells. Each such reason names
-in prose the story that spells the verb and the storage strategy its members
-compose, and cases sharing one cause share one constant.
+**What.** The run-lane cases' skip reasons are written by hand. Each covers a
+write or read the compile/run lanes grade, and says that what the case adds — a
+collapse, a gate, the table a write routes to, the state a buffered sequence
+leaves — is an emitted-SQL or stored-state contract no caller spells. Each such
+reason names in prose the storage strategy its members compose and either the
+exercised story that spells their verb or the fact that no story spells it, and
+cases sharing one cause share one constant.
 
 **Why it is open.** Nothing checks that the story a reason names spells the verb
-its members use, or that the strategy it states is true of every member, so a
-wrong sentence costs nothing until a reviewer reads it. The coverage partition
+its members use, that a verb a reason calls storyless has no story, or that the
+strategy it states is true of every member, so a wrong sentence costs nothing
+until a reviewer reads it. The coverage partition
 (`tests/unit/conformance/test_api_suite.py::test_registry_classifies_every_active_module_without_stale_entries`)
-checks only that every active case is reasoned once and that no entry or family
-names nothing.
+checks only that every active case is reasoned once and that no entry or skip
+family names nothing.
 
 **Why it is deferred rather than fixed.** Deriving these reasons needs a fact the
 repository does not hold: an index from each exercised story to the verb it
-spells and the storage strategy it spells it under, from which a case's reason
-follows from its own verb and strategy. Building that index annotates every
-write story and needs a design of its own. Until it exists the residue is
-reader-facing only: no case id enters or leaves the skip map, no case changes
-lane, and no grade moves.
+spells and the storage strategy it spells it under, from which a case's reason —
+the story that spells its verb under its strategy, or that none does — follows
+from its own verb and strategy. Building that index annotates every write story
+and needs a design of its own. Until it exists the residue is reader-facing
+only: no case id enters or leaves the skip map, no case changes lane, and no
+grade moves.
 
 ### D-74 — No corpus model pairs a versioned root with an unversioned relationship target, so one preference resolving two ways has a single grader
 

@@ -122,8 +122,8 @@ def test_fully_exercised_module_makes_its_registry_entry_stale() -> None:
 
 # Modules with NO broad SKIP_REASONS bucket: each of their active cases is
 # covered by a real example, a derived family reason, or its own case-scoped
-# entry, so a case that loses its example fails the partition rather than
-# falling into a module-wide reason.
+# entry, never by a module-wide reason. A case that loses its example falls to
+# the family that derives it, if one does, and otherwise fails the partition.
 _BUCKET_FREE_MODULES: frozenset[str] = frozenset(
     {
         "m-auto-retry",
@@ -221,6 +221,19 @@ def _descriptor_family_refusal(case: case_format.Case) -> str | None:
     return None
 
 
+def _hands_a_value(case: case_format.Case) -> bool:
+    """A scenario with a step carrying the `value` provenance token, which the
+    case schema admits on keyed write action steps alone."""
+    steps = _when(case).get("scenario")
+    return (
+        case.shape == "scenario"
+        and isinstance(steps, list)
+        and any(
+            isinstance(step, Mapping) and "value" in step for step in cast("list[object]", steps)
+        )
+    )
+
+
 def _ids(selected: list[case_format.Case]) -> set[str]:
     return {case.case_id for case in selected}
 
@@ -257,8 +270,9 @@ _GRADED_BY: dict[str, Callable[[list[case_format.Case]], set[str]]] = {
     "when.stream": lambda corpus: {
         case.case_id for case in corpus if case.shape == "read" and "stream" in _when(case)
     },
-    "keyed write action steps": lambda corpus: _ids(
-        write_value_runner.reachable_write_value_cases(corpus)
+    "keyed write action steps": lambda corpus: (
+        _ids(write_value_runner.reachable_write_value_cases(corpus))
+        & _ids([case for case in corpus if _hands_a_value(case)])
     ),
     "m-metamodel model refusal": _graded_by_owner("m-metamodel"),
     "m-inheritance model refusal": _graded_by_owner("m-inheritance"),
@@ -380,12 +394,11 @@ def test_read_and_graph_story_snippets_render_no_private_name() -> None:
 
 
 def test_dropping_a_write_example_fails_the_partition() -> None:
-    # m-unit-work has
-    # no broad module bucket, so a case that loses its example is covered by
-    # NEITHER registry and the partition fails — never silently reclassified
-    # under a coalescing-witness reason. m-unit-work-001 (unlike -005/-006/-009)
-    # carries no CASE_SKIP_REASONS entry of its own, so dropping IT is the
-    # honest regression probe.
+    # m-unit-work has no broad module bucket, so a case no skip family derives
+    # that loses its example is covered by NEITHER registry and the partition
+    # fails — never silently reclassified under a coalescing-witness reason.
+    # m-unit-work-001 (unlike -005/-006/-009) carries no CASE_SKIP_REASONS entry
+    # of its own, so dropping IT is the honest regression probe.
     slimmed = [example for example in api_suite.EXAMPLES if example.case_id != "m-unit-work-001"]
     report = api_suite.partition_report(cases=cases(), examples=slimmed)
     assert not report.ok

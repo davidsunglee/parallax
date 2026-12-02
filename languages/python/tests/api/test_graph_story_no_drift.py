@@ -1,8 +1,8 @@
 """Graph-story drivers and projection audits for the read-side stories.
 
 Every ``GRAPH_STORIES`` function has a shipped-pipeline run-through against a
-canned fake ``m-db-port``. What a story observes, including the view a
-composition story keeps across its committed write, is asserted on Postgres by
+canned fake ``m-db-port``. What a story writes and observes, including the view
+a composition story keeps across its committed write, is asserted on Postgres by
 ``test_story_run.py``; the changed-line gate reads the database and
 database-free classes together, so those assertions need no in-memory twin.
 The projection audit separately resets each case on real Postgres, records the raw
@@ -250,7 +250,6 @@ class _CannedPort(ConnectsAsItself):
     def __init__(self, responses: Sequence[list[MappingRow]] = ()) -> None:
         self._responses = list(responses)
         self.delivered: list[list[MappingRow]] = []
-        self.writes: list[tuple[str, list[Bind]]] = []
 
     def execute(
         self,
@@ -301,10 +300,9 @@ class _TransactingCannedPort(_CannedPort):
 class _WritingCannedPort(_TransactingCannedPort):
     """The port the composition stories need: their whole subject is a view
     standing across a write that really commits, so the DML is part of the story
-    rather than a leak, and it is recorded for the caller to read."""
+    rather than a leak."""
 
     def execute_write(self, sql: str, binds: Sequence[Bind]) -> int:
-        self.writes.append((sql, list(binds)))
         return 1
 
 

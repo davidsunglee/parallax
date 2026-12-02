@@ -87,6 +87,7 @@ from tests._support.corpus import (
     CollectionKinds,
     case_document,
     case_fixtures,
+    compare_binds,
     compare_graph,
     compare_rows,
     instance_row,
@@ -579,6 +580,32 @@ def test_a_write_keeps_a_loaded_to_one_view(profile_run: Any) -> None:
     # The story's own first operation: the materializing read the surviving view
     # hangs off, before the write and the re-read that follow it.
     assert db.database_calls[0] == 2
+    _assert_story_write_binds(story.case_id, db)
+
+
+def _assert_story_write_binds(case_id: str, db: _CountingDatabase) -> None:
+    """The story's writes reached the database with the binds the case's own
+    writes declare, statement for statement: each write step's statements and
+    each find's ``flush``.
+
+    The corpus owns the SQL text and the wire executors grade it; what a story
+    owes is that its public spelling writes the case's values in the case's
+    order. A read-back cannot always see that: a member the case never assigns,
+    a different inserted value, or a close at another instant can leave every
+    row a story re-reads unchanged.
+    """
+    expected = [
+        cast("list[object]", statement.get("binds", []))
+        for step in _scenario_steps(case_id)
+        for statement in cast(
+            "list[dict[str, Any]]",
+            step.get("flush", []) + (step.get("statements", []) if "write" in step else []),
+        )
+    ]
+    observed = [statement.binds for statement in db.observation.writes]
+    assert len(observed) == len(expected), (case_id, observed)
+    for emitted, golden in zip(observed, expected, strict=True):
+        compare_binds(emitted, golden)
 
 
 def _committed_item_ids(db: ScopedDatabase, order_id: int) -> list[int]:
@@ -608,6 +635,7 @@ def test_a_write_keeps_a_loaded_empty_relationship_view(profile_run: Any) -> Non
     # The write is load-bearing: order 3 really owns item 31 now, so the empty
     # tuple above is a value only the surviving view can answer.
     assert _committed_item_ids(db, 3) == [31]
+    _assert_story_write_binds(story.case_id, db)
 
 
 def test_a_write_keeps_an_unloaded_relationship_absent(profile_run: Any) -> None:
@@ -630,6 +658,7 @@ def test_a_write_keeps_an_unloaded_relationship_absent(profile_run: Any) -> None
     # across is proven here or nowhere: order 3 really owns item 31, and the
     # relationship stayed absent across a write that genuinely landed on it.
     assert _committed_item_ids(db, 3) == [31]
+    _assert_story_write_binds(story.case_id, db)
 
 
 def _access_expect_graph(case_id: str) -> dict[str, Any]:
@@ -773,6 +802,7 @@ def test_a_delete_keeps_a_loaded_relationship_view(profile_run: Any) -> None:
     # the view still answers denotes a row no read can reach.
     _assert_find_step_rows(story.case_id, 1, reread)
     _assert_composition_units(story.case_id, db)
+    _assert_story_write_binds(story.case_id, db)
 
 
 def test_a_rectangle_split_keeps_a_loaded_relationship_view(profile_run: Any) -> None:
@@ -791,6 +821,7 @@ def test_a_rectangle_split_keeps_a_loaded_relationship_view(profile_run: Any) ->
     # store is for.
     _assert_find_step_rows(story.case_id, 1, reread)
     _assert_composition_units(story.case_id, db)
+    _assert_story_write_binds(story.case_id, db)
 
 
 def test_a_termination_keeps_a_loaded_relationship_view(profile_run: Any) -> None:
@@ -810,6 +841,7 @@ def test_a_termination_keeps_a_loaded_relationship_view(profile_run: Any) -> Non
     # The terminate is load-bearing: the same relationship at Latest holds 1000 alone.
     _assert_find_step_rows(story.case_id, 1, reread)
     _assert_composition_units(story.case_id, db)
+    _assert_story_write_binds(story.case_id, db)
 
 
 def test_an_edit_chain_keeps_a_loaded_relationship_view(profile_run: Any) -> None:
@@ -855,6 +887,7 @@ def test_a_write_keeps_a_loaded_value_object_document(profile_run: Any) -> None:
     # surviving view on both the changed leaf and the element order.
     _assert_find_step_rows(story.case_id, 1, reread)
     _assert_composition_units(story.case_id, db)
+    _assert_story_write_binds(story.case_id, db)
 
 
 def test_a_write_keeps_a_view_over_freshly_inserted_rows(profile_run: Any) -> None:
@@ -872,6 +905,7 @@ def test_a_write_keeps_a_view_over_freshly_inserted_rows(profile_run: Any) -> No
     # view can produce — and the insert before it is what put the row there.
     _assert_find_step_rows(story.case_id, 1, reread)
     _assert_composition_units(story.case_id, db)
+    _assert_story_write_binds(story.case_id, db)
 
 
 def test_a_multi_hop_access_drops_its_null_branches(profile_run: Any) -> None:
@@ -934,6 +968,7 @@ def test_a_grouped_read_observes_its_own_relationship_writes(profile_run: Any) -
     # The group really committed: a fresh read outside it observes what the
     # dependent find observed inside it.
     assert _committed_item_ids(db, 1) == [13, 12, 11]
+    _assert_story_write_binds(story.case_id, db)
 
 
 def test_a_finite_transaction_time_pinned_view_is_read_only(profile_run: Any) -> None:
