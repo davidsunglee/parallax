@@ -420,6 +420,15 @@ def test_versioned_delete_is_ungated_in_locking_mode() -> None:
     assert statement.binds == (3,)
 
 
+def test_a_concrete_subtype_update_advances_its_abstract_roots_version_in_locking_mode() -> None:
+    update = KeyedWriteInstruction("amend", "Fridge", {"id": 1, "name": "Chill"})
+    statement = _lower(
+        update, APPLIANCE, observation=VersionObservation(observed_version=5), concurrency="locking"
+    )[0]
+    assert statement.sql == "update px.fridge set name = ?, version = ? where id = ?"
+    assert statement.binds == ("Chill", 6, 1)
+
+
 def test_versioned_delete_shortfall_classifies_by_gate_not_by_mutation() -> None:
     # An ungated (locking-mode) shortfall is the NON-retriable stale outcome an
     # ungated close's is; a gated (optimistic) one stays the retriable conflict.

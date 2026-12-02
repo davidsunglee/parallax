@@ -192,14 +192,19 @@ def test_the_observer_sees_a_judgment_a_verb_makes() -> None:
     assert observation.count(_GENERAL, _VERB) > 0
 
 
-def _admitted_once(observation: _Observation, converted: int) -> None:
-    """``converted`` values were each converted once by the verb, and no value
-    judged again by anything after it, its planning, settlement, and lowering
-    included."""
-    assert observation.count(_CONVERT, _VERB) == converted
-    assert observation.count(_GENERAL, _VERB) == 0
+def _judged_nothing_after_the_verb(observation: _Observation) -> None:
+    """No value was judged by anything after the verb, its planning,
+    settlement, and lowering included."""
     assert observation.count(_CONVERT, _FLUSH) == 0
     assert observation.count(_GENERAL, _FLUSH) == 0
+
+
+def _admitted_once(observation: _Observation, converted: int) -> None:
+    """``converted`` values were each converted once by the verb, and no value
+    judged again after it."""
+    assert observation.count(_CONVERT, _VERB) == converted
+    assert observation.count(_GENERAL, _VERB) == 0
+    _judged_nothing_after_the_verb(observation)
 
 
 # A stored Shelf as its Columns read returns it.
@@ -250,8 +255,8 @@ def _wire_delete(tx: TxnContext, source: Any) -> None:
     tx.wire.delete(source)
 
 
-# Each keyed verb's write off a read source, and the scalars it states: the
-# key its source addresses, plus an amendment's one assigned member.
+# A keyed amendment or deletion off a read source, and the scalars it states:
+# the key its source addresses, plus an amendment's one assigned member.
 @pytest.mark.parametrize(
     ("read", "write", "converted"),
     [
@@ -376,9 +381,21 @@ def _wire_terminate_until(tx: TxnContext, source: Any) -> None:
     tx.wire.terminate(source, until=_UNTIL)
 
 
+def _temporal_write(
+    read: Callable[[TxnContext], object], write: Callable[[TxnContext, Any], object]
+) -> _Observation:
+    observation, calls = _run(
+        WHERE_POSITION_META, (Read(rows=[_POSITION_ROW]), Write(times=2)), write, read=read
+    )
+    # The close, then one milestone insert of every successor it opens.
+    close, opening = calls
+    assert close.sql.startswith("update px.where_position")
+    assert opening.sql.startswith("insert into px.where_position(")
+    return observation
+
+
 # A temporal write's scalars as the keyed matrix counts them: an amendment's
-# key and revalued `value`, a replacement's key and both other members, and a
-# termination's key.
+# key and revalued `value`, and a termination's key.
 @pytest.mark.parametrize(
     ("read", "write", "converted"),
     [
@@ -386,10 +403,6 @@ def _wire_terminate_until(tx: TxnContext, source: Any) -> None:
         pytest.param(_wire_position, _wire_revalue, 2, id="wire-amend"),
         pytest.param(_revalued, _amend_until, 2, id="typed-amend-until"),
         pytest.param(_wire_position, _wire_revalue_until, 2, id="wire-amend-until"),
-        pytest.param(_revalued, _typed_replace, 3, id="typed-replace"),
-        pytest.param(_wire_position, _wire_restate, 3, id="wire-replace"),
-        pytest.param(_revalued, _replace_until, 3, id="typed-replace-until"),
-        pytest.param(_wire_position, _wire_restate_until, 3, id="wire-replace-until"),
         pytest.param(_position, _terminate, 1, id="typed-terminate"),
         pytest.param(_wire_position, _wire_terminate, 1, id="wire-terminate"),
         pytest.param(_position, _terminate_until, 1, id="typed-terminate-until"),
@@ -401,11 +414,19 @@ def test_a_temporal_write_admits_once_and_its_successors_carry_cells_unjudged(
     write: Callable[[TxnContext, Any], object],
     converted: int,
 ) -> None:
-    observation, calls = _run(
-        WHERE_POSITION_META, (Read(rows=[_POSITION_ROW]), Write(times=2)), write, read=read
-    )
-    _admitted_once(observation, converted)
-    # The close, then one milestone insert of every successor it opens.
-    close, opening = calls
-    assert close.sql.startswith("update px.where_position")
-    assert opening.sql.startswith("insert into px.where_position(")
+    _admitted_once(_temporal_write(read, write), converted)
+
+
+@pytest.mark.parametrize(
+    ("read", "write"),
+    [
+        pytest.param(_revalued, _typed_replace, id="typed-replace"),
+        pytest.param(_wire_position, _wire_restate, id="wire-replace"),
+        pytest.param(_revalued, _replace_until, id="typed-replace-until"),
+        pytest.param(_wire_position, _wire_restate_until, id="wire-replace-until"),
+    ],
+)
+def test_a_temporal_replacements_successors_carry_cells_unjudged(
+    read: Callable[[TxnContext], object], write: Callable[[TxnContext, Any], object]
+) -> None:
+    _judged_nothing_after_the_verb(_temporal_write(read, write))

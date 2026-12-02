@@ -1,6 +1,3 @@
-# A quantifier over a `many` value object reached through a to-one hop, comparing an
-# element member as a number: the shipment's basket holds a parcel of quantity above 3.
-# A basket with no parcels and an absent basket hold none.
 model: models/predicate-collections.yaml
 tags: [m-predicate, quantifier, m-value-object, relationship, to-one, slice-snapshot-1]
 shape: read
