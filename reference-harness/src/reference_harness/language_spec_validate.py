@@ -20,7 +20,7 @@ from reference_harness.dep_graph_check import (
 )
 from reference_harness.diagnostics import Diagnostic, report_failures
 from reference_harness.schema_validate import validation_error
-from reference_harness.schemas import registry_in
+from reference_harness.schemas import load_json, retrieving_registry
 
 _HEADING_RE = re.compile(r"^(#{1,6})\s+(.+?)\s*$", re.MULTILINE)
 
@@ -370,14 +370,13 @@ def _validate_one(language_spec: Path, spec_dir: Path) -> int:
             return 2
 
     try:
-        schemas, registry = registry_in(schema_dir)
         issues, selected, lifecycle = validate_language_spec(
             language_spec.read_text(encoding="utf-8"),
             sources["slices"].read_text(encoding="utf-8"),
             sources["modules"].read_text(encoding="utf-8"),
             sources["template"].read_text(encoding="utf-8"),
-            schemas["conformance-adapter.schema.json"],
-            registry,
+            load_json(sources["adapter_schema"]),
+            retrieving_registry(schema_dir),
         )
     except (DepGraphFailure, OSError, ValueError) as exc:
         print(f"language spec validation FAILED: {exc}", file=sys.stderr)

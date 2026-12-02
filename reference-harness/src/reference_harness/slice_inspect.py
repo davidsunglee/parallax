@@ -16,9 +16,9 @@ from reference_harness.dep_graph_check import (
     profile_errors,
     transitive_prerequisites,
 )
-from reference_harness.paths import find_core_root
+from reference_harness.paths import find_core_root, schemas_dir
 from reference_harness.schema_validate import validation_error
-from reference_harness.schemas import registry_for
+from reference_harness.schemas import load_json, retrieving_registry
 
 
 def _module_tags(doc: dict[str, Any]) -> set[str]:
@@ -44,8 +44,9 @@ def build_reports(spec_dir: Path, compatibility_root: Path) -> dict[str, dict[st
         raise DepGraphFailure("; ".join(errors))
 
     envelopes = parse_profile_envelopes(slices_markdown)
-    schemas, registry = registry_for(spec_dir)
-    adapter_schema = schemas["conformance-adapter.schema.json"]
+    schema_dir = schemas_dir(spec_dir)
+    adapter_schema = load_json(schema_dir / "conformance-adapter.schema.json")
+    registry = retrieving_registry(schema_dir)
     for slice_tag, envelope in envelopes.items():
         problem = validation_error(envelope, adapter_schema, registry)
         if problem is not None:

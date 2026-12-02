@@ -1377,9 +1377,10 @@ and `m-sql` *Requested ranges* state which objects share a read, and a case's
 count follows them. Each read's bound and a span's are an implementation's own, and
 a case stays beneath them.
 
-A resolving or coverage read is counted and never authored: `then.statements` is
-the DML a case states, so neither appears in it, and neither names a statement
-index in `then.executionLifecycle` either (*The execution lifecycle oracle*).
+A resolving read, a Locking target's acquisition, or a coverage read is counted
+and never authored: `then.statements` is the DML a case states, so none appears
+in it, and none names a statement index in `then.executionLifecycle` either (*The
+execution lifecycle oracle*).
 
 ### Conflict cases (`m-concurrency`)
 
@@ -2547,11 +2548,13 @@ own errors is no more portable than its type name, so the projection retains a
 binding error's code only when it is one the core spec authors. A Database Call names its statement by
 zero-based index into the case's flattened authored golden statement order (for
 a scenario, as *Which step a statement belongs to* reads it).
-Three calls name none: every call on the `api-conformance` lane, where a case
+Four calls name none: every call on the `api-conformance` lane, where a case
 authors no golden SQL at all, a **resolving read** a write owes
-(*Resolving reads a write owes*), and a **coverage read** a flush makes, a read
-inside the Flush that issues it (`m-sql` *Requested ranges*); each reaches the
-database and is counted, but the case authors no golden for it. The indices the remaining calls name ARE that order
+(*Resolving reads a write owes*), a Locking target's **acquisition**, the read
+inside the `row-acquisition` Read that runs it (`m-unit-work` *Target writes*),
+and a **coverage read** a flush makes, a read inside the Flush that issues it
+(`m-sql` *Requested ranges*); each reaches the database and is counted, but the
+case authors no golden for it. The indices the remaining calls name ARE that order
 — in delivery order, once each — so a record naming a statement twice, or
 leaving one unnamed, contradicts its own goldens. Each index is named by a call
 of the KIND its own statement is — a query by a read, DML by a write — so a

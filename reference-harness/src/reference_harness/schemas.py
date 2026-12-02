@@ -52,11 +52,8 @@ def load_schemas(start: Path) -> dict[str, dict[str, Any]]:
     directory is resolved relative to it, exactly as the command-line entrypoints
     already locate it.
     """
-    return _load_from(schemas_dir(start))
-
-
-def _load_from(directory: Path) -> dict[str, dict[str, Any]]:
-    return {name: load_json(directory / name) for name in SCHEMA_FILES}
+    schemas = schemas_dir(start)
+    return {name: load_json(schemas / name) for name in SCHEMA_FILES}
 
 
 def build_registry(schemas_by_name: dict[str, dict[str, Any]]) -> Registry:
@@ -80,10 +77,15 @@ def registry_for(start: Path) -> tuple[dict[str, dict[str, Any]], Registry]:
     return schemas, build_registry(schemas)
 
 
-def registry_in(directory: Path) -> tuple[dict[str, dict[str, Any]], Registry]:
-    """Return ``(schemas_by_name, registry)`` for the core schemas in *directory*."""
-    schemas = _load_from(directory)
-    return schemas, build_registry(schemas)
+def retrieving_registry(directory: Path) -> Registry:
+    """A registry that loads a cross-file ``$ref`` target from *directory* only
+    when validation first reaches it, so validating against one schema requires
+    no file its validated instance never refers to."""
+
+    def retrieve(uri: str) -> Resource:
+        return Resource.from_contents(load_json(directory / uri.rsplit("/", 1)[-1]))
+
+    return Registry(retrieve=retrieve)
 
 
 def validator_for(schema: dict[str, Any], registry: Registry) -> Draft202012Validator:
