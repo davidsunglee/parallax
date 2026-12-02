@@ -2198,7 +2198,7 @@ def run_conflict_case(
     """Run a `conflict` case (`m-case-format`): the `when.attempts` sequence
     production's own bounded retry loop replays — every attempt one physical
     attempt of ONE `db.transact` invocation, in order, each with its own
-    statements (the case's own `0`-then-`1` retry-contract witness). The keyed
+    statements (the case's own retry-contract witness). The keyed
     UPDATE or DELETE `when.mutation` names writes each attempt's `write` row
     through the public keyed Wire verb. A temporal target is refused: the
     conflict shape is non-temporal (`m-case-format`).

@@ -2,8 +2,8 @@
 
 These pin the DB-free invariants of optimistic-lock conflict cases: a conflict
 case is discovered and self-describes (an ordered `when.attempts` sequence, each
-attempt carrying one golden write and its affected-row count), and its stale
-attempt affects 0 rows before its retry affects 1. The full execute-and-assert
+attempt carrying one golden write and its affected-row count), and every attempt
+it replays came up short. The full execute-and-assert
 behavior is exercised end to end against real Postgres by the compatibility
 suite.
 """
@@ -58,15 +58,14 @@ def test_conflict_cases_are_discovered_and_self_describe() -> None:
             assert attempt["statements"]
 
 
-def test_retry_conflict_sequence_self_describes() -> None:
-    cases = [c for c in _conflict_cases() if c.attempts]
-    assert cases, "no m-concurrency retry-conflict (attempts) case discovered"
+def test_every_replayed_conflict_attempt_comes_up_short() -> None:
+    cases = _conflict_cases()
+    assert cases, "no m-concurrency conflict case discovered"
     for case in cases:
-        # The retry contract: a stale-version attempt affects 0, then a fresh-
-        # version retry affects 1. Both outcomes must appear, in that order.
-        outcomes = [a["affectedRows"] for a in case.attempts]
-        assert 0 in outcomes and 1 in outcomes
-        assert outcomes.index(0) < outcomes.index(1)
+        # Only a shortfall is replayed, so an attempt the case authors after
+        # another follows one that affected 0 rows. The final attempt may come up
+        # short too, under a bound that leaves it unreplayed.
+        assert all(a["affectedRows"] == 0 for a in case.attempts[:-1])
 
 
 def test_conflict_input_holds_for_authored_versioned_cases() -> None:

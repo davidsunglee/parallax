@@ -371,33 +371,6 @@ def _write_value_scenario_case() -> dict[str, Any]:
     }
 
 
-def _conflict_single_attempt_write() -> dict[str, Any]:
-    """A CONFLICT case authoring one `when.write` asserted by `then.affectedRows`.
-
-    The conflict shape is an ordered `when.attempts` sequence alone, each attempt
-    carrying its own write, golden statement, and affected-row count.
-    """
-    return {
-        "model": "models/account.yaml",
-        "tags": ["m-concurrency"],
-        "shape": "conflict",
-        "given": {"apply": [{"sql": "update account set version = 2 where id = 2"}]},
-        "when": {"uow": {"concurrency": "optimistic"}, "write": {"id": 2, "observedVersion": 1}},
-        "then": {
-            "statements": [
-                {
-                    "sql": {
-                        "postgres": "update account set balance = ? where id = ? and version = ?"
-                    },
-                    "binds": [250.0, 2, 1],
-                }
-            ],
-            "affectedRows": 0,
-            "tableState": {"px": {"account": [{"id": 2, "version": 2}]}},
-        },
-    }
-
-
 def _error_case() -> dict[str, Any]:
     stmt = {"sql": {"postgres": "insert into widget(id) values (?)"}, "binds": [1]}
     return {
@@ -1136,6 +1109,30 @@ def _rejected_neither_query_nor_write() -> dict[str, Any]:
     """
     doc = _rejected_query_case()
     del doc["when"]["objectQuery"]
+    return doc
+
+
+def _conflict_without_attempts() -> dict[str, Any]:
+    doc = _conflict_retry_case()
+    del doc["when"]["attempts"]
+    return doc
+
+
+def _conflict_with_a_when_write() -> dict[str, Any]:
+    doc = _conflict_retry_case()
+    doc["when"]["write"] = {"id": 2, "balance": 250.0, "observedVersion": 1}
+    return doc
+
+
+def _conflict_with_then_affected_rows() -> dict[str, Any]:
+    doc = _conflict_retry_case()
+    doc["then"]["affectedRows"] = 1
+    return doc
+
+
+def _conflict_with_top_level_statements() -> dict[str, Any]:
+    doc = _conflict_retry_case()
+    doc["then"]["statements"] = doc["when"]["attempts"][-1]["statements"]
     return doc
 
 
@@ -2110,7 +2107,10 @@ REJECTED_CASES = {
     "rejected-cross-shape-when-member": _rejected_cross_shape_when_member,
     "rejected-both-query-and-write": _rejected_both_query_and_write,
     "rejected-neither-query-nor-write": _rejected_neither_query_nor_write,
-    "conflict-single-attempt-write": _conflict_single_attempt_write,
+    "conflict-without-attempts": _conflict_without_attempts,
+    "conflict-with-a-when-write": _conflict_with_a_when_write,
+    "conflict-with-then-affected-rows": _conflict_with_then_affected_rows,
+    "conflict-with-top-level-statements": _conflict_with_top_level_statements,
     "keyed-write-stray-member": _keyed_write_with_a_stray_member,
     "rejected-write-array": _rejected_write_array,
     "bare-write-row-naming-target": _bare_write_row_naming_target,

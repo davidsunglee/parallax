@@ -1158,7 +1158,7 @@ class Case:
 
         A conflict case carries an ordered ``when.attempts`` retry sequence (each
         attempt carrying its own golden write + affected-row count) that proves the
-        stale-then-retry contract, and an OPTIONAL out-of-band ``given.apply`` (a
+        retry contract, and an OPTIONAL out-of-band ``given.apply`` (a
         concurrent mutation, e.g. a version bump) instead of an Object Query +
         ``then.rows``.
         """
