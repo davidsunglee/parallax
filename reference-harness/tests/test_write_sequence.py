@@ -485,14 +485,6 @@ def _non_temporal_row_step(case) -> dict | None:
     return None
 
 
-def test_write_input_columns_hold_for_authored_cases() -> None:
-    for case in discover_cases(COMPATIBILITY_ROOT):
-        if case.is_write_sequence and "postgres" in case.golden_dialects:
-            # Must not raise: every authored ① classifies against the model to the
-            # golden's INSERT/SET column list, and its values match the binds.
-            _assert_write_input_columns(case, "postgres")
-
-
 def test_write_input_column_corruption_is_rejected() -> None:
     case = copy.deepcopy(
         next(

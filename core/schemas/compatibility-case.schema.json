@@ -93,7 +93,7 @@
       }
     },
     {
-      "description": "A conflict case (m-concurrency): an ordered `when.attempts` retry sequence of observation-requiring keyed writes, each attempt carrying its own statements + affectedRows + write, proving the m-auto-retry retry contract — every attempt but the last comes up short (0 rows) and is replayed, and the last meets its count unless the case resolves a bound that leaves its shortfall unreplayed. Loads the model's fixtures, OPTIONALLY runs an out-of-band `given.apply` (a concurrent transaction's stale-version mutation or row removal), then runs each attempt's golden statement and asserts its affected-row count. Golden SQL lives per attempt, so `then.statements` is absent. The written verb is `when.mutation` — `amend` (the default) or `delete` — and its target is non-temporal, which only a model-aware reader can check (m-case-format).",
+      "description": "A conflict case (m-concurrency): an ordered `when.attempts` retry sequence of observation-requiring keyed writes, each attempt carrying its own statements + affectedRows + write, proving the m-auto-retry retry contract — every attempt but the last comes up short (0 rows) and is replayed, and the last meets its count unless the case resolves a bound that leaves its shortfall unreplayed. Loads the model's fixtures, OPTIONALLY runs an out-of-band `given.apply` (a concurrent transaction's stale-version mutation or row removal), then runs each attempt's golden statement and asserts its affected-row count. Golden SQL lives per attempt, so `then.statements` is absent. Each attempt writes a keyed UPDATE, and its target is non-temporal, which only a model-aware reader can check (m-case-format).",
       "required": ["shape", "when"],
       "properties": {
         "shape": { "const": "conflict" },
@@ -102,7 +102,6 @@
           "propertyNames": {
             "enum": [
               "uow",
-              "mutation",
               "attempts"
             ]
           }
@@ -935,7 +934,7 @@
                 "then": { "anyOf": [{ "required": ["at"] }, { "required": ["validFrom"] }] }
               },
               {
-                "description": "An INSERT step's rows author no `observedVersion`: an insert opens a row rather than writing against one, so an observed version would name a milestone that does not yet exist (`m-unit-work` \"Absence is structural\" — the same rule `$defs/writeRow`'s own prose states as \"absent on a versioned insert\"). The shared `writeRow` definition cannot express it, because whether a row may carry the key depends on the mutation that owns it. This is the ONE arm of that rule the schema can decide: the other — a NON-VERSIONED target's row carries none either — needs the model. A `conflict` case's `when.attempts[].write` is the other location a case-format `writeRow` is authored, and it needs no such conditional: its verb is `when.mutation`, whose vocabulary is the keyed UPDATE and DELETE alone, so an insert is unrepresentable there.",
+                "description": "An INSERT step's rows author no `observedVersion`: an insert opens a row rather than writing against one, so an observed version would name a milestone that does not yet exist (`m-unit-work` \"Absence is structural\" — the same rule `$defs/writeRow`'s own prose states as \"absent on a versioned insert\"). The shared `writeRow` definition cannot express it, because whether a row may carry the key depends on the mutation that owns it. This is the ONE arm of that rule the schema can decide: the other — a NON-VERSIONED target's row carries none either — needs the model. A `conflict` case's `when.attempts[].write` is the other location a case-format `writeRow` is authored, and it needs no such conditional: every attempt writes a keyed UPDATE, so an insert is unrepresentable there.",
                 "if": {
                   "required": ["mutation"],
                   "properties": { "mutation": { "enum": ["insert", "insertUntil"] } }
@@ -1492,7 +1491,7 @@
           }
         },
         "attempts": {
-          "description": "conflict cases (m-concurrency), retry form. An ordered list of optimistic-lock keyed UPDATE or DELETE attempts (the verb `when.mutation` names) applied (after any `given.apply`) in sequence, each asserting its own affected-row count — proving the m-auto-retry retry contract end-to-end: a stale-version attempt affects 0 rows and is replayed, and a retry that re-reads the now-fresh version and re-applies affects 1; a final attempt comes up short only under a bound that leaves it unreplayed. Golden SQL lives per attempt, and `then.tableState` (when authored) asserts the committed rows the attempts leave, whether the last attempt met its count or came up short.",
+          "description": "conflict cases (m-concurrency), retry form. An ordered list of optimistic-lock keyed UPDATE attempts applied (after any `given.apply`) in sequence, each asserting its own affected-row count — proving the m-auto-retry retry contract end-to-end: a stale-version attempt affects 0 rows and is replayed, and a retry that re-reads the now-fresh version and re-applies affects 1; a final attempt comes up short only under a bound that leaves it unreplayed. Golden SQL lives per attempt, and `then.tableState` (when authored) asserts the committed rows the attempts leave, whether the last attempt met its count or came up short.",
           "type": "array",
           "minItems": 1,
           "items": {
@@ -1509,7 +1508,7 @@
                 "$ref": "#/$defs/writeRow"
               },
               "affectedRows": {
-                "description": "The rows this attempt's UPDATE or DELETE must affect: 0 for a stale-version attempt (conflict), 1 for a fresh-version retry (success).",
+                "description": "The rows this attempt's UPDATE must affect: 0 for a stale-version attempt (conflict), 1 for a fresh-version retry (success).",
                 "type": "integer",
                 "minimum": 0
               },
@@ -1528,11 +1527,6 @@
             { "$ref": "write-instruction.schema.json#/$defs/targetWriteInstruction" },
             { "$ref": "#/$defs/bareWriteRow" }
           ]
-        },
-        "mutation": {
-          "description": "conflict cases (m-concurrency). The keyed verb each `when.attempts[].write` names, defaulting to `amend`. `delete` selects the versioned keyed DELETE instead, whose golden carries no `set` clause. The verb decides neither gate presence nor shortfall classification — the target Entity's Effective Concurrency Strategy, derived from `when.uow.concurrency` and its version source, decides both uniformly for the versioned UPDATE and the versioned DELETE. An effective-Locking golden renders no gate at all, so its zero-row outcome is the non-retriable stale write rather than an optimistic conflict.",
-          "enum": ["amend", "delete"],
-          "default": "amend"
         }
       }
     },

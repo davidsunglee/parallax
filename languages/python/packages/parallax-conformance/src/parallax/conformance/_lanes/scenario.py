@@ -1919,12 +1919,6 @@ def read_table_state(
     return state
 
 
-def _conflict_mutation(when: Mapping[str, object]) -> Literal["amend", "delete"]:
-    """A conflict case's written verb (`m-case-format` ``when.mutation``),
-    defaulting to ``amend``."""
-    return "delete" if when.get("mutation") == "delete" else "amend"
-
-
 def _landed_conflict_rows(
     model: AcceptedMetamodel, target: str, submissions: Sequence[Submission]
 ) -> int:
@@ -1951,8 +1945,8 @@ def _implied_shortfall_code(
 
     Derived from the case, never from the plan the implementation settled, so a
     write whose policy was settled wrongly cannot also move the expectation it is
-    graded against. An OBSERVATION-REQUIRING write — a versioned keyed UPDATE or
-    DELETE — classifies by its gate, which the target's own
+    graded against. An OBSERVATION-REQUIRING write — a versioned keyed UPDATE —
+    classifies by its gate, which the target's own
     Effective Concurrency Strategy decides: a GATED (Optimistic) shortfall is the
     retriable optimistic-lock conflict, an UNGATED (Locking) one the
     non-retriable stale write. Anything else is an observation-free keyed write,
@@ -2050,7 +2044,6 @@ def _run_conflict_attempts(
     concurrency: ConcurrencyPreference,
     requests: case_format.TransactionKeywords,
     attempts: Sequence[Mapping[str, object]],
-    mutation: Literal["amend", "delete"],
     interfere: Callable[[], None],
     lifecycle: LifecycleRun,
 ) -> tuple[tuple[tuple[LoweredStatement, ...], ...], int, int]:
@@ -2066,8 +2059,8 @@ def _run_conflict_attempts(
     Inside each attempt the submitter reads its sources and checks declared
     versions, then lets ``interfere`` commit whatever
     concurrent writer the case stages between that read and the write it
-    invalidates, and then writes its row through the PUBLIC keyed Wire verb its
-    mutation names, against the node the read published for its key. The
+    invalidates, and then writes its row through the PUBLIC keyed Wire update,
+    against the node the read published for its key. The
     PRODUCTION flush executor's OWN affected-row enforcer raises on a violation,
     and this lane admits only the code the case's own declared facts imply
     (:func:`_implied_shortfall_code`),
@@ -2087,7 +2080,7 @@ def _run_conflict_attempts(
     observation; the final affected-row count; and the Database Calls.
     """
     parsed_attempts = [
-        read_submissions(model, {"entity": target, "mutation": mutation, "rows": [row]})
+        read_submissions(model, {"entity": target, "mutation": "amend", "rows": [row]})
         for row in attempts
     ]
     _refuse_a_locking_conflict_target(model, target, concurrency)
@@ -2198,10 +2191,10 @@ def run_conflict_case(
     """Run a `conflict` case (`m-case-format`): the `when.attempts` sequence
     production's own bounded retry loop replays — every attempt one physical
     attempt of ONE `db.transact` invocation, in order, each with its own
-    statements (the case's own retry-contract witness). The keyed
-    UPDATE or DELETE `when.mutation` names writes each attempt's `write` row
-    through the public keyed Wire verb. A temporal target is refused: the
-    conflict shape is non-temporal (`m-case-format`).
+    statements (the case's own retry-contract witness). A keyed UPDATE
+    writes each attempt's `write` row through the public keyed Wire verb. A
+    temporal target is refused: the conflict shape is non-temporal
+    (`m-case-format`).
 
     Loads no fixtures itself (the caller's own lifecycle does, per
     `m-case-format`'s conflict-shape default). Each attempt reads its source
@@ -2255,7 +2248,6 @@ def run_conflict_case(
             concurrency,
             case_format.transaction_keywords(case),
             [write for _pointer, write in attempts],
-            _conflict_mutation(when),
             interfere,
             lifecycle,
         )

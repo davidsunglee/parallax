@@ -1259,13 +1259,11 @@ def _one_attempt_conflict(
     uow: dict[str, object],
     affected_rows: int = 1,
     model: str = "models/account.yaml",
-    **when: object,
 ) -> case_format.Case:
-    """A conflict case authoring one attempt, ``write``, under ``uow`` and the
-    other ``when`` members given."""
+    """A conflict case authoring one attempt, ``write``, under ``uow``."""
     attempt: dict[str, object] = {"write": write, "affectedRows": affected_rows, "statements": []}
     return _synthetic_write(
-        "conflict", {"model": model, "when": {"uow": uow, **when, "attempts": [attempt]}}
+        "conflict", {"model": model, "when": {"uow": uow, "attempts": [attempt]}}
     )
 
 
@@ -1277,17 +1275,10 @@ def _replaying_port() -> FakeWritePort:
     )
 
 
-@pytest.mark.parametrize(
-    ("mutation", "attempt"),
-    [("amend", 0), ("delete", 0), ("amend", 1)],
-    ids=["amend", "delete", "later-retry"],
-)
-def test_a_versioned_conflict_attempt_requires_its_declared_version(
-    mutation: str, attempt: int
-) -> None:
+@pytest.mark.parametrize("attempt", [0, 1], ids=["first", "later-retry"])
+def test_a_versioned_conflict_attempt_requires_its_declared_version(attempt: int) -> None:
     case = _own_copy(_load_case("m-concurrency-009"))
     when = cast("dict[str, Any]", case.document["when"])
-    when["mutation"] = mutation
     del when["attempts"][attempt]["write"]["observedVersion"]
     port = FakeWritePort(find_rows=[_ACCOUNT_ROW_2])
     with pytest.raises(
@@ -1316,12 +1307,9 @@ def test_conflict_submissions_never_prepare_or_simulate_a_peer_write(
     ] * 2
 
 
-# The canonical spellings of the golden writes a fake port reports a zero-row
+# The canonical spelling of the golden write a fake port reports a zero-row
 # shortfall for: a concurrent writer already moved or removed the row.
-_ACCOUNT_WRITE_SHORTFALL: Final[tuple[str, ...]] = (
-    "update px.account set balance = ?",
-    "delete from px.account",
-)
+_ACCOUNT_WRITE_SHORTFALL: Final[tuple[str, ...]] = ("update px.account set balance = ?",)
 
 
 def test_a_conflict_attempt_whose_source_read_finds_no_row_is_refused() -> None:
@@ -1333,19 +1321,6 @@ def test_a_conflict_attempt_whose_source_read_finds_no_row_is_refused() -> None:
         UnclassifiedEngineError, match="which no read of its own choreography unit published"
     ):
         scenario.run_conflict_case(_load_case("m-concurrency-009"), port)
-
-
-def test_a_conflict_attempt_writes_through_the_public_keyed_delete_verb() -> None:
-    # `when.mutation: delete` reaches `tx.wire.delete`, keyed off the node the
-    # source read published — the destructive case of the same one ingress the
-    # update case takes.
-    case = _one_attempt_conflict(
-        {"id": 2, "observedVersion": 1}, uow={"concurrency": "optimistic"}, mutation="delete"
-    )
-    port = FakeWritePort(find_rows=[_ACCOUNT_ROW_2])
-    emissions, affected, _table_state, _database_calls = scenario.run_conflict_case(case, port)
-    assert [e.sql for e in emissions] == ["delete from px.account where id = ? and version = ?"]
-    assert affected == 1
 
 
 @pytest.mark.parametrize(

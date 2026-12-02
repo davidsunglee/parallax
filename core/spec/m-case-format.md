@@ -171,9 +171,8 @@ A case is one of **ten shapes**, named by the required top-level `shape`:
   `grading: state`, no golden at all and the complete final `then.tableState`
   (see *State-graded scenarios*).
 - **`conflict`** — an ordered `when.attempts` retry sequence of
-  observation-requiring keyed writes against a non-temporal target
-  (`when.mutation`: `amend`, the default, or `delete`), each attempt asserting its
-  own affected-row count (`m-concurrency`).
+  observation-requiring keyed `UPDATE`s against a non-temporal target, each
+  attempt asserting its own affected-row count (`m-concurrency`).
 - **`error`** — asserts `then.errorClass` + `then.nativeCode` (`m-db-error`),
   triggered by top-level `then.statements` (single-connection `uniqueViolation`) or
   a `when.concurrency` deadlock / lock-wait choreography.
@@ -404,9 +403,8 @@ in decimal space under any authored `tolerance`.
 | `when.concurrency` | `when` | error / concurrencySuccess | a two-connection, barrier-separated `rounds` choreography; each node step carries per-step golden `statements`, except a `kind: commit` step, which carries none because what it performs is that node's own commit. A statement step MAY declare `blocks`, and a `write` step MAY state `affectedRows` (see *Error cases*, below) |
 | `when.boundary` | `when` | boundary | an ordered list of portable unit-of-work actions (`read` / `amend`, plus `join` — open a joined unit of work that shares the current one, the actions after it running inside that joined boundary, optionally naming the `accessMode` its entrypoint selects and any of the three transaction options — `retry`, `concurrency`, `isolation` — THAT joining call explicitly requests) |
 | `when.edit` | `when` | edit | the native edit under test: `source.origin` is `constructed` or `read`; a constructed source carries its whole authored `value`, while a read source carries the canonical `objectQuery` that produces its containing Entity; optional `source.path` names the Value Object occurrence to edit instead of that Entity. Optional `set` maps canonical member names to complete assigned values; omitting it spells a change-free edit |
-| `when.attempts` | `when` | conflict | an ordered retry sequence of optimistic-lock keyed `UPDATE` or `DELETE` attempts (the verb `when.mutation` names), each carrying its own `statements` + `affectedRows` + `write` |
+| `when.attempts` | `when` | conflict | an ordered retry sequence of optimistic-lock keyed `UPDATE` attempts, each carrying its own `statements` + `affectedRows` + `write` |
 | `when.write` | `when` | rejected | a write the validator MUST refuse pre-SQL — a row, or a predicate-selected, keyed, or target instruction, dispatched on the members it carries (see *Rejected cases*) |
-| `when.mutation` | `when` | conflict | the keyed verb each `when.attempts[].write` names — `amend` (default) or `delete` |
 | `when.model` | `when` | rejected | an inline model descriptor whose accepted-model formation is invalid — a standalone/table-level defect, cross-entity family invariant, or relationship join type mismatch a model-aware validator MUST reject pre-SQL; kept inline so the shared `models/` registry stays loadable (see *Rejected cases*) |
 | `when.evolve` | `when` | evolution | the two accepted models the case evolves between: `earlier`, a model descriptor path or the explicit fresh-provisioning sentinel `null`, and `later`, a model descriptor path. It is an `evolution` case's ONLY `when` member (see *Evolution cases*, below) |
 | `when.uow` | `when` | no | the transaction options the action's outer invocation EXPLICITLY requests (`concurrency: locking \| optimistic`, `retry`, `isolation`); a field the case omits is omitted at the invocation and resolves to the Database Root's configured default — `given.databaseOptions`, else the built-in (`m-unit-work`, `m-auto-retry`, `m-db-port`) — and no field may be `null`; `concurrency` is the requested Concurrency Preference, not a claim that every Entity uses one strategy; descriptive apart from `isolation` |
@@ -1385,9 +1383,8 @@ execution lifecycle oracle*).
 A **conflict** case proves optimistic-lock conflict detection and the
 **`m-auto-retry` retry contract** end-to-end by the **affected-row count** each
 attempt's golden statement leaves behind. It carries a **`when.attempts`** retry
-sequence — an ordered list of golden keyed writes, `UPDATE` or `DELETE` as
-`when.mutation` names, each with its own `statements` + `affectedRows` + `write`
-(its neutral input). The harness loads the model's
+sequence — an ordered list of golden keyed `UPDATE`s, each with its own
+`statements` + `affectedRows` + `write` (its neutral input). The harness loads the model's
 fixtures (the versioned row exists), applies an OPTIONAL out-of-band
 **`given.apply`** (naive statement entries simulating a concurrent transaction
 that bumped the version or removed the row), then applies each attempt in order
@@ -1429,10 +1426,6 @@ profile*). A case that stages `given.apply` therefore resolves its attempts to
 `read-committed`, and one whose `when.uow` or `given.databaseOptions` resolves
 a stronger level is refused before any read. That race is a two-session case's
 to witness.
-
-The written verb is **`when.mutation`** — `amend` (the default) or `delete`.
-The verb does not decide whether the golden carries a gate: `when.uow.concurrency`
-does, uniformly across update and delete (`m-concurrency`).
 
 The write's target is **non-temporal**, and a case whose target is temporal is
 refused rather than run. A temporal write settles against a whole observed

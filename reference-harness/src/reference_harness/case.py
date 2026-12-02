@@ -1200,15 +1200,6 @@ class Case:
         return self.given.get("corrupt", [])
 
     @property
-    def conflict_mutation(self) -> str:
-        """The keyed verb a conflict case writes (``when.mutation``).
-
-        ``amend`` by default; ``delete`` selects the versioned keyed DELETE,
-        whose golden carries no ``set`` clause.
-        """
-        return self.when.get("mutation", "amend")
-
-    @property
     def is_scenario(self) -> bool:
         """True for an ordered unit-of-work scenario case.
 
