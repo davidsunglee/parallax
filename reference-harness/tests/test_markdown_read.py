@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from reference_harness.markdown_read import heading_section
+from reference_harness.markdown_read import Table, heading_section, tables
 
 _DOCUMENT = """\
 # Title
@@ -33,3 +33,27 @@ def test_heading_section_runs_to_the_end_of_the_document_after_the_last_heading(
 
 def test_heading_section_is_absent_when_no_heading_contains_the_marker() -> None:
     assert heading_section(_DOCUMENT, "Preamble") is None
+
+
+_TABLES = """\
+Lead-in | with a pipe.
+
+| Name | Meaning |
+|---|:---:|
+| `one` | first \\| escaped |
+| `two` |
+Trailing prose.
+
+| Not | a table |
+| still not |
+
+| Solo |
+| --- |
+"""
+
+
+def test_tables_reads_each_header_and_its_rows_until_the_first_non_row_line() -> None:
+    assert tables(_TABLES) == [
+        Table(header=("Name", "Meaning"), rows=(("`one`", "first | escaped"), ("`two`",))),
+        Table(header=("Solo",), rows=()),
+    ]

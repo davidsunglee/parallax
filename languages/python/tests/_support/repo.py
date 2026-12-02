@@ -11,6 +11,7 @@ from typing import Any, cast
 from jsonschema import exceptions
 from jsonschema.protocols import Validator
 from jsonschema.validators import validator_for
+from referencing import Registry, Resource
 
 PY_ROOT = Path(__file__).resolve().parents[2]
 REPO_ROOT = PY_ROOT.parents[1]
@@ -18,11 +19,19 @@ REPO_ROOT = PY_ROOT.parents[1]
 
 @functools.cache
 def _adapter_validator() -> Validator:
-    schema_path = REPO_ROOT / "core" / "schemas" / "conformance-adapter.schema.json"
-    schema = json.loads(schema_path.read_text(encoding="utf-8"))
+    # The adapter schema references the case schema's shared definitions, and
+    # through them the other core schemas, across files; each resolves by `$id`.
+    schemas = {
+        path.name: cast("dict[str, Any]", json.loads(path.read_text(encoding="utf-8")))
+        for path in (REPO_ROOT / "core" / "schemas").glob("*.schema.json")
+    }
+    registry: Registry[Any] = Registry[Any]().with_resources(
+        (schema["$id"], Resource[Any].from_contents(schema)) for schema in schemas.values()
+    )
+    schema = schemas["conformance-adapter.schema.json"]
     validator = validator_for(schema)
     validator.check_schema(schema)
-    return validator(schema)
+    return validator(schema, registry=registry)
 
 
 def validate_adapter_envelope(envelope: Any) -> None:

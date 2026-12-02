@@ -82,34 +82,23 @@ alteration groups the closed field changes at one logical location.
 
 ### Evolution Operation vocabulary
 
-```text
-EntityAdded
-EntityRemoved
-EntityAltered
-ConcreteSubtypeAdded
-ConcreteSubtypeRemoved
-AttributeAdded
-AttributeRemoved
-AttributeAltered
-ValueObjectOccurrenceAdded
-ValueObjectOccurrenceRemoved
-ValueObjectOccurrenceAltered
-ValueObjectAttributeAdded
-ValueObjectAttributeRemoved
-ValueObjectAttributeAltered
-RelationshipAdded
-RelationshipRemoved
-RelationshipAltered
-AsOfAxisAdded
-AsOfAxisRemoved
-IndexAdded
-IndexRemoved
-IndexAltered
-DeclarationOrderChanged
-TableRelocated
-SequenceRelocated
-AllocatorSettingsChanged
-```
+| Location | Added | Removed | Altered |
+|---|---|---|---|
+| Entity | `EntityAdded` | `EntityRemoved` | `EntityAltered` |
+| Concrete subtype | `ConcreteSubtypeAdded` | `ConcreteSubtypeRemoved` | — (see below) |
+| Attribute | `AttributeAdded` | `AttributeRemoved` | `AttributeAltered` |
+| Value Object occurrence | `ValueObjectOccurrenceAdded` | `ValueObjectOccurrenceRemoved` | `ValueObjectOccurrenceAltered` |
+| Value Object Attribute | `ValueObjectAttributeAdded` | `ValueObjectAttributeRemoved` | `ValueObjectAttributeAltered` |
+| Relationship | `RelationshipAdded` | `RelationshipRemoved` | `RelationshipAltered` |
+| As-Of Axis | `AsOfAxisAdded` | `AsOfAxisRemoved` | — (see below) |
+| Index | `IndexAdded` | `IndexRemoved` | `IndexAltered` |
+
+Four further operations fall outside that grid:
+
+- `DeclarationOrderChanged`
+- `TableRelocated`
+- `SequenceRelocated`
+- `AllocatorSettingsChanged`
 
 `TableRelocated` carries the mapping owner and its earlier and later physical
 tables; `SequenceRelocated` carries the logical allocator key and its earlier
@@ -149,14 +138,14 @@ semantic contracts and never become declaration-order operations.
 
 ### Declaration collection vocabulary
 
-```text
-entityAttributes
-entityRelationships
-entityValueObjects
-entityIndices
-valueObjectAttributes
-nestedValueObjects
-```
+| Collection | Members |
+|---|---|
+| `entityAttributes` | an Entity's declared Attributes, never inherited ones |
+| `entityRelationships` | an Entity's declared Relationships, never inherited ones |
+| `entityValueObjects` | an Entity's declared top-level Value Object occurrences |
+| `entityIndices` | an Entity's authored secondary Indices |
+| `valueObjectAttributes` | the Value Object Attributes of one Value Object occurrence, top-level or nested |
+| `nestedValueObjects` | the occurrences nested directly in one Value Object occurrence, top-level or nested |
 
 ## Field deltas
 
@@ -166,31 +155,8 @@ wherever it appears, so one name serves every alteration that carries it.
 
 ### Field delta vocabulary
 
-```text
-StorageContainerChanged
-PersistenceChanged
-StorageLayoutChanged
-InheritanceChanged
-TypeChanged
-StorageChanged
-PrimaryKeyChanged
-NullabilityChanged
-MaximumLengthChanged
-ReadOnlyChanged
-OptimisticLockingChanged
-MultiplicityChanged
-DeclarationFormChanged
-CardinalityChanged
-JoinChanged
-ReverseOfChanged
-DependencyChanged
-OrderingChanged
-ComponentsChanged
-UniquenessChanged
-```
-
-Each alteration draws from its own closed subset, and emits the applicable deltas
-in the fixed order below.
+Each alteration draws its deltas from its own closed set, and emits the
+applicable ones in the fixed order below.
 
 | Alteration | Field deltas, in fixed order |
 |---|---|
@@ -236,7 +202,8 @@ Add, remove, and alter cannot tie at one logical identity, so the order carries
 no operation-kind rank: a rename's independently identified removal and addition
 stay in identity order rather than being forced removal-first. Every
 `DeclarationOrderChanged` operation sorts after every declaration operation, by
-its owner's Model Location key and then by collection.
+its owner's Model Location key and then by collection, in the row order of the
+[Declaration collection vocabulary](#declaration-collection-vocabulary) table.
 
 Inspection order says nothing about executable order. A schema generator derives
 its own dependency order, and the two are independent.
@@ -254,16 +221,13 @@ not merely a statement whose SQL verb is `DROP`.
 
 ### Coordination reason vocabulary
 
-```text
-AuthoringSurfaceChangeRequired
-DatabaseMigrationRequired
-```
+| Reason | Meaning |
+|---|---|
+| `AuthoringSurfaceChangeRequired` | names a previously valid query or write shape that must change |
+| `DatabaseMigrationRequired` | names a transition that cannot be expressed as a prefix-safe Schema Delta without destructive transformation or a staged compatibility mechanism |
 
-`AuthoringSurfaceChangeRequired` names a previously valid query or write shape
-that must change; `DatabaseMigrationRequired` names a transition that cannot be
-expressed as a prefix-safe Schema Delta without destructive transformation or a
-staged compatibility mechanism. One operation may require both, and appears once
-with both reasons in that order, so consumers never regroup duplicate entries.
+One operation may require both, and appears once with both reasons in the table's
+order, so consumers never regroup duplicate entries.
 
 The boundaries, each compared against **effective** facts rather than raw
 declarations. Only concrete subtypes own rows (`m-inheritance`), so the stored
@@ -465,16 +429,6 @@ remediation, retry, or rollout policy. They hold on scopes present in the
 Indices stay described by its own addition rather than expanded into impacts.
 
 ### Behavioral Impact vocabulary
-
-```text
-UniquenessEnforcementChanged
-ValueAdmissibilityChanged
-DeletePropagationChanged
-ConcurrencyControlChanged
-QueryResultMembershipChanged
-QueryResultOrderingChanged
-WriteCapabilityChanged
-```
 
 The alternatives are exhaustive **within their stated categories**, so the
 absence of one asserts that its effective endpoint facts are equal. It is not a

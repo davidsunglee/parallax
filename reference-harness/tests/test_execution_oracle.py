@@ -261,22 +261,6 @@ def test_a_target_that_is_no_entity_name_is_refused_by_both_schemas() -> None:
         ), spelling
 
 
-def test_both_mirrors_pin_the_canonical_entity_name_grammar() -> None:
-    """The copy the self-contained adapter envelope forces, held against its source.
-
-    `identity.schema.json` owns the serialized Entity-name grammar, and the
-    envelope cannot reach it: an external implementation reads that file alone,
-    so a cross-file `$ref` would not resolve. The grammar is therefore copied
-    into both mirrors, and this is what keeps the copies from drifting away from
-    the definition they restate.
-    """
-    canonical = json.loads((_SCHEMAS / "identity.schema.json").read_text(encoding="utf-8"))
-    grammar = canonical["$defs"]["entityName"]["pattern"]
-    for name in ("compatibility-case.schema.json", "conformance-adapter.schema.json"):
-        schema = json.loads((_SCHEMAS / name).read_text(encoding="utf-8"))
-        assert schema["$defs"]["lifecycleTarget"]["pattern"] == grammar, name
-
-
 # --- attribution belongs to a failing outcome alone --------------------------
 
 

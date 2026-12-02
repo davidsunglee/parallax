@@ -21,6 +21,7 @@ import pytest
 
 from reference_harness.case_format_vocab_check import (
     EVOLUTION_VOCABULARIES,
+    EvolutionVocabulary,
     VocabMismatch,
     check,
     main,
@@ -239,10 +240,18 @@ def test_missing_prose_entry_is_reported() -> None:
     assert "undocumented in m-case-format.md" in errors[0]
 
 
+def _evolution_vocabulary(pointer: str) -> EvolutionVocabulary:
+    return next(found for found in EVOLUTION_VOCABULARIES if found.schema_pointer == pointer)
+
+
+def _evolution_errors(markdown: str, schema: dict[str, object] | None = None) -> list[str]:
+    return check(_real_markdown(), markdown, _real_schema() if schema is None else schema)
+
+
 def test_real_evolution_vocabularies_match_their_schema_enums() -> None:
     # A sanity floor beneath the set comparison the check runs: the five
-    # vocabularies are the sizes m-model-evolution fixes, so a drifted fence anchor
-    # shrinking one to nothing fails here rather than passing vacuously.
+    # vocabularies are the sizes m-model-evolution fixes, so a drifted table
+    # anchor shrinking one to nothing fails here rather than passing vacuously.
     schema = _real_schema()
     markdown = _real_evolution_markdown()
     sizes = {
@@ -252,33 +261,113 @@ def test_real_evolution_vocabularies_match_their_schema_enums() -> None:
         "coordinationReason": 2,
         "behavioralImpactKind": 7,
     }
-    for heading, pointer in EVOLUTION_VOCABULARIES.items():
-        prose = prose_evolution_vocabulary(markdown, heading)
-        assert prose == schema_enum(schema, pointer), pointer
+    for vocabulary in EVOLUTION_VOCABULARIES:
+        prose = set(prose_evolution_vocabulary(markdown, vocabulary))
+        pointer = vocabulary.schema_pointer
+        assert prose == set(schema_enum(schema, pointer)), pointer
         assert len(prose) == sizes[pointer], pointer
 
 
-def test_a_reordered_evolution_vocabulary_is_reported() -> None:
-    # Two of the five vocabularies are ORDERED contracts — the Behavioral Impact
-    # variant order and the fixed Coordination Requirement reason order — so this
-    # check compares sequences, and a listing that merely permutes the names
-    # states a different contract rather than the same one.
-    schema = _real_schema()
-    enum = cast("list[str]", schema["$defs"]["behavioralImpactKind"]["enum"])  # type: ignore[index]
-    enum[0], enum[1] = enum[1], enum[0]
-    errors = check(_real_markdown(), _real_evolution_markdown(), schema)
+# One name per vocabulary, each named in exactly one table cell or list item.
+_SOLE_NAMES = {
+    "evolutionOperationKind": ("IndexAltered", "TableRelocated"),
+    "declarationCollection": ("entityIndices",),
+    "evolutionFieldDeltaKind": ("UniquenessChanged",),
+    "coordinationReason": ("DatabaseMigrationRequired",),
+    "behavioralImpactKind": ("WriteCapabilityChanged",),
+}
+
+
+@pytest.mark.parametrize(
+    "name",
+    [name for names in _SOLE_NAMES.values() for name in names],
+)
+def test_a_name_missing_from_an_evolution_table_is_reported(name: str) -> None:
+    markdown = _real_evolution_markdown().replace(f"`{name}`", "—")
+    errors = [error for error in _evolution_errors(markdown) if "undocumented" in error]
     assert len(errors) == 1
-    assert "behavioralImpactKind" in errors[0]
+    assert name in errors[0]
+    assert "undocumented in m-model-evolution.md" in errors[0]
+
+
+@pytest.mark.parametrize("pointer", list(_SOLE_NAMES))
+def test_a_name_missing_from_an_evolution_schema_enum_is_reported(pointer: str) -> None:
+    # The table names a value the schema enum lacks: the table's extra name.
+    schema = _real_schema()
+    name = _SOLE_NAMES[pointer][0]
+    cast("list[str]", schema["$defs"][pointer]["enum"]).remove(name)  # type: ignore[index]
+    errors = _evolution_errors(_real_evolution_markdown(), schema)
+    assert len(errors) == 1
+    assert pointer in errors[0]
+    assert name in errors[0]
+    assert "absent from the schema enum" in errors[0]
+
+
+def test_an_evolution_name_listed_twice_is_reported() -> None:
+    markdown = _real_evolution_markdown().replace(
+        "| `IndexAdded` | `IndexRemoved` | `IndexAltered` |",
+        "| `IndexAdded` | `IndexRemoved` | `IndexAltered` |\n| Index | `IndexAdded` | — | — |",
+    )
+    errors = _evolution_errors(markdown)
+    assert len(errors) == 1
+    assert "evolutionOperationKind" in errors[0]
+    assert "more than once: ['IndexAdded']" in errors[0]
+
+
+def _swap_rows(markdown: str, first: str, second: str) -> str:
+    lines = markdown.splitlines(keepends=True)
+    one = next(i for i, line in enumerate(lines) if line.startswith(f"| `{first}` |"))
+    two = next(i for i, line in enumerate(lines) if line.startswith(f"| `{second}` |"))
+    lines[one], lines[two] = lines[two], lines[one]
+    return "".join(lines)
+
+
+@pytest.mark.parametrize(
+    ("pointer", "first", "second"),
+    [
+        ("declarationCollection", "valueObjectAttributes", "nestedValueObjects"),
+        ("coordinationReason", "AuthoringSurfaceChangeRequired", "DatabaseMigrationRequired"),
+        ("behavioralImpactKind", "UniquenessEnforcementChanged", "ValueAdmissibilityChanged"),
+    ],
+)
+def test_a_reordered_ordered_evolution_table_is_reported(
+    pointer: str, first: str, second: str
+) -> None:
+    # These three tables state ordered contracts: a permutation of the same
+    # names states a different contract than the order the oracle grades.
+    errors = _evolution_errors(_swap_rows(_real_evolution_markdown(), first, second))
+    assert len(errors) == 1
+    assert pointer in errors[0]
+    assert "the evolution oracle orders" in errors[0]
+
+
+def test_a_reordered_unordered_evolution_table_is_accepted() -> None:
+    markdown = _swap_rows(_real_evolution_markdown(), "EntityAltered", "AttributeAltered")
+    assert _evolution_errors(markdown) == []
+
+
+def test_the_schema_enum_order_is_not_compared() -> None:
+    schema = _real_schema()
+    for vocabulary in EVOLUTION_VOCABULARIES:
+        cast("list[str]", schema["$defs"][vocabulary.schema_pointer]["enum"]).reverse()  # type: ignore[index]
+    assert _evolution_errors(_real_evolution_markdown(), schema) == []
 
 
 def test_an_evolution_vocabulary_moved_out_of_its_heading_is_rejected() -> None:
-    # The fence relocates under another heading: the extractor fails loudly
+    # The table relocates under another heading: the extractor fails loudly
     # rather than silently reporting an empty vocabulary.
     markdown = _real_evolution_markdown().replace(
         "### Behavioral Impact vocabulary", "### Behavioral Impact listing", 1
     )
+    vocabulary = _evolution_vocabulary("behavioralImpactKind")
     with pytest.raises(VocabMismatch, match="Behavioral Impact vocabulary"):
-        prose_evolution_vocabulary(markdown, "Behavioral Impact vocabulary")
+        prose_evolution_vocabulary(markdown, vocabulary)
+
+
+def test_an_evolution_heading_without_its_table_is_rejected() -> None:
+    markdown = _real_evolution_markdown().replace("| Reason | Meaning |", "| Why | Meaning |", 1)
+    with pytest.raises(VocabMismatch, match="no table headed 'Reason'"):
+        prose_evolution_vocabulary(markdown, _evolution_vocabulary("coordinationReason"))
 
 
 def test_the_evolution_enum_extractor_rejects_a_missing_pointer() -> None:

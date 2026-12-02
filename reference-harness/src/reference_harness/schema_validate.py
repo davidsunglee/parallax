@@ -96,8 +96,9 @@ def validation_error(
     """Return the most relevant JSON Schema failure, or ``None`` when valid.
 
     *registry* resolves cross-file ``$ref``s (the case schema references the
-    canonical write-instruction ``$defs``, and the case, query, and
-    write-instruction schemas all reference the identity grammars); a bare
+    canonical write-instruction ``$defs``, the adapter schema references the
+    case schema's shared ``$defs``, and the case, query, and write-instruction
+    schemas all reference the identity grammars); a bare
     validator cannot reach another file, so callers validating any of those
     schemas MUST pass it.
     """

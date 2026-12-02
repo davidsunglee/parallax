@@ -38,25 +38,35 @@ every inline-code span in that one paragraph, excluding a module reference
 reads the first inline-code span of every nested bullet under it.
 
 The other five are ``m-model-evolution.md``'s, and an `evolution` case spells
-each of them directly. They are documented as a fenced ``text`` block per
-vocabulary, one name per line, under a heading naming the vocabulary — so unlike
-the two above they are compared as SEQUENCES: a Behavioral Impact's variant order
-and a Coordination Requirement's reason order are themselves normative, and a
-listing that reorders them states a different contract.
+each of them directly. Each is read from the definition table under the heading
+naming it (`EVOLUTION_VOCABULARIES` says which table and columns), and its name
+set must equal the schema enum's; the enum's order carries no meaning. Three of
+them are ordered contracts — the Behavioral Impact variant order, the
+Coordination Requirement reason order, and the collection order
+`DeclarationOrderChanged` operations sort by — so their tables' row order must
+also equal the order the reference harness's evolution oracle grades cases by.
 """
 
 from __future__ import annotations
 
 import re
 import sys
+from collections import Counter
+from dataclasses import dataclass
 from pathlib import Path
 
-from .markdown_read import heading_section
+from .evolution_validate import (
+    BEHAVIORAL_IMPACT_ORDER,
+    COORDINATION_REASON_ORDER,
+    DECLARATION_COLLECTION_ORDER,
+)
+from .markdown_read import CODE_SPAN_RE, heading_section, list_items, tables
 from .paths import schemas_dir
 from .schemas import load_json
 
 __all__ = [
     "EVOLUTION_VOCABULARIES",
+    "EvolutionVocabulary",
     "VocabMismatch",
     "main",
     "prose_evolution_vocabulary",
@@ -92,17 +102,64 @@ _MODEL_RULES_END_MARKER = "invariant)."
 _OBSERVABLES_HEADING_MARKER = "Per-step lifecycle observables"
 _EXPECT_ERROR_MARKER = "- **`expectError`**"
 
-# Each `m-model-evolution.md` vocabulary: the heading naming it, and the schema
-# enum it must equal.
-EVOLUTION_VOCABULARIES: dict[str, str] = {
-    "Evolution Operation vocabulary": "evolutionOperationKind",
-    "Declaration collection vocabulary": "declarationCollection",
-    "Field delta vocabulary": "evolutionFieldDeltaKind",
-    "Coordination reason vocabulary": "coordinationReason",
-    "Behavioral Impact vocabulary": "behavioralImpactKind",
-}
 
-_TEXT_FENCE = re.compile(r"^```text\n(?P<body>.*?)^```", re.MULTILINE | re.DOTALL)
+@dataclass(frozen=True, slots=True)
+class EvolutionVocabulary:
+    """Where one `m-model-evolution.md` vocabulary is defined and what it must equal.
+
+    The names are the code spans in *columns* of the table under *heading* whose
+    first header cell is *table*, read row by row, plus — when *listed* — every
+    list item in that section that is one code span. Each name appears once
+    unless *repeats*, where one name may serve several rows. *order*, when
+    present, is the sequence the names must keep.
+    """
+
+    heading: str
+    schema_pointer: str
+    table: str
+    columns: tuple[int, ...]
+    listed: bool = False
+    repeats: bool = False
+    order: tuple[str, ...] | None = None
+
+
+EVOLUTION_VOCABULARIES: tuple[EvolutionVocabulary, ...] = (
+    EvolutionVocabulary(
+        "Evolution Operation vocabulary",
+        "evolutionOperationKind",
+        table="Location",
+        columns=(1, 2, 3),
+        listed=True,
+    ),
+    EvolutionVocabulary(
+        "Declaration collection vocabulary",
+        "declarationCollection",
+        table="Collection",
+        columns=(0,),
+        order=DECLARATION_COLLECTION_ORDER,
+    ),
+    EvolutionVocabulary(
+        "Field delta vocabulary",
+        "evolutionFieldDeltaKind",
+        table="Alteration",
+        columns=(1,),
+        repeats=True,
+    ),
+    EvolutionVocabulary(
+        "Coordination reason vocabulary",
+        "coordinationReason",
+        table="Reason",
+        columns=(0,),
+        order=COORDINATION_REASON_ORDER,
+    ),
+    EvolutionVocabulary(
+        "Behavioral Impact vocabulary",
+        "behavioralImpactKind",
+        table="Impact",
+        columns=(0,),
+        order=BEHAVIORAL_IMPACT_ORDER,
+    ),
+)
 
 _EXPECT_ERROR_SCHEMA_PATH = (
     "properties",
@@ -223,21 +280,45 @@ def schema_expect_errors(schema: dict[str, object]) -> set[str]:
     )
 
 
-def prose_evolution_vocabulary(markdown: str, heading_contains: str) -> list[str]:
-    """The names one fenced ``text`` block under *heading_contains* lists, in order."""
-    fence = _TEXT_FENCE.search(_section(markdown, heading_contains))
-    if fence is None:
+def prose_evolution_vocabulary(markdown: str, vocabulary: EvolutionVocabulary) -> list[str]:
+    """Every name *vocabulary*'s definition table and list give, in reading order
+    and with any repetition kept.
+
+    Raises `VocabMismatch` when the heading or its table is missing or the
+    table names nothing — each of which means the parsing anchor drifted rather
+    than that the vocabulary emptied.
+    """
+    section = heading_section(markdown, vocabulary.heading)
+    if section is None:
         raise VocabMismatch(
-            f"no fenced text block under the {heading_contains!r} heading in m-model-evolution.md"
+            f"no heading containing {vocabulary.heading!r} found in m-model-evolution.md"
         )
-    names = [line.strip() for line in fence.group("body").splitlines() if line.strip()]
+    table = next((found for found in tables(section) if found.header[0] == vocabulary.table), None)
+    if table is None:
+        raise VocabMismatch(
+            f"no table headed {vocabulary.table!r} under the {vocabulary.heading!r} heading "
+            "in m-model-evolution.md"
+        )
+    names = [
+        name
+        for row in table.rows
+        for column in vocabulary.columns
+        if column < len(row)
+        for name in CODE_SPAN_RE.findall(row[column])
+    ]
+    if vocabulary.listed:
+        names += [
+            match.group(1)
+            for item in list_items(section)
+            if (match := CODE_SPAN_RE.fullmatch(item))
+        ]
     if not names:
-        raise VocabMismatch(f"the {heading_contains!r} block lists no names")
+        raise VocabMismatch(f"the {vocabulary.heading!r} table names nothing")
     return names
 
 
 def schema_enum(schema: dict[str, object], pointer: str) -> list[str]:
-    """The ordered ``enum`` ``compatibility-case.schema.json`` declares at *pointer*."""
+    """The ``enum`` ``compatibility-case.schema.json`` declares at *pointer*."""
     defs = schema.get("$defs")
     node = defs.get(pointer) if isinstance(defs, dict) else None
     values = node.get("enum") if isinstance(node, dict) else None
@@ -246,26 +327,39 @@ def schema_enum(schema: dict[str, object], pointer: str) -> list[str]:
     raise VocabMismatch(f"compatibility-case.schema.json declares no enum at $defs.{pointer}")
 
 
-def _ordered_vocabulary_errors(vocabulary: str, prose: list[str], enum: list[str]) -> list[str]:
-    """The one disagreement between an ordered vocabulary's two homes."""
-    if prose == enum:
-        return []
-    return [f"{vocabulary}: m-model-evolution.md lists {prose} and the schema enum declares {enum}"]
+def _evolution_vocabulary_errors(
+    vocabulary: EvolutionVocabulary, prose: list[str], enum: list[str]
+) -> list[str]:
+    """Every disagreement between one evolution vocabulary's table, its schema
+    enum, and the order it must keep."""
+    pointer = vocabulary.schema_pointer
+    errors = _vocabulary_errors(pointer, set(prose), set(enum), spec="m-model-evolution.md")
+    repeated = sorted(name for name, count in Counter(prose).items() if count > 1)
+    if repeated and not vocabulary.repeats:
+        errors.append(f"{pointer}: m-model-evolution.md lists more than once: {repeated}")
+    if vocabulary.order is not None and prose != list(vocabulary.order):
+        errors.append(
+            f"{pointer}: m-model-evolution.md orders {prose} but the evolution oracle "
+            f"orders {list(vocabulary.order)}"
+        )
+    return errors
 
 
-def _vocabulary_errors(vocabulary: str, prose: set[str], schema_enum: set[str]) -> list[str]:
+def _vocabulary_errors(
+    vocabulary: str, prose: set[str], schema_enum: set[str], *, spec: str = "m-case-format.md"
+) -> list[str]:
     """Both drift directions between one vocabulary's two homes."""
     errors: list[str] = []
     missing_from_schema = sorted(prose - schema_enum)
     missing_from_prose = sorted(schema_enum - prose)
     if missing_from_schema:
         errors.append(
-            f"{vocabulary}: documented in m-case-format.md but absent from the schema enum: "
+            f"{vocabulary}: documented in {spec} but absent from the schema enum: "
             f"{missing_from_schema}"
         )
     if missing_from_prose:
         errors.append(
-            f"{vocabulary}: declared in the schema enum but undocumented in m-case-format.md: "
+            f"{vocabulary}: declared in the schema enum but undocumented in {spec}: "
             f"{missing_from_prose}"
         )
     return errors
@@ -278,8 +372,8 @@ def check(
     vocabularies (empty ⇒ consistent).
 
     Propagates `VocabMismatch` when a home is missing or malformed; the returned
-    list covers only disagreement between parsed homes — set-level for the two
-    case-format vocabularies, order included for the five evolution ones.
+    list covers only disagreement between parsed homes — set-level for all
+    seven, plus order for the three ordered evolution vocabularies.
     """
     errors = _vocabulary_errors(
         "rejectedRule",
@@ -290,11 +384,11 @@ def check(
         prose_expect_errors(case_format_markdown),
         schema_expect_errors(schema),
     )
-    for heading, pointer in EVOLUTION_VOCABULARIES.items():
-        errors += _ordered_vocabulary_errors(
-            pointer,
-            prose_evolution_vocabulary(model_evolution_markdown, heading),
-            schema_enum(schema, pointer),
+    for vocabulary in EVOLUTION_VOCABULARIES:
+        errors += _evolution_vocabulary_errors(
+            vocabulary,
+            prose_evolution_vocabulary(model_evolution_markdown, vocabulary),
+            schema_enum(schema, vocabulary.schema_pointer),
         )
     return errors
 
