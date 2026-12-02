@@ -2685,10 +2685,10 @@ def _assert_conflict_retry(case: Case, db: DatabaseProvider) -> None:
     each attempt's golden keyed ``UPDATE`` or ``DELETE`` is applied in order. A
     stale attempt gates on the version the caller read before writing, so it
     affects ZERO rows (the ``updatedRows != 1`` conflict signal); a retry re-reads
-    the now-fresh version and re-applies, affecting exactly ONE row. The harness
-    asserts every attempt's affected-row count and (when authored) the final table
-    state, proving the conflict was detected AND the retry closed the loop against
-    real data.
+    the now-fresh version and re-applies, affecting exactly ONE row; a final
+    attempt comes up short only under a bound that leaves it unreplayed. The
+    harness asserts every attempt's affected-row count and (when authored) the
+    committed table state the attempts leave.
     """
     dialect = db.dialect
     execution = CaseExecution(case, db)

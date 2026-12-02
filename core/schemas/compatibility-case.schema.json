@@ -1492,7 +1492,7 @@
           }
         },
         "attempts": {
-          "description": "conflict cases (m-concurrency), retry form. An ordered list of optimistic-lock keyed UPDATE or DELETE attempts (the verb `when.mutation` names) applied (after any `given.apply`) in sequence, each asserting its own affected-row count — proving the m-auto-retry retry contract end-to-end: a stale-version attempt affects 0 rows and is replayed, and a retry that re-reads the now-fresh version and re-applies affects 1; a final attempt comes up short only under a bound that leaves it unreplayed. Golden SQL lives per attempt, and `then.tableState` (when authored) asserts the retried write landed.",
+          "description": "conflict cases (m-concurrency), retry form. An ordered list of optimistic-lock keyed UPDATE or DELETE attempts (the verb `when.mutation` names) applied (after any `given.apply`) in sequence, each asserting its own affected-row count — proving the m-auto-retry retry contract end-to-end: a stale-version attempt affects 0 rows and is replayed, and a retry that re-reads the now-fresh version and re-applies affects 1; a final attempt comes up short only under a bound that leaves it unreplayed. Golden SQL lives per attempt, and `then.tableState` (when authored) asserts the committed rows the attempts leave, whether the last attempt met its count or came up short.",
           "type": "array",
           "minItems": 1,
           "items": {

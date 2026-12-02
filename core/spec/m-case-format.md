@@ -1396,8 +1396,9 @@ rows (the zero-row shortfall, the `updatedRows != 1` signal) and is replayed, an
 a retry that re-reads the now-fresh version and re-applies affects `1`. Every
 attempt but the last therefore comes up short; the last comes up short only under
 a bound that leaves it unreplayed (below). The final
-`then.tableState`, when authored, confirms the retried write — not the concurrent
-writer's — landed. Golden SQL lives per attempt, so there is no top-level
+`then.tableState`, when authored, states the committed rows the attempts leave —
+the retried write's when the last attempt meets its count, the concurrent
+writer's when it comes up short. Golden SQL lives per attempt, so there is no top-level
 `then.statements`. As with writeSequence cases, only the descriptor serde
 round-trip and the golden-SQL normalization layers apply (there is no
 `when.objectQuery`).

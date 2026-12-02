@@ -710,7 +710,7 @@ def _has_postgres_golden(doc: dict, shape: str) -> bool:
     """Whether a case carries Postgres golden SQL, shape-aware.
 
     read / writeSequence carry golden SQL at ``then.statements``; a conflict
-    carries it per attempt, a scenario per step, and an error/read-lock
+    carries it only per attempt, a scenario only per step, and an error/read-lock
     choreography per concurrency-round node. A case satisfies the gate when *some*
     Postgres golden is present in the statement entries where its shape puts it.
     """
@@ -719,7 +719,7 @@ def _has_postgres_golden(doc: dict, shape: str) -> bool:
     raw_then = doc.get("then")
     then = raw_then if isinstance(raw_then, dict) else {}
 
-    if _entries_have_postgres(then.get("statements")):
+    if shape not in _GOLDEN_STEP_SEQUENCES and _entries_have_postgres(then.get("statements")):
         return True
     return any(
         _entries_have_postgres(step.get("statements")) for step in _golden_steps(when, shape)
