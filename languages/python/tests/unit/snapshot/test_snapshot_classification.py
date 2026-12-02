@@ -390,14 +390,19 @@ class OwnedFridge(
 
 
 @pytest.mark.parametrize("form", ["typed", "wire"])
+@pytest.mark.parametrize("atomic", [False, True], ids=["streamed", "atomic"])
 def test_an_inherited_versioned_root_locates_itself_by_the_version_its_abstract_root_declares(
-    form: str,
+    form: str, atomic: bool
 ) -> None:
     fixture = PageFixture(DomainModel(OwnedAppliance, OwnedFridge))
     root = fixture.node(
         "OwnedFridge", {"id": 2, "name": "Chill", "version": 3, "serial_hex": "not-hex"}
     )
-    (published,) = fixture.materialize(root) if form == "typed" else fixture.materialize_wire(root)
+    (published,) = (
+        fixture.materialize(root, atomic=atomic)
+        if form == "typed"
+        else fixture.materialize_wire(root, atomic=atomic)
+    )
     record = invalid_record(published)
     assert record.version == 3
     assert record.object_key == ObjectKey(

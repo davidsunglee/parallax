@@ -212,6 +212,7 @@ _OPT_LOCK_AND_INHERITANCE_WRITE_SEQUENCES: Final[frozenset[str]] = frozenset(
         "m-inheritance-084",
         "m-inheritance-085",
         "m-inheritance-104",
+        "m-inheritance-179",
         "m-batch-write-004",
     }
 )

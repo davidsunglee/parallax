@@ -2945,6 +2945,7 @@ CASE_SKIP_REASONS: Final[dict[str, str]] = {
     "m-inheritance-104": _INHERITANCE_WRITE_CONFORMANCE_LANE_REASON,
     "m-inheritance-125": _INHERITANCE_WRITE_CONFORMANCE_LANE_REASON,
     "m-inheritance-128": _INHERITANCE_WRITE_CONFORMANCE_LANE_REASON,
+    "m-inheritance-179": _INHERITANCE_WRITE_CONFORMANCE_LANE_REASON,
     "m-inheritance-130": _INHERITANCE_ABSTRACT_OBSERVATION_LICENSES_WRITE_REASON,
     # -- m-inheritance: temporal write family -------------------------------- #
     "m-inheritance-090": _INHERITANCE_AUDIT_TERMINATE_REASON,

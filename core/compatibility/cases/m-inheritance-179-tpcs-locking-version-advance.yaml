@@ -1,0 +1,25 @@
+model: models/appliance.yaml
+tags: [m-inheritance, m-concurrency, m-sql, table-per-concrete-subtype, locking-mode, write-sequence, update, slice-snapshot-1]
+shape: writeSequence
+given:
+  fixtures: true
+when:
+  uow:
+    concurrency: locking
+  writeSequence:
+    - mutation: amend
+      entity: parallax.compatibility.Fridge
+      statements: 1
+      note: rename Fridge 1 under locking; advances the abstract root's version with no gate
+      rows:
+        - { id: 1, name: Chill, observedVersion: 5 }
+then:
+  statements:
+    - sql:
+        postgres: update px.fridge set name = ?, version = ? where id = ?
+      binds: [Chill, 6, 1]
+  tableState:
+    px:
+      fridge:
+        - { id: 1, name: Chill, version: 6, capacity_liters: 300 }
+  databaseCalls: 2
