@@ -11,6 +11,9 @@
 #            parcels [{c, 5, [urgent]}]          meta {labels []}
 #   Basket 4 owner Cy   tags [urgent]        scores [0]      prices []            flags [true, false]
 #            parcels [{d, 1, [urgent, x]}]       no meta
+#
+#   Shipment 1 basket 1   Shipment 2 basket 2   Shipment 3 basket 3
+#   Shipment 4 basket 4   Shipment 5 no basket
 parallax.compatibility.Owner:
   - { id: 1, name: Ada, active: true, managerId: 2, tags: [vip] }
   - { id: 2, name: Bob, active: null, managerId: null, tags: [] }
@@ -54,3 +57,9 @@ parallax.compatibility.Basket:
     flags: [true, false]
     parcels:
       - { sku: d, qty: 1, notes: [urgent, x] }
+parallax.compatibility.Shipment:
+  - { id: 1, basketId: 1 }
+  - { id: 2, basketId: 2 }
+  - { id: 3, basketId: 3 }
+  - { id: 4, basketId: 4 }
+  - { id: 5, basketId: null }

@@ -9,16 +9,15 @@ credential source refuses and records being asked, so an accidental connection
 attempt fails the reading rather than measuring a connection that should not
 exist.
 
-Two cells. ``pool-open-live`` reads the Python bytes reachable while one such
-pool is open; ``pool-start-close-cycle`` reads what repeated opening and
-closing accumulates and what one cycle allocates and frees again. The
-accumulated figure is reported rather than graded: each pool builds its own
-connection class, and how many of those the collector has yet to free at the
-sample moves it by kilobytes without growing with the cycles. The process's
-thread count is read beside them, before the pool, while it is open, and once
-it closed. Every byte figure is what ``tracemalloc`` traces through CPython's
-allocator: a connected session, libpq's own memory, thread stacks, and the
-server's side are in none of them.
+One reading takes the Python bytes reachable while one such pool is open;
+another, what one cycle of opening and closing allocates and frees again. What
+repeated cycles accumulate is not graded: each pool builds its own connection
+class, and how many of those the collector has yet to free at the sample moves
+it by kilobytes without growing with the cycles. The process's thread count is
+read beside them, before the pool, while it is open, and once it closed. Every
+byte figure is what ``tracemalloc`` traces through CPython's allocator: a
+connected session, libpq's own memory, thread stacks, and the server's side are
+in none of them.
 """
 
 from __future__ import annotations
@@ -27,7 +26,6 @@ import sys
 import threading
 import tracemalloc
 from collections.abc import Callable
-from typing import Final
 
 import pytest
 
@@ -37,18 +35,13 @@ from parallax.postgres import PoolOptions, PostgresAdapter
 from parallax.postgres._driver import PostgresDriver
 from parallax.postgres._endpoint import PostgresEndpoint
 from parallax.postgres._pool import PostgresPool
-from tests._support.pooled_key_diagnostic import requested, write_readings
 from tests.unit.memory_instruments import (
-    REPEATS,
-    WARMUP,
     Seam,
     allocation,
     in_a_child_interpreter,
     retained,
     serve_one_measurement,
 )
-
-_SCHEMA: Final = "parallax.diagnostic.pooled-primary-keys.pool-memory/1"
 
 
 class _Refusing:
@@ -125,12 +118,6 @@ def _reading[T](measure: Callable[[], T]) -> T:
         tracemalloc.stop()
 
 
-def _record(cell: str, readings: dict[str, object]) -> None:
-    mode, out = requested()
-    if out is not None:
-        write_readings(out, cell, {"schema": _SCHEMA, "mode": mode, "cell": cell, **readings})
-
-
 @in_a_child_interpreter
 def test_an_open_idle_pool_holds_its_threads_until_it_closes() -> None:
     credentials = _Refusing()
@@ -140,34 +127,16 @@ def test_an_open_idle_pool_holds_its_threads_until_it_closes() -> None:
     assert opened > before
     assert closed == before
     assert retained_bytes > 0
-    _record(
-        "pool-open-live",
-        {
-            "retainedBytes": retained_bytes,
-            "warmup": WARMUP,
-            "threads": {"before": before, "open": opened, "closed": closed},
-        },
-    )
 
 
 @in_a_child_interpreter
 def test_an_idle_pool_opened_and_closed_repeatedly_dials_nothing_and_ends_its_threads() -> None:
     credentials = _Refusing()
-    kept, transient = _reading(lambda: allocation(_cycle(credentials)))
-    before, opened, closed = _threads_around()
+    _, transient = _reading(lambda: allocation(_cycle(credentials)))
+    before, _, closed = _threads_around()
     assert not credentials.asked.is_set()
     assert closed == before
     assert transient > 0
-    _record(
-        "pool-start-close-cycle",
-        {
-            "keptOverRepeatsBytes": kept,
-            "repeats": REPEATS,
-            "warmup": WARMUP,
-            "transientBytes": transient,
-            "threads": {"before": before, "open": opened, "closed": closed},
-        },
-    )
 
 
 def test_a_pool_that_reaches_for_a_connection_fails_the_reading() -> None:

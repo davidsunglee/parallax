@@ -20,7 +20,7 @@ import threading
 import time
 import uuid
 from collections.abc import Callable
-from typing import Any, cast
+from typing import Any, Final, Literal, cast
 
 import psycopg_pool
 import pytest
@@ -49,7 +49,6 @@ from parallax.postgres._connection import IncompatibleSessionError
 from parallax.snapshot import TxnContext, connect
 from tests._support.bindings import TEST_BINDING
 from tests._support.ended_sessions import end_backend, named_backend
-from tests._support.pooled_key_diagnostic import MODES, Mode, requested, write_readings
 
 _BACKEND = "select pg_backend_pid() as pid"
 _SESSION_USER = "select session_user as login_identity"
@@ -1255,7 +1254,9 @@ class GeneratedFootprintRow(
 
 _FOOTPRINT_MODEL = DomainModel(FootprintRow, GeneratedFootprintRow)
 _FOOTPRINT_POOL = PoolOptions(min_size=1, max_size=2)
-_FOOTPRINT_SCHEMA = "parallax.diagnostic.pooled-primary-keys.provider/1"
+
+type _Mode = Literal["assigned", "generated"]
+_MODES: Final[tuple[_Mode, ...]] = ("assigned", "generated")
 
 
 class _PoolSources:
@@ -1331,7 +1332,7 @@ def _quiescent(
         time.sleep(0.01)
 
 
-def _insert_one(mode: Mode, key: int) -> Callable[[TxnContext], None]:
+def _insert_one(mode: _Mode, key: int) -> Callable[[TxnContext], None]:
     def insert(tx: TxnContext) -> None:
         if mode == "assigned":
             tx.insert(FootprintRow(id=key, label="inserted"))
@@ -1341,16 +1342,14 @@ def _insert_one(mode: Mode, key: int) -> Callable[[TxnContext], None]:
     return insert
 
 
-def _footprint(profile_run: Any, mode: Mode) -> dict[str, dict[str, object]]:
-    """The frozen footprint protocol's checkpoints for ``mode``: before the root,
-    after its startup, after its first insert, after a second one, and after it
-    closed."""
+def _footprint(profile_run: Any, mode: _Mode) -> dict[str, dict[str, object]]:
+    """The checkpoints for ``mode``: after the root's startup, after its first
+    insert, after a second one, and after it closed."""
     profile_run.reset(model_of(_FOOTPRINT_MODEL), {}, TEST_BINDING)
     application_name = f"parallax_footprint_{uuid.uuid4().hex[:12]}"
     pools = _PoolSources()
     checkpoints: dict[str, dict[str, object]] = {}
     baseline = threading.active_count()
-    checkpoints["before-root"] = _quiescent(profile_run, application_name, [], baseline)
     root = connect(
         profile_run.configured(
             pool=_FOOTPRINT_POOL, settings={"application_name": application_name}
@@ -1380,7 +1379,7 @@ def _footprint(profile_run: Any, mode: Mode) -> dict[str, dict[str, object]]:
     return checkpoints
 
 
-def _check_footprint(mode: Mode, checkpoints: dict[str, dict[str, object]]) -> None:
+def _check_footprint(mode: _Mode, checkpoints: dict[str, dict[str, object]]) -> None:
     started, first, second, closed = (
         checkpoints[name]
         for name in ("after-startup", "after-first-insert", "after-second-insert", "after-closure")
@@ -1416,23 +1415,9 @@ def test_a_root_holds_its_pools_threads_and_sessions_only_until_it_closes(
     profile_run: Any,
 ) -> None:
     # The pool's connection-attempt counter is not a count of the connections
-    # it retains; the server's own session list is. A check run grades every
-    # mode; a capture takes the one the launcher named.
-    requested_mode, out = requested()
-    for mode in MODES if out is None else (requested_mode,):
-        checkpoints = _footprint(profile_run, mode)
-        _check_footprint(mode, checkpoints)
-        if out is not None:
-            write_readings(
-                out,
-                "provider",
-                {
-                    "schema": _FOOTPRINT_SCHEMA,
-                    "mode": mode,
-                    "pool": dataclasses.asdict(_FOOTPRINT_POOL),
-                    "checkpoints": checkpoints,
-                },
-            )
+    # it retains; the server's own session list is.
+    for mode in _MODES:
+        _check_footprint(mode, _footprint(profile_run, mode))
 
 
 # --------------------------------------------------------------------------- #

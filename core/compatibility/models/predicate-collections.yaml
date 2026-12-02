@@ -6,6 +6,8 @@
 # and own scalar collection give dotted traversal an absent hop, an unknown field,
 # and a collection reached through a single; an Owner's to-one `manager` reaches
 # another Owner for a second hop, and its to-many `baskets` is quantified back.
+# A Shipment's to-one `basket` reaches a Basket, so its `many` value object is
+# quantified through a hop.
 entities:
   - name: Basket
     namespace: parallax.compatibility
@@ -82,3 +84,19 @@ entities:
           target: { entity: parallax.compatibility.Owner, attribute: id }
       - name: baskets
         reverseOf: parallax.compatibility.Basket.owner
+  - name: Shipment
+    namespace: parallax.compatibility
+    table: basket_shipment
+    attributes:
+      - name: id
+        type: int64
+        primaryKey: true
+      - name: basketId
+        type: int64
+        nullable: true
+    relationships:
+      - name: basket
+        cardinality: many-to-one
+        join:
+          source: basketId
+          target: { entity: parallax.compatibility.Basket, attribute: id }

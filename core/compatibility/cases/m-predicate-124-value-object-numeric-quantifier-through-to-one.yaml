@@ -1,0 +1,23 @@
+# A quantifier over a `many` value object reached through a to-one hop, comparing an
+# element member as a number: the shipment's basket holds a parcel of quantity above 3.
+# A basket with no parcels and an absent basket hold none.
+model: models/predicate-collections.yaml
+tags: [m-predicate, quantifier, m-value-object, relationship, to-one, slice-snapshot-1]
+shape: read
+when:
+  objectQuery:
+    target: parallax.compatibility.Shipment
+    predicate:
+      any:
+        path: parallax.compatibility.Shipment.basket.parcels
+        where:
+          greaterThan: {path: qty, value: 3}
+then:
+  statements:
+  - sql: {postgres: 'select t0.id, t0.basket_id from px.basket_shipment t0 where coalesce((select exists (select 1 from jsonb_array_elements(case when jsonb_typeof(t2.parcels) = ? then t2.parcels else cast(? as jsonb) end) t1 where cast(jsonb_extract_path_text(t1.value, ?) as bigint) > ?) from px.basket t2 where t2.id = t0.basket_id), false)'}
+    binds: [array, '[]', qty, 3]
+  graph:
+    Shipment:
+    - id: 3
+      basketId: 3
+  databaseCalls: 1

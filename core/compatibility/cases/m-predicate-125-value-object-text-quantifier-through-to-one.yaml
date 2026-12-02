@@ -1,0 +1,23 @@
+# A quantifier over a `many` value object reached through a to-one hop, comparing an
+# element member as text: the shipment's basket holds a parcel whose sku is `a`.
+# A basket with no parcels and an absent basket hold none.
+model: models/predicate-collections.yaml
+tags: [m-predicate, quantifier, m-value-object, relationship, to-one, slice-snapshot-1]
+shape: read
+when:
+  objectQuery:
+    target: parallax.compatibility.Shipment
+    predicate:
+      any:
+        path: parallax.compatibility.Shipment.basket.parcels
+        where:
+          eq: {path: sku, value: a}
+then:
+  statements:
+  - sql: {postgres: 'select t0.id, t0.basket_id from px.basket_shipment t0 left join px.basket t1 on t1.id = t0.basket_id left join (select t3.id, exists (select 1 from jsonb_array_elements(case when jsonb_typeof(t3.parcels) = ? then t3.parcels else cast(? as jsonb) end) t2 where jsonb_extract_path_text(t2.value, ?) = ?) q0 from px.basket t3) r0 on r0.id = t1.id where coalesce(r0.q0, false)'}
+    binds: [array, '[]', sku, a]
+  graph:
+    Shipment:
+    - id: 1
+      basketId: 1
+  databaseCalls: 1
