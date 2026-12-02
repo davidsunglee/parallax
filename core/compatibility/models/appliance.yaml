@@ -3,7 +3,7 @@
 # positive witness).
 #
 # This descriptor is an instance of core/schemas/metamodel.schema.json. It is a
-# small dedicated family for the ONE Phase-8 witness where optimistic locking
+# small dedicated family for the witness where optimistic locking
 # composes with a table-per-concrete-subtype write end to end
 # (m-inheritance-104): the abstract root carries an `optimisticLocking` version
 # column inherited by every concrete subtype, so a concrete-subtype gated
@@ -11,6 +11,8 @@
 # its OWN table, no tag guard (no shared table exists under this strategy), and
 # the opt-lock version gate still binding LAST. This is the TPCS analogue of
 # `models/vehicle.yaml` (the table-per-hierarchy witness, `m-inheritance-084`).
+# Under locking the same write takes no gate and still advances the root's
+# version (m-inheritance-179).
 #
 # It is a DEDICATED model rather than the existing `document` / `rate` TPCS
 # families because adding a version column to either would ripple their own
