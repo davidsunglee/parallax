@@ -29,7 +29,16 @@ import pytest
 
 from parallax.conformance import read_models
 from parallax.conformance import vo_models as vo
-from parallax.core import DomainModel
+from parallax.core import (
+    TABLE_PER_CONCRETE_SUBTYPE,
+    AbstractRoot,
+    Attr,
+    ConcreteSubtype,
+    DomainModel,
+    Entity,
+    Int32,
+    attr,
+)
 from parallax.core.internal.base import INFINITY, SQL_NULL, StructuredDocument, UsageError
 from parallax.core.internal.concurrency import ConcurrencyFacet, concurrency_facet_of
 from parallax.core.internal.db_port import MappingRow
@@ -361,6 +370,39 @@ def test_a_versioned_root_whose_version_was_not_carried_locates_no_version() -> 
     published = invalid_record(fixture.materialize(root)[0])
     assert published.version is None
     assert published.edge is None
+
+
+class OwnedAppliance(
+    Entity, namespace="parallax.ownership", inheritance=AbstractRoot(TABLE_PER_CONCRETE_SUBTYPE)
+):
+    id: Attr[int] = attr(primary_key=True)
+    name: Attr[str] = attr(max_length=32)
+    version: Attr[int] = attr(type=Int32, optimistic_locking=True)
+
+
+class OwnedFridge(
+    OwnedAppliance,
+    table="owned_fridge",
+    namespace="parallax.ownership",
+    inheritance=ConcreteSubtype,
+):
+    serial: Attr[bytes | None]
+
+
+@pytest.mark.parametrize("form", ["typed", "wire"])
+def test_an_inherited_versioned_root_locates_itself_by_the_version_its_abstract_root_declares(
+    form: str,
+) -> None:
+    fixture = PageFixture(DomainModel(OwnedAppliance, OwnedFridge))
+    root = fixture.node(
+        "OwnedFridge", {"id": 2, "name": "Chill", "version": 3, "serial_hex": "not-hex"}
+    )
+    (published,) = fixture.materialize(root) if form == "typed" else fixture.materialize_wire(root)
+    record = invalid_record(published)
+    assert record.version == 3
+    assert record.object_key == ObjectKey(
+        EntityIdentity("parallax.ownership", "OwnedFridge"), (("id", 2),)
+    )
 
 
 class _NamedVersions:
