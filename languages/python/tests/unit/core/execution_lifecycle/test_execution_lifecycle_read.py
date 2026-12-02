@@ -122,16 +122,29 @@ def test_a_call_reports_the_statement_the_port_ran() -> None:
     assert started.statement.binds == (7,)
 
 
-def test_a_duration_excludes_the_handler_time_around_it() -> None:
-    # The clock starts only after Started has been delivered, so a Handler that
-    # sleeps cannot inflate the call it observes.
+class _HandlerClock:
+    """A lifecycle clock that only the Handler advances."""
+
+    def __init__(self) -> None:
+        self.now_ns = 0
+
+    def perf_counter_ns(self) -> int:
+        return self.now_ns
+
+
+def test_a_duration_excludes_the_handler_time_around_it(monkeypatch: pytest.MonkeyPatch) -> None:
+    # The clock starts only after Started has been delivered and stops before
+    # Finished is, so a slow Handler cannot inflate the call it observes.
+    clock = _HandlerClock()
+    monkeypatch.setattr("parallax.core.execution_lifecycle._activity.time", clock)
+
     class _SlowHandler:
         def __init__(self) -> None:
             self.events: list[ExecutionEvent] = []
 
         def handle(self, event: ExecutionEvent, /) -> None:
             self.events.append(event)
-            _busy_wait_ms(5)
+            clock.now_ns += 5_000_000
 
     class _Provider:
         def __init__(self, handler: _SlowHandler) -> None:
@@ -149,15 +162,7 @@ def test_a_duration_excludes_the_handler_time_around_it() -> None:
     _db(port, _Provider(handler)).find(mm.Account.where(mm.Account.id == 7)).result()
     finished = handler.events[4]
     assert isinstance(finished, DatabaseCallFinished)
-    assert finished.duration_ns < 5_000_000
-
-
-def _busy_wait_ms(milliseconds: int) -> None:
-    import time
-
-    end = time.perf_counter_ns() + milliseconds * 1_000_000
-    while time.perf_counter_ns() < end:
-        pass
+    assert finished.duration_ns == 0
 
 
 def test_a_deep_fetch_level_is_a_second_call_under_the_same_read() -> None:
