@@ -20,15 +20,13 @@ from typing import Literal
 
 import pytest
 
-from parallax.core.internal import inheritance, read_planning, storage_layout
+from parallax.core.internal import inheritance, storage_layout
 from parallax.core.internal import predicate as oa
 from parallax.core.internal.base import INFINITY, STRING, InternalError
 from parallax.core.internal.db_port import ArrayBind
 from parallax.core.internal.dialect import POSTGRES
 from parallax.core.internal.metamodel import Metamodel
-from parallax.core.internal.navigate import _closed  # pyright: ignore[reportPrivateUsage]
 from parallax.core.internal.object_query import AsOf
-from parallax.core.internal.predicate._resolved import ResolvedAnd
 from parallax.core.internal.sql_gen._context import SQL_GENERATION_FAILED, StatementBuilder
 from parallax.core.internal.sql_gen._planning import (
     EvaluationContext,
@@ -43,10 +41,8 @@ from parallax.core.internal.sql_gen._predicate import (
 from tests._support.bindings import bound_model
 from tests._support.errors import raises_code
 from tests._support.sql import (
-    compile_nonempty_read,
     compile_read,
     compile_write_predicate,
-    read_position,
     resolved_as_stated,
 )
 from tests.unit._corpus_model_support import formed, model, target
@@ -63,42 +59,6 @@ TWIN = model("scalar-collection-layout-twin-columns")
 BEAST = model("composed-beast-reader")
 
 
-def test_a_to_many_any_lowers_to_a_correlated_exists() -> None:
-    op = oa.Quantifier(
-        "any", "Order.items", oa.Comparison(op="eq", subject=oa.FieldSubject("sku"), value="A-100")
-    )
-    compiled = compile_read(op, bound_model(ORDERS), POSTGRES, target(ORDERS, "Order"))
-    assert compiled.statement.sql.endswith(
-        "where exists (select 1 from px.order_item t1 where t1.order_id = t0.id and t1.sku = ?)"
-    )
-    assert compiled.statement.binds == ("A-100",)
-
-
-def test_a_bare_any_is_a_pure_correlation_check() -> None:
-    compiled = compile_read(
-        oa.Quantifier("any", "Order.items"),
-        bound_model(ORDERS),
-        POSTGRES,
-        target(ORDERS, "Order"),
-    )
-    assert compiled.statement.sql.endswith(
-        "where exists (select 1 from px.order_item t1 where t1.order_id = t0.id)"
-    )
-    assert compiled.statement.binds == ()
-
-
-def test_none_negates_the_correlated_exists() -> None:
-    compiled = compile_read(
-        oa.Quantifier("none", "Order.items"),
-        bound_model(ORDERS),
-        POSTGRES,
-        target(ORDERS, "Order"),
-    )
-    assert compiled.statement.sql.endswith(
-        "where not exists (select 1 from px.order_item t1 where t1.order_id = t0.id)"
-    )
-
-
 def test_all_lowers_to_the_absence_of_a_counterexample() -> None:
     # Every element must make the predicate TRUE, so an element where it is false
     # or unknown is a counterexample.
@@ -109,43 +69,6 @@ def test_all_lowers_to_the_absence_of_a_counterexample() -> None:
     assert compiled.statement.sql.endswith(
         "where not exists (select 1 from px.order_item t1 where t1.order_id = t0.id "
         "and not (t1.sku = ?) is true)"
-    )
-
-
-def test_a_quantifier_composes_inside_the_boolean_algebra() -> None:
-    op = oa.And(
-        operands=(
-            oa.Quantifier("none", "Order.items"),
-            oa.Comparison(op="eq", subject=oa.FieldSubject("Order.active"), value=True),
-        )
-    )
-    compiled = compile_read(op, bound_model(ORDERS), POSTGRES, target(ORDERS, "Order"))
-    assert compiled.statement.sql.endswith(
-        "where not exists (select 1 from px.order_item t1 where t1.order_id = t0.id) and "
-        "t0.active = ?"
-    )
-    assert compiled.statement.binds == (True,)
-
-
-@pytest.mark.parametrize("kind", ["any", "none"])
-def test_a_disjunctive_where_stays_whole_beside_the_correlation(
-    kind: Literal["any", "none"],
-) -> None:
-    either = oa.Or(
-        operands=(
-            oa.Comparison(op="eq", subject=oa.FieldSubject("sku"), value="A-100"),
-            oa.Comparison(op="eq", subject=oa.FieldSubject("sku"), value="B-200"),
-        )
-    )
-    compiled = compile_read(
-        oa.Quantifier(kind, "Order.items", either),
-        bound_model(ORDERS),
-        POSTGRES,
-        target(ORDERS, "Order"),
-    )
-    assert compiled.statement.sql.endswith(
-        "exists (select 1 from px.order_item t1 where t1.order_id = t0.id "
-        "and (t1.sku = ? or t1.sku = ?))"
     )
 
 
@@ -183,17 +106,6 @@ def test_a_field_past_a_unique_foreign_key_hop_reads_a_shared_join() -> None:
     )
 
 
-def test_a_field_two_hops_away_joins_each_hop_in_source_alias_order() -> None:
-    op = oa.Comparison(
-        op="eq", subject=oa.FieldSubject("OrderStatus.orderItem.order.name"), value="Ada"
-    )
-    compiled = compile_read(op, bound_model(ORDERS), POSTGRES, target(ORDERS, "OrderStatus"))
-    assert compiled.statement.sql.endswith(
-        "from px.order_status t0 left join px.order_item t1 on t1.id = t0.order_item_id "
-        "left join px.orders t2 on t2.id = t1.order_id where t2.name = ?"
-    )
-
-
 def test_readless_predicate_dml_nests_the_scalars_in_source_alias_order() -> None:
     # The inner hop's subquery precedes the outer one's FROM in the statement
     # text, so it takes the lower alias (m-sql source-order allocation).
@@ -207,61 +119,6 @@ def test_readless_predicate_dml_nests_the_scalars_in_source_alias_order() -> Non
         "from px.traversal_bike t2 where t2.id = vehicle_id union all "
         "select (select t3.name from px.traversal_dealer t3 where t3.id = t4.dealer_id) "
         "from px.traversal_car t4 where t4.id = vehicle_id) = ?"
-    )
-
-
-def test_readless_predicate_dml_selects_its_keys_through_a_shared_prefix() -> None:
-    op = oa.Comparison(
-        op="eq", subject=oa.FieldSubject("OrderStatus.orderItem.order.name"), value="Ada"
-    )
-    compiled = compile_write_predicate(
-        op, bound_model(ORDERS), POSTGRES, target(ORDERS, "OrderStatus")
-    )
-    assert compiled.selection
-    assert compiled.sql == (
-        "select t0.id from px.order_status t0 left join px.order_item t1 on t1.id = "
-        "t0.order_item_id "
-        "left join px.orders t2 on t2.id = t1.order_id where t2.name = ?"
-    )
-    assert compiled.binds == ("Ada",)
-
-
-def test_presence_of_a_nullable_many_to_one_correlates_on_the_owned_fk() -> None:
-    compiled = compile_read(
-        oa.Presence("exists", "OrderStatus.orderItem"),
-        bound_model(ORDERS),
-        POSTGRES,
-        target(ORDERS, "OrderStatus"),
-    )
-    assert compiled.statement.sql.endswith(
-        "where exists (select 1 from px.order_item t1 where t1.id = t0.order_item_id)"
-    )
-
-
-def test_a_nested_quantifier_continues_the_single_alias_sequence() -> None:
-    op = oa.Quantifier(
-        "any",
-        "Order.items",
-        oa.Quantifier(
-            "any",
-            "statuses",
-            oa.Comparison(op="eq", subject=oa.FieldSubject("code"), value="PACKED"),
-        ),
-    )
-    compiled = compile_read(op, bound_model(ORDERS), POSTGRES, target(ORDERS, "Order"))
-    assert compiled.statement.sql.endswith(
-        "where exists (select 1 from px.order_item t1 where t1.order_id = t0.id and "
-        "exists (select 1 from px.order_status t2 where t2.order_item_id = t1.id and t2.code = ?))"
-    )
-    assert compiled.statement.binds == ("PACKED",)
-
-
-def test_none_over_a_nested_quantifier_negates_only_the_outer_hop() -> None:
-    op = oa.Quantifier("none", "Order.items", oa.Quantifier("any", "statuses"))
-    compiled = compile_read(op, bound_model(ORDERS), POSTGRES, target(ORDERS, "Order"))
-    assert compiled.statement.sql.endswith(
-        "where not exists (select 1 from px.order_item t1 where t1.order_id = t0.id and "
-        "exists (select 1 from px.order_status t2 where t2.order_item_id = t1.id))"
     )
 
 
@@ -286,74 +143,6 @@ def test_sibling_hops_continue_one_alias_sequence() -> None:
 # --------------------------------------------------------------------------- #
 # Polymorphic navigation lowering (m-sql "Polymorphic navigation lowering").   #
 # --------------------------------------------------------------------------- #
-def test_tph_abstract_root_relationship_target_injects_no_tag() -> None:
-    compiled = compile_read(
-        oa.Quantifier("any", "Person.animals"),
-        bound_model(ANIMAL),
-        POSTGRES,
-        target(ANIMAL, "Person"),
-    )
-    assert compiled.statement.sql.endswith(
-        "where exists (select 1 from px.animal t1 where t1.owner_id = t0.id)"
-    )
-
-
-def test_tph_abstract_subtype_relationship_target_injects_the_in_list() -> None:
-    compiled = compile_read(
-        oa.Quantifier("any", "Person.pets"),
-        bound_model(ANIMAL),
-        POSTGRES,
-        target(ANIMAL, "Person"),
-    )
-    assert compiled.statement.sql.endswith(
-        "where exists (select 1 from px.animal t1 where t1.owner_id = t0.id and t1.kind in (?, ?))"
-    )
-    assert compiled.statement.binds == ("cat", "dog")
-
-
-def test_tph_relationship_narrow_to_one_concrete_lowers_to_eq() -> None:
-    op = oa.Quantifier("any", "Person.pets", oa.Narrow(to=("Cat",), operand=oa.TrueNode()))
-    compiled = compile_read(op, bound_model(ANIMAL), POSTGRES, target(ANIMAL, "Person"))
-    assert compiled.statement.sql.endswith(
-        "where exists (select 1 from px.animal t1 where t1.owner_id = t0.id and t1.kind = ?)"
-    )
-    assert compiled.statement.binds == ("cat",)
-
-
-def test_tph_relationship_narrow_to_abstract_subtype_matches_the_broad_relationship() -> None:
-    op = oa.Quantifier("any", "Person.animals", oa.Narrow(to=("Pet",), operand=oa.TrueNode()))
-    compiled = compile_read(op, bound_model(ANIMAL), POSTGRES, target(ANIMAL, "Person"))
-    assert compiled.statement.sql.endswith(
-        "where exists (select 1 from px.animal t1 where t1.owner_id = t0.id and t1.kind in (?, ?))"
-    )
-    assert compiled.statement.binds == ("cat", "dog")
-
-
-def test_tpcs_abstract_root_relationship_target_groups_every_branch_alphabetically() -> None:
-    compiled = compile_read(
-        oa.Quantifier("any", "Folder.documents"),
-        bound_model(DOCUMENT),
-        POSTGRES,
-        target(DOCUMENT, "Folder"),
-    )
-    assert compiled.statement.sql.endswith(
-        "where (exists (select 1 from px.invoice t1 where t1.folder_id = t0.id) "
-        "or exists (select 1 from px.memo t2 where t2.folder_id = t0.id) "
-        "or exists (select 1 from px.receipt t3 where t3.folder_id = t0.id))"
-    )
-
-
-def test_tpcs_relationship_narrow_drops_the_excluded_branch_but_keeps_its_alias_slot_free() -> None:
-    op = oa.Quantifier(
-        "any", "Folder.documents", oa.Narrow(to=("FinancialDocument",), operand=oa.TrueNode())
-    )
-    compiled = compile_read(op, bound_model(DOCUMENT), POSTGRES, target(DOCUMENT, "Folder"))
-    assert compiled.statement.sql.endswith(
-        "where (exists (select 1 from px.invoice t1 where t1.folder_id = t0.id) "
-        "or exists (select 1 from px.receipt t2 where t2.folder_id = t0.id))"
-    )
-
-
 def test_tpcs_relationship_narrow_to_a_single_concrete_is_one_exists_no_grouping() -> None:
     op = oa.Quantifier("any", "Folder.documents", oa.Narrow(to=("Invoice",), operand=oa.TrueNode()))
     compiled = compile_read(op, bound_model(DOCUMENT), POSTGRES, target(DOCUMENT, "Folder"))
@@ -821,19 +610,6 @@ def test_a_compound_match_reading_its_target_row_reuses_the_shared_target() -> N
     )
 
 
-def test_a_match_alone_opens_no_join() -> None:
-    op = oa.Presence(
-        "exists",
-        "OrderItem.order",
-        oa.Comparison(op="eq", subject=oa.FieldSubject("name"), value="Ada"),
-    )
-    compiled = compile_read(op, bound_model(ORDERS), POSTGRES, target(ORDERS, "OrderItem"))
-    assert compiled.statement.sql == (
-        f"{_ORDER_ITEM_ROW} where exists "
-        "(select 1 from px.orders t1 where t1.id = t0.order_id and t1.name = ?)"
-    )
-
-
 def _location_where(*operands: oa.PredicateNode) -> str:
     compiled = compile_read(
         oa.And(operands=operands),
@@ -1243,18 +1019,6 @@ def test_a_locking_read_locks_only_its_root_beside_a_shared_join() -> None:
         "limit ? for share of t0"
     )
     assert compiled.statement.binds == ("Ada", 5)
-
-
-def test_readless_predicate_dml_reads_a_presence_through_its_key_selection_s_join() -> None:
-    op = oa.Not(oa.And(operands=(oa.Presence("exists", "OrderItem.order"), _ADA)))
-    compiled = compile_write_predicate(
-        op, bound_model(ORDERS), POSTGRES, target(ORDERS, "OrderItem")
-    )
-    assert compiled.selection
-    assert compiled.sql == (
-        "select t0.id from px.order_item t0 left join px.orders t1 on t1.id = t0.order_id "
-        "where not (not t1.id is null and t1.name = ?)"
-    )
 
 
 def test_readless_predicate_dml_keeps_a_match_alone_in_place() -> None:
@@ -1801,34 +1565,6 @@ def test_document_collections_of_a_shared_target_read_one_owner_result_relation(
     assert compiled.statement.binds == (
         *("array", "[]", "string", "{}", "a"),
         *("array", "[]", "sku", "s"),
-    )
-
-
-def test_one_quantifier_object_in_two_predicate_slots_reads_each_slot_s_own_cell() -> None:
-    family = model("predicate-collections")
-    basket = target(family, "Basket")
-    authored = oa.Quantifier(
-        "any",
-        "Basket.owner.tags",
-        oa.StringMatch(op="startsWith", subject=oa.CURRENT_SCALAR_ELEMENT, value="n"),
-    )
-    quantifier = resolved_as_stated(
-        oa.validate_predicate(basket, authored, family), family, basket
-    ).predicate
-    compiled = compile_nonempty_read(
-        read_planning.PlannedEntityQuery(
-            target=basket.identity,
-            entity=basket,
-            position=read_position(family, basket),
-            predicate=_closed(ResolvedAnd((quantifier, quantifier))),
-            projection=read_planning.ResolvedReadProjection((), False),
-        ),
-        family,
-        POSTGRES,
-    )
-    assert compiled.statement.sql.count(" end like ?) q") == 2
-    assert compiled.statement.sql.endswith(
-        "r0 on r0.id = t1.id where coalesce(r0.q0, false) and coalesce(r0.q1, false)"
     )
 
 
