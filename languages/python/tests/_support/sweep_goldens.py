@@ -380,7 +380,7 @@ def read_golden_statements(case: case_format.Case) -> list[tuple[str, list[objec
     for entry in statements:
         sql: Any = entry["sql"]
         text = cast("dict[str, str]", sql)["postgres"] if isinstance(sql, dict) else sql
-        out.append((cast("str", text), _entry_binds(entry)))
+        out.append((cast("str", text), entry_binds(entry)))
     return out
 
 
@@ -398,7 +398,7 @@ def write_golden_statements(case: case_format.Case) -> list[tuple[str, list[obje
     for _pointer, entry in _write_golden_entries(case):
         sql: Any = entry["sql"]
         text = cast("dict[str, str]", sql)["postgres"] if isinstance(sql, dict) else sql
-        out.append((cast("str", text), _entry_binds(entry)))
+        out.append((cast("str", text), entry_binds(entry)))
     return out
 
 
@@ -432,7 +432,7 @@ def _golden_pointer(index: int, step: dict[str, Any], member: str) -> str:
     return f"/scenario/{index}/{'objectQuery' if 'objectQuery' in step else 'write'}"
 
 
-def _entry_binds(entry: dict[str, Any]) -> list[object]:
+def entry_binds(entry: dict[str, Any]) -> list[object]:
     """One statement entry's Postgres binds.
 
     A bind list follows the same flat-or-dialect-keyed polymorphism ``sql`` does

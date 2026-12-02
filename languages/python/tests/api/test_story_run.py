@@ -94,6 +94,7 @@ from tests._support.corpus import (
 )
 from tests._support.errors import raises_code
 from tests._support.root_ownership import own_root
+from tests._support.sweep_goldens import entry_binds
 
 
 def _scenario_steps(case_id: str) -> list[dict[str, Any]]:
@@ -595,7 +596,7 @@ def _assert_story_write_binds(case_id: str, db: _CountingDatabase) -> None:
     row a story re-reads unchanged.
     """
     expected = [
-        cast("list[object]", statement.get("binds", []))
+        entry_binds(statement)
         for step in _scenario_steps(case_id)
         for statement in cast(
             "list[dict[str, Any]]",
