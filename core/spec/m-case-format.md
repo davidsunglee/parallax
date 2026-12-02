@@ -404,7 +404,7 @@ in decimal space under any authored `tolerance`.
 | `when.concurrency` | `when` | error / concurrencySuccess | a two-connection, barrier-separated `rounds` choreography; each node step carries per-step golden `statements`, except a `kind: commit` step, which carries none because what it performs is that node's own commit. A statement step MAY declare `blocks`, and a `write` step MAY state `affectedRows` (see *Error cases*, below) |
 | `when.boundary` | `when` | boundary | an ordered list of portable unit-of-work actions (`read` / `amend`, plus `join` — open a joined unit of work that shares the current one, the actions after it running inside that joined boundary, optionally naming the `accessMode` its entrypoint selects and any of the three transaction options — `retry`, `concurrency`, `isolation` — THAT joining call explicitly requests) |
 | `when.edit` | `when` | edit | the native edit under test: `source.origin` is `constructed` or `read`; a constructed source carries its whole authored `value`, while a read source carries the canonical `objectQuery` that produces its containing Entity; optional `source.path` names the Value Object occurrence to edit instead of that Entity. Optional `set` maps canonical member names to complete assigned values; omitting it spells a change-free edit |
-| `when.attempts` | `when` | conflict | an ordered retry sequence of optimistic-lock `UPDATE` attempts, each carrying its own `statements` + `affectedRows` + `write` |
+| `when.attempts` | `when` | conflict | an ordered retry sequence of optimistic-lock keyed `UPDATE` or `DELETE` attempts (the verb `when.mutation` names), each carrying its own `statements` + `affectedRows` + `write` |
 | `when.write` | `when` | rejected | a write the validator MUST refuse pre-SQL — a row, or a predicate-selected, keyed, or target instruction, dispatched on the members it carries (see *Rejected cases*) |
 | `when.mutation` | `when` | conflict | the keyed verb each `when.attempts[].write` names — `amend` (default) or `delete` |
 | `when.model` | `when` | rejected | an inline model descriptor whose accepted-model formation is invalid — a standalone/table-level defect, cross-entity family invariant, or relationship join type mismatch a model-aware validator MUST reject pre-SQL; kept inline so the shared `models/` registry stays loadable (see *Rejected cases*) |
@@ -1385,14 +1385,17 @@ execution lifecycle oracle*).
 A **conflict** case proves optimistic-lock conflict detection and the
 **`m-auto-retry` retry contract** end-to-end by the **affected-row count** each
 attempt's golden statement leaves behind. It carries a **`when.attempts`** retry
-sequence — an ordered list of golden `UPDATE`s, each with its own `statements` +
-`affectedRows` + `write` (its neutral input). The harness loads the model's
+sequence — an ordered list of golden keyed writes, `UPDATE` or `DELETE` as
+`when.mutation` names, each with its own `statements` + `affectedRows` + `write`
+(its neutral input). The harness loads the model's
 fixtures (the versioned row exists), applies an OPTIONAL out-of-band
 **`given.apply`** (naive statement entries simulating a concurrent transaction
 that bumped the version or removed the row), then applies each attempt in order
-and asserts its affected-row count: the first (stale-version) attempt affects `0`
-rows (the zero-row shortfall, the `updatedRows != 1` signal), then a retry that
-re-reads the now-fresh version and re-applies affects `1`. The final
+and asserts its affected-row count: a stale-version attempt affects `0`
+rows (the zero-row shortfall, the `updatedRows != 1` signal) and is replayed, and
+a retry that re-reads the now-fresh version and re-applies affects `1`. Every
+attempt but the last therefore comes up short; the last comes up short only under
+a bound that leaves it unreplayed (below). The final
 `then.tableState`, when authored, confirms the retried write — not the concurrent
 writer's — landed. Golden SQL lives per attempt, so there is no top-level
 `then.statements`. As with writeSequence cases, only the descriptor serde

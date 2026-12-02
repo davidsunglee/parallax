@@ -2682,10 +2682,10 @@ def _assert_conflict_retry(case: Case, db: DatabaseProvider) -> None:
     This is the observable form of the m-concurrency RETRY contract. The model's
     fixtures are loaded (the versioned row exists), an OPTIONAL out-of-band
     ``given.apply`` simulates a concurrent writer that advanced the version, then
-    each attempt's golden ``UPDATE`` is applied in order. The first attempt gates
-    on the STALE version the caller read before writing, so it affects
-    ZERO rows (the ``updatedRows != 1`` conflict signal); the retry re-reads the
-    now-fresh version and re-applies, affecting exactly ONE row. The harness
+    each attempt's golden keyed ``UPDATE`` or ``DELETE`` is applied in order. A
+    stale attempt gates on the version the caller read before writing, so it
+    affects ZERO rows (the ``updatedRows != 1`` conflict signal); a retry re-reads
+    the now-fresh version and re-applies, affecting exactly ONE row. The harness
     asserts every attempt's affected-row count and (when authored) the final table
     state, proving the conflict was detected AND the retry closed the loop against
     real data.
@@ -2700,16 +2700,16 @@ def _assert_conflict_retry(case: Case, db: DatabaseProvider) -> None:
         if len(statements) != 1:
             raise CaseFailure(
                 f"{case.path.name}: attempts[{index}] must list exactly one golden "
-                f"UPDATE for {dialect}, found {len(statements)}."
+                f"write for {dialect}, found {len(statements)}."
             )
         binds = _entry_binds(attempt.get("statements"), 0, dialect)
         affected = execution.execute(statements[0], binds)
         expected = attempt["affectedRows"]
         if affected != expected:
             raise CaseFailure(
-                f"{case.path.name}: attempts[{index}] UPDATE affected {affected} "
+                f"{case.path.name}: attempts[{index}] write affected {affected} "
                 f"row(s) but affectedRows is {expected}. A stale version "
-                f"MUST affect 0 rows (conflict); the fresh-version retry MUST "
+                f"MUST affect 0 rows (conflict); a fresh-version retry MUST "
                 f"affect 1."
             )
 

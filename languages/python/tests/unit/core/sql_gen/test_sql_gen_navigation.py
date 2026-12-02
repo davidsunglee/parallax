@@ -20,13 +20,15 @@ from typing import Literal
 
 import pytest
 
-from parallax.core.internal import inheritance, storage_layout
+from parallax.core.internal import inheritance, read_planning, storage_layout
 from parallax.core.internal import predicate as oa
 from parallax.core.internal.base import INFINITY, STRING, InternalError
 from parallax.core.internal.db_port import ArrayBind
 from parallax.core.internal.dialect import POSTGRES
 from parallax.core.internal.metamodel import Metamodel
+from parallax.core.internal.navigate import _closed  # pyright: ignore[reportPrivateUsage]
 from parallax.core.internal.object_query import AsOf
+from parallax.core.internal.predicate._resolved import ResolvedAnd
 from parallax.core.internal.sql_gen._context import SQL_GENERATION_FAILED, StatementBuilder
 from parallax.core.internal.sql_gen._planning import (
     EvaluationContext,
@@ -41,8 +43,10 @@ from parallax.core.internal.sql_gen._predicate import (
 from tests._support.bindings import bound_model
 from tests._support.errors import raises_code
 from tests._support.sql import (
+    compile_nonempty_read,
     compile_read,
     compile_write_predicate,
+    read_position,
     resolved_as_stated,
 )
 from tests.unit._corpus_model_support import formed, model, target
@@ -1565,6 +1569,34 @@ def test_document_collections_of_a_shared_target_read_one_owner_result_relation(
     assert compiled.statement.binds == (
         *("array", "[]", "string", "{}", "a"),
         *("array", "[]", "sku", "s"),
+    )
+
+
+def test_one_quantifier_object_in_two_predicate_slots_reads_each_slot_s_own_cell() -> None:
+    family = model("predicate-collections")
+    basket = target(family, "Basket")
+    authored = oa.Quantifier(
+        "any",
+        "Basket.owner.tags",
+        oa.StringMatch(op="startsWith", subject=oa.CURRENT_SCALAR_ELEMENT, value="n"),
+    )
+    quantifier = resolved_as_stated(
+        oa.validate_predicate(basket, authored, family), family, basket
+    ).predicate
+    compiled = compile_nonempty_read(
+        read_planning.PlannedEntityQuery(
+            target=basket.identity,
+            entity=basket,
+            position=read_position(family, basket),
+            predicate=_closed(ResolvedAnd((quantifier, quantifier))),
+            projection=read_planning.ResolvedReadProjection((), False),
+        ),
+        family,
+        POSTGRES,
+    )
+    assert compiled.statement.sql.count(" end like ?) q") == 2
+    assert compiled.statement.sql.endswith(
+        "r0 on r0.id = t1.id where coalesce(r0.q0, false) and coalesce(r0.q1, false)"
     )
 
 

@@ -1285,8 +1285,8 @@ def test_conflict_run_sweep(case: case_format.Case, profile: Profile, profile_ru
     """Run each `conflict`-shape case against a reset real database.
 
     Grades each attempt's own statements flattened in order, each at its
-    attempt's `write` (proving the `0`-then-`1` transition through each
-    attempt's own distinct gate bind), and the FINAL affected-row count. A case
+    attempt's `write` (proving each replay through its own distinct gate
+    bind), and the FINAL affected-row count. A case
     authoring `then.databaseCalls` grades the calls that reached the database
     across every attempt — its resolving reads among them — and a case authoring
     `then.executionLifecycle` grades the delivered stream those calls came from,
