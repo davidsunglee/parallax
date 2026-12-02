@@ -72,22 +72,27 @@ def _queue(created: object, started: object) -> float | None:
 
 def job_timings(job: Mapping[str, Any], observed_at: str) -> Document:
     completed = job.get("status") == "completed"
-    skipped = completed and job.get("conclusion") == "skipped"
+    conclusion, runner_id = job.get("conclusion"), job.get("runner_id")
+    # GitHub can stamp a retried job that never acquired a runner with times from both attempts.
+    no_runner = completed and (
+        conclusion == "skipped" or (conclusion == "cancelled" and runner_id is None)
+    )
+    started = job.get("started_at")
     end = job.get("completed_at") if completed else observed_at
     return {
         "id": job.get("id"),
         "name": job.get("name"),
         "status": job.get("status"),
-        "conclusion": job.get("conclusion"),
-        "runner_id": job.get("runner_id"),
+        "conclusion": conclusion,
+        "runner_id": runner_id,
         "runner_name": job.get("runner_name"),
         "labels": job.get("labels"),
         "created_at": job.get("created_at"),
-        "started_at": job.get("started_at"),
+        "started_at": started,
         "completed_at": job.get("completed_at"),
-        "queue_seconds": None if skipped else _queue(job.get("created_at"), job.get("started_at")),
-        "runner_seconds": 0.0 if skipped else _between(job.get("started_at"), end),
-        "runner_seconds_final": skipped or (completed and job.get("completed_at") is not None),
+        "queue_seconds": None if no_runner else _queue(job.get("created_at"), started),
+        "runner_seconds": 0.0 if no_runner else _between(started, end),
+        "runner_seconds_final": no_runner or (completed and job.get("completed_at") is not None),
     }
 
 
