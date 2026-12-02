@@ -140,12 +140,12 @@ and routing (`model`, `tags`, `lane`) plus the explicit `shape` discriminator st
 - **`when`** — the action under test and how the client performs it. Exactly one
   **action** member per shape (`objectQuery` | `writeSequence` | `scenario` |
   `concurrency` | `boundary` | `edit` | `attempts`, plus the
-  single-attempt conflict's `write`); the **context** members (`uow`, `stream`,
+  rejected case's `write`); the **context** members (`uow`, `stream`,
   `page`, `mutation`, `equivalentEncodings`) describe the unit-of-work mode, the
   streamed or paged delivery, the written verb, and alternate surface encodings.
 - **`then`** — everything the case asserts: the golden `statements`, the naive
   `referenceSql`, the observed data (`rows` / `graph` / the per-milestone `graphs` /
-  `tableState`), a paged read's `page`, the counts and codes (`affectedRows` / `errorClass` / `nativeCode` /
+  `tableState`), a paged read's `page`, the counts and codes (`errorClass` / `nativeCode` /
   `databaseCalls`), the classified `storedDataIssues`, the portable boundary
   `outcome`, the edit `result` / `carry` / preserved `source`, the described
   `evolution` and its per-dialect `schema` or `migration`, and the numeric-comparison
@@ -170,10 +170,10 @@ A case is one of **ten shapes**, named by the required top-level `shape`:
   object-lifecycle modules — see *Lifecycle action steps*), or, under
   `grading: state`, no golden at all and the complete final `then.tableState`
   (see *State-graded scenarios*).
-- **`conflict`** — an observation-requiring keyed write against a non-temporal
-  target (`when.mutation`: `amend`, the default, or `delete`) asserted by
-  `then.affectedRows` for a single attempt, or an ordered `when.attempts` retry
-  sequence (`m-concurrency`).
+- **`conflict`** — an ordered `when.attempts` retry sequence of
+  observation-requiring keyed writes against a non-temporal target
+  (`when.mutation`: `amend`, the default, or `delete`), each attempt asserting its
+  own affected-row count (`m-concurrency`).
 - **`error`** — asserts `then.errorClass` + `then.nativeCode` (`m-db-error`),
   triggered by top-level `then.statements` (single-connection `uniqueViolation`) or
   a `when.concurrency` deadlock / lock-wait choreography.
@@ -405,8 +405,8 @@ in decimal space under any authored `tolerance`.
 | `when.boundary` | `when` | boundary | an ordered list of portable unit-of-work actions (`read` / `amend`, plus `join` — open a joined unit of work that shares the current one, the actions after it running inside that joined boundary, optionally naming the `accessMode` its entrypoint selects and any of the three transaction options — `retry`, `concurrency`, `isolation` — THAT joining call explicitly requests) |
 | `when.edit` | `when` | edit | the native edit under test: `source.origin` is `constructed` or `read`; a constructed source carries its whole authored `value`, while a read source carries the canonical `objectQuery` that produces its containing Entity; optional `source.path` names the Value Object occurrence to edit instead of that Entity. Optional `set` maps canonical member names to complete assigned values; omitting it spells a change-free edit |
 | `when.attempts` | `when` | conflict | an ordered retry sequence of optimistic-lock `UPDATE` attempts, each carrying its own `statements` + `affectedRows` + `write` |
-| `when.write` | `when` | conflict / rejected | the single-attempt neutral write input (①): the flat attribute-named row the versioned `UPDATE` / `DELETE` operates on; on a `rejected` case, a write the validator MUST refuse pre-SQL — a row, or a predicate-selected, keyed, or target instruction, dispatched on the members it carries (see *Rejected cases*) |
-| `when.mutation` | `when` | conflict | the keyed verb `when.write` names — `amend` (default) or `delete` |
+| `when.write` | `when` | rejected | a write the validator MUST refuse pre-SQL — a row, or a predicate-selected, keyed, or target instruction, dispatched on the members it carries (see *Rejected cases*) |
+| `when.mutation` | `when` | conflict | the keyed verb each `when.attempts[].write` names — `amend` (default) or `delete` |
 | `when.model` | `when` | rejected | an inline model descriptor whose accepted-model formation is invalid — a standalone/table-level defect, cross-entity family invariant, or relationship join type mismatch a model-aware validator MUST reject pre-SQL; kept inline so the shared `models/` registry stays loadable (see *Rejected cases*) |
 | `when.evolve` | `when` | evolution | the two accepted models the case evolves between: `earlier`, a model descriptor path or the explicit fresh-provisioning sentinel `null`, and `later`, a model descriptor path. It is an `evolution` case's ONLY `when` member (see *Evolution cases*, below) |
 | `when.uow` | `when` | no | the transaction options the action's outer invocation EXPLICITLY requests (`concurrency: locking \| optimistic`, `retry`, `isolation`); a field the case omits is omitted at the invocation and resolves to the Database Root's configured default — `given.databaseOptions`, else the built-in (`m-unit-work`, `m-auto-retry`, `m-db-port`) — and no field may be `null`; `concurrency` is the requested Concurrency Preference, not a claim that every Entity uses one strategy; descriptive apart from `isolation` |
@@ -426,7 +426,6 @@ in decimal space under any authored `tolerance`.
 | `binding` | top level | no | the Database Binding every database-backed observation resolves the case's model under, keyed by Dialect Identity, each value a binding document (`m-database-binding`); a dialect it does not name, and every case without one, uses that dialect's corpus default binding (`bindings/default.yaml`, placing everything in `px`). Golden SQL, naive SQL, and `then.tableState` name every table exactly as the binding places it |
 | `when.evolve.earlierBinding` / `laterBinding` | `when.evolve` | no | evolution cases only: the dialect-keyed binding each endpoint resolves under, each independently inheriting the case `binding`, else the corpus default; an absent (`null`) earlier model has no earlier endpoint to bind |
 | `then.units` | `then` | state-graded scenario | each `uow` group's fate, keyed by its label: `outcome` `committed` or `rolledBack`, and for a group a flush failure ended, its `flushFailure` (see *Unit fates*, below); a golden-graded group stating none commits |
-| `then.affectedRows` | `then` | conflict | the number of rows the golden write must affect (`0` = the zero-row shortfall of a gated conflict, `1` = success) |
 | `then.errorClass` | `then` | error | the neutral `m-db-error` category a triggered error must classify to (`uniqueViolation` / `constraintViolation` / `deadlock` / `lockWaitTimeout`) |
 | `then.nativeCode` | `then` | error | the per-dialect native code each driver must surface (Postgres SQLSTATE string, MariaDB vendor errno) |
 | `then.outcome` | `then` | boundary | the portable expected outcome (`committed` / `aborted` / a surfaced error kind / a refused boundary option — `option-conflict`, `boundary-failed`, `connection-refused`), stated directly or as a dialect-keyed map whose omitted dialect the case makes no claim about |
@@ -1357,9 +1356,8 @@ or pending write could stand in for, or a Bitemporal Locking acquisition's held
 coverage, which is stored state the document does not state — belongs to a
 state-graded scenario (*Buffered keyed write instructions*).
 
-A **conflict attempt** owes one, and a `when.attempts` sequence owes one PER
-attempt, because every attempt settles against a state of its own (*Conflict
-cases*).
+Each **conflict attempt** owes one, because every attempt settles against a
+state of its own (*Conflict cases*).
 
 A Bitemporal entry's resolving read is pinned at the Valid-Time instant the
 entry's `validFrom` states, because a source-backed write starts where its source
@@ -1384,24 +1382,29 @@ execution lifecycle oracle*).
 
 ### Conflict cases (`m-concurrency`)
 
-A **conflict** case proves optimistic-lock conflict detection by the **affected-
-row count** a golden statement leaves behind. The harness loads the model's
+A **conflict** case proves optimistic-lock conflict detection and the
+**`m-auto-retry` retry contract** end-to-end by the **affected-row count** each
+attempt's golden statement leaves behind. It carries a **`when.attempts`** retry
+sequence — an ordered list of golden `UPDATE`s, each with its own `statements` +
+`affectedRows` + `write` (its neutral input). The harness loads the model's
 fixtures (the versioned row exists), applies an OPTIONAL out-of-band
 **`given.apply`** (naive statement entries simulating a concurrent transaction
-that bumped the version or removed the row), runs the golden write (whose neutral
-input is `when.write`), and asserts the affected-row count equals
-**`then.affectedRows`** — `0` for the zero-row shortfall (the `updatedRows != 1`
-signal) and `1` for success. When `then.tableState` is authored it is asserted
-too, confirming a conflicting write did not apply. As with writeSequence cases,
-only the descriptor serde round-trip and the golden-SQL normalization layers
-apply (there is no `when.objectQuery`).
+that bumped the version or removed the row), then applies each attempt in order
+and asserts its affected-row count: the first (stale-version) attempt affects `0`
+rows (the zero-row shortfall, the `updatedRows != 1` signal), then a retry that
+re-reads the now-fresh version and re-applies affects `1`. The final
+`then.tableState`, when authored, confirms the retried write — not the concurrent
+writer's — landed. Golden SQL lives per attempt, so there is no top-level
+`then.statements`. As with writeSequence cases, only the descriptor serde
+round-trip and the golden-SQL normalization layers apply (there is no
+`when.objectQuery`).
 
 **The interference a conflict case describes must be one a correct client can
 meet.** A conflict write is settled against a value a real read of its own
 attempt published — one of the calls `then.databaseCalls` counts (*Resolving reads
 a write owes*) — and `given.apply`'s concurrent writer commits, on another
 session, BETWEEN that read and the write it invalidates; a later attempt reads
-the state that writer left. That is why `when.write`'s `observedVersion` is a
+the state that writer left. That is why an attempt's `observedVersion` is a
 declared fact cross-checked against the read rather than evidence handed to the
 write. That ordering is reachable only under the **Optimistic** strategy, whose
 read takes no lock. A Locking target's read holds the shared row lock its keyed
@@ -1417,7 +1420,7 @@ retry loop rather than a corpus observable.
 That ordering also needs **Read Committed**. Above it, the read fixes the
 attempt's snapshot, so the write meets the row the writer changed as a
 serialization failure — or, where the read takes a shared lock, the writer
-cannot commit at all — rather than leaving the zero-row shortfall `then.affectedRows` grades (`m-db-port` *Adapter
+cannot commit at all — rather than leaving the zero-row shortfall an attempt's `affectedRows` grades (`m-db-port` *Adapter
 profile*). A case that stages `given.apply` therefore resolves its attempts to
 `read-committed`, and one whose `when.uow` or `given.databaseOptions` resolves
 a stronger level is refused before any read. That race is a two-session case's
@@ -1434,22 +1437,12 @@ two interleaved `uow` groups whose losing group's fate `then.units` states
 (*Grouping steps into one unit of work*, *Unit fates*), and its retry loop is a
 `boundary` case's (*Boundary cases*).
 
-A conflict case MAY instead carry a **`when.attempts`** retry sequence — an ordered
-list of golden `UPDATE`s, each with its own `statements` + `affectedRows` + `write`
-— proving the **`m-auto-retry` retry contract** end-to-end. After `given.apply`, the
-harness applies each attempt in order and asserts its affected-row count: the first
-(stale-version) attempt affects `0` rows (the conflict signal), then a retry that
-re-reads the now-fresh version and re-applies affects `1`. The final
-`then.tableState` confirms the retried write — not the concurrent writer's —
-landed. (Golden SQL lives per attempt, so there is no top-level `then.statements`.)
-
 The authored attempts are the attempts of **one** outer invocation: an
 implementation's own bounded retry loop replays the conflicting attempt, and each
-replay is the next authored attempt (`m-auto-retry`). The single-attempt form is
-one attempt of its own invocation. Because a gated shortfall is replayed within
-the bound, a case whose final attempt comes up short resolves the bound that
-leaves it unreplayed — a `maxRetries` of `0` for the single-attempt form — and a case
-whose bound admits fewer attempts than it authors is refused before any read. An
+replay is the next authored attempt (`m-auto-retry`). Because a gated shortfall is
+replayed within the bound, a case whose final attempt comes up short resolves the
+bound that leaves it unreplayed, and a case whose bound admits fewer attempts than
+it authors is refused before any read. An
 invocation that replays past the last authored attempt, or ends before it, fails
 the case.
 
@@ -2662,13 +2655,10 @@ entity happens to be declared first would grade a rule against an entity the cas
 never named. A `when.objectQuery` names its own queried position and reaches none
 of this.
 
-All four are **objects**, and a rejected `when.write` that is not one is
-**invalid**. The `when.write` vocabulary is shared with conflict cases, which also
-spell the multi-key form as an **array** of rows; that form states the aggregate
-affected-row count one collapsed statement owns, which a rejection asserted pre-SQL
-has nothing to say about. An array carries no member to dispatch on, so admitting
-one here would leave each implementation to invent an answer — the schema refuses
-it, and both graders refuse it by shape before asking for a member.
+All four are **objects**, and a `when.write` that is not one is **invalid**: it
+carries no member to dispatch on, so admitting one would leave each implementation
+to invent an answer — the schema refuses it, and both graders refuse it by shape
+before asking for a member.
 
 `target` and `row` are therefore **reserved** at this position: a bare write row
 authors neither of them, exactly as it authors neither half of an observed
@@ -2681,9 +2671,8 @@ rather than reclassified — a silent reclassification turns an authoring mistak
 into a case that grades a rule it never meant to reach — and its entity is written
 through the keyed form, which names its own handle. The reservation is
 positional: it holds where a row and an instruction can stand in the same place,
-so the rows nested inside an instruction, a `writeSequence` step, or the
-multi-key array form keep the full member vocabulary, a member named `row`
-included.
+so the rows nested inside an instruction or a `writeSequence` step keep the full
+member vocabulary, a member named `row` included.
 
 A keyed or target instruction is admissible **only** here: everywhere else a
 keyed instruction reaches an implementation through `when.writeSequence` or a

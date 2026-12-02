@@ -1230,9 +1230,9 @@ def test_run_write_sequence_case_wraps_a_lowering_error() -> None:
 
 
 # --------------------------------------------------------------------------- #
-# Conflict — the optimistic-lock run lane (m-concurrency):                        #
-# single-attempt, given.apply, and when.attempts forms, each                   #
-# driven against the fake in-memory port (no Docker; the real conflict/retry   #
+# Conflict — the optimistic-lock run lane (m-concurrency): the when.attempts   #
+# form, with and without given.apply, driven against the fake in-memory port   #
+# (no Docker; the real conflict/retry                                          #
 # semantics against a reset database are the Docker-gated pg-full proof,       #
 # `tests/compatibility/test_run_sweep.py::test_conflict_run_sweep`).           #
 #                                                                             #
@@ -1246,52 +1246,49 @@ _ACCOUNT_ROW_2: Final[MappingRow] = {
     "balance": decimal.Decimal("250.00"),
     "version": 1,
 }
+_ACCOUNT_ROW_2_REVISED: Final[MappingRow] = {
+    **_ACCOUNT_ROW_2,
+    "balance": decimal.Decimal("999.00"),
+    "version": 2,
+}
 
 
-def test_run_conflict_case_single_attempt() -> None:
-    port = FakeWritePort(find_rows=[_ACCOUNT_ROW_2])
-    emissions, affected, table_state, _database_calls = scenario.run_conflict_case(
-        _load_case("m-concurrency-006"), port
+def _one_attempt_conflict(
+    write: dict[str, object],
+    *,
+    uow: dict[str, object],
+    affected_rows: int = 1,
+    model: str = "models/account.yaml",
+    **when: object,
+) -> case_format.Case:
+    """A conflict case authoring one attempt, ``write``, under ``uow`` and the
+    other ``when`` members given."""
+    attempt: dict[str, object] = {"write": write, "affectedRows": affected_rows, "statements": []}
+    return _synthetic_write(
+        "conflict", {"model": model, "when": {"uow": uow, **when, "attempts": [attempt]}}
     )
-    assert [e.case_pointer for e in emissions] == ["/when/write"]
-    assert affected == 1
-    assert len(port.writes) == 1
-    assert table_state is not None and "account" in table_state["px"]
+
+
+def _replaying_port() -> FakeWritePort:
+    """A port whose two source reads observe the generation before and after the
+    concurrent writer, and whose two gated writes affect 0 then 1 row."""
+    return FakeWritePort(
+        read_script=[[_ACCOUNT_ROW_2], [_ACCOUNT_ROW_2_REVISED]], affected_script=[0, 1]
+    )
 
 
 @pytest.mark.parametrize(
-    ("case_id", "mutation", "attempt"),
-    [
-        ("m-concurrency-006", "amend", None),
-        ("m-concurrency-006", "delete", None),
-        ("m-concurrency-009", "amend", 1),
-    ],
+    ("mutation", "attempt"),
+    [("amend", 0), ("delete", 0), ("amend", 1)],
     ids=["amend", "delete", "later-retry"],
 )
 def test_a_versioned_conflict_attempt_requires_its_declared_version(
-    case_id: str, mutation: str, attempt: int | None
+    mutation: str, attempt: int
 ) -> None:
-    case = _own_copy(_load_case(case_id))
+    case = _own_copy(_load_case("m-concurrency-009"))
     when = cast("dict[str, Any]", case.document["when"])
     when["mutation"] = mutation
-    row = when["write"] if attempt is None else when["attempts"][attempt]["write"]
-    del row["observedVersion"]
-    port = FakeWritePort(find_rows=[_ACCOUNT_ROW_2])
-    with pytest.raises(
-        UnclassifiedEngineError, match=r"every versioned conflict write.*`observedVersion`"
-    ):
-        scenario.run_conflict_case(case, port)
-    assert port.reads == port.writes == []
-
-
-@pytest.mark.parametrize("mutation", ["amend", "delete"])
-def test_every_row_of_a_versioned_conflict_attempt_requires_its_declared_version(
-    mutation: str,
-) -> None:
-    case = _own_copy(_load_case("m-concurrency-006"))
-    when = cast("dict[str, Any]", case.document["when"])
-    when["mutation"] = mutation
-    when["write"] = [when["write"], {"id": 3, "balance": "20.00"}]
+    del when["attempts"][attempt]["write"]["observedVersion"]
     port = FakeWritePort(find_rows=[_ACCOUNT_ROW_2])
     with pytest.raises(
         UnclassifiedEngineError, match=r"every versioned conflict write.*`observedVersion`"
@@ -1308,35 +1305,15 @@ def test_conflict_submissions_never_prepare_or_simulate_a_peer_write(
 
     monkeypatch.setattr(SimulatedWriteSteps, "__init__", refuse)
     monkeypatch.setattr(_case_ingress, "prepare_case_write", refuse)
-    port = FakeWritePort(find_rows=[_ACCOUNT_ROW_2])
+    port = _replaying_port()
     emissions, affected, _table_state, database_calls = scenario.run_conflict_case(
-        _load_case("m-concurrency-006"), port
+        _load_case("m-concurrency-009"), port
     )
-    assert affected == 1 and database_calls == 2
-    assert len(port.reads) == 2 and len(port.writes) == 1
-    assert emissions[0].sql == (
+    assert affected == 1 and database_calls == 4
+    assert len(port.reads) == 3 and len(port.writes) == 3  # given.apply + each attempt
+    assert [emission.sql for emission in emissions] == [
         "update px.account set balance = ?, version = ? where id = ? and version = ?"
-    )
-
-
-def test_a_conflict_attempt_counts_duplicate_addressed_keys_once() -> None:
-    case = _synthetic_write(
-        "conflict",
-        {
-            "when": {
-                "uow": {"concurrency": "optimistic", "retry": {"maxRetries": 0}},
-                "write": [
-                    {"id": 2, "owner": "Ada", "observedVersion": 1},
-                    {"id": 2, "balance": "500.00", "observedVersion": 1},
-                ],
-            }
-        },
-    )
-    port = FakeWritePort(find_rows=[_ACCOUNT_ROW_2])
-    emissions, affected, _table_state, database_calls = scenario.run_conflict_case(case, port)
-    assert affected == 1 and database_calls == 2
-    assert len(emissions) == len(port.reads) == len(port.writes) == 1
-    assert port.writes[0][1] == ["Ada", decimal.Decimal("500.00"), 2, 2, 1]
+    ] * 2
 
 
 # The canonical spellings of the golden writes a fake port reports a zero-row
@@ -1355,22 +1332,15 @@ def test_a_conflict_attempt_whose_source_read_finds_no_row_is_refused() -> None:
     with pytest.raises(
         UnclassifiedEngineError, match="which no read of its own choreography unit published"
     ):
-        scenario.run_conflict_case(_load_case("m-concurrency-006"), port)
+        scenario.run_conflict_case(_load_case("m-concurrency-009"), port)
 
 
 def test_a_conflict_attempt_writes_through_the_public_keyed_delete_verb() -> None:
     # `when.mutation: delete` reaches `tx.wire.delete`, keyed off the node the
     # source read published — the destructive case of the same one ingress the
     # update case takes.
-    case = _synthetic_write(
-        "conflict",
-        {
-            "when": {
-                "uow": {"concurrency": "optimistic"},
-                "mutation": "delete",
-                "write": {"id": 2, "observedVersion": 1},
-            }
-        },
+    case = _one_attempt_conflict(
+        {"id": 2, "observedVersion": 1}, uow={"concurrency": "optimistic"}, mutation="delete"
     )
     port = FakeWritePort(find_rows=[_ACCOUNT_ROW_2])
     emissions, affected, _table_state, _database_calls = scenario.run_conflict_case(case, port)
@@ -1378,28 +1348,16 @@ def test_a_conflict_attempt_writes_through_the_public_keyed_delete_verb() -> Non
     assert affected == 1
 
 
-def _unversioned_conflict_case(rows: list[dict[str, object]]) -> case_format.Case:
-    return _synthetic_write(
-        "conflict",
-        {
-            "model": "models/wallet.yaml",
-            "when": {"uow": {"concurrency": "optimistic"}, "mutation": "amend", "write": rows},
-        },
-    )
-
-
 @pytest.mark.parametrize(
     "case",
     [
-        _unversioned_conflict_case([{"id": 1, "balance": "500.00"}]),
-        _synthetic_write(
-            "conflict",
-            {
-                "when": {
-                    "uow": {"concurrency": "locking"},
-                    "write": {"id": 2, "balance": "500.00", "observedVersion": 1},
-                }
-            },
+        _one_attempt_conflict(
+            {"id": 1, "balance": "500.00"},
+            uow={"concurrency": "optimistic"},
+            model="models/wallet.yaml",
+        ),
+        _one_attempt_conflict(
+            {"id": 2, "balance": "500.00", "observedVersion": 1}, uow={"concurrency": "locking"}
         ),
     ],
     ids=["unversioned", "locking-preference"],
@@ -1443,7 +1401,7 @@ class TestConflictShortfallClassification:
     refusal to absorb any other one.
 
     Every shortfall reports the same count, so a lane admitting every shortfall
-    code would render `then.affectedRows: 0` identically whichever the write
+    code would render an `affectedRows` of 0 identically whichever the write
     raised, and a zero-row case would assert nothing about the classification
     (`m-concurrency` "Classification follows the gate").
     """
@@ -1487,10 +1445,14 @@ class TestConflictShortfallClassification:
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.setattr(scenario, "_implied_shortfall_code", _always_implying(STALE_WRITE))
+        case = _one_attempt_conflict(
+            {"id": 2, "balance": "275.00", "observedVersion": 1},
+            uow={"concurrency": "optimistic", "retry": {"maxRetries": 0}},
+            affected_rows=0,
+        )
         with raises_code(ConflictError, OPTIMISTIC_LOCK_CONFLICT):
             scenario.run_conflict_case(
-                _load_case("m-concurrency-005"),
-                FakeWritePort([_ACCOUNT_ROW_2], zero_affected_for=_ACCOUNT_WRITE_SHORTFALL),
+                case, FakeWritePort([_ACCOUNT_ROW_2], zero_affected_for=_ACCOUNT_WRITE_SHORTFALL)
             )
 
     def test_a_refusal_no_failed_flush_attributes_to_a_completed_write_is_unreadable(
@@ -1511,7 +1473,7 @@ def test_run_conflict_case_refuses_a_temporal_target_before_any_read() -> None:
         shape="conflict",
         tags=("m-unit-work", "slice-snapshot-1"),
         model="models/balance.yaml",
-        document={"model": "models/balance.yaml", "when": {"write": {"id": 1}}},
+        document={"model": "models/balance.yaml", "when": {"attempts": [{"write": {"id": 1}}]}},
     )
     port = FakeWritePort()
     with pytest.raises(UnclassifiedEngineError, match="targets a non-temporal Entity"):
@@ -1520,21 +1482,12 @@ def test_run_conflict_case_refuses_a_temporal_target_before_any_read() -> None:
     assert port.writes == []
 
 
-_ACCOUNT_ROW_2_REVISED: Final[MappingRow] = {
-    **_ACCOUNT_ROW_2,
-    "balance": decimal.Decimal("999.00"),
-    "version": 2,
-}
-
-
 def test_run_conflict_case_attempts_form_is_productions_own_replay() -> None:
     # One invocation runs every authored attempt: the first attempt's gated
     # write comes up short, production replays the callback, and the replay
     # takes its OWN source read, observing the generation the concurrent writer
     # left rather than reusing the stale one the first attempt settled against.
-    port = FakeWritePort(
-        read_script=[[_ACCOUNT_ROW_2], [_ACCOUNT_ROW_2_REVISED]], affected_script=[0, 1]
-    )
+    port = _replaying_port()
     emissions, affected, table_state, database_calls = scenario.run_conflict_case(
         _load_case("m-concurrency-009"), port
     )
@@ -1554,16 +1507,18 @@ def test_run_conflict_case_attempts_form_is_productions_own_replay() -> None:
 
 
 def test_a_conflict_case_production_replays_past_its_last_attempt_is_refused() -> None:
-    # Under a positive bound production replays the single authored attempt's
+    # Under a positive bound production replays the last authored attempt's
     # conflict, which the case never described: the replay is refused inside
-    # the callback rather than graded against the first attempt's statements.
-    case = _rooted(_load_case("m-concurrency-005"), uow={"concurrency": "optimistic"}, root={})
-    port = FakeWritePort(find_rows=[_ACCOUNT_ROW_2], zero_affected_for=_ACCOUNT_WRITE_SHORTFALL)
+    # the callback rather than graded against an earlier attempt's statements.
+    port = FakeWritePort(
+        read_script=[[_ACCOUNT_ROW_2], [_ACCOUNT_ROW_2_REVISED], [_ACCOUNT_ROW_2_REVISED]],
+        affected_script=[0, 0],
+    )
     with pytest.raises(
         UnclassifiedEngineError, match="replayed the conflict case's last authored attempt"
     ):
-        scenario.run_conflict_case(case, port)
-    assert len(port.levels) == 2
+        scenario.run_conflict_case(_load_case("m-concurrency-009"), port)
+    assert len(port.levels) == 3
 
 
 def test_a_conflict_case_whose_invocation_ends_before_its_last_attempt_is_refused() -> None:
@@ -1595,8 +1550,8 @@ def test_a_conflict_case_whose_bound_admits_fewer_attempts_than_it_authors_is_re
 
 
 def test_run_conflict_case_wraps_a_lowering_failure_as_engine_error() -> None:
-    case = _synthetic_write(
-        "conflict", {"when": {"write": {"id": 2, "bogus": True, "observedVersion": 1}}}
+    case = _one_attempt_conflict(
+        {"id": 2, "bogus": True, "observedVersion": 1}, uow={"concurrency": "optimistic"}
     )
     with pytest.raises(UnclassifiedEngineError, match="undeclared member"):
         scenario.run_conflict_case(case, FakeWritePort(find_rows=[_ACCOUNT_ROW_2]))
@@ -2031,7 +1986,10 @@ def test_a_conflict_attempt_opens_at_the_roots_level_and_runs_under_its_bound() 
     # level and bound govern the attempts exactly as authored ones do: one
     # production attempt at the root's level under the optimistic preference
     # the request authors.
-    case = _rooted(_load_case("m-concurrency-006"), uow={"concurrency": "optimistic"})
+    case = _rooted(
+        _one_attempt_conflict({"id": 2, "balance": "500.00", "observedVersion": 1}, uow={}),
+        uow={"concurrency": "optimistic"},
+    )
     assert case_format.database_options(case) == TxnOptions(
         retry=RetryPolicy(max_retries=0),
         concurrency="locking",
@@ -2057,7 +2015,7 @@ def test_a_staged_writer_under_a_snapshot_level_is_refused_before_any_read(
     # Above Read Committed the attempt's source read fixes its snapshot, so the
     # `given.apply` writer committing after it turns the write into a
     # serialization failure, never the zero-row shortfall the case grades.
-    case = _rooted(_load_case("m-concurrency-005"), uow=uow, root=root)
+    case = _rooted(_load_case("m-concurrency-009"), uow=uow, root=root)
     port = FakeWritePort(find_rows=[_ACCOUNT_ROW_2])
     with pytest.raises(UnclassifiedEngineError, match=f"at `{level}` that read fixes the snapshot"):
         scenario.run_conflict_case(case, port)
@@ -2068,14 +2026,14 @@ def test_a_staged_writer_under_a_snapshot_level_is_refused_before_any_read(
 
 def test_a_staged_writer_runs_at_a_requested_read_committed_over_a_snapshot_root() -> None:
     case = _rooted(
-        _load_case("m-concurrency-005"),
+        _load_case("m-concurrency-009"),
         uow={"concurrency": "optimistic", "isolation": "read-committed"},
         root={"isolation": "serializable"},
     )
-    port = FakeWritePort(find_rows=[_ACCOUNT_ROW_2])
+    port = _replaying_port()
     scenario.run_conflict_case(case, port)
-    assert port.levels == ["read_committed"]
-    assert len(port.writes) == 2
+    assert port.levels == ["read_committed", "read_committed"]
+    assert len(port.writes) == 3
 
 
 def _admitted(monkeypatch: pytest.MonkeyPatch) -> list[AdmittedWrite | PreparedTargetInstruction]:

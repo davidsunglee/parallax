@@ -127,7 +127,7 @@ def _run_only_envelope() -> dict[str, Any]:
         "command": "compile",
         "status": "run-only",
         "adapter": {"language": "python", "name": "parallax-conformance", "version": "0.1.0"},
-        "case": "core/compatibility/cases/m-concurrency-005-conflict.yaml",
+        "case": "core/compatibility/cases/m-concurrency-009-conflict-auto-retry.yaml",
         "dialect": "postgres",
         "caseShape": "conflict",
         "diagnostics": [

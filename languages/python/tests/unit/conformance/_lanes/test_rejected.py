@@ -142,16 +142,16 @@ def test_run_rejected_case_raises_for_a_malformed_keyed_instruction() -> None:
     "write",
     [[{"id": 1, "value": 150.00}], [{"id": 1, "value": 150.00}, {"id": 2, "value": 250.00}]],
 )
-def test_run_rejected_case_refuses_the_conflict_multi_key_array(
+def test_run_rejected_case_refuses_an_array(
     write: list[dict[str, object]],
 ) -> None:
-    # The array is the conflict lane's multi-key form and carries no member for
-    # this dispatch to read. Asking it for one instead reaches the bare-row case
-    # with a list, which decodes as a mapping of pairs and fails on the row's own
-    # data rather than on the form — a raw carrier error where the case's defect
-    # is that no rejected lane defines this input at all.
+    # An array carries no member for this dispatch to read. Asking it for one
+    # instead reaches the bare-row case with a list, which decodes as a mapping of
+    # pairs and fails on the row's own data rather than on the form — a raw
+    # carrier error where the case's defect is that no rejected lane defines this
+    # input at all.
     case = _synthetic_keyed_rejected(cast("dict[str, object]", write), "models/position.yaml")
-    with pytest.raises(UnclassifiedEngineError, match="multi-key form"):
+    with pytest.raises(UnclassifiedEngineError, match="carries none"):
         rejected.run_rejected_case(case)
 
 

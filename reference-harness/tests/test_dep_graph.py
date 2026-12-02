@@ -534,15 +534,19 @@ def test_profile_gate_fails_on_a_shape_outside_the_claim(tmp_path: Path) -> None
             "model": "models/account.yaml",
             "tags": ["m-predicate", "slice-example-1"],
             "shape": "conflict",
-            "when": {"write": {"id": 2, "balance": 250.00, "observedVersion": 1}},
-            "then": {
-                "affectedRows": 0,
-                "statements": [
+            "when": {
+                "attempts": [
                     {
-                        "sql": {"postgres": "update account set balance = ? where id = ?"},
-                        "binds": [250.00, 2],
+                        "write": {"id": 2, "balance": 250.00, "observedVersion": 1},
+                        "affectedRows": 0,
+                        "statements": [
+                            {
+                                "sql": {"postgres": "update account set balance = ? where id = ?"},
+                                "binds": [250.00, 2],
+                            }
+                        ],
                     }
-                ],
+                ]
             },
         },
     )
@@ -668,7 +672,7 @@ def test_real_corpus_declares_the_snapshot_slice() -> None:
 @pytest.mark.parametrize(
     ("slice_tag", "expected"),
     [
-        ("slice-snapshot-1", 1078),
+        ("slice-snapshot-1", 1075),
     ],
 )
 def test_profile_slice_tag_counts(slice_tag: str, expected: int) -> None:

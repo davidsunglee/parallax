@@ -196,8 +196,8 @@ def test_an_ungrouped_rolled_back_write_opens_its_own_single_step_session(corpus
 #
 # A rolled-back unit of work must be the CONSEQUENCE of a detected optimistic-lock
 # conflict, not a vacuous abort. Each degradation below moves exactly one term of
-# that proof on the real m-concurrency-012 case, so `concurrency`, `then.affectedRows`,
-# the root entity, and the version column all resolve authentically.
+# that proof on the real m-concurrency-012 case, so `concurrency`, the root entity,
+# and the version column all resolve authentically.
 
 
 def _conflict_abort_script(case: Case, gated_affected: int) -> list[Any]:

@@ -13,7 +13,7 @@
 #
 # optimisticLocking MUST NOT coexist with a temporal profile on one entity (metamodel
 # invariant), so Subscriber is non-temporal. Row data lives in
-# fixtures/subscriber.yaml (the conflict case loads the version-1 row it updates).
+# fixtures/subscriber.yaml (the version-1 row m-value-object-046 finds and updates).
 entity:
   name: Subscriber
   namespace: parallax.compatibility

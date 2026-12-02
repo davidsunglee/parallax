@@ -126,8 +126,7 @@ def run_rejected_case(case: case_format.Case) -> str:
     RESERVED from a bare row at this position (`compatibility-case.schema.json`
     `$defs/bareWriteRow`): none is a domain member name here, so no row can be
     re-read as an instruction and no instruction as a row. It can decide it only
-    for an OBJECT at all, so the multi-key ARRAY the shared `when.write`
-    vocabulary carries for the conflict lane is refused here by shape, before any
+    for an OBJECT at all, so anything else is refused here by shape, before any
     member is asked for.
 
     Raises :class:`UnclassifiedEngineError` if the input is unexpectedly accepted
@@ -219,10 +218,9 @@ def _rejected_write(case: case_format.Case, raw_write: object, model: AcceptedMe
     if not isinstance(raw_write, Mapping):
         raise UnclassifiedEngineError(
             f"{case.path.name}: a rejected `when.write` is a predicate-selected, keyed, or "
-            f"target instruction, or a bare neutral write row — all objects, and the members "
-            f"decide which. {type(raw_write).__name__} is the conflict lane's multi-key form, "
-            f"which asserts an aggregate affected-row count no rejected case emits SQL to "
-            f"produce (m-case-format Rejected cases)"
+            f"target instruction, or a bare neutral write row — all objects, whose members "
+            f"decide which; a {type(raw_write).__name__} carries none (m-case-format Rejected "
+            f"cases)"
         )
     try:
         instruction = _rejected_instruction(case, cast("Mapping[str, object]", raw_write), model)

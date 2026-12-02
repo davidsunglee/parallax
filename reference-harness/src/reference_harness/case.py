@@ -615,22 +615,6 @@ def write_entry_rows(entry: Mapping[str, Any]) -> list[Any]:
     return [entry["row"]] if "row" in entry else []
 
 
-def conflict_write_rows(attempt: dict[str, Any]) -> list[dict[str, Any]]:
-    """The ordered neutral write rows one conflict attempt authors (``write``).
-
-    A lone row object is the one-element case of the MULTI-KEY array form, whose
-    rows one unit of work buffers together and the batching rule may collapse
-    into a single set-based statement carrying one Key Target. Empty when the
-    attempt authors no ``write`` at all.
-    """
-    raw = attempt.get("write")
-    if raw is None:
-        return []
-    if isinstance(raw, list):
-        return list(raw)
-    return [raw]
-
-
 def entry_bind_values(entry: Mapping[str, Any], dialect: str) -> list[Any]:
     """One golden statement entry's binds for *dialect* (default ``[]``).
 
@@ -930,8 +914,8 @@ class Case:
 
         Holds ``statements`` (the golden SQL entries), ``referenceSql``, the observed
         data (``rows`` / ``graph`` / ``tableState``), a paged read's ``page``, the
-        counts/codes (``affectedRows`` / ``errorClass`` / ``nativeCode`` /
-        ``databaseCalls``), the boundary ``outcome``, and the comparison ``tolerance``.
+        counts/codes (``errorClass`` / ``nativeCode`` / ``databaseCalls``), the
+        boundary ``outcome``, and the comparison ``tolerance``.
         """
         return self.raw.get("then", {})
 
@@ -1170,23 +1154,22 @@ class Case:
 
     @property
     def is_conflict(self) -> bool:
-        """True for an m-concurrency optimistic-lock conflict or success case.
+        """True for an m-concurrency optimistic-lock conflict case.
 
-        A single-attempt conflict carries ``when.write`` + ``then.affectedRows`` (the
-        affected-row count the golden write leaves behind) and an OPTIONAL out-of-band
-        ``given.apply`` (a concurrent mutation, e.g. a version bump) instead of an
-        Object Query + ``then.rows`` — OR an ordered ``when.attempts`` retry sequence
-        (each attempt carrying its own golden write + affected-row count) that
-        proves the stale-then-retry contract.
+        A conflict case carries an ordered ``when.attempts`` retry sequence (each
+        attempt carrying its own golden write + affected-row count) that proves the
+        stale-then-retry contract, and an OPTIONAL out-of-band ``given.apply`` (a
+        concurrent mutation, e.g. a version bump) instead of an Object Query +
+        ``then.rows``.
         """
         return self.shape == "conflict"
 
     @property
     def attempts(self) -> list[dict[str, Any]]:
-        """The ordered optimistic-lock write attempts of a retry conflict case.
+        """The ordered optimistic-lock write attempts of a conflict case.
 
-        Empty for the single-attempt conflict form. Each attempt carries its own
-        golden ``statements`` entry, its ``write``, and its ``affectedRows`` count.
+        Each attempt carries its own golden ``statements`` entry, its ``write``, and
+        its ``affectedRows`` count.
         """
         return self.when.get("attempts", [])
 
@@ -1217,16 +1200,6 @@ class Case:
         return self.given.get("corrupt", [])
 
     @property
-    def write_rows(self) -> list[dict[str, Any]]:
-        """The single-attempt conflict's neutral write input (``when.write``) as the
-        ordered row list both authored forms denote.
-
-        Empty for the retry form, whose rows live per attempt
-        (:func:`conflict_write_rows` reads those).
-        """
-        return conflict_write_rows(self.when)
-
-    @property
     def conflict_mutation(self) -> str:
         """The keyed verb a conflict case writes (``when.mutation``).
 
@@ -1234,10 +1207,6 @@ class Case:
         whose golden carries no ``set`` clause.
         """
         return self.when.get("mutation", "amend")
-
-    @property
-    def expected_affected_rows(self) -> int | None:
-        return self.then.get("affectedRows")
 
     @property
     def is_scenario(self) -> bool:

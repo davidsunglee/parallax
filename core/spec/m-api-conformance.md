@@ -77,11 +77,11 @@ satisfies each is language-local.
    like a harness-lane case.
 4. **Expected results match the corpus oracles.** For every exercised case the
    suite MUST assert the developer surface produces the corpus's expected results
-   (`then.rows`, `then.graph`, `then.graphs`, `then.tableState`, `then.affectedRows`,
-   Database Call counts, and snapshot view-preservation expectations), using the
-   same comparison rules the conformance grade uses. For per-step `sameObjectAs`
-   or `expectError`, the suite MUST verify the corresponding developer-surface
-   observable. A snapshot view
+   (`then.rows`, `then.graph`, `then.graphs`, `then.tableState`, a conflict
+   attempt's `affectedRows`, Database Call counts, and snapshot view-preservation
+   expectations), using the same comparison rules the conformance grade uses.
+   For per-step `sameObjectAs` or `expectError`, the suite MUST verify the
+   corresponding developer-surface observable. A snapshot view
    preservation check uses reference identity on the developer surface; a
    declared refusal is verified through the error the verb actually raised.
 

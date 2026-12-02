@@ -1608,7 +1608,7 @@ def test_every_authored_oracle_in_the_corpus_is_internally_consistent() -> None:
         "m-auto-retry-014-a-read-only-invocation-reports-its-tuned-policy.yaml",
         "m-auto-retry-015-a-join-naming-an-equal-policy-is-accepted.yaml",
         "m-auto-retry-016-a-join-differing-only-in-backoff-conflicts.yaml",
-        "m-concurrency-006-success.yaml",
+        "m-concurrency-009-conflict-auto-retry.yaml",
         "m-execution-001-an-invocation-naming-no-option-resolves-every-root-default.yaml",
         "m-execution-002-a-read-only-invocation-at-an-explicit-level-joins-read-only.yaml",
         "m-execution-005-an-access-mode-setup-failure-fails-the-attempt.yaml",
