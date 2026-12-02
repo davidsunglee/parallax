@@ -2,8 +2,7 @@
 # (models/appliance.yaml).
 #
 # One persisted Fridge at version 5, so the TPCS opt-lock composition case
-# (m-inheritance-104) can observe version 5, gate on it, and advance to 6, and
-# its locking twin (m-inheritance-179) can advance it to 6 without a gate.
+# (m-inheritance-104) can observe version 5, gate on it, and advance to 6.
 # There is no tag column under this strategy (m-inheritance); the Oven subtype
 # owns no rows.
 #
