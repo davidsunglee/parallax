@@ -122,8 +122,8 @@ def test_a_call_reports_the_statement_the_port_ran() -> None:
     assert started.statement.binds == (7,)
 
 
-class _HandlerClock:
-    """A lifecycle clock that only the Handler advances."""
+class _ScriptedClock:
+    """A lifecycle clock that advances only when a test says so."""
 
     def __init__(self) -> None:
         self.now_ns = 0
@@ -132,11 +132,29 @@ class _HandlerClock:
         return self.now_ns
 
 
-def test_a_duration_excludes_the_handler_time_around_it(monkeypatch: pytest.MonkeyPatch) -> None:
+_CALL_NS: Final = 3_000_000
+_HANDLER_NS: Final = 5_000_000
+
+
+def test_a_duration_is_the_call_and_excludes_the_handler_time_around_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     # The clock starts only after Started has been delivered and stops before
     # Finished is, so a slow Handler cannot inflate the call it observes.
-    clock = _HandlerClock()
+    clock = _ScriptedClock()
     monkeypatch.setattr("parallax.core.execution_lifecycle._activity.time", clock)
+
+    class _TimedPort(ScriptedAdapter):
+        def execute(
+            self,
+            sql: str,
+            binds: Sequence[Bind],
+            document_reads: Sequence[DocumentReadOrdinals] = (),
+            *,
+            read_only: bool = False,
+        ) -> list[Row]:
+            clock.now_ns += _CALL_NS
+            return super().execute(sql, binds, document_reads, read_only=read_only)
 
     class _SlowHandler:
         def __init__(self) -> None:
@@ -144,7 +162,7 @@ def test_a_duration_excludes_the_handler_time_around_it(monkeypatch: pytest.Monk
 
         def handle(self, event: ExecutionEvent, /) -> None:
             self.events.append(event)
-            clock.now_ns += 5_000_000
+            clock.now_ns += _HANDLER_NS
 
     class _Provider:
         def __init__(self, handler: _SlowHandler) -> None:
@@ -158,11 +176,11 @@ def test_a_duration_excludes_the_handler_time_around_it(monkeypatch: pytest.Monk
             raise AssertionError("no handler failed")
 
     handler = _SlowHandler()
-    port = ScriptedAdapter(Read(rows=[NEW_ROW]))
+    port = _TimedPort(Read(rows=[NEW_ROW]))
     _db(port, _Provider(handler)).find(mm.Account.where(mm.Account.id == 7)).result()
     finished = handler.events[4]
     assert isinstance(finished, DatabaseCallFinished)
-    assert finished.duration_ns == 0
+    assert finished.duration_ns == _CALL_NS
 
 
 def test_a_deep_fetch_level_is_a_second_call_under_the_same_read() -> None:

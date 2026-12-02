@@ -104,8 +104,7 @@ def test_conflict_input_gate_presence_follows_the_declared_mode() -> None:
         flipped.when["uow"] = {**flipped.uow, "concurrency": "locking"}
         # Gate presence is decided by the declared concurrency mode ALONE, so
         # flipping the mode desyncs ① from ② for EVERY authored versioned
-        # conflict whichever verb it writes: the golden now renders a gate the
-        # mode forbids.
+        # conflict: the golden now renders a gate the mode forbids.
         with pytest.raises(CaseFailure):
             _assert_conflict_input(flipped, "postgres")
 

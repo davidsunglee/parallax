@@ -904,7 +904,7 @@ class Case:
         Holds exactly one action member per shape (``objectQuery`` | ``writeSequence``
         | ``scenario`` | ``concurrency`` | ``boundary`` | ``edit`` |
         ``attempts`` | ``write``) plus the context members ``uow`` / ``stream`` /
-        ``page`` / ``mutation`` / ``equivalentEncodings``.
+        ``page`` / ``equivalentEncodings``.
         """
         return self.raw.get("when", {})
 
