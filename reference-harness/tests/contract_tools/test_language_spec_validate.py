@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import shutil
 from pathlib import Path
 
 import pytest
@@ -10,6 +11,7 @@ import yaml
 
 from reference_harness.dep_graph_check import parse_profile_envelopes
 from reference_harness.language_spec_validate import main, validate_language_spec
+from reference_harness.schemas import registry_for
 
 _TESTS_ROOT = Path(__file__).resolve().parents[1]
 _REPO_ROOT = _TESTS_ROOT.parents[1]
@@ -138,12 +140,14 @@ def test_canonical_claim_schema_and_lifecycle_are_still_enforced(mutation: str, 
         envelope["capabilities"]["unknownCapability"] = None
     else:
         envelope["capabilities"]["modules"].remove("m-snapshot-read")
+    schemas, registry = registry_for(_SPEC_DIR)
     issues, _, _ = validate_language_spec(
         (_FIXTURES / "valid-snapshot.md").read_text(),
         "```json\n" + json.dumps(envelope) + "\n```\n",
         (_SPEC_DIR / "modules.md").read_text(),
         (_SPEC_DIR / "language-spec-template.md").read_text(),
-        json.loads((_SPEC_DIR.parent / "schemas" / "conformance-adapter.schema.json").read_text()),
+        schemas["conformance-adapter.schema.json"],
+        registry,
     )
     assert code in {issue.code for issue in issues}
 
@@ -155,15 +159,11 @@ def test_discovery_ignores_supporting_pages(
     spec_dir.mkdir(parents=True)
     (spec_dir / "example.md").write_text((_FIXTURES / "valid-snapshot.md").read_text())
     (spec_dir / "notes.md").write_text("Supporting prose needs no manifest or repeated topology.")
-    for relative in (
-        "spec/slices.md",
-        "spec/modules.md",
-        "spec/language-spec-template.md",
-        "schemas/conformance-adapter.schema.json",
-    ):
+    for relative in ("spec/slices.md", "spec/modules.md", "spec/language-spec-template.md"):
         destination = tmp_path / "core" / relative
         destination.parent.mkdir(parents=True, exist_ok=True)
         destination.write_text((_SPEC_DIR.parent / relative).read_text())
+    shutil.copytree(_SPEC_DIR.parent / "schemas", tmp_path / "core" / "schemas")
     assert main([str(tmp_path)]) == 0
     output = capsys.readouterr().out
     assert "1 completed spec(s)" in output

@@ -60,6 +60,10 @@ command-line option.
 Each command writes exactly one JSON document to stdout. That JSON document MUST
 validate against
 [`core/schemas/conformance-adapter.schema.json`](../schemas/conformance-adapter.schema.json).
+That schema references the observation shapes it shares with the case format in
+[`compatibility-case.schema.json`](../schemas/compatibility-case.schema.json),
+and through it other core schemas, so a validator resolves each cross-file
+`$ref` by the referenced schema's `$id`.
 Human-readable logs MAY be written to stderr.
 
 ### Exit Codes

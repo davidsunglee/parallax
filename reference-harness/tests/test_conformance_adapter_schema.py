@@ -3,22 +3,20 @@
 from __future__ import annotations
 
 import copy
-import json
 from pathlib import Path
 
 import pytest
 from jsonschema import Draft202012Validator
 
-from reference_harness.paths import schemas_dir
+from reference_harness.schemas import registry_for, validator_for
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 _COMPATIBILITY_ROOT = _REPO_ROOT / "core" / "compatibility"
 
 
 def _validator() -> Draft202012Validator:
-    schema_path = schemas_dir(_COMPATIBILITY_ROOT) / "conformance-adapter.schema.json"
-    schema = json.loads(schema_path.read_text(encoding="utf-8"))
-    return Draft202012Validator(schema)
+    schemas, registry = registry_for(_COMPATIBILITY_ROOT)
+    return validator_for(schemas["conformance-adapter.schema.json"], registry)
 
 
 def _valid_describe() -> dict:

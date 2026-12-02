@@ -16,13 +16,13 @@ a `compile-run-only` diagnostic). These tests pin:
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 from typing import Any
 
 from jsonschema import Draft202012Validator
 
 from reference_harness.schema_validate import _check_compile_eligibility
+from reference_harness.schemas import registry_for, validator_for
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 _SCHEMAS = _REPO_ROOT / "core" / "schemas"
@@ -117,8 +117,8 @@ def test_whole_corpus_is_eligibility_consistent() -> None:
 
 
 def _adapter_validator() -> Draft202012Validator:
-    schema = json.loads((_SCHEMAS / "conformance-adapter.schema.json").read_text())
-    return Draft202012Validator(schema)
+    schemas, registry = registry_for(_SCHEMAS)
+    return validator_for(schemas["conformance-adapter.schema.json"], registry)
 
 
 def _run_only_envelope() -> dict[str, Any]:

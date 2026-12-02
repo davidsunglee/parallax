@@ -6,9 +6,9 @@ them (m-unit-work / m-case-format), reaches every read site's Object Query
 through one ``object-query.schema.json`` reference, and that query in turn
 references the Predicate and Subtype Selection grammars; all of them reference
 the Entity-identity grammars (``identity.schema.json``) rather than each keeping
-a literal copy. Every
-validator built from a schema that
-carries such a cross-file ``$ref`` MUST resolve it through a
+a literal copy. ``conformance-adapter.schema.json`` references the
+definitions it shares with the case oracle in the case schema. Every validator built from a
+schema that carries such a cross-file ``$ref`` MUST resolve it through a
 :class:`referencing.Registry` keyed by each schema's ``$id`` — a bare
 ``Draft202012Validator(schema)`` cannot reach another file. This module is the one
 place that loads the core schemas and wires that registry, so the main

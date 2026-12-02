@@ -9,6 +9,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from referencing import Registry
+
 from reference_harness.dep_graph_check import (
     MODULE_SLUG,
     DepGraphFailure,
@@ -18,6 +20,7 @@ from reference_harness.dep_graph_check import (
 )
 from reference_harness.diagnostics import Diagnostic, report_failures
 from reference_harness.schema_validate import validation_error
+from reference_harness.schemas import registry_for
 
 _HEADING_RE = re.compile(r"^(#{1,6})\s+(.+?)\s*$", re.MULTILINE)
 
@@ -278,6 +281,7 @@ def validate_language_spec(
     modules_markdown: str,
     template: str,
     adapter_schema: dict[str, Any],
+    registry: Registry,
 ) -> tuple[list[Diagnostic], str | None, str | None]:
     issues = [
         Diagnostic(
@@ -314,7 +318,7 @@ def validate_language_spec(
             Diagnostic("unknown-slice", f"selected slice {selected!r} is not declared in slices.md")
         )
         return issues, selected, None
-    schema_problem = validation_error(envelope, adapter_schema)
+    schema_problem = validation_error(envelope, adapter_schema, registry)
     if schema_problem is not None:
         issues.append(
             Diagnostic(
@@ -365,12 +369,14 @@ def _validate_one(language_spec: Path, spec_dir: Path) -> int:
             return 2
 
     try:
+        schemas, registry = registry_for(spec_dir)
         issues, selected, lifecycle = validate_language_spec(
             language_spec.read_text(encoding="utf-8"),
             sources["slices"].read_text(encoding="utf-8"),
             sources["modules"].read_text(encoding="utf-8"),
             sources["template"].read_text(encoding="utf-8"),
-            json.loads(sources["adapter_schema"].read_text(encoding="utf-8")),
+            schemas["conformance-adapter.schema.json"],
+            registry,
         )
     except (DepGraphFailure, OSError, ValueError) as exc:
         print(f"language spec validation FAILED: {exc}", file=sys.stderr)

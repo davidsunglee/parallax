@@ -5,8 +5,8 @@ human reads it, not the way a line-oriented pattern happens to. Markdown wraps
 freely, and prose in this repository is wrapped by convention, so a rule that
 consumes one physical line silently stops seeing whatever a later edit pushes
 onto the next one — passing rather than failing. These readers work in the units
-Markdown actually has: an inline code span, a whole list item, and the body
-under a heading.
+Markdown actually has: an inline code span, a whole list item, the body under a
+heading, and a pipe table.
 
 The module is neutral: it knows nothing about what the facts mean, so tooling
 that checks a spec and tooling that checks a command graph can share it.
@@ -15,8 +15,9 @@ that checks a spec and tooling that checks a command graph can share it.
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass
 
-__all__ = ["CODE_SPAN_RE", "code_spans", "heading_section", "list_items"]
+__all__ = ["CODE_SPAN_RE", "Table", "code_spans", "heading_section", "list_items", "tables"]
 
 CODE_SPAN_RE = re.compile(r"`([^`\n]+)`")
 """One inline code span's content. A span does not span lines, so a citation
@@ -25,6 +26,18 @@ broken across a wrap is not a citation."""
 _LIST_MARKER_RE = re.compile(r"(?P<indent>[ \t]*)[-*+][ \t]+")
 
 _HEADING_RE = re.compile(r"^#{1,6}\s+.*$", re.MULTILINE)
+
+_UNESCAPED_PIPE_RE = re.compile(r"(?<!\\)\|")
+
+_SEPARATOR_CELL_RE = re.compile(r":?-{3,}:?")
+
+
+@dataclass(frozen=True, slots=True)
+class Table:
+    """One pipe table: its header cells and each body row's cells, stripped."""
+
+    header: tuple[str, ...]
+    rows: tuple[tuple[str, ...], ...]
 
 
 def code_spans(text: str) -> frozenset[str]:
@@ -75,3 +88,40 @@ def list_items(text: str) -> list[str]:
     if body:
         items.append(" ".join(body))
     return items
+
+
+def _table_cells(line: str) -> tuple[str, ...] | None:
+    stripped = line.strip()
+    if not stripped.startswith("|"):
+        return None
+    content = stripped[1:-1] if stripped.endswith("|") else stripped[1:]
+    return tuple(cell.replace(r"\|", "|").strip() for cell in _UNESCAPED_PIPE_RE.split(content))
+
+
+def tables(text: str) -> list[Table]:
+    """Every pipe table in *text*, in source order.
+
+    A table is a header row followed by a separator row of the same width; its
+    body runs until the first line that is not a table row.
+    """
+    found: list[Table] = []
+    lines = text.splitlines()
+    index = 0
+    while index + 1 < len(lines):
+        header = _table_cells(lines[index])
+        separator = _table_cells(lines[index + 1])
+        if (
+            header is None
+            or separator is None
+            or len(separator) != len(header)
+            or not all(_SEPARATOR_CELL_RE.fullmatch(cell.replace(" ", "")) for cell in separator)
+        ):
+            index += 1
+            continue
+        rows: list[tuple[str, ...]] = []
+        index += 2
+        while index < len(lines) and (row := _table_cells(lines[index])) is not None:
+            rows.append(row)
+            index += 1
+        found.append(Table(header=header, rows=tuple(rows)))
+    return found

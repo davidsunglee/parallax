@@ -2054,7 +2054,7 @@
       ]
     },
     "behavioralImpactKind": {
-      "description": "The closed Behavioral Impact vocabulary (m-model-evolution), in the fixed order impacts are reported in.",
+      "description": "The closed Behavioral Impact vocabulary (m-model-evolution), whose Behavioral Impact table owns the order impacts are reported in.",
       "enum": [
         "UniquenessEnforcementChanged",
         "ValueAdmissibilityChanged",
@@ -2066,7 +2066,7 @@
       ]
     },
     "coordinationReason": {
-      "description": "The closed reason vocabulary a Coordination Requirement draws from (m-model-evolution), in fixed reason order.",
+      "description": "The closed reason vocabulary a Coordination Requirement draws from (m-model-evolution), whose Coordination reason table owns the reason order.",
       "enum": ["AuthoringSurfaceChangeRequired", "DatabaseMigrationRequired"]
     },
     "declarationCollection": {
@@ -2099,34 +2099,28 @@
       "properties": {
         "kind": {"$ref": "#/$defs/evolutionOperationKind"},
         "entity": {
-          "description": "An Entity Identity, in the `entityName` grammar. The grammar is COPIED from `identity.schema.json` rather than referenced, because the adapter envelope this oracle mirrors is consumable as one self-contained document and a cross-file `$ref` would not resolve for its readers; the harness pins the copy against the canonical definition so the two cannot drift.",
-          "type": "string",
-          "pattern": "^([a-z][a-z0-9]*(\\.[a-z][a-z0-9]*)*\\.)?[A-Z][A-Za-z0-9]*$"
+          "description": "An Entity Identity.",
+          "$ref": "identity.schema.json#/$defs/entityName"
         },
         "attribute": {
-          "description": "An Attribute Identity, in the `attributeRef` grammar. The grammar is COPIED from `identity.schema.json` rather than referenced, because the adapter envelope this oracle mirrors is consumable as one self-contained document and a cross-file `$ref` would not resolve for its readers; the harness pins the copy against the canonical definition so the two cannot drift.",
-          "type": "string",
-          "pattern": "^([a-z][a-z0-9]*(\\.[a-z][a-z0-9]*)*\\.)?[A-Z][A-Za-z0-9]*\\.[a-z][A-Za-z0-9_]*$"
+          "description": "An Attribute Identity.",
+          "$ref": "identity.schema.json#/$defs/attributeRef"
         },
         "relationship": {
-          "description": "A Relationship Identity, in the `relationshipRef` grammar. The grammar is COPIED from `identity.schema.json` rather than referenced, because the adapter envelope this oracle mirrors is consumable as one self-contained document and a cross-file `$ref` would not resolve for its readers; the harness pins the copy against the canonical definition so the two cannot drift.",
-          "type": "string",
-          "pattern": "^([a-z][a-z0-9]*(\\.[a-z][a-z0-9]*)*\\.)?[A-Z][A-Za-z0-9]*\\.[a-z][A-Za-z0-9_]*$"
+          "description": "A Relationship Identity.",
+          "$ref": "identity.schema.json#/$defs/relationshipRef"
         },
         "valueObject": {
-          "description": "A Value Object occurrence Identity, in the `valueObjectRef` grammar. The grammar is COPIED from `identity.schema.json` rather than referenced, because the adapter envelope this oracle mirrors is consumable as one self-contained document and a cross-file `$ref` would not resolve for its readers; the harness pins the copy against the canonical definition so the two cannot drift.",
-          "type": "string",
-          "pattern": "^([a-z][a-z0-9]*(\\.[a-z][a-z0-9]*)*\\.)?[A-Z][A-Za-z0-9]*(\\.[a-z][A-Za-z0-9_]*)+$"
+          "description": "A Value Object occurrence Identity.",
+          "$ref": "identity.schema.json#/$defs/valueObjectRef"
         },
         "valueObjectAttribute": {
-          "description": "A Value Object Attribute Identity, in the `nestedRef` grammar. The grammar is COPIED from `identity.schema.json` rather than referenced, because the adapter envelope this oracle mirrors is consumable as one self-contained document and a cross-file `$ref` would not resolve for its readers; the harness pins the copy against the canonical definition so the two cannot drift.",
-          "type": "string",
-          "pattern": "^([a-z][a-z0-9]*(\\.[a-z][a-z0-9]*)*\\.)?[A-Z][A-Za-z0-9]*\\.[a-z][A-Za-z0-9_]*(\\.[a-z][A-Za-z0-9_]*)+$"
+          "description": "A Value Object Attribute Identity.",
+          "$ref": "identity.schema.json#/$defs/nestedRef"
         },
         "index": {
-          "description": "An authored Index Identity, in the `indexRef` grammar. The grammar is COPIED from `identity.schema.json` rather than referenced, because the adapter envelope this oracle mirrors is consumable as one self-contained document and a cross-file `$ref` would not resolve for its readers; the harness pins the copy against the canonical definition so the two cannot drift.",
-          "type": "string",
-          "pattern": "^([a-z][a-z0-9]*(\\.[a-z][a-z0-9]*)*\\.)?[A-Z][A-Za-z0-9]*\\.[a-z][A-Za-z0-9_]*$"
+          "description": "An authored Index Identity.",
+          "$ref": "identity.schema.json#/$defs/indexRef"
         },
         "dimension": {
           "description": "The Temporal Dimension an As-Of Axis operation names.",
@@ -2138,14 +2132,12 @@
           "description": "The Entity or Value Object occurrence owning the collection.",
           "anyOf": [
             {
-              "description": "An Entity Identity, in the `entityName` grammar. The grammar is COPIED from `identity.schema.json` rather than referenced, because the adapter envelope this oracle mirrors is consumable as one self-contained document and a cross-file `$ref` would not resolve for its readers; the harness pins the copy against the canonical definition so the two cannot drift.",
-              "type": "string",
-              "pattern": "^([a-z][a-z0-9]*(\\.[a-z][a-z0-9]*)*\\.)?[A-Z][A-Za-z0-9]*$"
+              "description": "An Entity Identity.",
+              "$ref": "identity.schema.json#/$defs/entityName"
             },
             {
-              "description": "A Value Object occurrence Identity, in the `valueObjectRef` grammar. The grammar is COPIED from `identity.schema.json` rather than referenced, because the adapter envelope this oracle mirrors is consumable as one self-contained document and a cross-file `$ref` would not resolve for its readers; the harness pins the copy against the canonical definition so the two cannot drift.",
-              "type": "string",
-              "pattern": "^([a-z][a-z0-9]*(\\.[a-z][a-z0-9]*)*\\.)?[A-Z][A-Za-z0-9]*(\\.[a-z][A-Za-z0-9_]*)+$"
+              "description": "A Value Object occurrence Identity.",
+              "$ref": "identity.schema.json#/$defs/valueObjectRef"
             }
           ]
         },
@@ -2290,29 +2282,24 @@
       "maxProperties": 1,
       "properties": {
         "entity": {
-          "description": "An Entity Identity, in the `entityName` grammar. The grammar is COPIED from `identity.schema.json` rather than referenced, because the adapter envelope this oracle mirrors is consumable as one self-contained document and a cross-file `$ref` would not resolve for its readers; the harness pins the copy against the canonical definition so the two cannot drift.",
-          "type": "string",
-          "pattern": "^([a-z][a-z0-9]*(\\.[a-z][a-z0-9]*)*\\.)?[A-Z][A-Za-z0-9]*$"
+          "description": "An Entity Identity.",
+          "$ref": "identity.schema.json#/$defs/entityName"
         },
         "attribute": {
-          "description": "An Attribute Identity, in the `attributeRef` grammar. The grammar is COPIED from `identity.schema.json` rather than referenced, because the adapter envelope this oracle mirrors is consumable as one self-contained document and a cross-file `$ref` would not resolve for its readers; the harness pins the copy against the canonical definition so the two cannot drift.",
-          "type": "string",
-          "pattern": "^([a-z][a-z0-9]*(\\.[a-z][a-z0-9]*)*\\.)?[A-Z][A-Za-z0-9]*\\.[a-z][A-Za-z0-9_]*$"
+          "description": "An Attribute Identity.",
+          "$ref": "identity.schema.json#/$defs/attributeRef"
         },
         "relationship": {
-          "description": "A Relationship Identity, in the `relationshipRef` grammar. The grammar is COPIED from `identity.schema.json` rather than referenced, because the adapter envelope this oracle mirrors is consumable as one self-contained document and a cross-file `$ref` would not resolve for its readers; the harness pins the copy against the canonical definition so the two cannot drift.",
-          "type": "string",
-          "pattern": "^([a-z][a-z0-9]*(\\.[a-z][a-z0-9]*)*\\.)?[A-Z][A-Za-z0-9]*\\.[a-z][A-Za-z0-9_]*$"
+          "description": "A Relationship Identity.",
+          "$ref": "identity.schema.json#/$defs/relationshipRef"
         },
         "valueObject": {
-          "description": "A Value Object occurrence Identity, in the `valueObjectRef` grammar. The grammar is COPIED from `identity.schema.json` rather than referenced, because the adapter envelope this oracle mirrors is consumable as one self-contained document and a cross-file `$ref` would not resolve for its readers; the harness pins the copy against the canonical definition so the two cannot drift.",
-          "type": "string",
-          "pattern": "^([a-z][a-z0-9]*(\\.[a-z][a-z0-9]*)*\\.)?[A-Z][A-Za-z0-9]*(\\.[a-z][A-Za-z0-9_]*)+$"
+          "description": "A Value Object occurrence Identity.",
+          "$ref": "identity.schema.json#/$defs/valueObjectRef"
         },
         "valueObjectAttribute": {
-          "description": "A Value Object Attribute Identity, in the `nestedRef` grammar. The grammar is COPIED from `identity.schema.json` rather than referenced, because the adapter envelope this oracle mirrors is consumable as one self-contained document and a cross-file `$ref` would not resolve for its readers; the harness pins the copy against the canonical definition so the two cannot drift.",
-          "type": "string",
-          "pattern": "^([a-z][a-z0-9]*(\\.[a-z][a-z0-9]*)*\\.)?[A-Z][A-Za-z0-9]*\\.[a-z][A-Za-z0-9_]*(\\.[a-z][A-Za-z0-9_]*)+$"
+          "description": "A Value Object Attribute Identity.",
+          "$ref": "identity.schema.json#/$defs/nestedRef"
         }
       }
     },
@@ -2401,9 +2388,8 @@
         "physicalIndexName": {"type": "string", "minLength": 1},
         "physicalTable": {"$ref": "#/$defs/physicalTable"},
         "logicalIndexIdentity": {
-          "description": "An authored Index Identity, in the `indexRef` grammar. The grammar is COPIED from `identity.schema.json` rather than referenced, because the adapter envelope this oracle mirrors is consumable as one self-contained document and a cross-file `$ref` would not resolve for its readers; the harness pins the copy against the canonical definition so the two cannot drift.",
-          "type": "string",
-          "pattern": "^([a-z][a-z0-9]*(\\.[a-z][a-z0-9]*)*\\.)?[A-Z][A-Za-z0-9]*\\.[a-z][A-Za-z0-9_]*$"
+          "description": "An authored Index Identity.",
+          "$ref": "identity.schema.json#/$defs/indexRef"
         },
         "unique": {"type": "boolean"}
       }
@@ -2585,10 +2571,9 @@
       ]
     },
     "lifecycleTarget": {
-      "description": "The Entity an activity names, in the `identity.schema.json` Entity-name grammar — canonical `<namespace>.<Entity>` or bare `<Entity>`. The grammar is COPIED here rather than referenced, because the adapter envelope this oracle mirrors is consumable as one self-contained document and a cross-file `$ref` would not resolve for its readers; the harness pins the copy against the canonical definition so the two cannot drift.",
-      "type": "string",
-      "minLength": 1,
-      "pattern": "^([a-z][a-z0-9]*(\\.[a-z][a-z0-9]*)*\\.)?[A-Z][A-Za-z0-9]*$"
+      "description": "The Entity an activity names — canonical `<namespace>.<Entity>` or bare `<Entity>`. A target an adapter reports is the canonical spelling its own metamodel resolved.",
+      "$ref": "identity.schema.json#/$defs/entityName",
+      "minLength": 1
     },
     "lifecycleRoot": {
       "description": "One normalized Root Execution (m-execution-lifecycle): one outermost Handle operation and everything it causally contains. `execution` replaces the runtime UUIDv4 with a positive FIRST-OBSERVATION index, which orders concurrent roots without stating an identity no run reproduces. `kind` names which outermost operation opened it. `events` is the delivered stream in delivery order, a failed activity's transitions included: a Started and its Finished are the same activity delivered twice, so the shortest possible root holds two.",
@@ -2788,7 +2773,7 @@
       "properties": {"trigger": {"enum": ["read-dependency", "predicate-write", "pre-commit"]}}
     },
     "lifecycleDatabaseCallStarted": {
-      "description": "One Database Call is about to be presented to the port. `statement` is the zero-based index into the case's flattened authored golden-statement order — the call names the statement it ran rather than repeating its SQL or binds, which is what keeps `then.statements` the sole SQL and bind oracle — and is OMITTED where the authored order holds no statement to name: on a lane that authors no golden SQL at all (`api-conformance`), where `kind` and the outcome are the whole portable oracle, and on the resolving read a write owes, which the case counts in `then.databaseCalls` and authors no golden for. The indices the remaining calls name are that order exactly, in delivery order and once each. `kind` keeps a FAILED call classifiable without parsing SQL. The index rides Started alone: its Finished peer is the same activity, so repeating it would state one fact twice.",
+      "description": "One Database Call is about to be presented to the port. `statement` is the zero-based index of the statement it ran — into the case's flattened authored golden-statement order in a case oracle, and into the envelope's own `emissions` array in an adapter observation. The call names that statement rather than repeating its SQL or binds, which is what keeps `then.statements` the sole SQL and bind oracle, and `statement` is OMITTED where that order holds no statement to name: on a lane that authors no golden SQL and an envelope reporting no emission (`api-conformance`), where `kind` and the outcome are the whole portable oracle, and on the resolving read a write owes, which `databaseCalls` counts and no golden statement or emission states. The indices the remaining calls name are that order exactly, in delivery order and once each. `kind` keeps a FAILED call classifiable without parsing SQL. The index rides Started alone: its Finished peer is the same activity, so repeating it would state one fact twice.",
       "type": "object",
       "additionalProperties": false,
       "required": ["target", "kind"],

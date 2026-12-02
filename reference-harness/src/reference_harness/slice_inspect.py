@@ -18,6 +18,7 @@ from reference_harness.dep_graph_check import (
 )
 from reference_harness.paths import find_core_root
 from reference_harness.schema_validate import validation_error
+from reference_harness.schemas import registry_for
 
 
 def _module_tags(doc: dict[str, Any]) -> set[str]:
@@ -43,10 +44,10 @@ def build_reports(spec_dir: Path, compatibility_root: Path) -> dict[str, dict[st
         raise DepGraphFailure("; ".join(errors))
 
     envelopes = parse_profile_envelopes(slices_markdown)
-    adapter_schema_path = find_core_root(spec_dir) / "schemas" / "conformance-adapter.schema.json"
-    adapter_schema = json.loads(adapter_schema_path.read_text(encoding="utf-8"))
+    schemas, registry = registry_for(spec_dir)
+    adapter_schema = schemas["conformance-adapter.schema.json"]
     for slice_tag, envelope in envelopes.items():
-        problem = validation_error(envelope, adapter_schema)
+        problem = validation_error(envelope, adapter_schema, registry)
         if problem is not None:
             raise DepGraphFailure(
                 f"canonical claim {slice_tag!r} does not satisfy "
