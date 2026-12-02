@@ -2480,8 +2480,7 @@ def _conflict_versioned_entity(case: Case) -> Entity | None:
 def _assert_conflict_input(case: Case, dialect: str) -> None:
     """Cross-check each conflict attempt's neutral input (① ``write``) against its golden.
 
-    A VERSIONED keyed conflict — an ``update`` or a ``delete``, named by
-    ``when.mutation`` — is cross-checked attempt by attempt by
+    A VERSIONED keyed conflict UPDATE is cross-checked attempt by attempt by
     :func:`_assert_versioned_conflict_input`. An UNVERSIONED
     conflict has no derivation to make — its golden carries no gate and no
     version advance — so it is left to the execution assertion alone. Comparing
@@ -2492,13 +2491,11 @@ def _assert_conflict_input(case: Case, dialect: str) -> None:
     if entity is None:
         return
     version_col = version_column(entity)
-    mutation = case.conflict_mutation
     for index, attempt in enumerate(case.attempts):
         _assert_versioned_conflict_input(
             case,
             entity,
             version_col,
-            mutation,
             attempt.get("write"),
             _attempt_statements(attempt, dialect),
             _entry_binds(attempt.get("statements"), 0, dialect),
@@ -2511,7 +2508,6 @@ def _assert_versioned_conflict_input(
     case: Case,
     entity: Entity,
     version_col: str | None,
-    mutation: str,
     write: dict[str, Any] | None,
     statements: list[str],
     binds: list[Any],
@@ -2520,15 +2516,12 @@ def _assert_versioned_conflict_input(
 ) -> None:
     """Cross-check one versioned keyed conflict attempt's ① against its golden.
 
-    One derivation serves both keyed verbs, because they differ only in what the
-    golden's SET clause contributes (:func:`_conflict_set_binds`). Everything after
-    that is shared: ① MUST carry ``observedVersion`` — a keyed write against a
-    versioned row requires a prior observation in EITHER mode — and the CONCURRENCY
-    MODE ALONE decides whether the golden appends the ``and <version> = ?`` gate and
-    the trailing observed bind behind it (`m-concurrency`: the gate is uniform across
-    the update, the delete, and the close, and the verb decides nothing). The derived
-    binds are therefore ``[…set values…, pk]``, extended by ``observedVersion``
-    when gated.
+    ① MUST carry ``observedVersion`` — a keyed write against a versioned row
+    requires a prior observation in EITHER mode — and the CONCURRENCY MODE ALONE
+    decides whether the golden appends the ``and <version> = ?`` gate and the
+    trailing observed bind behind it (`m-concurrency`). The derived binds are
+    therefore ``[…set values…, pk]`` (:func:`_conflict_set_binds`), extended by
+    ``observedVersion`` when gated.
     """
     if write is None:
         raise CaseFailure(
@@ -2542,25 +2535,23 @@ def _assert_versioned_conflict_input(
         )
     statement = statements[0]
     _, pk, set_cols, observed = classify_write_row(
-        case, entity, write, mutation=mutation, opening=False
+        case, entity, write, mutation="amend", opening=False
     )
     if observed is None:
         raise CaseFailure(
             f"{case.path.name}: a versioned conflict's neutral write input ({pointer}) MUST "
-            f"carry observedVersion — a keyed {mutation.upper()} of a versioned row requires "
+            f"carry observedVersion — a keyed UPDATE of a versioned row requires "
             f"a prior observation in either mode, and the advance and gate derive from it."
         )
     expected = [
-        *_conflict_set_binds(
-            case, entity, version_col, mutation, statement, set_cols, observed, pointer
-        ),
+        *_conflict_set_binds(case, entity, version_col, statement, set_cols, observed, pointer),
         pk,
     ]
     gated = case.concurrency_mode == "optimistic"
     gate_rendered = version_col is not None and has_version_gate(statement, version_col, dialect)
     if gate_rendered != gated:
         raise CaseFailure(
-            f"{case.path.name}: the golden {mutation.upper()} ({pointer}) "
+            f"{case.path.name}: the golden UPDATE ({pointer}) "
             f"{'renders' if gate_rendered else 'omits'} the version gate under "
             f"{case.concurrency_mode!r} mode — optimistic mode gates, locking mode does not."
         )
@@ -2573,29 +2564,18 @@ def _conflict_set_binds(
     case: Case,
     entity: Entity,
     version_col: str | None,
-    mutation: str,
     statement: str,
     set_cols: dict[str, Any],
     observed: Any,
     pointer: str,
 ) -> list[Any]:
-    """The binds a versioned keyed conflict's SET clause contributes, in golden order.
+    """The binds a versioned keyed conflict UPDATE's SET clause contributes, in golden order.
 
-    A DELETE writes no column at all, so ① carries only the pk and the reserved
-    ``observedVersion`` and the cross-check downstream is binds-only. An UPDATE
-    writes the domain set columns ① resolves to — in Table Layout order, filtered to
-    the present attributes — followed by the FRAMEWORK-DERIVED version advance
+    The domain set columns ① resolves to — in Table Layout order, filtered to the
+    present attributes — followed by the FRAMEWORK-DERIVED version advance
     (``observedVersion + 1``), which advances in BOTH concurrency modes and so is
     never conditional on the gate.
     """
-    if mutation == "delete":
-        if set_cols:
-            raise CaseFailure(
-                f"{case.path.name}: a versioned DELETE conflict's neutral write input "
-                f"({pointer}) assigns {sorted(set_cols)} — a DELETE writes no columns, so ① "
-                f"carries only the pk and observedVersion."
-            )
-        return []
     golden_set = _golden_set_columns(case, statement)
     set_present = [c for c in _write_column_order(case, entity) if c in set_cols]
     expected_cols = [*set_present, version_col]

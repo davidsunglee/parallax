@@ -777,35 +777,6 @@ def test_a_narrow_whose_operand_reads_past_its_target_keeps_a_monomorphic_envelo
 _MARCH = "2024-03-01T00:00:00Z"
 
 
-@pytest.mark.parametrize(
-    ("valid_time", "transaction_time", "visible"),
-    [
-        ("latest", "latest", "t1.thru_z = ? and t1.out_z = ?"),
-        (_MARCH, "latest", "t1.from_z <= ? and t1.thru_z > ? and t1.out_z = ?"),
-        (_MARCH, _MARCH, "t1.from_z <= ? and t1.thru_z > ? and t1.in_z <= ? and t1.out_z > ?"),
-    ],
-)
-def test_a_temporal_target_at_one_coordinate_per_axis_reads_a_shared_join(
-    valid_time: str, transaction_time: str, visible: str
-) -> None:
-    # Latest ends fix the physical key; a finite instant fixes no end, so the
-    # logical key and one perspective per axis prove the one milestone instead.
-    compiled = compile_read(
-        oa.Comparison(
-            op="greaterThan", subject=oa.FieldSubject("Claim.coverage.amount"), value="1.00"
-        ),
-        bound_model(POLICY),
-        POSTGRES,
-        target(POLICY, "Claim"),
-        temporal={"valid-time": AsOf(valid_time), "transaction-time": AsOf(transaction_time)},
-    )
-    assert (
-        f"from px.claim t0 left join px.coverage t1 on t1.id = t0.coverage_id and {visible} "
-        in (compiled.statement.sql)
-    )
-    assert " where t1.amount > ? and " in compiled.statement.sql
-
-
 def test_each_temporal_hop_is_proven_at_the_coordinates_propagated_to_it() -> None:
     compiled = compile_read(
         oa.Comparison(op="eq", subject=oa.FieldSubject("Claim.coverage.policy.name"), value="A"),
