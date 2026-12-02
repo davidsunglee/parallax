@@ -10,8 +10,6 @@
  "tests/unit/core/_execution/_unit_work/test_source_continuation_cost.py::test_writing_a_few_of_many_temporal_sources_keeps_state_for_those_alone": 22.4,
  "tests/unit/core/_execution/_unit_work/test_write_planning_allocation_shape.py::test_a_flush_allocates_nothing_per_entity": 3.4,
  "tests/unit/core/_execution/_unit_work/test_write_planning_allocation_shape.py::test_a_key_derivation_costs_the_same_whatever_else_the_model_declares": 5.3,
- "tests/unit/core/_execution/_unit_work/test_write_planning_allocation_shape.py::test_a_live_source_free_plan_keeps_its_settled_writes_and_nothing_it_was_handed": 18.2,
- "tests/unit/core/_execution/_unit_work/test_write_planning_allocation_shape.py::test_a_model_scoped_planner_keeps_nothing_per_entity": 2.9,
  "tests/unit/core/_execution/test_key_allocation_memory.py::test_a_root_keeps_nothing_more_for_further_completed_transactions": 29.9,
  "tests/unit/core/_execution/test_key_allocation_memory.py::test_inserted_values_cost_only_while_their_caller_holds_them": 2.0,
  "tests/unit/core/_execution/test_write_step_executor.py::test_a_grouped_run_keeps_no_builder_alive_once_it_ran_or_its_failure_is_released": 1.1,
