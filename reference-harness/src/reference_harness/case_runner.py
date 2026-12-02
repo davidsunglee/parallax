@@ -66,7 +66,6 @@ from .case import (
     Case,
     Entity,
     Model,
-    conflict_write_rows,
     entry_bind_values,
     entry_pairs,
     entry_statements,
@@ -262,11 +261,11 @@ def _assert_scenario_shape(case: Case) -> None:
 
 
 def _assert_conflict_shape(case: Case) -> None:
-    if case.expected_affected_rows is None and not case.attempts:
-        raise CaseFailure(f"{case.path.name}: conflict case missing affectedRows / attempts")
+    if not case.attempts:
+        raise CaseFailure(f"{case.path.name}: conflict case missing attempts")
     # The target is a property of the document, not of a dialect or of an
     # execution path, so it is refused HERE — the one layer every conflict shape
-    # reaches. A conflict case's `when.write` names no entity of its own, so its
+    # reaches. A conflict attempt's `write` names no entity of its own, so its
     # target is the model's first declared entity.
     target = case.model.root_entity
     if target.is_temporal:
@@ -974,22 +973,15 @@ def _rejected_write_input(case: Case) -> tuple[str | None, dict[str, Any]]:
     states none. Each explicit form is then validated whole against its own
     definition (`m-case-format` Rejected cases), so a document mixing two forms'
     members, or missing one its form requires, is a case-authoring failure
-    rather than graded as whichever form the dispatch reached first.
-
-    The multi-key ARRAY the shared ``when.write`` vocabulary also admits is the
-    conflict lane's form alone (`compatibility-case.schema.json`): it states a
-    collapsed statement's aggregate affected-row count, which a pre-SQL
-    rejection asserts nothing about. Refused here rather than normalized: reading
-    a one-element array as its row and a longer one as nothing would, in both
-    directions, grade a document no rejected lane defines.
+    rather than graded as whichever form the dispatch reached first. Only an
+    object carries members to dispatch on, so anything else is refused by shape.
     """
     write = case.when.get("write")
     if not isinstance(write, dict):
         raise CaseFailure(
             f"{case.path.name}: a rejected `when.write` is a predicate-selected, keyed, or "
-            f"target instruction, or a bare neutral write row — all objects, and the members "
-            f"decide which. {type(write).__name__} is the conflict lane's multi-key form, which "
-            f"asserts an aggregate affected-row count no rejected case emits SQL to produce."
+            f"target instruction, or a bare neutral write row — all objects, whose members "
+            f"decide which; a {type(write).__name__} carries none."
         )
     form = (
         "predicateWriteInstruction"
@@ -2478,45 +2470,19 @@ def _current_rectangles(
 
 
 def _conflict_versioned_entity(case: Case) -> Entity | None:
-    """The versioned entity a conflict case targets, or None (an unversioned one).
-
-    A versioned conflict (``m-concurrency-005`` through ``m-concurrency-009``) gates on a
-    version column.
-    """
+    """The versioned entity a conflict case targets, or None (an unversioned one)."""
     for entity in case.model.entities:
         if version_column(entity) is not None:
             return entity
     return None
 
 
-def _sole_conflict_write(
-    case: Case, attempt: dict[str, Any], pointer: str
-) -> dict[str, Any] | None:
-    """The ONE ① row a versioned conflict's cross-check derives from.
-
-    The derivation reads a single row's key, set columns, and observation
-    against ONE golden statement. The multi-key ``write`` array is not one: a
-    versioned target materializes per-row writes rather than collapsing, so a
-    multi-key array authored against one is refused rather than cross-checked
-    against a golden that cannot describe it.
-    """
-    rows = conflict_write_rows(attempt)
-    if len(rows) > 1:
-        raise CaseFailure(
-            f"{case.path.name}: a versioned conflict ({pointer}) authors {len(rows)} write "
-            f"rows — the multi-key `write` array is the unversioned form, since a versioned "
-            f"target materializes per-row writes rather than collapsing into one statement."
-        )
-    return rows[0] if rows else None
-
-
 def _assert_conflict_input(case: Case, dialect: str) -> None:
-    """Cross-check a conflict case's neutral input (① ``write``) against its golden.
+    """Cross-check each conflict attempt's neutral input (① ``write``) against its golden.
 
     A VERSIONED keyed conflict — an ``update`` or a ``delete``, named by
-    ``when.mutation`` — is cross-checked by
-    :func:`_assert_versioned_conflict_input`. The single form reads a root
-    ``write``; the retry form reads a ``write`` per attempt. An UNVERSIONED
+    ``when.mutation`` — is cross-checked attempt by attempt by
+    :func:`_assert_versioned_conflict_input`. An UNVERSIONED
     conflict has no derivation to make — its golden carries no gate and no
     version advance — so it is left to the execution assertion alone. Comparing
     against the golden is legitimate — two AUTHORED representations, never
@@ -2527,32 +2493,18 @@ def _assert_conflict_input(case: Case, dialect: str) -> None:
         return
     version_col = version_column(entity)
     mutation = case.conflict_mutation
-    if case.attempts:
-        for index, attempt in enumerate(case.attempts):
-            pointer = f"attempts[{index}].write"
-            _assert_versioned_conflict_input(
-                case,
-                entity,
-                version_col,
-                mutation,
-                _sole_conflict_write(case, attempt, pointer),
-                _attempt_statements(attempt, dialect),
-                _entry_binds(attempt.get("statements"), 0, dialect),
-                pointer,
-                dialect,
-            )
-        return
-    _assert_versioned_conflict_input(
-        case,
-        entity,
-        version_col,
-        mutation,
-        _sole_conflict_write(case, case.when, "write"),
-        case.golden_statements(dialect),
-        case.statement_binds(0),
-        "write",
-        dialect,
-    )
+    for index, attempt in enumerate(case.attempts):
+        _assert_versioned_conflict_input(
+            case,
+            entity,
+            version_col,
+            mutation,
+            attempt.get("write"),
+            _attempt_statements(attempt, dialect),
+            _entry_binds(attempt.get("statements"), 0, dialect),
+            f"attempts[{index}].write",
+            dialect,
+        )
 
 
 def _assert_versioned_conflict_input(
@@ -2581,7 +2533,7 @@ def _assert_versioned_conflict_input(
     if write is None:
         raise CaseFailure(
             f"{case.path.name}: a versioned conflict ({pointer}) carries no neutral write "
-            f"input (① `write`) — required on every conflict sub-form."
+            f"input (① `write`) — required on every conflict attempt."
         )
     if len(statements) != 1:
         raise CaseFailure(
@@ -2698,57 +2650,7 @@ def _milestone_guard_indices(case: Case) -> Iterator[int]:
         index += step.get("statements", 1)
 
 
-# --- conflict cases (m-concurrency optimistic locking) ----------------------------------
-
-
-def _assert_conflict(case: Case, db: DatabaseProvider) -> None:
-    """Run the given.apply + the golden write, assert the affected-row count.
-
-    This is the observable form of a write's affected-row outcome. The model's
-    fixtures are loaded (the addressed rows exist), then an OPTIONAL out-of-band
-    ``given.apply`` simulates a concurrent transaction mutating, removing, or
-    duplicating them. The golden write is then applied. Under ``optimistic`` mode
-    a versioned golden renders ``… where pk = ? and version = ?`` and binds the
-    version the caller read EARLIER, so a concurrent version bump makes the
-    stale-version predicate match zero rows; under ``locking`` mode it renders no
-    gate at all, and the shared read lock is what licensed the write. Either way
-    the count the golden reaches — short of, equal to, or beyond what its target
-    addresses — is the observable, and the case's own ``affectedRows`` names it.
-
-    This harness runs the golden statement directly rather than through a unit of
-    work, so it never refuses a write and never rolls one back. A case whose write
-    a unit of work WOULD refuse therefore authors no ``then.tableState``: the two
-    lanes legitimately disagree on the resulting rows, and only the count and the
-    statement are common ground.
-    """
-    dialect = db.dialect
-    execution = CaseExecution(case, db)
-    statements = case.golden_statements(dialect)
-    if len(statements) != 1:
-        raise CaseFailure(
-            f"{case.path.name}: a conflict case has exactly one golden write "
-            f"statement, but then.statements ({dialect}) lists {len(statements)}."
-        )
-
-    # Here the out-of-band setup is a concurrent transaction's own mutation.
-    apply_given(case, db)
-
-    binds = case.statement_binds(0, dialect)
-    affected = execution.execute(statements[0], binds)
-    expected = case.expected_affected_rows
-    if affected != expected:
-        raise CaseFailure(
-            f"{case.path.name}: the golden write affected {affected} row(s) but "
-            f"affectedRows is {expected}. The count a golden reaches after the "
-            f"concurrent mutation is the whole claim: a row moved out from under it "
-            f"is not matched, a row left alone is, and a target the concurrent "
-            f"mutation duplicated is matched more than once."
-        )
-
-    assert_table_state(case, db, after="the conflict case")
-
-
-# --- conflict RETRY cases (m-concurrency retry contract) ------------------------------
+# --- conflict cases (m-concurrency retry contract) ------------------------------------
 
 
 def _attempt_statements(attempt: dict[str, Any], dialect: str) -> list[str]:
@@ -3551,7 +3453,7 @@ def _run_executed(case: Case, db: DatabaseProvider | None) -> None:
 
     if case.is_scenario:
         _run_scenario(case, db)
-    elif case.is_conflict and case.attempts:
+    elif case.is_conflict:
         _run_conflict_retry(case, db, dialect)
     elif case.is_error:
         _run_error(case, db, dialect)
@@ -3687,12 +3589,6 @@ def _run_statement_golden(case: Case, db: DatabaseProvider, dialect: str) -> Non
         apply_given(case, db)
         _assert_write_sequence(case, db)  # apply DML, assert table state
         _assert_native_positions(case, db)  # layer 5b: PK-generation oracle (key-sequence)
-        return
-
-    if case.is_conflict:
-        _assert_conflict_input(case, dialect)  # layer 5c (① ↔ ② single form)
-        provision(case, db)  # fixtures loaded: the row to lock exists
-        _assert_conflict(case, db)  # given.apply + golden write, affected rows
         return
 
     # Every remaining shape is a read, and every read's narrow / attribute positions are

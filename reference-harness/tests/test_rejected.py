@@ -2581,17 +2581,14 @@ def test_assert_schema_rejects_neither_a_query_nor_a_write() -> None:
         [{"id": 1, "name": "Acme"}, {"id": 2, "name": "Zenith"}],
     ],
 )
-def test_rejected_write_refuses_the_conflict_multi_key_array(write: list[Any]) -> None:
-    # The array is the conflict lane's multi-key form and carries no member for a
-    # rejected case's dispatch to read, so it is refused by SHAPE. Reading it
-    # through the single-row conflict accessor instead answers a one-element array
-    # with its row and a longer one with nothing — grading a bare row the case
-    # never authored, or an empty one, and in both directions reporting that
-    # validation ACCEPTED an input no rejected lane defines.
+def test_rejected_write_refuses_an_array(write: list[Any]) -> None:
+    # An array carries no member for a rejected case's dispatch to read, so it is
+    # refused by SHAPE rather than graded as a bare row the case never authored,
+    # or an empty one.
     from reference_harness.case_runner import _assert_rejected
 
     case = _rejected_case_with_when({"write": write})
-    with pytest.raises(CaseFailure, match="multi-key form"):
+    with pytest.raises(CaseFailure, match="all objects"):
         _assert_rejected(case)
 
 

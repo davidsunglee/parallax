@@ -1446,14 +1446,7 @@ SKIP_REASONS: Final[dict[str, str]] = {
     ),
     "m-concurrency": (
         "the versioned keyed LOCKING-mode advance has an "
-        "idiomatic story (`m-concurrency-002`); the OPTIMISTIC-mode forms have none, for "
-        "two DIFFERENT reasons: `-005` is a stale-gate case whose competing writer is "
-        "applied out of band (`given.apply`), which no single-session story can stage, "
-        "while `-006` and `-013` are single-session SUCCESSES needing no "
-        "second writer at all — their developer spelling is the exercised `m-concurrency-002` "
-        "story's observe-edit-update, taken under optimistic concurrency, and what they add "
-        "is framework-emitted SQL no caller spells (the `and version = ?` gate optimistic "
-        "mode renders, and the multi-column SET ordering ahead of ONE version advance). The "
+        "idiomatic story (`m-concurrency-002`). The "
         "conflict-lane replay (`-009`) has a usage-guide story, and the boundary "
         "runner's zero-bound and default-replay pair (`-010`/`-011`) and the interleaved "
         "two-session race (`-012`, over the `peer` seam) each carry a reason of their own"
@@ -1786,16 +1779,8 @@ _INHERITANCE_ABSTRACT_OBSERVATION_LICENSES_WRITE_REASON: Final[str] = (
     "produced is too (`m-unit-work-015`); no idiomatic story was authored for reading at "
     "the abstract root and naming the concrete in the write"
 )
-# The non-temporal optimistic-lock keyed write splits into two skip reasons: a
-# stale gate needs a competing writer, while a matching gate needs none and is
-# distinguished from its exercised locking-mode sibling only by emitted SQL.
-_OPT_LOCK_STALE_GATE_SECOND_WRITER_REASON: Final[str] = (
-    "a non-temporal optimistic-lock keyed write whose version gate is STALE when it "
-    "runs (the 0-row conflict a zero bound leaves unreplayed): graded "
-    "end-to-end by the run lane; no idiomatic story covers it because the staleness is "
-    "produced by a competing writer applied out of band (`given.apply`), which one "
-    "single-session callback cannot stage"
-)
+# A matching optimistic gate needs no competing writer and is distinguished from
+# its exercised locking-mode sibling only by emitted SQL.
 _OPT_LOCK_MATCHING_GATE_EMITTED_SQL_REASON: Final[str] = (
     "a non-temporal optimistic-lock keyed write whose version gate MATCHES — a "
     "single-session success needing no concurrent writer: graded end-to-end by the run "
@@ -1803,7 +1788,8 @@ _OPT_LOCK_MATCHING_GATE_EMITTED_SQL_REASON: Final[str] = (
     "locking-mode advance's (`m-concurrency-002`: observe, edit, update) taken under "
     "optimistic concurrency, and everything it adds is framework-emitted SQL no "
     "caller spells — the `and version = ?` gate optimistic mode renders, and the "
-    "multi-column SET ordering ahead of ONE version advance"
+    "assigned members' SET, a whole value-object document included, ahead of ONE "
+    "version advance"
 )
 # A versioned set-based delete refuses the key-membership collapse its unversioned
 # sibling takes (m-batch-write-003) and lowers per resolved row instead.
@@ -2214,12 +2200,6 @@ _VO_SQL_NULL_STORAGE_REASON: Final[str] = (
     "null — which the case's own `referenceSql` oracle and the run lane's driver-bind "
     "grading observe; the compile/run conformance lanes grade their emitted SQL and binds"
 )
-_VO_OPT_LOCK_CONFLICT_REASON: Final[str] = (
-    "a versioned write under an optimistic-lock gate over a value-object-bearing "
-    "entity: the m-concurrency keyed-write machinery is graded end-to-end by the "
-    "compile/run conformance lanes; no idiomatic story was authored for this VO-bearing "
-    "optimistic-conflict shape, matching this registry's own m-concurrency bucket reason"
-)
 # The finite-pin mutation contrast pair (a finite Valid-Time pin stays writable;
 # a finite Transaction-Time pin is read-only) is graded end-to-end by the run
 # sweep through the conformance adapter's `errors` observation, and the
@@ -2552,10 +2532,6 @@ CASE_SKIP_REASONS: Final[dict[str, str]] = {
         _UNCHANGED_MILESTONE_REASON,
     ),
     **dict.fromkeys(("m-temporal-write-076", "m-temporal-write-077"), _TEMPORAL_CONFLICT_REASON),
-    # -- m-concurrency: non-temporal write family, conformance-lane covered ----- #
-    "m-concurrency-005": _OPT_LOCK_STALE_GATE_SECOND_WRITER_REASON,
-    "m-concurrency-006": _OPT_LOCK_MATCHING_GATE_EMITTED_SQL_REASON,
-    "m-concurrency-013": _OPT_LOCK_MATCHING_GATE_EMITTED_SQL_REASON,
     # -- m-concurrency: races and goldens --------------------------------------- #
     "m-concurrency-012": _OPT_LOCK_INTERLEAVED_RACE_REASON,
     "m-temporal-read-010": _OPT_LOCK_INTERLEAVED_RACE_REASON,
@@ -2793,7 +2769,7 @@ CASE_SKIP_REASONS: Final[dict[str, str]] = {
     "m-value-object-075": _VO_WIRE_INTEGER_OUT_OF_SPACE_UNREACHABLE_REASON,
     # -- m-value-object: remaining write-family siblings --------------------- #
     "m-value-object-045": _VO_BATCH_WRITE_REASON,
-    "m-value-object-046": _VO_OPT_LOCK_CONFLICT_REASON,
+    "m-value-object-046": _OPT_LOCK_MATCHING_GATE_EMITTED_SQL_REASON,
     "m-value-object-076": _VO_SQL_NULL_STORAGE_REASON,
     "m-value-object-077": _VO_SQL_NULL_STORAGE_REASON,
     "m-value-object-078": _VO_SQL_NULL_STORAGE_REASON,

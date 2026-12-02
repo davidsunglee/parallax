@@ -258,7 +258,7 @@ and `caseShape` and carrying at least one diagnostic whose `code` is
   "command": "compile",
   "status": "run-only",
   "adapter": { "language": "python", "name": "parallax-conformance", "version": "0.1.0" },
-  "case": "core/compatibility/cases/m-concurrency-005-conflict.yaml",
+  "case": "core/compatibility/cases/m-concurrency-009-conflict-auto-retry.yaml",
   "dialect": "postgres",
   "caseShape": "conflict",
   "diagnostics": [
@@ -360,7 +360,7 @@ The adapter is responsible for using a clean database according to its declared
 provisioning mode, applying schema and fixtures, executing the implementation's
 public behavior, and reporting observations. A runner may compare those
 observations to `then.rows`, `then.graph`, `then.graphs`, `then.tableState`,
-`then.affectedRows` and `then.databaseCalls`.
+a conflict attempt's `affectedRows`, and `then.databaseCalls`.
 
 The `databaseCalls` a `run` reports is what its execution actually cost: every
 database call the run made, a failed, not-executed, or unconfirmed one included,
@@ -424,7 +424,8 @@ assert different things:
   read case carrying `when.page` reports the page's roots the same way, plus its
   `page` observation (see *Paged reads*, below)
 - write-sequence cases report `tableState`
-- conflict cases report `affectedRows` and MAY report `tableState`
+- conflict cases report `affectedRows`, the final attempt's count, and MAY report
+  `tableState`
 - scenario cases report `databaseCalls`, plus
   `stepDatabaseCalls` for each step of a golden-graded scenario (see *Per-step
   Database Calls*, below),
@@ -776,7 +777,7 @@ same rules as `m-case-format`:
   each observation's `pin` and `graph` compared to the corresponding oracle entry
 - a paged read's `page` observation compares member for member to `then.page`
 - write table state compares to `then.tableState`
-- conflict affected rows compare to `then.affectedRows`
+- conflict affected rows compare to the final `when.attempts` entry's `affectedRows`
 - Database Calls compare to the case's declared `then.databaseCalls`, and for a
   golden-graded scenario each `stepDatabaseCalls` entry compares to its step's
   declared `databaseCalls`

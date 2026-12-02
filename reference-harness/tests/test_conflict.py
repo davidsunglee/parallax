@@ -1,10 +1,11 @@
 """Unit tests for the m-concurrency machinery (no database).
 
 These pin the DB-free invariants of optimistic-lock conflict cases: a conflict
-case is discovered and self-describes (carries `then.affectedRows`, an optional
-`given.apply`, and a single golden write), and the conflict / success counts are
-0 / 1. The full execute-and-assert behavior is exercised end to end against real
-Postgres by the compatibility suite.
+case is discovered and self-describes (an ordered `when.attempts` sequence, each
+attempt carrying one golden write and its affected-row count), and its stale
+attempt affects 0 rows before its retry affects 1. The full execute-and-assert
+behavior is exercised end to end against real Postgres by the compatibility
+suite.
 """
 
 from __future__ import annotations
@@ -46,20 +47,15 @@ def test_conflict_cases_are_discovered_and_self_describe() -> None:
     cases = _conflict_cases()
     assert cases, "no conflict (m-concurrency) cases discovered"
     for case in cases:
-        # A conflict case carries then.affectedRows and no query/scenario.
+        # A conflict case carries its golden write + affected count per attempt
+        # and no query/scenario.
         assert "objectQuery" not in case.when
         assert not case.is_scenario
         assert not case.is_write_sequence
-        if case.attempts:
-            # Retry form: the golden write + affected count live per attempt.
-            for attempt in case.attempts:
-                assert attempt["affectedRows"] is not None
-                assert attempt["statements"]
-        else:
-            # Single form: one golden write per dialect + a then.affectedRows count.
-            assert case.expected_affected_rows is not None
-            for dialect in case.golden_dialects:
-                assert len(case.golden_statements(dialect)) == 1
+        assert case.attempts
+        for attempt in case.attempts:
+            assert attempt["affectedRows"] is not None
+            assert attempt["statements"]
 
 
 def test_retry_conflict_sequence_self_describes() -> None:
@@ -73,62 +69,24 @@ def test_retry_conflict_sequence_self_describes() -> None:
         assert outcomes.index(0) < outcomes.index(1)
 
 
-def test_conflict_and_success_counts_present() -> None:
-    cases = _conflict_cases()
-    counts = {c.expected_affected_rows for c in cases}
-    # The optimistic-lock pair: a conflict affects 0 rows, a success affects 1.
-    assert 0 in counts, "no optimistic-lock conflict case (expectedAffectedRows 0)"
-    assert 1 in counts, "no optimistic-lock success case (expectedAffectedRows 1)"
-
-
-def test_conflict_case_apply_is_optional_but_present_for_the_conflict() -> None:
-    conflict = next(c for c in _conflict_cases() if c.expected_affected_rows == 0)
-    # The conflict case simulates a concurrent writer via an out-of-band given.apply.
-    assert conflict.apply, "conflict case must carry a given.apply"
-    success = next(c for c in _conflict_cases() if c.expected_affected_rows == 1)
-    # The success case has no concurrent writer.
-    assert not success.apply
-
-
-def test_conflict_write_rows_normalizes_both_authored_forms() -> None:
-    single = [c for c in _conflict_cases() if isinstance(c.when.get("write"), dict)]
-    assert single, "no single-row conflict case discovered"
-    for case in single:
-        assert case.write_rows == [case.when["write"]]
-    # The array form has no corpus witness: a conflict attempt is settled
-    # against a value a read published, and a multi-key shortfall needs the
-    # read to have answered fewer rows than the write addresses — a state
-    # correct locking makes unreachable. The normalization stays, because it is
-    # what makes "one authored form per row count" true of the reader rather
-    # than of the cases that happen to exist.
-    case = copy.deepcopy(single[0])
-    case.when["write"] = [dict(single[0].when["write"]), {"id": 999}]
-    assert case.write_rows == list(case.when["write"])
-
-
 def test_conflict_input_holds_for_authored_versioned_cases() -> None:
     cases = _versioned_conflict_cases()
     assert cases, "no versioned conflict (m-concurrency) case discovered"
     for case in cases:
-        # Must not raise: each authored ① `write` (single form) / per-attempt `write`
-        # (retry form) classifies against the model to the golden's SET column list
-        # (+ the derived version) and its binds (advance `observedVersion + 1`, pk,
-        # gate `observedVersion`) — a genuine ① ↔ ② cross-check, not a golden parse.
+        # Must not raise: each attempt's authored ① `write` classifies against the
+        # model to the golden's SET column list (+ the derived version) and its binds
+        # (advance `observedVersion + 1`, pk, gate `observedVersion`) — a genuine
+        # ① ↔ ② cross-check, not a golden parse.
         _assert_conflict_input(case, "postgres")
 
 
 def test_conflict_input_observed_version_corruption_is_rejected() -> None:
-    case = copy.deepcopy(
-        next(
-            c
-            for c in _versioned_conflict_cases()
-            if isinstance(c.when.get("write"), dict) and "observedVersion" in c.when["write"]
-        )
-    )
+    case = copy.deepcopy(_versioned_conflict_cases()[0])
     # Corrupt the observed version in ①: the derived advance (`observedVersion + 1`)
     # AND the trailing gate bind no longer agree with the authored golden binds, so
     # the ① ↔ ② consistency gate MUST fail (it no longer rests on a golden parse).
-    case.when["write"]["observedVersion"] = case.when["write"]["observedVersion"] + 5
+    write = case.attempts[0]["write"]
+    write["observedVersion"] = write["observedVersion"] + 5
     with pytest.raises(CaseFailure):
         _assert_conflict_input(case, "postgres")
 

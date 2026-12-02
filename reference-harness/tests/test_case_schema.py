@@ -371,7 +371,12 @@ def _write_value_scenario_case() -> dict[str, Any]:
     }
 
 
-def _conflict_case() -> dict[str, Any]:
+def _conflict_single_attempt_write() -> dict[str, Any]:
+    """A CONFLICT case authoring one `when.write` asserted by `then.affectedRows`.
+
+    The conflict shape is an ordered `when.attempts` sequence alone, each attempt
+    carrying its own write, golden statement, and affected-row count.
+    """
     return {
         "model": "models/account.yaml",
         "tags": ["m-concurrency"],
@@ -475,9 +480,8 @@ def _concurrency_success_case() -> dict[str, Any]:
 def _conflict_retry_case() -> dict[str, Any]:
     """The conflict RETRY form (`when.attempts`): each attempt asserts `affectedRows`.
 
-    Distinct from `_conflict_case` (the single-attempt `when.write` + `then.affectedRows`
-    form); this pins the retry attempts def, whose per-attempt affected-row count carries
-    the assertion-group name `affectedRows`, NOT the legacy `expectedAffectedRows`.
+    This pins the retry attempts def, whose per-attempt affected-row count carries the
+    assertion-group name `affectedRows`, NOT the legacy `expectedAffectedRows`.
     """
     return {
         "model": "models/account.yaml",
@@ -887,7 +891,6 @@ VALID_CASES = {
     "scenario-read-expect-graph": _read_expect_graph_case,
     "scenario-action-identity-error": _action_identity_error_case,
     "scenario-keyed-write-value": _write_value_scenario_case,
-    "conflict": _conflict_case,
     "conflict-retry": _conflict_retry_case,
     "error": _error_case,
     "error-concurrency": _error_concurrency_case,
@@ -1136,23 +1139,6 @@ def _rejected_neither_query_nor_write() -> dict[str, Any]:
     return doc
 
 
-def _conflict_keyed_write() -> dict[str, Any]:
-    """A CONFLICT case whose `when.write` is a keyed instruction.
-
-    The keyed form belongs to the `rejected` shape alone: every executing shape
-    reaches its keyed instructions through `writeSequence` or a scenario step's own
-    buffer, where the golden SQL grades them. Admitting one here would let a
-    conflict case author an instruction nothing lowers.
-    """
-    doc = _conflict_case()
-    doc["when"]["write"] = {
-        "mutation": "amend",
-        "entity": "Balance",
-        "row": {"id": 1, "value": 150.00},
-    }
-    return doc
-
-
 def _keyed_write_with_a_stray_member() -> dict[str, Any]:
     """A keyed instruction carrying a member its own definition does not declare.
 
@@ -1168,14 +1154,11 @@ def _keyed_write_with_a_stray_member() -> dict[str, Any]:
     return doc
 
 
-def _rejected_write_multi_key_array() -> dict[str, Any]:
-    """A rejected case whose `when.write` is the conflict lane's multi-key ARRAY.
+def _rejected_write_array() -> dict[str, Any]:
+    """A rejected case whose `when.write` is an ARRAY of rows.
 
-    All three rejected write forms are objects whose members say which one they
-    are; the shared `when.write` vocabulary also carries the array, whose meaning
-    is an aggregate affected-row count no rejected case emits SQL to produce. It
-    reaches every dispatcher with no member to dispatch on, so the rejected branch
-    requires an object.
+    Every `when.write` form is an object whose members say which one it is, so an
+    array, which carries no member to dispatch on, matches none of them.
     """
     doc = _rejected_write_case()
     doc["when"]["write"] = [{"id": 1, "name": "Acme", "address": {"city": "Oslo"}}]
@@ -1188,8 +1171,8 @@ def _bare_write_row_naming_target() -> dict[str, Any]:
     One reserved discriminator: `target` names the predicate-selected
     instruction, so a row may not author one.
     """
-    doc = _conflict_case()
-    doc["when"]["write"] = {"id": 2, "target": {"kind": "x"}, "observedVersion": 1}
+    doc = _rejected_write_case()
+    doc["when"]["write"] = {"id": 1, "target": {"kind": "x"}}
     return doc
 
 
@@ -1199,24 +1182,8 @@ def _bare_write_row_naming_row() -> dict[str, Any]:
     The other reserved discriminator: a singular `row` names a keyed or target
     instruction, so a bare row may not author one.
     """
-    doc = _conflict_case()
-    doc["when"]["write"] = {"id": 2, "row": 1, "observedVersion": 1}
-    return doc
-
-
-def _conflict_target_write() -> dict[str, Any]:
-    """A CONFLICT case whose `when.write` is a target instruction.
-
-    Like the keyed form, the target form belongs to the `rejected` shape alone: an
-    executing shape reaches a target write through a scenario's own submission.
-    """
-    doc = _conflict_case()
-    doc["when"]["write"] = {
-        "mutation": "amend",
-        "entity": "Account",
-        "row": {"id": 2, "balance": 250.0},
-        "ifVersion": 1,
-    }
+    doc = _rejected_write_case()
+    doc["when"]["write"] = {"id": 1, "row": 1}
     return doc
 
 
@@ -2143,12 +2110,11 @@ REJECTED_CASES = {
     "rejected-cross-shape-when-member": _rejected_cross_shape_when_member,
     "rejected-both-query-and-write": _rejected_both_query_and_write,
     "rejected-neither-query-nor-write": _rejected_neither_query_nor_write,
-    "conflict-keyed-write": _conflict_keyed_write,
+    "conflict-single-attempt-write": _conflict_single_attempt_write,
     "keyed-write-stray-member": _keyed_write_with_a_stray_member,
-    "rejected-write-multi-key-array": _rejected_write_multi_key_array,
+    "rejected-write-array": _rejected_write_array,
     "bare-write-row-naming-target": _bare_write_row_naming_target,
     "bare-write-row-naming-row": _bare_write_row_naming_row,
-    "conflict-target-write": _conflict_target_write,
     "target-write-stray-member": _target_write_with_a_stray_member,
     "rejected-write-mixing-rows-and-row": _rejected_write_mixing_rows_and_row,
     "write-sequence-keyed-step-carrying-row": _write_sequence_keyed_step_carrying_row,

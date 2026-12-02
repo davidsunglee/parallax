@@ -2049,7 +2049,7 @@ def _run_conflict_attempts(
     target: str,
     concurrency: ConcurrencyPreference,
     requests: case_format.TransactionKeywords,
-    attempts: Sequence[Sequence[Mapping[str, object]]],
+    attempts: Sequence[Mapping[str, object]],
     mutation: Literal["amend", "delete"],
     interfere: Callable[[], None],
     lifecycle: LifecycleRun,
@@ -2059,20 +2059,18 @@ def _run_conflict_attempts(
     consumed by a non-temporal write), and exactly the options the case requests
     (``requests``) — whose physical attempts are the authored ones, in order:
     each replay production's bounded retry loop makes runs the next authored
-    attempt. ``attempts`` holds each authored attempt's ``write`` rows;
+    attempt. ``attempts`` holds each authored attempt's ``write`` row;
     ``concurrency`` is the planning value the implied shortfall is classified
     under.
 
     Inside each attempt the submitter reads its sources and checks declared
     versions, then lets ``interfere`` commit whatever
     concurrent writer the case stages between that read and the write it
-    invalidates, and then writes every row through the PUBLIC keyed Wire verb its
-    mutation names, against the node the read published for its key. A MULTI-KEY
-    attempt therefore reaches the flush exactly as that many developer calls
-    would, and the batching rule — not this function — decides how many
-    statements they become. The PRODUCTION flush executor's OWN affected-row
-    enforcer raises on a violation, and this lane admits only the code the
-    case's own declared facts imply (:func:`_implied_shortfall_code`),
+    invalidates, and then writes its row through the PUBLIC keyed Wire verb its
+    mutation names, against the node the read published for its key. The
+    PRODUCTION flush executor's OWN affected-row enforcer raises on a violation,
+    and this lane admits only the code the case's own declared facts imply
+    (:func:`_implied_shortfall_code`),
     rendering the count its write call reported as the final ``affectedRows``
     observation the case asserts. A failure classified any other way — a gated
     shortfall surfacing as a stale write, or the reverse — propagates and fails
@@ -2089,8 +2087,8 @@ def _run_conflict_attempts(
     observation; the final affected-row count; and the Database Calls.
     """
     parsed_attempts = [
-        read_submissions(model, {"entity": target, "mutation": mutation, "rows": rows})
-        for rows in attempts
+        read_submissions(model, {"entity": target, "mutation": mutation, "rows": [row]})
+        for row in attempts
     ]
     _refuse_a_locking_conflict_target(model, target, concurrency)
     observation_requiring = _version_attribute(model, target) is not None
@@ -2192,31 +2190,18 @@ def _refuse_a_snapshot_level_under_a_staged_writer(case: case_format.Case) -> No
     )
 
 
-def _conflict_write_rows(attempt: Mapping[str, object]) -> tuple[Mapping[str, object], ...]:
-    """One conflict attempt's authored ``write`` as the ordered row sequence both
-    forms denote: a lone object is the one-element case of the multi-key array
-    (`m-case-format`), so the single seam here spares every lane downstream from
-    knowing which spelling the case chose."""
-    raw = attempt["write"]
-    if isinstance(raw, list):
-        return tuple(cast("list[Mapping[str, object]]", raw))
-    return (cast("Mapping[str, object]", raw),)
-
-
 def run_conflict_case(
     case: case_format.Case,
     port: CaseDatabase,
     lifecycle: LifecycleRun | None = None,
 ) -> tuple[list[Emission], int, dict[str, dict[str, list[MappingRow]]] | None, int]:
-    """Run a `conflict` case (`m-case-format`): the single-attempt form
-    (`when.write`), or the `when.attempts` sequence production's own bounded
-    retry loop replays — every attempt one physical attempt of ONE
-    `db.transact` invocation, in order, each with its own statements (the
-    case's own `0`-then-`1` retry-contract witness). The keyed UPDATE or DELETE
-    `when.mutation` names writes every row of its `write` — one row, or the
-    multi-key array whose rows the batching rule may collapse into a single
-    set-based statement — through the public keyed Wire verb. A temporal target
-    is refused: the conflict shape is non-temporal (`m-case-format`).
+    """Run a `conflict` case (`m-case-format`): the `when.attempts` sequence
+    production's own bounded retry loop replays — every attempt one physical
+    attempt of ONE `db.transact` invocation, in order, each with its own
+    statements (the case's own `0`-then-`1` retry-contract witness). The keyed
+    UPDATE or DELETE `when.mutation` names writes each attempt's `write` row
+    through the public keyed Wire verb. A temporal target is refused: the
+    conflict shape is non-temporal (`m-case-format`).
 
     Loads no fixtures itself (the caller's own lifecycle does, per
     `m-case-format`'s conflict-shape default). Each attempt reads its source
@@ -2245,15 +2230,10 @@ def run_conflict_case(
             "non-temporal Entity — a temporal write's race is an interleaved scenario "
             "(m-case-format 'Conflict cases')"
         )
-    raw_attempts = when.get("attempts")
-    attempts: list[tuple[str, Mapping[str, object]]] = (
-        [
-            (f"/when/attempts/{index}/write", attempt)
-            for index, attempt in enumerate(cast("list[Mapping[str, object]]", raw_attempts))
-        ]
-        if isinstance(raw_attempts, list)
-        else [("/when/write", when)]
-    )
+    attempts = [
+        (f"/when/attempts/{index}/write", cast("Mapping[str, object]", attempt["write"]))
+        for index, attempt in enumerate(cast("list[Mapping[str, object]]", when["attempts"]))
+    ]
     _refuse_a_bound_short_of_the_authored_attempts(case, len(attempts))
     interfered = False
 
@@ -2274,7 +2254,7 @@ def run_conflict_case(
             target,
             concurrency,
             case_format.transaction_keywords(case),
-            [_conflict_write_rows(attempt) for _pointer, attempt in attempts],
+            [write for _pointer, write in attempts],
             _conflict_mutation(when),
             interfere,
             lifecycle,

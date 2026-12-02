@@ -1246,9 +1246,9 @@ def test_error_run_sweep(case: case_format.Case, profile: Profile, profile_run: 
 # concurrency intent), so `run` is the ONLY lane that ever grades it —        #
 # mirroring the pk-gen `sequence` run-only set below, neither joins           #
 # `WRITE_EXERCISED` (that set couples compile AND run grading; a run-only     #
-# case would fail `test_compile_sweep`'s `status == "ok"` assert). A          #
-# `when.attempts` sequence (`m-concurrency-009`) is production's own replay of   #
-# one invocation, each authored attempt one physical attempt of it. Every     #
+# case would fail `test_compile_sweep`'s `status == "ok"` assert). A case's  #
+# `when.attempts` sequence is production's own replay of one invocation,      #
+# each authored attempt one physical attempt of it. Every                     #
 # non-temporal conflict case here settles against a state a REAL read of this #
 # lane observed, so the concurrent writer commits between that read and the   #
 # write it invalidates. The zero-row shapes whose interference no correct     #
@@ -1258,15 +1258,7 @@ def test_error_run_sweep(case: case_format.Case, profile: Profile, profile_run: 
 # carry is pinned without a database by                                       #
 # `tests/unit/test_zero_row_write_classification.py`.                         #
 # --------------------------------------------------------------------------- #
-_CONFLICT_CASES_EXERCISED: Final[frozenset[str]] = frozenset(
-    {
-        "m-concurrency-005",
-        "m-concurrency-006",
-        "m-concurrency-009",
-        "m-concurrency-013",
-        "m-value-object-046",
-    }
-)
+_CONFLICT_CASES_EXERCISED: Final[frozenset[str]] = frozenset({"m-concurrency-009"})
 
 
 def _reachable_conflict_cases() -> list[case_format.Case]:
@@ -1278,10 +1270,10 @@ _CONFLICT_CASES = _reachable_conflict_cases()
 
 
 def _conflict_golden_statements(
-    then: dict[str, Any], dialect_name: str
+    attempt: dict[str, Any], dialect_name: str
 ) -> list[tuple[str, list[Any]]]:
     out: list[tuple[str, list[Any]]] = []
-    for entry in cast("list[dict[str, Any]]", then.get("statements", [])):
+    for entry in cast("list[dict[str, Any]]", attempt.get("statements", [])):
         sql = entry["sql"]
         text = cast("dict[str, str]", sql)[dialect_name] if isinstance(sql, dict) else sql
         out.append((cast("str", text), list(cast("list[Any]", entry.get("binds", [])))))
@@ -1292,19 +1284,14 @@ def _conflict_golden_statements(
 def test_conflict_run_sweep(case: case_format.Case, profile: Profile, profile_run: Any) -> None:
     """Run each `conflict`-shape case against a reset real database.
 
-    The single-attempt form (`m-concurrency-005/006/013`) grades the golden write's
-    emissions, each at `/when/write`, and `then.affectedRows` — the count the
-    write's own target expects, or the count a refused write reached instead. The
-    `when.attempts` replay form (`m-concurrency-009`) grades each attempt's own
-    statements flattened in order, each at its attempt's `write` (proving the
-    `0`-then-`1` transition through each attempt's own distinct gate bind), and
-    the FINAL affected-row count. A case authoring `then.databaseCalls`
-    grades the calls that reached the database across every attempt — its
-    resolving reads among them — and a case authoring
+    Grades each attempt's own statements flattened in order, each at its
+    attempt's `write` (proving the `0`-then-`1` transition through each
+    attempt's own distinct gate bind), and the FINAL affected-row count. A case
+    authoring `then.databaseCalls` grades the calls that reached the database
+    across every attempt — its resolving reads among them — and a case authoring
     `then.executionLifecycle` grades the delivered stream those calls came from,
-    where that read is the Root Execution naming no golden statement. Every case
-    that authors `then.tableState` grades the committed table contents; a case
-    whose write is refused authors none, since the unit of work rolls back.
+    where each resolving read is a Database Call naming no golden statement. A
+    case authoring `then.tableState` grades the committed table contents.
     """
     model = engine.load_case_metamodel(case)
     profile_run.reset(
@@ -1320,20 +1307,13 @@ def test_conflict_run_sweep(case: case_format.Case, profile: Profile, profile_ru
     observations = envelope["observations"]
     emissions = envelope["emissions"]
 
-    if "affectedRows" in then:
-        golden_statements = [
-            ("/when/write", sql, binds)
-            for sql, binds in _conflict_golden_statements(then, profile.dialect.name)
-        ]
-        final_affected_rows = then["affectedRows"]
-    else:
-        attempts = cast("list[dict[str, Any]]", doc["when"]["attempts"])
-        golden_statements = [
-            (f"/when/attempts/{index}/write", sql, binds)
-            for index, attempt in enumerate(attempts)
-            for sql, binds in _conflict_golden_statements(attempt, profile.dialect.name)
-        ]
-        final_affected_rows = attempts[-1]["affectedRows"]
+    attempts = cast("list[dict[str, Any]]", doc["when"]["attempts"])
+    golden_statements = [
+        (f"/when/attempts/{index}/write", sql, binds)
+        for index, attempt in enumerate(attempts)
+        for sql, binds in _conflict_golden_statements(attempt, profile.dialect.name)
+    ]
+    final_affected_rows = attempts[-1]["affectedRows"]
     assert len(emissions) == len(golden_statements), (case.case_id, emissions)
     for emission, (pointer, golden_sql, golden_binds) in zip(
         emissions, golden_statements, strict=True

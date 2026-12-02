@@ -1,38 +1,68 @@
 # valueObject document WRITE under an OPTIMISTIC gate (m-value-object + m-concurrency):
 # a versioned UPDATE replaces the whole `address` document and advances the version
-# exactly once, gated on the observed version.
+# exactly once, gated on the version its own unit of work observed.
 model: models/subscriber.yaml
-tags: [m-value-object, m-concurrency, m-sql, conflict, json, slice-snapshot-1]
-shape: conflict
+tags: [m-value-object, m-concurrency, m-sql, json, scenario, slice-snapshot-1]
+shape: scenario
 compileEligibility:
   mode: run-only
-  reason: single-connection
-  note: "single-connection concurrency/locking intent (shape:conflict)"
+  reason: query-result-dependent
+  note: "the versioned write's version binds are the framework-owned advance of, and the gate on, the version the unit of work's own observing find returned — a query result (m-concurrency)"
+given:
+  fixtures: true
 when:
   uow:
     concurrency: optimistic
-  write:
-    id: 1
-    observedVersion: 1
-    address:
-      street: 9 Fjord Way
-      city: Oslo
-      geo:
-        country: "NO"
+  scenario:
+    - uow: amended-address
+      objectQuery:
+        target: parallax.compatibility.Subscriber
+        predicate:
+          eq:
+            path: parallax.compatibility.Subscriber.id
+            value: 1
+      databaseCalls: 1
+      note: observe subscriber 1 (version 1) inside the SAME unit of work as the write below
+      statements:
+        - sql:
+            postgres: select t0.id, t0.version, not t0.address is null, t0.address from px.subscriber t0 where t0.id = ?
+            mariadb: select t0.id, t0.version, not t0.address is null, t0.address from px.subscriber t0 where t0.id = ?
+          binds: [1]
+      expectRows:
+        - id: 1
+          version: 1
+          address:
+            street: 1 Elm St
+            city: Rome
+            geo:
+              country: IT
+    - uow: amended-address
+      write:
+        - mutation: amend
+          entity: parallax.compatibility.Subscriber
+          row:
+            id: 1
+            address:
+              street: 9 Fjord Way
+              city: Oslo
+              geo:
+                country: "NO"
+      databaseCalls: 1
+      note: replace the whole address document, advancing the OBSERVED version 1 -> 2 and gating on it; the group COMMITS after this, its last step, and its pre-commit flush presents the update
+      statements:
+        - sql:
+            postgres: update px.subscriber set address = ?, version = ? where id = ? and version = ?
+            mariadb: update px.subscriber set address = ?, version = ? where id = ? and version = ?
+          binds:
+            - street: 9 Fjord Way
+              city: Oslo
+              geo:
+                country: "NO"
+            - 2
+            - 1
+            - 1
 then:
-  statements:
-    - sql:
-        postgres: update px.subscriber set address = ?, version = ? where id = ? and version = ?
-        mariadb: update px.subscriber set address = ?, version = ? where id = ? and version = ?
-      binds:
-        - street: 9 Fjord Way
-          city: Oslo
-          geo:
-            country: "NO"
-        - 2
-        - 1
-        - 1
-  affectedRows: 1
+  databaseCalls: 2
   tableState:
     px:
       subscriber:
@@ -43,4 +73,3 @@ then:
             city: Oslo
             geo:
               country: "NO"
-  databaseCalls: 2

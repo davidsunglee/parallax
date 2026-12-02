@@ -327,8 +327,8 @@ def _run(
     (:func:`_read_observations`); a writeSequence run records the committed
     ``tableState`` read back from the model tables (the `m-conformance-adapter`
     write-sequence observation); a conflict run (m-concurrency) records the FINAL
-    ``affectedRows`` (single-attempt, or the last of a ``when.attempts`` retry
-    sequence) and, when the case authors it, the resulting ``tableState``; an
+    ``affectedRows`` (the last of its ``when.attempts`` retry sequence) and,
+    when the case authors it, the resulting ``tableState``; an
     error run records the raised failure's classification (``errorClass`` /
     ``nativeCode``). A scenario run reports the contract observations
     (``databaseCalls``, plus one ``errors`` entry per `expectError` step whose
