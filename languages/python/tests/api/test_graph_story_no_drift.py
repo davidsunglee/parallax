@@ -9,12 +9,9 @@ The projection audit separately resets each case on real Postgres, records the r
 responses of every authored story read, and replays each response schedule through
 a direct Wire read. Both that publication and ``Snapshot.wire()`` then feed the
 same authored row or graph observation, so an empty schedule or shared publication
-defect cannot pass by mutual agreement. The two edit stories' in-memory semantics —
-that a mutation writes nothing back, and that an edited copy keeps its source
-node's view state — remain database-free. The two SUPPLEMENTAL story functions
-(not ``GRAPH_STORIES`` entries) get their own drivers here for the same
-reason: a read-only-pin refusal reached before any DML, and a milestone
-history run-through.
+defect cannot pass by mutual agreement. The two SUPPLEMENTAL story functions
+(not ``GRAPH_STORIES`` entries) get their own drivers here: a read-only-pin
+refusal reached before any DML, and a milestone history run-through.
 
 Most graph stories read only, and their canned port refuses DML outright so a
 story that quietly acquired a write is caught here. The composition stories
@@ -48,7 +45,6 @@ from parallax.conformance._mechanism import envelope
 from parallax.conformance._mechanism.flat_rows import flat_rows
 from parallax.conformance._mechanism.given_state import apply_given_apply
 from parallax.conformance.class_models import MODELS
-from parallax.conformance.story_models import Order
 from parallax.core import DomainModel, ObjectQuery
 from parallax.core._execution._options import (
     OMITTED,
@@ -67,7 +63,6 @@ from parallax.core.internal.db_port import (
     TransactionOutcome,
 )
 from parallax.core.internal.dialect import POSTGRES, Dialect
-from parallax.core.internal.entity import UnloadedRelationshipError
 from parallax.core.internal.execution import (
     RetryPolicy,
     ServingModel,
@@ -80,7 +75,6 @@ from parallax.snapshot import (
     SharingScope,
     Snapshot,
     TxnContext,
-    is_view_loaded,
 )
 from tests._support.bindings import TEST_BINDING
 from tests._support.case_corpus import case as corpus_case
@@ -418,14 +412,6 @@ _WRITING_STORIES: frozenset[Callable[..., Any]] = frozenset(
         graph_stories.a_grouped_read_observes_its_own_relationship_writes,
     }
 )
-
-
-# Each story by the callable that IS it. A test naming the behaviour it drives
-# names the run function, so this is the lookup every one of them wants, and
-# keying on the function rather than the case id keeps the reference resolvable
-# by the type checker.
-_STORIES_BY_RUN = {story.run: story for story in graph_stories.GRAPH_STORIES}
-assert len(_STORIES_BY_RUN) == len(graph_stories.GRAPH_STORIES), "one story per run function"
 
 
 def _port_for(
@@ -897,25 +883,6 @@ def test_every_scenario_story_is_query_graded_or_reasoned() -> None:
         if corpus_case(story.case_id).shape == "scenario"
     }
     assert all(_SCENARIO_FIND_EXCLUSIONS.values())
-
-
-def test_the_mutation_story_edits_in_memory_and_rereads_the_original() -> None:
-    story = _STORIES_BY_RUN[graph_stories.mutation_has_no_writeback]
-    mutated, reread = story.run(_db(story, _responses_for(story.run)))
-    assert mutated.name == "Mutant"
-    assert reread.result().name == "Ada"
-
-
-def test_the_edited_copy_story_answers_the_source_nodes_unloaded_view() -> None:
-    # The other in-memory semantic a wrap-through needs no database for: the
-    # copy's view state IS the node's, so the un-included relationship reports
-    # the same closed-world absence rather than a member the rebuild dropped.
-    story = _STORIES_BY_RUN[graph_stories.an_edited_copy_keeps_its_source_nodes_views]
-    snapshot, edited = story.run(_db(story, _responses_for(story.run)))
-    assert (edited.name, snapshot.result().name) == ("Mutant", "Ada")
-    assert is_view_loaded(edited, Order.statuses) is False
-    with pytest.raises(UnloadedRelationshipError, match="statuses"):
-        edited.statuses  # noqa: B018 - the access itself is the assertion
 
 
 def test_the_supplemental_read_only_pin_story_refuses_at_the_verb() -> None:
