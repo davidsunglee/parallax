@@ -1392,10 +1392,10 @@ EXAMPLES: Final[list[Example]] = [
 
 # Primary module -> reason its active cases have no idiomatic API example.
 # The registry is intentionally independent of the active slice, so an active
-# case no skip family derives and neither registry names fails the coverage
-# partition. Per-story
-# clocks are factories, allowing temporal stories to use distinct
-# Transaction-Time instants without sharing exhausted clock state.
+# case that no example exercises, no skip family derives, and neither registry
+# names fails the coverage partition. Per-story clocks are factories, allowing
+# temporal stories to use distinct Transaction-Time instants without sharing
+# exhausted clock state.
 SKIP_REASONS: Final[dict[str, str]] = {
     "m-core": (
         "m-core neutral-type behaviour has no standalone developer surface; it is "
@@ -2020,16 +2020,18 @@ _STREAMED_DELIVERY_REASON: Final[str] = (
     "page that came back short of what it asked for and so ended the delivery, or no "
     "statement at all where the case states none — and, where the case states one, the "
     "execution lifecycle that delivery reports. An idiomatic story over `db.stream` would "
-    "publish the graph an eager read publishes, and what makes the case a streamed one is "
-    "graded for real elsewhere: the run sweep "
+    "claim the roots it is handed — and, where a later root fails, the prefix delivered "
+    "before the refusal, which an eager read of the same result never publishes — and both "
+    "that and what makes the case a streamed one are graded for real elsewhere: the run sweep "
     "(`tests/compatibility/test_run_sweep.py`) drives `db.wire.stream` itself against "
     "real Postgres, compares every statement the delivery executed to the authored "
     "pages, and materializes the case's own result — `then.graph`, or the per-milestone "
     "`then.graphs` a milestone-set delivery publishes one milestone-pinned root at a "
     "time — and any `then.executionLifecycle` it states; the delivery contract the surface "
     "adds on "
-    "top — single pass, one view, scope binding, continuation past invalid stored data, "
-    "and page-size invariance over storage the model describes, in BOTH namespaces — is "
+    "top — single pass, one view, scope binding, the published prefix a later root's "
+    "failure keeps, continuation past invalid stored data, and page-size invariance over "
+    "storage the model describes, in BOTH namespaces — is "
     "graded against the shipped surface by `tests/unit/snapshot/test_snapshot_stream.py`, "
     "and a stream's activity tree by "
     "`tests/unit/core/execution_lifecycle/test_execution_lifecycle_stream.py`"
