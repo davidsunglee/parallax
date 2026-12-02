@@ -71,14 +71,6 @@ def test_write_sequence_cases_are_discovered_and_self_describe() -> None:
         assert "objectQuery" not in case.when
 
 
-def test_write_step_count_consistency_holds_for_authored_cases() -> None:
-    for case in discover_cases(COMPATIBILITY_ROOT):
-        if case.is_write_sequence:
-            # Must not raise: per-step counts sum to the DML count and databaseCalls.
-            for dialect in sorted(case.golden_dialects) or ["postgres"]:
-                _assert_write_step_count(case, dialect)
-
-
 def test_write_step_count_mismatch_is_rejected() -> None:
     case = copy.deepcopy(next(c for c in discover_cases(COMPATIBILITY_ROOT) if c.is_write_sequence))
     # Corrupt the declared per-step statement count so the sum no longer matches

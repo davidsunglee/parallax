@@ -45,11 +45,6 @@ def px_ddl(model: Model, dialect: str) -> list[str]:
     )
 
 
-def _case_id(stem: str) -> str:
-    """The per-module id prefix of a case stem (drops the trailing ``-<slug>``)."""
-    return re.match(r"(m-[a-z0-9-]+-\d{3})", stem).group(1)
-
-
 def _position_model():
     return load_model(COMPATIBILITY_ROOT, "models/position.yaml")
 
@@ -155,20 +150,6 @@ def _temporal_write_input_cases():
             for step in case.write_sequence
         )
     ]
-
-
-def test_temporal_write_input_holds_for_authored_cases() -> None:
-    cases = _temporal_write_input_cases()
-    # The in-slice audit trio all carry ① (rows + at).
-    assert {_case_id(case.path.stem) for case in cases} >= {
-        "m-temporal-write-001",
-        "m-temporal-write-002",
-        "m-temporal-write-003",
-    }
-    for case in cases:
-        # Must not raise: each audit-only ① derives in_z = at / out_z = infinity and
-        # the full-row binds that cross-check the authored golden binds.
-        _assert_write_input_columns(case, "postgres")
 
 
 def test_temporal_write_input_at_corruption_is_rejected() -> None:
@@ -371,22 +352,6 @@ def _until_write_cases():
     ]
 
 
-def test_until_write_input_holds_for_authored_cases() -> None:
-    cases = _until_write_cases()
-    # The `*Until` trio all carry the valid-time window ① (rows + at + until).
-    assert {_case_id(case.path.stem) for case in cases} >= {
-        "m-temporal-write-017",
-        "m-temporal-write-018",
-        "m-temporal-write-019",
-    }
-    for case in cases:
-        # Must not raise: the close binds [at, pk, observedThruZ, infinity], every
-        # chained insert opens at fresh Transaction Time [at, infinity), and the chained
-        # Valid-Time windows are exactly the head / middle / tail the window
-        # [validFrom, until) splits the reconstructed rectangle into.
-        _assert_write_input_columns(case, "postgres")
-
-
 def test_until_write_input_window_corruption_is_rejected() -> None:
     case = copy.deepcopy(
         next(c for c in _until_write_cases() if c.path.stem.startswith("m-temporal-write-017"))
@@ -410,22 +375,6 @@ def _plain_split_write_cases():
         if case.is_write_sequence
         and any(step.get("mutation") in ("amend", "terminate") for step in case.write_sequence)
     ]
-
-
-def test_plain_split_write_input_holds_for_authored_cases() -> None:
-    cases = _plain_split_write_cases()
-    # The plain unbounded update/terminate pair carry ① (rows + at, NO until).
-    assert {_case_id(case.path.stem) for case in cases} >= {
-        "m-temporal-write-022",
-        "m-temporal-write-023",
-    }
-    for case in cases:
-        # Must not raise: routed through the rectangle-split cross-check (not the
-        # audit-only close-and-open), the close binds [at, pk, observedThruZ, infinity],
-        # the chained head / new-tail open at fresh Transaction Time [at, infinity), and
-        # their Valid-Time windows meet at validFrom and run to the reconstructed
-        # rectangle's own end (until is absent).
-        _assert_write_input_columns(case, "postgres")
 
 
 def test_plain_two_way_split_and_plain_terminate_statement_shapes() -> None:

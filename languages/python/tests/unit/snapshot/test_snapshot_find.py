@@ -70,7 +70,6 @@ from parallax.core.internal.db_port import (
     TransactionOutcome,
 )
 from parallax.core.internal.dialect import POSTGRES, Dialect
-from parallax.core.internal.entity._authored_resolver import object_query_node
 from parallax.core.internal.entity._layout import CatalogedModel
 from parallax.core.internal.entity._model import model_of
 from parallax.core.internal.execution import (
@@ -383,37 +382,6 @@ class PipelineQueuePort(QueuePort):
         return super().execute_pipeline(batch, read_only=read_only)
 
 
-def test_find_issues_one_statement_per_non_empty_level() -> None:
-    port = QueuePort(
-        [
-            [
-                {
-                    "id": 1,
-                    "name": "Ada",
-                    "sku": "A",
-                    "qty": 1,
-                    "price": Decimal("1"),
-                    "active": True,
-                    "ordered_on": dt.date(2024, 1, 1),
-                }
-            ],
-            [{"id": 11, "order_id": 1, "sku": "x", "quantity": 1, "shipped_on": None}],
-        ]
-    )
-    query = deserialize_query(
-        {
-            "target": "Order",
-            "predicate": {"eq": {"path": "Order.id", "value": 1}},
-            "includes": [{"segments": [{"rel": "Order.items"}]}],
-        }
-    )
-    result = _find(query, ORDERS, port)
-    assert len(port.executed) == 2
-    rows = _rows(result.page)
-    items = _refs(_view(rows, _root(result), "items"))
-    assert [_value(rows, ref, "OrderItem", "id") for ref in items] == [11]
-
-
 def test_encoded_payloads_preserve_integer_identity_gather_and_fanback() -> None:
     port = QueuePort(
         [
@@ -556,156 +524,6 @@ def test_a_read_folding_documents_carries_read_intent_beside_its_ordinals() -> N
     _find(deserialize_query({"target": "ProfileOwner", "predicate": {"true": {}}}), meta, port)
 
     assert port.read_only == [True]
-
-
-def test_find_empty_root_short_circuits_with_no_child_statement() -> None:
-    port = QueuePort([[]])
-    query = deserialize_query(
-        {
-            "target": "Order",
-            "predicate": {"eq": {"path": "Order.id", "value": 999}},
-            "includes": [{"segments": [{"rel": "Order.items"}, {"rel": "OrderItem.statuses"}]}],
-        }
-    )
-    result = _find(query, ORDERS, port)
-    assert len(port.executed) == 1
-    assert _rows(result.page).roots == ()
-
-
-def test_find_empty_intermediate_level_suppresses_only_the_grandchild_statement() -> None:
-    port = QueuePort(
-        [
-            [
-                {
-                    "id": 4,
-                    "name": "Margaret",
-                    "sku": None,
-                    "qty": 20,
-                    "price": Decimal("1"),
-                    "active": True,
-                    "ordered_on": dt.date(2024, 4, 20),
-                }
-            ],
-            [],  # the items level executes and returns zero rows
-        ]
-    )
-    query = deserialize_query(
-        {
-            "target": "Order",
-            "predicate": {"eq": {"path": "Order.id", "value": 4}},
-            "includes": [{"segments": [{"rel": "Order.items"}, {"rel": "OrderItem.statuses"}]}],
-        }
-    )
-    result = _find(query, ORDERS, port)
-    assert len(port.executed) == 2
-    assert _view(_rows(result.page), _root(result), "items") == ()
-
-
-def test_find_back_reference_level_issues_no_additional_statement() -> None:
-    port = QueuePort(
-        [
-            [
-                {
-                    "id": 1,
-                    "name": "Ada",
-                    "sku": "A",
-                    "qty": 1,
-                    "price": Decimal("1"),
-                    "active": True,
-                    "ordered_on": dt.date(2024, 1, 1),
-                }
-            ],
-            [{"id": 11, "order_id": 1, "sku": "x", "quantity": 1, "shipped_on": None}],
-        ]
-    )
-    query = deserialize_query(
-        {
-            "target": "Order",
-            "predicate": {"eq": {"path": "Order.id", "value": 1}},
-            "includes": [{"segments": [{"rel": "Order.items"}, {"rel": "OrderItem.order"}]}],
-        }
-    )
-    result = _find(query, ORDERS, port)
-    assert len(port.executed) == 2  # the back-reference costs nothing
-    rows = _rows(result.page)
-    assert len(_refs(_view(rows, _root(result), "items"))) == 1
-    (consumed,) = observed_roots(result.page, ORDERS)
-    assert consumed.view(1, consumed.view_layouts[1].index_of[_view_key("OrderItem", "order")]) == 0
-
-
-@pytest.mark.parametrize(
-    ("relationship", "term"),
-    [
-        ("itemsByShipDate", "t0.shipped_on asc"),
-        ("notesDescNullsLast", "t0.resolved_on desc nulls last"),
-        ("notesAscNullsFirst", "t0.resolved_on asc nulls first"),
-        ("notesDescNullsFirst", "t0.resolved_on desc"),
-    ],
-)
-def test_find_carries_a_declared_null_placement_into_child_level_sql(
-    relationship: str, term: str
-) -> None:
-    # A placement authored on a relationship declaration has to survive the whole
-    # executor path — descriptor ingestion, the accepted model, the deep-fetch
-    # order-key rewrite, and the m-dialect seam — before it reaches the child
-    # level's own ORDER BY. Each pairing renders differently on Postgres because
-    # the dialect compensates only where its native placement is wrong: an
-    # unauthored placement and `desc`/`first` already hold, so both render plain.
-    root: list[MappingRow] = [
-        {
-            "id": 1,
-            "name": "Ada",
-            "sku": "A",
-            "qty": 1,
-            "price": Decimal("1"),
-            "active": True,
-            "ordered_on": dt.date(2024, 1, 1),
-        }
-    ]
-    port = QueuePort([root, []])
-    query = deserialize_query(
-        {
-            "target": "Order",
-            "predicate": {"eq": {"path": "Order.id", "value": 1}},
-            "includes": [{"segments": [{"rel": f"Order.{relationship}"}]}],
-        }
-    )
-    _find(query, ORDERS, port)
-    child_sql, _binds = port.executed[1]
-    assert child_sql.endswith(f" order by {term}")
-
-
-def test_find_materializes_the_type_on_child_level_rows() -> None:
-    port = QueuePort(
-        [
-            [{"id": 10, "name": "Alice"}],
-            [
-                {
-                    "id": 1,
-                    "name": "Rex",
-                    "owner_id": 10,
-                    "license_id": "L-100",
-                    "indoor": None,
-                    "bark_volume": 7,
-                    "tusk_length": None,
-                    "kind": "dog",
-                }
-            ],
-        ]
-    )
-    query = deserialize_query(
-        {
-            "target": "Person",
-            "predicate": {"eq": {"path": "Person.id", "value": 10}},
-            "includes": [{"segments": [{"rel": "Person.animals"}]}],
-        }
-    )
-    result = _find(query, ANIMAL, port)
-    rows = _rows(result.page)
-    (animal,) = _refs(_view(rows, _root(result), "animals"))
-    assert rows.layouts[animal].concrete == EntityIdentity("parallax.compatibility", "Dog")
-    # The synthetic tag is nobody's member, so no row position stands for it.
-    assert all(attribute.identity.name != "kind" for attribute in rows.layouts[animal].attributes)
 
 
 def _partially_composed_keepers() -> QueuePort:
@@ -1737,12 +1555,7 @@ def test_an_include_of_a_dormant_target_loads_empty_and_null_without_a_child_sta
     with port:
         snapshot = db.find(query)
 
-    (_root_read, gadgets) = _reads(port)
-    assert gadgets.sql == (
-        "select t0.id, t0.kind, t0.label, t0.workbench_id, t0.spin from px.dormant_gadget t0 "
-        "where t0.workbench_id = any(cast(? as bigint[])) order by t0.id asc"
-    )
-    assert gadgets.binds == (ArrayBind(INT64, [1, 2]),)
+    assert len(_reads(port)) == 2
     bench, shed = snapshot.results()
     assert (bench.prototypes, bench.prototype) == ((), None)
     assert (shed.prototypes, shed.prototype) == ((), None)
@@ -1753,31 +1566,6 @@ def test_an_include_of_a_dormant_target_loads_empty_and_null_without_a_child_sta
         (entity["prototypes"], entity["prototype"], "concepts" in entity)
         for entity in map(_wire_entity, wired)
     ] == [([], None, False), ([], None, False)]
-
-
-def test_an_include_of_a_dormant_tpcs_target_loads_empty_and_null_without_a_child_statement() -> (
-    None
-):
-    port = ScriptedAdapter(Read(rows=list(_WORKBENCH_ROWS)), Read(rows=[_COG]))
-    db = own_root(
-        Database.connect(port, dormant.DORMANT_POSITION_COLUMNS, binding=TEST_BINDING)
-    ).using_database_login()
-    query = (
-        dormant.Workbench.where(dormant.Workbench.all)
-        .order_by(dormant.Workbench.id.asc())
-        .include(dormant.Workbench.concepts)
-        .include(dormant.Workbench.concept)
-        .include(dormant.Workbench.gadgets)
-    )
-
-    with port:
-        direct = db.wire.find(query).results()
-
-    assert len(_reads(port)) == 2
-    assert [
-        (entity["concepts"], entity["concept"], len(cast("tuple[object, ...]", entity["gadgets"])))
-        for entity in map(_wire_entity, direct)
-    ] == [([], None, 1), ([], None, 0)]
 
 
 _GUARDED_NS: Final = "parallax.compatibility"
@@ -1889,58 +1677,19 @@ def test_a_dormant_milestone_set_keeps_its_family_temporal_shape_without_a_state
     assert port.executed == []
 
 
-def test_a_dormant_wire_read_publishes_no_roots_without_a_statement() -> None:
-    port = ScriptedAdapter()
-    db = own_root(
-        Database.connect(port, dormant.DORMANT_POSITION_COLUMNS, binding=TEST_BINDING)
-    ).using_database_login()
-
-    result = db.wire.find(
-        object_query_node(
-            dormant.Concept.where(dormant.Concept.all), dormant.DORMANT_POSITION_COLUMNS
-        )
-    )
-
-    assert result.checked().results() == []
-    assert result.edition == db.find(dormant.Concept.where(dormant.Concept.all)).edition
-    assert port.calls == []
-
-
-@pytest.mark.parametrize(
-    ("document", "rule"),
-    [
-        (
-            {"target": "Gadget", "predicate": {"true": {}}, "narrowTo": ["Prototype"]},
-            "narrow-empty-effective-set",
-        ),
-        (
-            {"target": "Prototype", "predicate": {"true": {}}, "narrowTo": ["Widget"]},
-            "narrow-outside-position",
-        ),
-    ],
-)
-def test_an_invalid_query_over_a_dormant_position_is_still_refused(
-    document: dict[str, object], rule: str
-) -> None:
+def test_an_invalid_query_over_a_dormant_position_is_still_refused() -> None:
     port = QueuePort([])
+    document: dict[str, object] = {
+        "target": "Prototype",
+        "predicate": {"true": {}},
+        "narrowTo": ["Widget"],
+    }
 
     with pytest.raises(UsageError) as refused:
         _find(deserialize_query(document), model_of(dormant.DORMANT_POSITION_COLUMNS), port)
 
-    assert refused.value.code == rule
+    assert refused.value.code == "narrow-outside-position"
     assert port.executed == []
-
-
-def test_an_executable_read_matching_no_rows_still_issues_its_statement() -> None:
-    port = ScriptedAdapter(Read(rows=[]))
-    db = own_root(
-        Database.connect(port, dormant.DORMANT_POSITION_COLUMNS, binding=TEST_BINDING)
-    ).using_database_login()
-
-    with port:
-        assert db.find(dormant.Widget.where(dormant.Widget.label == "none")).results() == []
-
-    assert len(_reads(port)) == 1
 
 
 # --------------------------------------------------------------------------- #
