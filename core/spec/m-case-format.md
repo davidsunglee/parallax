@@ -141,8 +141,8 @@ and routing (`model`, `tags`, `lane`) plus the explicit `shape` discriminator st
   **action** member per shape (`objectQuery` | `writeSequence` | `scenario` |
   `concurrency` | `boundary` | `edit` | `attempts`, plus the
   rejected case's `write`); the **context** members (`uow`, `stream`,
-  `page`, `mutation`, `equivalentEncodings`) describe the unit-of-work mode, the
-  streamed or paged delivery, the written verb, and alternate surface encodings.
+  `page`, `equivalentEncodings`) describe the unit-of-work mode, the
+  streamed or paged delivery, and alternate surface encodings.
 - **`then`** — everything the case asserts: the golden `statements`, the naive
   `referenceSql`, the observed data (`rows` / `graph` / the per-milestone `graphs` /
   `tableState`), a paged read's `page`, the counts and codes (`errorClass` / `nativeCode` /

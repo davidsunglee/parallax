@@ -2662,7 +2662,7 @@ def _assert_conflict_retry(case: Case, db: DatabaseProvider) -> None:
     This is the observable form of the m-concurrency RETRY contract. The model's
     fixtures are loaded (the versioned row exists), an OPTIONAL out-of-band
     ``given.apply`` simulates a concurrent writer that advanced the version, then
-    each attempt's golden keyed ``UPDATE`` or ``DELETE`` is applied in order. A
+    each attempt's golden keyed ``UPDATE`` is applied in order. A
     stale attempt gates on the version the caller read before writing, so it
     affects ZERO rows (the ``updatedRows != 1`` conflict signal); a retry re-reads
     the now-fresh version and re-applies, affecting exactly ONE row; a final
