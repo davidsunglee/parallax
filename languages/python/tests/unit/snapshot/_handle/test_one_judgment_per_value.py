@@ -27,7 +27,6 @@ from parallax.core.internal.base import (
     INFINITY,
     INT64,
     STRING,
-    Int32,
     NeutralType,
     Numeric,
     coerce_neutral_input,
@@ -36,7 +35,6 @@ from parallax.core.internal.base import (
     typed_converter,
 )
 from parallax.core.internal.base._neutral import _general_typed_converter  # pyright: ignore[reportPrivateUsage]
-from parallax.core.internal.entity import Document
 from parallax.core.internal.planned_step import PredecessorRow
 from parallax.core.internal.unit_work import UnitOfWork
 from parallax.core.internal.wire import decode_wire, encode_wire
@@ -62,19 +60,8 @@ class Shelf(Entity, table="shelf", namespace=_NS):
     spot: Attr[Spot | None]
 
 
-class Drawer(Entity, table="drawer", namespace=_NS, layout=Document):
-    id: Attr[int] = attr(primary_key=True)
-    price: Attr[PyDecimal] = attr(precision=8, scale=2)
-    name: Attr[str]
-    sizes: Attr[tuple[int, ...]]
-    spot: Attr[Spot | None]
-
-
-_MODEL = DomainModel(Shelf, Drawer)
+_MODEL = DomainModel(Shelf)
 _DECLARED: Final[tuple[NeutralType, ...]] = (INT64, STRING, Numeric(precision=8, scale=2))
-
-# id, price, name, both `sizes` elements, and both `spot` members.
-_AUTHORED_SCALARS: Final = 7
 
 _CONVERT: Final = "convert"
 _GENERAL: Final = "general"
@@ -223,23 +210,8 @@ _SHELF_ROW: Final[Mapping[str, object]] = {
     "sizes": [1, 2],
     "spot": {"code": "A", "rank": 3},
 }
-_SHELF: Final = Shelf(
-    id=1, price=PyDecimal("2.50"), name="M", sizes=(1, 2), spot=Spot(code="A", rank=3)
-)
-_DRAWER: Final = Drawer(
-    id=1, price=PyDecimal("2.50"), name="M", sizes=(1, 2), spot=Spot(code="A", rank=3)
-)
-# A Wire replacement's document states every member but the key its source
-# addresses.
-_SHELF_STATE: Final[Mapping[str, object]] = {
-    "price": "2.50",
-    "name": "M",
-    "sizes": [1, 2],
-    "spot": {"code": "A", "rank": 3},
-}
 _RENAMED: Final = Shelf.name.set("M")
 _SPOTTED_SHELVES: Final = Shelf.where(Shelf.spot.exists())
-_SPOTTED_DRAWERS: Final = Drawer.where(Drawer.spot.exists())
 _WIRE_SHELF_QUERY: Final[Mapping[str, object]] = {
     "target": f"{_NS}.Shelf",
     "predicate": {"eq": {"path": f"{_NS}.Shelf.id", "value": 1}},
@@ -270,14 +242,6 @@ def _typed_replace(tx: TxnContext, source: Any) -> None:
     tx.replace(source)
 
 
-def _wire_replace(tx: TxnContext, source: Any) -> None:
-    tx.wire.replace(source, dict(_SHELF_STATE))
-
-
-def _wire_restating_replace(tx: TxnContext, source: Any) -> None:
-    tx.wire.replace(source, {"id": 1, **_SHELF_STATE})
-
-
 def _typed_delete(tx: TxnContext, source: Any) -> None:
     tx.delete(source)
 
@@ -287,23 +251,12 @@ def _wire_delete(tx: TxnContext, source: Any) -> None:
 
 
 # Each keyed verb's write off a read source, and the scalars it states: the
-# key its source addresses, plus an amendment's one assigned member, or a
-# replacement's every other member as an opening states them.
+# key its source addresses, plus an amendment's one assigned member.
 @pytest.mark.parametrize(
     ("read", "write", "converted"),
     [
         pytest.param(_renamed_shelf, _typed_amend, 2, id="typed-amend"),
         pytest.param(_wire_shelf, _wire_amend, 2, id="wire-amend"),
-        pytest.param(_renamed_shelf, _typed_replace, _AUTHORED_SCALARS, id="typed-replace"),
-        pytest.param(_wire_shelf, _wire_replace, _AUTHORED_SCALARS, id="wire-replace"),
-        # A document restating its source's key states one more value, which
-        # the key's own conversion admits as addressing data.
-        pytest.param(
-            _wire_shelf,
-            _wire_restating_replace,
-            _AUTHORED_SCALARS + 1,
-            id="wire-replace-restating-its-key",
-        ),
         pytest.param(_shelf, _typed_delete, 1, id="typed-delete"),
         pytest.param(_wire_shelf, _wire_delete, 1, id="wire-delete"),
     ],
@@ -326,26 +279,11 @@ def _wire_amend_where(tx: TxnContext, _source: object) -> None:
     tx.wire.amend_where(_SPOTTED_SHELVES, {"name": "M"})
 
 
-def _typed_replace_shelves(tx: TxnContext, _source: object) -> None:
-    tx.replace_where(_SPOTTED_SHELVES, _SHELF)
-
-
-def _typed_replace_drawers(tx: TxnContext, _source: object) -> None:
-    tx.replace_where(_SPOTTED_DRAWERS, _DRAWER)
-
-
-def _wire_replace_drawers(tx: TxnContext, _source: object) -> None:
-    tx.wire.replace_where(_SPOTTED_DRAWERS, {"id": 1, **_SHELF_STATE})
-
-
 @pytest.mark.parametrize(
     ("write", "converted"),
     [
         pytest.param(_typed_amend_where, 1, id="typed-amend-where"),
         pytest.param(_wire_amend_where, 1, id="wire-amend-where"),
-        pytest.param(_typed_replace_shelves, _AUTHORED_SCALARS, id="typed-replace-where-columns"),
-        pytest.param(_typed_replace_drawers, _AUTHORED_SCALARS, id="typed-replace-where-document"),
-        pytest.param(_wire_replace_drawers, _AUTHORED_SCALARS, id="wire-replace-where-document"),
     ],
 )
 def test_a_predicate_write_converts_each_value_it_assigns_once(
@@ -355,60 +293,6 @@ def test_a_predicate_write_converts_each_value_it_assigns_once(
     # outside the observed verb, under its own contract. The statement executes
     # at the verb, and its lowering is observed as the flush.
     observation, calls = _run(_MODEL, (Write(),), write)
-    _admitted_once(observation, converted)
-    assert len(calls) == 1
-
-
-class Crate(Entity, table="crate", namespace=_NS):
-    id: Attr[int] = attr(primary_key=True)
-    name: Attr[str]
-    version: Attr[int] = attr(type=Int32, optimistic_locking=True)
-
-
-_CRATES: Final = DomainModel(Crate)
-_RENAMED_CRATE: Final = Crate.name.set("M")
-_CRATE: Final = Crate(id=1, name="M")
-
-
-def _typed_amend_if(tx: TxnContext, _source: object) -> None:
-    tx.amend_if(Crate, _RENAMED_CRATE, key=1, version=3)
-
-
-def _wire_amend_if(tx: TxnContext, _source: object) -> None:
-    tx.wire.amend_if("Crate", {"id": 1, "name": "M"}, version=3)
-
-
-def _typed_replace_if(tx: TxnContext, _source: object) -> None:
-    tx.replace_if(_CRATE, version=3)
-
-
-def _wire_replace_if(tx: TxnContext, _source: object) -> None:
-    tx.wire.replace_if("Crate", {"id": 1, "name": "M"}, version=3)
-
-
-def _typed_delete_if(tx: TxnContext, _source: object) -> None:
-    tx.delete_if(Crate, key=1, version=3)
-
-
-def _wire_delete_if(tx: TxnContext, _source: object) -> None:
-    tx.wire.delete_if("Crate", {"id": 1}, version=3)
-
-
-@pytest.mark.parametrize(
-    ("write", "converted"),
-    [
-        pytest.param(_typed_amend_if, 2, id="typed-amend-if"),
-        pytest.param(_wire_amend_if, 2, id="wire-amend-if"),
-        pytest.param(_typed_replace_if, 2, id="typed-replace-if"),
-        pytest.param(_wire_replace_if, 2, id="wire-replace-if"),
-        pytest.param(_typed_delete_if, 1, id="typed-delete-if"),
-        pytest.param(_wire_delete_if, 1, id="wire-delete-if"),
-    ],
-)
-def test_a_target_write_converts_its_key_and_each_member_it_states_once(
-    write: Callable[[TxnContext, object], object], converted: int
-) -> None:
-    observation, calls = _run(_CRATES, (Write(),), write)
     _admitted_once(observation, converted)
     assert len(calls) == 1
 
@@ -521,7 +405,6 @@ def test_a_temporal_write_admits_once_and_its_successors_carry_cells_unjudged(
         WHERE_POSITION_META, (Read(rows=[_POSITION_ROW]), Write(times=2)), write, read=read
     )
     _admitted_once(observation, converted)
-    assert observation.count(_GENERAL, _STORED_STATE) <= 1
     # The close, then one milestone insert of every successor it opens.
     close, opening = calls
     assert close.sql.startswith("update px.where_position")

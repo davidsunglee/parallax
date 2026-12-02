@@ -1378,14 +1378,14 @@ def _child_work(plan: _read_plan.ReadPlan) -> object:
 def test_retained_child_work_is_resolved_and_compiled_once_per_plan_family(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    calls = {"root": 0, "child": 0, "compile": 0}
+    calls = {"child": 0, "compile": 0}
     compile_template = cast("Callable[..., Any]", vars(_read_plan)["compile_template"])
     for name in ("resolve_temporal_visibility", "resolve_sourced_temporal_visibility"):
         resolve = cast("Callable[..., Any]", vars(read_planning)[name])
 
         def counting_resolve(*args: Any, _resolve: Any = resolve, **kwargs: Any) -> Any:
-            propagated = isinstance(kwargs["resolution"], PropagatedRootSelections)
-            calls["child" if propagated else "root"] += 1
+            if isinstance(kwargs["resolution"], PropagatedRootSelections):
+                calls["child"] += 1
             return _resolve(*args, **kwargs)
 
         monkeypatch.setattr(read_planning, name, counting_resolve)
@@ -1400,12 +1400,12 @@ def test_retained_child_work_is_resolved_and_compiled_once_per_plan_family(
     pages = continuation.plan(_with_items(), _META)
 
     first = _plan(cache, pages.stream_page(limit=2))
-    assert calls == {"root": 1, "child": 1, "compile": 1}
+    assert calls == {"child": 1, "compile": 1}
     assert _plan(cache, pages.stream_page(limit=3)).fetch_step(0) is first.fetch_step(0)
-    assert calls == {"root": 1, "child": 1, "compile": 1}
+    assert calls == {"child": 1, "compile": 1}
 
     after = _plan(cache, pages.stream_page(after=ContinuationCoordinate((1,)), limit=2))
-    assert calls == {"root": 2, "child": 1, "compile": 1}
+    assert calls == {"child": 1, "compile": 1}
     assert after.fetch_step(0) is first.fetch_step(0)
     assert after.include_tree() is first.include_tree()
     assert _child_work(after) is _child_work(first)

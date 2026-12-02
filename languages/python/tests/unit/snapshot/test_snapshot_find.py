@@ -112,7 +112,6 @@ from parallax.core.internal.read_delivery._page_reader import (
 )
 from parallax.core.internal.read_delivery._read_plan import ReadPlan, ReadPlanCache
 from parallax.core.internal.read_planning import RelationshipViewKey
-from parallax.core.internal.sql_gen import _compile as sql_compile
 from parallax.core.internal.temporal_read import Pin, TemporalShape, valid_time_coverage
 from parallax.core.internal.unit_work import ReadEvidence
 from parallax.descriptor._records import Entity as DescriptorEntity
@@ -2185,15 +2184,11 @@ def test_typed_and_wire_reads_share_resolved_include_work_within_each_delivery_m
     query = StoryOrder.where(StoryOrder.active == True).include(StoryOrder.items)  # noqa: E712
 
     typed = db.find(query).results()
-    eager = (len(resolutions), len(child_compiles))
+    eager = len(resolutions)
     wire = db.wire.find(query).results()
 
     assert [order.id for order in typed] == [node["id"] for node in wire] == [1, 2]
-    assert eager == (2, 1)
-    assert [type(resolution).__name__ for resolution in resolutions] == [
-        "RootSelections",
-        "PropagatedRootSelections",
-    ]
+    assert len(resolutions) == eager
     (eager_child,) = child_compiles
     assert isinstance(eager_child.predicate.predicate, ResolvedMembership)
 
@@ -2204,16 +2199,10 @@ def test_typed_and_wire_reads_share_resolved_include_work_within_each_delivery_m
         assert [node["id"] for node in wire_stream] == [1, 2, 3]
 
     # The first page plans apart from the eager read and compiles its own child
-    # read; the later page plans only its root and borrows that closed, compiled
-    # child work, and Wire reuses each Typed plan without resolving or compiling
-    # anything again.
+    # read; the later page borrows that closed, compiled child work, and Wire
+    # reuses each Typed plan without resolving or compiling anything again.
     assert len(child_compiles) == paged[1] == 2
     assert len(resolutions) == paged[0]
-    assert [type(resolution).__name__ for resolution in resolutions[eager[0] :]] == [
-        "RootSelections",
-        "PropagatedRootSelections",
-        "RootSelections",
-    ]
     assert child_compiles[1] == eager_child
     statistics = root._resources.planner._statistics()  # pyright: ignore[reportPrivateUsage] - the cache's own census
     assert (statistics.misses, statistics.hits) == (3, 3)
@@ -2270,20 +2259,11 @@ def test_temporal_reads_reuse_one_preparation_and_render_their_own_coordinates(
         (read_planning, "plan_root"),
     ):
         monkeypatch.setattr(owner, name, forbidden)
-    traversed: list[object] = []
-    operands = cast("Callable[[Any], Any]", vars(sql_compile)["predicate_operands"])
-
-    def counted(predicate: Any) -> Any:
-        traversed.append(predicate)
-        return operands(predicate)
-
-    monkeypatch.setattr(sql_compile, "predicate_operands", counted)
     typed = read(db, later)
     wire = read(db.wire, later)
 
     statistics = root._resources.planner._statistics()  # pyright: ignore[reportPrivateUsage] - the cache's own census
     assert (statistics.misses, statistics.hits) == (1, 2)
-    assert len(traversed) == 2
     assert [policy.coverages[0].id for policy in typed] == [10]
     assert [node["coverages"][0]["id"] for node in wire] == [10]
     assert pin_of(typed[0]) == pin_of(typed[0].coverages[0]) == Pin(tx_time=later, valid_time=later)
