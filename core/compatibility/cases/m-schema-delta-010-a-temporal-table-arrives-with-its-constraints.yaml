@@ -6,7 +6,7 @@ tags: [m-model-evolution, m-schema-delta, m-storage-layout, evolution, entity, t
 shape: evolution
 when:
   evolve:
-    earlier: models/evolution-temporal-v1.yaml
+    earlier: models/evolution-entity-v1.yaml
     later: models/evolution-temporal-v2.yaml
 then:
   evolution:

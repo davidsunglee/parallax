@@ -6,9 +6,9 @@ resolution against the class body before module globals. This module declares
 under ``from __future__ import annotations`` deliberately: the stringized path is
 the one where class-body resolution matters.
 
-The closing section drives the two ``frontend_probes`` modules together, because
-the live and stringized paths are separate code and one authored spelling has to
-compile to one declaration on both.
+The closing section drives ``frontend_probes`` and its stringized recompilation
+together, because the live and stringized paths are separate code and one
+authored spelling has to compile to one declaration on both.
 """
 
 from __future__ import annotations
@@ -70,8 +70,9 @@ from parallax.core.internal.metamodel import (
 )
 from parallax.core.internal.metamodel import AbstractSubtype as AcceptedAbstractSubtype
 from parallax.core.internal.metamodel import ConcreteSubtype as AcceptedConcreteSubtype
-from tests._support import frontend_probes, frontend_probes_stringized
+from tests._support import frontend_probes
 from tests._support.errors import raises_code
+from tests._support.stringized import stringized
 
 
 class Warehouse(
@@ -506,6 +507,16 @@ def test_member_correspondences_are_built_from_the_same_walk_as_the_declaration(
     assert names.column_to_py == {"id": "id", "wh_code": "code"}
     assert names.relationship_py == {"crates": "crates"}
     assert names.pk_py == frozenset({"id"})
+
+
+frontend_probes_stringized = stringized(frontend_probes)
+
+
+def test_only_the_stringized_probes_carry_annotation_text() -> None:
+    assert frontend_probes.define_header_unknown_option.__annotations__ == {"return": type}
+    assert frontend_probes_stringized.define_header_unknown_option.__annotations__ == {
+        "return": "type"
+    }
 
 
 def _target_of(declaration: UnresolvedRelationshipDeclaration) -> EntityReference:

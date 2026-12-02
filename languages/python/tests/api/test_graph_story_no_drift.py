@@ -1,15 +1,17 @@
 """Graph-story drivers and projection audits for the read-side stories.
 
 Every ``GRAPH_STORIES`` function has a shipped-pipeline run-through against a
-canned fake ``m-db-port``, so the story bodies contribute to the database-free
-coverage gate exactly as ``test_write_no_drift`` keeps ``stories.py`` in it. The
-projection audit separately resets each case on real Postgres, records the raw
+canned fake ``m-db-port``. What a story observes, including the view a
+composition story keeps across its committed write, is asserted on Postgres by
+``test_story_run.py``; the changed-line gate reads the database and
+database-free classes together, so those assertions need no in-memory twin.
+The projection audit separately resets each case on real Postgres, records the raw
 responses of every authored story read, and replays each response schedule through
 a direct Wire read. Both that publication and ``Snapshot.wire()`` then feed the
 same authored row or graph observation, so an empty schedule or shared publication
 defect cannot pass by mutual agreement. The two edit stories' in-memory semantics —
 that a mutation writes nothing back, and that an edited copy keeps its source
-node.s view state — remain database-free. The two SUPPLEMENTAL story functions
+node's view state — remain database-free. The two SUPPLEMENTAL story functions
 (not ``GRAPH_STORIES`` entries) get their own drivers here for the same
 reason: a read-only-pin refusal reached before any DML, and a milestone
 history run-through.
@@ -46,7 +48,7 @@ from parallax.conformance._mechanism import envelope
 from parallax.conformance._mechanism.flat_rows import flat_rows
 from parallax.conformance._mechanism.given_state import apply_given_apply
 from parallax.conformance.class_models import MODELS
-from parallax.conformance.story_models import Order, OrderStatus
+from parallax.conformance.story_models import Order
 from parallax.core import DomainModel, ObjectQuery
 from parallax.core._execution._options import (
     OMITTED,
@@ -86,7 +88,6 @@ from tests._support.corpus import (
     CollectionKinds,
     case_document,
     case_fixtures,
-    compare_binds,
     compare_graph,
     compare_rows,
 )
@@ -185,8 +186,6 @@ _ORDER_ITEM_61_ROW: MappingRow = {
     "quantity": 4,
     "shipped_on": None,
 }
-
-_ORDER_ITEM_INSERT = "insert into px.order_item(id, order_id, sku, quantity) values (?, ?, ?, ?)"
 
 # Policy 2 and its single coverage at the pin the rectangle-split story takes —
 # one rectangle open on both axes, which is what a bounded `updateUntil` splits
@@ -431,56 +430,22 @@ _STORIES_BY_RUN = {story.run: story for story in graph_stories.GRAPH_STORIES}
 assert len(_STORIES_BY_RUN) == len(graph_stories.GRAPH_STORIES), "one story per run function"
 
 
-def _golden_write_binds(case_id: str) -> list[list[object]]:
-    """The DML binds the case's own writes declare, statement for statement:
-    each write step's own statements and each find's ``flush``.
-
-    The corpus owns the SQL text and both wire executors grade it, so what a
-    story owes here is that the PUBLIC surface reached the wire with the same
-    values in the same order — a write that no-opped, addressed another row, or
-    chained a different rectangle fails, without this file restating a statement
-    the API suite is not the grader of (`m-api-conformance` "Golden SQL text is
-    out of scope").
-    """
-    steps = cast("list[dict[str, Any]]", case_document(corpus_case(case_id))["when"]["scenario"])
-    assert any("write" in step for step in steps), case_id
-    return [
-        cast("list[object]", statement.get("binds", []))
-        for step in steps
-        for statement in cast(
-            "list[dict[str, Any]]",
-            step.get("flush", []) + (step.get("statements", []) if "write" in step else []),
-        )
-    ]
-
-
-def _assert_wire_binds(case_id: str, port: _CannedPort) -> None:
-    observed = [binds for _sql, binds in port.writes]
-    expected = _golden_write_binds(case_id)
-    assert len(observed) == len(expected), (case_id, port.writes)
-    for emitted, golden in zip(observed, expected, strict=True):
-        compare_binds(emitted, golden)
-
-
 def _port_for(
     run: Callable[[ScopedDatabase], Any], responses: Sequence[list[MappingRow]]
 ) -> _CannedPort:
     return (_WritingCannedPort if run in _WRITING_STORIES else _CannedPort)(responses)
 
 
-def _connect(story: graph_stories.GraphStory, port: _CannedPort) -> ScopedDatabase:
-    # A story's clock is a FACTORY precisely so this consumer drives its own
-    # script rather than one `test_story_run.py` already advanced.
-    clock = story.clock() if story.clock is not None else None
-    return own_root(
-        Database.connect(port, MODELS[story.model], clock=clock, binding=TEST_BINDING)
-    ).using_database_login()
-
-
 def _db(
     story: graph_stories.GraphStory, responses: Sequence[list[MappingRow]] = ()
 ) -> ScopedDatabase:
-    return _connect(story, _port_for(story.run, responses))
+    # A story's clock is a FACTORY precisely so this consumer drives its own
+    # script rather than one `test_story_run.py` already advanced.
+    clock = story.clock() if story.clock is not None else None
+    port = _port_for(story.run, responses)
+    return own_root(
+        Database.connect(port, MODELS[story.model], clock=clock, binding=TEST_BINDING)
+    ).using_database_login()
 
 
 _CANNED_READS: Mapping[Callable[[ScopedDatabase], Any], tuple[Sequence[MappingRow], ...]] = {
@@ -588,173 +553,6 @@ def test_every_graph_story_runs_through_the_shipped_surface(
     story: graph_stories.GraphStory,
 ) -> None:
     story.run(_db(story, _responses_for(story.run)))
-
-
-def test_the_to_one_composition_story_keeps_the_view_across_the_committed_write() -> None:
-    # The in-memory half of `m-snapshot-read-017`, which needs no database: the
-    # write reaches the wire (recorded below) and the already-materialized
-    # `order` view still answers the SAME object holding the value the read
-    # produced, never the one the write buffered.
-    story = _STORIES_BY_RUN[graph_stories.a_write_keeps_a_loaded_to_one_view]
-    port = _WritingCannedPort(_responses_for(story.run))
-    snapshot, loaded_order, _reread = story.run(
-        own_root(
-            Database.connect(port, MODELS[story.model], binding=TEST_BINDING)
-        ).using_database_login()
-    )
-    assert [sql for sql, _binds in port.writes] == ["update px.orders set name = ? where id = ?"]
-    assert snapshot.result().order is loaded_order
-    assert loaded_order.name == "Ada"
-
-
-def test_the_loaded_empty_composition_story_keeps_an_empty_view_across_its_insert() -> None:
-    # The in-memory half of `m-snapshot-read-018`. The insert really reaches the
-    # wire — recorded below, and asserted because a story whose transaction did
-    # nothing would satisfy every claim about the view — and `items` still
-    # answers the empty tuple the include level fetched, LOADED rather than
-    # absent.
-    story = _STORIES_BY_RUN[graph_stories.a_write_keeps_a_loaded_empty_relationship_view]
-    port = _WritingCannedPort(_responses_for(story.run))
-    snapshot = story.run(
-        own_root(
-            Database.connect(port, MODELS[story.model], binding=TEST_BINDING)
-        ).using_database_login()
-    )
-    order = snapshot.result()
-    assert [(sql, binds) for sql, binds in port.writes] == [
-        (_ORDER_ITEM_INSERT, [31, 3, "C-300", 7])
-    ]
-    assert is_view_loaded(order, Order.items) is True
-    assert order.items == ()
-
-
-def test_the_unloaded_composition_story_keeps_an_absent_view_across_its_insert() -> None:
-    # The in-memory half of `m-snapshot-read-019`, whose api-conformance lane has
-    # no corpus executor at all: the SAME insert against the SAME order as its
-    # loaded-empty sibling, and `items` still absent rather than empty — the two
-    # halves of the distinction, differing only in the include the read declared.
-    story = _STORIES_BY_RUN[graph_stories.a_write_keeps_an_unloaded_relationship_absent]
-    port = _WritingCannedPort(_responses_for(story.run))
-    order = story.run(
-        own_root(
-            Database.connect(port, MODELS[story.model], binding=TEST_BINDING)
-        ).using_database_login()
-    ).result()
-    assert [(sql, binds) for sql, binds in port.writes] == [
-        (_ORDER_ITEM_INSERT, [31, 3, "C-300", 7])
-    ]
-    assert is_view_loaded(order, Order.items) is False
-    with pytest.raises(UnloadedRelationshipError, match="items"):
-        order.items  # noqa: B018 - the access itself is the assertion
-
-
-def test_the_destructive_composition_story_keeps_the_destroyed_row_in_its_view() -> None:
-    # The in-memory half of `m-snapshot-read-020`: the DELETE reaches the wire
-    # (recorded below), and the already-materialized `items` view still answers
-    # the destroyed row's own node — the SAME object, not an equal-valued
-    # rebuild, which is the half a contents comparison cannot see.
-    story = _STORIES_BY_RUN[graph_stories.a_delete_keeps_a_loaded_relationship_view]
-    port = _WritingCannedPort(_responses_for(story.run))
-    snapshot, loaded_items, _committed, _reread = story.run(_connect(story, port))
-    _assert_wire_binds(story.case_id, port)
-    assert [item.id for item in loaded_items] == [11]
-    assert snapshot.result().items[0] is loaded_items[0]
-
-
-def test_the_termination_story_keeps_the_closed_milestone_open_in_its_view() -> None:
-    # The in-memory half of `m-snapshot-read-021`: the close reaches the wire as
-    # the case's own golden binds, which the story's scripted clock makes reachable,
-    # and the `lines` view still answers the milestone its read selected, by identity.
-    story = _STORIES_BY_RUN[graph_stories.a_termination_keeps_a_loaded_relationship_view]
-    port = _WritingCannedPort(_responses_for(story.run))
-    snapshot, loaded_lines, _committed, _reread = story.run(_connect(story, port))
-    _assert_wire_binds(story.case_id, port)
-    assert [line.id for line in loaded_lines] == [1001]
-    assert snapshot.result().lines[0] is loaded_lines[0]
-
-
-def test_the_rectangle_split_story_keeps_the_pinned_rectangle_in_its_view() -> None:
-    # The in-memory half of `m-snapshot-read-025`: the split reaches the wire as
-    # the close plus the three chained rectangles the case's own goldens bind —
-    # the story's scripted clock is what makes those binds reachable at all —
-    # and the pinned `coverages` view still answers the rectangle its own read
-    # selected, by identity.
-    story = _STORIES_BY_RUN[graph_stories.a_rectangle_split_keeps_a_loaded_relationship_view]
-    port = _WritingCannedPort(_responses_for(story.run))
-    snapshot, loaded_coverages, _committed, _reread = story.run(_connect(story, port))
-    _assert_wire_binds(story.case_id, port)
-    assert [(c.id, c.amount) for c in loaded_coverages] == [(20, Decimal("300.00"))]
-    assert snapshot.result().coverages[0] is loaded_coverages[0]
-
-
-def test_the_edit_chain_story_keeps_the_same_children_at_every_hop() -> None:
-    # The in-memory half of `m-snapshot-read-022`, which needs no database: each
-    # hop of the chain derives a COPY carrying the source's own loaded children,
-    # so the change-free edit of an edited copy answers the same objects the read
-    # materialized — and the source keeps its own name while both copies carry
-    # the authored one.
-    story = _STORIES_BY_RUN[graph_stories.an_edit_chain_keeps_a_loaded_relationship_view]
-    snapshot, renamed, restated = story.run(_db(story, _responses_for(story.run)))
-    order = snapshot.result()
-    assert (order.name, renamed.name, restated.name) == ("Ada", "Mutant", "Mutant")
-    assert restated.items[0] is order.items[0]
-    assert renamed.items[0] is order.items[0]
-
-
-def test_the_value_object_composition_story_keeps_its_document_in_read_order() -> None:
-    # The in-memory half of `m-snapshot-read-023`: the rewritten document reaches
-    # the wire with the case's own binds (a changed city and the phones swapped),
-    # and the already-materialized `customer` view still answers the document the
-    # read decoded, ELEMENT ORDER included — the half a multiset comparison could
-    # not tell apart.
-    story = _STORIES_BY_RUN[graph_stories.a_write_keeps_a_loaded_value_object_document]
-    port = _WritingCannedPort(_responses_for(story.run))
-    snapshot, loaded_customer, _committed, _reread = story.run(_connect(story, port))
-    _assert_wire_binds(story.case_id, port)
-    assert loaded_customer.address.city == "Oslo"
-    assert [phone.type for phone in loaded_customer.address.phones] == ["home", "work"]
-    assert snapshot.result().customer is loaded_customer
-
-
-def test_the_fresh_row_composition_story_keeps_the_inserted_rows_view() -> None:
-    # The in-memory half of `m-snapshot-read-024`: both units of work reach the
-    # wire with the case's own binds — the inserts that made the rows and the
-    # update that rewrote one — and the view materialized in between still
-    # answers the sku the read produced, by identity.
-    story = _STORIES_BY_RUN[graph_stories.a_write_keeps_a_view_over_freshly_inserted_rows]
-    port = _WritingCannedPort(_responses_for(story.run))
-    _created, snapshot, loaded_items, _committed, _reread = story.run(_connect(story, port))
-    _assert_wire_binds(story.case_id, port)
-    assert [(item.id, item.sku) for item in loaded_items] == [(61, "C-610")]
-    assert snapshot.result().items[0] is loaded_items[0]
-
-
-def test_the_multi_hop_story_drops_its_null_branch_in_memory() -> None:
-    # The in-memory half of `m-snapshot-read-026`, which needs no write at all:
-    # every status carries a LOADED `order_item` view, the order-level one holds
-    # null and contributes no terminal, and the two statuses reaching item 11
-    # reach the SAME node rather than two equal ones.
-    story = _STORIES_BY_RUN[graph_stories.a_multi_hop_access_drops_its_null_branches]
-    order = story.run(_db(story, _responses_for(story.run))).result()
-    assert all(is_view_loaded(status, OrderStatus.order_item) for status in order.statuses)
-    reached = [status.order_item for status in order.statuses if status.order_item is not None]
-    assert [item.id for item in reached] == [11, 11, 12]
-    assert reached[0] is reached[1]
-
-
-def test_the_read_your_own_writes_story_addresses_the_relationships_own_row() -> None:
-    # The in-memory half of `m-unit-work-029`. What the dependent find observes of
-    # the group's own writes needs a real store, so that half is
-    # `test_story_run.py`'s; what needs no database is where the update's own
-    # address came from — the item the RELATIONSHIP level published, never a read
-    # of its own. Both writes reach the wire with the case's own binds, and the
-    # `11` in the update's is that provenance stated as a value.
-    story = _STORIES_BY_RUN[graph_stories.a_grouped_read_observes_its_own_relationship_writes]
-    port = _WritingCannedPort(_responses_for(story.run))
-    committed = story.run(_connect(story, port))
-    _assert_wire_binds(story.case_id, port)
-    before, _after = committed
-    assert [item.id for item in before.result().items] == [12, 11]
 
 
 @dataclass(frozen=True, slots=True)
