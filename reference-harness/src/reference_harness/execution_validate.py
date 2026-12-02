@@ -34,9 +34,9 @@ observation alike (`m-execution-lifecycle`):
   and once each, and each index is owned by a call of the kind its own statement
   is — a query by a read, DML by a write — or a resolving read taking a write's
   index would cover the space while the write that ran it appears nowhere; the
-  calls that name none are the two the space does not hold — every call where
-  nothing is authored at all, and the resolving read a write owes, which
-  is a read;
+  calls that name none are those the space does not hold — every call where
+  nothing is authored at all, and each read a case counts but authors no golden
+  for (``m-case-format`` "The execution lifecycle oracle");
 - **counts.** The record's sole count oracle — ``then.databaseCalls`` on a case,
   ``observations.databaseCalls`` on an envelope — counts the Database Call
   activities the stream opened, which the record restates rather than competes
@@ -1056,19 +1056,18 @@ def _check_statements(calls: list[_Call], space: _StatementSpace, problems: list
     """The index space against the calls that name it.
 
     A call names the statement it ran by index, and omits the index only where
-    the space holds none to name. There are two such places, and they are the
-    reason this is a claim about the WHOLE record rather than about one call: a
-    lane authoring no golden at all — `api-conformance` — where nothing is
-    indexed, and the resolving read a write owes, which reaches the
+    the space holds none to name, which is the reason this is a claim about the
+    WHOLE record rather than about one call: a lane authoring no golden at all —
+    `api-conformance` — where nothing is indexed, and each read that reaches the
     database and is counted but which the case authors no statement for
-    (`m-case-format` "Resolving reads a write owes").
+    (`m-case-format` "The execution lifecycle oracle").
 
-    What keeps that second omission honest is coverage: the indices the calls do
+    What keeps the omitted reads honest is coverage: the indices the calls do
     name are the whole space, in delivery order, once each. A call omitting an
     index it should have named leaves an authored statement unnamed, and a call
     taking an index that belongs to a later one shifts every index after it, so
     both land here even though each index in isolation is in range. A WRITE call
-    is additionally never one of the two omissions — a statement a case authors
+    is additionally never one of those omissions — a statement a case authors
     as golden DML is one some write call ran — so it must name one wherever the
     space is non-empty.
 

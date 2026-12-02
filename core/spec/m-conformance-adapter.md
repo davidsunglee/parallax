@@ -592,8 +592,8 @@ publication landing mid-run is a language-level scenario the API Conformance
 Suite owns. A Database Call names its
 statement by index into this envelope's own `emissions` array, just as the oracle
 uses the case's flattened authored statements. A call the envelope emits no
-statement for — a resolving read a write owes or a coverage read a flush makes
-(`m-case-format` *The execution lifecycle oracle*) — names no index, and the
+statement for — each read a case counts but authors no golden for, which
+`m-case-format` *The execution lifecycle oracle* names — names no index, and the
 indices the rest name are the emission order exactly, in delivery order and once
 each. Every present index must be in range and be named
 by a call of the kind its own emission is — a query by a read, DML by a write;

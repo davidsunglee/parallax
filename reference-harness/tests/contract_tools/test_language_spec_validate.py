@@ -97,7 +97,10 @@ def test_a_focused_spec_validates_against_the_schemas_beside_its_core_spec_dir(
 ) -> None:
     contracts = tmp_path / "contracts"
     shutil.copytree(_SPEC_DIR, contracts / "spec")
-    shutil.copytree(_SPEC_DIR.parent / "schemas", contracts / "schemas")
+    (contracts / "schemas").mkdir()
+    shutil.copy(
+        _SPEC_DIR.parent / "schemas" / "conformance-adapter.schema.json", contracts / "schemas"
+    )
 
     assert main([str(_FIXTURES / "valid-snapshot.md"), str(contracts / "spec")]) == 0
 
@@ -169,11 +172,15 @@ def test_discovery_ignores_supporting_pages(
     spec_dir.mkdir(parents=True)
     (spec_dir / "example.md").write_text((_FIXTURES / "valid-snapshot.md").read_text())
     (spec_dir / "notes.md").write_text("Supporting prose needs no manifest or repeated topology.")
-    for relative in ("spec/slices.md", "spec/modules.md", "spec/language-spec-template.md"):
+    for relative in (
+        "spec/slices.md",
+        "spec/modules.md",
+        "spec/language-spec-template.md",
+        "schemas/conformance-adapter.schema.json",
+    ):
         destination = tmp_path / "core" / relative
         destination.parent.mkdir(parents=True, exist_ok=True)
         destination.write_text((_SPEC_DIR.parent / relative).read_text())
-    shutil.copytree(_SPEC_DIR.parent / "schemas", tmp_path / "core" / "schemas")
     assert main([str(tmp_path)]) == 0
     output = capsys.readouterr().out
     assert "1 completed spec(s)" in output

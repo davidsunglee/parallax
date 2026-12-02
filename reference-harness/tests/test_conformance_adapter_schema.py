@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 from jsonschema import Draft202012Validator
 
-from reference_harness.schemas import registry_for, validator_for
+from reference_harness.schemas import load_json, registry_for, retrieving_registry, validator_for
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 _COMPATIBILITY_ROOT = _REPO_ROOT / "core" / "compatibility"
@@ -130,6 +130,19 @@ def test_run_rejects_a_malformed_page_observation(page: dict) -> None:
     observations = {"databaseCalls": 1, "graph": {"Order": []}, "page": page}
 
     assert list(_validator().iter_errors(_valid_run(observations)))
+
+
+@pytest.mark.parametrize(("has_next", "valid"), [(True, True), ("true", False)])
+def test_a_retrieving_registry_resolves_the_case_schema_a_run_reaches(
+    has_next: object, valid: bool
+) -> None:
+    schemas = _REPO_ROOT / "core" / "schemas"
+    validator = validator_for(
+        load_json(schemas / "conformance-adapter.schema.json"), retrieving_registry(schemas)
+    )
+    observations = {"databaseCalls": 1, "graph": {"Order": []}, "page": {"hasNext": has_next}}
+
+    assert validator.is_valid(_valid_run(observations)) is valid
 
 
 # --- application lifecycle errors ---------------------------------------------
