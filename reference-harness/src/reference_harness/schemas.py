@@ -52,8 +52,11 @@ def load_schemas(start: Path) -> dict[str, dict[str, Any]]:
     directory is resolved relative to it, exactly as the command-line entrypoints
     already locate it.
     """
-    schemas = schemas_dir(start)
-    return {name: load_json(schemas / name) for name in SCHEMA_FILES}
+    return _load_from(schemas_dir(start))
+
+
+def _load_from(directory: Path) -> dict[str, dict[str, Any]]:
+    return {name: load_json(directory / name) for name in SCHEMA_FILES}
 
 
 def build_registry(schemas_by_name: dict[str, dict[str, Any]]) -> Registry:
@@ -74,6 +77,12 @@ def build_registry(schemas_by_name: dict[str, dict[str, Any]]) -> Registry:
 def registry_for(start: Path) -> tuple[dict[str, dict[str, Any]], Registry]:
     """Return ``(schemas_by_name, registry)`` for the core schemas under *start*."""
     schemas = load_schemas(start)
+    return schemas, build_registry(schemas)
+
+
+def registry_in(directory: Path) -> tuple[dict[str, dict[str, Any]], Registry]:
+    """Return ``(schemas_by_name, registry)`` for the core schemas in *directory*."""
+    schemas = _load_from(directory)
     return schemas, build_registry(schemas)
 
 

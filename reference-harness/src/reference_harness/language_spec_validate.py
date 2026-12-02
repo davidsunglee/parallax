@@ -20,7 +20,7 @@ from reference_harness.dep_graph_check import (
 )
 from reference_harness.diagnostics import Diagnostic, report_failures
 from reference_harness.schema_validate import validation_error
-from reference_harness.schemas import registry_for
+from reference_harness.schemas import registry_in
 
 _HEADING_RE = re.compile(r"^(#{1,6})\s+(.+?)\s*$", re.MULTILINE)
 
@@ -357,11 +357,12 @@ def _validate_one(language_spec: Path, spec_dir: Path) -> int:
     if not spec_dir.is_dir():
         print(f"not a directory: {spec_dir}", file=sys.stderr)
         return 2
+    schema_dir = spec_dir.parent / "schemas"
     sources = {
         "slices": spec_dir / "slices.md",
         "modules": spec_dir / "modules.md",
         "template": spec_dir / "language-spec-template.md",
-        "adapter_schema": spec_dir.parent / "schemas" / "conformance-adapter.schema.json",
+        "adapter_schema": schema_dir / "conformance-adapter.schema.json",
     }
     for required in sources.values():
         if not required.is_file():
@@ -369,7 +370,7 @@ def _validate_one(language_spec: Path, spec_dir: Path) -> int:
             return 2
 
     try:
-        schemas, registry = registry_for(spec_dir)
+        schemas, registry = registry_in(schema_dir)
         issues, selected, lifecycle = validate_language_spec(
             language_spec.read_text(encoding="utf-8"),
             sources["slices"].read_text(encoding="utf-8"),
