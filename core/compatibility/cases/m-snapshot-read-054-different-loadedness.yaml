@@ -30,7 +30,6 @@ when:
           - rel: parallax.compatibility.OrderItem.order
           - rel: parallax.compatibility.Order.itemsByShipDate
           - rel: parallax.compatibility.OrderItem.statuses
-  sharingScope: page
 then:
   statements:
     - sql:

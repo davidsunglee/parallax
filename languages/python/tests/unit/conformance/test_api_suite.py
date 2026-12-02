@@ -264,9 +264,6 @@ _GRADED_BY: dict[str, Callable[[list[case_format.Case]], set[str]]] = {
         for case in corpus
         if case.shape in ("error", "concurrencySuccess") and "concurrency" in _when(case)
     },
-    "when.sharingScope": lambda corpus: {
-        case.case_id for case in corpus if case.shape == "read" and "sharingScope" in _when(case)
-    },
     "when.stream": lambda corpus: {
         case.case_id for case in corpus if case.shape == "read" and "stream" in _when(case)
     },

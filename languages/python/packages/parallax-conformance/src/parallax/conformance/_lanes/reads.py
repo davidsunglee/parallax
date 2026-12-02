@@ -46,6 +46,7 @@ from parallax.snapshot import (
     Database,
     ReadOnlyTxnContext,
     ScopedDatabase,
+    SharingScope,
     TxnContext,
     pin_of,
 )
@@ -170,7 +171,7 @@ def run_read_case(
     """
     model = load_case_metamodel(case)
     query = _read_query(case, model)
-    delivered = _deliver(case, query, ByFind(), port, lifecycle)
+    delivered = _deliver(case, query, ByFind(), port, lifecycle, "root")
     omitted = omitted_value_objects(model, query)
     roots = [_conforming_row(case, omitted, root) for root in delivered.roots]
     return (
@@ -261,10 +262,10 @@ def _deliver(
     delivery: CaseDelivery,
     port: CaseDatabase,
     lifecycle: LifecycleRun | None,
+    scope: SharingScope,
 ) -> ObservedDelivery:
     """One Wire delivery of the case's own Object Query on the surface
-    :func:`_case_read` selects, at the Sharing Scope the case declares, and what
-    it ran.
+    :func:`_case_read` selects, at ``scope``, and what it ran.
 
     The whole lane is production's ``wire.find``, ``wire.stream``, or
     ``wire.page``: target resolution, validation, planning, per-level
@@ -277,7 +278,6 @@ def _deliver(
     """
     observed = lifecycle_run(lifecycle).observation()
     apply_given_corrupt(case, load_case_setup_metamodel(case), port)
-    scope = case_document.sharing_scope(case)
 
     def delivered(reader: _Reader) -> tuple[list[object], bool | None]:
         roots: list[object] = []
@@ -307,6 +307,8 @@ def run_graph_case(
     case: case_format.Case,
     port: CaseDatabase,
     lifecycle: LifecycleRun | None = None,
+    *,
+    sharing_scope: SharingScope = "root",
 ) -> tuple[
     list[Emission],
     dict[str, list[MappingRow | None]],
@@ -333,7 +335,7 @@ def run_graph_case(
             f"{case.path.name}: a `then.graph` case read a milestone SET — "
             "a milestone-set read asserts `then.graphs`"
         )
-    delivered = _deliver(case, query, delivery, port, lifecycle)
+    delivered = _deliver(case, query, delivery, port, lifecycle, sharing_scope)
     roots = delivered.roots
     return (
         _read_emissions(delivered.observed),
@@ -352,6 +354,8 @@ def run_graphs_case(
     case: case_format.Case,
     port: CaseDatabase,
     lifecycle: LifecycleRun | None = None,
+    *,
+    sharing_scope: SharingScope = "root",
 ) -> tuple[list[Emission], list[dict[str, object]], int, bool | None]:
     """Run a milestone-set (`history` / `asOfRange`) read as the case delivers
     it, reporting production's per-milestone roots as the wire `then.graphs`
@@ -372,7 +376,7 @@ def run_graphs_case(
             f"{case.path.name}: a `then.graphs` case read a single instant — "
             "a single-instant read asserts `then.graph`"
         )
-    delivered = _deliver(case, query, delivery, port, lifecycle)
+    delivered = _deliver(case, query, delivery, port, lifecycle, sharing_scope)
     root_key = envelope.graph_root_key(query.target.canonical, model)
     groups = (
         _milestone_partition(delivered.roots)

@@ -15,7 +15,7 @@
         "when": {
           "required": ["objectQuery"],
           "propertyNames": {
-            "enum": ["objectQuery", "uow", "stream", "page", "sharingScope", "equivalentEncodings"]
+            "enum": ["objectQuery", "uow", "stream", "page", "equivalentEncodings"]
           },
           "not": { "required": ["stream", "page"] }
         },
@@ -888,10 +888,6 @@
         "page": {
           "description": "The paged delivery context of a read case (m-read-delivery *Paged delivery*): its presence makes the read deliver ONE atomic page — the `size` roots that follow `offset` roots of the Continuation Order, within any declared `limit` — rather than the whole result or a stream. Its `then.statements` is that page's own `1 + L` group, or empty where `offset` is at or past the declared `limit`, and its result is that page's roots in Continuation Order, beside the required `then.page` observation. Sibling of the action member, never a query clause: the Object Query carries no offset, and a position counted in the Continuation Order belongs to the delivery.",
           "$ref": "#/$defs/pageContext"
-        },
-        "sharingScope": {
-          "description": "The Sharing Scope a read case's read runs at (m-snapshot-read *Node sharing*): `root`, what a case omitting the member reads at, or `page`. Sibling of the action member, never a query clause, because a Sharing Scope is how the client asks for a result to be published and not part of the Object Query the corpus canonicalizes and round-trips. It changes no statement and no Wire document, so it is authored in twin pairs (m-case-format *Sharing scope twins*).",
-          "enum": ["root", "page"]
         },
         "objectQuery": {
           "description": "The canonical m-object-query document under test: one flat query naming its own queried `target` and carrying its `predicate`, `narrowTo`, `temporal`, `orderBy`, `limit`, and `includes` clauses as siblings. Present on read and rejected cases; absent on writeSequence cases. The `$ref` is the whole contract — no second hand-written pass validates it, and no envelope repeats the queried entity beside it.",

@@ -25,7 +25,6 @@ when:
           - rel: parallax.compatibility.Order.items
   stream:
     batchSize: 3
-  sharingScope: page
 then:
   statements:
     - sql:

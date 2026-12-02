@@ -2057,13 +2057,13 @@ _PAGED_STEP_REASON: Final[str] = (
     "`tests/api/test_offset_page.py`"
 )
 
-_SHARING_SCOPE_TWIN_REASON: Final[str] = (
-    "the corpus's sharing-scope twins, whose claim is that a Sharing Scope moves no "
-    "statement and no Wire document: the run sweep grades each arm at its own scope against "
-    "real Postgres, and the static twin gate holds the two arms to one read. An idiomatic "
-    "story over the same read would publish equal values and show nothing, because what a "
-    "Sharing Scope changes is reference identity, which `tests/api/test_page_sharing.py` "
-    "proves by counting unique published nodes"
+_NODE_SHARING_REASON: Final[str] = (
+    "a node-sharing read, whose claim is that a Sharing Scope moves no statement and no "
+    "Wire document (`m-case-format` *Sharing Scope invariance*): the run sweep grades it at "
+    "both scopes against real Postgres. An idiomatic story over the same read would publish "
+    "equal values and show nothing, because what a Sharing Scope changes is reference "
+    "identity, which `tests/api/test_page_sharing.py` proves by counting unique published "
+    "nodes"
 )
 
 _CORRUPT_STORED_STATE_REASON: Final[str] = (
@@ -2438,15 +2438,7 @@ SKIP_FAMILIES: Final[tuple[SkipFamily, ...]] = (
     SkipFamily(
         "when.concurrency", lambda case: "concurrency" in _when(case), _TWO_SESSION_ROUNDS_REASON
     ),
-    SkipFamily(
-        "when.sharingScope", lambda case: "sharingScope" in _when(case), _SHARING_SCOPE_TWIN_REASON
-    ),
-    # A streamed sharing-scope twin claims the scope's invariance, not its pages.
-    SkipFamily(
-        "when.stream",
-        lambda case: "stream" in _when(case) and "sharingScope" not in _when(case),
-        _STREAMED_DELIVERY_REASON,
-    ),
+    SkipFamily("when.stream", lambda case: "stream" in _when(case), _STREAMED_DELIVERY_REASON),
     SkipFamily(
         "keyed write action steps",
         lambda case: bool(write_value_runner.reachable_write_value_cases([case])),
@@ -2743,6 +2735,8 @@ CASE_SKIP_REASONS: Final[dict[str, str]] = {
     # -- m-snapshot-read: the corrupt-stored-state lane ---------------------- #
     "m-snapshot-read-049": _CORRUPT_STORED_STATE_REASON,
     "m-snapshot-read-050": _SHARED_STATE_ROOT_AUTHORITY_REASON,
+    # -- m-snapshot-read: node sharing --------------------------------------- #
+    **{f"m-snapshot-read-{n:03d}": _NODE_SHARING_REASON for n in (52, 54, 56, 58, 60)},
     # -- m-value-object: predicate-read representative siblings ------------- #
     "m-value-object-004": _VO_PREDICATE_SIBLING_REASON,
     "m-value-object-005": _VO_PREDICATE_SIBLING_REASON,

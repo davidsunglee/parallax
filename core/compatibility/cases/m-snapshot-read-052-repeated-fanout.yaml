@@ -26,7 +26,6 @@ when:
       - segments:
           - rel: parallax.compatibility.OrderItem.order
           - rel: parallax.compatibility.Order.items
-  sharingScope: root
 then:
   statements:
     - sql:
