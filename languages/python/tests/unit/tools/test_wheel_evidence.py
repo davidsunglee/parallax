@@ -209,31 +209,40 @@ def test_a_run_stamped_as_started_before_its_creation_has_unknown_queue_time() -
     assert timing["workflow_execution_observed_seconds"] == 181
 
 
-def test_skipped_job_has_no_runner_time_despite_synthetic_reversed_timestamps(
+@pytest.mark.parametrize("conclusion", ["skipped", "cancelled"])
+def test_job_without_a_runner_has_zero_runner_time_despite_synthetic_reversed_timestamps(
     matrix: tuple[Path, list[Document], Document],
+    conclusion: str,
 ) -> None:
     _, jobs, _ = matrix
-    skipped = {
+    unassigned = {
         **_job("bootstrap", "3.15"),
-        "conclusion": "skipped",
+        "conclusion": conclusion,
+        "runner_id": None,
         "started_at": "2026-11-04T12:00:10Z",
         "completed_at": "2026-11-04T12:00:09Z",
     }
-    jobs.append(skipped)
+    jobs.append(unassigned)
     summary = _summarize(matrix)
     assert summary["status"] == "passed"
     execution = summary["execution"]
     assert execution["aggregate_runner_seconds"] == 8 * 120
     timing = execution["jobs"][-1]
-    assert timing["started_at"] == skipped["started_at"]
-    assert timing["completed_at"] == skipped["completed_at"]
+    assert timing["started_at"] == unassigned["started_at"]
+    assert timing["completed_at"] == unassigned["completed_at"]
     assert timing["queue_seconds"] is None
     assert timing["runner_seconds"] == 0
     assert timing["runner_seconds_final"] is True
 
 
-def test_executed_job_with_reversed_timestamps_is_still_rejected() -> None:
-    job = {**_job("native", "3.14"), "completed_at": "2026-11-04T12:00:09Z"}
+@pytest.mark.parametrize("conclusion", ["success", "cancelled"])
+def test_executed_job_with_reversed_timestamps_is_still_rejected(conclusion: str) -> None:
+    job = {
+        **_job("native", "3.14"),
+        "conclusion": conclusion,
+        "runner_id": 123,
+        "completed_at": "2026-11-04T12:00:09Z",
+    }
     with pytest.raises(ValueError, match="timestamp interval must be finite and nonnegative"):
         evidence.job_timings(job, _OBSERVED)
 
@@ -346,7 +355,7 @@ def test_postgresql_versions_must_match_the_selected_version_and_each_other(
     assert "different PostgreSQL versions" in " ".join(_summarize(matrix)["findings"])
 
 
-@pytest.mark.parametrize("mutate", ["missing", "failed", "attempt"])
+@pytest.mark.parametrize("mutate", ["missing", "failure", "cancelled", "attempt"])
 def test_successful_validation_cannot_replace_missing_or_failed_ci_job_evidence(
     matrix: tuple[Path, list[Document], Document],
     mutate: str,
@@ -354,10 +363,10 @@ def test_successful_validation_cannot_replace_missing_or_failed_ci_job_evidence(
     _, jobs, _ = matrix
     if mutate == "missing":
         jobs.pop()
-    elif mutate == "failed":
-        jobs[0]["conclusion"] = "failure"
-    else:
+    elif mutate == "attempt":
         jobs[0]["run_attempt"] = 1
+    else:
+        jobs[0]["conclusion"] = mutate
     assert _summarize(matrix)["status"] == "failed"
 
 
