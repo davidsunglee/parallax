@@ -72,7 +72,7 @@ from parallax.core.internal.metamodel import AbstractSubtype as AcceptedAbstract
 from parallax.core.internal.metamodel import ConcreteSubtype as AcceptedConcreteSubtype
 from tests._support import frontend_probes
 from tests._support.errors import raises_code
-from tests._support.stringized import stringized
+from tests.unit.core.entity._stringized_support import stringized
 
 
 class Warehouse(

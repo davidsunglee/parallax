@@ -2,8 +2,8 @@
 
 This module deliberately omits ``from __future__ import annotations`` so the
 engine sees real ``Attr[T]`` / ``Rel[T]`` objects and type inference runs against
-the concrete inner type. ``tests._support.stringized`` recompiles this source to
-cover the same declarations on the stringized path, which is separate code; the
+the concrete inner type. The entity unit tests recompile this source to cover
+the same declarations on the stringized path, which is separate code; the
 quoted and ``Optional[...]`` spellings below are kept for that path, which must
 read them as text.
 

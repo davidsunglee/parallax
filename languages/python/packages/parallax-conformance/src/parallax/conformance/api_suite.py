@@ -1392,7 +1392,8 @@ EXAMPLES: Final[list[Example]] = [
 
 # Primary module -> reason its active cases have no idiomatic API example.
 # The registry is intentionally independent of the active slice, so an active
-# case absent from both registries fails the coverage partition. Per-story
+# case no skip family derives and neither registry names fails the coverage
+# partition. Per-story
 # clocks are factories, allowing temporal stories to use distinct
 # Transaction-Time instants without sharing exhausted clock state.
 SKIP_REASONS: Final[dict[str, str]] = {
@@ -1541,7 +1542,7 @@ SKIP_REASONS: Final[dict[str, str]] = {
 # Case-scoped skips take precedence over the module registry. This lets a module
 # be mostly exercised without a broad reason silently absorbing a case that
 # loses its example; without an `m-unit-work` module entry, such a case fails the
-# partition as "covered by neither."
+# partition as "covered by neither" unless a skip family derives it.
 _COALESCING_WITNESS_REASON: Final[str] = (
     "a same-transaction coalescing witness: it buffers an insert+update / insert+delete "
     "pair whose one-statement / zero-statement collapse is m-batch-write behavior — the "
@@ -2013,14 +2014,14 @@ _MILESTONE_SET_GRAPH_SIBLING_REASON: Final[str] = (
 )
 
 _STREAMED_DELIVERY_REASON: Final[str] = (
-    "a streamed read (`when.stream`), whose claim is the PAGE PARTITION rather than "
-    "the values published: the size each page asks for, lookahead root included, the "
-    "Continuation Order coordinates each later page seeks from, the page that came "
-    "back short of what it asked for and so ended the delivery, and, where the case "
-    "states one, the execution lifecycle that delivery reports. An idiomatic story "
-    "publishes roots and never statements or activities, so one over `db.stream` would "
-    "publish the graph an eager read publishes and nothing that makes the case a "
-    "streamed one. Both halves are graded for real elsewhere: the run sweep "
+    "a streamed read (`when.stream`), whose claim is the DELIVERY rather than the values "
+    "published: the statements its pages issue — the size each page asks for, lookahead "
+    "root included, the Continuation Order coordinates each later page seeks from, and the "
+    "page that came back short of what it asked for and so ended the delivery, or no "
+    "statement at all where the case states none — and, where the case states one, the "
+    "execution lifecycle that delivery reports. An idiomatic story over `db.stream` would "
+    "publish the graph an eager read publishes, and what makes the case a streamed one is "
+    "graded for real elsewhere: the run sweep "
     "(`tests/compatibility/test_run_sweep.py`) drives `db.wire.stream` itself against "
     "real Postgres, compares every statement the delivery executed to the authored "
     "pages, and materializes the case's own result — `then.graph`, or the per-milestone "
@@ -2140,8 +2141,10 @@ _VO_PORTABLE_LITERAL_UNREACHABLE_REASON: Final[str] = (
     "field, so a developer hands over a native `Decimal` the input policy never parses "
     "(`coerce_neutral_input` admits no string for a `Decimal`), and Pydantic refuses the "
     "string before construction. The portable literal grammar this case pins belongs to the "
-    "serde ingress (`decode_wire`), which `test_metamodel_values.py` exercises "
-    "directly; there is no idiomatic spelling that routes a wire literal through `tx.insert`"
+    "serde ingress (`decode_wire`), which `tests/unit/core/wire/test_wire.py` exercises "
+    "directly and through which the rejected sweep (`tests/compatibility/"
+    "test_rejected_sweep.py`) grades this case's refusal; there is no idiomatic spelling "
+    "that routes a wire literal through `tx.insert`"
 )
 
 _VO_WIRE_INTEGER_OUT_OF_SPACE_UNREACHABLE_REASON: Final[str] = (
@@ -2362,13 +2365,14 @@ _NULL_TARGET_KEY_REASON: Final[str] = (
 
 _BOUNDARY_RUNNER_REASON: Final[str] = (
     "a boundary case, whose claim is what a transaction boundary does around its "
-    "`when.boundary` actions — under an injected fault and the retries it earns, under a "
-    "Database Root's configured options or a connection's session default, at a join, or "
-    "under the authority a scope selects — graded end-to-end by the case-driven boundary "
-    "runner (`tests/api/test_boundary_run.py`), which drives the REAL `db.transact` and "
-    "`db.read_only` against the provisioned database, injecting the case's stated fault "
-    "through a port decorator, and compares the outcome and every other observation the "
-    "case states. The runner's generic action mapping is deliberately not an idiomatic "
+    "`when.boundary` actions under whatever the case arranges — such as an injected fault "
+    "and the retries it earns, options the call or its Database Root names, a connection's "
+    "session default, a joining call, or the authority a scope selects — graded "
+    "end-to-end by the case-driven boundary runner (`tests/api/test_boundary_run.py`), "
+    "which drives the REAL `db.transact` and `db.read_only` against the provisioned "
+    "database, injecting any fault the case states through a port decorator, and compares "
+    "the outcome and every other observation the case states. The runner's generic "
+    "action mapping is deliberately not an idiomatic "
     "developer surface, and the developer spelling — an ordinary transaction call and the "
     "options it names — is what the usage guide's exercised boundary stories already "
     "show, so a story per choreography would repeat them"
@@ -2392,8 +2396,9 @@ _WRITE_VALUE_RUNNER_REASON: Final[str] = (
     "obtained (read through the source under test or a second managed source, constructed "
     "by hand, read through an explicitly corrupted root, or read outside the writing "
     "attempt) and drives the REAL keyed verb over it. The runner's provenance-to-value "
-    "mapping is deliberately not a per-case hand function, and the developer spelling is "
-    "the ordinary find-then-write every managed story already shows"
+    "mapping is deliberately not a per-case hand function: what a case adds is whether the "
+    "keyed verb admits a value of its stated provenance or which refusal it raises, so a "
+    "story per provenance would repeat the runner's own call"
 )
 
 
