@@ -14,8 +14,9 @@ import pytest
 
 from parallax.core import UsageError
 from parallax.core.internal.entity._errors import EntityDefinitionCode
-from tests._support import frontend_probes, frontend_probes_stringized
+from tests._support import frontend_probes
 from tests._support.errors import raises_code
+from tests._support.stringized import stringized
 
 # Every class-creation and factory-call rejection, paired with the code it must
 # raise. `entity-relationship-annotation-mismatch` is absent because it is the
@@ -68,7 +69,7 @@ _PROBES: dict[str, str] = {
 
 _DECLARED = frozenset(get_args(EntityDefinitionCode.__value__))
 
-_MODULES = {"live": frontend_probes, "stringized": frontend_probes_stringized}
+_MODULES = {"live": frontend_probes, "stringized": stringized(frontend_probes)}
 
 
 @pytest.mark.parametrize("path", sorted(_MODULES))

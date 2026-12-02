@@ -2,8 +2,10 @@
 
 This module deliberately omits ``from __future__ import annotations`` so the
 engine sees real ``Attr[T]`` / ``Rel[T]`` objects and type inference runs against
-the concrete inner type. ``frontend_probes_stringized`` is the twin covering the
-same declarations on the stringized path, which is separate code.
+the concrete inner type. ``tests._support.stringized`` recompiles this source to
+cover the same declarations on the stringized path, which is separate code; the
+quoted and ``Optional[...]`` spellings below are kept for that path, which must
+read them as text.
 
 Each ``define_*`` helper builds a declaration expected to fail; the trailing
 ``return`` keeps the class referenced for the type checker even though the engine

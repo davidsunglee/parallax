@@ -425,20 +425,6 @@ READ_STORIES: Final[tuple[ReadStory, ...]] = (
         "    tx_time=LATEST, valid_time=LATEST\n"
         ")",
     ),
-    ReadStory(
-        "m-navigate-023",
-        "The same quantifier, selecting current Valid Time and defaulting Transaction Time",
-        "policy",
-        lambda: Policy.where(Policy.coverages.any(Coverage.amount >= Decimal("600.00"))).as_of(
-            valid_time=LATEST
-        ),
-        (
-            'query = Policy.where(Policy.coverages.any(Coverage.amount >= Decimal("600.00")))'
-            ".as_of(\n"
-            "    valid_time=LATEST\n"
-            ")"
-        ),
-    ),
     # -- m-inheritance (TPH/TPCS rows reads), payment/document/animal.yaml --- #
     ReadStory(
         "m-inheritance-001",
