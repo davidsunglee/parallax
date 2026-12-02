@@ -564,6 +564,38 @@ def test_profile_gate_fails_on_a_missing_postgres_golden(tmp_path: Path) -> None
     assert any("m-predicate-002.yaml" in e and "Postgres golden" in e for e in errors)
 
 
+@pytest.mark.parametrize(
+    ("shape", "sequence", "step"),
+    [
+        ("conflict", "attempts", {"write": {"id": 2, "balance": 250.00}, "affectedRows": 1}),
+        ("scenario", "scenario", {"write": "insert", "databaseCalls": 1}),
+    ],
+)
+def test_profile_gate_ignores_a_top_level_golden_on_a_per_step_shape(
+    tmp_path: Path, shape: str, sequence: str, step: dict
+) -> None:
+    cases = tmp_path / "cases"
+    _write_case(cases, "m-predicate-001.yaml", _clean_read_case(["m-core", "slice-example-1"]))
+    mariadb_only_step = {
+        **step,
+        "statements": [{"sql": {"mariadb": "update account set balance = ? where id = ?"}}],
+    }
+    _write_case(
+        cases,
+        "m-predicate-002.yaml",
+        {
+            "model": "models/account.yaml",
+            "tags": ["m-predicate", "slice-example-1"],
+            "shape": shape,
+            "when": {sequence: [mariadb_only_step]},
+            "then": {"statements": [{"sql": {"postgres": "update account set balance = ?"}}]},
+        },
+    )
+    slices = _synthetic_slices(shapes=f'["read","{shape}"]')
+    errors = profile_errors(slices, tmp_path)
+    assert any("m-predicate-002.yaml" in e and "Postgres golden" in e for e in errors)
+
+
 def test_profile_gate_accepts_a_read_stating_it_issues_no_statement(tmp_path: Path) -> None:
     cases = tmp_path / "cases"
     _write_case(cases, "m-predicate-001.yaml", _clean_read_case(["m-core", "slice-example-1"]))
