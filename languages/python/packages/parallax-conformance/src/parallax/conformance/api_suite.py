@@ -1,9 +1,9 @@
 from __future__ import annotations
 
 import inspect
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Final
+from typing import Final, cast
 
 from parallax.conformance import (
     case_format,
@@ -20,6 +20,7 @@ from parallax.conformance import (
     snapshot_recipes,
     source_admission_stories,
     target_write_stories,
+    write_value_runner,
 )
 from parallax.conformance.claim import SNAPSHOT_CLAIM, Claim
 from parallax.conformance.graph_stories import (
@@ -52,11 +53,13 @@ __all__ = [
     "CASE_SKIP_REASONS",
     "EXAMPLES",
     "RECIPES",
+    "SKIP_FAMILIES",
     "SKIP_REASONS",
     "Example",
     "Partition",
     "Recipe",
     "Skip",
+    "SkipFamily",
     "active_slice",
     "authored_slice",
     "build_skips",
@@ -927,6 +930,17 @@ class Skip:
 
 
 @dataclass(frozen=True, slots=True)
+class SkipFamily:
+    """A skip reason a corpus trait decides: every un-exercised case ``selects``
+    admits is skipped for ``reason``, ahead of both skip registries. ``trait``
+    names what ``selects`` reads and identifies the family."""
+
+    trait: str
+    selects: Callable[[case_format.Case], bool]
+    reason: str
+
+
+@dataclass(frozen=True, slots=True)
 class Partition:
     """The coverage-partition result over the active slice."""
 
@@ -975,9 +989,9 @@ EXAMPLES: Final[list[Example]] = [
     *(Example(story.case_id, story.title, story_snippet(story)) for story in WRITE_STORIES),
     # Rejected-case build-time proofs (m-predicate/m-navigate/m-value-object):
     # the idiomatic surface refuses the SAME invalid input the corpus's own
-    # rejected lane grades, through the SAME model-aware validator
-    # (`validate_predicate`), naming the SAME classified rule — proven by
-    # `test_idiomatic_statement_build_rejects_the_corpus_rule`.
+    # rejected lane grades, naming the SAME classified rule — proven by
+    # `tests/api/test_object_query_no_drift.py`, at native query authoring or at
+    # the read gate.
     Example(
         "m-value-object-038",
         "A nested comparison whose literal type mismatches the declared attribute",
@@ -1422,27 +1436,12 @@ SKIP_REASONS: Final[dict[str, str]] = {
         "spelling is the exercised `tx.terminate` close (`m-temporal-write-003`), and what it "
         "adds is the framework-emitted `and in_z = ?` gate no caller spells. The "
         "stale-`in_z` race (`-010`) and the replay of a conflicted "
-        "Transaction-Time-Only write (`-011`) have their own case-scoped entries below"
+        "Transaction-Time-Only write (`-011`) carry reasons of their own"
     ),
     "m-db-error": (
-        "the m-db-error corpus cases are graded end-to-end by the run lanes — the "
-        "single-connection triggers by the error run sweep, the two-connection "
-        "choreography by the case-driven concurrency rounds runner "
-        "(`parallax.conformance.concurrency_runner`); the neutral DatabaseError surface "
-        "the developer sees "
-        "is exercised through the transact abort/retry unit tests"
-    ),
-    "m-auto-retry": (
-        "the bounded retry loop is implemented (parallax.core.internal.auto_retry) and proven "
-        "by fake-port unit tests of db.transact (test_database_transact), including the "
-        "recoverable-conflict classification; the boundary-shape cases (transient retry, "
-        "a `maxRetries` of 0 disabling the loop, and bound exhaustion) are graded end-to-end "
-        "by the "
-        "case-driven boundary runner (`tests/api/test_boundary_run.py`, "
-        "driving the REAL db.transact against the provisioned database through a "
-        "fault-injecting port decorator): a retry/backoff choreography has no "
-        "single-callback idiomatic developer spelling distinct from what the boundary "
-        "runner already exercises directly"
+        "the single-connection m-db-error triggers are graded end-to-end by the error run "
+        "sweep; the neutral DatabaseError surface the developer sees is exercised through "
+        "the transact abort/retry unit tests"
     ),
     "m-concurrency": (
         "the versioned keyed LOCKING-mode advance has an "
@@ -1456,8 +1455,7 @@ SKIP_REASONS: Final[dict[str, str]] = {
         "mode renders, and the multi-column SET ordering ahead of ONE version advance). The "
         "conflict-lane replay (`-009`) has a usage-guide story, and the boundary "
         "runner's zero-bound and default-replay pair (`-010`/`-011`) and the interleaved "
-        "two-session race (`-012`, over the `peer` seam) each have their own case-scoped "
-        "entry below"
+        "two-session race (`-012`, over the `peer` seam) each carry a reason of their own"
     ),
     "m-temporal-write": (
         "the milestone-chaining write forms (insert / close-and-chain update / "
@@ -1516,11 +1514,7 @@ SKIP_REASONS: Final[dict[str, str]] = {
         "table-per-concrete-subtype, and value-object declarations in one descriptor "
         "so physical composition can be witnessed — it adds no declaration construct "
         "of its own, so it carries no class mirror to write an instance-native story "
-        "against (`tests/_support/mirrored_models.py`'s own UNMIRRORED reason). Its physical "
-        "Column and Table mapping rejects are model-declaration invariants the Rule "
-        "Set classifies at model construction (a `MetamodelValidationError` issue), not "
-        "a query or write the Usage Guide's statement- and verb-level examples "
-        "could spell"
+        "against (`tests/_support/mirrored_models.py`'s own UNMIRRORED reason)"
     ),
     "m-batch-write": (
         "the set-based collapse and readless forms (multi-row INSERT collapse, batched "
@@ -1562,7 +1556,8 @@ _OBSERVED_STATE_COALESCING_REASON: Final[str] = (
     "for them. The developer spelling is ordinary — two `tx.amend` calls, or an update "
     "then a delete — so an idiomatic story would narrate the verbs rather than the "
     "collapse, which is a planner property the compile/run conformance lanes already "
-    "grade end to end and `tests/unit/test_write_claims.py` pins per rule"
+    "grade end to end and `tests/unit/core/_execution/_unit_work/test_write_claims.py` "
+    "pins per rule"
 )
 
 _OBJECT_CLAIM_COALESCING_REASON: Final[str] = (
@@ -1571,7 +1566,7 @@ _OBJECT_CLAIM_COALESCING_REASON: Final[str] = (
     "is the single statement the flush emits for two of them. The developer spelling is "
     "the ordinary keyed verb an idiomatic story already shows, so what would be narrated "
     "is the collapse — a planner property the compile/run conformance lanes grade end to "
-    "end and `tests/unit/test_write_claims.py` pins per rule"
+    "end and `tests/unit/core/_execution/_unit_work/test_write_claims.py` pins per rule"
 )
 
 _WRITE_GROUP_WITNESS_REASON: Final[str] = (
@@ -1608,7 +1603,7 @@ _STREAMED_EVIDENCE_REASON: Final[str] = (
     "for real elsewhere: the run sweep drives the case's own deliveries against real "
     "Postgres and compares every page's statement and every gate's binds, and the "
     "evidence contract the surface adds on top is graded against the shipped surface by "
-    "`tests/unit/test_transaction_streams.py`"
+    "`tests/unit/snapshot/_handle/test_transaction_streams.py`"
 )
 
 # Remaining active cases under graph and inheritance modules use case-scoped
@@ -1724,8 +1719,10 @@ _INHERITANCE_AUDIT_TERMINATE_REASON: Final[str] = (
     "table-per-concrete-subtype family: graded end-to-end by the compile/run conformance "
     "lanes; no idiomatic story covers it because its developer spelling is the exercised "
     "`tx.terminate` close (`m-temporal-write-003`), typed at a concrete subtype, and what "
-    "the family composition adds is table routing plus the shared-table tag guard — an "
-    "emitted-SQL contract, not a spelling (the SAME posture the non-temporal "
+    "the family composition adds is the table the close routes to — the shared table "
+    "under its tag guard for table-per-hierarchy, the subtype's own unguarded table for "
+    "table-per-concrete-subtype — an emitted-SQL contract, not a spelling (the SAME "
+    "posture the non-temporal "
     "inheritance-family write forms carry, `_INHERITANCE_WRITE_CONFORMANCE_LANE_REASON`)"
 )
 _INHERITANCE_BITEMPORAL_TERMINATE_REASON: Final[str] = (
@@ -1736,7 +1733,9 @@ _INHERITANCE_BITEMPORAL_TERMINATE_REASON: Final[str] = (
     "halves (`m-temporal-write-017`/`-019`/`-022`/`-025`), and the plain-entity TERMINATE "
     "halves these compose (`m-temporal-write-023` plain, `-018` bounded) are themselves "
     "storyless for the `m-temporal-write` bucket's own reason above. What the family "
-    "composition adds over those is table routing plus the shared-table tag guard"
+    "composition adds over those is the table the inactivation routes to — the shared "
+    "table under its tag guard for table-per-hierarchy, the subtype's own unguarded table "
+    "for table-per-concrete-subtype"
 )
 # The composed TPH/audit/optimistic-lock case is an interleaved race, not a
 # writeSequence: its skip turns on the second session its stale gate needs, not on
@@ -1815,21 +1814,6 @@ _BATCH_WRITE_VERSIONED_MATERIALIZE_REASON: Final[str] = (
     "a versioned set delete into one key-membership statement, an emitted-SQL contract rather "
     "than a developer spelling"
 )
-# The optimistic-conflict boundary witnesses cover a conflict surfacing after
-# one attempt under a zero bound (`m-concurrency-010`) and replayed to success by
-# default (`m-concurrency-011`, and `m-temporal-read-011` over a
-# Transaction-Time-Only milestone) — graded by the SAME case-driven boundary
-# runner the `m-auto-retry` module bucket names.
-_OPT_LOCK_BOUNDARY_RUNNER_REASON: Final[str] = (
-    "an optimistic conflict's own boundary witness (the conflict surfacing after one "
-    "attempt under a zero bound, or replayed to success by default) is graded "
-    "end-to-end by the case-driven boundary runner "
-    "(`tests/api/test_boundary_run.py`) against the real, provisioned "
-    "database (the boundary runner's own generic action mapping is deliberately not "
-    "itself an idiomatic developer surface); a retry/backoff choreography has no "
-    "single-callback idiomatic developer spelling distinct from what the boundary "
-    "runner already exercises directly"
-)
 # The interleaved two-session optimistic-lock races (`m-concurrency-012` over a
 # versioned row, `m-temporal-read-010` over a Transaction-Time-Only milestone,
 # `m-temporal-write-021` over a bitemporal rectangle; `m-case-format` unit-of-work
@@ -1873,20 +1857,6 @@ _READ_LOCK_STREAM_CONTINUATION_REASON: Final[str] = (
     "root's pessimistic authority on an update, so another narrative example would "
     "duplicate that dedicated contract proof"
 )
-# The Locking strategy's two-session behavioral proofs
-# (`m-concurrency-050`/`-051`/`-055`/`-056`/`-057`/`-059`) cover a genuine
-# two-connection concurrency property (a shared lock blocking/admitting a writer or
-# a second reader) no single-session idiomatic example can demonstrate — graded by
-# the case-driven `when.concurrency` rounds runner instead.
-_READ_LOCK_TWO_SESSION_REASON: Final[str] = (
-    "the two-session behavioral proof (a Locking-strategy reader's shared lock "
-    "blocking/admitting a writer or a second reader) is graded end-to-end by the "
-    "case-driven `when.concurrency` "
-    "rounds runner (`parallax.conformance.concurrency_runner`, "
-    "`test_run_sweep.test_read_lock_concurrency_rounds`) — a genuine two-connection "
-    "concurrency property no single-session idiomatic example can demonstrate; the "
-    "reference harness remains its own independent cross-check"
-)
 # The isolation scenarios (`m-unit-work-031`/`-032`/`-034`) each hold TWO units of
 # work open at once and grade what the reading one observes across the writing
 # one's commit. There is no single-callback developer expression of two concurrent
@@ -1901,21 +1871,6 @@ _ISOLATION_SCENARIO_REASON: Final[str] = (
     "MariaDB half of the promise is observable at all; the run sweep's "
     "interleaved-group runner drives each against real Postgres through the shipped "
     "`db.transact`"
-)
-_ISOLATION_WITNESS_REASON: Final[str] = (
-    "a two-session isolation witness: two transactions held open at once over the "
-    "statements Parallax emits, which has no single-callback developer expression. The "
-    "case-driven `when.concurrency` rounds runner "
-    "(`parallax.conformance.concurrency_runner`) grades it against real Postgres, and "
-    "the reference harness grades it on both engines"
-)
-_PK_GEN_FORMATION_REJECT_REASON: Final[str] = (
-    "a `when.model` shared-allocator conflict Model Formation's m-pk-gen Rule Set "
-    "classifies at model construction (a `MetamodelValidationError` issue), not a query or "
-    "write the Usage Guide's statement- and verb-level examples could spell. Entity Classes "
-    "declaring one KeySequence name with different settings form into the SAME issue "
-    "(`tests/unit/core/pk_gen/test_pk_gen_rules.py` exercises that seam), but the observable "
-    "is a rejected model, which the rejected sweep grades"
 )
 _PK_GEN_UNIT_PER_ROOT_REASON: Final[str] = (
     "a write sequence whose every entry is a unit of work of its own, so each reserves a block "
@@ -1960,71 +1915,12 @@ _INHERITANCE_SET_BASED_UNSUPPORTED_UNREACHABLE_REASON: Final[str] = (
     "structural non-fit, not a deferred story"
 )
 
-# `when.model` descriptor-shape rejects (m-inheritance-020..032, plus the
-# root-ownership witnesses 098/099/129, plus the optimistic-
-# locking root-ownership witnesses 102/103): a DIFFERENT validation surface
-# than the Object Query rejected lane.
-# `parallax.descriptor.validate_inheritance_families` classifies these exact rules for a raw
-# descriptor, and the class grammar reaches most of them through a different
-# surface: hierarchy-derived `parent`/`role` makes most of these shapes
-# unspellable at all (Python's own class system additionally forbids a literal
-# inheritance cycle), while the ones that stay spellable — a table on an
-# abstract node, a descendant extending a temporal base of its own
-# (098/099, `inheritance-temporality-not-root-owned`), a descendant declaring
-# its own `optimisticLocking` attribute (102/103,
-# `inheritance-optimistic-locking-not-root-owned`, ADR 0027) — are rejected
-# either at class creation as an `entity-*` `UsageError` or at model construction
-# as the shared formation-time `inheritance-*` issue
-# (`test_inheritance_frontend.py`), never as a family refusal's code. No case in
-# this group can therefore reproduce `then.rejectedRule` through the public
-# class surface.
-_INHERITANCE_DESCRIPTOR_REJECT_UNREACHABLE_REASON: Final[str] = (
-    "a `when.model` raw-descriptor invariant `descriptor.validate_inheritance_families` "
-    "classifies (parent/root/cycle/strategy/tag/temporal-axis-ownership/optimistic-"
-    "locking-ownership/layout-ownership shape) — the class metaclass never calls this "
-    "validator ("
-    "`parent`/`role` are DERIVED from the live Python class hierarchy, never separately "
-    "authored, so most of these malformed shapes — an unknown parent, a cycle, multiple "
-    "roots, a missing root, a redeclared strategy, a duplicate/misplaced tag — have no "
-    "idiomatic spelling at all); the table-placement rules AND a descendant's own "
-    "temporal base / `optimisticLocking` ARE independently authorable, but the class "
-    "frontend's own existing checks raise a different, unclassified error in each case, "
-    "not the family refusal's code — so reaching the classified vocabulary idiomatically "
-    "would need a frontend path that does not exist, which is a structural non-fit "
-    "rather than a missing story"
-)
-
-# The rules only Model Formation classifies are the `when.model` rejects the class
-# grammar CAN spell: the role is authored per class, Python subclassing supplies the
-# parent, and `attr(column=...)` or `TablePerHierarchy(...)` names a Column, so a
-# concrete class with a concrete subclass, or a Column colliding with a materialized
-# field key, reaches `DomainModel` construction and is refused there as the shared
-# formation-time issue. The observable is a rejected model.
-_INHERITANCE_FORMATION_REJECT_REASON: Final[str] = (
-    "a `when.model` invariant Model Formation classifies at model construction "
-    "(a `MetamodelValidationError` issue), not a query or write the Usage Guide's "
-    "statement- and verb-level examples could spell. The class frontend reaches the "
-    "SAME issue — a concrete class with a concrete subclass forms into "
-    "`inheritance-concrete-subtype-with-children`, and a member or tag Column colliding "
-    "with a materialized field key forms into `inheritance-materialization-key-collision`, "
-    "each at `DomainModel` construction (`test_inheritance_frontend.py` and "
-    "`test_type_column_routes.py` exercise that seam) — but the observable is a rejected "
-    "model, not a developer verb an idiomatic story can narrate"
-)
-
 # Relationship-quantifier siblings of the exercised `.any(...)` / `.none(...)`
 # examples: the same correlated-EXISTS lowering over another relationship.
 _RELATIONSHIP_QUANTIFIER_SIBLING_REASON: Final[str] = (
     "a sibling of the exercised relationship quantifier examples "
     "(m-navigate-002/003/004/006/008/010): the IDENTICAL correlated-EXISTS lowering over "
     "another relationship — no distinct developer-facing shape to add"
-)
-
-_INHERITANCE_FAMILY_FORMATION_REJECT_REASON: Final[str] = (
-    "a `when.model` family invariant Model Formation's Inheritance Rule Set classifies "
-    "at model construction (a `MetamodelValidationError` issue), not a query or write "
-    "the Usage Guide's statement- and verb-level examples could spell; the observable is "
-    "a rejected model, which the rejected sweep grades"
 )
 
 # A result narrow naming a dormant position: the exercised narrow spelling over an
@@ -2117,20 +2013,25 @@ _MILESTONE_SET_GRAPH_SIBLING_REASON: Final[str] = (
 )
 
 _STREAMED_DELIVERY_REASON: Final[str] = (
-    "the corpus's streamed-delivery lane, whose claim is the PAGE PARTITION rather than "
+    "a streamed read (`when.stream`), whose claim is the PAGE PARTITION rather than "
     "the values published: the size each page asks for, lookahead root included, the "
-    "Continuation Order coordinates each later page seeks from, and the page that came "
-    "back short of what it asked for and so ended the delivery. An idiomatic story "
-    "publishes roots and never statements, so one over "
-    "`db.stream` would grade the graph its eager sibling already grades and nothing that "
-    "makes the case a streamed one. Both halves are graded for real elsewhere: the run "
-    "sweep drives `db.wire.stream` itself against real Postgres, compares every statement "
-    "the delivery executed to the authored pages, and materializes the case's own result — "
-    "`then.graph`, or the per-milestone `then.graphs` a milestone-set delivery publishes "
-    "one milestone-pinned root at a time; and the delivery contract the surface adds on top — "
-    "single pass, one view, scope binding, continuation past invalid stored data, and "
-    "page-size invariance over storage the model describes, in BOTH namespaces — is "
-    "graded against the shipped surface by `tests/unit/test_snapshot_stream.py`"
+    "Continuation Order coordinates each later page seeks from, the page that came "
+    "back short of what it asked for and so ended the delivery, and, where the case "
+    "states one, the execution lifecycle that delivery reports. An idiomatic story "
+    "publishes roots and never statements or activities, so one over `db.stream` would "
+    "publish the graph an eager read publishes and nothing that makes the case a "
+    "streamed one. Both halves are graded for real elsewhere: the run sweep "
+    "(`tests/compatibility/test_run_sweep.py`) drives `db.wire.stream` itself against "
+    "real Postgres, compares every statement the delivery executed to the authored "
+    "pages, and materializes the case's own result — `then.graph`, or the per-milestone "
+    "`then.graphs` a milestone-set delivery publishes one milestone-pinned root at a "
+    "time — and any `then.executionLifecycle` it states; the delivery contract the surface "
+    "adds on "
+    "top — single pass, one view, scope binding, continuation past invalid stored data, "
+    "and page-size invariance over storage the model describes, in BOTH namespaces — is "
+    "graded against the shipped surface by `tests/unit/snapshot/test_snapshot_stream.py`, "
+    "and a stream's activity tree by "
+    "`tests/unit/core/execution_lifecycle/test_execution_lifecycle_stream.py`"
 )
 
 _PAGED_DOCUMENT_LAYOUT_REASON: Final[str] = (
@@ -2171,7 +2072,8 @@ _CORRUPT_STORED_STATE_REASON: Final[str] = (
     "`then.storedDataIssues`. What the surface adds on top of that verdict — the evidence "
     "each published issue carries, its structural equality, and its absence from every "
     "automatic rendering — is graded against the shipped surface by "
-    "`tests/unit/test_snapshot_classification.py` and `tests/unit/test_snapshot_conversion.py`"
+    "`tests/unit/snapshot/test_snapshot_classification.py` and "
+    "`tests/unit/snapshot/test_snapshot_conversion.py`"
 )
 
 
@@ -2341,54 +2243,6 @@ _PER_VIEW_PIN_REASON: Final[str] = (
     "already shows, twice"
 )
 
-_METAMODEL_MODEL_REJECT_UNREACHABLE_REASON: Final[str] = (
-    "a `when.model` foundational Metamodel invariant the fixed resolver classifies at "
-    "model construction (a `MetamodelValidationError` issue), not a query or write "
-    "the Usage Guide's statement- and verb-level examples could spell. The class "
-    "frontend reaches the SAME issue — it derives the primary-key Index and hands it to "
-    "the same resolver, so an `indices=` entry claiming the derived name is refused "
-    "identically (`test_domain_model.py` exercises it at that seam) — but the "
-    "observable is a rejected model, not a developer verb an idiomatic story can narrate"
-)
-
-_METAMODEL_FORMATION_REJECT_REASON: Final[str] = (
-    "a `when.model` foundational Metamodel invariant the fixed resolver classifies at "
-    "model construction (a `MetamodelValidationError` issue), not a query or write the "
-    "Usage Guide's statement- and verb-level examples could spell; the observable is a "
-    "rejected model, which the rejected sweep grades"
-)
-
-_TEMPORAL_MEMBER_RESERVED_UNREACHABLE_REASON: Final[str] = (
-    "a `when.model` foundational Metamodel invariant the fixed resolver classifies at "
-    "model construction (a `MetamodelValidationError` issue), not a query or write the "
-    "Usage Guide's statement- and verb-level examples could spell. The class frontend "
-    "reaches the SAME issue for a member a non-temporal class names after a temporal "
-    "endpoint, and refuses one below a temporal base earlier, at class definition "
-    "(`test_domain_model.py` exercises both at that seam) — but the observable is a "
-    "rejected model, not a developer verb an idiomatic story can narrate"
-)
-
-_INVALID_ROOT_WRITE_VALUE_REASON: Final[str] = (
-    "the invalid-root write-authority witness: the case-driven write-value runners "
-    "(`tests/api/test_write_value_run.py` against real Postgres and "
-    "`tests/unit/conformance/test_write_value_runner.py` Docker-free) arrange its "
-    "`invalidRoot` through an explicitly corrupted Customer read, then drive the real "
-    "`tx.amend` verb and prove the diagnostic node is refused before DML. This case "
-    "needs that invalid-root arranger rather than the generic provenance-token mapping "
-    "used by m-unit-work-017 through -020"
-)
-
-_SOURCE_ADMISSION_REASON: Final[str] = (
-    "a current-attempt source-admission witness (m-unit-work *Current-attempt source "
-    "admission*, m-case-format *Keyed write action steps*): graded end-to-end by the "
-    "case-driven write-value runner (`tests/api/test_write_value_run.py` against real "
-    "Postgres and `tests/unit/conformance/test_write_value_runner.py` Docker-free), which "
-    "reads the value where its `sourceRead` says — standalone, in a read-only transaction, or "
-    "in an earlier transaction — before the writing one opens, and drives the real "
-    "`tx.amend` and `tx.wire.amend` over it. The migration a caller holding such a value "
-    "makes is the `amend_if` usage-guide example (`m-unit-work-056`)"
-)
-
 _SHARED_STATE_ROOT_AUTHORITY_REASON: Final[str] = (
     "the root-local authority sibling of the corrupt-storage lane: the run sweep "
     "grades this case's two-root graph and stored-data diagnosis against the real "
@@ -2397,23 +2251,6 @@ _SHARED_STATE_ROOT_AUTHORITY_REASON: Final[str] = (
     "one page-owned Entity State, but only the node reached through the valid root "
     "carries Read Evidence. m-unit-work-028 separately grades the invalid node's "
     "write-visible refusal"
-)
-
-_WRITE_VALUE_PROVENANCE_REASON: Final[str] = (
-    "a keyed write value-provenance witness (m-unit-work *Write value provenance*, "
-    "m-case-format *Keyed write action steps*): graded end-to-end by the case-driven "
-    "write-value runner (`tests/api/test_write_value_run.py`, driving the REAL "
-    "`tx.insert` / `tx.amend` against the provisioned database, and "
-    "`tests/unit/test_write_value_runner.py` Docker-free), which arranges each stated "
-    "provenance through the source that produces it: a read through the source under "
-    "test, a read through the second managed source the adapter supplies "
-    "(`foreign_lifecycle_source.ForeignLifecycleSource`), and a plain construction "
-    "for the one token no managed read produced. The runner's generic "
-    "provenance-to-value mapping is deliberately not a per-case hand function, and the "
-    "refusals themselves are unit-pinned at every keyed verb "
-    "(`UsageError` `write-value-*`, test_transaction_writes.py); the idiomatic spelling is "
-    "the ordinary find-then-write every managed story already shows, called with the "
-    "value the other verb accepts"
 )
 
 _EXECUTION_LIFECYCLE_SWEEP_GRADED_REASON: Final[str] = (
@@ -2425,68 +2262,6 @@ _EXECUTION_LIFECYCLE_SWEEP_GRADED_REASON: Final[str] = (
     "story above already shows — so an idiomatic example would narrate the same seam twice"
 )
 
-_EXECUTION_LIFECYCLE_BOUNDARY_RUNNER_REASON: Final[str] = (
-    "an m-execution-lifecycle spine case whose stream needs an injected fault and an "
-    "exhausted retry bound — observables a single-connection harness cannot provoke — "
-    "graded end-to-end by the case-driven boundary runner "
-    "(`tests/api/test_boundary_run.py`), which drives the REAL `db.transact` against the "
-    "provisioned database and compares the whole delivered stream to the case's own "
-    "`then.executionLifecycle`. A retry/exhaustion choreography has no single-callback "
-    "idiomatic spelling distinct from what that runner already exercises directly"
-)
-
-_EXECUTION_LIFECYCLE_RESOURCE_RUNNER_REASON: Final[str] = (
-    "an m-execution-lifecycle spine case whose stream needs an injected RESOURCE fault — an "
-    "acquisition that grants no connection, or a release that cannot be confirmed — which "
-    "no application call can ask a healthy database for and no single-connection harness can "
-    "provoke, graded end-to-end by the case-driven boundary runner "
-    "(`tests/api/test_boundary_run.py`) against the REAL `db.transact` and the provisioned "
-    "database. The application spelling under test is an ordinary `db.transact`, which every "
-    "transaction story here already shows; what the case pins is what the connection under it "
-    "did, and only an injected fault reaches that"
-)
-
-_EXECUTION_AUTHORITY_BOUNDARY_RUNNER_REASON: Final[str] = (
-    "an execution-authority join witness graded end-to-end by the case-driven boundary "
-    "runner (`tests/api/test_boundary_run.py`), which derives the case's outer and "
-    "independently authored joining scopes from one REAL Database Root and verifies the "
-    "case's outcome and exact modeled Database Call count. The Usage Guide's "
-    "`m-execution-authority-001` story separately executes the public root lifetime, scope "
-    "selection, option derivation, and both authority modes; these remaining cases add only "
-    "the refusal or login-equality variant already graded by the boundary runner"
-)
-
-# The root-configured boundary witnesses (m-case-format *Root configuration*):
-# what each proves is what the loop DOES under a configured root — an
-# invocation naming no option resolving all three from the root, a zero root
-# bound (over a transient, and over a conflict, `m-concurrency-024`), a root level
-# over every attempt, and each one's explicit override, plus the three-field
-# join rule under a configured root — graded by the SAME case-driven boundary
-# runner, which connects the case's root record and forwards only the authored
-# request. The developer spelling those cases share is the one executable story
-# above (`m-unit-work-041`).
-_ROOT_OPTIONS_BOUNDARY_RUNNER_REASON: Final[str] = (
-    "a Database Root's configured transaction default reaching the loop it governs — "
-    "an invocation naming no option resolving all three from the root, "
-    "a zero root bound disabling the loop, a root level requested on every attempt, "
-    "each one's explicit per-call override, and a "
-    "joining call held to the outer call's resolved values rather than the root's — "
-    "graded end-to-end by the case-driven boundary runner (`tests/api/test_boundary_run.py`), "
-    "which connects the REAL `db` with the case's own `TxnOptions` record and "
-    "forwards only the fields the case authored; the developer spelling every one of "
-    "these shares is the one root-options story the usage guide already shows "
-    "(`m-unit-work-041`), so a second narrative per configured field would repeat it"
-)
-# The Retry Policy's boundary witnesses, beside the one story that spells it
-# (`m-auto-retry-012`).
-_RETRY_POLICY_BOUNDARY_RUNNER_REASON: Final[str] = (
-    "one facet of a Retry Policy being one exact value — a tuned policy resolved and "
-    "replayed under, a partial policy taking built-in rather than inherited values, a "
-    "read-only invocation reporting its policy, and a join compared by value — graded "
-    "end-to-end by the case-driven boundary runner (`tests/api/test_boundary_run.py`), "
-    "which hands the REAL `db` the authored policy unchanged; the developer spelling is "
-    "the one Retry Policy story (`m-auto-retry-012`)"
-)
 # The Locking strategy's root-configured golden witnesses: the locking stream
 # inheriting its root's preference, the explicit optimistic override of that
 # root, the standalone read a locking root leaves untouched, and the
@@ -2505,45 +2280,12 @@ _READ_LOCK_ROOT_GOLDEN_REASON: Final[str] = (
     "`connect`, which the root-options story already shows, and the SQL shape is "
     "what these cases isolate"
 )
-_ACCESS_MODE_BOUNDARY_RUNNER_REASON: Final[str] = (
-    "an access mode's own boundary obligation — a joining call refused for selecting "
-    "the other mode, and an access-mode session setup that fails before the boundary "
-    "opens — graded end-to-end by the case-driven boundary runner "
-    "(`tests/api/test_boundary_run.py`), which drives the REAL `db.read_only` and "
-    "`db.transact` against the provisioned database. The developer spelling is the "
-    "read-only story the usage guide already shows (`m-execution-002`), whose refused "
-    "writable join is the same refusal, so a story per direction would repeat it"
-)
 _READ_ONLY_READ_LOCK_GOLDEN_REASON: Final[str] = (
     "a golden-SQL witness that a read-only transaction's read renders no shared-row-lock "
     "suffix — under a `locking` root, and for an unversioned Entity whose writable reads "
     "take the fallback lock — graded end-to-end by the compile and run sweeps against the "
     "authored goldens; the developer spelling is the read-only story the usage guide "
     "already shows (`m-execution-002`), and the SQL shape is what these cases isolate"
-)
-_ISOLATION_BOUNDARY_RUNNER_REASON: Final[str] = (
-    "a portable Isolation Level's own boundary obligation — a joining call refused for "
-    "naming a second level, one requested level standing over every attempt of a retried "
-    "invocation, a connection whose default the adapter judges at intake, and a session "
-    "setup that fails before the boundary opens — graded end-to-end by the case-driven "
-    "boundary runner (`tests/api/test_boundary_run.py`), which drives the REAL "
-    "`db.transact` against the provisioned database. None has a single-callback idiomatic "
-    "spelling that adds anything: the developer surface is the `isolation=` argument the "
-    "usage guide's transaction examples already show, and what these cases assert is what "
-    "the boundary does with it"
-)
-
-_EXECUTION_LIFECYCLE_STREAMED_ROOT_REASON: Final[str] = (
-    "the m-execution-lifecycle spine's streamed case: its `then.executionLifecycle` oracle is "
-    "graded end-to-end by the run sweep (`tests/compatibility/test_run_sweep.py`) against the "
-    "stream a REAL `db.wire.stream` delivered to an installed Provider, and the spelling an "
-    "application reaches that stream through — a Provider named at `connect` — is the one the "
-    "joined story above already shows. What a streamed story would ADD is the page partition, "
-    "which is what an idiomatic example cannot show at all: it publishes roots and never "
-    "activities, so it would grade the graph the eager sibling already grades. The stream's "
-    "own activity tree — a root of its own, one Stream Batch per page, and per-root "
-    "publication outside every batch — is graded against the shipped surface by "
-    "`tests/unit/test_execution_lifecycle_stream.py`"
 )
 
 _WIRE_EDIT_OCCURRENCE_REASON: Final[str] = (
@@ -2553,19 +2295,6 @@ _WIRE_EDIT_OCCURRENCE_REASON: Final[str] = (
     "verb and its native state witnesses are exercised by "
     "the edit-shape examples, so repeating this mapping-only adapter spelling in the API "
     "suite would not add a developer surface"
-)
-
-_RELATIONSHIP_FORMATION_REASON: Final[str] = (
-    "inline model-formation refusals have no standalone GraphStory; "
-    "tests/api/test_identifier_types.py exercises the public Typed/descriptor "
-    "negative matrix and detailed issues"
-)
-
-_RELATIONSHIP_DECLARATION_REJECT_REASON: Final[str] = (
-    "a `when.model` relationship declaration invariant Model Formation's Relationship "
-    "Rule Set classifies at model construction (a `MetamodelValidationError` issue), not "
-    "a query or write the Usage Guide's statement- and verb-level examples could spell; "
-    "the observable is a rejected model, which the rejected sweep grades"
 )
 
 _TARGET_REPLACEMENT_TWIN_REASON: Final[str] = (
@@ -2631,24 +2360,122 @@ _NULL_TARGET_KEY_REASON: Final[str] = (
     "would add no developer surface"
 )
 
+_BOUNDARY_RUNNER_REASON: Final[str] = (
+    "a boundary case, whose claim is what a transaction boundary does around its "
+    "`when.boundary` actions — under an injected fault and the retries it earns, under a "
+    "Database Root's configured options or a connection's session default, at a join, or "
+    "under the authority a scope selects — graded end-to-end by the case-driven boundary "
+    "runner (`tests/api/test_boundary_run.py`), which drives the REAL `db.transact` and "
+    "`db.read_only` against the provisioned database, injecting the case's stated fault "
+    "through a port decorator, and compares the outcome and every other observation the "
+    "case states. The runner's generic action mapping is deliberately not an idiomatic "
+    "developer surface, and the developer spelling — an ordinary transaction call and the "
+    "options it names — is what the usage guide's exercised boundary stories already "
+    "show, so a story per choreography would repeat them"
+)
+
+_TWO_SESSION_ROUNDS_REASON: Final[str] = (
+    "a two-session case: its `when.concurrency` rounds run verbatim statements over two "
+    "barrier-synchronized peer sessions held open at once, so what it grades — the one "
+    "classified database error the contention raises, or what each session reads, writes "
+    "and waits on while the other holds its work open — has no single-callback developer "
+    "expression. The run sweep's rounds runner (`parallax.conformance.concurrency_runner`, "
+    "driven by `tests/compatibility/test_run_sweep.py`) grades it against real Postgres, "
+    "and the reference harness grades it independently"
+)
+
+_WRITE_VALUE_RUNNER_REASON: Final[str] = (
+    "a keyed write action witness (m-case-format *Keyed write action steps*), graded "
+    "end-to-end by the case-driven write-value runner — `tests/api/test_write_value_run.py` "
+    "against real Postgres and `tests/unit/conformance/test_write_value_runner.py` without "
+    "a database — which arranges each step's value the way the case states it was "
+    "obtained (read through the source under test or a second managed source, constructed "
+    "by hand, read through an explicitly corrupted root, or read outside the writing "
+    "attempt) and drives the REAL keyed verb over it. The runner's provenance-to-value "
+    "mapping is deliberately not a per-case hand function, and the developer spelling is "
+    "the ordinary find-then-write every managed story already shows"
+)
+
+
+def _when(case: case_format.Case) -> Mapping[str, object]:
+    when = case.document.get("when")
+    return cast("Mapping[str, object]", when) if isinstance(when, Mapping) else {}
+
+
+def _model_refusal_family(owner: str, refused_by: str) -> SkipFamily:
+    """The family of `when.model` rejects whose `then.rejectedRule` carries
+    ``owner``'s catalog stem, the prefix every Issue Code ``owner`` declares begins
+    with (`m-model-formation`)."""
+    stem = f"{owner.removeprefix('m-')}-"
+
+    def selects(case: case_format.Case) -> bool:
+        if case.shape != "rejected" or "model" not in _when(case):
+            return False
+        then = cast("Mapping[str, object]", case.document["then"])
+        rule = then.get("rejectedRule")
+        return isinstance(rule, str) and rule.startswith(stem)
+
+    return SkipFamily(
+        f"{owner} model refusal",
+        selects,
+        f"a `when.model` declaration {refused_by}: its subject is a model rather than a "
+        "query or write the Usage Guide's statement- and verb-level examples could spell, "
+        "and the observable is a rejected model, which the rejected sweep grades",
+    )
+
+
+# The families select disjoint cases and precede both registries, so no
+# hand-written entry restates a cause the corpus already carries.
+SKIP_FAMILIES: Final[tuple[SkipFamily, ...]] = (
+    SkipFamily("boundary shape", lambda case: case.shape == "boundary", _BOUNDARY_RUNNER_REASON),
+    SkipFamily(
+        "when.concurrency", lambda case: "concurrency" in _when(case), _TWO_SESSION_ROUNDS_REASON
+    ),
+    SkipFamily(
+        "when.sharingScope", lambda case: "sharingScope" in _when(case), _SHARING_SCOPE_TWIN_REASON
+    ),
+    # A streamed sharing-scope twin claims the scope's invariance, not its pages.
+    SkipFamily(
+        "when.stream",
+        lambda case: "stream" in _when(case) and "sharingScope" not in _when(case),
+        _STREAMED_DELIVERY_REASON,
+    ),
+    SkipFamily(
+        "keyed write action steps",
+        lambda case: bool(write_value_runner.reachable_write_value_cases([case])),
+        _WRITE_VALUE_RUNNER_REASON,
+    ),
+    _model_refusal_family(
+        "m-metamodel",
+        "the fixed Metamodel resolver refuses at model construction (a "
+        "`MetamodelValidationError` issue)",
+    ),
+    _model_refusal_family(
+        "m-inheritance",
+        "the inheritance-family checks refuse — on the raw descriptor ahead of formation, or "
+        "as Model Formation's m-inheritance Rule Set at model construction",
+    ),
+    _model_refusal_family(
+        "m-pk-gen",
+        "Model Formation's m-pk-gen Rule Set refuses at model construction (a "
+        "`MetamodelValidationError` issue)",
+    ),
+    _model_refusal_family(
+        "m-relationship",
+        "Model Formation's m-relationship Rule Set refuses at model construction (a "
+        "`MetamodelValidationError` issue)",
+    ),
+    _model_refusal_family(
+        "m-storage-layout",
+        "Model Formation's m-storage-layout Rule Set refuses at model construction (a "
+        "`MetamodelValidationError` issue)",
+    ),
+)
+
 CASE_SKIP_REASONS: Final[dict[str, str]] = {
-    "m-relationship-005": _RELATIONSHIP_FORMATION_REASON,
-    "m-relationship-006": _RELATIONSHIP_FORMATION_REASON,
-    "m-relationship-007": _RELATIONSHIP_FORMATION_REASON,
-    "m-relationship-010": _RELATIONSHIP_DECLARATION_REJECT_REASON,
-    "m-relationship-011": _RELATIONSHIP_DECLARATION_REJECT_REASON,
-    "m-relationship-012": _RELATIONSHIP_DECLARATION_REJECT_REASON,
-    "m-relationship-013": _RELATIONSHIP_DECLARATION_REJECT_REASON,
-    "m-relationship-014": _RELATIONSHIP_DECLARATION_REJECT_REASON,
-    "m-relationship-015": _RELATIONSHIP_DECLARATION_REJECT_REASON,
     # -- m-edit: portable Wire adapter, independently run-graded -------------- #
     "m-edit-010": _WIRE_EDIT_OCCURRENCE_REASON,
     "m-edit-011": _WIRE_EDIT_OCCURRENCE_REASON,
-    # -- m-execution-authority: dedicated boundary runner -------------------- #
-    "m-execution-authority-002": _EXECUTION_AUTHORITY_BOUNDARY_RUNNER_REASON,
-    "m-execution-authority-003": _EXECUTION_AUTHORITY_BOUNDARY_RUNNER_REASON,
-    "m-execution-authority-004": _EXECUTION_AUTHORITY_BOUNDARY_RUNNER_REASON,
-    "m-execution-authority-005": _EXECUTION_AUTHORITY_BOUNDARY_RUNNER_REASON,
     # -- m-execution-lifecycle: the spine's own two graders -------------------- #
     # (`-006` is an exercised story above: the composition spelling no oracle states)
     "m-execution-lifecycle-001": _EXECUTION_LIFECYCLE_SWEEP_GRADED_REASON,
@@ -2659,9 +2486,6 @@ CASE_SKIP_REASONS: Final[dict[str, str]] = {
     "m-execution-lifecycle-013": _EXECUTION_LIFECYCLE_SWEEP_GRADED_REASON,
     "m-execution-lifecycle-014": _EXECUTION_LIFECYCLE_SWEEP_GRADED_REASON,
     "m-execution-lifecycle-015": _EXECUTION_LIFECYCLE_SWEEP_GRADED_REASON,
-    "m-execution-lifecycle-004": _EXECUTION_LIFECYCLE_BOUNDARY_RUNNER_REASON,
-    "m-execution-lifecycle-005": _EXECUTION_LIFECYCLE_BOUNDARY_RUNNER_REASON,
-    "m-execution-lifecycle-007": _EXECUTION_LIFECYCLE_STREAMED_ROOT_REASON,
     "m-unit-work-008": _COALESCING_WITNESS_REASON,
     "m-unit-work-010": _COALESCING_WITNESS_REASON,
     "m-unit-work-021": _OBSERVED_STATE_COALESCING_REASON,
@@ -2676,13 +2500,6 @@ CASE_SKIP_REASONS: Final[dict[str, str]] = {
     "m-unit-work-058": _WRITE_GROUP_WITNESS_REASON,
     "m-unit-work-065": _INDEPENDENT_OPENING_REASON,
     "m-unit-work-073": _UNIQUE_VALUE_HAND_OFF_REASON,
-    "m-unit-work-017": _WRITE_VALUE_PROVENANCE_REASON,
-    "m-unit-work-018": _WRITE_VALUE_PROVENANCE_REASON,
-    "m-unit-work-019": _WRITE_VALUE_PROVENANCE_REASON,
-    "m-unit-work-020": _WRITE_VALUE_PROVENANCE_REASON,
-    "m-unit-work-028": _INVALID_ROOT_WRITE_VALUE_REASON,
-    "m-unit-work-055": _SOURCE_ADMISSION_REASON,
-    "m-unit-work-057": _SOURCE_ADMISSION_REASON,
     "m-unit-work-043": _TARGET_REPLACEMENT_TWIN_REASON,
     "m-unit-work-044": _TARGET_REPLACEMENT_TWIN_REASON,
     **dict.fromkeys(
@@ -2740,20 +2557,12 @@ CASE_SKIP_REASONS: Final[dict[str, str]] = {
     "m-concurrency-005": _OPT_LOCK_STALE_GATE_SECOND_WRITER_REASON,
     "m-concurrency-006": _OPT_LOCK_MATCHING_GATE_EMITTED_SQL_REASON,
     "m-concurrency-013": _OPT_LOCK_MATCHING_GATE_EMITTED_SQL_REASON,
-    # -- m-concurrency concurrency cases ---------------------------------------- #
-    "m-concurrency-010": _OPT_LOCK_BOUNDARY_RUNNER_REASON,
-    "m-concurrency-011": _OPT_LOCK_BOUNDARY_RUNNER_REASON,
+    # -- m-concurrency: races and goldens --------------------------------------- #
     "m-concurrency-012": _OPT_LOCK_INTERLEAVED_RACE_REASON,
     "m-temporal-read-010": _OPT_LOCK_INTERLEAVED_RACE_REASON,
     "m-temporal-write-021": _OPT_LOCK_INTERLEAVED_RACE_REASON,
     "m-concurrency-045": _READ_LOCK_HARNESS_GOLDEN_REASON,
-    "m-concurrency-050": _READ_LOCK_TWO_SESSION_REASON,
-    "m-concurrency-051": _READ_LOCK_TWO_SESSION_REASON,
     "m-concurrency-054": _READ_LOCK_PARTITIONED_GOLDEN_REASON,
-    "m-concurrency-055": _READ_LOCK_TWO_SESSION_REASON,
-    "m-concurrency-056": _READ_LOCK_TWO_SESSION_REASON,
-    "m-concurrency-057": _READ_LOCK_TWO_SESSION_REASON,
-    "m-concurrency-059": _READ_LOCK_TWO_SESSION_REASON,
     "m-concurrency-060": _READ_LOCK_STREAM_CONTINUATION_REASON,
     "m-concurrency-061": _READ_LOCK_ROOT_GOLDEN_REASON,
     "m-concurrency-062": _READ_LOCK_ROOT_GOLDEN_REASON,
@@ -2771,82 +2580,9 @@ CASE_SKIP_REASONS: Final[dict[str, str]] = {
     "m-unit-work-031": _ISOLATION_SCENARIO_REASON,
     "m-unit-work-032": _ISOLATION_SCENARIO_REASON,
     "m-unit-work-034": _ISOLATION_SCENARIO_REASON,
-    # -- the two-session isolation witnesses, whichever module states each -- #
-    **dict.fromkeys(
-        (
-            "m-unit-work-051",
-            "m-unit-work-052",
-            "m-unit-work-053",
-            "m-unit-work-054",
-            "m-concurrency-034",
-            "m-concurrency-035",
-            "m-concurrency-036",
-            "m-concurrency-037",
-            "m-concurrency-038",
-            "m-batch-write-020",
-            "m-batch-write-022",
-            "m-batch-write-024",
-            "m-batch-write-026",
-            "m-batch-write-028",
-            "m-batch-write-030",
-            "m-batch-write-032",
-            "m-batch-write-034",
-            "m-batch-write-036",
-            "m-batch-write-038",
-            "m-batch-write-040",
-            "m-batch-write-041",
-            "m-concurrency-067",
-            "m-temporal-write-061",
-            "m-temporal-write-062",
-            "m-temporal-write-080",
-            "m-temporal-write-064",
-            "m-temporal-write-065",
-            "m-temporal-write-066",
-            "m-temporal-write-067",
-            "m-temporal-write-068",
-            "m-db-error-012",
-            "m-db-error-013",
-            "m-db-error-014",
-        ),
-        _ISOLATION_WITNESS_REASON,
-    ),
-    # -- the isolation boundary obligations, whichever module states each ---- #
-    "m-auto-retry-006": _ISOLATION_BOUNDARY_RUNNER_REASON,
-    "m-execution-lifecycle-008": _ISOLATION_BOUNDARY_RUNNER_REASON,
-    # -- m-execution-lifecycle: the two resource-fault cases ------------------ #
-    "m-execution-lifecycle-009": _EXECUTION_LIFECYCLE_RESOURCE_RUNNER_REASON,
-    "m-execution-lifecycle-010": _EXECUTION_LIFECYCLE_RESOURCE_RUNNER_REASON,
-    "m-unit-work-035": _ISOLATION_BOUNDARY_RUNNER_REASON,
-    "m-unit-work-036": _ISOLATION_BOUNDARY_RUNNER_REASON,
-    # -- the access-mode boundary obligations (m-execution-002 is the story) -- #
-    "m-execution-003": _ACCESS_MODE_BOUNDARY_RUNNER_REASON,
-    "m-execution-004": _ACCESS_MODE_BOUNDARY_RUNNER_REASON,
-    "m-execution-005": _ACCESS_MODE_BOUNDARY_RUNNER_REASON,
-    # -- the root-configured boundary witnesses (m-unit-work-041 is the story) - #
-    "m-execution-001": _ROOT_OPTIONS_BOUNDARY_RUNNER_REASON,
-    "m-auto-retry-007": _ROOT_OPTIONS_BOUNDARY_RUNNER_REASON,
-    "m-auto-retry-008": _ROOT_OPTIONS_BOUNDARY_RUNNER_REASON,
-    "m-auto-retry-009": _ROOT_OPTIONS_BOUNDARY_RUNNER_REASON,
-    "m-auto-retry-010": _ROOT_OPTIONS_BOUNDARY_RUNNER_REASON,
-    "m-auto-retry-011": _RETRY_POLICY_BOUNDARY_RUNNER_REASON,
-    "m-auto-retry-013": _RETRY_POLICY_BOUNDARY_RUNNER_REASON,
-    "m-auto-retry-014": _RETRY_POLICY_BOUNDARY_RUNNER_REASON,
-    "m-auto-retry-015": _RETRY_POLICY_BOUNDARY_RUNNER_REASON,
-    "m-auto-retry-016": _RETRY_POLICY_BOUNDARY_RUNNER_REASON,
-    "m-concurrency-024": _ROOT_OPTIONS_BOUNDARY_RUNNER_REASON,
-    "m-concurrency-025": _ROOT_OPTIONS_BOUNDARY_RUNNER_REASON,
-    "m-temporal-read-011": _OPT_LOCK_BOUNDARY_RUNNER_REASON,
-    "m-unit-work-037": _ROOT_OPTIONS_BOUNDARY_RUNNER_REASON,
-    "m-unit-work-038": _ROOT_OPTIONS_BOUNDARY_RUNNER_REASON,
-    "m-unit-work-040": _ROOT_OPTIONS_BOUNDARY_RUNNER_REASON,
     # -- m-batch-write: versioned per-key delete materialization ------------- #
     "m-batch-write-004": _BATCH_WRITE_VERSIONED_MATERIALIZE_REASON,
-    # -- m-pk-gen: formation refusals and per-unit blocks ---------------------- #
-    "m-pk-gen-015": _PK_GEN_FORMATION_REJECT_REASON,
-    "m-pk-gen-016": _PK_GEN_FORMATION_REJECT_REASON,
-    "m-pk-gen-017": _PK_GEN_FORMATION_REJECT_REASON,
-    "m-pk-gen-018": _PK_GEN_FORMATION_REJECT_REASON,
-    "m-pk-gen-019": _PK_GEN_FORMATION_REJECT_REASON,
+    # -- m-pk-gen: per-unit blocks --------------------------------------------- #
     "m-pk-gen-023": _PK_GEN_UNIT_PER_ROOT_REASON,
     # -- m-inheritance: rows-form representative siblings ------------------- #
     "m-inheritance-002": _TPH_ROW_SIBLING_REASON,
@@ -2960,62 +2696,8 @@ CASE_SKIP_REASONS: Final[dict[str, str]] = {
     "m-inheritance-087": _INHERITANCE_METADATA_FIELD_UNREACHABLE_REASON,
     "m-inheritance-169": _INHERITANCE_METADATA_FIELD_UNREACHABLE_REASON,
     "m-inheritance-089": _INHERITANCE_SET_BASED_UNSUPPORTED_UNREACHABLE_REASON,
-    # -- m-inheritance: `when.model` descriptor rejects (unreachable) -------- #
-    "m-inheritance-020": _INHERITANCE_DESCRIPTOR_REJECT_UNREACHABLE_REASON,
-    "m-inheritance-021": _INHERITANCE_DESCRIPTOR_REJECT_UNREACHABLE_REASON,
-    "m-inheritance-023": _INHERITANCE_DESCRIPTOR_REJECT_UNREACHABLE_REASON,
-    "m-inheritance-024": _INHERITANCE_DESCRIPTOR_REJECT_UNREACHABLE_REASON,
-    "m-inheritance-025": _INHERITANCE_DESCRIPTOR_REJECT_UNREACHABLE_REASON,
-    "m-inheritance-026": _INHERITANCE_DESCRIPTOR_REJECT_UNREACHABLE_REASON,
-    "m-inheritance-027": _INHERITANCE_DESCRIPTOR_REJECT_UNREACHABLE_REASON,
-    "m-inheritance-028": _INHERITANCE_DESCRIPTOR_REJECT_UNREACHABLE_REASON,
-    "m-inheritance-029": _INHERITANCE_DESCRIPTOR_REJECT_UNREACHABLE_REASON,
-    "m-inheritance-030": _INHERITANCE_DESCRIPTOR_REJECT_UNREACHABLE_REASON,
-    "m-inheritance-031": _INHERITANCE_DESCRIPTOR_REJECT_UNREACHABLE_REASON,
-    "m-inheritance-032": _INHERITANCE_DESCRIPTOR_REJECT_UNREACHABLE_REASON,
-    "m-inheritance-098": _INHERITANCE_DESCRIPTOR_REJECT_UNREACHABLE_REASON,
-    "m-inheritance-099": _INHERITANCE_DESCRIPTOR_REJECT_UNREACHABLE_REASON,
-    "m-inheritance-102": _INHERITANCE_DESCRIPTOR_REJECT_UNREACHABLE_REASON,
-    "m-inheritance-103": _INHERITANCE_DESCRIPTOR_REJECT_UNREACHABLE_REASON,
-    "m-inheritance-121": _INHERITANCE_DESCRIPTOR_REJECT_UNREACHABLE_REASON,
-    "m-inheritance-122": _INHERITANCE_DESCRIPTOR_REJECT_UNREACHABLE_REASON,
-    "m-inheritance-129": _INHERITANCE_DESCRIPTOR_REJECT_UNREACHABLE_REASON,
-    "m-inheritance-175": _INHERITANCE_DESCRIPTOR_REJECT_UNREACHABLE_REASON,
-    "m-inheritance-176": _INHERITANCE_DESCRIPTOR_REJECT_UNREACHABLE_REASON,
-    "m-inheritance-177": _INHERITANCE_DESCRIPTOR_REJECT_UNREACHABLE_REASON,
-    # -- m-inheritance: `when.model` formation rejects (no story) ------------ #
-    "m-inheritance-115": _INHERITANCE_FORMATION_REJECT_REASON,
-    "m-inheritance-116": _INHERITANCE_FORMATION_REJECT_REASON,
-    "m-inheritance-117": _INHERITANCE_FORMATION_REJECT_REASON,
-    "m-inheritance-119": _INHERITANCE_FORMATION_REJECT_REASON,
-    "m-inheritance-138": _INHERITANCE_FORMATION_REJECT_REASON,
-    "m-inheritance-165": _INHERITANCE_FORMATION_REJECT_REASON,
-    "m-inheritance-166": _INHERITANCE_FORMATION_REJECT_REASON,
-    "m-inheritance-167": _INHERITANCE_FORMATION_REJECT_REASON,
-    "m-inheritance-168": _INHERITANCE_FORMATION_REJECT_REASON,
-    "m-inheritance-171": _INHERITANCE_FORMATION_REJECT_REASON,
-    "m-inheritance-172": _INHERITANCE_FAMILY_FORMATION_REJECT_REASON,
-    "m-inheritance-173": _INHERITANCE_FAMILY_FORMATION_REJECT_REASON,
-    "m-inheritance-174": _INHERITANCE_FAMILY_FORMATION_REJECT_REASON,
     # -- m-inheritance: result narrow over an empty selection ----------------- #
     "m-inheritance-178": _NARROW_EMPTY_EFFECTIVE_SET_REASON,
-    # -- m-metamodel: foundational model-declaration reject ------------------ #
-    "m-metamodel-001": _METAMODEL_MODEL_REJECT_UNREACHABLE_REASON,
-    "m-metamodel-002": _TEMPORAL_MEMBER_RESERVED_UNREACHABLE_REASON,
-    "m-metamodel-003": _TEMPORAL_MEMBER_RESERVED_UNREACHABLE_REASON,
-    "m-metamodel-004": _TEMPORAL_MEMBER_RESERVED_UNREACHABLE_REASON,
-    "m-metamodel-005": _TEMPORAL_MEMBER_RESERVED_UNREACHABLE_REASON,
-    "m-metamodel-006": _METAMODEL_FORMATION_REJECT_REASON,
-    "m-metamodel-007": _METAMODEL_FORMATION_REJECT_REASON,
-    "m-metamodel-008": _METAMODEL_FORMATION_REJECT_REASON,
-    "m-metamodel-009": _METAMODEL_FORMATION_REJECT_REASON,
-    "m-metamodel-010": _METAMODEL_FORMATION_REJECT_REASON,
-    "m-metamodel-011": _METAMODEL_FORMATION_REJECT_REASON,
-    "m-metamodel-012": _METAMODEL_FORMATION_REJECT_REASON,
-    "m-metamodel-013": _METAMODEL_FORMATION_REJECT_REASON,
-    "m-metamodel-014": _METAMODEL_FORMATION_REJECT_REASON,
-    "m-metamodel-015": _METAMODEL_FORMATION_REJECT_REASON,
-    "m-metamodel-016": _METAMODEL_FORMATION_REJECT_REASON,
     # -- m-navigate: relationship quantifier siblings -------------------------- #
     "m-navigate-001": _RELATIONSHIP_QUANTIFIER_SIBLING_REASON,
     "m-navigate-005": _RELATIONSHIP_QUANTIFIER_SIBLING_REASON,
@@ -3049,39 +2731,8 @@ CASE_SKIP_REASONS: Final[dict[str, str]] = {
     # -- m-snapshot-read: milestone-set graph siblings ----------------------- #
     "m-snapshot-read-013": _MILESTONE_SET_GRAPH_SIBLING_REASON,
     "m-snapshot-read-014": _MILESTONE_SET_GRAPH_SIBLING_REASON,
-    # -- m-snapshot-read: the composition case on an unmirrored model --------- #
     # -- m-read-delivery: the paged-delivery lane ---------------------------- #
     **{f"m-read-delivery-{n:03d}": _PAGED_DOCUMENT_LAYOUT_REASON for n in range(13, 17)},
-    # -- m-snapshot-read: the streamed-delivery lane ------------------------- #
-    "m-snapshot-read-027": _STREAMED_DELIVERY_REASON,
-    "m-snapshot-read-028": _STREAMED_DELIVERY_REASON,
-    "m-snapshot-read-029": _STREAMED_DELIVERY_REASON,
-    "m-snapshot-read-030": _STREAMED_DELIVERY_REASON,
-    "m-snapshot-read-031": _STREAMED_DELIVERY_REASON,
-    "m-snapshot-read-032": _STREAMED_DELIVERY_REASON,
-    "m-snapshot-read-033": _STREAMED_DELIVERY_REASON,
-    "m-snapshot-read-034": _STREAMED_DELIVERY_REASON,
-    "m-snapshot-read-035": _STREAMED_DELIVERY_REASON,
-    "m-snapshot-read-036": _STREAMED_DELIVERY_REASON,
-    "m-snapshot-read-037": _STREAMED_DELIVERY_REASON,
-    "m-snapshot-read-038": _STREAMED_DELIVERY_REASON,
-    "m-snapshot-read-039": _STREAMED_DELIVERY_REASON,
-    "m-snapshot-read-040": _STREAMED_DELIVERY_REASON,
-    "m-snapshot-read-041": _STREAMED_DELIVERY_REASON,
-    "m-snapshot-read-042": _STREAMED_DELIVERY_REASON,
-    "m-snapshot-read-043": _STREAMED_DELIVERY_REASON,
-    "m-snapshot-read-044": _STREAMED_DELIVERY_REASON,
-    "m-snapshot-read-045": _STREAMED_DELIVERY_REASON,
-    "m-snapshot-read-046": _STREAMED_DELIVERY_REASON,
-    "m-snapshot-read-047": _STREAMED_DELIVERY_REASON,
-    "m-snapshot-read-048": _STREAMED_DELIVERY_REASON,
-    # -- m-inheritance: a partially composed family's streamed delivery ------ #
-    "m-inheritance-150": _STREAMED_DELIVERY_REASON,
-    # -- m-inheritance: a position with no concrete subtype, streamed -------- #
-    "m-inheritance-158": _STREAMED_DELIVERY_REASON,
-    "m-inheritance-159": _STREAMED_DELIVERY_REASON,
-    # -- m-snapshot-read: the sharing-scope twins ---------------------------- #
-    **{f"m-snapshot-read-{n:03d}": _SHARING_SCOPE_TWIN_REASON for n in range(52, 64)},
     # -- m-snapshot-read: the corrupt-stored-state lane ---------------------- #
     "m-snapshot-read-049": _CORRUPT_STORED_STATE_REASON,
     "m-snapshot-read-050": _SHARED_STATE_ROOT_AUTHORITY_REASON,
@@ -3195,26 +2846,34 @@ def authored_slice(
     return _select(claim, cases, claim.exclude)
 
 
+def _deriving_family(case: case_format.Case, families: Sequence[SkipFamily]) -> SkipFamily | None:
+    return next((family for family in families if family.selects(case)), None)
+
+
 def build_skips(
     active: list[case_format.Case],
     examples: list[Example],
     reasons: Mapping[str, str] = SKIP_REASONS,
     case_reasons: Mapping[str, str] = CASE_SKIP_REASONS,
+    families: Sequence[SkipFamily] = SKIP_FAMILIES,
 ) -> list[Skip]:
-    """Reasoned skips for un-exercised active cases the registries cover.
+    """Reasoned skips for un-exercised active cases the families or registries cover.
 
-    A case-scoped reason (``case_reasons``, keyed by case id) takes precedence
-    over the module registry. A case covered by neither is deliberately left
-    uncovered — the partition then flags it as covered by neither, forcing a
-    human to classify the newly reachable case rather than letting a broad
-    module bucket absorb it.
+    A family's derived reason takes precedence over a case-scoped reason
+    (``case_reasons``, keyed by case id), which takes precedence over the
+    module registry. A case covered by none is deliberately left uncovered —
+    the partition then flags it as covered by neither, forcing a human to
+    classify the newly reachable case rather than letting a broad module
+    bucket absorb it.
     """
     exercised = {example.case_id for example in examples}
     skips: list[Skip] = []
     for case in active:
         if case.case_id in exercised:
             continue
-        if case.case_id in case_reasons:
+        if family := _deriving_family(case, families):
+            skips.append(Skip(case.case_id, family.reason))
+        elif case.case_id in case_reasons:
             skips.append(Skip(case.case_id, case_reasons[case.case_id]))
         elif case.primary_module in reasons:
             skips.append(Skip(case.case_id, reasons[case.primary_module]))
@@ -3226,28 +2885,43 @@ def stale_skip_reasons(
     examples: list[Example],
     reasons: Mapping[str, str] = SKIP_REASONS,
     case_reasons: Mapping[str, str] = CASE_SKIP_REASONS,
+    families: Sequence[SkipFamily] = SKIP_FAMILIES,
 ) -> list[str]:
-    """Error strings for registry entries that name no un-exercised selected case.
+    """Error strings for entries and families that reason no un-exercised selected case.
 
     A module entry is stale when its module is absent from ``selected`` or
-    every case it would cover is already exercised (or case-scoped); a
-    case-scoped entry is stale when its case is unselected or exercised. Either
-    way the entry produces no skip and is dead weight that must be pruned.
+    every case it would cover is already exercised, derived, or case-scoped; a
+    family is stale when it derives no un-exercised selected case; a
+    case-scoped entry is stale when its case is unselected, exercised, or
+    derived. Either way the entry produces no skip and is dead weight that must
+    be pruned.
     """
     exercised = {example.case_id for example in examples}
     unexercised = [case for case in selected if case.case_id not in exercised]
-    covered = {case.primary_module for case in unexercised if case.case_id not in case_reasons}
+    deriving = {case.case_id: _deriving_family(case, families) for case in unexercised}
+    covered = {
+        case.primary_module
+        for case in unexercised
+        if deriving[case.case_id] is None and case.case_id not in case_reasons
+    }
     stale = [
         f"stale skip-registry entry {module!r}: names no un-exercised selected case"
         for module in sorted(reasons)
         if module not in covered
     ]
-    unexercised_ids = {case.case_id for case in unexercised}
+    deriving_traits = {family.trait for family in deriving.values() if family is not None}
     stale.extend(
-        f"stale case-skip entry {case_id!r}: not an un-exercised selected case"
-        for case_id in sorted(case_reasons)
-        if case_id not in unexercised_ids
+        f"stale skip family {family.trait!r}: derives no un-exercised selected case"
+        for family in families
+        if family.trait not in deriving_traits
     )
+    for case_id in sorted(case_reasons):
+        if case_id not in deriving:
+            stale.append(f"stale case-skip entry {case_id!r}: not an un-exercised selected case")
+        elif family := deriving[case_id]:
+            stale.append(
+                f"stale case-skip entry {case_id!r}: the {family.trait!r} family derives its reason"
+            )
     return stale
 
 

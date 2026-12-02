@@ -2,7 +2,7 @@
 
 Rejected queries are compared before validation; scenario queries are recorded
 by test_graph_story_no_drift. ReadStory builders are shared with database tests;
-CASE_SKIP_REASONS records why any remaining query has no execution story.
+`api_suite`'s skip reasons record why any remaining query has no execution story.
 """
 
 from __future__ import annotations

@@ -57,59 +57,35 @@ with cross-language reach, so neither belongs in an incidental fix.
 `lock == "locking"`, matching the append site's own check, and an ordered or
 limited union wraps as a derived table: `m-inheritance-134` / `-135`.)*
 
-### D-69 — A hand-written skip-reason bucket states a cause untrue of some member, once per review round
+### D-69 — A run-lane skip reason names the story that spells its verb by hand, so its prose can drift from its members
 
 *Should-fix — misleading to a reader; no grade and no coverage partition moves.*
 Relates to `parallax.conformance.api_suite.CASE_SKIP_REASONS`.
 
-**What.** Every active case the API Conformance Suite does not exercise as an
-idiomatic example carries prose saying why, and cases sharing one cause share one
-constant. That prose returned a finding in every round of COR-93's Phase F
-boundary review — five rounds, five findings:
+**What.** Where a corpus trait decides why a case has no idiomatic example,
+`api_suite.SKIP_FAMILIES` derives the reason and tests hold each family to the
+grader it names. The run-lane cases are still classified by hand: a write or
+read the compile/run lanes grade, whose reason says its developer spelling is a
+verb an exercised story already shows and that what the case adds — a collapse,
+a gate, the table a write routes to, the state a buffered sequence leaves — is
+an emitted-SQL or stored-state contract no caller spells. Each such reason names
+in prose the story that spells the verb and the storage strategy its members
+compose, and cases sharing one cause share one constant.
 
-- round 1 (P2) — thirteen reasons named retired D-numbers as their owners;
-- round 2 (S6) — reasons cited execution artifacts (tickets, increments, "this
-  round") in place of the durable rationale beside them;
-- round 3 (S8) — four buckets stated one blanket cause across case families whose
-  causes differ;
-- round 4 (S8) — one further bucket did, and the sweep found a fifth case the
-  bucket's clause was false of;
-- round 5 (S8) — **open.** `_INHERITANCE_AUDIT_TERMINATE_REASON` and
-  `_INHERITANCE_BITEMPORAL_TERMINATE_REASON` (`api_suite.py`) both say the
-  family composition adds "table routing plus the shared-table tag guard", and
-  `CASE_SKIP_REASONS` assigns each to table-per-concrete-subtype cases that have
-  no tag guard: `m-inheritance-091`, `-095`, and `-097`, whose case headers
-  state that a TPCS termination targets the subtype's own table "with NO tag
-  guard". A table-per-hierarchy property is stated as common to every member.
-
-**The cause,** diagnosed in round 4: a bucket keyed on case **shape** rather than
-**cause**. A shape-keyed bucket — inheritance × temporal × termination answers
-"what kind of case is this", not "why is no story possible" — absorbs any case
-matching the shape whatever its actual reason, and its causal sentence then
-stretches to cover members it is not true of. Most constants in the file are
-already cause-keyed (`_OPT_LOCK_STALE_GATE_SECOND_WRITER_REASON`,
-`_ROOT_GUARD_MULTI_SUBTYPE_SPELLING_UNREACHABLE_REASON`); the shape-keyed
-survivors are the generator.
-
-**Why hand-correction does not close it.** Four successive rounds each found a
-real inaccuracy and each left another standing, two of them aimed squarely at
-this class. Nothing in the repository gates that a bucket's stated reason is true
-of its members: the coverage partition
+**Why it is open.** Nothing checks that the story a reason names spells the verb
+its members use, or that the strategy it states is true of every member, so a
+wrong sentence costs nothing until a reviewer reads it. The coverage partition
 (`tests/unit/conformance/test_api_suite.py::test_registry_classifies_every_active_module_without_stale_entries`)
-checks that every active case is claimed by exactly one registry and that no
-entry names nothing, and is indifferent to what the prose asserts. A wrong
-sentence therefore costs nothing until an external reviewer reads it, which is
-why only a reviewer finds these.
+checks only that every active case is reasoned once and that no entry or family
+names nothing.
 
-**Why it is deferred rather than fixed.** The repair is to stop hand-writing
-bucket prose and derive the coverage rationale mechanically from the traits that
-decide it — the case's storage strategy, its mutation verb, and which story does
-or does not spell that verb — so a stated reason cannot drift from the cases it
-covers. That restructures `api_suite.py` and its registries rather than rewording
-them, and it needs a review of its own; taking it as COR-93 closed would have
-landed an unreviewed restructuring of the very surface the boundary review was
-measuring. Until it is taken the residue is reader-facing only: no case id enters
-or leaves the skip map, no case changes lane, and no grade moves.
+**Why it is deferred rather than fixed.** Deriving these reasons needs a fact the
+repository does not hold: an index from each exercised story to the verb it
+spells and the storage strategy it spells it under, from which a case's reason
+follows from its own verb and strategy. Building that index annotates every
+write story and needs a design of its own. Until it exists the residue is
+reader-facing only: no case id enters or leaves the skip map, no case changes
+lane, and no grade moves.
 
 ### D-74 — No corpus model pairs a versioned root with an unversioned relationship target, so one preference resolving two ways has a single grader
 
