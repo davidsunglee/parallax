@@ -107,17 +107,17 @@ _EXPECT_ERROR_MARKER = "- **`expectError`**"
 class EvolutionVocabulary:
     """Where one `m-model-evolution.md` vocabulary is defined and what it must equal.
 
-    The names are the code spans in *columns* of the table under *heading* whose
-    first header cell is *table*, read row by row, plus — when *listed* — every
-    list item in that section that is one code span. Each name appears once
-    unless *repeats*, where one name may serve several rows. *order*, when
+    The names are the code spans in the *columns* of the table under *heading*
+    whose header row is exactly *header*, read row by row, plus — when *listed*
+    — the code span opening every list item in that section. Each name appears
+    once unless *repeats*, where one name may serve several rows. *order*, when
     present, is the sequence the names must keep.
     """
 
     heading: str
     schema_pointer: str
-    table: str
-    columns: tuple[int, ...]
+    header: tuple[str, ...]
+    columns: tuple[str, ...]
     listed: bool = False
     repeats: bool = False
     order: tuple[str, ...] | None = None
@@ -127,36 +127,36 @@ EVOLUTION_VOCABULARIES: tuple[EvolutionVocabulary, ...] = (
     EvolutionVocabulary(
         "Evolution Operation vocabulary",
         "evolutionOperationKind",
-        table="Location",
-        columns=(1, 2, 3),
+        header=("Location", "Added", "Removed", "Altered"),
+        columns=("Added", "Removed", "Altered"),
         listed=True,
     ),
     EvolutionVocabulary(
         "Declaration collection vocabulary",
         "declarationCollection",
-        table="Collection",
-        columns=(0,),
+        header=("Collection", "Members"),
+        columns=("Collection",),
         order=DECLARATION_COLLECTION_ORDER,
     ),
     EvolutionVocabulary(
         "Field delta vocabulary",
         "evolutionFieldDeltaKind",
-        table="Alteration",
-        columns=(1,),
+        header=("Alteration", "Field deltas, in fixed order"),
+        columns=("Field deltas, in fixed order",),
         repeats=True,
     ),
     EvolutionVocabulary(
         "Coordination reason vocabulary",
         "coordinationReason",
-        table="Reason",
-        columns=(0,),
+        header=("Reason", "Meaning"),
+        columns=("Reason",),
         order=COORDINATION_REASON_ORDER,
     ),
     EvolutionVocabulary(
         "Behavioral Impact vocabulary",
         "behavioralImpactKind",
-        table="Impact",
-        columns=(0,),
+        header=("Impact", "Scope", "Endpoint facts"),
+        columns=("Impact",),
         order=BEHAVIORAL_IMPACT_ORDER,
     ),
 )
@@ -284,34 +284,38 @@ def prose_evolution_vocabulary(markdown: str, vocabulary: EvolutionVocabulary) -
     """Every name *vocabulary*'s definition table and list give, in reading order
     and with any repetition kept.
 
-    Raises `VocabMismatch` when the heading or its table is missing or the
-    table names nothing — each of which means the parsing anchor drifted rather
-    than that the vocabulary emptied.
+    Raises `VocabMismatch` when the heading or its table is missing, a listed
+    item opens with no code span, or the table names nothing — each of which
+    means the parsing anchor drifted rather than that the vocabulary emptied.
     """
     section = heading_section(markdown, vocabulary.heading)
     if section is None:
         raise VocabMismatch(
             f"no heading containing {vocabulary.heading!r} found in m-model-evolution.md"
         )
-    table = next((found for found in tables(section) if found.header[0] == vocabulary.table), None)
+    table = next((found for found in tables(section) if found.header == vocabulary.header), None)
     if table is None:
         raise VocabMismatch(
-            f"no table headed {vocabulary.table!r} under the {vocabulary.heading!r} heading "
-            "in m-model-evolution.md"
+            f"no table headed {' | '.join(vocabulary.header)!r} under the "
+            f"{vocabulary.heading!r} heading in m-model-evolution.md"
         )
+    columns = [vocabulary.header.index(column) for column in vocabulary.columns]
     names = [
         name
         for row in table.rows
-        for column in vocabulary.columns
+        for column in columns
         if column < len(row)
         for name in CODE_SPAN_RE.findall(row[column])
     ]
     if vocabulary.listed:
-        names += [
-            match.group(1)
-            for item in list_items(section)
-            if (match := CODE_SPAN_RE.fullmatch(item))
-        ]
+        for item in list_items(section):
+            match = CODE_SPAN_RE.match(item)
+            if match is None:
+                raise VocabMismatch(
+                    f"a list item under the {vocabulary.heading!r} heading opens with no "
+                    f"code span: {item!r}"
+                )
+            names.append(match.group(1))
     if not names:
         raise VocabMismatch(f"the {vocabulary.heading!r} table names nothing")
     return names

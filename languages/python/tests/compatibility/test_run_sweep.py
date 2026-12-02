@@ -25,6 +25,10 @@ from typing import Any, Final, cast
 import pytest
 
 from parallax.conformance import adapter, case_format, concurrency_runner, engine, models
+from parallax.conformance._lifecycle_observation import (
+    LifecycleRun,
+    execution_lifecycle_observation,
+)
 from parallax.conformance.profile import Profile
 from parallax.core.internal.database_binding import ResolvedBinding
 from parallax.core.internal.db_error import Category, DatabaseError
@@ -314,11 +318,18 @@ def test_run_sweep(case: case_format.Case, profile: Profile, profile_run: Any) -
     assert envelope["profile"] == profile.name
     assert envelope["dialect"] == profile.dialect.name
 
-    doc = case_document(case)
-    then = doc.get("then", {})
-    _grade_read_emissions(case, profile, model, envelope["emissions"])
+    _grade_read(case, profile, model, envelope["emissions"], envelope["observations"])
 
-    observations = envelope["observations"]
+
+def _grade_read(
+    case: case_format.Case,
+    profile: Profile,
+    model: Metamodel,
+    emissions: Sequence[dict[str, Any]],
+    observations: dict[str, Any],
+) -> None:
+    then = case_document(case).get("then", {})
+    _grade_read_emissions(case, profile, model, emissions)
     assert observations["databaseCalls"] == then.get("databaseCalls", 1), case.case_id
     _grade_execution_lifecycle(then, observations)
     _grade_page(then, observations)
@@ -371,19 +382,31 @@ def test_a_graph_read_states_the_same_at_page_scope(
     )
 
     then = cast("dict[str, Any]", case_document(case)["then"])
+    lifecycle = LifecycleRun()
+    observations: dict[str, Any]
     if "graphs" in then:
-        emissions, graphs, database_calls, _has_next = engine.run_graphs_case(
-            case, profile_run.port, sharing_scope="page"
+        emissions, graphs, database_calls, has_next = engine.run_graphs_case(
+            case, profile_run.port, lifecycle, sharing_scope="page"
         )
-        _compare_graphs(case, model, graphs, then["graphs"])
+        observations = {"graphs": graphs, "databaseCalls": database_calls}
     else:
-        emissions, graph, database_calls, stored_data_issues, _has_next = engine.run_graph_case(
-            case, profile_run.port, sharing_scope="page"
+        emissions, graph, database_calls, stored_data_issues, has_next = engine.run_graph_case(
+            case, profile_run.port, lifecycle, sharing_scope="page"
         )
-        compare_graph(graph, then["graph"], _read_graph_kinds(case, model))
-        compare_stored_data_issues(stored_data_issues, then.get("storedDataIssues"))
-    _grade_read_emissions(case, profile, model, [emission.to_json() for emission in emissions])
-    assert database_calls == then.get("databaseCalls", 1), case.case_id
+        observations = {
+            "graph": graph,
+            "databaseCalls": database_calls,
+            "storedDataIssues": stored_data_issues,
+        }
+    if has_next is not None:
+        observations["page"] = {"hasNext": has_next}
+    if "executionLifecycle" in then:
+        observations["executionLifecycle"] = execution_lifecycle_observation(
+            lifecycle.roots,
+            [emission.sql for emission in emissions],
+            lifecycle.resolving_read_calls,
+        )
+    _grade_read(case, profile, model, [emission.to_json() for emission in emissions], observations)
 
 
 def _orders_rendered(profile_run: Any, case_id: str, sharing_scope: SharingScope) -> int:

@@ -92,6 +92,16 @@ def test_missing_input_is_a_usage_error(capsys: pytest.CaptureFixture[str]) -> N
     assert f"not a file: {missing}" in capsys.readouterr().err
 
 
+def test_a_focused_spec_validates_against_the_schemas_beside_its_core_spec_dir(
+    tmp_path: Path,
+) -> None:
+    contracts = tmp_path / "contracts"
+    shutil.copytree(_SPEC_DIR, contracts / "spec")
+    shutil.copytree(_SPEC_DIR.parent / "schemas", contracts / "schemas")
+
+    assert main([str(_FIXTURES / "valid-snapshot.md"), str(contracts / "spec")]) == 0
+
+
 @pytest.mark.parametrize(
     ("manifest", "code"),
     [

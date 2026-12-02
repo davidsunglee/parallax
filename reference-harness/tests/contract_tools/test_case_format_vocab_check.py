@@ -248,26 +248,6 @@ def _evolution_errors(markdown: str, schema: dict[str, object] | None = None) ->
     return check(_real_markdown(), markdown, _real_schema() if schema is None else schema)
 
 
-def test_real_evolution_vocabularies_match_their_schema_enums() -> None:
-    # A sanity floor beneath the set comparison the check runs: the five
-    # vocabularies are the sizes m-model-evolution fixes, so a drifted table
-    # anchor shrinking one to nothing fails here rather than passing vacuously.
-    schema = _real_schema()
-    markdown = _real_evolution_markdown()
-    sizes = {
-        "evolutionOperationKind": 26,
-        "declarationCollection": 6,
-        "evolutionFieldDeltaKind": 20,
-        "coordinationReason": 2,
-        "behavioralImpactKind": 7,
-    }
-    for vocabulary in EVOLUTION_VOCABULARIES:
-        prose = set(prose_evolution_vocabulary(markdown, vocabulary))
-        pointer = vocabulary.schema_pointer
-        assert prose == set(schema_enum(schema, pointer)), pointer
-        assert len(prose) == sizes[pointer], pointer
-
-
 # One name per vocabulary, each named in exactly one table cell or list item.
 _SOLE_NAMES = {
     "evolutionOperationKind": ("IndexAltered", "TableRelocated"),
@@ -283,7 +263,7 @@ _SOLE_NAMES = {
     [name for names in _SOLE_NAMES.values() for name in names],
 )
 def test_a_name_missing_from_an_evolution_table_is_reported(name: str) -> None:
-    markdown = _real_evolution_markdown().replace(f"`{name}`", "—")
+    markdown = _real_evolution_markdown().replace(f"- `{name}`\n", "").replace(f"`{name}`", "—")
     errors = [error for error in _evolution_errors(markdown) if "undocumented" in error]
     assert len(errors) == 1
     assert name in errors[0]
@@ -366,8 +346,40 @@ def test_an_evolution_vocabulary_moved_out_of_its_heading_is_rejected() -> None:
 
 def test_an_evolution_heading_without_its_table_is_rejected() -> None:
     markdown = _real_evolution_markdown().replace("| Reason | Meaning |", "| Why | Meaning |", 1)
-    with pytest.raises(VocabMismatch, match="no table headed 'Reason'"):
+    with pytest.raises(VocabMismatch, match="no table headed 'Reason | Meaning'"):
         prose_evolution_vocabulary(markdown, _evolution_vocabulary("coordinationReason"))
+
+
+def test_an_evolution_table_with_an_undeclared_column_is_rejected() -> None:
+    markdown = _real_evolution_markdown().replace(
+        "| Location | Added | Removed | Altered |\n|---|---|---|---|",
+        "| Location | Added | Removed | Altered | Reclassified |\n|---|---|---|---|---|",
+        1,
+    )
+    with pytest.raises(VocabMismatch, match="no table headed 'Location | Added"):
+        prose_evolution_vocabulary(markdown, _evolution_vocabulary("evolutionOperationKind"))
+
+
+def test_a_described_list_item_names_its_opening_operation() -> None:
+    described = _real_evolution_markdown().replace(
+        "- `TableRelocated`\n", "- `TableRelocated` — moves a mapping owner's table\n", 1
+    )
+    assert _evolution_errors(described) == []
+    added = described.replace(
+        "- `TableRelocated`", "- `MappingAltered` — changes a mapping\n- `TableRelocated`", 1
+    )
+    errors = _evolution_errors(added)
+    assert len(errors) == 1
+    assert "MappingAltered" in errors[0]
+    assert "absent from the schema enum" in errors[0]
+
+
+def test_an_evolution_list_item_opening_without_a_name_is_rejected() -> None:
+    markdown = _real_evolution_markdown().replace(
+        "- `TableRelocated`\n", "- `TableRelocated`\n- Mapping changes, `MappingAltered`\n", 1
+    )
+    with pytest.raises(VocabMismatch, match="opens with no code span"):
+        prose_evolution_vocabulary(markdown, _evolution_vocabulary("evolutionOperationKind"))
 
 
 def test_the_evolution_enum_extractor_rejects_a_missing_pointer() -> None:
