@@ -64,8 +64,25 @@ implementing the affected surface; unrelated decisions need not block progress.
 Read the [core overview](core/spec/00-overview.md), the
 [module graph](core/spec/modules.md), and the
 [conformance-adapter contract](core/spec/m-conformance-adapter.md). Implement
-prerequisites in graph order, using the selected lifecycle. The reference
-harness and sibling language implementations are not implementation design inputs.
+prerequisites in graph order, using the selected lifecycle.
+
+Study the Python implementation before designing a target's internals. Several
+rounds of runtime and memory optimization shaped its canonical data structures,
+its processing paths, its batching algorithms, and its lightweight in-memory
+representations. Understand each decision and the measurement or constraint
+behind it, and give it strong weight. Then improve on it wherever the target
+can: propose and build a more direct design where one exists, such as a single
+pass in place of a chain of intermediate representations, or a layout the
+target's type system makes smaller, and keep whatever the Python decision was
+protecting. Express the result in the target's own idioms.
+
+The core specification, schemas, and compatibility corpus remain the authority
+for behavior, and the public API is each target's own decision, recorded in its
+binding. Where the Python implementation and a core contract disagree, resolve
+the disagreement explicitly.
+
+The reference harness supplies no implementation design: it exists to validate
+the corpus, and its internals are no guide to building an ORM.
 
 A useful first vertical slice parses a corpus descriptor and query, compiles
 SQL, executes it through the shipped adapter, and compares the observations.
