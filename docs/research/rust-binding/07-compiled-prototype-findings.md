@@ -214,6 +214,52 @@ application's user type. Calling a read on the root is rejected ("no method
 named `all` found for struct `Database`"). One function taking the scope ran
 under both kinds of scope.
 
+## Call-site checks
+
+Single-file checks compiled on 2026-12-04 with the same toolchain, each a
+stand-in for one call-site shape.
+
+- **The error type of a transaction closure.** With
+  `transact<R, E, F>(..) where F: AsyncFnMut(&Tx) -> Result<R, E>, E: From<Error>`,
+  a closure that only uses `?` and ends in `Ok(..)`, called as
+  `db.transact(..).await?`, is rejected: E0283, "cannot infer type of the type
+  parameter `E`". The compiler's suggested fix names the closure's unnameable
+  type. It compiles when the call is the function's tail expression, when the
+  closure names the application's error, when the closure carries a return
+  type, and when it ends in `Ok::<_, AppError>(..)`. Declaring the method as
+  `transact<E, R>(&self, work: impl AsyncFnMut(&Tx) -> Result<R, E>)` allows
+  `db.transact::<AppError, _>(..)`. A scope carrying the error type as a
+  defaulted type parameter needs no hint at any call.
+- **Awaiting a builder that is not a future.** The error reads "is not a
+  future" and suggests removing the `.await`. A builder whose own `.await`
+  yields every result, with `.one()` refining it, compiles.
+- **One helper for every reader.** A trait implemented by the scope, the
+  transaction and the read-only transaction lets one
+  `async fn load(db: &impl Reads)` serve all three, and its future is `Send`.
+- **Literal operands.** With operands bound by `impl Into<FieldType>`,
+  `qty.eq(5)` on an `i16` member is rejected (`i16: From<i32>` not satisfied)
+  and `note.set("gift")` on an `Option<String>` member is rejected. A
+  framework-owned operand trait accepts both, accepts `set(None)`, and lets a
+  wrong type report a custom message.
+- **Temporal selections.** A sealed selection trait implemented for
+  `AsOf<T>`, `Range<T>`, `RangeFrom<T>` and two unit structs compiles. A
+  local variable named `range` is passed directly. `a..=b` is rejected.
+- **A credential trait.** A trait method returning
+  `impl Future<Output = ..> + Send` is implemented with a plain `async fn` and
+  stored behind `Box<dyn ..>` through a private adapter trait.
+- **Method names on the handle.** A method on a handle that dereferences to
+  the user's struct takes precedence over the struct's own method of the same
+  name.
+- **Mutable borrows through the inheritance chain.** Borrowing an inherited
+  field and an own field mutably at once is rejected through `DerefMut`
+  (E0499) and accepted through the explicit path to the embedded parent.
+  Generic code over `AsRef<Parent>` compiles with no `Deref` involved.
+- **A key taken at the insert call.** `insert_with(|id| Order { id, .. })`,
+  bounded by a trait that only sequence-keyed entities implement, compiles for
+  a plain entity, for a subtype whose embedded parent holds the key, and for a
+  bitemporal entity followed by `.valid_from(..)`; its future is `Send`. On an
+  entity with no key sequence it is rejected with a custom message.
+
 ## A task-local active transaction
 
 A runnable demo on tokio's multi-threaded runtime kept the active transaction
