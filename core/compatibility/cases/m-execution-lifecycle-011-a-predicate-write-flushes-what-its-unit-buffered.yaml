@@ -1,10 +1,3 @@
-# Predicate write (m-execution-lifecycle, m-predicate-write): each nonempty
-# predicate-selected write runs at its call in ONE Flush carrying the
-# `predicate-write` trigger, which first delivers what its unit of work buffered
-# and then the predicate's own statement, and the verb returns that statement's
-# count. An update counts every row it matched, one it left unchanged included;
-# a statement matching nothing counts zero; and an empty amendment runs no
-# statement and opens no Flush.
 model: models/wallet.yaml
 tags: [m-execution-lifecycle, m-predicate-write, m-unit-work, m-dialect, readless, flush, scenario, slice-snapshot-1]
 shape: scenario

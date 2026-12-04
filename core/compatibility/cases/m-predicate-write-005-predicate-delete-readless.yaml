@@ -1,5 +1,3 @@
-# Predicate-selected DELETE over an UNVERSIONED, non-temporal entity is READLESS
-# (m-predicate-write, ADR 0014).
 model: models/wallet.yaml
 tags: [m-predicate-write, m-sql, m-unit-work, readless, scenario, slice-snapshot-1]
 shape: scenario
