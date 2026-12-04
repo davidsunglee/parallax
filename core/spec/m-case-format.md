@@ -67,7 +67,7 @@ A case's identity is its **filename**, `<module>-NNN-<slug>.yaml`: `<module>` is
 primary module slug the case chiefly proves (the first module tag in its `tags`),
 `NNN` is a 3-digit sequence number unique **within that module** (not globally), and
 `<slug>` is a short descriptive name. The case **ID** is the `<module>-NNN` prefix
-(e.g. `m-batch-write-001`); a case carries no separate `id` field, and IDs need only
+(e.g. `m-unit-work-101`); a case carries no separate `id` field, and IDs need only
 be unique per primary module — numbering is never coordinated across modules.
 
 `m-` is a **reserved tag namespace**: a `tags` entry matching
@@ -1728,7 +1728,7 @@ the keyed `writeSequence` shape — is **hosted in
 [`write-instruction.schema.json`](../schemas/write-instruction.schema.json)**
 (`m-unit-work`, the write-side analogue of `object-query.schema.json`); this document
 references that canonical shape rather than redefining it. A predicate-selected
-write's target is unversioned and non-temporal (`m-batch-write`), so it carries no
+write's target is unversioned and non-temporal (`m-predicate-write`), so it carries no
 Valid-Time bound and no Transaction-Time context. The schema and corpus adopt
 these final spellings; no translation alias is conforming.
 
@@ -1753,11 +1753,11 @@ are deliberately small and structural:
 | `mutation` | yes | one of `amend`, `replace`, `delete` |
 | `target.entity` | yes | exact concrete descriptor entity the write begins from |
 | `target.predicate` | yes | one schema-valid `m-predicate` node; a set-based write shapes no result, so the Object Query clauses have no spelling in this position |
-| `assignments` | only `amend` | ordered `{attr, value}` data, unique, and empty for the empty amendment, which emits no statement (`m-batch-write`); `attr` names an assignable qualified top-level attribute or value object. An attribute takes a neutral scalar/null literal; a value object takes its complete object/array document or null according to its declared multiplicity/nullability. |
-| `row` | only `replace` | the selected objects' complete writable state, keyed by member name like a keyed row and possibly `{}`; it is completed as every replacement is (`m-unit-work`), and a primary-key member it states is accepted and never written (`m-batch-write`) |
+| `assignments` | only `amend` | ordered `{attr, value}` data, unique, and empty for the empty amendment, which emits no statement (`m-predicate-write`); `attr` names an assignable qualified top-level attribute or value object. An attribute takes a neutral scalar/null literal; a value object takes its complete object/array document or null according to its declared multiplicity/nullability. |
+| `row` | only `replace` | the selected objects' complete writable state, keyed by member name like a keyed row and possibly `{}`; it is completed as every replacement is (`m-unit-work`), and a primary-key member it states is accepted and never written (`m-predicate-write`) |
 
 The step carrying this instruction states **`expectAffectedRows`**, the count
-its public verb returns at the call (`m-batch-write`): the rows its one statement
+its public verb returns at the call (`m-predicate-write`): the rows its one statement
 matched — an updated row whose values it left unchanged included — or deleted, and
 `0` for an empty mutation, which runs no statement. Every such step states it, and
 no other step carries it, a predicate submission inside a buffer included. An
@@ -1779,7 +1779,7 @@ clause: `write-instruction.schema.json` reaches the Predicate grammar directly,
 where ordering, the cap, Temporal Selections, result narrowing, and Includes have
 no spelling, so a result-shaping input never survives ingress to be classified. It rejects a predicate-selected
 write whose target is versioned or temporal before its predicate is judged
-(`set-based-write-target-unsupported`, `m-batch-write`), and a predicate-selected
+(`set-based-write-target-unsupported`, `m-predicate-write`), and a predicate-selected
 inheritance-family write before SQL, as `m-inheritance` requires.
 
 A non-trivial scenario read without `page` MAY carry `referenceSql`,
@@ -1949,7 +1949,7 @@ predicate submission that writes something, which then executes in that flush;
 so neither an already-claimed refusal's earlier write nor a failing flush's
 submissions are separated from it by either, and a flush failure a predicate
 submission's flush reports is at that submission's step. An empty predicate
-submission opens no flush (`m-batch-write`) and separates nothing. For a committed group the independent evidence that the
+submission opens no flush (`m-predicate-write`) and separates nothing. For a committed group the independent evidence that the
 stated rows are right is each language runner's real-database run against them.
 
 An adapter runs a state-graded case through its public verbs alone and reports
@@ -2811,7 +2811,7 @@ checked payload-shape-first then target-validity):
 - `abstract-write-target` — a create / update / delete / terminate handle aimed at
   an **abstract** root or abstract subtype. Writes are concrete-subtype only.
 
-**Instruction** rules (`m-unit-work`, `m-batch-write` — a schema-valid instruction
+**Instruction** rules (`m-unit-work`, `m-predicate-write` — a schema-valid instruction
 whose own shape a model-aware validator MUST refuse pre-SQL, judged against the
 target family's Persistence Mode, temporal profile, and versioning rather than
 against any row's contents):
@@ -2839,7 +2839,7 @@ against any row's contents):
   whose target is versioned or temporal. Each object such a target holds is
   written against an observation of it — its version, or the milestone the write
   closes — and a predicate-selected write is one readless statement that observes
-  nothing (`m-batch-write`). The rule is judged before the instruction's
+  nothing (`m-predicate-write`). The rule is judged before the instruction's
   predicate, inheritance family, and assignments, because no predicate or payload
   could make the write admissible.
 

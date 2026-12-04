@@ -132,7 +132,7 @@ class CompiledPredicate:
 
     Deliberately NOT a :class:`LoweredStatement`: either form is part of a
     statement — the caller splices it into its own `update … where` /
-    `delete from … where` template (`m-batch-write.md` "Predicate-selected
+    `delete from … where` template (`m-predicate-write.md` "Predicate-selected
     readless forms").
     """
 

@@ -1,10 +1,10 @@
-# Same-transaction INSERT-then-DELETE cancellation (m-unit-work + m-batch-write): a new
+# Same-transaction INSERT-then-DELETE cancellation (m-unit-work): a new
 # object inserted and then deleted in the SAME unit of work CANCELS — the two buffered
 # writes annihilate, so the flush emits NO DML at all (Reladomo TxOperations.addDelete
 # cancels a matching same-transaction insert). The two-verb companion of the
 # insert-then-update coalescing witness m-unit-work-008.
 model: models/account.yaml
-tags: [m-unit-work, m-batch-write, same-transaction-coalescing, insert-delete-cancel, scenario, slice-snapshot-1]
+tags: [m-unit-work, same-transaction-coalescing, insert-delete-cancel, scenario, slice-snapshot-1]
 shape: scenario
 given:
   fixtures: true

@@ -1,0 +1,29 @@
+model: models/account.yaml
+tags: [m-unit-work, m-concurrency, m-sql, write-sequence, materialize]
+shape: writeSequence
+given:
+  fixtures: true
+when:
+  uow:
+    concurrency: locking
+  writeSequence:
+    - mutation: delete
+      entity: parallax.compatibility.Account
+      statements: 2
+      note: a versioned set-based delete keeps ONE keyed delete per key, ungated in locking mode
+      rows:
+        - { id: 1, observedVersion: 1 }
+        - { id: 2, observedVersion: 1 }
+then:
+  statements:
+    - sql:
+        mariadb: delete from px.account where id = ?
+      binds: [1]
+    - sql:
+        mariadb: delete from px.account where id = ?
+      binds: [2]
+  tableState:
+    px:
+      account:
+        - { id: 3, owner: Grace, balance: "10.00", version: 1 }
+  databaseCalls: 3

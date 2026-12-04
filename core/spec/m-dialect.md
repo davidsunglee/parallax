@@ -738,7 +738,7 @@ both count zero, and every connection an adapter opens — a transaction's own, 
 held session, and a peer alike — therefore negotiates the `CLIENT_FOUND_ROWS`
 capability, under which the server reports every row an `UPDATE` matched. The
 requirement is not caller-selectable, and it governs every write's count:
-predicate-selected writes' public counts (`m-batch-write`), affected-row
+predicate-selected writes' public counts (`m-predicate-write`), affected-row
 enforcement (`m-unit-work`), and the unchanged-milestone guard alike. A dialect
 answering no keeps every write's ordinary close-and-chain, and no planning or
 lowering step substitutes another proof for the count.

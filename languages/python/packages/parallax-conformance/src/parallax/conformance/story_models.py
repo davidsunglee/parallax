@@ -93,7 +93,7 @@ class Wallet(
 ):
     """Mirror of ``models/wallet.yaml``: Account minus the optimistic-lock
     ``version`` column and no temporal axis — the readless set-based write
-    family's own witness (``m-batch-write-005``): a predicate write over an
+    family's own witness (``m-predicate-write-005``): a predicate write over an
     unversioned, non-temporal entity has nothing to gate per row, so it lowers
     to ONE predicate-shaped statement, no materializing read."""
 

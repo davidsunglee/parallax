@@ -14,9 +14,9 @@ from parallax.core.internal.base import (
     UsageError,
     coerce_neutral_input,
 )
-from parallax.core.internal.batch_write import SET_BASED_WRITE_TARGET_UNSUPPORTED
 from parallax.core.internal.planned_step.columns import freeze_retained_value
 from parallax.core.internal.predicate import PredicateInterpretation, PredicateNode
+from parallax.core.internal.predicate_write import SET_BASED_WRITE_TARGET_UNSUPPORTED
 from parallax.core.internal.wire import WireValue, decode_wire, encode_wire, located_refusal
 
 __all__ = [

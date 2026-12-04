@@ -15,7 +15,7 @@ binding:
     default: { database: px }
     namespaces:
       parallax.compatibility: { database: px_docs }
-tags: [m-database-binding, m-batch-write, m-storage-layout, m-sql, predicate-write, readless, scenario, update, json, document-layout, binding, slice-snapshot-1]
+tags: [m-database-binding, m-predicate-write, m-storage-layout, m-sql, readless, scenario, update, json, document-layout, binding, slice-snapshot-1]
 shape: scenario
 when:
   scenario:

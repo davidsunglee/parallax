@@ -346,7 +346,7 @@ def is_predicate_write_step(raw_write: object) -> bool:
     """Whether a scenario write step's own ``write`` field is a single
     STRUCTURED PREDICATE-write instruction (`mutation` / `target` / optional
     `assignments` — `m-case-format`'s predicate-selected shape, e.g.
-    ``m-batch-write-005``) rather than the keyed-write entry LIST
+    ``m-predicate-write-005``) rather than the keyed-write entry LIST
     (`m-case-format`'s buffered-keyed-write shape) this engine's keyed path
     lowers. A predicate write's `target` names its entity/predicate; a keyed
     write is a plain list of ``{mutation, entity, row}`` entries — the SHAPE
@@ -729,11 +729,11 @@ def _lower_predicate_write_step(
     rollback: bool,
 ) -> tuple[LoweredStatement, ...]:
     """Lower an ungrouped READLESS scenario predicate-write step
-    (`m-batch-write-005`/``-006``) to its statements as its own simulated
+    (`m-predicate-write-005`/``-006``) to its statements as its own simulated
     transaction, with no database: the SAME ``build_write_planner`` planning
     and unit of work every other write path reaches. That is one statement,
     or none for the empty amendment the unit of work answers without one
-    (`m-batch-write-050`).
+    (`m-predicate-write-050`).
 
     The case-format preparation seam normalizes only carrier differences before
     strict Wire preparation. The prepared product retains managed values, and
@@ -1142,7 +1142,7 @@ def _run_readless_predicate_write(
     *,
     rollback: bool,
 ) -> tuple[tuple[LoweredStatement, ...], int, int]:
-    """Execute a READLESS scenario predicate-write step (`m-batch-write-005`/
+    """Execute a READLESS scenario predicate-write step (`m-predicate-write-005`/
     ``-006``) through the SAME production ``db.transact`` entry point every
     other write path uses. The public Wire verb prepares the case's authored
     target and changes.

@@ -126,7 +126,7 @@ MODULE_SCOPE: Mapping[str, str] = {
     "m-concurrency": "parallax.core.internal.concurrency",
     "m-temporal-read": "parallax.core.internal.temporal_read",
     "m-temporal-write": "parallax.core.internal.temporal_write",
-    "m-batch-write": "parallax.core.internal.batch_write",
+    "m-predicate-write": "parallax.core.internal.predicate_write",
     "m-navigate": "parallax.core.internal.navigate",
     "m-read-planning": "parallax.core.internal.read_planning",
     "m-snapshot-read": "parallax.snapshot",
@@ -436,8 +436,8 @@ PYTHON_FIRST_PARTY_GRANTS: Mapping[str, frozenset[str]] = {
     # ladder reaches: the query it lowers, the read delivery it hands the
     # adopted read to, the port it executes over, the unit of work a
     # participating read force-flushes, the authority a scope captured, and the
-    # lifecycle activities it opens. Batch writes fall outside this closure,
-    # which is the exclusion the row is FOR — the parent scope is granted them
+    # lifecycle activities it opens. Predicate-write policy falls outside this closure.
+    # The parent scope is granted it
     # for model preparation.
     #
     # The Entity frontend is load-bearing although the policy names none of it:

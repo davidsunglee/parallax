@@ -161,30 +161,30 @@ COMPILE_EXERCISED: Final[frozenset[str]] = (
 _WRITE_SCENARIOS: Final[frozenset[str]] = frozenset(f"m-unit-work-{n:03d}" for n in (1, 8, 10, 11))
 _READLESS_PREDICATE_WRITE_SCENARIOS: Final[frozenset[str]] = frozenset(
     {
-        "m-batch-write-005",
-        "m-batch-write-006",
-        "m-batch-write-007",
-        "m-batch-write-009",
-        "m-batch-write-010",
-        "m-batch-write-012",
-        "m-batch-write-013",
-        "m-batch-write-015",
-        "m-batch-write-016",
-        "m-batch-write-017",
-        "m-batch-write-018",
-        "m-batch-write-019",
-        "m-batch-write-051",
-        "m-batch-write-052",
-        "m-batch-write-053",
-        "m-batch-write-056",
-        "m-batch-write-057",
-        "m-batch-write-058",
-        "m-batch-write-059",
-        "m-batch-write-060",
-        "m-batch-write-061",
+        "m-predicate-write-005",
+        "m-predicate-write-006",
+        "m-predicate-write-007",
+        "m-predicate-write-009",
+        "m-predicate-write-010",
+        "m-predicate-write-012",
+        "m-predicate-write-013",
+        "m-predicate-write-015",
+        "m-predicate-write-016",
+        "m-predicate-write-017",
+        "m-predicate-write-018",
+        "m-predicate-write-019",
+        "m-predicate-write-051",
+        "m-predicate-write-052",
+        "m-predicate-write-053",
+        "m-predicate-write-056",
+        "m-predicate-write-057",
+        "m-predicate-write-058",
+        "m-predicate-write-059",
+        "m-predicate-write-060",
+        "m-predicate-write-061",
     }
 )
-_GROUPED_PREDICATE_WRITE_SCENARIOS: Final[frozenset[str]] = frozenset({"m-batch-write-011"})
+_GROUPED_PREDICATE_WRITE_SCENARIOS: Final[frozenset[str]] = frozenset({"m-predicate-write-011"})
 _WRITE_GROUP_SCENARIOS: Final[frozenset[str]] = frozenset({"m-unit-work-058"})
 _PAGED_READ_STEP_SCENARIOS: Final[frozenset[str]] = frozenset({"m-unit-work-100"})
 _LOCKING_FALLBACK_SCENARIOS: Final[frozenset[str]] = frozenset({"m-concurrency-023"})
@@ -213,11 +213,11 @@ _OPT_LOCK_AND_INHERITANCE_WRITE_SEQUENCES: Final[frozenset[str]] = frozenset(
         "m-inheritance-085",
         "m-inheritance-104",
         "m-inheritance-179",
-        "m-batch-write-004",
+        "m-unit-work-104",
     }
 )
 _BATCH_COLLAPSE_WRITE_SEQUENCES: Final[frozenset[str]] = frozenset(
-    {"m-batch-write-001", "m-batch-write-003", "m-value-object-045"}
+    {"m-unit-work-101", "m-unit-work-103", "m-value-object-045"}
 )
 _DECIMAL_PRECISION_WRITE_SEQUENCES: Final[frozenset[str]] = frozenset({"m-core-007"})
 _STORAGE_LAYOUT_WRITE_SEQUENCES: Final[frozenset[str]] = frozenset(
@@ -257,7 +257,7 @@ _FLOAT_WRITE_SEQUENCES: Final[frozenset[str]] = frozenset(
     }
 )
 _WRITE_SEQUENCES: Final[frozenset[str]] = (
-    frozenset({"m-unit-work-003", "m-unit-work-007", "m-batch-write-002"})
+    frozenset({"m-unit-work-003", "m-unit-work-007", "m-unit-work-102"})
     | _OPT_LOCK_AND_INHERITANCE_WRITE_SEQUENCES
     | _BATCH_COLLAPSE_WRITE_SEQUENCES
     | _DECIMAL_PRECISION_WRITE_SEQUENCES

@@ -186,7 +186,7 @@ def test_predicate_delete_rejects_assignments() -> None:
 
 
 def test_a_predicate_write_states_no_milestone_verb_and_no_window() -> None:
-    # Its target is unversioned and non-temporal (m-batch-write), so it has no
+    # Its target is unversioned and non-temporal (m-predicate-write), so it has no
     # history to close and no Valid Time to bound.
     delete = {
         "mutation": "delete",

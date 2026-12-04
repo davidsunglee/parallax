@@ -37,7 +37,6 @@ from parallax.core.internal.base import (
     normalize_instant,
     typed_converter,
 )
-from parallax.core.internal.batch_write import judge_readless_target
 from parallax.core.internal.document_codec._plan import (
     BORROWED_DOCUMENTS,
     MAPPING_DOCUMENTS,
@@ -76,6 +75,7 @@ from parallax.core.internal.predicate import (
     PredicateInterpretation,
     PredicateNode,
 )
+from parallax.core.internal.predicate_write import judge_readless_target
 from parallax.core.internal.temporal_read import TimeInterval
 from parallax.core.internal.wire import is_decoding_refusal, located_refusal
 from parallax.core.internal.wire._codec import wire_converter

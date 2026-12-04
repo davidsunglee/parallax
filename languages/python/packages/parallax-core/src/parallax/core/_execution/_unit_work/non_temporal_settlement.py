@@ -369,7 +369,7 @@ def _addressed_assignments(addressed: AddressedFacts, row: ManagedRow) -> Planne
     Key members address the write rather than change it, so they never appear
     among the assignments. A multi-row update reaching here is one the batching
     strategy collapsed, and it collapses only a run assigning identical values to
-    every key (`m-batch-write` keeps incompatible writes in separate steps), so
+    every key (`m-unit-work` keeps incompatible writes in separate steps), so
     the first row settles the whole step's assignments. Every admitted write
     is single-row, so no multi-row update arrives here any other way.
     """

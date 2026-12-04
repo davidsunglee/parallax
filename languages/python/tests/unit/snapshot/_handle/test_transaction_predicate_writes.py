@@ -2,7 +2,7 @@
 
 The set-based verb family covers the mutation-compatibility guard, Assignment
 composition, the replaced state, inheritance rejection, Python-name binding, and
-the refusal of every target that needs an observation (`m-batch-write`).
+the refusal of every target that needs an observation (`m-predicate-write`).
 
 The codec's effective-change comparison is driven directly off positional rows
 over these models' own shapes, under `Columns` layout and Relational Document
@@ -549,7 +549,7 @@ def test_delete_where_refuses_an_attribute_outside_the_written_position() -> Non
 # --------------------------------------------------------------------------- #
 # A target that needs an observation — versioned, Transaction-Time-Only, or    #
 # Bitemporal — is refused at the call, in both representations, before the    #
-# port is touched (`m-batch-write`). The exact advice for every verb and kind  #
+# port is touched (`m-predicate-write`). The exact advice for every verb and kind  #
 # is `test_predicate_write_order.py`'s subject.                                #
 # --------------------------------------------------------------------------- #
 _OBSERVED_TARGETS: Final[list[tuple[str, DomainModel, Callable[[TxnContext], object]]]] = [
@@ -611,14 +611,14 @@ def test_a_predicate_write_needing_an_observation_is_refused_at_the_call(
 # leave that regression unpinned: the refusal would then come from the test,    #
 # not from the engine.                                                          #
 #                                                                               #
-# The model is the corpus's own `models/wallet.yaml` (m-batch-write-005). The   #
+# The model is the corpus's own `models/wallet.yaml` (m-predicate-write-005). The   #
 # predicates cover both refusal families a write target carries: the            #
 # model-aware `between-bounds-inverted` rejection, and a node the Predicate     #
 # grammar does not admit at all — every query-wide clause is an Object Query    #
 # clause now, so a write target carrying one is a malformed document rather    #
 # than a rule a validator applies.                                              #
 # --------------------------------------------------------------------------- #
-_READLESS_ENGINE_META = engine.load_case_metamodel(corpus_case("m-batch-write-005"))
+_READLESS_ENGINE_META = engine.load_case_metamodel(corpus_case("m-predicate-write-005"))
 
 
 def _refused_predicates(entity: str) -> list[tuple[str, str, dict[str, object]]]:

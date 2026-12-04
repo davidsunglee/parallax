@@ -18,7 +18,7 @@ binding:
     default: { database: px }
     entities:
       parallax.compatibility.OrderItem: { database: px_crm }
-tags: [m-database-binding, m-unit-work, m-batch-write, m-sql, predicate-write, write-group, fk-ordering, scenario, rollback, binding, slice-snapshot-1]
+tags: [m-database-binding, m-unit-work, m-predicate-write, m-sql, write-group, fk-ordering, scenario, rollback, binding, slice-snapshot-1]
 shape: scenario
 given:
   fixtures: true

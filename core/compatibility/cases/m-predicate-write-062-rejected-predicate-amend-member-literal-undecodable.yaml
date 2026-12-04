@@ -1,0 +1,16 @@
+model: models/wallet.yaml
+tags: [m-predicate-write, m-unit-work, m-wire, rejected, readless, slice-snapshot-1]
+shape: rejected
+when:
+  write:
+    mutation: amend
+    target:
+      entity: parallax.compatibility.Wallet
+      predicate:
+        lessThan:
+          path: parallax.compatibility.Wallet.balance
+          value: "200.00"
+    assignments:
+      - { attr: parallax.compatibility.Wallet.balance, value: 7 }
+then:
+  rejectedRule: neutral-literal-type-mismatch

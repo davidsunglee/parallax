@@ -44,7 +44,7 @@ _MULTI_HOP_ACCESS = "m-snapshot-read-026-multi-hop-access-drops-null-branches.ya
 _READ_YOUR_OWN_WRITES = "m-unit-work-029-ryow-relationship.yaml"
 _STREAMED_EVIDENCE = "m-unit-work-030-a-streamed-roots-evidence-licenses-a-later-write.yaml"
 _ABSTRACT_FIND = "m-inheritance-130-tph-abstract-find-licenses-concrete-update.yaml"
-_FIND_AFTER_A_WRITE = "m-batch-write-005-predicate-delete-readless.yaml"
+_FIND_AFTER_A_WRITE = "m-predicate-write-005-predicate-delete-readless.yaml"
 _TPCS_INSTANCE_FORM_READ = "m-inheritance-137-tpcs-union-vo-placeholder.yaml"
 
 

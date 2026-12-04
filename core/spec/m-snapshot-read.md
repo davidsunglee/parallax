@@ -12,7 +12,7 @@ value's state by complement).
 
 A snapshot read is **execute → value**: one explicit execution materializes the
 whole graph, and nothing about the graph is live afterwards. Changes are
-persisted through explicit writes (`m-unit-work`, `m-batch-write`,
+persisted through explicit writes (`m-unit-work`, `m-predicate-write`,
 `m-temporal-write`), never by diffing a graph.
 
 ## Publishing a snapshot graph

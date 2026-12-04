@@ -1,0 +1,27 @@
+# Batched DELETE collapse (m-unit-work): buffered deletes of a NON-versioned
+# entity flush as ONE set-based `DELETE` over a membership of their keys, not one
+# per row.
+model: models/wallet.yaml
+tags: [m-unit-work, m-sql, write-sequence, slice-snapshot-1]
+shape: writeSequence
+given:
+  fixtures: true
+when:
+  writeSequence:
+    - mutation: delete
+      entity: parallax.compatibility.Wallet
+      statements: 1
+      note: three buffered deletes collapse into ONE delete over the membership of their keys
+      rows:
+        - { id: 1 }
+        - { id: 2 }
+        - { id: 3 }
+then:
+  statements:
+    - sql:
+        postgres: delete from px.wallet where id = any(cast(? as bigint[]))
+      binds: [[1, 2, 3]]
+  tableState:
+    px:
+      wallet: []
+  databaseCalls: 2

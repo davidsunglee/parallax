@@ -1,0 +1,43 @@
+# A predicate-selected REPLACEMENT over an unversioned, non-temporal entity is one
+# readless UPDATE writing each selected row's whole stated state: its SET clause
+# follows the Entity Layout's Table Layout order, not the row's authored member
+# order, and its assignment binds precede its predicate binds (m-predicate-write).
+model: models/wallet.yaml
+tags: [m-predicate-write, m-sql, m-unit-work, readless, replace, scenario, slice-snapshot-1]
+shape: scenario
+when:
+  scenario:
+    - write:
+        mutation: replace
+        target:
+          entity: parallax.compatibility.Wallet
+          predicate:
+            lessThan:
+              path: parallax.compatibility.Wallet.balance
+              value: "200.00"
+        row:
+          balance: "150.00"
+          owner: Replaced
+      databaseCalls: 1
+      expectAffectedRows: 2
+      statements:
+        - sql:
+            postgres: update px.wallet set owner = ?, balance = ? where balance < ?
+          binds: [Replaced, "150.00", "200.00"]
+    - objectQuery:
+        target: parallax.compatibility.Wallet
+        predicate:
+          eq:
+            path: parallax.compatibility.Wallet.owner
+            value: Replaced
+      databaseCalls: 1
+      statements:
+        - sql:
+            postgres: select t0.id, t0.owner, t0.balance from px.wallet t0 where t0.owner = ?
+          binds: [Replaced]
+      referenceSql: select id, owner, balance from px.wallet where owner = 'Replaced'
+      expectRows:
+        - { id: 1, owner: Replaced, balance: "150.00" }
+        - { id: 3, owner: Replaced, balance: "150.00" }
+then:
+  databaseCalls: 2

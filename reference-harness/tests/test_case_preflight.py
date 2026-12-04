@@ -1266,9 +1266,9 @@ def test_preflight_refuses_an_insert_reading_unnest_outside_the_column_array_for
 
 
 def _bound_under_other_for_postgres_alone() -> Case:
-    """m-batch-write-001, a PostgreSQL-only case, with its table bound under
+    """m-unit-work-101, a PostgreSQL-only case, with its table bound under
     ``other`` for PostgreSQL; MariaDB keeps the corpus default ``px``."""
-    case = _damaged("m-batch-write-001-set-based-flush")
+    case = _damaged("m-unit-work-101-set-based-flush")
     case.raw["binding"] = {
         "postgres": {"format_version": 1, "backend": "postgres", "default": {"schema": "other"}}
     }

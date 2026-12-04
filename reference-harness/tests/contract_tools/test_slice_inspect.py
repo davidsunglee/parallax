@@ -18,7 +18,6 @@ _EXPECTED_MODULE_UNIONS = {
     "slice-snapshot-1": [
         "m-api-conformance",
         "m-auto-retry",
-        "m-batch-write",
         "m-case-format",
         "m-concurrency",
         "m-conformance-adapter",
@@ -41,6 +40,7 @@ _EXPECTED_MODULE_UNIONS = {
         "m-pk-gen",
         "m-planned-step",
         "m-predicate",
+        "m-predicate-write",
         "m-read-delivery",
         "m-read-planning",
         "m-relationship",

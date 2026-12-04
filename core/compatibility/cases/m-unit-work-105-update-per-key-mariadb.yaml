@@ -1,0 +1,29 @@
+model: models/wallet.yaml
+tags: [m-unit-work, m-sql, write-sequence, per-key]
+shape: writeSequence
+given:
+  fixtures: true
+when:
+  writeSequence:
+    - mutation: amend
+      entity: parallax.compatibility.Wallet
+      statements: 2
+      note: two distinct keys take DIFFERENT new balances ⇒ one keyed UPDATE each
+      rows:
+        - { id: 1, balance: "111.00" }
+        - { id: 2, balance: "222.00" }
+then:
+  statements:
+    - sql:
+        mariadb: update px.wallet set balance = ? where id = ?
+      binds: ["111.00", 1]
+    - sql:
+        mariadb: update px.wallet set balance = ? where id = ?
+      binds: ["222.00", 2]
+  tableState:
+    px:
+      wallet:
+        - { id: 1, owner: Ada, balance: "111.00" }
+        - { id: 2, owner: Linus, balance: "222.00" }
+        - { id: 3, owner: Grace, balance: "10.00" }
+  databaseCalls: 3

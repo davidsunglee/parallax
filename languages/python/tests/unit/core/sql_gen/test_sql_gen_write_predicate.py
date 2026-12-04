@@ -1,18 +1,12 @@
-"""Write-predicate lowering (`m-batch-write` "Predicate-selected readless forms").
+"""Write-predicate lowering (`m-predicate-write` "Predicate-selected readless forms").
 
 `compile_write_predicate` renders a BARE, UNALIASED where-clause fragment —
 `balance < ?`, never the resolving read's `t0.balance < ?` — for the readless
 `update`/`delete` templates, unless a demand reads through a shared source:
 then it renders the aliased selection of the target's physical keys.
 
-Its production caller (`sql_gen._write`'s Predicate Target case) is
-exercised indirectly
-by `test_where_verbs.py`, `test_batch_write.py`, and
-`test_transaction_predicate_writes.py`, but nothing pins this function BY NAME.
-That matters structurally: the unaliased lane reaches the SAME predicate
-dispatch a read's `where` clause does, differing only in how a column reference
-is formatted — so a fork in the predicate vocabulary would show up here first
-and nowhere else.
+The unaliased write lane shares predicate dispatch with a read's `where`
+clause. Only the column reference formatting differs.
 """
 
 from __future__ import annotations

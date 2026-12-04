@@ -15,7 +15,7 @@ binding:
     default: { database: px }
     entities:
       parallax.compatibility.AuditLedger: { database: px_audit }
-tags: [m-database-binding, m-batch-write, m-sql, write-sequence, binding, slice-snapshot-1]
+tags: [m-database-binding, m-sql, write-sequence, binding, slice-snapshot-1]
 shape: writeSequence
 given:
   fixtures: true

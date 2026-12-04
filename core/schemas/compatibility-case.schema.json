@@ -747,7 +747,7 @@
           }
         },
         "fixtures": {
-          "description": "Whether the model's fixtures are loaded BEFORE the action — so a sequence can mutate pre-existing persisted rows (for example, the m-concurrency held-session reads). Defaults to false: a writeSequence case starts from an empty schema and builds its own state (the m-temporal-write milestone-chaining and m-batch-write batched-insert cases).",
+          "description": "Whether the model's fixtures are loaded BEFORE the action — so a sequence can mutate pre-existing persisted rows (for example, the m-concurrency held-session reads). Defaults to false: a writeSequence case starts from an empty schema and builds its own state (the m-temporal-write milestone-chaining and m-unit-work batched-insert cases).",
           "type": "boolean",
           "default": false
         },
@@ -880,7 +880,7 @@
           "items": { "type": "object" }
         },
         "writeSequence": {
-          "description": "A writeSequence case: an ordered list of write steps the golden DML (`then.statements`) realizes. Each step names a mutation kind on an entity; the golden SQL is the matching ordered list of DML statements (one or more per step), applied in order, after which the harness asserts `then.tableState`. Used by milestone-chaining temporal writes (m-temporal-write), batched non-temporal writes (m-batch-write).",
+          "description": "A writeSequence case: an ordered list of write steps the golden DML (`then.statements`) realizes. Each step names a mutation kind on an entity; the golden SQL is the matching ordered list of DML statements (one or more per step), applied in order, after which the harness asserts `then.tableState`. Used by milestone-chaining temporal writes (m-temporal-write), batched non-temporal writes (m-unit-work).",
           "type": "array",
           "minItems": 1,
           "items": {

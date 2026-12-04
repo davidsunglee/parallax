@@ -120,7 +120,7 @@ is both `active` and `cases`-covered has at least one tagged fixture.
 | `m-read-planning` | Flat and write-acquisition read planning, include graphs, and N+1 elimination | active | cases |
 | `m-read-delivery` | Execution-plan preparation and caching, Page assembly, stored-data judgement, and delivery | active | cases |
 | `m-snapshot-read` | Snapshot graph publication (plain value graphs) | active | cases |
-| `m-batch-write` | Readless predicate writes | active | cases |
+| `m-predicate-write` | Readless predicate writes | active | cases |
 | `m-unit-work` | Transactions & unit of work | active | cases |
 | `m-planned-step` | Planned Step algebra, State Observations, and predecessor evidence | active | cases |
 | `m-write-payload` | Persisted write payload assembly and persisted-state comparison | active | cases |
@@ -242,11 +242,11 @@ m-execution-lifecycle --> m-db-port
 m-execution-lifecycle --> m-db-error
 m-execution-lifecycle --> m-unit-work
 m-execution-lifecycle --> m-auto-retry
-m-unit-work --> m-batch-write
-m-batch-write --> m-core
-m-batch-write --> m-metamodel
-m-batch-write --> m-inheritance
-m-batch-write --> m-temporal-read
+m-unit-work --> m-predicate-write
+m-predicate-write --> m-core
+m-predicate-write --> m-metamodel
+m-predicate-write --> m-inheritance
+m-predicate-write --> m-temporal-read
 m-navigate --> m-predicate
 m-navigate --> m-temporal-read
 m-navigate --> m-inheritance
@@ -589,9 +589,9 @@ construction it may reference any behavioral module it harnesses.
   the roots and attempts the lifecycle observes. `m-unit-work` takes no edge to
   any of these, so its admission, evidence, and finalization remain SQL-free and
   testable without a database.
-- **`m-unit-work --> m-batch-write`.** Unit Work owns buffered collapse
+- **`m-unit-work --> m-predicate-write`.** Unit Work owns buffered collapse
   batching and asks the readless-write module to judge predicate targets before
-  preparing their predicates or payloads. `m-batch-write` names only accepted
+  preparing their predicates or payloads. `m-predicate-write` names only accepted
   model facts and preparation refusals; it imports no instruction, transaction,
   or planner. Its former edge to Unit Work and execution's composition-root
   batching edge are retired.

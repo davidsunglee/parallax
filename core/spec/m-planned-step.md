@@ -88,7 +88,7 @@ it is one of three meanings:
 - A **Key Target** addresses rows by complete primary-key values. One key and
   several keys are cardinalities of one target, not two.
 - A **Resolved Mutation Selection** addresses the rows a resolved Predicate
-  selects, for a predicate-selected write (`m-batch-write`).
+  selects, for a predicate-selected write (`m-predicate-write`).
 - A **Milestone Target** addresses one current milestone by its complete physical
   address (`m-temporal-write` *The close addresses a Milestone Target*).
 

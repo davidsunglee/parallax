@@ -121,7 +121,7 @@ def _collapsed_batch_as_column_arrays(arrays: list[list[Any]]) -> Case:
         next(
             c
             for c in discover_cases(COMPATIBILITY_ROOT)
-            if c.path.stem.startswith("m-batch-write-001")
+            if c.path.stem.startswith("m-unit-work-101")
         )
     )
     batch = case.then["statements"][0]
@@ -171,7 +171,7 @@ def _grouped_case(prefix: str, binds: list[Any]) -> Case:
 
 
 @pytest.mark.parametrize(
-    "prefix", ["m-batch-write-002", "m-batch-write-004", "m-concurrency-042", "m-concurrency-043"]
+    "prefix", ["m-unit-work-102", "m-unit-work-104", "m-concurrency-042", "m-concurrency-043"]
 )
 def test_a_grouped_effect_is_graded_row_by_row(prefix: str) -> None:
     case = next(c for c in discover_cases(COMPATIBILITY_ROOT) if c.path.stem.startswith(prefix))
@@ -190,12 +190,12 @@ def test_a_grouped_effect_whose_source_disagrees_with_its_rows_is_refused(
     binds: list[Any], refusal: str
 ) -> None:
     with pytest.raises(CaseFailure, match=refusal):
-        _assert_write_input_columns(_grouped_case("m-batch-write-002", binds), "postgres")
+        _assert_write_input_columns(_grouped_case("m-unit-work-102", binds), "postgres")
 
 
 def test_a_grouped_delete_must_remove_each_rows_own_key() -> None:
     with pytest.raises(CaseFailure, match="appear in none of the DELETE binds"):
-        _assert_write_input_columns(_grouped_case("m-batch-write-004", [[1, 3]]), "postgres")
+        _assert_write_input_columns(_grouped_case("m-unit-work-104", [[1, 3]]), "postgres")
 
 
 def test_a_versioned_grouped_effect_must_gate_each_row_on_its_own_observation() -> None:
@@ -657,7 +657,7 @@ def test_plural_temporal_step_is_rejected() -> None:
 @pytest.mark.parametrize(
     ("case_id", "entity_name", "mutation", "expected"),
     [
-        ("m-batch-write-001", "Wallet", "amend", "unversioned row"),
+        ("m-unit-work-101", "Wallet", "amend", "unversioned row"),
         ("m-concurrency-002", "Account", "insert", "insert row"),
         ("m-temporal-write-001", "Balance", "amend", "temporal row"),
     ],
@@ -692,12 +692,12 @@ def test_a_versioned_update_row_observation_is_entitled() -> None:
 
 
 def test_a_collapsed_update_requires_uniform_assigned_values() -> None:
-    # m-batch-write-001's update entry: ONE statement over two keys. A shared step
-    # carries ONE assignment shape, so `m-batch-write` collapses only a uniform run
+    # m-unit-work-101's update entry: ONE statement over two keys. A shared step
+    # carries ONE assignment shape, so `m-unit-work` collapses only a uniform run
     # and keeps incompatible values in separate steps. Grading the first row alone
     # would let a later row's changed value ride the first row's golden — the case
     # would pass on a statement that never writes it.
-    case = copy.deepcopy(_write_case_by_id("m-batch-write-001"))
+    case = copy.deepcopy(_write_case_by_id("m-unit-work-101"))
     _assert_write_input_columns(case, "postgres")
     case.write_sequence[1]["rows"][1]["balance"] = "999.00"
     with pytest.raises(CaseFailure, match="identical non-key values"):
@@ -722,12 +722,12 @@ def test_fk_delete_ordering_deletes_child_before_parent() -> None:
 
 
 def test_collapsed_delete_input_requires_exact_ordered_binds() -> None:
-    # m-batch-write-003: three buffered deletes collapse into ONE delete over the
+    # m-unit-work-103: three buffered deletes collapse into ONE delete over the
     # membership of EVERY pk, bound as one array on PostgreSQL. The ① ↔ ② cross-check
     # MUST require the collapsed keys equal the pk list EXACTLY and IN ORDER — a
     # reordered or extra key is a corpus error, not a tolerated variant (the earlier
     # membership check accepted both).
-    case = _write_case_by_id("m-batch-write-003")
+    case = _write_case_by_id("m-unit-work-103")
     assert case.golden_statements("postgres") == [
         "delete from px.wallet where id = any(cast(? as bigint[]))"
     ]
@@ -736,14 +736,14 @@ def test_collapsed_delete_input_requires_exact_ordered_binds() -> None:
 
     for corrupted in ([3, 2, 1], [1, 2, 3, 4], [1, 2, 2]):
         # Reordered, extra, and duplicated keys MUST be rejected.
-        broken = copy.deepcopy(_write_case_by_id("m-batch-write-003"))
+        broken = copy.deepcopy(_write_case_by_id("m-unit-work-103"))
         broken.then["statements"][0]["binds"] = [corrupted]
         with pytest.raises(CaseFailure):
             _assert_write_input_columns(broken, "postgres")
 
     # The expanded `in (?, …)` form a dialect without arrays spells binds the same
     # keys one by one, under the same exact-order discipline.
-    expanded = copy.deepcopy(_write_case_by_id("m-batch-write-003"))
+    expanded = copy.deepcopy(_write_case_by_id("m-unit-work-103"))
     expanded.then["statements"][0]["sql"]["postgres"] = (
         "delete from px.wallet where id in (?, ?, ?)"
     )

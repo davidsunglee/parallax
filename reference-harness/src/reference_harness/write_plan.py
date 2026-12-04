@@ -852,7 +852,7 @@ def _insert_column_list(statement: str) -> str | None:
 def insert_value_rows(case: Case, statement: str, binds: list[Any]) -> list[list[Any]]:
     """An INSERT's binds, one list per row it writes, in row order.
 
-    A multi-row INSERT carries several rows — a batched insert (`m-batch-write`)
+    A multi-row INSERT carries several rows — a batched insert (`m-unit-work`)
     and a run of single-entry inserts sharing one statement (`m-sql` *Requested
     ranges* and *Batched insert / update*) alike — so a row's binds are found from
     the statement's own shape rather than by assuming one row per statement. A

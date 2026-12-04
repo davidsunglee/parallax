@@ -326,11 +326,11 @@ def test_displayed_skip_text_stays_honest_for_a_representative_set() -> None:
 
     This catches vague forward promises and bare diagnostic fragments.
     """
-    # `m-batch-write-005` and `-006` compile successfully and belong to
+    # `m-predicate-write-005` and `-006` compile successfully and belong to
     # `WRITE_EXERCISED` (graded by `_assert_write_emissions` in the
     # main sweep, never by `_skip_text` — a case's exercised-status membership
     # is asserted directly there, not re-derived from skip text here).
-    assert {"m-batch-write-005", "m-batch-write-006"} <= WRITE_EXERCISED
+    assert {"m-predicate-write-005", "m-predicate-write-006"} <= WRITE_EXERCISED
     # A query-result-dependent run-only scenario is classified BEFORE the shape
     # fallback — never the stale generic scheduling promise.
     run_only_text = _skip_text("m-concurrency-001")

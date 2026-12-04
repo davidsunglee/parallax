@@ -687,7 +687,7 @@ INCOMPLETE_DOCUMENT_BUILDERS: dict[str, tuple[str, Callable[[], object]]] = {
         lambda: ContactAddress(street="3 Harbour Rd", city="Oslo"),
     ),
     "m-value-object-044": ("destination", lambda: Shipment(id=5, name="Express")),
-    "m-batch-write-055": ("balance", lambda: Wallet(id=1, owner="Ada")),
+    "m-predicate-write-055": ("balance", lambda: Wallet(id=1, owner="Ada")),
 }
 
 
@@ -762,18 +762,18 @@ def test_idiomatic_write_build_rejects_the_corpus_rule(case_id: str) -> None:
 # own entries are these exact snippets).                                      #
 # --------------------------------------------------------------------------- #
 REJECTED_PREDICATE_WRITES: dict[str, tuple[str, Callable[[TxnContext], object]]] = {
-    "m-batch-write-047": (
+    "m-predicate-write-047": (
         "account",
         lambda tx: tx.amend_where(
             Account.where(Account.balance < Decimal("200.00")),
             Account.balance.set(Decimal("0.00")),
         ),
     ),
-    "m-batch-write-048": (
+    "m-predicate-write-048": (
         "balance",
         lambda tx: tx.delete_where(Balance.where(Balance.acct_num == "A-1")),
     ),
-    "m-batch-write-049": (
+    "m-predicate-write-049": (
         "position",
         lambda tx: tx.replace_where(
             Position.where(Position.acct_num == "A-1"),

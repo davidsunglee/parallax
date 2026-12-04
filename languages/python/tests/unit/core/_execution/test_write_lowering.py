@@ -409,7 +409,7 @@ def test_versioned_delete_gates_on_the_observed_version_optimistic_mode() -> Non
 
 
 def test_versioned_delete_is_ungated_in_locking_mode() -> None:
-    # m-batch-write-004: locking mode renders NO gate on a versioned delete, the
+    # m-unit-work-104: locking mode renders NO gate on a versioned delete, the
     # same ungated form a versioned UPDATE and a temporal close take — the shared
     # read lock, not a version predicate, is what makes the write correct.
     delete = KeyedWriteInstruction("delete", "Account", {"id": 3})
@@ -542,7 +542,7 @@ def test_multi_row_insert_on_a_versioned_entity_derives_initial_version_per_row(
     # batched insert is exactly as safe as a single-row one because the initial
     # version is a constant, never observed. No corpus witness collapses a
     # multi-row insert on a versioned entity (Wallet/Customer,
-    # m-batch-write-001/m-value-object-045, are both non-versioned), so this
+    # m-unit-work-101/m-value-object-045, are both non-versioned), so this
     # is a unit-level pin.
     insert = [
         KeyedWriteInstruction(
@@ -957,7 +957,7 @@ def test_finalization_gives_an_observation_free_keyed_write_a_missing_target_sho
 
 
 def test_finalization_gives_a_readless_predicate_write_an_unbounded_expectation() -> None:
-    # A readless predicate write matching zero rows succeeds (`m-batch-write`),
+    # A readless predicate write matching zero rows succeeds (`m-predicate-write`),
     # which is what an unbounded expected effect says; it carries the typed
     # predicate and nothing else.
     predicate = oa.Comparison(
