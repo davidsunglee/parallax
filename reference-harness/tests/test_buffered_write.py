@@ -199,7 +199,7 @@ def test_buffer_over_different_primary_keys_is_accepted() -> None:
 
 def test_a_predicate_submission_over_a_versioned_target_is_refused() -> None:
     # A versioned target's objects are each written against an observation of
-    # them, which one readless statement cannot make (`m-batch-write`), so no
+    # them, which one readless statement cannot make (`m-predicate-write`), so no
     # buffer carries such a submission, state-graded or not.
     probe = [
         {

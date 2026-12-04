@@ -759,7 +759,7 @@ def test_a_first_party_row_edited_in_the_spec_alone_fails_generation(
         "| `parallax.core._execution._read_pipeline` | `parallax.core.internal.entity`, "
         "`m-read-delivery`, ",
         "| `parallax.core._execution._read_pipeline` | `parallax.core.internal.entity`, "
-        "`m-batch-write`, `m-read-delivery`, ",
+        "`m-predicate-write`, `m-read-delivery`, ",
     )
     with pytest.raises(
         ValueError, match=r"'parallax\.core\._execution\._read_pipeline' has drifted"
@@ -795,7 +795,7 @@ def test_a_first_party_grant_added_to_the_tool_alone_fails_generation(
             "parallax.core._execution._read_pipeline": dag.PYTHON_FIRST_PARTY_GRANTS[
                 "parallax.core._execution._read_pipeline"
             ]
-            | {"parallax.core.internal.batch_write"},
+            | {"parallax.core.internal.predicate_write"},
         },
     )
     with pytest.raises(
@@ -841,7 +841,7 @@ def test_a_first_party_row_edited_alone_exits_one_at_the_command(tmp_path: Path)
         "| `parallax.core._execution._read_pipeline` | `parallax.core.internal.entity`, "
         "`m-read-delivery`, ",
         "| `parallax.core._execution._read_pipeline` | `parallax.core.internal.entity`, "
-        "`m-batch-write`, `m-read-delivery`, ",
+        "`m-predicate-write`, `m-read-delivery`, ",
         1,
     )
     assert edited != original
@@ -878,7 +878,7 @@ def test_runtime_scopes_reach_primary_key_generation_only_through_formation() ->
 
 def test_readless_policy_is_below_unit_work_and_reaches_no_planner() -> None:
     adjacency = dag.build_adjacency(dag.parse_dependency_graph(dag.MODULES_MD.read_text()))
-    policy = "parallax.core.internal.batch_write"
+    policy = "parallax.core.internal.predicate_write"
     unit_work = "parallax.core._execution._unit_work"
     assert policy in adjacency[unit_work]
     assert unit_work not in dag.transitive_closure(adjacency, policy)

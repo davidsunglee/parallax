@@ -480,7 +480,7 @@ def _uncommitted_write_then_reference_sql_case() -> Case:
 
 
 def test_a_predicate_writes_stated_count_is_what_its_statement_reports(corpus_case) -> None:
-    case = corpus_case("m-batch-write-005-predicate-delete-readless.yaml")
+    case = corpus_case("m-predicate-write-005-predicate-delete-readless.yaml")
     (observed,) = _observed(case)
     # The step's reference oracle reads the same rows its find observed.
     with ScriptedProvider(script=[Affected(2), observed, observed]) as db:
@@ -488,7 +488,7 @@ def test_a_predicate_writes_stated_count_is_what_its_statement_reports(corpus_ca
 
 
 def test_a_predicate_write_whose_statement_reports_another_count_is_refused(corpus_case) -> None:
-    case = corpus_case("m-batch-write-005-predicate-delete-readless.yaml")
+    case = corpus_case("m-predicate-write-005-predicate-delete-readless.yaml")
     with (
         pytest.raises(CaseFailure, match="returns 2, and its statement reported 1"),
         ScriptedProvider(script=[Affected(1)]) as db,
@@ -497,7 +497,7 @@ def test_a_predicate_write_whose_statement_reports_another_count_is_refused(corp
 
 
 def test_an_empty_predicate_write_states_the_zero_it_runs_no_statement_for(corpus_case) -> None:
-    case = corpus_case("m-batch-write-050-predicate-amend-assigning-nothing-is-dropped.yaml")
+    case = corpus_case("m-predicate-write-050-predicate-amend-assigning-nothing-is-dropped.yaml")
     (observed,) = _observed(case)
     with ScriptedProvider(script=[observed, observed]) as db:
         assert_unit_work_scenario(case, db)

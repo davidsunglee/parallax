@@ -14,7 +14,7 @@ The implementation selects `slice-snapshot-1` and the snapshot lifecycle.
 |---|---|
 | `m-api-conformance` | `api-proof` |
 | `m-auto-retry` | `auto-retry` |
-| `m-batch-write` | `batch-write` |
+| `m-predicate-write` | `predicate-write` |
 | `m-case-format` | `case-format` |
 | `m-conformance-adapter` | `conformance` |
 | `m-core` | `core` |

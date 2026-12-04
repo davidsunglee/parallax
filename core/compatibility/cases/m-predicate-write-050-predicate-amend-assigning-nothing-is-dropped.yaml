@@ -1,0 +1,37 @@
+# A predicate-selected amendment assigning NOTHING is the empty amendment: judged
+# like any other, then dropped, so no statement runs and the rows it selects keep
+# their state (m-predicate-write).
+model: models/wallet.yaml
+tags: [m-predicate-write, m-unit-work, readless, no-op, scenario, slice-snapshot-1]
+shape: scenario
+when:
+  scenario:
+    - write:
+        mutation: amend
+        target:
+          entity: parallax.compatibility.Wallet
+          predicate:
+            lessThan:
+              path: parallax.compatibility.Wallet.balance
+              value: "200.00"
+        assignments: []
+      databaseCalls: 0
+      expectAffectedRows: 0
+      note: the empty amendment is judged, then answers zero without a statement or a flush
+    - objectQuery:
+        target: parallax.compatibility.Wallet
+        predicate:
+          lessThan:
+            path: parallax.compatibility.Wallet.balance
+            value: "200.00"
+      databaseCalls: 1
+      statements:
+        - sql:
+            postgres: select t0.id, t0.owner, t0.balance from px.wallet t0 where t0.balance < ?
+          binds: ["200.00"]
+      referenceSql: select id, owner, balance from px.wallet where balance < 200.00
+      expectRows:
+        - { id: 1, owner: Ada, balance: "100.00" }
+        - { id: 3, owner: Grace, balance: "10.00" }
+then:
+  databaseCalls: 1

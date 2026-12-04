@@ -168,7 +168,7 @@ class EntityRowScope:
     """The ENTITY row a predicate renders against: the active target, its
     alias, and how this statement names that row's columns.
 
-    ``unaliased`` is the write lane (`m-batch-write.md` "Predicate-selected
+    ``unaliased`` is the write lane (`m-predicate-write.md` "Predicate-selected
     readless forms"): a write's rendered predicate is UNALIASED (`where balance
     < ?`), contrasting a read's aliased `t0.balance < ?` form.
     ``False`` — the read compiler's default — for every ordinary read scope. It

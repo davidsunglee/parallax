@@ -1,8 +1,8 @@
 # valueObject multi-row batched INSERT: two Customers collapse into ONE multi-row
 # INSERT, each `address` document binding atomically in its layout position
-# (m-value-object write + m-batch-write set-based flush).
+# (m-value-object write + m-unit-work set-based flush).
 model: models/customer.yaml
-tags: [m-value-object, m-batch-write, m-sql, write-sequence, insert, json, slice-snapshot-1]
+tags: [m-value-object, m-sql, write-sequence, insert, json, slice-snapshot-1]
 shape: writeSequence
 when:
   writeSequence:

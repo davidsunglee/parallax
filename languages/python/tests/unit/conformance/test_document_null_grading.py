@@ -57,7 +57,7 @@ def test_a_column_array_holds_sql_null_for_each_null_value_object() -> None:
 
 
 def test_a_document_merge_of_json_null_members_is_not_a_whole_column() -> None:
-    case, sql, golden = _golden("m-batch-write-054", 0)
+    case, sql, golden = _golden("m-predicate-write-054", 0)
     assert golden[0]["joinedOn"] is None
     assert whole_document_binds(engine.load_case_metamodel(case), sql) == {}
     _grade(case, sql, golden, [StructuredDocument(golden[0]), *golden[1:]])

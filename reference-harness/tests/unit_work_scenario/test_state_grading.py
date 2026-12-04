@@ -856,13 +856,13 @@ def test_a_golden_graded_scenarios_table_state_is_graded(
         ]
 
     case = corpus_case(
-        "m-batch-write-011-readless-predicate-write-runs-after-what-its-unit-buffered.yaml"
+        "m-predicate-write-011-readless-predicate-write-runs-after-what-its-unit-buffered.yaml"
     )
     with ScriptedProvider(script=script(case)) as db:
         assert_unit_work_scenario(case, db)
 
     damaged = damaged_case(
-        "m-batch-write-011-readless-predicate-write-runs-after-what-its-unit-buffered.yaml"
+        "m-predicate-write-011-readless-predicate-write-runs-after-what-its-unit-buffered.yaml"
     )
     stated = script(damaged)
     damaged.then["tableState"]["px"]["order_item"][0]["sku"] = "B-200"

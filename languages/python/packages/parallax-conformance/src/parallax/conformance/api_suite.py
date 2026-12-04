@@ -1134,7 +1134,7 @@ EXAMPLES: Final[list[Example]] = [
     # `test_idiomatic_predicate_write_rejects_the_corpus_rule`
     # (`tests/api/test_write_no_drift.py`).
     Example(
-        "m-batch-write-047",
+        "m-predicate-write-047",
         "A predicate amendment of a versioned Entity",
         "db.transact(\n"
         "    lambda tx: tx.amend_where(\n"
@@ -1145,13 +1145,13 @@ EXAMPLES: Final[list[Example]] = [
         '# raises UsageError(code="set-based-write-target-unsupported")',
     ),
     Example(
-        "m-batch-write-048",
+        "m-predicate-write-048",
         "A predicate deletion of a Transaction-Time Entity",
         'db.transact(lambda tx: tx.delete_where(Balance.where(Balance.acct_num == "A-1")))\n'
         '# raises UsageError(code="set-based-write-target-unsupported")',
     ),
     Example(
-        "m-batch-write-049",
+        "m-predicate-write-049",
         "A predicate replacement of a Bitemporal Entity",
         "db.transact(\n"
         "    lambda tx: tx.replace_where(\n"
@@ -1265,7 +1265,7 @@ EXAMPLES: Final[list[Example]] = [
         '# raises UsageError(code="read-only-write-target")',
     ),
     Example(
-        "m-batch-write-055",
+        "m-predicate-write-055",
         "A predicate replacement omitting a required member",
         "db.transact(\n"
         "    lambda tx: tx.replace_where(\n"
@@ -1510,25 +1510,17 @@ SKIP_REASONS: Final[dict[str, str]] = {
         "of its own, so it carries no class mirror to write an instance-native story "
         "against (`tests/_support/mirrored_models.py`'s own UNMIRRORED reason)"
     ),
-    "m-batch-write": (
-        "the set-based collapse and readless forms (multi-row INSERT collapse, batched "
-        "UPDATE, collapsed DELETE, and readless predicate update/delete) are graded "
-        "end-to-end by the compile/run conformance lanes. The readless predicate delete "
-        "and amendment have idiomatic stories (`m-batch-write-005`, `tx.delete_where`; "
-        "`m-batch-write-006`, `tx.amend_where`); the remaining forms have none, "
-        "each for its own reason. `-001`/`-002`/`-003` are BUFFERED keyed writes — "
-        "multi-row insert, per-key versus batched update, collapsed delete — spelling the "
-        "same `tx.insert`/`tx.amend`/`tx.delete` verbs the exercised `m-unit-work` "
-        "stories show (`-001`/`-005`/`-006`/`-009`), and adding only the planner's "
-        "COLLAPSE decision, an emitted-SQL contract the compile lane grades byte-exact. "
+    "m-predicate-write": (
+        "the readless forms are graded end-to-end by the compile/run conformance lanes. "
+        "The readless predicate delete "
+        "and amendment have idiomatic stories (`m-predicate-write-005`, `tx.delete_where`; "
+        "`m-predicate-write-006`, `tx.amend_where`). "
         "`-050`, the empty amendment, is `-006`'s `tx.amend_where` naming no "
         "assignment, and its whole observable is that no statement runs, which the "
         "lanes grade by database-call count. `-051` through `-054` are `tx.replace_where` "
         "spelling the same readless update as `-006`/`-015`, adding only the "
         "completed SET, an emitted-SQL contract the conformance lanes grade "
-        "byte-exact. "
-        "The versioned per-key materialize (`-004`) carries its own case-scoped "
-        "entry below"
+        "byte-exact"
     ),
 }
 
@@ -1538,10 +1530,10 @@ SKIP_REASONS: Final[dict[str, str]] = {
 # partition as "covered by neither" unless a skip family derives it.
 _COALESCING_WITNESS_REASON: Final[str] = (
     "a same-transaction coalescing witness: it buffers an insert+update / insert+delete "
-    "pair whose one-statement / zero-statement collapse is m-batch-write behavior — the "
+    "pair whose one-statement / zero-statement collapse belongs to Unit Work. The "
     "planner folding is unit-pinned (test_write_lowering) and graded end-to-end by the "
     "compile/run conformance lanes too; no idiomatic story covers this exact "
-    "same-transaction coalescing shape, for the m-batch-write bucket's own reason above"
+    "same-transaction coalescing shape"
 )
 
 _OBSERVED_STATE_COALESCING_REASON: Final[str] = (
@@ -1792,14 +1784,19 @@ _OPT_LOCK_MATCHING_GATE_EMITTED_SQL_REASON: Final[str] = (
     "version advance"
 )
 # A versioned set-based delete refuses the key-membership collapse its unversioned
-# sibling takes (m-batch-write-003) and lowers per resolved row instead.
-_BATCH_WRITE_VERSIONED_MATERIALIZE_REASON: Final[str] = (
+# sibling takes (m-unit-work-103) and lowers per resolved row instead.
+_VERSIONED_DELETE_MATERIALIZE_REASON: Final[str] = (
     "a versioned set-based delete's per-key materialize, running under the declared "
     "`locking` preference where each keyed delete is UNGATED: graded end-to-end by the "
     "run lane; no "
     "idiomatic story covers it because what it pins is the planner's refusal to collapse "
     "a versioned set delete into one key-membership statement, an emitted-SQL contract rather "
     "than a developer spelling"
+)
+_KEYED_WRITE_BATCHING_REASON: Final[str] = (
+    "buffered keyed writes spell the same `tx.insert`, `tx.amend`, and `tx.delete` "
+    "verbs as the exercised Unit Work stories. The compile/run conformance lanes "
+    "grade the planner's collapse decision and the resulting SQL"
 )
 # The interleaved two-session optimistic-lock races (`m-concurrency-012` over a
 # versioned row, `m-temporal-read-010` over a Transaction-Time-Only milestone,
@@ -2189,9 +2186,8 @@ _VO_OCCURRENCE_SHAPE_UNREACHABLE_REASON: Final[str] = (
 _VO_BATCH_WRITE_REASON: Final[str] = (
     "a multi-row (batched) insert, each row's whole value-object document carried as "
     "one atomic document bind — the set-based flush collapse is graded "
-    "end-to-end by the compile/run conformance lanes, matching this registry's own "
-    "m-batch-write bucket reason; no idiomatic story was authored for this VO-bearing "
-    "batched shape"
+    "end-to-end by the compile/run conformance lanes; no idiomatic story was authored "
+    "for this VO-bearing batched shape"
 )
 _VO_SQL_NULL_STORAGE_REASON: Final[str] = (
     "a null value object written by a single-row insert, a multi-row insert, or an "
@@ -2555,8 +2551,11 @@ CASE_SKIP_REASONS: Final[dict[str, str]] = {
     "m-unit-work-031": _ISOLATION_SCENARIO_REASON,
     "m-unit-work-032": _ISOLATION_SCENARIO_REASON,
     "m-unit-work-034": _ISOLATION_SCENARIO_REASON,
-    # -- m-batch-write: versioned per-key delete materialization ------------- #
-    "m-batch-write-004": _BATCH_WRITE_VERSIONED_MATERIALIZE_REASON,
+    # -- m-unit-work: buffered keyed writes ----------------------------------- #
+    **dict.fromkeys(
+        ("m-unit-work-101", "m-unit-work-102", "m-unit-work-103"), _KEYED_WRITE_BATCHING_REASON
+    ),
+    "m-unit-work-104": _VERSIONED_DELETE_MATERIALIZE_REASON,
     # -- m-pk-gen: per-unit blocks --------------------------------------------- #
     "m-pk-gen-023": _PK_GEN_UNIT_PER_ROOT_REASON,
     # -- m-inheritance: rows-form representative siblings ------------------- #

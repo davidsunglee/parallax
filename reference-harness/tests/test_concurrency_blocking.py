@@ -42,7 +42,7 @@ def _validator() -> Draft202012Validator:
 def _case(raw: dict[str, Any]) -> Case:
     descriptor = {"entity": {"name": "Account", "table": "account", "attributes": []}}
     model = Model(path=Path("account.yaml"), descriptor=descriptor)
-    return Case(path=Path("m-batch-write-900-x.yaml"), raw=raw, model=model)
+    return Case(path=Path("m-predicate-write-900-x.yaml"), raw=raw, model=model)
 
 
 def _success(rounds: list[dict[str, Any]]) -> dict[str, Any]:
@@ -50,7 +50,7 @@ def _success(rounds: list[dict[str, Any]]) -> dict[str, Any]:
         "model": "models/account.yaml",
         "shape": "concurrencySuccess",
         "when": {"concurrency": {"rounds": rounds}},
-        "tags": ["m-batch-write", "concurrency"],
+        "tags": ["m-predicate-write", "concurrency"],
     }
 
 
@@ -95,7 +95,7 @@ def test_schema_accepts_a_blocking_statement_step_on_the_error_shape() -> None:
             "nativeCode": {"postgres": "40001"},
             "tableState": {"px": {"account": [{"id": 1}]}},
         },
-        "tags": ["m-batch-write", "concurrency"],
+        "tags": ["m-predicate-write", "concurrency"],
     }
     assert list(_validator().iter_errors(case)) == []
 
@@ -136,7 +136,7 @@ def test_schema_refuses_affected_rows_on_the_error_shape() -> None:
             }
         },
         "then": {"errorClass": "deadlock", "nativeCode": {"postgres": "40001"}},
-        "tags": ["m-batch-write", "concurrency"],
+        "tags": ["m-predicate-write", "concurrency"],
     }
     assert list(_validator().iter_errors(case))
 

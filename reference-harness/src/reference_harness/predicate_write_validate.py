@@ -85,7 +85,7 @@ def validate_predicate_write(
 def _assert_readless_target(entity: Entity, mutation: Any) -> None:
     """Refuse a target one readless statement cannot write: a versioned or
     temporal one, each of whose objects is written against an observation of it
-    (`m-batch-write`). Judged before the predicate, the family, and the
+    (`m-predicate-write`). Judged before the predicate, the family, and the
     assignments, because none of them could make the write admissible."""
     versioned = any(attribute.get("optimisticLocking") for attribute in entity.attributes)
     if not (entity.is_temporal or versioned):

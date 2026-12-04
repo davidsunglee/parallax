@@ -82,7 +82,7 @@ SNAPSHOT_CLAIM: Final[Claim] = Claim(
     modules=(
         "m-api-conformance",
         "m-auto-retry",
-        "m-batch-write",
+        "m-predicate-write",
         "m-case-format",
         "m-concurrency",
         "m-conformance-adapter",

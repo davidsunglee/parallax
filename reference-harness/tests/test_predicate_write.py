@@ -49,7 +49,7 @@ def _update_instruction(entity: str = "Wallet") -> dict[str, object]:
 def _scenario_case(instruction: dict[str, object]) -> dict[str, object]:
     return {
         "model": "models/wallet.yaml",
-        "tags": ["m-batch-write"],
+        "tags": ["m-predicate-write"],
         "shape": "scenario",
         "when": {
             "scenario": [
@@ -146,7 +146,7 @@ def test_schema_enforces_predicate_write_verb_shape(
 
 
 def test_an_amendment_assigning_nothing_is_a_valid_predicate_write() -> None:
-    # The empty amendment is judged like any other, then dropped (`m-batch-write`).
+    # The empty amendment is judged like any other, then dropped (`m-predicate-write`).
     instruction = _update_instruction()
     instruction["assignments"] = []
     assert next(_schema().iter_errors(_scenario_case(instruction)), None) is None
@@ -175,7 +175,7 @@ def _replace_instruction(row: dict[str, object]) -> dict[str, object]:
 )
 def test_a_complete_replacement_row_is_a_valid_predicate_write(row: dict[str, object]) -> None:
     # A replacement states a whole state; a key it states addresses nothing, since
-    # the predicate selects the rows, and is accepted (`m-batch-write`).
+    # the predicate selects the rows, and is accepted (`m-predicate-write`).
     instruction = _replace_instruction(row)
     assert next(_schema().iter_errors(_scenario_case(instruction)), None) is None
     entity = _wallet_entity()
@@ -310,7 +310,7 @@ def test_a_target_needing_an_observation_is_refused_before_anything_it_carries(
     entity: Entity, kind: str, mutation: str
 ) -> None:
     # Each object such a target holds is written against an observation of it, which
-    # one readless statement cannot make (`m-batch-write`); the refusal is heard
+    # one readless statement cannot make (`m-predicate-write`); the refusal is heard
     # before the predicate, which names a stranger here, and any assignment.
     instruction: dict[str, object] = {
         "mutation": mutation,
@@ -335,7 +335,7 @@ def test_schema_validation_refuses_a_scenario_predicate_write_of_a_versioned_tar
     core = tmp_path / "core"
     shutil.copytree(_REPO_ROOT / "core", core)
     case_path = (
-        core / "compatibility" / "cases" / "m-batch-write-005-predicate-delete-readless.yaml"
+        core / "compatibility" / "cases" / "m-predicate-write-005-predicate-delete-readless.yaml"
     )
     case = yaml.safe_load(case_path.read_text(encoding="utf-8"))
     case["model"] = "models/account.yaml"
@@ -353,7 +353,7 @@ def test_schema_validation_refuses_a_scenario_predicate_write_of_a_versioned_tar
     errors = validate_tree(core / "compatibility")
 
     assert any(
-        "m-batch-write-005" in error and SET_BASED_WRITE_TARGET_UNSUPPORTED in error
+        "m-predicate-write-005" in error and SET_BASED_WRITE_TARGET_UNSUPPORTED in error
         for error in errors
     ), errors
 
@@ -487,7 +487,7 @@ def test_rejected_oracle_does_not_certify_assignment_missing_required_nested_one
         path=Path("predicate-write-required-nested-one.yaml"),
         raw={
             "model": "models/contact.yaml",
-            "tags": ["m-batch-write"],
+            "tags": ["m-predicate-write"],
             "shape": "rejected",
             "when": {"write": instruction},
             "then": {"rejectedRule": "write-value-type-mismatch"},

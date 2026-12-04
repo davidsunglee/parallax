@@ -32,8 +32,8 @@ requires updating and validating these contracts together with implementation.
 ## 7. Source-enforcement topology
 
 Buffered collapse belongs to `m-unit-work` and is implemented inside its existing
-sealed scope by `write_collapse.py`. `m-batch-write` maps independently to
-`parallax.core.internal.batch_write`, which judges readless predicate targets
+sealed scope by `write_collapse.py`. `m-predicate-write` maps independently to
+`parallax.core.internal.predicate_write`, which judges readless predicate targets
 without reaching Unit Work. The core graph grants that policy to Unit Work;
 model preparation injects no batching strategy.
 
@@ -350,7 +350,7 @@ tree fails the sync check.
 |---|---|
 | `m-api-conformance` | `tests.api` |
 | `m-auto-retry` | `parallax.core.internal.auto_retry` |
-| `m-batch-write` | `parallax.core.internal.batch_write` |
+| `m-predicate-write` | `parallax.core.internal.predicate_write` |
 | `m-case-format` | `parallax.conformance.case_format` |
 | `m-concurrency` | `parallax.core.internal.concurrency` |
 | `m-conformance-adapter` | `parallax.conformance.cli` |
@@ -615,7 +615,7 @@ which `tools/check_scope_ownership.py` demands (*Filesystem ownership*, below).
   direction stays a generated `forbidden` contract. Layer contracts alone
   cannot encode this
   partial order: a `layers` contract lets a higher layer import *every* lower
-  layer, silently legalizing illegal non-edges (e.g. `m-batch-write`
+  layer, silently legalizing illegal non-edges (e.g. `m-predicate-write`
   importing `m-sql`), so the gate must reject illegal non-edges,
   not merely confirm that listed edges match `modules.md`. The script
   re-generates and fails on any diff against the committed contracts. Local:

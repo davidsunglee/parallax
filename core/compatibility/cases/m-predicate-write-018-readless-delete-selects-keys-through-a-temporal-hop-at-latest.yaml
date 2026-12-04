@@ -1,0 +1,29 @@
+model: models/lease.yaml
+tags: [m-predicate-write, m-sql, m-navigate, m-unit-work, m-dialect, m-temporal-read, readless, relationship, to-one, traversal, temporal, propagation, mixed, scenario, delete, slice-snapshot-1]
+shape: scenario
+given:
+  fixtures: true
+when:
+  scenario:
+    - write:
+        mutation: delete
+        target:
+          entity: parallax.compatibility.LeaseNote
+          predicate:
+            and:
+              operands:
+                - eq: {path: parallax.compatibility.LeaseNote.lease.term, value: 24mo}
+                - eq: {path: parallax.compatibility.LeaseNote.text, value: signed}
+      databaseCalls: 1
+      expectAffectedRows: 1
+      statements:
+        - sql:
+            postgres: delete from px.lease_note where id in (select t0.id from px.lease_note t0 left join px.lease t1 on t1.id = t0.lease_id and t1.out_z = ? where t1.term = ? and t0.note_text = ?)
+            mariadb: delete from px.lease_note where id in (select t0.id from px.lease_note t0 left join px.lease t1 on t1.id = t0.lease_id and t1.out_z = ? where t1.term = ? and t0.note_text = ?)
+          binds: [infinity, 24mo, signed]
+then:
+  databaseCalls: 1
+  tableState:
+    px:
+      lease_note:
+        - { id: 101, lease_id: 10, note_text: renewed }

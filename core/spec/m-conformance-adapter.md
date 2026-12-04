@@ -691,7 +691,7 @@ output stays valid unchanged.
 ### Per-step affected-row counts (`stepAffectedRows`)
 
 A predicate-selected write's public verb executes at its call and returns a count
-(`m-batch-write`), which is that step's own observation. `stepAffectedRows` is the
+(`m-predicate-write`), which is that step's own observation. `stepAffectedRows` is the
 optional `observations` array carrying it — one `{ at, affectedRows }` entry per
 direct predicate-write scenario step, `at` the JSON Pointer naming the step and
 `affectedRows` the integer the verb returned — in step order, compared exactly

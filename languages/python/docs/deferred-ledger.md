@@ -120,7 +120,7 @@ Relates to `parallax.conformance._lanes.snapshot._snapshot_write_entries`.
 **What.** The snapshot-scenario lane now executes `write:` steps, and it admits
 the buffered KEYED instruction list alone: `_snapshot_write_entries` classifies
 every other `write` form and refuses each by its own name. A predicate write
-(the `m-batch-write-005` / `-006` shape) reads nothing, so nothing about it
+(the `m-predicate-write-005` / `-006` shape) reads nothing, so nothing about it
 conflicts with this lane; its refusal says so — the shape is unwired here, not
 mis-authored. Wiring it would reuse `_lower_predicate_write_step` and
 `_run_readless_predicate_write` unchanged, as the unit-of-work lane already does.
@@ -580,7 +580,7 @@ an unrelated obligation.
 
 - **D-94** → retired with the lifecycle-overhead cost member by [COR-314](https://linear.app/flimflam/issue/COR-314). Its timing-only report and recipe are deleted, so no instrument remains to take the quiet-machine baseline the entry asked for.
 - **D-78** → closed by COR-177. Native key reservations run through public inserts in the ordinary Execution Lifecycle, the framework-marker write lane and its `{increment}` / `{computed}` markers are retired, and no public verb reads a one-key document at a scalar member as anything but a type mismatch.
-- **D-72** → closed by [COR-223](https://linear.app/flimflam/issue/COR-223/make-predicate-writes-readless-only-and-add-replace-where). A predicate write is one readless statement and preparation refuses every target that would need its rows read (`core/spec/m-batch-write.md`), so no write stages a read that could meet an issue-bearing row.
+- **D-72** → closed by [COR-223](https://linear.app/flimflam/issue/COR-223/make-predicate-writes-readless-only-and-add-replace-where). A predicate write is one readless statement and preparation refuses every target that would need its rows read (`core/spec/m-predicate-write.md`), so no write stages a read that could meet an issue-bearing row.
 - **D-97** → fixed. `parallax.core.internal.base.nearest_binary32_of_spelling` rounds a decimal to binary32 once by parsing to binary64 and narrowing, reading the exact decimal only when the parse is exactly a binary32 midpoint — the only place the two roundings can differ — so `_shortest_float`'s candidates and Float32 membership no longer build an exact ratio.
 - **D-98** → closed by the COR-142 owner decision. The unsupported 10% attribution gate is withdrawn rather than replaced; Phase 2 totals and counts remain before evidence, and the same single-implementation report supplies Phase 6's clean whole-lane after deltas without paired adapters or builder-exclusive attribution.
 - **D-96** → closed. The Snapshot delivery portfolio takes each materialization-stress memory cell in a child interpreter of its own (`tools/snapshot_delivery_reading.py`), as a collected window delta with no timed batch run before the reading, so the retained and transient cells are differences rather than levels.

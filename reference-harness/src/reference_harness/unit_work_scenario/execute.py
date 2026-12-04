@@ -164,7 +164,7 @@ def _apply_ungrouped_write(
 def _assert_affected_rows(step: _GroupedWrite | _UngroupedWrite, counts: list[int]) -> None:
     """Grade a direct predicate write's stated count against what its own
     statement — the step's last — reported, or zero where the step runs none
-    (`m-batch-write` *Predicate-selected readless forms*)."""
+    (`m-predicate-write` *Predicate-selected readless forms*)."""
     expected = step.affected_rows
     if expected is None:
         return

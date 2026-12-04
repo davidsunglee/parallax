@@ -900,7 +900,7 @@ def test_an_unversioned_row_authoring_an_observation_control_key_is_refused() ->
 
 
 def test_a_collapsed_multi_row_insert_decodes_its_wire_floats_before_real_execution() -> None:
-    # m-batch-write-001's own insert shape, run for real: the case authors
+    # m-unit-work-101's own insert shape, run for real: the case authors
     # `decimal` balances as wire-spelled floats, and the engine decodes each row
     # to its native carrier before handing it to `tx.wire.insert` — the collapse
     # into one statement happens afterwards, in the planner.
@@ -947,7 +947,7 @@ def test_update_entry_uniform_within_each_physical_group_collapses_per_group() -
     # two only `owner`. Batch grouping partitions them into two runs before
     # collapse eligibility is asked of either (m-sql "Physical DML ordering"),
     # and each run's own rows ARE uniform, so both collapse into one
-    # key-membership UPDATE (m-batch-write "Set-based flush"). The authored `statements: 2`
+    # key-membership UPDATE (m-unit-work "Set-based flush"). The authored `statements: 2`
     # must agree with that per-group accounting, not with the row count.
     case = _synthetic_write(
         "writeSequence",
@@ -1015,7 +1015,7 @@ def test_update_entry_non_uniform_within_a_physical_group_rejects_a_per_row_coun
 
 
 def test_non_uniform_multi_row_update_applies_one_grouped_effect_per_member_set() -> None:
-    # m-batch-write-002's own shape: non-uniform per-key values stay one keyed
+    # m-unit-work-102's own shape: non-uniform per-key values stay one keyed
     # update per key, and execution presents updates assigning the same members
     # as one grouped effect binding one array per source column.
     case = _synthetic_write(

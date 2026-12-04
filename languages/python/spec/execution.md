@@ -240,8 +240,8 @@ selected Entity. A replacement payload's key addresses nothing and is never
 written. A set-based write is one readless statement, so it takes no window, and
 over a versioned or temporal Entity it is refused at the call with a
 `UsageError` whose `code` is `set-based-write-target-unsupported`, naming the keyed and target verbs that
-write such an Entity (`m-batch-write`). Every verb of the family returns an `int`, the
-affected-row count `m-batch-write` defines: the statement runs at the call,
+write such an Entity (`m-predicate-write`). Every verb of the family returns an `int`, the
+affected-row count `m-predicate-write` defines: the statement runs at the call,
 after the writes the transaction buffered before it, so its database errors
 raise there.
 

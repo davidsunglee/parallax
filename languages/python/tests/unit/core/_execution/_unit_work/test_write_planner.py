@@ -11,7 +11,7 @@ builds — asserting complete ``PlannedStep`` shapes and plan-wide ordering,
 never a private stage function. Statements a corpus case states are that
 case's golden; what stays here is what a step shape shows and a statement
 cannot: claims per observed state, dependency ordering over the descriptor
-graph, elision, batching barriers (`m-batch-write`), and temporal in-place
+graph, elision, batching barriers (`m-unit-work`), and temporal in-place
 adjacency.
 """
 
@@ -347,7 +347,7 @@ def test_writes_of_one_unversioned_row_merge_into_one_step() -> None:
 def test_unversioned_writes_of_two_rows_still_collapse_into_one_batch() -> None:
     # A claim is per object, so two objects' deletes are two claims — and each
     # batches as the bare instruction it carries would, which is what keeps
-    # `m-batch-write`'s set-based collapse reachable for unversioned rows. The
+    # `m-unit-work`'s set-based collapse reachable for unversioned rows. The
     # batch keeps both sources and destroys both objects.
     first = _claimed(KeyedWriteInstruction("delete", "Wallet", {"id": 1}))
     second = _claimed(KeyedWriteInstruction("delete", "Wallet", {"id": 2}))

@@ -891,7 +891,7 @@ eq(Ticket.parking.vehicle.dealer.name, 'Nordic')
              from traversal_car t5 where t5.id = t1.vehicle_id and t1.id = t0.parking_id) = ?
 ```
 
-A readless predicate write (`m-batch-write`) has no `from` of its own to join.
+A readless predicate write (`m-predicate-write`) has no `from` of its own to join.
 Where a demand of its predicate reads a shared join at the target's own row, the
 write instead **selects its keys**: a read of the target's Table, aliased `t0`,
 projecting every Column of its physical primary key in key order, followed by
@@ -1664,7 +1664,7 @@ real data.
 There is **no** set-based versioned `UPDATE` template — no versioned analogue of
 the batched `where <pk> in (…)` form above — because the gate binds a *per-row*
 observed version a single shared predicate cannot carry. A predicate-selected
-write over a versioned entity is therefore refused (`m-batch-write`), and a
+write over a versioned entity is therefore refused (`m-predicate-write`), and a
 versioned entity's buffered keyed writes each lower to one per-object step of the
 gated optimistic form or the ungated locking form above; a grouped effect
 (*Grouped effects*) applies several of them in one statement with each object's

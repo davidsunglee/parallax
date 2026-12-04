@@ -350,7 +350,7 @@ def test_an_insert_payload_reaches_the_model_aware_validator_the_typed_verbs_do(
 
 def test_a_predicate_write_of_a_versioned_target_is_refused_at_the_shared_predicate_seam() -> None:
     # A versioned target needs an observation one readless statement cannot
-    # make (`m-batch-write`), and the Wire ingress does not invent a read.
+    # make (`m-predicate-write`), and the Wire ingress does not invent a read.
     port = ScriptedAdapter(Transact())
     with pytest.raises(UsageError) as refused:
         _run(port, lambda tx: tx.wire.amend_where(_predicate_target(), {"balance": "11.00"}))

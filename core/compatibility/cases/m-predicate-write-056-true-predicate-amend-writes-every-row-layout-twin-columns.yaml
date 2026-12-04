@@ -1,0 +1,27 @@
+model: models/storage-layout-transparency-layout-twin-columns.yaml
+tags: [m-predicate-write, m-unit-work, m-storage-layout, m-document-codec, m-sql, readless, scenario, update, layout-twin, columns, slice-snapshot-1]
+shape: scenario
+when:
+  scenario:
+    - write:
+        mutation: amend
+        target:
+          entity: parallax.compatibility.LayoutTwinItem
+          predicate:
+            "true": {}
+        assignments:
+          - { attr: parallax.compatibility.LayoutTwinItem.rank, value: 5 }
+      databaseCalls: 1
+      expectAffectedRows: 2
+      statements:
+        - sql:
+            postgres: update px.storage_layout_transparency set rank = ?
+            mariadb: update px.storage_layout_transparency set `rank` = ?
+          binds: [5]
+then:
+  databaseCalls: 1
+  tableState:
+    px:
+      storage_layout_transparency:
+        - { id: 1, label: alpha, rank: 5 }
+        - { id: 2, label: beta, rank: 5 }

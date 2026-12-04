@@ -521,10 +521,10 @@ _SNAPSHOT_INCLUDE_SCENARIOS_EXERCISED: Final[frozenset[str]] = frozenset(
 # The scenario cases a `given.apply` makes `compileEligibility: run-only`
 # (single-connection), graded here in full exactly as a `WRITE_EXERCISED` scenario
 # is, and kept out of that set because it couples compile grading in.
-# `m-batch-write-054` stores a document key no member declares, which only
+# `m-predicate-write-054` stores a document key no member declares, which only
 # out-of-band SQL can, to show a replacement leaves it in place.
 _GIVEN_APPLY_SCENARIOS_EXERCISED: Final[frozenset[str]] = frozenset(
-    {"m-batch-write-054", "m-storage-layout-024"}
+    {"m-predicate-write-054", "m-storage-layout-024"}
 )
 
 

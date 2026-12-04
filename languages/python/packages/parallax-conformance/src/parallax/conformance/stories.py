@@ -884,14 +884,14 @@ WRITE_STORIES: Final[tuple[WriteStory, ...]] = (
         locking_target_deletion_reads_its_row_under_the_shared_lock,
     ),
     WriteStory(
-        "m-batch-write-005",
+        "m-predicate-write-005",
         "A predicate-selected delete over an unversioned entity is readless",
         "commit",
         "wallet",
         wallet_predicate_delete_is_readless,
     ),
     WriteStory(
-        "m-batch-write-006",
+        "m-predicate-write-006",
         "A predicate-selected amendment over an unversioned entity is readless",
         "commit",
         "wallet",

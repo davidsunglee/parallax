@@ -182,7 +182,7 @@ the composed buffer. It first rewrites the sequence
 
 - Known no-op work is dropped, such as an amendment that names only the key.
 - Compatible writes are batched into one Planned Step, such as several inserts into one
-  multi-row `INSERT` ([batching](../../core/spec/m-batch-write.md#batching-is-a-membership-decision)).
+  multi-row `INSERT` ([batching](../../core/spec/m-unit-work.md#collapse-is-a-membership-decision)).
   A write gated on an observation never joins a batch, because its gate belongs to one
   row.
 - The rest is ordered into [Mutation Phases](../../core/spec/m-unit-work.md#write-group-formation):
@@ -251,14 +251,14 @@ accepts no more work and rolls back ([abort](../../core/spec/m-unit-work.md#abor
 
 A predicate-selected write, such as `amend_where`, is one readless statement over
 every row its Predicate matches
-([`m-batch-write`](../../core/spec/m-batch-write.md#a-predicate-selected-write-is-readless-or-refused)).
+([`m-predicate-write`](../../core/spec/m-predicate-write.md#a-predicate-selected-write-is-readless-or-refused)).
 Because it reads nothing, it has no observation to gate on and no milestone to close,
 so it is allowed only on an unversioned Non-Temporal Entity. On any other target it is
 refused before anything runs; write such an Entity by key after a read, or with a target
 write.
 
 It runs at its call, never from the buffer
-([executes at its call](../../core/spec/m-batch-write.md#a-predicate-selected-write-executes-at-its-call),
+([executes at its call](../../core/spec/m-predicate-write.md#a-predicate-selected-write-executes-at-its-call),
 [ADR 0077](../adr/0077-predicate-writes-execute-at-the-call-and-sources-continue-across-flushes.md)).
 Everything buffered before it is flushed first, in the same flush, and the verb returns
 the statement's affected-row count. It claims nothing, joins no Write Group, and tells

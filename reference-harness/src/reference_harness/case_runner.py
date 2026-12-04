@@ -1496,7 +1496,7 @@ def _assert_insert_input(
         return
     version_col = version_column(entity)
     # A step whose rows each insert alone emits one single-row INSERT per row
-    # (statements == rows); a set-based batched insert (m-batch-write-001) is one multi-row INSERT.
+    # (statements == rows); a set-based batched insert (m-unit-work-101) is one multi-row INSERT.
     per_row = len(step_statements) == len(classified) and len(step_statements) > 1
     if per_row:
         for cls, statement, binds in zip(classified, step_statements, step_binds, strict=True):
@@ -1719,7 +1719,7 @@ def _assert_uniform_assignments(
     """Every row of a COLLAPSED update assigns the identical non-key values.
 
     One statement addressing several keys carries ONE assignment shape, so
-    `m-batch-write` collapses a run only when the values are uniform across the
+    `m-unit-work` collapses a run only when the values are uniform across the
     keys and keeps incompatible writes in separate steps. That is what licenses
     the first row to stand for the step: without it, a later row's changed value
     would ride a golden derived from the first and the case would pass on a
@@ -1731,7 +1731,7 @@ def _assert_uniform_assignments(
             continue
         raise CaseFailure(
             f"{case.path.name}: a collapsed {entity.name} UPDATE is ONE statement over several "
-            f"keys, so every ① row assigns the identical non-key values (m-batch-write) — row "
+            f"keys, so every ① row assigns the identical non-key values (m-unit-work) — row "
             f"{position} (pk {pk!r}) assigns {sorted(set_cols.items())!r} against row 0's "
             f"{sorted(classified[0][2].items())!r}; incompatible values stay separate steps."
         )

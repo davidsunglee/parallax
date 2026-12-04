@@ -493,10 +493,10 @@ and effects on unrelated data are unaffected.
 
 ## A predicate-selected write never reaches a temporal target
 
-A predicate-selected write (`m-batch-write`) is one readless statement and
+A predicate-selected write (`m-predicate-write`) is one readless statement and
 observes no milestone, so it has none to close or chain from: it is refused for a
 Transaction-Time-Only or Bitemporal target before anything is read
-(`set-based-write-target-unsupported`, `m-batch-write`). A caller writes such a
+(`set-based-write-target-unsupported`, `m-predicate-write`). A caller writes such a
 target through a read and observed writes, or through a target write
 stating the `tx_start` it holds (*Target writes span their requested
 extent*).

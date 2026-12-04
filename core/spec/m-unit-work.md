@@ -22,7 +22,7 @@ order, which settle buffered writes into `m-planned-step`'s Planned Steps;
 the authoritative affected-row enforcer; and the Write Effect Error family that
 enforcer raises (ADR 0041, ADR 0048). Its planner owns collapse batching over
 admitted writes and prepared rows, without an injected batching strategy.
-`m-batch-write` owns only readless predicate policy, which this module consults
+`m-predicate-write` owns only readless predicate policy, which this module consults
 when preparing a predicate write.
 Concurrency policy is a fact of the accepted model, which this module reads from
 the model's Concurrency Facet and applies to its own attempt state.
@@ -44,7 +44,7 @@ opens a transaction with no unit of work at all. Within one unit of work:
   unit of work flushes pending writes before serving a dependent read
   (read-your-own-writes), so a query never returns stale in-transaction state.
 - A predicate-selected write's one readless statement runs **at its call**
-  (`m-batch-write`): it never enters the buffer, and every write buffered before
+  (`m-predicate-write`): it never enters the buffer, and every write buffered before
   it is flushed first, in the same flush as that statement.
 - Those three are the **whole** trigger vocabulary: a **read dependency**, a
   **predicate write**, and the boundary's **pre-commit** flush. There is no size
@@ -158,7 +158,7 @@ how `m-predicate` hosts `predicate.schema.json`; `m-case-format` and
   stating the complete writable state on the replacement, written by one
   readless statement at its call and so admitted only over an unversioned,
   non-temporal target, which has no history to close and no Valid Time to bound
-  (`m-batch-write`);
+  (`m-predicate-write`);
 - a **target** instruction — an amendment (`amend` /
   `amendUntil`), a complete replacement (`replace` / `replaceUntil`), a
   deletion (`delete`), or a termination (`terminate` / `terminateUntil`) of the
@@ -243,7 +243,7 @@ and judges whether it admits the write. A target whose
 family is ReadOnly admits none, and that refusal precedes every judgment below
 (*Writes to a ReadOnly family*). A
 predicate-selected write then refuses a versioned or temporal target
-(`set-based-write-target-unsupported`, `m-batch-write`) before anything else is
+(`set-based-write-target-unsupported`, `m-predicate-write`) before anything else is
 judged. A keyed or target write is judged for applicability: a temporal
 target refuses `delete`; the window must be stated as the verb's form requires,
 admitted by the target's temporal profile, and ordered; a non-temporal target
@@ -832,7 +832,7 @@ implements it (`m-execution` *Row acquisition*):
 | **Completion** | nothing: the retained rows of a deferred settled write that are still current, each occurrence the target read left pending judged as a read judges it | when the flush reaches that write, or the first write of its acquisition span, before any of the span's coverage is read |
 
 Where a write reads nothing, it acquires nothing: a predicate write is readless
-(`m-batch-write`).
+(`m-predicate-write`).
 
 A target read exists only under Locking and always takes the lock. A coverage
 read takes it exactly when its range is ungated, the other half of the gate
@@ -1262,7 +1262,7 @@ statement writes every row its predicate matches, whatever that row already
 holds. An amendment of it expressing no member is empty as well, and so is a
 replacement of an Entity whose only writable member is its key, since the
 key is never written; each answers zero once judged, running nothing
-(`m-batch-write`).
+(`m-predicate-write`).
 
 ### Empty updates issue no DML
 
@@ -1285,7 +1285,7 @@ wherever possible:
 
 Ordering is otherwise **unconstrained**. No buffered write is ordered against a
 predicate-selected write: that write's one readless statement runs at its call,
-after every write buffered before it, in a flush of its own (`m-batch-write`
+after every write buffered before it, in a flush of its own (`m-predicate-write`
 *A predicate-selected write executes at its call*), and every write buffered
 after it reaches a later flush. Each write is admitted as it always is, against
 what the earlier flushes completed (*Observation ownership and lifetime*,

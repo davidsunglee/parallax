@@ -1,4 +1,4 @@
-"""Collapsed key targets against a real server (`m-batch-write` *Set-based
+"""Collapsed key targets against a real server (`m-unit-work` *Set-based
 flush*, `m-sql` *Batched insert / update*, `m-dialect` *Bind parameter limit*).
 
 A uniform run of unversioned updates or deletes stays one Planned Step and one

@@ -287,7 +287,7 @@ class UnitOfWork:
 
     def execute_predicate(self, prepared: PreparedPredicateInstruction) -> int:
         """Execute a prepared predicate-selected write now, as one readless
-        statement (`m-batch-write` "Predicate-selected readless forms"), and
+        statement (`m-predicate-write` "Predicate-selected readless forms"), and
         answer the affected-row count its driver reported: preparation has
         refused every target that needs an observation.
 
