@@ -94,6 +94,15 @@ struct and its parent's type name.
   a generated enum of a position's direct subtypes gives an exhaustive `match`.
 - **Where nesting remains.** Struct literals and destructuring patterns show
   the embedded parent, one level per ancestor.
+- **A subtype where a parent is expected.** A function taking the parent
+  struct by reference accepts a reference to a subtype struct, to a subtype's
+  node handle, and to the parent's node handle, with no conversion written.
+  A function taking the parent's node handle rejects a subtype's handle
+  (mismatched types) and accepts it after `widen()`. A function written over
+  `&Node<impl IsA<Parent>>`, or over a slice of `Node<T>` with `T: IsA<Parent>`,
+  accepts both; inside it, inherited members are reached through
+  `as_ancestor()`. A parent taken by value rejects a subtype, and a slice of
+  subtype handles is rejected where a slice of parent handles is expected.
 
 ## Transaction closures and `Send`
 
@@ -103,7 +112,7 @@ signature of the retrying transaction call decides whether it is.
 | Signature of the work closure | Call site | Borrowing a local or a `&str` argument | Owned captures |
 |---|---|---|---|
 | `AsyncFnMut(&Tx) -> Result<R>` | `async move \|tx\| { .. }` | compiles, future is **not** `Send` | `Send` |
-| `AsyncFnMut(&mut Tx) -> Result<R>` | `async move \|tx\| { .. }` | not tested | `Send` |
+| `AsyncFnMut(&mut Tx) -> Result<R>` | `async move \|tx\| { .. }` | does not compile once `Send` is required | `Send` |
 | `AsyncFnMut(Handle) -> Result<R>` | `async move \|tx\| { .. }` | compiles, future is **not** `Send` | `Send` |
 | `FnMut(Handle) -> Fut`, `Fut: Send` | `\|tx\| async move { .. }` | `Send` | `Send`, after a manual clone per attempt |
 | `FnMut(&Tx) -> BoxFuture<'_, Result<R>>` | `\|tx\| Box::pin(async move { .. })` | does not compile | `Send`, after a manual clone per attempt |
@@ -118,7 +127,108 @@ signature of the retrying transaction call decides whether it is.
 - Return-type notation, which could state the bound in the signature, is still
   experimental on this toolchain (`F(..): Send` is rejected).
 - With `&Tx` and methods taking `&self`, a loop that streams from the
-  transaction and writes through it compiles.
+  transaction and writes through it compiles, and so do two reads held in
+  flight at once. With `&mut Tx` and methods taking `&mut self`, two operations
+  held at once are rejected (E0499).
+- The `&mut Tx` borrowing failure reads "borrowed data escapes outside of
+  function", with a demand that the borrow outlive `'static`.
+
+## Write and transaction shapes
+
+A second throwaway workspace, same toolchain, covered the write side.
+
+- **Edit as a closure over a draft.** `node.edit(|o| o.total.set(x))` compiles
+  with a generated draft whose members are assignable cells and an `edit`
+  taking `FnOnce(&mut Draft)`. A block body takes several assignments and
+  ordinary `if`. A subtype's draft that dereferences mutably to its parent's
+  draft exposes inherited members flat.
+- **What the edit closure returns.** The closure and `set` both return the
+  unit type. Naming a member without `.set` is rejected ("expected `()`, found
+  `Assign<i64>`"), and an edit that no verb takes draws the `must_use` warning.
+- **Options derived on the scope.** `db.isolation(..).locking().transact(..)`
+  compiles and the resulting future is `Send`.
+- **Composition.** A helper taking `&Tx`, called inside the work closure,
+  compiles and stays `Send`. A helper that takes the scope and opens its own
+  boundary can be called inside the closure only after the scope is cloned into
+  it; borrowing the scope fails the `Send` check ("implementation of
+  `AsyncFnMut` is not general enough").
+- **Bitemporal insert without its Valid Time start.** A type-state on the
+  insert operation rejects the `.await`. The message is the standard library's:
+  "`Insert<'_, Price, NeedsValidFrom>` is not a future". A custom
+  `#[diagnostic::on_unimplemented]` message on the helper trait is not shown,
+  so the state type's name carries the hint.
+
+Two signatures were tried for errors raised inside the work closure.
+
+| Closure error type | Case | Outcome |
+|---|---|---|
+| fixed framework error | body returns an application error | error: mismatched types |
+| any `E: From<framework error>` | body states an application error somewhere | compiles, `Send` |
+| any `E: From<framework error>` | body uses only `?`, call is the function's tail expression | compiles, `Send` |
+| any `E: From<framework error>` | body uses only `?`, call is followed by `?`, enclosing function returns the framework error | compiles: only one conversion applies |
+| any `E: From<framework error>` | body uses only `?`, call is followed by `?`, enclosing function returns another error type | error E0283: type annotations needed, for an application enum and for `anyhow` alike |
+| any `E: From<framework error>` | the same, with the result bound to a typed variable, or the body ending in `Ok::<_, AppError>(())` | compiles |
+| any `E: From<framework error>` | the same, with the closure annotated `async move \|tx\| -> Result<(), AppError> { .. }` | compiles, `Send` |
+| any `E: From<framework error>` | body ends in a framework call whose error is not converted | error: mismatched types |
+
+With the generic signature the retry decision can read what the transaction
+recorded, so it does not depend on the error value the closure returns.
+
+A third workspace sketched a write to an object the transaction has not read,
+stated by key and an expected version or Transaction Time start. Two shapes
+were tried, and both compile for amend, replace, delete and terminate.
+
+- **A stated target as a source for the ordinary verbs.** A generated
+  `Order::if_version(key, version)` returns a target that `delete` and
+  `terminate` take directly, that `.edit(..)` turns into an amendment, and
+  that `.state(order)` turns into a replacement. An entity with neither a
+  version nor Transaction Time has no such function, so the call does not
+  resolve.
+- **Separate verbs.** `tx.amend_if::<Order>(key, version, |o| ..)` needs the
+  entity named explicitly, because neither the key nor the closure identifies
+  it. `tx.replace_if(order, version)` infers it. An entity that takes no such
+  write fails a trait bound.
+- **A bitemporal target without its Valid Time start.** As a source, the
+  target has no `edit` until `.valid_from(..)` is called ("no method named
+  `edit` found for struct `Target<Price, NeedsValidFrom>`"). As a separate
+  verb, the `.await` is rejected as it is for an insert.
+- **Valid Time arguments all chained after the verb.** A variant of the
+  first shape lets the source decide what the verb still needs: a stated
+  target on a bitemporal entity leaves the write unawaitable until
+  `.valid_from(..)`, exactly as an insert does, and a read object offers no
+  `valid_from` at all ("no method named `valid_from` found for struct
+  `Write<'_, Price, Ready>`"). `until` is offered only after the start is
+  known and only on a bitemporal entity.
+- **Key and version swapped.** With the version as its own type, both shapes
+  reject the swap ("expected `i64`, found `Version`"). With both as plain
+  integers the swap would compile.
+- **A payload moved into a retried closure.** Handing an owned struct to a
+  verb inside the work closure is rejected ("cannot move out of `body`, a
+  captured variable in an `AsyncFnMut` closure"), because the closure may run
+  again. Cloning it per attempt compiles.
+
+The same workspace sketched choosing who the work runs as. A root type with no
+read or write methods, and two methods that each return a scope, compiles with
+the calling user passed as two values and as a trait implemented on the
+application's user type. Calling a read on the root is rejected ("no method
+named `all` found for struct `Database`"). One function taking the scope ran
+under both kinds of scope.
+
+## A task-local active transaction
+
+A runnable demo on tokio's multi-threaded runtime kept the active transaction
+in a `tokio::task_local!` and made a boundary call join it when visible.
+
+| Where the nested boundary call runs | Outcome |
+|---|---|
+| awaited inline | joins |
+| two calls under `join!` | both join the same transaction and interleave |
+| under `tokio::time::timeout` | joins |
+| on a task started with `tokio::spawn` | begins a second transaction |
+| on a `spawn_blocking` thread | begins a second transaction |
+| a future created inside and awaited after the outer one ended | begins its own transaction |
+
+The outer future stays `Send`.
 
 ## Sizes on a 64-bit target
 
@@ -146,4 +256,4 @@ Measured with `size_of`, crate versions as resolved on the day.
   handling are untested.
 - Compile times and the quality of rust-analyzer completion inside the query
   closures were not measured.
-- Borrowed captures were not tested with the `&mut Tx` signature.
+- Key allocation and the value an insert returns were not sketched.

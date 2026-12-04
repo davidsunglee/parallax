@@ -2,8 +2,9 @@
 
 Gathered 2026-12-03 from primary sources: crate documentation, release notes,
 RFCs, tracking issues, and project guidelines. These files describe how the
-Rust ecosystem solves the problems a Parallax binding faces; the last one
-records what a throwaway compiled sketch showed. They are evidence for design
+Rust ecosystem solves the problems a Parallax binding faces; the last two
+record what throwaway prototypes showed, one compiled only and one run against
+a database. They are evidence for design
 decisions, not contracts, and they decide nothing by themselves.
 Crate versions, stabilization status, and maintenance status go stale; check
 the cited source before relying on a dated claim.
@@ -20,6 +21,7 @@ sources inline, and lists what it could not verify.
 | [Mapping an entity inheritance family](05-entity-inheritance-mapping.md) | How Rust libraries map a class hierarchy without struct inheritance: inherited member access, upcasts and checked downcasts, `Deref` guidance and practice, what a subtype's macro can learn about its parent, enum and serde shapes, Protocol Buffers, and inheritance support in ORMs |
 | [Columnar and in-memory layout](06-columnar-and-in-memory-layout.md) | Whether Apache Arrow or another columnar layout fits as the in-memory form of query results, how PostgreSQL values map to Arrow types, compact row-oriented building blocks and their sizes, and Arrow as an optional delivery format |
 | [Compiled prototype findings](07-compiled-prototype-findings.md) | What the compiler accepted and rejected in a throwaway sketch of the API: the sample-call surface, invalid inputs, the inheritance mapping, transaction-closure signatures and `Send`, and measured type sizes |
+| [Database-backed prototype findings](08-database-prototype-findings.md) | What two driver and pool stacks did against a real PostgreSQL server: dropped futures, statement cancellation, retriable failures, a retrying transaction runner, per-connection hooks, and decoding of awkward values |
 
 ## Findings that shaped the options
 
@@ -46,6 +48,10 @@ sources inline, and lists what it could not verify.
   PostgreSQL driver or ORM surveyed retries serialization failures or
   deadlocks itself, and nested transactions mean savepoints everywhere; none
   joins an outer transaction.
+- **Neither driver tried cancels a statement when its future is dropped.**
+  The server runs it to the end unless a cancel request is sent, which only
+  one of the two stacks can do, and `COMMIT` on an aborted transaction reports
+  success on both.
 - **No AWS-maintained failover-aware PostgreSQL wrapper exists for Rust.**
   Routing and credential hooks are connection factories, pool callbacks, and
   credential-provider traits.
