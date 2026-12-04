@@ -1,4 +1,3 @@
-# Batched-write case (m-unit-work): buffered writes flush as set-based SQL.
 model: models/wallet.yaml
 tags: [m-unit-work, m-sql, write-sequence, slice-snapshot-1]
 shape: writeSequence

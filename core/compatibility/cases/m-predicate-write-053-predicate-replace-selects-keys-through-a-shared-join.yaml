@@ -1,8 +1,3 @@
-# A predicate-selected replacement whose predicate reads a shared to-one join takes
-# the key-selecting form an amendment takes: the target's key is tested for
-# membership in a selection of the matched rows, inside the one statement. The
-# omitted nullable `shippedOn` is written null, so each selected row's earlier
-# shipping date is gone (m-predicate-write).
 model: models/orders.yaml
 tags: [m-predicate-write, m-sql, m-unit-work, m-dialect, readless, replace, relationship, to-one, traversal, scenario, update, slice-snapshot-1]
 shape: scenario

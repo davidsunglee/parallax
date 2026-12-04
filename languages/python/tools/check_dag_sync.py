@@ -436,9 +436,7 @@ PYTHON_FIRST_PARTY_GRANTS: Mapping[str, frozenset[str]] = {
     # ladder reaches: the query it lowers, the read delivery it hands the
     # adopted read to, the port it executes over, the unit of work a
     # participating read force-flushes, the authority a scope captured, and the
-    # lifecycle activities it opens. Predicate-write policy falls outside this closure.
-    # The parent scope is granted it
-    # for model preparation.
+    # lifecycle activities it opens.
     #
     # The Entity frontend is load-bearing although the policy names none of it:
     # the prepared selection the policy adopts is stated over the frontend, and
@@ -466,10 +464,8 @@ PYTHON_FIRST_PARTY_GRANTS: Mapping[str, frozenset[str]] = {
     # its effective change set, the temporal vocabulary its pin and window are
     # stated in, the unit of work it claims and buffers into, and the lifecycle
     # whose re-entry it refuses first. A keyed write addresses a row its caller
-    # already holds, so the read half of the parent scope falls outside this
-    # closure — read delivery and the continuation are each forbidden here and
-    # each reached by the parent — and so does batch writing, which model
-    # preparation alone wires in.
+    # already holds. The parent reaches read delivery and the continuation,
+    # both forbidden here.
     #
     # `m-db-port`, `m-read-planning` and `m-navigate` are deliberately NOT among
     # those exclusions, and the row does not claim them: `modules.md` routes all three

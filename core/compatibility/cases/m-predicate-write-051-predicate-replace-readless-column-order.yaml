@@ -1,7 +1,3 @@
-# A predicate-selected REPLACEMENT over an unversioned, non-temporal entity is one
-# readless UPDATE writing each selected row's whole stated state: its SET clause
-# follows the Entity Layout's Table Layout order, not the row's authored member
-# order, and its assignment binds precede its predicate binds (m-predicate-write).
 model: models/wallet.yaml
 tags: [m-predicate-write, m-sql, m-unit-work, readless, replace, scenario, slice-snapshot-1]
 shape: scenario

@@ -1,7 +1,3 @@
-# A predicate-selected replacement's row may state a primary key, as a whole state
-# read or echoed back carries one, but its predicate selects the rows, so the key
-# addresses nothing: it is accepted and never written. The statement assigns the
-# other members, their binds ahead of the predicate's (m-predicate-write).
 model: models/wallet.yaml
 tags: [m-predicate-write, m-sql, m-unit-work, readless, replace, scenario, slice-snapshot-1]
 shape: scenario
