@@ -22,7 +22,8 @@ placement without duplicating those inventories.
 workspace member, and no crate's own test directory. A test package sits
 directly under its surface, in a directory named for its scheduling class, as
 in `tests/api/dbfree/`. Shared fixture crates sit under `tests/_support/`,
-which is no surface. Crates under `crates/` and `xtask/` keep no `tests/`,
+which is no surface, each in a directory named for the scheduling class whose
+resource it provides. Crates under `crates/` and `xtask/` keep no `tests/`,
 `benches/`, or `examples/` directory of their own.
 
 A test compiled into the crate it tests, in a `#[cfg(test)]` module, belongs to

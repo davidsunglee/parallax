@@ -85,23 +85,28 @@ test package the workspace does not hold yet.
 | `m-wire` | `parallax_core` |
 | `m-write-payload` | `parallax_core` |
 
-The second table states each scope's allowed direct first-party dependencies in
-full: at crate grain they are the first-party crates its manifest may declare.
-Core's module edges are not restated as grants. An edge of
-[`modules.md`](../../../core/spec/modules.md) between modules in different
-scopes is legal when the dependent's scope reaches the other's through these
-grants, directly or through the crates between them.
+The second table declares only the edges no module tag carries. A scope the
+first table gives no module has no edge in
+[`modules.md`](../../../core/spec/modules.md), so its row is everything it is
+allowed. Every other row is the Rust supplement to its modules' edges there,
+which are not restated. A scope's allowed direct first-party dependencies are
+the scopes its row names and the scopes that own the targets of its modules'
+edges. The allowance is direct only: reaching a crate through another permits
+nothing, since Rust source can name only the crates its own manifest declares.
+A manifest may declare fewer than its scope is allowed, and
+[§8](#8-deployable-artifact-topology) lists what each artifact's manifest
+declares.
 
 | Enforcement scope | Allowed direct first-party dependencies |
 |---|---|
-| `parallax` | `parallax_core`, `parallax_macros` |
+| `parallax` | `parallax_macros` |
 | `parallax_conformance` | `parallax`, `parallax_descriptor`, `parallax_postgres` |
 | `parallax_core` | (none) |
-| `parallax_descriptor` | `parallax_core` |
-| `parallax_evolution` | `parallax_core` |
+| `parallax_descriptor` | (none) |
+| `parallax_evolution` | (none) |
 | `parallax_macros` | (none) |
 | `parallax_postgres` | `parallax_core` |
-| `parallax_test_api` | `parallax_conformance` |
+| `parallax_test_api` | `parallax`, `parallax_postgres` |
 | `xtask` | (none) |
 
 The third table names the database driver by its import name; its Cargo package
@@ -116,7 +121,12 @@ The fourth table has no row: no scope is nested inside another. A module-path
 scope such as `parallax_core::sql` is a child of its crate's scope and is
 declared here. The import-policy vocabulary is one word, `ordinary`: every
 `crate::` path in the child's files that names another module of its crate is
-covered by one of the child's first-party grants.
+covered by one of the child's allowed dependencies. The check reads source text
+and grades that spelling alone. A path spelled through `self::` or `super::`,
+or built by a macro, can name a sibling module ungraded: the edge is as
+forbidden as before, and only review holds it. A boundary that must hold
+against those spellings is drawn in types, by item visibility or by a crate of
+its own.
 
 | Child enforcement scope | Parent enforcement scope | Import policy |
 |---|---|---|
@@ -133,22 +143,29 @@ covered by one of the child's first-party grants.
   `modules.md`. That comparison MUST be an independent check in the workspace's
   `xtask` crate, which reads Cargo's own metadata, these four tables, and the
   `dependency-graph` fence of `modules.md`, and shares no code with the
-  reference harness: each manifest's first-party dependencies equal its
-  scope's row, a restricted package is a dependency only of the scopes granted
-  it, and every core edge between two scopes is reachable as stated above.
+  reference harness: each manifest's first-party dependencies fall within its
+  scope's allowed ones, and a restricted package is a dependency only of the
+  scopes granted it. Fixture crates under `tests/_support/` belong to no scope
+  and stay outside the first comparison. The check holds them to a rule of
+  their own: a test package depends on the fixture crates of the class its
+  directory names and on no others, as [TESTING.md](../TESTING.md#placement)
+  places both.
 - **Scopes sharing one artifact.** None do: each scope is one crate, or one
   surface's test packages, and Cargo's graph separates them. What a crate can
   blur is two modules inside it. A scope may own several modules only while at
   most one of them is claimed. The change that claims a second moves both
-  claimed modules to child scopes of their own, so no two claimed modules share
-  a boundary.
+  claimed modules to child scopes of their own, and from then on every module
+  claimed in that crate has a child scope of its own. No two claimed modules
+  then share a boundary, and none stays in the crate-wide scope, whose files
+  `ordinary` does not grade.
 - **Database seam scopes.** The pure dialect strategy, the abstract
   `m-db-port`, and error classification belong to `parallax_core`, which is
   granted no driver. `parallax_postgres` is the concrete adapter. The
   composition root is application or test code that depends on `parallax` and
-  on `parallax_postgres`; no scope owns it. `parallax_conformance` is the one
-  scope granted an adapter, to harness it, and no production scope may depend
-  on `parallax_conformance`.
+  on `parallax_postgres`. Two scopes are granted the adapter to compose it that
+  way, `parallax_conformance` to harness it and `parallax_test_api` to test the
+  public API over it. No production scope is granted the adapter, and none may
+  depend on `parallax_conformance`.
 
 ## 8. Deployable artifact topology
 
@@ -170,8 +187,9 @@ Test packages under the test root are workspace members and no artifact.
 | `xtask` | development-only | `xtask` | `serde`, `serde_json` | (none) | `cargo xtask`, the workspace's own automation |
 
 - **Common runtime manifest proof.** `parallax-core`'s manifest declares no
-  first-party crate and no driver, which is its §7 row and its absence from
-  the restricted table. A crate links only what its manifest declares, so the
+  first-party crate and no driver, which is all §7 allows it: its row is
+  empty, no edge of its modules leaves the scope, and the restricted table
+  does not name it. A crate links only what its manifest declares, so the
   manifest is the proof.
 - **Lifecycle extension manifest proof.** `parallax` declares `parallax-core`
   and `parallax-macros` and nothing else first-party. No sibling lifecycle
