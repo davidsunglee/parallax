@@ -15,10 +15,10 @@ in-memory representations. None of that is portable behavior, so the core
 specification does not carry it, and a target that read only the contracts
 would rediscover each result by measuring again or ship without it.
 
-The portable contracts remain the authority for behavior, and the public API
-remains each target's own decision, recorded in its binding. Studying Python
-does not make it an oracle. The reference harness stays outside every target's design for ADR 0016's reason. It
-validates the corpus and was never shaped by an ORM's demands.
+Studying Python does not make it an oracle: authority for behavior and for
+the public API stays where *Adding a language target* places it. The reference
+harness stays outside every target's design for ADR 0016's reason. It validates
+the corpus and was never shaped by an ORM's demands.
 
 Copying Python's structure into each target was rejected. Its idioms answer to
 Python's object model and runtime, and a target's type system can often make a
