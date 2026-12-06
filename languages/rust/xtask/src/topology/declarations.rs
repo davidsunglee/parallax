@@ -1,5 +1,5 @@
 //! What the binding page declares: its manifest's `unclaimed` list, the four
-//! §7 relations and §8's artifact dependencies.
+//! §7 relations and each §8 artifact's dependencies.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -23,6 +23,7 @@ const CHILD_HEADER: [&str; 3] = [
 ];
 const ARTIFACT_COLUMN: &str = "Artifact/package";
 const ARTIFACT_DEPENDENCIES_COLUMN: &str = "Depends on artifacts";
+const EXTERNAL_DEPENDENCIES_COLUMN: &str = "External runtime dependencies";
 
 /// The closed import-policy vocabulary.
 const ORDINARY: &str = "ordinary";
@@ -38,12 +39,19 @@ pub(crate) struct Declarations {
     pub(crate) restricted: BTreeMap<String, BTreeSet<Scope>>,
     /// Each child scope and its parent. `ordinary` is the only policy.
     pub(crate) children: BTreeMap<Scope, Scope>,
-    /// Each artifact's package name and the artifacts its manifest declares.
-    pub(crate) artifacts: BTreeMap<String, BTreeSet<String>>,
+    /// Each artifact's package name and the dependencies its manifest declares.
+    pub(crate) artifacts: BTreeMap<String, ArtifactRow>,
     /// The slice the manifest names.
     pub(crate) slice: String,
     /// The manifest's `unclaimed` entries.
     pub(crate) unclaimed: BTreeSet<String>,
+}
+
+/// The dependencies one §8 row lists, by package name.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct ArtifactRow {
+    pub(crate) artifacts: BTreeSet<String>,
+    pub(crate) externals: BTreeSet<String>,
 }
 
 fn refuse<T>(reason: impl Into<String>) -> Result<T, InputError> {
@@ -159,7 +167,15 @@ fn restricted(table: &Table) -> Result<BTreeMap<String, BTreeSet<Scope>>, InputE
             let package = markdown::name(&row[0])
                 .filter(|package| Scope::parse(package).is_some_and(|scope| !scope.is_child()))
                 .ok_or_else(|| InputError::new(format!("`{}` names no import name", row[0])))?;
-            Ok((package, scope_list(&row[1])?))
+            let grantees = scope_list(&row[1])?;
+            // A manifest is what declares a package, so a grant is checked at
+            // crate grain and cannot name a module path.
+            if let Some(child) = grantees.iter().find(|grantee| grantee.is_child()) {
+                return refuse(format!(
+                    "`{package}` is granted to the module path `{child}`; a grant names a crate"
+                ));
+            }
+            Ok((package, grantees))
         }),
         RESTRICTED_HEADER[0],
     )
@@ -185,7 +201,7 @@ fn children(table: &Table) -> Result<BTreeMap<Scope, Scope>, InputError> {
     )
 }
 
-fn artifacts(tables: &[Table]) -> Result<BTreeMap<String, BTreeSet<String>>, InputError> {
+fn artifacts(tables: &[Table]) -> Result<BTreeMap<String, ArtifactRow>, InputError> {
     let matching: Vec<&Table> = tables
         .iter()
         .filter(|table| {
@@ -201,28 +217,40 @@ fn artifacts(tables: &[Table]) -> Result<BTreeMap<String, BTreeSet<String>>, Inp
             matching.len()
         ));
     };
-    let column = table
-        .header
-        .iter()
-        .position(|cell| cell == ARTIFACT_DEPENDENCIES_COLUMN)
-        .ok_or_else(|| {
-            InputError::new(format!("§8 has no `{ARTIFACT_DEPENDENCIES_COLUMN}` column"))
-        })?;
+    let column = |name: &str| {
+        table
+            .header
+            .iter()
+            .position(|cell| cell == name)
+            .ok_or_else(|| InputError::new(format!("§8 has no `{name}` column")))
+    };
+    let (artifacts, externals) = (
+        column(ARTIFACT_DEPENDENCIES_COLUMN)?,
+        column(EXTERNAL_DEPENDENCIES_COLUMN)?,
+    );
     keyed(
         table.rows.iter().map(|row| {
             let artifact = row
                 .first()
                 .and_then(|cell| markdown::leading_name(cell))
                 .ok_or_else(|| InputError::new(format!("a §8 row names no artifact: {row:?}")))?;
-            let dependencies = row
-                .get(column)
-                .and_then(|cell| markdown::names(cell))
-                .ok_or_else(|| {
-                    InputError::new(format!(
-                        "`{artifact}` lists its `{ARTIFACT_DEPENDENCIES_COLUMN}` as no list of names or `(none)`"
-                    ))
-                })?;
-            Ok((artifact, dependencies.into_iter().collect()))
+            let list = |index: usize, name: &str| {
+                row.get(index)
+                    .and_then(|cell| markdown::names(cell))
+                    .map(|names| names.into_iter().collect())
+                    .ok_or_else(|| {
+                        InputError::new(format!(
+                            "`{artifact}` lists its `{name}` as no list of names or `(none)`"
+                        ))
+                    })
+            };
+            Ok((
+                artifact.clone(),
+                ArtifactRow {
+                    artifacts: list(artifacts, ARTIFACT_DEPENDENCIES_COLUMN)?,
+                    externals: list(externals, EXTERNAL_DEPENDENCIES_COLUMN)?,
+                },
+            ))
         }),
         ARTIFACT_COLUMN,
     )
@@ -247,6 +275,7 @@ impl Declarations {
             unclaimed: unclaimed.into_iter().collect(),
         };
         declarations.refuse_undeclared_children()?;
+        declarations.refuse_ungranted_scopes()?;
         Ok(declarations)
     }
 
@@ -286,6 +315,20 @@ impl Declarations {
             .map_or(Ok(()), |scope| {
                 refuse(format!(
                     "the module path `{scope}` is no declared child scope"
+                ))
+            })
+    }
+
+    /// Every scope states its grant, the empty one included, since an omitted
+    /// row would read as the empty grant.
+    fn refuse_ungranted_scopes(&self) -> Result<(), InputError> {
+        self.scopes()
+            .into_iter()
+            .find(|scope| !self.grants.contains_key(scope))
+            .map_or(Ok(()), |scope| {
+                refuse(format!(
+                    "`{scope}` has no row in the `{}` table; a scope granting nothing states `(none)`",
+                    GRANT_HEADER[0]
                 ))
             })
     }
@@ -337,9 +380,10 @@ mod tests {
 
 | Enforcement scope | Allowed direct first-party dependencies |
 |---|---|
+| `adapter` | (none) |
 | `app` | `core` |
 | `core` | (none) |
-
+{child_grants}
 | Restricted external package | Granted enforcement scopes |
 |---|---|
 | `driver` | `adapter` |
@@ -349,11 +393,18 @@ mod tests {
 {children}
 ## 8. Artifacts
 
-| Artifact/package | Production or development-only | Depends on artifacts |
-|---|---|---|
-| `app` (the app) | production | `core` |
-| `core` | production | (none) |
-"
+| Artifact/package | Production or development-only | External runtime dependencies | Depends on artifacts |
+|---|---|---|---|
+| `app` (the app) | production | `serde` | `core` |
+| `core` | production | (none) | (none) |
+",
+            child_grants = if children.contains("core::a::b") {
+                "| `core::a` | (none) |\n| `core::a::b` | (none) |\n"
+            } else if children.contains("core::a") {
+                "| `core::a` | (none) |\n"
+            } else {
+                ""
+            }
         )
     }
 
@@ -377,10 +428,20 @@ mod tests {
         assert!(declarations.restricted["driver"].contains(&scope("adapter")));
         assert_eq!(declarations.children[&scope("core::a")], scope("core"));
         assert_eq!(
-            declarations.artifacts["app"].iter().collect::<Vec<_>>(),
+            declarations.artifacts["app"]
+                .artifacts
+                .iter()
+                .collect::<Vec<_>>(),
             ["core"]
         );
-        assert!(declarations.artifacts["core"].is_empty());
+        assert_eq!(
+            declarations.artifacts["app"]
+                .externals
+                .iter()
+                .collect::<Vec<_>>(),
+            ["serde"]
+        );
+        assert!(declarations.artifacts["core"].artifacts.is_empty());
         assert_eq!(declarations.slice, "s");
         assert_eq!(declarations.unclaimed.iter().collect::<Vec<_>>(), ["m-b"]);
     }
@@ -458,7 +519,21 @@ mod tests {
             (
                 "an artifact list of prose",
                 page("| `core::a` | `core` | ordinary |\n")
-                    .replace("| production | `core` |", "| production | core |"),
+                    .replace("| `serde` | `core` |", "| `serde` | core |"),
+            ),
+            (
+                "an external list of prose",
+                page("| `core::a` | `core` | ordinary |\n")
+                    .replace("| `serde` | `core` |", "| serde | `core` |"),
+            ),
+            (
+                "a scope with no second-table row",
+                page("| `core::a` | `core` | ordinary |\n").replace("| `adapter` | (none) |\n", ""),
+            ),
+            (
+                "a restricted package granted to a module path",
+                page("| `core::a` | `core` | ordinary |\n")
+                    .replace("| `driver` | `adapter` |", "| `driver` | `core::a` |"),
             ),
             (
                 "two manifests",

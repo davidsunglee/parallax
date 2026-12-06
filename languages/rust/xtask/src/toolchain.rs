@@ -1,5 +1,6 @@
-//! `check-toolchain`: the pinned toolchain builds on the lowest supported
-//! compiler, so its minor is the workspace's `rust-version`.
+//! `check-toolchain`: the pinned toolchain is a release of the lowest
+//! supported compiler's minor, the workspace's `rust-version`, and every
+//! member states that same `rust-version`.
 
 use std::error::Error;
 use std::fmt;
@@ -16,12 +17,13 @@ const MANIFEST: &str = "Cargo.toml";
 pub(crate) enum Violation {
     /// The toolchain file names a channel that is no exact release.
     ChannelNotPinned { channel: String },
-    /// The pinned release's minor is not the lowest supported compiler's.
+    /// The pinned release's major and minor are not the workspace
+    /// `rust-version`'s.
     FloorMismatch {
         channel: String,
         rust_version: String,
     },
-    /// A member states a lowest supported compiler of its own.
+    /// A member's `rust-version` differs from the workspace's.
     MemberFloor {
         package: String,
         rust_version: Option<String>,
@@ -47,7 +49,7 @@ impl fmt::Display for Violation {
                 rust_version,
             } => write!(
                 formatter,
-                "package `{package}` states the rust-version {} rather than inheriting the workspace's",
+                "package `{package}` states the rust-version {} rather than the workspace's",
                 rust_version
                     .as_deref()
                     .map_or_else(|| "(none)".to_owned(), |value| format!("`{value}`"))
@@ -133,8 +135,8 @@ pub fn run() -> Result<ExitCode, Box<dyn Error>> {
         workspace.members(),
     )?;
     Ok(crate::verdict(
-        "The pinned toolchain is the lowest supported compiler.",
-        "The pinned toolchain and the lowest supported compiler disagree:",
+        "The pinned toolchain is a release of the workspace's rust-version.",
+        "The pinned toolchain and the workspace's rust-version disagree:",
         &violations,
     ))
 }

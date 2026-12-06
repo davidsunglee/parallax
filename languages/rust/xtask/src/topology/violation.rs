@@ -25,11 +25,16 @@ pub(crate) enum Violation {
     /// A declared scope with no crate, test package or module file, though a
     /// claimed module or no module at all depends on it existing.
     MissingScope { scope: Scope },
+    /// A child scope declared inside a test surface, which holds no module
+    /// path of its own.
+    ChildOfTestSurface { scope: Scope },
     /// A scope owning more than one claimed module.
     SharedClaimedScope { scope: Scope, modules: Vec<String> },
     /// A claimed module left in the crate-wide scope of a crate with a child
     /// scope.
     ClaimedModuleOutsideChild { module: String, scope: Scope },
+    /// A module of the canonical claim §7 does not map.
+    UnmappedModule { module: String },
     /// A module §7 maps that core's graph does not name.
     UnknownModule { module: String },
     /// A core edge from a mapped module to one §7 does not map.
@@ -40,10 +45,21 @@ pub(crate) enum Violation {
         dependency: String,
         scope: Scope,
     },
+    /// A dependency on a test package, or a crate's or the tool's dependency
+    /// on a fixture crate.
+    TestRootDependency { package: String, dependency: String },
+    /// A path dependency on a directory holding no workspace member.
+    UnknownPathDependency { package: String, dependency: String },
     /// A restricted external package depended on by a scope not granted it.
     RestrictedDependency { package: String, external: String },
     /// An artifact whose first-party dependencies differ from its §8 row.
     ArtifactDependencies {
+        artifact: String,
+        declared: BTreeSet<String>,
+        manifest: BTreeSet<String>,
+    },
+    /// An artifact whose external dependencies differ from its §8 row.
+    ExternalDependencies {
         artifact: String,
         declared: BTreeSet<String>,
         manifest: BTreeSet<String>,
@@ -130,6 +146,10 @@ impl fmt::Display for Violation {
                 formatter,
                 "`{scope}` is declared but does not exist; only a scope whose every module is unclaimed may be planned"
             ),
+            Self::ChildOfTestSurface { scope } => write!(
+                formatter,
+                "`{scope}` is declared as a child of a test surface, which holds no module path of its own"
+            ),
             Self::SharedClaimedScope { scope, modules } => write!(
                 formatter,
                 "`{scope}` owns the claimed modules {}; a scope owns at most one",
@@ -138,6 +158,10 @@ impl fmt::Display for Violation {
             Self::ClaimedModuleOutsideChild { module, scope } => write!(
                 formatter,
                 "the claimed module `{module}` stays in `{scope}`, whose crate has a child scope; every claimed module there needs one of its own"
+            ),
+            Self::UnmappedModule { module } => write!(
+                formatter,
+                "`{module}` is in the canonical claim but §7 maps it to no scope"
             ),
             Self::UnknownModule { module } => {
                 write!(
@@ -157,6 +181,20 @@ impl fmt::Display for Violation {
                 formatter,
                 "package `{package}` depends on `{dependency}`, which the scope `{scope}` is not allowed"
             ),
+            Self::TestRootDependency {
+                package,
+                dependency,
+            } => write!(
+                formatter,
+                "package `{package}` depends on `{dependency}`; no package depends on a test package, and only test packages on a fixture crate"
+            ),
+            Self::UnknownPathDependency {
+                package,
+                dependency,
+            } => write!(
+                formatter,
+                "package `{package}` depends on `{dependency}` by a path that holds no workspace member"
+            ),
             Self::RestrictedDependency { package, external } => write!(
                 formatter,
                 "package `{package}` depends on the restricted package `{external}` without a grant"
@@ -168,6 +206,16 @@ impl fmt::Display for Violation {
             } => write!(
                 formatter,
                 "`{artifact}` declares {} in its manifest but §8 lists {}",
+                list(manifest),
+                list(declared)
+            ),
+            Self::ExternalDependencies {
+                artifact,
+                declared,
+                manifest,
+            } => write!(
+                formatter,
+                "`{artifact}` declares the external packages {} in its manifest but §8 lists {}",
                 list(manifest),
                 list(declared)
             ),

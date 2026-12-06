@@ -40,18 +40,32 @@ fn cells(line: &str) -> Vec<String> {
         .collect()
 }
 
-/// Every pipe table in `text`: each run of lines starting with `|`, whose
-/// second line is the delimiter row.
+/// Whether `line` is a delimiter row for a header of `width` cells.
+fn is_delimiter(line: &str, width: usize) -> bool {
+    let cells = cells(line);
+    cells.len() == width
+        && cells.iter().all(|cell| {
+            let dashes = cell.strip_prefix(':').unwrap_or(cell);
+            let dashes = dashes.strip_suffix(':').unwrap_or(dashes);
+            !dashes.is_empty() && dashes.chars().all(|character| character == '-')
+        })
+}
+
+/// Every pipe table in `text`: each run of lines starting with `|` whose
+/// second line is a delimiter row as wide as its header.
 pub(crate) fn tables(text: &str) -> Vec<Table> {
     let lines: Vec<&str> = text.lines().collect();
     lines
         .chunk_by(|left, right| left.starts_with('|') == right.starts_with('|'))
         .filter(|run| run.first().is_some_and(|line| line.starts_with('|')))
         .filter_map(|run| match run {
-            [header, _delimiter, rows @ ..] => Some(Table {
-                header: cells(header),
-                rows: rows.iter().map(|row| cells(row)).collect(),
-            }),
+            [header, delimiter, rows @ ..] => {
+                let header = cells(header);
+                is_delimiter(delimiter, header.len()).then(|| Table {
+                    header,
+                    rows: rows.iter().map(|row| cells(row)).collect(),
+                })
+            }
             _ => None,
         })
         .collect()
@@ -133,6 +147,16 @@ body
         assert_eq!(found[0].header, ["A", "B"]);
         assert_eq!(found[0].rows, [["`a`", "`b`, `c`"], ["`d`", "(none)"]]);
         assert_eq!(found[1].rows, Vec::<Vec<String>>::new());
+    }
+
+    #[test]
+    fn a_run_without_a_delimiter_row_as_wide_as_its_header_is_no_table() {
+        for delimiter in ["| broken | broken |", "|---|", "|---|---|---|", "| | |"] {
+            let text = format!("| A | B |\n{delimiter}\n| `a` | `b` |\n");
+
+            assert_eq!(tables(&text).len(), 0, "{delimiter}");
+        }
+        assert_eq!(tables("| A | B |\n|:--|--:|\n").len(), 1);
     }
 
     #[test]

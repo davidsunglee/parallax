@@ -2,8 +2,9 @@
 //! §7 and §8 declarations and core's module graph.
 //!
 //! It reads the binding page, core's module graph and slice claims, the
-//! nextest catalog and Cargo's metadata itself and shares no code with the reference harness, so
-//! the declarations and the manifests stay independently checked.
+//! nextest catalog, Cargo's metadata and the crates' Rust sources itself and
+//! shares no code with the reference harness, so the declarations and the
+//! manifests stay independently checked.
 
 mod catalog;
 mod claim;
@@ -66,7 +67,7 @@ pub(crate) struct Inputs {
     /// The modules of the canonical claim the binding names.
     canonical: BTreeSet<String>,
     catalog: Catalog,
-    /// Each Rust source of a crate holding a child scope, keyed by its path
+    /// Each Rust source of the crates and the tool, keyed by its path
     /// relative to the workspace root.
     sources: BTreeMap<PathBuf, String>,
 }
@@ -96,31 +97,27 @@ fn rust_sources(root: &Path, directory: &Path) -> io::Result<Vec<(PathBuf, Strin
         .map(|nested| nested.into_iter().flatten().collect())
 }
 
+/// Every Rust source under the `src/` of each crate and the tool, keyed by
+/// its path relative to `root`.
+fn artifact_sources(root: &Path, workspace: &Workspace) -> io::Result<BTreeMap<PathBuf, String>> {
+    workspace
+        .members()
+        .iter()
+        .filter(|member| layout::placement(member, workspace.test_root()).is_artifact())
+        .map(|member| rust_sources(root, &member.directory().join("src")))
+        .collect::<io::Result<Vec<_>>>()
+        .map(|sources| sources.into_iter().flatten().collect())
+}
+
 impl Inputs {
     /// The inputs of the workspace enclosing the current directory.
     pub(crate) fn load() -> Result<Self, Box<dyn Error>> {
         let workspace = Workspace::load()?;
         let root = workspace.root().to_path_buf();
-        let page = read(&root, BINDING_PAGE)?;
-        let declarations = Declarations::parse(&page)?;
-        let sources = workspace
-            .members()
-            .iter()
-            .filter(|member| layout::placement(member, workspace.test_root()) == Placement::Crate)
-            .filter(|member| {
-                declarations
-                    .children_of(&crate_scope_of(member))
-                    .next()
-                    .is_some()
-            })
-            .map(|member| rust_sources(&root, &member.directory().join("src")))
-            .collect::<io::Result<Vec<_>>>()?
-            .into_iter()
-            .flatten()
-            .collect();
+        let sources = artifact_sources(&root, &workspace)?;
         Ok(Self::new(
             workspace,
-            &page,
+            &read(&root, BINDING_PAGE)?,
             &read(&root, CORE_GRAPH)?,
             &read(&root, SLICES)?,
             &read(&root, NEXTEST_CONFIGURATION)?,
@@ -130,7 +127,8 @@ impl Inputs {
 
     /// The inputs made of `workspace`, the binding page `page`, core's module
     /// graph document `graph` and slice claims `slices`, the nextest
-    /// configuration `nextest` and the child scopes' `sources`.
+    /// configuration `nextest` and the Rust `sources` of the crates and the
+    /// tool, keyed by their paths relative to the workspace root.
     pub(crate) fn new(
         workspace: Workspace,
         page: &str,
@@ -151,8 +149,18 @@ impl Inputs {
     }
 }
 
+/// The scope a crate or the tool is, named as Rust source imports it.
 fn crate_scope_of(member: &Member) -> Scope {
-    Scope::of_crate(&member.name().replace('-', "_"))
+    Scope::of_crate(
+        &member
+            .library()
+            .map_or_else(|| member.name().replace('-', "_"), str::to_owned),
+    )
+}
+
+/// The scope a surface's test packages share.
+fn surface_scope(surface: &str) -> Scope {
+    Scope::of_crate(&format!("parallax_test_{surface}"))
 }
 
 /// The filter the resource-free class derives from the fixture crates: every
@@ -170,7 +178,7 @@ fn resource_free_filter(fixtures: &[&str]) -> String {
 }
 
 /// The module path a source file at `relative`, under its crate's `src/`,
-/// holds.
+/// holds by Rust's default module layout.
 fn module_path(relative: &Path) -> Vec<String> {
     let mut segments: Vec<String> = relative
         .with_extension("")
@@ -192,11 +200,29 @@ struct Placed<'i> {
     scope: Option<Scope>,
 }
 
+/// One source file of a crate or the tool: the module it holds and the most
+/// specific declared scope owning that module.
+struct Source<'i> {
+    file: &'i Path,
+    text: &'i str,
+    module: Vec<String>,
+    owner: Scope,
+}
+
+/// What a dependency names: a member of the workspace, a path outside every
+/// member, or an external package.
+enum Target<'c, 'i> {
+    Member(&'c Placed<'i>),
+    UnknownPath,
+    External,
+}
+
 /// The comparison over one set of inputs.
 struct Check<'i> {
     inputs: &'i Inputs,
     placed: Vec<Placed<'i>>,
     declared_crates: BTreeSet<Scope>,
+    sources: Vec<Source<'i>>,
 }
 
 impl<'i> Check<'i> {
@@ -207,7 +233,7 @@ impl<'i> Check<'i> {
             .into_iter()
             .map(Scope::crate_scope)
             .collect();
-        let placed = inputs
+        let placed: Vec<Placed<'i>> = inputs
             .workspace
             .members()
             .iter()
@@ -216,8 +242,7 @@ impl<'i> Check<'i> {
                 let scope = match placement {
                     Placement::Crate | Placement::Tool => Some(crate_scope_of(member)),
                     Placement::Test { surface, .. } => {
-                        Some(Scope::of_crate(&format!("parallax_test_{surface}")))
-                            .filter(|scope| declared_crates.contains(scope))
+                        Some(surface_scope(surface)).filter(|scope| declared_crates.contains(scope))
                     }
                     Placement::Fixture { .. } | Placement::Elsewhere => None,
                 };
@@ -228,10 +253,33 @@ impl<'i> Check<'i> {
                 }
             })
             .collect();
+        let sources = inputs
+            .sources
+            .iter()
+            .filter_map(|(file, text)| {
+                let (krate, relative) = placed.iter().find_map(|placed| {
+                    let relative = file
+                        .strip_prefix(placed.member.directory().join("src"))
+                        .ok()?;
+                    placed
+                        .placement
+                        .is_artifact()
+                        .then_some((placed.scope.as_ref()?, relative))
+                })?;
+                let module = module_path(relative);
+                Some(Source {
+                    file,
+                    text,
+                    owner: declarations.resolve(krate, &module),
+                    module,
+                })
+            })
+            .collect();
         Self {
             inputs,
             placed,
             declared_crates,
+            sources,
         }
     }
 
@@ -245,10 +293,32 @@ impl<'i> Check<'i> {
         self.inputs.canonical.contains(module) && !self.declarations().unclaimed.contains(module)
     }
 
-    fn placed(&self, name: &str) -> Option<&Placed<'i>> {
-        self.placed
+    /// The member a path dependency's directory holds; Cargo names a
+    /// first-party crate by its path, never by its name alone.
+    fn target(&self, dependency: &Dependency) -> Target<'_, 'i> {
+        match dependency.path() {
+            None => Target::External,
+            Some(path) => self
+                .placed
+                .iter()
+                .find(|placed| placed.member.directory() == path)
+                .map_or(Target::UnknownPath, Target::Member),
+        }
+    }
+
+    /// Each first-party dependency of `placed` with the member it names.
+    fn first_party<'c>(
+        &'c self,
+        placed: &'c Placed<'i>,
+    ) -> impl Iterator<Item = (&'c Dependency, &'c Placed<'i>)> {
+        placed
+            .member
+            .dependencies()
             .iter()
-            .find(|placed| placed.member.name() == name)
+            .filter_map(move |dependency| match self.target(dependency) {
+                Target::Member(target) => Some((dependency, target)),
+                Target::UnknownPath | Target::External => None,
+            })
     }
 
     fn fixtures(&self) -> Vec<&'i str> {
@@ -264,10 +334,8 @@ impl<'i> Check<'i> {
     fn allowances(&self, scope: &Scope) -> BTreeSet<&'i Scope> {
         let declarations = self.declarations();
         let edge_owners = declarations
-            .modules
-            .iter()
-            .filter(|(_, owner)| *owner == scope)
-            .flat_map(|(module, _)| self.inputs.graph.targets(module))
+            .modules_of(scope)
+            .flat_map(|module| self.inputs.graph.targets(module))
             .filter_map(|target| declarations.modules.get(target));
         declarations
             .grants
@@ -289,27 +357,10 @@ impl<'i> Check<'i> {
             .collect()
     }
 
-    /// The modules owned by `scope` or a scope nested in it.
-    fn owned(&self, scope: &Scope) -> Vec<&'i str> {
-        self.declarations()
-            .modules
-            .iter()
-            .filter(|(_, owner)| scope.contains(owner))
-            .map(|(module, _)| module.as_str())
-            .collect()
-    }
-
     /// A scope may be planned only while it owns modules and all are unclaimed.
     fn may_be_planned(&self, scope: &Scope) -> bool {
-        let owned = self.owned(scope);
-        !owned.is_empty() && owned.iter().all(|module| !self.is_claimed(module))
-    }
-
-    fn crate_member(&self, scope: &Scope) -> Option<&'i Member> {
-        self.placed
-            .iter()
-            .find(|placed| placed.placement.is_artifact() && placed.scope.as_ref() == Some(scope))
-            .map(|placed| placed.member)
+        let mut owned = self.declarations().modules_of(scope).peekable();
+        owned.peek().is_some() && owned.all(|module| !self.is_claimed(module))
     }
 
     fn layout(&self) -> Vec<Violation> {
@@ -392,20 +443,24 @@ impl<'i> Check<'i> {
             .map(|scope| Violation::MissingScope {
                 scope: scope.clone(),
             });
-        let missing_children = self
-            .declarations()
-            .children
-            .keys()
+        let (in_surfaces, in_crates): (Vec<&Scope>, Vec<&Scope>) =
+            self.declarations().children.keys().partition(|child| {
+                layout::SURFACES
+                    .iter()
+                    .any(|surface| surface_scope(surface) == child.crate_scope())
+            });
+        let surface_children = in_surfaces
+            .into_iter()
+            .map(|child| Violation::ChildOfTestSurface {
+                scope: child.clone(),
+            });
+        let missing_children = in_crates
+            .into_iter()
             .filter(|child| {
-                self.crate_member(&child.crate_scope())
-                    .is_some_and(|member| {
-                        let module = member.directory().join("src").join(child.path().join("/"));
-                        !self
-                            .inputs
-                            .sources
-                            .contains_key(&module.with_extension("rs"))
-                            && !self.inputs.sources.contains_key(&module.join("mod.rs"))
-                    })
+                !self.sources.iter().any(|source| {
+                    source.owner.crate_scope() == child.crate_scope()
+                        && source.module == child.path()
+                })
             })
             .filter(|child| !self.may_be_planned(child))
             .map(|child| Violation::MissingScope {
@@ -413,6 +468,7 @@ impl<'i> Check<'i> {
             });
         undeclared
             .chain(missing_crates)
+            .chain(surface_children)
             .chain(missing_children)
             .collect()
     }
@@ -449,6 +505,14 @@ impl<'i> Check<'i> {
     fn core_graph(&self) -> Vec<Violation> {
         let declarations = self.declarations();
         let graph = &self.inputs.graph;
+        let unmapped_claim = self
+            .inputs
+            .canonical
+            .iter()
+            .filter(|module| !declarations.modules.contains_key(*module))
+            .map(|module| Violation::UnmappedModule {
+                module: module.clone(),
+            });
         let unknown = declarations
             .modules
             .keys()
@@ -465,35 +529,65 @@ impl<'i> Check<'i> {
                     target: target.to_owned(),
                 })
         });
-        unknown.chain(unmapped).collect()
+        unmapped_claim.chain(unknown).chain(unmapped).collect()
     }
 
-    /// Each member's first-party dependencies, fixture crates aside, against
-    /// its scope's allowed crates.
-    fn first_party(&self) -> Vec<Violation> {
+    /// Each scoped member's dependencies on crates and the tool, against its
+    /// scope's allowed crates.
+    fn allowance(&self) -> Vec<Violation> {
         self.placed
             .iter()
             .filter_map(|placed| placed.scope.as_ref().map(|scope| (placed, scope)))
             .flat_map(|(placed, scope)| {
                 let allowed = self.crate_allowances(scope);
+                self.first_party(placed)
+                    .filter(|(_, target)| target.placement.is_artifact())
+                    .filter(move |(_, target)| {
+                        !target
+                            .scope
+                            .as_ref()
+                            .is_some_and(|target| allowed.contains(target))
+                    })
+                    .map(|(dependency, _)| Violation::ForbiddenDependency {
+                        package: placed.member.name().to_owned(),
+                        dependency: dependency.name().to_owned(),
+                        scope: scope.clone(),
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .collect()
+    }
+
+    /// No member depends on a test package, no crate or tool on a fixture
+    /// crate, and no path dependency leaves the workspace's members.
+    fn test_root(&self) -> Vec<Violation> {
+        self.placed
+            .iter()
+            .flat_map(|placed| {
+                let package = placed.member.name();
                 placed
                     .member
                     .dependencies()
                     .iter()
                     .filter_map(move |dependency| {
-                        let target = self.placed(dependency.name())?;
-                        if matches!(target.placement, Placement::Fixture { .. }) {
-                            return None;
+                        let dependency_name = dependency.name().to_owned();
+                        match self.target(dependency) {
+                            Target::UnknownPath => Some(Violation::UnknownPathDependency {
+                                package: package.to_owned(),
+                                dependency: dependency_name,
+                            }),
+                            Target::Member(target)
+                                if matches!(target.placement, Placement::Test { .. })
+                                    || (matches!(target.placement, Placement::Fixture { .. })
+                                        && placed.placement.is_artifact()) =>
+                            {
+                                Some(Violation::TestRootDependency {
+                                    package: package.to_owned(),
+                                    dependency: dependency_name,
+                                })
+                            }
+                            Target::Member(_) | Target::External => None,
                         }
-                        let permitted = target
-                            .scope
-                            .as_ref()
-                            .is_some_and(|target| allowed.contains(target));
-                        (!permitted).then(|| Violation::ForbiddenDependency {
-                            package: placed.member.name().to_owned(),
-                            dependency: dependency.name().to_owned(),
-                            scope: scope.clone(),
-                        })
                     })
             })
             .collect()
@@ -508,14 +602,14 @@ impl<'i> Check<'i> {
                     .member
                     .dependencies()
                     .iter()
+                    .filter(|dependency| matches!(self.target(dependency), Target::External))
                     .filter_map(move |dependency| {
                         let external = dependency.name().replace('-', "_");
                         let grantees = restricted.get(&external)?;
-                        let granted = placed.scope.as_ref().is_some_and(|scope| {
-                            grantees
-                                .iter()
-                                .any(|grantee| grantee.crate_scope() == *scope)
-                        });
+                        let granted = placed
+                            .scope
+                            .as_ref()
+                            .is_some_and(|scope| grantees.contains(scope));
                         (!granted).then(|| Violation::RestrictedDependency {
                             package: placed.member.name().to_owned(),
                             external,
@@ -532,26 +626,46 @@ impl<'i> Check<'i> {
             .iter()
             .filter(|placed| placed.placement.is_artifact())
             .collect();
-        let compared = crates.iter().map(|placed| {
+        let compared = crates.iter().flat_map(|placed| {
             let package = placed.member.name();
             let Some(row) = declared.get(package) else {
-                return Some(Violation::UndeclaredArtifact {
+                return vec![Violation::UndeclaredArtifact {
                     package: package.to_owned(),
-                });
+                }];
             };
-            let manifest: BTreeSet<String> = placed
+            let (first_party, external): (BTreeSet<String>, BTreeSet<String>) = placed
                 .member
                 .dependencies()
                 .iter()
                 .filter(|dependency| !dependency.is_development())
-                .filter(|dependency| self.placed(dependency.name()).is_some())
-                .map(|dependency| dependency.name().to_owned())
-                .collect();
-            (manifest != *row).then(|| Violation::ArtifactDependencies {
+                .fold(
+                    (BTreeSet::new(), BTreeSet::new()),
+                    |(mut first_party, mut external), dependency| {
+                        let name = dependency.name().to_owned();
+                        match self.target(dependency) {
+                            Target::Member(target) if target.placement.is_artifact() => {
+                                first_party.insert(name);
+                            }
+                            Target::External => {
+                                external.insert(name);
+                            }
+                            Target::Member(_) | Target::UnknownPath => {}
+                        }
+                        (first_party, external)
+                    },
+                );
+            let artifacts =
+                (first_party != row.artifacts).then(|| Violation::ArtifactDependencies {
+                    artifact: package.to_owned(),
+                    declared: row.artifacts.clone(),
+                    manifest: first_party,
+                });
+            let externals = (external != row.externals).then(|| Violation::ExternalDependencies {
                 artifact: package.to_owned(),
-                declared: row.clone(),
-                manifest,
-            })
+                declared: row.externals.clone(),
+                manifest: external,
+            });
+            artifacts.into_iter().chain(externals).collect()
         });
         let unknown = declared
             .keys()
@@ -560,12 +674,10 @@ impl<'i> Check<'i> {
                     .iter()
                     .any(|placed| placed.member.name() == *artifact)
             })
-            .map(|artifact| {
-                Some(Violation::UnknownArtifact {
-                    artifact: artifact.clone(),
-                })
+            .map(|artifact| Violation::UnknownArtifact {
+                artifact: artifact.clone(),
             });
-        compared.chain(unknown).flatten().collect()
+        compared.chain(unknown).collect()
     }
 
     fn classes(&self) -> Vec<Violation> {
@@ -578,13 +690,10 @@ impl<'i> Check<'i> {
                 .then(|| layout::fixture_name(class))
                 .into_iter()
                 .collect();
-            let actual: BTreeSet<String> = placed
-                .member
-                .dependencies()
-                .iter()
-                .map(Dependency::name)
-                .filter(|name| fixtures.contains(name))
-                .map(str::to_owned)
+            let actual: BTreeSet<String> = self
+                .first_party(placed)
+                .filter(|(_, target)| matches!(target.placement, Placement::Fixture { .. }))
+                .map(|(_, target)| target.member.name().to_owned())
                 .collect();
             (actual != expected).then(|| Violation::FixtureDependencies {
                 package: placed.member.name().to_owned(),
@@ -619,49 +728,29 @@ impl<'i> Check<'i> {
     }
 
     /// `ordinary`: every `crate::` path in a child scope's files reaching
-    /// another scope of its crate is covered by one of the child's allowances.
+    /// another scope of its crate names one of the child's allowances.
     fn ordinary(&self) -> Vec<Violation> {
-        self.declarations()
-            .children
-            .keys()
-            .filter_map(|child| Some((child, self.crate_member(&child.crate_scope())?)))
-            .flat_map(|(child, member)| self.ungranted_paths(child, member))
-            .collect()
-    }
-
-    fn ungranted_paths(&self, child: &Scope, member: &Member) -> Vec<Violation> {
         let declarations = self.declarations();
-        let krate = child.crate_scope();
-        let source_root = member.directory().join("src");
-        let allowances = self.allowances(child);
-        let covers = |target: &Scope| {
-            child.contains(target)
-                || allowances.iter().any(|allowed| {
-                    *allowed == target || (allowed.is_child() && allowed.contains(target))
-                })
-        };
-        self.inputs
-            .sources
+        self.sources
             .iter()
-            .filter(|(file, _)| {
-                file.strip_prefix(&source_root).is_ok_and(|relative| {
-                    declarations.resolve(&krate, &module_path(relative)) == *child
-                })
-            })
-            .flat_map(|(file, text)| {
-                paths::crate_paths(text)
+            .filter(|source| source.owner.is_child())
+            .flat_map(|source| {
+                let allowances = self.allowances(&source.owner);
+                let krate = source.owner.crate_scope();
+                paths::crate_paths(source.text)
                     .into_iter()
-                    .map(move |path| (file, path))
-            })
-            .filter_map(|(file, path)| {
-                let target = declarations.resolve(&krate, &path.segments);
-                (!covers(&target)).then(|| Violation::UngrantedPath {
-                    file: file.clone(),
-                    line: path.line,
-                    path: path.segments.join("::"),
-                    scope: child.clone(),
-                    target,
-                })
+                    .filter_map(move |path| {
+                        let target = declarations.resolve(&krate, &path.segments);
+                        (target != source.owner && !allowances.contains(&&target)).then(|| {
+                            Violation::UngrantedPath {
+                                file: source.file.to_path_buf(),
+                                line: path.line,
+                                path: path.segments.join("::"),
+                                scope: source.owner.clone(),
+                                target,
+                            }
+                        })
+                    })
             })
             .collect()
     }
@@ -675,7 +764,8 @@ pub(crate) fn check(inputs: &Inputs) -> Vec<Violation> {
         check.ownership(),
         check.claimed_modules(),
         check.core_graph(),
-        check.first_party(),
+        check.allowance(),
+        check.test_root(),
         check.restricted(),
         check.artifacts(),
         check.classes(),
@@ -690,8 +780,9 @@ pub(crate) fn check(inputs: &Inputs) -> Vec<Violation> {
 ///
 /// # Errors
 ///
-/// When the workspace, the binding page, core's module graph or the nextest
-/// configuration cannot be read as the declaration it must be.
+/// When the workspace, a source, the binding page, core's module graph or
+/// slice claims, or the nextest configuration cannot be read as what it must
+/// be.
 pub fn run() -> Result<ExitCode, Box<dyn Error>> {
     let violations = check(&Inputs::load()?);
     Ok(crate::verdict(

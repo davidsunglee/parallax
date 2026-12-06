@@ -40,8 +40,8 @@ relations below and the form of their cells; `(none)` spells the empty grant.
 The first table maps every module of the canonical claim, and `m-db-port`, the
 one prerequisite outside it, to the scope that owns it. `parallax_test_api` is
 the API test surface: the test packages under `tests/api/`, whose crate names
-share that prefix. A scope whose every module is unclaimed may name a crate or
-test package the workspace does not hold yet.
+share that prefix. A scope that owns modules, all of them unclaimed, may name a
+crate, test package or child module the workspace does not hold yet.
 
 | Behavioral module | Enforcement scope |
 |---|---|
@@ -91,8 +91,9 @@ first table gives no module has no edge in
 allowed. Every other row is the Rust supplement to its modules' edges there,
 which are not restated. A scope's allowed direct first-party dependencies are
 the scopes its row names and the scopes that own the targets of its modules'
-edges. The allowance is direct only: reaching a crate through another permits
-nothing, since Rust source can name only the crates its own manifest declares.
+edges. Every scope has a row, `(none)` where it adds nothing. The allowance is
+direct only: reaching a crate through another permits nothing, since Rust
+source can name only the crates its own manifest declares.
 A manifest may declare fewer than it is allowed, and
 [§8](#8-deployable-artifact-topology) lists what each artifact's manifest
 declares.
@@ -110,8 +111,9 @@ declares.
 | `xtask` | (none) |
 
 The third table names the database driver by its import name; its Cargo package
-is `tokio-postgres`. A grant permits the dependency; a manifest declares it
-only once its crate uses the driver.
+is `tokio-postgres`. A grant names a crate, the grain at which a manifest
+declares the package. It permits the dependency; a manifest declares it only
+once its crate uses the driver.
 
 | Restricted external package | Granted enforcement scopes |
 |---|---|
@@ -120,13 +122,16 @@ only once its crate uses the driver.
 The fourth table has no row: no scope is nested inside another. A module-path
 scope such as `parallax_core::sql` is a child of its crate's scope and is
 declared here. The import-policy vocabulary is one word, `ordinary`: every
-`crate::` path in the child's files that names another module of its crate is
-covered by one of the child's allowed dependencies. The check reads source text
-and grades that spelling alone. A path spelled through `self::` or `super::`,
-or built by a macro, can name a sibling module ungraded: the edge is as
-forbidden as before, and only review holds it. A boundary that must hold
-against those spellings is drawn in types, by item visibility or by a crate of
-its own.
+`crate::` path in the child's files names the child itself or one of its
+allowed dependencies, each path counted as the most specific declared scope
+holding it, so a nested scope is never allowed through its parent. The check
+reads source text and grades that spelling alone. It finds a child's files by
+Rust's default module layout, `<path>.rs` or `<path>/mod.rs` under `src/`, and
+not a module declared inline or through `#[path]`. A path spelled through
+`self::` or `super::`, or built by a macro, can name a sibling module ungraded:
+the edge is as forbidden as before, and only review holds it. A boundary that
+must hold against those spellings is drawn in types, by item visibility or by a
+crate of its own.
 
 | Child enforcement scope | Parent enforcement scope | Import policy |
 |---|---|---|
@@ -147,13 +152,15 @@ its own.
   reference harness. A manifest declares crates, so the check compares at that
   grain and counts a child scope as the crate it is nested in: each manifest's
   first-party dependencies fall within the allowed ones of its scope and of
-  that scope's children, each artifact's non-development first-party
-  dependencies are exactly its §8 row, and a restricted package is a
+  that scope's children, each artifact's non-development dependencies are
+  exactly its §8 row, first-party ones under *Depends on artifacts* and the
+  rest under *External runtime dependencies*, and a restricted package is a
   dependency only of the scopes granted it. Fixture crates under
   `tests/_support/` belong to no scope and stay outside the first comparison.
-  The check holds them to a rule of their own: a test package depends on the
-  fixture crates of the class its directory names and on no others, as
-  [TESTING.md](../TESTING.md#placement) places both.
+  The check holds the test root to rules of its own: a test package depends on
+  the fixture crates of the class its directory names and on no others, no
+  crate depends on a fixture crate, and no package depends on a test package,
+  as [TESTING.md](../TESTING.md#placement) places them.
 - **Scopes sharing one artifact.** None do: each scope is one crate, or one
   surface's test packages, and Cargo's graph separates them. What a crate can
   blur is two modules inside it, and two rules over the declared scopes, which
