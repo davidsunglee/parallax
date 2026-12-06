@@ -1,0 +1,11 @@
+[package]
+name = "parallax-conformance"
+description = "Development-only Parallax conformance tooling."
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+parallax.workspace = true
+parallax-descriptor.workspace = true
+parallax-postgres.workspace = true

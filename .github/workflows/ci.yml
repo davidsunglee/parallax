@@ -578,6 +578,23 @@ jobs:
       - name: just python-test-psycopg-c
         run: just python-test-psycopg-c
 
+  # Every Rust test that reaches no database, on the toolchain
+  # languages/rust/rust-toolchain.toml pins. No Docker required.
+  rust-test-dbfree:
+    if: github.event_name == 'push' || github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: extractions/setup-just@v4
+      - name: Install the pinned Rust toolchain
+        working-directory: languages/rust
+        run: rustup toolchain install
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest@0.9.152
+      - name: just rust-test-dbfree
+        run: just rust-test-dbfree
+
   # Whether this change could affect the cloud class, and so whether the cloud
   # path runs: the pathspec list below is where relevance is decided. Scheduled
   # and dispatched runs are always relevant. A base the checkout cannot reach is

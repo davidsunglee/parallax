@@ -1,0 +1,9 @@
+[package]
+name = "parallax-descriptor"
+description = "Parallax descriptor interchange: YAML and JSON ingestion and export."
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+parallax-core.workspace = true

@@ -1,0 +1,9 @@
+[package]
+name = "parallax-macros"
+description = "The Parallax derive macros."
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lib]
+proc-macro = true
