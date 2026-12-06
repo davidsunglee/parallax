@@ -96,7 +96,7 @@
   code: missing-source-module
   message: "source-enforcement topology has no row for m-pk-gen"
 
-# The unclaimed prerequisite owes a row exactly as a claimed module does.
+# A prerequisite outside the claim owes a row exactly as a claimed module does.
 - name: missing-prerequisite-module
   base: valid-snapshot.md
   old: |-

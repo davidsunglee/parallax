@@ -95,7 +95,8 @@ _NO_GOLDEN_SHAPES = frozenset({"rejected", "evolution"})
 # A slice is selected by a single well-formed slice tag on each included case;
 # the canonical describe claims that declare each slice's boundaries live in
 # slices.md, one fenced json block per slice.
-_SLICE_TAG_RE = re.compile(r"^slice-[a-z0-9][a-z0-9-]*$")
+SLICE_SLUG = r"slice-[a-z0-9][a-z0-9-]*"
+_SLICE_TAG_RE = re.compile(rf"^{SLICE_SLUG}$")
 
 # Every fenced json block in slices.md is a canonical slice claim. The shared
 # fence pattern (also used by the language-spec validator) tolerates trailing

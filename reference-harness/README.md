@@ -53,6 +53,7 @@ uv run python -m reference_harness.check_gates ..
 
 The two `language_spec_validate` lines differ in what they select. The first
 discovers each target's binding entrypoint and is the form the gate runs. The
-second validates one entrypoint; supporting binding pages are not separate
-claims. The checks cover the canonical claim and required topology declarations,
-not a checklist of explanatory prose.
+second validates one entrypoint against the `schemas/` and `compatibility/`
+directories beside the given spec directory; supporting binding pages are not
+separate claims. The checks cover the canonical claim, the binding's `unclaimed`
+list, and required topology declarations, not a checklist of explanatory prose.
