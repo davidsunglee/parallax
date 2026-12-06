@@ -736,8 +736,8 @@ rust-test-dbfree:
 
 # The six semantic surfaces are focused selectors for iteration, and deliberately
 # no gate's dependencies: each cuts across the scheduling partition, so an
-# aggregate composing one would run part of it a second time. A surface holding
-# no test package yet runs nothing and passes.
+# aggregate composing one would run part of it a second time. A selector with no
+# package to run yet runs nothing and passes.
 [metadata("runtime:medium")]
 [doc("Focused: internal behavior, including the tests compiled into each crate.")]
 rust-test-unit:
