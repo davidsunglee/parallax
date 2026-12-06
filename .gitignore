@@ -5,7 +5,7 @@
 /AGENTS.local.md
 /CLAUDE.local.md
 /.claude/settings.local.json
-/.humanlayer/workspace.local.json
+/.keylight/workspace.local.json
 
 # Riptide artifacts (cloud-synced)
 .humanlayer/tasks/
