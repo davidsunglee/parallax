@@ -93,7 +93,8 @@ while let Some(order) = orders.try_next().await? { .. }
   to a page. The stream implements `futures_core::Stream` and has a
   `try_next()` of its own, so a loop needs no import, no further crate and no
   pinning step. A stream a transaction opened borrows that transaction's
-  context.
+  context. [Execution](execution.md#dropping-and-deadlines) states what
+  dropping a read's future or a stream's `try_next()` does.
 
 ## What a read returns
 

@@ -51,7 +51,7 @@ Python binding, and the shared descriptor is the contract between them
 | Promise | Statement |
 |---|---|
 | Shareable handles | `Database`, `ScopedDatabase` and `Node<T>` are cheap to clone, safe to share between tasks (`Clone + Send + Sync`), and print for debugging (`Debug`). A database and a scope can be stored in axum state. |
-| Futures | Every public future is `Send`. A transaction's future is `Send` when its closure owns what it captures ([Execution](execution.md#transactions)). Each operation states what dropping its future does; [Execution](execution.md#dropping-and-deadlines) states it for a transaction. |
+| Futures | Every public future is `Send`. A transaction's future is `Send` when its closure owns what it captures ([Execution](execution.md#transactions)). Dropping a future is safe, and [Execution](execution.md#dropping-and-deadlines) states what it does to a transaction and to a single operation. |
 | Errors | `parallax::Error` and `Unloaded` are standard errors (`std::error::Error + Send + Sync + 'static`), and `Unloaded` converts into `Error`. The driver's own error is not reachable; database detail comes through Parallax's accessors. `ErrorKind` may gain kinds without a breaking release. |
 | Small types | Parallax's own value types, such as `Timestamp`, `Numeric` and `Version`, compare, order, hash, print and parse, and serialize behind a `serde` feature. |
 | Conversions | A stored value converts into the type of the field that declares it, because the model build refuses a field type too small for its declaration ([Declarations](declarations.md#scalar-types)). The other direction can fail only where the field holds a value finer or wider than Parallax stores, and that failure arrives at the awaited call. Outside a declaration, a conversion between a Parallax value type and a community type fails where the destination cannot represent the value. |
@@ -62,7 +62,7 @@ Python binding, and the shared descriptor is the contract between them
 | Third-party types | The third-party items in the public API are the scalar types an application chose for its fields, `futures_core::Stream`, which a stream implements, and serde's traits behind the `serde` feature. No driver or TLS type appears. |
 | Imports | `parallax::prelude` brings in what a call site needs, less every name that the standard library, tokio, axum, serde or a supported type crate also exports. Those are written with their path: `parallax::Error`, `parallax::Query`, `parallax::Timestamp`, `parallax::Date`, `parallax::Time`, `parallax::Uuid` and `parallax::Version`. The prelude defines no `Result` alias. |
 | Generated names | A derive puts each item it generates beside the struct, named for the entity and one word for what the item holds: `OrderFields`, `OrderDraft`, `OrderRelationships`, `PaymentVariant`. `OrderRelationships` is a trait, so a module that calls a relationship accessor imports it beside the struct ([Declarations](declarations.md#relationships)). Generated paths start at `::parallax::`, so an application imports the crate under that name. |
-| Reserved names | `Node<T>` reserves a short list of method names, published with the type. A derive refuses a relationship or version of a reserved name. A method of a reserved name on the application's struct is hidden when called through a handle and stays reachable on the struct. An operation added to `Node<T>` after 1.0 is an associated function, `Node::op(&node)`, so it hides no application method. |
+| Reserved names | `Node<T>` reserves the method names `version`, `edit`, `to_wire`, `variant`, `valid_start` and `valid_end`. A method added to `Node<T>` before 1.0 joins the list, and `Inserted<T>` has no method outside it. A derive refuses a relationship of a reserved name. The version's accessor is `version()` whatever name its header declares ([Declarations](declarations.md#keys-and-versions)), so a declared version name collides with nothing. A method of a reserved name on the application's struct is hidden when called through a handle and stays reachable on the struct. An operation added to `Node<T>` after 1.0 is an associated function, `Node::op(&node)`, so it hides no application method. |
 
 ## Compile-time refusals
 
@@ -85,22 +85,24 @@ gives it, declared on its own struct or on an ancestor's.
 | `valid_time(..)` on an entity that is not bitemporal, or `tx_time(..)` on one that is not temporal | The entity's `Query<T>`. |
 | `AsOf(Latest)`, and any range but `start..end` | The selection argument of `valid_time` and `tx_time`. |
 | `terminate` of a non-temporal object, or `delete` of a temporal one | `tx.terminate` and `tx.delete`. |
-| `insert_with` for an entity whose key has no key sequence | `tx.insert_with`. |
+| `next_key` for an entity whose key has no key sequence | `tx.next_key`, which takes only an entity whose key has one. |
+| `version()` or a milestone accessor on an inserted object | `Inserted<T>`, which `insert` returns and which has neither. |
 | `if_version` on an entity that has no version, or `if_tx_start` on one that is not temporal | The entity's associated functions. An unversioned non-temporal entity has neither, so it takes no stated target. |
 | A key and a version exchanged | The arguments of `if_version`, a key and then a `Version`: `Order::if_version(seen, id)` is a type error. |
 | `valid_from` on a write that a read or inserted object backs | The write request, which offers `valid_from` only for an insert or a stated target. |
 | A bitemporal insert or stated-target write without `valid_from` | The request the verb returns, which can be awaited only once `.valid_from(..)` is given. The compiler's message names the missing Valid Time start. |
 | An endpoint that does not say how it authenticates | `PostgresEndpoint::new`, whose second argument is required. |
-| A relationship or version named like a reserved `Node<T>` method | The derive. |
+| A relationship named like a reserved `Node<T>` method | The derive, against the [reserved names](#what-every-public-type-promises). |
 
-Four rows hold whatever the representation, so they hold for Wire: the root
+Five rows hold whatever the representation, so they hold for Wire: the root
 without a modeled verb, the read-only context without a write verb, the stream
-that borrows its context, and the endpoint's required credentials. Every other
+that borrows its context, the inserted object without a version or a
+milestone, and the endpoint's required credentials. Every other
 row rests on an entity's generated types, which Wire input lacks, so core's
 run-time refusals apply to it unchanged. A rule a type cannot carry stays a
 run-time refusal on the Typed surface too: a model issue, a range whose start
 is not before its end, an instant finer than a microsecond, a nested
-transaction, and a write backed by a value another attempt read.
+transaction, and a write backed by a value another attempt read or inserted.
 
 ## Where Rust differs from core and from Python
 
@@ -115,16 +117,13 @@ transaction, and a write backed by a value another attempt read.
   of actor, access mode and options, cannot be written in Typed Rust: the
   context a function is handed carries the transaction's own. Its other
   refusals stand.
-- **A refused row spends its sequence key.** Core allocates an omitted key
-  after the row's preparation admitted it, so a refused row spends none
-  ([Native key sequences](../../../core/spec/m-pk-gen.md#native-key-sequences)).
-  `insert_with` hands the key to the closure that builds the row, so the key
-  has reached application code before the row can be checked, and core's other
-  rule, that a key handed out once is never handed out again, decides
-  ([Execution](execution.md#insert)).
-- **The key is always a field.** Rust has no keyless draft
+- **The key is always a field, and a sequence key is allocated by its own
+  call.** Rust has no keyless draft
   ([Keyless drafts](../../../core/spec/m-unit-work.md#keyless-drafts)): a row
-  exists only with its key.
+  exists only with its key. `next_key` allocates a key ahead of the insert,
+  which core lets a binding offer
+  ([Native key sequences](../../../core/spec/m-pk-gen.md#native-key-sequences)),
+  and `insert` takes it as a supplied key ([Execution](execution.md#insert)).
 - **JSON is explicit.** `Node<T>` has no JSON form of its own, where a Python
   Wire node serializes directly; `to_wire()` gives the canonical Wire value
   ([Declarations](declarations.md#json)).
