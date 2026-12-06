@@ -76,11 +76,16 @@ rust := "languages/rust"
 # directory of its own as the Python classes do.
 rust_coverage := "reports/coverage"
 
+# Every Rust source and manifest under the module, outside Cargo's target directory,
+# that git does not track, ignored or not: each file the untracked-source check
+# refuses, since Cargo builds an ignored source from disk all the same.
+rust_untracked_sources := "git ls-files --others --full-name -- ':(glob)**/*.rs' ':(glob)**/Cargo.toml' ':(exclude)target'"
+
 # What the Rust test class names its report: the tree under test as `tree_id` names
-# it, plus each file under the module git does not track, by path and content, so
-# the two agree whenever nothing is untracked. A report measured beside an untracked
-# source then names a tree the changed-line gate, which refuses one, never grades.
-rust_tree_id := "{ git rev-parse 'HEAD^{tree}'; git diff HEAD; git ls-files --others --exclude-standard --full-name; git ls-files --others --exclude-standard --full-name | git hash-object --stdin-paths; } | git hash-object --stdin"
+# it, plus each untracked Rust source by path and content, so the two agree whenever
+# there is none. A report measured beside an untracked source then names a tree the
+# changed-line gate, which refuses one, never grades.
+rust_tree_id := "{ git rev-parse 'HEAD^{tree}'; git diff HEAD; " + rust_untracked_sources + "; " + rust_untracked_sources + " | git hash-object --stdin-paths; } | git hash-object --stdin"
 
 # The environment every infrastructure command runs in: no AWS credential, profile,
 # or role can reach it, and the instance metadata service is never asked, so no
