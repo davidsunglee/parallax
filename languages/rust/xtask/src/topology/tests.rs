@@ -315,18 +315,26 @@ fn an_external_row_edited_alone_fails() {
     let mut repository = Fixture::repository();
     replace_once(
         &mut repository.page,
-        "| `serde`, `serde_json`, `toml` |",
-        "| `serde`, `serde_json` |",
+        "| `proc-macro2`, `serde`, `serde_json`, `toml` |",
+        "| `proc-macro2`, `serde`, `serde_json` |",
     );
 
     assert_eq!(
         repository.violations(),
         [Violation::ExternalDependencies {
             artifact: "xtask".to_owned(),
-            declared: names(&["serde", "serde_json"]),
-            manifest: names(&["serde", "serde_json", "toml"]),
+            declared: names(&["proc-macro2", "serde", "serde_json"]),
+            manifest: names(&["proc-macro2", "serde", "serde_json", "toml"]),
         }]
     );
+}
+
+#[test]
+fn a_build_dependency_is_no_external_runtime_dependency() {
+    let mut repository = Fixture::repository();
+    repository.depend("parallax-core", "cc", Some("build"));
+
+    assert_eq!(repository.violations(), []);
 }
 
 #[test]
@@ -1148,38 +1156,73 @@ fn a_missing_scope_is_not_planned_by_a_module_nested_scopes_own() {
 }
 
 #[test]
-fn a_child_of_the_tool_is_found_and_a_child_of_a_test_surface_is_refused() {
+fn a_child_of_the_tool_is_found_by_the_source_loader() {
+    let mut repository = Fixture::repository();
+    replace_once(
+        &mut repository.page,
+        "| `xtask` | (none) |\n",
+        "| `xtask` | (none) |\n| `xtask::topology` | (none) |\n",
+    );
+    replace_once(
+        &mut repository.page,
+        "| Child enforcement scope | Parent enforcement scope | Import policy |\n|---|---|---|\n",
+        "| Child enforcement scope | Parent enforcement scope | Import policy |\n|---|---|---|\n| `xtask::topology` | `xtask` | ordinary |\n",
+    );
+
+    let violations = repository.violations();
+
+    assert!(
+        !violations.is_empty()
+            && violations.iter().all(|violation| matches!(
+                violation,
+                Violation::UngrantedPath { file, scope: child, target, .. }
+                    if file.starts_with("xtask/src/topology")
+                        && *child == scope("xtask::topology")
+                        && *target == scope("xtask")
+            )),
+        "{violations:?}"
+    );
+}
+
+#[test]
+fn a_child_of_a_test_surface_is_refused() {
     let mut engine = engine();
     replace_once(
         &mut engine.page,
         "| `xtask` | (none) |\n\n",
-        "| `xtask` | (none) |\n| `xtask::topology` | (none) |\n| `parallax_test_api` | (none) |\n| `parallax_test_api::helpers` | (none) |\n\n",
+        "| `xtask` | (none) |\n| `parallax_test_api` | (none) |\n| `parallax_test_api::helpers` | (none) |\n\n",
     );
     replace_once(
         &mut engine.page,
         "| `engine::wire` | `engine` | ordinary |\n",
-        "| `engine::wire` | `engine` | ordinary |\n| `xtask::topology` | `xtask` | ordinary |\n| `parallax_test_api::helpers` | `parallax_test_api` | ordinary |\n",
+        "| `engine::wire` | `engine` | ordinary |\n| `parallax_test_api::helpers` | `parallax_test_api` | ordinary |\n",
     );
     engine.add("parallax-test-api-dbfree", "tests/api/dbfree", &[]);
-    engine.sources.insert(
-        PathBuf::from("xtask/src/topology/mod.rs"),
-        "use crate::workspace;\n".to_owned(),
-    );
 
     assert_eq!(
         engine.violations(),
-        [
-            Violation::ChildOfTestSurface {
-                scope: scope("parallax_test_api::helpers")
-            },
-            ungranted(
-                "xtask/src/topology/mod.rs",
-                1,
-                "workspace",
-                "xtask::topology",
-                "xtask"
-            ),
-        ]
+        [Violation::ChildOfTestSurface {
+            scope: scope("parallax_test_api::helpers")
+        }]
+    );
+}
+
+#[test]
+fn a_child_file_that_is_no_rust_tokens_fails() {
+    let mut engine = engine();
+    engine.sources.insert(
+        PathBuf::from("crates/engine/src/sql/render.rs"),
+        "use crate::wire::Codec;\nlet s = \"unterminated;\n".to_owned(),
+    );
+
+    let violations = engine.violations();
+
+    assert!(
+        matches!(
+            violations.as_slice(),
+            [Violation::UnlexableSource { file, .. }] if file == Path::new("crates/engine/src/sql/render.rs")
+        ),
+        "{violations:?}"
     );
 }
 

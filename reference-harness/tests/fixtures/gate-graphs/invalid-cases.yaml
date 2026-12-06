@@ -707,8 +707,8 @@
 
 - name: cargo-class-selected-twice
   file: justfile
-  old: "--output-path {{rust_coverage}}/dbfree/$({{tree_id}}).lcov"
-  new: "--output-path {{rust_coverage}}/dbfree/$({{tree_id}}).lcov\n    cd {{rust}} && cargo nextest run --profile dbfree"
+  old: "--output-path {{rust_coverage}}/dbfree/$({{rust_tree_id}}).lcov"
+  new: "--output-path {{rust_coverage}}/dbfree/$({{rust_tree_id}}).lcov\n    cd {{rust}} && cargo nextest run --profile dbfree"
   code: multiple-test-invocations
   message: "`rust-test-dbfree` owns a scheduling class and makes 2 test-runner invocations"
   problems: 1
@@ -771,8 +771,8 @@
 
 - name: cargo-class-selected-twice-on-one-line
   file: justfile
-  old: "--output-path {{rust_coverage}}/dbfree/$({{tree_id}}).lcov"
-  new: "--output-path {{rust_coverage}}/dbfree/$({{tree_id}}).lcov && cargo nextest run --profile dbfree"
+  old: "--output-path {{rust_coverage}}/dbfree/$({{rust_tree_id}}).lcov"
+  new: "--output-path {{rust_coverage}}/dbfree/$({{rust_tree_id}}).lcov && cargo nextest run --profile dbfree"
   code: multiple-test-invocations
   message: "`rust-test-dbfree` owns a scheduling class and makes 2 test-runner invocations"
   problems: 1
