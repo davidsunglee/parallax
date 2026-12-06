@@ -629,17 +629,20 @@ jobs:
           key: rust-test-dbfree-${{ runner.os }}-${{ hashFiles('languages/rust/Cargo.lock', 'languages/rust/rust-toolchain.toml') }}
       - name: just rust-test-dbfree
         run: just rust-test-dbfree
+      # The artifact keeps the class directory, so it lands where the class
+      # leaves it locally however many artifacts the coverage job fetches.
       - name: Retain coverage data
         uses: actions/upload-artifact@v7
         with:
           name: rust-coverage-dbfree-${{ github.run_attempt }}
-          path: languages/rust/reports/coverage/dbfree/
+          path: languages/rust/reports/coverage/
           if-no-files-found: error
           retention-days: 7
 
   # The changed-line gate over what rust-test-dbfree measured, on the same tree.
-  # The artifact lands in a directory of its own, the layout the class leaves
-  # locally; a report for another tree, or none, fails the gate.
+  # Each artifact carries its class directory and they merge into one tree, the
+  # layout the class leaves locally; a report for another tree, or none, fails
+  # the gate.
   rust-check-coverage:
     if: github.event_name == 'push' || github.event_name == 'pull_request'
     needs: rust-test-dbfree
@@ -674,6 +677,7 @@ jobs:
         with:
           pattern: rust-coverage-*
           path: languages/rust/reports/coverage
+          merge-multiple: true
       - name: just rust-check-coverage
         run: just rust-check-coverage
 

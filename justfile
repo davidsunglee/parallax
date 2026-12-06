@@ -741,10 +741,12 @@ rust-check-coverage: rust-coverage-diff
 
 # cargo-llvm-cov leaves the test root out of its report by default; the report
 # also leaves out the development-only crates, as Python's leaves out its tools.
+# The tree id names tracked content only, so the run refuses an untracked source
+# first: a report then measured exactly the sources its name identifies.
 [metadata("runtime:medium", "scheduling:dbfree")]
 [doc("Every Rust test that reaches no database, measuring the production crates' coverage.")]
 rust-test-dbfree:
-    cd {{rust}} && rm -rf {{rust_coverage}}/dbfree && mkdir -p {{rust_coverage}}/dbfree && cargo llvm-cov nextest --profile dbfree --locked --exclude-from-report xtask --exclude-from-report parallax-conformance --lcov --output-path {{rust_coverage}}/dbfree/$({{tree_id}}).lcov
+    cd {{rust}} && cargo xtask check-untracked-sources && rm -rf {{rust_coverage}}/dbfree && mkdir -p {{rust_coverage}}/dbfree && cargo llvm-cov nextest --profile dbfree --locked --exclude-from-report xtask --exclude-from-report parallax-conformance --lcov --output-path {{rust_coverage}}/dbfree/$({{tree_id}}).lcov
 
 # The six semantic surfaces are focused selectors for iteration, and deliberately
 # no gate's dependencies: each cuts across the scheduling partition, so an
@@ -812,7 +814,7 @@ rust-check-topology:
     cd {{rust}} && cargo xtask check-topology
 
 [metadata("runtime:fast")]
-[doc("The pinned toolchain is the lowest supported compiler the workspace declares.")]
+[doc("The pinned toolchain is a release of the workspace rust-version every member states.")]
 rust-check-toolchain:
     cd {{rust}} && cargo xtask check-toolchain
 

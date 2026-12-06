@@ -39,10 +39,10 @@ public items.
 - `just rust-test-dbfree` runs every test that reaches no database and leaves
   an lcov report named for the tree it measured.
 - `just rust-check-coverage` grades changed lines from that report, so run it
-  after `just rust-test-dbfree` on the same tree, with every new source staged:
-  diff-cover takes its line inventory from git.
-- `just rust-format` applies rustfmt. `just rust-check-static` grades format,
-  lint, topology, toolchain, documentation and dependencies.
+  after `just rust-test-dbfree` on the same tree. Stage every new source before
+  either: the report's name and diff-cover's line inventory both count only
+  what git tracks, so each refuses an untracked source.
+- `just rust-format` applies rustfmt.
 - `just rust-check` is the merge gate for a change confined to
   `languages/rust/`.
 
