@@ -743,6 +743,7 @@
   new: "rust-check: rust-check-dbfree rust-check-coverage rust-check-shared check-cost"
   code: excluded-class-in-merge-gate
   message: "`rust-check` runs python-check-evidence, python-check-instrument-access, python-test-cost, which the `cost` class owns"
+  problems: 1
 
 - name: cargo-merge-gate-in-a-class-aggregate
   file: justfile
@@ -750,6 +751,7 @@
   new: "infra-check-dbfree python-check-dbfree rust-check\n"
   code: language-gate-in-repository-aggregate
   message: "`check-dbfree` composes `rust-check`"
+  problems: 2
 
 - name: chained-cargo-test-inside-a-lint
   file: justfile

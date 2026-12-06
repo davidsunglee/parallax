@@ -13,11 +13,11 @@ import time
 
 root = Path(__file__).parent
 lane = sys.argv[1]
-if lane == "coverage":
+if lane.endswith("coverage"):
     assert all((root / f"{name}.done").exists() for name in ("dbfree", "db"))
-    (root / "coverage").touch()
+    (root / lane).touch()
 elif lane == "summary":
-    assert (root / "coverage").exists()
+    assert all((root / name).exists() for name in ("python-coverage", "rust-coverage"))
     (root / "summary").touch()
 else:
     (root / f"{lane}.started").touch()
@@ -50,10 +50,10 @@ check-db:
     @{command} db {"fail" if fail else ""}
 
 python-check-coverage:
-    @{command} coverage
+    @{command} python-coverage
 
 rust-check-coverage:
-    @{command} coverage
+    @{command} rust-coverage
 
 report-check-summary:
     @{command} summary
@@ -70,7 +70,8 @@ def test_parallel_verification_lanes_report_success_only_after_both_finish(
 ) -> None:
     result = _run_gate(repo_root, tmp_path, fail=fail)
     assert all((tmp_path / f"{lane}.done").exists() for lane in ("dbfree", "db")), result.stderr
-    assert (tmp_path / "coverage").exists() is not fail
+    for coverage in ("python-coverage", "rust-coverage"):
+        assert (tmp_path / coverage).exists() is not fail
     assert (tmp_path / "summary").exists() is not fail
     if fail:
         assert result.returncode != 0
