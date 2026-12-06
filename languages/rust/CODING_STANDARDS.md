@@ -22,12 +22,17 @@ Rust rules that take judgment. The [workspace manifest](Cargo.toml) and
   `cargo expand` output is code a maintainer would accept by hand, and so that
   it registers nothing at link time or start-up.
 - **Every public future is `Send`**, and each operation states what dropping
-  its future does.
+  its future does. The binding
+  [records both](spec/rust.md#what-every-public-type-promises), with the
+  condition a caller's closure adds.
 - **Third-party types stay out of the public API**, except where the binding
   [names them](spec/rust.md#what-every-public-type-promises).
 - **The prelude exports only names that are Parallax's alone.** A name that
   the standard library, tokio, axum, serde or a supported type crate also
   exports is written with its path, and the prelude defines no `Result` alias.
+- **A published spelling stands.** Where a spelling the
+  [binding](spec/rust.md) fixes differs from Rust habit, review leaves it as
+  published.
 
 ### Transformations over mutation
 
@@ -64,8 +69,7 @@ A trait is named for what it says about its implementor.
 
 ## Guideline exceptions
 
-Both are generated or bounded by the derive. A hand-written instance of
-either is a finding.
+Each holds only within the bounds listed under it.
 
 **Inherited members through `Deref`
 ([C-DEREF](https://rust-lang.github.io/api-guidelines/predictability.html#c-deref)).**
@@ -93,16 +97,3 @@ same name, so the set is closed:
   relationship or version that takes one.
 - An operation added to `Node<T>` after 1.0 is an associated function,
   `Node::op(&node)`.
-
-## Spellings that differ from Rust habit
-
-The binding fixes these, and review leaves them as they are:
-
-- `Order::if_version(..)` and `.with(..)` are not constructor-style names.
-- A relationship header line reads `name: Type`, a small grammar of its own.
-- `read_only(..)` runs a transaction, though it reads as a setting.
-- `tx` names the transaction context and abbreviates Transaction Time, as in
-  `tx_start`.
-- Adapter types repeat their crate's name, as
-  `parallax_postgres::PostgresEndpoint`. Call sites import them by short name,
-  where the prefix is what tells two adapters apart.

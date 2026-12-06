@@ -36,8 +36,8 @@ public items.
 Prove a behavior at the most public seam that can observe it:
 
 1. **A compatibility case** for portable behavior. The corpus is the
-   binding-neutral oracle, and a case grades Rust once none of its tags is in
-   the binding's `unclaimed` list.
+   binding-neutral oracle, and it grades Rust on the cases the binding's
+   [effective claim](../../core/spec/slices.md#adopting-a-slice) selects.
 2. **`tests/api`** for public Rust behavior, through the public API and the
    shipped adapter. Provider-specific behavior goes to
    `tests/provider_contract`.
@@ -53,10 +53,10 @@ A test's class follows from what its package depends on
 A class with a resource has one fixture crate, `parallax-fixture-<class>` in
 `tests/_support/<class>/`, and that crate is the only route to the resource. A
 test package depends on the fixture crate of the class its directory names and
-is named for its path: `parallax-test-<surface>-<class>` in
-`tests/<surface>/<class>/`. `dbfree` has no resource and no fixture crate, and
-tests compiled into a crate are `dbfree`. A surface with tests of two classes
-holds two packages.
+is named for its path, with hyphens for a surface directory's underscores:
+`parallax-test-provider-contract-db` in `tests/provider_contract/db/`.
+`dbfree` has no resource and no fixture crate, and tests compiled into a crate
+are `dbfree`. A surface with tests of two classes holds two packages.
 
 A class is one profile in [.config/nextest.toml](.config/nextest.toml). Its
 filter follows from the fixture crates: a class with a resource selects the

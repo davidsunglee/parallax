@@ -3,8 +3,8 @@
 ## Workflow
 
 1. While iterating, select the tests or execution command covering the change.
-   Python placement and fixtures are in
-   [its testing map](languages/python/TESTING.md).
+   Each target's testing map covers its placement and fixtures:
+   [Python](languages/python/TESTING.md), [Rust](languages/rust/TESTING.md).
 2. Before running an aggregate, inspect its execution owners with
    `just show-gates <command>`.
 3. After a phase's last relevant change, run the merge gate its changes call
@@ -40,9 +40,11 @@ commands, execution ownership, and scheduling metadata. This document does not
 maintain a second inventory.
 
 Useful focused selectors include `just python-test-<surface>` for a Python
-semantic surface and `just harness-test-contract-tools` for language-contract
-diagnostics. Select a specific test module through that scope's test runner when
-the change is narrower. A focused pass is not a merge-gate result.
+semantic surface, `just rust-test-<surface>` for a Rust one
+([entrypoints](languages/rust/TESTING.md#entrypoints)), and
+`just harness-test-contract-tools` for language-contract diagnostics. Select a
+specific test module through that scope's test runner when the change is
+narrower. A focused pass is not a merge-gate result.
 
 [The testing contract](core/spec/language-testing.md) defines the command
 grammar and scheduling rules. `just check-gates` checks the graph, test layout,
