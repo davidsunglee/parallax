@@ -114,10 +114,14 @@ in four ways:
 - A group's name comes first and unnamed. It is an identifier where Rust code
   will spell it, as `orders` becomes `customer.orders()`, and a string where
   it will not, as a sequence or an index.
-- A Rust field name becomes the member's canonical name by removing each
+- A member's declared Rust name becomes its canonical name by removing each
   underscore and capitalizing the character that follows: `display_name` is
-  `displayName`. A raw identifier's `r#` is not part of the name.
-  `#[parallax(name = "..")]` overrides the conversion, and the derive refuses
+  `displayName`. The rule is one for a field and for a member a header group
+  declares, so a relationship declared `line_items` is `lineItems`. A raw
+  identifier's `r#` is not part of the name. `name = ".."` overrides the
+  conversion: `#[parallax(name = "..")]` on a field, and inside the group for
+  a member a group declares, as
+  `one_to_many(lines: OrderLine, name = "orderLines", ..)`. The derive refuses
   canonical names that collide.
 - A group names a member as Rust declares it, never by its canonical name.
   `join`, `order_by` and `attributes` name fields: in `join(a = b)`, `a` is a
