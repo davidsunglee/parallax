@@ -139,9 +139,9 @@ covered by one of the child's first-party grants.
 - **Scopes sharing one artifact.** None do: each scope is one crate, or one
   surface's test packages, and Cargo's graph separates them. What a crate can
   blur is two modules inside it. A scope may own several modules only while at
-  most one of them is claimed, so claiming a module in a scope that already
-  owns a claimed one moves it to a child scope in the same change, and no two
-  claimed modules share a boundary.
+  most one of them is claimed. The change that claims a second moves both
+  claimed modules to child scopes of their own, so no two claimed modules share
+  a boundary.
 - **Database seam scopes.** The pure dialect strategy, the abstract
   `m-db-port`, and error classification belong to `parallax_core`, which is
   granted no driver. `parallax_postgres` is the concrete adapter. The
@@ -182,13 +182,16 @@ Test packages under the test root are workspace members and no artifact.
 - **Composition root.** An application's own manifest names `parallax` and
   `parallax-postgres` side by side. No umbrella crate depends on both, and
   neither depends on the other.
-- **Clean-install and runtime-load checks.** A Rust program links exactly the
-  dependency closure Cargo resolves from manifests, so each required topology
-  is a property of one closure: `parallax-core` alone; with `parallax`; and
-  with `parallax` and `parallax-postgres`. The checks that resolve each closure
-  from the packaged crates and assert every unselected adapter, driver,
-  conformance crate, and container tool absent from it belong to the
-  `distribution` test surface.
+- **Clean-install and runtime-load checks.** A Rust program is built from, and
+  links nothing outside, the dependency closure Cargo resolves from manifests,
+  so each required topology is a property of one closure: `parallax-core`
+  alone; with `parallax`; and with `parallax` and `parallax-postgres`. A
+  proc-macro crate in a closure, as `parallax-macros` is in the second and
+  third, runs in the compiler and is linked into no program. The checks that
+  resolve each closure from the packaged crates and prove absent from it
+  everything the
+  [required artifact topology](../../../core/spec/modules.md#required-production-artifact-topology)
+  keeps out of that installation belong to the `distribution` test surface.
 
 ## Development configuration
 

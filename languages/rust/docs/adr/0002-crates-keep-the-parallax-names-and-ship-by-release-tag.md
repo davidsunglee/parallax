@@ -8,7 +8,8 @@ refuses publication for every member.
 
 On crates.io, `parallax` and a large `parallax-*` family belong to an unrelated
 framework. Keeping the names anyway gives the shortest call sites,
-`use parallax::prelude::*;`, the same crate names as the Python distributions
+`use parallax::prelude::*;`, the `parallax` naming the Python distributions
+share
 ([Python ADR 0006](../../../python/docs/adr/0006-distributions-share-the-parallax-namespace.md)),
 and no crate whose package name differs from its import name. Refusing
 publication also means a stray `cargo publish` of a sibling name that happens

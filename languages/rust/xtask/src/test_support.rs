@@ -26,10 +26,8 @@ pub(crate) fn metadata(members: &[(&str, &str)], parallax: &Value) -> String {
     .to_string()
 }
 
-/// A workspace of `members`, whose test root `tests` holds `directories`.
-pub(crate) fn workspace(members: &[(&str, &str)], directories: &[&str]) -> Workspace {
-    Workspace::from_metadata(&metadata(members, &json!({"test-root": "tests"})), |_| {
-        Ok(directories.iter().map(ToString::to_string).collect())
-    })
-    .expect("the metadata describes a workspace")
+/// A workspace of `members`, whose test root is `tests`.
+pub(crate) fn workspace(members: &[(&str, &str)]) -> Workspace {
+    Workspace::from_metadata(&metadata(members, &json!({"test-root": "tests"})))
+        .expect("the metadata describes a workspace")
 }

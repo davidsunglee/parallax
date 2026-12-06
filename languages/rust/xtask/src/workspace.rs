@@ -1,11 +1,9 @@
-//! The workspace as Cargo and its test root describe it.
+//! The workspace as Cargo describes it.
 
 use std::env;
 use std::ffi::OsString;
 use std::fmt;
-use std::fs;
-use std::io;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 
 use serde::Deserialize;
@@ -16,7 +14,6 @@ use serde::Deserialize;
 pub struct Workspace {
     root: PathBuf,
     test_root: PathBuf,
-    test_root_directories: Vec<String>,
     members: Vec<Member>,
 }
 
@@ -34,10 +31,6 @@ pub enum WorkspaceError {
     /// Cargo's metadata is not the document this reads.
     Metadata(serde_json::Error),
     TestRootUndeclared,
-    TestRootUnreadable {
-        test_root: PathBuf,
-        source: io::Error,
-    },
     MemberOutsideWorkspace {
         name: String,
     },
@@ -73,18 +66,11 @@ pub(crate) fn cargo() -> OsString {
     env::var_os("CARGO").unwrap_or_else(|| OsString::from("cargo"))
 }
 
-fn directories_of(directory: &Path) -> io::Result<Vec<String>> {
-    fs::read_dir(directory)?
-        .filter_map(|entry| {
-            entry
-                .map(|entry| {
-                    entry
-                        .path()
-                        .is_dir()
-                        .then(|| entry.file_name().to_string_lossy().into_owned())
-                })
-                .transpose()
-        })
+/// `path` without its `.` components, so every spelling of one
+/// workspace-relative path compares equal.
+pub(crate) fn normalized(path: &Path) -> PathBuf {
+    path.components()
+        .filter(|component| !matches!(component, Component::CurDir))
         .collect()
 }
 
@@ -100,15 +86,11 @@ impl Workspace {
                 String::from_utf8_lossy(&output.stderr).trim().to_owned(),
             ));
         }
-        Self::from_metadata(&String::from_utf8_lossy(&output.stdout), directories_of)
+        Self::from_metadata(&String::from_utf8_lossy(&output.stdout))
     }
 
-    /// The workspace `cargo metadata --no-deps` describes in `metadata`, whose
-    /// test root holds the directories `list_directories` names for it.
-    pub(crate) fn from_metadata(
-        metadata: &str,
-        list_directories: impl FnOnce(&Path) -> io::Result<Vec<String>>,
-    ) -> Result<Self, WorkspaceError> {
+    /// The workspace `cargo metadata --no-deps` describes in `metadata`.
+    pub(crate) fn from_metadata(metadata: &str) -> Result<Self, WorkspaceError> {
         let CargoMetadata {
             packages,
             workspace_root: root,
@@ -117,13 +99,8 @@ impl Workspace {
         let test_root = metadata
             .and_then(|metadata| metadata.parallax)
             .and_then(|parallax| parallax.test_root)
+            .map(|test_root| normalized(&test_root))
             .ok_or(WorkspaceError::TestRootUndeclared)?;
-        let test_root_directories = list_directories(&root.join(&test_root)).map_err(|source| {
-            WorkspaceError::TestRootUnreadable {
-                test_root: test_root.clone(),
-                source,
-            }
-        })?;
         let members = packages
             .into_iter()
             .map(|package| {
@@ -142,7 +119,6 @@ impl Workspace {
         Ok(Self {
             root,
             test_root,
-            test_root_directories,
             members,
         })
     }
@@ -154,11 +130,6 @@ impl Workspace {
     /// The test root, relative to [`Self::root`].
     pub(crate) fn test_root(&self) -> &Path {
         &self.test_root
-    }
-
-    /// The name of each directory directly under the test root.
-    pub(crate) fn test_root_directories(&self) -> impl Iterator<Item = &str> {
-        self.test_root_directories.iter().map(String::as_str)
     }
 
     pub(crate) fn members(&self) -> &[Member] {
@@ -186,13 +157,6 @@ impl fmt::Display for WorkspaceError {
             Self::TestRootUndeclared => formatter.write_str(
                 "the workspace manifest declares no `workspace.metadata.parallax.test-root`",
             ),
-            Self::TestRootUnreadable { test_root, source } => {
-                write!(
-                    formatter,
-                    "the test root `{}` cannot be read: {source}",
-                    test_root.display()
-                )
-            }
             Self::MemberOutsideWorkspace { name } => {
                 write!(formatter, "member `{name}` sits outside the workspace root")
             }
@@ -204,7 +168,6 @@ impl std::error::Error for WorkspaceError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Metadata(error) => Some(error),
-            Self::TestRootUnreadable { source, .. } => Some(source),
             Self::Cargo(_) | Self::TestRootUndeclared | Self::MemberOutsideWorkspace { .. } => None,
         }
     }
@@ -212,7 +175,6 @@ impl std::error::Error for WorkspaceError {
 
 #[cfg(test)]
 mod tests {
-    use std::io;
     use std::path::Path;
 
     use serde_json::json;
@@ -222,13 +184,10 @@ mod tests {
 
     #[test]
     fn reads_each_member_and_the_declared_test_root() {
-        let workspace = workspace(
-            &[
-                ("parallax-core", "crates/parallax-core"),
-                ("xtask", "xtask"),
-            ],
-            &["unit", "_support"],
-        );
+        let workspace = workspace(&[
+            ("parallax-core", "crates/parallax-core"),
+            ("xtask", "xtask"),
+        ]);
 
         let members: Vec<_> = workspace
             .members()
@@ -244,29 +203,17 @@ mod tests {
         );
         assert_eq!(workspace.root(), Path::new(WORKSPACE_ROOT));
         assert_eq!(workspace.test_root(), Path::new("tests"));
-        assert_eq!(
-            workspace.test_root_directories().collect::<Vec<_>>(),
-            ["unit", "_support"]
-        );
     }
 
     #[test]
-    fn lists_the_directories_of_the_declared_test_root() {
-        let mut listed = None;
+    fn reads_every_spelling_of_one_test_root_alike() {
+        for spelling in ["suites", "./suites", "suites/", "././suites/."] {
+            let workspace =
+                Workspace::from_metadata(&metadata(&[], &json!({"test-root": spelling})))
+                    .expect("the metadata declares a test root");
 
-        Workspace::from_metadata(
-            &metadata(&[], &json!({"test-root": "suites"})),
-            |test_root| {
-                listed = Some(test_root.to_path_buf());
-                Ok(Vec::new())
-            },
-        )
-        .expect("the metadata declares a test root");
-
-        assert_eq!(
-            listed.as_deref(),
-            Some(Path::new(WORKSPACE_ROOT).join("suites").as_path())
-        );
+            assert_eq!(workspace.test_root(), Path::new("suites"), "{spelling}");
+        }
     }
 
     #[test]
@@ -279,30 +226,13 @@ mod tests {
         ];
 
         for metadata in undeclared {
-            let refusal = Workspace::from_metadata(&metadata, |_| Ok(Vec::new()));
+            let refusal = Workspace::from_metadata(&metadata);
 
             assert!(
                 matches!(refusal, Err(WorkspaceError::TestRootUndeclared)),
                 "{metadata}: {refusal:?}"
             );
         }
-    }
-
-    #[test]
-    fn refuses_a_test_root_it_cannot_list() {
-        let refusal =
-            Workspace::from_metadata(&metadata(&[], &json!({"test-root": "tests"})), |_| {
-                Err(io::Error::from(io::ErrorKind::NotFound))
-            });
-
-        assert!(
-            matches!(
-                &refusal,
-                Err(WorkspaceError::TestRootUnreadable { test_root, .. })
-                    if test_root == Path::new("tests")
-            ),
-            "{refusal:?}"
-        );
     }
 
     #[test]
@@ -314,7 +244,7 @@ mod tests {
         })
         .to_string();
 
-        let refusal = Workspace::from_metadata(&metadata, |_| Ok(Vec::new()));
+        let refusal = Workspace::from_metadata(&metadata);
 
         assert!(
             matches!(
@@ -327,7 +257,7 @@ mod tests {
 
     #[test]
     fn refuses_metadata_that_is_not_cargos_document() {
-        let refusal = Workspace::from_metadata("{}", |_| Ok(Vec::new()));
+        let refusal = Workspace::from_metadata("{}");
 
         assert!(
             matches!(refusal, Err(WorkspaceError::Metadata(_))),
