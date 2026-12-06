@@ -116,11 +116,23 @@ db.transact(async move |tx| {
 
 ### Dropping and deadlines
 
-Dropping a transaction's future is safe. Dropped before the commit begins, the
-transaction is abandoned: its running statement is cancelled, nothing commits,
-the role is reset, and the connection returns to the pool clean or is
-discarded. Once the commit has begun it runs to completion in the background,
-and the caller does not learn the outcome.
+Dropping a future is safe, and a future never polled did nothing.
+
+A transaction's future dropped before the commit begins abandons the
+transaction: its running statement is cancelled, nothing commits, the role is
+reset, and the connection returns to the pool clean or is discarded. Once the
+commit has begun it runs to completion in the background, and the caller does
+not learn the outcome.
+
+The future of a single operation, a connect, a read, a `try_next()`, a
+`next_key` or a write, abandons that operation when dropped: its running
+statement is cancelled, it publishes nothing, and a connection it took returns
+to the pool clean or is discarded. A stream whose `try_next()` was dropped is
+finished. Inside a transaction the drop also makes the attempt rollback-only
+([Attempts](../../../core/spec/m-execution.md#attempts)): later operations on
+its context are refused and nothing commits.
+[Automatic Retry](../../../core/spec/m-auto-retry.md) owns whether the closure
+then runs again.
 
 A deadline is tokio's own timeout, and Parallax adds no timeout option:
 
@@ -137,32 +149,40 @@ Five verbs write: `insert`, `amend`, `replace`, `terminate` and `delete`
 Each takes something this transaction read or inserted, or something stated.
 
 ```rust
-let order = tx.insert_with(|id| Order { id, status: "open".into(), .. }).await?;   // key from the sequence
-let order = tx.insert(Order { id: 42, status: "open".into(), .. }).await?;          // a key you have
+let id = tx.next_key::<Order>().await?;                                        // a key from the sequence
+let order = tx.insert(Order { id, status: "open".into(), .. }).await?;         // Inserted<Order>
+let order = tx.insert(Order { id: 42, status: "open".into(), .. }).await?;     // a key you have
 
 tx.amend(order.edit(|o| o.total.set(order.total + amount))).await?;
 tx.replace(order.edit(|o| { o.status.set("shipped"); o.note.set(None); })).await?;
 tx.delete(&order).await?;
 tx.terminate(&limit).await?;
+// order.version()                   does not compile: an inserted object has no version to read
 ```
 
 ### Insert
 
-The struct is the insert payload, and `insert` and `insert_with` return the
-inserted object.
+The struct is the insert payload, and `insert` returns an `Inserted<T>`: a
+handle that dereferences to the struct, has `edit(..)`, and is accepted by the
+write verbs.
 [Insertion authority](../../../core/spec/m-unit-work.md#insertion-authority)
-owns what that object carries and which later writes it backs.
+owns what it carries and which later writes it backs. It has no `version()` and
+no milestone accessor, so reading one does not compile
+([Rust binding](rust.md#compile-time-refusals)). `Node<T>` stays the handle a
+read returns.
 
 - `insert` takes a row whose key the application supplies, core's supplied key
   ([Native key sequences](../../../core/spec/m-pk-gen.md#native-key-sequences)).
-- `insert_with` takes the key from the entity's sequence and hands it to a
-  closure that builds the row. It is core's omitted key, and it does not
-  compile for an entity whose key has no key sequence.
-- The key is taken before the row is checked, because the row does not exist
-  until the closure has seen the key. What needs no row is checked first: the
-  entity is writable, the transaction is usable, the sequence exists. A row
-  refused after that spends its key
-  ([Rust binding](rust.md#where-rust-differs-from-core-and-from-python)).
+  Rust has no insert that omits its key.
+- `tx.next_key::<Order>()` allocates a key from the entity's key sequence
+  ahead of the insert and returns it as the key field's type. Core's
+  [Native key sequences](../../../core/spec/m-pk-gen.md#native-key-sequences)
+  owns the allocation and what becomes of a key no insert states. The row
+  that states the key is then inserted as any supplied key is.
+- `next_key` is a method of `TxnContext`, and it does not compile for an
+  entity whose key has no key sequence
+  ([Rust binding](rust.md#compile-time-refusals)). An attempt that runs again
+  allocates again.
 
 ### Edit
 
@@ -216,8 +236,8 @@ for an inserted one). `until` is optional.
 
 ### What backs a write
 
-There is one node type, whatever read it, so no type says which attempt a
-value belongs to: core's
+There is one node type, whatever read it, and one inserted type, so no type
+says which attempt a value belongs to: core's
 [Current-attempt source admission](../../../core/spec/m-unit-work.md#current-attempt-source-admission)
 stays a run-time refusal.
 

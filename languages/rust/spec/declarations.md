@@ -126,9 +126,11 @@ in four ways:
 - `numeric(precision, scale)` accompanies every numeric field, because core
   requires both and the field's type supplies neither.
 - The version is declared in the header, because the struct does not hold it:
-  `optimistic_locking(version: i64)` names the attribute and states its width,
-  `i32` or `i64`, and takes `column = ".."` as a field does. The width is
-  always written.
+  `optimistic_locking(version: i64)` names the descriptor attribute and states
+  its width, `i32` or `i64`, and takes `column = ".."` as a field does. The
+  width is always written. The name reaches the descriptor and the column
+  alone: the handle's accessor is `version()` whatever the header names the
+  attribute ([Keys and versions](#keys-and-versions)).
 
 ## Composition and publication
 
@@ -230,11 +232,13 @@ fn total<P: IsA<Payment>>(payments: &[Node<P>]) -> Decimal { .. }
 The key is always a field of the struct, under either
 [key generation](../../../core/spec/m-pk-gen.md), so changing the strategy
 never changes the struct. `key_sequence(..)` on the key field declares the
-sequence; [Execution](execution.md#insert) states how an insert takes a key
-from it.
+sequence; [Execution](execution.md#insert) states how `next_key` allocates a
+key from it.
 
-`order.version()` returns a `Version`, whatever width the header declares. It
-is a type of its own, so a key and a version cannot be exchanged:
+`order.version()` returns a `Version`, whatever name and width the header
+declares, and `version` is a
+[reserved name](rust.md#what-every-public-type-promises). `Version` is a type
+of its own, so a key and a version cannot be exchanged:
 `Order::if_version(seen, id)`, with the two swapped, does not compile
 ([Rust binding](rust.md#compile-time-refusals)).
 
@@ -286,12 +290,13 @@ its own name.
 Parallax's own value types cover what the framework hands out and what Wire
 carries. `Timestamp`, `Date`, `Time`, `Numeric` and `Uuid` keep core's
 [Neutral Type](../../../core/spec/m-core.md#the-neutraltype-algebra) names,
-and each is a valid field type too. `Version` is no Neutral Type: it is what
-`version()` returns and `if_version` takes
-([Keys and versions](#keys-and-versions)). A name a community crate or a web
-framework also exports is
-written with its path, as `parallax::Timestamp`; the prelude leaves those names
-out so that a glob import never decides which `Timestamp` a call site means
+and each is a valid field type too. `Version` is no Neutral Type and no field
+type: it is what `version()` returns and `if_version` takes
+([Keys and versions](#keys-and-versions)), and the header that declares a
+version states its width ([The declaration grammar](#the-declaration-grammar)).
+A name a community crate or a web framework also exports is written with its
+path, as `parallax::Timestamp`; the prelude leaves those names out so that a
+glob import never decides which `Timestamp` a call site means
 ([Rust binding](rust.md#what-every-public-type-promises)).
 
 A field type too small for its declaration is refused when the model is built.

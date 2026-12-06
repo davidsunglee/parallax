@@ -89,11 +89,12 @@ for single-inheritance worlds. What keeps it sound:
 
 **Methods on a handle that dereferences
 ([C-SMART-PTR](https://rust-lang.github.io/api-guidelines/predictability.html#c-smart-ptr)).**
-`Node<T>` dereferences to the application's struct and has methods of its own,
-as `sqlx::Transaction` does. A handle method can hide a struct method of the
-same name, so the set is closed:
+`Node<T>` and `Inserted<T>` dereference to the application's struct and have
+methods of their own, as `sqlx::Transaction` does. A handle method can hide a
+struct method of the same name, so the set is closed:
 
-- `Node<T>` publishes its reserved method names, and the derive refuses a
-  relationship or version that takes one.
+- The binding publishes the
+  [reserved method names](spec/rust.md#what-every-public-type-promises), and
+  the derive refuses a relationship that takes one.
 - An operation added to `Node<T>` after 1.0 is an associated function,
   `Node::op(&node)`.
