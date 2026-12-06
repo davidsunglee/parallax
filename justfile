@@ -28,9 +28,9 @@
 # per class.
 #
 # A recipe declaring `[metadata("scheduling:db")]` starts Testcontainers
-# containers and needs a reachable Docker daemon. README.md "Running And
-# Inspecting The Project" has the one-time ~/.testcontainers.properties fix for
-# runtimes other than Docker Desktop. One declaring `[metadata("scheduling:cloud")]`
+# containers and needs a reachable Docker daemon. README.md "Developing
+# Parallax" has the one-time ~/.testcontainers.properties fix for runtimes other
+# than Docker Desktop. One declaring `[metadata("scheduling:cloud")]`
 # needs a deployed provider environment and credentials for it, which only CI
 # holds.
 
@@ -114,7 +114,7 @@ check-dbfree: core-check lint-markdown lint-duplication harness-check-dbfree inf
 [doc("Every blocking check that needs a live database (Docker).")]
 check-db: harness-check-db python-check-db
 
-[doc("Every blocking check needing an interpreter no other test shares, or the committed cost evidence.")]
+[doc("Every blocking check needing a measurement process no other test shares, or the committed cost evidence.")]
 check-cost: python-check-cost
 
 # CI's alone: what it needs is a deployed environment and the credentials that
@@ -415,8 +415,14 @@ infra-format:
 # languages/python/pyproject.toml and package metadata.
 # ===========================================================================
 
-[doc("Every blocking check over the Python implementation.")]
-python-check: python-check-dbfree python-check-db python-check-coverage python-check-cost python-check-cloud
+[doc("Merge gate over the Python implementation: every check a change confined to it can fail, less the cost and cloud classes.")]
+python-check: python-check-dbfree python-check-db python-check-coverage python-check-shared
+
+[doc("Complete gate over the Python implementation: its merge gate plus the cost and cloud classes CI also runs.")]
+python-check-all: python-check python-check-cost python-check-cloud
+
+[doc("Repository checks that a change confined to the Python implementation can fail.")]
+python-check-shared: check-gates lint-markdown core-check-language-spec core-check-contract-tools python-lint-duplication
 
 [doc("Every Python check that needs no live database.")]
 python-check-dbfree: python-check-static python-check-imports python-test-dbfree

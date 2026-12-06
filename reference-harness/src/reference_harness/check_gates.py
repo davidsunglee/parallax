@@ -89,7 +89,8 @@ class _Class(NamedTuple):
     """The qualifier of the blocking check confining the class's resource."""
 
     merge_gate: bool
-    """Whether §7 puts the class's aggregate inside `check`."""
+    """Whether §7 puts the class's aggregate inside `check`, and inside each
+    scope's `<scope>-check`."""
 
     relevance_gated: bool = False
     """Whether §9 lets CI run the class only for relevant changes, through a
@@ -109,7 +110,7 @@ A class is honest only while the resource that defines it is unreachable by any
 other route, and §5 makes that restriction a blocking check of its own. `db` is
 defined by the live database, which §5 confines through
 `<scope>-check-database-access`, `cloud` by the environment a provider hosts,
-confined through `<scope>-check-cloud-access`, and `cost` by the interpreter a
+confined through `<scope>-check-cloud-access`, and `cost` by the process a
 measurement does not share, which §5 confines through
 `<scope>-check-instrument-access`; `dbfree` maps to ``None`` because it is
 defined by the *absence* of all three, and an absence has no entry point to
@@ -152,10 +153,14 @@ _IDENTIFIER_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_-]*")
 # `ruff format --check` is read as `format-check` rather than as `format`. A tool
 # absent from this table says nothing about the operation performed with it —
 # §7 decides that by what an invocation does, which is why a body running
-# `sql_lint` over the corpus is still one `check`.
+# `sql_lint` over the corpus is still one `check`. A Cargo subcommand may follow a
+# `+toolchain` override and ends at a space, so `cargo test` does not match the
+# alias `cargo test-surface`.
 _RUNNER_OPERATIONS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\bruff format --check\b"), "format-check"),
     (re.compile(r"\bruff format\b"), "format"),
+    (re.compile(r"\bcargo (?:\+\S+ )?fmt(?: \S+)* --check(?![\w-])"), "format-check"),
+    (re.compile(r"\bcargo (?:\+\S+ )?fmt(?![\w-])"), "format"),
     (re.compile(r"\bprettier (?:\S+ )*--check\b"), "format-check"),
     (re.compile(r"\bprettier (?:\S+ )*--write\b"), "format"),
     (re.compile(r"\bruff check\b"), "lint"),
@@ -164,11 +169,15 @@ _RUNNER_OPERATIONS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\bjscpd\b"), "lint"),
     (re.compile(r"\b(?:based)?pyright\b"), "typecheck"),
     (re.compile(r"\btsc (?:\S+ )*--noEmit\b"), "typecheck"),
+    (re.compile(r"\bcargo (?:\+\S+ )?clippy(?![\w-])"), "lint"),
     (re.compile(r"\bpytest\b"), "test"),
     (re.compile(r"\bvitest\b"), "test"),
+    (re.compile(r"\bcargo (?:\+\S+ )?(?:llvm-cov (?:\S+ )*)?nextest(?![\w-])"), "test"),
+    (re.compile(r"\bcargo (?:\+\S+ )?test(?![\w-])"), "test"),
     (re.compile(r"\buv build\b"), "build"),
     (re.compile(r"\bpip-audit\b"), "audit"),
     (re.compile(r"\bdeptry\b"), "audit"),
+    (re.compile(r"\bcargo (?:\+\S+ )?deny(?![\w-])"), "audit"),
     (re.compile(r"\bdiff-cover\b"), "coverage"),
 )
 
@@ -396,7 +405,7 @@ def _required_aggregates(repository: _Repository) -> tuple[str, ...]:
         *(f"check-{cls}" for cls in repository.scheduling_classes),
     ]
     for scope in repository.scopes:
-        required.append(f"{scope}-check")
+        required.extend((f"{scope}-check", f"{scope}-check-all"))
         required.extend(f"{scope}-check-{cls}" for cls in repository.scope_classes(scope))
     return tuple(name for name in required if repository.declares(name))
 
@@ -474,15 +483,15 @@ def _check_scheduling(repository: _Repository) -> Iterator[Diagnostic]:
 
 
 def _check_scope_aggregates(repository: _Repository, scope: str) -> Iterator[Diagnostic]:
-    """§7's scope level: one complete aggregate, and one aggregate per class that
-    runs that class's owner and no other class's."""
+    """§7's scope level: a merge gate, and one aggregate per class that runs that
+    class's owner and no other class's."""
     graph = repository.graph
     classes = repository.scope_classes(scope)
     if scope in repository.language_scopes and not repository.declares(f"{scope}-check"):
         yield Diagnostic(
             "missing-aggregate",
-            f"`{scope}` exposes no `{scope}-check` aggregate; its language spec names one "
-            f"complete verification command, and nothing else in the graph provides it",
+            f"`{scope}` exposes no `{scope}-check` aggregate; a language scope has a merge "
+            f"gate of its own, and nothing else in the graph provides it",
         )
     for scheduling_class in classes:
         aggregate = f"{scope}-check-{scheduling_class}"
@@ -510,6 +519,66 @@ def _check_scope_aggregates(repository: _Repository, scope: str) -> Iterator[Dia
                     f"`{other}` class; class selections must stay disjoint",
                 )
     yield from _check_scheduling_guard(repository, scope, classes)
+    yield from _check_scope_merge_gate(repository, scope, classes)
+
+
+def _check_scope_merge_gate(
+    repository: _Repository, scope: str, classes: Sequence[str]
+) -> Iterator[Diagnostic]:
+    """§7's top level, one level down: a language scope's `<scope>-check` is its
+    merge gate, composing the classes `check` composes and none it excludes, and
+    `<scope>-check-all` completes it where it omits a class the scope declares.
+
+    Both are read through the closure, as the top level is: §7 fixes what each
+    must reach, not the shape of the composition reaching it. Which
+    repository-wide commands a merge gate repeats is not readable from the graph,
+    so it is not judged here.
+    """
+    merge = f"{scope}-check"
+    if scope not in repository.language_scopes or not repository.declares(merge):
+        return
+    reached = {recipe.name for recipe in repository.graph.closure(merge)}
+    known = [cls for cls in classes if cls in _SCHEDULING_CLASSES]
+    for scheduling_class in known:
+        aggregate = f"{scope}-check-{scheduling_class}"
+        owner = f"{scope}-test-{scheduling_class}"
+        if not _SCHEDULING_CLASSES[scheduling_class].merge_gate:
+            if owner in reached:
+                yield Diagnostic(
+                    "excluded-class-in-merge-gate",
+                    f"`{merge}` runs `{owner}`, whose class §7 excludes from a merge gate; "
+                    f"`{scope}-check-all` is where the scope composes it",
+                )
+        elif repository.declares(aggregate) and aggregate not in reached:
+            yield Diagnostic(
+                "incomplete-merge-gate",
+                f"`{merge}` does not compose `{aggregate}`; §7 excludes only the classes "
+                f"it names, and `{scheduling_class}` is not one of them",
+            )
+    omitted = [cls for cls in known if not _SCHEDULING_CLASSES[cls].merge_gate]
+    if omitted:
+        yield from _check_scope_complete_aggregate(repository, scope, omitted)
+
+
+def _check_scope_complete_aggregate(
+    repository: _Repository, scope: str, omitted: Sequence[str]
+) -> Iterator[Diagnostic]:
+    merge, complete = f"{scope}-check", f"{scope}-check-all"
+    if not repository.declares(complete):
+        yield Diagnostic(
+            "missing-aggregate",
+            f"`{scope}` declares {', '.join(omitted)}, which `{merge}` omits, but exposes no "
+            f"`{complete}` aggregate composing them with its merge gate",
+        )
+        return
+    completed = {recipe.name for recipe in repository.graph.closure(complete)}
+    for name in (merge, *(f"{scope}-check-{cls}" for cls in omitted)):
+        if repository.declares(name) and name not in completed:
+            yield Diagnostic(
+                "incomplete-aggregate",
+                f"`{complete}` does not compose `{name}`, so the scope's complete aggregate "
+                f"gates less than its name claims",
+            )
 
 
 def _selected_scheduling_classes(repository: _Repository, recipe: Recipe) -> frozenset[str] | None:
@@ -811,7 +880,7 @@ def _check_runner_config(repository: _Repository) -> Iterator[Diagnostic]:
         for scheduling_class in classes:
             if scheduling_class not in config.catalog:
                 yield Diagnostic(
-                    "missing-marker-catalog",
+                    "missing-class-catalog",
                     f"`{scope}` selects the scheduling class `{scheduling_class}` but its "
                     f"runner catalog does not declare it",
                 )
@@ -824,10 +893,16 @@ def _check_runner_config(repository: _Repository) -> Iterator[Diagnostic]:
 
 
 def _test_root(repository: _Repository, scope: str) -> Path | None:
+    """The one test root *scope*'s runner configuration declares, or ``None``
+    when it declares none, several, or one outside the scope's own directory."""
     config = repository.runners.get(scope)
     if config is None or len(config.test_paths) != 1:
         return None
-    return repository.language_dir(scope) / config.test_paths[0]
+    language_dir = repository.language_dir(scope)
+    test_root = language_dir / config.test_paths[0]
+    if not test_root.resolve().is_relative_to(language_dir.resolve()):
+        return None
+    return test_root
 
 
 def _check_layout(repository: _Repository) -> Iterator[Diagnostic]:

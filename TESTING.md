@@ -7,16 +7,29 @@
    [its testing map](languages/python/TESTING.md).
 2. Before running an aggregate, inspect its execution owners with
    `just show-gates <command>`.
-3. After the last relevant change, run `just check` directly. It is the local
-   merge gate. Report its result and any skipped database checks.
-4. After a failure, fix and rerun the focused owner. Repeat the aggregate only
-   after relevant changes.
+3. After a phase's last relevant change, run the merge gate its changes call
+   for, directly:
 
-The local merge gate omits the `cost` and `cloud` classes. CI owns them and the
-complete aggregate, `just check-all`; do not run the complete, cost, or cloud
-aggregates locally. The `cloud` class needs the deployed AWS environment and
-credentials only CI's runner holds, and its required `cloud-verdict` check
-fails, rather than passes, when that environment is missing.
+   | The phase's changes | Its merge gate |
+   |---|---|
+   | confined to `languages/<language>/` | `just <language>-check` |
+   | touch anything else: `core/`, the corpus, the harness, `infra/`, the justfile, CI, root documents | `just check` |
+
+   Before calling the work merge-ready, run `just check` once. Report each
+   result and any skipped database checks.
+4. After a failure, fix and rerun the focused owner. Repeat the gate only after
+   relevant changes.
+
+A language's merge gate runs every check a change confined to its directory can
+fail. A change to anything shared can break another language, which only
+`just check` shows before CI.
+
+The merge gates omit the `cost` and `cloud` classes. CI owns them and the
+complete aggregates, `just check-all` and `just <language>-check-all`; do not
+run the complete, cost, or cloud aggregates locally. The `cloud` class needs the
+deployed AWS environment and credentials only CI's runner holds, and its
+required `cloud-verdict` check fails, rather than passes, when that environment
+is missing.
 While changing memory instruments or a suite that reads a whole interpreter,
 `just python-check-cost` is the focused iteration command for that work.
 
@@ -35,6 +48,11 @@ the change is narrower. A focused pass is not a merge-gate result.
 [The testing contract](core/spec/language-testing.md) defines the command
 grammar and scheduling rules. `just check-gates` checks the graph, test layout,
 runner configuration, cited command names, and actual CI execution coverage.
+
+A language's merge gate reaches the repository-wide checks that read its files
+through `<language>-check-shared`, such as `just python-check-shared`. Nothing
+derives that list: a new repository-wide check that reads files under
+`languages/` joins every `<language>-check-shared` in the same change.
 
 ## Quality exceptions
 
@@ -57,7 +75,7 @@ reviewed like code:
 ## Databases
 
 Database-backed commands need a reachable Docker daemon. See
-[Docker setup](README.md#running-and-inspecting-the-project) for alternative
+[Docker setup](README.md#developing-parallax) for alternative
 runtimes. The Python fixture's `PARALLAX_REQUIRE_DB=1` mode turns a skipped
 database into a failure; always report unavailable providers.
 

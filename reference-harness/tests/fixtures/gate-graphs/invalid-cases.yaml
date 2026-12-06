@@ -133,12 +133,63 @@
   code: focused-test-in-aggregate
   message: "`harness-check-db` depends on the focused selector `harness-test-contract-tools`"
 
+- name: language-scope-without-a-merge-gate
+  file: justfile
+  old: |-
+    [doc("Merge gate over the Python implementation: every check a change confined to it can fail, less the cost and cloud classes.")]
+    python-check: python-check-dbfree python-check-db python-check-coverage python-check-shared
+
+    [doc("Complete gate over the Python implementation: its merge gate plus the cost and cloud classes CI also runs.")]
+    python-check-all: python-check python-check-cost python-check-cloud
+  new: |-
+    [doc("Complete gate over the Python implementation.")]
+    python-check-all: python-check-dbfree python-check-db python-check-coverage python-check-shared python-check-cost python-check-cloud
+  code: missing-aggregate
+  message: "`python` exposes no `python-check` aggregate; a language scope has a merge gate of its own"
+  problems: 1
+
+- name: language-merge-gate-omitting-a-merge-class
+  file: justfile
+  old: "python-check: python-check-dbfree python-check-db python-check-coverage"
+  new: "python-check: python-check-dbfree python-check-coverage"
+  code: incomplete-merge-gate
+  message: "`python-check` does not compose `python-check-db`"
+  problems: 1
+
+- name: language-merge-gate-running-an-excluded-class
+  file: justfile
+  old: "python-check-coverage python-check-shared\n"
+  new: "python-check-coverage python-check-shared python-check-cost\n"
+  code: excluded-class-in-merge-gate
+  message: "`python-check` runs `python-test-cost`, whose class §7 excludes from a merge gate"
+  problems: 1
+
 - name: language-scope-without-a-complete-aggregate
   file: justfile
-  old: "python-check: python-check-dbfree python-check-db"
-  new: "python-check-all: python-check-dbfree python-check-db"
+  old: |-
+    [doc("Complete gate over the Python implementation: its merge gate plus the cost and cloud classes CI also runs.")]
+    python-check-all: python-check python-check-cost python-check-cloud
+
+  new: ""
   code: missing-aggregate
-  message: "`python` exposes no `python-check` aggregate"
+  message: "`python` declares cloud, cost, which `python-check` omits, but exposes no `python-check-all` aggregate"
+  problems: 1
+
+- name: language-complete-aggregate-omitting-an-excluded-class
+  file: justfile
+  old: "python-check-all: python-check python-check-cost python-check-cloud"
+  new: "python-check-all: python-check python-check-cost"
+  code: incomplete-aggregate
+  message: "`python-check-all` does not compose `python-check-cloud`"
+  problems: 1
+
+- name: language-complete-aggregate-omitting-the-merge-gate
+  file: justfile
+  old: "python-check-all: python-check python-check-cost python-check-cloud"
+  new: "python-check-all: python-check-cost python-check-cloud"
+  code: incomplete-aggregate
+  message: "`python-check-all` does not compose `python-check`"
+  problems: 1
 
 - name: class-aggregate-omitting-a-scope
   file: justfile
@@ -251,7 +302,7 @@
   file: languages/python/pyproject.toml
   old: "    \"dbfree: requires no live database provider or provider-hosted environment\",\n"
   new: ""
-  code: missing-marker-catalog
+  code: missing-class-catalog
   message: "`python` selects the scheduling class `dbfree` but its runner catalog does not declare it"
 
 - name: markers-that-are-not-strict
@@ -342,7 +393,7 @@
   file: infra/vitest.projects.json
   old: '"name": "dbfree"'
   new: '"name": "unit"'
-  code: missing-marker-catalog
+  code: missing-class-catalog
   message: "`infra` selects the scheduling class `dbfree` but its runner catalog does not declare it"
 
 - name: prettier-rewriting-inside-a-format-check
