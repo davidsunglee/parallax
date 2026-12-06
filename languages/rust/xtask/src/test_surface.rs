@@ -5,22 +5,8 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
+use crate::layout::{SURFACES, UNIT_SURFACE};
 use crate::workspace::{Member, Workspace, cargo, normalized};
-
-/// The surface whose tests may also be compiled into the crate they test, so
-/// it selects every member outside the test root as well.
-const UNIT_SURFACE: &str = "unit";
-
-/// The directory name of each semantic surface. No other entry of the test
-/// root is one, whatever it holds.
-const SURFACES: [&str; 6] = [
-    UNIT_SURFACE,
-    "compatibility",
-    "api",
-    "dialect",
-    "provider_contract",
-    "distribution",
-];
 
 #[derive(Debug)]
 pub enum SurfaceError {
@@ -56,6 +42,10 @@ fn packages<'w>(workspace: &'w Workspace, surface: &Path) -> Result<Vec<&'w str>
 
 /// Runs the tests `surface` selects, answering the runner's own exit status. A
 /// surface that selects no package runs nothing and succeeds.
+///
+/// # Errors
+///
+/// When `surface` names no semantic surface, or the runner cannot start.
 pub fn run(workspace: &Workspace, surface: &Path) -> Result<ExitCode, SurfaceError> {
     let packages = packages(workspace, surface)?;
     if packages.is_empty() {

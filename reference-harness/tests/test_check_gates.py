@@ -22,8 +22,6 @@ from reference_harness.runner_config import NEXTEST, PYTEST, VITEST, read
 
 _GATE_GRAPHS = Path(__file__).parent / "fixtures" / "gate-graphs"
 _INVALID_CASES = _GATE_GRAPHS / "invalid-cases.yaml"
-_CARGO_SCOPE = _GATE_GRAPHS / "cargo-scope"
-_CARGO_SCOPE_INVALID_CASES = _GATE_GRAPHS / "cargo-scope-invalid-cases.yaml"
 
 _MIRRORED_PYTHON_MAP = Path("languages") / "python" / OPERATIONAL_MAP
 _MIRRORED_PYTHON_SPEC = Path("languages") / "python" / "spec" / "python.md"
@@ -70,45 +68,6 @@ def conforming_repository(repo_root: Path, tmp_path_factory: pytest.TempPathFact
     return root
 
 
-@pytest.fixture(scope="session")
-def cargo_scope_repository(
-    conforming_repository: Path, tmp_path_factory: pytest.TempPathFactory
-) -> Path:
-    """The mirrored repository whose `rust` scope also holds the Cargo
-    operations the real one does not run: an instrumented class owner, and a
-    static aggregate over format, lint, and audit recipes with its CI job."""
-    root = tmp_path_factory.mktemp("cargo-scope-repository") / "repository"
-    shutil.copytree(conforming_repository, root)
-    _mutate(
-        root,
-        {
-            "name": "instrumented-class-owner",
-            "file": "justfile",
-            "old": "cargo nextest run --profile dbfree --locked",
-            "new": (
-                "cargo llvm-cov nextest --profile dbfree --locked"
-                " --lcov --output-path reports/dbfree.lcov"
-            ),
-        },
-    )
-    _mutate(
-        root,
-        {
-            "name": "static-aggregate-in-the-class-aggregate",
-            "file": "justfile",
-            "old": "rust-check-dbfree: rust-test-dbfree\n",
-            "new": (
-                "rust-check-dbfree: rust-check-static rust-test-dbfree\n\n"
-                "rust-check-static: rust-format-check rust-lint rust-audit\n"
-            ),
-        },
-    )
-    for target, addition in (("justfile", "recipes.just"), (CI_WORKFLOW, "ci-jobs.yml")):
-        with (root / target).open("a", encoding="utf-8") as file:
-            file.write((_CARGO_SCOPE / addition).read_text(encoding="utf-8"))
-    return root
-
-
 def _copy(conforming_repository: Path, destination: Path) -> Path:
     shutil.copytree(conforming_repository, destination)
     return destination
@@ -130,41 +89,16 @@ def test_the_mirrored_repository_conforms(
     assert "gate check OK" in capsys.readouterr().out
 
 
-def test_a_cargo_scope_conforms(
-    cargo_scope_repository: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    rc = main([str(cargo_scope_repository)])
-
-    assert rc == 0, capsys.readouterr().err
-    assert "gate check OK" in capsys.readouterr().out
-
-
 def test_each_drift_reports_its_own_code(
     conforming_repository: Path,
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    _assert_each_drift_reports_its_own_code(conforming_repository, _INVALID_CASES, tmp_path, capsys)
-
-
-def test_each_cargo_scope_drift_reports_its_own_code(
-    cargo_scope_repository: Path,
-    tmp_path: Path,
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    _assert_each_drift_reports_its_own_code(
-        cargo_scope_repository, _CARGO_SCOPE_INVALID_CASES, tmp_path, capsys
-    )
-
-
-def _assert_each_drift_reports_its_own_code(
-    repository: Path, cases: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    scenarios = yaml.safe_load(cases.read_text(encoding="utf-8"))
+    scenarios = yaml.safe_load(_INVALID_CASES.read_text(encoding="utf-8"))
     assert isinstance(scenarios, list)
 
     for scenario in scenarios:
-        root = _copy(repository, tmp_path / scenario["name"])
+        root = _copy(conforming_repository, tmp_path / scenario["name"])
         _mutate(root, scenario)
 
         rc = main([str(root)])
@@ -298,12 +232,12 @@ def test_a_pytest_configuration_is_read_before_a_vitest_one(tmp_path: Path) -> N
 
 @pytest.mark.parametrize("content", [None, "not toml [", "profile = 1\n"])
 def test_an_unreadable_nextest_catalog_is_reported(
-    cargo_scope_repository: Path,
+    conforming_repository: Path,
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
     content: str | None,
 ) -> None:
-    root = _copy(cargo_scope_repository, tmp_path / "unreadable-nextest-catalog")
+    root = _copy(conforming_repository, tmp_path / "unreadable-nextest-catalog")
     catalog = root / "languages" / "rust" / NEXTEST.configuration_file
     if content is None:
         catalog.unlink()

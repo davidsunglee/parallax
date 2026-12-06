@@ -22,6 +22,23 @@ pub struct Workspace {
 pub(crate) struct Member {
     name: String,
     directory: PathBuf,
+    dependencies: Vec<Dependency>,
+    target_kinds: Vec<String>,
+    rust_version: Option<String>,
+}
+
+/// One dependency a member's manifest declares, by package name.
+#[derive(Debug, Deserialize)]
+pub(crate) struct Dependency {
+    name: String,
+    kind: Option<DependencyKind>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum DependencyKind {
+    Dev,
+    Build,
 }
 
 #[derive(Debug)]
@@ -47,6 +64,16 @@ struct CargoMetadata {
 struct CargoPackage {
     name: String,
     manifest_path: PathBuf,
+    #[serde(default)]
+    dependencies: Vec<Dependency>,
+    #[serde(default)]
+    targets: Vec<CargoTarget>,
+    rust_version: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct CargoTarget {
+    kind: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -76,6 +103,11 @@ pub(crate) fn normalized(path: &Path) -> PathBuf {
 
 impl Workspace {
     /// The workspace enclosing the current directory.
+    ///
+    /// # Errors
+    ///
+    /// When `cargo metadata` fails, or its document is not the workspace this
+    /// reads.
     pub fn load() -> Result<Self, WorkspaceError> {
         let output = Command::new(cargo())
             .args(["metadata", "--format-version", "1", "--no-deps", "--locked"])
@@ -109,11 +141,20 @@ impl Workspace {
                     .parent()
                     .and_then(|directory| directory.strip_prefix(&root).ok())
                     .map(Path::to_path_buf)
-                    .map(|directory| Member {
+                    .ok_or_else(|| WorkspaceError::MemberOutsideWorkspace {
                         name: package.name.clone(),
-                        directory,
                     })
-                    .ok_or(WorkspaceError::MemberOutsideWorkspace { name: package.name })
+                    .map(|directory| Member {
+                        directory,
+                        target_kinds: package
+                            .targets
+                            .into_iter()
+                            .flat_map(|target| target.kind)
+                            .collect(),
+                        name: package.name,
+                        dependencies: package.dependencies,
+                        rust_version: package.rust_version,
+                    })
             })
             .collect::<Result<_, _>>()?;
         Ok(Self {
@@ -146,6 +187,30 @@ impl Member {
     /// root.
     pub(crate) fn directory(&self) -> &Path {
         &self.directory
+    }
+
+    pub(crate) fn dependencies(&self) -> &[Dependency] {
+        &self.dependencies
+    }
+
+    /// The kind of each of the member's targets, such as `lib` or `test`.
+    pub(crate) fn target_kinds(&self) -> impl Iterator<Item = &str> {
+        self.target_kinds.iter().map(String::as_str)
+    }
+
+    pub(crate) fn rust_version(&self) -> Option<&str> {
+        self.rust_version.as_deref()
+    }
+}
+
+impl Dependency {
+    pub(crate) fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// Whether only the member's own tests, examples and benchmarks use it.
+    pub(crate) fn is_development(&self) -> bool {
+        self.kind == Some(DependencyKind::Dev)
     }
 }
 

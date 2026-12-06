@@ -137,28 +137,30 @@ its own.
   only the crates its manifest declares, and Cargo refuses a cycle, so a
   forbidden direction, an illegal non-edge between two crates, and an import of
   a restricted package by a crate without that dependency each fail
-  compilation. Every command that builds the workspace enforces this, and
-  `just rust-test-dbfree` is the blocking one, locally and in CI. Cargo cannot
-  tell whether the manifests still match these tables, or the tables
-  `modules.md`. That comparison MUST be an independent check in the workspace's
-  `xtask` crate, which reads Cargo's own metadata, these four tables, and the
-  `dependency-graph` fence of `modules.md`, and shares no code with the
+  compilation in every command that builds the workspace. Cargo cannot tell
+  whether the manifests still match these tables, or the tables `modules.md`.
+  That comparison is an independent check in the workspace's `xtask` crate,
+  `just rust-check-topology`, which `just rust-check-static` runs locally and
+  in CI. It reads Cargo's own metadata, these four tables, §8, the
+  `dependency-graph` fence of `modules.md` and the slice's claim in
+  [`slices.md`](../../../core/spec/slices.md), and shares no code with the
   reference harness. A manifest declares crates, so the check compares at that
   grain and counts a child scope as the crate it is nested in: each manifest's
   first-party dependencies fall within the allowed ones of its scope and of
-  that scope's children, and a restricted package is a dependency only of the
-  scopes granted it. Fixture crates under `tests/_support/` belong to no scope
-  and stay outside the first comparison. The check holds them to a rule of
-  their own: a test package depends on the fixture crates of the class its
-  directory names and on no others, as [TESTING.md](../TESTING.md#placement)
-  places both.
+  that scope's children, each artifact's non-development first-party
+  dependencies are exactly its §8 row, and a restricted package is a
+  dependency only of the scopes granted it. Fixture crates under
+  `tests/_support/` belong to no scope and stay outside the first comparison.
+  The check holds them to a rule of their own: a test package depends on the
+  fixture crates of the class its directory names and on no others, as
+  [TESTING.md](../TESTING.md#placement) places both.
 - **Scopes sharing one artifact.** None do: each scope is one crate, or one
   surface's test packages, and Cargo's graph separates them. What a crate can
-  blur is two modules inside it, and two rules over the declared scopes keep
-  them apart. A scope owns at most one claimed module. In a crate with a child
-  scope, every claimed module is owned by a child scope. No two claimed modules
-  then share a boundary, and none stays in the crate-wide scope, whose files
-  `ordinary` does not grade.
+  blur is two modules inside it, and two rules over the declared scopes, which
+  the topology check holds, keep them apart. A scope owns at most one claimed
+  module. In a crate with a child scope, every claimed module is owned by a
+  child scope. No two claimed modules then share a boundary, and none stays in
+  the crate-wide scope, whose files `ordinary` does not grade.
 - **Database seam scopes.** The pure dialect strategy, the abstract
   `m-db-port`, and error classification belong to `parallax_core`, which is
   granted no driver. `parallax_postgres` is the concrete adapter. The
@@ -185,7 +187,7 @@ Test packages under the test root are workspace members and no artifact.
 | `parallax-descriptor` (descriptor interchange) | production, optional | `parallax_descriptor` | (none) | `parallax-core` | `parallax_descriptor`: descriptor ingestion and export |
 | `parallax-postgres` (Postgres database adapter) | production | `parallax_postgres` | (none) | `parallax-core` | `parallax_postgres`: the adapter an application constructs |
 | `parallax-conformance` | development-only | `parallax_conformance` | (none) | `parallax`, `parallax-descriptor`, `parallax-postgres` | the compatibility corpus adapter |
-| `xtask` | development-only | `xtask` | `serde`, `serde_json` | (none) | `cargo xtask`, the workspace's own automation |
+| `xtask` | development-only | `xtask` | `serde`, `serde_json`, `toml` | (none) | `cargo xtask`, the workspace's own automation |
 
 - **Common runtime manifest proof.** `parallax-core`'s manifest declares no
   first-party crate and no driver, which is all §7 allows it: its row is
@@ -216,5 +218,6 @@ Test packages under the test root are workspace members and no artifact.
 ## Development configuration
 
 [TESTING.md](../TESTING.md) routes verification. The workspace and crate
-manifests, [`rust-toolchain.toml`](../rust-toolchain.toml), and the root
+manifests, [`rust-toolchain.toml`](../rust-toolchain.toml),
+[`clippy.toml`](../clippy.toml), [`deny.toml`](../deny.toml), and the root
 justfile own tool versions, dependencies, settings, and commands.

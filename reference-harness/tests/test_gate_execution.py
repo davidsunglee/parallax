@@ -52,6 +52,9 @@ check-db:
 python-check-coverage:
     @{command} coverage
 
+rust-check-coverage:
+    @{command} coverage
+
 report-check-summary:
     @{command} summary
 """
