@@ -36,11 +36,19 @@ public items.
 - `just rust-test-<surface>` runs one surface; the provider surface is
   `just rust-test-provider-contract`. A selector with no package to run yet
   says so and passes; `just rust-test-unit` always has the in-crate tests.
-- `just rust-test-dbfree` runs every test that reaches no database.
+- `just rust-test-dbfree` runs every test that reaches no database and leaves
+  an lcov report named for the tree it measured.
+- `just rust-check-coverage` grades changed lines from that report, so run it
+  after `just rust-test-dbfree` on the same tree, with every new source staged:
+  diff-cover takes its line inventory from git.
+- `just rust-format` applies rustfmt. `just rust-check-static` grades format,
+  lint, topology, toolchain, documentation and dependencies.
 - `just rust-check` is the merge gate for a change confined to
   `languages/rust/`.
 
 ## Toolchain
 
 `rustup toolchain install`, run inside `languages/rust/`, installs the pinned
-toolchain. The test commands also need `cargo-nextest` on the host.
+toolchain. The gates also need `cargo-nextest`, `cargo-llvm-cov` and
+`cargo-deny` on the host; Homebrew has a formula of each name, and the CI
+workflow pins the versions CI's verdict rests on.

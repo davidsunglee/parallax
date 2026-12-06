@@ -9,3 +9,6 @@ publish.workspace = true
 parallax.workspace = true
 parallax-descriptor.workspace = true
 parallax-postgres.workspace = true
+
+[lints]
+workspace = true

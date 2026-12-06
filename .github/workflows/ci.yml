@@ -132,8 +132,7 @@ jobs:
       - name: just lint-markdown
         run: just lint-markdown
 
-  # Duplicated-code scans over the harness and the Python implementation, each
-  # against its own threshold.
+  # Duplicated-code scans, one per codebase, each against its own threshold.
   lint-duplication:
     if: github.event_name == 'push' || github.event_name == 'pull_request'
     runs-on: ubuntu-latest
@@ -578,9 +577,10 @@ jobs:
       - name: just python-test-psycopg-c
         run: just python-test-psycopg-c
 
-  # Every Rust test that reaches no database, on the toolchain
-  # languages/rust/rust-toolchain.toml pins. No Docker required.
-  rust-test-dbfree:
+  # Rust static validation runs beside the tests, on the toolchain
+  # languages/rust/rust-toolchain.toml pins. Every Rust job keys its Cargo cache
+  # to the lockfile and that pin.
+  rust-check-static:
     if: github.event_name == 'push' || github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     steps:
@@ -591,9 +591,91 @@ jobs:
         run: rustup toolchain install
       - uses: taiki-e/install-action@v2
         with:
-          tool: cargo-nextest@0.9.152
+          tool: cargo-deny@0.22.3
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            languages/rust/target
+          key: rust-check-static-${{ runner.os }}-${{ hashFiles('languages/rust/Cargo.lock', 'languages/rust/rust-toolchain.toml') }}
+      - name: just rust-check-static
+        run: just rust-check-static
+
+  # Every Rust test that reaches no database, instrumented once. Its lcov report
+  # is named for the tree it measured, so rust-check-coverage can grade only this
+  # tree. No Docker required.
+  rust-test-dbfree:
+    if: github.event_name == 'push' || github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # The tree rust-check-coverage grades.
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: extractions/setup-just@v4
+      - name: Install the pinned Rust toolchain
+        working-directory: languages/rust
+        run: rustup toolchain install
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest@0.9.152,cargo-llvm-cov@0.9.3
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            languages/rust/target
+          key: rust-test-dbfree-${{ runner.os }}-${{ hashFiles('languages/rust/Cargo.lock', 'languages/rust/rust-toolchain.toml') }}
       - name: just rust-test-dbfree
         run: just rust-test-dbfree
+      - name: Retain coverage data
+        uses: actions/upload-artifact@v7
+        with:
+          name: rust-coverage-dbfree-${{ github.run_attempt }}
+          path: languages/rust/reports/coverage/dbfree/
+          if-no-files-found: error
+          retention-days: 7
+
+  # The changed-line gate over what rust-test-dbfree measured, on the same tree.
+  # The artifact lands in a directory of its own, the layout the class leaves
+  # locally; a report for another tree, or none, fails the gate.
+  rust-check-coverage:
+    if: github.event_name == 'push' || github.event_name == 'pull_request'
+    needs: rust-test-dbfree
+    runs-on: ubuntu-latest
+    env:
+      UV_FROZEN: "1"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          # rust-coverage-diff compares changed lines against origin/main.
+          fetch-depth: 0
+      - uses: extractions/setup-just@v4
+      - name: Install the pinned Rust toolchain
+        working-directory: languages/rust
+        run: rustup toolchain install
+      - uses: astral-sh/setup-uv@v7
+        with:
+          python-version: "3.15.2"
+      - name: Sync harness deps
+        working-directory: reference-harness
+        run: uv sync --frozen
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            languages/rust/target
+          key: rust-check-coverage-${{ runner.os }}-${{ hashFiles('languages/rust/Cargo.lock', 'languages/rust/rust-toolchain.toml') }}
+      - name: Fetch coverage data
+        uses: actions/download-artifact@v8
+        with:
+          pattern: rust-coverage-*
+          path: languages/rust/reports/coverage
+      - name: just rust-check-coverage
+        run: just rust-check-coverage
 
   # Whether this change could affect the cloud class, and so whether the cloud
   # path runs: the pathspec list below is where relevance is decided. Scheduled

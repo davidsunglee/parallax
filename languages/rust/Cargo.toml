@@ -15,6 +15,26 @@ parallax-macros = { path = "crates/parallax-macros" }
 parallax-postgres = { path = "crates/parallax-postgres" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+toml = "1.2"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+# clippy.toml holds the thresholds and admits the denied macros in test code. A
+# justified exception is declaration-local:
+# `#[expect(clippy::<lint>, reason = "...")]`.
+[workspace.lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+todo = "deny"
+dbg_macro = "deny"
+cognitive_complexity = "deny"
+excessive_nesting = "deny"
+
+[workspace.lints.cargo]
+unused_dependencies = "deny"
 
 [workspace.metadata.parallax]
 test-root = "tests"

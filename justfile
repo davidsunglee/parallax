@@ -64,13 +64,17 @@ python := "languages/python"
 python_coverage := "reports/coverage"
 
 # What a class names its coverage data: the tree under test, commit and uncommitted
-# edits alike, read before the tests start. `python-coverage-diff` reads only the
-# data bearing the name of the tree it grades, so what another tree left is never
+# edits alike, read before the tests start. Each scope's changed-line gate reads only
+# the data bearing the name of the tree it grades, so what another tree left is never
 # evidence.
-python_tree_id := "{ git rev-parse 'HEAD^{tree}'; git diff HEAD; } | git hash-object --stdin"
+tree_id := "{ git rev-parse 'HEAD^{tree}'; git diff HEAD; } | git hash-object --stdin"
 
 # Path to the Rust implementation module.
 rust := "languages/rust"
+
+# Where the Rust test class leaves its lcov report, relative to that module, in a
+# directory of its own as the Python classes do.
+rust_coverage := "reports/coverage"
 
 # The environment every infrastructure command runs in: no AWS credential, profile,
 # or role can reach it, and the instance metadata service is never asked, so no
@@ -101,9 +105,9 @@ default:
 # its line at all, which the contract permits of a non-blocking command and which
 # says nothing about any gate above it.
 #
-# `python-check-coverage` reads what both lanes measured, so it follows them.
+# Each scope's coverage command reads what its lanes measured, so it follows them.
 [doc("Merge gate: every blocking check a merge waits on.")]
-check: check-gates check-lanes python-check-coverage report-check-summary
+check: check-gates check-lanes python-check-coverage rust-check-coverage report-check-summary
 
 [private]
 [parallel]
@@ -127,7 +131,7 @@ check-cost: python-check-cost
 check-cloud: python-check-cloud
 
 [doc("Duplicated-code scans, one per codebase, each against its own threshold.")]
-lint-duplication: harness-lint-duplication infra-lint-duplication python-lint-duplication
+lint-duplication: harness-lint-duplication infra-lint-duplication python-lint-duplication rust-lint-duplication
 
 [metadata("runtime:fast")]
 [doc("This file matches the grammar, roles, and composition core/spec/language-testing.md fixes.")]
@@ -449,7 +453,7 @@ python-check-coverage: python-check-imports python-coverage-diff
 [metadata("runtime:slow", "scheduling:dbfree")]
 [doc("Every Python test whose fixture closure reaches no database, plus branch coverage.")]
 python-test-dbfree:
-    cd {{python}} && rm -rf {{python_coverage}}/dbfree && COVERAGE_FILE={{python_coverage}}/dbfree/$({{python_tree_id}}) uv run pytest -m dbfree -n auto --cov --cov-branch --cov-report=term-missing --cov-fail-under=95
+    cd {{python}} && rm -rf {{python_coverage}}/dbfree && COVERAGE_FILE={{python_coverage}}/dbfree/$({{tree_id}}) uv run pytest -m dbfree -n auto --cov --cov-branch --cov-report=term-missing --cov-fail-under=95
 
 # A fixed worker count rather than one per core: each worker provisions a
 # Postgres container of its own, so what bounds the count is containers a host
@@ -462,7 +466,7 @@ python-test-dbfree:
 [metadata("runtime:slow", "scheduling:db")]
 [doc("Every Python test whose fixture closure reaches a database (Testcontainers; Docker), plus branch coverage.")]
 python-test-db shard="1/1":
-    cd {{python}} && rm -rf {{python_coverage}}/db && COVERAGE_FILE={{python_coverage}}/db/$({{python_tree_id}}) PYTEST_ADDOPTS="--cov --cov-branch --cov-report= ${PYTEST_ADDOPTS:-}" uv run pytest -m db -n 4 --dist loadgroup --db-shard {{shard}}
+    cd {{python}} && rm -rf {{python_coverage}}/db && COVERAGE_FILE={{python_coverage}}/db/$({{tree_id}}) PYTEST_ADDOPTS="--cov --cov-branch --cov-report= ${PYTEST_ADDOPTS:-}" uv run pytest -m db -n 4 --dist loadgroup --db-shard {{shard}}
 
 # No coverage here. Every reading is taken in a child interpreter the parent does
 # not trace, so what this selects contributes nothing to a coverage report; the
@@ -593,7 +597,7 @@ python-report-cost:
 [metadata("runtime:fast")]
 [doc("Every changed product line is covered by a database-free or database test.")]
 python-coverage-diff: python-check-untracked-sources python-check-native-sources
-    cd {{python}} && uv run coverage combine --keep --data-file={{python_coverage}}/merged {{python_coverage}}/*/$({{python_tree_id}})
+    cd {{python}} && uv run coverage combine --keep --data-file={{python_coverage}}/merged {{python_coverage}}/*/$({{tree_id}})
     cd {{python}} && uv run coverage xml --data-file={{python_coverage}}/merged -o coverage.xml
     cd {{python}} && uv run diff-cover coverage.xml --compare-branch origin/main --fail-under 100 --config-file pyproject.toml
 
@@ -721,18 +725,26 @@ python-format:
 # ===========================================================================
 
 [doc("Merge gate over the Rust implementation: every check a change confined to it can fail.")]
-rust-check: rust-check-dbfree rust-check-shared
+rust-check: rust-check-dbfree rust-check-coverage rust-check-shared
 
 [doc("Checks outside Rust's class aggregates that a change confined to it can fail.")]
-rust-check-shared: check-gates lint-markdown core-check-language-spec core-check-contract-tools harness-test-dbfree
+rust-check-shared: check-gates lint-markdown core-check-language-spec core-check-contract-tools rust-lint-duplication harness-test-dbfree
 
 [doc("Every Rust check that needs no live database.")]
-rust-check-dbfree: rust-test-dbfree
+rust-check-dbfree: rust-check-static rust-test-dbfree
 
+[doc("Independent Rust source, dependency, and documentation validation.")]
+rust-check-static: rust-format-check rust-lint rust-check-topology rust-check-toolchain rust-check-rustdoc rust-check-lock rust-audit
+
+[doc("Changed-line coverage and the source inventory it relies on.")]
+rust-check-coverage: rust-coverage-diff
+
+# cargo-llvm-cov leaves the test root out of its report by default; the report
+# also leaves out the development-only crates, as Python's leaves out its tools.
 [metadata("runtime:medium", "scheduling:dbfree")]
-[doc("Every Rust test that reaches no database.")]
+[doc("Every Rust test that reaches no database, measuring the production crates' coverage.")]
 rust-test-dbfree:
-    cd {{rust}} && cargo nextest run --profile dbfree --locked
+    cd {{rust}} && rm -rf {{rust_coverage}}/dbfree && mkdir -p {{rust_coverage}}/dbfree && cargo llvm-cov nextest --profile dbfree --locked --exclude-from-report xtask --exclude-from-report parallax-conformance --lcov --output-path {{rust_coverage}}/dbfree/$({{tree_id}}).lcov
 
 # The six semantic surfaces are focused selectors for iteration, and deliberately
 # no gate's dependencies: each cuts across the scheduling partition, so an
@@ -767,3 +779,64 @@ rust-test-provider-contract:
 [doc("Focused: shipped and installed output.")]
 rust-test-distribution:
     cd {{rust}} && cargo xtask test-surface tests/distribution
+
+# Reads the report the class command left rather than depending on it, as
+# python-coverage-diff does: in CI the class runs as another job, whose report
+# lands in a directory of its own under the same root. Only the report named for
+# this tree counts, so a missing or stale one fails the gate rather than passing
+# it. The untracked-source check is a soundness condition: diff-cover takes its
+# line inventory from git.
+[metadata("runtime:fast")]
+[doc("Every changed production line is covered by a database-free test.")]
+rust-coverage-diff: rust-check-untracked-sources
+    cd {{rust}} && uv run --project ../../{{harness}} diff-cover {{rust_coverage}}/*/$({{tree_id}}).lcov --compare-branch origin/main --fail-under 100
+
+[metadata("runtime:fast")]
+[doc("Rust formatting is deterministic and already applied.")]
+rust-format-check:
+    cd {{rust}} && cargo fmt --all --check
+
+[metadata("runtime:medium")]
+[doc("Clippy over every Rust target, compiler warnings, unused dependencies, and the branch-count and nesting ceilings included.")]
+rust-lint:
+    cd {{rust}} && cargo clippy --workspace --all-targets --locked -- -D warnings
+
+[metadata("runtime:fast")]
+[doc("Duplicated-code scan over the Rust crates and tooling.")]
+rust-lint-duplication:
+    pnpm exec jscpd --config {{rust}}/.jscpd.json
+
+[metadata("runtime:fast")]
+[doc("The crates, their manifests and the test packages agree with spec/rust.md §7 and §8 and core's module graph.")]
+rust-check-topology:
+    cd {{rust}} && cargo xtask check-topology
+
+[metadata("runtime:fast")]
+[doc("The pinned toolchain is the lowest supported compiler the workspace declares.")]
+rust-check-toolchain:
+    cd {{rust}} && cargo xtask check-toolchain
+
+[metadata("runtime:fast")]
+[doc("No Rust source or manifest exists on disk but outside git.")]
+rust-check-untracked-sources:
+    cd {{rust}} && cargo xtask check-untracked-sources
+
+[metadata("runtime:medium")]
+[doc("The Rust documentation builds with warnings denied.")]
+rust-check-rustdoc:
+    cd {{rust}} && RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked
+
+[metadata("runtime:fast")]
+[doc("The committed Cargo.lock agrees with the manifests.")]
+rust-check-lock:
+    cd {{rust}} && cargo metadata --locked --format-version 1 > /dev/null
+
+[metadata("runtime:fast")]
+[doc("No known advisory, refused licence, banned crate, or unknown source reaches the locked Rust dependencies.")]
+rust-audit:
+    cd {{rust}} && cargo deny --locked check
+
+[metadata("runtime:fast")]
+[doc("Format the Rust workspace in place (rewrites tracked sources).")]
+rust-format:
+    cd {{rust}} && cargo fmt --all

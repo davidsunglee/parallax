@@ -8,3 +8,6 @@ publish.workspace = true
 [dependencies]
 parallax-core.workspace = true
 parallax-macros.workspace = true
+
+[lints]
+workspace = true
