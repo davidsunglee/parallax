@@ -580,16 +580,27 @@ def _check_scope_merge_gate(
 def _check_language_gates_composed_by_repository(
     repository: _Repository, scope: str
 ) -> Iterator[Diagnostic]:
+    """Judged at each edge leaving the repository-wide recipes, so a gate reached
+    through a scoped recipe is found and each composition is reported once."""
+    graph = repository.graph
     gates = {f"{scope}-check", f"{scope}-check-all"}
-    for recipe in repository.graph.recipes:
+    for recipe in graph.recipes:
         if recipe.scope is not None:
             continue
-        for gate in sorted(gates & set(recipe.dependencies)):
-            yield Diagnostic(
-                "language-gate-in-repository-aggregate",
-                f"`{recipe.name}` composes `{gate}`; a repository aggregate reaches a "
-                f"language's classes through its class aggregates, never through its gates",
-            )
+        for dependency in recipe.dependencies:
+            if graph.recipe(dependency).scope is None:
+                continue
+            if dependency in gates:
+                composed, path = [dependency], ""
+            else:
+                reached = {step.name for step in graph.closure(dependency)}
+                composed, path = sorted(gates & reached), f" through `{dependency}`"
+            for gate in composed:
+                yield Diagnostic(
+                    "language-gate-in-repository-aggregate",
+                    f"`{recipe.name}` composes `{gate}`{path}; a repository aggregate reaches "
+                    f"a language's classes through its class aggregates, never through its gates",
+                )
 
 
 def _check_scope_merge_gate_runs(

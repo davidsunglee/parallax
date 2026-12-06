@@ -195,6 +195,13 @@
   code: language-gate-in-repository-aggregate
   message: "`check-all` composes `python-check-all`"
 
+- name: language-merge-gate-behind-a-scoped-aggregate
+  file: justfile
+  old: "harness-check-db: harness-test-db\n"
+  new: "harness-check-db: harness-test-db python-check\n"
+  code: language-gate-in-repository-aggregate
+  message: "`check-db` composes `python-check` through `harness-check-db`"
+
 - name: language-scope-without-a-complete-aggregate
   file: justfile
   old: |-

@@ -1,11 +1,11 @@
 # Each language scope has a merge gate of its own
 
-A language scope's `<scope>-check` is its merge gate, completed by
-`<scope>-check-all` ([language-testing.md](../../core/spec/language-testing.md)
-§7, and *Why this shape* for the reason). Before this decision `python-check`
-composed every Python class, `cost` and `cloud` included, so no command gated
-one language locally: `just check` ran every scope, and `python-check` ran
-classes no local run should. Which merge gate a phase completes against is the
+A language scope's `<scope>-check` is its merge gate
+([language-testing.md](../../core/spec/language-testing.md) §7, and *Why this
+shape* for the reason). Before this decision `python-check` composed every
+Python class, `cost` and `cloud` included, so no command gated one language
+locally: `just check` ran every scope, and `python-check` ran classes no local
+run should. Which merge gate a phase completes against is the
 testing map's rule ([TESTING.md](../../TESTING.md#workflow)).
 
 Reusing the existing `<scope>-check` name for the language's merge gate keeps
