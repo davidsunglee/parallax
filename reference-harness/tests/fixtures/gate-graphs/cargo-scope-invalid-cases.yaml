@@ -137,3 +137,41 @@
   code: incomplete-merge-gate
   message: "`rust-check` does not compose `rust-check-dbfree`"
   problems: 1
+
+- name: cargo-merge-gate-reaching-the-cost-aggregate
+  file: justfile
+  old: "rust-check: rust-check-dbfree rust-check-shared"
+  new: "rust-check: rust-check-dbfree rust-check-shared check-cost"
+  code: excluded-class-in-merge-gate
+  message: "`rust-check` runs python-check-evidence, python-check-instrument-access, python-test-cost, which the `cost` class owns"
+
+- name: cargo-merge-gate-in-a-class-aggregate
+  file: justfile
+  old: "infra-check-dbfree python-check-dbfree rust-check-dbfree\n"
+  new: "infra-check-dbfree python-check-dbfree rust-check\n"
+  code: language-gate-in-repository-aggregate
+  message: "`check-dbfree` composes `rust-check`"
+
+- name: chained-cargo-test-inside-a-lint
+  file: justfile
+  old: "-- -D warnings"
+  new: "-- -D warnings && cargo test --doc"
+  code: inlined-operation
+  message: "`rust-lint` performs `test`"
+  problems: 1
+
+- name: chained-cargo-format-before-a-diff-check
+  file: justfile
+  old: "cargo fmt --all --check"
+  new: "cargo fmt --all && git diff --check"
+  code: inlined-operation
+  message: "`rust-format-check` performs `format`"
+  problems: 1
+
+- name: cargo-class-selected-twice-on-one-line
+  file: justfile
+  old: "--output-path reports/dbfree.lcov"
+  new: "--output-path reports/dbfree.lcov && cargo nextest run --profile dbfree"
+  code: multiple-test-invocations
+  message: "`rust-test-dbfree` owns a scheduling class and makes 2 test-runner invocations"
+  problems: 1

@@ -316,14 +316,14 @@ For each scheduling class `<class>` a scope declares:
 A language scope MUST additionally expose `<scope>-check`, its merge gate: what
 `check` is to the repository, for a change confined to the language's directory.
 It is a dependency-only aggregate over the scope's aggregates for the classes
-`check` composes, the coverage commands reading them, and every repository-wide
-blocking command such a change can fail, which is each one reading the
-language's files. It composes no class `check` excludes. A language scope
-declaring such a class MUST also expose `<scope>-check-all`, its complete
-aggregate: a dependency-only aggregate over `<scope>-check` and those classes'
-aggregates. No repository-wide aggregate composes either: those reach the
-scope's classes through its class aggregates, and own the repository-wide
-commands its merge gate repeats. Any other scope MAY expose `<scope>-check`.
+`check` composes, the coverage commands reading them, and every other blocking
+command such a change can fail, which is each one reading the language's files.
+It composes no class `check` excludes. A language scope declaring such a class
+MUST also expose `<scope>-check-all`, its complete aggregate: a dependency-only
+aggregate over `<scope>-check` and those classes' aggregates. No
+repository-wide aggregate composes either: those reach the scope's classes
+through its class aggregates, and own the other commands its merge gate
+repeats. Any other scope MAY expose `<scope>-check`.
 
 A `coverage` command reading more than one class's test output belongs to no
 class. It composes none of their test commands, and `<scope>-check` and `check`
@@ -365,10 +365,10 @@ verdict that fails rather than passes when its environment is missing.
 
 Excluding a class is therefore a change to this section, never a local decision.
 
-`check` and every `<scope>-check` are consequently NOT complete, and nothing may
-describe them as though they were. The repository testing map explains that
-distinction once. Other documents may link to that map without repeating the
-explanation.
+`check` is consequently NOT complete, nor is the `<scope>-check` of a scope
+declaring an excluded class, and nothing may describe them as though they were.
+The repository testing map explains that distinction once. Other documents may
+link to that map without repeating the explanation.
 
 Every composition rule above quantifies over blocking commands
 ([§2](#2-operation-vocabulary)). A non-blocking command belongs to no gate, and a

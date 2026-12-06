@@ -161,8 +161,39 @@
   old: "python-check-coverage python-check-shared\n"
   new: "python-check-coverage python-check-shared python-check-cost\n"
   code: excluded-class-in-merge-gate
-  message: "`python-check` runs `python-test-cost`, whose class §7 excludes from a merge gate"
+  message: "`python-check` runs python-check-evidence, python-check-instrument-access, python-test-cost, which the `cost` class owns"
   problems: 1
+
+- name: language-merge-gate-running-an-excluded-check
+  file: justfile
+  old: "python-check-coverage python-check-shared\n"
+  new: "python-check-coverage python-check-shared python-check-evidence\n"
+  code: excluded-class-in-merge-gate
+  message: "`python-check` runs python-check-evidence, which the `cost` class owns"
+  problems: 1
+
+- name: language-merge-gate-omitting-coverage
+  file: justfile
+  old: "python-check: python-check-dbfree python-check-db python-check-coverage"
+  new: "python-check: python-check-dbfree python-check-db"
+  code: incomplete-merge-gate
+  message: "`python-check` does not run `python-coverage-diff`"
+  problems: 1
+
+- name: language-merge-gate-in-the-repository-merge-gate
+  file: justfile
+  old: "check: check-gates check-lanes python-check-coverage report-check-summary"
+  new: "check: check-gates check-lanes python-check-coverage python-check report-check-summary"
+  code: language-gate-in-repository-aggregate
+  message: "`check` composes `python-check`"
+  problems: 1
+
+- name: language-complete-aggregate-in-the-repository-complete-aggregate
+  file: justfile
+  old: "check-all: check check-cost check-cloud report-check-all-summary"
+  new: "check-all: check python-check-all report-check-all-summary"
+  code: language-gate-in-repository-aggregate
+  message: "`check-all` composes `python-check-all`"
 
 - name: language-scope-without-a-complete-aggregate
   file: justfile

@@ -20,8 +20,7 @@
 4. After a failure, fix and rerun the focused owner. Repeat the gate only after
    relevant changes.
 
-A language's merge gate runs every check a change confined to its directory can
-fail. A change to anything shared can break another language, which only
+A change to anything shared can break another language, which only
 `just check` shows before CI.
 
 The merge gates omit the `cost` and `cloud` classes. CI owns them and the
@@ -49,10 +48,10 @@ the change is narrower. A focused pass is not a merge-gate result.
 grammar and scheduling rules. `just check-gates` checks the graph, test layout,
 runner configuration, cited command names, and actual CI execution coverage.
 
-A language's merge gate reaches the repository-wide checks that read its files
-through `<language>-check-shared`, such as `just python-check-shared`. Nothing
-derives that list: a new repository-wide check that reads files under
-`languages/` joins every `<language>-check-shared` in the same change.
+Nothing derives the checks a language's merge gate composes through
+`<language>-check-shared`, such as `just python-check-shared`: a new check
+outside a language's scope that reads its files joins that language's
+`<language>-check-shared` in the same change.
 
 ## Quality exceptions
 

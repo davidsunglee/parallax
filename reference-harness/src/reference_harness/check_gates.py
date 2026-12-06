@@ -267,6 +267,19 @@ def _runner_operation(command: str) -> str | None:
     return None
 
 
+_COMMAND_SEPARATOR_RE = re.compile(r"&&|\|\||[;|&]")
+
+
+def _runner_operations(line: str) -> list[str]:
+    """The operation of each recognized command *line* runs: a line chaining
+    commands runs every one of them."""
+    return [
+        operation
+        for command in _COMMAND_SEPARATOR_RE.split(line)
+        if (operation := _runner_operation(command)) is not None
+    ]
+
+
 def _shell_tokens(command: str) -> list[str]:
     """*command* split the way a shell would, so a quoted selection expression
     stays one argument. A command that does not lex falls back to whitespace."""
@@ -429,15 +442,20 @@ def _check_roles(repository: _Repository) -> Iterator[Diagnostic]:
         if recipe.role != "execution":
             continue
         for line in recipe.body:
-            performed = _runner_operation(line)
-            if performed is not None and performed != recipe.operation:
-                yield Diagnostic(
-                    "inlined-operation",
-                    f"`{recipe.name}` performs `{performed}` in `{line.strip()}`, which is an "
-                    f"operation its name does not declare",
-                )
+            for performed in _runner_operations(line):
+                if performed != recipe.operation:
+                    yield Diagnostic(
+                        "inlined-operation",
+                        f"`{recipe.name}` performs `{performed}` in `{line.strip()}`, which is "
+                        f"an operation its name does not declare",
+                    )
         if _is_scheduling_test(recipe):
-            invocations = [line for line in recipe.body if _runner_operation(line) == "test"]
+            invocations = [
+                performed
+                for line in recipe.body
+                for performed in _runner_operations(line)
+                if performed == "test"
+            ]
             if len(invocations) != 1:
                 yield Diagnostic(
                     "multiple-test-invocations",
@@ -526,7 +544,8 @@ def _check_scope_merge_gate(
     repository: _Repository, scope: str, classes: Sequence[str]
 ) -> Iterator[Diagnostic]:
     """§7's top level, one level down: a language scope's `<scope>-check` is its
-    merge gate, composing the classes `check` composes and none it excludes, and
+    merge gate, composing the classes and coverage `check` composes and none of
+    the classes it excludes, composed by no repository-wide aggregate, and
     `<scope>-check-all` completes it where it omits a class the scope declares.
 
     Both are read through the closure, as the top level is: §7 fixes what each
@@ -537,27 +556,70 @@ def _check_scope_merge_gate(
     merge = f"{scope}-check"
     if scope not in repository.language_scopes or not repository.declares(merge):
         return
+    yield from _check_language_gates_composed_by_repository(repository, scope)
     reached = {recipe.name for recipe in repository.graph.closure(merge)}
     known = [cls for cls in classes if cls in _SCHEDULING_CLASSES]
     for scheduling_class in known:
         aggregate = f"{scope}-check-{scheduling_class}"
-        owner = f"{scope}-test-{scheduling_class}"
-        if not _SCHEDULING_CLASSES[scheduling_class].merge_gate:
-            if owner in reached:
-                yield Diagnostic(
-                    "excluded-class-in-merge-gate",
-                    f"`{merge}` runs `{owner}`, whose class §7 excludes from a merge gate; "
-                    f"`{scope}-check-all` is where the scope composes it",
-                )
-        elif repository.declares(aggregate) and aggregate not in reached:
+        if (
+            _SCHEDULING_CLASSES[scheduling_class].merge_gate
+            and repository.declares(aggregate)
+            and aggregate not in reached
+        ):
             yield Diagnostic(
                 "incomplete-merge-gate",
                 f"`{merge}` does not compose `{aggregate}`; §7 excludes only the classes "
                 f"it names, and `{scheduling_class}` is not one of them",
             )
+    yield from _check_scope_merge_gate_runs(repository, scope, reached)
     omitted = [cls for cls in known if not _SCHEDULING_CLASSES[cls].merge_gate]
     if omitted:
         yield from _check_scope_complete_aggregate(repository, scope, omitted)
+
+
+def _check_language_gates_composed_by_repository(
+    repository: _Repository, scope: str
+) -> Iterator[Diagnostic]:
+    gates = {f"{scope}-check", f"{scope}-check-all"}
+    for recipe in repository.graph.recipes:
+        if recipe.scope is not None:
+            continue
+        for gate in sorted(gates & set(recipe.dependencies)):
+            yield Diagnostic(
+                "language-gate-in-repository-aggregate",
+                f"`{recipe.name}` composes `{gate}`; a repository aggregate reaches a "
+                f"language's classes through its class aggregates, never through its gates",
+            )
+
+
+def _check_scope_merge_gate_runs(
+    repository: _Repository, scope: str, reached: set[str]
+) -> Iterator[Diagnostic]:
+    """What `<scope>-check` runs against `check`: the scope's coverage commands
+    `check` runs, and no command an excluded class's aggregate owns."""
+    merge = f"{scope}-check"
+    if repository.declares(MERGE_AGGREGATE):
+        for owner in repository.execution_owners(MERGE_AGGREGATE):
+            recipe = repository.graph.recipe(owner)
+            if recipe.scope == scope and recipe.operation == "coverage" and owner not in reached:
+                yield Diagnostic(
+                    "incomplete-merge-gate",
+                    f"`{merge}` does not run `{owner}`; a merge gate composes the coverage "
+                    f"commands reading its classes, as `{MERGE_AGGREGATE}` does",
+                )
+    runs = set(repository.execution_owners(merge))
+    for scheduling_class in repository.scheduling_classes:
+        aggregate = f"check-{scheduling_class}"
+        known = _SCHEDULING_CLASSES.get(scheduling_class)
+        if known is None or known.merge_gate or not repository.declares(aggregate):
+            continue
+        excluded = runs & set(repository.execution_owners(aggregate))
+        if excluded:
+            yield Diagnostic(
+                "excluded-class-in-merge-gate",
+                f"`{merge}` runs {', '.join(sorted(excluded))}, which the `{scheduling_class}` "
+                f"class owns; §7 excludes that class from a merge gate",
+            )
 
 
 def _check_scope_complete_aggregate(
@@ -596,7 +658,7 @@ def _selected_scheduling_classes(repository: _Repository, recipe: Recipe) -> fro
     known = set(repository.scheduling_classes)
     selected: set[str] = set()
     for line in recipe.body:
-        if _runner_operation(line) != "test":
+        if "test" not in _runner_operations(line):
             continue
         tokens = _shell_tokens(repository.graph.expand(line))
         for flag, argument in zip(tokens, tokens[1:], strict=False):
@@ -1011,8 +1073,7 @@ def _check_ci_job(
     and embeds no gate of its own; ``resolved`` is what it invokes that the graph
     declares."""
     for command in job.commands:
-        performed = _runner_operation(command)
-        if performed is not None:
+        for performed in _runner_operations(command):
             yield Diagnostic(
                 "ci-embedded-gate",
                 f"job `{job.identifier}` runs `{command.strip()}`, embedding a "
