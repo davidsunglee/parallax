@@ -421,8 +421,8 @@ python-check: python-check-dbfree python-check-db python-check-coverage python-c
 [doc("Complete gate over the Python implementation: its merge gate plus the cost and cloud classes CI also runs.")]
 python-check-all: python-check python-check-cost python-check-cloud
 
-[doc("Repository checks that a change confined to the Python implementation can fail.")]
-python-check-shared: check-gates lint-markdown core-check-language-spec core-check-contract-tools python-lint-duplication
+[doc("Checks outside Python's class aggregates that a change confined to it can fail.")]
+python-check-shared: check-gates lint-markdown core-check-language-spec core-check-contract-tools python-lint-duplication harness-test-dbfree
 
 [doc("Every Python check that needs no live database.")]
 python-check-dbfree: python-check-static python-check-imports python-test-dbfree
