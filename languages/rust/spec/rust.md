@@ -93,7 +93,7 @@ which are not restated. A scope's allowed direct first-party dependencies are
 the scopes its row names and the scopes that own the targets of its modules'
 edges. The allowance is direct only: reaching a crate through another permits
 nothing, since Rust source can name only the crates its own manifest declares.
-A manifest may declare fewer than its scope is allowed, and
+A manifest may declare fewer than it is allowed, and
 [§8](#8-deployable-artifact-topology) lists what each artifact's manifest
 declares.
 
@@ -143,8 +143,10 @@ its own.
   `modules.md`. That comparison MUST be an independent check in the workspace's
   `xtask` crate, which reads Cargo's own metadata, these four tables, and the
   `dependency-graph` fence of `modules.md`, and shares no code with the
-  reference harness: each manifest's first-party dependencies fall within its
-  scope's allowed ones, and a restricted package is a dependency only of the
+  reference harness. A manifest declares crates, so the check compares at that
+  grain and counts a child scope as the crate it is nested in: each manifest's
+  first-party dependencies fall within the allowed ones of its scope and of
+  that scope's children, and a restricted package is a dependency only of the
   scopes granted it. Fixture crates under `tests/_support/` belong to no scope
   and stay outside the first comparison. The check holds them to a rule of
   their own: a test package depends on the fixture crates of the class its
@@ -152,10 +154,9 @@ its own.
   places both.
 - **Scopes sharing one artifact.** None do: each scope is one crate, or one
   surface's test packages, and Cargo's graph separates them. What a crate can
-  blur is two modules inside it. A scope may own several modules only while at
-  most one of them is claimed. The change that claims a second moves both
-  claimed modules to child scopes of their own, and from then on every module
-  claimed in that crate has a child scope of its own. No two claimed modules
+  blur is two modules inside it, and two rules over the declared scopes keep
+  them apart. A scope owns at most one claimed module. In a crate with a child
+  scope, every claimed module is owned by a child scope. No two claimed modules
   then share a boundary, and none stays in the crate-wide scope, whose files
   `ordinary` does not grade.
 - **Database seam scopes.** The pure dialect strategy, the abstract
@@ -189,8 +190,8 @@ Test packages under the test root are workspace members and no artifact.
 - **Common runtime manifest proof.** `parallax-core`'s manifest declares no
   first-party crate and no driver, which is all §7 allows it: its row is
   empty, no edge of its modules leaves the scope, and the restricted table
-  does not name it. A crate links only what its manifest declares, so the
-  manifest is the proof.
+  does not name it. Cargo builds a crate against only the packages its
+  manifest declares, so the manifest is the proof.
 - **Lifecycle extension manifest proof.** `parallax` declares `parallax-core`
   and `parallax-macros` and nothing else first-party. No sibling lifecycle
   crate exists, and §7 grants it neither an adapter nor the driver.
@@ -200,14 +201,15 @@ Test packages under the test root are workspace members and no artifact.
 - **Composition root.** An application's own manifest names `parallax` and
   `parallax-postgres` side by side. No umbrella crate depends on both, and
   neither depends on the other.
-- **Clean-install and runtime-load checks.** A Rust program is built from, and
-  links nothing outside, the dependency closure Cargo resolves from manifests,
-  so each required topology is a property of one closure: `parallax-core`
-  alone; with `parallax`; and with `parallax` and `parallax-postgres`. A
-  proc-macro crate in a closure, as `parallax-macros` is in the second and
-  third, runs in the compiler and is linked into no program. The checks that
-  resolve each closure from the packaged crates and prove absent from it
-  everything the
+- **Clean-install and runtime-load checks.** The only packages Cargo builds
+  into a program are those in the dependency closure it resolves from
+  manifests, so a package absent from a closure is absent from what that
+  installation fetches and from the program it builds. Each required topology
+  is therefore a property of one closure: `parallax-core` alone; with
+  `parallax`; and with `parallax` and `parallax-postgres`. A proc-macro crate
+  in a closure, as `parallax-macros` is in the second and third, runs in the
+  compiler and is linked into no program. The checks that resolve each closure
+  from the packaged crates and prove absent from it everything the
   [required artifact topology](../../../core/spec/modules.md#required-production-artifact-topology)
   keeps out of that installation belong to the `distribution` test surface.
 
