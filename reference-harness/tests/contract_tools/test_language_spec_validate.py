@@ -17,6 +17,33 @@ _TESTS_ROOT = Path(__file__).resolve().parents[1]
 _REPO_ROOT = _TESTS_ROOT.parents[1]
 _SPEC_DIR = _REPO_ROOT / "core" / "spec"
 _FIXTURES = _TESTS_ROOT / "fixtures" / "language-specs"
+_VALID_MANIFEST = '{"slice":"slice-snapshot-1"}'
+
+
+def _spec_with_manifest(tmp_path: Path, manifest: str, *, old: str = "", new: str = "") -> Path:
+    spec = (_FIXTURES / "valid-snapshot.md").read_text(encoding="utf-8")
+    assert spec.count(_VALID_MANIFEST) == 1
+    spec = spec.replace(_VALID_MANIFEST, manifest)
+    if old:
+        assert spec.count(old) == 1
+        spec = spec.replace(old, new)
+    path = tmp_path / "binding.md"
+    path.write_text(spec, encoding="utf-8")
+    return path
+
+
+def _contracts_with_focused_corpus(tmp_path: Path) -> Path:
+    contracts = tmp_path / "contracts"
+    contracts.mkdir()
+    (contracts / "spec").symlink_to(_SPEC_DIR)
+    (contracts / "schemas").symlink_to(_SPEC_DIR.parent / "schemas")
+    (contracts / "compatibility").symlink_to(_FIXTURES / "corpus")
+    return contracts / "spec"
+
+
+def _canonical_modules() -> list[str]:
+    envelope = parse_profile_envelopes((_SPEC_DIR / "slices.md").read_text())["slice-snapshot-1"]
+    return envelope["capabilities"]["modules"]
 
 
 @pytest.mark.parametrize(
@@ -39,6 +66,116 @@ def test_valid_completed_specs_pass(
     assert capsys.readouterr().out == (
         f"language spec OK: {spec_path} ({slice_tag}, {lifecycle} lifecycle)\n"
     )
+
+
+@pytest.mark.parametrize(
+    "manifest",
+    [
+        '{"slice":"slice-snapshot-1","unclaimed":[]}',
+        '{"slice":"slice-snapshot-1","unclaimed":["m-pk-gen","m-schema-delta"]}',
+        # Claimed modules depend on m-core; the list follows cases, not the graph.
+        '{"slice":"slice-snapshot-1","unclaimed":["m-core"]}',
+        json.dumps({"slice": "slice-snapshot-1", "unclaimed": _canonical_modules()}),
+    ],
+)
+def test_unclaimed_modules_of_the_canonical_claim_are_accepted(
+    manifest: str, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    spec_path = _spec_with_manifest(tmp_path, manifest)
+
+    rc = main([str(spec_path), str(_SPEC_DIR)])
+
+    assert rc == 0, capsys.readouterr().err
+    assert "(slice-snapshot-1, snapshot lifecycle)" in capsys.readouterr().out
+
+
+def test_an_unclaimed_module_still_owes_its_topology_row(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    spec_path = _spec_with_manifest(
+        tmp_path,
+        '{"slice":"slice-snapshot-1","unclaimed":["m-pk-gen"]}',
+        old="| `m-pk-gen` | `pk-gen` |\n",
+    )
+
+    rc = main([str(spec_path), str(_SPEC_DIR)])
+
+    assert rc == 1
+    assert (
+        "[missing-source-module] source-enforcement topology has no row for m-pk-gen"
+        in capsys.readouterr().err
+    )
+
+
+@pytest.mark.parametrize(
+    ("entry", "message"),
+    [
+        ("m-perf-bench", "unclaimed module 'm-perf-bench' is not in the canonical claim"),
+        ("m-db-port", "unclaimed module 'm-db-port' is not in the canonical claim"),
+        ("slice-snapshot-1", "unclaimed entry 'slice-snapshot-1' names a slice"),
+        ("no-such-tag", "unclaimed feature tag 'no-such-tag' is carried by no member case"),
+    ],
+)
+def test_an_unclaimed_entry_outside_the_canonical_claim_is_refused(
+    entry: str, message: str, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    manifest = json.dumps({"slice": "slice-snapshot-1", "unclaimed": [entry]})
+    spec_path = _spec_with_manifest(tmp_path, manifest)
+
+    rc = main([str(spec_path), str(_SPEC_DIR)])
+
+    assert rc == 1
+    error = capsys.readouterr().err
+    assert "[unknown-unclaimed-entry]" in error
+    assert message in error
+
+
+@pytest.mark.parametrize(
+    ("entry", "accepted"),
+    [
+        ("fixture-member-feature", True),
+        ("fixture-unsliced-feature", False),
+        ("fixture-shape-filtered-feature", False),
+        ("fixture-module-filtered-feature", False),
+    ],
+)
+def test_an_unclaimed_feature_tag_must_be_carried_by_a_member_case(
+    entry: str, accepted: bool, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    spec_dir = _contracts_with_focused_corpus(tmp_path)
+    manifest = json.dumps({"slice": "slice-snapshot-1", "unclaimed": ["m-pk-gen", entry]})
+    spec_path = _spec_with_manifest(tmp_path, manifest)
+
+    rc = main([str(spec_path), str(spec_dir)])
+
+    error = capsys.readouterr().err
+    if accepted:
+        assert rc == 0, error
+    else:
+        assert rc == 1
+        assert (
+            f"[unknown-unclaimed-entry] unclaimed feature tag {entry!r} is carried by no "
+            "member case of 'slice-snapshot-1'"
+        ) in error
+
+
+def test_a_feature_tag_the_canonical_claim_excludes_cannot_be_unclaimed() -> None:
+    envelope = parse_profile_envelopes((_SPEC_DIR / "slices.md").read_text())["slice-snapshot-1"]
+    envelope["capabilities"]["caseTags"]["exclude"] = ["fixture-member-feature"]
+    schemas, registry = registry_for(_SPEC_DIR)
+    manifest = '{"slice":"slice-snapshot-1","unclaimed":["fixture-member-feature"]}'
+
+    issues, _, _ = validate_language_spec(
+        (_FIXTURES / "valid-snapshot.md").read_text().replace(_VALID_MANIFEST, manifest),
+        "```json\n" + json.dumps(envelope) + "\n```\n",
+        (_SPEC_DIR / "modules.md").read_text(),
+        (_SPEC_DIR / "language-spec-template.md").read_text(),
+        schemas["conformance-adapter.schema.json"],
+        registry,
+        _FIXTURES / "corpus",
+    )
+
+    assert [issue.code for issue in issues] == ["unknown-unclaimed-entry"]
 
 
 def test_focused_invalid_specs_report_the_precise_decision(
@@ -92,7 +229,7 @@ def test_missing_input_is_a_usage_error(capsys: pytest.CaptureFixture[str]) -> N
     assert f"not a file: {missing}" in capsys.readouterr().err
 
 
-def test_a_focused_spec_validates_against_the_schemas_beside_its_core_spec_dir(
+def test_a_focused_spec_validates_against_the_contracts_beside_its_core_spec_dir(
     tmp_path: Path,
 ) -> None:
     contracts = tmp_path / "contracts"
@@ -101,8 +238,23 @@ def test_a_focused_spec_validates_against_the_schemas_beside_its_core_spec_dir(
     shutil.copy(
         _SPEC_DIR.parent / "schemas" / "conformance-adapter.schema.json", contracts / "schemas"
     )
+    (contracts / "compatibility").symlink_to(_FIXTURES / "corpus")
+    manifest = '{"slice":"slice-snapshot-1","unclaimed":["fixture-member-feature"]}'
+    spec_path = _spec_with_manifest(tmp_path, manifest)
 
-    assert main([str(_FIXTURES / "valid-snapshot.md"), str(contracts / "spec")]) == 0
+    assert main([str(spec_path), str(contracts / "spec")]) == 0
+
+
+def test_a_focused_spec_without_a_corpus_beside_its_core_spec_dir_is_a_usage_error(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    contracts = tmp_path / "contracts"
+    (contracts / "spec").mkdir(parents=True)
+
+    rc = main([str(_FIXTURES / "valid-snapshot.md"), str(contracts / "spec")])
+
+    assert rc == 2
+    assert f"not a directory: {contracts / 'compatibility'}" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize(
@@ -116,6 +268,11 @@ def test_a_focused_spec_validates_against_the_schemas_beside_its_core_spec_dir(
         ("{}", "binding-manifest"),
         ('{"slice":null}', "slice-selection"),
         ('{"slice":42}', "slice-selection"),
+        ('{"unclaimed":[]}', "binding-manifest"),
+        ('{"slice":"slice-snapshot-1","unclaimed":"m-core"}', "unclaimed-selection"),
+        ('{"slice":"slice-snapshot-1","unclaimed":null}', "unclaimed-selection"),
+        ('{"slice":"slice-snapshot-1","unclaimed":["m-core",42]}', "unclaimed-selection"),
+        ('{"slice":"slice-snapshot-1","unclaimed":["m-core","m-core"]}', "unclaimed-selection"),
     ],
 )
 def test_invalid_binding_manifest(
@@ -161,6 +318,7 @@ def test_canonical_claim_schema_and_lifecycle_are_still_enforced(mutation: str, 
         (_SPEC_DIR / "language-spec-template.md").read_text(),
         schemas["conformance-adapter.schema.json"],
         registry,
+        _SPEC_DIR.parent / "compatibility",
     )
     assert code in {issue.code for issue in issues}
 
@@ -181,6 +339,7 @@ def test_discovery_ignores_supporting_pages(
         destination = tmp_path / "core" / relative
         destination.parent.mkdir(parents=True, exist_ok=True)
         destination.write_text((_SPEC_DIR.parent / relative).read_text())
+    (tmp_path / "core" / "compatibility").symlink_to(_FIXTURES / "corpus")
     assert main([str(tmp_path)]) == 0
     output = capsys.readouterr().out
     assert "1 completed spec(s)" in output

@@ -37,7 +37,8 @@ ruling that chose differently would be a localized flip rather than a redesign.
 
 The normative rule and its witnesses (`m-unit-work-008`, `m-audit-write-008`,
 `m-bitemp-write-014`, `m-unit-work-010`) are recorded in
-[`core/spec/m-unit-work.md`](../../core/spec/m-unit-work.md); the milestone modules
-[`core/spec/m-audit-write.md`](../../core/spec/m-audit-write.md) and
-[`core/spec/m-bitemp-write.md`](../../core/spec/m-bitemp-write.md) continue to own the
-durable cross-transaction shapes and defer the same-transaction combination to it.
+[`core/spec/m-unit-work.md`](../../core/spec/m-unit-work.md) *Same-transaction write
+coalescing*; the milestone modules `m-audit-write` and `m-bitemp-write`, since
+replaced by [`core/spec/m-temporal-write.md`](../../core/spec/m-temporal-write.md),
+continue to own the durable cross-transaction shapes and defer the same-transaction
+combination to it.

@@ -13,7 +13,9 @@ from referencing import Registry
 
 from reference_harness.dep_graph_check import (
     MODULE_SLUG,
+    SLICE_SLUG,
     DepGraphFailure,
+    load_cases,
     parse_edges,
     parse_profile_envelopes,
     transitive_prerequisites,
@@ -27,6 +29,9 @@ _HEADING_RE = re.compile(r"^(#{1,6})\s+(.+?)\s*$", re.MULTILINE)
 # A §7 table cell declares only what it spells in backticks, so a bare module
 # token in a cell is prose and counts for no row.
 _BACKTICKED_MODULE_RE = re.compile(rf"`({MODULE_SLUG})`")
+_MODULE_TAG_RE = re.compile(rf"^{MODULE_SLUG}$")
+_SLICE_TAG_RE = re.compile(rf"^{SLICE_SLUG}$")
+_MANIFEST_KEYS = frozenset({"slice", "unclaimed"})
 _UNRESOLVED_RE = re.compile(
     r"\(decide and record\b|\b(?:TBD|TODO|FIXME|UNRESOLVED)\b|\?\?\?",
     re.IGNORECASE,
@@ -275,6 +280,79 @@ def _unique_binding_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     return result
 
 
+def _unclaimed_entries(manifest: dict[str, Any], issues: list[Diagnostic]) -> list[str] | None:
+    unclaimed = manifest.get("unclaimed", [])
+    if not isinstance(unclaimed, list) or not all(isinstance(entry, str) for entry in unclaimed):
+        issues.append(Diagnostic("unclaimed-selection", "unclaimed must be a list of strings"))
+        return None
+    entries: list[str] = []
+    for entry in unclaimed:
+        if entry in entries:
+            issues.append(Diagnostic("unclaimed-selection", f"unclaimed repeats {entry!r}"))
+            return None
+        entries.append(entry)
+    return entries
+
+
+def _member_case_tags(capabilities: dict[str, Any], compatibility_root: Path) -> set[str]:
+    """The tags carried by the cases the canonical claim's own filters select."""
+    modules = set(capabilities["modules"])
+    shapes = set(capabilities["caseShapes"])
+    case_tags = capabilities.get("caseTags", {})
+    include = case_tags.get("include")
+    exclude = set(case_tags.get("exclude", []))
+    carried: set[str] = set()
+    for _path, doc in load_cases(compatibility_root):
+        tags = {tag for tag in doc.get("tags", []) if isinstance(tag, str)}
+        if (
+            (include is None or tags.intersection(include))
+            and not tags & exclude
+            and doc.get("shape") in shapes
+            and all(tag in modules for tag in tags if _MODULE_TAG_RE.match(tag))
+        ):
+            carried |= tags
+    return carried
+
+
+def _check_unclaimed_membership(
+    entries: list[str],
+    selected: str,
+    capabilities: dict[str, Any],
+    compatibility_root: Path,
+    issues: list[Diagnostic],
+) -> None:
+    feature_tags = []
+    for entry in entries:
+        if _MODULE_TAG_RE.match(entry):
+            if entry not in capabilities["modules"]:
+                issues.append(
+                    Diagnostic(
+                        "unknown-unclaimed-entry",
+                        f"unclaimed module {entry!r} is not in the canonical claim of {selected!r}",
+                    )
+                )
+        elif _SLICE_TAG_RE.match(entry):
+            issues.append(
+                Diagnostic(
+                    "unknown-unclaimed-entry",
+                    f"unclaimed entry {entry!r} names a slice, not a module or feature tag",
+                )
+            )
+        else:
+            feature_tags.append(entry)
+    if not feature_tags:
+        return
+    carried = _member_case_tags(capabilities, compatibility_root)
+    for entry in feature_tags:
+        if entry not in carried:
+            issues.append(
+                Diagnostic(
+                    "unknown-unclaimed-entry",
+                    f"unclaimed feature tag {entry!r} is carried by no member case of {selected!r}",
+                )
+            )
+
+
 def validate_language_spec(
     markdown: str,
     slices_markdown: str,
@@ -282,7 +360,15 @@ def validate_language_spec(
     template: str,
     adapter_schema: dict[str, Any],
     registry: Registry,
+    compatibility_root: Path,
 ) -> tuple[list[Diagnostic], str | None, str | None]:
+    """Validate one binding page against the core contracts it names.
+
+    The manifest's ``unclaimed`` entries are checked against the canonical
+    claim; lifecycle and topology obligations follow the canonical claim whatever
+    is unclaimed. The corpus under *compatibility_root* is read only when an
+    entry is a feature tag.
+    """
     issues = [
         Diagnostic(
             "unresolved-marker",
@@ -303,13 +389,23 @@ def validate_language_spec(
     except ValueError as exc:
         issues.append(Diagnostic("binding-manifest", f"invalid binding JSON: {exc}"))
         return issues, None, None
-    if not isinstance(manifest, dict) or set(manifest) != {"slice"}:
-        issues.append(Diagnostic("binding-manifest", "binding must contain only the 'slice' key"))
+    if (
+        not isinstance(manifest, dict)
+        or "slice" not in manifest
+        or not set(manifest) <= _MANIFEST_KEYS
+    ):
+        issues.append(
+            Diagnostic(
+                "binding-manifest",
+                "binding must contain the 'slice' key and may add only 'unclaimed'",
+            )
+        )
         return issues, None, None
     selected = manifest["slice"]
     if not isinstance(selected, str) or not selected:
         issues.append(Diagnostic("slice-selection", "slice must be a nonempty string"))
         return issues, None, None
+    unclaimed = _unclaimed_entries(manifest, issues)
 
     canonical = parse_profile_envelopes(slices_markdown)
     envelope = canonical.get(selected)
@@ -329,6 +425,8 @@ def validate_language_spec(
         )
         return issues, selected, None
     capabilities = envelope["capabilities"]
+    if unclaimed:
+        _check_unclaimed_membership(unclaimed, selected, capabilities, compatibility_root, issues)
     lifecycle = _lifecycle(capabilities)
     if lifecycle is None:
         issues.append(
@@ -358,6 +456,10 @@ def _validate_one(language_spec: Path, spec_dir: Path) -> int:
         print(f"not a directory: {spec_dir}", file=sys.stderr)
         return 2
     schema_dir = spec_dir.parent / "schemas"
+    compatibility_root = spec_dir.parent / "compatibility"
+    if not compatibility_root.is_dir():
+        print(f"not a directory: {compatibility_root}", file=sys.stderr)
+        return 2
     sources = {
         "slices": spec_dir / "slices.md",
         "modules": spec_dir / "modules.md",
@@ -377,6 +479,7 @@ def _validate_one(language_spec: Path, spec_dir: Path) -> int:
             sources["template"].read_text(encoding="utf-8"),
             load_json(sources["adapter_schema"]),
             retrieving_registry(schema_dir),
+            compatibility_root,
         )
     except (DepGraphFailure, OSError, ValueError) as exc:
         print(f"language spec validation FAILED: {exc}", file=sys.stderr)

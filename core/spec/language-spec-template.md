@@ -11,8 +11,16 @@ exactly one fenced manifest:
 {"slice": "slice-snapshot-1"}
 ```
 
-The manifest contains only `slice`. Capabilities, lifecycle, dialects, and
-commands are inherited from that canonical claim instead of copied here.
+The manifest names `slice` and may add `unclaimed`, a list of distinct strings
+naming what the binding has not built, for example
+`{"slice": "slice-snapshot-1", "unclaimed": ["m-schema-delta"]}`. Each entry is a
+module the canonical claim lists or a feature tag carried by a case the
+canonical claim selects. Omitting the key is the same as an empty list.
+[slices.md](slices.md#adopting-a-slice) owns how the list narrows the claim.
+Capabilities, lifecycle, dialects, and commands are inherited from the canonical
+claim instead of copied here, and the topology sections below follow the
+canonical claim whatever the binding leaves unclaimed.
+
 The [core specification](00-overview.md), [schemas](../schemas/), and
 [compatibility corpus](../compatibility/) own portable behavior.
 
@@ -28,8 +36,8 @@ quality-tool commands here. Executable configuration owns those facts.
 Dependency declarations remain independently authored and checked: retain the
 source-enforcement and artifact topology sections below. The canonical graph
 in [modules.md](modules.md), the language's scope mappings, and their drift and
-ownership checks remain binding. For Python these are `spec/python.md` §7/§8,
-`tools/check_dag_sync.py`, and `tools/check_scope_ownership.py`.
+ownership checks remain binding. Each binding's §7 decisions name the tools
+that compare its tables with the canonical graph and with the implementation.
 
 ## 7. Source-enforcement topology
 
@@ -55,8 +63,9 @@ so that each table can be read back mechanically and compared with the one
 declaration the enforcement tooling holds of the same relation. Do not use
 these tables as a deployable-artifact list.
 
-The first table maps every claimed module and every unclaimed transitive
-prerequisite to the enforcement scope that owns it, one row per module. A
+The first table maps every module of the canonical claim, including any the
+manifest lists as unclaimed, and every transitive prerequisite outside that
+claim to the enforcement scope that owns it, one row per module. A
 behavioral module's allowed direct dependencies are its edges in
 [`modules.md`](modules.md) and are not restated here.
 
