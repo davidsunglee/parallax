@@ -84,6 +84,8 @@ pub(crate) enum Violation {
         expected: String,
         actual: Option<String>,
     },
+    /// A child scope's file that is no Rust tokens, so its paths cannot be read.
+    UnlexableSource { file: PathBuf, reason: String },
     /// A `crate::` path in a child scope's file naming a scope it is not allowed.
     UngrantedPath {
         file: PathBuf,
@@ -256,6 +258,11 @@ impl fmt::Display for Violation {
                 actual
                     .as_deref()
                     .map_or_else(|| "missing".to_owned(), |actual| format!("`{actual}`"))
+            ),
+            Self::UnlexableSource { file, reason } => write!(
+                formatter,
+                "{}: cannot be read as Rust tokens ({reason})",
+                file.display()
             ),
             Self::UngrantedPath {
                 file,

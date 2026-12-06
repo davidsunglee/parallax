@@ -608,6 +608,8 @@ jobs:
   rust-test-dbfree:
     if: github.event_name == 'push' || github.event_name == 'pull_request'
     runs-on: ubuntu-latest
+    outputs:
+      coverage-artifact: ${{ steps.coverage.outputs.artifact-id }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -630,8 +632,9 @@ jobs:
       - name: just rust-test-dbfree
         run: just rust-test-dbfree
       # The artifact keeps the class directory, so it lands where the class
-      # leaves it locally however many artifacts the coverage job fetches.
+      # leaves it locally.
       - name: Retain coverage data
+        id: coverage
         uses: actions/upload-artifact@v7
         with:
           name: rust-coverage-dbfree-${{ github.run_attempt }}
@@ -640,9 +643,9 @@ jobs:
           retention-days: 7
 
   # The changed-line gate over what rust-test-dbfree measured, on the same tree.
-  # Each artifact carries its class directory and they merge into one tree, the
-  # layout the class leaves locally; a report for another tree, or none, fails
-  # the gate.
+  # It fetches that job's artifact by id, never an earlier attempt's, and the
+  # artifact carries its class directory, the layout the class leaves locally; a
+  # report for another tree, or none, fails the gate.
   rust-check-coverage:
     if: github.event_name == 'push' || github.event_name == 'pull_request'
     needs: rust-test-dbfree
@@ -675,9 +678,8 @@ jobs:
       - name: Fetch coverage data
         uses: actions/download-artifact@v8
         with:
-          pattern: rust-coverage-*
+          artifact-ids: ${{ needs.rust-test-dbfree.outputs.coverage-artifact }}
           path: languages/rust/reports/coverage
-          merge-multiple: true
       - name: just rust-check-coverage
         run: just rust-check-coverage
 

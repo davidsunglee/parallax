@@ -1,12 +1,10 @@
-//! The `crate::` paths a source file spells, read from its text.
+//! The `crate::` paths a source file spells, read from its Rust tokens.
 //!
-//! Only that spelling is read: a path through `self::` or `super::`, one a
-//! macro builds (`$crate::`), and anything inside a `//` comment stay
-//! ungraded, as the binding's `ordinary` policy states. The text is read as
-//! rustfmt leaves it, so `crate :: x` is no spelling it expects.
+//! Only that spelling is read: a path through `self::` or `super::`, and one a
+//! macro builds (`$crate::`), stay ungraded, as the binding's `ordinary`
+//! policy states. Comments and literals hold no path.
 
-use std::iter::Peekable;
-use std::str::CharIndices;
+use proc_macro2::{Delimiter, LexError, Spacing, TokenStream, TokenTree};
 
 /// One `crate::` path: the 1-based line it starts on and its segments after
 /// `crate`, none for a glob of the crate root. A use tree's group yields one
@@ -17,78 +15,34 @@ pub(crate) struct CratePath {
     pub(crate) segments: Vec<String>,
 }
 
-#[derive(Debug, PartialEq, Eq)]
-enum Token {
-    Identifier(String),
-    PathSeparator,
-    Open,
-    Close,
-    Comma,
-    Glob,
-    Other,
+fn is_punct(token: Option<&TokenTree>, wanted: char) -> bool {
+    matches!(token, Some(TokenTree::Punct(punct)) if punct.as_char() == wanted)
 }
 
-/// Tokens of the text after one `crate::`, read only as far as the path needs.
-struct Tokens<'t> {
-    characters: Peekable<CharIndices<'t>>,
-    text: &'t str,
+/// Whether `tokens` starts with `::`.
+fn starts_with_separator(tokens: &[TokenTree]) -> bool {
+    matches!(tokens.first(), Some(TokenTree::Punct(punct)) if punct.as_char() == ':' && punct.spacing() == Spacing::Joint)
+        && is_punct(tokens.get(1), ':')
 }
 
-impl Tokens<'_> {
-    fn next_token(&mut self) -> Option<Token> {
-        while self
-            .characters
-            .next_if(|(_, character)| character.is_whitespace())
-            .is_some()
-        {}
-        let (start, character) = self.characters.next()?;
-        Some(match character {
-            ':' if self.characters.next_if(|(_, next)| *next == ':').is_some() => {
-                Token::PathSeparator
-            }
-            '{' => Token::Open,
-            '}' => Token::Close,
-            ',' => Token::Comma,
-            '*' => Token::Glob,
-            _ if is_identifier_character(character) => {
-                let mut end = start + character.len_utf8();
-                while let Some((index, next)) = self
-                    .characters
-                    .next_if(|(_, next)| is_identifier_character(*next))
-                {
-                    end = index + next.len_utf8();
-                }
-                Token::Identifier(self.text[start..end].to_owned())
-            }
-            _ => Token::Other,
-        })
-    }
-
-    fn peek_is(&mut self, wanted: char) -> bool {
-        while self
-            .characters
-            .next_if(|(_, character)| character.is_whitespace())
-            .is_some()
-        {}
-        self.characters
-            .peek()
-            .is_some_and(|(_, character)| *character == wanted)
-    }
-}
-
-fn is_identifier_character(character: char) -> bool {
-    character.is_alphanumeric() || character == '_'
-}
-
-/// The leaf paths of the use tree or path starting after `prefix::`.
-fn tree(tokens: &mut Tokens<'_>, prefix: &[String]) -> Vec<Vec<String>> {
-    match tokens.next_token() {
-        Some(Token::Open) => group(tokens, prefix),
-        Some(Token::Identifier(name)) if name == "self" => vec![prefix.to_vec()],
-        Some(Token::Identifier(name)) => {
-            let path: Vec<String> = prefix.iter().cloned().chain([name]).collect();
-            if tokens.peek_is(':') && tokens.next_token() == Some(Token::PathSeparator) {
-                tree(tokens, &path)
+/// The leaf paths of the use tree or path `tokens` start after `prefix::`.
+fn tree(tokens: &[TokenTree], prefix: &[String]) -> Vec<Vec<String>> {
+    match tokens {
+        [TokenTree::Group(group), ..] if group.delimiter() == Delimiter::Brace => {
+            let members: Vec<TokenTree> = group.stream().into_iter().collect();
+            members
+                .split(|token| is_punct(Some(token), ','))
+                .filter(|member| !member.is_empty())
+                .flat_map(|member| tree(member, prefix))
+                .collect()
+        }
+        [TokenTree::Ident(name), ..] if name == "self" => vec![prefix.to_vec()],
+        [TokenTree::Ident(name), rest @ ..] => {
+            let name = name.to_string();
+            let segment = name.strip_prefix("r#").unwrap_or(&name).to_owned();
+            let path: Vec<String> = prefix.iter().cloned().chain([segment]).collect();
+            if starts_with_separator(rest) {
+                tree(&rest[2..], &path)
             } else {
                 vec![path]
             }
@@ -97,69 +51,35 @@ fn tree(tokens: &mut Tokens<'_>, prefix: &[String]) -> Vec<Vec<String>> {
     }
 }
 
-fn group(tokens: &mut Tokens<'_>, prefix: &[String]) -> Vec<Vec<String>> {
-    let mut leaves = Vec::new();
-    loop {
-        if tokens.peek_is('}') {
-            tokens.next_token();
-            return leaves;
-        }
-        leaves.extend(tree(tokens, prefix));
-        // An alias such as `as name` runs to the end of its subtree.
-        let end = std::iter::from_fn(|| tokens.next_token())
-            .find(|token| matches!(token, Token::Comma | Token::Close));
-        if end != Some(Token::Comma) {
-            return leaves;
-        }
-    }
-}
-
-/// Where a line's `//` comment starts: the first `//` outside a string
-/// literal on that line.
-fn comment_start(line: &str) -> Option<usize> {
-    line.match_indices("//")
-        .map(|(index, _)| index)
-        .find(|index| line[..*index].matches('"').count().is_multiple_of(2))
-}
-
-/// `text` with each `//` comment blanked, so offsets and lines still match.
-fn without_line_comments(text: &str) -> String {
-    text.split_inclusive('\n')
-        .map(|line| match comment_start(line) {
-            Some(comment) => {
-                let blank: String = line[comment..]
-                    .chars()
-                    .map(|character| if character == '\n' { '\n' } else { ' ' })
-                    .collect();
-                format!("{}{blank}", &line[..comment])
+fn paths_in(stream: TokenStream) -> Vec<CratePath> {
+    let tokens: Vec<TokenTree> = stream.into_iter().collect();
+    tokens
+        .iter()
+        .enumerate()
+        .flat_map(|(index, token)| match token {
+            TokenTree::Group(group) => paths_in(group.stream()),
+            TokenTree::Ident(name)
+                if name == "crate"
+                    && !is_punct(
+                        index.checked_sub(1).and_then(|before| tokens.get(before)),
+                        '$',
+                    )
+                    && starts_with_separator(&tokens[index + 1..]) =>
+            {
+                let line = name.span().start().line;
+                tree(&tokens[index + 3..], &[])
+                    .into_iter()
+                    .map(|segments| CratePath { line, segments })
+                    .collect()
             }
-            None => line.to_owned(),
+            _ => Vec::new(),
         })
         .collect()
 }
 
-/// Every `crate::` path `text` spells outside `//` comments.
-pub(crate) fn crate_paths(text: &str) -> Vec<CratePath> {
-    let code = without_line_comments(text);
-    code.match_indices("crate::")
-        .filter(|(start, _)| {
-            code[..*start]
-                .chars()
-                .next_back()
-                .is_none_or(|before| !is_identifier_character(before) && before != '$')
-        })
-        .flat_map(|(start, keyword)| {
-            let line = code[..start].matches('\n').count() + 1;
-            let rest = &code[start + keyword.len()..];
-            let mut tokens = Tokens {
-                characters: rest.char_indices().peekable(),
-                text: rest,
-            };
-            tree(&mut tokens, &[])
-                .into_iter()
-                .map(move |segments| CratePath { line, segments })
-        })
-        .collect()
+/// Every `crate::` path `text` spells, or why `text` is no Rust tokens.
+pub(crate) fn crate_paths(text: &str) -> Result<Vec<CratePath>, LexError> {
+    text.parse().map(paths_in)
 }
 
 #[cfg(test)]
@@ -168,6 +88,7 @@ mod tests {
 
     fn paths(text: &str) -> Vec<String> {
         crate_paths(text)
+            .expect("Rust tokens")
             .into_iter()
             .map(|path| format!("{}:{}", path.line, path.segments.join("::")))
             .collect()
@@ -214,6 +135,27 @@ mod tests {
                 "connect(\"postgres://host\", crate::config::DEFAULT);\nlet u = \"a\"; // crate::x"
             ),
             ["1:config::DEFAULT"]
+        );
+    }
+
+    #[test]
+    fn literals_and_comments_hold_no_path_whatever_quotes_they_hold() {
+        assert_eq!(
+            paths(concat!(
+                "let quote = '\"'; // See crate::wire::Codec.\n",
+                "let url = \"a\\\"//b\"; let x = crate::config::X;\n",
+                "let s = r#\"crate::sql \" // \"#; /* crate::edit /* nested */ */\n",
+                "fn f<'a>(x: &'a str) -> char { 'c' }",
+            )),
+            ["2:config::X"]
+        );
+    }
+
+    #[test]
+    fn reads_the_path_rust_reads_through_spacing_comments_and_raw_names() {
+        assert_eq!(
+            paths("use crate :: sql;\nuse crate::/* why */edit;\nuse crate::r#type::Kind;"),
+            ["1:sql", "2:edit", "3:type::Kind"]
         );
     }
 

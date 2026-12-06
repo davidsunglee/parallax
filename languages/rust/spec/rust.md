@@ -125,7 +125,7 @@ declared here. The import-policy vocabulary is one word, `ordinary`: every
 `crate::` path in the child's files names the child itself or one of its
 allowed dependencies, each path counted as the most specific declared scope
 holding it, so a nested scope is never allowed through its parent. The check
-reads source text and grades that spelling alone. It finds a child's files by
+reads source tokens and grades that spelling alone. It finds a child's files by
 Rust's default module layout, `<path>.rs` or `<path>/mod.rs` under `src/`, and
 not a module declared inline or through `#[path]`. A path spelled through
 `self::` or `super::`, or built by a macro, can name a sibling module ungraded:
@@ -152,10 +152,11 @@ crate of its own.
   reference harness. A manifest declares crates, so the check compares at that
   grain and counts a child scope as the crate it is nested in: each manifest's
   first-party dependencies fall within the allowed ones of its scope and of
-  that scope's children, each artifact's non-development dependencies are
-  exactly its §8 row, first-party ones under *Depends on artifacts* and the
-  rest under *External runtime dependencies*, and a restricted package is a
-  dependency only of the scopes granted it. Fixture crates under
+  that scope's children, each artifact's §8 row lists exactly its first-party
+  non-development dependencies under *Depends on artifacts* and the external
+  packages of its `[dependencies]` table under *External runtime
+  dependencies*, and a restricted package is a dependency only of the scopes
+  granted it. Fixture crates under
   `tests/_support/` belong to no scope and stay outside the first comparison.
   The check holds the test root to rules of its own: a test package depends on
   the fixture crates of the class its directory names and on no others, no
@@ -194,7 +195,7 @@ Test packages under the test root are workspace members and no artifact.
 | `parallax-descriptor` (descriptor interchange) | production, optional | `parallax_descriptor` | (none) | `parallax-core` | `parallax_descriptor`: descriptor ingestion and export |
 | `parallax-postgres` (Postgres database adapter) | production | `parallax_postgres` | (none) | `parallax-core` | `parallax_postgres`: the adapter an application constructs |
 | `parallax-conformance` | development-only | `parallax_conformance` | (none) | `parallax`, `parallax-descriptor`, `parallax-postgres` | the compatibility corpus adapter |
-| `xtask` | development-only | `xtask` | `serde`, `serde_json`, `toml` | (none) | `cargo xtask`, the workspace's own automation |
+| `xtask` | development-only | `xtask` | `proc-macro2`, `serde`, `serde_json`, `toml` | (none) | `cargo xtask`, the workspace's own automation |
 
 - **Common runtime manifest proof.** `parallax-core`'s manifest declares no
   first-party crate and no driver, which is all §7 allows it: its row is

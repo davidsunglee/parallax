@@ -633,27 +633,21 @@ impl<'i> Check<'i> {
                     package: package.to_owned(),
                 }];
             };
-            let (first_party, external): (BTreeSet<String>, BTreeSet<String>) = placed
-                .member
-                .dependencies()
+            let dependencies = placed.member.dependencies();
+            let first_party: BTreeSet<String> = dependencies
                 .iter()
                 .filter(|dependency| !dependency.is_development())
-                .fold(
-                    (BTreeSet::new(), BTreeSet::new()),
-                    |(mut first_party, mut external), dependency| {
-                        let name = dependency.name().to_owned();
-                        match self.target(dependency) {
-                            Target::Member(target) if target.placement.is_artifact() => {
-                                first_party.insert(name);
-                            }
-                            Target::External => {
-                                external.insert(name);
-                            }
-                            Target::Member(_) | Target::UnknownPath => {}
-                        }
-                        (first_party, external)
-                    },
-                );
+                .filter(|dependency| {
+                    matches!(self.target(dependency), Target::Member(target) if target.placement.is_artifact())
+                })
+                .map(|dependency| dependency.name().to_owned())
+                .collect();
+            let external: BTreeSet<String> = dependencies
+                .iter()
+                .filter(|dependency| dependency.is_runtime())
+                .filter(|dependency| matches!(self.target(dependency), Target::External))
+                .map(|dependency| dependency.name().to_owned())
+                .collect();
             let artifacts =
                 (first_party != row.artifacts).then(|| Violation::ArtifactDependencies {
                     artifact: package.to_owned(),
@@ -737,20 +731,27 @@ impl<'i> Check<'i> {
             .flat_map(|source| {
                 let allowances = self.allowances(&source.owner);
                 let krate = source.owner.crate_scope();
-                paths::crate_paths(source.text)
-                    .into_iter()
-                    .filter_map(move |path| {
-                        let target = declarations.resolve(&krate, &path.segments);
-                        (target != source.owner && !allowances.contains(&&target)).then(|| {
-                            Violation::UngrantedPath {
-                                file: source.file.to_path_buf(),
-                                line: path.line,
-                                path: path.segments.join("::"),
-                                scope: source.owner.clone(),
-                                target,
-                            }
+                match paths::crate_paths(source.text) {
+                    Err(error) => vec![Violation::UnlexableSource {
+                        file: source.file.to_path_buf(),
+                        reason: error.to_string(),
+                    }],
+                    Ok(found) => found
+                        .into_iter()
+                        .filter_map(|path| {
+                            let target = declarations.resolve(&krate, &path.segments);
+                            (target != source.owner && !allowances.contains(&&target)).then(|| {
+                                Violation::UngrantedPath {
+                                    file: source.file.to_path_buf(),
+                                    line: path.line,
+                                    path: path.segments.join("::"),
+                                    scope: source.owner.clone(),
+                                    target,
+                                }
+                            })
                         })
-                    })
+                        .collect(),
+                }
             })
             .collect()
     }

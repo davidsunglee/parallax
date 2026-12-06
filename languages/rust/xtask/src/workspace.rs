@@ -241,6 +241,12 @@ impl Dependency {
         self.kind == Some(DependencyKind::Dev)
     }
 
+    /// Whether the member's own code uses it when it runs, rather than only
+    /// its tests or its build script.
+    pub(crate) fn is_runtime(&self) -> bool {
+        self.kind.is_none()
+    }
+
     /// The directory of a path dependency, relative to the workspace root
     /// when it lies inside it.
     pub(crate) fn path(&self) -> Option<&Path> {

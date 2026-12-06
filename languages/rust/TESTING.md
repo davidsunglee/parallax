@@ -40,8 +40,9 @@ public items.
   an lcov report named for the tree it measured.
 - `just rust-check-coverage` grades changed lines from that report, so run it
   after `just rust-test-dbfree` on the same tree. Stage every new source before
-  either: the report's name and diff-cover's line inventory both count only
-  what git tracks, so each refuses an untracked source.
+  either: diff-cover's line inventory counts only what git tracks, so the gate
+  refuses an untracked source, and a report measured beside one is named for a
+  tree the gate never grades.
 - `just rust-format` applies rustfmt.
 - `just rust-check` is the merge gate for a change confined to
   `languages/rust/`.
