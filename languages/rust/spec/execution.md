@@ -103,9 +103,12 @@ db.transact(async move |tx| {
 - **The closure owns what it captures and may run again.** It is an
   `async move` closure, and
   [Automatic Retry](../../../core/spec/m-auto-retry.md) owns when it runs
-  again. A closure that borrows from its surroundings still compiles, and its
-  future is not `Send`: the compiler says so where `Send` is required, as at
-  `tokio::spawn`, and not at the closure.
+  again. The transaction's future is `Send` when the closure owns what it
+  captures and everything it captures or holds across an `.await` is `Send`.
+  A closure that borrows from its surroundings, or keeps an `Rc` across an
+  `.await`, still compiles, and the transaction's future is then not `Send`:
+  the compiler says so where `Send` is required, as at `tokio::spawn`, and
+  not at the closure.
 - **The closure returns the application's own error type**, and `transact`
   returns the same, so a business error rolls the transaction back. A closure
   that never names that type needs a hint, with the error type first:
@@ -116,7 +119,9 @@ db.transact(async move |tx| {
 
 ### Dropping and deadlines
 
-Dropping a future is safe, and a future never polled did nothing.
+Dropping a future is safe. A future never polled did nothing, and one that
+ran to completion abandons nothing: the rest of this section is about a future
+dropped after its first poll and before it completes.
 
 A transaction's future dropped before the commit begins abandons the
 transaction: its running statement is cancelled, nothing commits, the role is
@@ -125,10 +130,11 @@ commit has begun it runs to completion in the background, and the caller does
 not learn the outcome.
 
 The future of a single operation, a connect, a read, a `try_next()`, a
-`next_key` or a write, abandons that operation when dropped: its running
+`next_key` or a write, abandons that operation when so dropped: its running
 statement is cancelled, it publishes nothing, and a connection it took returns
-to the pool clean or is discarded. A stream whose `try_next()` was dropped is
-finished. Inside a transaction the drop also makes the attempt rollback-only
+to the pool clean or is discarded. A stream whose `try_next()` was abandoned
+is finished. Inside a transaction an abandoned operation also makes the
+attempt rollback-only
 ([Attempts](../../../core/spec/m-execution.md#attempts)): later operations on
 its context are refused and nothing commits.
 [Automatic Retry](../../../core/spec/m-auto-retry.md) owns whether the closure
@@ -146,7 +152,8 @@ An elapsed deadline therefore does not prove that the work was not committed.
 
 Five verbs write: `insert`, `amend`, `replace`, `terminate` and `delete`
 ([Write instruction vocabulary](../../../core/spec/m-unit-work.md#write-instruction-vocabulary)).
-Each takes something this transaction read or inserted, or something stated.
+`insert` takes a struct. Each of the other four writes an object this
+transaction read or inserted, or a stated target.
 
 ```rust
 let id = tx.next_key::<Order>().await?;                                        // a key from the sequence
@@ -167,13 +174,15 @@ handle that dereferences to the struct, has `edit(..)`, and is accepted by the
 write verbs.
 [Insertion authority](../../../core/spec/m-unit-work.md#insertion-authority)
 owns what it carries and which later writes it backs. It has no `version()` and
-no milestone accessor, so reading one does not compile
+no milestone accessor of its own
 ([Rust binding](rust.md#compile-time-refusals)). `Node<T>` stays the handle a
 read returns.
 
-- `insert` takes a row whose key the application supplies, core's supplied key
+- A struct always holds its key, so a Typed `insert` is core's supplied-key
+  insert
   ([Native key sequences](../../../core/spec/m-pk-gen.md#native-key-sequences)).
-  Rust has no insert that omits its key.
+  Wire input may omit a key-sequence key, and core's omitted-key insert
+  allocates it.
 - `tx.next_key::<Order>()` allocates a key from the entity's key sequence
   ahead of the insert and returns it as the key field's type. Core's
   [Native key sequences](../../../core/spec/m-pk-gen.md#native-key-sequences)
@@ -193,8 +202,8 @@ source is never changed. `order.edit(..)` is the input of `amend` and
 
 ### Stated targets
 
-A write of an object this transaction has neither read nor inserted states
-its target
+An `amend`, `replace`, `terminate` or `delete` of an object this transaction
+has neither read nor inserted states its target
 ([Target writes](../../../core/spec/m-unit-work.md#target-writes)):
 `Order::if_version(key, version)`, or `Price::if_tx_start(key, tx_start)` for
 a temporal entity.
@@ -204,14 +213,14 @@ tx.amend(Order::if_version(id, seen).edit(|o| o.status.set("approved"))).await?;
 tx.delete(Order::if_version(id, seen)).await?;
 tx.replace(Order::if_version(id, seen).with(order)).await?;
 tx.terminate(CreditLimit::if_tx_start(customer_id, seen_at)).await?;
-// OrderLine::if_version(key, seen)  does not compile: `OrderLine` has no version
+// OrderLine::if_version(key, seen)  does not compile: `OrderLine` has no explicit version
 ```
 
 `.edit(..)` on a stated target assigns members and `.with(row)` states a whole
 replacement. Where Target writes fails a stated target for a missing or
 revised row, the kind is `Precondition`. `if_version` exists only on an entity
-that has a version and `if_tx_start` only on a temporal one, whether the
-entity declares that or inherits it
+that has an explicit version and `if_tx_start` only on a temporal one, whether
+the entity declares that or inherits it
 ([Rust binding](rust.md#compile-time-refusals)).
 
 ### Valid Time

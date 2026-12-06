@@ -94,7 +94,8 @@ while let Some(order) = orders.try_next().await? { .. }
   `try_next()` of its own, so a loop needs no import, no further crate and no
   pinning step. A stream a transaction opened borrows that transaction's
   context. [Execution](execution.md#dropping-and-deadlines) states what
-  dropping a read's future or a stream's `try_next()` does.
+  dropping a read's future or a stream's `try_next()` before it completes
+  does.
 
 ## What a read returns
 

@@ -119,18 +119,20 @@ in four ways:
   `displayName`. A raw identifier's `r#` is not part of the name.
   `#[parallax(name = "..")]` overrides the conversion, and the derive refuses
   canonical names that collide.
-- A group names members by their Rust field names, never by canonical names,
-  in `join`, `order_by`, `attributes` and `reverse_of` alike. In
-  `join(a = b)`, `a` is a field of the declaring struct and `b` one of the
-  related struct.
+- A group names a member as Rust declares it, never by its canonical name.
+  `join`, `order_by` and `attributes` name fields: in `join(a = b)`, `a` is a
+  field of the declaring struct and `b` one of the related struct.
+  `reverse_of` names a relationship by the name its own group declares, as
+  `Customer.orders`.
 - `numeric(precision, scale)` accompanies every numeric field, because core
   requires both and the field's type supplies neither.
 - The version is declared in the header, because the struct does not hold it:
   `optimistic_locking(version: i64)` names the descriptor attribute and states
   its width, `i32` or `i64`, and takes `column = ".."` as a field does. The
-  width is always written. The name reaches the descriptor and the column
-  alone: the handle's accessor is `version()` whatever the header names the
-  attribute ([Keys and versions](#keys-and-versions)).
+  width is always written. The name is a member name as a field's is, and
+  reaches the descriptor and the column alone: the handle's accessor is
+  `version()` whatever the header names the attribute
+  ([Keys and versions](#keys-and-versions)).
 
 ## Composition and publication
 
