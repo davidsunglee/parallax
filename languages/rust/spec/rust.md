@@ -203,13 +203,13 @@ Test packages under the test root are workspace members and no artifact.
   neither depends on the other.
 - **Clean-install and runtime-load checks.** The only packages Cargo builds
   into a program are those in the dependency closure it resolves from
-  manifests, so a package absent from a closure is absent from what that
-  installation fetches and from the program it builds. Each required topology
-  is therefore a property of one closure: `parallax-core` alone; with
-  `parallax`; and with `parallax` and `parallax-postgres`. A proc-macro crate
-  in a closure, as `parallax-macros` is in the second and third, runs in the
-  compiler and is linked into no program. The checks that resolve each closure
-  from the packaged crates and prove absent from it everything the
+  manifests, so that closure is the production graph of an installation. Each
+  required topology is therefore a property of one closure: `parallax-core`
+  alone; with `parallax`; and with `parallax` and `parallax-postgres`. A
+  proc-macro crate in a closure, as `parallax-macros` is in the second and
+  third, runs in the compiler and is linked into no program. The checks that
+  resolve each closure from the packaged crates and prove absent from it
+  everything the
   [required artifact topology](../../../core/spec/modules.md#required-production-artifact-topology)
   keeps out of that installation belong to the `distribution` test surface.
 
