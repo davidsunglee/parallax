@@ -122,7 +122,6 @@ transaction, and a write backed by a value another attempt read or inserted.
   insert, which core lets a binding offer
   ([Native key sequences](../../../core/spec/m-pk-gen.md#native-key-sequences)),
   and `insert` takes it as a supplied key ([Execution](execution.md#insert)).
-  Wire input may still omit a key-sequence key, as core specifies.
 - **JSON is explicit.** `Node<T>` has no JSON form of its own, where a Python
   Wire node serializes directly; `to_wire()` gives the canonical Wire value
   ([Declarations](declarations.md#json)).

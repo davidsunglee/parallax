@@ -21,7 +21,7 @@ Rust rules that take judgment. The [workspace manifest](Cargo.toml) and
 - **Generated code reads when expanded.** Write a derive so that its
   `cargo expand` output is code a maintainer would accept by hand, and so that
   it registers nothing at link time or start-up.
-- **A public future is `Send` wherever the caller's own code in it is**, and
+- **A public future is `Send` wherever what the caller gives it is**, and
   each operation states what dropping its future does. The binding
   [records both](spec/rust.md#what-every-public-type-promises).
 - **Third-party types stay out of the public API**, except where the binding

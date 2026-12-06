@@ -103,12 +103,15 @@ db.transact(async move |tx| {
 - **The closure owns what it captures and may run again.** It is an
   `async move` closure, and
   [Automatic Retry](../../../core/spec/m-auto-retry.md) owns when it runs
-  again. The transaction's future is `Send` when the closure owns what it
-  captures and everything it captures or holds across an `.await` is `Send`.
-  A closure that borrows from its surroundings, or keeps an `Rc` across an
-  `.await`, still compiles, and the transaction's future is then not `Send`:
-  the compiler says so where `Send` is required, as at `tokio::spawn`, and
-  not at the closure.
+  again.
+- **The transaction's future is `Send` when what the application gives it
+  is.** For a closure that owns what it captures, that is the closure, the
+  future it returns, and that future's output, which the transaction keeps
+  while the attempt completes
+  ([Attempts](../../../core/spec/m-execution.md#attempts)). No signature
+  requires it, so a transaction that falls short, or whose closure borrows,
+  still compiles, and the compiler says so where `Send` is required, as at
+  `tokio::spawn`, and not at the closure.
 - **The closure returns the application's own error type**, and `transact`
   returns the same, so a business error rolls the transaction back. A closure
   that never names that type needs a hint, with the error type first:
@@ -179,10 +182,9 @@ no milestone accessor of its own
 read returns.
 
 - A struct always holds its key, so a Typed `insert` is core's supplied-key
-  insert
-  ([Native key sequences](../../../core/spec/m-pk-gen.md#native-key-sequences)).
-  Wire input may omit a key-sequence key, and core's omitted-key insert
-  allocates it.
+  insert.
+  [Native key sequences](../../../core/spec/m-pk-gen.md#native-key-sequences)
+  owns an insert from Wire input, which this binding leaves unchanged.
 - `tx.next_key::<Order>()` allocates a key from the entity's key sequence
   ahead of the insert and returns it as the key field's type. Core's
   [Native key sequences](../../../core/spec/m-pk-gen.md#native-key-sequences)
