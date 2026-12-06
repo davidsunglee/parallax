@@ -213,6 +213,22 @@ commands run through [just](https://github.com/casey/just), a command runner, af
 just check
 ```
 
+The Rust binding's Cargo workspace lives in
+[`languages/rust/`](languages/rust/). Its
+[specification](languages/rust/spec/rust.md) lists what the binding has not
+built yet. The merge gate runs the Rust checks, so it needs the Rust toolchain
+and the cargo tools that
+[`languages/rust/TESTING.md`](languages/rust/TESTING.md#host-tools) names. The
+Rust commands are:
+
+```bash
+just rust-check            # the merge gate for a change confined to languages/rust/
+just rust-test-unit        # one test surface; each surface has a selector
+just rust-format           # apply rustfmt
+```
+
+That testing map says what each command owns and where a Rust test goes.
+
 To build distributions from a checkout instead of installing a published release,
 use [uv](https://docs.astral.sh/uv/) and a C compiler for the adapter:
 
