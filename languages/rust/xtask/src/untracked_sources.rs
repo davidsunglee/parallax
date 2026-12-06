@@ -1,5 +1,5 @@
 //! `check-untracked-sources`: no Rust source or manifest under `crates/`,
-//! `tests/` or `xtask/` exists on disk but outside git.
+//! the test root or `xtask/` exists on disk but outside git.
 //!
 //! Changed-line coverage takes its line inventory from git, so a source git
 //! does not know scores no changed line and passes vacuously, while Cargo
@@ -12,8 +12,9 @@ use std::process::{Command, ExitCode};
 
 use crate::workspace::Workspace;
 
-/// The directories, relative to the workspace root, whose sources are guarded.
-const GUARDED: [&str; 3] = ["crates", "tests", "xtask"];
+/// The directories, relative to the workspace root, whose sources are guarded
+/// beside the test root.
+const GUARDED: [&str; 2] = ["crates", "xtask"];
 
 /// Whether `path` is a Rust source or a Cargo manifest.
 fn is_guarded(path: &str) -> bool {
@@ -25,12 +26,14 @@ fn is_guarded(path: &str) -> bool {
             .is_some_and(|name| name == "Cargo.toml")
 }
 
-/// Every guarded path under `root` that git does not track, ignored or not.
-fn untracked(root: &Path) -> Result<Vec<String>, String> {
+/// Every guarded path under `root` and its `test_root` that git does not
+/// track, ignored or not.
+fn untracked(root: &Path, test_root: &Path) -> Result<Vec<String>, String> {
     let output = Command::new("git")
         .current_dir(root)
         .args(["ls-files", "--others", "-z", "--"])
         .args(GUARDED)
+        .arg(test_root)
         .output()
         .map_err(|error| format!("git could not start: {error}"))?;
     if !output.status.success() {
@@ -55,7 +58,8 @@ fn untracked(root: &Path) -> Result<Vec<String>, String> {
 ///
 /// When the workspace cannot be read or git cannot list its files.
 pub fn run() -> Result<ExitCode, Box<dyn Error>> {
-    let paths = untracked(Workspace::load()?.root())?;
+    let workspace = Workspace::load()?;
+    let paths = untracked(workspace.root(), workspace.test_root())?;
     Ok(crate::verdict(
         "Every Rust source and manifest is tracked.",
         "These Rust sources and manifests are outside git, so changed-line coverage cannot see them; `git add` each:",
@@ -69,7 +73,11 @@ mod tests {
     use std::path::{Path, PathBuf};
     use std::process::Command;
 
-    use super::untracked;
+    use super::untracked as untracked_under;
+
+    fn untracked(root: &Path) -> Result<Vec<String>, String> {
+        untracked_under(root, Path::new("tests"))
+    }
 
     /// A scratch git repository, removed when dropped.
     struct Repository(PathBuf);
@@ -148,6 +156,17 @@ mod tests {
         repository.git(&["add", "crates"]);
 
         assert_eq!(untracked(repository.root()), Ok(vec![]));
+    }
+
+    #[test]
+    fn the_declared_test_root_is_guarded() {
+        let repository = Repository::new("test-root");
+        repository.write("suites/api/dbfree/src/lib.rs");
+
+        assert_eq!(
+            untracked_under(repository.root(), Path::new("suites")),
+            Ok(vec!["suites/api/dbfree/src/lib.rs".to_owned()])
+        );
     }
 
     #[test]

@@ -2,13 +2,15 @@
 //!
 //! Only that spelling is read: a path through `self::` or `super::`, one a
 //! macro builds (`$crate::`), and anything inside a `//` comment stay
-//! ungraded, as the binding's `ordinary` policy states.
+//! ungraded, as the binding's `ordinary` policy states. The text is read as
+//! rustfmt leaves it, so `crate :: x` is no spelling it expects.
 
 use std::iter::Peekable;
 use std::str::CharIndices;
 
 /// One `crate::` path: the 1-based line it starts on and its segments after
-/// `crate`. A use tree's group yields one path per leaf.
+/// `crate`, none for a glob of the crate root. A use tree's group yields one
+/// path per leaf.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct CratePath {
     pub(crate) line: usize,
@@ -112,10 +114,18 @@ fn group(tokens: &mut Tokens<'_>, prefix: &[String]) -> Vec<Vec<String>> {
     }
 }
 
+/// Where a line's `//` comment starts: the first `//` outside a string
+/// literal on that line.
+fn comment_start(line: &str) -> Option<usize> {
+    line.match_indices("//")
+        .map(|(index, _)| index)
+        .find(|index| line[..*index].matches('"').count().is_multiple_of(2))
+}
+
 /// `text` with each `//` comment blanked, so offsets and lines still match.
 fn without_line_comments(text: &str) -> String {
     text.split_inclusive('\n')
-        .map(|line| match line.find("//") {
+        .map(|line| match comment_start(line) {
             Some(comment) => {
                 let blank: String = line[comment..]
                     .chars()
@@ -147,7 +157,6 @@ pub(crate) fn crate_paths(text: &str) -> Vec<CratePath> {
             };
             tree(&mut tokens, &[])
                 .into_iter()
-                .filter(|segments| !segments.is_empty())
                 .map(move |segments| CratePath { line, segments })
         })
         .collect()
@@ -190,6 +199,21 @@ mod tests {
         assert_eq!(
             paths("use crate::{sql as q, edit};\nuse crate::wire as w;"),
             ["1:sql", "1:edit", "2:wire"]
+        );
+    }
+
+    #[test]
+    fn reads_a_glob_of_the_crate_root_as_the_root() {
+        assert_eq!(paths("use crate::*;\nuse crate::{*};"), ["1:", "2:"]);
+    }
+
+    #[test]
+    fn a_double_slash_inside_a_string_starts_no_comment() {
+        assert_eq!(
+            paths(
+                "connect(\"postgres://host\", crate::config::DEFAULT);\nlet u = \"a\"; // crate::x"
+            ),
+            ["1:config::DEFAULT"]
         );
     }
 

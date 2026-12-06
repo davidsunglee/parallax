@@ -24,14 +24,16 @@ pub(crate) struct Member {
     directory: PathBuf,
     dependencies: Vec<Dependency>,
     target_kinds: Vec<String>,
+    library: Option<String>,
     rust_version: Option<String>,
 }
 
-/// One dependency a member's manifest declares, by package name.
+/// One dependency a member's manifest declares.
 #[derive(Debug, Deserialize)]
 pub(crate) struct Dependency {
     name: String,
     kind: Option<DependencyKind>,
+    path: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -73,6 +75,7 @@ struct CargoPackage {
 
 #[derive(Deserialize)]
 struct CargoTarget {
+    name: String,
     kind: Vec<String>,
 }
 
@@ -146,13 +149,33 @@ impl Workspace {
                     })
                     .map(|directory| Member {
                         directory,
+                        library: package
+                            .targets
+                            .iter()
+                            .find(|target| {
+                                target
+                                    .kind
+                                    .iter()
+                                    .any(|kind| matches!(kind.as_str(), "lib" | "proc-macro"))
+                            })
+                            .map(|target| target.name.clone()),
                         target_kinds: package
                             .targets
                             .into_iter()
                             .flat_map(|target| target.kind)
                             .collect(),
                         name: package.name,
-                        dependencies: package.dependencies,
+                        dependencies: package
+                            .dependencies
+                            .into_iter()
+                            .map(|dependency| Dependency {
+                                path: dependency.path.map(|path| {
+                                    path.strip_prefix(&root)
+                                        .map_or(path.clone(), Path::to_path_buf)
+                                }),
+                                ..dependency
+                            })
+                            .collect(),
                         rust_version: package.rust_version,
                     })
             })
@@ -198,6 +221,11 @@ impl Member {
         self.target_kinds.iter().map(String::as_str)
     }
 
+    /// The name Rust source imports the member's library by, if it has one.
+    pub(crate) fn library(&self) -> Option<&str> {
+        self.library.as_deref()
+    }
+
     pub(crate) fn rust_version(&self) -> Option<&str> {
         self.rust_version.as_deref()
     }
@@ -211,6 +239,12 @@ impl Dependency {
     /// Whether only the member's own tests, examples and benchmarks use it.
     pub(crate) fn is_development(&self) -> bool {
         self.kind == Some(DependencyKind::Dev)
+    }
+
+    /// The directory of a path dependency, relative to the workspace root
+    /// when it lies inside it.
+    pub(crate) fn path(&self) -> Option<&Path> {
+        self.path.as_deref()
     }
 }
 

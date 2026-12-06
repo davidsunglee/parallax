@@ -18,7 +18,7 @@ pub(crate) fn package(name: &str, directory: &str, dependencies: &[(&str, Option
             .iter()
             .map(|(name, kind)| json!({"name": name, "kind": kind}))
             .collect::<Vec<_>>(),
-        "targets": [{"kind": ["lib"]}],
+        "targets": [{"name": name.replace('-', "_"), "kind": ["lib"]}],
     })
 }
 

@@ -25,11 +25,25 @@ impl Catalog {
         profiles
             .iter()
             .map(|(name, profile)| {
+                let profile = profile.as_table().ok_or_else(|| {
+                    InputError::new(format!("the nextest profile `{name}` is no table"))
+                })?;
+                // An override's filter would select differently on some
+                // platform, so a profile states its one filter at top level.
+                let overridden = profile
+                    .get("overrides")
+                    .and_then(toml::Value::as_array)
+                    .is_some_and(|overrides| {
+                        overrides
+                            .iter()
+                            .any(|entry| entry.get("default-filter").is_some())
+                    });
+                if overridden {
+                    return Err(InputError::new(format!(
+                        "the `{name}` profile overrides its default filter"
+                    )));
+                }
                 let filter = profile
-                    .as_table()
-                    .ok_or_else(|| {
-                        InputError::new(format!("the nextest profile `{name}` is no table"))
-                    })?
                     .get("default-filter")
                     .map(|filter| {
                         filter.as_str().map(str::to_owned).ok_or_else(|| {
@@ -69,6 +83,7 @@ mod tests {
             "profile = 1\n",
             "[profile]\ndbfree = 1\n",
             "[profile.dbfree]\ndefault-filter = 1\n",
+            "[profile.dbfree]\ndefault-filter = 'all()'\n[[profile.dbfree.overrides]]\nplatform = 'cfg(unix)'\ndefault-filter = 'none()'\n",
         ] {
             assert!(Catalog::parse(text).is_err(), "{text}");
         }

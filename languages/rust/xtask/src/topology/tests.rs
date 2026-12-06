@@ -1,5 +1,5 @@
 //! The check over the real repository, with one drift canary per independent
-//! boundary, and over small fixture workspaces for child scopes.
+//! boundary, and over a small fixture workspace for child scopes.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -9,14 +9,17 @@ use std::process::Command;
 use serde_json::{Value, json};
 
 use super::scope::Scope;
-use super::{BINDING_PAGE, CORE_GRAPH, Inputs, NEXTEST_CONFIGURATION, SLICES, Violation, check};
-use crate::test_support::{WORKSPACE_ROOT, metadata_of, package};
+use super::{
+    BINDING_PAGE, CORE_GRAPH, Inputs, NEXTEST_CONFIGURATION, SLICES, Violation, artifact_sources,
+    check,
+};
+use crate::test_support::{metadata_of, package};
 use crate::workspace::{Workspace, cargo};
 
 /// The inputs as text and JSON, so one boundary at a time can drift.
 struct Fixture {
-    packages: Vec<Value>,
-    root: String,
+    /// Cargo's metadata document.
+    metadata: Value,
     page: String,
     graph: String,
     slices: String,
@@ -37,9 +40,49 @@ fn names(names: &[&str]) -> BTreeSet<String> {
     names.iter().map(|name| (*name).to_owned()).collect()
 }
 
+/// `metadata` with each dependency on a package of the document given that
+/// package's directory, as Cargo gives a path dependency's, where it states
+/// no path of its own.
+fn linked(mut metadata: Value) -> Value {
+    let directories: BTreeMap<String, Value> = metadata["packages"]
+        .as_array()
+        .expect("packages")
+        .iter()
+        .map(|package| {
+            let manifest = package["manifest_path"].as_str().expect("a manifest path");
+            let directory = Path::new(manifest).parent().expect("a directory");
+            (
+                package["name"].as_str().expect("a name").to_owned(),
+                json!(directory),
+            )
+        })
+        .collect();
+    metadata["packages"]
+        .as_array_mut()
+        .expect("packages")
+        .iter_mut()
+        .flat_map(|package| {
+            package["dependencies"]
+                .as_array_mut()
+                .expect("dependencies")
+                .iter_mut()
+        })
+        .filter(|dependency| dependency.get("path").is_none())
+        .for_each(|dependency| {
+            if let Some(directory) = dependency["name"]
+                .as_str()
+                .and_then(|name| directories.get(name))
+            {
+                dependency["path"] = directory.clone();
+            }
+        });
+    metadata
+}
+
 impl Fixture {
     /// The repository's own inputs: Cargo's metadata for this workspace, the
-    /// binding page, core's module graph and the nextest configuration.
+    /// binding page, core's module graph, the nextest configuration and the
+    /// sources the check reads.
     fn repository() -> Self {
         let root = Path::new(env!("CARGO_MANIFEST_DIR"))
             .parent()
@@ -51,29 +94,23 @@ impl Fixture {
             .expect("cargo metadata runs");
         assert!(output.status.success(), "cargo metadata succeeds");
         let metadata: Value = serde_json::from_slice(&output.stdout).expect("cargo's document");
+        let workspace = Workspace::from_metadata(&metadata.to_string()).expect("a workspace");
         let read =
             |relative: &str| fs::read_to_string(root.join(relative)).expect("a readable input");
         Self {
-            packages: metadata["packages"].as_array().expect("packages").clone(),
-            root: metadata["workspace_root"]
-                .as_str()
-                .expect("a root")
-                .to_owned(),
+            sources: artifact_sources(workspace.root(), &workspace).expect("readable sources"),
+            metadata,
             page: read(BINDING_PAGE),
             graph: read(CORE_GRAPH),
             slices: read(SLICES),
             nextest: read(NEXTEST_CONFIGURATION),
-            sources: BTreeMap::new(),
         }
     }
 
-    fn violations(&self) -> Vec<Violation> {
-        let mut metadata: Value =
-            serde_json::from_str(&metadata_of(&self.packages, &json!({"test-root": "tests"})))
-                .expect("a document");
-        metadata["workspace_root"] = json!(self.root);
+    fn inputs(&self) -> Result<Inputs, super::InputError> {
+        let metadata = linked(self.metadata.clone());
         let workspace = Workspace::from_metadata(&metadata.to_string()).expect("a workspace");
-        let inputs = Inputs::new(
+        Inputs::new(
             workspace,
             &self.page,
             &self.graph,
@@ -81,12 +118,25 @@ impl Fixture {
             &self.nextest,
             self.sources.clone(),
         )
-        .expect("readable declarations");
-        check(&inputs)
+    }
+
+    fn violations(&self) -> Vec<Violation> {
+        check(&self.inputs().expect("readable declarations"))
+    }
+
+    fn root(&self) -> String {
+        self.metadata["workspace_root"]
+            .as_str()
+            .expect("a root")
+            .to_owned()
+    }
+
+    fn packages_mut(&mut self) -> &mut Vec<Value> {
+        self.metadata["packages"].as_array_mut().expect("packages")
     }
 
     fn package_mut(&mut self, name: &str) -> &mut Value {
-        self.packages
+        self.packages_mut()
             .iter_mut()
             .find(|package| package["name"] == name)
             .expect("the package")
@@ -103,17 +153,21 @@ impl Fixture {
     /// workspace root.
     fn add(&mut self, name: &str, directory: &str, dependencies: &[(&str, Option<&str>)]) {
         let mut added = package(name, directory, dependencies);
-        added["manifest_path"] = json!(format!("{}/{directory}/Cargo.toml", self.root));
-        self.packages.push(added);
+        added["manifest_path"] = json!(format!("{}/{directory}/Cargo.toml", self.root()));
+        self.packages_mut().push(added);
     }
 
     fn remove(&mut self, name: &str) {
-        self.packages.retain(|package| package["name"] != name);
+        self.packages_mut()
+            .retain(|package| package["name"] != name);
     }
 }
 
 #[test]
 fn the_repository_matches_its_declarations() {
+    let loaded = Inputs::load().expect("the repository's inputs");
+
+    assert_eq!(check(&loaded), []);
     assert_eq!(Fixture::repository().violations(), []);
 }
 
@@ -233,7 +287,7 @@ fn an_artifact_row_edited_alone_fails() {
 }
 
 #[test]
-fn a_manifest_declaring_fewer_than_allowed_still_matches_its_artifact_row() {
+fn a_manifest_within_its_allowance_still_fails_a_row_naming_more() {
     let mut repository = Fixture::repository();
     let parallax = repository.package_mut("parallax");
     parallax["dependencies"] = json!([{"name": "parallax-core", "kind": null}]);
@@ -251,30 +305,176 @@ fn a_manifest_declaring_fewer_than_allowed_still_matches_its_artifact_row() {
 #[test]
 fn a_development_dependency_is_no_artifact_dependency() {
     let mut repository = Fixture::repository();
-    repository.depend("parallax-conformance", "parallax", Some("dev"));
+    repository.depend("parallax-conformance", "parallax-core", Some("dev"));
 
     assert_eq!(repository.violations(), []);
 }
 
 #[test]
-fn a_restricted_package_outside_its_grantees_fails() {
+fn an_external_row_edited_alone_fails() {
     let mut repository = Fixture::repository();
-    repository.depend("parallax-postgres", "tokio-postgres", None);
-    repository.depend("parallax-core", "tokio-postgres", None);
+    replace_once(
+        &mut repository.page,
+        "| `serde`, `serde_json`, `toml` |",
+        "| `serde`, `serde_json` |",
+    );
 
     assert_eq!(
         repository.violations(),
-        [Violation::RestrictedDependency {
-            package: "parallax-core".to_owned(),
-            external: "tokio_postgres".to_owned(),
+        [Violation::ExternalDependencies {
+            artifact: "xtask".to_owned(),
+            declared: names(&["serde", "serde_json"]),
+            manifest: names(&["serde", "serde_json", "toml"]),
         }]
     );
 }
 
 #[test]
-fn a_restricted_grant_withdrawn_alone_fails() {
+fn an_external_package_no_row_lists_fails() {
+    let mut repository = Fixture::repository();
+    repository.depend("parallax-core", "serde", None);
+    repository.depend("parallax-core", "insta", Some("dev"));
+
+    assert_eq!(
+        repository.violations(),
+        [Violation::ExternalDependencies {
+            artifact: "parallax-core".to_owned(),
+            declared: names(&[]),
+            manifest: names(&["serde"]),
+        }]
+    );
+}
+
+#[test]
+fn a_dependency_is_a_workspace_crate_by_its_path_not_its_name() {
+    let mut repository = Fixture::repository();
+    repository.package_mut("parallax-core")["dependencies"] = json!([
+        {"name": "parallax-postgres", "kind": null, "path": null},
+        {"name": "vendored", "kind": "dev", "path": "/elsewhere/vendored"},
+    ]);
+
+    assert_eq!(
+        repository.violations(),
+        [
+            Violation::UnknownPathDependency {
+                package: "parallax-core".to_owned(),
+                dependency: "vendored".to_owned(),
+            },
+            Violation::ExternalDependencies {
+                artifact: "parallax-core".to_owned(),
+                declared: names(&[]),
+                manifest: names(&["parallax-postgres"]),
+            },
+        ]
+    );
+}
+
+#[test]
+fn a_scope_follows_the_library_name_source_imports() {
+    let mut repository = Fixture::repository();
+    repository.package_mut("parallax-core")["targets"] =
+        json!([{"name": "parallax_runtime", "kind": ["lib"]}]);
+
+    let violations = repository.violations();
+
+    assert!(
+        violations.contains(&Violation::UndeclaredScope {
+            package: "parallax-core".to_owned(),
+            scope: scope("parallax_runtime"),
+        }),
+        "{violations:?}"
+    );
+}
+
+#[test]
+fn a_canonical_module_without_a_row_fails() {
+    let mut repository = Fixture::repository();
+    replace_once(
+        &mut repository.page,
+        "| `m-api-conformance` | `parallax_test_api` |\n",
+        "",
+    );
+
+    assert_eq!(
+        repository.violations(),
+        [
+            Violation::MissingScope {
+                scope: scope("parallax_test_api")
+            },
+            Violation::UnmappedModule {
+                module: "m-api-conformance".to_owned()
+            },
+        ]
+    );
+}
+
+#[test]
+fn a_scope_without_its_explicit_empty_grant_is_refused() {
+    let mut repository = Fixture::repository();
+    replace_once(&mut repository.page, "| `parallax_macros` | (none) |\n", "");
+
+    assert!(repository.inputs().is_err());
+}
+
+#[test]
+fn a_child_of_a_planned_crate_owning_no_module_fails() {
+    let mut repository = Fixture::repository();
+    replace_once(
+        &mut repository.page,
+        "| `parallax_macros` | (none) |\n",
+        "| `parallax_macros` | (none) |\n| `parallax_evolution::support` | (none) |\n",
+    );
+    replace_once(
+        &mut repository.page,
+        "| Import policy |\n|---|---|---|\n",
+        "| Import policy |\n|---|---|---|\n| `parallax_evolution::support` | `parallax_evolution` | ordinary |\n",
+    );
+
+    assert_eq!(
+        repository.violations(),
+        [Violation::MissingScope {
+            scope: scope("parallax_evolution::support")
+        }]
+    );
+}
+
+/// The repository with the adapter's manifest and §8 row declaring the
+/// driver.
+fn with_driver() -> Fixture {
     let mut repository = Fixture::repository();
     repository.depend("parallax-postgres", "tokio-postgres", None);
+    replace_once(
+        &mut repository.page,
+        "| `parallax_postgres` | (none) | `parallax-core` |",
+        "| `parallax_postgres` | `tokio-postgres` | `parallax-core` |",
+    );
+    repository
+}
+
+#[test]
+fn a_restricted_package_outside_its_grantees_fails() {
+    let mut repository = with_driver();
+    repository.depend("parallax-core", "tokio-postgres", None);
+
+    assert_eq!(
+        repository.violations(),
+        [
+            Violation::RestrictedDependency {
+                package: "parallax-core".to_owned(),
+                external: "tokio_postgres".to_owned(),
+            },
+            Violation::ExternalDependencies {
+                artifact: "parallax-core".to_owned(),
+                declared: names(&[]),
+                manifest: names(&["tokio-postgres"]),
+            },
+        ]
+    );
+}
+
+#[test]
+fn a_restricted_grant_withdrawn_alone_fails() {
+    let mut repository = with_driver();
     replace_once(
         &mut repository.page,
         "| `tokio_postgres` | `parallax_postgres`, `parallax_conformance` |",
@@ -433,8 +633,11 @@ fn a_member_out_of_place_or_misnamed_fails() {
 #[test]
 fn a_crate_keeping_its_own_tests_fails() {
     let mut repository = Fixture::repository();
-    repository.package_mut("parallax-core")["targets"] =
-        json!([{"kind": ["lib"]}, {"kind": ["test"]}, {"kind": ["example"]}]);
+    repository.package_mut("parallax-core")["targets"] = json!([
+        {"name": "parallax_core", "kind": ["lib"]},
+        {"name": "behaviour", "kind": ["test"]},
+        {"name": "demo", "kind": ["example"]},
+    ]);
 
     assert_eq!(
         repository.violations(),
@@ -528,6 +731,51 @@ fn a_test_package_is_held_to_its_surface_scope() {
 }
 
 #[test]
+fn a_test_package_depending_on_another_test_package_fails() {
+    let mut repository = with_database_class();
+    repository.add("parallax-test-unit-dbfree", "tests/unit/dbfree", &[]);
+    repository.add(
+        "parallax-test-distribution-dbfree",
+        "tests/distribution/dbfree",
+        &[("parallax-test-unit-dbfree", Some("dev"))],
+    );
+
+    assert_eq!(
+        repository.violations(),
+        [Violation::TestRootDependency {
+            package: "parallax-test-distribution-dbfree".to_owned(),
+            dependency: "parallax-test-unit-dbfree".to_owned(),
+        }]
+    );
+}
+
+#[test]
+fn a_crate_depending_on_a_fixture_crate_fails_whatever_its_row_lists() {
+    let mut repository = with_database_class();
+    repository.depend("parallax-core", "parallax-fixture-db", None);
+    replace_once(
+        &mut repository.page,
+        "| `parallax_core` | (none) | (none) |",
+        "| `parallax_core` | (none) | `parallax-fixture-db` |",
+    );
+
+    assert_eq!(
+        repository.violations(),
+        [
+            Violation::TestRootDependency {
+                package: "parallax-core".to_owned(),
+                dependency: "parallax-fixture-db".to_owned(),
+            },
+            Violation::ArtifactDependencies {
+                artifact: "parallax-core".to_owned(),
+                declared: names(&["parallax-fixture-db"]),
+                manifest: names(&[]),
+            },
+        ]
+    );
+}
+
+#[test]
 fn a_profile_filter_the_fixtures_do_not_derive_fails() {
     let mut repository = with_database_class();
     replace_once(
@@ -609,7 +857,7 @@ const ENGINE_SLICES: &str = "\
 
 const ENGINE_NEXTEST: &str = "[profile.dbfree]\ndefault-filter = 'all()'\n";
 
-fn engine_page(unclaimed: &str, extra_grants: &str) -> String {
+fn engine_page(unclaimed: &str) -> String {
     format!(
         "\
 ```language-binding
@@ -630,7 +878,10 @@ fn engine_page(unclaimed: &str, extra_grants: &str) -> String {
 |---|---|
 | `app` | (none) |
 | `engine` | (none) |
-{extra_grants}| `xtask` | (none) |
+| `engine::edit` | (none) |
+| `engine::sql` | (none) |
+| `engine::wire` | (none) |
+| `xtask` | (none) |
 
 | Restricted external package | Granted enforcement scopes |
 |---|---|
@@ -643,11 +894,11 @@ fn engine_page(unclaimed: &str, extra_grants: &str) -> String {
 
 ## 8. Artifacts
 
-| Artifact/package | Depends on artifacts |
-|---|---|
-| `engine` | (none) |
-| `app` | `engine` |
-| `xtask` | (none) |
+| Artifact/package | External runtime dependencies | Depends on artifacts |
+|---|---|---|
+| `engine` | (none) | (none) |
+| `app` | (none) | `engine` |
+| `xtask` | (none) | (none) |
 "
     )
 }
@@ -655,14 +906,15 @@ fn engine_page(unclaimed: &str, extra_grants: &str) -> String {
 /// A workspace whose `engine` crate holds three child scopes.
 fn engine() -> Fixture {
     let source = |path: &str, text: &str| (PathBuf::from(path), text.to_owned());
+    let packages = [
+        package("engine", "crates/engine", &[]),
+        package("app", "crates/app", &[("engine", None)]),
+        package("xtask", "xtask", &[]),
+    ];
     Fixture {
-        packages: vec![
-            package("engine", "crates/engine", &[]),
-            package("app", "crates/app", &[("engine", None)]),
-            package("xtask", "xtask", &[]),
-        ],
-        root: WORKSPACE_ROOT.to_owned(),
-        page: engine_page(BASELINE_UNCLAIMED, ""),
+        metadata: serde_json::from_str(&metadata_of(&packages, &json!({"test-root": "tests"})))
+            .expect("a document"),
+        page: engine_page(BASELINE_UNCLAIMED),
         graph: ENGINE_GRAPH.to_owned(),
         slices: ENGINE_SLICES.to_owned(),
         nextest: ENGINE_NEXTEST.to_owned(),
@@ -682,6 +934,29 @@ fn engine() -> Fixture {
         .into_iter()
         .collect(),
     }
+}
+
+/// `engine` with `child`, which owns no module, nested in `engine::wire` and
+/// held by the file `crates/engine/src/wire/<last segment>.rs`.
+fn with_nested_child(mut engine: Fixture, child: &str) -> Fixture {
+    replace_once(
+        &mut engine.page,
+        "| `engine::wire` | (none) |\n",
+        &format!("| `engine::wire` | (none) |\n| `{child}` | (none) |\n"),
+    );
+    replace_once(
+        &mut engine.page,
+        "| `engine::wire` | `engine` | ordinary |\n",
+        &format!(
+            "| `engine::wire` | `engine` | ordinary |\n| `{child}` | `engine::wire` | ordinary |\n"
+        ),
+    );
+    let file = child.rsplit("::").next().expect("a segment");
+    engine.sources.insert(
+        PathBuf::from(format!("crates/engine/src/wire/{file}.rs")),
+        String::new(),
+    );
+    engine
 }
 
 fn ungranted(file: &str, line: usize, path: &str, child: &str, target: &str) -> Violation {
@@ -735,13 +1010,55 @@ fn a_child_path_reaching_a_scope_no_edge_allows_fails() {
 #[test]
 fn a_second_table_row_grants_a_child_more_than_its_edges() {
     let mut engine = engine();
-    engine.page = engine_page(BASELINE_UNCLAIMED, "| `engine::sql` | `engine::wire` |\n");
+    replace_once(
+        &mut engine.page,
+        "| `engine::sql` | (none) |",
+        "| `engine::sql` | `engine::wire` |",
+    );
     engine.sources.insert(
         PathBuf::from("crates/engine/src/sql/render.rs"),
         "use crate::wire::Codec;\n".to_owned(),
     );
 
     assert_eq!(engine.violations(), []);
+}
+
+#[test]
+fn a_nested_scope_is_reached_only_through_an_allowance_naming_it() {
+    let mut engine = with_nested_child(engine(), "engine::wire::frame");
+    replace_once(
+        &mut engine.page,
+        "| `engine::sql` | (none) |",
+        "| `engine::sql` | `engine::wire` |",
+    );
+    engine.sources.insert(
+        PathBuf::from("crates/engine/src/wire/mod.rs"),
+        "mod frame;\npub use crate::wire::frame::Frame;\n".to_owned(),
+    );
+    engine.sources.insert(
+        PathBuf::from("crates/engine/src/sql/render.rs"),
+        "use crate::wire::frame::Frame;\n".to_owned(),
+    );
+
+    assert_eq!(
+        engine.violations(),
+        [
+            ungranted(
+                "crates/engine/src/sql/render.rs",
+                1,
+                "wire::frame::Frame",
+                "engine::sql",
+                "engine::wire::frame"
+            ),
+            ungranted(
+                "crates/engine/src/wire/mod.rs",
+                2,
+                "wire::frame::Frame",
+                "engine::wire",
+                "engine::wire::frame"
+            ),
+        ]
+    );
 }
 
 #[test]
@@ -764,7 +1081,7 @@ fn a_child_path_to_the_crate_wide_scope_needs_an_allowance() {
     let mut engine = engine();
     engine.sources.insert(
         PathBuf::from("crates/engine/src/sql.rs"),
-        "mod render;\nuse crate::Root;\n".to_owned(),
+        "mod render;\nuse crate::Root;\nuse crate::*;\n".to_owned(),
     );
     engine.sources.insert(
         PathBuf::from("crates/engine/src/wire/mod.rs"),
@@ -773,13 +1090,16 @@ fn a_child_path_to_the_crate_wide_scope_needs_an_allowance() {
 
     assert_eq!(
         engine.violations(),
-        [ungranted(
-            "crates/engine/src/sql.rs",
-            2,
-            "Root",
-            "engine::sql",
-            "engine"
-        )]
+        [
+            ungranted(
+                "crates/engine/src/sql.rs",
+                2,
+                "Root",
+                "engine::sql",
+                "engine"
+            ),
+            ungranted("crates/engine/src/sql.rs", 3, "", "engine::sql", "engine"),
+        ]
     );
 }
 
@@ -795,7 +1115,7 @@ fn a_child_module_may_be_missing_only_while_unclaimed() {
     );
     assert_eq!(engine.violations(), []);
 
-    engine.page = engine_page("\"m-core\"", "");
+    engine.page = engine_page("\"m-core\"");
 
     assert_eq!(
         engine.violations(),
@@ -806,9 +1126,67 @@ fn a_child_module_may_be_missing_only_while_unclaimed() {
 }
 
 #[test]
+fn a_missing_scope_is_not_planned_by_a_module_nested_scopes_own() {
+    let mut engine = with_nested_child(engine(), "engine::wire::codec");
+    engine
+        .sources
+        .remove(Path::new("crates/engine/src/wire/mod.rs"));
+    engine
+        .sources
+        .remove(Path::new("crates/engine/src/wire/codec.rs"));
+    engine.page = engine.page.replace(
+        "| `m-wire` | `engine::wire` |",
+        "| `m-wire` | `engine::wire::codec` |",
+    );
+
+    assert_eq!(
+        engine.violations(),
+        [Violation::MissingScope {
+            scope: scope("engine::wire")
+        }]
+    );
+}
+
+#[test]
+fn a_child_of_the_tool_is_found_and_a_child_of_a_test_surface_is_refused() {
+    let mut engine = engine();
+    replace_once(
+        &mut engine.page,
+        "| `xtask` | (none) |\n\n",
+        "| `xtask` | (none) |\n| `xtask::topology` | (none) |\n| `parallax_test_api` | (none) |\n| `parallax_test_api::helpers` | (none) |\n\n",
+    );
+    replace_once(
+        &mut engine.page,
+        "| `engine::wire` | `engine` | ordinary |\n",
+        "| `engine::wire` | `engine` | ordinary |\n| `xtask::topology` | `xtask` | ordinary |\n| `parallax_test_api::helpers` | `parallax_test_api` | ordinary |\n",
+    );
+    engine.add("parallax-test-api-dbfree", "tests/api/dbfree", &[]);
+    engine.sources.insert(
+        PathBuf::from("xtask/src/topology/mod.rs"),
+        "use crate::workspace;\n".to_owned(),
+    );
+
+    assert_eq!(
+        engine.violations(),
+        [
+            Violation::ChildOfTestSurface {
+                scope: scope("parallax_test_api::helpers")
+            },
+            ungranted(
+                "xtask/src/topology/mod.rs",
+                1,
+                "workspace",
+                "xtask::topology",
+                "xtask"
+            ),
+        ]
+    );
+}
+
+#[test]
 fn a_claimed_module_left_in_a_crate_with_children_fails() {
     let mut engine = engine();
-    engine.page = engine_page("\"m-wire\"", "");
+    engine.page = engine_page("\"m-wire\"");
 
     assert_eq!(
         engine.violations(),
@@ -822,11 +1200,17 @@ fn a_claimed_module_left_in_a_crate_with_children_fails() {
 #[test]
 fn a_crate_counts_its_children_allowances() {
     let mut engine = engine();
-    engine.packages[1]["dependencies"] = json!([]);
-    engine.packages[0]["dependencies"] = json!([{"name": "app", "kind": null}]);
-    engine.page = engine_page(BASELINE_UNCLAIMED, "| `engine::sql` | `app` |\n").replace(
-        "| `engine` | (none) |\n| `app` | `engine` |",
-        "| `engine` | `app` |\n| `app` | (none) |",
+    engine.package_mut("app")["dependencies"] = json!([]);
+    engine.package_mut("engine")["dependencies"] = json!([{"name": "app", "kind": null}]);
+    replace_once(
+        &mut engine.page,
+        "| `engine::sql` | (none) |",
+        "| `engine::sql` | `app` |",
+    );
+    replace_once(
+        &mut engine.page,
+        "| `engine` | (none) | (none) |\n| `app` | (none) | `engine` |",
+        "| `engine` | (none) | `app` |\n| `app` | (none) | (none) |",
     );
 
     assert_eq!(engine.violations(), []);
