@@ -51,48 +51,56 @@ Python binding, and the shared descriptor is the contract between them
 | Promise | Statement |
 |---|---|
 | Shareable handles | `Database`, `ScopedDatabase` and `Node<T>` are cheap to clone, safe to share between tasks (`Clone + Send + Sync`), and print for debugging (`Debug`). A database and a scope can be stored in axum state. |
-| Futures | Every public future is `Send`. Each operation states what dropping its future does; [Execution](execution.md#dropping-and-deadlines) states it for a transaction. |
+| Futures | Every public future is `Send`. A transaction's future is `Send` when its closure owns what it captures ([Execution](execution.md#transactions)). Each operation states what dropping its future does; [Execution](execution.md#dropping-and-deadlines) states it for a transaction. |
 | Errors | `parallax::Error` and `Unloaded` are standard errors (`std::error::Error + Send + Sync + 'static`), and `Unloaded` converts into `Error`. The driver's own error is not reachable; database detail comes through Parallax's accessors. `ErrorKind` may gain kinds without a breaking release. |
 | Small types | Parallax's own value types, such as `Timestamp`, `Numeric` and `Version`, compare, order, hash, print and parse, and serialize behind a `serde` feature. |
-| Conversions | A Parallax value converts into each supported community type. The other direction can fail only where the community type holds a value finer or wider than Parallax stores, and that failure arrives at the awaited call. |
+| Conversions | A stored value converts into the type of the field that declares it, because the model build refuses a field type too small for its declaration ([Declarations](declarations.md#scalar-types)). The other direction can fail only where the field holds a value finer or wider than Parallax stores, and that failure arrives at the awaited call. Outside a declaration, a conversion between a Parallax value type and a community type fails where the destination cannot represent the value. |
 | Community crate majors | A new major version of a supported type crate arrives as a second Cargo feature beside the first. |
 | Operands | Comparison and assignment accept what the member's type accepts through a Parallax trait: `qty.eq(5)` works for every integer width and `note.set("gift")` for an optional string, and a wrong type gets a message that names the member's type. |
 | Who may implement what | `CredentialSource` is open to applications. `Entity`, `IsA` and the write-target traits are implemented only by the derives, and `Readable` only by Parallax. |
 | Secrets | `Password` never prints its content. |
 | Third-party types | The third-party items in the public API are the scalar types an application chose for its fields, `futures_core::Stream`, which a stream implements, and serde's traits behind the `serde` feature. No driver or TLS type appears. |
 | Imports | `parallax::prelude` brings in what a call site needs, less every name that the standard library, tokio, axum, serde or a supported type crate also exports. Those are written with their path: `parallax::Error`, `parallax::Query`, `parallax::Timestamp`, `parallax::Date`, `parallax::Time`, `parallax::Uuid` and `parallax::Version`. The prelude defines no `Result` alias. |
-| Generated names | A derive puts each item it generates beside the struct, named for the entity and one word for what the item holds: `OrderFields`, `OrderDraft`, `OrderRelationships`, `PaymentVariant`. Generated paths start at `::parallax::`, so an application imports the crate under that name. |
+| Generated names | A derive puts each item it generates beside the struct, named for the entity and one word for what the item holds: `OrderFields`, `OrderDraft`, `OrderRelationships`, `PaymentVariant`. `OrderRelationships` is a trait, so a module that calls a relationship accessor imports it beside the struct ([Declarations](declarations.md#relationships)). Generated paths start at `::parallax::`, so an application imports the crate under that name. |
 | Reserved names | `Node<T>` reserves a short list of method names, published with the type. A derive refuses a relationship or version of a reserved name. A method of a reserved name on the application's struct is hidden when called through a handle and stays reachable on the struct. An operation added to `Node<T>` after 1.0 is an associated function, `Node::op(&node)`, so it hides no application method. |
 
 ## Compile-time refusals
 
 Where a type can carry a rule, Rust refuses at compile time what core defines,
 and Python reports, as a run-time refusal. Each row names the API boundary at
-which the code fails to compile.
+which the code fails to compile. What an entity has, its key sequence, version
+and temporality, is what its
+[Inheritance Family](../../../core/spec/m-inheritance.md#inherited-members)
+gives it, declared on its own struct or on an ancestor's.
 
 | Does not compile | Boundary |
 |---|---|
 | A read or write on `Database` | The root has no modeled verb. `using_principal` and `using_database_login` return the `ScopedDatabase` that has them. |
 | A write in a read-only transaction | `ReadOnlyTxnContext` has no write verb. |
 | A stream that outlives its transaction | `tx.stream(..)` borrows the context it was called on. |
-| An operator the member's type lacks, or an operand of another type | The field tokens a query closure receives, and `.set` on a draft. |
+| An operator the member's type lacks, or an operand that type does not accept | The field tokens a query closure receives, and `.set` on a draft. |
 | `is_null` or `is_not_null` on a member that is not optional | The field token of a member whose field is no `Option`. |
-| A to-many relationship crossed without a quantifier | The relationship method of a to-many relationship, which answers quantifiers and no member. |
+| A predicate that crosses a to-many relationship without a quantifier | The relationship method of a to-many relationship, which offers the target's attributes only inside a quantifier's closure. |
 | A read of a bitemporal entity that selects no Valid Time | `find`, `page` and `stream`, which take such an entity's query only after `valid_time(..)`. |
 | `valid_time(..)` on an entity that is not bitemporal, or `tx_time(..)` on one that is not temporal | The entity's `Query<T>`. |
 | `AsOf(Latest)`, and any range but `start..end` | The selection argument of `valid_time` and `tx_time`. |
 | `terminate` of a non-temporal object, or `delete` of a temporal one | `tx.terminate` and `tx.delete`. |
-| `insert_with` for an entity that declares no key sequence | `tx.insert_with`. |
-| `if_version` on an entity that declares no version, or `if_tx_start` on one that is not temporal | The entity's associated functions. An unversioned non-temporal entity has neither, so it takes no stated target. |
-| `valid_from` on a write that a read object backs | The write request, which offers `valid_from` only for an insert or a stated target. |
+| `insert_with` for an entity whose key has no key sequence | `tx.insert_with`. |
+| `if_version` on an entity that has no version, or `if_tx_start` on one that is not temporal | The entity's associated functions. An unversioned non-temporal entity has neither, so it takes no stated target. |
+| A key and a version exchanged | The arguments of `if_version`, a key and then a `Version`: `Order::if_version(seen, id)` is a type error. |
+| `valid_from` on a write that a read or inserted object backs | The write request, which offers `valid_from` only for an insert or a stated target. |
+| A bitemporal insert or stated-target write without `valid_from` | The request the verb returns, which can be awaited only once `.valid_from(..)` is given. The compiler's message names the missing Valid Time start. |
 | An endpoint that does not say how it authenticates | `PostgresEndpoint::new`, whose second argument is required. |
 | A relationship or version named like a reserved `Node<T>` method | The derive. |
 
-Wire input has no generated type to carry these rules, so core's run-time
-refusals apply to it unchanged. A rule a type cannot carry stays a run-time
-refusal on the Typed surface too: a model issue, a range whose start is not
-before its end, an instant finer than a microsecond, a nested transaction, and
-a write backed by a value another attempt read.
+Four rows hold whatever the representation, so they hold for Wire: the root
+without a modeled verb, the read-only context without a write verb, the stream
+that borrows its context, and the endpoint's required credentials. Every other
+row rests on an entity's generated types, which Wire input lacks, so core's
+run-time refusals apply to it unchanged. A rule a type cannot carry stays a
+run-time refusal on the Typed surface too: a model issue, a range whose start
+is not before its end, an instant finer than a microsecond, a nested
+transaction, and a write backed by a value another attempt read.
 
 ## Where Rust differs from core and from Python
 
@@ -103,9 +111,10 @@ a write backed by a value another attempt read.
   ([Join authority](../../../core/spec/m-execution-authority.md#join-authority)).
   A Rust function joins a transaction by taking its context, and a nested
   `transact` or `read_only` on the same task is refused at run time
-  ([Execution](execution.md#transactions)). The refusals that section orders,
-  an unequal actor, another access mode and a conflicting option, have no Rust
-  spelling: the context a function is handed carries the transaction's own.
+  ([Execution](execution.md#transactions)). That section's three comparisons,
+  of actor, access mode and options, cannot be written in Typed Rust: the
+  context a function is handed carries the transaction's own. Its other
+  refusals stand.
 - **A refused row spends its sequence key.** Core allocates an omitted key
   after the row's preparation admitted it, so a refused row spends none
   ([Native key sequences](../../../core/spec/m-pk-gen.md#native-key-sequences)).

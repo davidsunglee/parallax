@@ -7,7 +7,7 @@ Portable meaning belongs to [Object Query](../../../core/spec/m-object-query.md)
 [Snapshot Publication](../../../core/spec/m-snapshot-read.md). This page owns
 the Rust authoring, delivery and result choices those contracts leave open. Its
 examples illustrate the spellings it fixes, over the entities
-[Declarations](declarations.md#structs-and-derives) declares.
+[Declarations](declarations.md) declares.
 
 ## Authoring
 
@@ -28,7 +28,7 @@ fn is_open(o: &OrderFields) -> Predicate<Order> {          // a reusable predica
 let open = Order::filter(|o| is_open(o).and(o.total.ge(minimum)));
 
 let everything = Order::all();                             // the unfiltered query
-// c.orders().total.ge(minimum)     does not compile: a to-many path needs a quantifier
+// c.orders().total.ge(minimum)     does not compile: a predicate crosses a to-many path in a quantifier
 // o.status.ge(5)                   does not compile: the operand is no string
 // o.total.is_null()                does not compile: `total` is not optional
 ```
@@ -51,20 +51,23 @@ names:
 - Predicates combine with `.and(..)` and `.or(..)` and negate with a trailing
   `.not()`. The operators `!`, `&` and `|` are not offered.
 - A to-many relationship method answers core's quantifiers, each taking a
-  closure over the target's fields, as `c.orders().any(|o| ..)`. The
-  quantifier `.all(..)` sits on such a path and takes a predicate;
-  `Order::all()` is an associated function that takes none and starts the
-  unfiltered query.
+  closure over the target's fields, as `c.orders().any(|o| ..)`, and offers
+  none of the target's attributes outside one. An Include Path chains
+  relationships and takes no quantifier. The quantifier `.all(..)` sits on a
+  to-many path and takes a predicate; `Order::all()` is an associated function
+  that takes none and starts the unfiltered query.
 - `.include(..)` and `.order_by(..)` take a closure over the same fields, and
   `.narrow::<Subtype>()` restricts a query over an inheritance position
   ([Declarations](declarations.md#inheritance)).
 
 ## Delivery
 
-A read is chosen first and runs once, at the `.await`. Every setting before
-the `.await` belongs to a request not yet sent, and every failure arrives at
-that one `?`. Rust has no keyword arguments, so optional arguments are chained
-methods.
+A read is chosen first and runs at the `.await`. Every setting before the
+`.await` belongs to a request not yet sent, and Rust has no keyword arguments,
+so optional arguments are chained methods. A `find` or a `page` runs once, and
+every failure arrives at that one `?`. A stream reads a page at a time, so
+each `try_next().await?` can fail after earlier results were delivered
+([Streamed delivery](../../../core/spec/m-read-delivery.md#streamed-delivery)).
 
 ```rust
 let customers = db.find(query).await?;                                // Snapshot<Customer>: every result
@@ -101,20 +104,22 @@ while let Some(order) = orders.try_next().await? { .. }
 | `page(q, n)` | `SnapshotPage<T>` | One page, and `has_next()` |
 | `stream(q)` | `SnapshotStream<T>` | Results, page by page |
 
-A snapshot is a frozen value and no database snapshot. An empty `Snapshot<T>`
-still carries the edition it was read under. A delivery is stable within one
-page and no further
-([Stability under concurrent writing](../../../core/spec/m-read-delivery.md#stability-under-concurrent-writing)),
-so a `SnapshotStream<T>` is not one consistent view across its pages: each
-page is a read of its own, and a change committed between two pages is seen by
-the later one alone.
+A `Snapshot<T>` and a `SnapshotPage<T>` are frozen values and no database
+snapshot. An empty `Snapshot<T>` still carries the edition it was read under.
+A `SnapshotStream<T>` delivers such values and is not one consistent view
+across its pages:
+[Stability under concurrent writing](../../../core/spec/m-read-delivery.md#stability-under-concurrent-writing)
+owns what a delivery promises.
 
 `Node<T>` is a small handle into a snapshot. It dereferences to the
 application's struct, and it carries what the struct does not hold: the
-relationship state, the version and the milestone's bounds. Relationship
-accessors, `version()`, `edit(..)` and `to_wire()` are methods of the handle.
-Core's Page is internal to delivery and no published value retains one, so the
-word appears only in `page(..)`, `page_size(..)` and `SnapshotPage<T>`.
+relationship state, the version and the milestone's bounds. `version()`,
+`edit(..)` and `to_wire()` are methods of the handle, and relationship
+accessors come from the entity's generated trait
+([Declarations](declarations.md#relationships)). Core's
+[Page](../../../core/spec/m-read-delivery.md#entity-state-and-the-page) is no
+public type, so the word appears only in `page(..)`, `page_size(..)` and
+`SnapshotPage<T>`.
 
 ## One helper for every reader
 
@@ -137,8 +142,16 @@ for order in &orders {                                         // Node<Order>
 }
 db.read_only(async move |tx| open_orders(tx, customer).await).await?;   // in a transaction
 
-let first_page = db.page(Order::all().order_by(|o| o.id.asc()), 25).await?;
+let first_page = db.page(Order::all().order_by(|o| o.id.asc()), 25).await?;   // SnapshotPage<Order>
 if first_page.has_next() { .. }
+
+async fn export_open(db: &impl Readable) -> Result<(), parallax::Error> {
+    let mut open = db.stream(Order::filter(|o| o.status.eq("open")));           // SnapshotStream<Order>; borrows a transaction's context
+    while let Some(order) = open.try_next().await? { .. }                       // Node<Order>, a page at a time
+    Ok(())
+}
+export_open(&db).await?;
+db.read_only(async move |tx| export_open(tx).await).await?;
 
 let wire = db.find(Wire::query("Order")).await?;               // Snapshot<Wire>, of Node<Wire>
 ```
@@ -167,7 +180,7 @@ CreditLimit::filter(|l| l.customer_id.eq(id)).tx_time(History);
 
 [Selections](../../../core/spec/m-temporal-read.md#selections) owns what each
 selects, and [Latest and Now](../../../core/spec/m-temporal-read.md#latest-and-now)
-the defaults: an omitted `tx_time` is `Latest`, and Valid Time has none.
+what an omitted axis selects.
 
 Core's Pin, where a read stood, and Edge, where a node's own milestone starts,
 are `TemporalPin` and `TemporalEdge` in Rust. They form one family with

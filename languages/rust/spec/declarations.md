@@ -73,11 +73,19 @@ pub struct Order {
 #[parallax(many_to_one(product: Product, join(product_id = id)))]
 pub struct OrderLine {
     #[parallax(primary_key)]
+    pub id: i64,
     pub order_id: i64,
-    #[parallax(primary_key)]
     pub line_no: i32,
     pub product_id: i64,
     pub quantity: i32,
+}
+
+#[derive(Entity)]
+#[parallax(namespace = "sales", table = "products")]
+pub struct Product {
+    #[parallax(primary_key)]
+    pub id: i64,
+    pub sku: String,
 }
 ```
 
@@ -106,8 +114,15 @@ in four ways:
 - A group's name comes first and unnamed. It is an identifier where Rust code
   will spell it, as `orders` becomes `customer.orders()`, and a string where
   it will not, as a sequence or an index.
-- A group names members by their Rust field names. In `join(a = b)`, `a` is a
-  field of the declaring struct and `b` one of the related struct.
+- A Rust field name becomes the member's canonical name by removing each
+  underscore and capitalizing the character that follows: `display_name` is
+  `displayName`. A raw identifier's `r#` is not part of the name.
+  `#[parallax(name = "..")]` overrides the conversion, and the derive refuses
+  canonical names that collide.
+- A group names members by their Rust field names, never by canonical names,
+  in `join`, `order_by`, `attributes` and `reverse_of` alike. In
+  `join(a = b)`, `a` is a field of the declaring struct and `b` one of the
+  related struct.
 - `numeric(precision, scale)` accompanies every numeric field, because core
   requires both and the field's type supplies neither.
 - The version is declared in the header, because the struct does not hold it:
@@ -126,8 +141,8 @@ let model = DomainModel::builder()
 Composition is explicit. Nothing registers at link time or at start-up, so one
 struct can sit in several models. Value objects are reached through the fields
 that hold them and are not added. `build()` runs
-[Model Formation](../../../core/spec/m-model-formation.md#invocation-and-ordering)
-and returns every issue of the stage that failed at once.
+[Model Formation](../../../core/spec/m-model-formation.md#invocation-and-ordering),
+and its error carries the issues formation raises.
 
 A model is whole-model Typed or descriptor-only. A Typed model is composed of
 derived structs and offers Typed and Wire access. A descriptor-only model is
@@ -149,11 +164,16 @@ server.
 ## Relationships
 
 A relationship is declared in a header line and reached through a generated
-accessor. The struct gains no field for it.
+accessor trait, `OrderRelationships` for `Order`, which gives `Node<Order>` its
+accessors. The struct gains no field for it. A module other than the struct's
+imports the trait beside the struct.
 
 ```rust
 #[parallax(one_to_many(orders: Order, join(id = customer_id), order_by(placed_at.desc())))]
 pub struct Customer { .. }
+
+// a call site in another module imports each trait beside its struct
+use crate::model::{Customer, CustomerRelationships, Order, OrderRelationships};
 
 for order in customer.orders()? { .. }        // Err(Unloaded) if the read did not include it
 let placed_by = order.customer()?;            // Option<Node<Customer>>
@@ -167,7 +187,9 @@ is a loaded relationship with no target.
 
 Each position of an
 [Inheritance Family](../../../core/spec/m-inheritance.md) is one struct, and a
-subtype embeds its parent in a `#[parallax(parent)]` field.
+subtype embeds its parent in a `#[parallax(parent)]` field. The excerpt
+assumes an abstract `Payment` root with an `amount` member and a second
+concrete subtype, `BankTransfer`.
 
 ```rust
 #[derive(Entity)]
@@ -212,14 +234,38 @@ sequence; [Execution](execution.md#insert) states how an insert takes a key
 from it.
 
 `order.version()` returns a `Version`, whatever width the header declares. It
-is a type of its own, so a key and a version cannot be exchanged.
+is a type of its own, so a key and a version cannot be exchanged:
+`Order::if_version(seen, id)`, with the two swapped, does not compile
+([Rust binding](rust.md#compile-time-refusals)).
 
 ## Temporal entities
 
 `temporality = transaction_time` or `temporality = bitemporal` in the header
-declares a temporal entity. The struct holds no milestone: `price.valid_start()`
-reads one from the handle, and `price.valid_end()` is a `TemporalBound`, an
-instant or
+declares a temporal entity.
+
+```rust
+#[derive(Entity)]
+#[parallax(namespace = "sales", table = "prices", temporality = bitemporal)]
+pub struct Price {
+    #[parallax(primary_key)]
+    pub sku_id: i64,
+    pub sku: String,
+    #[parallax(numeric(18, 2))]
+    pub amount: rust_decimal::Decimal,
+}
+
+#[derive(Entity)]
+#[parallax(namespace = "sales", table = "credit_limits", temporality = transaction_time)]
+pub struct CreditLimit {
+    #[parallax(primary_key)]
+    pub customer_id: i64,
+    #[parallax(numeric(18, 2))]
+    pub amount: rust_decimal::Decimal,
+}
+```
+
+The struct holds no milestone: `price.valid_start()` reads one from the
+handle, and `price.valid_end()` is a `TemporalBound`, an instant or
 [temporal infinity](../../../core/spec/m-core.md#temporal-infinity).
 
 The declaration decides which operations exist:
@@ -238,10 +284,12 @@ The application picks each field's type. The supported community crates are
 its own name.
 
 Parallax's own value types cover what the framework hands out and what Wire
-carries, and they keep core's
-[Neutral Type](../../../core/spec/m-core.md#the-neutraltype-algebra) names:
-`Timestamp`, `Date`, `Time`, `Numeric`, `Uuid` and `Version`. Each is a valid
-field type too. A name a community crate or a web framework also exports is
+carries. `Timestamp`, `Date`, `Time`, `Numeric` and `Uuid` keep core's
+[Neutral Type](../../../core/spec/m-core.md#the-neutraltype-algebra) names,
+and each is a valid field type too. `Version` is no Neutral Type: it is what
+`version()` returns and `if_version` takes
+([Keys and versions](#keys-and-versions)). A name a community crate or a web
+framework also exports is
 written with its path, as `parallax::Timestamp`; the prelude leaves those names
 out so that a glob import never decides which `Timestamp` a call site means
 ([Rust binding](rust.md#what-every-public-type-promises)).
@@ -256,9 +304,9 @@ truncated by the application before it is written.
 
 ## JSON
 
-JSON is explicit. `order.to_wire()` gives a node's Wire value, which
-serializes to canonical [Wire](../../../core/spec/m-wire.md) JSON: the bytes a
-Python service returns for the same node. An axum handler returns
+JSON is explicit. `order.to_wire()` gives a node's canonical
+[Wire](../../../core/spec/m-wire.md) value, which serializes to JSON. An axum
+handler returns
 `axum::Json(order.to_wire())`. `Node<T>` has no JSON form of its own. The
 application's structs serialize as the application derives, and Parallax's
 value types behind the `serde` feature.

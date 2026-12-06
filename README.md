@@ -222,9 +222,9 @@ and the cargo tools that
 Rust commands are:
 
 ```bash
-just rust-check            # the merge gate for a change confined to languages/rust/
-just rust-test-unit        # one test surface; each surface has a selector
-just rust-format           # apply rustfmt
+just rust-check
+just rust-test-unit
+just rust-format
 ```
 
 That testing map says what each command owns and where a Rust test goes.

@@ -8,7 +8,7 @@ Portable execution rules belong to [Execution](../../../core/spec/m-execution.md
 [Database Port](../../../core/spec/m-db-port.md). This page owns the Rust
 composition, write and failure choices those contracts leave open. Its examples
 illustrate the spellings it fixes, over the entities
-[Declarations](declarations.md#structs-and-derives) declares.
+[Declarations](declarations.md) declares.
 
 ## Connecting
 
@@ -32,20 +32,20 @@ let database = Database::connect(adapter, model, binding).await?;
   no prefix.
 - **An endpoint cannot be built without saying how it authenticates.** The
   second argument of `PostgresEndpoint::new` is a `Password`, any
-  `CredentialSource`, or `DriverManaged`, core's
-  [Driver-Managed Credentials](../../../core/spec/m-db-port.md#configuration-runtime-and-one-connection-at-a-time).
-  A connection string that itself contains a password is refused.
+  `CredentialSource`, or `DriverManaged`. Core's
+  [configuration contract](../../../core/spec/m-db-port.md#configuration-runtime-and-one-connection-at-a-time)
+  owns what a Credential Source and Driver-Managed Credentials mean, and what
+  a connection string may carry.
 - **`CredentialSource` is a trait** an application may implement with a plain
-  `async fn`, whose future is `Send`. It is asked each time a physical
-  connection is attempted, so an implementation can keep a cached token and
-  decide when to renew it.
+  `async fn`, whose future is `Send`. An implementation is a value of the
+  application's own, so it has somewhere to keep a cached token.
 - **The driver stays hidden.** No type of the driver or of the TLS library
   appears in the public API. The application may supply root certificates.
 - **The pool is private.** Its options are `max_size`, `min_size`,
   `max_waiting`, `max_lifetime`, `acquire_timeout` and `idle_timeout`.
-- **Routing is a writer and an optional reader**, which may be absent at
-  start-up. `ReadPolicy` is writer only, reader only or reader preferred, and
-  writable work always uses the writer
+- **Routing is a writer and an optional reader.** The builder takes the
+  writer and `.reader(..)` adds the reader. `ReadPolicy` names core's read
+  policies, as `ReadPolicy::ReaderPreferred`
   ([Read routing](../../../core/spec/m-execution.md#read-routing)).
 
 ## Identity and options
@@ -101,11 +101,11 @@ db.transact(async move |tx| {
   convention; `read_only` hands a `&ReadOnlyTxnContext`, which has no write
   verb. Each is one attempt's context and no database transaction.
 - **The closure owns what it captures and may run again.** It is an
-  `async move` closure, and a retry runs the whole of it again, bounded, with
-  core's defaults and back-off
-  ([Automatic Retry](../../../core/spec/m-auto-retry.md)). Whether an attempt
-  is retried follows from what the transaction recorded and not from the error
-  the closure returned.
+  `async move` closure, and
+  [Automatic Retry](../../../core/spec/m-auto-retry.md) owns when it runs
+  again. A closure that borrows from its surroundings still compiles, and its
+  future is not `Send`: the compiler says so where `Send` is required, as at
+  `tokio::spawn`, and not at the closure.
 - **The closure returns the application's own error type**, and `transact`
   returns the same, so a business error rolls the transaction back. A closure
   that never names that type needs a hint, with the error type first:
@@ -149,13 +149,15 @@ tx.terminate(&limit).await?;
 ### Insert
 
 The struct is the insert payload, and `insert` and `insert_with` return the
-inserted object as a `Node<T>`.
+inserted object.
+[Insertion authority](../../../core/spec/m-unit-work.md#insertion-authority)
+owns what that object carries and which later writes it backs.
 
-- `insert` takes a row whose key the application supplies. Core uses a
-  supplied key as given under either key generation.
+- `insert` takes a row whose key the application supplies, core's supplied key
+  ([Native key sequences](../../../core/spec/m-pk-gen.md#native-key-sequences)).
 - `insert_with` takes the key from the entity's sequence and hands it to a
   closure that builds the row. It is core's omitted key, and it does not
-  compile for an entity that declares no key sequence.
+  compile for an entity whose key has no key sequence.
 - The key is taken before the row is checked, because the row does not exist
   until the closure has seen the key. What needs no row is checked first: the
   entity is writable, the transaction is usable, the sequence exists. A row
@@ -171,7 +173,8 @@ source is never changed. `order.edit(..)` is the input of `amend` and
 
 ### Stated targets
 
-A write of an object this transaction has not read states its target
+A write of an object this transaction has neither read nor inserted states
+its target
 ([Target writes](../../../core/spec/m-unit-work.md#target-writes)):
 `Order::if_version(key, version)`, or `Price::if_tx_start(key, tx_start)` for
 a temporal entity.
@@ -181,42 +184,49 @@ tx.amend(Order::if_version(id, seen).edit(|o| o.status.set("approved"))).await?;
 tx.delete(Order::if_version(id, seen)).await?;
 tx.replace(Order::if_version(id, seen).with(order)).await?;
 tx.terminate(CreditLimit::if_tx_start(customer_id, seen_at)).await?;
-// OrderLine::if_version(key, seen)  does not compile: `OrderLine` declares no version
+// OrderLine::if_version(key, seen)  does not compile: `OrderLine` has no version
 ```
 
 `.edit(..)` on a stated target assigns members and `.with(row)` states a whole
-replacement. A target that no longer stands as stated fails with the kind
-`Precondition` and is never retried. `if_version` exists only on an entity
-that declares a version and `if_tx_start` only on a temporal one.
+replacement. Where Target writes fails a stated target for a missing or
+revised row, the kind is `Precondition`. `if_version` exists only on an entity
+that has a version and `if_tx_start` only on a temporal one, whether the
+entity declares that or inherits it
+([Rust binding](rust.md#compile-time-refusals)).
 
 ### Valid Time
 
 On a bitemporal entity, Valid Time follows the verb:
 
 ```rust
-tx.insert(price).valid_from(june).until(september).await?;
-tx.amend(price.edit(|p| p.amount.set(amount))).until(september).await?;
+tx.insert(new_price).valid_from(june).until(september).await?;            // new_price: a `Price` struct
+tx.amend(price.edit(|p| p.amount.set(amount))).until(september).await?;   // price: read or inserted by this transaction
 tx.amend(Price::if_tx_start(sku_id, seen_at).edit(|p| p.amount.set(amount)))
     .valid_from(june).until(september).await?;
+// tx.insert(new_price).until(september).await   does not compile: the insert states no `valid_from`
 ```
 
-`valid_from` is required when nothing was read, on an insert and on a stated
-target, and is not offered when a read object supplies it. `until` is
-optional.
+`valid_from` is required on an insert and on a stated target, and a request
+without it cannot be awaited
+([Rust binding](rust.md#compile-time-refusals)). It is not offered on a write
+backed by an object this transaction read or inserted, which supplies the
+start
+([Insertion authority](../../../core/spec/m-unit-work.md#insertion-authority)
+for an inserted one). `until` is optional.
 
 ### What backs a write
 
-A value read in one attempt cannot back a write in another: the write is
-refused at run time
-([Current-attempt source admission](../../../core/spec/m-unit-work.md#current-attempt-source-admission)).
-There is one node type, whatever read it.
+There is one node type, whatever read it, so no type says which attempt a
+value belongs to: core's
+[Current-attempt source admission](../../../core/spec/m-unit-work.md#current-attempt-source-admission)
+stays a run-time refusal.
 
 ## Errors
 
 ```rust
 match result {
     Err(e) if e.kind() == ErrorKind::Precondition => reload_and_ask_again(),
-    Err(e) if e.as_database_error().is_some_and(|d| d.constraint() == Some("customer_email_key")) => email_taken(),
+    Err(e) if e.as_database_error().is_some_and(|d| d.constraint() == Some(email_index)) => email_taken(),
     other => other?,
 }
 ```
@@ -226,14 +236,22 @@ detail accessors. A kind exists only where handling differs: `Usage`,
 `Conflict`, `Precondition`, `NoResult`, `TooManyResults`, `Database`,
 `Unavailable`, `InvalidData` and `Internal`.
 
+- `as_database_error()` gives a database failure's detail. Its `constraint()`
+  is core's
+  [violated constraint name](../../../core/spec/m-db-error.md#the-violated-constraint-name),
+  a physical name: `email_index` above holds the Physical Index Name the
+  deployment gave the `customers_email` index, and not that declared name.
 - `is_transient()` says that a later attempt of the same work may succeed
   once Parallax's own retries are spent. It is advice to the caller and wider
-  than what the retry loop replays: a failure to acquire a connection is
-  transient, and core never retries it.
+  than what the retry loop replays: an acquisition that timed out is
+  transient, and it is one of the
+  [acquisition failures](../../../core/spec/m-db-port.md#acquisition-and-readiness-failures-are-outside-the-sql-categories)
+  no retry rule reads.
 - `NoResult` and `TooManyResults` come only from a read that asked for a
-  fixed number ([Queries and results](queries-and-results.md#delivery)). A
-  stated-target write whose row is missing fails with `Precondition`, which
-  core makes indistinguishable from a moved version.
+  fixed number ([Queries and results](queries-and-results.md#delivery)). No
+  kind says "not found" for a write: where
+  [Target writes](../../../core/spec/m-unit-work.md#target-writes) fails a
+  stated target whose row is missing, the kind is `Precondition`.
 - `Unloaded` is a type of its own, returned by a relationship accessor
   ([Declarations](declarations.md#relationships)), and it converts into
   `parallax::Error`.

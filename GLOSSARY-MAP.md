@@ -16,8 +16,6 @@
 - **Parallax Rust -> Parallax Core**: The Rust binding realizes the core
   contract through derived structs with a Typed interface and a Wire interface
   under the same verbs, over one Domain Model. Its declarations use the
-  descriptor's words in Rust's grammar, and it renames a core term only where
-  Rust already owns the word, as `TemporalPin` for Pin.
+  descriptor's words in Rust's grammar.
 - **Parallax Rust <-> Parallax Python**: Peer bindings that serve the same
-  tables at once. The shared descriptor is the contract between them, and Rust
-  keeps Python's public names where it has no reason to differ.
+  tables at once. The shared descriptor is the contract between them.
