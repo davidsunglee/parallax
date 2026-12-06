@@ -27,7 +27,15 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-__all__ = ["PROFILES", "PYTEST", "VITEST", "RunnerConfiguration", "RunnerProfile", "read"]
+__all__ = [
+    "NEXTEST",
+    "PROFILES",
+    "PYTEST",
+    "VITEST",
+    "RunnerConfiguration",
+    "RunnerProfile",
+    "read",
+]
 
 
 @dataclass(frozen=True)
@@ -73,27 +81,29 @@ class RunnerProfile:
     reader: Callable[[RunnerProfile, Path], RunnerConfiguration | None]
 
 
-def _toml_settings(path: Path) -> Mapping[str, Any] | None:
+def _toml_table(path: Path, *keys: str) -> Mapping[str, Any] | None:
+    """The table at *keys* inside the TOML file at *path*, or ``None`` when the
+    file is absent, does not parse, or holds no table there."""
     if not path.is_file():
         return None
     try:
         parsed: dict[str, Any] = tomllib.loads(path.read_text(encoding="utf-8"))
     except tomllib.TOMLDecodeError:
         return None
-    settings: Mapping[str, Any] = parsed
-    for key in ("tool", "pytest", "ini_options"):
-        nested: Any = settings.get(key)
+    table: Mapping[str, Any] = parsed
+    for key in keys:
+        nested: Any = table.get(key)
         if not isinstance(nested, Mapping):
             return None
-        settings = nested
-    return settings
+        table = nested
+    return table
 
 
 def _read_pytest(profile: RunnerProfile, module_dir: Path) -> RunnerConfiguration | None:
     """pytest's ``[tool.pytest.ini_options]``: its ``markers`` catalog, each
     entry spelled ``<name>: <description>``, its ``addopts``, and its
     ``testpaths``."""
-    settings = _toml_settings(module_dir / profile.configuration_file)
+    settings = _toml_table(module_dir / profile.configuration_file, "tool", "pytest", "ini_options")
     if settings is None:
         return None
     catalog: Any = settings.get("markers", [])
@@ -128,6 +138,23 @@ def _read_vitest(profile: RunnerProfile, module_dir: Path) -> RunnerConfiguratio
     )
 
 
+def _read_nextest(profile: RunnerProfile, module_dir: Path) -> RunnerConfiguration | None:
+    """cargo-nextest's ``.config/nextest.toml``: one ``[profile.<name>]`` table
+    per scheduling class. Cargo has no setting naming a test root, so the
+    workspace manifest declares it as ``workspace.metadata.parallax.test-root``."""
+    profiles = _toml_table(module_dir / profile.configuration_file, "profile")
+    if profiles is None:
+        return None
+    metadata = _toml_table(module_dir / "Cargo.toml", "workspace", "metadata", "parallax")
+    test_root: Any = None if metadata is None else metadata.get("test-root")
+    return RunnerConfiguration(
+        profile=profile,
+        catalog=frozenset(profiles),
+        options="",
+        test_paths=(test_root,) if isinstance(test_root, str) else (),
+    )
+
+
 PYTEST = RunnerProfile(
     runner="pytest",
     configuration_file="pyproject.toml",
@@ -149,7 +176,19 @@ VITEST = RunnerProfile(
 """The TypeScript runner, selecting a class by project name. Vitest refuses a
 ``--project`` that names no project, so a misspelled class fails on its own."""
 
-PROFILES: tuple[RunnerProfile, ...] = (PYTEST, VITEST)
+NEXTEST = RunnerProfile(
+    runner="nextest",
+    configuration_file=".config/nextest.toml",
+    selection_flag="--profile",
+    strictness_flag=None,
+    root_files=frozenset(),
+    reader=_read_nextest,
+)
+"""The Rust runner, selecting a class by profile name. nextest refuses a
+``--profile`` its configuration does not define, so a misspelled class fails on
+its own."""
+
+PROFILES: tuple[RunnerProfile, ...] = (PYTEST, VITEST, NEXTEST)
 """Every runner whose configuration this tooling can read, in the order tried."""
 
 

@@ -18,9 +18,13 @@ from reference_harness.check_gates import (
     SURFACES,
     main,
 )
-from reference_harness.runner_config import PYTEST, VITEST, read
+from reference_harness.runner_config import NEXTEST, PYTEST, VITEST, read
 
-_INVALID_CASES = Path(__file__).parent / "fixtures" / "gate-graphs" / "invalid-cases.yaml"
+_GATE_GRAPHS = Path(__file__).parent / "fixtures" / "gate-graphs"
+_INVALID_CASES = _GATE_GRAPHS / "invalid-cases.yaml"
+_CARGO_SCOPE = _GATE_GRAPHS / "cargo-scope"
+_CARGO_SCOPE_INVALID_CASES = _GATE_GRAPHS / "cargo-scope-invalid-cases.yaml"
+_CARGO_TEST_ROOT = Path("languages") / "rust" / "tests"
 
 _MIRRORED_PYTHON_MAP = Path("languages") / "python" / OPERATIONAL_MAP
 _MIRRORED_PYTHON_SPEC = Path("languages") / "python" / "spec" / "python.md"
@@ -62,6 +66,42 @@ def conforming_repository(repo_root: Path, tmp_path_factory: pytest.TempPathFact
     return root
 
 
+@pytest.fixture(scope="session")
+def cargo_scope_repository(
+    conforming_repository: Path, tmp_path_factory: pytest.TempPathFactory
+) -> Path:
+    """The mirrored repository with a Cargo workspace joined as the `rust`
+    language scope: its runner files, its recipe section, its CI jobs, and its
+    class aggregate composed into `check-dbfree`."""
+    root = tmp_path_factory.mktemp("cargo-scope-repository") / "repository"
+    shutil.copytree(conforming_repository, root)
+    shutil.copytree(_CARGO_SCOPE / "languages", root / "languages", dirs_exist_ok=True)
+    for directory in (*SURFACES.values(), SUPPORT_DIRECTORY):
+        (root / _CARGO_TEST_ROOT / directory).mkdir(parents=True)
+    justfile = root / "justfile"
+    justfile.write_text(
+        justfile.read_text(encoding="utf-8")
+        + (_CARGO_SCOPE / "recipes.just").read_text(encoding="utf-8"),
+        encoding="utf-8",
+    )
+    _mutate(
+        root,
+        {
+            "name": "rust-in-check-dbfree",
+            "file": "justfile",
+            "old": "infra-check-dbfree python-check-dbfree\n",
+            "new": "infra-check-dbfree python-check-dbfree rust-check-dbfree\n",
+        },
+    )
+    workflow = root / CI_WORKFLOW
+    workflow.write_text(
+        workflow.read_text(encoding="utf-8")
+        + (_CARGO_SCOPE / "ci-jobs.yml").read_text(encoding="utf-8"),
+        encoding="utf-8",
+    )
+    return root
+
+
 def _copy(conforming_repository: Path, destination: Path) -> Path:
     shutil.copytree(conforming_repository, destination)
     return destination
@@ -83,16 +123,41 @@ def test_the_mirrored_repository_conforms(
     assert "gate check OK" in capsys.readouterr().out
 
 
+def test_a_cargo_scope_conforms(
+    cargo_scope_repository: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    rc = main([str(cargo_scope_repository)])
+
+    assert rc == 0, capsys.readouterr().err
+    assert "gate check OK" in capsys.readouterr().out
+
+
 def test_each_drift_reports_its_own_code(
     conforming_repository: Path,
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    scenarios = yaml.safe_load(_INVALID_CASES.read_text(encoding="utf-8"))
+    _assert_each_drift_reports_its_own_code(conforming_repository, _INVALID_CASES, tmp_path, capsys)
+
+
+def test_each_cargo_scope_drift_reports_its_own_code(
+    cargo_scope_repository: Path,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    _assert_each_drift_reports_its_own_code(
+        cargo_scope_repository, _CARGO_SCOPE_INVALID_CASES, tmp_path, capsys
+    )
+
+
+def _assert_each_drift_reports_its_own_code(
+    repository: Path, cases: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    scenarios = yaml.safe_load(cases.read_text(encoding="utf-8"))
     assert isinstance(scenarios, list)
 
     for scenario in scenarios:
-        root = _copy(conforming_repository, tmp_path / scenario["name"])
+        root = _copy(repository, tmp_path / scenario["name"])
         _mutate(root, scenario)
 
         rc = main([str(root)])
@@ -222,6 +287,69 @@ def test_a_pytest_configuration_is_read_before_a_vitest_one(tmp_path: Path) -> N
     assert config.profile is PYTEST
     assert config.catalog == frozenset({"dbfree"})
     assert not config.rejects_unknown_classes
+
+
+@pytest.mark.parametrize("content", [None, "not toml [", "profile = 1\n"])
+def test_an_unreadable_nextest_catalog_is_reported(
+    cargo_scope_repository: Path,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    content: str | None,
+) -> None:
+    root = _copy(cargo_scope_repository, tmp_path / "unreadable-nextest-catalog")
+    catalog = root / "languages" / "rust" / NEXTEST.configuration_file
+    if content is None:
+        catalog.unlink()
+    else:
+        catalog.write_text(content, encoding="utf-8")
+
+    rc = main([str(root)])
+
+    assert rc == 1
+    assert (
+        "[missing-runner-configuration] `rust` declares a scheduling partition but rust holds "
+        "no readable configuration for any runner this check reads (pytest, vitest, nextest)"
+    ) in capsys.readouterr().err
+
+
+def test_a_nextest_catalog_names_each_profile_and_reads_the_test_root_from_cargo(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / ".config").mkdir()
+    (tmp_path / NEXTEST.configuration_file).write_text(
+        '[profile.dbfree]\ndefault-filter = "all()"\n[profile.db.junit]\npath = "x.xml"\n',
+        encoding="utf-8",
+    )
+    (tmp_path / "Cargo.toml").write_text(
+        '[workspace]\n[workspace.metadata.parallax]\ntest-root = "tests"\n', encoding="utf-8"
+    )
+
+    config = read(tmp_path)
+
+    assert config is not None
+    assert config.profile is NEXTEST
+    assert config.catalog == frozenset({"dbfree", "db"})
+    assert config.rejects_unknown_classes
+    assert config.test_paths == ("tests",)
+
+
+@pytest.mark.parametrize(
+    "manifest",
+    [None, "[workspace]\n", '[workspace.metadata.parallax]\ntest-root = ["tests"]\n'],
+    ids=["no-manifest", "no-metadata", "not-a-path"],
+)
+def test_a_nextest_scope_without_a_declared_test_root_reads_none(
+    tmp_path: Path, manifest: str | None
+) -> None:
+    (tmp_path / ".config").mkdir()
+    (tmp_path / NEXTEST.configuration_file).write_text("[profile.dbfree]\n", encoding="utf-8")
+    if manifest is not None:
+        (tmp_path / "Cargo.toml").write_text(manifest, encoding="utf-8")
+
+    config = read(tmp_path)
+
+    assert config is not None
+    assert config.test_paths == ()
 
 
 def test_a_repository_without_a_ci_workflow_is_reported(

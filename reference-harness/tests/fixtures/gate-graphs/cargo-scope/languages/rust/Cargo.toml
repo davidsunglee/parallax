@@ -1,0 +1,6 @@
+[workspace]
+members = []
+resolver = "3"
+
+[workspace.metadata.parallax]
+test-root = "tests"

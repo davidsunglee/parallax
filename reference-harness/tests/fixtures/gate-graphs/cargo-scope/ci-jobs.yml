@@ -1,0 +1,16 @@
+
+  rust-check-static:
+    if: github.event_name == 'push' || github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: just rust-check-static
+        run: just rust-check-static
+
+  rust-test-dbfree:
+    if: github.event_name == 'push' || github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: just rust-test-dbfree
+        run: just rust-test-dbfree

@@ -110,6 +110,11 @@ scope MUST provide these six surfaces under its test root:
 `dialect/` is mandatory for every implementation: `m-dialect` is an active core
 module, not one language's local concern.
 
+A language whose privacy rules let only code compiled into a unit reach that
+unit's private items MAY compile unit tests into the unit they test. Such a test
+belongs to the `unit` surface, and `<language>-test-unit` selects it together
+with `unit/`. Every other test lives under its surface's directory.
+
 An additional surface is permitted only for a distinct contract. Update its
 test placement, command selection, and enforcement; update CI only when execution
 ownership changes. A language binding needs no edit for a test-layout change.
@@ -167,11 +172,14 @@ Each scope that declares a partition MUST:
 - give every logical gate exactly one execution owner inside the complete
   aggregate ([§7](#7-command-roles-and-composition)).
 
-"Mechanically" excludes review and prose: enforcement MUST live in collection or
-in a blocking command. Deriving each test's class from the resources the test
-itself requires satisfies this by construction, because neither zero nor two
-classes is then representable. A class authored onto a test instead MUST be
-checked against those requirements.
+"Mechanically" excludes review and prose: the scope's enforcement point — the
+runner's collection, or a blocking command — MUST enforce it. Deriving each
+test's class from the resources the test itself requires satisfies this by
+construction, because neither zero nor two classes is then representable. The
+requirement may be read where the test reaches it at run time, as collection
+sees it, or where the test is built against it, as a dependency declaration
+states it. A class authored onto a test instead MUST be checked against those
+requirements.
 
 A command that owns a scheduling class's execution MUST declare that class as
 structured data on itself, in the carrier [§6](#6-runtime-classification) fixes
@@ -198,18 +206,18 @@ has no defined meaning and MUST NOT be declared.
 |---|---|
 | `db` | Running it requires a live database the run provisions locally |
 | `cloud` | Running it requires resources a provider hosts, reached with credentials a local run does not hold |
-| `cost` | Running it requires an interpreter no other test shares, or its verdict depends on committed cost evidence |
+| `cost` | Running it requires a measurement process no other test shares, or its verdict depends on committed cost evidence |
 | `dbfree` | Running it requires none of these |
 
 Every class but `dbfree` names its own resource, and `dbfree` is the complement
 of their union. That is what the derived classification above rests on: a test
 is classified by the resources it reaches, so neither zero nor two classes is
 representable — reaching none is `dbfree`, and reaching two classes' resources is
-a contradiction the collection hook MUST fail on rather than an order of
+a contradiction the enforcement point MUST fail on rather than an order of
 precedence a reader has to remember.
 
-`cost`'s resource is an interpreter whose heap the test controls. A reading taken
-over the whole process — every tracked object, every reference among them, every
+`cost`'s resource is a measurement process whose memory the test controls. A
+reading taken over the whole process — every allocation, every live object, every
 collection walking all of them — is a reading of whatever else the runner loaded
 as much as of its own subject: it costs what that process holds, and the floor it
 is read against moves with it. Such a measurement is meaningful only in a process
@@ -224,7 +232,7 @@ test whose verdict depends on it therefore belongs to `cost`: in any other class
 a change to an input the evidence covers would fail that class's gate until a
 capture lands, binding a gate kept cheap enough to run after every change
 ([§7](#7-command-roles-and-composition)) to the slowest work the repository
-does. It is confined through an entry point of its own, as the interpreter is.
+does. It is confined through an entry point of its own, as the process is.
 
 `cloud`'s resource is an environment a provider hosts — a managed database
 cluster, the network around it, and the credentials that reach it. A database is
@@ -305,9 +313,17 @@ For each scheduling class `<class>` a scope declares:
 - `<scope>-check-<class>` is a dependency-only aggregate over that test command
   plus the quality execution commands assigned to the class.
 
-A language scope MUST additionally expose `<scope>-check`, a dependency-only
-aggregate over its scheduling-class aggregates, providing one complete
-verification command for the implementation. Any other scope MAY expose one.
+A language scope MUST additionally expose `<scope>-check`, its merge gate: what
+`check` is to the repository, for a change confined to the language's directory.
+It is a dependency-only aggregate over the scope's aggregates for the classes
+`check` composes, the coverage commands reading them, and every repository-wide
+blocking command such a change can fail, which is each one reading the
+language's files. It composes no class `check` excludes. A language scope
+declaring such a class MUST also expose `<scope>-check-all`, its complete
+aggregate: a dependency-only aggregate over `<scope>-check` and those classes'
+aggregates. No repository-wide aggregate composes either: those reach the
+scope's classes through its class aggregates, and own the repository-wide
+commands its merge gate repeats. Any other scope MAY expose `<scope>-check`.
 
 A `coverage` command reading more than one class's test output belongs to no
 class. It composes none of their test commands, and `<scope>-check` and `check`
@@ -349,9 +365,10 @@ verdict that fails rather than passes when its environment is missing.
 
 Excluding a class is therefore a change to this section, never a local decision.
 
-`check` is consequently NOT complete, and nothing may describe it as though it
-were. The repository testing map explains that distinction once. Other documents
-may link to that map without repeating the explanation.
+`check` and every `<scope>-check` are consequently NOT complete, and nothing may
+describe them as though they were. The repository testing map explains that
+distinction once. Other documents may link to that map without repeating the
+explanation.
 
 Every composition rule above quantifies over blocking commands
 ([§2](#2-operation-vocabulary)). A non-blocking command belongs to no gate, and a
@@ -499,6 +516,13 @@ manifest, a job list — drifts from the graph it describes. Deriving inspection
 from the orchestrator's own output makes drift between description and behavior
 impossible, and reduces the remaining checks to comparing the other
 representations against that one source.
+
+**A language-only change needs a gate of its own.** Most work on one
+implementation touches nothing another implementation or the shared contract
+reads, and running every scope's lanes after each such step spends the slowest
+local wait on what the step could not have moved. A language merge gate that runs
+every check such a change can fail lets that work complete against one scope,
+while `check` remains the gate for a change to anything shared.
 
 **A grammar makes an unfamiliar command legible.** Scope, effect, and safety are
 readable from the name, without opening the orchestrator's file, and a permission
