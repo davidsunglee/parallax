@@ -17,7 +17,7 @@ word and a core word could be taken for each other.
 | `TemporalPin` / `TemporalEdge` | Core's [Pin and Edge](../../GLOSSARY.md): where a read stood, and where a node's own milestone starts. Unrelated to `std::pin::Pin` | [Queries and results](spec/queries-and-results.md#temporal-selection) |
 | Database / Scoped Database | `Database` and `ScopedDatabase`, Rust's facades over a Database Root and an authority-selected Execution Scope ([m-execution](../../core/spec/m-execution.md)) | [Execution](spec/execution.md#identity-and-options) |
 | `tx` | By convention the transaction context a closure receives. In `tx_time` and `tx_start` it abbreviates Transaction Time | [Execution](spec/execution.md#transactions) |
-| Edit / draft | An edit is the write input `node.edit(..)` derives, and its closure assigns members of a generated draft such as `OrderDraft`. Core's keyless draft is a value with no key yet, which Rust never has: the key is always a field | [Execution](spec/execution.md#edit) |
+| Edit / draft | An edit is the write input `node.edit(..)` derives, and its closure assigns members of a generated draft such as `OrderDraft`. Core's keyless draft is a value with no key yet, which a Rust struct never is: its key is always a field | [Execution](spec/execution.md#edit) |
 | Stated target | Core's [Target Write](../../GLOSSARY.md), addressed by `if_version` or `if_tx_start` | [Execution](spec/execution.md#stated-targets) |
 
 Private implementation names belong in their defining code, not this glossary.
