@@ -88,6 +88,12 @@ reserved but never handed out are abandoned when the root closes or its process
 ends; gaps are expected, and keys promise neither commit order nor consecutive
 numbering.
 
+A language binding MAY offer an operation that allocates a key ahead of an
+insert: it hands out one key of an Entity's `key-sequence` allocator and inserts
+nothing. The key is handed out as an omitted-key insert's is and under the same
+rules: it is never handed out again, no rollback returns it, and it is one more
+gap when no insert states it. From then on it is a supplied key.
+
 Each Database root holds at most one reservation per physical sequence and
 allocation settings, shared by everything the root runs. Handing out a key the
 reservation still holds runs no statement and takes no connection. Refilling
