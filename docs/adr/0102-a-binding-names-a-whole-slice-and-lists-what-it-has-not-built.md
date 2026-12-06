@@ -1,9 +1,8 @@
 # A binding names a whole slice and lists what it has not built
 
 A language binding's manifest names one canonical slice and may add `unclaimed`,
-a list of the modules and feature tags it has not built. Its effective claim is
-the canonical claim with each listed module removed and each listed feature tag
-excluded ([slices.md](../../core/spec/slices.md) *Adopting a slice*;
+a list of the modules and feature tags it has not built, which narrows that
+slice's claim ([slices.md](../../core/spec/slices.md) *Adopting a slice*;
 [language-spec-template.md](../../core/spec/language-spec-template.md)). Before
 this decision a binding claimed exactly its slice, so a target could not record
 a claim until it had built all of it.
@@ -21,7 +20,9 @@ ticket shortens the list as it proves capabilities.
 - **An entry is a canonical module or a feature tag a member case carries.**
   Module identity is already a tag on each case, so one list covers both
   grains. The validator refuses an entry the canonical claim does not select,
-  so a misspelling cannot pass as a narrowing that removes nothing.
+  so a misspelling cannot pass as a narrowing that removes nothing. It refuses
+  every slice tag too: each member case carries its slice's tag, so listing it
+  would unclaim the whole slice.
 - **Topology and lifecycle follow the canonical claim.** An unclaimed module
   still names the scope and artifact that will own it, so a binding declares
   its full structure from its first commit, and narrowing a claim cannot erode

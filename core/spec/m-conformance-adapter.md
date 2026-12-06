@@ -174,12 +174,10 @@ command, dialect, case shape, or observation field.
 
 The example above is intentionally minimal. An include-driven claim selects an
 exact case subset with `caseTags.include`, avoiding a fragile list of
-exclusions. A language binding selects a canonical claim rather than restating it,
-and may list the modules and feature tags it leaves unclaimed
-([language-spec-template.md](language-spec-template.md)). Its adapter describes
-the resulting effective claim, which differs from the canonical claim only in the
-`adapter` identity, in what that list removes, and in the `ordered-write-transport`
-exclusion below when its run connections need it.
+exclusions. A language binding selects a canonical claim rather than restating it.
+Its adapter describes the binding's effective claim ([slices.md](slices.md#adopting-a-slice))
+under its own `adapter` identity, adding the `ordered-write-transport` exclusion
+below when its run connections need it.
 
 A case command is claimed only when **all** of these are true:
 
@@ -204,10 +202,8 @@ then the module, dialect, and shape claims are all-or-nothing for matching cases
 For a claimed case command, returning `unsupported` is invalid: the adapter MUST
 return `ok` or `error` — or, for a `compile` on a case the corpus declares run-only,
 the defined `run-only` answer (see [`compile`](#compile)). For an unclaimed case
-command, including one for a case that carries a module or feature tag the binding
-leaves unclaimed, returning `unsupported` is valid and SHOULD include a diagnostic
-naming the first failed filter, such as `unsupported-case-tag` or
-`unsupported-case-shape`.
+command, returning `unsupported` is valid and SHOULD include a diagnostic naming the
+first failed filter, such as `unsupported-case-tag` or `unsupported-case-shape`.
 
 `provisioning` is one of:
 

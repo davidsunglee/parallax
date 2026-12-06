@@ -48,9 +48,7 @@ from pathlib import Path
 
 import yaml
 
-# Which of PyYAML's parsers scans a fixture changes what reading it costs and
-# nothing about what it reads, so libyaml's is taken when the wheel carries it.
-_SAFE_LOADER = yaml.CSafeLoader if yaml.__with_libyaml__ else yaml.SafeLoader
+from reference_harness.corpus_yaml import read_corpus_yaml
 
 _FENCE_RE = re.compile(r"```dependency-graph\n(.*?)```", re.DOTALL)
 # The canonical module-slug body. Anchored below as the edge/fixture-tag pattern;
@@ -294,7 +292,7 @@ def _fixture_tags(compatibility_root: Path) -> set[str]:
             continue
         for path in sorted(root.glob("**/*.yaml")) + sorted(root.glob("**/*.yml")):
             try:
-                doc = yaml.load(path.read_text(encoding="utf-8"), Loader=_SAFE_LOADER)
+                doc = read_corpus_yaml(path)
             except yaml.YAMLError:
                 continue
             if not isinstance(doc, dict):
@@ -762,7 +760,7 @@ def load_cases(compatibility_root: Path) -> list[tuple[Path, dict]]:
     paths = sorted(cases_dir.glob("**/*.yaml")) + sorted(cases_dir.glob("**/*.yml"))
     for path in sorted(set(paths)):
         try:
-            doc = yaml.load(path.read_text(encoding="utf-8"), Loader=_SAFE_LOADER)
+            doc = read_corpus_yaml(path)
         except yaml.YAMLError:
             continue
         if not isinstance(doc, dict):

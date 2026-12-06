@@ -35,10 +35,11 @@ matching same-transaction delete (`addDelete`). Parallax adopts that runtime sem
 without copying the Java queue: the rule is a single buffering stage, so a future core
 ruling that chose differently would be a localized flip rather than a redesign.
 
-The normative rule and its witnesses (`m-unit-work-008`, `m-audit-write-008`,
-`m-bitemp-write-014`, `m-unit-work-010`) are recorded in
-[`core/spec/m-unit-work.md`](../../core/spec/m-unit-work.md) *Same-transaction write
-coalescing*; the milestone modules `m-audit-write` and `m-bitemp-write`, since
-replaced by [`core/spec/m-temporal-write.md`](../../core/spec/m-temporal-write.md),
-continue to own the durable cross-transaction shapes and defer the same-transaction
-combination to it.
+The normative rule was recorded in `m-unit-work.md` with the witnesses
+`m-unit-work-008`, `m-audit-write-008`, `m-bitemp-write-014`, and `m-unit-work-010`,
+while the milestone modules `m-audit-write` and `m-bitemp-write` owned the durable
+cross-transaction shapes and deferred the same-transaction combination to it. The
+rule now lives in [`core/spec/m-unit-work.md`](../../core/spec/m-unit-work.md)
+*Same-transaction write coalescing*, and
+[`core/spec/m-temporal-write.md`](../../core/spec/m-temporal-write.md), which
+replaced both milestone modules, owns those shapes.

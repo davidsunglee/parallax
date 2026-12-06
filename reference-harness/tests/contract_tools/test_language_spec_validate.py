@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import shutil
 from pathlib import Path
+from typing import Any
 
 import pytest
 import yaml
@@ -32,18 +33,24 @@ def _spec_with_manifest(tmp_path: Path, manifest: str, *, old: str = "", new: st
     return path
 
 
-def _contracts_with_focused_corpus(tmp_path: Path) -> Path:
+def _canonical_capabilities() -> dict[str, Any]:
+    envelope = parse_profile_envelopes((_SPEC_DIR / "slices.md").read_text())["slice-snapshot-1"]
+    return envelope["capabilities"]
+
+
+def _contracts_with_focused_corpus(tmp_path: Path, **capabilities: Any) -> Path:
+    """A contract tree over the focused corpus whose claim overrides *capabilities*."""
+    envelope = parse_profile_envelopes((_SPEC_DIR / "slices.md").read_text())["slice-snapshot-1"]
+    envelope["capabilities"].update(capabilities)
     contracts = tmp_path / "contracts"
-    contracts.mkdir()
-    (contracts / "spec").symlink_to(_SPEC_DIR)
+    spec_dir = contracts / "spec"
+    spec_dir.mkdir(parents=True)
+    (spec_dir / "slices.md").write_text("```json\n" + json.dumps(envelope) + "\n```\n")
+    for name in ("modules.md", "language-spec-template.md"):
+        (spec_dir / name).symlink_to(_SPEC_DIR / name)
     (contracts / "schemas").symlink_to(_SPEC_DIR.parent / "schemas")
     (contracts / "compatibility").symlink_to(_FIXTURES / "corpus")
-    return contracts / "spec"
-
-
-def _canonical_modules() -> list[str]:
-    envelope = parse_profile_envelopes((_SPEC_DIR / "slices.md").read_text())["slice-snapshot-1"]
-    return envelope["capabilities"]["modules"]
+    return spec_dir
 
 
 @pytest.mark.parametrize(
@@ -75,7 +82,9 @@ def test_valid_completed_specs_pass(
         '{"slice":"slice-snapshot-1","unclaimed":["m-pk-gen","m-schema-delta"]}',
         # Claimed modules depend on m-core; the list follows cases, not the graph.
         '{"slice":"slice-snapshot-1","unclaimed":["m-core"]}',
-        json.dumps({"slice": "slice-snapshot-1", "unclaimed": _canonical_modules()}),
+        json.dumps(
+            {"slice": "slice-snapshot-1", "unclaimed": _canonical_capabilities()["modules"]}
+        ),
     ],
 )
 def test_unclaimed_modules_of_the_canonical_claim_are_accepted(
@@ -134,6 +143,8 @@ def test_an_unclaimed_entry_outside_the_canonical_claim_is_refused(
     ("entry", "accepted"),
     [
         ("fixture-member-feature", True),
+        # The corpus reads YAML 1.2 core, where a bare `on` is a string, not true.
+        ("on", True),
         ("fixture-unsliced-feature", False),
         ("fixture-shape-filtered-feature", False),
         ("fixture-module-filtered-feature", False),
@@ -142,7 +153,8 @@ def test_an_unclaimed_entry_outside_the_canonical_claim_is_refused(
 def test_an_unclaimed_feature_tag_must_be_carried_by_a_member_case(
     entry: str, accepted: bool, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    spec_dir = _contracts_with_focused_corpus(tmp_path)
+    shapes = [shape for shape in _canonical_capabilities()["caseShapes"] if shape != "boundary"]
+    spec_dir = _contracts_with_focused_corpus(tmp_path, caseShapes=shapes)
     manifest = json.dumps({"slice": "slice-snapshot-1", "unclaimed": ["m-pk-gen", entry]})
     spec_path = _spec_with_manifest(tmp_path, manifest)
 
@@ -159,23 +171,23 @@ def test_an_unclaimed_feature_tag_must_be_carried_by_a_member_case(
         ) in error
 
 
-def test_a_feature_tag_the_canonical_claim_excludes_cannot_be_unclaimed() -> None:
-    envelope = parse_profile_envelopes((_SPEC_DIR / "slices.md").read_text())["slice-snapshot-1"]
-    envelope["capabilities"]["caseTags"]["exclude"] = ["fixture-member-feature"]
-    schemas, registry = registry_for(_SPEC_DIR)
-    manifest = '{"slice":"slice-snapshot-1","unclaimed":["fixture-member-feature"]}'
-
-    issues, _, _ = validate_language_spec(
-        (_FIXTURES / "valid-snapshot.md").read_text().replace(_VALID_MANIFEST, manifest),
-        "```json\n" + json.dumps(envelope) + "\n```\n",
-        (_SPEC_DIR / "modules.md").read_text(),
-        (_SPEC_DIR / "language-spec-template.md").read_text(),
-        schemas["conformance-adapter.schema.json"],
-        registry,
-        _FIXTURES / "corpus",
+def test_a_feature_tag_the_canonical_claim_excludes_cannot_be_unclaimed(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    spec_dir = _contracts_with_focused_corpus(
+        tmp_path,
+        caseTags={"include": ["slice-snapshot-1"], "exclude": ["fixture-member-feature"]},
     )
+    manifest = '{"slice":"slice-snapshot-1","unclaimed":["fixture-member-feature"]}'
+    spec_path = _spec_with_manifest(tmp_path, manifest)
 
-    assert [issue.code for issue in issues] == ["unknown-unclaimed-entry"]
+    rc = main([str(spec_path), str(spec_dir)])
+
+    assert rc == 1
+    assert (
+        "[unknown-unclaimed-entry] unclaimed feature tag 'fixture-member-feature' is carried by "
+        "no member case of 'slice-snapshot-1'"
+    ) in capsys.readouterr().err
 
 
 def test_focused_invalid_specs_report_the_precise_decision(
