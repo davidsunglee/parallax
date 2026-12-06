@@ -64,20 +64,19 @@ The canonical `describe` claim for `slice-snapshot-1`:
 
 ## Adopting a slice
 
-An implementation that adopts a slice claims exactly its **effective claim**
-and returns `unsupported` for every case command outside it — every out-of-slice
-case shape, dialect, module, or tag.
+An implementation that adopts a slice claims its **effective claim** and
+returns `unsupported` for every case command outside it — every out-of-slice
+case shape, dialect, module, or tag. Its adapter claims less only where its run
+connections lack what the adapter's claimed-command rule requires, as for
+`ordered-write-transport` ([`m-conformance-adapter`](m-conformance-adapter.md)).
 
-The effective claim is the canonical claim less what the language binding's
-manifest lists as `unclaimed` ([language-spec-template.md](language-spec-template.md)).
-Each listed module leaves `capabilities.modules`, each listed feature tag joins
-`capabilities.caseTags.exclude`, and nothing else changes. Without the key, or
-with an empty list, the effective claim is the canonical claim. Under the
-adapter's claimed-command rule (`m-conformance-adapter`), a case carrying any
-listed module or tag is unclaimed, whatever else it carries.
+The effective claim is the canonical claim's `capabilities` less what the
+language binding's manifest lists as `unclaimed`
+([language-spec-template.md](language-spec-template.md)): each listed module
+leaves `capabilities.modules` and each listed feature tag joins
+`capabilities.caseTags.exclude`. Under the claimed-command rule, a case carrying
+any listed module or tag is unclaimed, whatever else it carries.
 
 The list follows cases, not the module graph: a claimed module may depend on an
 unclaimed one, and a case that needs both carries both tags and stays
-unclaimed. Lifecycle completeness and the binding's source and artifact
-topology still follow the canonical claim, so an unclaimed module keeps its
-owning scope and artifact.
+unclaimed.

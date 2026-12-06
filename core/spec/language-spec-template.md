@@ -15,11 +15,11 @@ The manifest names `slice` and may add `unclaimed`, a list of distinct strings
 naming what the binding has not built, for example
 `{"slice": "slice-snapshot-1", "unclaimed": ["m-schema-delta"]}`. Each entry is a
 module the canonical claim lists or a feature tag carried by a case the
-canonical claim selects. Omitting the key is the same as an empty list.
-[slices.md](slices.md#adopting-a-slice) owns how the list narrows the claim.
-Capabilities, lifecycle, dialects, and commands are inherited from the canonical
-claim instead of copied here, and the topology sections below follow the
-canonical claim whatever the binding leaves unclaimed.
+canonical claim selects; a slice tag is never an entry. Omitting the key is the
+same as an empty list. [slices.md](slices.md#adopting-a-slice) owns how the
+list narrows the claim. Capabilities, lifecycle, dialects, and commands are
+inherited from the canonical claim instead of copied here, and the topology
+sections below follow the canonical claim whatever the binding leaves unclaimed.
 
 The [core specification](00-overview.md), [schemas](../schemas/), and
 [compatibility corpus](../compatibility/) own portable behavior.
