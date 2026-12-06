@@ -31,6 +31,40 @@ the unit surface. Use one where the test needs what the crate keeps private;
 every other test goes in a test package and reaches the crate through its
 public items.
 
+## Where a test goes
+
+Prove a behavior at the most public seam that can observe it:
+
+1. **A compatibility case** for portable behavior. The corpus is the
+   binding-neutral oracle, and a case grades Rust once none of its tags is in
+   the binding's `unclaimed` list.
+2. **`tests/api`** for public Rust behavior, through the public API and the
+   shipped adapter. Provider-specific behavior goes to
+   `tests/provider_contract`.
+3. **The unit surface** for what neither can show: an input space too large to
+   spell case by case, a failure a real database cannot provoke, and the
+   grading logic of `parallax-conformance` and `xtask`, where a bug makes a
+   check silently stop checking.
+
+## Scheduling classes
+
+A test's class follows from what its package depends on
+([ADR 0003](docs/adr/0003-a-test-class-follows-from-package-dependencies-and-unit-tests-may-sit-in-their-crate.md)).
+A class with a resource has one fixture crate, `parallax-fixture-<class>` in
+`tests/_support/<class>/`, and that crate is the only route to the resource. A
+test package depends on the fixture crate of the class its directory names and
+is named for its path: `parallax-test-<surface>-<class>` in
+`tests/<surface>/<class>/`. `dbfree` has no resource and no fixture crate, and
+tests compiled into a crate are `dbfree`. A surface with tests of two classes
+holds two packages.
+
+A class is one profile in [.config/nextest.toml](.config/nextest.toml). Its
+filter follows from the fixture crates: a class with a resource selects the
+packages that depend on its fixture crate, and `dbfree` selects the rest.
+`just rust-check-topology` holds a package's directory, name and fixture
+dependency and each profile's filter to one another, so a new class arrives as
+its fixture crate and its profile together.
+
 ## Entrypoints
 
 - `just rust-test-<surface>` runs one surface; the provider surface is
@@ -47,9 +81,19 @@ public items.
 - `just rust-check` is the merge gate for a change confined to
   `languages/rust/`.
 
-## Toolchain
+## Host tools
 
 `rustup toolchain install`, run inside `languages/rust/`, installs the pinned
 toolchain. The gates also need `cargo-nextest`, `cargo-llvm-cov` and
-`cargo-deny` on the host; Homebrew has a formula of each name, and the CI
-workflow pins the versions CI's verdict rests on.
+`cargo-deny` on the host, and `just check` runs those gates, so every host
+that runs it needs them. `cargo-expand` prints what a derive generates.
+Homebrew has a formula of each name and of `rustup`. The
+[CI workflow](../../.github/workflows/ci.yml) pins the versions CI's verdict
+rests on; a local run uses whatever the host has.
+
+Homebrew does not link `rustup` into its prefix, so a shell that has not
+sourced a profile needs it on `PATH` in each command:
+
+```bash
+export PATH="$(brew --prefix rustup)/bin:$HOME/.cargo/bin:$PATH"
+```

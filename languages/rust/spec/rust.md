@@ -3,8 +3,9 @@
 Rust names the canonical slice below and lists what it has not built as
 `unclaimed`. [slices.md](../../../core/spec/slices.md#adopting-a-slice) owns
 the claim and how that list narrows it, and core owns portable behavior. This
-page records the dependency and artifact topology Rust declares for the whole
-slice, whatever it leaves unclaimed.
+binding records the public choices core leaves to Rust, and the dependency and
+artifact topology Rust declares for the whole slice, whatever it leaves
+unclaimed.
 
 ```language-binding
 {
@@ -23,6 +24,102 @@ slice, whatever it leaves unclaimed.
   ]
 }
 ```
+
+## Public contracts
+
+- [Declarations](declarations.md): the derives and their grammar, model
+  composition and publication, relationships, inheritance, keys, temporal
+  entities, scalar types, and JSON.
+- [Queries and results](queries-and-results.md): query closures, delivery, the
+  snapshot types and `Node<T>`, temporal selection, and Wire.
+- [Execution](execution.md): connecting, identity, transactions, the write
+  verbs, and errors.
+
+The [core module index](../../../core/spec/modules.md) routes portable
+semantics. These pages fix the spellings and the behavior choices of the public
+API, for what the manifest above leaves unclaimed as for what it claims; an
+example on them illustrates the spelling it fixes. Public signatures and types
+live in their defining crates, and private implementation structure needs no
+change here.
+
+The binding is asynchronous only and runs on tokio. It is a native peer of the
+Python binding, and the shared descriptor is the contract between them
+([ADR 0001](../docs/adr/0001-rust-is-a-native-peer-and-the-descriptor-is-the-contract-between-bindings.md)).
+
+## What every public type promises
+
+| Promise | Statement |
+|---|---|
+| Shareable handles | `Database`, `ScopedDatabase` and `Node<T>` are cheap to clone, safe to share between tasks (`Clone + Send + Sync`), and print for debugging (`Debug`). A database and a scope can be stored in axum state. |
+| Futures | Every public future is `Send`. Each operation states what dropping its future does; [Execution](execution.md#dropping-and-deadlines) states it for a transaction. |
+| Errors | `parallax::Error` and `Unloaded` are standard errors (`std::error::Error + Send + Sync + 'static`), and `Unloaded` converts into `Error`. The driver's own error is not reachable; database detail comes through Parallax's accessors. `ErrorKind` may gain kinds without a breaking release. |
+| Small types | Parallax's own value types, such as `Timestamp`, `Numeric` and `Version`, compare, order, hash, print and parse, and serialize behind a `serde` feature. |
+| Conversions | A Parallax value converts into each supported community type. The other direction can fail only where the community type holds a value finer or wider than Parallax stores, and that failure arrives at the awaited call. |
+| Community crate majors | A new major version of a supported type crate arrives as a second Cargo feature beside the first. |
+| Operands | Comparison and assignment accept what the member's type accepts through a Parallax trait: `qty.eq(5)` works for every integer width and `note.set("gift")` for an optional string, and a wrong type gets a message that names the member's type. |
+| Who may implement what | `CredentialSource` is open to applications. `Entity`, `IsA` and the write-target traits are implemented only by the derives, and `Readable` only by Parallax. |
+| Secrets | `Password` never prints its content. |
+| Third-party types | The third-party items in the public API are the scalar types an application chose for its fields, `futures_core::Stream`, which a stream implements, and serde's traits behind the `serde` feature. No driver or TLS type appears. |
+| Imports | `parallax::prelude` brings in what a call site needs, less every name that the standard library, tokio, axum, serde or a supported type crate also exports. Those are written with their path: `parallax::Error`, `parallax::Query`, `parallax::Timestamp`, `parallax::Date`, `parallax::Time`, `parallax::Uuid` and `parallax::Version`. The prelude defines no `Result` alias. |
+| Generated names | A derive puts each item it generates beside the struct, named for the entity and one word for what the item holds: `OrderFields`, `OrderDraft`, `OrderRelationships`, `PaymentVariant`. Generated paths start at `::parallax::`, so an application imports the crate under that name. |
+| Reserved names | `Node<T>` reserves a short list of method names, published with the type. A derive refuses a relationship or version of a reserved name. A method of a reserved name on the application's struct is hidden when called through a handle and stays reachable on the struct. An operation added to `Node<T>` after 1.0 is an associated function, `Node::op(&node)`, so it hides no application method. |
+
+## Compile-time refusals
+
+Where a type can carry a rule, Rust refuses at compile time what core defines,
+and Python reports, as a run-time refusal. Each row names the API boundary at
+which the code fails to compile.
+
+| Does not compile | Boundary |
+|---|---|
+| A read or write on `Database` | The root has no modeled verb. `using_principal` and `using_database_login` return the `ScopedDatabase` that has them. |
+| A write in a read-only transaction | `ReadOnlyTxnContext` has no write verb. |
+| A stream that outlives its transaction | `tx.stream(..)` borrows the context it was called on. |
+| An operator the member's type lacks, or an operand of another type | The field tokens a query closure receives, and `.set` on a draft. |
+| `is_null` or `is_not_null` on a member that is not optional | The field token of a member whose field is no `Option`. |
+| A to-many relationship crossed without a quantifier | The relationship method of a to-many relationship, which answers quantifiers and no member. |
+| A read of a bitemporal entity that selects no Valid Time | `find`, `page` and `stream`, which take such an entity's query only after `valid_time(..)`. |
+| `valid_time(..)` on an entity that is not bitemporal, or `tx_time(..)` on one that is not temporal | The entity's `Query<T>`. |
+| `AsOf(Latest)`, and any range but `start..end` | The selection argument of `valid_time` and `tx_time`. |
+| `terminate` of a non-temporal object, or `delete` of a temporal one | `tx.terminate` and `tx.delete`. |
+| `insert_with` for an entity that declares no key sequence | `tx.insert_with`. |
+| `if_version` on an entity that declares no version, or `if_tx_start` on one that is not temporal | The entity's associated functions. An unversioned non-temporal entity has neither, so it takes no stated target. |
+| `valid_from` on a write that a read object backs | The write request, which offers `valid_from` only for an insert or a stated target. |
+| An endpoint that does not say how it authenticates | `PostgresEndpoint::new`, whose second argument is required. |
+| A relationship or version named like a reserved `Node<T>` method | The derive. |
+
+Wire input has no generated type to carry these rules, so core's run-time
+refusals apply to it unchanged. A rule a type cannot carry stays a run-time
+refusal on the Typed surface too: a model issue, a range whose start is not
+before its end, an instant finer than a microsecond, a nested transaction, and
+a write backed by a value another attempt read.
+
+## Where Rust differs from core and from Python
+
+- **Rust names the whole slice and lists what it has not built**, in the
+  manifest above. Python claims the slice whole.
+- **There is no ambient transaction.** Core describes a call made inside a
+  transaction joining it
+  ([Join authority](../../../core/spec/m-execution-authority.md#join-authority)).
+  A Rust function joins a transaction by taking its context, and a nested
+  `transact` or `read_only` on the same task is refused at run time
+  ([Execution](execution.md#transactions)). The refusals that section orders,
+  an unequal actor, another access mode and a conflicting option, have no Rust
+  spelling: the context a function is handed carries the transaction's own.
+- **A refused row spends its sequence key.** Core allocates an omitted key
+  after the row's preparation admitted it, so a refused row spends none
+  ([Native key sequences](../../../core/spec/m-pk-gen.md#native-key-sequences)).
+  `insert_with` hands the key to the closure that builds the row, so the key
+  has reached application code before the row can be checked, and core's other
+  rule, that a key handed out once is never handed out again, decides
+  ([Execution](execution.md#insert)).
+- **The key is always a field.** Rust has no keyless draft
+  ([Keyless drafts](../../../core/spec/m-unit-work.md#keyless-drafts)): a row
+  exists only with its key.
+- **JSON is explicit.** `Node<T>` has no JSON form of its own, where a Python
+  Wire node serializes directly; `to_wire()` gives the canonical Wire value
+  ([Declarations](declarations.md#json)).
+- **Compile errors replace run-time refusals**, as the section above lists.
 
 ## Dependency and artifact contracts
 
@@ -225,7 +322,15 @@ Test packages under the test root are workspace members and no artifact.
 
 ## Development configuration
 
-[TESTING.md](../TESTING.md) routes verification. The workspace and crate
-manifests, [`rust-toolchain.toml`](../rust-toolchain.toml),
-[`clippy.toml`](../clippy.toml), [`deny.toml`](../deny.toml), and the root
-justfile own tool versions, dependencies, settings, and commands.
+[TESTING.md](../TESTING.md) routes verification, and
+[CODING_STANDARDS.md](../CODING_STANDARDS.md) holds the rules no tool
+enforces. The workspace and crate manifests,
+[`rust-toolchain.toml`](../rust-toolchain.toml),
+[`clippy.toml`](../clippy.toml), [`deny.toml`](../deny.toml),
+[`.config/nextest.toml`](../.config/nextest.toml), and the root justfile own
+tool versions, dependencies, settings, and commands.
+
+The workspace manifest's `rust-version` is the lowest supported compiler, and
+every gate builds on a release of it. It is lowered when a user needs an older
+compiler and the gates pass there, and it rises only in a release that says
+so.

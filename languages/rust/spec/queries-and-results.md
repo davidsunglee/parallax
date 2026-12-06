@@ -1,0 +1,183 @@
+# Rust queries and results
+
+Portable meaning belongs to [Object Query](../../../core/spec/m-object-query.md),
+[Predicate](../../../core/spec/m-predicate.md),
+[Temporal Read](../../../core/spec/m-temporal-read.md),
+[Read Delivery](../../../core/spec/m-read-delivery.md), and
+[Snapshot Publication](../../../core/spec/m-snapshot-read.md). This page owns
+the Rust authoring, delivery and result choices those contracts leave open. Its
+examples illustrate the spellings it fixes, over the entities
+[Declarations](declarations.md#structs-and-derives) declares.
+
+## Authoring
+
+A query is built from closures over an entity's generated field tokens.
+Building one performs no I/O.
+
+```rust
+let query = Customer::filter(|c| {
+        c.email.ends_with(domain)
+            .and(c.orders().any(|o| o.placed_at.ge(since).and(o.total.ge(minimum))))
+    })
+    .include(|c| c.orders())
+    .order_by(|c| c.display_name.asc());
+
+fn is_open(o: &OrderFields) -> Predicate<Order> {          // a reusable predicate
+    o.status.eq("open").and(o.note.is_null())
+}
+let open = Order::filter(|o| is_open(o).and(o.total.ge(minimum)));
+
+let everything = Order::all();                             // the unfiltered query
+// c.orders().total.ge(minimum)     does not compile: a to-many path needs a quantifier
+// o.status.ge(5)                   does not compile: the operand is no string
+// o.total.is_null()                does not compile: `total` is not optional
+```
+
+One type is generated per entity, and the others are generic and take core's
+names:
+
+| Type | What it is | Core's term |
+|---|---|---|
+| `OrderFields` | Generated. What every query closure receives: attributes as fields, relationships as methods | The entity's members |
+| `Predicate<T>` | What a `filter` or quantifier closure returns | Predicate |
+| `IncludePath<T>` | What an `include` closure returns | Include Path |
+| `SortKey<T>` | What an `order_by` closure returns | Sort Key |
+| `parallax::Query<T>` | What `Order::filter(..)` and `Order::all()` return | Object Query |
+
+- Operators are methods on a field token: `eq`, `ne`, `lt`, `le`, `gt`, `ge`,
+  `is_in`, the string operators such as `ends_with`, and `is_null` and
+  `is_not_null` on optional members only. An operand is whatever the member's
+  type accepts ([Rust binding](rust.md#what-every-public-type-promises)).
+- Predicates combine with `.and(..)` and `.or(..)` and negate with a trailing
+  `.not()`. The operators `!`, `&` and `|` are not offered.
+- A to-many relationship method answers core's quantifiers, each taking a
+  closure over the target's fields, as `c.orders().any(|o| ..)`. The
+  quantifier `.all(..)` sits on such a path and takes a predicate;
+  `Order::all()` is an associated function that takes none and starts the
+  unfiltered query.
+- `.include(..)` and `.order_by(..)` take a closure over the same fields, and
+  `.narrow::<Subtype>()` restricts a query over an inheritance position
+  ([Declarations](declarations.md#inheritance)).
+
+## Delivery
+
+A read is chosen first and runs once, at the `.await`. Every setting before
+the `.await` belongs to a request not yet sent, and every failure arrives at
+that one `?`. Rust has no keyword arguments, so optional arguments are chained
+methods.
+
+```rust
+let customers = db.find(query).await?;                                // Snapshot<Customer>: every result
+let order = db.find(Order::filter(|o| o.id.eq(id))).one().await?;      // Node<Order>
+let maybe = db.find(Order::filter(|o| o.id.eq(id))).optional().await?; // Option<Node<Order>>
+
+let page = db.page(Order::all().order_by(|o| o.id.asc()), 25).offset(50).await?;   // SnapshotPage<Order>
+let mut orders = db.stream(Order::filter(|o| o.status.eq("open"))).page_size(500);   // SnapshotStream<Order>
+while let Some(order) = orders.try_next().await? { .. }
+```
+
+- **Cardinality is strict.** `.one()` fails with the kind `NoResult` when the
+  query selects nothing, and `.one()` and `.optional()` fail with
+  `TooManyResults` when it selects more than one. Neither takes the first of
+  several ([Execution](execution.md#errors)).
+- **`.checked()`** hands back roots whose stored data is invalid as values in
+  place of failing the read
+  ([Invalid stored data](../../../core/spec/m-read-delivery.md#invalid-stored-data)).
+- **`page(query, size)`** reads one page
+  ([Paged delivery](../../../core/spec/m-read-delivery.md#paged-delivery));
+  `.offset(n)` counts results.
+- **`stream(query)`** delivers results page by page, `.page_size(n)` results
+  to a page. The stream implements `futures_core::Stream` and has a
+  `try_next()` of its own, so a loop needs no import, no further crate and no
+  pinning step. A stream a transaction opened borrows that transaction's
+  context.
+
+## What a read returns
+
+| Call | Returns | Holds |
+|---|---|---|
+| `find(q)` | `Snapshot<T>` | Every result. Iterates as `Node<T>`; `len()`, `first()`, `edition()` |
+| `find(q).one()` / `.optional()` | `Node<T>` / `Option<Node<T>>` | One result |
+| `page(q, n)` | `SnapshotPage<T>` | One page, and `has_next()` |
+| `stream(q)` | `SnapshotStream<T>` | Results, page by page |
+
+A snapshot is a frozen value and no database snapshot. An empty `Snapshot<T>`
+still carries the edition it was read under. A delivery is stable within one
+page and no further
+([Stability under concurrent writing](../../../core/spec/m-read-delivery.md#stability-under-concurrent-writing)),
+so a `SnapshotStream<T>` is not one consistent view across its pages: each
+page is a read of its own, and a change committed between two pages is seen by
+the later one alone.
+
+`Node<T>` is a small handle into a snapshot. It dereferences to the
+application's struct, and it carries what the struct does not hold: the
+relationship state, the version and the milestone's bounds. Relationship
+accessors, `version()`, `edit(..)` and `to_wire()` are methods of the handle.
+Core's Page is internal to delivery and no published value retains one, so the
+word appears only in `page(..)`, `page_size(..)` and `SnapshotPage<T>`.
+
+## One helper for every reader
+
+`ScopedDatabase`, `TxnContext` and `ReadOnlyTxnContext` implement `Readable`,
+which carries `find`, `page` and `stream`. A read helper takes
+`&impl Readable` and works on a scope and in either kind of transaction.
+
+```rust
+async fn open_orders(db: &impl Readable, customer: i64) -> Result<Snapshot<Order>, parallax::Error> {
+    db.find(
+        Order::filter(|o| o.customer_id.eq(customer).and(o.status.eq("open")))
+            .order_by(|o| o.placed_at.desc()),
+    )
+    .await
+}
+
+let orders = open_orders(&db, customer).await?;                // through a scope
+for order in &orders {                                         // Node<Order>
+    total += order.total;                                      // reads the struct through the handle
+}
+db.read_only(async move |tx| open_orders(tx, customer).await).await?;   // in a transaction
+
+let first_page = db.page(Order::all().order_by(|o| o.id.asc()), 25).await?;
+if first_page.has_next() { .. }
+
+let wire = db.find(Wire::query("Order")).await?;               // Snapshot<Wire>, of Node<Wire>
+```
+
+## Temporal selection
+
+A temporal read takes one method per axis, `valid_time(..)` and
+`tx_time(..)`, and a selection value. The words are the query document's and
+the grammar is Rust's.
+
+```rust
+Price::filter(|p| p.sku.eq(sku)).valid_time(AsOf(instant)).tx_time(AsOf(recorded_at));
+Price::filter(|p| p.sku.eq(sku)).valid_time(start..end);              // end excluded
+CreditLimit::filter(|l| l.customer_id.eq(id)).tx_time(History);
+// .valid_time(AsOf(Latest))        does not compile: `Latest` is written alone
+// .valid_time(start..=end)         does not compile: a range excludes its end
+// db.find(Price::all())            does not compile: a bitemporal read selects Valid Time
+```
+
+| Rust | Canonical query | Note |
+|---|---|---|
+| `AsOf(t)` | `asOf(t)` | `t` is a finite instant |
+| `Latest` | `asOf(Latest)` | Core's coordinate, written alone and normalized by the binding. It is the one spelling |
+| `start..end` | `asOfRange(start, end)` | Start included, end excluded, both finite. `start..=end`, `start..`, `..end` and `..` do not compile; a start not before its end is refused at run time |
+| `History` | `history` | |
+
+[Selections](../../../core/spec/m-temporal-read.md#selections) owns what each
+selects, and [Latest and Now](../../../core/spec/m-temporal-read.md#latest-and-now)
+the defaults: an omitted `tx_time` is `Latest`, and Valid Time has none.
+
+Core's Pin, where a read stood, and Edge, where a node's own milestone starts,
+are `TemporalPin` and `TemporalEdge` in Rust. They form one family with
+`TemporalBound`, and neither is `std::pin::Pin`.
+
+## Wire
+
+Wire uses the same verbs, with the representation in the type: a Wire query
+passed to `find`, `page` or `stream` returns `Snapshot<Wire>`,
+`SnapshotPage<Wire>` or `SnapshotStream<Wire>`, whose elements are
+`Node<Wire>`. A Wire query has no generated type to start from, so it starts
+from the entity's name, `Wire::query("Order")`. A Typed node projects to its
+Wire value with `to_wire()` ([Declarations](declarations.md#json)).

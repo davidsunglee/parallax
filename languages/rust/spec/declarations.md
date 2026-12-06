@@ -1,0 +1,264 @@
+# Rust declarations
+
+This page owns Rust authoring choices beyond the portable
+[Metamodel](../../../core/spec/m-metamodel.md),
+[Descriptor](../../../core/spec/m-descriptor.md),
+[Model Formation](../../../core/spec/m-model-formation.md), and
+[Wire](../../../core/spec/m-wire.md) contracts. Its examples illustrate the
+spellings it fixes.
+
+## Structs and derives
+
+An application declares its domain as plain structs of its own and derives
+`Entity` or `ValueObject` on them. The struct holds only what the application
+owns. Values the framework owns, the version and the temporal milestones, are
+read from the `Node<T>` handle a read returns
+([Queries and results](queries-and-results.md#what-a-read-returns)).
+
+```rust
+use parallax::prelude::*;
+
+#[derive(ValueObject)]
+pub struct Address {
+    pub street: String,
+    pub city: String,
+    pub postcode: Option<String>,        // nullable because the type says so
+    pub geo: Option<GeoPoint>,           // a nested value object
+}
+
+#[derive(ValueObject)]
+pub struct GeoPoint { pub lat: f64, pub lon: f64 }
+
+#[derive(ValueObject)]
+pub struct Phone { pub kind: String, pub number: String }
+
+#[derive(Entity)]
+#[parallax(namespace = "sales", table = "customers", optimistic_locking(version: i64))]
+#[parallax(index("customers_email", attributes(email), unique))]
+#[parallax(one_to_many(orders: Order, join(id = customer_id), order_by(placed_at.desc())))]
+pub struct Customer {
+    #[parallax(primary_key, key_sequence("customer_id", batch_size = 50))]
+    pub id: i64,
+    #[parallax(max_length = 120)]
+    pub email: String,
+    #[parallax(column = "display_nm")]
+    pub display_name: String,
+    #[parallax(read_only)]               // immutable after insert
+    pub joined_on: jiff::civil::Date,
+    pub billing: Address,                // value object, one
+    pub shipping: Option<Address>,       // value object, one, nullable
+    #[parallax(column = "phones_doc")]
+    pub phones: Vec<Phone>,              // value object, many
+}
+
+#[derive(Entity)]
+#[parallax(namespace = "sales", table = "orders", optimistic_locking(version: i64))]
+#[parallax(reverse_of(customer: Customer.orders))]
+#[parallax(one_to_many(lines: OrderLine, join(id = order_id), dependent, order_by(line_no)))]
+pub struct Order {
+    #[parallax(primary_key, key_sequence("order_id"))]
+    pub id: i64,
+    pub customer_id: i64,
+    #[parallax(max_length = 20)]
+    pub status: String,
+    #[parallax(numeric(18, 2))]
+    pub total: rust_decimal::Decimal,
+    pub placed_at: jiff::Timestamp,
+    pub note: Option<String>,
+}
+
+#[derive(Entity)]
+#[parallax(namespace = "sales", table = "order_lines")]
+#[parallax(reverse_of(order: Order.lines))]
+#[parallax(many_to_one(product: Product, join(product_id = id)))]
+pub struct OrderLine {
+    #[parallax(primary_key)]
+    pub order_id: i64,
+    #[parallax(primary_key)]
+    pub line_no: i32,
+    pub product_id: i64,
+    pub quantity: i32,
+}
+```
+
+A value object is a plain struct with no table and no key. A field of that
+type declares one, `Option` of it a nullable one, and `Vec` of it many. A
+value object reads as a plain field: `customer.billing.city`.
+
+## The declaration grammar
+
+The words are the descriptor's and the grammar is Rust's. Every word inside
+`#[parallax(..)]` is a key or a value of the
+[descriptor](../../../core/spec/m-descriptor.md), in snake case, and the
+binding adds none of its own. The grammar departs from the descriptor document
+in four ways:
+
+| Descriptor grammar | Rust grammar | Examples |
+|---|---|---|
+| A container key holds a list or an object | The container is not written | No `relationships`, `indices`, `inheritance` or `pkGeneration` |
+| A key selects one form of a closed union | The selecting word heads a group | `one_to_many(..)`, `reverse_of(..)`, `key_sequence(..)`, `numeric(18, 2)` |
+| A key states what Rust syntax already says | The syntax says it | `Option<T>` for nullable; the field's type for the scalar type; a `ValueObject` field, or `Vec` of one, for a value object; a `#[parallax(parent)]` field for the inheritance parent |
+| A fact sits on the entity or on the attribute | It sits on the struct or on the field | Header lines above the struct; attributes on a field |
+
+- A key outside a union is `key = value`, or the bare key for a flag:
+  `persistence = read_only`, `temporality = bitemporal`, `read_only`,
+  `dependent`, `unique`.
+- A group's name comes first and unnamed. It is an identifier where Rust code
+  will spell it, as `orders` becomes `customer.orders()`, and a string where
+  it will not, as a sequence or an index.
+- A group names members by their Rust field names. In `join(a = b)`, `a` is a
+  field of the declaring struct and `b` one of the related struct.
+- `numeric(precision, scale)` accompanies every numeric field, because core
+  requires both and the field's type supplies neither.
+- The version is declared in the header, because the struct does not hold it:
+  `optimistic_locking(version: i64)` names the attribute and states its width,
+  `i32` or `i64`, and takes `column = ".."` as a field does. The width is
+  always written.
+
+## Composition and publication
+
+```rust
+let model = DomainModel::builder()
+    .entity::<Customer>().entity::<Order>().entity::<OrderLine>().entity::<Product>()
+    .build()?;
+```
+
+Composition is explicit. Nothing registers at link time or at start-up, so one
+struct can sit in several models. Value objects are reached through the fields
+that hold them and are not added. `build()` runs
+[Model Formation](../../../core/spec/m-model-formation.md#invocation-and-ordering)
+and returns every issue of the stage that failed at once.
+
+A model is whole-model Typed or descriptor-only. A Typed model is composed of
+derived structs and offers Typed and Wire access. A descriptor-only model is
+ingested from a YAML or JSON descriptor by the `parallax-descriptor` crate and
+offers Wire access. Composing structs and descriptor-only entities into one
+model is a recorded direction that no surface offers. The descriptor crate
+also exports a model's canonical descriptor, and its drift check compares a
+compiled model with a shared descriptor.
+
+Publication works on whole
+[Model Editions](../../../core/spec/m-execution.md#model-editions). A Typed
+model publishes new editions composed of types already compiled in. A
+descriptor-only model publishes editions from descriptor text at run time and
+serves them through Wire. The library carries what a serving process needs for
+that: query documents and change documents deserialize, Wire results
+serialize, and an edition is published from descriptor text. It ships no
+server.
+
+## Relationships
+
+A relationship is declared in a header line and reached through a generated
+accessor. The struct gains no field for it.
+
+```rust
+#[parallax(one_to_many(orders: Order, join(id = customer_id), order_by(placed_at.desc())))]
+pub struct Customer { .. }
+
+for order in customer.orders()? { .. }        // Err(Unloaded) if the read did not include it
+let placed_by = order.customer()?;            // Option<Node<Customer>>
+```
+
+An accessor returns `Err(Unloaded)` for a relationship its read did not
+include, and never panics. A to-one accessor answers an `Option`, whose `None`
+is a loaded relationship with no target.
+
+## Inheritance
+
+Each position of an
+[Inheritance Family](../../../core/spec/m-inheritance.md) is one struct, and a
+subtype embeds its parent in a `#[parallax(parent)]` field.
+
+```rust
+#[derive(Entity)]
+#[parallax(tag_value = "card")]
+pub struct CardPayment {
+    #[parallax(parent)]
+    pub payment: Payment,
+    pub card_last_four: String,
+}
+
+card.amount;                                   // inherited, read flat
+match payment.variant() {                      // exhaustive
+    PaymentVariant::CardPayment(card) => ..,
+    PaymentVariant::BankTransfer(transfer) => ..,
+}
+let cards = db.find(Payment::all().narrow::<CardPayment>()).await?;
+fn total<P: IsA<Payment>>(payments: &[Node<P>]) -> Decimal { .. }
+```
+
+- A generated `Deref` chain makes inherited members read flat at any depth, on
+  structs, on the field tokens of a query and on the draft of an edit.
+- `IsA<Parent>` types narrowing, widening and generic bounds, and every
+  subtype implements `AsRef<Ancestor>` for each ancestor. Generic code bounds
+  on these and never on `Deref`.
+- Each abstract position has a generated enum of its concrete subtypes, so a
+  `match` on `variant()` is exhaustive.
+- The model build refuses a subtype member named like an inherited one, so no
+  member is hidden.
+- Entities are data: a method an application writes on a parent struct is
+  callable on a subtype and cannot be overridden.
+- The parent is a public field, so the explicit path `card.payment.amount`
+  stays available. Struct literals and patterns spell the nesting, and two
+  simultaneous mutable borrows, one of an inherited member and one of an own
+  member, need the explicit path.
+
+## Keys and versions
+
+The key is always a field of the struct, under either
+[key generation](../../../core/spec/m-pk-gen.md), so changing the strategy
+never changes the struct. `key_sequence(..)` on the key field declares the
+sequence; [Execution](execution.md#insert) states how an insert takes a key
+from it.
+
+`order.version()` returns a `Version`, whatever width the header declares. It
+is a type of its own, so a key and a version cannot be exchanged.
+
+## Temporal entities
+
+`temporality = transaction_time` or `temporality = bitemporal` in the header
+declares a temporal entity. The struct holds no milestone: `price.valid_start()`
+reads one from the handle, and `price.valid_end()` is a `TemporalBound`, an
+instant or
+[temporal infinity](../../../core/spec/m-core.md#temporal-infinity).
+
+The declaration decides which operations exist:
+
+| Operation | Exists only on |
+|---|---|
+| `valid_time` on a query | bitemporal entities |
+| `tx_time` on a query | temporal entities |
+| `terminate` | temporal entities |
+| `delete` | non-temporal entities |
+
+## Scalar types
+
+The application picks each field's type. The supported community crates are
+`rust_decimal`, `jiff`, `chrono` and `uuid`, each behind a Cargo feature of
+its own name.
+
+Parallax's own value types cover what the framework hands out and what Wire
+carries, and they keep core's
+[Neutral Type](../../../core/spec/m-core.md#the-neutraltype-algebra) names:
+`Timestamp`, `Date`, `Time`, `Numeric`, `Uuid` and `Version`. Each is a valid
+field type too. A name a community crate or a web framework also exports is
+written with its path, as `parallax::Timestamp`; the prelude leaves those names
+out so that a glob import never decides which `Timestamp` a call site means
+([Rust binding](rust.md#what-every-public-type-promises)).
+
+A field type too small for its declaration is refused when the model is built.
+
+An instant finer than a microsecond is refused at the write that carries it, as
+core's [Timestamp](../../../core/spec/m-core.md#timezone-handling) requires,
+and never rounded. `parallax::Timestamp::now()` returns whole microseconds. A
+community type's clock can carry nanoseconds, so a value taken from it is
+truncated by the application before it is written.
+
+## JSON
+
+JSON is explicit. `order.to_wire()` gives a node's Wire value, which
+serializes to canonical [Wire](../../../core/spec/m-wire.md) JSON: the bytes a
+Python service returns for the same node. An axum handler returns
+`axum::Json(order.to_wire())`. `Node<T>` has no JSON form of its own. The
+application's structs serialize as the application derives, and Parallax's
+value types behind the `serde` feature.
