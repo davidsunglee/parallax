@@ -26,8 +26,9 @@ ticket shortens the list as it proves capabilities.
 - **Topology and lifecycle follow the canonical claim**, so a binding declares
   its full structure from its first commit and narrowing a claim cannot erode
   a topology obligation.
-- **An absent key is an empty list**, so a binding that claims its whole slice
-  writes nothing new.
+- **The key is optional**
+  ([language-spec-template.md](../../core/spec/language-spec-template.md)), so
+  a binding that claims its whole slice writes nothing new.
 
 A second, smaller canonical slice was rejected. Both targets end at the same
 features, and every milestone of every target would need its own canonical
