@@ -24,7 +24,6 @@ _GATE_GRAPHS = Path(__file__).parent / "fixtures" / "gate-graphs"
 _INVALID_CASES = _GATE_GRAPHS / "invalid-cases.yaml"
 _CARGO_SCOPE = _GATE_GRAPHS / "cargo-scope"
 _CARGO_SCOPE_INVALID_CASES = _GATE_GRAPHS / "cargo-scope-invalid-cases.yaml"
-_CARGO_TEST_ROOT = Path("languages") / "rust" / "tests"
 
 _MIRRORED_PYTHON_MAP = Path("languages") / "python" / OPERATIONAL_MAP
 _MIRRORED_PYTHON_SPEC = Path("languages") / "python" / "spec" / "python.md"
@@ -35,11 +34,16 @@ _MIRRORED_FILES = (
     OPERATIONAL_MAP,
     str(_MIRRORED_PYTHON_MAP),
     str(_MIRRORED_PYTHON_SPEC),
+    f"languages/rust/{OPERATIONAL_MAP}",
+    "languages/rust/spec/rust.md",
     "reference-harness/pyproject.toml",
     "languages/python/pyproject.toml",
+    "languages/rust/Cargo.toml",
+    f"languages/rust/{NEXTEST.configuration_file}",
     f"infra/{VITEST.configuration_file}",
 )
 _MIRRORED_TEST_ROOT = Path("languages") / "python" / "tests"
+_MIRRORED_RUST_TEST_ROOT = Path("languages") / "rust" / "tests"
 
 
 @pytest.fixture(scope="session")
@@ -58,11 +62,11 @@ def conforming_repository(repo_root: Path, tmp_path_factory: pytest.TempPathFact
         destination = root / relative
         destination.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(repo_root / relative, destination)
-    tests = root / _MIRRORED_TEST_ROOT
-    for directory in (*SURFACES.values(), SUPPORT_DIRECTORY):
-        (tests / directory).mkdir(parents=True)
+    for tests in (root / _MIRRORED_TEST_ROOT, root / _MIRRORED_RUST_TEST_ROOT):
+        for directory in (*SURFACES.values(), SUPPORT_DIRECTORY):
+            (tests / directory).mkdir(parents=True)
     for name in PYTEST.root_files:
-        (tests / name).touch()
+        (root / _MIRRORED_TEST_ROOT / name).touch()
     return root
 
 
@@ -70,35 +74,38 @@ def conforming_repository(repo_root: Path, tmp_path_factory: pytest.TempPathFact
 def cargo_scope_repository(
     conforming_repository: Path, tmp_path_factory: pytest.TempPathFactory
 ) -> Path:
-    """The mirrored repository with a Cargo workspace joined as the `rust`
-    language scope: its runner files, its recipe section, its CI jobs, and its
-    class aggregate composed into `check-dbfree`."""
+    """The mirrored repository whose `rust` scope also holds the Cargo
+    operations the real one does not run: an instrumented class owner, and a
+    static aggregate over format, lint, and audit recipes with its CI job."""
     root = tmp_path_factory.mktemp("cargo-scope-repository") / "repository"
     shutil.copytree(conforming_repository, root)
-    shutil.copytree(_CARGO_SCOPE / "languages", root / "languages", dirs_exist_ok=True)
-    for directory in (*SURFACES.values(), SUPPORT_DIRECTORY):
-        (root / _CARGO_TEST_ROOT / directory).mkdir(parents=True)
-    justfile = root / "justfile"
-    justfile.write_text(
-        justfile.read_text(encoding="utf-8")
-        + (_CARGO_SCOPE / "recipes.just").read_text(encoding="utf-8"),
-        encoding="utf-8",
+    _mutate(
+        root,
+        {
+            "name": "instrumented-class-owner",
+            "file": "justfile",
+            "old": "cargo nextest run --profile dbfree --locked",
+            "new": (
+                "cargo llvm-cov nextest --profile dbfree --locked"
+                " --lcov --output-path reports/dbfree.lcov"
+            ),
+        },
     )
     _mutate(
         root,
         {
-            "name": "rust-in-check-dbfree",
+            "name": "static-aggregate-in-the-class-aggregate",
             "file": "justfile",
-            "old": "infra-check-dbfree python-check-dbfree\n",
-            "new": "infra-check-dbfree python-check-dbfree rust-check-dbfree\n",
+            "old": "rust-check-dbfree: rust-test-dbfree\n",
+            "new": (
+                "rust-check-dbfree: rust-check-static rust-test-dbfree\n\n"
+                "rust-check-static: rust-format-check rust-lint rust-audit\n"
+            ),
         },
     )
-    workflow = root / CI_WORKFLOW
-    workflow.write_text(
-        workflow.read_text(encoding="utf-8")
-        + (_CARGO_SCOPE / "ci-jobs.yml").read_text(encoding="utf-8"),
-        encoding="utf-8",
-    )
+    for target, addition in (("justfile", "recipes.just"), (CI_WORKFLOW, "ci-jobs.yml")):
+        with (root / target).open("a", encoding="utf-8") as file:
+            file.write((_CARGO_SCOPE / addition).read_text(encoding="utf-8"))
     return root
 
 

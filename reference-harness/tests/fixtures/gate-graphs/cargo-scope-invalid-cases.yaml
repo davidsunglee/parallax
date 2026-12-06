@@ -1,6 +1,6 @@
 # Each scenario rewrites one file of the mirrored repository after the Cargo
-# scope in `cargo-scope/` has joined it, under the rules invalid-cases.yaml
-# states.
+# operations in `cargo-scope/` have joined its `rust` scope, under the rules
+# invalid-cases.yaml states.
 
 - name: cargo-class-outside-the-nextest-catalog
   file: languages/rust/.config/nextest.toml

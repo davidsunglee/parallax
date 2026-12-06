@@ -1,0 +1,6 @@
+[package]
+name = "parallax-core"
+description = "The Parallax common runtime: the lifecycle-neutral engine, with no database driver."
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true

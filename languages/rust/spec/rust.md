@@ -1,0 +1,197 @@
+# Rust binding
+
+Rust names the canonical slice below and lists what it has not built as
+`unclaimed`. [slices.md](../../../core/spec/slices.md#adopting-a-slice) owns
+the claim and how that list narrows it, and core owns portable behavior. This
+page records the dependency and artifact topology Rust declares for the whole
+slice, whatever it leaves unclaimed.
+
+```language-binding
+{
+  "slice": "slice-snapshot-1",
+  "unclaimed": [
+    "m-api-conformance", "m-auto-retry", "m-case-format", "m-concurrency",
+    "m-conformance-adapter", "m-core", "m-database-binding", "m-db-error",
+    "m-descriptor", "m-dialect", "m-document-codec", "m-edit", "m-execution",
+    "m-execution-authority", "m-execution-lifecycle", "m-inheritance",
+    "m-metamodel", "m-model-evolution", "m-model-formation", "m-navigate",
+    "m-object-query", "m-pk-gen", "m-planned-step", "m-predicate",
+    "m-predicate-write", "m-read-delivery", "m-read-planning", "m-relationship",
+    "m-schema-delta", "m-snapshot-read", "m-sql", "m-storage-layout",
+    "m-temporal-read", "m-temporal-write", "m-unit-work", "m-value-object",
+    "m-wire", "m-write-payload"
+  ]
+}
+```
+
+## Dependency and artifact contracts
+
+The following two sections are independent specification inputs to dependency
+enforcement. A change to a crate boundary, a first-party or restricted external
+grant, or a deployable artifact updates them together with the Cargo manifests
+that realize it.
+
+## 7. Source-enforcement topology
+
+An enforcement scope is a crate, named as Rust source imports it. The
+[core template](../../../core/spec/language-spec-template.md) fixes the four
+relations below and the form of their cells; `(none)` spells the empty grant.
+
+The first table maps every module of the canonical claim, and `m-db-port`, the
+one prerequisite outside it, to the scope that owns it. `parallax_test_api` is
+the API test surface: the test packages under `tests/api/`, whose crate names
+share that prefix. A scope whose every module is unclaimed may name a crate or
+test package the workspace does not hold yet.
+
+| Behavioral module | Enforcement scope |
+|---|---|
+| `m-api-conformance` | `parallax_test_api` |
+| `m-auto-retry` | `parallax_core` |
+| `m-case-format` | `parallax_conformance` |
+| `m-concurrency` | `parallax_core` |
+| `m-conformance-adapter` | `parallax_conformance` |
+| `m-core` | `parallax_core` |
+| `m-database-binding` | `parallax_core` |
+| `m-db-error` | `parallax_core` |
+| `m-db-port` | `parallax_core` |
+| `m-descriptor` | `parallax_descriptor` |
+| `m-dialect` | `parallax_core` |
+| `m-document-codec` | `parallax_core` |
+| `m-edit` | `parallax_core` |
+| `m-execution` | `parallax_core` |
+| `m-execution-authority` | `parallax_core` |
+| `m-execution-lifecycle` | `parallax_core` |
+| `m-inheritance` | `parallax_core` |
+| `m-metamodel` | `parallax_core` |
+| `m-model-evolution` | `parallax_evolution` |
+| `m-model-formation` | `parallax_core` |
+| `m-navigate` | `parallax_core` |
+| `m-object-query` | `parallax_core` |
+| `m-pk-gen` | `parallax_core` |
+| `m-planned-step` | `parallax_core` |
+| `m-predicate` | `parallax_core` |
+| `m-predicate-write` | `parallax_core` |
+| `m-read-delivery` | `parallax_core` |
+| `m-read-planning` | `parallax_core` |
+| `m-relationship` | `parallax_core` |
+| `m-schema-delta` | `parallax_evolution` |
+| `m-snapshot-read` | `parallax` |
+| `m-sql` | `parallax_core` |
+| `m-storage-layout` | `parallax_core` |
+| `m-temporal-read` | `parallax_core` |
+| `m-temporal-write` | `parallax_core` |
+| `m-unit-work` | `parallax_core` |
+| `m-value-object` | `parallax_core` |
+| `m-wire` | `parallax_core` |
+| `m-write-payload` | `parallax_core` |
+
+The second table states each scope's allowed direct first-party dependencies in
+full: at crate grain they are the first-party crates its manifest may declare.
+Core's module edges are not restated as grants. An edge of
+[`modules.md`](../../../core/spec/modules.md) between modules in different
+scopes is legal when the dependent's scope reaches the other's through these
+grants, directly or through the crates between them.
+
+| Enforcement scope | Allowed direct first-party dependencies |
+|---|---|
+| `parallax` | `parallax_core`, `parallax_macros` |
+| `parallax_conformance` | `parallax`, `parallax_descriptor`, `parallax_postgres` |
+| `parallax_core` | (none) |
+| `parallax_descriptor` | `parallax_core` |
+| `parallax_evolution` | `parallax_core` |
+| `parallax_macros` | (none) |
+| `parallax_postgres` | `parallax_core` |
+| `parallax_test_api` | `parallax_conformance` |
+| `xtask` | (none) |
+
+The third table names the database driver by its import name; its Cargo package
+is `tokio-postgres`. A grant permits the dependency; a manifest declares it
+only once its crate uses the driver.
+
+| Restricted external package | Granted enforcement scopes |
+|---|---|
+| `tokio_postgres` | `parallax_postgres`, `parallax_conformance` |
+
+The fourth table has no row: no scope is nested inside another. A module-path
+scope such as `parallax_core::sql` is a child of its crate's scope and is
+declared here. The import-policy vocabulary is one word, `ordinary`: every
+`crate::` path in the child's files that names another module of its crate is
+covered by one of the child's first-party grants.
+
+| Child enforcement scope | Parent enforcement scope | Import policy |
+|---|---|---|
+
+- **Dependency-analysis tool.** Cargo. A scope declares its dependencies in its
+  own `Cargo.toml`, the [workspace manifest](../Cargo.toml) holds their shared
+  paths and versions, and `Cargo.lock` commits the resolution. A crate can name
+  only the crates its manifest declares, and Cargo refuses a cycle, so a
+  forbidden direction, an illegal non-edge between two crates, and an import of
+  a restricted package by a crate without that dependency each fail
+  compilation. Every command that builds the workspace enforces this, and
+  `just rust-test-dbfree` is the blocking one, locally and in CI. Cargo cannot
+  tell whether the manifests still match these tables, or the tables
+  `modules.md`. That comparison MUST be an independent check in the workspace's
+  `xtask` crate, which reads Cargo's own metadata, these four tables, and the
+  `dependency-graph` fence of `modules.md`, and shares no code with the
+  reference harness: each manifest's first-party dependencies equal its
+  scope's row, a restricted package is a dependency only of the scopes granted
+  it, and every core edge between two scopes is reachable as stated above.
+- **Scopes sharing one artifact.** None do: each scope is one crate, or one
+  surface's test packages, and Cargo's graph separates them. What a crate can
+  blur is two modules inside it. A scope may own several modules only while at
+  most one of them is claimed, so claiming a module in a scope that already
+  owns a claimed one moves it to a child scope in the same change, and no two
+  claimed modules share a boundary.
+- **Database seam scopes.** The pure dialect strategy, the abstract
+  `m-db-port`, and error classification belong to `parallax_core`, which is
+  granted no driver. `parallax_postgres` is the concrete adapter. The
+  composition root is application or test code that depends on `parallax` and
+  on `parallax_postgres`; no scope owns it. `parallax_conformance` is the one
+  scope granted an adapter, to harness it, and no production scope may depend
+  on `parallax_conformance`.
+
+## 8. Deployable artifact topology
+
+A Cargo workspace under `languages/rust/`, one crate per artifact. No crate is
+published to crates.io: an application depends on each crate it uses as a Git
+dependency on this repository at a release tag `rust-v<version>`, and Cargo
+finds the crate there by name
+([ADR 0002](../docs/adr/0002-crates-keep-the-parallax-names-and-ship-by-release-tag.md)).
+Test packages under the test root are workspace members and no artifact.
+
+| Artifact/package | Production or development-only | Included source scopes | External runtime dependencies | Depends on artifacts | Public exports/entry points |
+|---|---|---|---|---|---|
+| `parallax-core` (the common runtime) | production | `parallax_core` | (none) | (none) | `parallax_core`: the engine the other crates build on |
+| `parallax` (snapshot lifecycle extension) | production | `parallax` | (none) | `parallax-core`, `parallax-macros` | `parallax`: the API an application calls, and the derives it re-exports |
+| `parallax-macros` (derive macros) | production, compile-time only | `parallax_macros` | (none) | (none) | the derive macros, which an application reaches through `parallax` |
+| `parallax-descriptor` (descriptor interchange) | production, optional | `parallax_descriptor` | (none) | `parallax-core` | `parallax_descriptor`: descriptor ingestion and export |
+| `parallax-postgres` (Postgres database adapter) | production | `parallax_postgres` | (none) | `parallax-core` | `parallax_postgres`: the adapter an application constructs |
+| `parallax-conformance` | development-only | `parallax_conformance` | (none) | `parallax`, `parallax-descriptor`, `parallax-postgres` | the compatibility corpus adapter |
+| `xtask` | development-only | `xtask` | `serde`, `serde_json` | (none) | `cargo xtask`, the workspace's own automation |
+
+- **Common runtime manifest proof.** `parallax-core`'s manifest declares no
+  first-party crate and no driver, which is its §7 row and its absence from
+  the restricted table. A crate links only what its manifest declares, so the
+  manifest is the proof.
+- **Lifecycle extension manifest proof.** `parallax` declares `parallax-core`
+  and `parallax-macros` and nothing else first-party. No sibling lifecycle
+  crate exists, and §7 grants it neither an adapter nor the driver.
+- **Adapter manifest proof.** `parallax-postgres` is the only production
+  artifact §7 grants the driver, so it is the only production manifest that
+  may declare it. The driver-free dialect strategy ships in `parallax-core`.
+- **Composition root.** An application's own manifest names `parallax` and
+  `parallax-postgres` side by side. No umbrella crate depends on both, and
+  neither depends on the other.
+- **Clean-install and runtime-load checks.** A Rust program links exactly the
+  dependency closure Cargo resolves from manifests, so each required topology
+  is a property of one closure: `parallax-core` alone; with `parallax`; and
+  with `parallax` and `parallax-postgres`. The checks that resolve each closure
+  from the packaged crates and assert every unselected adapter, driver,
+  conformance crate, and container tool absent from it belong to the
+  `distribution` test surface.
+
+## Development configuration
+
+[TESTING.md](../TESTING.md) routes verification. The workspace and crate
+manifests, [`rust-toolchain.toml`](../rust-toolchain.toml), and the root
+justfile own tool versions, dependencies, settings, and commands.

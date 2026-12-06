@@ -1,0 +1,10 @@
+[package]
+name = "parallax"
+description = "The Parallax snapshot lifecycle extension: the API an application depends on."
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+parallax-core.workspace = true
+parallax-macros.workspace = true

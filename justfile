@@ -9,7 +9,8 @@
 #   core-      validation of the core spec + compatibility corpus
 #   harness-   the reference harness's own code health and test suite
 #   infra-     the infrastructure the provider-hosted test environments come from
-#   python-    the Python implementation (future: java-, rust-, ...)
+#   python-    the Python implementation
+#   rust-      the Rust implementation
 #
 # Every public recipe reads `<scope>-<operation>[-<qualifier>]`, drawing its
 # operation from the closed vocabulary in `core/spec/language-testing.md` — the
@@ -68,6 +69,9 @@ python_coverage := "reports/coverage"
 # evidence.
 python_tree_id := "{ git rev-parse 'HEAD^{tree}'; git diff HEAD; } | git hash-object --stdin"
 
+# Path to the Rust implementation module.
+rust := "languages/rust"
+
 # The environment every infrastructure command runs in: no AWS credential, profile,
 # or role can reach it, and the instance metadata service is never asked, so no
 # verification of the infrastructure can authenticate to an account or look
@@ -109,7 +113,7 @@ check-lanes: check-dbfree check-db
 check-all: check check-cost check-cloud report-check-all-summary
 
 [doc("Every blocking check that needs no live database.")]
-check-dbfree: core-check lint-markdown lint-duplication harness-check-dbfree infra-check-dbfree python-check-dbfree
+check-dbfree: core-check lint-markdown lint-duplication harness-check-dbfree infra-check-dbfree python-check-dbfree rust-check-dbfree
 
 [doc("Every blocking check that needs a live database (Docker).")]
 check-db: harness-check-db python-check-db
@@ -710,3 +714,56 @@ python-audit:
 [doc("Format the Python workspace in place (rewrites tracked sources).")]
 python-format:
     cd {{python}} && uv run ruff format .
+
+# ===========================================================================
+# Language: Rust. The Cargo workspace lives under languages/rust; these fan out
+# into it via cargo, on the toolchain languages/rust/rust-toolchain.toml pins.
+# ===========================================================================
+
+[doc("Merge gate over the Rust implementation: every check a change confined to it can fail.")]
+rust-check: rust-check-dbfree rust-check-shared
+
+[doc("Checks outside Rust's class aggregates that a change confined to it can fail.")]
+rust-check-shared: check-gates lint-markdown core-check-language-spec core-check-contract-tools harness-test-dbfree
+
+[doc("Every Rust check that needs no live database.")]
+rust-check-dbfree: rust-test-dbfree
+
+[metadata("runtime:medium", "scheduling:dbfree")]
+[doc("Every Rust test that reaches no database.")]
+rust-test-dbfree:
+    cd {{rust}} && cargo nextest run --profile dbfree --locked
+
+# The six semantic surfaces are focused selectors for iteration, and deliberately
+# no gate's dependencies: each cuts across the scheduling partition, so an
+# aggregate composing one would run part of it a second time. A surface holding
+# no test package yet runs nothing and passes.
+[metadata("runtime:medium")]
+[doc("Focused: internal behavior, including the tests compiled into each crate.")]
+rust-test-unit:
+    cd {{rust}} && cargo xtask test-surface tests/unit
+
+[metadata("runtime:medium")]
+[doc("Focused: the compatibility corpus.")]
+rust-test-compatibility:
+    cd {{rust}} && cargo xtask test-surface tests/compatibility
+
+[metadata("runtime:medium")]
+[doc("Focused: the idiomatic public API.")]
+rust-test-api:
+    cd {{rust}} && cargo xtask test-surface tests/api
+
+[metadata("runtime:medium")]
+[doc("Focused: the pure m-dialect strategy.")]
+rust-test-dialect:
+    cd {{rust}} && cargo xtask test-surface tests/dialect
+
+[metadata("runtime:medium")]
+[doc("Focused: the database provider contract.")]
+rust-test-provider-contract:
+    cd {{rust}} && cargo xtask test-surface tests/provider_contract
+
+[metadata("runtime:medium")]
+[doc("Focused: shipped and installed output.")]
+rust-test-distribution:
+    cd {{rust}} && cargo xtask test-surface tests/distribution
