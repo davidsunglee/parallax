@@ -208,8 +208,8 @@ fn a_second_table_row_narrowed_alone_fails() {
     let mut repository = Fixture::repository();
     replace_once(
         &mut repository.page,
-        "| `parallax_conformance` | `parallax`, `parallax_descriptor`, `parallax_postgres` |",
-        "| `parallax_conformance` | `parallax`, `parallax_descriptor` |",
+        "| `parallax_conformance` | `parallax`, `parallax_descriptor`, `parallax_postgres`, `parallax_yaml_json` |",
+        "| `parallax_conformance` | `parallax`, `parallax_descriptor`, `parallax_yaml_json` |",
     );
 
     assert_eq!(
@@ -405,14 +405,9 @@ fn a_canonical_module_without_a_row_fails() {
 
     assert_eq!(
         repository.violations(),
-        [
-            Violation::MissingScope {
-                scope: scope("parallax_test_api")
-            },
-            Violation::UnmappedModule {
-                module: "m-api-conformance".to_owned()
-            },
-        ]
+        [Violation::UnmappedModule {
+            module: "m-api-conformance".to_owned()
+        }]
     );
 }
 
@@ -563,10 +558,20 @@ fn a_scope_owning_two_claimed_modules_fails() {
 
     assert_eq!(
         repository.violations(),
-        [Violation::SharedClaimedScope {
-            scope: scope("parallax_core"),
-            modules: vec!["m-auto-retry".to_owned(), "m-concurrency".to_owned()],
-        }]
+        [
+            Violation::SharedClaimedScope {
+                scope: scope("parallax_core"),
+                modules: vec!["m-auto-retry".to_owned(), "m-concurrency".to_owned()],
+            },
+            Violation::ClaimedModuleOutsideChild {
+                module: "m-auto-retry".to_owned(),
+                scope: scope("parallax_core"),
+            },
+            Violation::ClaimedModuleOutsideChild {
+                module: "m-concurrency".to_owned(),
+                scope: scope("parallax_core"),
+            },
+        ]
     );
 }
 
@@ -575,7 +580,13 @@ fn a_prerequisite_outside_the_claim_is_never_claimed() {
     let mut repository = Fixture::repository();
     replace_once(&mut repository.page, "\"m-core\", ", "");
 
-    assert_eq!(repository.violations(), []);
+    assert_eq!(
+        repository.violations(),
+        [Violation::ClaimedModuleOutsideChild {
+            module: "m-core".to_owned(),
+            scope: scope("parallax_core"),
+        }]
+    );
 }
 
 #[test]

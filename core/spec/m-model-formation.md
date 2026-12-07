@@ -7,11 +7,19 @@ discovery, and owns no semantic rule or Issue Code. It knows contributor
 identities, Issue Codes, facet keys, and dependency requirements only through
 the immutable Formation Manifest data supplied to its runner.
 
-The explicit composition root supplies one Formation Manifest and one
-Formation Profile. The manifest contains contract data only; the profile
-contains the corresponding contributor implementations. Import-time
-registration, decorators, entry points, plugins, ambient registries, and
-mutable contributor lists are forbidden.
+Contributors are composed explicitly, in one of two ways. A binding that
+composes them at run time has an explicit composition root that supplies one
+Formation Manifest and one Formation Profile: the manifest contains contract
+data only, and the profile contains the corresponding contributor
+implementations. A binding may instead fix its composition when it is compiled,
+as [Fixed composition](#fixed-composition) states. Import-time registration,
+decorators, entry points, plugins, ambient registries, and mutable contributor
+lists are forbidden under either.
+
+The authoritative manifest's rows, the ownership of every Issue Code, and the
+invocation order bind every binding. The contributor interfaces, the profile
+drift checks, and the formation contract codes below are the obligations of
+run-time composition.
 
 ## Contributor interfaces
 
@@ -102,9 +110,33 @@ runner owns none.
 Every manifest owner and required module MUST be present in the module catalog
 with matching dependency edges.
 
+## Fixed composition
+
+A binding whose contributors are composed when the binding is compiled supplies
+no Formation Profile object, so it has no profile to drift-check. It discharges
+the invariants the drift checks and contract codes guard by construction:
+
+- Each owner's Issue Codes are a closed set that only that owner can emit, and a
+  check in the binding's own test suite shows each set equals the owner's
+  manifest row.
+- A contributor's result has a type that admits only its owner's issues or its
+  owner's facet, so no undeclared code, foreign issue, or wrong facet can be
+  returned.
+- A contributor cannot fail except by returning issues; a defect it could raise
+  is a defect of the binding, not a formation outcome.
+- Issues equal under `(code, location, related)` are one issue, as Descriptor
+  Violations are, rather than a contract failure.
+- Contributors are invoked in the invocation order below, and a Rule Set
+  reads only the modules its manifest row requires.
+
+Such a binding may add its Model Compilers in stages. Until a facet has its
+first reader in the binding, the accepted Metamodel holds no value for it;
+every facet the binding builds is still installed before the Metamodel is
+published, and publication stays atomic.
+
 ## Profile drift checks
 
-Before resolution, the runner validates the complete profile against the
+Before resolution, a runner that receives a Formation Profile validates the complete profile against the
 manifest in this exact order:
 
 1. The Metadata Compiler is present exactly once and owned by `m-metamodel`.

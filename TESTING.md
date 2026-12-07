@@ -47,7 +47,9 @@ specific test module through that scope's test runner when the change is
 narrower. A focused pass is not a merge-gate result.
 
 [The testing contract](core/spec/language-testing.md) defines the command
-grammar and scheduling rules. `just check-gates` checks the graph, test layout,
+grammar and scheduling rules. Its one exception to a class command's single
+test-runner invocation is why `just rust-test-dbfree` also runs the Rust
+documentation examples. `just check-gates` checks the graph, test layout,
 runner configuration, cited command names, and actual CI execution coverage.
 
 Nothing derives the checks a language's merge gate composes through

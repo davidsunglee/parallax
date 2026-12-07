@@ -70,13 +70,20 @@ its fixture crate and its profile together.
 - `just rust-test-<surface>` runs one surface; the provider surface is
   `just rust-test-provider-contract`. A selector with no package to run yet
   says so and passes; `just rust-test-unit` always has the in-crate tests.
-- `just rust-test-dbfree` runs every test that reaches no database and leaves
-  an lcov report named for the tree it measured.
+- `just rust-test-dbfree` runs every test that reaches no database, leaves an
+  lcov report named for the tree it measured, and then runs the documentation
+  examples, as the
+  [testing contract](../../core/spec/language-testing.md#7-command-roles-and-composition)
+  admits. The examples add nothing to the report.
 - `just rust-check-coverage` grades changed lines from that report, so run it
   after `just rust-test-dbfree` on the same tree. Stage every new source,
   ignored or not, before either: diff-cover's line inventory counts only what
   git tracks, so the gate refuses an untracked source, and a report measured
   beside one is named for a tree the gate never grades.
+- `just rust-check-public-api` compares each production crate's public API
+  with its listing in [public-api/](public-api/), and leaves the API it read
+  under `target/public-api/`. To accept a change, copy those files over the
+  listings. A new production crate starts as an empty listing named for it.
 - `just rust-format` applies rustfmt.
 - `just rust-check` is the merge gate for a change confined to
   `languages/rust/`.
@@ -84,9 +91,16 @@ its fixture crate and its profile together.
 ## Host tools
 
 `rustup toolchain install`, run inside `languages/rust/`, installs the pinned
-toolchain. The gates also need `cargo-nextest`, `cargo-llvm-cov` and
-`cargo-deny` on the host, and `just check` runs those gates, so every host
-that runs it needs them. `cargo-expand` prints what a derive generates.
+toolchain. The public API check also needs the dated nightly the root
+justfile's `rust_nightly` names:
+
+```bash
+rustup toolchain install "$(just --evaluate rust_nightly)" --profile minimal
+```
+
+The gates also need `cargo-nextest`, `cargo-llvm-cov`, `cargo-deny` and
+`cargo-public-api` on the host, and `just check` runs those gates, so every
+host that runs it needs them. `cargo-expand` prints what a derive generates.
 Homebrew has a formula of each name and of `rustup`. The
 [CI workflow](../../.github/workflows/ci.yml) pins the versions CI's verdict
 rests on; a local run uses whatever the host has.

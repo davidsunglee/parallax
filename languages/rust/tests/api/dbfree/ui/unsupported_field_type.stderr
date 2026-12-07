@@ -1,0 +1,24 @@
+error[E0277]: `u8` is not a field type Parallax supports
+ --> ui/unsupported_field_type.rs:8:18
+  |
+8 |     pub reading: u8,
+  |                  ^^ unsupported field type
+  |
+  = help: the trait `FieldType` is not implemented for `u8`
+  = note: the supported field types are the implementors of `parallax::FieldType`
+help: the following other types implement trait `FieldType`
+ --> $WORKSPACE/crates/parallax/src/field_type.rs
+  |
+  |               impl FieldType for $field_type {
+  |               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  |               |
+  |               `i32`
+  |               `i64`
+...
+  | / scalar_field_types! {
+  | |     i32 => NeutralType::Int32,
+  | |     i64 => NeutralType::Int64,
+  | |     String => NeutralType::String,
+  | | }
+  | |_- in this macro invocation
+  = note: this error originates in the macro `scalar_field_types` (in Nightly builds, run with -Z macro-backtrace for more info)

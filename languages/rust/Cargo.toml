@@ -13,10 +13,16 @@ parallax-core = { path = "crates/parallax-core" }
 parallax-descriptor = { path = "crates/parallax-descriptor" }
 parallax-macros = { path = "crates/parallax-macros" }
 parallax-postgres = { path = "crates/parallax-postgres" }
+parallax-yaml-json = { path = "crates/parallax-yaml-json" }
 proc-macro2 = { version = "1", default-features = false, features = ["span-locations"] }
+quote = { version = "1.0.47", default-features = false }
+regex = { version = "1.13.2", default-features = false, features = ["std", "unicode-perl"] }
+saphyr-parser = "0.4.1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+syn = { version = "3.0.10", default-features = false, features = ["derive", "parsing", "printing", "proc-macro"] }
 toml = "1.2"
+trybuild = "1.0.126"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

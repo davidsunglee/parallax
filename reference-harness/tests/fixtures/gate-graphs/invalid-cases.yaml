@@ -776,3 +776,34 @@
   code: multiple-test-invocations
   message: "`rust-test-dbfree` owns a scheduling class and makes 2 test-runner invocations"
   problems: 1
+
+- name: cargo-documentation-examples-run-twice
+  file: justfile
+  old: "cargo test --doc --workspace --locked"
+  new: "cargo test --doc --workspace --locked\n    cd {{rust}} && cargo test --doc --package parallax"
+  code: multiple-documentation-example-invocations
+  message: "`rust-test-dbfree` runs the documentation examples 2 times"
+  problems: 1
+
+- name: cargo-documentation-examples-run-twice-on-one-line
+  file: justfile
+  old: "cargo test --doc --workspace --locked"
+  new: "cargo test --doc --workspace --locked && cargo +nightly test --workspace --doc"
+  code: multiple-documentation-example-invocations
+  message: "`rust-test-dbfree` runs the documentation examples 2 times"
+  problems: 1
+
+- name: cargo-documentation-examples-without-the-class-runner
+  file: justfile
+  old: "cargo llvm-cov nextest --profile dbfree --locked"
+  new: "cargo llvm-cov --profile dbfree --locked"
+  code: multiple-test-invocations
+  message: "`rust-test-dbfree` owns a scheduling class and makes 0 test-runner invocations"
+
+- name: documentation-examples-in-a-tooling-class-command
+  file: justfile
+  old: "harness-test-dbfree:\n    cd {{harness}} && uv run pytest -m dbfree\n"
+  new: "harness-test-dbfree:\n    cd {{harness}} && uv run pytest -m dbfree\n    cd {{harness}} && cargo test --doc\n"
+  code: misplaced-documentation-examples
+  message: "`harness-test-dbfree` runs documentation examples; only a language scope's `dbfree` class command"
+  problems: 1

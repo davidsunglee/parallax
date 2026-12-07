@@ -313,6 +313,12 @@ For each scheduling class `<class>` a scope declares:
 - `<scope>-check-<class>` is a dependency-only aggregate over that test command
   plus the quality execution commands assigned to the class.
 
+A language scope whose toolchain compiles and runs documentation examples as
+tests, through a command its test runner cannot stand in for, MAY add exactly one
+invocation of that command to `<scope>-test-dbfree`. The examples are a selection
+the runner cannot reach, so the two invocations select disjoint tests and nothing
+runs twice. No other class command runs documentation examples.
+
 A language scope MUST additionally expose `<scope>-check`, its merge gate: what
 `check` is to the repository, for a change confined to the language's directory.
 It is a dependency-only aggregate over the scope's aggregates for the classes

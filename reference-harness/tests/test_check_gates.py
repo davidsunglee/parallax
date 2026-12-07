@@ -89,6 +89,20 @@ def test_the_mirrored_repository_conforms(
     assert "gate check OK" in capsys.readouterr().out
 
 
+def test_a_language_dbfree_class_command_may_also_run_documentation_examples(
+    conforming_repository: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    justfile = (conforming_repository / "justfile").read_text(encoding="utf-8")
+    body = justfile.split("\nrust-test-dbfree:\n", 1)[1].split("\n\n", 1)[0]
+    assert "cargo llvm-cov nextest --profile dbfree" in body
+    assert "cargo test --doc" in body
+
+    rc = main([str(conforming_repository)])
+
+    assert rc == 0
+    assert "gate check OK" in capsys.readouterr().out
+
+
 def test_each_drift_reports_its_own_code(
     conforming_repository: Path,
     tmp_path: Path,

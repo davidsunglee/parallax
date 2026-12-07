@@ -1,0 +1,11 @@
+error[E0609]: no field `emial` on type `CustomerFields`
+ --> ui/index_names_a_missing_field.rs:5:48
+  |
+5 | #[parallax(index("customers_email", attributes(emial), unique))]
+  |                                                ^^^^^ unknown field
+  |
+help: a field with a similar name exists
+  |
+5 - #[parallax(index("customers_email", attributes(emial), unique))]
+5 + #[parallax(index("customers_email", attributes(email), unique))]
+  |

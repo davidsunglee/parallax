@@ -1,0 +1,111 @@
+pub mod parallax
+pub use parallax::AttributeMetadata
+pub use parallax::DomainModel
+pub use parallax::Entity
+pub use parallax::EntityIdentity
+pub use parallax::EntityMetadata
+pub use parallax::IndexMetadata
+pub use parallax::ModelIssue
+pub use parallax::ModelIssues
+pub use parallax::ModelLocation
+pub use parallax::NeutralType
+pub use parallax::Numeric
+pub use parallax::PersistenceMode
+pub mod parallax::prelude
+pub use parallax::prelude::Entity
+pub struct parallax::prelude::TypedModel
+impl parallax::TypedModel
+pub fn parallax::TypedModel::builder() -> parallax::TypedModelBuilder<parallax::Empty>
+pub fn parallax::TypedModel::domain_model(&self) -> &parallax_core::model::domain_model::DomainModel
+impl core::clone::Clone for parallax::TypedModel
+pub fn parallax::TypedModel::clone(&self) -> Self
+impl core::fmt::Debug for parallax::TypedModel
+pub fn parallax::TypedModel::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Forget for parallax::TypedModel
+impl core::marker::Freeze for parallax::TypedModel
+impl core::marker::Move for parallax::TypedModel
+impl core::marker::Send for parallax::TypedModel
+impl core::marker::Sync for parallax::TypedModel
+impl core::marker::Unpin for parallax::TypedModel
+impl core::marker::UnsafeUnpin for parallax::TypedModel
+impl core::panic::unwind_safe::RefUnwindSafe for parallax::TypedModel
+impl core::panic::unwind_safe::UnwindSafe for parallax::TypedModel
+pub trait parallax::prelude::Entity: core::marker::Sized + 'static
+pub type parallax::prelude::Entity::Fields
+pub const parallax::prelude::Entity::FIELDS: Self::Fields
+pub const parallax::prelude::Entity::IDENTITY: parallax_core::model::identity::EntityIdentity
+pub enum parallax::Composed
+impl core::fmt::Debug for parallax::Composed
+pub fn parallax::Composed::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Forget for parallax::Composed
+impl core::marker::Freeze for parallax::Composed
+impl core::marker::Move for parallax::Composed
+impl core::marker::Send for parallax::Composed
+impl core::marker::Sync for parallax::Composed
+impl core::marker::Unpin for parallax::Composed
+impl core::marker::UnsafeUnpin for parallax::Composed
+impl core::panic::unwind_safe::RefUnwindSafe for parallax::Composed
+impl core::panic::unwind_safe::UnwindSafe for parallax::Composed
+pub enum parallax::Empty
+impl core::fmt::Debug for parallax::Empty
+pub fn parallax::Empty::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Forget for parallax::Empty
+impl core::marker::Freeze for parallax::Empty
+impl core::marker::Move for parallax::Empty
+impl core::marker::Send for parallax::Empty
+impl core::marker::Sync for parallax::Empty
+impl core::marker::Unpin for parallax::Empty
+impl core::marker::UnsafeUnpin for parallax::Empty
+impl core::panic::unwind_safe::RefUnwindSafe for parallax::Empty
+impl core::panic::unwind_safe::UnwindSafe for parallax::Empty
+pub struct parallax::Field<E, T>
+impl<E, T> core::marker::Forget for parallax::Field<E, T>
+impl<E, T> core::marker::Freeze for parallax::Field<E, T>
+impl<E, T> core::marker::Move for parallax::Field<E, T>
+impl<E, T> core::marker::Send for parallax::Field<E, T>
+impl<E, T> core::marker::Sync for parallax::Field<E, T>
+impl<E, T> core::marker::Unpin for parallax::Field<E, T>
+impl<E, T> core::marker::UnsafeUnpin for parallax::Field<E, T>
+impl<E, T> core::panic::unwind_safe::RefUnwindSafe for parallax::Field<E, T>
+impl<E, T> core::panic::unwind_safe::UnwindSafe for parallax::Field<E, T>
+pub struct parallax::TypedModel
+impl parallax::TypedModel
+pub fn parallax::TypedModel::builder() -> parallax::TypedModelBuilder<parallax::Empty>
+pub fn parallax::TypedModel::domain_model(&self) -> &parallax_core::model::domain_model::DomainModel
+impl core::clone::Clone for parallax::TypedModel
+pub fn parallax::TypedModel::clone(&self) -> Self
+impl core::fmt::Debug for parallax::TypedModel
+pub fn parallax::TypedModel::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Forget for parallax::TypedModel
+impl core::marker::Freeze for parallax::TypedModel
+impl core::marker::Move for parallax::TypedModel
+impl core::marker::Send for parallax::TypedModel
+impl core::marker::Sync for parallax::TypedModel
+impl core::marker::Unpin for parallax::TypedModel
+impl core::marker::UnsafeUnpin for parallax::TypedModel
+impl core::panic::unwind_safe::RefUnwindSafe for parallax::TypedModel
+impl core::panic::unwind_safe::UnwindSafe for parallax::TypedModel
+pub struct parallax::TypedModelBuilder<State>
+impl parallax::TypedModelBuilder<parallax::Composed>
+pub fn parallax::TypedModelBuilder<parallax::Composed>::build(self) -> core::result::Result<parallax::TypedModel, parallax_core::formation::ModelIssues>
+impl<State> parallax::TypedModelBuilder<State>
+pub fn parallax::TypedModelBuilder<State>::entity<T: parallax::Entity>(self) -> parallax::TypedModelBuilder<parallax::Composed>
+impl<State: core::fmt::Debug> core::fmt::Debug for parallax::TypedModelBuilder<State>
+pub fn parallax::TypedModelBuilder<State>::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl<State> core::marker::Forget for parallax::TypedModelBuilder<State>
+impl<State> core::marker::Freeze for parallax::TypedModelBuilder<State>
+impl<State> core::marker::Move for parallax::TypedModelBuilder<State>
+impl<State> core::marker::Send for parallax::TypedModelBuilder<State> where State: core::marker::Send
+impl<State> core::marker::Sync for parallax::TypedModelBuilder<State> where State: core::marker::Sync
+impl<State> core::marker::Unpin for parallax::TypedModelBuilder<State> where State: core::marker::Unpin
+impl<State> core::marker::UnsafeUnpin for parallax::TypedModelBuilder<State>
+impl<State> core::panic::unwind_safe::RefUnwindSafe for parallax::TypedModelBuilder<State> where State: core::panic::unwind_safe::RefUnwindSafe
+impl<State> core::panic::unwind_safe::UnwindSafe for parallax::TypedModelBuilder<State> where State: core::panic::unwind_safe::UnwindSafe
+pub trait parallax::Entity: core::marker::Sized + 'static
+pub type parallax::Entity::Fields
+pub const parallax::Entity::FIELDS: Self::Fields
+pub const parallax::Entity::IDENTITY: parallax_core::model::identity::EntityIdentity
+pub trait parallax::FieldType
+impl parallax::FieldType for alloc::string::String
+impl parallax::FieldType for i32
+impl parallax::FieldType for i64
