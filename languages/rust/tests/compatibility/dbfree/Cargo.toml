@@ -1,0 +1,13 @@
+[package]
+name = "parallax-test-compatibility-dbfree"
+description = "The portable compatibility corpus graded through the public doors, reaching no database."
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dev-dependencies]
+parallax-descriptor.workspace = true
+parallax-yaml-json.workspace = true
+
+[lints]
+workspace = true

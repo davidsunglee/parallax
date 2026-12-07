@@ -1,0 +1,5 @@
+error: unknown entity key
+ --> ui/unknown_key.rs:4:12
+  |
+4 | #[parallax(tabel = "orders")]
+  |            ^^^^^

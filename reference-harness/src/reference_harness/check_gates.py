@@ -181,6 +181,11 @@ _RUNNER_OPERATIONS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\bdiff-cover\b"), "coverage"),
 )
 
+# A test invocation selecting only the documentation examples, which §7 admits
+# beside a language's `dbfree` test-runner invocation because that runner cannot
+# reach them.
+_DOC_TEST_RE = re.compile(r"\bcargo (?:\+\S+ )?test(?: \S+)* --doc(?![\w-])")
+
 _AGGREGATE_RANK = 0
 _SCHEDULING_TEST_RANK = 1
 _SURFACE_TEST_RANK = 2
@@ -450,18 +455,43 @@ def _check_roles(repository: _Repository) -> Iterator[Diagnostic]:
                         f"an operation its name does not declare",
                     )
         if _is_scheduling_test(recipe):
-            invocations = [
-                performed
-                for line in recipe.body
-                for performed in _runner_operations(line)
-                if performed == "test"
-            ]
-            if len(invocations) != 1:
-                yield Diagnostic(
-                    "multiple-test-invocations",
-                    f"`{recipe.name}` owns a scheduling class and makes {len(invocations)} "
-                    f"test-runner invocations; a class is one selection, run once",
-                )
+            yield from _check_class_invocations(repository, recipe)
+
+
+def _check_class_invocations(repository: _Repository, recipe: Recipe) -> Iterator[Diagnostic]:
+    """§7's class owner holds one test-runner invocation, and a language scope's
+    `dbfree` owner at most one more running the documentation examples that
+    runner cannot reach."""
+    tests = [
+        command
+        for line in recipe.body
+        for command in _COMMAND_SEPARATOR_RE.split(line)
+        if _runner_operation(command) == "test"
+    ]
+    examples = [command for command in tests if _DOC_TEST_RE.search(command)]
+    runs = len(tests) - len(examples)
+    if runs != 1:
+        yield Diagnostic(
+            "multiple-test-invocations",
+            f"`{recipe.name}` owns a scheduling class and makes {runs} test-runner "
+            f"invocations; a class is one selection, run once",
+        )
+    if not examples:
+        return
+    if recipe.scope not in repository.language_scopes or recipe.declared_scheduling_classes != {
+        "dbfree"
+    }:
+        yield Diagnostic(
+            "misplaced-documentation-examples",
+            f"`{recipe.name}` runs documentation examples; only a language scope's `dbfree` "
+            f"class command may run them beside its test-runner invocation",
+        )
+    elif len(examples) > 1:
+        yield Diagnostic(
+            "multiple-documentation-example-invocations",
+            f"`{recipe.name}` runs the documentation examples {len(examples)} times; they are "
+            f"one selection, run once",
+        )
 
 
 def _check_scheduling(repository: _Repository) -> Iterator[Diagnostic]:

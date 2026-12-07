@@ -1,0 +1,140 @@
+pub mod parallax_yaml_json
+pub enum parallax_yaml_json::Document
+pub parallax_yaml_json::Document::Bool(bool)
+pub parallax_yaml_json::Document::Float(f64)
+pub parallax_yaml_json::Document::Integer(i64)
+pub parallax_yaml_json::Document::Mapping(parallax_yaml_json::Mapping)
+pub parallax_yaml_json::Document::Null
+pub parallax_yaml_json::Document::Sequence(alloc::vec::Vec<parallax_yaml_json::Document>)
+pub parallax_yaml_json::Document::String(alloc::string::String)
+impl core::clone::Clone for parallax_yaml_json::Document
+pub fn parallax_yaml_json::Document::clone(&self) -> Self
+impl core::cmp::PartialEq for parallax_yaml_json::Document
+pub fn parallax_yaml_json::Document::eq(&self, &Self) -> bool
+impl core::fmt::Debug for parallax_yaml_json::Document
+pub fn parallax_yaml_json::Document::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for parallax_yaml_json::Document
+impl core::marker::Forget for parallax_yaml_json::Document
+impl core::marker::Freeze for parallax_yaml_json::Document
+impl core::marker::Move for parallax_yaml_json::Document
+impl core::marker::Send for parallax_yaml_json::Document
+impl core::marker::Sync for parallax_yaml_json::Document
+impl core::marker::Unpin for parallax_yaml_json::Document
+impl core::marker::UnsafeUnpin for parallax_yaml_json::Document
+impl core::panic::unwind_safe::RefUnwindSafe for parallax_yaml_json::Document
+impl core::panic::unwind_safe::UnwindSafe for parallax_yaml_json::Document
+pub enum parallax_yaml_json::Format
+pub parallax_yaml_json::Format::Json
+pub parallax_yaml_json::Format::Yaml
+impl core::clone::Clone for parallax_yaml_json::Format
+pub fn parallax_yaml_json::Format::clone(&self) -> Self
+impl core::cmp::Eq for parallax_yaml_json::Format
+impl core::cmp::PartialEq for parallax_yaml_json::Format
+pub fn parallax_yaml_json::Format::eq(&self, &Self) -> bool
+impl core::fmt::Debug for parallax_yaml_json::Format
+pub fn parallax_yaml_json::Format::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for parallax_yaml_json::Format
+pub fn parallax_yaml_json::Format::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for parallax_yaml_json::Format
+pub fn parallax_yaml_json::Format::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::Copy for parallax_yaml_json::Format
+impl core::marker::StructuralPartialEq for parallax_yaml_json::Format
+impl core::marker::Forget for parallax_yaml_json::Format
+impl core::marker::Freeze for parallax_yaml_json::Format
+impl core::marker::Move for parallax_yaml_json::Format
+impl core::marker::Send for parallax_yaml_json::Format
+impl core::marker::Sync for parallax_yaml_json::Format
+impl core::marker::Unpin for parallax_yaml_json::Format
+impl core::marker::UnsafeUnpin for parallax_yaml_json::Format
+impl core::panic::unwind_safe::RefUnwindSafe for parallax_yaml_json::Format
+impl core::panic::unwind_safe::UnwindSafe for parallax_yaml_json::Format
+pub struct parallax_yaml_json::JsonWriteError
+impl core::error::Error for parallax_yaml_json::JsonWriteError
+pub fn parallax_yaml_json::JsonWriteError::source(&self) -> core::option::Option<&(dyn core::error::Error + 'static)>
+impl core::fmt::Debug for parallax_yaml_json::JsonWriteError
+pub fn parallax_yaml_json::JsonWriteError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for parallax_yaml_json::JsonWriteError
+pub fn parallax_yaml_json::JsonWriteError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Forget for parallax_yaml_json::JsonWriteError
+impl core::marker::Freeze for parallax_yaml_json::JsonWriteError
+impl core::marker::Move for parallax_yaml_json::JsonWriteError
+impl core::marker::Send for parallax_yaml_json::JsonWriteError
+impl core::marker::Sync for parallax_yaml_json::JsonWriteError
+impl core::marker::Unpin for parallax_yaml_json::JsonWriteError
+impl core::marker::UnsafeUnpin for parallax_yaml_json::JsonWriteError
+impl !core::panic::unwind_safe::RefUnwindSafe for parallax_yaml_json::JsonWriteError
+impl !core::panic::unwind_safe::UnwindSafe for parallax_yaml_json::JsonWriteError
+pub struct parallax_yaml_json::Mapping
+impl parallax_yaml_json::Mapping
+pub fn parallax_yaml_json::Mapping::from_entries(impl core::iter::traits::collect::IntoIterator<Item = (alloc::string::String, parallax_yaml_json::Document)>) -> core::result::Result<Self, parallax_yaml_json::RepeatedKey>
+pub fn parallax_yaml_json::Mapping::get(&self, &str) -> core::option::Option<&parallax_yaml_json::Document>
+pub fn parallax_yaml_json::Mapping::is_empty(&self) -> bool
+pub fn parallax_yaml_json::Mapping::iter(&self) -> impl core::iter::traits::exact_size::ExactSizeIterator<Item = (&str, &parallax_yaml_json::Document)>
+pub fn parallax_yaml_json::Mapping::len(&self) -> usize
+impl core::clone::Clone for parallax_yaml_json::Mapping
+pub fn parallax_yaml_json::Mapping::clone(&self) -> Self
+impl core::cmp::PartialEq for parallax_yaml_json::Mapping
+pub fn parallax_yaml_json::Mapping::eq(&self, &Self) -> bool
+impl core::default::Default for parallax_yaml_json::Mapping
+pub fn parallax_yaml_json::Mapping::default() -> Self
+impl core::fmt::Debug for parallax_yaml_json::Mapping
+pub fn parallax_yaml_json::Mapping::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for parallax_yaml_json::Mapping
+impl core::marker::Forget for parallax_yaml_json::Mapping
+impl core::marker::Freeze for parallax_yaml_json::Mapping
+impl core::marker::Move for parallax_yaml_json::Mapping
+impl core::marker::Send for parallax_yaml_json::Mapping
+impl core::marker::Sync for parallax_yaml_json::Mapping
+impl core::marker::Unpin for parallax_yaml_json::Mapping
+impl core::marker::UnsafeUnpin for parallax_yaml_json::Mapping
+impl core::panic::unwind_safe::RefUnwindSafe for parallax_yaml_json::Mapping
+impl core::panic::unwind_safe::UnwindSafe for parallax_yaml_json::Mapping
+pub struct parallax_yaml_json::RepeatedKey
+impl parallax_yaml_json::RepeatedKey
+pub fn parallax_yaml_json::RepeatedKey::key(&self) -> &str
+pub fn parallax_yaml_json::RepeatedKey::position(&self) -> usize
+impl core::clone::Clone for parallax_yaml_json::RepeatedKey
+pub fn parallax_yaml_json::RepeatedKey::clone(&self) -> Self
+impl core::cmp::Eq for parallax_yaml_json::RepeatedKey
+impl core::cmp::PartialEq for parallax_yaml_json::RepeatedKey
+pub fn parallax_yaml_json::RepeatedKey::eq(&self, &Self) -> bool
+impl core::error::Error for parallax_yaml_json::RepeatedKey
+impl core::fmt::Debug for parallax_yaml_json::RepeatedKey
+pub fn parallax_yaml_json::RepeatedKey::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for parallax_yaml_json::RepeatedKey
+pub fn parallax_yaml_json::RepeatedKey::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for parallax_yaml_json::RepeatedKey
+impl core::marker::Forget for parallax_yaml_json::RepeatedKey
+impl core::marker::Freeze for parallax_yaml_json::RepeatedKey
+impl core::marker::Move for parallax_yaml_json::RepeatedKey
+impl core::marker::Send for parallax_yaml_json::RepeatedKey
+impl core::marker::Sync for parallax_yaml_json::RepeatedKey
+impl core::marker::Unpin for parallax_yaml_json::RepeatedKey
+impl core::marker::UnsafeUnpin for parallax_yaml_json::RepeatedKey
+impl core::panic::unwind_safe::RefUnwindSafe for parallax_yaml_json::RepeatedKey
+impl core::panic::unwind_safe::UnwindSafe for parallax_yaml_json::RepeatedKey
+pub struct parallax_yaml_json::SyntaxError
+impl parallax_yaml_json::SyntaxError
+pub fn parallax_yaml_json::SyntaxError::column(&self) -> core::option::Option<u32>
+pub fn parallax_yaml_json::SyntaxError::format(&self) -> parallax_yaml_json::Format
+pub fn parallax_yaml_json::SyntaxError::line(&self) -> core::option::Option<u32>
+pub fn parallax_yaml_json::SyntaxError::message(&self) -> &str
+impl core::error::Error for parallax_yaml_json::SyntaxError
+pub fn parallax_yaml_json::SyntaxError::source(&self) -> core::option::Option<&(dyn core::error::Error + 'static)>
+impl core::fmt::Debug for parallax_yaml_json::SyntaxError
+pub fn parallax_yaml_json::SyntaxError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for parallax_yaml_json::SyntaxError
+pub fn parallax_yaml_json::SyntaxError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Forget for parallax_yaml_json::SyntaxError
+impl core::marker::Freeze for parallax_yaml_json::SyntaxError
+impl core::marker::Move for parallax_yaml_json::SyntaxError
+impl core::marker::Send for parallax_yaml_json::SyntaxError
+impl core::marker::Sync for parallax_yaml_json::SyntaxError
+impl core::marker::Unpin for parallax_yaml_json::SyntaxError
+impl core::marker::UnsafeUnpin for parallax_yaml_json::SyntaxError
+impl !core::panic::unwind_safe::RefUnwindSafe for parallax_yaml_json::SyntaxError
+impl !core::panic::unwind_safe::UnwindSafe for parallax_yaml_json::SyntaxError
+pub fn parallax_yaml_json::parse_json(&str) -> core::result::Result<parallax_yaml_json::Document, parallax_yaml_json::SyntaxError>
+pub fn parallax_yaml_json::parse_yaml(&str) -> core::result::Result<parallax_yaml_json::Document, parallax_yaml_json::SyntaxError>
+pub fn parallax_yaml_json::to_json(&parallax_yaml_json::Document) -> core::result::Result<alloc::string::String, parallax_yaml_json::JsonWriteError>
+pub fn parallax_yaml_json::to_yaml(&parallax_yaml_json::Document) -> alloc::string::String

@@ -1,0 +1,216 @@
+pub mod parallax_descriptor
+pub use parallax_descriptor::Format
+pub use parallax_descriptor::SyntaxError
+pub enum parallax_descriptor::DescriptorError
+pub parallax_descriptor::DescriptorError::Model(parallax_core::formation::ModelIssues)
+pub parallax_descriptor::DescriptorError::Schema(parallax_descriptor::Violations)
+pub parallax_descriptor::DescriptorError::Syntax(parallax_yaml_json::error::SyntaxError)
+pub parallax_descriptor::DescriptorError::Value(parallax_descriptor::Violations)
+impl parallax_descriptor::DescriptorError
+pub fn parallax_descriptor::DescriptorError::code(&self) -> &'static str
+impl core::error::Error for parallax_descriptor::DescriptorError
+pub fn parallax_descriptor::DescriptorError::source(&self) -> core::option::Option<&(dyn core::error::Error + 'static)>
+impl core::fmt::Debug for parallax_descriptor::DescriptorError
+pub fn parallax_descriptor::DescriptorError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for parallax_descriptor::DescriptorError
+pub fn parallax_descriptor::DescriptorError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Forget for parallax_descriptor::DescriptorError
+impl core::marker::Freeze for parallax_descriptor::DescriptorError
+impl core::marker::Move for parallax_descriptor::DescriptorError
+impl core::marker::Send for parallax_descriptor::DescriptorError
+impl core::marker::Sync for parallax_descriptor::DescriptorError
+impl core::marker::Unpin for parallax_descriptor::DescriptorError
+impl core::marker::UnsafeUnpin for parallax_descriptor::DescriptorError
+impl !core::panic::unwind_safe::RefUnwindSafe for parallax_descriptor::DescriptorError
+impl !core::panic::unwind_safe::UnwindSafe for parallax_descriptor::DescriptorError
+pub enum parallax_descriptor::DriftError
+pub parallax_descriptor::DriftError::Drift(parallax_descriptor::Drift)
+pub parallax_descriptor::DriftError::Export(parallax_descriptor::ExportError)
+impl core::error::Error for parallax_descriptor::DriftError
+pub fn parallax_descriptor::DriftError::source(&self) -> core::option::Option<&(dyn core::error::Error + 'static)>
+impl core::fmt::Debug for parallax_descriptor::DriftError
+pub fn parallax_descriptor::DriftError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for parallax_descriptor::DriftError
+pub fn parallax_descriptor::DriftError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Forget for parallax_descriptor::DriftError
+impl core::marker::Freeze for parallax_descriptor::DriftError
+impl core::marker::Move for parallax_descriptor::DriftError
+impl core::marker::Send for parallax_descriptor::DriftError
+impl core::marker::Sync for parallax_descriptor::DriftError
+impl core::marker::Unpin for parallax_descriptor::DriftError
+impl core::marker::UnsafeUnpin for parallax_descriptor::DriftError
+impl !core::panic::unwind_safe::RefUnwindSafe for parallax_descriptor::DriftError
+impl !core::panic::unwind_safe::UnwindSafe for parallax_descriptor::DriftError
+pub enum parallax_descriptor::ExportTarget
+pub parallax_descriptor::ExportTarget::Document
+pub parallax_descriptor::ExportTarget::Json
+pub parallax_descriptor::ExportTarget::Yaml
+impl core::clone::Clone for parallax_descriptor::ExportTarget
+pub fn parallax_descriptor::ExportTarget::clone(&self) -> Self
+impl core::cmp::Eq for parallax_descriptor::ExportTarget
+impl core::cmp::PartialEq for parallax_descriptor::ExportTarget
+pub fn parallax_descriptor::ExportTarget::eq(&self, &Self) -> bool
+impl core::fmt::Debug for parallax_descriptor::ExportTarget
+pub fn parallax_descriptor::ExportTarget::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for parallax_descriptor::ExportTarget
+impl core::marker::StructuralPartialEq for parallax_descriptor::ExportTarget
+impl core::marker::Forget for parallax_descriptor::ExportTarget
+impl core::marker::Freeze for parallax_descriptor::ExportTarget
+impl core::marker::Move for parallax_descriptor::ExportTarget
+impl core::marker::Send for parallax_descriptor::ExportTarget
+impl core::marker::Sync for parallax_descriptor::ExportTarget
+impl core::marker::Unpin for parallax_descriptor::ExportTarget
+impl core::marker::UnsafeUnpin for parallax_descriptor::ExportTarget
+impl core::panic::unwind_safe::RefUnwindSafe for parallax_descriptor::ExportTarget
+impl core::panic::unwind_safe::UnwindSafe for parallax_descriptor::ExportTarget
+pub enum parallax_descriptor::PathSegment
+pub parallax_descriptor::PathSegment::Index(usize)
+pub parallax_descriptor::PathSegment::Name(alloc::string::String)
+impl core::clone::Clone for parallax_descriptor::PathSegment
+pub fn parallax_descriptor::PathSegment::clone(&self) -> Self
+impl core::cmp::Eq for parallax_descriptor::PathSegment
+impl core::cmp::Ord for parallax_descriptor::PathSegment
+pub fn parallax_descriptor::PathSegment::cmp(&self, &Self) -> core::cmp::Ordering
+impl core::cmp::PartialEq for parallax_descriptor::PathSegment
+pub fn parallax_descriptor::PathSegment::eq(&self, &Self) -> bool
+impl core::cmp::PartialOrd for parallax_descriptor::PathSegment
+pub fn parallax_descriptor::PathSegment::partial_cmp(&self, &Self) -> core::option::Option<core::cmp::Ordering>
+impl core::fmt::Debug for parallax_descriptor::PathSegment
+pub fn parallax_descriptor::PathSegment::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for parallax_descriptor::PathSegment
+pub fn parallax_descriptor::PathSegment::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::StructuralPartialEq for parallax_descriptor::PathSegment
+impl core::marker::Forget for parallax_descriptor::PathSegment
+impl core::marker::Freeze for parallax_descriptor::PathSegment
+impl core::marker::Move for parallax_descriptor::PathSegment
+impl core::marker::Send for parallax_descriptor::PathSegment
+impl core::marker::Sync for parallax_descriptor::PathSegment
+impl core::marker::Unpin for parallax_descriptor::PathSegment
+impl core::marker::UnsafeUnpin for parallax_descriptor::PathSegment
+impl core::panic::unwind_safe::RefUnwindSafe for parallax_descriptor::PathSegment
+impl core::panic::unwind_safe::UnwindSafe for parallax_descriptor::PathSegment
+pub struct parallax_descriptor::Difference
+impl core::clone::Clone for parallax_descriptor::Difference
+pub fn parallax_descriptor::Difference::clone(&self) -> Self
+impl core::cmp::Eq for parallax_descriptor::Difference
+impl core::cmp::PartialEq for parallax_descriptor::Difference
+pub fn parallax_descriptor::Difference::eq(&self, &Self) -> bool
+impl core::fmt::Debug for parallax_descriptor::Difference
+pub fn parallax_descriptor::Difference::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for parallax_descriptor::Difference
+pub fn parallax_descriptor::Difference::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for parallax_descriptor::Difference
+impl core::marker::Forget for parallax_descriptor::Difference
+impl core::marker::Freeze for parallax_descriptor::Difference
+impl core::marker::Move for parallax_descriptor::Difference
+impl core::marker::Send for parallax_descriptor::Difference
+impl core::marker::Sync for parallax_descriptor::Difference
+impl core::marker::Unpin for parallax_descriptor::Difference
+impl core::marker::UnsafeUnpin for parallax_descriptor::Difference
+impl core::panic::unwind_safe::RefUnwindSafe for parallax_descriptor::Difference
+impl core::panic::unwind_safe::UnwindSafe for parallax_descriptor::Difference
+pub struct parallax_descriptor::Drift(_)
+impl parallax_descriptor::Drift
+pub fn parallax_descriptor::Drift::differences(&self) -> impl core::iter::traits::exact_size::ExactSizeIterator<Item = &parallax_descriptor::Difference>
+impl core::clone::Clone for parallax_descriptor::Drift
+pub fn parallax_descriptor::Drift::clone(&self) -> Self
+impl core::cmp::Eq for parallax_descriptor::Drift
+impl core::cmp::PartialEq for parallax_descriptor::Drift
+pub fn parallax_descriptor::Drift::eq(&self, &Self) -> bool
+impl core::error::Error for parallax_descriptor::Drift
+impl core::fmt::Debug for parallax_descriptor::Drift
+pub fn parallax_descriptor::Drift::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for parallax_descriptor::Drift
+pub fn parallax_descriptor::Drift::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for parallax_descriptor::Drift
+impl core::marker::Forget for parallax_descriptor::Drift
+impl core::marker::Freeze for parallax_descriptor::Drift
+impl core::marker::Move for parallax_descriptor::Drift
+impl core::marker::Send for parallax_descriptor::Drift
+impl core::marker::Sync for parallax_descriptor::Drift
+impl core::marker::Unpin for parallax_descriptor::Drift
+impl core::marker::UnsafeUnpin for parallax_descriptor::Drift
+impl core::panic::unwind_safe::RefUnwindSafe for parallax_descriptor::Drift
+impl core::panic::unwind_safe::UnwindSafe for parallax_descriptor::Drift
+pub struct parallax_descriptor::ExportError
+impl parallax_descriptor::ExportError
+pub fn parallax_descriptor::ExportError::code(&self) -> &'static str
+pub fn parallax_descriptor::ExportError::target(&self) -> parallax_descriptor::ExportTarget
+impl core::error::Error for parallax_descriptor::ExportError
+pub fn parallax_descriptor::ExportError::source(&self) -> core::option::Option<&(dyn core::error::Error + 'static)>
+impl core::fmt::Debug for parallax_descriptor::ExportError
+pub fn parallax_descriptor::ExportError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for parallax_descriptor::ExportError
+pub fn parallax_descriptor::ExportError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Forget for parallax_descriptor::ExportError
+impl core::marker::Freeze for parallax_descriptor::ExportError
+impl core::marker::Move for parallax_descriptor::ExportError
+impl core::marker::Send for parallax_descriptor::ExportError
+impl core::marker::Sync for parallax_descriptor::ExportError
+impl core::marker::Unpin for parallax_descriptor::ExportError
+impl core::marker::UnsafeUnpin for parallax_descriptor::ExportError
+impl !core::panic::unwind_safe::RefUnwindSafe for parallax_descriptor::ExportError
+impl !core::panic::unwind_safe::UnwindSafe for parallax_descriptor::ExportError
+pub struct parallax_descriptor::Violation
+impl parallax_descriptor::Violation
+pub fn parallax_descriptor::Violation::message(&self) -> &str
+pub fn parallax_descriptor::Violation::path(&self) -> &[parallax_descriptor::PathSegment]
+pub fn parallax_descriptor::Violation::rule(&self) -> &'static str
+impl core::clone::Clone for parallax_descriptor::Violation
+pub fn parallax_descriptor::Violation::clone(&self) -> Self
+impl core::cmp::Eq for parallax_descriptor::Violation
+impl core::cmp::Ord for parallax_descriptor::Violation
+pub fn parallax_descriptor::Violation::cmp(&self, &Self) -> core::cmp::Ordering
+impl core::cmp::PartialEq for parallax_descriptor::Violation
+pub fn parallax_descriptor::Violation::eq(&self, &Self) -> bool
+impl core::cmp::PartialOrd for parallax_descriptor::Violation
+pub fn parallax_descriptor::Violation::partial_cmp(&self, &Self) -> core::option::Option<core::cmp::Ordering>
+impl core::fmt::Debug for parallax_descriptor::Violation
+pub fn parallax_descriptor::Violation::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for parallax_descriptor::Violation
+pub fn parallax_descriptor::Violation::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for parallax_descriptor::Violation
+pub fn parallax_descriptor::Violation::hash<H: core::hash::Hasher>(&self, &mut H)
+impl core::marker::Forget for parallax_descriptor::Violation
+impl core::marker::Freeze for parallax_descriptor::Violation
+impl core::marker::Move for parallax_descriptor::Violation
+impl core::marker::Send for parallax_descriptor::Violation
+impl core::marker::Sync for parallax_descriptor::Violation
+impl core::marker::Unpin for parallax_descriptor::Violation
+impl core::marker::UnsafeUnpin for parallax_descriptor::Violation
+impl core::panic::unwind_safe::RefUnwindSafe for parallax_descriptor::Violation
+impl core::panic::unwind_safe::UnwindSafe for parallax_descriptor::Violation
+pub struct parallax_descriptor::Violations(_)
+impl parallax_descriptor::Violations
+pub fn parallax_descriptor::Violations::iter(&self) -> core::slice::iter::Iter<'_, parallax_descriptor::Violation>
+impl core::clone::Clone for parallax_descriptor::Violations
+pub fn parallax_descriptor::Violations::clone(&self) -> Self
+impl core::cmp::Eq for parallax_descriptor::Violations
+impl core::cmp::PartialEq for parallax_descriptor::Violations
+pub fn parallax_descriptor::Violations::eq(&self, &Self) -> bool
+impl core::fmt::Debug for parallax_descriptor::Violations
+pub fn parallax_descriptor::Violations::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::iter::traits::collect::IntoIterator for parallax_descriptor::Violations
+pub type parallax_descriptor::Violations::IntoIter = alloc::vec::into_iter::IntoIter<parallax_descriptor::Violation>
+pub type parallax_descriptor::Violations::Item = parallax_descriptor::Violation
+pub fn parallax_descriptor::Violations::into_iter(self) -> Self::IntoIter
+impl core::marker::StructuralPartialEq for parallax_descriptor::Violations
+impl<'a> core::iter::traits::collect::IntoIterator for &'a parallax_descriptor::Violations
+pub type &'a parallax_descriptor::Violations::IntoIter = core::slice::iter::Iter<'a, parallax_descriptor::Violation>
+pub type &'a parallax_descriptor::Violations::Item = &'a parallax_descriptor::Violation
+pub fn &'a parallax_descriptor::Violations::into_iter(self) -> Self::IntoIter
+impl core::marker::Forget for parallax_descriptor::Violations
+impl core::marker::Freeze for parallax_descriptor::Violations
+impl core::marker::Move for parallax_descriptor::Violations
+impl core::marker::Send for parallax_descriptor::Violations
+impl core::marker::Sync for parallax_descriptor::Violations
+impl core::marker::Unpin for parallax_descriptor::Violations
+impl core::marker::UnsafeUnpin for parallax_descriptor::Violations
+impl core::panic::unwind_safe::RefUnwindSafe for parallax_descriptor::Violations
+impl core::panic::unwind_safe::UnwindSafe for parallax_descriptor::Violations
+pub fn parallax_descriptor::check_drift(&parallax_core::model::domain_model::DomainModel, &parallax_core::model::domain_model::DomainModel) -> core::result::Result<(), parallax_descriptor::DriftError>
+pub fn parallax_descriptor::from_json(&str) -> core::result::Result<parallax_core::model::domain_model::DomainModel, parallax_descriptor::DescriptorError>
+pub fn parallax_descriptor::from_yaml(&str) -> core::result::Result<parallax_core::model::domain_model::DomainModel, parallax_descriptor::DescriptorError>
+pub fn parallax_descriptor::to_document(&parallax_core::model::domain_model::DomainModel) -> core::result::Result<parallax_yaml_json::document::Document, parallax_descriptor::ExportError>
+pub fn parallax_descriptor::to_json(&parallax_core::model::domain_model::DomainModel) -> core::result::Result<alloc::string::String, parallax_descriptor::ExportError>
+pub fn parallax_descriptor::to_yaml(&parallax_core::model::domain_model::DomainModel) -> core::result::Result<alloc::string::String, parallax_descriptor::ExportError>

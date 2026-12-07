@@ -141,7 +141,7 @@ in four ways:
 ## Composition and publication
 
 ```rust
-let model = DomainModel::builder()
+let typed = TypedModel::builder()
     .entity::<Customer>().entity::<Order>().entity::<OrderLine>().entity::<Product>()
     .build()?;
 ```
@@ -152,10 +152,12 @@ that hold them and are not added. `build()` runs
 [Model Formation](../../../core/spec/m-model-formation.md#invocation-and-ordering),
 and its error carries the issues formation raises.
 
-A model is whole-model Typed or descriptor-only. A Typed model is composed of
-derived structs and offers Typed and Wire access. A descriptor-only model is
-ingested from a YAML or JSON descriptor by the `parallax-descriptor` crate and
-offers Wire access. Composing structs and descriptor-only entities into one
+A model is whole-model Typed or descriptor-only. A Typed model is a
+`TypedModel`, composed of derived structs, and offers Typed and Wire access. A
+descriptor-only model is a `DomainModel`, ingested from a YAML or JSON
+descriptor by the `parallax-descriptor` crate, and offers Wire access. A
+`TypedModel` holds the `DomainModel` formation accepted, which its
+`domain_model()` returns. Composing structs and descriptor-only entities into one
 model is a recorded direction that no surface offers. The descriptor crate
 also exports a model's canonical descriptor, and its drift check compares a
 compiled model with a shared descriptor.

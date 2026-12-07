@@ -1,0 +1,5 @@
+error: a standalone entity declares its `table`
+ --> ui/missing_table.rs:4:12
+  |
+4 | pub struct Tag {
+  |            ^^^

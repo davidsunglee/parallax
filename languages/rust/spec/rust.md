@@ -94,6 +94,9 @@ gives it, declared on its own struct or on an ancestor's.
 | A bitemporal insert or stated-target write without `valid_from` | The request the verb returns, which can be awaited only once `.valid_from(..)` is given. The compiler's message names the missing Valid Time start. |
 | An endpoint that does not say how it authenticates | `PostgresEndpoint::new`, whose second argument is required. |
 | A relationship named like a reserved `Node<T>` method | The derive, against the [reserved names](#what-every-public-type-promises). |
+| A field type Parallax does not support | The derive, whose generated declaration needs the field's type to implement `FieldType`. |
+| Two members with one canonical name | The derive. |
+| A member that `join`, `order_by`, `attributes` or `reverse_of` names and the struct it belongs to lacks | The field tokens of that struct, through which the derive names the member. |
 
 A row that rests on an entity's generated types does not reach Wire input,
 which has none, so core's run-time refusals apply to it unchanged. Every other
@@ -126,6 +129,15 @@ transaction, and a write backed by a value another attempt read or inserted.
   Wire node serializes directly; `to_wire()` gives the canonical Wire value
   ([Declarations](declarations.md#json)).
 - **Compile errors replace run-time refusals**, as the section above lists.
+- **Descriptor YAML is read as YAML 1.2.** A plain scalar is typed by the
+  YAML 1.2 core schema, which
+  [m-case-format](../../../core/spec/m-case-format.md) fixes for corpus
+  documents. Python reads descriptor YAML as YAML 1.1, so a hand-written
+  `nullable: yes` is a boolean to Python and a schema violation to Rust, and
+  `batchSize: 010` is 8 to Python and 10 to Rust. No corpus document reads
+  differently under the two.
+- **A repeated key is a syntax error**, in a YAML or a JSON descriptor. Core
+  does not say, and Python keeps the last value.
 
 ## Dependency and artifact contracts
 
@@ -165,9 +177,9 @@ crate, test package or child module the workspace does not hold yet.
 | `m-execution-authority` | `parallax_core` |
 | `m-execution-lifecycle` | `parallax_core` |
 | `m-inheritance` | `parallax_core` |
-| `m-metamodel` | `parallax_core` |
+| `m-metamodel` | `parallax_core::model` |
 | `m-model-evolution` | `parallax_evolution` |
-| `m-model-formation` | `parallax_core` |
+| `m-model-formation` | `parallax_core::formation` |
 | `m-navigate` | `parallax_core` |
 | `m-object-query` | `parallax_core` |
 | `m-pk-gen` | `parallax_core` |
@@ -204,13 +216,17 @@ declares.
 | Enforcement scope | Allowed direct first-party dependencies |
 |---|---|
 | `parallax` | `parallax_macros` |
-| `parallax_conformance` | `parallax`, `parallax_descriptor`, `parallax_postgres` |
+| `parallax_conformance` | `parallax`, `parallax_descriptor`, `parallax_postgres`, `parallax_yaml_json` |
 | `parallax_core` | (none) |
-| `parallax_descriptor` | (none) |
+| `parallax_core::formation` | (none) |
+| `parallax_core::formation_profile` | `parallax_core`, `parallax_core::formation`, `parallax_core::model` |
+| `parallax_core::model` | (none) |
+| `parallax_descriptor` | `parallax_yaml_json` |
 | `parallax_evolution` | (none) |
 | `parallax_macros` | (none) |
 | `parallax_postgres` | `parallax_core` |
-| `parallax_test_api` | `parallax`, `parallax_postgres` |
+| `parallax_test_api` | `parallax`, `parallax_descriptor`, `parallax_postgres` |
+| `parallax_yaml_json` | (none) |
 | `xtask` | (none) |
 
 The third table names the database driver by its import name; its Cargo package
@@ -222,9 +238,10 @@ once its crate uses the driver.
 |---|---|
 | `tokio_postgres` | `parallax_postgres`, `parallax_conformance` |
 
-The fourth table has no row: no scope is nested inside another. A module-path
-scope such as `parallax_core::sql` is a child of its crate's scope and is
-declared here. The import-policy vocabulary is one word, `ordinary`: every
+The fourth table declares the module-path scopes nested in a crate's scope.
+`parallax_core::formation_profile` owns no module: it holds the fixed
+composition of the Model Formation contributors, which belongs to neither
+`m-model-formation` nor any contributor. The import-policy vocabulary is one word, `ordinary`: every
 `crate::` path in the child's files names the child itself or one of its
 allowed dependencies, each path counted as the most specific declared scope
 holding it, so a nested scope is never allowed through its parent. The check
@@ -238,6 +255,9 @@ crate of its own.
 
 | Child enforcement scope | Parent enforcement scope | Import policy |
 |---|---|---|
+| `parallax_core::formation` | `parallax_core` | ordinary |
+| `parallax_core::formation_profile` | `parallax_core` | ordinary |
+| `parallax_core::model` | `parallax_core` | ordinary |
 
 - **Dependency-analysis tool.** Cargo. A scope declares its dependencies in its
   own `Cargo.toml`, the [workspace manifest](../Cargo.toml) holds their shared
@@ -294,8 +314,9 @@ Test packages under the test root are workspace members and no artifact.
 |---|---|---|---|---|---|
 | `parallax-core` (the common runtime) | production | `parallax_core` | (none) | (none) | `parallax_core`: the engine the other crates build on |
 | `parallax` (snapshot lifecycle extension) | production | `parallax` | (none) | `parallax-core`, `parallax-macros` | `parallax`: the API an application calls, and the derives it re-exports |
-| `parallax-macros` (derive macros) | production, compile-time only | `parallax_macros` | (none) | (none) | the derive macros, which an application reaches through `parallax` |
-| `parallax-descriptor` (descriptor interchange) | production, optional | `parallax_descriptor` | (none) | `parallax-core` | `parallax_descriptor`: descriptor ingestion and export |
+| `parallax-macros` (derive macros) | production, compile-time only | `parallax_macros` | `proc-macro2`, `quote`, `syn` | (none) | the derive macros, which an application reaches through `parallax` |
+| `parallax-descriptor` (descriptor interchange) | production, optional | `parallax_descriptor` | `regex` | `parallax-core`, `parallax-yaml-json` | `parallax_descriptor`: descriptor ingestion and export |
+| `parallax-yaml-json` (document reading and writing) | production, optional | `parallax_yaml_json` | `saphyr-parser`, `serde`, `serde_json` | (none) | `parallax_yaml_json`: the YAML and JSON reader and writer of the crates that read documents |
 | `parallax-postgres` (Postgres database adapter) | production | `parallax_postgres` | (none) | `parallax-core` | `parallax_postgres`: the adapter an application constructs |
 | `parallax-conformance` | development-only | `parallax_conformance` | (none) | `parallax`, `parallax-descriptor`, `parallax-postgres` | the compatibility corpus adapter |
 | `xtask` | development-only | `xtask` | `proc-macro2`, `serde`, `serde_json`, `toml` | (none) | `cargo xtask`, the workspace's own automation |

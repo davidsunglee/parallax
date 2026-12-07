@@ -1,0 +1,5 @@
+error: `#[derive(Entity)]` applies to a struct with named fields
+ --> ui/enum_entity.rs:4:10
+  |
+4 | pub enum Status {
+  |          ^^^^^^

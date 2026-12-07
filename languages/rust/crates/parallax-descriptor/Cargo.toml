@@ -7,6 +7,8 @@ publish.workspace = true
 
 [dependencies]
 parallax-core.workspace = true
+parallax-yaml-json.workspace = true
+regex.workspace = true
 
 [lints]
 workspace = true

@@ -578,8 +578,8 @@ jobs:
         run: just python-test-psycopg-c
 
   # Rust static validation runs beside the tests, on the toolchain
-  # languages/rust/rust-toolchain.toml pins. Every Rust job keys its Cargo cache
-  # to the lockfile and that pin.
+  # languages/rust/rust-toolchain.toml pins, the public API check aside. Every
+  # Rust job keys its Cargo cache to the lockfile and the pins it installs.
   rust-check-static:
     if: github.event_name == 'push' || github.event_name == 'pull_request'
     runs-on: ubuntu-latest
@@ -589,16 +589,24 @@ jobs:
       - name: Install the pinned Rust toolchain
         working-directory: languages/rust
         run: rustup toolchain install
+      # The public API check reads rustdoc's JSON on the dated nightly the
+      # justfile pins; the step's output keys the cache to that pin as well.
+      - name: Install the pinned nightly
+        id: nightly
+        run: |
+          toolchain="$(just --evaluate rust_nightly)"
+          rustup toolchain install "$toolchain" --profile minimal
+          echo "toolchain=$toolchain" >> "$GITHUB_OUTPUT"
       - uses: taiki-e/install-action@v2
         with:
-          tool: cargo-deny@0.22.3
+          tool: cargo-deny@0.22.3,cargo-public-api@0.53.0
       - uses: actions/cache@v6
         with:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
             languages/rust/target
-          key: rust-check-static-${{ runner.os }}-${{ hashFiles('languages/rust/Cargo.lock', 'languages/rust/rust-toolchain.toml') }}
+          key: rust-check-static-${{ runner.os }}-${{ steps.nightly.outputs.toolchain }}-${{ hashFiles('languages/rust/Cargo.lock', 'languages/rust/rust-toolchain.toml') }}
       - name: just rust-check-static
         run: just rust-check-static
 

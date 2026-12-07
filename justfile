@@ -87,6 +87,11 @@ rust_untracked_sources := "git ls-files --others --full-name -- ':(glob)**/*.rs'
 # changed-line gate, which refuses one, never grades.
 rust_tree_id := "{ git rev-parse 'HEAD^{tree}'; git diff HEAD; " + rust_untracked_sources + "; " + rust_untracked_sources + " | git hash-object --stdin-paths; } | git hash-object --stdin"
 
+# The dated nightly a Rust recipe runs on when its tool needs an unstable toolchain
+# feature. Nothing it builds is a product: every other Rust recipe runs on the
+# stable release rust-toolchain.toml pins.
+rust_nightly := "nightly-2026-12-07"
+
 # The environment every infrastructure command runs in: no AWS credential, profile,
 # or role can reach it, and the instance metadata service is never asked, so no
 # verification of the infrastructure can authenticate to an account or look
@@ -745,17 +750,20 @@ rust-check-shared: check-gates lint-markdown core-check-language-spec core-check
 rust-check-dbfree: rust-check-static rust-test-dbfree
 
 [doc("Independent Rust source, dependency, and documentation validation.")]
-rust-check-static: rust-format-check rust-lint rust-check-topology rust-check-toolchain rust-check-rustdoc rust-check-lock rust-audit
+rust-check-static: rust-format-check rust-lint rust-check-topology rust-check-toolchain rust-check-rustdoc rust-check-public-api rust-check-lock rust-audit
 
 [doc("Changed-line coverage and the source inventory it relies on.")]
 rust-check-coverage: rust-coverage-diff
 
 # cargo-llvm-cov leaves the test root out of its report by default; the report
 # also leaves out the development-only crates, as Python's leaves out its tools.
+# The documentation examples are a selection nextest cannot run, so they are the
+# second step the testing contract admits, and measuring them would need a nightly.
 [metadata("runtime:medium", "scheduling:dbfree")]
-[doc("Every Rust test that reaches no database, measuring the production crates' coverage.")]
+[doc("Every Rust test that reaches no database, measuring the production crates' coverage, then the documentation examples.")]
 rust-test-dbfree:
-    cd {{rust}} && rm -rf {{rust_coverage}}/dbfree && mkdir -p {{rust_coverage}}/dbfree && cargo llvm-cov nextest --profile dbfree --locked --exclude-from-report xtask --exclude-from-report parallax-conformance --lcov --output-path {{rust_coverage}}/dbfree/$({{rust_tree_id}}).lcov
+    cd {{rust}} && rm -rf {{rust_coverage}}/dbfree && mkdir -p {{rust_coverage}}/dbfree && cargo llvm-cov nextest --profile dbfree --locked --exclude-from-report xtask --exclude-from-report parallax-conformance --fail-under-lines 95 --lcov --output-path {{rust_coverage}}/dbfree/$({{rust_tree_id}}).lcov
+    cd {{rust}} && cargo test --doc --workspace --locked
 
 # The six semantic surfaces are focused selectors for iteration, and deliberately
 # no gate's dependencies: each cuts across the scheduling partition, so an
@@ -836,6 +844,16 @@ rust-check-untracked-sources:
 [doc("The Rust documentation builds with warnings denied.")]
 rust-check-rustdoc:
     cd {{rust}} && RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked
+
+# cargo-public-api reads rustdoc's JSON, which only a nightly writes, and resolves
+# without `--locked`: the lockfile check runs first so the nightly finds nothing to
+# rewrite. A listing is named for the crate it lists, and the API read lands under
+# target/public-api/ by the same name. Blanket implementations are left out: they
+# follow from each type's existence.
+[metadata("runtime:medium")]
+[doc("Each production crate's public API matches its committed listing under languages/rust/public-api.")]
+rust-check-public-api: rust-check-lock
+    cd {{rust}} && rm -rf target/public-api && mkdir -p target/public-api && status=0 && for listing in public-api/*.txt; do crate=$(basename "$listing" .txt) && cargo +{{rust_nightly}} public-api --package "$crate" --simplified --color never > "target/public-api/$crate.txt" && diff -u "$listing" "target/public-api/$crate.txt" || status=1; done; exit $status
 
 [metadata("runtime:fast")]
 [doc("The committed Cargo.lock agrees with the manifests.")]

@@ -1,0 +1,5 @@
+error[E0599]: no variant, associated function, or constant named `AppendOnly` found for enum `PersistenceMode` in the current scope
+ --> ui/unknown_persistence_word.rs:4:44
+  |
+4 | #[parallax(table = "events", persistence = append_only)]
+  |                                            ^^^^^^^^^^^ variant, associated function, or constant not found in `PersistenceMode`

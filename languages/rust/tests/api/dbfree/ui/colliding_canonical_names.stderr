@@ -1,0 +1,5 @@
+error: another member already has the canonical name `displayName`
+  --> ui/colliding_canonical_names.rs:10:9
+   |
+10 |     pub shown_as: String,
+   |         ^^^^^^^^
