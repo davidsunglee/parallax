@@ -47,6 +47,3 @@ impl Numeric {
         self.scale
     }
 }
-
-#[cfg(test)]
-mod tests;

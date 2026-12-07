@@ -12,7 +12,8 @@ use crate::{Document, Format, SyntaxError};
 const MAX_DEPTH: usize = 128;
 
 /// The most that alias expansion may add to one document, counted as one unit
-/// per node and one per byte of each string and key, which refuses a document
+/// per node and one per byte of each string, key and integer digit beyond
+/// `i64`, which refuses a document
 /// whose aliases multiply its size.
 const MAX_ALIAS_EXPANSION: usize = 1_000_000;
 
@@ -31,7 +32,7 @@ const NON_SPECIFIC_TAG: &str = "!";
 /// nesting deeper than 128 collections, an alias whose node would nest
 /// deeper than that where it is placed, or aliases whose
 /// copies together exceed 1 000 000 units, counting one per node and one per
-/// byte of each string and key.
+/// byte of each string and key and each digit of an integer beyond `i64`.
 pub fn parse_yaml(text: &str) -> Result<Document, SyntaxError> {
     let mut reader = Reader {
         parser: Parser::new_from_str(text),
@@ -138,7 +139,7 @@ impl<'input> Reader<'input> {
             return Err(failure(
                 span,
                 format!(
-                    "aliases expand to more than {MAX_ALIAS_EXPANSION} units of nodes and string bytes"
+                    "aliases expand to more than {MAX_ALIAS_EXPANSION} units of nodes, string bytes and digits"
                 ),
             ));
         }
@@ -248,6 +249,10 @@ fn extent(document: &Document) -> Extent {
                 height: value.height,
             }
         })),
+        Document::Integer(integer) => Extent {
+            size: 1 + integer.owned_bytes(),
+            height: 0,
+        },
         _ => Extent { size: 1, height: 0 },
     }
 }

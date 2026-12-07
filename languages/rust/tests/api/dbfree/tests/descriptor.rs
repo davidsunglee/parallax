@@ -365,7 +365,38 @@ entity:
         ]
     );
     assert!(refused.to_string().starts_with("model refused, 4 issues:"));
-    assert!(std::error::Error::source(&refused).is_none());
+    let source = std::error::Error::source(&refused).and_then(|source| source.downcast_ref());
+    assert!(std::ptr::eq(source.unwrap(), model_issues(&refused)));
+}
+
+#[test]
+fn the_derived_index_is_checked_for_repeated_key_components() {
+    let refused = from_yaml(
+        "\
+entity:
+  name: Person
+  table: person
+  attributes:
+    - { name: id, type: int64, primaryKey: true }
+    - { name: id, type: int64, primaryKey: true }
+",
+    )
+    .unwrap_err();
+    let found: Vec<(String, &str)> = model_issues(&refused)
+        .iter()
+        .map(|issue| (issue.location().to_string(), issue.code()))
+        .collect();
+    assert_eq!(
+        found,
+        [
+            ("Person".to_owned(), "metamodel-primary-key-multiple"),
+            ("Person.id".to_owned(), "metamodel-local-member-collision"),
+            (
+                "Person.person_pk".to_owned(),
+                "metamodel-index-attribute-duplicate"
+            ),
+        ]
+    );
 }
 
 #[test]
@@ -376,10 +407,6 @@ fn an_ingestion_refusal_arrives_as_its_descriptor_error() {
     };
     assert_eq!(error.code(), "descriptor-invalid-syntax");
     assert_eq!(refused.to_string(), error.to_string());
-    let source = std::error::Error::source(&refused).map(ToString::to_string);
-    assert_eq!(
-        source,
-        std::error::Error::source(error).map(ToString::to_string)
-    );
-    assert!(source.is_some());
+    let source = std::error::Error::source(&refused).and_then(|source| source.downcast_ref());
+    assert!(std::ptr::eq(source.unwrap(), error));
 }

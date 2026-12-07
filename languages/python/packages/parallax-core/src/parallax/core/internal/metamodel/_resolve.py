@@ -82,10 +82,10 @@ __all__ = [
 # `identity.schema.json` `$defs/entityLocalName`, mirrored so a descriptor
 # installed from native classes is legal exactly where the same descriptor
 # authored as a document is.
-_ENTITY_LOCAL_NAME = re.compile(r"^[A-Z][A-Za-z0-9]*$")
+_ENTITY_LOCAL_NAME = re.compile(r"[A-Z][A-Za-z0-9]*")
 
 # `metamodel.schema.json` `$defs/identifier`, mirrored for the same reason.
-_MEMBER_IDENTIFIER = re.compile(r"^[a-z][A-Za-z0-9_]*$")
+_MEMBER_IDENTIFIER = re.compile(r"[a-z][A-Za-z0-9_]*")
 
 INVALID_ENTITY_IDENTITY: Final[IssueCode] = "metamodel-invalid-entity-identity"
 """An Entity name is empty, carries a dot, or does not begin capitalized. The
@@ -374,7 +374,7 @@ def _well_formed_entity_name(name: str) -> bool:
     serialized grammars enforce (``identity.schema.json``) rather than a
     convention the accepted-model path could hold independently.
     """
-    return _ENTITY_LOCAL_NAME.match(name) is not None
+    return _ENTITY_LOCAL_NAME.fullmatch(name) is not None
 
 
 def _local_member_positions(
@@ -601,6 +601,7 @@ def _index_issues(
     )
     issues: list[MetamodelIssue] = []
     names: Counter[IndexIdentity] = Counter()
+    misnamed: set[IndexIdentity] = set()
     reached: dict[IndexIdentity, set[MetamodelIssue]] = {}
     primary = declaration.declared_primary_key_index
     indices = declaration.authored_indices
@@ -611,7 +612,12 @@ def _index_issues(
         location = IndexLocation(identity)
         names[identity] += 1
         authored = declared_index is not primary
-        if authored and names[identity] == 1 and not _MEMBER_IDENTIFIER.match(identity.name):
+        if (
+            authored
+            and identity not in misnamed
+            and not _MEMBER_IDENTIFIER.fullmatch(identity.name)
+        ):
+            misnamed.add(identity)
             issues.append(
                 MetamodelIssue(
                     INVALID_INDEX_IDENTITY,

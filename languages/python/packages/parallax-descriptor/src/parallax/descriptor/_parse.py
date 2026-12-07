@@ -91,9 +91,11 @@ def _opt_int(m: Mapping[str, object], key: str, where: str) -> int | None:
     value = m.get(key)
     if value is None:
         return None
+    if isinstance(value, float) and value.is_integer():
+        return int(value)
     if not isinstance(value, int) or isinstance(value, bool):
         raise DescriptorError(DESCRIPTOR_SCHEMA_INVALID, f"{where}: `{key}` must be an integer")
-    return int(value)
+    return value
 
 
 def _enum(value: str, allowed: frozenset[str], key: str, where: str) -> str:

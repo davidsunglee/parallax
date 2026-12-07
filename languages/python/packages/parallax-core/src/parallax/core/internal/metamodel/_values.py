@@ -202,11 +202,11 @@ class Columns:
 
 
 DEFAULT_STRUCTURED_COLUMN: Final = "payload"
+"""The Structured Column name a ``Document`` layout carries when its author
+names none."""
 
 MAX_LENGTH_LIMIT: Final = 2_147_483_647
 """The largest Attribute maximum length, the largest 32-bit signed integer."""
-"""The Structured Column name a ``Document`` layout carries when its author
-names none."""
 
 
 @dataclass(frozen=True, slots=True)

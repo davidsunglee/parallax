@@ -959,6 +959,29 @@ def test_an_authored_index_name_is_a_member_identifier_judged_once() -> None:
     assert codes(source(declaration)) == (INDEX_IDENTITY_DUPLICATE, INVALID_INDEX_IDENTITY)
 
 
+def test_an_authored_index_name_is_judged_whole_and_apart_from_the_derived_name() -> None:
+    component = AttributeIdentity(_ORDER, "id")
+    trailing_newline = Declaration(
+        identity=_ORDER,
+        attributes=(key(_ORDER),),
+        authored_indices=(IndexMetadata(IndexIdentity(_ORDER, "by_id\n"), (component,)),),
+    )
+    assert codes(source(trailing_newline)) == (INVALID_INDEX_IDENTITY,)
+    derived_name = Declaration(
+        identity=_ORDER,
+        container=Table("order-items"),
+        attributes=(key(_ORDER),),
+        authored_indices=(IndexMetadata(IndexIdentity(_ORDER, "order-items_pk"), (component,)),),
+    )
+    assert codes(source(derived_name)) == (INDEX_IDENTITY_DUPLICATE, INVALID_INDEX_IDENTITY)
+
+
+def test_an_entity_name_is_judged_whole() -> None:
+    misnamed = identity("Order\n")
+    declaration = Declaration(identity=misnamed, attributes=(key(misnamed),))
+    assert INVALID_ENTITY_IDENTITY in codes(source(declaration))
+
+
 def test_a_defect_two_indices_of_one_name_share_is_reported_once() -> None:
     absent = AttributeIdentity(_ORDER, "absent")
     declaration = Declaration(

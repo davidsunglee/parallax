@@ -2,7 +2,7 @@
 
 use std::cmp::Ordering;
 
-use parallax_yaml_json::{Document, Integer, parse_json};
+use parallax_yaml_json::{Document, Integer, parse_json, parse_yaml};
 
 fn number(text: &str) -> Document {
     parse_json(text).unwrap()
@@ -100,4 +100,15 @@ fn infinities_bound_every_integer_and_nan_or_a_non_number_is_unordered() {
         Document::Float(0.5).numeric_cmp(&Document::Float(1.5)),
         Some(Ordering::Less)
     );
+}
+
+#[test]
+fn a_long_integer_keeps_every_digit_in_each_radix() {
+    let decimal = format!("7{}", "0".repeat(199_999));
+    assert_eq!(integer(&decimal).to_string(), decimal);
+    let hexadecimal = match parse_yaml(&format!("0x1{}", "0".repeat(24))).unwrap() {
+        Document::Integer(integer) => integer,
+        other => panic!("{other:?} is not an integer"),
+    };
+    assert_eq!(hexadecimal.to_string(), "79228162514264337593543950336");
 }

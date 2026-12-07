@@ -124,6 +124,10 @@ fn entity(
         attributes: keys.clone(),
         unique: true,
     });
+    let derived_component_issues: Vec<ResolutionIssue> = primary_key_index
+        .iter()
+        .flat_map(|index| repeated_key_components(identity, index, &declaration))
+        .collect();
     let authored_from = usize::from(primary_key_index.is_some());
     let (authored, component_issues): (Vec<IndexData>, Vec<Vec<ResolutionIssue>>) = declaration
         .indices
@@ -146,6 +150,7 @@ fn entity(
         .chain(key_issue(&declaration, &keys))
         .chain(invalid_index_names(identity, &declaration.indices))
         .chain(duplicate_index_names(identity, &indices))
+        .chain(derived_component_issues)
         .chain(component_issues.into_iter().flatten())
         .collect();
     if !issues.is_empty() {
@@ -274,6 +279,36 @@ fn duplicate_index_names<'d>(
         })
 }
 
+/// An issue for each key component of the derived index whose name an
+/// earlier component already bears.
+fn repeated_key_components<'d>(
+    identity: &'d EntityIdentity,
+    index: &'d IndexData,
+    declaration: &'d EntityDeclaration,
+) -> impl Iterator<Item = ResolutionIssue> + 'd {
+    let location = ModelLocation::Index(identity.clone(), index.name.clone());
+    let mut seen = HashSet::new();
+    index
+        .attributes
+        .iter()
+        .map(|component| &declaration.attributes[component.position].name)
+        .filter(move |name| !seen.insert(*name))
+        .map(move |name| repeated_component(identity, location.clone(), name))
+}
+
+fn repeated_component(
+    identity: &EntityIdentity,
+    location: ModelLocation,
+    component: &Name,
+) -> ResolutionIssue {
+    Issue::new(
+        ResolutionCode::IndexAttributeDuplicate,
+        location,
+        vec![attribute_location(identity, component)],
+        format!("the attribute {component} occurs more than once in the index"),
+    )
+}
+
 /// The authored index with the components that resolve, and an issue for
 /// each component that names no attribute or repeats one.
 fn authored_index(
@@ -286,29 +321,21 @@ fn authored_index(
     let (components, issues): (Vec<Option<AttributeId>>, Vec<Option<ResolutionIssue>>) = index
         .attributes
         .iter()
-        .map(|component| {
-            let related = || vec![attribute_location(identity, component)];
-            match attribute_by_name.get(component) {
-                _ if !seen.insert(component) => (
-                    None,
-                    Some(Issue::new(
-                        ResolutionCode::IndexAttributeDuplicate,
-                        location.clone(),
-                        related(),
-                        format!("the attribute {component} occurs more than once in the index"),
-                    )),
-                ),
-                Some(&id) => (Some(id), None),
-                None => (
-                    None,
-                    Some(Issue::new(
-                        ResolutionCode::IndexAttributeMissing,
-                        location.clone(),
-                        related(),
-                        format!("the index component {component} names no declared attribute"),
-                    )),
-                ),
-            }
+        .map(|component| match attribute_by_name.get(component) {
+            _ if !seen.insert(component) => (
+                None,
+                Some(repeated_component(identity, location.clone(), component)),
+            ),
+            Some(&id) => (Some(id), None),
+            None => (
+                None,
+                Some(Issue::new(
+                    ResolutionCode::IndexAttributeMissing,
+                    location.clone(),
+                    vec![attribute_location(identity, component)],
+                    format!("the index component {component} names no declared attribute"),
+                )),
+            ),
         })
         .unzip();
     (
