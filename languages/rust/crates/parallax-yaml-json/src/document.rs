@@ -1,16 +1,36 @@
+use std::cmp::Ordering;
 use std::collections::HashSet;
 use std::fmt;
+
+use crate::Integer;
 
 /// A decoded YAML or JSON document.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Document {
     Null,
     Bool(bool),
-    Integer(i64),
+    Integer(Integer),
     Float(f64),
     String(String),
     Sequence(Vec<Document>),
     Mapping(Mapping),
+}
+
+impl Document {
+    /// Compares two numbers by value, an integer exactly against a float;
+    /// `None` when either is not a number, or is NaN.
+    #[must_use]
+    pub fn numeric_cmp(&self, other: &Self) -> Option<Ordering> {
+        match (self, other) {
+            (Self::Integer(left), Self::Integer(right)) => Some(left.cmp(right)),
+            (Self::Integer(integer), Self::Float(float)) => integer.cmp_float(*float),
+            (Self::Float(float), Self::Integer(integer)) => {
+                integer.cmp_float(*float).map(Ordering::reverse)
+            }
+            (Self::Float(left), Self::Float(right)) => left.partial_cmp(right),
+            _ => None,
+        }
+    }
 }
 
 /// A mapping in the order its entries were given. No key repeats.

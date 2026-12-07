@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use parallax_descriptor::{DescriptorError, Format, PathSegment};
+use parallax_descriptor::{DescriptorError, Format, LoadError, PathSegment};
 use parallax_yaml_json::{Document, Mapping};
 
 fn fixtures() -> PathBuf {
@@ -74,7 +74,7 @@ fn expected_violations(sidecar: &Mapping) -> Vec<(Vec<PathSegment>, String)> {
                 .map(|segment| match segment {
                     Document::String(name) => PathSegment::Name(name.clone()),
                     Document::Integer(index) => {
-                        PathSegment::Index(usize::try_from(*index).unwrap())
+                        PathSegment::Index(usize::try_from(index.as_i64().unwrap()).unwrap())
                     }
                     other => panic!("a path segment is a name or an index, found {other:?}"),
                 })
@@ -90,8 +90,10 @@ fn judge(fixture: &Fixture, phase: &str) -> Option<String> {
         Format::Json => parallax_descriptor::from_json(&fixture.text),
         Format::Yaml => parallax_descriptor::from_yaml(&fixture.text),
     };
-    let Err(error) = result else {
-        return Some("the descriptor was accepted".to_owned());
+    let error = match result {
+        Ok(_) => return Some("the descriptor was accepted".to_owned()),
+        Err(LoadError::Model(issues)) => return Some(format!("formation refused it: {issues}")),
+        Err(LoadError::Descriptor(error)) => error,
     };
     let code = text(&fixture.sidecar, "code");
     if error.code() != code {

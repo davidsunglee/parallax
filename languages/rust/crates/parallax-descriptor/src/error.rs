@@ -6,26 +6,53 @@ use parallax_yaml_json::SyntaxError;
 
 use crate::violation::Violations;
 
-/// Why a descriptor was refused: the first ingestion phase that failed, or
-/// Model Formation's verdict on a descriptor every phase accepted.
+/// Why a descriptor could not be loaded: an ingestion phase refused it, or
+/// Model Formation refused the declarations every phase accepted.
+#[derive(Debug)]
+pub enum LoadError {
+    Descriptor(DescriptorError),
+    Model(ModelIssues),
+}
+
+impl fmt::Display for LoadError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Descriptor(error) => error.fmt(formatter),
+            Self::Model(issues) => issues.fmt(formatter),
+        }
+    }
+}
+
+impl Error for LoadError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        match self {
+            Self::Descriptor(error) => error.source(),
+            Self::Model(issues) => issues.source(),
+        }
+    }
+}
+
+impl From<DescriptorError> for LoadError {
+    fn from(error: DescriptorError) -> Self {
+        Self::Descriptor(error)
+    }
+}
+
+/// The first ingestion phase that refused a descriptor.
 #[derive(Debug)]
 pub enum DescriptorError {
     Syntax(SyntaxError),
     Schema(Violations),
     Value(Violations),
-    Model(ModelIssues),
 }
 
 impl DescriptorError {
-    /// The failure's stable code. A model refusal carries core's
-    /// `metamodel-validation-error`, and each of its issues its own code.
     #[must_use]
     pub fn code(&self) -> &'static str {
         match self {
             Self::Syntax(_) => "descriptor-invalid-syntax",
             Self::Schema(_) => "descriptor-schema-invalid",
             Self::Value(_) => "descriptor-value-invalid",
-            Self::Model(_) => "metamodel-validation-error",
         }
     }
 }
@@ -40,7 +67,6 @@ impl fmt::Display for DescriptorError {
                     .iter()
                     .try_for_each(|violation| write!(formatter, "\n  {violation}"))
             }
-            Self::Model(issues) => issues.fmt(formatter),
         }
     }
 }
@@ -49,37 +75,10 @@ impl Error for DescriptorError {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
             Self::Syntax(error) => Some(error),
-            Self::Model(issues) => Some(issues),
             Self::Schema(_) | Self::Value(_) => None,
         }
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::violation::{PathSegment, Violation};
-
-    #[test]
-    fn a_value_refusal_lists_one_violation_per_line() {
-        let violation = |index| {
-            Violation::new(
-                vec![
-                    PathSegment::Name("entity".to_owned()),
-                    PathSegment::Name("attributes".to_owned()),
-                    PathSegment::Index(index),
-                    PathSegment::Name("type".to_owned()),
-                ],
-                "type-spelling-invalid",
-                "numeric(0,0) has no precision".to_owned(),
-            )
-        };
-        let error = DescriptorError::Value(Violations::from_nonempty(violation(2), [violation(1)]));
-        assert_eq!(error.code(), "descriptor-value-invalid");
-        assert!(error.source().is_none());
-        assert_eq!(
-            error.to_string(),
-            "descriptor-value-invalid:\n  $.entity.attributes[1].type type-spelling-invalid: numeric(0,0) has no precision\n  $.entity.attributes[2].type type-spelling-invalid: numeric(0,0) has no precision"
-        );
-    }
-}
+mod tests;

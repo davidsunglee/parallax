@@ -14,7 +14,7 @@ fn json_is_indented_two_spaces_with_raw_non_ascii_and_a_final_newline() {
                 Document::Sequence(vec![
                     Document::Null,
                     Document::Bool(true),
-                    Document::Integer(-1),
+                    Document::Integer((-1).into()),
                     Document::Float(1.0),
                     Document::Float(1e300),
                 ]),
@@ -38,4 +38,13 @@ fn a_non_finite_float_is_a_write_error() {
         "the document cannot be written as JSON: the float NaN has no JSON spelling"
     );
     assert!(error.source().is_some());
+}
+
+#[test]
+fn an_integer_beyond_i64_is_written_with_every_digit() {
+    let wide = parallax_yaml_json::parse_json("[-99999999999999999999999]").unwrap();
+    assert_eq!(
+        to_json(&wide).unwrap(),
+        "[\n  -99999999999999999999999\n]\n"
+    );
 }

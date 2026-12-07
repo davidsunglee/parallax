@@ -1,0 +1,6 @@
+entity:
+  name: Note
+  table: note
+  attributes:
+    - {name: id, type: int64, primaryKey: true}
+    - {name: body, type: string, maxLength: 2147483648}

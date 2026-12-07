@@ -112,6 +112,12 @@ def test_an_ill_formed_entity_name_stays_constructible_so_it_can_locate_its_issu
         ),
         pytest.param(
             lambda: AttributeMetadata(
+                AttributeIdentity(_ORDERS, "sku"), base.STRING, Column("sku"), max_length=2**31
+            ),
+            id="max-length-beyond-the-largest-i32",
+        ),
+        pytest.param(
+            lambda: AttributeMetadata(
                 AttributeIdentity(_ORDERS, "quantity"), base.INT64, Column("quantity"), max_length=8
             ),
             id="max-length-on-a-non-text-type",
@@ -277,7 +283,7 @@ def test_identifier_eligibility_preserves_string_length_and_leaf_derivation() ->
     )
     assert attribute.definition.name == "id"
     assert attribute.max_length == 12
-    with pytest.raises(ValueError, match="positive"):
+    with pytest.raises(ValueError, match="from 1 to 2147483647"):
         AttributeMetadata(
             identity, base.STRING, Column("id"), primary_key=PrimaryKey(), max_length=0
         )

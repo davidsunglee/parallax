@@ -66,6 +66,7 @@ from parallax.core.internal.metamodel._resolve import (
     INDEX_EMPTY,
     INDEX_IDENTITY_DUPLICATE,
     INVALID_ENTITY_IDENTITY,
+    INVALID_INDEX_IDENTITY,
     LOCAL_MEMBER_COLLISION,
     PRIMARY_KEY_MISSING,
     PRIMARY_KEY_MULTIPLE,
@@ -942,6 +943,20 @@ def test_two_indices_of_one_entity_may_not_bear_one_name() -> None:
         ),
     )
     assert codes(source(twinned)) == (INDEX_IDENTITY_DUPLICATE,)
+
+
+def test_an_authored_index_name_is_a_member_identifier_judged_once() -> None:
+    component = AttributeIdentity(_ORDER, "id")
+    declaration = Declaration(
+        identity=_ORDER,
+        attributes=(key(_ORDER),),
+        authored_indices=(
+            IndexMetadata(IndexIdentity(_ORDER, "By SKU"), (component,)),
+            IndexMetadata(IndexIdentity(_ORDER, "By SKU"), (component,)),
+            IndexMetadata(IndexIdentity(_ORDER, "by_sku_2"), (component,)),
+        ),
+    )
+    assert codes(source(declaration)) == (INDEX_IDENTITY_DUPLICATE, INVALID_INDEX_IDENTITY)
 
 
 def test_a_defect_two_indices_of_one_name_share_is_reported_once() -> None:

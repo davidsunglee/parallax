@@ -91,7 +91,8 @@ class RelationshipIdentity:
 class IndexIdentity:
     """One Index of one Entity.
 
-    An empty name raises :class:`ValueError`.
+    An empty name raises :class:`ValueError`. Resolution judges an authored name
+    against the member identifier constraint.
     """
 
     entity: EntityIdentity

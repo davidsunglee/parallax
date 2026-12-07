@@ -84,6 +84,9 @@ __all__ = [
 # authored as a document is.
 _ENTITY_LOCAL_NAME = re.compile(r"^[A-Z][A-Za-z0-9]*$")
 
+# `metamodel.schema.json` `$defs/identifier`, mirrored for the same reason.
+_MEMBER_IDENTIFIER = re.compile(r"^[a-z][A-Za-z0-9_]*$")
+
 INVALID_ENTITY_IDENTITY: Final[IssueCode] = "metamodel-invalid-entity-identity"
 """An Entity name is empty, carries a dot, or does not begin capitalized. The
 namespace half of the grammar is unconstructible, so only the name can reach
@@ -130,6 +133,11 @@ PRIMARY_KEY_MULTIPLE: Final[IssueCode] = "metamodel-primary-key-multiple"
 keys are not part of the contract, so this is a defect rather than a shape."""
 
 PRIMARY_KEY_INDEX_NONCANONICAL: Final[IssueCode] = "metamodel-primary-key-index-noncanonical"
+
+INVALID_INDEX_IDENTITY: Final[IssueCode] = "metamodel-invalid-index-identity"
+"""An authored Index name is not a member identifier. The derived primary-key
+Index's name is folded from its Entity's table or name, so only an authored name
+is judged."""
 
 INDEX_IDENTITY_DUPLICATE: Final[IssueCode] = "metamodel-index-identity-duplicate"
 """Two Indices of one Entity bear one name, so ``CompiledEntity.index`` has no
@@ -189,6 +197,7 @@ RESOLVER_ISSUE_CODES: Final[frozenset[IssueCode]] = frozenset(
         PRIMARY_KEY_MISSING,
         PRIMARY_KEY_MULTIPLE,
         PRIMARY_KEY_INDEX_NONCANONICAL,
+        INVALID_INDEX_IDENTITY,
         INDEX_IDENTITY_DUPLICATE,
         INDEX_EMPTY,
         INDEX_ATTRIBUTE_MISSING,
@@ -601,6 +610,15 @@ def _index_issues(
         identity = declared_index.identity
         location = IndexLocation(identity)
         names[identity] += 1
+        authored = declared_index is not primary
+        if authored and names[identity] == 1 and not _MEMBER_IDENTIFIER.match(identity.name):
+            issues.append(
+                MetamodelIssue(
+                    INVALID_INDEX_IDENTITY,
+                    location,
+                    message=f"Index name {identity.name!r} is not a member identifier",
+                )
+            )
         if names[identity] == 2:
             issues.append(
                 MetamodelIssue(

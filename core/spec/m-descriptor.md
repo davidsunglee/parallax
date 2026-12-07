@@ -346,7 +346,7 @@ facts. Full recursive semantics belong to `m-value-object`.
 
 | Property | Values / meaning |
 |---|---|
-| `name` | index name (REQUIRED) |
+| `name` | index name, a member identifier (REQUIRED) |
 | `attributes` | ordered attribute-name list (REQUIRED, non-empty) |
 | `unique` | bool, default `false` |
 
@@ -383,10 +383,11 @@ Every Entity that declares a primary key derives one unique index, placed before
 its authored indices. Its components are that Entity's own primary-key
 Attributes in declaration order, followed by each declared axis's **end**
 Attribute, the Transaction-Time end first (`m-storage-layout` *Physical primary
-key*). Its name is `<table>_pk` when the Entity declares a `table`, and otherwise the
-Entity's `name` with its first character lowercased and then folded by
-`defaultColumn`, suffixed `_pk` — so a tableless `table-per-concrete-subtype`
-root named `Rate` derives `rate_pk`.
+key*). Its name is a stem — the Entity's `table` when it declares one, and
+otherwise its `name` — with its first character lowercased and then folded by
+`defaultColumn`, suffixed `_pk`: a table `products` derives `products_pk`, a
+table `OrderLines` derives `order_lines_pk`, and a tableless
+`table-per-concrete-subtype` root named `Rate` derives `rate_pk`.
 
 The derivation reads one declaration and resolves nothing across the model. It
 triggers on the Entity that *declares* the key rather than the one that owns the

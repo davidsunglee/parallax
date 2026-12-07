@@ -2,12 +2,13 @@ pub mod parallax_descriptor
 pub use parallax_descriptor::Format
 pub use parallax_descriptor::SyntaxError
 pub enum parallax_descriptor::DescriptorError
-pub parallax_descriptor::DescriptorError::Model(parallax_core::formation::ModelIssues)
 pub parallax_descriptor::DescriptorError::Schema(parallax_descriptor::Violations)
 pub parallax_descriptor::DescriptorError::Syntax(parallax_yaml_json::error::SyntaxError)
 pub parallax_descriptor::DescriptorError::Value(parallax_descriptor::Violations)
 impl parallax_descriptor::DescriptorError
 pub fn parallax_descriptor::DescriptorError::code(&self) -> &'static str
+impl core::convert::From<parallax_descriptor::DescriptorError> for parallax_descriptor::LoadError
+pub fn parallax_descriptor::LoadError::from(parallax_descriptor::DescriptorError) -> Self
 impl core::error::Error for parallax_descriptor::DescriptorError
 pub fn parallax_descriptor::DescriptorError::source(&self) -> core::option::Option<&(dyn core::error::Error + 'static)>
 impl core::fmt::Debug for parallax_descriptor::DescriptorError
@@ -63,6 +64,26 @@ impl core::marker::Unpin for parallax_descriptor::ExportTarget
 impl core::marker::UnsafeUnpin for parallax_descriptor::ExportTarget
 impl core::panic::unwind_safe::RefUnwindSafe for parallax_descriptor::ExportTarget
 impl core::panic::unwind_safe::UnwindSafe for parallax_descriptor::ExportTarget
+pub enum parallax_descriptor::LoadError
+pub parallax_descriptor::LoadError::Descriptor(parallax_descriptor::DescriptorError)
+pub parallax_descriptor::LoadError::Model(parallax_core::formation::ModelIssues)
+impl core::convert::From<parallax_descriptor::DescriptorError> for parallax_descriptor::LoadError
+pub fn parallax_descriptor::LoadError::from(parallax_descriptor::DescriptorError) -> Self
+impl core::error::Error for parallax_descriptor::LoadError
+pub fn parallax_descriptor::LoadError::source(&self) -> core::option::Option<&(dyn core::error::Error + 'static)>
+impl core::fmt::Debug for parallax_descriptor::LoadError
+pub fn parallax_descriptor::LoadError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for parallax_descriptor::LoadError
+pub fn parallax_descriptor::LoadError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Forget for parallax_descriptor::LoadError
+impl core::marker::Freeze for parallax_descriptor::LoadError
+impl core::marker::Move for parallax_descriptor::LoadError
+impl core::marker::Send for parallax_descriptor::LoadError
+impl core::marker::Sync for parallax_descriptor::LoadError
+impl core::marker::Unpin for parallax_descriptor::LoadError
+impl core::marker::UnsafeUnpin for parallax_descriptor::LoadError
+impl !core::panic::unwind_safe::RefUnwindSafe for parallax_descriptor::LoadError
+impl !core::panic::unwind_safe::UnwindSafe for parallax_descriptor::LoadError
 pub enum parallax_descriptor::PathSegment
 pub parallax_descriptor::PathSegment::Index(usize)
 pub parallax_descriptor::PathSegment::Name(alloc::string::String)
@@ -209,8 +230,8 @@ impl core::marker::UnsafeUnpin for parallax_descriptor::Violations
 impl core::panic::unwind_safe::RefUnwindSafe for parallax_descriptor::Violations
 impl core::panic::unwind_safe::UnwindSafe for parallax_descriptor::Violations
 pub fn parallax_descriptor::check_drift(&parallax_core::model::domain_model::DomainModel, &parallax_core::model::domain_model::DomainModel) -> core::result::Result<(), parallax_descriptor::DriftError>
-pub fn parallax_descriptor::from_json(&str) -> core::result::Result<parallax_core::model::domain_model::DomainModel, parallax_descriptor::DescriptorError>
-pub fn parallax_descriptor::from_yaml(&str) -> core::result::Result<parallax_core::model::domain_model::DomainModel, parallax_descriptor::DescriptorError>
+pub fn parallax_descriptor::from_json(&str) -> core::result::Result<parallax_core::model::domain_model::DomainModel, parallax_descriptor::LoadError>
+pub fn parallax_descriptor::from_yaml(&str) -> core::result::Result<parallax_core::model::domain_model::DomainModel, parallax_descriptor::LoadError>
 pub fn parallax_descriptor::to_document(&parallax_core::model::domain_model::DomainModel) -> core::result::Result<parallax_yaml_json::document::Document, parallax_descriptor::ExportError>
 pub fn parallax_descriptor::to_json(&parallax_core::model::domain_model::DomainModel) -> core::result::Result<alloc::string::String, parallax_descriptor::ExportError>
 pub fn parallax_descriptor::to_yaml(&parallax_core::model::domain_model::DomainModel) -> core::result::Result<alloc::string::String, parallax_descriptor::ExportError>

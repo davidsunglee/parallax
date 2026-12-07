@@ -51,9 +51,9 @@ empty:
                 Document::Null,
                 Document::Null,
                 Document::Bool(true),
-                Document::Integer(15),
-                Document::Integer(31),
-                Document::Integer(17),
+                Document::Integer(15.into()),
+                Document::Integer(31.into()),
+                Document::Integer(17.into()),
                 Document::Float(1.5),
                 Document::Float(f64::INFINITY),
                 string("yes"),
@@ -75,23 +75,23 @@ empty:
 #[test]
 fn mappings_keep_the_order_written() {
     let nested = mapping(vec![
-        ("z", Document::Integer(1)),
-        ("y", Document::Integer(2)),
+        ("z", Document::Integer(1.into())),
+        ("y", Document::Integer(2.into())),
     ]);
     let written = parse_yaml("b: 1\na: 2\nc: {z: 1, y: 2}\n").unwrap();
     assert_eq!(
         written,
         mapping(vec![
-            ("b", Document::Integer(1)),
-            ("a", Document::Integer(2)),
+            ("b", Document::Integer(1.into())),
+            ("a", Document::Integer(2.into())),
             ("c", nested.clone()),
         ])
     );
     assert_ne!(
         written,
         mapping(vec![
-            ("a", Document::Integer(2)),
-            ("b", Document::Integer(1)),
+            ("a", Document::Integer(2.into())),
+            ("b", Document::Integer(1.into())),
             ("c", nested),
         ])
     );
@@ -144,7 +144,10 @@ fn aliases_resolve_to_a_copy_of_the_anchored_node() {
     let document = parse_yaml("a: &shared {x: [1, 2]}\nb: *shared\nc: &s text\nd: *s\n").unwrap();
     let shared = mapping(vec![(
         "x",
-        Document::Sequence(vec![Document::Integer(1), Document::Integer(2)]),
+        Document::Sequence(vec![
+            Document::Integer(1.into()),
+            Document::Integer(2.into()),
+        ]),
     )]);
     assert_eq!(
         document,
@@ -248,15 +251,15 @@ fn core_tags_set_the_type_and_the_non_specific_tag_makes_a_string() {
         parse_yaml(text).unwrap(),
         Document::Sequence(vec![
             string("1"),
-            Document::Integer(5),
+            Document::Integer(5.into()),
             Document::Float(1.0),
             Document::Bool(true),
             Document::Null,
             string("12"),
-            Document::Integer(7),
-            Document::Sequence(vec![Document::Integer(1)]),
-            mapping(vec![("a", Document::Integer(1))]),
-            Document::Sequence(vec![Document::Integer(2)]),
+            Document::Integer(7.into()),
+            Document::Sequence(vec![Document::Integer(1.into())]),
+            mapping(vec![("a", Document::Integer(1.into()))]),
+            Document::Sequence(vec![Document::Integer(2.into())]),
             mapping(vec![]),
         ])
     );
@@ -297,14 +300,19 @@ fn a_tag_that_does_not_fit_its_node_is_refused() {
 }
 
 #[test]
-fn an_integer_beyond_i64_is_a_syntax_error_whether_plain_or_tagged() {
-    for text in ["a: 9223372036854775808\n", "a: !!int 0x10000000000000000\n"] {
-        let error = refused(text);
-        assert!(
-            error.message().contains("does not fit in 64 bits"),
-            "{error}"
-        );
-        assert_eq!(coordinates(&error), (Some(1), Some(4)));
+fn an_integer_beyond_i64_keeps_every_digit_whether_plain_or_tagged() {
+    for (text, digits) in [
+        ("9223372036854775808", "9223372036854775808"),
+        ("!!int 0x10000000000000000", "18446744073709551616"),
+        (
+            "-123456789012345678901234567890",
+            "-123456789012345678901234567890",
+        ),
+    ] {
+        let Document::Integer(integer) = parse_yaml(text).unwrap() else {
+            panic!("{text} is an integer");
+        };
+        assert_eq!(integer.to_string(), digits);
     }
 }
 

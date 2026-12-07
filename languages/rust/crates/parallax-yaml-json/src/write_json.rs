@@ -2,6 +2,7 @@ use std::error::Error;
 use std::fmt;
 
 use serde::ser::{self, Serialize, SerializeMap, SerializeSeq, Serializer};
+use serde_json::value::RawValue;
 
 use crate::Document;
 
@@ -47,7 +48,12 @@ impl Serialize for Written<'_> {
         match self.0 {
             Document::Null => serializer.serialize_unit(),
             Document::Bool(value) => serializer.serialize_bool(*value),
-            Document::Integer(value) => serializer.serialize_i64(*value),
+            Document::Integer(value) => match value.as_i64() {
+                Some(value) => serializer.serialize_i64(value),
+                None => RawValue::from_string(value.to_string())
+                    .map_err(ser::Error::custom)?
+                    .serialize(serializer),
+            },
             Document::Float(value) if value.is_finite() => serializer.serialize_f64(*value),
             Document::Float(value) => Err(ser::Error::custom(format_args!(
                 "the float {value} has no JSON spelling"

@@ -5,10 +5,13 @@ from __future__ import annotations
 import pytest
 
 from parallax.core.internal.metamodel import (
+    EntityIdentity,
+    Table,
     TemporalDimension,
     derive_temporal_structure,
     temporality_profile,
 )
+from parallax.core.internal.metamodel._temporal_structure import primary_key_index_name
 
 
 @pytest.mark.parametrize(
@@ -64,3 +67,17 @@ def test_the_profile_of_a_derived_axis_set_round_trips(
 def test_a_dimension_set_no_profile_derives_has_no_spelling() -> None:
     with pytest.raises(ValueError, match="no temporality profile derives"):
         temporality_profile((TemporalDimension.VALID_TIME,))
+
+
+@pytest.mark.parametrize(
+    ("name", "container", "expected"),
+    [
+        ("Product", Table("products"), "products_pk"),
+        ("Line", Table("OrderLines"), "order_lines_pk"),
+        ("TaxRate", None, "tax_rate_pk"),
+    ],
+)
+def test_the_derived_primary_key_index_folds_its_table_or_entity_name(
+    name: str, container: Table | None, expected: str
+) -> None:
+    assert primary_key_index_name(EntityIdentity(None, name), container) == expected

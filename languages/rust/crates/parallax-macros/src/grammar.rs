@@ -156,8 +156,12 @@ fn index(meta: &ParseNestedMeta<'_>) -> Result<IndexInput> {
     let content;
     parenthesized!(content in meta.input);
     let name: LitStr = content.parse()?;
-    if name.value().is_empty() {
-        return Err(Error::new_spanned(name, "this name is empty"));
+    if !is_member_identifier(&name.value()) {
+        let message = format!(
+            "`{}` is not an index name: it begins with a lowercase letter and continues with letters, digits and underscores",
+            name.value()
+        );
+        return Err(Error::new_spanned(name, message));
     }
     let mut attributes: Option<Vec<Ident>> = None;
     let mut unique = false;
@@ -254,8 +258,10 @@ impl FieldInput {
             let count = max_length
                 .base10_parse::<u32>()
                 .ok()
-                .filter(|max_length| *max_length >= 1)
-                .ok_or_else(|| Error::new_spanned(&max_length, "max_length is a positive count"))?;
+                .filter(|max_length| (1..=i32::MAX.unsigned_abs()).contains(max_length))
+                .ok_or_else(|| {
+                    Error::new_spanned(&max_length, "max_length is a count from 1 to 2147483647")
+                })?;
             self.max_length = once(self.max_length.as_ref(), count, meta)?;
         } else {
             return Err(meta.error("unknown field key"));

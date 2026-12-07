@@ -46,7 +46,10 @@ fn blocks_indent_two_spaces_in_the_order_given() {
                     "tags",
                     Document::Sequence(vec![
                         text("a"),
-                        Document::Sequence(vec![Document::Integer(1), Document::Integer(2)]),
+                        Document::Sequence(vec![
+                            Document::Integer(1.into()),
+                            Document::Integer(2.into()),
+                        ]),
                     ]),
                 )]),
             ]),
@@ -91,7 +94,9 @@ items:
 #[test]
 fn a_top_level_scalar_or_empty_collection_is_one_line() {
     assert_eq!(to_yaml(&Document::Null), "null\n");
-    assert_eq!(to_yaml(&Document::Integer(-4)), "-4\n");
+    assert_eq!(to_yaml(&Document::Integer((-4).into())), "-4\n");
+    let wide = parallax_yaml_json::parse_yaml("-99999999999999999999999").unwrap();
+    assert_eq!(to_yaml(&wide), "-99999999999999999999999\n");
     assert_eq!(to_yaml(&Document::Sequence(Vec::new())), "[]\n");
     assert_eq!(to_yaml(&mapping(vec![])), "{}\n");
     assert_eq!(
@@ -105,9 +110,9 @@ fn a_key_too_long_to_be_implicit_is_written_explicitly() {
     let long = "k".repeat(2000);
     let quoted_long = format!("-{}", "q".repeat(1023));
     let document = mapping(vec![
-        (&long, Document::Integer(1)),
+        (&long, Document::Integer(1.into())),
         (&quoted_long, mapping(vec![("short", Document::Null)])),
-        ("short", Document::Integer(2)),
+        ("short", Document::Integer(2.into())),
         (
             "items",
             Document::Sequence(vec![mapping(vec![
@@ -141,7 +146,7 @@ items:
 #[test]
 fn a_key_of_at_most_1024_characters_stays_implicit() {
     for key in ["k".repeat(1024), "é".repeat(1024), "short".to_owned()] {
-        let document = mapping(vec![(&key, Document::Integer(1))]);
+        let document = mapping(vec![(&key, Document::Integer(1.into()))]);
         let yaml = to_yaml(&document);
         assert_eq!(yaml, format!("{key}: 1\n"));
         assert_eq!(parse_yaml(&yaml).unwrap(), document);

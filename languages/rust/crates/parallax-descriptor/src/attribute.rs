@@ -13,7 +13,7 @@ pub(crate) fn read(element: &Element<'_>) -> Read<AttributeDeclaration> {
             .primary_key(element.flag("primaryKey")?)
             .nullable(element.flag("nullable")?)
             .read_only(element.flag("readOnly")?)
-            .max_length(element.optional_count("maxLength")?),
+            .max_length(element.optional_length("maxLength")?),
     )
 }
 
@@ -31,7 +31,7 @@ pub(crate) fn write(attribute: AttributeMetadata<'_>) -> Written {
             "maxLength",
             attribute
                 .max_length()
-                .map(|max_length| Document::Integer(max_length.into())),
+                .map(|max_length| Document::Integer(i64::from(max_length).into())),
         )
         .build()
 }

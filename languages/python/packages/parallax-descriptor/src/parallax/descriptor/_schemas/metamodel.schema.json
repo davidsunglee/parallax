@@ -220,7 +220,7 @@
         },
         "primaryKey": { "type": "boolean", "default": false },
         "nullable": { "type": "boolean", "default": false },
-        "maxLength": { "type": "integer", "minimum": 1 },
+        "maxLength": { "type": "integer", "minimum": 1, "maximum": 2147483647 },
         "readOnly": { "type": "boolean", "default": false },
         "optimisticLocking": { "type": "boolean", "default": false },
         "pkGeneration": { "$ref": "#/$defs/pkGeneration" },
@@ -393,7 +393,7 @@
       "additionalProperties": false,
       "required": ["name", "attributes"],
       "properties": {
-        "name": { "type": "string", "minLength": 1 },
+        "name": { "$ref": "#/$defs/identifier" },
         "attributes": {
           "description": "Ordered list of attribute names participating in the index.",
           "type": "array",

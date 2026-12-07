@@ -33,6 +33,7 @@ from parallax.core.internal.entity._expressions import (
 from parallax.core.internal.entity._instance_state import COMPACT_STATE_SLOT, plan_of
 from parallax.core.internal.metamodel import (
     APPLICATION_ASSIGNED,
+    MAX_LENGTH_LIMIT,
     NOT_PRIMARY_KEY,
     TABLE_PER_CONCRETE_SUBTYPE,
     AbstractRoot,
@@ -246,11 +247,11 @@ def _optional_name(value: object, option: str) -> str | None:
     return value
 
 
-def _optional_positive(value: object, option: str) -> int | None:
+def _optional_length(value: object, option: str) -> int | None:
     if value is None:
         return None
-    if not isinstance(value, int) or isinstance(value, bool) or value < 1:
-        raise _invalid(f"{option}= takes a positive integer, got {value!r}")
+    if not isinstance(value, int) or isinstance(value, bool) or not 1 <= value <= MAX_LENGTH_LIMIT:
+        raise _invalid(f"{option}= takes an integer from 1 to {MAX_LENGTH_LIMIT}, got {value!r}")
     return value
 
 
@@ -315,7 +316,7 @@ def attr(
         primary_key=_primary_key(primary_key),
         column=_optional_name(column, "column"),
         name=_optional_name(name, "name"),
-        max_length=_optional_positive(max_length, "max_length"),
+        max_length=_optional_length(max_length, "max_length"),
         type=_narrowed_type(type),
         precision=_decimal_parameter(precision, "precision"),
         scale=_decimal_parameter(scale, "scale"),

@@ -1,0 +1,37 @@
+use super::*;
+use crate::NeutralType;
+use crate::model::declaration::AttributeDeclaration;
+
+#[test]
+fn an_authored_index_name_that_is_no_member_identifier_is_refused_once() {
+    let declaration = EntityDeclaration::new(EntityIdentity::new(None, "Product"))
+        .table(Some("products"))
+        .attributes([
+            AttributeDeclaration::new("id", NeutralType::Int64).primary_key(true),
+            AttributeDeclaration::new("sku", NeutralType::String),
+        ])
+        .indices([
+            IndexDeclaration::new("By SKU", ["sku"], true),
+            IndexDeclaration::new("By SKU", ["sku"], true),
+            IndexDeclaration::new("by_sku_2", ["sku"], false),
+        ]);
+    let found: Vec<(String, &str)> = resolve(vec![declaration])
+        .unwrap_err()
+        .into_iter()
+        .map(Issue::into_model_issue)
+        .map(|issue| (issue.location().to_string(), issue.code()))
+        .collect();
+    assert_eq!(
+        found,
+        [
+            (
+                "Product.By SKU".to_owned(),
+                "metamodel-invalid-index-identity"
+            ),
+            (
+                "Product.By SKU".to_owned(),
+                "metamodel-index-identity-duplicate"
+            ),
+        ]
+    );
+}

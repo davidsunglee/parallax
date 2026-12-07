@@ -1,8 +1,8 @@
 use parallax::prelude::*;
 use parallax::{DomainModel, ModelIssues};
 use parallax_descriptor::{
-    DescriptorError, DriftError, PathSegment, Violations, check_drift, from_json, from_yaml,
-    to_json, to_yaml,
+    DescriptorError, DriftError, LoadError, PathSegment, Violations, check_drift, from_json,
+    from_yaml, to_json, to_yaml,
 };
 
 #[derive(Entity)]
@@ -220,6 +220,37 @@ fn an_integral_float_is_a_max_length() {
     assert_eq!(note.attribute("body").unwrap().max_length(), Some(50));
 }
 
+#[derive(Entity)]
+#[parallax(table = "memos")]
+pub struct Memo {
+    #[parallax(primary_key)]
+    pub id: i64,
+    #[parallax(max_length = 2147483647)]
+    pub body: String,
+}
+
+#[test]
+fn the_largest_max_length_is_the_largest_i32_in_both_frontends() {
+    let model = from_yaml(
+        "\
+entity:
+  name: Memo
+  table: memos
+  attributes:
+    - { name: id, type: int64, primaryKey: true }
+    - { name: body, type: string, maxLength: 2147483647 }
+",
+    )
+    .unwrap();
+    let compiled = TypedModel::builder().entity::<Memo>().build().unwrap();
+    check_drift(compiled.domain_model(), &model).unwrap();
+    let memo = model.entities().next().unwrap();
+    assert_eq!(
+        memo.attribute("body").unwrap().max_length(),
+        Some(2_147_483_647)
+    );
+}
+
 fn violations(violations: &Violations) -> Vec<(String, &'static str)> {
     violations
         .iter()
@@ -251,6 +282,9 @@ entity:
 ",
     )
     .unwrap_err();
+    let LoadError::Descriptor(refused) = refused else {
+        panic!("an ingestion refusal");
+    };
     assert_eq!(refused.code(), "descriptor-value-invalid");
     let DescriptorError::Value(found) = &refused else {
         panic!("a value-phase refusal");
@@ -270,8 +304,8 @@ entity:
     );
 }
 
-fn model_issues(refused: &DescriptorError) -> &ModelIssues {
-    let DescriptorError::Model(issues) = refused else {
+fn model_issues(refused: &LoadError) -> &ModelIssues {
+    let LoadError::Model(issues) = refused else {
         panic!("a formation refusal");
     };
     issues
@@ -330,8 +364,22 @@ entity:
             ),
         ]
     );
-    assert_eq!(refused.code(), "metamodel-validation-error");
     assert!(refused.to_string().starts_with("model refused, 4 issues:"));
-    let error: &dyn std::error::Error = &refused;
-    assert_eq!(error.source().unwrap().to_string(), refused.to_string());
+    assert!(std::error::Error::source(&refused).is_none());
+}
+
+#[test]
+fn an_ingestion_refusal_arrives_as_its_descriptor_error() {
+    let refused = from_json("{\"entity\": ").unwrap_err();
+    let LoadError::Descriptor(error) = &refused else {
+        panic!("an ingestion refusal");
+    };
+    assert_eq!(error.code(), "descriptor-invalid-syntax");
+    assert_eq!(refused.to_string(), error.to_string());
+    let source = std::error::Error::source(&refused).map(ToString::to_string);
+    assert_eq!(
+        source,
+        std::error::Error::source(error).map(ToString::to_string)
+    );
+    assert!(source.is_some());
 }

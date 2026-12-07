@@ -113,7 +113,10 @@ a model:
   letters, digits, and underscores.
 
 A model that violates any of them is invalid; a resolver MUST refuse it rather
-than normalize it.
+than normalize it. Of Index names the constraint binds the authored ones: the
+derived primary-key Index's name is folded from its Entity's table or name
+(`m-descriptor`), and an authored Index name that breaks the constraint is
+refused as `metamodel-invalid-index-identity`.
 
 **The parse rule.** Split a serialized reference on its dots. Because a
 namespace segment and a member identifier both begin lowercase and only an
@@ -461,7 +464,7 @@ AttributeMetadata
   storage: StorageLocation
   primary_key: PrimaryKey
   nullable: boolean
-  max_length: positive integer | absent
+  max_length: integer in 1..2147483647 | absent
   read_only: boolean
   optimistic_locking: boolean
   framework_owned: boolean
@@ -488,6 +491,9 @@ fails the reference-free Attribute construction invariants below. Its remaining
 roles are refused by their owners: an As-Of Axis endpoint below, a relationship
 join endpoint by `m-relationship`, and an Index component by `m-storage-layout`.
 `column` and `read_only` keep their ordinary meaning for it.
+
+`max_length` is at most 2147483647, the largest 32-bit signed integer, so
+every binding holds every bound in a native integer.
 
 An application-assigned primary key MUST have exactly one of the declared scalar types Int32, Int64, String, or Uuid. Boolean, Float32, Float64, Numeric, Bytes, Date, Time, and Timestamp remain valid ordinary scalar attributes but cannot be primary keys. Structured values and collections cannot be primary keys. KeySequence requires Int32 or Int64 as specified by [Primary-Key Generation](m-pk-gen.md); Uuid eligibility introduces no framework UUID generator.
 
@@ -709,6 +715,7 @@ in [`m-model-formation`](m-model-formation.md). No other module may emit a
 | `metamodel-primary-key-missing` | A standalone Entity has no local primary-key Attribute. |
 | `metamodel-primary-key-multiple` | A standalone Entity has more than one local primary-key Attribute. |
 | `metamodel-primary-key-index-noncanonical` | The retained primary-key Index has noncanonical presence, identity, uniqueness, or ordered components for the local key and axes. |
+| `metamodel-invalid-index-identity` | An authored Index name violates the member identifier constraint. |
 | `metamodel-index-identity-duplicate` | Two Indices of one Entity bear the same name. |
 | `metamodel-index-empty` | Index Metadata has no Attribute component. |
 | `metamodel-index-attribute-missing` | An index component names no declared Attribute. |

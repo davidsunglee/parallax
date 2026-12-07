@@ -1,0 +1,7 @@
+phase: schema
+code: descriptor-schema-invalid
+violations:
+  - path: [entity, attributes, 1, maxLength]
+    rule: maximum
+  - path: [entity, table]
+    rule: type

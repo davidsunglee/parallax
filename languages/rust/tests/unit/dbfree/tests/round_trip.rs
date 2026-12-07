@@ -61,11 +61,21 @@ impl Generator {
         if value.is_finite() { value } else { 0.5 }
     }
 
+    /// An `i64`, or an integer of up to 40 digits that one rarely holds.
+    fn integer(&mut self) -> Document {
+        if self.below(2) == 0 {
+            return Document::Integer(self.next().cast_signed().into());
+        }
+        let sign = if self.below(2) == 0 { "-" } else { "" };
+        let wide = format!("{sign}{}{:020}", self.next() | 1, self.next());
+        parse_json(&wide).unwrap()
+    }
+
     fn document(&mut self, depth: usize) -> Document {
         match self.below(if depth == 0 { 5 } else { 7 }) {
             0 => Document::Null,
             1 => Document::Bool(self.below(2) == 0),
-            2 => Document::Integer(self.next().cast_signed()),
+            2 => self.integer(),
             3 => Document::Float(self.float()),
             4 => Document::String(self.text()),
             5 => Document::Sequence(

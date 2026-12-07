@@ -17,11 +17,11 @@ fn a_mapping_refuses_the_first_repeated_key_and_names_its_position() {
 #[test]
 fn a_mapping_answers_lookups_in_the_order_given() {
     let mapping = Mapping::from_entries([
-        ("b".to_owned(), Document::Integer(1)),
-        ("a".to_owned(), Document::Integer(2)),
+        ("b".to_owned(), Document::Integer(1.into())),
+        ("a".to_owned(), Document::Integer(2.into())),
     ])
     .unwrap();
-    assert_eq!(mapping.get("a"), Some(&Document::Integer(2)));
+    assert_eq!(mapping.get("a"), Some(&Document::Integer(2.into())));
     assert_eq!(mapping.get("c"), None);
     assert_eq!(mapping.len(), 2);
     assert!(!mapping.is_empty());

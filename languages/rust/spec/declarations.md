@@ -155,7 +155,10 @@ and its error carries the issues formation raises.
 A model is whole-model Typed or descriptor-only. A Typed model is a
 `TypedModel`, composed of derived structs, and offers Typed and Wire access. A
 descriptor-only model is a `DomainModel`, ingested from a YAML or JSON
-descriptor by the `parallax-descriptor` crate, and offers Wire access. A
+descriptor by the `parallax-descriptor` crate, and offers Wire access.
+Ingestion and formation are one call, and its `LoadError` keeps them apart: a
+[Descriptor Error](../../../core/spec/m-descriptor.md) in one arm, the issues
+formation raises in the other. A
 `TypedModel` holds the `DomainModel` formation accepted, which its
 `domain_model()` returns. Composing structs and descriptor-only entities into one
 model is a recorded direction that no surface offers. The descriptor crate
