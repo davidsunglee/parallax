@@ -577,16 +577,15 @@ fn a_scope_owning_two_claimed_modules_fails() {
 
 #[test]
 fn a_prerequisite_outside_the_claim_is_never_claimed() {
-    let mut repository = Fixture::repository();
-    replace_once(&mut repository.page, "\"m-core\", ", "");
-
-    assert_eq!(
-        repository.violations(),
-        [Violation::ClaimedModuleOutsideChild {
-            module: "m-core".to_owned(),
-            scope: scope("parallax_core"),
-        }]
+    let repository = Fixture::repository();
+    assert!(
+        repository
+            .page
+            .contains("| `m-db-port` | `parallax_core` |")
     );
+    assert!(!repository.page.contains("\"m-db-port\""));
+
+    assert_eq!(repository.violations(), []);
 }
 
 #[test]

@@ -47,11 +47,25 @@ const RESERVED_TEMPORAL_NAMES: [&str; 4] = ["validStart", "validEnd", "txStart",
 pub(crate) fn resolve(
     declarations: Vec<EntityDeclaration>,
 ) -> Result<CandidateDomainModel, Vec<ResolutionIssue>> {
-    let issues: Vec<ResolutionIssue> = duplicate_identities(&declarations)
-        .chain(declarations.iter().flat_map(local_issues))
-        .collect();
+    let mut declarations = declarations;
+    declarations.sort_by(|left, right| left.identity.cmp(&right.identity));
+    let duplicates: Vec<ResolutionIssue> = duplicate_identities(&declarations).collect();
+    let (entities, issues) = declarations
+        .into_iter()
+        .enumerate()
+        .map(|(position, declaration)| entity(EntityId(position), declaration))
+        .fold(
+            (Vec::new(), duplicates),
+            |(mut entities, mut issues), resolved| {
+                match resolved {
+                    Ok(entity) => entities.push(entity),
+                    Err(found) => issues.extend(found),
+                }
+                (entities, issues)
+            },
+        );
     if issues.is_empty() {
-        Ok(CandidateDomainModel::new(model(declarations)))
+        Ok(CandidateDomainModel::new(model(entities)))
     } else {
         Err(issues)
     }
@@ -77,8 +91,44 @@ fn duplicate_identities(
         })
 }
 
-fn local_issues(declaration: &EntityDeclaration) -> Vec<ResolutionIssue> {
+/// The entity the declaration resolves to, or every local issue that
+/// blocks it. Each fact is derived once and the entity keeps what was checked.
+fn entity(
+    id: EntityId,
+    declaration: EntityDeclaration,
+) -> Result<EntityData, Vec<ResolutionIssue>> {
     let identity = &declaration.identity;
+    let attributes: Vec<AttributeId> = (0..declaration.attributes.len())
+        .map(|position| AttributeId {
+            entity: id,
+            position,
+        })
+        .collect();
+    let attribute_by_name: HashMap<Name, AttributeId> = declaration
+        .attributes
+        .iter()
+        .map(|attribute| attribute.name.clone())
+        .zip(attributes.iter().copied())
+        .collect();
+    let keys: Vec<AttributeId> = declaration
+        .attributes
+        .iter()
+        .zip(attributes.iter().copied())
+        .filter(|(attribute, _)| attribute.primary_key)
+        .map(|(_, id)| id)
+        .collect();
+    let primary_key_index = (!keys.is_empty()).then(|| IndexData {
+        name: declaration.primary_key_index_name(),
+        attributes: keys.clone(),
+        unique: true,
+    });
+    let authored_from = usize::from(primary_key_index.is_some());
+    let (authored, component_issues): (Vec<IndexData>, Vec<Vec<ResolutionIssue>>) = declaration
+        .indices
+        .iter()
+        .map(|index| authored_index(identity, index, &attribute_by_name))
+        .unzip();
+    let indices: Vec<IndexData> = primary_key_index.into_iter().chain(authored).collect();
     let invalid_identity = (!identity.is_canonical()).then(|| {
         Issue::new(
             ResolutionCode::InvalidEntityIdentity,
@@ -87,13 +137,34 @@ fn local_issues(declaration: &EntityDeclaration) -> Vec<ResolutionIssue> {
             format!("{identity} breaks the entity identity grammar"),
         )
     });
-    invalid_identity
+    let issues: Vec<ResolutionIssue> = invalid_identity
         .into_iter()
-        .chain(member_collisions(declaration))
-        .chain(reserved_members(declaration))
-        .chain(key_issues(declaration))
-        .chain(index_issues(declaration))
-        .collect()
+        .chain(member_collisions(&declaration))
+        .chain(reserved_members(&declaration))
+        .chain(key_issue(&declaration, &keys))
+        .chain(duplicate_index_names(identity, &indices))
+        .chain(component_issues.into_iter().flatten())
+        .collect();
+    if !issues.is_empty() {
+        return Err(issues);
+    }
+    let index_by_name = indices
+        .iter()
+        .enumerate()
+        .map(|(position, index)| (index.name.clone(), position))
+        .collect();
+    Ok(EntityData {
+        identity: declaration.identity,
+        table: declaration.table,
+        declared_persistence: declaration.persistence,
+        declared_attributes: declaration.attributes,
+        primary_key: <[AttributeId; 1]>::try_from(keys).ok().map(|[key]| key),
+        indices,
+        authored_from,
+        index_by_name,
+        attributes,
+        attribute_by_name,
+    })
 }
 
 fn attribute_location(identity: &EntityIdentity, name: &Name) -> ModelLocation {
@@ -135,13 +206,7 @@ fn reserved_members(declaration: &EntityDeclaration) -> impl Iterator<Item = Res
         })
 }
 
-fn key_issues(declaration: &EntityDeclaration) -> Option<ResolutionIssue> {
-    let keys: Vec<ModelLocation> = declaration
-        .attributes
-        .iter()
-        .filter(|attribute| attribute.primary_key)
-        .map(|attribute| attribute_location(&declaration.identity, &attribute.name))
-        .collect();
+fn key_issue(declaration: &EntityDeclaration, keys: &[AttributeId]) -> Option<ResolutionIssue> {
     let location = ModelLocation::Entity(declaration.identity.clone());
     match keys.len() {
         0 => Some(Issue::new(
@@ -154,72 +219,85 @@ fn key_issues(declaration: &EntityDeclaration) -> Option<ResolutionIssue> {
         count => Some(Issue::new(
             ResolutionCode::PrimaryKeyMultiple,
             location,
-            keys,
+            keys.iter()
+                .map(|key| {
+                    attribute_location(
+                        &declaration.identity,
+                        &declaration.attributes[key.position].name,
+                    )
+                })
+                .collect(),
             format!("{count} primary-key attributes are declared; exactly one is allowed"),
         )),
     }
 }
 
-fn index_issues(declaration: &EntityDeclaration) -> Vec<ResolutionIssue> {
-    let identity = &declaration.identity;
-    let declared: HashSet<&Name> = declaration
-        .attributes
-        .iter()
-        .map(|attribute| &attribute.name)
-        .collect();
-    let indices: Vec<IndexDeclaration> = declaration
-        .primary_key_index()
-        .into_iter()
-        .chain(declaration.indices.iter().cloned())
-        .collect();
+fn duplicate_index_names<'d>(
+    identity: &'d EntityIdentity,
+    indices: &'d [IndexData],
+) -> impl Iterator<Item = ResolutionIssue> + 'd {
     let mut names = HashSet::new();
-    let duplicates = indices
+    indices
         .iter()
-        .filter(|index| !names.insert(&index.name))
-        .map(|index| {
+        .filter(move |index| !names.insert(&index.name))
+        .map(move |index| {
             Issue::new(
                 ResolutionCode::IndexIdentityDuplicate,
                 ModelLocation::Index(identity.clone(), index.name.clone()),
                 Vec::new(),
                 format!("two indices of this entity bear the name {}", index.name),
             )
-        });
-    let declared = &declared;
-    let components = indices.iter().flat_map(|index| {
-        let location = ModelLocation::Index(identity.clone(), index.name.clone());
-        let mut seen = HashSet::new();
-        index.attributes.iter().filter_map(move |component| {
-            let related = vec![attribute_location(identity, component)];
-            if !seen.insert(component) {
-                Some(Issue::new(
-                    ResolutionCode::IndexAttributeDuplicate,
-                    location.clone(),
-                    related,
-                    format!("the attribute {component} occurs more than once in the index"),
-                ))
-            } else if declared.contains(component) {
-                None
-            } else {
-                Some(Issue::new(
-                    ResolutionCode::IndexAttributeMissing,
-                    location.clone(),
-                    related,
-                    format!("the index component {component} names no declared attribute"),
-                ))
-            }
         })
-    });
-    duplicates.chain(components).collect()
 }
 
-fn model(declarations: Vec<EntityDeclaration>) -> Model {
-    let mut declarations = declarations;
-    declarations.sort_by(|left, right| left.identity.cmp(&right.identity));
-    let entities: Vec<EntityData> = declarations
-        .into_iter()
-        .enumerate()
-        .map(|(position, declaration)| entity(EntityId(position), declaration))
-        .collect();
+/// The authored index with the components that resolve, and an issue for
+/// each component that names no attribute or repeats one.
+fn authored_index(
+    identity: &EntityIdentity,
+    index: &IndexDeclaration,
+    attribute_by_name: &HashMap<Name, AttributeId>,
+) -> (IndexData, Vec<ResolutionIssue>) {
+    let location = ModelLocation::Index(identity.clone(), index.name.clone());
+    let mut seen = HashSet::new();
+    let (components, issues): (Vec<Option<AttributeId>>, Vec<Option<ResolutionIssue>>) = index
+        .attributes
+        .iter()
+        .map(|component| {
+            let related = || vec![attribute_location(identity, component)];
+            match attribute_by_name.get(component) {
+                _ if !seen.insert(component) => (
+                    None,
+                    Some(Issue::new(
+                        ResolutionCode::IndexAttributeDuplicate,
+                        location.clone(),
+                        related(),
+                        format!("the attribute {component} occurs more than once in the index"),
+                    )),
+                ),
+                Some(&id) => (Some(id), None),
+                None => (
+                    None,
+                    Some(Issue::new(
+                        ResolutionCode::IndexAttributeMissing,
+                        location.clone(),
+                        related(),
+                        format!("the index component {component} names no declared attribute"),
+                    )),
+                ),
+            }
+        })
+        .unzip();
+    (
+        IndexData {
+            name: index.name.clone(),
+            attributes: components.into_iter().flatten().collect(),
+            unique: index.unique,
+        },
+        issues.into_iter().flatten().collect(),
+    )
+}
+
+fn model(entities: Vec<EntityData>) -> Model {
     let by_identity = entities
         .iter()
         .enumerate()
@@ -228,47 +306,5 @@ fn model(declarations: Vec<EntityDeclaration>) -> Model {
     Model {
         entities,
         by_identity,
-    }
-}
-
-fn entity(id: EntityId, declaration: EntityDeclaration) -> EntityData {
-    let attributes: Vec<AttributeId> = (0..declaration.attributes.len())
-        .map(|position| AttributeId {
-            entity: id,
-            position,
-        })
-        .collect();
-    let attribute_by_name: HashMap<Name, AttributeId> = declaration
-        .attributes
-        .iter()
-        .map(|attribute| attribute.name.clone())
-        .zip(attributes.iter().copied())
-        .collect();
-    let index = |index: IndexDeclaration| IndexData {
-        attributes: index
-            .attributes
-            .iter()
-            .filter_map(|name| attribute_by_name.get(name).copied())
-            .collect(),
-        name: index.name,
-        unique: index.unique,
-    };
-    let primary_key_index = declaration.primary_key_index().map(index);
-    let authored_indices = declaration.indices.into_iter().map(index).collect();
-    let primary_key = declaration
-        .attributes
-        .iter()
-        .zip(attributes.iter().copied())
-        .find_map(|(attribute, id)| attribute.primary_key.then_some(id));
-    EntityData {
-        identity: declaration.identity,
-        table: declaration.table,
-        declared_persistence: declaration.persistence,
-        declared_attributes: declaration.attributes,
-        primary_key_index,
-        authored_indices,
-        attributes,
-        attribute_by_name,
-        primary_key,
     }
 }

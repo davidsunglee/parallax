@@ -60,7 +60,7 @@ mod tests {
             #[automatically_derived]
             impl ::parallax::Entity for Product {
                 type Fields = ProductFields;
-                const FIELDS: Self::Fields = ProductFields {
+                const FIELDS: ProductFields = ProductFields {
                     id: ::parallax::Field::new("id"),
                     sku: ::parallax::Field::new("stockCode"),
                     r#type: ::parallax::Field::new("type"),
@@ -69,7 +69,7 @@ mod tests {
                     ::parallax::EntityIdentity::new(::core::option::Option::Some("sales"), "Product");
 
                 fn declaration() -> ::parallax::__private::EntityDeclaration {
-                    ::parallax::__private::EntityDeclaration::new(Self::IDENTITY)
+                    ::parallax::__private::EntityDeclaration::new(<Self as ::parallax::Entity>::IDENTITY)
                         .table(::core::option::Option::Some("products"))
                         .persistence(::core::option::Option::Some(::parallax::PersistenceMode::ReadOnly))
                         .attributes([
@@ -77,12 +77,15 @@ mod tests {
                             <String as ::parallax::FieldType>::attribute("stockCode")
                                 .column(::core::option::Option::Some("stock_cd"))
                                 .read_only(true)
-                                .max_length(::core::option::Option::Some(20u32)),
+                                .max_length(::parallax::__private::max_length::<String>(20u32)),
                             <String as ::parallax::FieldType>::attribute("type")
                         ])
                         .indices([::parallax::__private::IndexDeclaration::new(
                             "products_sku",
-                            [Self::FIELDS.sku.name(), Self::FIELDS.r#type.name()],
+                            [
+                                <Self as ::parallax::Entity>::FIELDS.sku.name(),
+                                <Self as ::parallax::Entity>::FIELDS.r#type.name()
+                            ],
                             true,
                         )])
                 }
@@ -106,6 +109,20 @@ mod tests {
         ));
         assert!(!output.contains(". persistence ("));
         assert!(!output.contains(". indices ("));
+    }
+
+    #[test]
+    fn a_raw_struct_name_declares_the_entity_without_its_marker() {
+        let output = entity(quote! {
+            #[parallax(table = "matches")]
+            struct r#Match {
+                #[parallax(primary_key)]
+                id: i64,
+            }
+        })
+        .to_string();
+        assert!(output.contains("(:: core :: option :: Option :: None , \"Match\")"));
+        assert!(output.contains("struct MatchFields"), "{output}");
     }
 
     #[test]
@@ -182,7 +199,7 @@ mod tests {
             ),
             (
                 quote!(
-                    #[parallax(persistence = a, persistence = b)]
+                    #[parallax(persistence = read_only, persistence = read_write)]
                     struct Order {
                         id: i64,
                     }
@@ -250,6 +267,119 @@ mod tests {
         for (input, message) in cases {
             assert!(refusal(input).contains(message), "{message}");
         }
+    }
+
+    #[test]
+    fn a_repeated_index_key_or_a_foreign_persistence_word_is_a_compile_error() {
+        let cases = [
+            (
+                quote!(
+                    #[parallax(index("i", attributes(id), attributes(sku)))]
+                    struct Order {
+                        id: i64,
+                    }
+                ),
+                "declared twice",
+            ),
+            (
+                quote!(
+                    #[parallax(index("i", attributes(id), unique, unique))]
+                    struct Order {
+                        id: i64,
+                    }
+                ),
+                "declared twice",
+            ),
+            (
+                quote!(
+                    #[parallax(persistence = ReadWrite)]
+                    struct Order {
+                        id: i64,
+                    }
+                ),
+                "`persistence` is `read_write` or `read_only`",
+            ),
+            (
+                quote!(
+                    #[parallax(persistence = read__write)]
+                    struct Order {
+                        id: i64,
+                    }
+                ),
+                "`persistence` is `read_write` or `read_only`",
+            ),
+        ];
+        for (input, message) in cases {
+            assert!(refusal(input).contains(message), "{message}");
+        }
+    }
+
+    #[test]
+    fn a_repeated_field_key_is_a_compile_error() {
+        for key in [
+            quote!(primary_key, primary_key),
+            quote!(read_only, read_only),
+            quote!(name = "a", name = "b"),
+            quote!(column = "a", column = "b"),
+            quote!(max_length = 1, max_length = 2),
+        ] {
+            let output = refusal(quote! {
+                #[parallax(table = "t")]
+                struct Order {
+                    #[parallax(#key)]
+                    note: String,
+                }
+            });
+            assert!(output.contains("declared twice"), "{key}");
+        }
+    }
+
+    #[test]
+    fn a_name_the_descriptor_cannot_carry_is_a_compile_error() {
+        let cases = [
+            (
+                quote!(#[parallax(table = "")]),
+                quote!(),
+                "this name is empty",
+            ),
+            (
+                quote!(#[parallax(table = "t", index("", attributes(id)))]),
+                quote!(),
+                "this name is empty",
+            ),
+            (
+                quote!(#[parallax(table = "t")]),
+                quote!(#[parallax(column = "")]),
+                "this name is empty",
+            ),
+            (
+                quote!(#[parallax(table = "t")]),
+                quote!(#[parallax(name = "")]),
+                "`` is not a member name",
+            ),
+            (
+                quote!(#[parallax(table = "t")]),
+                quote!(#[parallax(name = "Id")]),
+                "`Id` is not a member name",
+            ),
+        ];
+        for (header, member, message) in cases {
+            let output = refusal(quote! {
+                #header
+                struct Order {
+                    #member
+                    id: i64,
+                }
+            });
+            assert!(output.contains(message), "{message}");
+        }
+        let output = refusal(quote! {
+            #[parallax(table = "t")]
+            struct Order {
+                _id: i64,
+            }
+        });
+        assert!(output.contains("`Id` is not a member name"), "{output}");
     }
 
     #[test]

@@ -164,6 +164,7 @@ pub fn parallax_core::EntityMetadata<'m>::attributes(&self) -> impl core::iter::
 pub fn parallax_core::EntityMetadata<'m>::authored_indices(&self) -> impl core::iter::traits::iterator::Iterator<Item = parallax_core::IndexMetadata<'m>>
 pub fn parallax_core::EntityMetadata<'m>::declared_attributes(&self) -> impl core::iter::traits::iterator::Iterator<Item = parallax_core::AttributeMetadata<'m>>
 pub fn parallax_core::EntityMetadata<'m>::identity(&self) -> &'m parallax_core::EntityIdentity
+pub fn parallax_core::EntityMetadata<'m>::index(&self, &str) -> core::option::Option<parallax_core::IndexMetadata<'m>>
 pub fn parallax_core::EntityMetadata<'m>::indices(&self) -> impl core::iter::traits::iterator::Iterator<Item = parallax_core::IndexMetadata<'m>>
 pub fn parallax_core::EntityMetadata<'m>::persistence(&self) -> parallax_core::PersistenceMode
 pub fn parallax_core::EntityMetadata<'m>::primary_key(&self) -> parallax_core::AttributeMetadata<'m>

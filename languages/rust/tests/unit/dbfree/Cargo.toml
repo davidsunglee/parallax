@@ -1,0 +1,12 @@
+[package]
+name = "parallax-test-unit-dbfree"
+description = "Internal seams and diagnostics reached through public items, reaching no database."
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dev-dependencies]
+parallax-yaml-json.workspace = true
+
+[lints]
+workspace = true

@@ -100,17 +100,22 @@ impl<'d> Element<'d> {
             })
     }
 
-    /// The positive integer member `key`, if present.
+    /// The positive integer member `key`, if present. A float with a zero
+    /// fractional part is an integer, as Draft 2020-12 says.
     pub(crate) fn optional_count(&self, key: &str) -> Read<Option<u32>> {
         self.optional_at(key)?
-            .map(|element| match element.value {
-                Document::Integer(count) => u32::try_from(*count)
-                    .ok()
+            .map(|element| {
+                let integer = match element.value {
+                    Document::Integer(count) => Some(*count),
+                    Document::Float(count) if count.fract() == 0.0 => float_integer(*count),
+                    _ => return Err(element.schema_refusal("type", "expected an integer".to_owned())),
+                };
+                integer
+                    .and_then(|count| u32::try_from(count).ok())
                     .filter(|count| *count >= 1)
                     .ok_or_else(|| {
                         element.schema_refusal("minimum", "expected a positive count".to_owned())
-                    }),
-                _ => Err(element.schema_refusal("type", "expected an integer".to_owned())),
+                    })
             })
             .transpose()
     }
@@ -152,9 +157,22 @@ impl<'d> Element<'d> {
     }
 }
 
+/// The `i64` an integral float holds, if it is in range.
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "the range check keeps the integral value within i64"
+)]
+fn float_integer(value: f64) -> Option<i64> {
+    const BOUND: f64 = 9_223_372_036_854_775_808.0;
+    (-BOUND..BOUND).contains(&value).then_some(value as i64)
+}
+
 /// The values read so far and one more read, gathering every refusal.
 fn gather<T>(gathered: Read<Vec<T>>, item: Read<T>) -> Read<Vec<T>> {
-    both(gathered, item).map(|(values, value)| values.into_iter().chain([value]).collect())
+    both(gathered, item).map(|(mut values, value)| {
+        values.push(value);
+        values
+    })
 }
 
 impl Refusal {
@@ -163,13 +181,11 @@ impl Refusal {
     pub(crate) fn merge(self, other: Self) -> Self {
         match (self, other) {
             (schema @ Self::Schema(_), _) | (Self::Value(..), schema @ Self::Schema(_)) => schema,
-            (Self::Value(first, rest), Self::Value(other_first, other_rest)) => Self::Value(
-                first,
-                rest.into_iter()
-                    .chain([other_first])
-                    .chain(other_rest)
-                    .collect(),
-            ),
+            (Self::Value(first, mut rest), Self::Value(other_first, other_rest)) => {
+                rest.push(other_first);
+                rest.extend(other_rest);
+                Self::Value(first, rest)
+            }
         }
     }
 }

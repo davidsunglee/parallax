@@ -89,25 +89,15 @@ impl EntityDeclaration {
         }
     }
 
-    /// The derived primary-key index: the entity's own key attributes, named
-    /// for its table, or for its name folded by the default column rule when
-    /// it declares no table.
-    pub(crate) fn primary_key_index(&self) -> Option<IndexDeclaration> {
-        let attributes: Vec<Name> = self
-            .attributes
-            .iter()
-            .filter(|attribute| attribute.primary_key)
-            .map(|attribute| attribute.name.clone())
-            .collect();
+    /// The name of the derived primary-key index: the entity's table, or its
+    /// name folded by the default column rule when it declares no table,
+    /// with `_pk` appended.
+    pub(crate) fn primary_key_index_name(&self) -> Name {
         let stem = self.table.as_deref().map_or_else(
             || default_column(&lowercase_first(self.identity.name())),
             str::to_owned,
         );
-        (!attributes.is_empty()).then(|| IndexDeclaration {
-            name: Cow::Owned(format!("{stem}_pk")),
-            attributes,
-            unique: true,
-        })
+        Cow::Owned(format!("{stem}_pk"))
     }
 }
 
@@ -199,19 +189,8 @@ mod tests {
 
     #[test]
     fn the_primary_key_index_is_named_for_the_table_or_the_entity() {
-        let named = |declaration: EntityDeclaration| {
-            declaration
-                .primary_key_index()
-                .map(|index| index.name.into_owned())
-        };
-        assert_eq!(
-            named(keyed("Rate").table(Some("rates"))),
-            Some("rates_pk".to_owned())
-        );
-        assert_eq!(named(keyed("TaxRate")), Some("tax_rate_pk".to_owned()));
-        assert_eq!(
-            named(EntityDeclaration::new(EntityIdentity::new(None, "Rate"))),
-            None
-        );
+        let named = |declaration: EntityDeclaration| declaration.primary_key_index_name();
+        assert_eq!(named(keyed("Rate").table(Some("rates"))), "rates_pk");
+        assert_eq!(named(keyed("TaxRate")), "tax_rate_pk");
     }
 }

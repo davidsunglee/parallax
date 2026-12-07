@@ -201,3 +201,71 @@ fn a_single_issue_reads_in_the_singular() {
     let error: &dyn std::error::Error = &refused;
     assert!(error.source().is_none());
 }
+
+#[derive(Entity)]
+#[parallax(table = "shadows")]
+#[parallax(index("shadows_code", attributes(code)))]
+pub struct Shadow {
+    #[parallax(primary_key)]
+    pub id: i64,
+    pub code: String,
+}
+
+impl Shadow {
+    pub const IDENTITY: EntityIdentity = EntityIdentity::new(None, "Other");
+    pub const FIELDS: () = ();
+}
+
+#[test]
+fn the_derive_reads_its_own_constants_past_inherent_ones() {
+    let typed = TypedModel::builder().entity::<Shadow>().build().unwrap();
+    let shadow = typed
+        .domain_model()
+        .entity(&<Shadow as Entity>::IDENTITY)
+        .unwrap();
+    let indices: Vec<&str> = shadow.indices().map(|index| index.name()).collect();
+    assert_eq!(indices, ["shadows_pk", "shadows_code"]);
+}
+
+#[derive(Entity)]
+#[parallax(table = "matches")]
+pub struct r#Match {
+    #[parallax(primary_key)]
+    pub id: i64,
+}
+
+#[test]
+fn a_raw_struct_name_is_the_entity_name() {
+    let typed = TypedModel::builder().entity::<r#Match>().build().unwrap();
+    assert!(
+        typed
+            .domain_model()
+            .entity(&EntityIdentity::new(None, "Match"))
+            .is_some()
+    );
+}
+
+#[test]
+fn identities_order_and_print_canonically() {
+    let mut identities = [
+        EntityIdentity::from_strings(Some("sales".to_owned()), "Order".to_owned()),
+        EntityIdentity::new(None, "Zone"),
+        EntityIdentity::new(Some("billing"), "Payment"),
+    ];
+    identities.sort();
+    let printed: Vec<String> = identities.iter().map(ToString::to_string).collect();
+    assert_eq!(printed, ["Zone", "billing.Payment", "sales.Order"]);
+}
+
+#[test]
+fn an_index_is_found_by_name_whether_derived_or_authored() {
+    let typed = TypedModel::builder().entity::<Product>().build().unwrap();
+    let product = typed
+        .domain_model()
+        .entity(&<Product as Entity>::IDENTITY)
+        .unwrap();
+    let by_name = |name| product.index(name).map(|index| index.name());
+    assert_eq!(by_name("products_pk"), Some("products_pk"));
+    assert_eq!(by_name("products_sku"), Some("products_sku"));
+    assert_eq!(by_name("stockCode"), None);
+}

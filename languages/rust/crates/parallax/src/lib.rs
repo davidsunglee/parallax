@@ -22,5 +22,6 @@ pub mod prelude {
 
 #[doc(hidden)]
 pub mod __private {
+    pub use crate::field_type::{LengthBounded, max_length};
     pub use parallax_core::{AttributeDeclaration, EntityDeclaration, IndexDeclaration};
 }

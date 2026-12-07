@@ -63,12 +63,10 @@ impl TypedModel {
 impl<State> TypedModelBuilder<State> {
     #[must_use]
     pub fn entity<T: Entity>(self) -> TypedModelBuilder<Composed> {
+        let mut declarations = self.declarations;
+        declarations.push(T::declaration());
         TypedModelBuilder {
-            declarations: self
-                .declarations
-                .into_iter()
-                .chain([T::declaration()])
-                .collect(),
+            declarations,
             state: PhantomData,
         }
     }

@@ -20,10 +20,10 @@ pub fn parse_json(text: &str) -> Result<Document, SyntaxError> {
     DocumentSeed
         .deserialize(&mut deserializer)
         .and_then(|document| deserializer.end().map(|()| document))
-        .map_err(json_failure)
+        .map_err(|error| json_failure(text, error))
 }
 
-fn json_failure(error: serde_json::Error) -> SyntaxError {
+fn json_failure(text: &str, error: serde_json::Error) -> SyntaxError {
     let (line, column) = (error.line(), error.column());
     let full = error.to_string();
     let message = full
@@ -32,10 +32,26 @@ fn json_failure(error: serde_json::Error) -> SyntaxError {
         .to_owned();
     SyntaxError::new(
         Format::Json,
-        Some(Position { line, column }),
+        position(text, line, column),
         message,
         Some(Box::new(error)),
     )
+}
+
+/// `serde_json` counts the bytes of a line it consumed up to the failure, and
+/// reports line zero for a failure it cannot place; a [`SyntaxError`] counts
+/// characters from one, so a failure before any character of its line is at
+/// column one.
+fn position(text: &str, line: usize, byte_column: usize) -> Option<Position> {
+    let line_text = text.split('\n').nth(line.checked_sub(1)?)?;
+    let column = line_text
+        .char_indices()
+        .take_while(|(start, _)| *start < byte_column)
+        .count();
+    Some(Position {
+        line,
+        column: column.max(1),
+    })
 }
 
 #[derive(Clone, Copy)]
@@ -103,88 +119,9 @@ impl<'de> Visitor<'de> for DocumentSeed {
 
 #[cfg(test)]
 mod tests {
-    use std::error::Error;
-
     use serde::de::Error as _;
 
     use super::*;
-    use crate::Mapping;
-
-    fn refused(text: &str) -> SyntaxError {
-        parse_json(text).unwrap_err()
-    }
-
-    #[test]
-    fn values_decode_to_the_shared_tree_in_the_order_written() {
-        let document =
-            parse_json(r#"{"b": [null, true, -3, 7, 1.0, 2e3, "ü"], "a": {}, "c": []}"#).unwrap();
-        let expected = Document::Mapping(
-            Mapping::from_entries([
-                (
-                    "b".to_owned(),
-                    Document::Sequence(vec![
-                        Document::Null,
-                        Document::Bool(true),
-                        Document::Integer(-3),
-                        Document::Integer(7),
-                        Document::Float(1.0),
-                        Document::Float(2000.0),
-                        Document::String("ü".to_owned()),
-                    ]),
-                ),
-                ("a".to_owned(), Document::Mapping(Mapping::default())),
-                ("c".to_owned(), Document::Sequence(Vec::new())),
-            ])
-            .unwrap(),
-        );
-        assert_eq!(document, expected);
-    }
-
-    #[test]
-    fn an_integer_between_i64_and_u64_is_refused_and_one_beyond_u64_is_a_float() {
-        let error = refused("[9223372036854775808]");
-        assert!(
-            error.message().contains("does not fit in 64 bits"),
-            "{error}"
-        );
-        assert_eq!(
-            parse_json("18446744073709551616").unwrap(),
-            Document::Float(18_446_744_073_709_551_616.0)
-        );
-        assert_eq!(
-            parse_json("9223372036854775807").unwrap(),
-            Document::Integer(i64::MAX)
-        );
-    }
-
-    #[test]
-    fn a_repeated_key_is_refused_just_after_the_repeated_key() {
-        let error = refused("{\n  \"table\": \"orders\",\n  \"table\": \"order\"\n}");
-        assert_eq!(error.format(), Format::Json);
-        assert_eq!((error.line(), error.column()), (Some(3), Some(9)));
-        assert_eq!(error.message(), "key \"table\" is repeated");
-        assert!(error.source().is_some());
-    }
-
-    #[test]
-    fn malformed_text_keeps_the_parser_cause_and_its_position() {
-        let error = refused(r#"{"entity": {"name": "Order", "table": "orders""#);
-        assert_eq!((error.line(), error.column()), (Some(1), Some(46)));
-        assert_eq!(error.message(), "EOF while parsing an object");
-        let cause = error.source().unwrap();
-        assert_eq!(
-            cause.to_string(),
-            "EOF while parsing an object at line 1 column 46"
-        );
-        assert!(refused("{} {}").message().contains("trailing characters"));
-        assert!(refused("").message().contains("EOF"));
-    }
-
-    #[test]
-    fn nesting_is_bounded() {
-        let error = refused(&"[".repeat(200));
-        assert!(error.message().contains("recursion limit"), "{error}");
-    }
 
     #[test]
     fn the_visitor_names_what_it_expects() {

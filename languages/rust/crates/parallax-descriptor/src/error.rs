@@ -82,14 +82,4 @@ mod tests {
             "descriptor-value-invalid:\n  $.entity.attributes[1].type type-spelling-invalid: numeric(0,0) has no precision\n  $.entity.attributes[2].type type-spelling-invalid: numeric(0,0) has no precision"
         );
     }
-
-    #[test]
-    fn a_model_refusal_carries_the_issues_as_its_source() {
-        let text = "entities:\n  - name: Order\n    table: orders\n    attributes:\n      - {name: id, type: int64, primaryKey: true}\n  - name: Order\n    table: orders_again\n    attributes:\n      - {name: id, type: int64, primaryKey: true}\n";
-        let error = crate::from_yaml(text).unwrap_err();
-        assert!(matches!(&error, DescriptorError::Model(_)), "{error}");
-        assert_eq!(error.code(), "metamodel-validation-error");
-        assert!(error.to_string().starts_with("model refused, "), "{error}");
-        assert_eq!(error.source().unwrap().to_string(), error.to_string());
-    }
 }

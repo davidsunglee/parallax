@@ -28,3 +28,18 @@ scalar_field_types! {
     i64 => NeutralType::Int64,
     String => NeutralType::String,
 }
+
+/// A field type whose values `max_length` can bound.
+#[diagnostic::on_unimplemented(
+    message = "`max_length` bounds a string field, and `{Self}` is not one",
+    label = "not a string field"
+)]
+pub trait LengthBounded: FieldType {}
+
+impl LengthBounded for String {}
+
+/// `max_length = count` on a field of type `T`.
+#[must_use]
+pub const fn max_length<T: LengthBounded>(count: u32) -> Option<u32> {
+    Some(count)
+}
