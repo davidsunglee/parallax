@@ -90,14 +90,11 @@ impl EntityDeclaration {
     }
 
     /// The name of the derived primary-key index: the entity's table, or its
-    /// name folded by the default column rule when it declares no table,
-    /// with `_pk` appended.
+    /// name when it declares no table, folded by the default column rule
+    /// after its first character is lowercased, with `_pk` appended.
     pub(crate) fn primary_key_index_name(&self) -> Name {
-        let stem = self.table.as_deref().map_or_else(
-            || default_column(&lowercase_first(self.identity.name())),
-            str::to_owned,
-        );
-        Cow::Owned(format!("{stem}_pk"))
+        let stem = self.table.as_deref().unwrap_or(self.identity.name());
+        Cow::Owned(format!("{}_pk", default_column(&lowercase_first(stem))))
     }
 }
 
@@ -177,20 +174,4 @@ impl IndexDeclaration {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::{AttributeDeclaration, EntityDeclaration};
-    use crate::NeutralType;
-    use crate::model::EntityIdentity;
-
-    fn keyed(name: &'static str) -> EntityDeclaration {
-        EntityDeclaration::new(EntityIdentity::new(None, name))
-            .attributes([AttributeDeclaration::new("id", NeutralType::Int64).primary_key(true)])
-    }
-
-    #[test]
-    fn the_primary_key_index_is_named_for_the_table_or_the_entity() {
-        let named = |declaration: EntityDeclaration| declaration.primary_key_index_name();
-        assert_eq!(named(keyed("Rate").table(Some("rates"))), "rates_pk");
-        assert_eq!(named(keyed("TaxRate")), "tax_rate_pk");
-    }
-}
+mod tests;

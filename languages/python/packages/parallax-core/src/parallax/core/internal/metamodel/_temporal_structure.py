@@ -147,15 +147,11 @@ def primary_key_index_name(entity: EntityIdentity, container: StorageContainer |
 
     An Entity that owns a Table names the Index after it. A tableless
     table-per-concrete-subtype root owns the family's key and axes but no Table,
-    so its Index takes the Entity's own name folded to the same lowercase shape a
-    Table name carries.
+    so its Index takes the Entity's own name. Either stem is folded to a member
+    identifier's lowercase shape.
     """
-    stem = (
-        container.name
-        if isinstance(container, Table)
-        else default_column_name(entity.name[:1].lower() + entity.name[1:])
-    )
-    return f"{stem}_pk"
+    stem = container.name if isinstance(container, Table) else entity.name
+    return f"{default_column_name(stem[:1].lower() + stem[1:])}_pk"
 
 
 def derive_primary_key_index(

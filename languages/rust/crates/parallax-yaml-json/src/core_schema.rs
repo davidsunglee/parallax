@@ -1,30 +1,20 @@
 //! The YAML 1.2 core schema's four implicit types, written as character tests
 //! so the crate needs no pattern engine.
 
-use crate::Document;
+use crate::{Document, Integer};
 
 pub(crate) const NULL_WORDS: [&str; 5] = ["", "~", "null", "Null", "NULL"];
 pub(crate) const TRUE_WORDS: [&str; 3] = ["true", "True", "TRUE"];
 pub(crate) const FALSE_WORDS: [&str; 3] = ["false", "False", "FALSE"];
 
-/// A plain scalar that matches the core schema's integer pattern but does not
-/// fit in an `i64`.
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) struct IntegerOutOfRange;
-
 /// The value of a plain scalar: null, a boolean, an integer, a float, or
 /// otherwise the string written.
-pub(crate) fn resolve_plain(text: &str) -> Result<Document, IntegerOutOfRange> {
-    if let Some(null) = null(text) {
-        return Ok(null);
-    }
-    if let Some(boolean) = boolean(text) {
-        return Ok(boolean);
-    }
-    match integer(text) {
-        Some(integer) => integer,
-        None => Ok(float(text).unwrap_or_else(|| Document::String(text.to_owned()))),
-    }
+pub(crate) fn resolve_plain(text: &str) -> Document {
+    null(text)
+        .or_else(|| boolean(text))
+        .or_else(|| integer(text))
+        .or_else(|| float(text))
+        .unwrap_or_else(|| Document::String(text.to_owned()))
 }
 
 pub(crate) fn null(text: &str) -> Option<Document> {
@@ -39,17 +29,16 @@ pub(crate) fn boolean(text: &str) -> Option<Document> {
     }
 }
 
-/// `[-+]?[0-9]+ | 0o[0-7]+ | 0x[0-9a-fA-F]+`
-pub(crate) fn integer(text: &str) -> Option<Result<Document, IntegerOutOfRange>> {
+/// `[-+]?[0-9]+ | 0o[0-7]+ | 0x[0-9a-fA-F]+`, of any size.
+pub(crate) fn integer(text: &str) -> Option<Document> {
     let based = |prefix: &str, radix: u32| {
         text.strip_prefix(prefix)
-            .filter(|digits| all_digits(digits, radix))
-            .map(|digits| i64::from_str_radix(digits, radix))
+            .and_then(|digits| Integer::from_digits(false, digits, radix))
     };
-    let parsed = based("0o", 8)
+    based("0o", 8)
         .or_else(|| based("0x", 16))
-        .or_else(|| all_digits(unsigned(text), 10).then(|| text.parse::<i64>()))?;
-    Some(parsed.map(Document::Integer).map_err(|_| IntegerOutOfRange))
+        .or_else(|| Integer::from_digits(text.starts_with('-'), unsigned(text), 10))
+        .map(Document::Integer)
 }
 
 /// `[-+]?(\.[0-9]+|[0-9]+(\.[0-9]*)?)([eE][-+]?[0-9]+)? | [-+]?\.(inf|Inf|INF) | \.(nan|NaN|NAN)`
@@ -94,85 +83,4 @@ fn all_digits(text: &str, radix: u32) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn resolved(text: &str) -> Document {
-        resolve_plain(text).unwrap()
-    }
-
-    #[test]
-    fn null_and_boolean_take_only_the_core_spellings() {
-        for text in NULL_WORDS {
-            assert_eq!(resolved(text), Document::Null);
-        }
-        assert_eq!(resolved("True"), Document::Bool(true));
-        assert_eq!(resolved("FALSE"), Document::Bool(false));
-        for text in ["yes", "No", "on", "OFF", "y", "nULL", "tRUE"] {
-            assert_eq!(resolved(text), Document::String(text.to_owned()));
-        }
-    }
-
-    #[test]
-    fn integers_are_decimal_octal_or_hexadecimal() {
-        assert_eq!(resolved("010"), Document::Integer(10));
-        assert_eq!(resolved("-17"), Document::Integer(-17));
-        assert_eq!(resolved("+3"), Document::Integer(3));
-        assert_eq!(resolved("0o17"), Document::Integer(15));
-        assert_eq!(resolved("0x1F"), Document::Integer(31));
-        assert_eq!(resolved("9223372036854775807"), Document::Integer(i64::MAX));
-        assert_eq!(
-            resolved("-9223372036854775808"),
-            Document::Integer(i64::MIN)
-        );
-        for text in ["0o18", "0x", "-0o7", "1_000", "1:30", "0b101", "+", "0xG"] {
-            assert_eq!(resolved(text), Document::String(text.to_owned()), "{text}");
-        }
-    }
-
-    #[test]
-    fn an_integer_beyond_i64_is_out_of_range_rather_than_a_float_or_a_string() {
-        assert_eq!(resolve_plain("9223372036854775808"), Err(IntegerOutOfRange));
-        assert_eq!(resolve_plain("0x8000000000000000"), Err(IntegerOutOfRange));
-    }
-
-    #[test]
-    fn floats_take_the_core_spellings() {
-        for (text, value) in [
-            ("1.5", 1.5),
-            ("1.", 1.0),
-            (".5", 0.5),
-            ("-.5e3", -500.0),
-            ("1e3", 1000.0),
-            ("2E-2", 0.02),
-            ("+1.0e+2", 100.0),
-            (".inf", f64::INFINITY),
-            ("-.Inf", f64::NEG_INFINITY),
-            ("+.INF", f64::INFINITY),
-        ] {
-            assert_eq!(resolved(text), Document::Float(value), "{text}");
-        }
-        assert!(matches!(resolved(".NaN"), Document::Float(value) if value.is_nan()));
-    }
-
-    #[test]
-    fn near_floats_are_strings() {
-        for text in [
-            ".",
-            "1.2.3",
-            "e3",
-            "1e",
-            "1e+",
-            "-.nan",
-            "inf",
-            "nan",
-            ".infinity",
-            "1,5",
-            "1.5x",
-            "..5",
-            "1.e",
-        ] {
-            assert_eq!(resolved(text), Document::String(text.to_owned()), "{text}");
-        }
-    }
-}
+mod tests;

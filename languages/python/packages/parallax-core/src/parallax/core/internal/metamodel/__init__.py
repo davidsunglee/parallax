@@ -84,6 +84,7 @@ from parallax.core.internal.metamodel._temporal_structure import (
 )
 from parallax.core.internal.metamodel._values import (
     APPLICATION_ASSIGNED,
+    MAX_LENGTH_LIMIT,
     NOT_PRIMARY_KEY,
     TABLE_PER_CONCRETE_SUBTYPE,
     AbstractRoot,
@@ -141,6 +142,7 @@ from parallax.core.internal.metamodel._values import (
 
 __all__ = [
     "APPLICATION_ASSIGNED",
+    "MAX_LENGTH_LIMIT",
     "METADATA_COMPILER",
     "METAMODEL_MODULE",
     "MODEL_ROOT",

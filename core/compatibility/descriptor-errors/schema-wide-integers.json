@@ -1,0 +1,10 @@
+{
+  "entity": {
+    "name": "Wide",
+    "table": 18446744073709551616,
+    "attributes": [
+      { "name": "id", "type": "int64", "primaryKey": true },
+      { "name": "body", "type": "string", "maxLength": 99999999999999999999 }
+    ]
+  }
+}

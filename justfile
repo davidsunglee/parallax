@@ -760,13 +760,14 @@ rust-check-static: rust-format-check rust-lint rust-check-topology rust-check-to
 rust-check-coverage: rust-coverage-diff
 
 # cargo-llvm-cov leaves the test root out of its report by default; the report
-# also leaves out the development-only crates, as Python's leaves out its tools.
+# also leaves out the development-only crates, as Python's leaves out its tools,
+# and every in-crate test module, which lives in a `tests.rs` of its own.
 # The documentation examples are a selection nextest cannot run, so they are the
 # second step the testing contract admits, and measuring them would need a nightly.
 [metadata("runtime:medium", "scheduling:dbfree")]
 [doc("Every Rust test that reaches no database, measuring the production crates' coverage, then the documentation examples.")]
 rust-test-dbfree:
-    cd {{rust}} && rm -rf {{rust_coverage}}/dbfree && mkdir -p {{rust_coverage}}/dbfree && cargo llvm-cov nextest --profile dbfree --locked $(printf -- '--exclude-from-report %s ' xtask {{rust_development_crates}})--fail-under-lines 95 --lcov --output-path {{rust_coverage}}/dbfree/$({{rust_tree_id}}).lcov
+    cd {{rust}} && rm -rf {{rust_coverage}}/dbfree && mkdir -p {{rust_coverage}}/dbfree && cargo llvm-cov nextest --profile dbfree --locked $(printf -- '--exclude-from-report %s ' xtask {{rust_development_crates}})--ignore-filename-regex '/tests\.rs$' --fail-under-lines 95 --lcov --output-path {{rust_coverage}}/dbfree/$({{rust_tree_id}}).lcov
     cd {{rust}} && cargo test --doc --workspace --locked
 
 # The six semantic surfaces are focused selectors for iteration, and deliberately

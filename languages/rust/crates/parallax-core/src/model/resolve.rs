@@ -7,7 +7,7 @@ use super::declaration::{EntityDeclaration, IndexDeclaration};
 use super::domain_model::{
     AttributeId, CandidateDomainModel, EntityData, EntityId, IndexData, Model,
 };
-use super::identity::{EntityIdentity, Name};
+use super::identity::{EntityIdentity, Name, is_member_identifier};
 use super::issue::{Issue, IssueCode, ModelLocation};
 
 #[derive(Debug, Clone, Copy)]
@@ -18,6 +18,7 @@ pub(crate) enum ResolutionCode {
     TemporalMemberReserved,
     PrimaryKeyMissing,
     PrimaryKeyMultiple,
+    InvalidIndexIdentity,
     IndexIdentityDuplicate,
     IndexAttributeMissing,
     IndexAttributeDuplicate,
@@ -32,6 +33,7 @@ impl IssueCode for ResolutionCode {
             Self::TemporalMemberReserved => "metamodel-temporal-member-reserved",
             Self::PrimaryKeyMissing => "metamodel-primary-key-missing",
             Self::PrimaryKeyMultiple => "metamodel-primary-key-multiple",
+            Self::InvalidIndexIdentity => "metamodel-invalid-index-identity",
             Self::IndexIdentityDuplicate => "metamodel-index-identity-duplicate",
             Self::IndexAttributeMissing => "metamodel-index-attribute-missing",
             Self::IndexAttributeDuplicate => "metamodel-index-attribute-duplicate",
@@ -142,6 +144,7 @@ fn entity(
         .chain(member_collisions(&declaration))
         .chain(reserved_members(&declaration))
         .chain(key_issue(&declaration, &keys))
+        .chain(invalid_index_names(identity, &declaration.indices))
         .chain(duplicate_index_names(identity, &indices))
         .chain(component_issues.into_iter().flatten())
         .collect();
@@ -232,6 +235,27 @@ fn key_issue(declaration: &EntityDeclaration, keys: &[AttributeId]) -> Option<Re
     }
 }
 
+/// An issue for each authored index name that is not a member identifier,
+/// once per name.
+fn invalid_index_names<'d>(
+    identity: &'d EntityIdentity,
+    indices: &'d [IndexDeclaration],
+) -> impl Iterator<Item = ResolutionIssue> + 'd {
+    let mut names = HashSet::new();
+    indices
+        .iter()
+        .filter(|index| !is_member_identifier(&index.name))
+        .filter(move |index| names.insert(&index.name))
+        .map(move |index| {
+            Issue::new(
+                ResolutionCode::InvalidIndexIdentity,
+                ModelLocation::Index(identity.clone(), index.name.clone()),
+                Vec::new(),
+                format!("the index name {} is not a member identifier", index.name),
+            )
+        })
+}
+
 fn duplicate_index_names<'d>(
     identity: &'d EntityIdentity,
     indices: &'d [IndexData],
@@ -308,3 +332,6 @@ fn model(entities: Vec<EntityData>) -> Model {
         by_identity,
     }
 }
+
+#[cfg(test)]
+mod tests;

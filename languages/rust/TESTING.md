@@ -29,7 +29,10 @@ resource it provides. Crates under `crates/` and `xtask/` keep no `tests/`,
 A test compiled into the crate it tests, in a `#[cfg(test)]` module, belongs to
 the unit surface. Use one where the test needs what the crate keeps private;
 every other test goes in a test package and reaches the crate through its
-public items.
+public items. Declare the module as `#[cfg(test)] mod tests;` and write it in
+a file of its own, `tests.rs` in the parent module's directory, never inline:
+the coverage report leaves out every `tests.rs`, so it measures production
+lines alone.
 
 ## Where a test goes
 

@@ -17,7 +17,7 @@ mod violation;
 use parallax_core::DomainModel;
 
 pub use drift::{Difference, Drift, DriftError, check_drift};
-pub use error::DescriptorError;
+pub use error::{DescriptorError, LoadError};
 pub use export::{ExportError, ExportTarget, to_document, to_json, to_yaml};
 pub use parallax_yaml_json::{Format, SyntaxError};
 pub use violation::{PathSegment, Violation, Violations};
@@ -26,9 +26,9 @@ pub use violation::{PathSegment, Violation, Violations};
 ///
 /// # Errors
 ///
-/// [`DescriptorError`] reports the first failing phase: syntax, schema,
-/// value, or Model Formation.
-pub fn from_yaml(text: &str) -> Result<DomainModel, DescriptorError> {
+/// [`LoadError::Descriptor`] reports the first failing ingestion phase,
+/// syntax, schema or value, and [`LoadError::Model`] Model Formation's issues.
+pub fn from_yaml(text: &str) -> Result<DomainModel, LoadError> {
     ingest(text, Format::Yaml)
 }
 
@@ -36,14 +36,15 @@ pub fn from_yaml(text: &str) -> Result<DomainModel, DescriptorError> {
 ///
 /// # Errors
 ///
-/// [`DescriptorError`] reports the first failing phase: syntax, schema,
-/// value, or Model Formation.
-pub fn from_json(text: &str) -> Result<DomainModel, DescriptorError> {
+/// [`LoadError::Descriptor`] reports the first failing ingestion phase,
+/// syntax, schema or value, and [`LoadError::Model`] Model Formation's issues.
+pub fn from_json(text: &str) -> Result<DomainModel, LoadError> {
     ingest(text, Format::Json)
 }
 
-fn ingest(text: &str, format: Format) -> Result<DomainModel, DescriptorError> {
+fn ingest(text: &str, format: Format) -> Result<DomainModel, LoadError> {
     let document = ingest::checked_document(text, format)?;
-    let declarations = entity::read_all(&element::Element::root(&document))?;
-    parallax_core::form_model(declarations).map_err(DescriptorError::Model)
+    let declarations =
+        entity::read_all(&element::Element::root(&document)).map_err(DescriptorError::from)?;
+    parallax_core::form_model(declarations).map_err(LoadError::Model)
 }

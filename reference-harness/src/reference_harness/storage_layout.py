@@ -926,9 +926,9 @@ def derived_primary_key_index(definition: Mapping[str, Any]) -> dict[str, Any] |
     by each declared axis's END Attribute, the Transaction-Time end first — the
     columns a Latest predicate and a milestone close both pin. They are distinct
     by construction: each dimension derives its own endpoints, and no other
-    attribute may bear one of their names. The name is the table's when the
-    Entity owns one, and the Entity's own name folded to the same lowercase shape
-    otherwise.
+    attribute may bear one of their names. The name's stem is the table when the
+    Entity declares one and the Entity's own name otherwise, folded to a member
+    identifier's lowercase shape.
     """
     attributes = [
         attribute["name"]
@@ -944,13 +944,9 @@ def derived_primary_key_index(definition: Mapping[str, Any]) -> dict[str, Any] |
         )
     )
     table = definition.get("table")
-    name = definition["name"]
-    stem = (
-        table
-        if isinstance(table, str) and table
-        else default_column_name(name[:1].lower() + name[1:])
-    )
-    return {"name": f"{stem}_pk", "attributes": attributes, "unique": True}
+    stem = table if isinstance(table, str) and table else definition["name"]
+    name = default_column_name(stem[:1].lower() + stem[1:])
+    return {"name": f"{name}_pk", "attributes": attributes, "unique": True}
 
 
 def is_scalar_collection(attribute: Mapping[str, Any]) -> bool:

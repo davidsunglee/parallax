@@ -202,6 +202,9 @@ class Columns:
 
 
 DEFAULT_STRUCTURED_COLUMN: Final = "payload"
+
+MAX_LENGTH_LIMIT: Final = 2_147_483_647
+"""The largest Attribute maximum length, the largest 32-bit signed integer."""
 """The Structured Column name a ``Document`` layout carries when its author
 names none."""
 
@@ -489,8 +492,11 @@ class AttributeMetadata:
                 )
         if self.max_length is None:
             return
-        if self.max_length < 1:
-            raise ValueError(f"an Attribute maximum length is positive, got {self.max_length}")
+        if not 1 <= self.max_length <= MAX_LENGTH_LIMIT:
+            raise ValueError(
+                f"an Attribute maximum length is from 1 to {MAX_LENGTH_LIMIT}, "
+                f"got {self.max_length}"
+            )
         if not isinstance(self.type, String):
             raise ValueError(f"only a String Attribute bounds its length, not {self.type}")
 

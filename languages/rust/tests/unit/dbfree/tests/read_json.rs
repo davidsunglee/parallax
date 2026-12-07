@@ -19,8 +19,8 @@ fn values_decode_to_the_shared_tree_in_the_order_written() {
                 Document::Sequence(vec![
                     Document::Null,
                     Document::Bool(true),
-                    Document::Integer(-3),
-                    Document::Integer(7),
+                    Document::Integer((-3).into()),
+                    Document::Integer(7.into()),
                     Document::Float(1.0),
                     Document::Float(2000.0),
                     Document::String("ü".to_owned()),
@@ -35,20 +35,38 @@ fn values_decode_to_the_shared_tree_in_the_order_written() {
 }
 
 #[test]
-fn an_integer_between_i64_and_u64_is_refused_and_one_beyond_u64_is_a_float() {
-    let error = refused("[9223372036854775808]");
-    assert!(
-        error.message().contains("does not fit in 64 bits"),
-        "{error}"
-    );
+fn an_integer_of_any_size_keeps_every_digit() {
+    let vast = format!("-{}", "9".repeat(400));
+    let text = format!("[9223372036854775808, 18446744073709551616, {vast}, -0]");
+    let Document::Sequence(items) = parse_json(&text).unwrap() else {
+        panic!("an array");
+    };
+    let written: Vec<String> = items
+        .iter()
+        .map(|item| match item {
+            Document::Integer(integer) => integer.to_string(),
+            other => panic!("{other:?} is not an integer"),
+        })
+        .collect();
     assert_eq!(
-        parse_json("18446744073709551616").unwrap(),
-        Document::Float(18_446_744_073_709_551_616.0)
+        written,
+        [
+            "9223372036854775808",
+            "18446744073709551616",
+            vast.as_str(),
+            "0"
+        ]
     );
     assert_eq!(
         parse_json("9223372036854775807").unwrap(),
-        Document::Integer(i64::MAX)
+        Document::Integer(i64::MAX.into())
     );
+}
+
+#[test]
+fn a_failure_after_a_wide_integer_keeps_its_position() {
+    let error = refused("[123456789012345678901234567890 x]");
+    assert_eq!((error.line(), error.column()), (Some(1), Some(33)));
 }
 
 #[test]

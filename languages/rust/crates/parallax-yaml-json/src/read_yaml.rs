@@ -2,7 +2,7 @@ use std::collections::HashMap;
 
 use saphyr_parser::{Event, Parser, ScalarStyle, ScanError, Span, StrInput, Tag};
 
-use crate::core_schema::{self, IntegerOutOfRange};
+use crate::core_schema;
 use crate::document::MappingBuilder;
 use crate::error::Position;
 use crate::{Document, Format, SyntaxError};
@@ -20,16 +20,16 @@ const NON_SPECIFIC_TAG: &str = "!";
 
 /// Reads one YAML document under the YAML 1.2 core schema.
 ///
-/// A plain scalar is null, a boolean, an integer or a float in that schema's
-/// spellings, and otherwise the string written; any other scalar is a string.
-/// An empty stream is [`Document::Null`].
+/// A plain scalar is null, a boolean, an integer of any size or a float in
+/// that schema's spellings, and otherwise the string written; any other
+/// scalar is a string. An empty stream is [`Document::Null`].
 ///
 /// # Errors
 ///
 /// [`SyntaxError`] for text that is not YAML, more than one document, a key
-/// that is not a string, a repeated key, an integer beyond `i64`, a tag other
-/// than the core schema's, nesting deeper than 128 collections, an alias
-/// whose node would nest deeper than that where it is placed, or aliases whose
+/// that is not a string, a repeated key, a tag other than the core schema's,
+/// nesting deeper than 128 collections, an alias whose node would nest
+/// deeper than that where it is placed, or aliases whose
 /// copies together exceed 1 000 000 units, counting one per node and one per
 /// byte of each string and key.
 pub fn parse_yaml(text: &str) -> Result<Document, SyntaxError> {
@@ -188,26 +188,17 @@ fn scalar(
     tag: Option<&Tag>,
     span: Span,
 ) -> Result<Document, SyntaxError> {
-    let out_of_range =
-        |IntegerOutOfRange| failure(span, format!("integer {value} does not fit in 64 bits"));
     let tagged = |resolved: Option<Document>, name: &str| {
         resolved.ok_or_else(|| failure(span, format!("{value:?} is not a core-schema {name}")))
     };
     match tag.map(full_name).as_deref() {
-        None if style == ScalarStyle::Plain => {
-            core_schema::resolve_plain(value).map_err(out_of_range)
-        }
+        None if style == ScalarStyle::Plain => Ok(core_schema::resolve_plain(value)),
         None | Some(NON_SPECIFIC_TAG | "tag:yaml.org,2002:str") => {
             Ok(Document::String(value.to_owned()))
         }
         Some("tag:yaml.org,2002:null") => tagged(core_schema::null(value), "null"),
         Some("tag:yaml.org,2002:bool") => tagged(core_schema::boolean(value), "bool"),
-        Some("tag:yaml.org,2002:int") => tagged(
-            core_schema::integer(value)
-                .transpose()
-                .map_err(out_of_range)?,
-            "int",
-        ),
+        Some("tag:yaml.org,2002:int") => tagged(core_schema::integer(value), "int"),
         Some("tag:yaml.org,2002:float") => tagged(core_schema::float(value), "float"),
         Some(other) => Err(unknown_tag(other, span)),
     }
@@ -289,31 +280,4 @@ fn position(marker: &saphyr_parser::Marker) -> Position {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn reading_past_the_stream_end_is_a_syntax_error() {
-        let mut reader = Reader {
-            parser: Parser::new_from_str(""),
-            anchors: HashMap::new(),
-            expanded: 0,
-        };
-        reader.next_event().unwrap();
-        reader.next_event().unwrap();
-        assert_eq!(reader.next_event().unwrap_err().line(), None);
-    }
-
-    #[test]
-    fn an_event_that_cannot_start_a_node_is_a_syntax_error() {
-        let mut reader = Reader {
-            parser: Parser::new_from_str(""),
-            anchors: HashMap::new(),
-            expanded: 0,
-        };
-        let error = reader
-            .node(Event::StreamEnd, Span::default(), 0)
-            .unwrap_err();
-        assert!(error.message().contains("StreamEnd"));
-    }
-}
+mod tests;

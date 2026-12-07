@@ -1,0 +1,8 @@
+entity:
+  name: Product
+  table: products
+  attributes:
+    - {name: id, type: int64, primaryKey: true}
+    - {name: sku, type: string}
+  indices:
+    - {name: By SKU, attributes: [sku], unique: true}
