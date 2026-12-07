@@ -1,0 +1,322 @@
+//! The YAML reader, through `parse_yaml`.
+
+use std::error::Error;
+
+use parallax_yaml_json::{Document, Format, Mapping, SyntaxError, parse_yaml};
+
+const MAX_DEPTH: usize = 128;
+
+fn mapping(entries: Vec<(&str, Document)>) -> Document {
+    Document::Mapping(
+        Mapping::from_entries(
+            entries
+                .into_iter()
+                .map(|(key, value)| (key.to_owned(), value)),
+        )
+        .unwrap(),
+    )
+}
+
+fn string(text: &str) -> Document {
+    Document::String(text.to_owned())
+}
+
+fn refused(text: &str) -> SyntaxError {
+    parse_yaml(text).unwrap_err()
+}
+
+fn coordinates(error: &SyntaxError) -> (Option<u32>, Option<u32>) {
+    (error.line(), error.column())
+}
+
+fn nested_sequences(depth: usize, inner: &str) -> String {
+    format!("{}{inner}{}", "[".repeat(depth), "]".repeat(depth))
+}
+
+#[test]
+fn plain_scalars_take_core_types_and_every_other_style_is_a_string() {
+    let text = "\
+plain: [null, ~, true, 0o17, 0x1f, 017, 1.5, .inf, yes, 2024-01-01, '']
+quoted: ['1', \"true\", 'null']
+literal: |
+  010
+folded: >
+  true
+empty:
+";
+    let expected = mapping(vec![
+        (
+            "plain",
+            Document::Sequence(vec![
+                Document::Null,
+                Document::Null,
+                Document::Bool(true),
+                Document::Integer(15),
+                Document::Integer(31),
+                Document::Integer(17),
+                Document::Float(1.5),
+                Document::Float(f64::INFINITY),
+                string("yes"),
+                string("2024-01-01"),
+                string(""),
+            ]),
+        ),
+        (
+            "quoted",
+            Document::Sequence(vec![string("1"), string("true"), string("null")]),
+        ),
+        ("literal", string("010\n")),
+        ("folded", string("true\n")),
+        ("empty", Document::Null),
+    ]);
+    assert_eq!(parse_yaml(text).unwrap(), expected);
+}
+
+#[test]
+fn mappings_keep_the_order_written() {
+    let nested = mapping(vec![
+        ("z", Document::Integer(1)),
+        ("y", Document::Integer(2)),
+    ]);
+    let written = parse_yaml("b: 1\na: 2\nc: {z: 1, y: 2}\n").unwrap();
+    assert_eq!(
+        written,
+        mapping(vec![
+            ("b", Document::Integer(1)),
+            ("a", Document::Integer(2)),
+            ("c", nested.clone()),
+        ])
+    );
+    assert_ne!(
+        written,
+        mapping(vec![
+            ("a", Document::Integer(2)),
+            ("b", Document::Integer(1)),
+            ("c", nested),
+        ])
+    );
+}
+
+#[test]
+fn a_stream_without_a_document_is_null() {
+    for text in ["", "# only a comment\n", "---\n", "--- ~\n..."] {
+        assert_eq!(parse_yaml(text).unwrap(), Document::Null, "{text:?}");
+    }
+}
+
+#[test]
+fn a_second_document_is_refused_at_its_start() {
+    let error = refused("a: 1\n---\nb: 2\n");
+    assert_eq!(error.format(), Format::Yaml);
+    assert_eq!(coordinates(&error), (Some(2), Some(1)));
+    assert!(error.message().contains("one document"));
+}
+
+#[test]
+fn a_repeated_key_is_refused_at_the_repeated_key() {
+    let error = refused("entity:\n  name: Order\n  table: orders\n  table: order\n");
+    assert_eq!(coordinates(&error), (Some(4), Some(3)));
+    assert_eq!(error.message(), "key \"table\" is repeated");
+    assert!(error.source().is_none());
+}
+
+#[test]
+fn a_key_that_is_not_a_string_scalar_is_refused() {
+    for (text, line, column) in [
+        ("1: a\n", 1, 1),
+        ("a: 1\ntrue: b\n", 2, 1),
+        ("~: a\n", 1, 1),
+        ("? [a]\n: b\n", 1, 3),
+        ("{1.5: a}", 1, 2),
+    ] {
+        let error = refused(text);
+        assert_eq!(coordinates(&error), (Some(line), Some(column)), "{text:?}");
+        assert_eq!(error.message(), "a mapping key must be a string");
+    }
+    assert_eq!(
+        parse_yaml("'1': a\n!!str 2: b\n").unwrap(),
+        mapping(vec![("1", string("a")), ("2", string("b"))])
+    );
+}
+
+#[test]
+fn aliases_resolve_to_a_copy_of_the_anchored_node() {
+    let document = parse_yaml("a: &shared {x: [1, 2]}\nb: *shared\nc: &s text\nd: *s\n").unwrap();
+    let shared = mapping(vec![(
+        "x",
+        Document::Sequence(vec![Document::Integer(1), Document::Integer(2)]),
+    )]);
+    assert_eq!(
+        document,
+        mapping(vec![
+            ("a", shared.clone()),
+            ("b", shared),
+            ("c", string("text")),
+            ("d", string("text")),
+        ])
+    );
+}
+
+#[test]
+fn an_alias_inside_its_own_anchor_is_refused() {
+    let error = refused("&a [*a]");
+    assert_eq!(coordinates(&error), (Some(1), Some(5)));
+    assert!(error.message().contains("contains it"));
+}
+
+#[test]
+fn aliases_that_multiply_the_document_beyond_the_bound_are_refused() {
+    let level = |level: usize| {
+        let aliases = vec![format!("*l{}", level - 1); 10].join(", ");
+        format!("l{level}: &l{level} [{aliases}]\n")
+    };
+    let levels = (1..=6).map(level).collect::<String>();
+    let error = refused(&format!("l0: &l0 [a, b, c, d, e, f, g, h, i, j]\n{levels}"));
+    assert!(error.message().contains("1000000 units"), "{error}");
+    assert_eq!(error.line(), Some(6));
+}
+
+#[test]
+fn aliases_of_a_long_string_are_charged_for_its_bytes() {
+    let aliased = |count: usize| {
+        let aliases = vec!["*s"; count].join(", ");
+        format!("s: &s {}\ncopies: [{aliases}]\n", "x".repeat(9_999))
+    };
+    let within = parse_yaml(&aliased(100)).unwrap();
+    let Document::Mapping(within) = within else {
+        panic!("{within:?}")
+    };
+    assert!(
+        matches!(within.get("copies"), Some(Document::Sequence(copies)) if copies.len() == 100)
+    );
+    let error = refused(&aliased(101));
+    assert!(error.message().contains("1000000 units"), "{error}");
+    let copies_before = "copies: [".len() + "*s, ".len() * 100;
+    assert_eq!(
+        coordinates(&error),
+        (Some(2), u32::try_from(copies_before + 1).ok())
+    );
+}
+
+#[test]
+fn an_alias_is_refused_where_its_node_would_nest_beyond_the_bound() {
+    let height = 100;
+    let placed = |depth: usize| {
+        format!(
+            "anchored: &deep {}\nplaced: {}\n",
+            nested_sequences(height, ""),
+            nested_sequences(depth, "*deep"),
+        )
+    };
+    let fitting = MAX_DEPTH - 1 - height;
+    assert!(parse_yaml(&placed(fitting)).is_ok());
+    let error = refused(&placed(fitting + 1));
+    assert!(error.message().contains("deeper than 128"), "{error}");
+    let alias_column = "placed: ".len() + fitting + 1 + 1;
+    assert_eq!(
+        coordinates(&error),
+        (Some(2), u32::try_from(alias_column).ok())
+    );
+}
+
+#[test]
+fn a_scanner_failure_keeps_the_parser_cause_and_its_position() {
+    let error = refused("entity:\n  attributes: [\n");
+    assert_eq!(error.format(), Format::Yaml);
+    assert!(error.line().is_some() && error.column().is_some());
+    let cause = error.source().unwrap();
+    assert!(cause.to_string().contains(error.message()));
+    assert!(refused("a: *missing\n").source().is_some());
+}
+
+#[test]
+fn core_tags_set_the_type_and_the_non_specific_tag_makes_a_string() {
+    let text = "\
+- !!str 1
+- !!int '5'
+- !!float 1
+- !!bool \"true\"
+- !!null ''
+- ! 12
+- !<tag:yaml.org,2002:int> 7
+- !!seq [1]
+- !!map {a: 1}
+- ! [2]
+- ! {}
+";
+    assert_eq!(
+        parse_yaml(text).unwrap(),
+        Document::Sequence(vec![
+            string("1"),
+            Document::Integer(5),
+            Document::Float(1.0),
+            Document::Bool(true),
+            Document::Null,
+            string("12"),
+            Document::Integer(7),
+            Document::Sequence(vec![Document::Integer(1)]),
+            mapping(vec![("a", Document::Integer(1))]),
+            Document::Sequence(vec![Document::Integer(2)]),
+            mapping(vec![]),
+        ])
+    );
+}
+
+#[test]
+fn a_tag_that_does_not_fit_its_node_is_refused() {
+    for (text, message) in [
+        ("!!int x", "\"x\" is not a core-schema int"),
+        ("!!float x", "\"x\" is not a core-schema float"),
+        ("!!bool yes", "\"yes\" is not a core-schema bool"),
+        ("!!null x", "\"x\" is not a core-schema null"),
+        (
+            "!local x",
+            "tag !local is not a core-schema tag for this node",
+        ),
+        (
+            "!!binary aGk=",
+            "tag tag:yaml.org,2002:binary is not a core-schema tag for this node",
+        ),
+        (
+            "!!seq x",
+            "tag tag:yaml.org,2002:seq is not a core-schema tag for this node",
+        ),
+        (
+            "!!map [1]",
+            "tag tag:yaml.org,2002:map is not a core-schema tag for this node",
+        ),
+        (
+            "!!str {}",
+            "tag tag:yaml.org,2002:str is not a core-schema tag for this node",
+        ),
+    ] {
+        let error = refused(text);
+        assert_eq!(error.message(), message, "{text:?}");
+        assert_eq!(coordinates(&error), (Some(1), Some(1)));
+    }
+}
+
+#[test]
+fn an_integer_beyond_i64_is_a_syntax_error_whether_plain_or_tagged() {
+    for text in ["a: 9223372036854775808\n", "a: !!int 0x10000000000000000\n"] {
+        let error = refused(text);
+        assert!(
+            error.message().contains("does not fit in 64 bits"),
+            "{error}"
+        );
+        assert_eq!(coordinates(&error), (Some(1), Some(4)));
+    }
+}
+
+#[test]
+fn nesting_is_bounded_at_the_json_reader_depth() {
+    assert!(parse_yaml(&nested_sequences(MAX_DEPTH, "")).is_ok());
+    let error = refused(&nested_sequences(MAX_DEPTH + 1, ""));
+    assert!(error.message().contains("deeper than 128"));
+    let maps = format!(
+        "{}{}",
+        "{a: ".repeat(MAX_DEPTH + 1),
+        "}".repeat(MAX_DEPTH + 1)
+    );
+    assert!(refused(&maps).message().contains("deeper than 128"));
+}

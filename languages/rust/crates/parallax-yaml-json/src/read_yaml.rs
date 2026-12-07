@@ -11,9 +11,10 @@ use crate::{Document, Format, SyntaxError};
 /// `serde_json` applies to JSON.
 const MAX_DEPTH: usize = 128;
 
-/// The most nodes that alias expansion may add to one document, which refuses
-/// a document whose aliases multiply its size.
-const MAX_ALIAS_EXPANSION: usize = 100_000;
+/// The most that alias expansion may add to one document, counted as one unit
+/// per node and one per byte of each string and key, which refuses a document
+/// whose aliases multiply its size.
+const MAX_ALIAS_EXPANSION: usize = 1_000_000;
 
 const NON_SPECIFIC_TAG: &str = "!";
 
@@ -27,8 +28,10 @@ const NON_SPECIFIC_TAG: &str = "!";
 ///
 /// [`SyntaxError`] for text that is not YAML, more than one document, a key
 /// that is not a string, a repeated key, an integer beyond `i64`, a tag other
-/// than the core schema's, nesting deeper than 128 collections, or aliases
-/// that expand to more than 100 000 nodes.
+/// than the core schema's, nesting deeper than 128 collections, an alias
+/// whose node would nest deeper than that where it is placed, or aliases whose
+/// copies together exceed 1 000 000 units, counting one per node and one per
+/// byte of each string and key.
 pub fn parse_yaml(text: &str) -> Result<Document, SyntaxError> {
     let mut reader = Reader {
         parser: Parser::new_from_str(text),
@@ -60,7 +63,15 @@ struct Reader<'input> {
 
 struct Anchored {
     document: Document,
-    nodes: usize,
+    extent: Extent,
+}
+
+/// What copying a node adds: its size in expansion units and the number of
+/// collection levels it nests.
+#[derive(Clone, Copy)]
+struct Extent {
+    size: usize,
+    height: usize,
 }
 
 impl<'input> Reader<'input> {
@@ -86,7 +97,7 @@ impl<'input> Reader<'input> {
         depth: usize,
     ) -> Result<Document, SyntaxError> {
         let (document, anchor) = match event {
-            Event::Alias(anchor) => return self.alias(anchor, span),
+            Event::Alias(anchor) => return self.alias(anchor, span, depth),
             Event::Scalar(value, style, anchor, tag) => {
                 (scalar(&value, style, tag.as_deref(), span)?, anchor)
             }
@@ -104,7 +115,7 @@ impl<'input> Reader<'input> {
             self.anchors.insert(
                 anchor,
                 Anchored {
-                    nodes: nodes(&document),
+                    extent: extent(&document),
                     document: document.clone(),
                 },
             );
@@ -112,18 +123,23 @@ impl<'input> Reader<'input> {
         Ok(document)
     }
 
-    fn alias(&mut self, anchor: usize, span: Span) -> Result<Document, SyntaxError> {
+    /// Copies the anchored node to an alias placed inside collections nested
+    /// `depth` deep, refusing the copy before it is made.
+    fn alias(&mut self, anchor: usize, span: Span, depth: usize) -> Result<Document, SyntaxError> {
         let anchored = self.anchors.get(&anchor).ok_or_else(|| {
             failure(
                 span,
                 "an alias may not refer to a node that contains it".to_owned(),
             )
         })?;
-        self.expanded += anchored.nodes;
+        nesting(span, depth + anchored.extent.height)?;
+        self.expanded += anchored.extent.size;
         if self.expanded > MAX_ALIAS_EXPANSION {
             return Err(failure(
                 span,
-                format!("aliases expand to more than {MAX_ALIAS_EXPANSION} nodes"),
+                format!(
+                    "aliases expand to more than {MAX_ALIAS_EXPANSION} units of nodes and string bytes"
+                ),
             ));
         }
         Ok(anchored.document.clone())
@@ -227,12 +243,29 @@ fn nesting(span: Span, depth: usize) -> Result<(), SyntaxError> {
     Ok(())
 }
 
-fn nodes(document: &Document) -> usize {
-    1 + match document {
-        Document::Sequence(items) => items.iter().map(nodes).sum(),
-        Document::Mapping(mapping) => mapping.iter().map(|(_, value)| 1 + nodes(value)).sum(),
-        _ => 0,
+fn extent(document: &Document) -> Extent {
+    match document {
+        Document::String(text) => Extent {
+            size: 1 + text.len(),
+            height: 0,
+        },
+        Document::Sequence(items) => collection(items.iter().map(extent)),
+        Document::Mapping(mapping) => collection(mapping.iter().map(|(key, value)| {
+            let value = extent(value);
+            Extent {
+                size: 1 + key.len() + value.size,
+                height: value.height,
+            }
+        })),
+        _ => Extent { size: 1, height: 0 },
     }
+}
+
+fn collection(children: impl Iterator<Item = Extent>) -> Extent {
+    children.fold(Extent { size: 1, height: 1 }, |total, child| Extent {
+        size: total.size + child.size,
+        height: total.height.max(child.height + 1),
+    })
 }
 
 fn failure(span: Span, message: String) -> SyntaxError {
@@ -257,280 +290,7 @@ fn position(marker: &saphyr_parser::Marker) -> Position {
 
 #[cfg(test)]
 mod tests {
-    use std::error::Error;
-
     use super::*;
-    use crate::Mapping;
-
-    fn mapping(entries: Vec<(&str, Document)>) -> Document {
-        Document::Mapping(
-            Mapping::from_entries(
-                entries
-                    .into_iter()
-                    .map(|(key, value)| (key.to_owned(), value)),
-            )
-            .unwrap(),
-        )
-    }
-
-    fn string(text: &str) -> Document {
-        Document::String(text.to_owned())
-    }
-
-    fn refused(text: &str) -> SyntaxError {
-        parse_yaml(text).unwrap_err()
-    }
-
-    fn coordinates(error: &SyntaxError) -> (Option<u32>, Option<u32>) {
-        (error.line(), error.column())
-    }
-
-    #[test]
-    fn plain_scalars_take_core_types_and_every_other_style_is_a_string() {
-        let text = "\
-plain: [null, ~, true, 0o17, 0x1f, 017, 1.5, .inf, yes, 2024-01-01, '']
-quoted: ['1', \"true\", 'null']
-literal: |
-  010
-folded: >
-  true
-empty:
-";
-        let expected = mapping(vec![
-            (
-                "plain",
-                Document::Sequence(vec![
-                    Document::Null,
-                    Document::Null,
-                    Document::Bool(true),
-                    Document::Integer(15),
-                    Document::Integer(31),
-                    Document::Integer(17),
-                    Document::Float(1.5),
-                    Document::Float(f64::INFINITY),
-                    string("yes"),
-                    string("2024-01-01"),
-                    string(""),
-                ]),
-            ),
-            (
-                "quoted",
-                Document::Sequence(vec![string("1"), string("true"), string("null")]),
-            ),
-            ("literal", string("010\n")),
-            ("folded", string("true\n")),
-            ("empty", Document::Null),
-        ]);
-        assert_eq!(parse_yaml(text).unwrap(), expected);
-    }
-
-    #[test]
-    fn mappings_keep_the_order_written() {
-        let nested = mapping(vec![
-            ("z", Document::Integer(1)),
-            ("y", Document::Integer(2)),
-        ]);
-        let written = parse_yaml("b: 1\na: 2\nc: {z: 1, y: 2}\n").unwrap();
-        assert_eq!(
-            written,
-            mapping(vec![
-                ("b", Document::Integer(1)),
-                ("a", Document::Integer(2)),
-                ("c", nested.clone()),
-            ])
-        );
-        assert_ne!(
-            written,
-            mapping(vec![
-                ("a", Document::Integer(2)),
-                ("b", Document::Integer(1)),
-                ("c", nested),
-            ])
-        );
-    }
-
-    #[test]
-    fn a_stream_without_a_document_is_null() {
-        for text in ["", "# only a comment\n", "---\n", "--- ~\n..."] {
-            assert_eq!(parse_yaml(text).unwrap(), Document::Null, "{text:?}");
-        }
-    }
-
-    #[test]
-    fn a_second_document_is_refused_at_its_start() {
-        let error = refused("a: 1\n---\nb: 2\n");
-        assert_eq!(error.format(), Format::Yaml);
-        assert_eq!(coordinates(&error), (Some(2), Some(1)));
-        assert!(error.message().contains("one document"));
-    }
-
-    #[test]
-    fn a_repeated_key_is_refused_at_the_repeated_key() {
-        let error = refused("entity:\n  name: Order\n  table: orders\n  table: order\n");
-        assert_eq!(coordinates(&error), (Some(4), Some(3)));
-        assert_eq!(error.message(), "key \"table\" is repeated");
-        assert!(error.source().is_none());
-    }
-
-    #[test]
-    fn a_key_that_is_not_a_string_scalar_is_refused() {
-        for (text, line, column) in [
-            ("1: a\n", 1, 1),
-            ("a: 1\ntrue: b\n", 2, 1),
-            ("~: a\n", 1, 1),
-            ("? [a]\n: b\n", 1, 3),
-            ("{1.5: a}", 1, 2),
-        ] {
-            let error = refused(text);
-            assert_eq!(coordinates(&error), (Some(line), Some(column)), "{text:?}");
-            assert_eq!(error.message(), "a mapping key must be a string");
-        }
-        assert_eq!(
-            parse_yaml("'1': a\n!!str 2: b\n").unwrap(),
-            mapping(vec![("1", string("a")), ("2", string("b"))])
-        );
-    }
-
-    #[test]
-    fn aliases_resolve_to_a_copy_of_the_anchored_node() {
-        let document =
-            parse_yaml("a: &shared {x: [1, 2]}\nb: *shared\nc: &s text\nd: *s\n").unwrap();
-        let shared = mapping(vec![(
-            "x",
-            Document::Sequence(vec![Document::Integer(1), Document::Integer(2)]),
-        )]);
-        assert_eq!(
-            document,
-            mapping(vec![
-                ("a", shared.clone()),
-                ("b", shared),
-                ("c", string("text")),
-                ("d", string("text")),
-            ])
-        );
-    }
-
-    #[test]
-    fn an_alias_inside_its_own_anchor_is_refused() {
-        let error = refused("&a [*a]");
-        assert_eq!(coordinates(&error), (Some(1), Some(5)));
-        assert!(error.message().contains("contains it"));
-    }
-
-    #[test]
-    fn aliases_that_multiply_the_document_beyond_the_bound_are_refused() {
-        let level = |level: usize| {
-            let aliases = vec![format!("*l{}", level - 1); 10].join(", ");
-            format!("l{level}: &l{level} [{aliases}]\n")
-        };
-        let levels = (1..=6).map(level).collect::<String>();
-        let error = refused(&format!("l0: &l0 [a, b, c, d, e, f, g, h, i, j]\n{levels}"));
-        assert!(error.message().contains("100000 nodes"), "{error}");
-        assert_eq!(error.line(), Some(5));
-    }
-
-    #[test]
-    fn a_scanner_failure_keeps_the_parser_cause_and_its_position() {
-        let error = refused("entity:\n  attributes: [\n");
-        assert_eq!(error.format(), Format::Yaml);
-        assert!(error.line().is_some() && error.column().is_some());
-        let cause = error.source().unwrap();
-        assert!(cause.to_string().contains(error.message()));
-        assert!(refused("a: *missing\n").source().is_some());
-    }
-
-    #[test]
-    fn core_tags_set_the_type_and_the_non_specific_tag_makes_a_string() {
-        let text = "\
-- !!str 1
-- !!int '5'
-- !!float 1
-- !!bool \"true\"
-- !!null ''
-- ! 12
-- !<tag:yaml.org,2002:int> 7
-- !!seq [1]
-- !!map {a: 1}
-- ! [2]
-- ! {}
-";
-        assert_eq!(
-            parse_yaml(text).unwrap(),
-            Document::Sequence(vec![
-                string("1"),
-                Document::Integer(5),
-                Document::Float(1.0),
-                Document::Bool(true),
-                Document::Null,
-                string("12"),
-                Document::Integer(7),
-                Document::Sequence(vec![Document::Integer(1)]),
-                mapping(vec![("a", Document::Integer(1))]),
-                Document::Sequence(vec![Document::Integer(2)]),
-                mapping(vec![]),
-            ])
-        );
-    }
-
-    #[test]
-    fn a_tag_that_does_not_fit_its_node_is_refused() {
-        for (text, message) in [
-            ("!!int x", "\"x\" is not a core-schema int"),
-            ("!!float x", "\"x\" is not a core-schema float"),
-            ("!!bool yes", "\"yes\" is not a core-schema bool"),
-            ("!!null x", "\"x\" is not a core-schema null"),
-            (
-                "!local x",
-                "tag !local is not a core-schema tag for this node",
-            ),
-            (
-                "!!binary aGk=",
-                "tag tag:yaml.org,2002:binary is not a core-schema tag for this node",
-            ),
-            (
-                "!!seq x",
-                "tag tag:yaml.org,2002:seq is not a core-schema tag for this node",
-            ),
-            (
-                "!!map [1]",
-                "tag tag:yaml.org,2002:map is not a core-schema tag for this node",
-            ),
-            (
-                "!!str {}",
-                "tag tag:yaml.org,2002:str is not a core-schema tag for this node",
-            ),
-        ] {
-            let error = refused(text);
-            assert_eq!(error.message(), message, "{text:?}");
-            assert_eq!(coordinates(&error), (Some(1), Some(1)));
-        }
-    }
-
-    #[test]
-    fn an_integer_beyond_i64_is_a_syntax_error_whether_plain_or_tagged() {
-        for text in ["a: 9223372036854775808\n", "a: !!int 0x10000000000000000\n"] {
-            let error = refused(text);
-            assert!(
-                error.message().contains("does not fit in 64 bits"),
-                "{error}"
-            );
-            assert_eq!(coordinates(&error), (Some(1), Some(4)));
-        }
-    }
-
-    #[test]
-    fn nesting_is_bounded_at_the_json_reader_depth() {
-        let nested = |depth: usize| format!("{}{}", "[".repeat(depth), "]".repeat(depth));
-        assert!(parse_yaml(&nested(MAX_DEPTH)).is_ok());
-        let error = refused(&nested(MAX_DEPTH + 1));
-        assert!(error.message().contains("deeper than 128"));
-        let maps = format!(
-            "{}{}",
-            "{a: ".repeat(MAX_DEPTH + 1),
-            "}".repeat(MAX_DEPTH + 1)
-        );
-        assert!(refused(&maps).message().contains("deeper than 128"));
-    }
 
     #[test]
     fn reading_past_the_stream_end_is_a_syntax_error() {

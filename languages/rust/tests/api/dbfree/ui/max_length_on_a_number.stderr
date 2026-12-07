@@ -1,0 +1,17 @@
+error[E0277]: `max_length` bounds a string field, and `i32` is not one
+ --> ui/max_length_on_a_number.rs:9:19
+  |
+9 |     pub quantity: i32,
+  |                   ^^^ not a string field
+  |
+  = help: the trait `parallax::__private::LengthBounded` is not implemented for `i32`
+help: the trait `parallax::__private::LengthBounded` is implemented for `std::string::String`
+ --> $WORKSPACE/crates/parallax/src/field_type.rs
+  |
+  | impl LengthBounded for String {}
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+note: required by a bound in `parallax::__private::max_length`
+ --> $WORKSPACE/crates/parallax/src/field_type.rs
+  |
+  | pub const fn max_length<T: LengthBounded>(count: u32) -> Option<u32> {
+  |                            ^^^^^^^^^^^^^ required by this bound in `max_length`

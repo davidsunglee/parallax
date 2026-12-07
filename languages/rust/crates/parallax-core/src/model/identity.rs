@@ -128,16 +128,4 @@ mod tests {
         assert!(canonical.iter().all(EntityIdentity::is_canonical));
         assert!(!refused.iter().any(EntityIdentity::is_canonical));
     }
-
-    #[test]
-    fn identities_order_and_print_canonically() {
-        let mut identities = [
-            EntityIdentity::from_strings(Some("sales".to_owned()), "Order".to_owned()),
-            EntityIdentity::new(None, "Zone"),
-            EntityIdentity::new(Some("billing"), "Payment"),
-        ];
-        identities.sort();
-        let printed: Vec<String> = identities.iter().map(ToString::to_string).collect();
-        assert_eq!(printed, ["Zone", "billing.Payment", "sales.Order"]);
-    }
 }

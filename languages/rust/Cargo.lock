@@ -121,6 +121,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "parallax-test-unit-dbfree"
+version = "0.0.0"
+dependencies = [
+ "parallax-yaml-json",
+]
+
+[[package]]
 name = "parallax-yaml-json"
 version = "0.0.0"
 dependencies = [

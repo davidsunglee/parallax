@@ -2,6 +2,7 @@
 
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
+use syn::ext::IdentExt;
 
 use crate::canonical_name::variant_name;
 use crate::grammar::{EntityInput, FieldInput, IndexInput};
@@ -9,7 +10,8 @@ use crate::grammar::{EntityInput, FieldInput, IndexInput};
 pub(crate) fn entity(entity: &EntityInput) -> TokenStream {
     let ident = &entity.ident;
     let vis = &entity.vis;
-    let fields_ident = format_ident!("{ident}Fields");
+    let entity_name = ident.unraw().to_string();
+    let fields_ident = format_ident!("{entity_name}Fields");
     let field_idents: Vec<_> = entity.fields.iter().map(|field| &field.ident).collect();
     let field_types: Vec<_> = entity.fields.iter().map(|field| &field.ty).collect();
     let field_names: Vec<_> = entity.fields.iter().map(|field| &field.name).collect();
@@ -17,7 +19,6 @@ pub(crate) fn entity(entity: &EntityInput) -> TokenStream {
         || quote!(::core::option::Option::None),
         |namespace| quote!(::core::option::Option::Some(#namespace)),
     );
-    let entity_name = ident.to_string();
     let table = entity
         .header
         .table
@@ -32,7 +33,7 @@ pub(crate) fn entity(entity: &EntityInput) -> TokenStream {
         let indices = entity.header.indices.iter().map(index);
         quote!(.indices([#(#indices),*]))
     });
-    let fields_doc = format!("The field tokens of [`{ident}`].");
+    let fields_doc = format!("The field tokens of [`{entity_name}`].");
     quote! {
         #[doc = #fields_doc]
         #vis struct #fields_ident {
@@ -42,14 +43,14 @@ pub(crate) fn entity(entity: &EntityInput) -> TokenStream {
         #[automatically_derived]
         impl ::parallax::Entity for #ident {
             type Fields = #fields_ident;
-            const FIELDS: Self::Fields = #fields_ident {
+            const FIELDS: #fields_ident = #fields_ident {
                 #(#field_idents: ::parallax::Field::new(#field_names),)*
             };
             const IDENTITY: ::parallax::EntityIdentity =
                 ::parallax::EntityIdentity::new(#namespace, #entity_name);
 
             fn declaration() -> ::parallax::__private::EntityDeclaration {
-                ::parallax::__private::EntityDeclaration::new(Self::IDENTITY)
+                ::parallax::__private::EntityDeclaration::new(<Self as ::parallax::Entity>::IDENTITY)
                     #table
                     #persistence
                     .attributes([#(#attributes),*])
@@ -68,9 +69,9 @@ fn attribute(field: &FieldInput) -> TokenStream {
         .map(|column| quote!(.column(::core::option::Option::Some(#column))));
     let primary_key = field.primary_key.then(|| quote!(.primary_key(true)));
     let read_only = field.read_only.then(|| quote!(.read_only(true)));
-    let max_length = field
-        .max_length
-        .map(|max_length| quote!(.max_length(::core::option::Option::Some(#max_length))));
+    let max_length = field.max_length.map(
+        |max_length| quote!(.max_length(::parallax::__private::max_length::<#ty>(#max_length))),
+    );
     quote! {
         <#ty as ::parallax::FieldType>::attribute(#name)
             #column #primary_key #read_only #max_length
@@ -84,7 +85,7 @@ fn index(index: &IndexInput) -> TokenStream {
     quote! {
         ::parallax::__private::IndexDeclaration::new(
             #name,
-            [#(Self::FIELDS.#members.name()),*],
+            [#(<Self as ::parallax::Entity>::FIELDS.#members.name()),*],
             #unique,
         )
     }

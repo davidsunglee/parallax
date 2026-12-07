@@ -162,15 +162,62 @@ drift between the compiled model and the shared descriptor:
   sales.Product.stockCode  maxLength: 30 shared, 20 compiled
   sales.Product.binNumber  missing from the shared descriptor
   sales.Product.note  missing from the compiled model
-  sales.Product  attributes: order differs
-  sales.Product.products_sku  attributes[1]: id shared, absent compiled
+  sales.Product  attributes order: [stockCode, id] shared, [id, stockCode] compiled
+  sales.Product.products_sku  attributes[1]: \"id\" shared, absent compiled
   sales.Product.products_sku  unique: absent shared, true compiled
-  sales.Product  persistence: read-only shared, absent compiled
+  sales.Product  persistence: \"read-only\" shared, absent compiled
   sales.Category  missing from the compiled model"
     );
     let error: &dyn std::error::Error = &DriftError::Drift(drift.clone());
     assert_eq!(error.to_string(), drift.to_string());
     assert!(error.source().is_some());
+}
+
+#[test]
+fn drift_matches_an_omitted_list_by_name_and_quotes_text_values() {
+    let shared = from_yaml(
+        "\
+entities:
+  - name: Rate
+    table: rates
+    persistence: read-only
+    attributes:
+      - { name: code, type: string, primaryKey: true }
+    indices:
+      - { name: rates_code, attributes: [code] }
+  - name: Product
+    namespace: sales
+    table: products
+    attributes:
+      - { name: id, type: int64, primaryKey: true }
+      - { name: stockCode, type: string, maxLength: 20, column: absent }
+      - { name: binNumber, type: int32, column: bin_no, readOnly: true }
+",
+    )
+    .unwrap();
+    let Err(DriftError::Drift(drift)) = check_drift(&compiled(), &shared) else {
+        panic!("the models differ");
+    };
+    assert_eq!(
+        drift.to_string(),
+        "\
+drift between the compiled model and the shared descriptor:
+  Rate.rates_code  missing from the compiled model
+  sales.Product.stockCode  column: \"absent\" shared, absent compiled
+  sales.Product.products_sku  missing from the shared descriptor"
+    );
+}
+
+#[test]
+fn an_integral_float_is_a_max_length() {
+    let model = from_json(
+        r#"{"entity": {"name": "Note", "table": "notes", "attributes": [
+            {"name": "id", "type": "int64", "primaryKey": true},
+            {"name": "body", "type": "string", "maxLength": 50.0}]}}"#,
+    )
+    .unwrap();
+    let note = model.entities().next().unwrap();
+    assert_eq!(note.attribute("body").unwrap().max_length(), Some(50));
 }
 
 fn violations(violations: &Violations) -> Vec<(String, &'static str)> {
@@ -283,7 +330,8 @@ entity:
             ),
         ]
     );
+    assert_eq!(refused.code(), "metamodel-validation-error");
     assert!(refused.to_string().starts_with("model refused, 4 issues:"));
     let error: &dyn std::error::Error = &refused;
-    assert!(error.source().is_some());
+    assert_eq!(error.source().unwrap().to_string(), refused.to_string());
 }

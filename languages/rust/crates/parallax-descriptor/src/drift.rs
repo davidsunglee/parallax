@@ -1,5 +1,6 @@
 //! The drift check: every difference between two models' canonical exports.
 
+use std::collections::HashMap;
 use std::fmt;
 
 use parallax_core::DomainModel;
@@ -30,6 +31,8 @@ enum DifferenceKind {
     },
     Reordered {
         fact: String,
+        compiled: Vec<String>,
+        shared: Vec<String>,
     },
 }
 
@@ -130,6 +133,8 @@ fn mappings(compiled: &Mapping, shared: &Mapping, at: &At) -> Vec<Difference> {
             let at = at.key(key);
             match (compiled.get(key), shared.get(key)) {
                 (Some(compiled), Some(shared)) => compare(compiled, shared, &at),
+                (None, Some(Document::Sequence(shared))) => sequences(&[], shared, &at),
+                (Some(Document::Sequence(compiled)), None) => sequences(compiled, &[], &at),
                 (compiled, shared) => vec![at.changed(compiled, shared)],
             }
         })
@@ -160,11 +165,11 @@ fn named(items: &[Document]) -> Option<Vec<(String, &Document)>> {
         .collect()
 }
 
+/// Named items are matched by name, so an empty side holds every name the
+/// other side has as missing; other sequences are matched by position.
 fn sequences(compiled: &[Document], shared: &[Document], at: &At) -> Vec<Difference> {
     match (named(compiled), named(shared)) {
-        (Some(compiled), Some(shared)) if !compiled.is_empty() && !shared.is_empty() => {
-            named_sequences(&compiled, &shared, at)
-        }
+        (Some(compiled), Some(shared)) => named_sequences(&compiled, &shared, at),
         _ => positional_sequences(compiled, shared, at),
     }
 }
@@ -174,41 +179,48 @@ fn named_sequences(
     shared: &[(String, &Document)],
     at: &At,
 ) -> Vec<Difference> {
+    let compiled_by_name: HashMap<&str, &Document> = by_name(compiled);
+    let shared_by_name: HashMap<&str, &Document> = by_name(shared);
     let pairs = compiled.iter().flat_map(|(name, compiled)| {
         let element = at.element(name.clone());
-        match find(shared, name) {
+        match shared_by_name.get(name.as_str()) {
             Some(shared) => compare(compiled, shared, &element),
             None => vec![element.difference(DifferenceKind::Missing { from: Side::Shared })],
         }
     });
     let compiled_missing = shared
         .iter()
-        .filter(|(name, _)| find(compiled, name).is_none())
+        .filter(|(name, _)| !compiled_by_name.contains_key(name.as_str()))
         .map(|(name, _)| {
             at.element(name.clone())
                 .difference(DifferenceKind::Missing {
                     from: Side::Compiled,
                 })
         });
-    let reordered = (common(compiled, shared) != common(shared, compiled)).then(|| {
+    let compiled_order = common(compiled, &shared_by_name);
+    let shared_order = common(shared, &compiled_by_name);
+    let reordered = (compiled_order != shared_order).then(|| {
         at.difference(DifferenceKind::Reordered {
             fact: at.fact.clone(),
+            compiled: compiled_order,
+            shared: shared_order,
         })
     });
     pairs.chain(compiled_missing).chain(reordered).collect()
 }
 
-fn find<'d>(items: &[(String, &'d Document)], name: &str) -> Option<&'d Document> {
+fn by_name<'i, 'd>(items: &'i [(String, &'d Document)]) -> HashMap<&'i str, &'d Document> {
     items
         .iter()
-        .find_map(|(candidate, item)| (candidate == name).then_some(*item))
+        .map(|(name, item)| (name.as_str(), *item))
+        .collect()
 }
 
 /// The names of `items` that `other` also holds, in the order of `items`.
-fn common(items: &[(String, &Document)], other: &[(String, &Document)]) -> Vec<String> {
+fn common(items: &[(String, &Document)], other: &HashMap<&str, &Document>) -> Vec<String> {
     items
         .iter()
-        .filter(|(name, _)| find(other, name).is_some())
+        .filter(|(name, _)| other.contains_key(name.as_str()))
         .map(|(name, _)| name.clone())
         .collect()
 }
@@ -232,7 +244,7 @@ fn summary(document: &Document) -> String {
         Document::Bool(flag) => flag.to_string(),
         Document::Integer(integer) => integer.to_string(),
         Document::Float(float) => float.to_string(),
-        Document::String(text) => text.clone(),
+        Document::String(text) => format!("{text:?}"),
         Document::Sequence(items) => format!(
             "[{}]",
             items.iter().map(summary).collect::<Vec<_>>().join(", ")
@@ -285,9 +297,17 @@ impl fmt::Display for Difference {
                 };
                 write!(formatter, "{}  missing from {side}", self.location)
             }
-            DifferenceKind::Reordered { fact } => {
-                write!(formatter, "{}  {fact}: order differs", self.location)
-            }
+            DifferenceKind::Reordered {
+                fact,
+                compiled,
+                shared,
+            } => write!(
+                formatter,
+                "{}  {fact} order: [{}] shared, [{}] compiled",
+                self.location,
+                shared.join(", "),
+                compiled.join(", ")
+            ),
         }
     }
 }
@@ -348,7 +368,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             summary(&mapping),
-            "{flag: true, none: null, ratio: 0.5, items: [1, a]}"
+            "{flag: true, none: null, ratio: 0.5, items: [1, \"a\"]}"
         );
     }
 }

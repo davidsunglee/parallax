@@ -1,0 +1,5 @@
+error: `Id` is not a member name: it begins with a lowercase letter and continues with letters, digits and underscores
+ --> ui/invalid_member_name.rs:7:9
+  |
+7 |     pub _id: i64,
+  |         ^^^

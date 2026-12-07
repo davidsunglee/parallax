@@ -161,14 +161,17 @@ Formation is single-publication even if an implementation parallelizes pure
 work. Observable invocation and failure selection follow this deterministic
 order:
 
-1. Drift-check the complete Formation Profile.
+1. Drift-check the complete Formation Profile. Fixed composition has no
+   profile and skips this step.
 2. Invoke the fixed resolver exactly once.
 3. If resolution returns issues, canonical-sort them and raise one
    `MetamodelValidationError`; invoke no Rule Set or compiler.
 4. Invoke Rule Sets sequentially in manifest order, skipping rows without one.
    Each Rule Set is invoked exactly once with the same Candidate Metamodel.
-5. Validate every returned issue against that Rule Set's declared set. Reject
-   duplicate issue identities, then canonical-sort the aggregate.
+5. Under run-time composition, validate every returned issue against that
+   Rule Set's declared set and reject duplicate issue identities. Fixed
+   composition holds each declared set by construction and collapses equal
+   issues into one. Then canonical-sort the aggregate.
 6. If the aggregate is nonempty, raise one `MetamodelValidationError`; invoke
    no compiler.
 7. Invoke the Metadata Compiler exactly once.

@@ -94,15 +94,53 @@ fn once<T>(slot: Option<&T>, value: T, meta: &ParseNestedMeta<'_>) -> Result<Opt
     }
 }
 
+fn flag_once(flag: bool, meta: &ParseNestedMeta<'_>) -> Result<bool> {
+    once(flag.then_some(&()), (), meta).map(|_| true)
+}
+
+/// A string value that names something, which an empty one cannot.
+fn nonempty(meta: &ParseNestedMeta<'_>) -> Result<LitStr> {
+    let text: LitStr = meta.value()?.parse()?;
+    if text.value().is_empty() {
+        return Err(Error::new_spanned(text, "this name is empty"));
+    }
+    Ok(text)
+}
+
+/// The descriptor's `persistence` words, in snake case.
+const PERSISTENCE_WORDS: [&str; 2] = ["read_write", "read_only"];
+
+fn persistence_word(meta: &ParseNestedMeta<'_>) -> Result<Ident> {
+    let word: Ident = meta.value()?.parse()?;
+    if !PERSISTENCE_WORDS.contains(&word.to_string().as_str()) {
+        return Err(Error::new_spanned(
+            word,
+            "`persistence` is `read_write` or `read_only`",
+        ));
+    }
+    Ok(word)
+}
+
+/// Whether `name` is a member identifier: a lowercase ASCII letter, then
+/// ASCII letters, digits and underscores.
+fn is_member_identifier(name: &str) -> bool {
+    let mut characters = name.chars();
+    characters
+        .next()
+        .is_some_and(|first| first.is_ascii_lowercase())
+        && characters.all(|character| character.is_ascii_alphanumeric() || character == '_')
+}
+
 fn header_line(header: Header, attribute: &Attribute) -> Result<Header> {
     let mut header = header;
     attribute.parse_nested_meta(|meta| {
         if meta.path.is_ident("namespace") {
             header.namespace = once(header.namespace.as_ref(), meta.value()?.parse()?, &meta)?;
         } else if meta.path.is_ident("table") {
-            header.table = once(header.table.as_ref(), meta.value()?.parse()?, &meta)?;
+            header.table = once(header.table.as_ref(), nonempty(&meta)?, &meta)?;
         } else if meta.path.is_ident("persistence") {
-            header.persistence = once(header.persistence.as_ref(), meta.value()?.parse()?, &meta)?;
+            header.persistence =
+                once(header.persistence.as_ref(), persistence_word(&meta)?, &meta)?;
         } else if meta.path.is_ident("index") {
             header.indices.push(index(&meta)?);
         } else {
@@ -118,11 +156,22 @@ fn index(meta: &ParseNestedMeta<'_>) -> Result<IndexInput> {
     let content;
     parenthesized!(content in meta.input);
     let name: LitStr = content.parse()?;
+    if name.value().is_empty() {
+        return Err(Error::new_spanned(name, "this name is empty"));
+    }
     let mut attributes: Option<Vec<Ident>> = None;
     let mut unique = false;
     while !content.is_empty() {
         content.parse::<Token![,]>()?;
         let key: Ident = content.parse()?;
+        let repeated = match key.to_string().as_str() {
+            "attributes" => attributes.is_some(),
+            "unique" => unique,
+            _ => false,
+        };
+        if repeated {
+            return Err(Error::new_spanned(key, "this key is declared twice"));
+        }
         if key == "attributes" {
             let members;
             parenthesized!(members in content);
@@ -163,33 +212,51 @@ impl FieldInput {
             read_only: false,
             max_length: None,
         };
-        parallax_attributes(&field.attrs).try_fold(empty, |field, attribute| {
-            let mut field = field;
-            attribute.parse_nested_meta(|meta| field.member_key(&meta))?;
-            Ok(field)
-        })
+        let mut name_override = None;
+        let field = parallax_attributes(&field.attrs).try_fold(
+            empty,
+            |field, attribute| -> Result<Self> {
+                let mut field = field;
+                attribute.parse_nested_meta(|meta| field.member_key(&meta, &mut name_override))?;
+                Ok(field)
+            },
+        )?;
+        let name = name_override
+            .as_ref()
+            .map_or_else(|| field.name.clone(), LitStr::value);
+        if !is_member_identifier(&name) {
+            let message = format!(
+                "`{name}` is not a member name: it begins with a lowercase letter and continues with letters, digits and underscores"
+            );
+            return Err(match &name_override {
+                Some(name_override) => Error::new_spanned(name_override, message),
+                None => Error::new_spanned(&field.ident, message),
+            });
+        }
+        Ok(Self { name, ..field })
     }
 
-    fn member_key(&mut self, meta: &ParseNestedMeta<'_>) -> Result<()> {
+    fn member_key(
+        &mut self,
+        meta: &ParseNestedMeta<'_>,
+        name_override: &mut Option<LitStr>,
+    ) -> Result<()> {
         if meta.path.is_ident("primary_key") {
-            self.primary_key = true;
+            self.primary_key = flag_once(self.primary_key, meta)?;
         } else if meta.path.is_ident("read_only") {
-            self.read_only = true;
+            self.read_only = flag_once(self.read_only, meta)?;
         } else if meta.path.is_ident("name") {
-            self.name = meta.value()?.parse::<LitStr>()?.value();
+            *name_override = once(name_override.as_ref(), meta.value()?.parse()?, meta)?;
         } else if meta.path.is_ident("column") {
-            self.column = Some(meta.value()?.parse()?);
+            self.column = once(self.column.as_ref(), nonempty(meta)?, meta)?;
         } else if meta.path.is_ident("max_length") {
             let max_length: LitInt = meta.value()?.parse()?;
-            self.max_length = Some(
-                max_length
-                    .base10_parse::<u32>()
-                    .ok()
-                    .filter(|max_length| *max_length >= 1)
-                    .ok_or_else(|| {
-                        Error::new_spanned(max_length, "max_length is a positive count")
-                    })?,
-            );
+            let count = max_length
+                .base10_parse::<u32>()
+                .ok()
+                .filter(|max_length| *max_length >= 1)
+                .ok_or_else(|| Error::new_spanned(&max_length, "max_length is a positive count"))?;
+            self.max_length = once(self.max_length.as_ref(), count, meta)?;
         } else {
             return Err(meta.error("unknown field key"));
         }

@@ -117,20 +117,29 @@ impl<'m> EntityMetadata<'m> {
     /// The derived primary-key index first, then the authored indices.
     pub fn indices(&self) -> impl Iterator<Item = IndexMetadata<'m>> {
         let model = self.model;
-        let data = self.data();
-        data.primary_key_index
+        self.data()
+            .indices
             .iter()
-            .chain(&data.authored_indices)
             .map(move |index| IndexMetadata { model, index })
     }
 
     /// The indices the entity's declaration authored.
     pub fn authored_indices(&self) -> impl Iterator<Item = IndexMetadata<'m>> {
         let model = self.model;
-        self.data()
-            .authored_indices
+        let data = self.data();
+        data.indices[data.authored_from..]
             .iter()
             .map(move |index| IndexMetadata { model, index })
+    }
+
+    /// The derived or authored index of this name.
+    #[must_use]
+    pub fn index(&self, name: &str) -> Option<IndexMetadata<'m>> {
+        let data = self.data();
+        data.index_by_name.get(name).map(|&position| IndexMetadata {
+            model: self.model,
+            index: &data.indices[position],
+        })
     }
 }
 

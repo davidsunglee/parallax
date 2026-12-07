@@ -20,11 +20,14 @@ pub(crate) struct EntityData {
     pub(crate) table: Option<Name>,
     pub(crate) declared_persistence: Option<PersistenceMode>,
     pub(crate) declared_attributes: Vec<AttributeDeclaration>,
-    pub(crate) primary_key_index: Option<IndexData>,
-    pub(crate) authored_indices: Vec<IndexData>,
+    pub(crate) primary_key: Option<AttributeId>,
+    /// The derived primary-key index, if any, then the authored indices,
+    /// which start at `authored_from`.
+    pub(crate) indices: Vec<IndexData>,
+    pub(crate) authored_from: usize,
+    pub(crate) index_by_name: HashMap<Name, usize>,
     pub(crate) attributes: Vec<AttributeId>,
     pub(crate) attribute_by_name: HashMap<Name, AttributeId>,
-    pub(crate) primary_key: Option<AttributeId>,
 }
 
 #[derive(Debug)]

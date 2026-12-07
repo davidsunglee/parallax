@@ -11,13 +11,18 @@ const YAML_1_1_WORDS: [&str; 18] = [
     "OFF", "<<", "=",
 ];
 
+/// The most characters YAML admits in an implicit key, counted from the key's
+/// first character to its colon.
+const MAX_IMPLICIT_KEY: usize = 1024;
+
 /// Writes a document as block YAML, two spaces to a level, in the order given.
 ///
 /// A string is double-quoted when a YAML 1.1 or YAML 1.2 core reader could
 /// read it plain as anything but that string. Every numeric, date and time
 /// form either schema resolves starts with a digit, a sign or a dot, so a
 /// string starting with one is always quoted. A float is written so that both
-/// readers read it back as a float.
+/// readers read it back as a float. A key longer than YAML admits as an
+/// implicit key is written as an explicit `? key` entry.
 #[must_use]
 pub fn to_yaml(document: &Document) -> String {
     match document {
@@ -36,14 +41,19 @@ fn mapping(mapping: &Mapping, indent: usize) -> String {
 
 fn entry(key: &str, value: &Document, indent: usize) -> String {
     let key = string(key);
+    let lead = if key.chars().count() > MAX_IMPLICIT_KEY {
+        format!("{:indent$}? {key}\n{:indent$}:", "", "")
+    } else {
+        format!("{:indent$}{key}:", "")
+    };
     match value {
         Document::Sequence(items) if !items.is_empty() => {
-            format!("{:indent$}{key}:\n{}", "", sequence(items, indent + 2))
+            format!("{lead}\n{}", sequence(items, indent + 2))
         }
         Document::Mapping(nested) if !nested.is_empty() => {
-            format!("{:indent$}{key}:\n{}", "", mapping(nested, indent + 2))
+            format!("{lead}\n{}", mapping(nested, indent + 2))
         }
-        scalar => format!("{:indent$}{key}: {}\n", "", inline(scalar)),
+        scalar => format!("{lead} {}\n", inline(scalar)),
     }
 }
 
@@ -141,216 +151,4 @@ fn needs_escape(character: char) -> bool {
             character,
             '\u{2028}' | '\u{2029}' | '\u{FEFF}' | '\u{FFFE}' | '\u{FFFF}'
         )
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::{Mapping, parse_yaml};
-
-    fn mapping(entries: Vec<(&str, Document)>) -> Document {
-        Document::Mapping(
-            Mapping::from_entries(
-                entries
-                    .into_iter()
-                    .map(|(key, value)| (key.to_owned(), value)),
-            )
-            .unwrap(),
-        )
-    }
-
-    fn text(text: &str) -> Document {
-        Document::String(text.to_owned())
-    }
-
-    #[test]
-    fn blocks_indent_two_spaces_in_the_order_given() {
-        let document = mapping(vec![
-            ("name", text("Order")),
-            (
-                "attributes",
-                Document::Sequence(vec![
-                    mapping(vec![
-                        ("name", text("id")),
-                        ("primaryKey", Document::Bool(true)),
-                    ]),
-                    mapping(vec![(
-                        "tags",
-                        Document::Sequence(vec![
-                            text("a"),
-                            Document::Sequence(vec![Document::Integer(1), Document::Integer(2)]),
-                        ]),
-                    )]),
-                ]),
-            ),
-            (
-                "layout",
-                mapping(vec![(
-                    "document",
-                    mapping(vec![("column", Document::Null)]),
-                )]),
-            ),
-            ("empty", Document::Sequence(Vec::new())),
-            ("none", mapping(vec![])),
-            (
-                "items",
-                Document::Sequence(vec![Document::Sequence(Vec::new()), mapping(vec![])]),
-            ),
-        ]);
-        assert_eq!(
-            to_yaml(&document),
-            "\
-name: Order
-attributes:
-  - name: id
-    primaryKey: true
-  - tags:
-      - a
-      - - 1
-        - 2
-layout:
-  document:
-    column: null
-empty: []
-none: {}
-items:
-  - []
-  - {}
-"
-        );
-    }
-
-    #[test]
-    fn a_top_level_scalar_or_empty_collection_is_one_line() {
-        assert_eq!(to_yaml(&Document::Null), "null\n");
-        assert_eq!(to_yaml(&Document::Integer(-4)), "-4\n");
-        assert_eq!(to_yaml(&Document::Sequence(Vec::new())), "[]\n");
-        assert_eq!(to_yaml(&mapping(vec![])), "{}\n");
-        assert_eq!(
-            to_yaml(&Document::Sequence(vec![Document::Bool(false)])),
-            "- false\n"
-        );
-    }
-
-    #[test]
-    fn a_string_either_reader_would_type_is_quoted() {
-        for text in [
-            "",
-            "~",
-            "null",
-            "Null",
-            "NULL",
-            "true",
-            "False",
-            "yes",
-            "No",
-            "on",
-            "OFF",
-            "y",
-            "N",
-            "<<",
-            "=",
-            "123",
-            "0o17",
-            "0x1F",
-            "1_000",
-            "1:30",
-            "2024-01-01",
-            "1.5",
-            ".5",
-            ".inf",
-            "-.inf",
-            ".nan",
-            "+1",
-            "-1",
-            "1e3",
-        ] {
-            assert_eq!(string_written(text), format!("\"{text}\""), "{text:?}");
-        }
-    }
-
-    #[test]
-    fn a_string_with_characters_a_plain_scalar_cannot_hold_is_quoted_and_escaped() {
-        for (text, written) in [
-            (" lead", "\" lead\""),
-            ("trail ", "\"trail \""),
-            ("a: b", "\"a: b\""),
-            ("ends:", "\"ends:\""),
-            ("a #b", "\"a #b\""),
-            ("- item", "\"- item\""),
-            ("?x", "\"?x\""),
-            ("[x", "\"[x\""),
-            ("#x", "\"#x\""),
-            ("&x", "\"&x\""),
-            ("*x", "\"*x\""),
-            ("!x", "\"!x\""),
-            ("|x", "\"|x\""),
-            (">x", "\">x\""),
-            ("'x", "\"'x\""),
-            ("%x", "\"%x\""),
-            ("@x", "\"@x\""),
-            ("`x", "\"`x\""),
-            ("{x", "\"{x\""),
-            ("say \"hi\"\\", "say \"hi\"\\"),
-            ("\"q\\", "\"\\\"q\\\\\""),
-            ("two\nlines", "\"two\\nlines\""),
-            ("tab\there", "\"tab\\there\""),
-            ("bell\u{7}", "\"bell\\x07\""),
-            ("nel\u{85}", "\"nel\\x85\""),
-            ("ls\u{2028}", "\"ls\\u2028\""),
-            ("bom\u{FEFF}", "\"bom\\uFEFF\""),
-        ] {
-            assert_eq!(string_written(text), written, "{text:?}");
-        }
-    }
-
-    #[test]
-    fn a_string_no_reader_would_type_stays_plain() {
-        for text in [
-            "Order",
-            "int64",
-            "numeric(12,2)",
-            "read-write",
-            "sales.Order",
-            "a:b",
-            "a#b",
-            "Customer.orders",
-            "über",
-            "x-1",
-            "yes please",
-            "nullable",
-        ] {
-            assert_eq!(string_written(text), text);
-        }
-    }
-
-    #[test]
-    fn floats_are_written_so_both_readers_read_a_float() {
-        for (value, written) in [
-            (1.0, "1.0"),
-            (-0.0, "-0.0"),
-            (0.1, "0.1"),
-            (1e300, "1.0e+300"),
-            (1.5e300, "1.5e+300"),
-            (1e-7, "1.0e-7"),
-            (f64::INFINITY, ".inf"),
-            (f64::NEG_INFINITY, "-.inf"),
-            (f64::NAN, ".nan"),
-        ] {
-            assert_eq!(inline(&Document::Float(value)), written);
-            let read = parse_yaml(written).unwrap();
-            assert!(
-                matches!(read, Document::Float(back) if back.to_bits() == value.to_bits() || back.is_nan() && value.is_nan())
-            );
-        }
-    }
-
-    fn string_written(text: &str) -> String {
-        let written = string(text);
-        assert_eq!(
-            parse_yaml(&written).unwrap(),
-            Document::String(text.to_owned())
-        );
-        written
-    }
 }

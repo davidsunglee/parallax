@@ -92,6 +92,10 @@ rust_tree_id := "{ git rev-parse 'HEAD^{tree}'; git diff HEAD; " + rust_untracke
 # stable release rust-toolchain.toml pins.
 rust_nightly := "nightly-2026-12-07"
 
+# The crates under languages/rust/crates that spec/rust.md §8 makes development-only.
+# Every other crate there is a production crate with a public API listing.
+rust_development_crates := "parallax-conformance"
+
 # The environment every infrastructure command runs in: no AWS credential, profile,
 # or role can reach it, and the instance metadata service is never asked, so no
 # verification of the infrastructure can authenticate to an account or look
@@ -762,7 +766,7 @@ rust-check-coverage: rust-coverage-diff
 [metadata("runtime:medium", "scheduling:dbfree")]
 [doc("Every Rust test that reaches no database, measuring the production crates' coverage, then the documentation examples.")]
 rust-test-dbfree:
-    cd {{rust}} && rm -rf {{rust_coverage}}/dbfree && mkdir -p {{rust_coverage}}/dbfree && cargo llvm-cov nextest --profile dbfree --locked --exclude-from-report xtask --exclude-from-report parallax-conformance --fail-under-lines 95 --lcov --output-path {{rust_coverage}}/dbfree/$({{rust_tree_id}}).lcov
+    cd {{rust}} && rm -rf {{rust_coverage}}/dbfree && mkdir -p {{rust_coverage}}/dbfree && cargo llvm-cov nextest --profile dbfree --locked $(printf -- '--exclude-from-report %s ' xtask {{rust_development_crates}})--fail-under-lines 95 --lcov --output-path {{rust_coverage}}/dbfree/$({{rust_tree_id}}).lcov
     cd {{rust}} && cargo test --doc --workspace --locked
 
 # The six semantic surfaces are focused selectors for iteration, and deliberately
@@ -847,13 +851,15 @@ rust-check-rustdoc:
 
 # cargo-public-api reads rustdoc's JSON, which only a nightly writes, and resolves
 # without `--locked`: the lockfile check runs first so the nightly finds nothing to
-# rewrite. A listing is named for the crate it lists, and the API read lands under
-# target/public-api/ by the same name. Blanket implementations are left out: they
-# follow from each type's existence.
+# rewrite. The crates directory, less the development-only crates, is the inventory:
+# a production crate without a listing fails the diff, and a listing that names no
+# production crate fails on its own. A listing is named for the crate it lists, and
+# the API read lands under target/public-api/ by the same name. Blanket
+# implementations are left out: they follow from each type's existence.
 [metadata("runtime:medium")]
 [doc("Each production crate's public API matches its committed listing under languages/rust/public-api.")]
 rust-check-public-api: rust-check-lock
-    cd {{rust}} && rm -rf target/public-api && mkdir -p target/public-api && status=0 && for listing in public-api/*.txt; do crate=$(basename "$listing" .txt) && cargo +{{rust_nightly}} public-api --package "$crate" --simplified --color never > "target/public-api/$crate.txt" && diff -u "$listing" "target/public-api/$crate.txt" || status=1; done; exit $status
+    cd {{rust}} && rm -rf target/public-api && mkdir -p target/public-api && production=$(ls crates | grep -vxF "$(printf '%s\n' {{rust_development_crates}})") && status=0 && for crate in $production; do cargo +{{rust_nightly}} public-api --package "$crate" --simplified --color never > "target/public-api/$crate.txt" && diff -u "public-api/$crate.txt" "target/public-api/$crate.txt" || status=1; done; for listing in public-api/*.txt; do echo "$production" | grep -qxF "$(basename "$listing" .txt)" || { echo "$listing lists no production crate" >&2; status=1; }; done; exit $status
 
 [metadata("runtime:fast")]
 [doc("The committed Cargo.lock agrees with the manifests.")]
