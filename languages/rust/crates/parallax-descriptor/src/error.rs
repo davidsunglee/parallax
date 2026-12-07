@@ -26,8 +26,8 @@ impl fmt::Display for LoadError {
 impl Error for LoadError {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
-            Self::Descriptor(error) => error.source(),
-            Self::Model(issues) => issues.source(),
+            Self::Descriptor(error) => Some(error),
+            Self::Model(issues) => Some(issues),
         }
     }
 }

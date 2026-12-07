@@ -1,5 +1,5 @@
 use parallax::prelude::*;
-use parallax::{EntityIdentity, ModelIssues, NeutralType, PersistenceMode};
+use parallax::{EntityIdentity, ModelIssues, ModelLocation, NeutralType, PersistenceMode};
 
 #[derive(Entity)]
 #[parallax(namespace = "sales", table = "products")]
@@ -268,4 +268,27 @@ fn an_index_is_found_by_name_whether_derived_or_authored() {
     assert_eq!(by_name("products_pk"), Some("products_pk"));
     assert_eq!(by_name("products_sku"), Some("products_sku"));
     assert_eq!(by_name("stockCode"), None);
+}
+
+#[test]
+fn an_entity_sorts_before_its_attributes_and_its_attributes_before_its_indices() {
+    let entity = || EntityIdentity::new(None, "Order");
+    let locations = [
+        ModelLocation::Entity(entity()),
+        ModelLocation::Attribute(entity(), "z".into()),
+        ModelLocation::Index(entity(), "a".into()),
+        ModelLocation::Entity(EntityIdentity::new(None, "Product")),
+    ];
+    assert!(locations.windows(2).all(|pair| pair[0] < pair[1]));
+}
+
+#[test]
+fn numeric_holds_core_bounds() {
+    let numeric = NeutralType::numeric(18, 2);
+    assert!(
+        matches!(numeric, Some(NeutralType::Numeric(numeric)) if (numeric.precision(), numeric.scale()) == (18, 2))
+    );
+    assert!(NeutralType::numeric(1, 1).is_some());
+    assert_eq!(NeutralType::numeric(0, 0), None);
+    assert_eq!(NeutralType::numeric(2, 5), None);
 }

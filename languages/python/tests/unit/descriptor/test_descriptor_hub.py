@@ -163,6 +163,24 @@ def test_numeric_descriptor_ingests_and_round_trips_through_every_export() -> No
     assert export_document(domain_model_from_yaml(export_yaml(from_document))) == canonical
 
 
+@pytest.mark.parametrize("length", [50, 2_147_483_647])
+def test_an_integral_float_is_a_max_length(length: int) -> None:
+    document = {
+        "entity": {
+            "name": "Product",
+            "table": "product",
+            "attributes": [
+                {"name": "id", "type": "int64", "primaryKey": True},
+                {"name": "sku", "type": "string", "maxLength": float(length)},
+            ],
+        }
+    }
+    built = domain_model_from_json(json.dumps(document))
+    entity = cast("dict[str, object]", export_document(built)["entity"])
+    attributes = cast("list[dict[str, object]]", entity["attributes"])
+    assert attributes[1]["maxLength"] == length
+
+
 def test_retired_decimal_descriptor_spelling_fails_schema_validation() -> None:
     document = {
         "entity": {

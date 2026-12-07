@@ -37,9 +37,20 @@ impl Integer {
             digits.to_owned()
         };
         Some(i64::from_str_radix(&signed, radix).map_or_else(
-            |_| Self::beyond(negative, &decimal_digits(digits, radix)),
+            |_| match radix {
+                10 => Self::beyond(negative, digits),
+                _ => Self::beyond(negative, &decimal_digits(digits, radix)),
+            },
             |value| Self(Magnitude::Within(value)),
         ))
+    }
+
+    /// The bytes of digits the integer owns beyond its fixed size.
+    pub(crate) fn owned_bytes(&self) -> usize {
+        match &self.0 {
+            Magnitude::Within(_) => 0,
+            Magnitude::Beyond { digits, .. } => digits.len(),
+        }
     }
 
     /// The integer a finite float with no fractional part equals exactly.
@@ -87,29 +98,29 @@ fn decimal_digits(digits: &str, radix: u32) -> String {
     digits
         .chars()
         .filter_map(|digit| digit.to_digit(radix))
-        .fold(Vec::new(), |places, digit| times_plus(places, radix, digit))
+        .fold(Vec::new(), |mut places, digit| {
+            times_plus(&mut places, radix, digit);
+            places
+        })
         .iter()
         .rev()
         .filter_map(|place| char::from_digit(*place, 10))
         .collect()
 }
 
-/// `places`, decimal digits least significant first, times `factor` plus
-/// `addend`.
-fn times_plus(places: Vec<u32>, factor: u32, addend: u32) -> Vec<u32> {
-    let (mut product, mut carry) =
-        places
-            .into_iter()
-            .fold((Vec::new(), addend), |(mut product, carry), place| {
-                let value = place * factor + carry;
-                product.push(value % 10);
-                (product, value / 10)
-            });
-    while carry > 0 {
-        product.push(carry % 10);
-        carry /= 10;
-    }
-    product
+/// Sets `places`, decimal digits least significant first, to `places` times
+/// `factor` plus `addend`.
+fn times_plus(places: &mut Vec<u32>, factor: u32, addend: u32) {
+    let carry = places.iter_mut().fold(addend, |carry, place| {
+        let value = *place * factor + carry;
+        *place = value % 10;
+        value / 10
+    });
+    places.extend(
+        std::iter::successors(Some(carry), |rest| Some(rest / 10))
+            .take_while(|rest| *rest > 0)
+            .map(|rest| rest % 10),
+    );
 }
 
 impl From<i64> for Integer {

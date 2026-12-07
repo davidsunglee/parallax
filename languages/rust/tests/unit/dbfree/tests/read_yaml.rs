@@ -141,7 +141,9 @@ fn a_key_that_is_not_a_string_scalar_is_refused() {
 
 #[test]
 fn aliases_resolve_to_a_copy_of_the_anchored_node() {
-    let document = parse_yaml("a: &shared {x: [1, 2]}\nb: *shared\nc: &s text\nd: *s\n").unwrap();
+    let document =
+        parse_yaml("a: &shared {x: [1, 2]}\nb: *shared\nc: &s text\nd: *s\ne: &f true\nf: *f\n")
+            .unwrap();
     let shared = mapping(vec![(
         "x",
         Document::Sequence(vec![
@@ -156,6 +158,8 @@ fn aliases_resolve_to_a_copy_of_the_anchored_node() {
             ("b", shared),
             ("c", string("text")),
             ("d", string("text")),
+            ("e", Document::Bool(true)),
+            ("f", Document::Bool(true)),
         ])
     );
 }
@@ -199,6 +203,17 @@ fn aliases_of_a_long_string_are_charged_for_its_bytes() {
         coordinates(&error),
         (Some(2), u32::try_from(copies_before + 1).ok())
     );
+}
+
+#[test]
+fn aliases_of_a_wide_integer_are_charged_for_its_digits() {
+    let aliased = |count: usize| {
+        let aliases = vec!["*n"; count].join(", ");
+        format!("n: &n 1{}\ncopies: [{aliases}]\n", "0".repeat(9_998))
+    };
+    assert!(parse_yaml(&aliased(100)).is_ok());
+    let error = refused(&aliased(101));
+    assert!(error.message().contains("1000000 units"), "{error}");
 }
 
 #[test]

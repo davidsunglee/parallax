@@ -162,6 +162,3 @@ impl fmt::Display for ModelLocation {
         }
     }
 }
-
-#[cfg(test)]
-mod tests;
