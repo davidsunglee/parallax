@@ -74,7 +74,7 @@ from .providers import DIALECT_CATALOG
 from .query_references import collect_query_reference_classes
 from .relationship import validate_relationship_declarations, validate_relationship_types
 from .retry_policy_validate import retry_policy_problems
-from .schemas import build_registry, load_schemas
+from .schemas import CoreSchemaValidator, build_registry, load_schemas
 from .storage_layout import validate_storage_layout
 from .temporal_selection_validate import validate_temporal_selections
 from .temporality import derive_temporal_structure, temporal_axes
@@ -103,9 +103,9 @@ def validation_error(
     schemas MUST pass it.
     """
     validator = (
-        Draft202012Validator(schema, registry=registry)
+        CoreSchemaValidator(schema, registry=registry)
         if registry is not None
-        else Draft202012Validator(schema)
+        else CoreSchemaValidator(schema)
     )
     found = sorted(validator.iter_errors(instance), key=lambda e: e.path)
     if not found:

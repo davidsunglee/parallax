@@ -30,6 +30,7 @@ from reference_harness.descriptor_contract_check import (
     main,
     violation_sort_key,
 )
+from reference_harness.schema_validate import validation_error
 
 _REPO_ROOT = Path(__file__).resolve().parents[3]
 _COMPATIBILITY_ROOT = _REPO_ROOT / "core" / "compatibility"
@@ -147,6 +148,28 @@ def test_retired_spelling_fixture_is_still_rejected(stem: str) -> None:
     assert canonical_violations(document, _schema()) != [], (
         f"{stem}.yaml is schema-valid: the schema re-admits a retired spelling"
     )
+
+
+def _schema_phase_documents() -> list[Path]:
+    return sorted(
+        path
+        for path in _FIXTURE_DIR.iterdir()
+        if path.suffix in (".json", ".yaml")
+        and not path.name.endswith(".expected.yaml")
+        and yaml.safe_load(
+            (_FIXTURE_DIR / f"{path.name.removesuffix(path.suffix)}.expected.yaml").read_text(
+                encoding="utf-8"
+            )
+        )["phase"]
+        == "schema"
+    )
+
+
+@pytest.mark.parametrize("document_path", _schema_phase_documents(), ids=lambda path: path.name)
+def test_corpus_model_validation_rejects_every_schema_phase_fixture(document_path: Path) -> None:
+    text = document_path.read_text(encoding="utf-8")
+    document = json.loads(text) if document_path.suffix == ".json" else yaml.safe_load(text)
+    assert validation_error(document, _schema()) is not None
 
 
 # --- the canonical ordering and collapse laws ----------------------------------
