@@ -37,26 +37,6 @@ fn integers_are_decimal_octal_or_hexadecimal() {
 }
 
 #[test]
-fn an_integer_beyond_i64_keeps_every_digit() {
-    for (text, value) in [
-        ("9223372036854775808", "9223372036854775808"),
-        ("-9223372036854775809", "-9223372036854775809"),
-        (
-            "+000123456789012345678901234567890",
-            "123456789012345678901234567890",
-        ),
-        ("0x8000000000000000", "9223372036854775808"),
-        ("0o1777777777777777777777", "18446744073709551615"),
-    ] {
-        let Document::Integer(integer) = resolved(text) else {
-            panic!("{text} is an integer");
-        };
-        assert_eq!(integer.to_string(), value, "{text}");
-        assert_eq!(integer.as_i64(), None, "{text}");
-    }
-}
-
-#[test]
 fn floats_take_the_core_spellings() {
     for (text, value) in [
         ("1.5", 1.5),

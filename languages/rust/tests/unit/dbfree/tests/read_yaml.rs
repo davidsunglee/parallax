@@ -323,11 +323,18 @@ fn an_integer_beyond_i64_keeps_every_digit_whether_plain_or_tagged() {
             "-123456789012345678901234567890",
             "-123456789012345678901234567890",
         ),
+        (
+            "+000123456789012345678901234567890",
+            "123456789012345678901234567890",
+        ),
+        ("0x8000000000000000", "9223372036854775808"),
+        ("0o1777777777777777777777", "18446744073709551615"),
     ] {
         let Document::Integer(integer) = parse_yaml(text).unwrap() else {
             panic!("{text} is an integer");
         };
-        assert_eq!(integer.to_string(), digits);
+        assert_eq!(integer.to_string(), digits, "{text}");
+        assert_eq!(integer.as_i64(), None, "{text}");
     }
 }
 
