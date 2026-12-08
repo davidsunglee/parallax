@@ -27,3 +27,24 @@ entities:
         type: int64
         primaryKey: true
         pkGeneration: {strategy: key-sequence, name: wristband_ids, incrementSize: 9223372036854775808}
+  - name: Coupon
+    table: coupon
+    attributes:
+      - name: id
+        type: int64
+        primaryKey: true
+        pkGeneration: {strategy: key-sequence, name: coupon_ids, batchSize: 0}
+  - name: Pass
+    table: pass
+    attributes:
+      - name: id
+        type: int64
+        primaryKey: true
+        pkGeneration: {strategy: key-sequence, name: pass_ids, incrementSize: 0}
+  - name: Token
+    table: token
+    attributes:
+      - name: id
+        type: int64
+        primaryKey: true
+        pkGeneration: {strategy: key-sequence, name: token_ids, initialValue: 1.5}

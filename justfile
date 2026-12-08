@@ -834,14 +834,15 @@ rust-check-features:
     cd {{rust}} && cargo hack clippy --feature-powerset --workspace --all-targets --locked -- -D warnings
 
 # Only a nightly resolves direct dependencies to their lowest admitted versions.
-# It resolves a copy of the tracked tree under target/, so the committed lockfile
-# stays as it is, and the pinned stable toolchain checks the copy. Paths travel
-# NUL-separated and unquoted, and the archive is a file, so a path tar cannot
-# copy fails the gate rather than leaving a partial tree.
+# It resolves a copy of the workspace as it stands on disk, build output left
+# out, under target/, so the committed lockfile stays as it is, and the pinned
+# stable toolchain checks the copy. The copy holds every target Cargo discovers,
+# tracked or not, and the archive is a file, so a path tar cannot copy fails the
+# gate rather than leaving a partial tree.
 [metadata("runtime:medium")]
 [doc("The Rust workspace builds with each direct dependency at the lowest version its requirement admits.")]
 rust-check-dependency-floor:
-    cd {{rust}} && floor="$(pwd)/target/dependency-floor" && rm -rf "$floor/tree" "$floor/tree.tar" && mkdir -p "$floor/tree" && (cd ../.. && git ls-files -z -co --exclude-standard -- languages/rust core/schemas | grep -zvxF "$(git -c core.quotePath=false ls-files -d -- languages/rust core/schemas)" | tar --null -cf "$floor/tree.tar" -T -) && tar -xf "$floor/tree.tar" -C "$floor/tree" && cd "$floor/tree/languages/rust" && cargo +{{rust_nightly}} generate-lockfile -Z direct-minimal-versions && CARGO_TARGET_DIR="$floor/target" cargo check --workspace --all-targets --all-features --locked
+    cd {{rust}} && floor="$(pwd)/target/dependency-floor" && rm -rf "$floor/tree" "$floor/tree.tar" && mkdir -p "$floor/tree" && (cd ../.. && tar -cf "$floor/tree.tar" --exclude languages/rust/target --exclude languages/rust/reports languages/rust core/schemas) && tar -xf "$floor/tree.tar" -C "$floor/tree" && cd "$floor/tree/languages/rust" && cargo +{{rust_nightly}} generate-lockfile -Z direct-minimal-versions && CARGO_TARGET_DIR="$floor/target" cargo check --workspace --all-targets --all-features --locked
 
 [metadata("runtime:fast")]
 [doc("Duplicated-code scan over the Rust crates and tooling.")]

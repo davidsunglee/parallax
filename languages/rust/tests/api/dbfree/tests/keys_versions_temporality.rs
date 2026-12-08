@@ -558,35 +558,6 @@ entity:
 }
 
 #[test]
-fn a_key_sequence_term_outside_its_bounds_is_a_schema_violation() {
-    for term in [
-        "batchSize: 0",
-        "incrementSize: -1",
-        "initialValue: 1.5",
-        "initialValue: 9223372036854775808",
-    ] {
-        let refused = from_yaml(&format!(
-            "\
-entity:
-  name: Ledger
-  table: ledger
-  attributes:
-    - {{ name: id, type: int64, primaryKey: true, pkGeneration: {{ strategy: key-sequence, name: s, {term} }} }}
-"
-        ))
-        .unwrap_err();
-        let LoadError::Descriptor(DescriptorError::Schema(found)) = &refused else {
-            panic!("a schema-phase refusal for {term}, not {refused:?}");
-        };
-        let rules: Vec<&str> = found
-            .iter()
-            .map(parallax_descriptor::Violation::rule)
-            .collect();
-        assert_eq!(rules, ["oneOf"], "{term}");
-    }
-}
-
-#[test]
 fn an_as_of_axis_location_sorts_between_attributes_and_indices() {
     let entity = || EntityIdentity::new(None, "Rate");
     let locations = [

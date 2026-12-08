@@ -9,3 +9,9 @@ violations:
     rule: oneOf
   - path: [entities, 3, attributes, 0, pkGeneration]
     rule: oneOf
+  - path: [entities, 4, attributes, 0, pkGeneration]
+    rule: oneOf
+  - path: [entities, 5, attributes, 0, pkGeneration]
+    rule: oneOf
+  - path: [entities, 6, attributes, 0, pkGeneration]
+    rule: oneOf
