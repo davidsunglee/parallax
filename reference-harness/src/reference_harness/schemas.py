@@ -13,16 +13,20 @@ schema that carries such a cross-file ``$ref`` MUST resolve it through a
 ``Draft202012Validator(schema)`` cannot reach another file. This module is the one
 place that loads the core schemas and wires that registry, so the main
 ``schema_validate`` entrypoint and the DB-free schema fidelity tests resolve
-cross-file references identically.
+cross-file references identically. Every harness validator is a
+:data:`CoreSchemaValidator`, which judges ``pattern`` with ECMA-262 semantics.
 """
 
 from __future__ import annotations
 
 import json
+import re
+from collections.abc import Iterator
+from functools import cache
 from pathlib import Path
 from typing import Any
 
-from jsonschema import Draft202012Validator
+from jsonschema import Draft202012Validator, ValidationError, validators
 from referencing import Registry, Resource
 
 from .paths import schemas_dir
@@ -38,6 +42,40 @@ SCHEMA_FILES = (
     "write-instruction.schema.json",
     "database-binding.schema.json",
 )
+
+
+@cache
+def _ecma_regex(pattern: str) -> re.Pattern[str]:
+    """*pattern* with ECMA-262's ``$``, which asserts the end of input.
+
+    Python's ``$`` also matches before a final newline, so ``^[a-z]+$`` would
+    accept ``"name\\n"``.
+    """
+    translated: list[str] = []
+    escaped = in_class = False
+    for char in pattern:
+        if escaped:
+            escaped = False
+        elif char == "\\":
+            escaped = True
+        elif in_class:
+            in_class = char != "]"
+        elif char == "[":
+            in_class = True
+        elif char == "$":
+            char = r"\Z"
+        translated.append(char)
+    return re.compile("".join(translated))
+
+
+def _ecma_pattern(
+    validator: Any, pattern: str, instance: Any, schema: Any
+) -> Iterator[ValidationError]:
+    if isinstance(instance, str) and not _ecma_regex(pattern).search(instance):
+        yield ValidationError(f"{instance!r} does not match {pattern!r}")
+
+
+CoreSchemaValidator = validators.extend(Draft202012Validator, {"pattern": _ecma_pattern})
 
 
 def load_json(path: Path) -> Any:
@@ -89,5 +127,5 @@ def retrieving_registry(directory: Path) -> Registry:
 
 
 def validator_for(schema: dict[str, Any], registry: Registry) -> Draft202012Validator:
-    """A Draft 2020-12 validator whose cross-file ``$ref``s resolve via *registry*."""
-    return Draft202012Validator(schema, registry=registry)
+    """A core-schema validator whose cross-file ``$ref``s resolve via *registry*."""
+    return CoreSchemaValidator(schema, registry=registry)
