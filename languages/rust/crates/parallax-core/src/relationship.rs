@@ -6,36 +6,21 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::model::{
     AttributeId, AttributeMetadata, Candidate, CandidateDomainModel, Cardinality, EntityIdentity,
-    Issue, IssueCode, JoinMetadata, ModelLocation, Multiplicity, RelationshipId, RelationshipKind,
-    RelationshipMetadata,
+    Issue, JoinMetadata, ModelLocation, Multiplicity, RelationshipId, RelationshipKind,
+    RelationshipMetadata, issue_codes,
 };
 
-#[derive(Debug, Clone, Copy)]
-pub(crate) enum RelationshipCode {
-    JoinSourceInvalid,
-    JoinTypeMismatch,
-    CardinalityJoinMismatch,
-    ReverseCycle,
-    ReverseNotDefining,
-    ReverseInconsistent,
-    DefiningDuplicate,
-    OrderOnToOne,
-    OrderAttributeInvalid,
-}
-
-impl IssueCode for RelationshipCode {
-    fn code(self) -> &'static str {
-        match self {
-            Self::JoinSourceInvalid => "relationship-join-source-invalid",
-            Self::JoinTypeMismatch => "relationship-join-type-mismatch",
-            Self::CardinalityJoinMismatch => "relationship-cardinality-join-mismatch",
-            Self::ReverseCycle => "relationship-reverse-cycle",
-            Self::ReverseNotDefining => "relationship-reverse-not-defining",
-            Self::ReverseInconsistent => "relationship-reverse-inconsistent",
-            Self::DefiningDuplicate => "relationship-defining-duplicate",
-            Self::OrderOnToOne => "relationship-order-on-to-one",
-            Self::OrderAttributeInvalid => "relationship-order-attribute-invalid",
-        }
+issue_codes! {
+    pub(crate) enum RelationshipCode {
+        JoinSourceInvalid => "relationship-join-source-invalid",
+        JoinTypeMismatch => "relationship-join-type-mismatch",
+        CardinalityJoinMismatch => "relationship-cardinality-join-mismatch",
+        ReverseCycle => "relationship-reverse-cycle",
+        ReverseNotDefining => "relationship-reverse-not-defining",
+        ReverseInconsistent => "relationship-reverse-inconsistent",
+        DefiningDuplicate => "relationship-defining-duplicate",
+        OrderOnToOne => "relationship-order-on-to-one",
+        OrderAttributeInvalid => "relationship-order-attribute-invalid",
     }
 }
 

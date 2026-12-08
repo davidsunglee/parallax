@@ -10,24 +10,32 @@ mod metadata;
 mod relationship;
 mod resolve;
 mod temporal;
+mod value_object;
 
 pub use declaration::{
     AttributeDeclaration, EntityDeclaration, IndexDeclaration, KeySequence, Multiplicity,
     PersistenceMode, PrimaryKeyGeneration, StorageLayout,
 };
 pub use domain_model::DomainModel;
-pub(crate) use domain_model::{AttributeId, CandidateDomainModel, RelationshipId};
+pub(crate) use domain_model::{AttributeId, CandidateDomainModel, RelationshipId, ShapeId};
 pub use family::{EntityReference, Inheritance, InheritanceStrategy, MisplacedFamilyFact};
 pub use identity::{EntityIdentity, default_column};
-pub(crate) use issue::{Issue, IssueCode};
+pub(crate) use issue::{Issue, IssueCode, issue_codes};
 pub use issue::{ModelIssue, ModelLocation};
 pub(crate) use metadata::Candidate;
 pub use metadata::{
     AsOfAxisMetadata, AttributeMetadata, EntityMetadata, IndexMetadata, InheritanceMetadata,
-    JoinMetadata, RelationshipKind, RelationshipMetadata, RelationshipOrderMetadata,
+    JoinMetadata, NestedValueObjectMetadata, RelationshipKind, RelationshipMetadata,
+    RelationshipOrderMetadata, ValueObjectAttributeMetadata, ValueObjectMetadata,
 };
 pub use relationship::{
     Cardinality, NullPlacement, OrderDeclaration, RelationshipDeclaration, SortDirection,
 };
+#[cfg(test)]
+pub(crate) use resolve::ResolutionCode;
 pub(crate) use resolve::resolve;
 pub use temporal::{TemporalDimension, Temporality};
+pub use value_object::{
+    NestedValueObjectOccurrence, ValueObjectAttributeDeclaration, ValueObjectDeclaration,
+    ValueObjectOccurrence, ValueObjectSource,
+};

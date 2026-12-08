@@ -78,6 +78,8 @@ pub parallax_core::ModelLocation::Attribute(parallax_core::EntityIdentity, alloc
 pub parallax_core::ModelLocation::Entity(parallax_core::EntityIdentity)
 pub parallax_core::ModelLocation::Index(parallax_core::EntityIdentity, alloc::borrow::Cow<'static, str>)
 pub parallax_core::ModelLocation::Relationship(parallax_core::EntityIdentity, alloc::borrow::Cow<'static, str>)
+pub parallax_core::ModelLocation::ValueObject(parallax_core::EntityIdentity, alloc::vec::Vec<alloc::borrow::Cow<'static, str>>)
+pub parallax_core::ModelLocation::ValueObjectAttribute(parallax_core::EntityIdentity, alloc::vec::Vec<alloc::borrow::Cow<'static, str>>, alloc::borrow::Cow<'static, str>)
 impl core::clone::Clone for parallax_core::ModelLocation
 pub fn parallax_core::ModelLocation::clone(&self) -> Self
 impl core::cmp::Eq for parallax_core::ModelLocation
@@ -473,6 +475,7 @@ pub fn parallax_core::EntityMetadata<'m, S>::declared_layout(&self) -> core::opt
 pub fn parallax_core::EntityMetadata<'m, S>::declared_persistence(&self) -> core::option::Option<parallax_core::PersistenceMode>
 pub fn parallax_core::EntityMetadata<'m, S>::declared_relationships(&self) -> impl core::iter::traits::iterator::Iterator<Item = parallax_core::RelationshipMetadata<'m, S>> + use<'m, S>
 pub fn parallax_core::EntityMetadata<'m, S>::declared_temporality(&self) -> core::option::Option<parallax_core::Temporality>
+pub fn parallax_core::EntityMetadata<'m, S>::declared_value_objects(&self) -> impl core::iter::traits::iterator::Iterator<Item = parallax_core::ValueObjectMetadata<'m>> + use<'m, S>
 pub fn parallax_core::EntityMetadata<'m, S>::identity(&self) -> &'m parallax_core::EntityIdentity
 pub fn parallax_core::EntityMetadata<'m, S>::index(&self, &str) -> core::option::Option<parallax_core::IndexMetadata<'m>>
 pub fn parallax_core::EntityMetadata<'m, S>::indices(&self) -> impl core::iter::traits::iterator::Iterator<Item = parallax_core::IndexMetadata<'m>> + use<'m, S>
@@ -483,6 +486,8 @@ pub fn parallax_core::EntityMetadata<'m, S>::relationship(&self, &str) -> core::
 pub fn parallax_core::EntityMetadata<'m, S>::relationships(&self) -> impl core::iter::traits::iterator::Iterator<Item = parallax_core::RelationshipMetadata<'m, S>> + use<'m, S>
 pub fn parallax_core::EntityMetadata<'m, S>::table(&self) -> core::option::Option<&'m str>
 pub fn parallax_core::EntityMetadata<'m, S>::temporality(&self) -> parallax_core::Temporality
+pub fn parallax_core::EntityMetadata<'m, S>::value_object(&self, &str) -> core::option::Option<parallax_core::ValueObjectMetadata<'m>>
+pub fn parallax_core::EntityMetadata<'m, S>::value_objects(&self) -> impl core::iter::traits::iterator::Iterator<Item = parallax_core::ValueObjectMetadata<'m>> + use<'m, S>
 pub fn parallax_core::EntityMetadata<'m, S>::version(&self) -> core::option::Option<parallax_core::AttributeMetadata<'m>>
 impl<'m> parallax_core::EntityMetadata<'m, parallax_core::model::metadata::stage::Accepted>
 pub fn parallax_core::EntityMetadata<'m, parallax_core::model::metadata::stage::Accepted>::primary_key(&self) -> parallax_core::AttributeMetadata<'m>
@@ -622,6 +627,30 @@ impl core::marker::Unpin for parallax_core::ModelIssues
 impl core::marker::UnsafeUnpin for parallax_core::ModelIssues
 impl core::panic::unwind_safe::RefUnwindSafe for parallax_core::ModelIssues
 impl core::panic::unwind_safe::UnwindSafe for parallax_core::ModelIssues
+pub struct parallax_core::NestedValueObjectMetadata<'m>
+impl<'m> parallax_core::NestedValueObjectMetadata<'m>
+pub fn parallax_core::NestedValueObjectMetadata<'m>::attribute(&self, &str) -> core::option::Option<parallax_core::ValueObjectAttributeMetadata<'m>>
+pub fn parallax_core::NestedValueObjectMetadata<'m>::attributes(&self) -> impl core::iter::traits::iterator::Iterator<Item = parallax_core::ValueObjectAttributeMetadata<'m>> + use<'m>
+pub fn parallax_core::NestedValueObjectMetadata<'m>::entity(&self) -> &'m parallax_core::EntityIdentity
+pub fn parallax_core::NestedValueObjectMetadata<'m>::multiplicity(&self) -> parallax_core::Multiplicity
+pub fn parallax_core::NestedValueObjectMetadata<'m>::name(&self) -> &'m str
+pub fn parallax_core::NestedValueObjectMetadata<'m>::nullable(&self) -> bool
+pub fn parallax_core::NestedValueObjectMetadata<'m>::path(&self) -> impl core::iter::traits::iterator::Iterator<Item = &'m str> + use<'m>
+pub fn parallax_core::NestedValueObjectMetadata<'m>::value_object(&self, &str) -> core::option::Option<parallax_core::NestedValueObjectMetadata<'m>>
+pub fn parallax_core::NestedValueObjectMetadata<'m>::value_objects(&self) -> impl core::iter::traits::iterator::Iterator<Item = parallax_core::NestedValueObjectMetadata<'m>> + use<'m>
+impl<'m> core::clone::Clone for parallax_core::NestedValueObjectMetadata<'m>
+pub fn parallax_core::NestedValueObjectMetadata<'m>::clone(&self) -> Self
+impl<'m> core::fmt::Debug for parallax_core::NestedValueObjectMetadata<'m>
+pub fn parallax_core::NestedValueObjectMetadata<'m>::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl<'m> core::marker::Forget for parallax_core::NestedValueObjectMetadata<'m>
+impl<'m> core::marker::Freeze for parallax_core::NestedValueObjectMetadata<'m>
+impl<'m> core::marker::Move for parallax_core::NestedValueObjectMetadata<'m>
+impl<'m> core::marker::Send for parallax_core::NestedValueObjectMetadata<'m>
+impl<'m> core::marker::Sync for parallax_core::NestedValueObjectMetadata<'m>
+impl<'m> core::marker::Unpin for parallax_core::NestedValueObjectMetadata<'m>
+impl<'m> core::marker::UnsafeUnpin for parallax_core::NestedValueObjectMetadata<'m>
+impl<'m> core::panic::unwind_safe::RefUnwindSafe for parallax_core::NestedValueObjectMetadata<'m>
+impl<'m> core::panic::unwind_safe::UnwindSafe for parallax_core::NestedValueObjectMetadata<'m>
 pub struct parallax_core::Numeric
 impl parallax_core::Numeric
 pub const fn parallax_core::Numeric::precision(self) -> u32
@@ -686,3 +715,50 @@ impl<'m> core::marker::Unpin for parallax_core::RelationshipOrderMetadata<'m>
 impl<'m> core::marker::UnsafeUnpin for parallax_core::RelationshipOrderMetadata<'m>
 impl<'m> core::panic::unwind_safe::RefUnwindSafe for parallax_core::RelationshipOrderMetadata<'m>
 impl<'m> core::panic::unwind_safe::UnwindSafe for parallax_core::RelationshipOrderMetadata<'m>
+pub struct parallax_core::ValueObjectAttributeMetadata<'m>
+impl<'m> parallax_core::ValueObjectAttributeMetadata<'m>
+pub fn parallax_core::ValueObjectAttributeMetadata<'m>::entity(&self) -> &'m parallax_core::EntityIdentity
+pub fn parallax_core::ValueObjectAttributeMetadata<'m>::multiplicity(&self) -> parallax_core::Multiplicity
+pub fn parallax_core::ValueObjectAttributeMetadata<'m>::name(&self) -> &'m str
+pub fn parallax_core::ValueObjectAttributeMetadata<'m>::neutral_type(&self) -> parallax_core::NeutralType
+pub fn parallax_core::ValueObjectAttributeMetadata<'m>::nullable(&self) -> bool
+pub fn parallax_core::ValueObjectAttributeMetadata<'m>::path(&self) -> impl core::iter::traits::iterator::Iterator<Item = &'m str> + use<'m>
+impl<'m> core::clone::Clone for parallax_core::ValueObjectAttributeMetadata<'m>
+pub fn parallax_core::ValueObjectAttributeMetadata<'m>::clone(&self) -> Self
+impl<'m> core::fmt::Debug for parallax_core::ValueObjectAttributeMetadata<'m>
+pub fn parallax_core::ValueObjectAttributeMetadata<'m>::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl<'m> core::marker::Forget for parallax_core::ValueObjectAttributeMetadata<'m>
+impl<'m> core::marker::Freeze for parallax_core::ValueObjectAttributeMetadata<'m>
+impl<'m> core::marker::Move for parallax_core::ValueObjectAttributeMetadata<'m>
+impl<'m> core::marker::Send for parallax_core::ValueObjectAttributeMetadata<'m>
+impl<'m> core::marker::Sync for parallax_core::ValueObjectAttributeMetadata<'m>
+impl<'m> core::marker::Unpin for parallax_core::ValueObjectAttributeMetadata<'m>
+impl<'m> core::marker::UnsafeUnpin for parallax_core::ValueObjectAttributeMetadata<'m>
+impl<'m> core::panic::unwind_safe::RefUnwindSafe for parallax_core::ValueObjectAttributeMetadata<'m>
+impl<'m> core::panic::unwind_safe::UnwindSafe for parallax_core::ValueObjectAttributeMetadata<'m>
+pub struct parallax_core::ValueObjectMetadata<'m>
+impl<'m> parallax_core::ValueObjectMetadata<'m>
+pub fn parallax_core::ValueObjectMetadata<'m>::attribute(&self, &str) -> core::option::Option<parallax_core::ValueObjectAttributeMetadata<'m>>
+pub fn parallax_core::ValueObjectMetadata<'m>::attributes(&self) -> impl core::iter::traits::iterator::Iterator<Item = parallax_core::ValueObjectAttributeMetadata<'m>> + use<'m>
+pub fn parallax_core::ValueObjectMetadata<'m>::column(&self) -> &'m str
+pub fn parallax_core::ValueObjectMetadata<'m>::column_override(&self) -> core::option::Option<&'m str>
+pub fn parallax_core::ValueObjectMetadata<'m>::entity(&self) -> &'m parallax_core::EntityIdentity
+pub fn parallax_core::ValueObjectMetadata<'m>::multiplicity(&self) -> parallax_core::Multiplicity
+pub fn parallax_core::ValueObjectMetadata<'m>::name(&self) -> &'m str
+pub fn parallax_core::ValueObjectMetadata<'m>::nullable(&self) -> bool
+pub fn parallax_core::ValueObjectMetadata<'m>::value_object(&self, &str) -> core::option::Option<parallax_core::NestedValueObjectMetadata<'m>>
+pub fn parallax_core::ValueObjectMetadata<'m>::value_objects(&self) -> impl core::iter::traits::iterator::Iterator<Item = parallax_core::NestedValueObjectMetadata<'m>> + use<'m>
+impl<'m> core::clone::Clone for parallax_core::ValueObjectMetadata<'m>
+pub fn parallax_core::ValueObjectMetadata<'m>::clone(&self) -> Self
+impl<'m> core::fmt::Debug for parallax_core::ValueObjectMetadata<'m>
+pub fn parallax_core::ValueObjectMetadata<'m>::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl<'m> core::marker::Copy for parallax_core::ValueObjectMetadata<'m>
+impl<'m> core::marker::Forget for parallax_core::ValueObjectMetadata<'m>
+impl<'m> core::marker::Freeze for parallax_core::ValueObjectMetadata<'m>
+impl<'m> core::marker::Move for parallax_core::ValueObjectMetadata<'m>
+impl<'m> core::marker::Send for parallax_core::ValueObjectMetadata<'m>
+impl<'m> core::marker::Sync for parallax_core::ValueObjectMetadata<'m>
+impl<'m> core::marker::Unpin for parallax_core::ValueObjectMetadata<'m>
+impl<'m> core::marker::UnsafeUnpin for parallax_core::ValueObjectMetadata<'m>
+impl<'m> core::panic::unwind_safe::RefUnwindSafe for parallax_core::ValueObjectMetadata<'m>
+impl<'m> core::panic::unwind_safe::UnwindSafe for parallax_core::ValueObjectMetadata<'m>

@@ -1,0 +1,363 @@
+use parallax::prelude::*;
+use parallax::{DomainModel, EntityIdentity, ModelIssues, Multiplicity, NeutralType};
+use parallax_descriptor::{DriftError, LoadError, check_drift, from_yaml, to_yaml};
+#[expect(
+    dead_code,
+    reason = "the tests form models from these declarations and build no object"
+)]
+mod customer {
+    use parallax::prelude::*;
+
+    #[derive(ValueObject)]
+    pub struct Address {
+        pub street: String,
+        pub city: Option<String>,
+        pub geo: Option<Geo>,
+        pub phones: Vec<Phone>,
+    }
+
+    #[derive(ValueObject)]
+    pub struct Geo {
+        pub country: Option<String>,
+        pub elevation: Option<f64>,
+        pub point: Option<Point>,
+    }
+
+    #[derive(ValueObject)]
+    pub struct Point {
+        pub lat: Option<f64>,
+        pub lon: Option<f64>,
+    }
+
+    #[derive(ValueObject)]
+    pub struct Phone {
+        pub r#type: Option<String>,
+        pub number: Option<String>,
+    }
+
+    #[derive(ValueObject)]
+    pub struct DepotAddress {
+        pub line: Option<String>,
+        pub postcode: Option<String>,
+    }
+
+    #[derive(Entity)]
+    #[parallax(namespace = "parallax.compatibility", table = "customer")]
+    #[parallax(one_to_many(locations: Location, join(id = customer_id), dependent, order_by(id)))]
+    #[parallax(one_to_many(depots: Depot, join(id = customer_id), dependent, order_by(id)))]
+    pub struct Customer {
+        #[parallax(primary_key)]
+        pub id: i64,
+        #[parallax(max_length = 64)]
+        pub name: String,
+        pub address: Option<Address>,
+    }
+
+    #[derive(Entity)]
+    #[parallax(namespace = "parallax.compatibility", table = "location")]
+    #[parallax(reverse_of(customer: Customer.locations))]
+    #[parallax(index("location_customer_id", attributes(customer_id)))]
+    pub struct Location {
+        #[parallax(primary_key)]
+        pub id: i64,
+        pub customer_id: i64,
+        #[parallax(max_length = 64)]
+        pub label: String,
+        pub address: Option<Address>,
+    }
+
+    #[derive(Entity)]
+    #[parallax(namespace = "parallax.compatibility", table = "depot")]
+    #[parallax(reverse_of(customer: Customer.depots))]
+    #[parallax(index("depot_customer_id", attributes(customer_id)))]
+    pub struct Depot {
+        #[parallax(primary_key)]
+        pub id: i64,
+        pub customer_id: i64,
+        #[parallax(max_length = 64)]
+        pub label: String,
+        pub address: Option<DepotAddress>,
+    }
+}
+
+/// A shared model of the corpus.
+fn corpus_model(name: &str) -> String {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../../../core/compatibility/models")
+        .join(name);
+    std::fs::read_to_string(path).unwrap()
+}
+
+fn customers() -> DomainModel {
+    TypedModel::builder()
+        .entity::<customer::Customer>()
+        .entity::<customer::Location>()
+        .entity::<customer::Depot>()
+        .build()
+        .unwrap()
+        .domain_model()
+        .clone()
+}
+
+#[test]
+fn a_derived_mirror_of_the_customer_model_shows_no_drift_and_exports_its_document() {
+    let compiled = customers();
+    let shared = from_yaml(&corpus_model("customer.yaml")).unwrap();
+    check_drift(&compiled, &shared).unwrap();
+    assert_eq!(to_yaml(&compiled).unwrap(), to_yaml(&shared).unwrap());
+}
+
+#[test]
+fn cursors_read_each_occurrence_at_its_path() {
+    let model = customers();
+    let customer = model
+        .entity(&EntityIdentity::new(
+            Some("parallax.compatibility"),
+            "Customer",
+        ))
+        .unwrap();
+    let address = customer.value_object("address").unwrap();
+    assert_eq!(
+        (address.column(), address.nullable(), address.multiplicity()),
+        ("address", true, Multiplicity::One)
+    );
+    let phones = address.value_object("phones").unwrap();
+    assert_eq!(phones.path().collect::<Vec<_>>(), ["address", "phones"]);
+    assert_eq!(phones.entity(), customer.identity());
+    assert_eq!(
+        (phones.nullable(), phones.multiplicity()),
+        (false, Multiplicity::Many)
+    );
+    let point = address
+        .value_object("geo")
+        .and_then(|geo| geo.value_object("point"))
+        .unwrap();
+    assert_eq!(
+        point.path().collect::<Vec<_>>(),
+        ["address", "geo", "point"]
+    );
+    let lat = point.attribute("lat").unwrap();
+    assert_eq!(
+        (lat.neutral_type(), lat.nullable(), lat.path().count()),
+        (NeutralType::Float64, true, 3)
+    );
+    assert_eq!(lat.entity(), customer.identity());
+    assert_eq!(
+        address
+            .attributes()
+            .map(|attribute| attribute.name())
+            .collect::<Vec<_>>(),
+        ["street", "city"]
+    );
+    assert!(address.value_object("street").is_none());
+    assert!(address.attribute("geo").is_none());
+}
+
+#[expect(
+    dead_code,
+    reason = "the tests form models from these declarations and build no object"
+)]
+mod ledger {
+    use parallax::prelude::*;
+    use rust_decimal::Decimal;
+
+    #[derive(ValueObject)]
+    pub struct Details {
+        pub code: Option<String>,
+    }
+
+    #[derive(Entity)]
+    #[parallax(namespace = "parallax.compatibility", table = "ledger")]
+    #[parallax(layout(document(column = "payload")), optimistic_locking(version: i32))]
+    pub struct Ledger {
+        #[parallax(primary_key)]
+        pub id: i64,
+        #[parallax(max_length = 64)]
+        pub label: Option<String>,
+        #[parallax(numeric(18, 2))]
+        pub balance: Option<Decimal>,
+        pub details: Option<Details>,
+    }
+}
+
+/// The derive declares a header's version after the fields, and the shared
+/// `Ledger` declares it second: an order-only difference.
+#[test]
+fn a_derived_ledger_differs_from_the_shared_one_only_in_its_version_position() {
+    let compiled = TypedModel::builder()
+        .entity::<ledger::Ledger>()
+        .build()
+        .unwrap();
+    let shared = from_yaml(&corpus_model("document-layout.yaml")).unwrap();
+    let Err(DriftError::Drift(drift)) = check_drift(compiled.domain_model(), &shared) else {
+        panic!("the models differ");
+    };
+    let (ledger, others): (Vec<String>, Vec<String>) = drift
+        .differences()
+        .map(ToString::to_string)
+        .partition(|difference| difference.starts_with("parallax.compatibility.Ledger"));
+    assert_eq!(
+        ledger,
+        [
+            "parallax.compatibility.Ledger  attributes order: [id, version, label, balance] shared, [id, label, balance, version] compiled"
+        ]
+    );
+    assert!(
+        others
+            .iter()
+            .all(|difference| difference.ends_with("missing from the compiled model")),
+        "{others:?}"
+    );
+}
+
+#[test]
+fn drift_compares_value_objects_by_name_at_every_depth() {
+    let shared =
+        from_yaml(&corpus_model("customer.yaml").replacen("type: float64", "type: float32", 1))
+            .unwrap();
+    let Err(DriftError::Drift(drift)) = check_drift(&customers(), &shared) else {
+        panic!("the models differ");
+    };
+    assert_eq!(
+        drift.to_string(),
+        "\
+drift between the compiled model and the shared descriptor:
+  parallax.compatibility.Customer.address.geo.elevation  type: \"float32\" shared, \"float64\" compiled"
+    );
+}
+
+#[derive(ValueObject)]
+pub struct Note {
+    pub text: String,
+}
+
+#[derive(ValueObject)]
+pub struct Nothing {}
+
+#[derive(ValueObject)]
+pub struct Tree {
+    pub label: String,
+    pub children: Vec<Tree>,
+}
+
+#[derive(Entity)]
+#[parallax(table = "journals")]
+pub struct Journal {
+    #[parallax(primary_key)]
+    pub id: i64,
+    pub empty: Nothing,
+    pub tree: Tree,
+    pub notes: Option<Vec<Note>>,
+    #[parallax(column = "notes")]
+    pub other: Note,
+}
+
+fn refused(model: Result<TypedModel, ModelIssues>) -> Vec<(String, &'static str)> {
+    model
+        .err()
+        .unwrap()
+        .iter()
+        .map(|issue| (issue.location().to_string(), issue.code()))
+        .collect()
+}
+
+#[test]
+fn formation_refuses_an_empty_a_recursive_and_a_nullable_many_value_object_field() {
+    assert_eq!(
+        refused(TypedModel::builder().entity::<Journal>().build()),
+        [
+            ("Journal.empty".to_owned(), "value-object-empty"),
+            ("Journal.notes".to_owned(), "value-object-many-nullable"),
+            (
+                "Journal.other".to_owned(),
+                "storage-layout-column-collision"
+            ),
+            (
+                "Journal.tree.children".to_owned(),
+                "value-object-containment-cycle"
+            ),
+        ]
+    );
+}
+
+/// Each issue formation raised for the descriptor, as its location, code and
+/// related locations.
+fn descriptor_issues(text: &str) -> Vec<(String, &'static str, Vec<String>)> {
+    let Err(LoadError::Model(issues)) = from_yaml(text) else {
+        panic!("formation refuses the descriptor");
+    };
+    issues
+        .iter()
+        .map(|issue| {
+            (
+                issue.location().to_string(),
+                issue.code(),
+                issue.related().iter().map(ToString::to_string).collect(),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn a_subtype_value_object_that_an_ancestor_declares_shadows_it_and_its_rendered_key() {
+    assert_eq!(
+        descriptor_issues(
+            "\
+entities:
+  - name: Party
+    table: parties
+    inheritance: {role: root, strategy: table-per-hierarchy, tag: {column: kind}}
+    attributes:
+      - {name: id, type: int64, primaryKey: true}
+    valueObjects:
+      - name: address
+        nullable: true
+        attributes: [{name: city, type: string}]
+  - name: Person
+    inheritance: {role: concrete-subtype, parent: Party, tagValue: person}
+    valueObjects:
+      - name: address
+        nullable: true
+        column: home
+        attributes: [{name: city, type: string}]
+"
+        ),
+        [
+            (
+                "Person.address".to_owned(),
+                "inheritance-materialization-key-collision",
+                vec!["Party.address".to_owned()]
+            ),
+            (
+                "Person.address".to_owned(),
+                "inheritance-member-shadowing",
+                vec!["Party.address".to_owned()]
+            ),
+        ]
+    );
+}
+
+#[test]
+fn a_document_resident_value_object_declaring_a_column_is_refused() {
+    assert_eq!(
+        descriptor_issues(
+            "\
+entity:
+  name: Trip
+  table: trips
+  layout: {document: {column: payload}}
+  attributes:
+    - {name: id, type: int64, primaryKey: true}
+  valueObjects:
+    - name: stop
+      column: stop_doc
+      attributes: [{name: port, type: string}]
+"
+        ),
+        [(
+            "Trip.stop".to_owned(),
+            "storage-layout-document-member-column-override",
+            vec!["Trip".to_owned()]
+        )]
+    );
+}

@@ -8,54 +8,37 @@ use super::declaration::{
 };
 use super::domain_model::{
     AsOfAxisData, AttributeId, CandidateDomainModel, EntityData, EntityId, IndexData, JoinData,
-    JoinSource, Model, OrderData, RelationshipData, RelationshipForm, RelationshipId,
+    JoinSource, Model, OccurrenceData, OrderData, RelationshipData, RelationshipForm,
+    RelationshipId, ShapeData, ValueObjectId,
 };
 use super::family::{EntityReference, Inheritance};
 use super::identity::{EntityIdentity, Name, is_member_identifier};
-use super::issue::{Issue, IssueCode, ModelLocation};
+use super::issue::{Issue, ModelLocation, issue_codes};
 use super::relationship::{DeclaredForm, OrderDeclaration, RelationshipDeclaration};
 use super::temporal::{TemporalDimension, Temporality};
+use super::value_object::ValueObjectOccurrence;
 
-#[derive(Debug, Clone, Copy)]
-pub(crate) enum ResolutionCode {
-    InvalidEntityIdentity,
-    DuplicateEntityIdentity,
-    UnresolvedEntityReference,
-    EntityReferenceNotExpressible,
-    UnresolvedAttributeReference,
-    UnresolvedRelationshipReference,
-    LocalMemberCollision,
-    TemporalMemberReserved,
-    PrimaryKeyMissing,
-    PrimaryKeyMultiple,
-    InvalidIndexIdentity,
-    IndexIdentityDuplicate,
-    IndexAttributeMissing,
-    IndexAttributeNotLocal,
-    IndexAttributeDuplicate,
-    IndexTemporalAttribute,
-}
+mod value_objects;
 
-impl IssueCode for ResolutionCode {
-    fn code(self) -> &'static str {
-        match self {
-            Self::InvalidEntityIdentity => "metamodel-invalid-entity-identity",
-            Self::DuplicateEntityIdentity => "metamodel-duplicate-entity-identity",
-            Self::UnresolvedEntityReference => "metamodel-unresolved-entity-reference",
-            Self::EntityReferenceNotExpressible => "metamodel-entity-reference-not-expressible",
-            Self::UnresolvedAttributeReference => "metamodel-unresolved-attribute-reference",
-            Self::UnresolvedRelationshipReference => "metamodel-unresolved-relationship-reference",
-            Self::LocalMemberCollision => "metamodel-local-member-collision",
-            Self::TemporalMemberReserved => "metamodel-temporal-member-reserved",
-            Self::PrimaryKeyMissing => "metamodel-primary-key-missing",
-            Self::PrimaryKeyMultiple => "metamodel-primary-key-multiple",
-            Self::InvalidIndexIdentity => "metamodel-invalid-index-identity",
-            Self::IndexIdentityDuplicate => "metamodel-index-identity-duplicate",
-            Self::IndexAttributeMissing => "metamodel-index-attribute-missing",
-            Self::IndexAttributeNotLocal => "metamodel-index-attribute-not-local",
-            Self::IndexAttributeDuplicate => "metamodel-index-attribute-duplicate",
-            Self::IndexTemporalAttribute => "metamodel-index-temporal-attribute",
-        }
+issue_codes! {
+    pub(crate) enum ResolutionCode {
+        InvalidEntityIdentity => "metamodel-invalid-entity-identity",
+        DuplicateEntityIdentity => "metamodel-duplicate-entity-identity",
+        UnresolvedEntityReference => "metamodel-unresolved-entity-reference",
+        EntityReferenceNotExpressible => "metamodel-entity-reference-not-expressible",
+        UnresolvedAttributeReference => "metamodel-unresolved-attribute-reference",
+        UnresolvedRelationshipReference => "metamodel-unresolved-relationship-reference",
+        LocalMemberCollision => "metamodel-local-member-collision",
+        TemporalMemberReserved => "metamodel-temporal-member-reserved",
+        PrimaryKeyMissing => "metamodel-primary-key-missing",
+        PrimaryKeyMultiple => "metamodel-primary-key-multiple",
+        InvalidIndexIdentity => "metamodel-invalid-index-identity",
+        IndexIdentityDuplicate => "metamodel-index-identity-duplicate",
+        IndexEmpty => "metamodel-index-empty",
+        IndexAttributeMissing => "metamodel-index-attribute-missing",
+        IndexAttributeNotLocal => "metamodel-index-attribute-not-local",
+        IndexAttributeDuplicate => "metamodel-index-attribute-duplicate",
+        IndexTemporalAttribute => "metamodel-index-temporal-attribute",
     }
 }
 
@@ -74,24 +57,40 @@ pub(crate) fn resolve(
             by_identity
         },
     );
-    let (entities, issues, missing, relationships) = declarations
+    let (entities, issues, missing, relationships, occurrences) = declarations
         .into_iter()
         .enumerate()
         .map(|(position, declaration)| entity(EntityId(position), declaration, &by_identity))
         .fold(
-            (Vec::new(), duplicates, Vec::new(), Vec::new()),
-            |(mut entities, mut issues, mut missing, mut relationships), resolved| {
+            (Vec::new(), duplicates, Vec::new(), Vec::new(), Vec::new()),
+            |(mut entities, mut issues, mut missing, mut relationships, mut occurrences),
+             resolved| {
                 entities.push(resolved.data);
                 issues.extend(resolved.issues);
                 missing.extend(resolved.missing);
                 relationships.push(resolved.relationships);
-                (entities, issues, missing, relationships)
+                occurrences.push(resolved.value_objects);
+                (entities, issues, missing, relationships, occurrences)
             },
         );
-    let mut model = populated(entities, by_identity);
+    let (shapes, occurrences) = value_objects::interned(occurrences);
+    let entities: Vec<EntityData> = entities
+        .into_iter()
+        .zip(occurrences)
+        .enumerate()
+        .map(|(position, (entity, occurrences))| {
+            with_value_objects(entity, EntityId(position), occurrences)
+        })
+        .collect();
+    let shape_issues: Vec<ResolutionIssue> = entities
+        .iter()
+        .flat_map(|entity| value_objects::collisions_in(entity, &shapes))
+        .collect();
+    let mut model = populated(entities, by_identity, shapes);
     let (resolved, relationship_issues) = resolved_relationships(&model, &relationships);
     let issues: Vec<ResolutionIssue> = issues
         .into_iter()
+        .chain(shape_issues)
         .chain(missing.iter().map(|component| component.issue(&model)))
         .chain(relationship_issues)
         .collect();
@@ -134,6 +133,7 @@ struct Local<'d> {
     attributes: &'d [AttributeDeclaration],
     authored: usize,
     relationships: &'d [RelationshipDeclaration],
+    value_objects: &'d [ValueObjectOccurrence],
     axes: &'d [AsOfAxisData],
     /// The keys of an entity outside a family, which alone judges its own.
     standalone_keys: Option<&'d [AttributeId]>,
@@ -141,13 +141,15 @@ struct Local<'d> {
 
 /// One entity resolved from its own declaration, with what is true of it
 /// still its own, the local issues that block it, the index components it
-/// does not declare, which name an inherited attribute or none, and its
-/// relationships, whose references resolve once every entity is populated.
+/// does not declare, which name an inherited attribute or none, its
+/// relationships, whose references resolve once every entity is populated,
+/// and its value objects, whose shapes are declared once across the model.
 struct Resolved {
     data: EntityData,
     issues: Vec<ResolutionIssue>,
     missing: Vec<MissingComponent>,
     relationships: Vec<RelationshipDeclaration>,
+    value_objects: Vec<ValueObjectOccurrence>,
 }
 
 struct MissingComponent {
@@ -175,6 +177,7 @@ fn entity(
         attributes: authored,
         relationships,
         indices: authored_indices,
+        value_objects,
         inheritance,
         misplaced,
     } = declaration;
@@ -201,6 +204,7 @@ fn entity(
         attributes: &declared_attributes,
         authored: authored_count,
         relationships: &relationships,
+        value_objects: &value_objects,
         axes: &axes,
         standalone_keys: standalone.then_some(keys.as_slice()),
     };
@@ -222,14 +226,7 @@ fn entity(
         .iter()
         .position(|attribute| attribute.optimistic_locking)
         .map(attribute_id);
-    let (relationship_ids, relationship_by_name) = positions(
-        &relationships,
-        |relationship| &relationship.name,
-        |position| RelationshipId {
-            entity: id,
-            position,
-        },
-    );
+    let (relationship_ids, relationship_by_name) = relationship_positions(id, &relationships);
     let data = EntityData {
         identity,
         table,
@@ -240,6 +237,7 @@ fn entity(
         authored_attributes: authored_count,
         declared_as_of_axes: axes,
         declared_relationships: Vec::new(),
+        declared_value_objects: Vec::new(),
         declared_inheritance,
         misplaced,
         indices: resolved.indices,
@@ -249,6 +247,8 @@ fn entity(
         attribute_by_name,
         relationships: relationship_ids,
         relationship_by_name,
+        value_objects: Vec::new(),
+        value_object_by_name: HashMap::new(),
         primary_key: keys.first().copied(),
         version,
         persistence: persistence.unwrap_or_default(),
@@ -260,6 +260,43 @@ fn entity(
         issues,
         missing: resolved.missing,
         relationships,
+        value_objects,
+    }
+}
+
+fn relationship_positions(
+    id: EntityId,
+    relationships: &[RelationshipDeclaration],
+) -> (Vec<RelationshipId>, HashMap<Name, RelationshipId>) {
+    positions(
+        relationships,
+        |relationship| &relationship.name,
+        |position| RelationshipId {
+            entity: id,
+            position,
+        },
+    )
+}
+
+/// The entity with its value object occurrences, each naming its shape.
+fn with_value_objects(
+    entity: EntityData,
+    id: EntityId,
+    occurrences: Vec<OccurrenceData>,
+) -> EntityData {
+    let (value_objects, value_object_by_name) = positions(
+        &occurrences,
+        |occurrence| &occurrence.name,
+        |position| ValueObjectId {
+            entity: id,
+            position,
+        },
+    );
+    EntityData {
+        declared_value_objects: occurrences,
+        value_objects,
+        value_object_by_name,
+        ..entity
     }
 }
 
@@ -480,9 +517,13 @@ impl Local<'_> {
         ModelLocation::Relationship(self.identity.clone(), name.clone())
     }
 
+    fn value_object_location(&self, name: &Name) -> ModelLocation {
+        ModelLocation::ValueObject(self.identity.clone(), vec![name.clone()])
+    }
+
     /// Every member the declaration holds, with its location: attributes,
     /// the endpoints its temporality derives among them, then relationships,
-    /// which share one namespace.
+    /// then value object occurrences, which share one namespace.
     fn members(&self) -> impl Iterator<Item = (&Name, ModelLocation)> {
         self.members_from(self.attributes)
     }
@@ -505,6 +546,12 @@ impl Local<'_> {
                     self.relationship_location(&relationship.name),
                 )
             }))
+            .chain(self.value_objects.iter().map(|occurrence| {
+                (
+                    &occurrence.name,
+                    self.value_object_location(&occurrence.name),
+                )
+            }))
     }
 
     fn declares(&self, dimension: TemporalDimension) -> bool {
@@ -519,21 +566,27 @@ impl Local<'_> {
 /// An issue for each member whose name an earlier member bears, related to
 /// the first member of that name.
 fn member_collisions<'d>(local: &'d Local<'d>) -> impl Iterator<Item = ResolutionIssue> + 'd {
+    collisions(local.members())
+}
+
+/// An issue for each of the members, which share one namespace, whose name
+/// an earlier one bears, related to the first member of that name.
+fn collisions<'n>(
+    members: impl Iterator<Item = (&'n Name, ModelLocation)>,
+) -> impl Iterator<Item = ResolutionIssue> {
     let mut first: HashMap<&Name, ModelLocation> = HashMap::new();
-    local
-        .members()
-        .filter_map(move |(name, location)| match first.get(name) {
-            None => {
-                first.insert(name, location);
-                None
-            }
-            Some(declared) => Some(Issue::new(
-                ResolutionCode::LocalMemberCollision,
-                location,
-                vec![declared.clone()],
-                format!("the member name {name} is already declared"),
-            )),
-        })
+    members.filter_map(move |(name, location)| match first.get(name) {
+        None => {
+            first.insert(name, location);
+            None
+        }
+        Some(declared) => Some(Issue::new(
+            ResolutionCode::LocalMemberCollision,
+            location,
+            vec![declared.clone()],
+            format!("the member name {name} is already declared"),
+        )),
+    })
 }
 
 /// An issue for each authored member that bears an endpoint name, related to
@@ -687,8 +740,20 @@ fn authored_index(
             }),
         })
         .collect();
+    let empty = index.attributes.is_empty().then(|| {
+        Issue::new(
+            ResolutionCode::IndexEmpty,
+            location.clone(),
+            Vec::new(),
+            "the index names no attribute".to_owned(),
+        )
+    });
     let (resolved, issues, missing) = components.into_iter().fold(
-        (Vec::new(), Vec::new(), Vec::new()),
+        (
+            Vec::new(),
+            empty.into_iter().collect::<Vec<_>>(),
+            Vec::new(),
+        ),
         |(mut resolved, mut issues, mut missing), component| {
             match component {
                 Component::Resolved(id) => resolved.push(id),
@@ -1000,7 +1065,11 @@ impl Misses {
 /// and its root's key, version, persistence, temporality and axes. An entity
 /// outside a family, a root, and an entity whose parent links meet a cycle
 /// keep their own.
-fn populated(entities: Vec<EntityData>, by_identity: HashMap<EntityIdentity, EntityId>) -> Model {
+fn populated(
+    entities: Vec<EntityData>,
+    by_identity: HashMap<EntityIdentity, EntityId>,
+    shapes: Vec<ShapeData>,
+) -> Model {
     let subtypes: Vec<(EntityId, EntityId)> = rooted_ancestry_order(&entities)
         .into_iter()
         .filter_map(|id| entities[id.0].parent().map(|parent| (id, parent)))
@@ -1013,6 +1082,7 @@ fn populated(entities: Vec<EntityData>, by_identity: HashMap<EntityIdentity, Ent
     Model {
         entities,
         by_identity,
+        shapes,
     }
 }
 
@@ -1062,6 +1132,8 @@ struct Membership {
     attribute_by_name: HashMap<Name, AttributeId>,
     relationships: Vec<RelationshipId>,
     relationship_by_name: HashMap<Name, RelationshipId>,
+    value_objects: Vec<ValueObjectId>,
+    value_object_by_name: HashMap<Name, ValueObjectId>,
     primary_key: Option<AttributeId>,
     version: Option<AttributeId>,
     persistence: PersistenceMode,
@@ -1070,7 +1142,7 @@ struct Membership {
 }
 
 impl Membership {
-    /// The parent's attributes and relationships and then the subtype's own,
+    /// The parent's members and then the subtype's own,
     /// a subtype's name winning the lookup, and the parent's root-owned settings, which are
     /// its root's. A root-owned setting the subtype redeclares therefore
     /// reads as its root's.
@@ -1100,6 +1172,18 @@ impl Membership {
                 .chain(&own.relationship_by_name)
                 .map(|(name, &id)| (name.clone(), id))
                 .collect(),
+            value_objects: parent
+                .value_objects
+                .iter()
+                .chain(&own.value_objects)
+                .copied()
+                .collect(),
+            value_object_by_name: parent
+                .value_object_by_name
+                .iter()
+                .chain(&own.value_object_by_name)
+                .map(|(name, &id)| (name.clone(), id))
+                .collect(),
             primary_key: parent.primary_key,
             version: parent.version,
             persistence: parent.persistence,
@@ -1113,6 +1197,8 @@ impl Membership {
         data.attribute_by_name = self.attribute_by_name;
         data.relationships = self.relationships;
         data.relationship_by_name = self.relationship_by_name;
+        data.value_objects = self.value_objects;
+        data.value_object_by_name = self.value_object_by_name;
         data.primary_key = self.primary_key;
         data.version = self.version;
         data.persistence = self.persistence;

@@ -8,6 +8,7 @@ use super::family::{EntityReference, Inheritance, MisplacedFamilyFact};
 use super::identity::{EntityIdentity, Name, default_column};
 use super::relationship::RelationshipDeclaration;
 use super::temporal::Temporality;
+use super::value_object::ValueObjectOccurrence;
 use crate::NeutralType;
 
 /// Whether an entity's rows may be written.
@@ -66,6 +67,7 @@ pub struct EntityDeclaration {
     pub(crate) attributes: Vec<AttributeDeclaration>,
     pub(crate) relationships: Vec<RelationshipDeclaration>,
     pub(crate) indices: Vec<IndexDeclaration>,
+    pub(crate) value_objects: Vec<ValueObjectOccurrence>,
     pub(crate) inheritance: Option<Inheritance<EntityReference>>,
     pub(crate) misplaced: Vec<MisplacedFamilyFact>,
 }
@@ -104,6 +106,7 @@ impl EntityDeclaration {
             attributes: Vec::new(),
             relationships: Vec::new(),
             indices: Vec::new(),
+            value_objects: Vec::new(),
             inheritance: None,
             misplaced: Vec::new(),
         }
@@ -165,6 +168,21 @@ impl EntityDeclaration {
     pub fn indices(self, indices: impl IntoIterator<Item = IndexDeclaration>) -> Self {
         Self {
             indices: self.indices.into_iter().chain(indices).collect(),
+            ..self
+        }
+    }
+
+    #[must_use]
+    pub fn value_objects(
+        self,
+        value_objects: impl IntoIterator<Item = ValueObjectOccurrence>,
+    ) -> Self {
+        Self {
+            value_objects: self
+                .value_objects
+                .into_iter()
+                .chain(value_objects)
+                .collect(),
             ..self
         }
     }

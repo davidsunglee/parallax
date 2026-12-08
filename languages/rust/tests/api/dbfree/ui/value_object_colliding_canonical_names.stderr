@@ -1,0 +1,5 @@
+error: another member already has the canonical name `streetName`
+ --> ui/value_object_colliding_canonical_names.rs:7:9
+  |
+7 |     pub street: String,
+  |         ^^^^^^

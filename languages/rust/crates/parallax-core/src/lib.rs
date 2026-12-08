@@ -10,6 +10,7 @@ mod neutral_type;
 mod pk_gen;
 mod relationship;
 mod storage_layout;
+mod value_object;
 
 pub use formation::ModelIssues;
 pub use formation_profile::form_model;
@@ -17,9 +18,12 @@ pub use model::{
     AsOfAxisMetadata, AttributeDeclaration, AttributeMetadata, Cardinality, DomainModel,
     EntityDeclaration, EntityIdentity, EntityMetadata, EntityReference, IndexDeclaration,
     IndexMetadata, Inheritance, InheritanceMetadata, InheritanceStrategy, JoinMetadata,
-    KeySequence, MisplacedFamilyFact, ModelIssue, ModelLocation, Multiplicity, NullPlacement,
-    OrderDeclaration, PersistenceMode, PrimaryKeyGeneration, RelationshipDeclaration,
-    RelationshipKind, RelationshipMetadata, RelationshipOrderMetadata, SortDirection,
-    StorageLayout, TemporalDimension, Temporality, default_column,
+    KeySequence, MisplacedFamilyFact, ModelIssue, ModelLocation, Multiplicity,
+    NestedValueObjectMetadata, NestedValueObjectOccurrence, NullPlacement, OrderDeclaration,
+    PersistenceMode, PrimaryKeyGeneration, RelationshipDeclaration, RelationshipKind,
+    RelationshipMetadata, RelationshipOrderMetadata, SortDirection, StorageLayout,
+    TemporalDimension, Temporality, ValueObjectAttributeDeclaration, ValueObjectAttributeMetadata,
+    ValueObjectDeclaration, ValueObjectMetadata, ValueObjectOccurrence, ValueObjectSource,
+    default_column,
 };
 pub use neutral_type::{NeutralType, Numeric};

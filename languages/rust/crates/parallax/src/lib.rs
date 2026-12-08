@@ -4,23 +4,26 @@
 mod entity;
 mod field_type;
 mod typed_model;
+mod value_object;
 
 pub use entity::{Entity, Field, Related};
 pub use field_type::FieldType;
 pub use parallax_core::{
     AsOfAxisMetadata, AttributeMetadata, Cardinality, DomainModel, EntityIdentity, EntityMetadata,
     IndexMetadata, InheritanceMetadata, InheritanceStrategy, JoinMetadata, KeySequence, ModelIssue,
-    ModelIssues, ModelLocation, Multiplicity, NeutralType, NullPlacement, Numeric, PersistenceMode,
-    PrimaryKeyGeneration, RelationshipKind, RelationshipMetadata, RelationshipOrderMetadata,
-    SortDirection, StorageLayout, TemporalDimension, Temporality,
+    ModelIssues, ModelLocation, Multiplicity, NestedValueObjectMetadata, NeutralType,
+    NullPlacement, Numeric, PersistenceMode, PrimaryKeyGeneration, RelationshipKind,
+    RelationshipMetadata, RelationshipOrderMetadata, SortDirection, StorageLayout,
+    TemporalDimension, Temporality, ValueObjectAttributeMetadata, ValueObjectMetadata,
 };
-pub use parallax_macros::Entity;
+pub use parallax_macros::{Entity, ValueObject};
 pub use typed_model::{Composed, Empty, TypedModel, TypedModelBuilder};
+pub use value_object::ValueObject;
 
 /// What a call site needs, less every name another crate a Parallax
 /// application uses also exports.
 pub mod prelude {
-    pub use crate::{Entity, TypedModel};
+    pub use crate::{Entity, TypedModel, ValueObject};
 }
 
 #[doc(hidden)]
@@ -30,11 +33,14 @@ pub mod __private {
         table_per_concrete_subtype, table_per_hierarchy,
     };
     pub use crate::field_type::{
-        KeyFieldType, LengthBounded, NumericFieldType, Scalar, ScalarAttribute,
-        SequenceKeyFieldType, VersionWidth, attribute, key, key_sequence, max_length, numeric,
-        scalar, version,
+        Declared, DeclaredMember, KeyFieldType, LengthBounded, Member, NumericFieldType,
+        Occurrence, Scalar, ScalarAttribute, ScalarFieldType, SequenceKeyFieldType,
+        ValueObjectMember, VersionWidth, attribute, declared, key, key_sequence, max_length,
+        member, numeric, read_only, scalar, value_object, value_object_member, version,
+        with_members,
     };
     pub use parallax_core::{
         AttributeDeclaration, EntityDeclaration, IndexDeclaration, OrderDeclaration,
+        ValueObjectDeclaration,
     };
 }

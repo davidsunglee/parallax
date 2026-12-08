@@ -7,7 +7,7 @@ use parallax_yaml_json::Document;
 
 use crate::element::{Element, Read, Vocabulary, both};
 use crate::export::{Entries, ExportError, Written, text, written_sequence};
-use crate::{attribute, index, inheritance, relationship};
+use crate::{attribute, index, inheritance, relationship, value_object};
 
 impl Vocabulary for PersistenceMode {
     const VALUES: &'static [Self] = &[Self::ReadWrite, Self::ReadOnly];
@@ -59,19 +59,23 @@ fn read(element: &Element<'_>) -> Read<EntityDeclaration> {
         .misplaced(misplaced.into_iter().flatten());
     // An endpoint name a subtype authors is formation's to judge.
     let deriving = declaration.deriving_temporality();
-    let ((attributes, relationships), indices) = both(
+    let (((attributes, relationships), indices), value_objects) = both(
         both(
-            element.each("attributes", |attribute| {
-                attribute::read(attribute, deriving)
-            }),
-            element.each("relationships", relationship::read),
+            both(
+                element.each("attributes", |attribute| {
+                    attribute::read(attribute, deriving)
+                }),
+                element.each("relationships", relationship::read),
+            ),
+            element.each("indices", index::read),
         ),
-        element.each("indices", index::read),
+        element.each("valueObjects", value_object::read),
     )?;
     Ok(declaration
         .attributes(attributes)
         .relationships(relationships)
-        .indices(indices))
+        .indices(indices)
+        .value_objects(value_objects))
 }
 
 /// The declared layout: a document's structured column, or none, the only
@@ -124,6 +128,7 @@ pub(crate) fn write(entity: EntityMetadata<'_>) -> Written {
     let attributes = written_sequence(entity.authored_attributes().map(attribute::write))?;
     let relationships = written_sequence(entity.declared_relationships().map(relationship::write))?;
     let indices = written_sequence(entity.authored_indices().map(index::write))?;
+    let value_objects = written_sequence(entity.declared_value_objects().map(value_object::write))?;
     let layout = write_layout(entity.declared_layout())?;
     let inheritance = entity.inheritance().map(inheritance::write).transpose()?;
     Entries::default()
@@ -142,6 +147,7 @@ pub(crate) fn write(entity: EntityMetadata<'_>) -> Written {
         .with_optional("attributes", nonempty(attributes))
         .with_optional("relationships", nonempty(relationships))
         .with_optional("indices", nonempty(indices))
+        .with_optional("valueObjects", nonempty(value_objects))
         .with_optional("inheritance", inheritance)
         .build()
 }

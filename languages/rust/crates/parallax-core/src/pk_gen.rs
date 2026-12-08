@@ -3,20 +3,12 @@
 
 use std::collections::HashMap;
 
-use crate::model::{AttributeMetadata, CandidateDomainModel, Issue, IssueCode, KeySequence};
+use crate::model::{AttributeMetadata, CandidateDomainModel, Issue, KeySequence, issue_codes};
 
-#[derive(Debug, Clone, Copy)]
-pub(crate) enum PkGenCode {
-    KeySequenceConflict,
-    KeySequenceSubtypeOverride,
-}
-
-impl IssueCode for PkGenCode {
-    fn code(self) -> &'static str {
-        match self {
-            Self::KeySequenceConflict => "pk-gen-key-sequence-conflict",
-            Self::KeySequenceSubtypeOverride => "pk-gen-key-sequence-subtype-override",
-        }
+issue_codes! {
+    pub(crate) enum PkGenCode {
+        KeySequenceConflict => "pk-gen-key-sequence-conflict",
+        KeySequenceSubtypeOverride => "pk-gen-key-sequence-subtype-override",
     }
 }
 

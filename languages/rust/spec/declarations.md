@@ -93,6 +93,26 @@ A value object is a plain struct with no table and no key. A field of that
 type declares one, `Option` of it a nullable one, and `Vec` of it many. A
 value object reads as a plain field: `customer.billing.city`.
 
+## Value objects
+
+`#[derive(ValueObject)]` takes no header, and a field of a value object takes
+`name = ".."` and `numeric(precision, scale)` alone. A value object's members
+live in the document of the occurrence that holds them, so the column is the
+holding entity field's `column = ".."`, as `phones_doc` above, and nested
+occurrences have none. A value object has no key, version, read-only member or
+length bound; the derive refuses those keys and the compiler refuses
+`primary_key`, `read_only` and `max_length` on an entity field whose type is a
+value object.
+
+A value object type declares its shape once, however many fields hold it:
+`Address` is one shape under `billing` and `shipping`. A field may hold its own
+struct through `Vec`, and a struct may hold no member at all; both compile and
+formation refuses them, with `value-object-containment-cycle` and
+`value-object-empty`. `Option<Vec<T>>` of a value object compiles too, and
+formation refuses it with `value-object-many-nullable`, because a collection
+of value objects is possibly empty and never null. Each rule is formation's
+for a derived model and a descriptor alike.
+
 ## The declaration grammar
 
 The words are the descriptor's and the grammar is Rust's. Every word inside

@@ -1,6 +1,6 @@
 use quote::quote;
 
-use super::entity;
+use super::{entity, value_object};
 
 fn refusal(input: proc_macro2::TokenStream) -> String {
     let output = entity(input).to_string();
@@ -44,31 +44,37 @@ fn a_plain_entity_expands_to_its_declaration_and_field_tokens() {
                 ::parallax::EntityIdentity::new(::core::option::Option::Some("sales"), "Product");
 
             fn declaration() -> ::parallax::__private::EntityDeclaration {
-                ::parallax::__private::EntityDeclaration::new(<Self as ::parallax::Entity>::IDENTITY)
-                    .table(::core::option::Option::Some("products"))
-                    .persistence(::core::option::Option::Some(::parallax::PersistenceMode::ReadOnly))
-                    .attributes([
-                        ::parallax::__private::attribute("id", ::core::option::Option::None, {
-                            const SCALAR: ::parallax::__private::ScalarAttribute =
-                                ::parallax::__private::scalar::<i64>();
-                            SCALAR
+                ::parallax::__private::with_members(
+                    ::parallax::__private::EntityDeclaration::new(<Self as ::parallax::Entity>::IDENTITY)
+                        .table(::core::option::Option::Some("products"))
+                        .persistence(::core::option::Option::Some(::parallax::PersistenceMode::ReadOnly)),
+                    [
+                        ::parallax::__private::DeclaredMember::Attribute(
+                            ::parallax::__private::attribute("id", ::core::option::Option::None, {
+                                const SCALAR: ::parallax::__private::ScalarAttribute =
+                                    ::parallax::__private::scalar::<i64>();
+                                SCALAR
+                            })
+                            .primary_key(::parallax::__private::key::<i64>(
+                                ::parallax::PrimaryKeyGeneration::ApplicationAssigned
+                            ))
+                        ),
+                        ::parallax::__private::DeclaredMember::Attribute(
+                            ::parallax::__private::attribute("stockCode", ::core::option::Option::Some("stock_cd"), {
+                                const SCALAR: ::parallax::__private::ScalarAttribute =
+                                    ::parallax::__private::scalar::<String>();
+                                SCALAR
+                            })
+                            .read_only(::parallax::__private::read_only::<String>())
+                            .max_length(::parallax::__private::max_length::<String>(20u32))
+                        ),
+                        ::parallax::__private::member("type", ::core::option::Option::None, {
+                            const DECLARED: ::parallax::__private::Declared =
+                                ::parallax::__private::declared::<String>();
+                            DECLARED
                         })
-                        .primary_key(::parallax::__private::key::<i64>(
-                            ::parallax::PrimaryKeyGeneration::ApplicationAssigned
-                        )),
-                        ::parallax::__private::attribute("stockCode", ::core::option::Option::Some("stock_cd"), {
-                            const SCALAR: ::parallax::__private::ScalarAttribute =
-                                ::parallax::__private::scalar::<String>();
-                            SCALAR
-                        })
-                        .read_only(true)
-                        .max_length(::parallax::__private::max_length::<String>(20u32)),
-                        ::parallax::__private::attribute("type", ::core::option::Option::None, {
-                            const SCALAR: ::parallax::__private::ScalarAttribute =
-                                ::parallax::__private::scalar::<String>();
-                            SCALAR
-                        })
-                    ])
+                    ],
+                )
                     .indices([::parallax::__private::IndexDeclaration::new(
                         "products_sku",
                         [
@@ -508,14 +514,14 @@ fn a_concrete_subtype_expands_to_its_parent_and_inherited_field_tokens() {
                 ::parallax::EntityIdentity::new(::core::option::Option::None, "CardPayment");
 
             fn declaration() -> ::parallax::__private::EntityDeclaration {
-                ::parallax::__private::EntityDeclaration::new(<Self as ::parallax::Entity>::IDENTITY)
-                    .attributes([
-                        ::parallax::__private::attribute("lastFour", ::core::option::Option::None, {
-                            const SCALAR: ::parallax::__private::ScalarAttribute =
-                                ::parallax::__private::scalar::<String>();
-                            SCALAR
-                        })
-                    ])
+                ::parallax::__private::with_members(
+                    ::parallax::__private::EntityDeclaration::new(<Self as ::parallax::Entity>::IDENTITY),
+                    [::parallax::__private::member("lastFour", ::core::option::Option::None, {
+                        const DECLARED: ::parallax::__private::Declared =
+                            ::parallax::__private::declared::<String>();
+                        DECLARED
+                    })],
+                )
                     .inheritance(::core::option::Option::Some(
                         ::parallax::__private::concrete_subtype::<Payment>(
                             ::core::option::Option::Some("card")
@@ -768,10 +774,11 @@ fn relationships_and_a_layout_expand_to_tokens_and_declarations() {
                 ::parallax::EntityIdentity::new(::core::option::Option::None, "Order");
 
             fn declaration() -> ::parallax::__private::EntityDeclaration {
-                ::parallax::__private::EntityDeclaration::new(<Self as ::parallax::Entity>::IDENTITY)
-                    .table(::core::option::Option::Some("orders"))
-                    .layout(::core::option::Option::Some(::parallax::__private::document_layout("body")))
-                    .attributes([
+                ::parallax::__private::with_members(
+                    ::parallax::__private::EntityDeclaration::new(<Self as ::parallax::Entity>::IDENTITY)
+                        .table(::core::option::Option::Some("orders"))
+                        .layout(::core::option::Option::Some(::parallax::__private::document_layout("body"))),
+                    [::parallax::__private::DeclaredMember::Attribute(
                         ::parallax::__private::attribute("id", ::core::option::Option::None, {
                             const SCALAR: ::parallax::__private::ScalarAttribute =
                                 ::parallax::__private::scalar::<i64>();
@@ -780,7 +787,8 @@ fn relationships_and_a_layout_expand_to_tokens_and_declarations() {
                         .primary_key(::parallax::__private::key::<i64>(
                             ::parallax::PrimaryKeyGeneration::ApplicationAssigned
                         ))
-                    ])
+                    )],
+                )
                     .relationships([
                         ::parallax::__private::reverse(
                             &<Self as ::parallax::Entity>::FIELDS.r#customer,
@@ -1002,5 +1010,176 @@ fn the_layout_grammar_refuses_what_it_cannot_read() {
             struct Note { id: i64 }
         });
         assert!(output.contains(message), "{message}: {output}");
+    }
+}
+
+fn value_object_refusal(input: proc_macro2::TokenStream) -> String {
+    let output = value_object(input).to_string();
+    assert!(output.starts_with(":: core :: compile_error !"), "{output}");
+    output
+}
+
+#[test]
+fn a_value_object_expands_to_its_members_declaration() {
+    let output = value_object(quote! {
+        pub struct Address {
+            pub street: String,
+            #[parallax(name = "postCode")]
+            pub zip: Option<String>,
+            #[parallax(numeric(9, 6))]
+            pub latitude: Decimal,
+            pub geo: Option<GeoPoint>,
+        }
+    });
+    let expected = quote! {
+        #[automatically_derived]
+        impl ::parallax::ValueObject for Address {
+            fn declaration() -> ::parallax::__private::ValueObjectDeclaration {
+                ::parallax::__private::value_object([
+                    ::parallax::__private::value_object_member("street", {
+                        const DECLARED: ::parallax::__private::Declared =
+                            ::parallax::__private::declared::<String>();
+                        DECLARED
+                    }),
+                    ::parallax::__private::value_object_member("postCode", {
+                        const DECLARED: ::parallax::__private::Declared =
+                            ::parallax::__private::declared::<Option<String> >();
+                        DECLARED
+                    }),
+                    ::parallax::__private::value_object_member("latitude", {
+                        const DECLARED: ::parallax::__private::Declared =
+                            ::parallax::__private::Declared::Attribute(
+                                ::parallax::__private::numeric::<Decimal>(9u32, 6u32)
+                            );
+                        DECLARED
+                    }),
+                    ::parallax::__private::value_object_member("geo", {
+                        const DECLARED: ::parallax::__private::Declared =
+                            ::parallax::__private::declared::<Option<GeoPoint> >();
+                        DECLARED
+                    })
+                ])
+            }
+        }
+    };
+    assert_eq!(output.to_string(), expected.to_string());
+}
+
+#[test]
+fn an_entity_field_without_scalar_keys_declares_whatever_member_its_type_does() {
+    let output = entity(quote! {
+        #[parallax(table = "customers")]
+        pub struct Customer {
+            #[parallax(primary_key)]
+            pub id: i64,
+            #[parallax(column = "phones_doc")]
+            pub phones: Vec<Phone>,
+        }
+    });
+    let expected = quote! {
+        ::parallax::__private::member("phones", ::core::option::Option::Some("phones_doc"), {
+            const DECLARED: ::parallax::__private::Declared =
+                ::parallax::__private::declared::<Vec<Phone> >();
+            DECLARED
+        })
+    };
+    assert!(
+        output.to_string().contains(&expected.to_string()),
+        "{output}"
+    );
+}
+
+#[test]
+fn a_numeric_field_with_a_scalar_key_declares_its_attribute_directly() {
+    let output = entity(quote! {
+        #[parallax(table = "invoices")]
+        pub struct Invoice {
+            #[parallax(primary_key)]
+            pub id: i64,
+            #[parallax(numeric(18, 2), read_only)]
+            pub total: Decimal,
+        }
+    });
+    let expected = quote! {
+        ::parallax::__private::DeclaredMember::Attribute(
+            ::parallax::__private::attribute("total", ::core::option::Option::None, {
+                const SCALAR: ::parallax::__private::ScalarAttribute =
+                    ::parallax::__private::numeric::<Decimal>(18u32, 2u32);
+                SCALAR
+            })
+            .read_only(::parallax::__private::read_only::<Decimal>())
+        )
+    };
+    assert!(
+        output.to_string().contains(&expected.to_string()),
+        "{output}"
+    );
+}
+
+#[test]
+fn the_value_object_grammar_refuses_what_it_cannot_read() {
+    let refusals = [
+        (
+            quote! { #[parallax(table = "addresses")] pub struct Address { pub street: String } },
+            "a value object declares no header",
+        ),
+        (
+            quote! { pub enum Address { Home } },
+            "`#[derive(ValueObject)]` applies to a struct with named fields",
+        ),
+        (
+            quote! { pub struct Address(String); },
+            "`#[derive(ValueObject)]` applies to a struct with named fields",
+        ),
+        (
+            quote! { pub struct Address { #[parallax(column = "st")] pub street: String } },
+            "the entity field that holds the value object names its column",
+        ),
+        (
+            quote! { pub struct Address { #[parallax(primary_key)] pub street: String } },
+            "no member of it is a primary key",
+        ),
+        (
+            quote! { pub struct Address { #[parallax(key_sequence("s"))] pub id: i64 } },
+            "no member of it is a primary key",
+        ),
+        (
+            quote! { pub struct Address { #[parallax(read_only)] pub street: String } },
+            "no member of it is read-only",
+        ),
+        (
+            quote! { pub struct Address { #[parallax(max_length = 9)] pub street: String } },
+            "declares no length bound",
+        ),
+        (
+            quote! { pub struct Address { #[parallax(parent)] pub street: String } },
+            "it names no parent",
+        ),
+        (
+            quote! { pub struct Address { #[parallax(nullable)] pub street: String } },
+            "unknown value object field key",
+        ),
+        (
+            quote! { pub struct Address { #[parallax(name = "a", name = "b")] pub street: String } },
+            "this key is declared twice",
+        ),
+        (
+            quote! { pub struct Address { #[parallax(name = "Street")] pub street: String } },
+            "is not a member name",
+        ),
+        (
+            quote! {
+                pub struct Address {
+                    pub street_name: String,
+                    #[parallax(name = "streetName")]
+                    pub street: String,
+                }
+            },
+            "another member already has the canonical name `streetName`",
+        ),
+    ];
+    for (input, message) in refusals {
+        let output = value_object_refusal(input);
+        assert!(output.contains(message), "{output}");
     }
 }

@@ -7,60 +7,33 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::model::{
     AttributeMetadata, Candidate, CandidateDomainModel, EntityIdentity, EntityMetadata,
-    InheritanceMetadata, InheritanceStrategy, Issue, IssueCode, MisplacedFamilyFact, ModelLocation,
-    RelationshipMetadata,
+    InheritanceMetadata, InheritanceStrategy, Issue, MisplacedFamilyFact, ModelLocation,
+    RelationshipMetadata, issue_codes,
 };
 
-#[derive(Debug, Clone, Copy)]
-pub(crate) enum InheritanceCode {
-    Cycle,
-    MissingRoot,
-    ConcreteWithoutAbstractRoot,
-    ConcreteSubtypeWithChildren,
-    MissingConcreteSubtype,
-    StrategyRedeclared,
-    MissingTagValue,
-    DuplicateTagValue,
-    TagOnConcreteSubtypeStrategy,
-    TphRootTableRequired,
-    TphDescendantTableForbidden,
-    TpcsAbstractTableForbidden,
-    TpcsConcreteTableRequired,
-    PrimaryKeyMissing,
-    PrimaryKeyMultiple,
-    TemporalityNotRootOwned,
-    OptimisticLockingNotRootOwned,
-    PersistenceNotRootOwned,
-    LayoutNotRootOwned,
-    MemberShadowing,
-    MaterializationKeyCollision,
-}
-
-impl IssueCode for InheritanceCode {
-    fn code(self) -> &'static str {
-        match self {
-            Self::Cycle => "inheritance-cycle",
-            Self::MissingRoot => "inheritance-missing-root",
-            Self::ConcreteWithoutAbstractRoot => "inheritance-concrete-without-abstract-root",
-            Self::ConcreteSubtypeWithChildren => "inheritance-concrete-subtype-with-children",
-            Self::MissingConcreteSubtype => "inheritance-missing-concrete-subtype",
-            Self::StrategyRedeclared => "inheritance-strategy-redeclared",
-            Self::MissingTagValue => "inheritance-missing-tag-value",
-            Self::DuplicateTagValue => "inheritance-duplicate-tag-value",
-            Self::TagOnConcreteSubtypeStrategy => "inheritance-tag-on-concrete-subtype-strategy",
-            Self::TphRootTableRequired => "inheritance-tph-root-table-required",
-            Self::TphDescendantTableForbidden => "inheritance-tph-descendant-table-forbidden",
-            Self::TpcsAbstractTableForbidden => "inheritance-tpcs-abstract-table-forbidden",
-            Self::TpcsConcreteTableRequired => "inheritance-tpcs-concrete-table-required",
-            Self::PrimaryKeyMissing => "inheritance-primary-key-missing",
-            Self::PrimaryKeyMultiple => "inheritance-primary-key-multiple",
-            Self::TemporalityNotRootOwned => "inheritance-temporality-not-root-owned",
-            Self::OptimisticLockingNotRootOwned => "inheritance-optimistic-locking-not-root-owned",
-            Self::PersistenceNotRootOwned => "inheritance-persistence-not-root-owned",
-            Self::LayoutNotRootOwned => "inheritance-layout-not-root-owned",
-            Self::MemberShadowing => "inheritance-member-shadowing",
-            Self::MaterializationKeyCollision => "inheritance-materialization-key-collision",
-        }
+issue_codes! {
+    pub(crate) enum InheritanceCode {
+        Cycle => "inheritance-cycle",
+        MissingRoot => "inheritance-missing-root",
+        ConcreteWithoutAbstractRoot => "inheritance-concrete-without-abstract-root",
+        ConcreteSubtypeWithChildren => "inheritance-concrete-subtype-with-children",
+        MissingConcreteSubtype => "inheritance-missing-concrete-subtype",
+        StrategyRedeclared => "inheritance-strategy-redeclared",
+        MissingTagValue => "inheritance-missing-tag-value",
+        DuplicateTagValue => "inheritance-duplicate-tag-value",
+        TagOnConcreteSubtypeStrategy => "inheritance-tag-on-concrete-subtype-strategy",
+        TphRootTableRequired => "inheritance-tph-root-table-required",
+        TphDescendantTableForbidden => "inheritance-tph-descendant-table-forbidden",
+        TpcsAbstractTableForbidden => "inheritance-tpcs-abstract-table-forbidden",
+        TpcsConcreteTableRequired => "inheritance-tpcs-concrete-table-required",
+        PrimaryKeyMissing => "inheritance-primary-key-missing",
+        PrimaryKeyMultiple => "inheritance-primary-key-multiple",
+        TemporalityNotRootOwned => "inheritance-temporality-not-root-owned",
+        OptimisticLockingNotRootOwned => "inheritance-optimistic-locking-not-root-owned",
+        PersistenceNotRootOwned => "inheritance-persistence-not-root-owned",
+        LayoutNotRootOwned => "inheritance-layout-not-root-owned",
+        MemberShadowing => "inheritance-member-shadowing",
+        MaterializationKeyCollision => "inheritance-materialization-key-collision",
     }
 }
 
@@ -502,10 +475,10 @@ fn primary_key_issue(entity: Entity<'_>) -> Option<InheritanceIssue> {
     }
 }
 
-/// The descendant's own members, attributes then relationships, that an
-/// ancestor already declares, each related to the nearest declaration it
-/// hides. Members share one namespace, so a relationship can hide an
-/// attribute.
+/// The descendant's own members, attributes, relationships then value
+/// objects, that an ancestor already declares, each related to the nearest
+/// declaration it hides. Members share one namespace, so a member of one
+/// kind can hide one of another.
 fn shadowing_issues(entity: Entity<'_>, chain: &[Entity<'_>]) -> Vec<InheritanceIssue> {
     let ancestors = &chain[..chain.len() - 1];
     let own = entity
@@ -515,6 +488,11 @@ fn shadowing_issues(entity: Entity<'_>, chain: &[Entity<'_>]) -> Vec<Inheritance
             entity
                 .declared_relationships()
                 .map(|relationship| (relationship.name(), relationship.location())),
+        )
+        .chain(
+            entity
+                .declared_value_objects()
+                .map(|value_object| (value_object.name(), value_object.location())),
         );
     own.filter_map(|(name, location)| {
         ancestors.iter().rev().find_map(|ancestor| {
@@ -532,29 +510,41 @@ fn shadowing_issues(entity: Entity<'_>, chain: &[Entity<'_>]) -> Vec<Inheritance
 }
 
 /// The location of the member the entity's own declaration holds under the
-/// name, an attribute before a relationship.
+/// name: an attribute, then a relationship, then a value object.
 fn declared_member(entity: Entity<'_>, name: &str) -> Option<ModelLocation> {
     let attribute = entity
         .attribute(name)
         .filter(|attribute| attribute.entity() == entity.identity())
         .map(|attribute| attribute.location());
-    attribute.or_else(|| {
-        entity
-            .relationship(name)
-            .filter(|relationship| relationship.entity().is(&entity))
-            .map(|relationship| relationship.location())
-    })
+    attribute
+        .or_else(|| {
+            entity
+                .relationship(name)
+                .filter(|relationship| relationship.entity().is(&entity))
+                .map(|relationship| relationship.location())
+        })
+        .or_else(|| {
+            entity
+                .value_object(name)
+                .filter(|value_object| value_object.entity() == entity.identity())
+                .map(|value_object| value_object.location())
+        })
 }
 
 /// The key collisions of one rendered node over the members the entity has,
-/// root first: scalar fields render under their columns, then relationships
-/// under their names. A column that opens a relationship's narrowed-view key
-/// collides with that relationship too.
+/// root first: scalar fields render under their columns, then value objects
+/// and relationships under their names. A column that opens a
+/// relationship's narrowed-view key collides with that relationship too.
 fn materialization_issues(entity: Entity<'_>) -> Vec<InheritanceIssue> {
     let mut claimed: HashMap<&str, ModelLocation> = HashMap::new();
     let keys = entity
         .attributes()
         .map(|attribute| (attribute.column(), attribute.location()))
+        .chain(
+            entity
+                .value_objects()
+                .map(|value_object| (value_object.name(), value_object.location())),
+        )
         .chain(
             entity
                 .relationships()
@@ -609,6 +599,12 @@ fn type_column_issues(entity: Entity<'_>) -> Vec<InheritanceIssue> {
         .declared_attributes()
         .filter(|attribute| attribute.column() == WIRE_TYPE_KEY)
         .map(|attribute| attribute.location())
+        .chain(
+            entity
+                .declared_value_objects()
+                .filter(|value_object| value_object.column() == WIRE_TYPE_KEY)
+                .map(|value_object| value_object.location()),
+        )
         .chain(tag)
         .map(|location| {
             issue(

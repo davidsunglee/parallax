@@ -12,13 +12,22 @@ pub(crate) fn read(element: &Element<'_>) -> Read<PrimaryKeyGeneration> {
     match element.as_text() {
         Ok(APPLICATION_ASSIGNED) => Ok(PrimaryKeyGeneration::ApplicationAssigned),
         Ok(word) => Err(element.schema_refusal("oneOf", format!("{word} is no key generation"))),
-        Err(_) => Ok(PrimaryKeyGeneration::KeySequence(KeySequence::new(
-            element.text("name")?.to_owned(),
-            element.optional_integer("batchSize", 1, i64::MAX)?,
-            element.optional_integer("initialValue", i64::MIN, i64::MAX)?,
-            element.optional_integer("incrementSize", 1, i64::MAX)?,
-        ))),
+        Err(_) => match element.text("strategy")? {
+            KEY_SEQUENCE => key_sequence(element),
+            word => {
+                Err(element.schema_refusal("const", format!("{word} is no key-sequence strategy")))
+            }
+        },
     }
+}
+
+fn key_sequence(element: &Element<'_>) -> Read<PrimaryKeyGeneration> {
+    Ok(PrimaryKeyGeneration::KeySequence(KeySequence::new(
+        element.text("name")?.to_owned(),
+        element.optional_integer("batchSize", 1, i64::MAX)?,
+        element.optional_integer("initialValue", i64::MIN, i64::MAX)?,
+        element.optional_integer("incrementSize", 1, i64::MAX)?,
+    )))
 }
 
 /// The spelling of a generation, or `None` for the application-assigned

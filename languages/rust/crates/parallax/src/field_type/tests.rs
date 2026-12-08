@@ -3,7 +3,10 @@
 
 use parallax_core::{Multiplicity, NeutralType};
 
-use super::{Kind, Scalar, ScalarAttribute, scalar};
+use parallax_core::ValueObjectDeclaration;
+
+use super::{Declared, Kind, Member, Scalar, ScalarAttribute, declared, occurrence, scalar};
+use crate::ValueObject;
 
 fn facts(scalar: ScalarAttribute) -> (NeutralType, bool, Multiplicity) {
     (scalar.neutral_type, scalar.nullable, scalar.multiplicity)
@@ -67,4 +70,58 @@ mod numeric {
     fn a_numeric_outside_core_bounds_panics() {
         let _ = numeric::<Decimal>(2, 5);
     }
+}
+
+struct Probe;
+
+impl ValueObject for Probe {
+    fn declaration() -> ValueObjectDeclaration {
+        ValueObjectDeclaration::default()
+    }
+}
+
+fn occurrence_facts(declared: Declared) -> Option<(bool, Multiplicity)> {
+    match declared {
+        Declared::ValueObject(occurrence) => Some((occurrence.nullable, occurrence.multiplicity)),
+        Declared::Attribute(_) => None,
+    }
+}
+
+#[test]
+fn a_value_object_field_type_declares_its_occurrence() {
+    assert_eq!(
+        occurrence_facts(declared::<Probe>()),
+        Some((false, Multiplicity::One))
+    );
+    assert_eq!(
+        occurrence_facts(declared::<Option<Probe>>()),
+        Some((true, Multiplicity::One))
+    );
+    assert_eq!(
+        occurrence_facts(declared::<Vec<Probe>>()),
+        Some((false, Multiplicity::Many))
+    );
+    assert_eq!(
+        occurrence_facts(declared::<Option<Vec<Probe>>>()),
+        Some((true, Multiplicity::Many))
+    );
+    assert!(matches!(
+        declared::<Option<i32>>(),
+        Declared::Attribute(attribute) if facts(attribute) == (NeutralType::Int32, true, Multiplicity::One)
+    ));
+}
+
+#[test]
+fn an_occurrence_member_carries_its_type_shape() {
+    let Member::ValueObject(member) = occurrence::<Probe>(true, Multiplicity::Many) else {
+        panic!("a value object type declares an occurrence");
+    };
+    assert_eq!(
+        (member.nullable, member.multiplicity),
+        (true, Multiplicity::Many)
+    );
+    assert!(matches!(
+        (member.source)(),
+        parallax_core::ValueObjectSource::Type { key, .. } if key == std::any::TypeId::of::<Probe>()
+    ));
 }
