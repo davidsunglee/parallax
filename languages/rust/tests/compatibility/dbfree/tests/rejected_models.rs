@@ -92,10 +92,12 @@ fn judge(model: &Mapping, rule: &str) -> Option<String> {
     match parallax_descriptor::from_json(&json) {
         Ok(_) => Some("the model was accepted".to_owned()),
         Err(LoadError::Descriptor(error)) => Some(format!("ingestion refused it: {error}")),
-        Err(LoadError::Model(issues)) => issues
-            .iter()
-            .any(|issue| issue.code() != rule)
-            .then(|| format!("refused with other rules: {issues}")),
+        Err(LoadError::Model(issues)) => match issues.iter().collect::<Vec<_>>()[..] {
+            [issue] if issue.code() == rule => None,
+            _ => Some(format!(
+                "refused with other than exactly its rule: {issues}"
+            )),
+        },
     }
 }
 

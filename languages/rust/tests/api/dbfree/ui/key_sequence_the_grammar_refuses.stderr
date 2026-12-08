@@ -1,0 +1,41 @@
+error: this name is empty
+ --> ui/key_sequence_the_grammar_refuses.rs:6:42
+  |
+6 |     #[parallax(primary_key, key_sequence(""))]
+  |                                          ^^
+
+error: this is a count from 1 to 9223372036854775807
+  --> ui/key_sequence_the_grammar_refuses.rs:13:60
+   |
+13 |     #[parallax(primary_key, key_sequence("s", batch_size = 0))]
+   |                                                            ^
+
+error: this is a count from 1 to 9223372036854775807
+  --> ui/key_sequence_the_grammar_refuses.rs:20:64
+   |
+20 |     #[parallax(primary_key, key_sequence("s", increment_size = -1))]
+   |                                                                ^
+
+error: this is a 64-bit signed integer
+  --> ui/key_sequence_the_grammar_refuses.rs:27:63
+   |
+27 |     #[parallax(primary_key, key_sequence("s", initial_value = 9223372036854775808))]
+   |                                                               ^^^^^^^^^^^^^^^^^^^
+
+error: this key is declared twice
+  --> ui/key_sequence_the_grammar_refuses.rs:34:63
+   |
+34 |     #[parallax(primary_key, key_sequence("s", batch_size = 1, batch_size = 2))]
+   |                                                               ^^^^^^^^^^
+
+error: unknown key-sequence key
+  --> ui/key_sequence_the_grammar_refuses.rs:41:47
+   |
+41 |     #[parallax(primary_key, key_sequence("s", pool = 2))]
+   |                                               ^^^^
+
+error: this key is declared twice
+  --> ui/key_sequence_the_grammar_refuses.rs:48:48
+   |
+48 |     #[parallax(primary_key, key_sequence("a"), key_sequence("b"))]
+   |                                                ^^^^^^^^^^^^^^^^^

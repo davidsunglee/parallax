@@ -7,9 +7,9 @@ fn an_authored_index_name_that_is_no_member_identifier_is_refused_once() {
     let declaration = EntityDeclaration::new(EntityIdentity::new(None, "Product"))
         .table(Some("products"))
         .attributes([
-            AttributeDeclaration::new("id", NeutralType::Int64)
+            AttributeDeclaration::new("id", NeutralType::Int64, None)
                 .primary_key(Some(PrimaryKeyGeneration::ApplicationAssigned)),
-            AttributeDeclaration::new("sku", NeutralType::String),
+            AttributeDeclaration::new("sku", NeutralType::String, None),
         ])
         .indices([
             IndexDeclaration::new("By SKU", ["sku"], true),

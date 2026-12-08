@@ -1,3 +1,5 @@
+use std::borrow::Cow;
+
 use parallax_core::{
     AttributeDeclaration, AttributeMetadata, Multiplicity, Temporality, default_column,
 };
@@ -29,18 +31,23 @@ pub(crate) fn read(element: &Element<'_>, temporality: Temporality) -> Read<Attr
         .optional_at("pkGeneration")?
         .map(|generation| key_generation::read(&generation))
         .transpose()?;
-    Ok(AttributeDeclaration::new(name.to_owned(), neutral_type)
-        .column(element.optional_text("column")?.map(str::to_owned))
-        .primary_key(
-            element
-                .flag("primaryKey")?
-                .then(|| generation.unwrap_or_default()),
-        )
-        .nullable(element.flag("nullable")?)
-        .read_only(element.flag("readOnly")?)
-        .max_length(element.optional_length("maxLength")?)
-        .optimistic_locking(element.flag("optimisticLocking")?)
-        .multiplicity(element.word("multiplicity")?.unwrap_or_default()))
+    Ok(AttributeDeclaration::new(
+        name.to_owned(),
+        neutral_type,
+        element
+            .optional_text("column")?
+            .map(|column| Cow::Owned(column.to_owned())),
+    )
+    .primary_key(
+        element
+            .flag("primaryKey")?
+            .then(|| generation.unwrap_or_default()),
+    )
+    .nullable(element.flag("nullable")?)
+    .read_only(element.flag("readOnly")?)
+    .max_length(element.optional_length("maxLength")?)
+    .optimistic_locking(element.flag("optimisticLocking")?)
+    .multiplicity(element.word("multiplicity")?.unwrap_or_default()))
 }
 
 fn authored_name<'d>(element: &Element<'d>, temporality: Temporality) -> Read<&'d str> {

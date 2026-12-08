@@ -8,12 +8,12 @@ use crate::{
 #[test]
 fn every_version_of_an_entity_declaring_several_is_related() {
     let version =
-        |name| AttributeDeclaration::new(name, NeutralType::Int64).optimistic_locking(true);
+        |name| AttributeDeclaration::new(name, NeutralType::Int64, None).optimistic_locking(true);
     let declaration = EntityDeclaration::new(EntityIdentity::new(None, "Ledger"))
         .table(Some("ledger"))
         .temporality(Some(Temporality::TransactionTime))
         .attributes([
-            AttributeDeclaration::new("id", NeutralType::Int64)
+            AttributeDeclaration::new("id", NeutralType::Int64, None)
                 .primary_key(Some(PrimaryKeyGeneration::ApplicationAssigned)),
             version("rev"),
             version("version"),

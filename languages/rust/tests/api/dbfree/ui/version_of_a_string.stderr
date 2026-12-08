@@ -16,5 +16,5 @@ help: the following other types implement trait `parallax::__private::VersionWid
 note: required by a bound in `parallax::__private::version`
  --> $WORKSPACE/crates/parallax/src/field_type.rs
   |
-  | pub fn version<T: VersionWidth>(name: &'static str) -> AttributeDeclaration {
+  | pub fn version<T: VersionWidth>(
   |                   ^^^^^^^^^^^^ required by this bound in `version`

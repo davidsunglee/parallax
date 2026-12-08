@@ -148,12 +148,16 @@ fn lowercase_first(name: &str) -> String {
 }
 
 impl AttributeDeclaration {
-    /// An attribute stored in its name's default column until
-    /// [`column`](Self::column) supplies one.
+    /// An attribute stored in `column`, or in its name's default column when
+    /// `column` is `None`.
     #[must_use]
-    pub fn new(name: impl Into<Cow<'static, str>>, neutral_type: NeutralType) -> Self {
+    pub fn new(
+        name: impl Into<Cow<'static, str>>,
+        neutral_type: NeutralType,
+        column: Option<Cow<'static, str>>,
+    ) -> Self {
         let name = name.into();
-        let column = Cow::Owned(default_column(&name));
+        let column = column.unwrap_or_else(|| Cow::Owned(default_column(&name)));
         Self {
             name,
             neutral_type,
@@ -164,17 +168,6 @@ impl AttributeDeclaration {
             max_length: None,
             optimistic_locking: false,
             multiplicity: Multiplicity::One,
-        }
-    }
-
-    #[must_use]
-    pub fn column(self, column: Option<impl Into<Cow<'static, str>>>) -> Self {
-        match column {
-            Some(column) => Self {
-                column: column.into(),
-                ..self
-            },
-            None => self,
         }
     }
 
