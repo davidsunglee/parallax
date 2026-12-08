@@ -1,4 +1,4 @@
-use quote::quote;
+use quote::{ToTokens, quote};
 
 use super::{entity, value_object};
 
@@ -896,6 +896,10 @@ fn a_token_s_documentation_spells_its_authored_type() {
             pub label: &'static str,
             pub text: text!("varchar < 4 >"),
             pub quoted: text!("a`b"),
+            pub limited: <Layout<{ NUMBER < <Standard as Limits>::MAX }> as FieldKind>::Ty,
+            pub lookup: std::collections::HashMap<some::long::module::path::KeyType, another::long::module::path::Value<A, B>>,
+            pub multiline: text! { "a
+  b" },
         }
     })
     .to_string();
@@ -923,11 +927,23 @@ fn a_token_s_documentation_spells_its_authored_type() {
         ),
         (
             &order,
-            "The token of the `text` field, of type `text ! (\"varchar < 4 >\")`.",
+            "The token of the `text` field, of type `text!(\"varchar < 4 >\")`.",
         ),
         (
             &order,
-            "The token of the `quoted` field, of type `` text ! (\"a`b\") ``.",
+            "The token of the `quoted` field, of type `` text!(\"a`b\") ``.",
+        ),
+        (
+            &order,
+            "The token of the `limited` field, of type `<Layout<{ NUMBER < <Standard as Limits>::MAX }> as FieldKind>::Ty`.",
+        ),
+        (
+            &order,
+            "The token of the `lookup` field, of type `std::collections::HashMap< some::long::module::path::KeyType, another::long::module::path::Value<A, B>, >`.",
+        ),
+        (
+            &order,
+            "The token of the `multiline` field, of type `text! {\n    \"a\n  b\"\n}`.",
         ),
         (
             &order,
@@ -941,6 +957,16 @@ fn a_token_s_documentation_spells_its_authored_type() {
         let doc = quote!(#[doc = #expected]).to_string();
         assert!(output.contains(&doc), "{doc}\n{output}");
     }
+}
+
+#[test]
+fn a_documented_type_parses_back_to_its_authored_tokens() {
+    let documented = "<Layout<{ NUMBER < <Standard as Limits>::MAX }> as FieldKind>::Ty";
+    let parsed: syn::Type = syn::parse_str(documented).unwrap();
+    assert_eq!(
+        parsed.to_token_stream().to_string(),
+        quote!(<Layout<{ NUMBER < <Standard as Limits>::MAX }> as FieldKind>::Ty).to_string(),
+    );
 }
 
 #[test]
