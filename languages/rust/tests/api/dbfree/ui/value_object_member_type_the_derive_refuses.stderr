@@ -29,7 +29,7 @@ error[E0080]: evaluation panicked: a numeric field declares its `numeric(precisi
  --> ui/value_object_member_type_the_derive_refuses.rs:8:10
   |
 8 | #[derive(ValueObject)]
-  |          ^^^^^^^^^^^ evaluation of `_::<impl Price>::__PARALLAX_MEMBER_0` failed inside this call
+  |          ^^^^^^^^^^^ evaluation of `_` failed inside this call
   |
 note: inside `parallax::__private::declared::<Decimal>`
  --> $WORKSPACE/crates/parallax/src/field_type.rs
@@ -46,14 +46,6 @@ note: inside `parallax::field_type::fixed`
   |
   |         Kind::Numeric => panic!("a numeric field declares its `numeric(precision, scale)`"),
   |                          ------------------------------------------------------------------ in this macro invocation
-
-note: erroneous constant encountered
- --> ui/value_object_member_type_the_derive_refuses.rs:8:10
-  |
-8 | #[derive(ValueObject)]
-  |          ^^^^^^^^^^^
-  |
-  = note: this note originates in the derive macro `ValueObject` (in Nightly builds, run with -Z macro-backtrace for more info)
 
 error[E0277]: `Vec<Vec<i64>>` is not a field type Parallax supports
   --> ui/value_object_member_type_the_derive_refuses.rs:15:15

@@ -21,12 +21,16 @@ mod violation;
 
 use parallax_core::DomainModel;
 
-pub use diagnosis::{Undiagnosed, diagnose_document, diagnose_json, diagnose_yaml};
 pub use drift::{Difference, Drift, DriftError, check_drift};
 pub use error::{DescriptorError, LoadError};
 pub use export::{ExportError, ExportTarget, to_document, to_json, to_yaml};
 pub use parallax_yaml_json::{Format, SyntaxError};
 pub use violation::{PathSegment, Violation, Violations};
+
+#[doc(hidden)]
+pub mod __private {
+    pub use crate::diagnosis::{Undiagnosed, diagnose};
+}
 
 /// Ingests a YAML descriptor and forms its model.
 ///

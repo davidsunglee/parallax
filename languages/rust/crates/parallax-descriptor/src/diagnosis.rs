@@ -5,7 +5,7 @@ use std::error::Error;
 use std::fmt;
 
 use parallax_core::{ModelIssue, ModelIssues, ModelLocation};
-use parallax_yaml_json::{Document, Format};
+use parallax_yaml_json::Document;
 
 use crate::element::Element;
 use crate::entity;
@@ -24,18 +24,10 @@ pub enum Undiagnosed {
     Several(ModelIssues),
 }
 
-/// The one issue that refuses a YAML descriptor. See [`diagnose_json`].
+/// The one issue that refuses a descriptor expected to be refused.
 ///
-/// # Errors
-///
-/// [`Undiagnosed`] says why no single issue answers.
-pub fn diagnose_yaml(text: &str) -> Result<ModelIssue, Undiagnosed> {
-    diagnose(text, Format::Yaml)
-}
-
-/// The one issue that refuses a JSON descriptor.
-///
-/// A schema-valid descriptor is ingested and formed as [`from_json`] does it.
+/// A schema-valid descriptor is ingested and formed as [`from_json`] does
+/// once it has parsed its text.
 /// A schema-invalid one is diagnosed only when its single violation is a
 /// family shape the schema refuses for one entity, which core's case format
 /// admits: a table-per-hierarchy root without a table, an abstract subtype or
@@ -50,17 +42,7 @@ pub fn diagnose_yaml(text: &str) -> Result<ModelIssue, Undiagnosed> {
 /// # Errors
 ///
 /// [`Undiagnosed`] says why no single issue answers.
-pub fn diagnose_json(text: &str) -> Result<ModelIssue, Undiagnosed> {
-    diagnose(text, Format::Json)
-}
-
-/// The one issue that refuses a descriptor already decoded from YAML or JSON,
-/// diagnosed as [`diagnose_json`] diagnoses its text.
-///
-/// # Errors
-///
-/// [`Undiagnosed`] says why no single issue answers.
-pub fn diagnose_document(document: &Document) -> Result<ModelIssue, Undiagnosed> {
+pub fn diagnose(document: &Document) -> Result<ModelIssue, Undiagnosed> {
     match crate::ingest::formed(document) {
         Ok(_) => Err(Undiagnosed::Accepted),
         Err(LoadError::Model(issues)) => sole(issues),
@@ -70,13 +52,6 @@ pub fn diagnose_document(document: &Document) -> Result<ModelIssue, Undiagnosed>
         }
         Err(LoadError::Descriptor(error)) => Err(Undiagnosed::Descriptor(error)),
     }
-}
-
-fn diagnose(text: &str, format: Format) -> Result<ModelIssue, Undiagnosed> {
-    diagnose_document(
-        &crate::ingest::parsed(text, format)
-            .map_err(|error| Undiagnosed::Descriptor(DescriptorError::Syntax(error)))?,
-    )
 }
 
 fn sole(issues: ModelIssues) -> Result<ModelIssue, Undiagnosed> {
