@@ -17,6 +17,23 @@ help: the trait `parallax::Entity` is implemented for `Entry`
 note: required by a bound in `parallax::__private::defining`
  --> $WORKSPACE/crates/parallax/src/entity.rs
   |
-  | pub fn defining<T: Entity>(
-  |                    ^^^^^^ required by this bound in `defining`
+  | pub fn defining<E, T: Entity>(
+  |                       ^^^^^^ required by this bound in `defining`
   = note: this error originates in the derive macro `Entity` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0599]: the method `target_fields` exists for struct `Related<Entry, Ledger>`, but its trait bounds were not satisfied
+ --> ui/relationship_target_not_an_entity.rs:9:32
+  |
+3 | pub struct Ledger {
+  | ----------------- doesn't satisfy `Ledger: parallax::Entity`
+...
+9 | #[parallax(many_to_one(ledger: Ledger, join(ledger_id = id)))]
+  |                                ^^^^^^ method cannot be called on `Related<Entry, Ledger>` due to unsatisfied trait bounds
+  |
+  = note: the following trait bounds were not satisfied:
+          `Ledger: parallax::Entity`
+note: the trait `parallax::Entity` must be implemented
+ --> $WORKSPACE/crates/parallax/src/entity.rs
+  |
+  | pub trait Entity: Sized + 'static {
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

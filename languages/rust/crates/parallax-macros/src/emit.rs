@@ -1,8 +1,9 @@
 //! The items `#[derive(Entity)]` generates beside the struct.
 
 use proc_macro2::{Group, TokenStream, TokenTree};
-use quote::{format_ident, quote};
+use quote::{format_ident, quote, quote_spanned};
 use syn::ext::IdentExt;
+use syn::spanned::Spanned;
 
 use crate::canonical_name::variant_name;
 use crate::grammar::{
@@ -262,17 +263,24 @@ fn index(index: &IndexInput) -> TokenStream {
     }
 }
 
-/// The relationship's declaration. Every member it names is read through the
-/// owning struct's tokens, so a missing one fails to compile and one of the
-/// wrong kind reaches formation.
+/// The relationship's declaration. It reaches the target through the
+/// relationship's own token, so the two cannot name different entities, and
+/// reads every member it names through a struct's tokens, so a missing one
+/// fails to compile and one of the wrong kind reaches formation.
 fn relationship(relationship: &RelationshipInput) -> TokenStream {
     let RelationshipInput {
+        ident,
         target,
-        name,
         form,
         order_by,
         ..
     } = relationship;
+    // Spanned at the target, so a target that is no entity is reported there.
+    let span = target.span();
+    let mut ident = ident.clone();
+    ident.set_span(span);
+    let token = quote_spanned!(span=> <Self as ::parallax::Entity>::FIELDS.#ident);
+    let target_fields = quote_spanned!(span=> #token.target_fields());
     let declaration = match form {
         FormInput::Defining {
             cardinality,
@@ -285,32 +293,32 @@ fn relationship(relationship: &RelationshipInput) -> TokenStream {
                 variant_name(&cardinality.to_string()),
                 span = cardinality.span()
             );
-            quote! {
-                ::parallax::__private::defining::<#target>(
-                    #name,
+            quote_spanned! {span=>
+                ::parallax::__private::defining(
+                    &#token,
                     ::parallax::Cardinality::#cardinality,
                     <Self as ::parallax::Entity>::FIELDS.#source.name(),
-                    <#target as ::parallax::Entity>::FIELDS.#target_member.name(),
+                    #target_fields.#target_member.name(),
                     #dependent,
                 )
             }
         }
-        FormInput::Reverse { relationship } => quote! {
-            ::parallax::__private::reverse::<#target>(
-                #name,
-                <#target as ::parallax::Entity>::FIELDS.#relationship.name(),
+        FormInput::Reverse { relationship } => quote_spanned! {span=>
+            ::parallax::__private::reverse(
+                &#token,
+                #target_fields.#relationship.name(),
             )
         },
     };
     let order_by = (!order_by.is_empty()).then(|| {
-        let terms = order_by.iter().map(|term| order(target, term));
+        let terms = order_by.iter().map(|term| order(&target_fields, term));
         quote!(.order_by([#(#terms),*]))
     });
     quote!(#declaration #order_by)
 }
 
 /// An ordering term. An omitted modifier takes core's default.
-fn order(reached: &syn::Type, term: &OrderInput) -> TokenStream {
+fn order(target_fields: &TokenStream, term: &OrderInput) -> TokenStream {
     let member = &term.member;
     let stated = |stated: Option<&syn::Ident>, kind: TokenStream| {
         stated.map_or_else(
@@ -322,7 +330,7 @@ fn order(reached: &syn::Type, term: &OrderInput) -> TokenStream {
     let nulls = stated(term.nulls.as_ref(), quote!(::parallax::NullPlacement));
     quote! {
         ::parallax::__private::OrderDeclaration::new(
-            <#reached as ::parallax::Entity>::FIELDS.#member.name(),
+            #target_fields.#member.name(),
             #direction,
             #nulls,
         )

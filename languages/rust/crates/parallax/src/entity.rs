@@ -69,19 +69,29 @@ impl<E, T> Related<E, T> {
     pub const fn name(&self) -> &'static str {
         self.name
     }
+
+    /// The field tokens of the entity the relationship reaches.
+    #[doc(hidden)]
+    #[must_use]
+    pub const fn target_fields(&self) -> T::Fields
+    where
+        T: Entity,
+    {
+        T::FIELDS
+    }
 }
 
 #[doc(hidden)]
 #[must_use]
-pub fn defining<T: Entity>(
-    name: &'static str,
+pub fn defining<E, T: Entity>(
+    relationship: &Related<E, T>,
     cardinality: Cardinality,
     source: &'static str,
     target_attribute: &'static str,
     dependent: bool,
 ) -> RelationshipDeclaration {
     RelationshipDeclaration::defining(
-        name,
+        relationship.name(),
         cardinality,
         source,
         EntityReference::Exact(T::IDENTITY),
@@ -92,11 +102,15 @@ pub fn defining<T: Entity>(
 
 #[doc(hidden)]
 #[must_use]
-pub fn reverse<T: Entity>(
-    name: &'static str,
-    relationship: &'static str,
+pub fn reverse<E, T: Entity>(
+    relationship: &Related<E, T>,
+    peer: &'static str,
 ) -> RelationshipDeclaration {
-    RelationshipDeclaration::reverse(name, EntityReference::Exact(T::IDENTITY), relationship)
+    RelationshipDeclaration::reverse(
+        relationship.name(),
+        EntityReference::Exact(T::IDENTITY),
+        peer,
+    )
 }
 
 #[doc(hidden)]

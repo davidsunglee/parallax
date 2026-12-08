@@ -1,7 +1,7 @@
 //! Foundational resolution: the declarations become one indexed model, or
 //! every foundational issue that blocks it.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 
 use super::declaration::{
     AttributeDeclaration, EntityDeclaration, IndexDeclaration, PersistenceMode,
@@ -1021,43 +1021,43 @@ fn populated(entities: Vec<EntityData>, by_identity: HashMap<EntityIdentity, Ent
 /// Every entity whose parent links end at a root, each after its ancestors.
 /// A parent link is followed into every declaration bearing the parent's
 /// identity, so whether an entity meets a cycle does not depend on which of
-/// two declarations of one identity resolution kept.
+/// two declarations of one identity resolution kept. A descriptor bounds no
+/// ancestry depth, so the order grows from the roots instead of recursing.
 fn rooted_ancestry_order(entities: &[EntityData]) -> Vec<EntityId> {
-    #[derive(Clone, Copy, PartialEq)]
-    enum Ancestry {
-        Unvisited,
-        Walking,
-        Rooted,
-        Cyclic,
-    }
-    fn visit(
-        entities: &[EntityData],
-        id: EntityId,
-        ancestry: &mut [Ancestry],
-        order: &mut Vec<EntityId>,
-    ) -> Ancestry {
-        match ancestry[id.0] {
-            Ancestry::Unvisited => {}
-            Ancestry::Walking => return Ancestry::Cyclic,
-            settled => return settled,
-        }
-        ancestry[id.0] = Ancestry::Walking;
-        let rooted = entities[id.0].parent().is_none_or(|parent| {
-            bearers(entities, parent)
-                .all(|bearer| visit(entities, bearer, ancestry, order) == Ancestry::Rooted)
-        });
-        ancestry[id.0] = if rooted {
-            order.push(id);
-            Ancestry::Rooted
-        } else {
-            Ancestry::Cyclic
-        };
-        ancestry[id.0]
-    }
-    let mut ancestry = vec![Ancestry::Unvisited; entities.len()];
+    let mut unrooted_parents: Vec<usize> = entities
+        .iter()
+        .map(|entity| {
+            entity
+                .parent()
+                .map_or(0, |parent| bearers(entities, parent).count())
+        })
+        .collect();
+    let children = (0..entities.len())
+        .map(EntityId)
+        .filter_map(|id| entities[id.0].parent().map(|parent| (id, parent)))
+        .fold(
+            HashMap::<&EntityIdentity, Vec<EntityId>>::new(),
+            |mut children, (id, parent)| {
+                children
+                    .entry(&entities[parent.0].identity)
+                    .or_default()
+                    .push(id);
+                children
+            },
+        );
+    let mut ready: VecDeque<EntityId> = (0..entities.len())
+        .map(EntityId)
+        .filter(|&id| unrooted_parents[id.0] == 0)
+        .collect();
     let mut order = Vec::new();
-    for position in 0..entities.len() {
-        visit(entities, EntityId(position), &mut ancestry, &mut order);
+    while let Some(id) = ready.pop_front() {
+        order.push(id);
+        for &child in children.get(&entities[id.0].identity).into_iter().flatten() {
+            unrooted_parents[child.0] -= 1;
+            if unrooted_parents[child.0] == 0 {
+                ready.push_back(child);
+            }
+        }
     }
     order
 }

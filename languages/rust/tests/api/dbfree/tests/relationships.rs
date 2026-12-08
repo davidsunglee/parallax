@@ -920,6 +920,44 @@ fn a_relationship_to_its_own_entity_is_a_token_reaching_that_entity() {
     }));
 }
 
+macro_rules! seated {
+    (Self) => {
+        Desk
+    };
+    (Desk) => {
+        Employee
+    };
+}
+
+#[derive(Entity)]
+#[parallax(table = "desks")]
+#[parallax(many_to_one(occupant: seated!(Self), join(occupant_id = id)))]
+pub struct Desk {
+    #[parallax(primary_key)]
+    pub id: i64,
+    pub occupant_id: i64,
+}
+
+#[test]
+fn a_relationship_declares_the_target_its_token_reaches() {
+    let _: &parallax::Related<Desk, Employee> = &Desk::FIELDS.occupant;
+    let model = TypedModel::builder()
+        .entity::<Employee>()
+        .entity::<Desk>()
+        .build()
+        .unwrap();
+    let occupant = model
+        .domain_model()
+        .entity(&EntityIdentity::new(None, "Desk"))
+        .unwrap()
+        .relationship("occupant")
+        .unwrap();
+    assert_eq!(
+        occupant.target().identity(),
+        &EntityIdentity::new(None, "Employee")
+    );
+}
+
 #[derive(Entity)]
 #[parallax(table = "ledgers", strategy = table_per_hierarchy, tag(column = "kind"))]
 pub struct Ledger {
