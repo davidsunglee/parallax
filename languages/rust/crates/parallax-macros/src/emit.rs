@@ -201,7 +201,7 @@ fn named_types(entity: &EntityInput) -> Option<TokenStream> {
     (!impls.is_empty()).then(|| {
         quote! {
             #[doc(hidden)]
-            trait #types<const POSITION: usize> {
+            trait #types<const POSITION: ::core::primitive::usize> {
                 type Type;
             }
 

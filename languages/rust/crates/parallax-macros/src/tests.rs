@@ -33,7 +33,7 @@ fn a_plain_entity_expands_to_its_declaration_and_field_tokens() {
         }
 
         #[doc(hidden)]
-        trait __ProductTypes<const POSITION: usize> {
+        trait __ProductTypes<const POSITION: ::core::primitive::usize> {
             type Type;
         }
 
@@ -532,7 +532,7 @@ fn a_concrete_subtype_expands_to_its_parent_and_inherited_field_tokens() {
         }
 
         #[doc(hidden)]
-        trait __CardPaymentTypes<const POSITION: usize> {
+        trait __CardPaymentTypes<const POSITION: ::core::primitive::usize> {
             type Type;
         }
 
@@ -792,7 +792,7 @@ fn relationships_and_a_layout_expand_to_tokens_and_declarations() {
         }
 
         #[doc(hidden)]
-        trait __OrderTypes<const POSITION: usize> {
+        trait __OrderTypes<const POSITION: ::core::primitive::usize> {
             type Type;
         }
 
