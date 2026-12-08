@@ -79,7 +79,7 @@ fn a_plain_entity_expands_to_its_declaration_and_field_tokens() {
                             ::parallax::__private::attribute(
                                 "id",
                                 ::core::option::Option::None,
-                                ::parallax::__private::scalar::< <Product as __ProductTypes<0>>::Type>()
+                                const { ::parallax::__private::scalar::< <Product as __ProductTypes<0>>::Type>() }
                             )
                             .primary_key(::parallax::__private::key::< <Product as __ProductTypes<0>>::Type>(
                                 ::parallax::PrimaryKeyGeneration::ApplicationAssigned
@@ -89,7 +89,7 @@ fn a_plain_entity_expands_to_its_declaration_and_field_tokens() {
                             ::parallax::__private::attribute(
                                 "stockCode",
                                 ::core::option::Option::Some("stock_cd"),
-                                ::parallax::__private::scalar::< <Product as __ProductTypes<1>>::Type>()
+                                const { ::parallax::__private::scalar::< <Product as __ProductTypes<1>>::Type>() }
                             )
                             .read_only(::parallax::__private::read_only::< <Product as __ProductTypes<1>>::Type>())
                             .max_length(::parallax::__private::max_length::< <Product as __ProductTypes<1>>::Type>(20u32))
@@ -97,7 +97,7 @@ fn a_plain_entity_expands_to_its_declaration_and_field_tokens() {
                         ::parallax::__private::member(
                             "type",
                             ::core::option::Option::None,
-                            ::parallax::__private::declared::< <Product as __ProductTypes<2>>::Type>()
+                            const { ::parallax::__private::declared::< <Product as __ProductTypes<2>>::Type>() }
                         )
                     ],
                 )
@@ -567,7 +567,7 @@ fn a_concrete_subtype_expands_to_its_parent_and_inherited_field_tokens() {
                     [::parallax::__private::member(
                         "lastFour",
                         ::core::option::Option::None,
-                        ::parallax::__private::declared::< <CardPayment as __CardPaymentTypes<0>>::Type>()
+                        const { ::parallax::__private::declared::< <CardPayment as __CardPaymentTypes<0>>::Type>() }
                     )],
                 )
                     .inheritance(::core::option::Option::Some(
@@ -839,7 +839,7 @@ fn relationships_and_a_layout_expand_to_tokens_and_declarations() {
                         ::parallax::__private::attribute(
                             "id",
                             ::core::option::Option::None,
-                            ::parallax::__private::scalar::< <Order as __OrderTypes<0>>::Type>()
+                            const { ::parallax::__private::scalar::< <Order as __OrderTypes<0>>::Type>() }
                         )
                         .primary_key(::parallax::__private::key::< <Order as __OrderTypes<0>>::Type>(
                             ::parallax::PrimaryKeyGeneration::ApplicationAssigned
@@ -884,7 +884,7 @@ fn relationships_and_a_layout_expand_to_tokens_and_declarations() {
 
 #[test]
 fn a_token_s_documentation_spells_its_authored_type() {
-    let quoted = entity(quote! {
+    let order = entity(quote! {
         #[parallax(table = "orders")]
         #[parallax(one_to_many(lines: crate::sales::Line, join(id = order_id)))]
         pub struct Order {
@@ -894,47 +894,47 @@ fn a_token_s_documentation_spells_its_authored_type() {
             pub code: [u8; 16],
             pub kind: <Self as Kinded>::Kind,
             pub label: &'static str,
+            pub text: text!("varchar < 4 >"),
+            pub quoted: text!("a`b"),
         }
     })
     .to_string();
-    let written: proc_macro2::TokenStream = "
-        #[parallax(tag_value = \"card\")]
+    let card_payment = entity(quote! {
+        #[parallax(tag_value = "card")]
         pub struct CardPayment {
             #[parallax(parent)]
             pub payment: super::Payment,
-            pub tags: Option< Vec<String> >,
         }
-    "
-    .parse()
-    .unwrap();
-    let written = entity(written).to_string();
+    })
+    .to_string();
     for (output, expected) in [
         (
-            &quoted,
+            &order,
             "The token of the `notes` field, of type `Option<Vec<std::string::String>>`.",
         ),
+        (&order, "The token of the `code` field, of type `[u8; 16]`."),
         (
-            &quoted,
-            "The token of the `code` field, of type `[u8; 16]`.",
-        ),
-        (
-            &quoted,
+            &order,
             "The token of the `kind` field, of type `<Self as Kinded>::Kind`.",
         ),
         (
-            &quoted,
+            &order,
             "The token of the `label` field, of type `&'static str`.",
         ),
         (
-            &quoted,
+            &order,
+            "The token of the `text` field, of type `text ! (\"varchar < 4 >\")`.",
+        ),
+        (
+            &order,
+            "The token of the `quoted` field, of type `` text ! (\"a`b\") ``.",
+        ),
+        (
+            &order,
             "The token of the `lines` relationship, targeting `crate::sales::Line`.",
         ),
         (
-            &written,
-            "The token of the `tags` field, of type `Option< Vec<String> >`.",
-        ),
-        (
-            &written,
+            &card_payment,
             "The field tokens of the parent field `payment`, of type `super::Payment`.",
         ),
     ] {
@@ -1190,21 +1190,21 @@ fn a_value_object_expands_to_its_members_declaration() {
                 ::parallax::__private::value_object([
                     ::parallax::__private::value_object_member(
                         "street",
-                        ::parallax::__private::declared::< <Address as __AddressTypes<0>>::Type>()
+                        const { ::parallax::__private::declared::< <Address as __AddressTypes<0>>::Type>() }
                     ),
                     ::parallax::__private::value_object_member(
                         "postCode",
-                        ::parallax::__private::declared::< <Address as __AddressTypes<1>>::Type>()
+                        const { ::parallax::__private::declared::< <Address as __AddressTypes<1>>::Type>() }
                     ),
                     ::parallax::__private::value_object_member(
                         "latitude",
-                        ::parallax::__private::Declared::Attribute(
+                        const { ::parallax::__private::Declared::Attribute(
                             ::parallax::__private::numeric::< <Address as __AddressTypes<2>>::Type>(9u32, 6u32)
-                        )
+                        ) }
                     ),
                     ::parallax::__private::value_object_member(
                         "geo",
-                        ::parallax::__private::declared::< <Address as __AddressTypes<3>>::Type>()
+                        const { ::parallax::__private::declared::< <Address as __AddressTypes<3>>::Type>() }
                     )
                 ])
             }
@@ -1232,7 +1232,7 @@ fn an_entity_field_without_scalar_keys_declares_whatever_member_its_type_does() 
             ::parallax::__private::member(
                 "phones",
                 ::core::option::Option::Some("phones_doc"),
-                ::parallax::__private::declared::< <Customer as __CustomerTypes<1>>::Type>()
+                const { ::parallax::__private::declared::< <Customer as __CustomerTypes<1>>::Type>() }
             )
         },
     ] {
@@ -1263,7 +1263,7 @@ fn a_numeric_field_with_a_scalar_key_declares_its_attribute_directly() {
                 ::parallax::__private::attribute(
                     "total",
                     ::core::option::Option::None,
-                    ::parallax::__private::numeric::< <Invoice as __InvoiceTypes<1>>::Type>(18u32, 2u32)
+                    const { ::parallax::__private::numeric::< <Invoice as __InvoiceTypes<1>>::Type>(18u32, 2u32) }
                 )
                 .read_only(::parallax::__private::read_only::< <Invoice as __InvoiceTypes<1>>::Type>())
             )

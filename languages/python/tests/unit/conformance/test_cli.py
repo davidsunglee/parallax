@@ -105,6 +105,28 @@ def test_a_case_outside_the_corpus_exit_2(
         assert "not beneath core/compatibility/cases" in envelope["diagnostics"][0]["message"]
 
 
+@pytest.mark.parametrize(
+    "argv", [["compile", "--dialect", "postgres"], ["run", "--profile", "pg-full"]]
+)
+def test_a_corpus_file_without_a_yaml_suffix_exit_2(
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    argv: list[str],
+) -> None:
+    corpus = tmp_path / "core" / "compatibility" / "cases"
+    corpus.mkdir(parents=True)
+    backup = corpus / "m-predicate-002-eq.yaml.bak"
+    shutil.copyfile(_READ_CASE, backup)
+    monkeypatch.chdir(tmp_path)
+    code, envelope = _run(capsys, [*argv, "--case", str(backup)])
+    assert code == 2
+    validate_adapter_envelope(envelope)
+    assert envelope["status"] == "error"
+    assert envelope["diagnostics"][0]["code"] == "unreadable-case"
+    assert "not a `.yaml` or `.yml` file" in envelope["diagnostics"][0]["message"]
+
+
 def test_missing_subcommand_is_a_usage_error() -> None:
     with pytest.raises(SystemExit) as excinfo:
         cli.main([])
