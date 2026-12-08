@@ -8,17 +8,19 @@ use parallax_descriptor::{DescriptorError, LoadError, Undiagnosed};
 use parallax_yaml_json::{Document, Mapping};
 
 /// The modules whose rules formation enforces so far.
-const FORMED_MODULES: [&str; 6] = [
+const FORMED_MODULES: [&str; 8] = [
     "m-metamodel",
     "m-model-formation",
     "m-descriptor",
     "m-pk-gen",
     "m-concurrency",
     "m-inheritance",
+    "m-relationship",
+    "m-storage-layout",
 ];
 
 /// The entity keys of constructs formation does not build yet.
-const UNFORMED_ENTITY_KEYS: [&str; 3] = ["relationships", "valueObjects", "layout"];
+const UNFORMED_ENTITY_KEYS: [&str; 1] = ["valueObjects"];
 
 /// The cases whose inline model breaks a family shape the schema itself
 /// refuses, which strict ingestion reports as a schema error and the family
@@ -149,7 +151,13 @@ fn every_formed_rejected_model_is_diagnosed_with_exactly_its_rule() {
         judged.len(),
         failures.join("\n")
     );
-    for module in ["m-metamodel", "m-pk-gen", "m-inheritance"] {
+    for module in [
+        "m-metamodel",
+        "m-pk-gen",
+        "m-inheritance",
+        "m-relationship",
+        "m-storage-layout",
+    ] {
         assert!(
             judged.iter().any(|(name, _)| name.starts_with(module)),
             "the sweep graded a {module} case"

@@ -13,6 +13,7 @@ mod index;
 mod ingest;
 mod inheritance;
 mod key_generation;
+mod relationship;
 mod schema;
 mod type_spelling;
 mod violation;

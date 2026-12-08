@@ -6,7 +6,8 @@ use syn::ext::IdentExt;
 
 use crate::canonical_name::variant_name;
 use crate::grammar::{
-    EntityInput, FieldInput, IndexInput, KeySequenceInput, ParentInput, VersionInput,
+    EntityInput, FieldInput, FormInput, IndexInput, KeySequenceInput, OrderInput, ParentInput,
+    RelationshipInput, VersionInput,
 };
 
 pub(crate) fn entity(entity: &EntityInput) -> TokenStream {
@@ -14,41 +15,23 @@ pub(crate) fn entity(entity: &EntityInput) -> TokenStream {
     let vis = &entity.vis;
     let entity_name = ident.unraw().to_string();
     let fields_ident = format_ident!("{entity_name}Fields");
-    let field_idents: Vec<_> = entity.fields.iter().map(|field| &field.ident).collect();
-    let field_types: Vec<_> = entity.fields.iter().map(|field| &field.ty).collect();
-    let field_names: Vec<_> = entity.fields.iter().map(|field| &field.name).collect();
+    let (token_types, token_values): (Vec<_>, Vec<_>) = tokens(entity).unzip();
     let namespace = optional_text(entity.header.namespace.as_ref());
-    let table = entity
-        .header
-        .table
-        .as_ref()
-        .map(|table| quote!(.table(::core::option::Option::Some(#table))));
-    let persistence = entity.header.persistence.as_ref().map(|word| {
-        let variant = format_ident!("{}", variant_name(&word.to_string()), span = word.span());
-        quote!(.persistence(::core::option::Option::Some(::parallax::PersistenceMode::#variant)))
-    });
-    let temporality = entity.header.temporality.as_ref().map(|word| {
-        let variant = format_ident!("{}", variant_name(&word.to_string()), span = word.span());
-        quote!(.temporality(::core::option::Option::Some(::parallax::Temporality::#variant)))
-    });
+    let policies = policies(entity);
     let attributes = entity
         .fields
         .iter()
         .map(attribute)
         .chain(entity.header.version.as_ref().map(version));
+    let relationships = (!entity.header.relationships.is_empty()).then(|| {
+        let relationships = entity.header.relationships.iter().map(relationship);
+        quote!(.relationships([#(#relationships),*]))
+    });
     let indices = (!entity.header.indices.is_empty()).then(|| {
         let indices = entity.header.indices.iter().map(index);
         quote!(.indices([#(#indices),*]))
     });
     let inheritance = inheritance(entity);
-    let parent_token = entity
-        .parent
-        .as_ref()
-        .map(|ParentInput { ident, ty }| quote!(pub #ident: <#ty as ::parallax::Entity>::Fields,));
-    let parent_tokens = entity
-        .parent
-        .as_ref()
-        .map(|ParentInput { ident, ty }| quote!(#ident: <#ty as ::parallax::Entity>::FIELDS,));
     let inherited_tokens = entity.parent.as_ref().map(|ParentInput { ident, ty }| {
         quote! {
             #[automatically_derived]
@@ -65,8 +48,7 @@ pub(crate) fn entity(entity: &EntityInput) -> TokenStream {
     quote! {
         #[doc = #fields_doc]
         #vis struct #fields_ident {
-            #(pub #field_idents: ::parallax::Field<#ident, #field_types>,)*
-            #parent_token
+            #(#token_types)*
         }
 
         #inherited_tokens
@@ -75,23 +57,82 @@ pub(crate) fn entity(entity: &EntityInput) -> TokenStream {
         impl ::parallax::Entity for #ident {
             type Fields = #fields_ident;
             const FIELDS: #fields_ident = #fields_ident {
-                #(#field_idents: ::parallax::Field::new(#field_names),)*
-                #parent_tokens
+                #(#token_values)*
             };
             const IDENTITY: ::parallax::EntityIdentity =
                 ::parallax::EntityIdentity::new(#namespace, #entity_name);
 
             fn declaration() -> ::parallax::__private::EntityDeclaration {
                 ::parallax::__private::EntityDeclaration::new(<Self as ::parallax::Entity>::IDENTITY)
-                    #table
-                    #persistence
-                    #temporality
+                    #policies
                     .attributes([#(#attributes),*])
+                    #relationships
                     #indices
                     #inheritance
             }
         }
     }
+}
+
+/// Each token's field in the tokens struct and its value: the fields', then
+/// the relationships', then the parent's.
+fn tokens(entity: &EntityInput) -> impl Iterator<Item = (TokenStream, TokenStream)> + '_ {
+    let ident = &entity.ident;
+    let fields = entity.fields.iter().map(
+        move |FieldInput {
+                  ident: field,
+                  ty,
+                  name,
+                  ..
+              }| {
+            (
+                quote!(pub #field: ::parallax::Field<#ident, #ty>,),
+                quote!(#field: ::parallax::Field::new(#name),),
+            )
+        },
+    );
+    let relationships = entity.header.relationships.iter().map(
+        move |RelationshipInput {
+                  ident: relationship,
+                  target,
+                  name,
+                  ..
+              }| {
+            (
+                quote!(pub #relationship: ::parallax::Related<#ident, #target>,),
+                quote!(#relationship: ::parallax::Related::new(#name),),
+            )
+        },
+    );
+    let parent = entity.parent.iter().map(|ParentInput { ident, ty }| {
+        (
+            quote!(pub #ident: <#ty as ::parallax::Entity>::Fields,),
+            quote!(#ident: <#ty as ::parallax::Entity>::FIELDS,),
+        )
+    });
+    fields.chain(relationships).chain(parent)
+}
+
+/// The table and the root-owned policies the header declares.
+fn policies(entity: &EntityInput) -> TokenStream {
+    let header = &entity.header;
+    let word = |word: &syn::Ident| {
+        format_ident!("{}", variant_name(&word.to_string()), span = word.span())
+    };
+    let table = header
+        .table
+        .as_ref()
+        .map(|table| quote!(.table(::core::option::Option::Some(#table))));
+    let persistence = header.persistence.as_ref().map(word).map(|variant| {
+        quote!(.persistence(::core::option::Option::Some(::parallax::PersistenceMode::#variant)))
+    });
+    let temporality = header.temporality.as_ref().map(word).map(|variant| {
+        quote!(.temporality(::core::option::Option::Some(::parallax::Temporality::#variant)))
+    });
+    let layout = header.layout.as_ref().map(|column| {
+        quote!(.layout(::core::option::Option::Some(::parallax::__private::document_layout(#column))))
+    });
+    quote!(#table #persistence #temporality #layout)
 }
 
 /// The struct's position in its family: a root by its strategy, a subtype by
@@ -194,6 +235,74 @@ fn index(index: &IndexInput) -> TokenStream {
             #name,
             [#(<Self as ::parallax::Entity>::FIELDS.#members.name()),*],
             #unique,
+        )
+    }
+}
+
+/// The relationship's declaration. Every member it names is read through the
+/// owning struct's tokens, so a missing one fails to compile and one of the
+/// wrong kind reaches formation.
+fn relationship(relationship: &RelationshipInput) -> TokenStream {
+    let RelationshipInput {
+        target,
+        name,
+        form,
+        order_by,
+        ..
+    } = relationship;
+    let declaration = match form {
+        FormInput::Defining {
+            cardinality,
+            source,
+            target_member,
+            dependent,
+        } => {
+            let cardinality = format_ident!(
+                "{}",
+                variant_name(&cardinality.to_string()),
+                span = cardinality.span()
+            );
+            quote! {
+                ::parallax::__private::defining::<#target>(
+                    #name,
+                    ::parallax::Cardinality::#cardinality,
+                    <Self as ::parallax::Entity>::FIELDS.#source.name(),
+                    <#target as ::parallax::Entity>::FIELDS.#target_member.name(),
+                    #dependent,
+                )
+            }
+        }
+        FormInput::Reverse { relationship } => quote! {
+            ::parallax::__private::reverse::<#target>(
+                #name,
+                <#target as ::parallax::Entity>::FIELDS.#relationship.name(),
+            )
+        },
+    };
+    let order_by = (!order_by.is_empty()).then(|| {
+        let terms = order_by.iter().map(|term| order(target, term));
+        quote!(.order_by([#(#terms),*]))
+    });
+    quote!(#declaration #order_by)
+}
+
+fn order(reached: &syn::Type, term: &OrderInput) -> TokenStream {
+    let ident = &term.ident;
+    let direction = if term.descending {
+        quote!(Descending)
+    } else {
+        quote!(Ascending)
+    };
+    let nulls = if term.nulls_first {
+        quote!(NullsFirst)
+    } else {
+        quote!(NullsLast)
+    };
+    quote! {
+        ::parallax::__private::OrderDeclaration::new(
+            <#reached as ::parallax::Entity>::FIELDS.#ident.name(),
+            ::parallax::SortDirection::#direction,
+            ::parallax::NullPlacement::#nulls,
         )
     }
 }

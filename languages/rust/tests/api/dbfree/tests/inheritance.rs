@@ -395,8 +395,10 @@ fn a_subtype_that_declares_a_key_sequence_is_refused() {
     );
 }
 
+/// The member renders under the inherited key in the subtype's node and
+/// claims the inherited column in the family's one table.
 #[test]
-fn a_subtype_member_rendered_under_an_inherited_column_is_refused() {
+fn a_subtype_member_rendered_under_an_inherited_column_is_refused_twice() {
     let issues = TypedModel::builder()
         .entity::<Payment>()
         .entity::<ChequePayment>()
@@ -414,11 +416,18 @@ fn a_subtype_member_rendered_under_an_inherited_column_is_refused() {
         .collect();
     assert_eq!(
         found,
-        [(
-            "billing.ChequePayment.faceValue".to_owned(),
-            "inheritance-materialization-key-collision",
-            vec!["billing.Payment.amount".to_owned()]
-        )]
+        [
+            (
+                "billing.ChequePayment.faceValue".to_owned(),
+                "inheritance-materialization-key-collision",
+                vec!["billing.Payment.amount".to_owned()]
+            ),
+            (
+                "billing.ChequePayment.faceValue".to_owned(),
+                "storage-layout-column-collision",
+                vec!["billing.Payment.amount".to_owned()]
+            )
+        ]
     );
 }
 

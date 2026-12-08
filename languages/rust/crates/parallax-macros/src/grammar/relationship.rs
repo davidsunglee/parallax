@@ -1,0 +1,263 @@
+//! The relationship groups of a struct's header: `one_to_many(..)`,
+//! `many_to_one(..)`, `one_to_one(..)` and `reverse_of(..)`.
+
+use syn::ext::IdentExt;
+use syn::meta::ParseNestedMeta;
+use syn::parse::ParseStream;
+use syn::punctuated::Punctuated;
+use syn::{Error, Ident, LitStr, Result, Token, Type, parenthesized};
+
+use super::member_name;
+
+/// The method names a node handle reserves, which a relationship's accessor
+/// would hide.
+const RESERVED: [&str; 6] = [
+    "version",
+    "edit",
+    "to_wire",
+    "variant",
+    "valid_start",
+    "valid_end",
+];
+
+pub(crate) struct RelationshipInput {
+    pub(crate) ident: Ident,
+    /// The entity the relationship reaches: a defining one's target, or the
+    /// entity that declares a reverse one's peer.
+    pub(crate) target: Type,
+    pub(crate) name: String,
+    pub(crate) form: FormInput,
+    pub(crate) order_by: Vec<OrderInput>,
+}
+
+pub(crate) enum FormInput {
+    /// `join(source = target)`, a field of the declaring struct and one of
+    /// the target's.
+    Defining {
+        cardinality: Ident,
+        source: Ident,
+        target_member: Ident,
+        dependent: bool,
+    },
+    /// The relationship of the target the group names after its dot.
+    Reverse { relationship: Ident },
+}
+
+/// One ordering term: a field of the reached struct and its modifiers.
+pub(crate) struct OrderInput {
+    pub(crate) ident: Ident,
+    pub(crate) descending: bool,
+    pub(crate) nulls_first: bool,
+}
+
+/// Whether the key heads a relationship group.
+pub(crate) fn heads_group(meta: &ParseNestedMeta<'_>) -> bool {
+    ["one_to_many", "many_to_one", "one_to_one", "reverse_of"]
+        .iter()
+        .any(|word| meta.path.is_ident(word))
+}
+
+/// The group `meta` heads: `cardinality(name: Target, join(a = b), ..)` or
+/// `reverse_of(name: Target.relationship, ..)`.
+pub(crate) fn relationship(meta: &ParseNestedMeta<'_>) -> Result<RelationshipInput> {
+    let head = meta.path.require_ident()?.clone();
+    let reverse = head == "reverse_of";
+    let content;
+    parenthesized!(content in meta.input);
+    let ident: Ident = content.call(Ident::parse_any)?;
+    content.parse::<Token![:]>()?;
+    let target: Type = content.parse()?;
+    let relationship = if reverse {
+        content.parse::<Token![.]>()?;
+        Some(content.call(Ident::parse_any)?)
+    } else {
+        None
+    };
+    let keys = Keys::parse(&content, reverse)?;
+    let form = if let Some(relationship) = relationship {
+        FormInput::Reverse { relationship }
+    } else {
+        let (source, target_member) = keys.join.ok_or_else(|| {
+            Error::new_spanned(&ident, "a defining relationship names its `join(a = b)`")
+        })?;
+        FormInput::Defining {
+            cardinality: head,
+            source,
+            target_member,
+            dependent: keys.dependent,
+        }
+    };
+    if RESERVED.contains(&ident.unraw().to_string().as_str()) {
+        let message = format!(
+            "`{}` is a method every node handle has, so no relationship takes the name",
+            ident.unraw()
+        );
+        return Err(Error::new_spanned(ident, message));
+    }
+    Ok(RelationshipInput {
+        name: member_name(&ident, keys.name.as_ref())?,
+        ident,
+        target,
+        form,
+        order_by: keys.order_by,
+    })
+}
+
+/// The keys after a group's target, each at most once.
+#[derive(Default)]
+struct Keys {
+    join: Option<(Ident, Ident)>,
+    order_by: Vec<OrderInput>,
+    ordered: bool,
+    dependent: bool,
+    name: Option<LitStr>,
+}
+
+impl Keys {
+    fn parse(content: ParseStream<'_>, reverse: bool) -> Result<Self> {
+        let mut keys = Self::default();
+        while !content.is_empty() {
+            content.parse::<Token![,]>()?;
+            let key: Ident = content.parse()?;
+            let repeated = match key.to_string().as_str() {
+                "join" | "dependent" if reverse => {
+                    return Err(Error::new_spanned(
+                        key,
+                        "a reverse relationship's join and dependence are its defining peer's",
+                    ));
+                }
+                "join" => keys.join.is_some(),
+                "order_by" => keys.ordered,
+                "dependent" => keys.dependent,
+                "name" => keys.name.is_some(),
+                _ => return Err(Error::new_spanned(key, "unknown relationship key")),
+            };
+            if repeated {
+                return Err(Error::new_spanned(key, "this key is declared twice"));
+            }
+            if key == "join" {
+                keys.join = Some(join(content)?);
+            } else if key == "order_by" {
+                keys.order_by = order_by(content, &key)?;
+                keys.ordered = true;
+            } else if key == "dependent" {
+                keys.dependent = true;
+            } else {
+                content.parse::<Token![=]>()?;
+                keys.name = Some(content.parse()?);
+            }
+        }
+        Ok(keys)
+    }
+}
+
+/// `join(a = b)`.
+fn join(content: ParseStream<'_>) -> Result<(Ident, Ident)> {
+    let pair;
+    parenthesized!(pair in content);
+    let source = pair.call(Ident::parse_any)?;
+    pair.parse::<Token![=]>()?;
+    let target = pair.call(Ident::parse_any)?;
+    if !pair.is_empty() {
+        return Err(pair.error("a join pairs one field with one field"));
+    }
+    Ok((source, target))
+}
+
+/// `order_by(a, b.desc().nulls_first())`.
+fn order_by(content: ParseStream<'_>, key: &Ident) -> Result<Vec<OrderInput>> {
+    let terms;
+    parenthesized!(terms in content);
+    let terms: Vec<OrderInput> =
+        Punctuated::<OrderInput, Token![,]>::parse_terminated_with(&terms, order_term)?
+            .into_iter()
+            .collect();
+    if terms.is_empty() {
+        return Err(Error::new_spanned(
+            key,
+            "an ordering names at least one field",
+        ));
+    }
+    Ok(terms)
+}
+
+/// A field and its modifiers: one direction, `.asc()` or `.desc()`, and one
+/// null placement, `.nulls_first()` or `.nulls_last()`.
+fn order_term(input: ParseStream<'_>) -> Result<OrderInput> {
+    let ident = input.call(Ident::parse_any)?;
+    let mut direction: Option<bool> = None;
+    let mut placement: Option<bool> = None;
+    while input.peek(Token![.]) {
+        input.parse::<Token![.]>()?;
+        let modifier: Ident = input.parse()?;
+        let empty;
+        parenthesized!(empty in input);
+        if !empty.is_empty() {
+            return Err(empty.error("an ordering modifier takes no argument"));
+        }
+        let (slot, value) = match modifier.to_string().as_str() {
+            "asc" => (&mut direction, false),
+            "desc" => (&mut direction, true),
+            "nulls_first" => (&mut placement, true),
+            "nulls_last" => (&mut placement, false),
+            _ => {
+                return Err(Error::new_spanned(
+                    modifier,
+                    "an ordering modifier is `asc()`, `desc()`, `nulls_first()` or `nulls_last()`",
+                ));
+            }
+        };
+        if slot.is_some() {
+            return Err(Error::new_spanned(
+                modifier,
+                "this term already states this modifier's choice",
+            ));
+        }
+        *slot = Some(value);
+    }
+    Ok(OrderInput {
+        ident,
+        descending: direction.unwrap_or(false),
+        nulls_first: placement.unwrap_or(false),
+    })
+}
+
+/// `layout(document(column = ".."))`, the structured column's name.
+pub(crate) fn layout(meta: &ParseNestedMeta<'_>) -> Result<LitStr> {
+    let content;
+    parenthesized!(content in meta.input);
+    let kind: Ident = content.parse()?;
+    if kind != "document" {
+        return Err(Error::new_spanned(
+            kind,
+            "a layout is `document(column = \"..\")`: columns, the default, has no spelling",
+        ));
+    }
+    let document;
+    parenthesized!(document in content);
+    if document.is_empty() {
+        return Err(Error::new_spanned(
+            kind,
+            "a document layout names its column in `column = \"..\"`",
+        ));
+    }
+    let key: Ident = document.parse()?;
+    if key != "column" {
+        return Err(Error::new_spanned(
+            key,
+            "a document layout names only its column",
+        ));
+    }
+    document.parse::<Token![=]>()?;
+    let column: LitStr = document.parse()?;
+    if column.value().is_empty() {
+        return Err(Error::new_spanned(column, "this name is empty"));
+    }
+    if !document.is_empty() {
+        return Err(document.error("a document layout names only its column"));
+    }
+    if !content.is_empty() {
+        return Err(content.error("a layout is one document"));
+    }
+    Ok(column)
+}

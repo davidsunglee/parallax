@@ -1,0 +1,29 @@
+error: `version` is a method every node handle has, so no relationship takes the name
+  --> ui/relationship_reserved_or_colliding_name.rs:13:24
+   |
+13 | #[parallax(one_to_many(version: Order, join(id = customer_id)))]
+   |                        ^^^^^^^
+
+error: `to_wire` is a method every node handle has, so no relationship takes the name
+  --> ui/relationship_reserved_or_colliding_name.rs:21:23
+   |
+21 | #[parallax(reverse_of(r#to_wire: Order.id))]
+   |                       ^^^^^^^^^
+
+error: another member already has the canonical name `orders`
+  --> ui/relationship_reserved_or_colliding_name.rs:29:24
+   |
+29 | #[parallax(one_to_many(orders: Order, join(id = customer_id)))]
+   |                        ^^^^^^
+
+error: another member is already declared as `orders`
+  --> ui/relationship_reserved_or_colliding_name.rs:38:24
+   |
+38 | #[parallax(one_to_many(orders: Order, name = "purchases", join(id = customer_id)))]
+   |                        ^^^^^^
+
+error: `Orders` is not a member name: it begins with a lowercase letter and continues with letters, digits and underscores
+  --> ui/relationship_reserved_or_colliding_name.rs:48:46
+   |
+48 | #[parallax(one_to_many(orders: Order, name = "Orders", join(id = customer_id)))]
+   |                                              ^^^^^^^^

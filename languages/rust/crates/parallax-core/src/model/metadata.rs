@@ -5,14 +5,16 @@ use std::marker::PhantomData;
 
 use super::declaration::{
     AttributeDeclaration, KeySequence, Multiplicity, PersistenceMode, PrimaryKeyGeneration,
+    StorageLayout,
 };
 use super::domain_model::{
     AsOfAxisData, AttributeId, CandidateDomainModel, DomainModel, EntityData, EntityId, IndexData,
-    Model,
+    JoinData, JoinSource, Model, OrderData, RelationshipData, RelationshipForm, RelationshipId,
 };
 use super::family::{Inheritance, InheritanceStrategy, MisplacedFamilyFact};
 use super::identity::EntityIdentity;
 use super::issue::ModelLocation;
+use super::relationship::{Cardinality, NullPlacement, SortDirection};
 use super::temporal::{TemporalDimension, Temporality};
 use crate::NeutralType;
 
@@ -69,6 +71,47 @@ impl<'m, S: Stage> InheritanceMetadata<'m, S> {
             }
         }
     }
+}
+
+/// A relationship of a model, as its declaring entity states it.
+#[derive(Debug, Clone, Copy)]
+pub struct RelationshipMetadata<'m, S: Stage = Accepted> {
+    model: &'m Model,
+    id: RelationshipId,
+    stage: PhantomData<S>,
+}
+
+/// What a relationship declares: a join of its own, or the reverse of the
+/// defining relationship it names.
+#[derive(Debug, Clone, Copy)]
+pub enum RelationshipKind<'m, S: Stage = Accepted> {
+    Defining {
+        cardinality: Cardinality,
+        join: JoinMetadata<'m, S>,
+        /// Whether the relationship's entity owns the entities it reaches.
+        dependent: bool,
+    },
+    Reverse {
+        reverse_of: RelationshipMetadata<'m, S>,
+    },
+}
+
+/// The join a defining relationship declares, from an attribute its entity
+/// has to an attribute the target entity has.
+#[derive(Debug, Clone, Copy)]
+pub struct JoinMetadata<'m, S: Stage = Accepted> {
+    model: &'m Model,
+    entity: EntityId,
+    join: &'m JoinData,
+    stage: PhantomData<S>,
+}
+
+/// One ordering term of a relationship: an attribute of the entities it
+/// reaches, and how it sorts.
+#[derive(Debug, Clone, Copy)]
+pub struct RelationshipOrderMetadata<'m> {
+    model: &'m Model,
+    order: &'m OrderData,
 }
 
 /// An attribute of a model.
@@ -275,6 +318,53 @@ impl<'m, S: Stage> EntityMetadata<'m, S> {
         self.as_of_axes().find(|axis| axis.dimension() == dimension)
     }
 
+    /// How the entity's rows are laid out: its family root's layout, columns
+    /// when the root declares none.
+    #[must_use]
+    pub fn layout(&self) -> &'m StorageLayout {
+        static COLUMNS: StorageLayout = StorageLayout::Columns;
+        self.model
+            .entity(self.data().root)
+            .declared_layout
+            .as_ref()
+            .unwrap_or(&COLUMNS)
+    }
+
+    /// The layout the entity's own declaration states, if any.
+    #[must_use]
+    pub fn declared_layout(&self) -> Option<&'m StorageLayout> {
+        self.data().declared_layout.as_ref()
+    }
+
+    /// Every relationship the entity has: its ancestors' first, root first,
+    /// and each declaring entity's in declaration order.
+    pub fn relationships(&self) -> impl Iterator<Item = RelationshipMetadata<'m, S>> + use<'m, S> {
+        let model = self.model;
+        self.data()
+            .relationships
+            .iter()
+            .map(move |&id| RelationshipMetadata::at(model, id))
+    }
+
+    /// The relationships the entity's own declaration holds.
+    pub fn declared_relationships(
+        &self,
+    ) -> impl Iterator<Item = RelationshipMetadata<'m, S>> + use<'m, S> {
+        let (model, entity) = (self.model, self.id);
+        (0..self.data().declared_relationships.len()).map(move |position| {
+            RelationshipMetadata::at(model, RelationshipId { entity, position })
+        })
+    }
+
+    /// The relationship of this name the entity has, its own or inherited.
+    #[must_use]
+    pub fn relationship(&self, name: &str) -> Option<RelationshipMetadata<'m, S>> {
+        self.data()
+            .relationship_by_name
+            .get(name)
+            .map(|&id| RelationshipMetadata::at(self.model, id))
+    }
+
     /// The derived primary-key index first, then the authored indices.
     pub fn indices(&self) -> impl Iterator<Item = IndexMetadata<'m>> + use<'m, S> {
         let model = self.model;
@@ -305,6 +395,195 @@ impl<'m, S: Stage> EntityMetadata<'m, S> {
 
     pub(crate) fn location(&self) -> ModelLocation {
         ModelLocation::Entity(self.identity().clone())
+    }
+
+    pub(crate) fn is(&self, other: &EntityMetadata<'m, S>) -> bool {
+        self.id == other.id
+    }
+}
+
+fn cursor<S: Stage>(model: &Model, id: EntityId) -> EntityMetadata<'_, S> {
+    EntityMetadata {
+        model,
+        id,
+        stage: PhantomData,
+    }
+}
+
+impl<'m, S: Stage> RelationshipMetadata<'m, S> {
+    fn at(model: &'m Model, id: RelationshipId) -> Self {
+        Self {
+            model,
+            id,
+            stage: PhantomData,
+        }
+    }
+
+    fn data(&self) -> &'m RelationshipData {
+        self.model.relationship(self.id)
+    }
+
+    #[must_use]
+    pub fn name(&self) -> &'m str {
+        &self.data().name
+    }
+
+    /// The entity that declares the relationship, which an inherited
+    /// relationship keeps: with [`name`](Self::name), its identity.
+    #[must_use]
+    pub fn entity(&self) -> EntityMetadata<'m, S> {
+        cursor(self.model, self.id.entity)
+    }
+
+    /// The entity the relationship reaches: a defining relationship's join
+    /// target, and the entity that declares a reverse relationship's peer.
+    #[must_use]
+    pub fn target(&self) -> EntityMetadata<'m, S> {
+        match &self.data().form {
+            RelationshipForm::Defining { join, .. } => cursor(self.model, join.target_entity),
+            RelationshipForm::Reverse { reverse_of } => cursor(self.model, reverse_of.entity),
+        }
+    }
+
+    #[must_use]
+    pub fn kind(&self) -> RelationshipKind<'m, S> {
+        match &self.data().form {
+            RelationshipForm::Defining {
+                cardinality,
+                join,
+                dependent,
+            } => RelationshipKind::Defining {
+                cardinality: *cardinality,
+                join: JoinMetadata {
+                    model: self.model,
+                    entity: self.id.entity,
+                    join,
+                    stage: PhantomData,
+                },
+                dependent: *dependent,
+            },
+            RelationshipForm::Reverse { reverse_of } => RelationshipKind::Reverse {
+                reverse_of: Self::at(self.model, *reverse_of),
+            },
+        }
+    }
+
+    /// The ordering terms, each over an attribute the target entity has.
+    pub fn order_by(&self) -> impl Iterator<Item = RelationshipOrderMetadata<'m>> + use<'m, S> {
+        let model = self.model;
+        self.data()
+            .order_by
+            .iter()
+            .map(move |order| RelationshipOrderMetadata { model, order })
+    }
+
+    pub(crate) fn location(&self) -> ModelLocation {
+        ModelLocation::Relationship(self.entity().identity().clone(), self.data().name.clone())
+    }
+
+    pub(crate) fn is(&self, other: &RelationshipMetadata<'m, S>) -> bool {
+        self.id == other.id
+    }
+}
+
+impl<'m, S: Stage> JoinMetadata<'m, S> {
+    /// The entity the join reaches.
+    #[must_use]
+    pub fn target_entity(&self) -> EntityMetadata<'m, S> {
+        cursor(self.model, self.join.target_entity)
+    }
+
+    /// The target attribute, which the target entity declares or inherits.
+    #[must_use]
+    pub fn target(&self) -> AttributeMetadata<'m> {
+        AttributeMetadata {
+            model: self.model,
+            id: self.join.target,
+        }
+    }
+
+    /// The source attribute's name, whether or not the declaring entity has
+    /// an attribute of that name.
+    pub(crate) fn source_name(&self) -> &'m str {
+        match &self.join.source {
+            JoinSource::Attribute(id) => &self.model.attribute(*id).name,
+            JoinSource::Unresolved(name) => name,
+        }
+    }
+
+    /// Where the source is addressed: at the declaring entity, whichever
+    /// ancestor declares the attribute.
+    pub(crate) fn source_location(&self) -> ModelLocation {
+        ModelLocation::Attribute(
+            self.model.entity(self.entity).identity.clone(),
+            self.source_name().to_owned().into(),
+        )
+    }
+
+    /// Where the target is addressed: at the entity the join names.
+    pub(crate) fn target_location(&self) -> ModelLocation {
+        ModelLocation::Attribute(
+            self.target_entity().identity().clone(),
+            self.target().name().to_owned().into(),
+        )
+    }
+}
+
+impl<'m, S: Stage> JoinMetadata<'m, S> {
+    fn resolved_source(&self) -> Option<AttributeMetadata<'m>> {
+        match &self.join.source {
+            JoinSource::Attribute(id) => Some(AttributeMetadata {
+                model: self.model,
+                id: *id,
+            }),
+            JoinSource::Unresolved(_) => None,
+        }
+    }
+}
+
+impl<'m> JoinMetadata<'m, Candidate> {
+    /// The source attribute, which a candidate's declaring entity may lack.
+    pub(crate) fn source(&self) -> Option<AttributeMetadata<'m>> {
+        self.resolved_source()
+    }
+}
+
+impl<'m> JoinMetadata<'m, Accepted> {
+    /// The source attribute, which the declaring entity declares or
+    /// inherits.
+    #[must_use]
+    #[expect(
+        clippy::missing_panics_doc,
+        reason = "formation accepts only a join whose source its entity has"
+    )]
+    pub fn source(&self) -> AttributeMetadata<'m> {
+        #[expect(
+            clippy::expect_used,
+            reason = "formation accepts only a join whose source its entity has"
+        )]
+        self.resolved_source()
+            .expect("an accepted join's source is an attribute of its entity")
+    }
+}
+
+impl<'m> RelationshipOrderMetadata<'m> {
+    /// The attribute the term sorts by.
+    #[must_use]
+    pub fn attribute(&self) -> AttributeMetadata<'m> {
+        AttributeMetadata {
+            model: self.model,
+            id: self.order.attribute,
+        }
+    }
+
+    #[must_use]
+    pub fn direction(&self) -> SortDirection {
+        self.order.direction
+    }
+
+    #[must_use]
+    pub fn nulls(&self) -> NullPlacement {
+        self.order.nulls
     }
 }
 
@@ -410,6 +689,10 @@ impl<'m> AttributeMetadata<'m> {
 
     pub(crate) fn location(&self) -> ModelLocation {
         ModelLocation::Attribute(self.entity().clone(), self.declaration().name.clone())
+    }
+
+    pub(crate) fn id(&self) -> AttributeId {
+        self.id
     }
 }
 

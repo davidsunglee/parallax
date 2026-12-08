@@ -3,7 +3,8 @@ use std::marker::PhantomData;
 use std::borrow::Cow;
 
 use parallax_core::{
-    EntityDeclaration, EntityIdentity, EntityReference, Inheritance, InheritanceStrategy,
+    Cardinality, EntityDeclaration, EntityIdentity, EntityReference, Inheritance,
+    InheritanceStrategy, RelationshipDeclaration, StorageLayout,
 };
 
 /// A struct that `#[derive(Entity)]` declares as an entity.
@@ -42,6 +43,67 @@ impl<E, T> Field<E, T> {
     #[must_use]
     pub const fn name(&self) -> &'static str {
         self.name
+    }
+}
+
+/// The token of one relationship of the entity `E`, which reaches the entity
+/// `T`.
+pub struct Related<E, T> {
+    name: &'static str,
+    member: PhantomData<fn() -> (E, T)>,
+}
+
+impl<E, T> Related<E, T> {
+    #[doc(hidden)]
+    #[must_use]
+    pub const fn new(name: &'static str) -> Self {
+        Self {
+            name,
+            member: PhantomData,
+        }
+    }
+
+    /// The relationship's canonical name.
+    #[doc(hidden)]
+    #[must_use]
+    pub const fn name(&self) -> &'static str {
+        self.name
+    }
+}
+
+#[doc(hidden)]
+#[must_use]
+pub fn defining<T: Entity>(
+    name: &'static str,
+    cardinality: Cardinality,
+    source: &'static str,
+    target_attribute: &'static str,
+    dependent: bool,
+) -> RelationshipDeclaration {
+    RelationshipDeclaration::defining(
+        name,
+        cardinality,
+        source,
+        EntityReference::Exact(T::IDENTITY),
+        target_attribute,
+        dependent,
+    )
+}
+
+#[doc(hidden)]
+#[must_use]
+pub fn reverse<T: Entity>(
+    name: &'static str,
+    relationship: &'static str,
+) -> RelationshipDeclaration {
+    RelationshipDeclaration::reverse(name, EntityReference::Exact(T::IDENTITY), relationship)
+}
+
+#[doc(hidden)]
+#[must_use]
+pub fn document_layout(column: &'static str) -> StorageLayout {
+    StorageLayout::Document {
+        column: Cow::Borrowed(column),
     }
 }
 

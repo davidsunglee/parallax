@@ -8,14 +8,18 @@ mod inheritance;
 mod model;
 mod neutral_type;
 mod pk_gen;
+mod relationship;
+mod storage_layout;
 
 pub use formation::ModelIssues;
 pub use formation_profile::form_model;
 pub use model::{
-    AsOfAxisMetadata, AttributeDeclaration, AttributeMetadata, DomainModel, EntityDeclaration,
-    EntityIdentity, EntityMetadata, EntityReference, IndexDeclaration, IndexMetadata, Inheritance,
-    InheritanceMetadata, InheritanceStrategy, KeySequence, MisplacedFamilyFact, ModelIssue,
-    ModelLocation, Multiplicity, PersistenceMode, PrimaryKeyGeneration, TemporalDimension,
-    Temporality, default_column,
+    AsOfAxisMetadata, AttributeDeclaration, AttributeMetadata, Cardinality, DomainModel,
+    EntityDeclaration, EntityIdentity, EntityMetadata, EntityReference, IndexDeclaration,
+    IndexMetadata, Inheritance, InheritanceMetadata, InheritanceStrategy, JoinMetadata,
+    KeySequence, MisplacedFamilyFact, ModelIssue, ModelLocation, Multiplicity, NullPlacement,
+    OrderDeclaration, PersistenceMode, PrimaryKeyGeneration, RelationshipDeclaration,
+    RelationshipKind, RelationshipMetadata, RelationshipOrderMetadata, SortDirection,
+    StorageLayout, TemporalDimension, Temporality, default_column,
 };
 pub use neutral_type::{NeutralType, Numeric};

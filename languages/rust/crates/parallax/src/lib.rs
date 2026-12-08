@@ -5,13 +5,14 @@ mod entity;
 mod field_type;
 mod typed_model;
 
-pub use entity::{Entity, Field};
+pub use entity::{Entity, Field, Related};
 pub use field_type::FieldType;
 pub use parallax_core::{
-    AsOfAxisMetadata, AttributeMetadata, DomainModel, EntityIdentity, EntityMetadata,
-    IndexMetadata, InheritanceMetadata, InheritanceStrategy, KeySequence, ModelIssue, ModelIssues,
-    ModelLocation, Multiplicity, NeutralType, Numeric, PersistenceMode, PrimaryKeyGeneration,
-    TemporalDimension, Temporality,
+    AsOfAxisMetadata, AttributeMetadata, Cardinality, DomainModel, EntityIdentity, EntityMetadata,
+    IndexMetadata, InheritanceMetadata, InheritanceStrategy, JoinMetadata, KeySequence, ModelIssue,
+    ModelIssues, ModelLocation, Multiplicity, NeutralType, NullPlacement, Numeric, PersistenceMode,
+    PrimaryKeyGeneration, RelationshipKind, RelationshipMetadata, RelationshipOrderMetadata,
+    SortDirection, StorageLayout, TemporalDimension, Temporality,
 };
 pub use parallax_macros::Entity;
 pub use typed_model::{Composed, Empty, TypedModel, TypedModelBuilder};
@@ -25,12 +26,15 @@ pub mod prelude {
 #[doc(hidden)]
 pub mod __private {
     pub use crate::entity::{
-        abstract_subtype, concrete_subtype, table_per_concrete_subtype, table_per_hierarchy,
+        abstract_subtype, concrete_subtype, defining, document_layout, reverse,
+        table_per_concrete_subtype, table_per_hierarchy,
     };
     pub use crate::field_type::{
         KeyFieldType, LengthBounded, NumericFieldType, Scalar, ScalarAttribute,
         SequenceKeyFieldType, VersionWidth, attribute, key, key_sequence, max_length, numeric,
         scalar, version,
     };
-    pub use parallax_core::{AttributeDeclaration, EntityDeclaration, IndexDeclaration};
+    pub use parallax_core::{
+        AttributeDeclaration, EntityDeclaration, IndexDeclaration, OrderDeclaration,
+    };
 }

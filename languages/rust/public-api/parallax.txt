@@ -1,6 +1,7 @@
 pub mod parallax
 pub use parallax::AsOfAxisMetadata
 pub use parallax::AttributeMetadata
+pub use parallax::Cardinality
 pub use parallax::DomainModel
 pub use parallax::Entity
 pub use parallax::EntityIdentity
@@ -8,15 +9,22 @@ pub use parallax::EntityMetadata
 pub use parallax::IndexMetadata
 pub use parallax::InheritanceMetadata
 pub use parallax::InheritanceStrategy
+pub use parallax::JoinMetadata
 pub use parallax::KeySequence
 pub use parallax::ModelIssue
 pub use parallax::ModelIssues
 pub use parallax::ModelLocation
 pub use parallax::Multiplicity
 pub use parallax::NeutralType
+pub use parallax::NullPlacement
 pub use parallax::Numeric
 pub use parallax::PersistenceMode
 pub use parallax::PrimaryKeyGeneration
+pub use parallax::RelationshipKind
+pub use parallax::RelationshipMetadata
+pub use parallax::RelationshipOrderMetadata
+pub use parallax::SortDirection
+pub use parallax::StorageLayout
 pub use parallax::TemporalDimension
 pub use parallax::Temporality
 pub mod parallax::prelude
@@ -76,6 +84,16 @@ impl<E, T> core::marker::Unpin for parallax::Field<E, T>
 impl<E, T> core::marker::UnsafeUnpin for parallax::Field<E, T>
 impl<E, T> core::panic::unwind_safe::RefUnwindSafe for parallax::Field<E, T>
 impl<E, T> core::panic::unwind_safe::UnwindSafe for parallax::Field<E, T>
+pub struct parallax::Related<E, T>
+impl<E, T> core::marker::Forget for parallax::Related<E, T>
+impl<E, T> core::marker::Freeze for parallax::Related<E, T>
+impl<E, T> core::marker::Move for parallax::Related<E, T>
+impl<E, T> core::marker::Send for parallax::Related<E, T>
+impl<E, T> core::marker::Sync for parallax::Related<E, T>
+impl<E, T> core::marker::Unpin for parallax::Related<E, T>
+impl<E, T> core::marker::UnsafeUnpin for parallax::Related<E, T>
+impl<E, T> core::panic::unwind_safe::RefUnwindSafe for parallax::Related<E, T>
+impl<E, T> core::panic::unwind_safe::UnwindSafe for parallax::Related<E, T>
 pub struct parallax::TypedModel
 impl parallax::TypedModel
 pub fn parallax::TypedModel::builder() -> parallax::TypedModelBuilder<parallax::Empty>
