@@ -3,6 +3,7 @@ use std::sync::Arc;
 
 use super::declaration::{AttributeDeclaration, PersistenceMode};
 use super::identity::{EntityIdentity, Name};
+use super::temporal::{TemporalDimension, Temporality};
 
 /// The resolved model, built once by resolution and never copied: a candidate
 /// owns it, and accepting the candidate moves it behind a [`DomainModel`].
@@ -19,8 +20,14 @@ pub(crate) struct EntityData {
     pub(crate) identity: EntityIdentity,
     pub(crate) table: Option<Name>,
     pub(crate) declared_persistence: Option<PersistenceMode>,
+    pub(crate) declared_temporality: Option<Temporality>,
+    /// The authored attributes, then the endpoints of the declared axes, which
+    /// start at `authored_attributes`.
     pub(crate) declared_attributes: Vec<AttributeDeclaration>,
+    pub(crate) authored_attributes: usize,
+    pub(crate) declared_as_of_axes: Vec<AsOfAxisData>,
     pub(crate) primary_key: Option<AttributeId>,
+    pub(crate) version: Option<AttributeId>,
     /// The derived primary-key index, if any, then the authored indices,
     /// which start at `authored_from`.
     pub(crate) indices: Vec<IndexData>,
@@ -35,6 +42,13 @@ pub(crate) struct IndexData {
     pub(crate) name: Name,
     pub(crate) attributes: Vec<AttributeId>,
     pub(crate) unique: bool,
+}
+
+#[derive(Debug)]
+pub(crate) struct AsOfAxisData {
+    pub(crate) dimension: TemporalDimension,
+    pub(crate) start: AttributeId,
+    pub(crate) end: AttributeId,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -68,6 +82,10 @@ impl Model {
 impl CandidateDomainModel {
     pub(crate) fn new(model: Model) -> Self {
         Self(model)
+    }
+
+    pub(crate) fn model(&self) -> &Model {
+        &self.0
     }
 
     pub(crate) fn accept(self) -> DomainModel {

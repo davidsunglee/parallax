@@ -5,6 +5,7 @@
 use std::borrow::Cow;
 
 use super::identity::{EntityIdentity, Name, default_column};
+use super::temporal::Temporality;
 use crate::NeutralType;
 
 /// Whether an entity's rows may be written.
@@ -15,12 +16,39 @@ pub enum PersistenceMode {
     ReadOnly,
 }
 
+/// Whether a member holds one value or an ordered collection of them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum Multiplicity {
+    #[default]
+    One,
+    Many,
+}
+
+/// How a primary key's values are allocated.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
+pub enum PrimaryKeyGeneration {
+    #[default]
+    ApplicationAssigned,
+    KeySequence(KeySequence),
+}
+
+/// A logical key allocator, shared by every key that names it. Its batch size
+/// and increment size are positive.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct KeySequence {
+    name: Name,
+    batch_size: i64,
+    initial_value: i64,
+    increment_size: i64,
+}
+
 #[doc(hidden)]
 #[derive(Debug, Clone)]
 pub struct EntityDeclaration {
     pub(crate) identity: EntityIdentity,
     pub(crate) table: Option<Name>,
     pub(crate) persistence: Option<PersistenceMode>,
+    pub(crate) temporality: Option<Temporality>,
     pub(crate) attributes: Vec<AttributeDeclaration>,
     pub(crate) indices: Vec<IndexDeclaration>,
 }
@@ -31,10 +59,12 @@ pub struct AttributeDeclaration {
     pub(crate) name: Name,
     pub(crate) neutral_type: NeutralType,
     pub(crate) column: Name,
-    pub(crate) primary_key: bool,
+    pub(crate) primary_key: Option<PrimaryKeyGeneration>,
     pub(crate) nullable: bool,
     pub(crate) read_only: bool,
     pub(crate) max_length: Option<u32>,
+    pub(crate) optimistic_locking: bool,
+    pub(crate) multiplicity: Multiplicity,
 }
 
 #[doc(hidden)]
@@ -52,6 +82,7 @@ impl EntityDeclaration {
             identity,
             table: None,
             persistence: None,
+            temporality: None,
             attributes: Vec::new(),
             indices: Vec::new(),
         }
@@ -69,6 +100,14 @@ impl EntityDeclaration {
     pub fn persistence(self, persistence: Option<PersistenceMode>) -> Self {
         Self {
             persistence,
+            ..self
+        }
+    }
+
+    #[must_use]
+    pub fn temporality(self, temporality: Option<Temporality>) -> Self {
+        Self {
+            temporality,
             ..self
         }
     }
@@ -92,8 +131,11 @@ impl EntityDeclaration {
     /// The name of the derived primary-key index: the entity's table, or its
     /// name when it declares no table, folded by the default column rule
     /// after its first character is lowercased, with `_pk` appended.
-    pub(crate) fn primary_key_index_name(&self) -> Name {
-        let stem = self.table.as_deref().unwrap_or(self.identity.name());
+    pub(crate) fn primary_key_index_name_for(
+        identity: &EntityIdentity,
+        table: Option<&str>,
+    ) -> Name {
+        let stem = table.unwrap_or(identity.name());
         Cow::Owned(format!("{}_pk", default_column(&lowercase_first(stem))))
     }
 }
@@ -116,10 +158,12 @@ impl AttributeDeclaration {
             name,
             neutral_type,
             column,
-            primary_key: false,
+            primary_key: None,
             nullable: false,
             read_only: false,
             max_length: None,
+            optimistic_locking: false,
+            multiplicity: Multiplicity::One,
         }
     }
 
@@ -134,10 +178,12 @@ impl AttributeDeclaration {
         }
     }
 
+    /// Makes the attribute the primary key, allocated as `generation` says,
+    /// or leaves it an ordinary attribute when `generation` is `None`.
     #[must_use]
-    pub fn primary_key(self, primary_key: bool) -> Self {
+    pub fn primary_key(self, generation: Option<PrimaryKeyGeneration>) -> Self {
         Self {
-            primary_key,
+            primary_key: generation,
             ..self
         }
     }
@@ -155,6 +201,67 @@ impl AttributeDeclaration {
     #[must_use]
     pub fn max_length(self, max_length: Option<u32>) -> Self {
         Self { max_length, ..self }
+    }
+
+    #[must_use]
+    pub fn optimistic_locking(self, optimistic_locking: bool) -> Self {
+        Self {
+            optimistic_locking,
+            ..self
+        }
+    }
+
+    #[must_use]
+    pub fn multiplicity(self, multiplicity: Multiplicity) -> Self {
+        Self {
+            multiplicity,
+            ..self
+        }
+    }
+}
+
+impl KeySequence {
+    pub const DEFAULT_BATCH_SIZE: i64 = 100;
+    pub const DEFAULT_INITIAL_VALUE: i64 = 1;
+    pub const DEFAULT_INCREMENT_SIZE: i64 = 1;
+
+    /// The allocator `name`, each omitted setting taking its default. A
+    /// supplied batch size or increment size is positive.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn new(
+        name: impl Into<Cow<'static, str>>,
+        batch_size: Option<i64>,
+        initial_value: Option<i64>,
+        increment_size: Option<i64>,
+    ) -> Self {
+        Self {
+            name: name.into(),
+            batch_size: batch_size.unwrap_or(Self::DEFAULT_BATCH_SIZE),
+            initial_value: initial_value.unwrap_or(Self::DEFAULT_INITIAL_VALUE),
+            increment_size: increment_size.unwrap_or(Self::DEFAULT_INCREMENT_SIZE),
+        }
+    }
+
+    /// The logical allocator key: exact, case-sensitive and model-wide.
+    #[must_use]
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    #[must_use]
+    pub fn batch_size(&self) -> i64 {
+        self.batch_size
+    }
+
+    #[must_use]
+    pub fn initial_value(&self) -> i64 {
+        self.initial_value
+    }
+
+    #[must_use]
+    pub fn increment_size(&self) -> i64 {
+        self.increment_size
     }
 }
 

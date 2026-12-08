@@ -25,7 +25,31 @@ pub(crate) struct Header {
     pub(crate) namespace: Option<LitStr>,
     pub(crate) table: Option<LitStr>,
     pub(crate) persistence: Option<Ident>,
+    pub(crate) temporality: Option<Ident>,
+    pub(crate) version: Option<VersionInput>,
     pub(crate) indices: Vec<IndexInput>,
+}
+
+/// `optimistic_locking(version: i64, column = "..", name = "..")`.
+pub(crate) struct VersionInput {
+    pub(crate) ident: Ident,
+    pub(crate) ty: Type,
+    pub(crate) name: String,
+    pub(crate) column: Option<LitStr>,
+}
+
+/// `key_sequence("name", batch_size = 50, initial_value = 1, increment_size = 1)`.
+pub(crate) struct KeySequenceInput {
+    pub(crate) name: LitStr,
+    pub(crate) batch_size: Option<i64>,
+    pub(crate) initial_value: Option<i64>,
+    pub(crate) increment_size: Option<i64>,
+}
+
+/// `numeric(precision, scale)`.
+pub(crate) struct NumericInput {
+    pub(crate) precision: u32,
+    pub(crate) scale: u32,
 }
 
 pub(crate) struct IndexInput {
@@ -40,8 +64,10 @@ pub(crate) struct FieldInput {
     pub(crate) name: String,
     pub(crate) column: Option<LitStr>,
     pub(crate) primary_key: bool,
+    pub(crate) key_sequence: Option<KeySequenceInput>,
     pub(crate) read_only: bool,
     pub(crate) max_length: Option<u32>,
+    pub(crate) numeric: Option<NumericInput>,
 }
 
 impl EntityInput {
@@ -71,7 +97,7 @@ impl EntityInput {
             .filter_map(|mut field| field.ident.take().map(|ident| (ident, field)))
             .map(|(ident, field)| FieldInput::parse(ident, field))
             .collect::<Result<Vec<_>>>()?;
-        refuse_colliding_names(&fields)?;
+        refuse_colliding_names(&fields, header.version.as_ref())?;
         Ok(Self {
             ident: input.ident,
             vis: input.vis,
@@ -107,18 +133,59 @@ fn nonempty(meta: &ParseNestedMeta<'_>) -> Result<LitStr> {
     Ok(text)
 }
 
-/// The descriptor's `persistence` words, in snake case.
-const PERSISTENCE_WORDS: [&str; 2] = ["read_write", "read_only"];
-
-fn persistence_word(meta: &ParseNestedMeta<'_>) -> Result<Ident> {
+/// One of a key's `words`, the descriptor's in snake case.
+fn word(meta: &ParseNestedMeta<'_>, words: &[&str], message: &str) -> Result<Ident> {
     let word: Ident = meta.value()?.parse()?;
-    if !PERSISTENCE_WORDS.contains(&word.to_string().as_str()) {
-        return Err(Error::new_spanned(
-            word,
-            "`persistence` is `read_write` or `read_only`",
-        ));
+    if !words.contains(&word.to_string().as_str()) {
+        return Err(Error::new_spanned(word, message));
     }
     Ok(word)
+}
+
+fn persistence_word(meta: &ParseNestedMeta<'_>) -> Result<Ident> {
+    word(
+        meta,
+        &["read_write", "read_only"],
+        "`persistence` is `read_write` or `read_only`",
+    )
+}
+
+fn temporality_word(meta: &ParseNestedMeta<'_>) -> Result<Ident> {
+    word(
+        meta,
+        &["nontemporal", "transaction_time", "bitemporal"],
+        "`temporality` is `nontemporal`, `transaction_time` or `bitemporal`",
+    )
+}
+
+/// A member name: its canonical name, or the `name = ".."` override that
+/// replaces it, refused unless it is a member identifier.
+fn member_name(ident: &Ident, name_override: Option<&LitStr>) -> Result<String> {
+    let name =
+        name_override.map_or_else(|| canonical_name(&ident.unraw().to_string()), LitStr::value);
+    if is_member_identifier(&name) {
+        return Ok(name);
+    }
+    let message = format!(
+        "`{name}` is not a member name: it begins with a lowercase letter and continues with letters, digits and underscores"
+    );
+    Err(match name_override {
+        Some(name_override) => Error::new_spanned(name_override, message),
+        None => Error::new_spanned(ident, message),
+    })
+}
+
+/// An integer literal within `bounds`, which `message` states.
+fn integer<T>(literal: &LitInt, bounds: impl std::ops::RangeBounds<T>, message: &str) -> Result<T>
+where
+    T: std::str::FromStr + PartialOrd,
+    T::Err: std::fmt::Display,
+{
+    literal
+        .base10_parse::<T>()
+        .ok()
+        .filter(|value| bounds.contains(value))
+        .ok_or_else(|| Error::new_spanned(literal, message))
 }
 
 /// Whether `name` is a member identifier: a lowercase ASCII letter, then
@@ -141,6 +208,11 @@ fn header_line(header: Header, attribute: &Attribute) -> Result<Header> {
         } else if meta.path.is_ident("persistence") {
             header.persistence =
                 once(header.persistence.as_ref(), persistence_word(&meta)?, &meta)?;
+        } else if meta.path.is_ident("temporality") {
+            header.temporality =
+                once(header.temporality.as_ref(), temporality_word(&meta)?, &meta)?;
+        } else if meta.path.is_ident("optimistic_locking") {
+            header.version = once(header.version.as_ref(), version(&meta)?, &meta)?;
         } else if meta.path.is_ident("index") {
             header.indices.push(index(&meta)?);
         } else {
@@ -205,16 +277,111 @@ fn index(meta: &ParseNestedMeta<'_>) -> Result<IndexInput> {
     })
 }
 
+/// `optimistic_locking(version: i64, column = "..", name = "..")`.
+fn version(meta: &ParseNestedMeta<'_>) -> Result<VersionInput> {
+    let content;
+    parenthesized!(content in meta.input);
+    let ident: Ident = content.parse()?;
+    content.parse::<Token![:]>()?;
+    let ty: Type = content.parse()?;
+    let mut column: Option<LitStr> = None;
+    let mut name_override: Option<LitStr> = None;
+    while !content.is_empty() {
+        content.parse::<Token![,]>()?;
+        let key: Ident = content.parse()?;
+        let slot = match key.to_string().as_str() {
+            "column" => &mut column,
+            "name" => &mut name_override,
+            _ => return Err(Error::new_spanned(key, "unknown version key")),
+        };
+        if slot.is_some() {
+            return Err(Error::new_spanned(key, "this key is declared twice"));
+        }
+        content.parse::<Token![=]>()?;
+        let text: LitStr = content.parse()?;
+        if text.value().is_empty() {
+            return Err(Error::new_spanned(text, "this name is empty"));
+        }
+        *slot = Some(text);
+    }
+    Ok(VersionInput {
+        name: member_name(&ident, name_override.as_ref())?,
+        ident,
+        ty,
+        column,
+    })
+}
+
+/// `key_sequence("name", batch_size = 50, initial_value = 1, increment_size = 1)`.
+fn key_sequence(meta: &ParseNestedMeta<'_>) -> Result<KeySequenceInput> {
+    const POSITIVE: &str = "this is a count from 1 to 9223372036854775807";
+    let content;
+    parenthesized!(content in meta.input);
+    let name: LitStr = content.parse()?;
+    if name.value().is_empty() {
+        return Err(Error::new_spanned(name, "this name is empty"));
+    }
+    let mut sequence = KeySequenceInput {
+        name,
+        batch_size: None,
+        initial_value: None,
+        increment_size: None,
+    };
+    while !content.is_empty() {
+        content.parse::<Token![,]>()?;
+        let key: Ident = content.parse()?;
+        content.parse::<Token![=]>()?;
+        let literal: LitInt = content.parse()?;
+        let (slot, value) = match key.to_string().as_str() {
+            "batch_size" => (&mut sequence.batch_size, integer(&literal, 1.., POSITIVE)?),
+            "initial_value" => (
+                &mut sequence.initial_value,
+                integer(&literal, .., "this is a 64-bit signed integer")?,
+            ),
+            "increment_size" => (
+                &mut sequence.increment_size,
+                integer(&literal, 1.., POSITIVE)?,
+            ),
+            _ => return Err(Error::new_spanned(key, "unknown key-sequence key")),
+        };
+        if slot.is_some() {
+            return Err(Error::new_spanned(key, "this key is declared twice"));
+        }
+        *slot = Some(value);
+    }
+    Ok(sequence)
+}
+
+/// `numeric(precision, scale)`. Core's bounds are checked where the derive
+/// computes the Neutral Type, by the constructor every frontend shares.
+fn numeric(meta: &ParseNestedMeta<'_>) -> Result<NumericInput> {
+    const DIGITS: &str = "this is a count of digits";
+    let content;
+    parenthesized!(content in meta.input);
+    let precision: LitInt = content.parse()?;
+    content.parse::<Token![,]>()?;
+    let scale: LitInt = content.parse()?;
+    if !content.is_empty() {
+        return Err(content.error("`numeric` takes a precision and a scale"));
+    }
+    Ok(NumericInput {
+        precision: integer(&precision, .., DIGITS)?,
+        scale: integer(&scale, .., DIGITS)?,
+    })
+}
+
 impl FieldInput {
     fn parse(ident: Ident, field: syn::Field) -> Result<Self> {
         let empty = Self {
-            name: canonical_name(&ident.unraw().to_string()),
+            name: String::new(),
             ident,
             ty: field.ty,
             column: None,
             primary_key: false,
+            key_sequence: None,
             read_only: false,
             max_length: None,
+            numeric: None,
         };
         let mut name_override = None;
         let field = parallax_attributes(&field.attrs).try_fold(
@@ -225,17 +392,12 @@ impl FieldInput {
                 Ok(field)
             },
         )?;
-        let name = name_override
-            .as_ref()
-            .map_or_else(|| field.name.clone(), LitStr::value);
-        if !is_member_identifier(&name) {
-            let message = format!(
-                "`{name}` is not a member name: it begins with a lowercase letter and continues with letters, digits and underscores"
-            );
-            return Err(match &name_override {
-                Some(name_override) => Error::new_spanned(name_override, message),
-                None => Error::new_spanned(&field.ident, message),
-            });
+        let name = member_name(&field.ident, name_override.as_ref())?;
+        if let (Some(sequence), false) = (&field.key_sequence, field.primary_key) {
+            return Err(Error::new_spanned(
+                &sequence.name,
+                "`key_sequence(..)` allocates a primary key, and this field is not `primary_key`",
+            ));
         }
         Ok(Self { name, ..field })
     }
@@ -247,6 +409,10 @@ impl FieldInput {
     ) -> Result<()> {
         if meta.path.is_ident("primary_key") {
             self.primary_key = flag_once(self.primary_key, meta)?;
+        } else if meta.path.is_ident("key_sequence") {
+            self.key_sequence = once(self.key_sequence.as_ref(), key_sequence(meta)?, meta)?;
+        } else if meta.path.is_ident("numeric") {
+            self.numeric = once(self.numeric.as_ref(), numeric(meta)?, meta)?;
         } else if meta.path.is_ident("read_only") {
             self.read_only = flag_once(self.read_only, meta)?;
         } else if meta.path.is_ident("name") {
@@ -255,13 +421,11 @@ impl FieldInput {
             self.column = once(self.column.as_ref(), nonempty(meta)?, meta)?;
         } else if meta.path.is_ident("max_length") {
             let max_length: LitInt = meta.value()?.parse()?;
-            let count = max_length
-                .base10_parse::<u32>()
-                .ok()
-                .filter(|max_length| (1..=i32::MAX.unsigned_abs()).contains(max_length))
-                .ok_or_else(|| {
-                    Error::new_spanned(&max_length, "max_length is a count from 1 to 2147483647")
-                })?;
+            let count = integer(
+                &max_length,
+                1..=i32::MAX.unsigned_abs(),
+                "max_length is a count from 1 to 2147483647",
+            )?;
             self.max_length = once(self.max_length.as_ref(), count, meta)?;
         } else {
             return Err(meta.error("unknown field key"));
@@ -270,18 +434,19 @@ impl FieldInput {
     }
 }
 
-fn refuse_colliding_names(fields: &[FieldInput]) -> Result<()> {
+/// Refuses a member whose canonical name an earlier one already has: the
+/// fields in order, then the version the header declares.
+fn refuse_colliding_names(fields: &[FieldInput], version: Option<&VersionInput>) -> Result<()> {
     let mut seen = HashSet::new();
     fields
         .iter()
-        .find(|field| !seen.insert(field.name.as_str()))
-        .map_or(Ok(()), |field| {
+        .map(|field| (&field.ident, field.name.as_str()))
+        .chain(version.map(|version| (&version.ident, version.name.as_str())))
+        .find(|(_, name)| !seen.insert(*name))
+        .map_or(Ok(()), |(ident, name)| {
             Err(Error::new_spanned(
-                &field.ident,
-                format!(
-                    "another member already has the canonical name `{}`",
-                    field.name
-                ),
+                ident,
+                format!("another member already has the canonical name `{name}`"),
             ))
         })
 }

@@ -754,7 +754,7 @@ rust-check-shared: check-gates lint-markdown core-check-language-spec core-check
 rust-check-dbfree: rust-check-static rust-test-dbfree
 
 [doc("Independent Rust source, dependency, and documentation validation.")]
-rust-check-static: rust-format-check rust-lint rust-check-topology rust-check-toolchain rust-check-rustdoc rust-check-public-api rust-check-lock rust-audit
+rust-check-static: rust-format-check rust-lint rust-check-features rust-check-dependency-floor rust-check-topology rust-check-toolchain rust-check-rustdoc rust-check-public-api rust-check-lock rust-audit
 
 [doc("Changed-line coverage and the source inventory it relies on.")]
 rust-check-coverage: rust-coverage-diff
@@ -825,6 +825,22 @@ rust-format-check:
 rust-lint:
     cd {{rust}} && cargo clippy --workspace --all-targets --locked -- -D warnings
 
+# Each crate is linted alone under every combination of its features, so code
+# that compiles only beside another feature, or only without one, fails here
+# rather than in an application.
+[metadata("runtime:medium")]
+[doc("Clippy over every Rust crate under every combination of its features, warnings denied.")]
+rust-check-features:
+    cd {{rust}} && cargo hack clippy --feature-powerset --workspace --all-targets --locked -- -D warnings
+
+# Only a nightly resolves direct dependencies to their lowest admitted versions.
+# It resolves a copy of the tracked tree under target/, so the committed lockfile
+# stays as it is, and the pinned stable toolchain checks the copy.
+[metadata("runtime:medium")]
+[doc("The Rust workspace builds with each direct dependency at the lowest version its requirement admits.")]
+rust-check-dependency-floor:
+    cd {{rust}} && floor="$(pwd)/target/dependency-floor" && rm -rf "$floor/tree" && mkdir -p "$floor/tree" && (cd ../.. && git ls-files -co --exclude-standard -- languages/rust core/schemas | grep -vxF "$(git ls-files -d -- languages/rust core/schemas)" | tar -cf - -T -) | tar -xf - -C "$floor/tree" && cd "$floor/tree/languages/rust" && cargo +{{rust_nightly}} generate-lockfile -Z direct-minimal-versions && CARGO_TARGET_DIR="$floor/target" cargo check --workspace --all-targets --all-features --locked
+
 [metadata("runtime:fast")]
 [doc("Duplicated-code scan over the Rust crates and tooling.")]
 rust-lint-duplication:
@@ -856,11 +872,12 @@ rust-check-rustdoc:
 # a production crate without a listing fails the diff, and a listing that names no
 # production crate fails on its own. A listing is named for the crate it lists, and
 # the API read lands under target/public-api/ by the same name. Blanket
-# implementations are left out: they follow from each type's existence.
+# implementations are left out: they follow from each type's existence. Every
+# feature is on, so the listing holds what each feature adds.
 [metadata("runtime:medium")]
 [doc("Each production crate's public API matches its committed listing under languages/rust/public-api.")]
 rust-check-public-api: rust-check-lock
-    cd {{rust}} && rm -rf target/public-api && mkdir -p target/public-api && production=$(ls crates | grep -vxF "$(printf '%s\n' {{rust_development_crates}})") && status=0 && for crate in $production; do cargo +{{rust_nightly}} public-api --package "$crate" --simplified --color never > "target/public-api/$crate.txt" && diff -u "public-api/$crate.txt" "target/public-api/$crate.txt" || status=1; done; for listing in public-api/*.txt; do echo "$production" | grep -qxF "$(basename "$listing" .txt)" || { echo "$listing lists no production crate" >&2; status=1; }; done; exit $status
+    cd {{rust}} && rm -rf target/public-api && mkdir -p target/public-api && production=$(ls crates | grep -vxF "$(printf '%s\n' {{rust_development_crates}})") && status=0 && for crate in $production; do cargo +{{rust_nightly}} public-api --package "$crate" --all-features --simplified --color never > "target/public-api/$crate.txt" && diff -u "public-api/$crate.txt" "target/public-api/$crate.txt" || status=1; done; for listing in public-api/*.txt; do echo "$production" | grep -qxF "$(basename "$listing" .txt)" || { echo "$listing lists no production crate" >&2; status=1; }; done; exit $status
 
 [metadata("runtime:fast")]
 [doc("The committed Cargo.lock agrees with the manifests.")]

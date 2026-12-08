@@ -1,4 +1,4 @@
-use super::{AttributeDeclaration, EntityDeclaration};
+use super::{AttributeDeclaration, EntityDeclaration, PrimaryKeyGeneration};
 use crate::NeutralType;
 use crate::model::EntityIdentity;
 
@@ -7,12 +7,17 @@ fn keyed(name: &'static str) -> EntityDeclaration {
         "id",
         NeutralType::Int64,
     )
-    .primary_key(true)])
+    .primary_key(Some(PrimaryKeyGeneration::ApplicationAssigned))])
 }
 
 #[test]
 fn the_primary_key_index_is_named_for_the_table_or_the_entity() {
-    let named = |declaration: EntityDeclaration| declaration.primary_key_index_name();
+    let named = |declaration: EntityDeclaration| {
+        EntityDeclaration::primary_key_index_name_for(
+            &declaration.identity,
+            declaration.table.as_deref(),
+        )
+    };
     assert_eq!(named(keyed("Rate").table(Some("rates"))), "rates_pk");
     assert_eq!(
         named(keyed("Line").table(Some("OrderLines"))),

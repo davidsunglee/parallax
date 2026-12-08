@@ -683,24 +683,24 @@
 
 - name: cargo-deny-inside-a-lint
   file: justfile
-  old: "-- -D warnings"
-  new: "-- -D warnings\n    cd {{rust}} && cargo deny check"
+  old: "cargo clippy --workspace --all-targets --locked -- -D warnings"
+  new: "cargo clippy --workspace --all-targets --locked -- -D warnings\n    cd {{rust}} && cargo deny check"
   code: inlined-operation
   message: "`rust-lint` performs `audit`"
   problems: 1
 
 - name: cargo-test-inside-a-lint
   file: justfile
-  old: "-- -D warnings"
-  new: "-- -D warnings\n    cd {{rust}} && cargo test --workspace"
+  old: "cargo clippy --workspace --all-targets --locked -- -D warnings"
+  new: "cargo clippy --workspace --all-targets --locked -- -D warnings\n    cd {{rust}} && cargo test --workspace"
   code: inlined-operation
   message: "`rust-lint` performs `test`"
   problems: 1
 
 - name: nextest-inside-a-lint
   file: justfile
-  old: "-- -D warnings"
-  new: "-- -D warnings\n    cd {{rust}} && cargo nextest run --workspace"
+  old: "cargo clippy --workspace --all-targets --locked -- -D warnings"
+  new: "cargo clippy --workspace --all-targets --locked -- -D warnings\n    cd {{rust}} && cargo nextest run --workspace"
   code: inlined-operation
   message: "`rust-lint` performs `test`"
   problems: 1
@@ -755,8 +755,8 @@
 
 - name: chained-cargo-test-inside-a-lint
   file: justfile
-  old: "-- -D warnings"
-  new: "-- -D warnings && cargo test --doc"
+  old: "cargo clippy --workspace --all-targets --locked -- -D warnings"
+  new: "cargo clippy --workspace --all-targets --locked -- -D warnings && cargo test --doc"
   code: inlined-operation
   message: "`rust-lint` performs `test`"
   problems: 1

@@ -5,11 +5,13 @@ error[E0277]: `max_length` bounds a string field, and `i32` is not one
   |                   ^^^ not a string field
   |
   = help: the trait `parallax::__private::LengthBounded` is not implemented for `i32`
-help: the trait `parallax::__private::LengthBounded` is implemented for `std::string::String`
+help: the following other types implement trait `parallax::__private::LengthBounded`
  --> $WORKSPACE/crates/parallax/src/field_type.rs
   |
   | impl LengthBounded for String {}
-  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `std::string::String`
+  | impl LengthBounded for Option<String> {}
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `Option<std::string::String>`
 note: required by a bound in `parallax::__private::max_length`
  --> $WORKSPACE/crates/parallax/src/field_type.rs
   |

@@ -1,0 +1,23 @@
+error[E0277]: a key sequence allocates `i32` or `i64` keys, and `std::string::String` is neither
+ --> ui/key_sequence_on_a_string_key.rs:7:15
+  |
+7 |     pub code: String,
+  |               ^^^^^^ not a key-sequence type
+  |
+  = help: the trait `parallax::__private::SequenceKeyFieldType` is not implemented for `std::string::String`
+help: the following other types implement trait `parallax::__private::SequenceKeyFieldType`
+ --> $WORKSPACE/crates/parallax/src/field_type.rs
+  |
+  | impl SequenceKeyFieldType for i32 {}
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `i32`
+  | impl SequenceKeyFieldType for Option<i32> {}
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `Option<i32>`
+  | impl SequenceKeyFieldType for i64 {}
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `i64`
+  | impl SequenceKeyFieldType for Option<i64> {}
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `Option<i64>`
+note: required by a bound in `parallax::__private::key_sequence`
+ --> $WORKSPACE/crates/parallax/src/field_type.rs
+  |
+  | pub const fn key_sequence<T: SequenceKeyFieldType>(sequence: KeySequence) -> PrimaryKeyGeneration {
+  |                              ^^^^^^^^^^^^^^^^^^^^ required by this bound in `key_sequence`

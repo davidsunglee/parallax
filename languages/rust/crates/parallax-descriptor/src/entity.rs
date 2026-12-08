@@ -1,4 +1,6 @@
-use parallax_core::{EntityDeclaration, EntityIdentity, EntityMetadata, PersistenceMode};
+use parallax_core::{
+    EntityDeclaration, EntityIdentity, EntityMetadata, PersistenceMode, Temporality,
+};
 use parallax_yaml_json::Document;
 
 use crate::element::{Element, Read, Vocabulary, both};
@@ -16,6 +18,18 @@ impl Vocabulary for PersistenceMode {
     }
 }
 
+impl Vocabulary for Temporality {
+    const VALUES: &'static [Self] = &[Self::Nontemporal, Self::TransactionTime, Self::Bitemporal];
+
+    fn word(self) -> &'static str {
+        match self {
+            Self::Nontemporal => "nontemporal",
+            Self::TransactionTime => "transaction-time",
+            Self::Bitemporal => "bitemporal",
+        }
+    }
+}
+
 /// The entities of a document: its single `entity`, or each of `entities`.
 pub(crate) fn read_all(document: &Element<'_>) -> Read<Vec<EntityDeclaration>> {
     match document.optional_at("entity")? {
@@ -29,13 +43,17 @@ fn read(element: &Element<'_>) -> Read<EntityDeclaration> {
         element.optional_text("namespace")?.map(str::to_owned),
         element.text("name")?.to_owned(),
     );
+    let temporality = element.word("temporality")?;
     let (attributes, indices) = both(
-        element.each("attributes", attribute::read),
+        element.each("attributes", |attribute| {
+            attribute::read(attribute, temporality.unwrap_or_default())
+        }),
         element.each("indices", index::read),
     )?;
     Ok(EntityDeclaration::new(identity)
         .table(element.optional_text("table")?.map(str::to_owned))
         .persistence(element.word("persistence")?)
+        .temporality(temporality)
         .attributes(attributes)
         .indices(indices))
 }
@@ -53,6 +71,7 @@ pub(crate) fn write_all(entities: Vec<Document>) -> Written {
 pub(crate) fn write(entity: EntityMetadata<'_>) -> Written {
     let identity = entity.identity();
     let persistence = entity.persistence();
+    let temporality = entity.temporality();
     let indices = written_sequence(entity.authored_indices().map(index::write))?;
     Entries::default()
         .with("name", text(identity.name()))
@@ -62,9 +81,13 @@ pub(crate) fn write(entity: EntityMetadata<'_>) -> Written {
             "persistence",
             (persistence != PersistenceMode::ReadWrite).then(|| text(persistence.word())),
         )
+        .with_optional(
+            "temporality",
+            (temporality != Temporality::Nontemporal).then(|| text(temporality.word())),
+        )
         .with(
             "attributes",
-            written_sequence(entity.declared_attributes().map(attribute::write))?,
+            written_sequence(entity.authored_attributes().map(attribute::write))?,
         )
         .with_optional(
             "indices",

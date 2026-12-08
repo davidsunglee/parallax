@@ -1,0 +1,29 @@
+error[E0277]: `numeric(precision, scale)` declares a numeric field, and `std::string::String` is not one
+ --> ui/numeric_on_a_string.rs:9:16
+  |
+9 |     pub total: String,
+  |                ^^^^^^ not a numeric field
+  |
+  = help: the trait `parallax::__private::NumericFieldType` is not implemented for `std::string::String`
+help: the following other types implement trait `parallax::__private::NumericFieldType`
+ --> $WORKSPACE/crates/parallax/src/field_type.rs
+  |
+  |               impl NumericFieldType for $field_type {
+  |               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `rust_decimal::decimal::Decimal`
+...
+  |               impl NumericFieldType for Option<$field_type> {
+  |               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `Option<rust_decimal::decimal::Decimal>`
+...
+  |               impl NumericFieldType for Vec<$field_type> {
+  |               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `Vec<rust_decimal::decimal::Decimal>`
+...
+  | / numeric_field_types! {
+  | |     rust_decimal::Decimal => 28,
+  | | }
+  | |_- in this macro invocation
+note: required by a bound in `parallax::__private::numeric`
+ --> $WORKSPACE/crates/parallax/src/field_type.rs
+  |
+  | pub const fn numeric<T: NumericFieldType>(precision: u32, scale: u32) -> ScalarAttribute {
+  |                         ^^^^^^^^^^^^^^^^ required by this bound in `numeric`
+  = note: this error originates in the macro `numeric_field_types` (in Nightly builds, run with -Z macro-backtrace for more info)

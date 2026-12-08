@@ -1,0 +1,24 @@
+error[E0277]: a primary key is `i32`, `i64`, `String` or `uuid::Uuid`, and `f64` is none of them
+ --> ui/primary_key_on_a_float.rs:7:16
+  |
+7 |     pub value: f64,
+  |                ^^^ not a primary-key type
+  |
+  = help: the trait `parallax::__private::KeyFieldType` is not implemented for `f64`
+help: the following other types implement trait `parallax::__private::KeyFieldType`
+ --> $WORKSPACE/crates/parallax/src/field_type.rs
+  |
+  |             impl KeyFieldType for $field_type {}
+  |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  |             |
+  |             `i32`
+  |             `i64`
+...
+  | key_field_types!(i32, i64, String);
+  | ---------------------------------- in this macro invocation
+note: required by a bound in `parallax::__private::key`
+ --> $WORKSPACE/crates/parallax/src/field_type.rs
+  |
+  | pub const fn key<T: KeyFieldType>(
+  |                     ^^^^^^^^^^^^ required by this bound in `key`
+  = note: this error originates in the macro `key_field_types` (in Nightly builds, run with -Z macro-backtrace for more info)

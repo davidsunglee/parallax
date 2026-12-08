@@ -54,7 +54,7 @@ Python binding, and the shared descriptor is the contract between them
 | Futures | The future of an operation Parallax runs alone is `Send`. A transaction's future also runs the application's closure, and [Execution](execution.md#transactions) states when it is `Send`. Dropping a future is safe, and [Execution](execution.md#dropping-and-deadlines) states what dropping one before it completes does to a transaction and to a single operation. |
 | Errors | `parallax::Error` and `Unloaded` are standard errors (`std::error::Error + Send + Sync + 'static`), and `Unloaded` converts into `Error`. The driver's own error is not reachable; database detail comes through Parallax's accessors. `ErrorKind` may gain kinds without a breaking release. |
 | Small types | Parallax's own value types, such as `Timestamp`, `Numeric` and `Version`, compare, order, hash, print and parse, and serialize behind a `serde` feature. |
-| Conversions | A stored value converts into the type of the field that declares it, because the model build refuses a field type too small for its declaration ([Declarations](declarations.md#scalar-types)). The other direction can fail only where the field holds a value finer or wider than Parallax stores, and that failure arrives at the awaited call. Outside a declaration, a conversion between a Parallax value type and a community type fails where the destination cannot represent the value. |
+| Conversions | A stored value converts into the type of the field that declares it, because the compiler refuses a field type too small for its declaration ([Declarations](declarations.md#scalar-types)). The other direction can fail only where the field holds a value finer or wider than Parallax stores, and that failure arrives at the awaited call. Outside a declaration, a conversion between a Parallax value type and a community type fails where the destination cannot represent the value. |
 | Community crate majors | A new major version of a supported type crate arrives as a second Cargo feature beside the first. |
 | Operands | Comparison and assignment accept what the member's type accepts through a Parallax trait: `qty.eq(5)` works for every integer width and `note.set("gift")` for an optional string, and a wrong type gets a message that names the member's type. |
 | Who may implement what | `CredentialSource` is open to applications. `Entity`, `IsA` and the write-target traits are implemented only by the derives, and `Readable` only by Parallax. |
@@ -95,6 +95,8 @@ gives it, declared on its own struct or on an ancestor's.
 | An endpoint that does not say how it authenticates | `PostgresEndpoint::new`, whose second argument is required. |
 | A relationship named like a reserved `Node<T>` method | The derive, against the [reserved names](#what-every-public-type-promises). |
 | A field type Parallax does not support | The derive, whose generated declaration needs the field's type to implement `FieldType`. |
+| A numeric field without `numeric(precision, scale)`, a `numeric(..)` outside core's bounds or wider than the field's type holds, or `numeric(..)` on a field that is not numeric | The derive, which computes the field's Neutral Type in a constant by core's one constructor. |
+| A primary key, key sequence or version of a type core does not admit for it | The derive, whose generated declaration bounds the field's or the version's type by the role. |
 | Two members with one canonical name | The derive. |
 | A member that `join`, `order_by`, `attributes` or `reverse_of` names and the struct it belongs to lacks | The field tokens of that struct, through which the derive names the member. |
 
@@ -313,7 +315,7 @@ Test packages under the test root are workspace members and no artifact.
 | Artifact/package | Production or development-only | Included source scopes | External runtime dependencies | Depends on artifacts | Public exports/entry points |
 |---|---|---|---|---|---|
 | `parallax-core` (the common runtime) | production | `parallax_core` | (none) | (none) | `parallax_core`: the engine the other crates build on |
-| `parallax` (snapshot lifecycle extension) | production | `parallax` | (none) | `parallax-core`, `parallax-macros` | `parallax`: the API an application calls, and the derives it re-exports |
+| `parallax` (snapshot lifecycle extension) | production | `parallax` | `jiff`, `rust_decimal`, `uuid` | `parallax-core`, `parallax-macros` | `parallax`: the API an application calls, and the derives it re-exports |
 | `parallax-macros` (derive macros) | production, compile-time only | `parallax_macros` | `proc-macro2`, `quote`, `syn` | (none) | the derive macros, which an application reaches through `parallax` |
 | `parallax-descriptor` (descriptor interchange) | production, optional | `parallax_descriptor` | `regex` | `parallax-core`, `parallax-yaml-json` | `parallax_descriptor`: descriptor ingestion and export |
 | `parallax-yaml-json` (document reading and writing) | production, optional | `parallax_yaml_json` | `saphyr-parser`, `serde`, `serde_json` | (none) | `parallax_yaml_json`: the YAML and JSON reader and writer of the crates that read documents |

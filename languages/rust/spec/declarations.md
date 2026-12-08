@@ -243,7 +243,8 @@ fn total<P: IsA<Payment>>(payments: &[Node<P>]) -> Decimal { .. }
 The key is always a field of the struct, under either
 [key generation](../../../core/spec/m-pk-gen.md), so changing the strategy
 never changes the struct. `key_sequence(..)` on the key field declares the
-sequence; [Execution](execution.md#insert) states how `next_key` allocates a
+sequence, as `key_sequence("order_id", batch_size = 50, initial_value = 1000,
+increment_size = 10)`, each option defaulting as core's does; [Execution](execution.md#insert) states how `next_key` allocates a
 key from it.
 
 `order.version()` returns a `Version`, whatever name and width the header
@@ -295,8 +296,22 @@ The declaration decides which operations exist:
 ## Scalar types
 
 The application picks each field's type. The supported community crates are
-`rust_decimal`, `jiff`, `chrono` and `uuid`, each behind a Cargo feature of
-its own name.
+`rust_decimal`, `jiff` and `uuid`, each behind a Cargo feature of its own name.
+
+| Neutral Type | Field type |
+|---|---|
+| `Boolean` | `bool` |
+| `Int32`, `Int64` | `i32`, `i64` |
+| `Float32`, `Float64` | `f32`, `f64` |
+| `String` | `String` |
+| `Bytes` | `Vec<u8>` |
+| `Numeric(p, s)` | `rust_decimal::Decimal` with `numeric(p, s)`, up to 28 digits |
+| `Timestamp`, `Date`, `Time` | `jiff::Timestamp`, `jiff::civil::Date`, `jiff::civil::Time` |
+| `Uuid` | `uuid::Uuid` |
+
+`Option` of a field type declares a nullable attribute and `Vec` of one a
+scalar collection, so `Vec<String>` holds strings and `Vec<Vec<u8>>` byte
+strings. A collection is never nullable, so `Option<Vec<T>>` is no field type.
 
 Parallax's own value types cover what the framework hands out and what Wire
 carries. `Timestamp`, `Date`, `Time`, `Numeric` and `Uuid` keep core's
@@ -310,7 +325,9 @@ path, as `parallax::Timestamp`; the prelude leaves those names out so that a
 glob import never decides which `Timestamp` a call site means
 ([Rust binding](rust.md#what-every-public-type-promises)).
 
-A field type too small for its declaration is refused when the model is built.
+A field type too small for its declaration does not compile: a
+`rust_decimal::Decimal` holds 28 digits, so `numeric(30, 2)` on one is refused
+by the compiler.
 
 An instant finer than a microsecond is refused at the write that carries it, as
 core's [Timestamp](../../../core/spec/m-core.md#timezone-handling) requires,

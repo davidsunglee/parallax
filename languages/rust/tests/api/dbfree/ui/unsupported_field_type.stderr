@@ -12,13 +12,22 @@ help: the following other types implement trait `FieldType`
   |               impl FieldType for $field_type {
   |               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
   |               |
+  |               `f32`
+  |               `f64`
   |               `i32`
   |               `i64`
 ...
-  | / scalar_field_types! {
-  | |     i32 => NeutralType::Int32,
-  | |     i64 => NeutralType::Int64,
-  | |     String => NeutralType::String,
+  | / field_types! {
+  | |     bool => Kind::Fixed(NeutralType::Boolean),
+  | |     i32 => Kind::Fixed(NeutralType::Int32),
+  | |     i64 => Kind::Fixed(NeutralType::Int64),
+... |
+  | |     Vec<u8> => Kind::Fixed(NeutralType::Bytes),
   | | }
   | |_- in this macro invocation
-  = note: this error originates in the macro `scalar_field_types` (in Nightly builds, run with -Z macro-backtrace for more info)
+note: required by a bound in `parallax::__private::scalar`
+ --> $WORKSPACE/crates/parallax/src/field_type.rs
+  |
+  | pub const fn scalar<T: FieldType>() -> ScalarAttribute {
+  |                        ^^^^^^^^^ required by this bound in `scalar`
+  = note: this error originates in the macro `field_types` (in Nightly builds, run with -Z macro-backtrace for more info)

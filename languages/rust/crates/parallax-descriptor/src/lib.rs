@@ -10,6 +10,7 @@ mod error;
 mod export;
 mod index;
 mod ingest;
+mod key_generation;
 mod schema;
 mod type_spelling;
 mod violation;

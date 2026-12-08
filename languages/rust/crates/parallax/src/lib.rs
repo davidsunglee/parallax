@@ -8,8 +8,9 @@ mod typed_model;
 pub use entity::{Entity, Field};
 pub use field_type::FieldType;
 pub use parallax_core::{
-    AttributeMetadata, DomainModel, EntityIdentity, EntityMetadata, IndexMetadata, ModelIssue,
-    ModelIssues, ModelLocation, NeutralType, Numeric, PersistenceMode,
+    Accepted, AsOfAxisMetadata, AttributeMetadata, DomainModel, EntityIdentity, EntityMetadata,
+    IndexMetadata, KeySequence, ModelIssue, ModelIssues, ModelLocation, Multiplicity, NeutralType,
+    Numeric, PersistenceMode, PrimaryKeyGeneration, TemporalDimension, Temporality,
 };
 pub use parallax_macros::Entity;
 pub use typed_model::{Composed, Empty, TypedModel, TypedModelBuilder};
@@ -22,6 +23,10 @@ pub mod prelude {
 
 #[doc(hidden)]
 pub mod __private {
-    pub use crate::field_type::{LengthBounded, max_length};
+    pub use crate::field_type::{
+        KeyFieldType, LengthBounded, NumericFieldType, Scalar, ScalarAttribute,
+        SequenceKeyFieldType, VersionWidth, attribute, key, key_sequence, max_length, numeric,
+        scalar, version,
+    };
     pub use parallax_core::{AttributeDeclaration, EntityDeclaration, IndexDeclaration};
 }

@@ -1,5 +1,5 @@
-//! Every syntax- and schema-phase descriptor-error fixture, fed raw to the
-//! public ingestion door of its own format.
+//! Every descriptor-error fixture, fed raw to the public ingestion door of its
+//! own format.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -58,7 +58,7 @@ fn text<'a>(mapping: &'a Mapping, key: &str) -> &'a str {
 
 fn expected_violations(sidecar: &Mapping) -> Vec<(Vec<PathSegment>, String)> {
     let Some(Document::Sequence(violations)) = sidecar.get("violations") else {
-        panic!("a schema sidecar lists its violations");
+        panic!("a schema or value sidecar lists its violations");
     };
     violations
         .iter()
@@ -104,7 +104,8 @@ fn judge(fixture: &Fixture, phase: &str) -> Option<String> {
             || syntax.line().is_none()
             || syntax.column().is_none())
         .then(|| format!("format or position missing: {syntax}")),
-        ("schema", DescriptorError::Schema(violations)) => {
+        ("schema", DescriptorError::Schema(violations))
+        | ("value", DescriptorError::Value(violations)) => {
             let reported: Vec<(Vec<PathSegment>, String)> = violations
                 .iter()
                 .map(|violation| (violation.path().to_vec(), violation.rule().to_owned()))
@@ -117,7 +118,7 @@ fn judge(fixture: &Fixture, phase: &str) -> Option<String> {
 }
 
 #[test]
-fn every_syntax_and_schema_fixture_fails_at_its_phase_with_its_violations() {
+fn every_fixture_fails_at_its_phase_with_its_violations() {
     let mut sidecars: Vec<PathBuf> = fs::read_dir(fixtures())
         .unwrap()
         .map(|entry| entry.unwrap().path())
@@ -136,7 +137,6 @@ fn every_syntax_and_schema_fixture_fails_at_its_phase_with_its_violations() {
         });
     let failures: Vec<String> = fixtures
         .iter()
-        .filter(|fixture| matches!(text(&fixture.sidecar, "phase"), "syntax" | "schema"))
         .filter_map(|fixture| {
             judge(fixture, text(&fixture.sidecar, "phase"))
                 .map(|failure| format!("{}: {failure}", fixture.stem))
@@ -155,8 +155,9 @@ fn every_syntax_and_schema_fixture_fails_at_its_phase_with_its_violations() {
         "every fixture names a phase of the closed vocabulary: {by_phase:?}"
     );
     assert!(
-        by_phase.get("syntax").is_some_and(|count| *count > 0)
-            && by_phase.get("schema").is_some_and(|count| *count > 0),
-        "the sweep saw both judged phases: {by_phase:?}"
+        ["syntax", "schema", "value"]
+            .iter()
+            .all(|phase| by_phase.get(phase).is_some_and(|count| *count > 0)),
+        "the sweep saw every phase: {by_phase:?}"
     );
 }
