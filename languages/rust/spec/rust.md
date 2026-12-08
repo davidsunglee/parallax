@@ -331,7 +331,7 @@ Test packages under the test root are workspace members and no artifact.
 |---|---|---|---|---|---|
 | `parallax-core` (the common runtime) | production | `parallax_core` | (none) | (none) | `parallax_core`: the engine the other crates build on |
 | `parallax` (snapshot lifecycle extension) | production | `parallax` | `jiff`, `rust_decimal`, `uuid` | `parallax-core`, `parallax-macros` | `parallax`: the API an application calls, and the derives it re-exports |
-| `parallax-macros` (derive macros) | production, compile-time only | `parallax_macros` | `proc-macro2`, `quote`, `syn` | (none) | the derive macros, which an application reaches through `parallax` |
+| `parallax-macros` (derive macros) | production, compile-time only | `parallax_macros` | `prettyplease`, `proc-macro2`, `quote`, `syn` | (none) | the derive macros, which an application reaches through `parallax` |
 | `parallax-descriptor` (descriptor interchange) | production, optional | `parallax_descriptor` | `regex` | `parallax-core`, `parallax-yaml-json` | `parallax_descriptor`: descriptor ingestion and export |
 | `parallax-yaml-json` (document reading and writing) | production, optional | `parallax_yaml_json` | `saphyr-parser`, `serde`, `serde_json` | (none) | `parallax_yaml_json`: the YAML and JSON reader and writer of the crates that read documents |
 | `parallax-postgres` (Postgres database adapter) | production | `parallax_postgres` | (none) | `parallax-core` | `parallax_postgres`: the adapter an application constructs |

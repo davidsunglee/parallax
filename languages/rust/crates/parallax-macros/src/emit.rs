@@ -242,11 +242,11 @@ fn types_ident(ident: &Ident) -> Ident {
     format_ident!("__{}Types", ident.unraw())
 }
 
-/// The type as a Markdown code span, its tokens spaced as Rust code usually
-/// is, in a fence that outruns any backticks in the type. On stable the
-/// compiler gives no type's source beyond its first token.
+/// The type as a Markdown code span, in a fence that outruns any backticks in
+/// the type. On stable the compiler gives no type's source beyond its first
+/// token, so the span prints the type's tokens.
 fn code_span(ty: &syn::Type) -> String {
-    let spelling = spaced(ty.to_token_stream());
+    let spelling = spelling(ty);
     let backticks = spelling
         .split(|character| character != '`')
         .map(str::len)
@@ -257,31 +257,32 @@ fn code_span(ty: &syn::Type) -> String {
     format!("{fence}{padding}{spelling}{padding}{fence}")
 }
 
-/// The tokens spaced as Rust code usually is. Whitespace inside a literal is
-/// its value, so tokens holding such a literal keep their own spacing.
-fn spaced(tokens: TokenStream) -> String {
-    let text = tokens.to_string();
-    if spaced_literal(tokens) {
-        return text;
+/// The type printed as Rust code. The printer breaks a long type across
+/// lines, always between tokens, so each break and its indentation become one
+/// space, unless a literal in the type holds a line break of its own.
+fn spelling(ty: &syn::Type) -> String {
+    let item: syn::File = syn::parse_quote!(type T = #ty;);
+    let printed = prettyplease::unparse(&item);
+    let printed = printed
+        .trim_end()
+        .strip_prefix("type T = ")
+        .and_then(|item| item.strip_suffix(';'))
+        .unwrap_or(&printed);
+    if breaks_line_in_literal(ty.to_token_stream()) {
+        printed.to_owned()
+    } else {
+        printed
+            .lines()
+            .map(str::trim_start)
+            .collect::<Vec<_>>()
+            .join(" ")
     }
-    [
-        (" :: ", "::"),
-        (":: ", "::"),
-        ("< ", "<"),
-        (" <", "<"),
-        (" >", ">"),
-        (" ,", ","),
-        (" ;", ";"),
-        ("& ", "&"),
-    ]
-    .into_iter()
-    .fold(text, |text, (spaced, joined)| text.replace(spaced, joined))
 }
 
-fn spaced_literal(tokens: TokenStream) -> bool {
+fn breaks_line_in_literal(tokens: TokenStream) -> bool {
     tokens.into_iter().any(|token| match token {
-        TokenTree::Group(group) => spaced_literal(group.stream()),
-        TokenTree::Literal(literal) => literal.to_string().contains(char::is_whitespace),
+        TokenTree::Group(group) => breaks_line_in_literal(group.stream()),
+        TokenTree::Literal(literal) => literal.to_string().contains(['\n', '\r']),
         TokenTree::Ident(_) | TokenTree::Punct(_) => false,
     })
 }
