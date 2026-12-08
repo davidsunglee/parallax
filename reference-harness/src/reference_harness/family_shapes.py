@@ -49,8 +49,11 @@ class FamilyShape:
     """An inline model's one admitted family-shape violation.
 
     ``rules`` may answer it. ``repaired`` is the model with the violating fact
-    undone: it forms exactly when formation's answer to the model is one issue
-    at the violating Entity.
+    undone: once the model as written passes the formation stages ahead of family
+    formation, ``repaired`` passes the stages from family formation on exactly
+    when formation's answer to the model is one issue at the violating Entity.
+    Its invented or removed table renames table-derived facts, so it is never
+    graded by the earlier stages or by binding resolution.
     """
 
     rules: frozenset[str]
