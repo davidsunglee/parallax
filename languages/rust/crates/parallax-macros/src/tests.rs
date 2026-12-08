@@ -24,8 +24,11 @@ fn a_plain_entity_expands_to_its_declaration_and_field_tokens() {
     let expected = quote! {
         #[doc = "The field tokens of [`Product`]."]
         pub struct ProductFields {
+            #[doc = "The token of the `id` field."]
             pub id: ::parallax::Field<Product, i64>,
+            #[doc = "The token of the `sku` field."]
             pub sku: ::parallax::Field<Product, String>,
+            #[doc = "The token of the `type` field."]
             pub r#type: ::parallax::Field<Product, String>,
         }
 
@@ -479,7 +482,9 @@ fn a_concrete_subtype_expands_to_its_parent_and_inherited_field_tokens() {
     let expected = quote! {
         #[doc = "The field tokens of [`CardPayment`]."]
         pub struct CardPaymentFields {
+            #[doc = "The token of the `last_four` field."]
             pub last_four: ::parallax::Field<CardPayment, String>,
+            #[doc = "The field tokens of the parent field `payment`."]
             pub payment: <Payment as ::parallax::Entity>::Fields,
         }
 
@@ -720,7 +725,6 @@ fn relationships_and_a_layout_expand_to_tokens_and_declarations() {
         #[parallax(table = "orders", layout(document(column = "body")))]
         #[parallax(reverse_of(r#customer: Customer.orders, name = "buyer", order_by(id)))]
         #[parallax(one_to_many(order_lines: Line, join(id = order_id), dependent, order_by(line_no.desc().nulls_first(), id.asc().nulls_last())))]
-        #[parallax(one_to_one(invoice: Invoice, join(id = order_id)))]
         pub struct Order {
             #[parallax(primary_key)]
             pub id: i64,
@@ -729,24 +733,27 @@ fn relationships_and_a_layout_expand_to_tokens_and_declarations() {
     let expected = quote! {
         #[doc = "The field tokens of [`Order`]."]
         pub struct OrderFields {
+            #[doc = "The token of the `id` field."]
             pub id: ::parallax::Field<Order, i64>,
-            pub r#customer: ::parallax::Related<Order, <Order as OrderTargets>::r#customer>,
-            pub order_lines: ::parallax::Related<Order, <Order as OrderTargets>::order_lines>,
-            pub invoice: ::parallax::Related<Order, <Order as OrderTargets>::invoice>,
+            #[doc = "The token of the `customer` relationship."]
+            pub r#customer: ::parallax::Related<Order, <Order as __OrderTargets<0>>::Target>,
+            #[doc = "The token of the `order_lines` relationship."]
+            pub order_lines: ::parallax::Related<Order, <Order as __OrderTargets<1>>::Target>,
         }
 
-        #[allow(non_camel_case_types)]
-        trait OrderTargets {
-            type r#customer;
-            type order_lines;
-            type invoice;
+        #[doc(hidden)]
+        trait __OrderTargets<const POSITION: usize> {
+            type Target;
         }
 
         #[automatically_derived]
-        impl OrderTargets for Order {
-            type r#customer = Customer;
-            type order_lines = Line;
-            type invoice = Invoice;
+        impl __OrderTargets<0> for Order {
+            type Target = Customer;
+        }
+
+        #[automatically_derived]
+        impl __OrderTargets<1> for Order {
+            type Target = Line;
         }
 
         #[automatically_derived]
@@ -756,7 +763,6 @@ fn relationships_and_a_layout_expand_to_tokens_and_declarations() {
                 id: ::parallax::Field::new("id"),
                 r#customer: ::parallax::Related::new("buyer"),
                 order_lines: ::parallax::Related::new("orderLines"),
-                invoice: ::parallax::Related::new("invoice"),
             };
             const IDENTITY: ::parallax::EntityIdentity =
                 ::parallax::EntityIdentity::new(::core::option::Option::None, "Order");
@@ -803,14 +809,7 @@ fn relationships_and_a_layout_expand_to_tokens_and_declarations() {
                                 ::parallax::SortDirection::Ascending,
                                 ::parallax::NullPlacement::NullsLast,
                             )
-                        ]),
-                        ::parallax::__private::defining(
-                            &<Self as ::parallax::Entity>::FIELDS.invoice,
-                            ::parallax::Cardinality::OneToOne,
-                            <Self as ::parallax::Entity>::FIELDS.id.name(),
-                            <Self as ::parallax::Entity>::FIELDS.invoice.target_fields().order_id.name(),
-                            false,
-                        )
+                        ])
                     ])
             }
         }

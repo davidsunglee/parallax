@@ -1,0 +1,127 @@
+//! Derived entities compile in a crate that holds generated code to the
+//! strictest lint levels an application may choose.
+#![forbid(non_camel_case_types)]
+#![deny(missing_docs, unreachable_pub)]
+#![deny(clippy::pedantic)]
+
+use parallax::prelude::*;
+use parallax::{EntityIdentity, TypedModel};
+use rust_decimal::Decimal;
+
+/// A branch.
+#[derive(Entity)]
+#[parallax(namespace = "bank", table = "branches", temporality = bitemporal)]
+#[parallax(one_to_many(targets: BranchTargets, join(id = branch_id), order_by(code.desc())))]
+#[parallax(many_to_one(parent_branch: Self, join(parent_id = id)))]
+#[parallax(index("branches_code", attributes(code), unique))]
+pub struct Branch {
+    /// The key.
+    #[parallax(primary_key)]
+    pub id: i64,
+    /// The code.
+    pub code: String,
+    /// The branch this one reports to.
+    pub parent_id: Option<i64>,
+}
+
+/// An entity whose name is the one a branch's helpers would take beside
+/// `Branch`.
+#[derive(Entity)]
+#[parallax(
+    namespace = "bank",
+    table = "branch_targets",
+    layout(document(column = "body"))
+)]
+#[parallax(reverse_of(branch: Branch.targets))]
+pub struct BranchTargets {
+    /// The key.
+    #[parallax(primary_key, key_sequence("branch_target_id", batch_size = 10))]
+    pub id: i64,
+    /// The branch.
+    pub branch_id: i64,
+    /// The code.
+    pub code: String,
+}
+
+/// An account at the root of a hierarchy table.
+#[derive(Entity)]
+#[parallax(namespace = "bank", table = "accounts", optimistic_locking(version: i64))]
+#[parallax(strategy = table_per_hierarchy, tag(column = "kind"))]
+pub struct Account {
+    /// The key.
+    #[parallax(primary_key)]
+    pub id: i64,
+    /// The balance.
+    #[parallax(numeric(18, 2))]
+    pub balance: Decimal,
+}
+
+/// An account held online.
+#[derive(Entity)]
+#[parallax(namespace = "bank", role = abstract_subtype)]
+pub struct OnlineAccount {
+    /// The account.
+    #[parallax(parent)]
+    pub account: Account,
+    /// The login.
+    pub login: String,
+}
+
+/// A savings account.
+#[derive(Entity)]
+#[parallax(namespace = "bank", tag_value = "savings")]
+#[parallax(many_to_one(branch: Branch, join(branch_id = id)))]
+pub struct SavingsAccount {
+    /// The online account.
+    #[parallax(parent)]
+    pub online: OnlineAccount,
+    /// The branch.
+    pub branch_id: i64,
+}
+
+#[expect(
+    dead_code,
+    reason = "the test forms a model from these declarations and builds no object"
+)]
+mod ledger {
+    use parallax::Entity;
+
+    #[derive(Entity)]
+    #[parallax(namespace = "ledger", temporality = transaction_time)]
+    #[parallax(strategy = table_per_concrete_subtype)]
+    pub(crate) struct Entry {
+        #[parallax(primary_key)]
+        pub(crate) id: i64,
+    }
+
+    #[derive(Entity)]
+    #[parallax(namespace = "ledger", table = "credits")]
+    pub(crate) struct Credit {
+        #[parallax(parent)]
+        pub(crate) entry: Entry,
+        pub(crate) amount: i64,
+    }
+}
+
+#[test]
+fn every_construct_the_derive_supports_forms_a_model_under_strict_lints() {
+    let _: &parallax::Related<Branch, BranchTargets> = &Branch::FIELDS.targets;
+    let _: &parallax::Related<Branch, Branch> = &Branch::FIELDS.parent_branch;
+    let _: &parallax::Related<BranchTargets, Branch> = &BranchTargets::FIELDS.branch;
+    let model = TypedModel::builder()
+        .entity::<Branch>()
+        .entity::<BranchTargets>()
+        .entity::<Account>()
+        .entity::<OnlineAccount>()
+        .entity::<SavingsAccount>()
+        .entity::<ledger::Entry>()
+        .entity::<ledger::Credit>()
+        .build()
+        .unwrap();
+    assert!(
+        model
+            .domain_model()
+            .entity(&EntityIdentity::new(Some("bank"), "BranchTargets"))
+            .is_some()
+    );
+}
