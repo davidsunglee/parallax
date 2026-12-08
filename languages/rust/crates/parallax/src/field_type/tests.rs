@@ -101,10 +101,6 @@ fn a_value_object_field_type_declares_its_occurrence() {
         occurrence_facts(declared::<Vec<Probe>>()),
         Some((false, Multiplicity::Many))
     );
-    assert_eq!(
-        occurrence_facts(declared::<Option<Vec<Probe>>>()),
-        Some((true, Multiplicity::Many))
-    );
     assert!(matches!(
         declared::<Option<i32>>(),
         Declared::Attribute(attribute) if facts(attribute) == (NeutralType::Int32, true, Multiplicity::One)
@@ -113,12 +109,12 @@ fn a_value_object_field_type_declares_its_occurrence() {
 
 #[test]
 fn an_occurrence_member_carries_its_type_shape() {
-    let Member::ValueObject(member) = occurrence::<Probe>(true, Multiplicity::Many) else {
+    let Member::ValueObject(member) = occurrence::<Probe>(false, Multiplicity::Many) else {
         panic!("a value object type declares an occurrence");
     };
     assert_eq!(
         (member.nullable, member.multiplicity),
-        (true, Multiplicity::Many)
+        (false, Multiplicity::Many)
     );
     assert!(matches!(
         (member.source)(),

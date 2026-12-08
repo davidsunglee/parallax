@@ -71,6 +71,12 @@ impl ValueObjectInput {
             )
         })?;
         refuse_generics(&input.generics, "ValueObject")?;
+        if named.is_empty() {
+            return Err(Error::new_spanned(
+                &input.ident,
+                "`#[derive(ValueObject)]` applies to a struct with at least one field: a value object holds a member",
+            ));
+        }
         let fields = named
             .into_iter()
             .filter_map(|mut field| field.ident.take().map(|ident| (ident, field)))

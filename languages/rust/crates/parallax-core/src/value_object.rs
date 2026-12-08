@@ -1,16 +1,14 @@
-//! Value Object's Rule Set: every occurrence's shape has a finite, nonempty
-//! document form, and a collection of documents is never null.
+//! Value Object's Rule Set: every occurrence's shape has a finite document
+//! form.
 
 use crate::model::{
-    CandidateDomainModel, Issue, ModelLocation, Multiplicity, NestedValueObjectMetadata, ShapeId,
+    CandidateDomainModel, Issue, ModelLocation, NestedValueObjectMetadata, ShapeId,
     ValueObjectMetadata, issue_codes,
 };
 
 issue_codes! {
     pub(crate) enum ValueObjectCode {
-        Empty => "value-object-empty",
         ContainmentCycle => "value-object-containment-cycle",
-        ManyNullable => "value-object-many-nullable",
     }
 }
 
@@ -28,10 +26,10 @@ enum Occurrence<'m> {
     Nested(NestedValueObjectMetadata<'m>),
 }
 
-/// Every value object defect of each entity's own occurrences, at every path
-/// below them. A shape that already encloses its own occurrence is a
-/// containment cycle, which the walk reports once at that occurrence and
-/// does not enter again; a worklist walks the rest without recursion.
+/// Every containment cycle below each entity's own occurrences: a shape that
+/// already encloses its own occurrence, which the walk reports once at that
+/// occurrence and does not enter again. A worklist walks the rest without
+/// recursion.
 pub(crate) fn validate(candidate: &CandidateDomainModel) -> Vec<ValueObjectIssue> {
     let mut pending: Vec<Pending<'_>> = candidate
         .entities()
@@ -49,14 +47,6 @@ pub(crate) fn validate(candidate: &CandidateDomainModel) -> Vec<ValueObjectIssue
     {
         let location = occurrence.location();
         let shape = occurrence.shape();
-        if occurrence.multiplicity() == Multiplicity::Many && occurrence.nullable() {
-            issues.push(Issue::new(
-                ValueObjectCode::ManyNullable,
-                location.clone(),
-                Vec::new(),
-                "a Many occurrence is a possibly empty collection and is never nullable".to_owned(),
-            ));
-        }
         if let Some(start) = enclosing
             .iter()
             .position(|(enclosing, _)| *enclosing == shape)
@@ -73,14 +63,6 @@ pub(crate) fn validate(candidate: &CandidateDomainModel) -> Vec<ValueObjectIssue
             continue;
         }
         let nested: Vec<NestedValueObjectMetadata<'_>> = occurrence.value_objects();
-        if nested.is_empty() && !occurrence.has_attributes() {
-            issues.push(Issue::new(
-                ValueObjectCode::Empty,
-                location.clone(),
-                Vec::new(),
-                "this occurrence declares neither an attribute nor a nested occurrence".to_owned(),
-            ));
-        }
         let below: Vec<(ShapeId, ModelLocation)> =
             enclosing.into_iter().chain([(shape, location)]).collect();
         pending.extend(nested.into_iter().map(|nested| Pending {
@@ -103,27 +85,6 @@ impl<'m> Occurrence<'m> {
         match self {
             Self::TopLevel(occurrence) => occurrence.shape(),
             Self::Nested(occurrence) => occurrence.shape(),
-        }
-    }
-
-    fn multiplicity(&self) -> Multiplicity {
-        match self {
-            Self::TopLevel(occurrence) => occurrence.multiplicity(),
-            Self::Nested(occurrence) => occurrence.multiplicity(),
-        }
-    }
-
-    fn nullable(&self) -> bool {
-        match self {
-            Self::TopLevel(occurrence) => occurrence.nullable(),
-            Self::Nested(occurrence) => occurrence.nullable(),
-        }
-    }
-
-    fn has_attributes(&self) -> bool {
-        match self {
-            Self::TopLevel(occurrence) => occurrence.attributes().next().is_some(),
-            Self::Nested(occurrence) => occurrence.attributes().next().is_some(),
         }
     }
 

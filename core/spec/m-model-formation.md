@@ -118,7 +118,12 @@ the invariants the drift checks and contract codes guard by construction:
 
 - Each owner's Issue Codes are a closed set that only that owner can emit, and a
   check in the binding's own test suite shows each set equals the owner's
-  manifest row.
+  manifest row less the codes the binding never raises. A binding never raises
+  a code when it derives the fact the code checks rather than reading it from a
+  declaration, or when every frontend it offers refuses the code's input
+  before formation, by its types or by the descriptor schema. The binding's
+  specification lists each such code with its reason, and the check reads that
+  list.
 - A contributor's result has a type that admits only its owner's issues or its
   owner's facet, so no undeclared code, foreign issue, or wrong facet can be
   returned.

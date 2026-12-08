@@ -1,3 +1,4 @@
+use std::any::TypeId;
 use std::collections::BTreeSet;
 
 use super::RULE_SETS;
@@ -11,9 +12,10 @@ use crate::relationship::RelationshipCode;
 use crate::storage_layout::StorageLayoutCode;
 use crate::value_object::ValueObjectCode;
 use crate::{
-    AttributeDeclaration, EntityDeclaration, EntityIdentity, Multiplicity, NeutralType,
-    PrimaryKeyGeneration, ValueObjectAttributeDeclaration, ValueObjectDeclaration,
-    ValueObjectOccurrence, ValueObjectSource, form_model,
+    AttributeDeclaration, EntityDeclaration, EntityIdentity, Multiplicity,
+    NestedValueObjectOccurrence, NeutralType, PrimaryKeyGeneration,
+    ValueObjectAttributeDeclaration, ValueObjectDeclaration, ValueObjectOccurrence,
+    ValueObjectSource, form_model,
 };
 
 /// Each manifest row's owner, rule-set cell and owned codes, in table order.
@@ -55,25 +57,29 @@ const EMITTED: [(&str, &[&str]); 7] = [
     ("m-concurrency", ConcurrencyCode::CODES),
 ];
 
-/// Manifest codes whose rule a Rust declaration cannot break: resolution
-/// derives the primary-key index and the As-Of attributes rather than
-/// reading them, and it reports a join target naming no attribute of the
-/// target as an unresolved attribute reference before Relationship runs.
-const PRE_EMPTED: [&str; 8] = [
-    "metamodel-primary-key-index-noncanonical",
-    "metamodel-as-of-dimension-duplicate",
-    "metamodel-as-of-attribute-missing",
-    "metamodel-as-of-attribute-owner",
-    "metamodel-as-of-attribute-type",
-    "metamodel-as-of-attribute-noncanonical",
-    "metamodel-as-of-attribute-duplicate",
-    "relationship-join-target-invalid",
-];
+/// The codes the binding specification lists as never raised by Rust.
+fn never_raised() -> Vec<String> {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../spec/declarations.md");
+    std::fs::read_to_string(path)
+        .unwrap()
+        .lines()
+        .skip_while(|line| *line != "### Issue Codes Rust never raises")
+        .skip(1)
+        .take_while(|line| !line.starts_with('#'))
+        .filter_map(|line| line.strip_prefix("| `"))
+        .map(|row| row.split_once('`').unwrap().0.to_owned())
+        .collect()
+}
 
 #[test]
-fn every_owner_emits_its_manifest_row_less_only_the_pre_empted_codes() {
+fn every_owner_emits_its_manifest_row_less_the_codes_rust_never_raises() {
     let rows = manifest();
-    let pre_empted: BTreeSet<&str> = PRE_EMPTED.into_iter().collect();
+    let never_raised = never_raised();
+    let never_raised: BTreeSet<&str> = never_raised.iter().map(String::as_str).collect();
+    assert!(
+        !never_raised.is_empty(),
+        "the binding lists its never-raised codes"
+    );
     let owners: Vec<&str> = rows
         .iter()
         .filter(|(_, _, codes)| !codes.is_empty())
@@ -91,11 +97,7 @@ fn every_owner_emits_its_manifest_row_less_only_the_pre_empted_codes() {
     {
         let row: BTreeSet<&str> = codes.iter().map(String::as_str).collect();
         let emitted: BTreeSet<&str> = emitted.iter().copied().collect();
-        assert!(
-            emitted.is_disjoint(&pre_empted),
-            "{owner} emits a code recorded as pre-empted"
-        );
-        let expected: BTreeSet<&str> = row.difference(&pre_empted).copied().collect();
+        let expected: BTreeSet<&str> = row.difference(&never_raised).copied().collect();
         assert_eq!(emitted, expected, "{owner}'s codes match its manifest row");
     }
     let listed: BTreeSet<&str> = rows
@@ -103,8 +105,8 @@ fn every_owner_emits_its_manifest_row_less_only_the_pre_empted_codes() {
         .flat_map(|(_, _, codes)| codes.iter().map(String::as_str))
         .collect();
     assert!(
-        pre_empted.is_subset(&listed),
-        "every pre-empted code is a manifest code"
+        never_raised.is_subset(&listed),
+        "every never-raised code is a manifest code"
     );
 }
 
@@ -123,22 +125,35 @@ fn key() -> AttributeDeclaration {
         .primary_key(Some(PrimaryKeyGeneration::ApplicationAssigned))
 }
 
-fn many_nullable(name: &'static str) -> ValueObjectOccurrence {
-    ValueObjectOccurrence::new(
-        name,
-        None,
-        Multiplicity::Many,
-        true,
-        ValueObjectSource::Inline(Box::new(ValueObjectDeclaration::new(
-            [ValueObjectAttributeDeclaration::new(
-                "number",
-                NeutralType::String,
-                false,
-                Multiplicity::One,
-            )],
-            [],
-        ))),
+struct Loop;
+
+/// A value object holding itself, which Value Object's Rule Set refuses.
+fn looped() -> ValueObjectDeclaration {
+    ValueObjectDeclaration::new(
+        [ValueObjectAttributeDeclaration::new(
+            "label",
+            NeutralType::String,
+            false,
+            Multiplicity::One,
+        )],
+        [NestedValueObjectOccurrence::new(
+            "next",
+            Multiplicity::One,
+            true,
+            looped_source(),
+        )],
     )
+}
+
+fn looped_source() -> ValueObjectSource {
+    ValueObjectSource::Type {
+        key: TypeId::of::<Loop>(),
+        declare: looped,
+    }
+}
+
+fn looped_occurrence(name: &'static str) -> ValueObjectOccurrence {
+    ValueObjectOccurrence::new(name, None, Multiplicity::One, false, looped_source())
 }
 
 fn found(declarations: Vec<EntityDeclaration>) -> Vec<(String, &'static str, Vec<String>)> {
@@ -163,7 +178,7 @@ fn a_resolver_rejection_stops_every_rule_set() {
             key(),
             AttributeDeclaration::new("phones", NeutralType::String, None),
         ])
-        .value_objects([many_nullable("phones"), many_nullable("faxes")]);
+        .value_objects([looped_occurrence("phones"), looped_occurrence("faxes")]);
     assert_eq!(
         found(vec![declaration]),
         [(
@@ -178,25 +193,32 @@ fn a_resolver_rejection_stops_every_rule_set() {
 fn issues_equal_in_code_location_and_related_are_one_issue_whatever_their_messages() {
     let location =
         || ModelLocation::ValueObject(EntityIdentity::new(None, "Customer"), vec!["phones".into()]);
-    let issue = |message: &str| {
+    let cycle = |message: &str| {
         Issue::new(
-            ValueObjectCode::ManyNullable,
+            ValueObjectCode::ContainmentCycle,
             location(),
             Vec::new(),
             message.to_owned(),
         )
     };
-    let other = Issue::new(
-        ValueObjectCode::Empty,
+    let conflict = Issue::new(
+        PkGenCode::KeySequenceConflict,
         location(),
         Vec::new(),
         String::new(),
     );
     let refused = formation::verdict([
-        Contribution::from(vec![issue("first"), other]),
-        Contribution::from(vec![issue("second")]),
+        Contribution::from(vec![cycle("first")]),
+        Contribution::from(vec![conflict]),
+        Contribution::from(vec![cycle("second")]),
     ])
     .unwrap_err();
     let codes: Vec<&str> = refused.iter().map(crate::ModelIssue::code).collect();
-    assert_eq!(codes, ["value-object-empty", "value-object-many-nullable"]);
+    assert_eq!(
+        codes,
+        [
+            "pk-gen-key-sequence-conflict",
+            "value-object-containment-cycle"
+        ]
+    );
 }

@@ -1,7 +1,7 @@
 //! The items `#[derive(Entity)]` generates beside the struct.
 
-use proc_macro2::{Group, Ident, Literal, TokenStream, TokenTree};
-use quote::{ToTokens, format_ident, quote, quote_spanned};
+use proc_macro2::{Ident, Literal, TokenStream};
+use quote::{format_ident, quote, quote_spanned};
 use syn::ext::IdentExt;
 use syn::spanned::Spanned;
 
@@ -19,7 +19,13 @@ pub(crate) fn entity(entity: &EntityInput) -> TokenStream {
     let (token_types, token_values): (Vec<_>, Vec<_>) = tokens(entity).unzip();
     let namespace = optional_text(entity.header.namespace.as_ref());
     let policies = policies(entity);
-    let members = entity.fields.iter().map(|field| member(field, ident));
+    let (facts, members): (Vec<_>, Vec<_>) = entity
+        .fields
+        .iter()
+        .enumerate()
+        .map(|(position, field)| member(field, position))
+        .unzip();
+    let facts = field_facts(ident, &facts);
     let version = entity.header.version.as_ref().map(|header| {
         let version = version(header);
         quote!(.attributes([#version]))
@@ -56,6 +62,8 @@ pub(crate) fn entity(entity: &EntityInput) -> TokenStream {
         #inherited_tokens
 
         #relationship_targets
+
+        #facts
 
         #[automatically_derived]
         impl ::parallax::Entity for #ident {
@@ -222,17 +230,25 @@ fn optional_text(text: Option<&syn::LitStr>) -> TokenStream {
 /// The value object's declaration from its fields' members.
 pub(crate) fn value_object(value_object: &ValueObjectInput) -> TokenStream {
     let ident = &value_object.ident;
-    let members = value_object.fields.iter().map(|field| {
-        let name = &field.name;
-        let declared = declared(&self_spelled(&field.ty, ident), field.numeric.as_ref());
-        quote! {
-            ::parallax::__private::value_object_member(#name, {
-                const __PARALLAX_DECLARED: ::parallax::__private::Declared = #declared;
-                __PARALLAX_DECLARED
-            })
-        }
-    });
+    let (facts, members): (Vec<_>, Vec<_>) = value_object
+        .fields
+        .iter()
+        .enumerate()
+        .map(|(position, field)| {
+            let fact = Fact {
+                name: fact_name(position),
+                ty: quote!(::parallax::__private::Declared),
+                value: declared(&field.ty, field.numeric.as_ref()),
+            };
+            let (name, constant) = (&field.name, &fact.name);
+            let member = quote!(::parallax::__private::value_object_member(#name, Self::#constant));
+            (fact, member)
+        })
+        .unzip();
+    let facts = field_facts(ident, &facts);
     quote! {
+        #facts
+
         #[automatically_derived]
         impl ::parallax::ValueObject for #ident {
             fn declaration() -> ::parallax::__private::ValueObjectDeclaration {
@@ -242,35 +258,46 @@ pub(crate) fn value_object(value_object: &ValueObjectInput) -> TokenStream {
     }
 }
 
-/// The field type `ty` with each `Self` spelled as the struct `ident`: the
-/// constant that evaluates a field's facts is an item of its own, where
-/// `Self` names nothing.
-fn self_spelled(ty: &syn::Type, ident: &Ident) -> TokenStream {
-    spelled_as(ty.to_token_stream(), ident)
+/// What one field declares, which the struct's declaration reads.
+struct Fact {
+    name: Ident,
+    ty: TokenStream,
+    value: TokenStream,
 }
 
-fn spelled_as(tokens: TokenStream, ident: &Ident) -> TokenStream {
-    tokens
-        .into_iter()
-        .map(|token| match token {
-            TokenTree::Ident(word) if word == "Self" => {
-                let mut spelled = ident.clone();
-                spelled.set_span(word.span());
-                TokenTree::Ident(spelled)
+fn fact_name(position: usize) -> Ident {
+    format_ident!("__PARALLAX_MEMBER_{position}")
+}
+
+/// Each field's facts as a private constant of the struct. An impl on the
+/// struct resolves `Self` in a field's type however the type spells it, and
+/// naming each constant in `const _` evaluates it, so a field whose facts
+/// core refuses fails to compile whether or not anything calls the
+/// declaration.
+fn field_facts(ident: &Ident, facts: &[Fact]) -> Option<TokenStream> {
+    (!facts.is_empty()).then(|| {
+        let constants = facts.iter().map(|Fact { name, ty, value }| {
+            quote! {
+                #[doc(hidden)]
+                const #name: #ty = #value;
             }
-            TokenTree::Group(group) => {
-                let mut spelled = Group::new(group.delimiter(), spelled_as(group.stream(), ident));
-                spelled.set_span(group.span());
-                TokenTree::Group(spelled)
-            }
-            other => other,
-        })
-        .collect()
+        });
+        let names = facts.iter().map(|fact| &fact.name);
+        quote! {
+            const _: () = {
+                impl #ident {
+                    #(#constants)*
+                }
+
+                #(let _ = #ident::#names;)*
+            };
+        }
+    })
 }
 
 /// What a field of type `ty` declares: the attribute its `numeric(..)`
 /// states, or else whatever member its type declares on its own.
-fn declared(ty: &TokenStream, numeric: Option<&NumericInput>) -> TokenStream {
+fn declared(ty: &syn::Type, numeric: Option<&NumericInput>) -> TokenStream {
     numeric.map_or_else(
         || quote!(::parallax::__private::declared::<#ty>()),
         |numeric| {
@@ -284,24 +311,27 @@ fn declared(ty: &TokenStream, numeric: Option<&NumericInput>) -> TokenStream {
     )
 }
 
-/// The field's member: a value object occurrence or a scalar attribute,
-/// whichever its type declares. Its facts are a constant, so a numeric field
+/// The field's member, a value object occurrence or a scalar attribute,
+/// whichever its type declares, and the fact it reads. A numeric field
 /// without `numeric(..)`, or one its type cannot hold, fails to compile. A
 /// key only an attribute takes makes the field a scalar attribute, so on a
 /// value object field it fails to compile.
-fn member(field: &FieldInput, entity: &Ident) -> TokenStream {
-    let ty = &self_spelled(&field.ty, entity);
+fn member(field: &FieldInput, position: usize) -> (Fact, TokenStream) {
+    let ty = &field.ty;
     let name = &field.name;
     let column = optional_text(field.column.as_ref());
+    let constant = fact_name(position);
     let scalar_keys = field.primary_key || field.read_only || field.max_length.is_some();
     if !scalar_keys {
-        let declared = declared(ty, field.numeric.as_ref());
-        return quote! {
-            ::parallax::__private::member(#name, #column, {
-                const __PARALLAX_DECLARED: ::parallax::__private::Declared = #declared;
-                __PARALLAX_DECLARED
-            })
+        let fact = Fact {
+            name: constant.clone(),
+            ty: quote!(::parallax::__private::Declared),
+            value: declared(ty, field.numeric.as_ref()),
         };
+        return (
+            fact,
+            quote!(::parallax::__private::member(#name, #column, Self::#constant)),
+        );
     }
     let scalar = field.numeric.as_ref().map_or_else(
         || quote!(::parallax::__private::scalar::<#ty>()),
@@ -323,18 +353,21 @@ fn member(field: &FieldInput, entity: &Ident) -> TokenStream {
     let max_length = field.max_length.map(
         |max_length| quote!(.max_length(::parallax::__private::max_length::<#ty>(#max_length))),
     );
-    quote! {
+    let fact = Fact {
+        name: constant.clone(),
+        ty: quote!(::parallax::__private::ScalarAttribute),
+        value: scalar,
+    };
+    let member = quote! {
         ::parallax::__private::DeclaredMember::Attribute(
-            ::parallax::__private::attribute(#name, #column, {
-                const __PARALLAX_SCALAR: ::parallax::__private::ScalarAttribute = #scalar;
-                __PARALLAX_SCALAR
-            })
+            ::parallax::__private::attribute(#name, #column, Self::#constant)
                 #primary_key #read_only #max_length
         )
-    }
+    };
+    (fact, member)
 }
 
-fn key_sequence(ty: &TokenStream, sequence: &KeySequenceInput) -> TokenStream {
+fn key_sequence(ty: &syn::Type, sequence: &KeySequenceInput) -> TokenStream {
     let option = |value: Option<i64>| {
         value.map_or_else(
             || quote!(::core::option::Option::None),

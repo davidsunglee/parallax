@@ -177,5 +177,4 @@ impl parallax::FieldType for uuid::Uuid
 impl<T: parallax::ValueObject> parallax::FieldType for T
 impl<T: parallax::ValueObject> parallax::FieldType for alloc::vec::Vec<T>
 impl<T: parallax::ValueObject> parallax::FieldType for core::option::Option<T>
-impl<T: parallax::ValueObject> parallax::FieldType for core::option::Option<alloc::vec::Vec<T>>
 pub trait parallax::ValueObject: core::marker::Sized + 'static
