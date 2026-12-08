@@ -668,14 +668,13 @@ entities:
             issue("A.toB", "relationship-reverse-cycle", &["B.toA"]),
             issue("A.viaC", "relationship-reverse-cycle", &["C.toA"]),
             issue("B.toA", "relationship-reverse-cycle", &["A.toB"]),
-            issue("C.toA", "relationship-defining-duplicate", &["A.toB"]),
             issue("C.toA", "relationship-reverse-cycle", &["B.toA"]),
         ]
     );
 }
 
 #[test]
-fn a_reverse_of_a_reverse_and_an_ordering_over_a_scalar_collection_are_refused() {
+fn reverses_of_a_reverse_claim_nothing_and_an_ordering_over_a_scalar_collection_is_refused() {
     assert_eq!(
         refused(
             "\
@@ -703,6 +702,12 @@ entities:
       - {name: id, type: int64, primaryKey: true}
     relationships:
       - {name: order, reverseOf: Order.customer}
+  - name: Review
+    table: reviews
+    attributes:
+      - {name: id, type: int64, primaryKey: true}
+    relationships:
+      - {name: order, reverseOf: Order.customer}
 "
         ),
         [
@@ -715,6 +720,11 @@ entities:
                 "Customer.orders",
                 "relationship-order-attribute-invalid",
                 &["Order.tags"]
+            ),
+            issue(
+                "Review.order",
+                "relationship-reverse-not-defining",
+                &["Order.customer"]
             ),
         ]
     );
@@ -859,6 +869,166 @@ entities:
                 "Party.contacts",
                 "inheritance-materialization-key-collision",
                 &["Firm.contacts"]
+            ),
+        ]
+    );
+}
+
+#[derive(Entity)]
+#[parallax(table = "employees")]
+#[parallax(many_to_one(manager: Self, join(manager_id = id)))]
+#[parallax(reverse_of(reports: Self.manager))]
+pub struct Employee {
+    #[parallax(primary_key)]
+    pub id: i64,
+    pub manager_id: i64,
+}
+
+#[test]
+fn a_relationship_to_its_own_entity_is_a_token_reaching_that_entity() {
+    let _: &parallax::Related<Employee, Employee> = &Employee::FIELDS.manager;
+    let _: &parallax::Related<Employee, Employee> = &Employee::FIELDS.reports;
+    let model = TypedModel::builder().entity::<Employee>().build().unwrap();
+    let employee = model
+        .domain_model()
+        .entity(&EntityIdentity::new(None, "Employee"))
+        .unwrap();
+    assert!(["manager", "reports"].iter().all(|name| {
+        employee.relationship(name).unwrap().target().identity() == employee.identity()
+    }));
+}
+
+#[derive(Entity)]
+#[parallax(table = "ledgers", strategy = table_per_hierarchy, tag(column = "kind"))]
+pub struct Ledger {
+    #[parallax(primary_key)]
+    pub id: i64,
+    pub ledger: i64,
+    pub code: i64,
+}
+
+#[derive(Entity)]
+#[parallax(tag_value = "company")]
+#[parallax(many_to_one(holder: Holder, join(ledger.ledger = id)))]
+pub struct CompanyLedger {
+    #[parallax(parent)]
+    pub ledger: Ledger,
+    #[parallax(name = "companyCode")]
+    pub code: i64,
+}
+
+#[derive(Entity)]
+#[parallax(table = "holders")]
+#[parallax(one_to_many(ledgers: CompanyLedger, join(id = ledger.ledger), order_by(ledger.code.desc(), code)))]
+pub struct Holder {
+    #[parallax(primary_key)]
+    pub id: i64,
+}
+
+#[test]
+fn a_hidden_inherited_member_is_named_through_the_parent_token() {
+    let typed = TypedModel::builder()
+        .entity::<Ledger>()
+        .entity::<CompanyLedger>()
+        .entity::<Holder>()
+        .build()
+        .unwrap();
+    let described = from_yaml(
+        "\
+entities:
+  - name: CompanyLedger
+    attributes:
+      - {name: companyCode, type: int64}
+    relationships:
+      - name: holder
+        cardinality: many-to-one
+        join: {source: ledger, target: {entity: Holder, attribute: id}}
+    inheritance: {role: concrete-subtype, parent: Ledger, tagValue: company}
+  - name: Holder
+    table: holders
+    attributes:
+      - {name: id, type: int64, primaryKey: true}
+    relationships:
+      - name: ledgers
+        cardinality: one-to-many
+        join: {source: id, target: {entity: CompanyLedger, attribute: ledger}}
+        orderBy: [{attribute: code, direction: desc}, {attribute: companyCode}]
+  - name: Ledger
+    table: ledgers
+    attributes:
+      - {name: id, type: int64, primaryKey: true}
+      - {name: ledger, type: int64}
+      - {name: code, type: int64}
+    inheritance: {strategy: table-per-hierarchy, role: root, tag: {column: kind}}
+",
+    )
+    .unwrap();
+    check_drift(typed.domain_model(), &described).unwrap();
+}
+
+/// A pair of abstract subtypes whose parents form a cycle, the first with
+/// the relationships `extra` declares.
+fn cyclic_family(extra: &str) -> String {
+    format!(
+        "\
+entities:
+  - name: Pet
+    inheritance: {{role: abstract-subtype, parent: Paw}}
+    attributes:
+      - {{name: licenseId, type: int64}}
+{extra}
+  - name: Paw
+    inheritance: {{role: abstract-subtype, parent: Pet}}
+    attributes:
+      - {{name: pawCount, type: int64}}
+  - name: Clinic
+    table: clinics
+    attributes:
+      - {{name: id, type: int64, primaryKey: true}}
+      - {{name: pawCount, type: int64}}
+"
+    )
+}
+
+#[test]
+fn an_entity_on_a_parent_cycle_has_only_its_own_members_at_every_reference() {
+    assert_eq!(
+        refused(&cyclic_family(
+            "    relationships:
+      - name: clinic
+        cardinality: many-to-one
+        join: {source: pawCount, target: {entity: Clinic, attribute: id}}"
+        )),
+        [
+            issue("Paw", "inheritance-cycle", &["Pet"]),
+            issue(
+                "Pet.clinic",
+                "relationship-join-source-invalid",
+                &["Pet.pawCount"]
+            ),
+        ]
+    );
+    assert_eq!(
+        refused(&cyclic_family(
+            "    relationships:
+      - name: paws
+        cardinality: one-to-many
+        join: {source: licenseId, target: {entity: Paw, attribute: pawCount}}
+        orderBy: [{attribute: licenseId}]
+      - name: twin
+        cardinality: one-to-one
+        join: {source: licenseId, target: {entity: Paw, attribute: licenseId}}"
+        )),
+        [
+            issue(
+                "Pet.paws",
+                "metamodel-unresolved-attribute-reference",
+                &["Paw.licenseId"]
+            ),
+            issue(
+                "Pet.twin",
+                "metamodel-unresolved-attribute-reference",
+                &["Paw.licenseId"]
             ),
         ]
     );

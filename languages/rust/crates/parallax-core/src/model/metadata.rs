@@ -12,7 +12,7 @@ use super::domain_model::{
     JoinData, JoinSource, Model, OrderData, RelationshipData, RelationshipForm, RelationshipId,
 };
 use super::family::{Inheritance, InheritanceStrategy, MisplacedFamilyFact};
-use super::identity::EntityIdentity;
+use super::identity::{EntityIdentity, default_column};
 use super::issue::ModelLocation;
 use super::relationship::{Cardinality, NullPlacement, SortDirection};
 use super::temporal::{TemporalDimension, Temporality};
@@ -481,8 +481,8 @@ impl<'m, S: Stage> RelationshipMetadata<'m, S> {
         ModelLocation::Relationship(self.entity().identity().clone(), self.data().name.clone())
     }
 
-    pub(crate) fn is(&self, other: &RelationshipMetadata<'m, S>) -> bool {
-        self.id == other.id
+    pub(crate) fn id(&self) -> RelationshipId {
+        self.id
     }
 }
 
@@ -631,6 +631,13 @@ impl<'m> AttributeMetadata<'m> {
     #[must_use]
     pub fn column(&self) -> &'m str {
         &self.declaration().column
+    }
+
+    /// The column, when it is not the one the attribute's name defaults to.
+    #[must_use]
+    pub fn column_override(&self) -> Option<&'m str> {
+        let column = self.column();
+        (column != default_column(self.name())).then_some(column)
     }
 
     #[must_use]

@@ -16,7 +16,7 @@ pub use declaration::{
     PersistenceMode, PrimaryKeyGeneration, StorageLayout,
 };
 pub use domain_model::DomainModel;
-pub(crate) use domain_model::{AttributeId, CandidateDomainModel};
+pub(crate) use domain_model::{AttributeId, CandidateDomainModel, RelationshipId};
 pub use family::{EntityReference, Inheritance, InheritanceStrategy, MisplacedFamilyFact};
 pub use identity::{EntityIdentity, default_column};
 pub(crate) use issue::{Issue, IssueCode};

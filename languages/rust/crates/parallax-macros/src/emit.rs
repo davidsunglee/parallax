@@ -1,8 +1,9 @@
 //! The items `#[derive(Entity)]` generates beside the struct.
 
 use proc_macro2::TokenStream;
-use quote::{format_ident, quote};
+use quote::{format_ident, quote, quote_spanned};
 use syn::ext::IdentExt;
+use syn::spanned::Spanned;
 
 use crate::canonical_name::variant_name;
 use crate::grammar::{
@@ -98,6 +99,7 @@ fn tokens(entity: &EntityInput) -> impl Iterator<Item = (TokenStream, TokenStrea
                   name,
                   ..
               }| {
+            let target = outside_the_impl(target, ident);
             (
                 quote!(pub #relationship: ::parallax::Related<#ident, #target>,),
                 quote!(#relationship: ::parallax::Related::new(#name),),
@@ -111,6 +113,17 @@ fn tokens(entity: &EntityInput) -> impl Iterator<Item = (TokenStream, TokenStrea
         )
     });
     fields.chain(relationships).chain(parent)
+}
+
+/// The type as an item beside the struct names it: there `Self` is not the
+/// entity.
+fn outside_the_impl(target: &syn::Type, entity: &syn::Ident) -> TokenStream {
+    match target {
+        syn::Type::Path(path) if path.qself.is_none() && path.path.is_ident("Self") => {
+            quote_spanned!(target.span()=> #entity)
+        }
+        _ => quote!(#target),
+    }
 }
 
 /// The table and the root-owned policies the header declares.
@@ -286,23 +299,22 @@ fn relationship(relationship: &RelationshipInput) -> TokenStream {
     quote!(#declaration #order_by)
 }
 
+/// An ordering term. An omitted modifier takes core's default.
 fn order(reached: &syn::Type, term: &OrderInput) -> TokenStream {
-    let ident = &term.ident;
-    let direction = if term.descending {
-        quote!(Descending)
-    } else {
-        quote!(Ascending)
+    let member = &term.member;
+    let stated = |stated: Option<&syn::Ident>, kind: TokenStream| {
+        stated.map_or_else(
+            || quote!(::core::default::Default::default()),
+            |variant| quote!(#kind::#variant),
+        )
     };
-    let nulls = if term.nulls_first {
-        quote!(NullsFirst)
-    } else {
-        quote!(NullsLast)
-    };
+    let direction = stated(term.direction.as_ref(), quote!(::parallax::SortDirection));
+    let nulls = stated(term.nulls.as_ref(), quote!(::parallax::NullPlacement));
     quote! {
         ::parallax::__private::OrderDeclaration::new(
-            <#reached as ::parallax::Entity>::FIELDS.#ident.name(),
-            ::parallax::SortDirection::#direction,
-            ::parallax::NullPlacement::#nulls,
+            <#reached as ::parallax::Entity>::FIELDS.#member.name(),
+            #direction,
+            #nulls,
         )
     }
 }

@@ -768,8 +768,8 @@ fn relationships_and_a_layout_expand_to_tokens_and_declarations() {
                         )
                         .order_by([::parallax::__private::OrderDeclaration::new(
                             <Customer as ::parallax::Entity>::FIELDS.id.name(),
-                            ::parallax::SortDirection::Ascending,
-                            ::parallax::NullPlacement::NullsLast,
+                            ::core::default::Default::default(),
+                            ::core::default::Default::default(),
                         )]),
                         ::parallax::__private::defining::<Line>(
                             "orderLines",
@@ -805,8 +805,41 @@ fn relationships_and_a_layout_expand_to_tokens_and_declarations() {
 }
 
 #[test]
+fn a_member_path_and_a_self_target_expand_where_the_struct_names_them() {
+    let output = entity(quote! {
+        #[parallax(table = "employees")]
+        #[parallax(one_to_many(reports: Self, join(id = staff.manager_id), order_by(staff.rank.desc(), id)))]
+        pub struct Employee {
+            #[parallax(primary_key)]
+            pub id: i64,
+        }
+    })
+    .to_string();
+    for expected in [
+        quote!(pub reports: ::parallax::Related<Employee, Employee>,),
+        quote!(<Self as ::parallax::Entity>::FIELDS.staff.manager_id.name()),
+        quote! {
+            ::parallax::__private::OrderDeclaration::new(
+                <Self as ::parallax::Entity>::FIELDS.staff.rank.name(),
+                ::parallax::SortDirection::Descending,
+                ::core::default::Default::default(),
+            )
+        },
+    ] {
+        assert!(
+            output.contains(&expected.to_string()),
+            "{expected}: {output}"
+        );
+    }
+}
+
+#[test]
 fn the_relationship_grammar_refuses_what_it_cannot_read() {
     for (group, message) in [
+        (
+            quote!(one_to_many(orders: Order, join(type = a))),
+            "expected identifier, found keyword `type`",
+        ),
         (
             quote!(one_to_many(orders: Order)),
             "names its `join(a = b)`",

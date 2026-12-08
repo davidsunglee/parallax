@@ -2,11 +2,11 @@
 //! and the Rule Set that judges every relationship's join, pairing and
 //! ordering.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::model::{
     AttributeId, AttributeMetadata, Candidate, CandidateDomainModel, Cardinality, EntityIdentity,
-    Issue, IssueCode, JoinMetadata, ModelLocation, Multiplicity, RelationshipKind,
+    Issue, IssueCode, JoinMetadata, ModelLocation, Multiplicity, RelationshipId, RelationshipKind,
     RelationshipMetadata,
 };
 
@@ -95,10 +95,14 @@ pub(crate) fn validate(
     endpoints: &Endpoints<'_>,
 ) -> Vec<RelationshipIssue> {
     let joins = endpoints.joins.iter().flat_map(join_issues);
-    let directions = candidate
+    let relationships: Vec<Relationship<'_>> = candidate
         .entities()
         .flat_map(|entity| entity.declared_relationships())
-        .flat_map(direction_issues);
+        .collect();
+    let closing = closing_chains(&relationships);
+    let directions = relationships
+        .iter()
+        .flat_map(|&relationship| direction_issues(relationship, &closing));
     joins
         .chain(directions)
         .chain(duplicate_claims(candidate))
@@ -180,7 +184,10 @@ fn identifies_a_one_side(
 /// The defects of one direction: a reverse that reaches no defining
 /// relationship or reverses another entity's, and an ordering it cannot
 /// have.
-fn direction_issues(relationship: Relationship<'_>) -> Vec<RelationshipIssue> {
+fn direction_issues(
+    relationship: Relationship<'_>,
+    closing: &HashSet<RelationshipId>,
+) -> Vec<RelationshipIssue> {
     let (to_one, pairing) = match relationship.kind() {
         RelationshipKind::Defining { cardinality, .. } => {
             (cardinality.target() == Multiplicity::One, None)
@@ -206,7 +213,8 @@ fn direction_issues(relationship: Relationship<'_>) -> Vec<RelationshipIssue> {
                 (cardinality.source() == Multiplicity::One, inconsistent)
             }
             RelationshipKind::Reverse { .. } => {
-                return vec![unpaired_issue(relationship, reverse_of)];
+                let closes = closing.contains(&relationship.id());
+                return vec![unpaired_issue(relationship, reverse_of, closes)];
             }
         },
     };
@@ -225,21 +233,41 @@ fn direction_issues(relationship: Relationship<'_>) -> Vec<RelationshipIssue> {
         .collect()
 }
 
+/// The relationships whose chain of peers closes on itself rather than
+/// reaching a defining relationship. Each link is walked once: a chain that
+/// meets a classified relationship shares its outcome.
+fn closing_chains(relationships: &[Relationship<'_>]) -> HashSet<RelationshipId> {
+    let mut outcomes: HashMap<RelationshipId, bool> = HashMap::new();
+    for &start in relationships {
+        let mut path = HashSet::new();
+        let mut current = start;
+        let closes = loop {
+            if let Some(&known) = outcomes.get(&current.id()) {
+                break known;
+            }
+            if !path.insert(current.id()) {
+                break true;
+            }
+            match current.kind() {
+                RelationshipKind::Reverse { reverse_of } => current = reverse_of,
+                RelationshipKind::Defining { .. } => break false,
+            }
+        };
+        outcomes.extend(path.into_iter().map(|id| (id, closes)));
+    }
+    outcomes
+        .into_iter()
+        .filter_map(|(id, closes)| closes.then_some(id))
+        .collect()
+}
+
 /// A reverse whose peer is another reverse: the chain closes on itself, or
 /// it reaches a relationship that owns no join to derive from.
-fn unpaired_issue(relationship: Relationship<'_>, peer: Relationship<'_>) -> RelationshipIssue {
-    let mut visited = vec![relationship];
-    let mut current = peer;
-    let cycle = loop {
-        if visited.iter().any(|seen| seen.is(&current)) {
-            break true;
-        }
-        visited.push(current);
-        match current.kind() {
-            RelationshipKind::Reverse { reverse_of } => current = reverse_of,
-            RelationshipKind::Defining { .. } => break false,
-        }
-    };
+fn unpaired_issue(
+    relationship: Relationship<'_>,
+    peer: Relationship<'_>,
+    cycle: bool,
+) -> RelationshipIssue {
     let (code, message) = if cycle {
         (
             RelationshipCode::ReverseCycle,
@@ -287,13 +315,17 @@ fn order_attribute_issues(relationship: Relationship<'_>) -> Vec<RelationshipIss
 }
 
 /// The reverses beyond the first that claim one defining relationship,
-/// each related to the first in canonical order.
+/// each related to the first in canonical order. A reverse whose peer is
+/// another reverse claims nothing.
 fn duplicate_claims(candidate: &CandidateDomainModel) -> Vec<RelationshipIssue> {
     let claims: BTreeMap<(&EntityIdentity, &str), Vec<Relationship<'_>>> = candidate
         .entities()
         .flat_map(|entity| entity.declared_relationships())
         .filter_map(|relationship| match relationship.kind() {
-            RelationshipKind::Reverse { reverse_of } => Some((reverse_of, relationship)),
+            RelationshipKind::Reverse { reverse_of } => match reverse_of.kind() {
+                RelationshipKind::Defining { .. } => Some((reverse_of, relationship)),
+                RelationshipKind::Reverse { .. } => None,
+            },
             RelationshipKind::Defining { .. } => None,
         })
         .fold(BTreeMap::new(), |mut claims, (claimed, claimant)| {

@@ -7,7 +7,7 @@ use std::collections::{HashMap, HashSet};
 use crate::inheritance::{Families, TableGroup};
 use crate::model::{
     AttributeId, AttributeMetadata, Candidate, CandidateDomainModel, EntityMetadata, Issue,
-    IssueCode, ModelLocation, Multiplicity, StorageLayout, default_column,
+    IssueCode, ModelLocation, Multiplicity, StorageLayout,
 };
 use crate::relationship::Endpoints;
 
@@ -40,7 +40,7 @@ pub(crate) fn validate(
     families: &Families<'_>,
     endpoints: &Endpoints<'_>,
 ) -> Vec<StorageLayoutIssue> {
-    let groups: Vec<Owner<'_, '_>> = families
+    let groups: Vec<Owner<'_>> = families
         .table_groups(candidate)
         .into_iter()
         .map(|group| Owner::new(group, endpoints))
@@ -53,75 +53,61 @@ pub(crate) fn validate(
         .iter()
         .flat_map(|owner| {
             owner
-                .resident()
-                .map(move |attribute| (attribute, owner.group.root))
+                .resident
+                .iter()
+                .map(move |&attribute| (attribute, owner.group.root))
         })
         .filter(|(attribute, _)| seen.insert(attribute.id()))
         .collect();
-    let overrides = resident
-        .iter()
-        .filter(|(attribute, _)| attribute.column() != default_column(attribute.name()))
-        .map(|(attribute, root)| {
+    let overrides = resident.iter().filter_map(|(attribute, root)| {
+        attribute.column_override().map(|column| {
             Issue::new(
                 StorageLayoutCode::DocumentMemberColumnOverride,
                 attribute.location(),
                 vec![root.location()],
                 format!(
-                    "the document-resident member {} declares the column {}, which it does not occupy",
+                    "the document-resident member {} declares the column {column}, which it does not occupy",
                     attribute.name(),
-                    attribute.column()
                 ),
             )
-        });
+        })
+    });
     collisions
         .chain(overrides)
         .chain(index_issues(candidate, &seen))
         .collect()
 }
 
-/// One mapping owner's group and, when its root lays rows out as a document,
-/// the structured column that carries them.
-struct Owner<'m, 'e> {
+/// One mapping owner's group, its attributes split once into those that keep
+/// a column of their own and those its document carries, and, when its root
+/// lays rows out as a document, the structured column that carries them.
+struct Owner<'m> {
     group: TableGroup<'m>,
     document: Option<&'m str>,
-    endpoints: &'e Endpoints<'m>,
+    direct: Vec<Attribute<'m>>,
+    resident: Vec<Attribute<'m>>,
 }
 
-impl<'m, 'e> Owner<'m, 'e> {
-    fn new(group: TableGroup<'m>, endpoints: &'e Endpoints<'m>) -> Self {
+impl<'m> Owner<'m> {
+    fn new(group: TableGroup<'m>, endpoints: &Endpoints<'m>) -> Self {
         let document = match group.root.declared_layout() {
             Some(StorageLayout::Document { column }) => Some(column.as_ref()),
             Some(StorageLayout::Columns) | None => None,
         };
+        let attributes = group
+            .declarations
+            .iter()
+            .flat_map(EntityMetadata::declared_attributes);
+        let (direct, resident) = match document {
+            Some(_) => attributes.partition(|attribute| direct(&group, endpoints, attribute)),
+            None => (attributes.collect(), Vec::new()),
+        };
         Self {
             group,
             document,
-            endpoints,
+            direct,
+            resident,
         }
-    }
-
-    fn attributes(&self) -> impl Iterator<Item = Attribute<'m>> + '_ {
-        self.group
-            .declarations
-            .iter()
-            .flat_map(EntityMetadata::declared_attributes)
-    }
-
-    /// Whether the attribute keeps a column of its own under a document
-    /// layout: a key, a join end, an axis endpoint, or an explicit version.
-    fn direct(&self, attribute: &Attribute<'m>) -> bool {
-        attribute.is_primary_key()
-            || attribute.optimistic_locking()
-            || self.endpoints.joins(attribute)
-            || self.group.root.declared_as_of_axes().any(|axis| {
-                axis.start().id() == attribute.id() || axis.end().id() == attribute.id()
-            })
-    }
-
-    /// The attributes the shared structured column carries.
-    fn resident(&self) -> impl Iterator<Item = Attribute<'m>> + '_ {
-        self.attributes()
-            .filter(|attribute| self.document.is_some() && !self.direct(attribute))
     }
 
     /// The table's column claims in diagnostic order: keys, the tag, the
@@ -129,11 +115,11 @@ impl<'m, 'e> Owner<'m, 'e> {
     /// framework-owned claim is located at the root's declaration.
     fn claims(&self) -> impl Iterator<Item = (&'m str, ModelLocation)> + '_ {
         let root = self.group.root.location();
-        let (keys, rest): (Vec<Attribute<'m>>, Vec<Attribute<'m>>) = self
-            .attributes()
-            .filter(|attribute| self.document.is_none() || self.direct(attribute))
-            .partition(Attribute::is_primary_key);
-        let attribute = |attribute: Attribute<'m>| (attribute.column(), attribute.location());
+        let (keys, rest): (Vec<&Attribute<'m>>, Vec<&Attribute<'m>>) = self
+            .direct
+            .iter()
+            .partition(|attribute| attribute.is_primary_key());
+        let attribute = |attribute: &Attribute<'m>| (attribute.column(), attribute.location());
         keys.into_iter()
             .map(attribute)
             .chain(self.group.tag_column.map(|tag| (tag, root.clone())))
@@ -161,6 +147,18 @@ impl<'m, 'e> Owner<'m, 'e> {
             })
             .collect()
     }
+}
+
+/// Whether the attribute keeps a column of its own under a document layout:
+/// a key, a join end, an axis endpoint of the root, or an explicit version.
+fn direct(group: &TableGroup<'_>, endpoints: &Endpoints<'_>, attribute: &Attribute<'_>) -> bool {
+    attribute.is_primary_key()
+        || attribute.optimistic_locking()
+        || endpoints.joins(attribute)
+        || group
+            .root
+            .declared_as_of_axes()
+            .any(|axis| axis.start().id() == attribute.id() || axis.end().id() == attribute.id())
 }
 
 /// The index components that reach into a structured document: a resident

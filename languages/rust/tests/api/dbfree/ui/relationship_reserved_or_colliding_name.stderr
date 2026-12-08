@@ -27,3 +27,9 @@ error: `Orders` is not a member name: it begins with a lowercase letter and cont
    |
 48 | #[parallax(one_to_many(orders: Order, name = "Orders", join(id = customer_id)))]
    |                                              ^^^^^^^^
+
+error: another member is already declared as `account`
+  --> ui/relationship_reserved_or_colliding_name.rs:55:24
+   |
+55 | #[parallax(one_to_many(account: Order, name = "orders", join(id = customer_id)))]
+   |                        ^^^^^^^

@@ -1,8 +1,6 @@
 use std::borrow::Cow;
 
-use parallax_core::{
-    AttributeDeclaration, AttributeMetadata, Multiplicity, Temporality, default_column,
-};
+use parallax_core::{AttributeDeclaration, AttributeMetadata, Multiplicity, Temporality};
 use parallax_yaml_json::Document;
 
 use crate::element::{Element, Read, Vocabulary, both};
@@ -63,8 +61,6 @@ fn authored_name<'d>(element: &Element<'d>, temporality: Temporality) -> Read<&'
 }
 
 pub(crate) fn write(attribute: AttributeMetadata<'_>) -> Written {
-    let column =
-        (attribute.column() != default_column(attribute.name())).then(|| text(attribute.column()));
     let multiplicity = attribute.multiplicity();
     Entries::default()
         .with("name", text(attribute.name()))
@@ -73,7 +69,7 @@ pub(crate) fn write(attribute: AttributeMetadata<'_>) -> Written {
             "multiplicity",
             (multiplicity != Multiplicity::One).then(|| text(multiplicity.word())),
         )
-        .with_optional("column", column)
+        .with_optional("column", attribute.column_override().map(text))
         .with_flag("primaryKey", attribute.is_primary_key())
         .with_flag("nullable", attribute.nullable())
         .with_optional(
