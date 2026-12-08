@@ -24,4 +24,7 @@ pub struct Borrowed<'a> {
     pub text: &'a str,
 }
 
+#[derive(ValueObject)]
+pub struct Nothing {}
+
 fn main() {}

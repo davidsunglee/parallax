@@ -32,6 +32,21 @@ fn a_plain_entity_expands_to_its_declaration_and_field_tokens() {
             pub r#type: ::parallax::Field<Product, String>,
         }
 
+        const _: () = {
+            impl Product {
+                #[doc(hidden)]
+                const __PARALLAX_MEMBER_0: ::parallax::__private::ScalarAttribute = ::parallax::__private::scalar::<i64>();
+                #[doc(hidden)]
+                const __PARALLAX_MEMBER_1: ::parallax::__private::ScalarAttribute = ::parallax::__private::scalar::<String>();
+                #[doc(hidden)]
+                const __PARALLAX_MEMBER_2: ::parallax::__private::Declared = ::parallax::__private::declared::<String>();
+            }
+
+            let _ = Product::__PARALLAX_MEMBER_0;
+            let _ = Product::__PARALLAX_MEMBER_1;
+            let _ = Product::__PARALLAX_MEMBER_2;
+        };
+
         #[automatically_derived]
         impl ::parallax::Entity for Product {
             type Fields = ProductFields;
@@ -50,29 +65,17 @@ fn a_plain_entity_expands_to_its_declaration_and_field_tokens() {
                         .persistence(::core::option::Option::Some(::parallax::PersistenceMode::ReadOnly)),
                     [
                         ::parallax::__private::DeclaredMember::Attribute(
-                            ::parallax::__private::attribute("id", ::core::option::Option::None, {
-                                const __PARALLAX_SCALAR: ::parallax::__private::ScalarAttribute =
-                                    ::parallax::__private::scalar::<i64>();
-                                __PARALLAX_SCALAR
-                            })
+                            ::parallax::__private::attribute("id", ::core::option::Option::None, Self::__PARALLAX_MEMBER_0)
                             .primary_key(::parallax::__private::key::<i64>(
                                 ::parallax::PrimaryKeyGeneration::ApplicationAssigned
                             ))
                         ),
                         ::parallax::__private::DeclaredMember::Attribute(
-                            ::parallax::__private::attribute("stockCode", ::core::option::Option::Some("stock_cd"), {
-                                const __PARALLAX_SCALAR: ::parallax::__private::ScalarAttribute =
-                                    ::parallax::__private::scalar::<String>();
-                                __PARALLAX_SCALAR
-                            })
+                            ::parallax::__private::attribute("stockCode", ::core::option::Option::Some("stock_cd"), Self::__PARALLAX_MEMBER_1)
                             .read_only(::parallax::__private::read_only::<String>())
                             .max_length(::parallax::__private::max_length::<String>(20u32))
                         ),
-                        ::parallax::__private::member("type", ::core::option::Option::None, {
-                            const __PARALLAX_DECLARED: ::parallax::__private::Declared =
-                                ::parallax::__private::declared::<String>();
-                            __PARALLAX_DECLARED
-                        })
+                        ::parallax::__private::member("type", ::core::option::Option::None, Self::__PARALLAX_MEMBER_2)
                     ],
                 )
                     .indices([::parallax::__private::IndexDeclaration::new(
@@ -503,6 +506,15 @@ fn a_concrete_subtype_expands_to_its_parent_and_inherited_field_tokens() {
             }
         }
 
+        const _: () = {
+            impl CardPayment {
+                #[doc(hidden)]
+                const __PARALLAX_MEMBER_0: ::parallax::__private::Declared = ::parallax::__private::declared::<String>();
+            }
+
+            let _ = CardPayment::__PARALLAX_MEMBER_0;
+        };
+
         #[automatically_derived]
         impl ::parallax::Entity for CardPayment {
             type Fields = CardPaymentFields;
@@ -516,11 +528,7 @@ fn a_concrete_subtype_expands_to_its_parent_and_inherited_field_tokens() {
             fn declaration() -> ::parallax::__private::EntityDeclaration {
                 ::parallax::__private::with_members(
                     ::parallax::__private::EntityDeclaration::new(<Self as ::parallax::Entity>::IDENTITY),
-                    [::parallax::__private::member("lastFour", ::core::option::Option::None, {
-                        const __PARALLAX_DECLARED: ::parallax::__private::Declared =
-                            ::parallax::__private::declared::<String>();
-                        __PARALLAX_DECLARED
-                    })],
+                    [::parallax::__private::member("lastFour", ::core::option::Option::None, Self::__PARALLAX_MEMBER_0)],
                 )
                     .inheritance(::core::option::Option::Some(
                         ::parallax::__private::concrete_subtype::<Payment>(
@@ -762,6 +770,15 @@ fn relationships_and_a_layout_expand_to_tokens_and_declarations() {
             type Target = Line;
         }
 
+        const _: () = {
+            impl Order {
+                #[doc(hidden)]
+                const __PARALLAX_MEMBER_0: ::parallax::__private::ScalarAttribute = ::parallax::__private::scalar::<i64>();
+            }
+
+            let _ = Order::__PARALLAX_MEMBER_0;
+        };
+
         #[automatically_derived]
         impl ::parallax::Entity for Order {
             type Fields = OrderFields;
@@ -779,11 +796,7 @@ fn relationships_and_a_layout_expand_to_tokens_and_declarations() {
                         .table(::core::option::Option::Some("orders"))
                         .layout(::core::option::Option::Some(::parallax::__private::document_layout("body"))),
                     [::parallax::__private::DeclaredMember::Attribute(
-                        ::parallax::__private::attribute("id", ::core::option::Option::None, {
-                            const __PARALLAX_SCALAR: ::parallax::__private::ScalarAttribute =
-                                ::parallax::__private::scalar::<i64>();
-                            __PARALLAX_SCALAR
-                        })
+                        ::parallax::__private::attribute("id", ::core::option::Option::None, Self::__PARALLAX_MEMBER_0)
                         .primary_key(::parallax::__private::key::<i64>(
                             ::parallax::PrimaryKeyGeneration::ApplicationAssigned
                         ))
@@ -1032,57 +1045,37 @@ fn a_value_object_expands_to_its_members_declaration() {
         }
     });
     let expected = quote! {
+        const _: () = {
+            impl Address {
+                #[doc(hidden)]
+                const __PARALLAX_MEMBER_0: ::parallax::__private::Declared = ::parallax::__private::declared::<String>();
+                #[doc(hidden)]
+                const __PARALLAX_MEMBER_1: ::parallax::__private::Declared = ::parallax::__private::declared::<Option<String> >();
+                #[doc(hidden)]
+                const __PARALLAX_MEMBER_2: ::parallax::__private::Declared = ::parallax::__private::Declared::Attribute( ::parallax::__private::numeric::<Decimal>(9u32, 6u32) );
+                #[doc(hidden)]
+                const __PARALLAX_MEMBER_3: ::parallax::__private::Declared = ::parallax::__private::declared::<Option<GeoPoint> >();
+            }
+
+            let _ = Address::__PARALLAX_MEMBER_0;
+            let _ = Address::__PARALLAX_MEMBER_1;
+            let _ = Address::__PARALLAX_MEMBER_2;
+            let _ = Address::__PARALLAX_MEMBER_3;
+        };
+
         #[automatically_derived]
         impl ::parallax::ValueObject for Address {
             fn declaration() -> ::parallax::__private::ValueObjectDeclaration {
                 ::parallax::__private::value_object([
-                    ::parallax::__private::value_object_member("street", {
-                        const __PARALLAX_DECLARED: ::parallax::__private::Declared =
-                            ::parallax::__private::declared::<String>();
-                        __PARALLAX_DECLARED
-                    }),
-                    ::parallax::__private::value_object_member("postCode", {
-                        const __PARALLAX_DECLARED: ::parallax::__private::Declared =
-                            ::parallax::__private::declared::<Option<String> >();
-                        __PARALLAX_DECLARED
-                    }),
-                    ::parallax::__private::value_object_member("latitude", {
-                        const __PARALLAX_DECLARED: ::parallax::__private::Declared =
-                            ::parallax::__private::Declared::Attribute(
-                                ::parallax::__private::numeric::<Decimal>(9u32, 6u32)
-                            );
-                        __PARALLAX_DECLARED
-                    }),
-                    ::parallax::__private::value_object_member("geo", {
-                        const __PARALLAX_DECLARED: ::parallax::__private::Declared =
-                            ::parallax::__private::declared::<Option<GeoPoint> >();
-                        __PARALLAX_DECLARED
-                    })
+                    ::parallax::__private::value_object_member("street", Self::__PARALLAX_MEMBER_0),
+                    ::parallax::__private::value_object_member("postCode", Self::__PARALLAX_MEMBER_1),
+                    ::parallax::__private::value_object_member("latitude", Self::__PARALLAX_MEMBER_2),
+                    ::parallax::__private::value_object_member("geo", Self::__PARALLAX_MEMBER_3)
                 ])
             }
         }
     };
     assert_eq!(output.to_string(), expected.to_string());
-}
-
-/// A `macro_rules!` that writes the struct passes each field type in an
-/// undelimited group.
-#[test]
-fn self_in_a_field_type_is_spelled_as_the_struct_in_the_constant_it_declares() {
-    let children = proc_macro2::Group::new(proc_macro2::Delimiter::None, quote!(Vec<Self>));
-    let output = value_object(quote! {
-        pub struct Tree {
-            pub label: Option<Self>,
-            pub children: #children,
-        }
-    });
-    let expected =
-        |ty: proc_macro2::TokenStream| quote!(::parallax::__private::declared::<#ty>()).to_string();
-    let output = output.to_string();
-    assert!(output.contains(&expected(quote!(Option<Tree>))), "{output}");
-    let undelimited = proc_macro2::Group::new(proc_macro2::Delimiter::None, quote!(Vec<Tree>));
-    assert!(output.contains(&expected(quote!(#undelimited))), "{output}");
-    assert!(!output.contains("Self"), "{output}");
 }
 
 #[test]
@@ -1096,17 +1089,24 @@ fn an_entity_field_without_scalar_keys_declares_whatever_member_its_type_does() 
             pub phones: Vec<Phone>,
         }
     });
-    let expected = quote! {
-        ::parallax::__private::member("phones", ::core::option::Option::Some("phones_doc"), {
-            const __PARALLAX_DECLARED: ::parallax::__private::Declared =
+    for expected in [
+        quote! {
+            const __PARALLAX_MEMBER_1: ::parallax::__private::Declared =
                 ::parallax::__private::declared::<Vec<Phone> >();
-            __PARALLAX_DECLARED
-        })
-    };
-    assert!(
-        output.to_string().contains(&expected.to_string()),
-        "{output}"
-    );
+        },
+        quote! {
+            ::parallax::__private::member(
+                "phones",
+                ::core::option::Option::Some("phones_doc"),
+                Self::__PARALLAX_MEMBER_1
+            )
+        },
+    ] {
+        assert!(
+            output.to_string().contains(&expected.to_string()),
+            "{expected}\n{output}"
+        );
+    }
 }
 
 #[test]
@@ -1120,20 +1120,27 @@ fn a_numeric_field_with_a_scalar_key_declares_its_attribute_directly() {
             pub total: Decimal,
         }
     });
-    let expected = quote! {
-        ::parallax::__private::DeclaredMember::Attribute(
-            ::parallax::__private::attribute("total", ::core::option::Option::None, {
-                const __PARALLAX_SCALAR: ::parallax::__private::ScalarAttribute =
-                    ::parallax::__private::numeric::<Decimal>(18u32, 2u32);
-                __PARALLAX_SCALAR
-            })
-            .read_only(::parallax::__private::read_only::<Decimal>())
-        )
-    };
-    assert!(
-        output.to_string().contains(&expected.to_string()),
-        "{output}"
-    );
+    for expected in [
+        quote! {
+            const __PARALLAX_MEMBER_1: ::parallax::__private::ScalarAttribute =
+                ::parallax::__private::numeric::<Decimal>(18u32, 2u32);
+        },
+        quote! {
+            ::parallax::__private::DeclaredMember::Attribute(
+                ::parallax::__private::attribute(
+                    "total",
+                    ::core::option::Option::None,
+                    Self::__PARALLAX_MEMBER_1
+                )
+                .read_only(::parallax::__private::read_only::<Decimal>())
+            )
+        },
+    ] {
+        assert!(
+            output.to_string().contains(&expected.to_string()),
+            "{expected}\n{output}"
+        );
+    }
 }
 
 #[test]

@@ -167,7 +167,6 @@ field_types! {
 impl<T: ValueObject> sealed::Sealed for T {}
 impl<T: ValueObject> sealed::Sealed for Option<T> {}
 impl<T: ValueObject> sealed::Sealed for Vec<T> {}
-impl<T: ValueObject> sealed::Sealed for Option<Vec<T>> {}
 
 /// The shape of a value object type `T`, which resolution declares once
 /// however many occurrences name it.
@@ -196,12 +195,6 @@ impl<T: ValueObject> FieldType for Option<T> {
 
 impl<T: ValueObject> FieldType for Vec<T> {
     const MEMBER: Member = occurrence::<T>(false, Multiplicity::Many);
-}
-
-/// A nullable collection, which formation refuses: a Many occurrence is a
-/// possibly empty collection and is never null.
-impl<T: ValueObject> FieldType for Option<Vec<T>> {
-    const MEMBER: Member = occurrence::<T>(true, Multiplicity::Many);
 }
 
 /// A numeric field type, and the most digits its values hold.

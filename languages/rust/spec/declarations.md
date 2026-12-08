@@ -108,12 +108,12 @@ object.
 
 A value object type declares its shape once, however many fields hold it:
 `Address` is one shape under `billing` and `shipping`. A field may hold its own
-struct through `Vec`, and a struct may hold no member at all; both compile and
-formation refuses them, with `value-object-containment-cycle` and
-`value-object-empty`. `Option<Vec<T>>` of a value object compiles too, and
-formation refuses it with `value-object-many-nullable`, because a collection
-of value objects is possibly empty and never null. Each rule is formation's
-for a derived model and a descriptor alike.
+struct through `Vec`, spelled `Vec<Self>` or by name; it compiles, and formation
+refuses it with `value-object-containment-cycle`, as it refuses the same cycle
+in a descriptor. A value object struct without fields, and `Option<Vec<T>>` of
+a value object, do not compile
+([Compile-time refusals](rust.md#compile-time-refusals)): a value object holds
+a member, and a collection of value objects is possibly empty and never null.
 
 ## The declaration grammar
 
@@ -220,6 +220,26 @@ serves them through Wire. The library carries what a serving process needs for
 that: query documents and change documents deserialize, Wire results
 serialize, and an edition is published from descriptor text. It ships no
 server.
+
+### Issue Codes Rust never raises
+
+Rust's code set for each formation owner is its manifest row less these codes,
+as [Fixed composition](../../../core/spec/m-model-formation.md#fixed-composition)
+allows. No derived struct or descriptor reaches formation with the input each
+code checks.
+
+| Code | Why |
+|---|---|
+| `metamodel-primary-key-index-noncanonical` | Resolution derives the primary-key index from the key and the As-Of axes; no declaration states one. |
+| `metamodel-as-of-dimension-duplicate` | Resolution derives each As-Of axis and its endpoints from the entity's temporality; no declaration states an axis. |
+| `metamodel-as-of-attribute-missing` | As for `metamodel-as-of-dimension-duplicate`. |
+| `metamodel-as-of-attribute-owner` | As for `metamodel-as-of-dimension-duplicate`. |
+| `metamodel-as-of-attribute-type` | As for `metamodel-as-of-dimension-duplicate`. |
+| `metamodel-as-of-attribute-noncanonical` | As for `metamodel-as-of-dimension-duplicate`. |
+| `metamodel-as-of-attribute-duplicate` | As for `metamodel-as-of-dimension-duplicate`. |
+| `relationship-join-target-invalid` | Resolution looks a join's target member up on the target entity the relationship names, so a member it finds belongs to that entity, and one it does not find is `metamodel-unresolved-attribute-reference`. |
+| `value-object-empty` | The derive refuses a value object struct without fields, and the descriptor schema an occurrence without members. |
+| `value-object-many-nullable` | No field type declares a nullable collection of value objects, and the descriptor schema refuses a nullable `many` occurrence. |
 
 ## Relationships
 

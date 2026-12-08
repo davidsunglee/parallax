@@ -27,3 +27,9 @@ error: `#[derive(ValueObject)]` applies to a struct without generic parameters
    |
 23 | pub struct Borrowed<'a> {
    |                    ^^^^
+
+error: `#[derive(ValueObject)]` applies to a struct with at least one field: a value object holds a member
+  --> ui/value_object_shape_the_derive_refuses.rs:28:12
+   |
+28 | pub struct Nothing {}
+   |            ^^^^^^^

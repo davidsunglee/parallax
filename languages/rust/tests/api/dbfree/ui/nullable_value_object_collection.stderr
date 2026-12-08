@@ -1,0 +1,47 @@
+error[E0277]: `Option<Vec<Note>>` is not a field type Parallax supports
+  --> ui/nullable_value_object_collection.rs:10:16
+   |
+10 |     pub notes: Option<Vec<Note>>,
+   |                ^^^^^^^^^^^^^^^^^ unsupported field type
+   |
+   = help: the trait `FieldType` is not implemented for `Option<Vec<Note>>`
+   = note: the supported field types are the implementors of `parallax::FieldType`
+   = help: the following other types implement trait `FieldType`:
+             Option<T>
+             Option<Vec<u8>>
+             Option<bool>
+             Option<f32>
+             Option<f64>
+             Option<i32>
+             Option<i64>
+             Option<jiff::civil::date::Date>
+           and $N others
+note: required by a bound in `parallax::__private::declared`
+  --> $WORKSPACE/crates/parallax/src/field_type.rs
+   |
+   | pub const fn declared<T: FieldType>() -> Declared {
+   |                          ^^^^^^^^^ required by this bound in `declared`
+
+error[E0277]: `Option<Vec<Note>>` is not a field type Parallax supports
+  --> ui/nullable_value_object_collection.rs:18:16
+   |
+18 |     pub notes: Option<Vec<Note>>,
+   |                ^^^^^^^^^^^^^^^^^ unsupported field type
+   |
+   = help: the trait `FieldType` is not implemented for `Option<Vec<Note>>`
+   = note: the supported field types are the implementors of `parallax::FieldType`
+   = help: the following other types implement trait `FieldType`:
+             Option<T>
+             Option<Vec<u8>>
+             Option<bool>
+             Option<f32>
+             Option<f64>
+             Option<i32>
+             Option<i64>
+             Option<jiff::civil::date::Date>
+           and $N others
+note: required by a bound in `parallax::__private::declared`
+  --> $WORKSPACE/crates/parallax/src/field_type.rs
+   |
+   | pub const fn declared<T: FieldType>() -> Declared {
+   |                          ^^^^^^^^^ required by this bound in `declared`

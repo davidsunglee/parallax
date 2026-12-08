@@ -19,51 +19,6 @@ help: the trait `parallax::__private::ScalarFieldType` is not implemented for `A
              Option<jiff::civil::date::Date>
              Option<jiff::civil::time::Time>
            and $N others
-note: required by a bound in `parallax::__private::read_only`
-  --> $WORKSPACE/crates/parallax/src/field_type.rs
-   |
-   | pub const fn read_only<T: ScalarFieldType>() -> bool {
-   |                           ^^^^^^^^^^^^^^^ required by this bound in `read_only`
-
-error[E0277]: `max_length` bounds a string field, and `Option<Address>` is not one
-  --> ui/value_object_field_with_a_scalar_key.rs:16:19
-   |
-16 |     pub shipping: Option<Address>,
-   |                   ^^^^^^^^^^^^^^^ not a string field
-   |
-   = help: the trait `parallax::__private::LengthBounded` is not implemented for `Option<Address>`
-help: the trait `parallax::__private::LengthBounded` is implemented for `Option<std::string::String>`
-  --> $WORKSPACE/crates/parallax/src/field_type.rs
-   |
-   | impl LengthBounded for Option<String> {}
-   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-note: required by a bound in `parallax::__private::max_length`
-  --> $WORKSPACE/crates/parallax/src/field_type.rs
-   |
-   | pub const fn max_length<T: LengthBounded>(count: u32) -> Option<u32> {
-   |                            ^^^^^^^^^^^^^ required by this bound in `max_length`
-
-error[E0277]: this field key declares a scalar attribute, and `Address` is not a scalar field type
-  --> ui/value_object_field_with_a_scalar_key.rs:14:18
-   |
-14 |     pub billing: Address,
-   |                  ^^^^^^^ not a scalar field
-   |
-help: the trait `parallax::__private::ScalarFieldType` is not implemented for `Address`
-  --> ui/value_object_field_with_a_scalar_key.rs:4:1
-   |
- 4 | pub struct Address {
-   | ^^^^^^^^^^^^^^^^^^
-   = help: the following other types implement trait `parallax::__private::ScalarFieldType`:
-             Option<Vec<u8>>
-             Option<bool>
-             Option<f32>
-             Option<f64>
-             Option<i32>
-             Option<i64>
-             Option<jiff::civil::date::Date>
-             Option<jiff::civil::time::Time>
-           and $N others
 note: required by a bound in `parallax::__private::scalar`
   --> $WORKSPACE/crates/parallax/src/field_type.rs
    |
@@ -117,6 +72,51 @@ note: required by a bound in `parallax::__private::numeric`
    |                         ^^^^^^^^^^^^^^^^ required by this bound in `numeric`
    = note: this error originates in the macro `numeric_field_types` (in Nightly builds, run with -Z macro-backtrace for more info)
 
+error[E0277]: this field key declares a scalar attribute, and `Address` is not a scalar field type
+  --> ui/value_object_field_with_a_scalar_key.rs:14:18
+   |
+14 |     pub billing: Address,
+   |                  ^^^^^^^ not a scalar field
+   |
+help: the trait `parallax::__private::ScalarFieldType` is not implemented for `Address`
+  --> ui/value_object_field_with_a_scalar_key.rs:4:1
+   |
+ 4 | pub struct Address {
+   | ^^^^^^^^^^^^^^^^^^
+   = help: the following other types implement trait `parallax::__private::ScalarFieldType`:
+             Option<Vec<u8>>
+             Option<bool>
+             Option<f32>
+             Option<f64>
+             Option<i32>
+             Option<i64>
+             Option<jiff::civil::date::Date>
+             Option<jiff::civil::time::Time>
+           and $N others
+note: required by a bound in `parallax::__private::read_only`
+  --> $WORKSPACE/crates/parallax/src/field_type.rs
+   |
+   | pub const fn read_only<T: ScalarFieldType>() -> bool {
+   |                           ^^^^^^^^^^^^^^^ required by this bound in `read_only`
+
+error[E0277]: `max_length` bounds a string field, and `Option<Address>` is not one
+  --> ui/value_object_field_with_a_scalar_key.rs:16:19
+   |
+16 |     pub shipping: Option<Address>,
+   |                   ^^^^^^^^^^^^^^^ not a string field
+   |
+   = help: the trait `parallax::__private::LengthBounded` is not implemented for `Option<Address>`
+help: the trait `parallax::__private::LengthBounded` is implemented for `Option<std::string::String>`
+  --> $WORKSPACE/crates/parallax/src/field_type.rs
+   |
+   | impl LengthBounded for Option<String> {}
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+note: required by a bound in `parallax::__private::max_length`
+  --> $WORKSPACE/crates/parallax/src/field_type.rs
+   |
+   | pub const fn max_length<T: LengthBounded>(count: u32) -> Option<u32> {
+   |                            ^^^^^^^^^^^^^ required by this bound in `max_length`
+
 error[E0277]: `numeric(precision, scale)` declares a numeric field, and `Address` is not one
   --> ui/value_object_field_with_a_scalar_key.rs:25:15
    |
@@ -151,32 +151,6 @@ note: required by a bound in `parallax::__private::numeric`
    |                         ^^^^^^^^^^^^^^^^ required by this bound in `numeric`
    = note: this error originates in the macro `numeric_field_types` (in Nightly builds, run with -Z macro-backtrace for more info)
 
-error[E0277]: a primary key is `i32`, `i64`, `String` or `uuid::Uuid`, and `Address` is none of them
-  --> ui/value_object_field_with_a_scalar_key.rs:32:18
-   |
-32 |     pub address: Address,
-   |                  ^^^^^^^ not a primary-key type
-   |
-help: the trait `parallax::__private::KeyFieldType` is not implemented for `Address`
-  --> ui/value_object_field_with_a_scalar_key.rs:4:1
-   |
- 4 | pub struct Address {
-   | ^^^^^^^^^^^^^^^^^^
-   = help: the following other types implement trait `parallax::__private::KeyFieldType`:
-             Option<i32>
-             Option<i64>
-             Option<std::string::String>
-             Option<uuid::Uuid>
-             i32
-             i64
-             std::string::String
-             uuid::Uuid
-note: required by a bound in `parallax::__private::key`
-  --> $WORKSPACE/crates/parallax/src/field_type.rs
-   |
-   | pub const fn key<T: KeyFieldType>(
-   |                     ^^^^^^^^^^^^ required by this bound in `key`
-
 error[E0277]: this field key declares a scalar attribute, and `Address` is not a scalar field type
   --> ui/value_object_field_with_a_scalar_key.rs:32:18
    |
@@ -203,3 +177,29 @@ note: required by a bound in `parallax::__private::scalar`
    |
    | pub const fn scalar<T: ScalarFieldType>() -> ScalarAttribute {
    |                        ^^^^^^^^^^^^^^^ required by this bound in `scalar`
+
+error[E0277]: a primary key is `i32`, `i64`, `String` or `uuid::Uuid`, and `Address` is none of them
+  --> ui/value_object_field_with_a_scalar_key.rs:32:18
+   |
+32 |     pub address: Address,
+   |                  ^^^^^^^ not a primary-key type
+   |
+help: the trait `parallax::__private::KeyFieldType` is not implemented for `Address`
+  --> ui/value_object_field_with_a_scalar_key.rs:4:1
+   |
+ 4 | pub struct Address {
+   | ^^^^^^^^^^^^^^^^^^
+   = help: the following other types implement trait `parallax::__private::KeyFieldType`:
+             Option<i32>
+             Option<i64>
+             Option<std::string::String>
+             Option<uuid::Uuid>
+             i32
+             i64
+             std::string::String
+             uuid::Uuid
+note: required by a bound in `parallax::__private::key`
+  --> $WORKSPACE/crates/parallax/src/field_type.rs
+   |
+   | pub const fn key<T: KeyFieldType>(
+   |                     ^^^^^^^^^^^^ required by this bound in `key`

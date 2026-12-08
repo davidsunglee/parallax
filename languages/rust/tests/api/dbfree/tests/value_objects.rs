@@ -231,8 +231,11 @@ pub struct Note {
     pub text: String,
 }
 
-#[derive(ValueObject)]
-pub struct Nothing {}
+macro_rules! many {
+    ($inner:ty) => {
+        Vec<$inner>
+    };
+}
 
 #[derive(ValueObject)]
 pub struct Tree {
@@ -240,14 +243,21 @@ pub struct Tree {
     pub children: Vec<Self>,
 }
 
+/// `Self` reaches the derive inside a type macro's expansion as well.
+#[derive(ValueObject)]
+pub struct Chain {
+    pub label: String,
+    pub next: many!(Self),
+}
+
 #[derive(Entity)]
 #[parallax(table = "journals")]
 pub struct Journal {
     #[parallax(primary_key)]
     pub id: i64,
-    pub empty: Nothing,
     pub tree: Tree,
-    pub notes: Option<Vec<Note>>,
+    pub chain: Chain,
+    pub notes: Vec<Note>,
     #[parallax(column = "notes")]
     pub other: Note,
 }
@@ -271,15 +281,14 @@ fn refused(model: Result<TypedModel, ModelIssues>) -> Vec<(String, &'static str,
 }
 
 #[test]
-fn formation_refuses_an_empty_a_recursive_and_a_nullable_many_value_object_field() {
+fn formation_refuses_a_value_object_field_that_holds_its_own_struct() {
     assert_eq!(
         refused(TypedModel::builder().entity::<Journal>().build()),
         [
-            ("Journal.empty".to_owned(), "value-object-empty", Vec::new()),
             (
-                "Journal.notes".to_owned(),
-                "value-object-many-nullable",
-                Vec::new()
+                "Journal.chain.next".to_owned(),
+                "value-object-containment-cycle",
+                vec!["Journal.chain".to_owned()]
             ),
             (
                 "Journal.other".to_owned(),
@@ -298,8 +307,7 @@ fn formation_refuses_an_empty_a_recursive_and_a_nullable_many_value_object_field
 #[derive(ValueObject)]
 pub struct Outline {
     pub title: String,
-    pub empty: Nothing,
-    pub notes: Option<Vec<Note>>,
+    pub notes: Vec<Note>,
     pub tree: Tree,
 }
 
@@ -314,26 +322,14 @@ pub struct Book {
 /// A cycle relates the occurrences from the first that expands its shape,
 /// not the occurrences above it.
 #[test]
-fn formation_refuses_a_value_object_below_the_top_level_at_its_path() {
+fn formation_refuses_a_value_object_cycle_below_the_top_level_at_its_path() {
     assert_eq!(
         refused(TypedModel::builder().entity::<Book>().build()),
-        [
-            (
-                "Book.outline.empty".to_owned(),
-                "value-object-empty",
-                Vec::new()
-            ),
-            (
-                "Book.outline.notes".to_owned(),
-                "value-object-many-nullable",
-                Vec::new()
-            ),
-            (
-                "Book.outline.tree.children".to_owned(),
-                "value-object-containment-cycle",
-                vec!["Book.outline.tree".to_owned()]
-            ),
-        ]
+        [(
+            "Book.outline.tree.children".to_owned(),
+            "value-object-containment-cycle",
+            vec!["Book.outline.tree".to_owned()]
+        )]
     );
 }
 
@@ -345,8 +341,8 @@ pub struct Party {
     #[parallax(column = "contact")]
     pub faxes: String,
     #[parallax(column = "contact")]
-    pub phones: Option<Vec<Note>>,
-    pub emails: Option<Vec<Note>>,
+    pub phones: Tree,
+    pub emails: Tree,
 }
 
 #[derive(Entity)]
@@ -354,7 +350,7 @@ pub struct Party {
 pub struct Account {
     #[parallax(primary_key)]
     pub id: i64,
-    pub history: Option<Vec<Note>>,
+    pub history: Tree,
 }
 
 #[test]
@@ -368,14 +364,14 @@ fn issues_from_several_rule_sets_and_entities_are_one_canonical_sequence() {
         ),
         [
             (
-                "Account.history".to_owned(),
-                "value-object-many-nullable",
-                Vec::new()
+                "Account.history.children".to_owned(),
+                "value-object-containment-cycle",
+                vec!["Account.history".to_owned()]
             ),
             (
-                "Party.emails".to_owned(),
-                "value-object-many-nullable",
-                Vec::new()
+                "Party.emails.children".to_owned(),
+                "value-object-containment-cycle",
+                vec!["Party.emails".to_owned()]
             ),
             (
                 "Party.phones".to_owned(),
@@ -383,9 +379,9 @@ fn issues_from_several_rule_sets_and_entities_are_one_canonical_sequence() {
                 vec!["Party.faxes".to_owned()]
             ),
             (
-                "Party.phones".to_owned(),
-                "value-object-many-nullable",
-                Vec::new()
+                "Party.phones.children".to_owned(),
+                "value-object-containment-cycle",
+                vec!["Party.phones".to_owned()]
             ),
         ]
     );
