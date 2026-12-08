@@ -1,7 +1,7 @@
 //! The JSON documents the adapter answers with
 //! (`core/schemas/conformance-adapter.schema.json`).
 
-use parallax_yaml_json::{Document, Integer, Mapping};
+use parallax_yaml_json::{Integer, JsonValue, Mapping};
 
 use crate::case::Case;
 use crate::claim::Claim;
@@ -139,10 +139,10 @@ impl Envelope {
         reason = "an envelope holds no float, the one value JSON cannot write"
     )]
     pub fn to_json(&self) -> String {
-        parallax_yaml_json::to_json(&self.document()).expect("an envelope is writable as JSON")
+        parallax_yaml_json::to_json(&self.json_value()).expect("an envelope is writable as JSON")
     }
 
-    fn document(&self) -> Document {
+    fn json_value(&self) -> JsonValue {
         let status = match self.answer {
             Answer::Described(_) | Answer::Rejected { .. } => "ok",
             Answer::Unsupported(_) => "unsupported",
@@ -176,12 +176,12 @@ impl Envelope {
             } => [
                 echoed(echo, Some(profile)),
                 vec![
-                    ("emissions", Document::Sequence(Vec::new())),
+                    ("emissions", JsonValue::Sequence(Vec::new())),
                     (
                         "observations",
                         object([
                             ("rejectedRule", string(rule)),
-                            ("databaseCalls", Document::Integer(Integer::from(0))),
+                            ("databaseCalls", JsonValue::Integer(Integer::from(0))),
                         ]),
                     ),
                 ],
@@ -196,7 +196,7 @@ impl Envelope {
 }
 
 /// The echoed case fields; `profile` only for `run`, which executes under one.
-fn echoed(echo: &Echo, profile: Option<&str>) -> Vec<(&'static str, Document)> {
+fn echoed(echo: &Echo, profile: Option<&str>) -> Vec<(&'static str, JsonValue)> {
     [("case", string(&echo.case))]
         .into_iter()
         .chain(profile.map(|profile| ("profile", string(profile))))
@@ -207,7 +207,7 @@ fn echoed(echo: &Echo, profile: Option<&str>) -> Vec<(&'static str, Document)> {
         .collect()
 }
 
-fn capabilities(claim: &Claim) -> Document {
+fn capabilities(claim: &Claim) -> JsonValue {
     let case_tags = [("include", &claim.include), ("exclude", &claim.exclude)]
         .into_iter()
         .filter(|(_, tags)| !tags.is_empty())
@@ -228,27 +228,27 @@ fn capabilities(claim: &Claim) -> Document {
     )
 }
 
-fn diagnostics(diagnostic: &Diagnostic) -> Document {
-    Document::Sequence(vec![object([
+fn diagnostics(diagnostic: &Diagnostic) -> JsonValue {
+    JsonValue::Sequence(vec![object([
         ("code", string(diagnostic.code)),
         ("message", string(&diagnostic.message)),
     ])])
 }
 
-fn string(text: &str) -> Document {
-    Document::String(text.to_owned())
+fn string(text: &str) -> JsonValue {
+    JsonValue::String(text.to_owned())
 }
 
-fn strings(texts: &[String]) -> Document {
-    Document::Sequence(texts.iter().map(|text| string(text)).collect())
+fn strings(texts: &[String]) -> JsonValue {
+    JsonValue::Sequence(texts.iter().map(|text| string(text)).collect())
 }
 
 #[expect(
     clippy::expect_used,
     reason = "every envelope object is written with distinct literal keys"
 )]
-fn object<'k>(entries: impl IntoIterator<Item = (&'k str, Document)>) -> Document {
-    Document::Mapping(
+fn object<'k>(entries: impl IntoIterator<Item = (&'k str, JsonValue)>) -> JsonValue {
+    JsonValue::Mapping(
         Mapping::from_entries(
             entries
                 .into_iter()

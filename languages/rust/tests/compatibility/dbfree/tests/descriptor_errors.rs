@@ -6,7 +6,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use parallax_descriptor::{DescriptorError, Format, LoadError, PathSegment};
-use parallax_yaml_json::{Document, Mapping};
+use parallax_yaml_json::{JsonValue, Mapping};
 
 fn fixtures() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -23,7 +23,7 @@ struct Fixture {
 fn load(sidecar_path: &Path) -> Fixture {
     let name = sidecar_path.file_name().unwrap().to_str().unwrap();
     let stem = name.strip_suffix(".expected.yaml").unwrap().to_owned();
-    let Document::Mapping(sidecar) =
+    let JsonValue::Mapping(sidecar) =
         parallax_yaml_json::parse_yaml(&fs::read_to_string(sidecar_path).unwrap()).unwrap()
     else {
         panic!("{stem}: the sidecar is a mapping");
@@ -51,29 +51,29 @@ fn load(sidecar_path: &Path) -> Fixture {
 
 fn text<'a>(mapping: &'a Mapping, key: &str) -> &'a str {
     match mapping.get(key) {
-        Some(Document::String(text)) => text,
+        Some(JsonValue::String(text)) => text,
         other => panic!("{key} is a string, found {other:?}"),
     }
 }
 
 fn expected_violations(sidecar: &Mapping) -> Vec<(Vec<PathSegment>, String)> {
-    let Some(Document::Sequence(violations)) = sidecar.get("violations") else {
+    let Some(JsonValue::Sequence(violations)) = sidecar.get("violations") else {
         panic!("a schema or value sidecar lists its violations");
     };
     violations
         .iter()
         .map(|violation| {
-            let Document::Mapping(violation) = violation else {
+            let JsonValue::Mapping(violation) = violation else {
                 panic!("a violation is a mapping");
             };
-            let Some(Document::Sequence(path)) = violation.get("path") else {
+            let Some(JsonValue::Sequence(path)) = violation.get("path") else {
                 panic!("a violation has a path");
             };
             let path = path
                 .iter()
                 .map(|segment| match segment {
-                    Document::String(name) => PathSegment::Name(name.clone()),
-                    Document::Integer(index) => {
+                    JsonValue::String(name) => PathSegment::Name(name.clone()),
+                    JsonValue::Integer(index) => {
                         PathSegment::Index(usize::try_from(index.as_i64().unwrap()).unwrap())
                     }
                     other => panic!("a path segment is a name or an index, found {other:?}"),

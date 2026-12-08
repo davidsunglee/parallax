@@ -2,7 +2,7 @@ use super::*;
 use crate::violation::{PathSegment, Violation};
 
 #[test]
-fn a_value_refusal_lists_one_violation_per_line() {
+fn a_value_error_lists_one_violation_per_line() {
     let violation = |index| {
         Violation::new(
             vec![

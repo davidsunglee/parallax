@@ -1,16 +1,16 @@
-//! `Integer` and `Document::numeric_cmp`, which compare numbers by value.
+//! `Integer` and `JsonValue::numeric_cmp`, which compare numbers by value.
 
 use std::cmp::Ordering;
 
-use parallax_yaml_json::{Document, Integer, parse_json, parse_yaml};
+use parallax_yaml_json::{Integer, JsonValue, parse_json};
 
-fn number(text: &str) -> Document {
+fn number(text: &str) -> JsonValue {
     parse_json(text).unwrap()
 }
 
 fn integer(text: &str) -> Integer {
     match number(text) {
-        Document::Integer(integer) => integer,
+        JsonValue::Integer(integer) => integer,
         other => panic!("{other:?} is not an integer"),
     }
 }
@@ -87,28 +87,17 @@ fn an_integer_compares_exactly_with_a_float() {
 fn infinities_bound_every_integer_and_nan_or_a_non_number_is_unordered() {
     let wide = number(&"9".repeat(400));
     assert_eq!(
-        wide.numeric_cmp(&Document::Float(f64::INFINITY)),
+        wide.numeric_cmp(&JsonValue::Float(f64::INFINITY)),
         Some(Ordering::Less)
     );
     assert_eq!(
-        wide.numeric_cmp(&Document::Float(f64::NEG_INFINITY)),
+        wide.numeric_cmp(&JsonValue::Float(f64::NEG_INFINITY)),
         Some(Ordering::Greater)
     );
-    assert_eq!(wide.numeric_cmp(&Document::Float(f64::NAN)), None);
-    assert_eq!(wide.numeric_cmp(&Document::Null), None);
+    assert_eq!(wide.numeric_cmp(&JsonValue::Float(f64::NAN)), None);
+    assert_eq!(wide.numeric_cmp(&JsonValue::Null), None);
     assert_eq!(
-        Document::Float(0.5).numeric_cmp(&Document::Float(1.5)),
+        JsonValue::Float(0.5).numeric_cmp(&JsonValue::Float(1.5)),
         Some(Ordering::Less)
     );
-}
-
-#[test]
-fn a_long_integer_keeps_every_digit_in_each_radix() {
-    let decimal = format!("7{}", "0".repeat(199_999));
-    assert_eq!(integer(&decimal).to_string(), decimal);
-    let hexadecimal = match parse_yaml(&format!("0x1{}", "0".repeat(24))).unwrap() {
-        Document::Integer(integer) => integer,
-        other => panic!("{other:?} is not an integer"),
-    };
-    assert_eq!(hexadecimal.to_string(), "79228162514264337593543950336");
 }

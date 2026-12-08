@@ -1,9 +1,9 @@
 use std::borrow::Cow;
 
 use parallax_core::{AttributeDeclaration, AttributeMetadata, Multiplicity, Temporality};
-use parallax_yaml_json::Document;
+use parallax_yaml_json::JsonValue;
 
-use crate::element::{Element, Read, Vocabulary, both};
+use crate::element::{Element, ElementResult, Vocabulary, both};
 use crate::export::{Entries, Written, text};
 use crate::{key_generation, type_spelling};
 
@@ -20,7 +20,10 @@ impl Vocabulary for Multiplicity {
 
 /// The attribute, or every value rule it breaks: a type spelling outside
 /// core's bounds, and a name an endpoint of `temporality` already bears.
-pub(crate) fn read(element: &Element<'_>, temporality: Temporality) -> Read<AttributeDeclaration> {
+pub(crate) fn read(
+    element: &Element<'_>,
+    temporality: Temporality,
+) -> ElementResult<AttributeDeclaration> {
     let (name, neutral_type) = both(
         authored_name(&element.at("name")?, temporality),
         type_spelling::read(&element.at("type")?),
@@ -48,10 +51,10 @@ pub(crate) fn read(element: &Element<'_>, temporality: Temporality) -> Read<Attr
     .multiplicity(element.word("multiplicity")?.unwrap_or_default()))
 }
 
-fn authored_name<'d>(element: &Element<'d>, temporality: Temporality) -> Read<&'d str> {
+fn authored_name<'d>(element: &Element<'d>, temporality: Temporality) -> ElementResult<&'d str> {
     let name = element.as_text()?;
     if temporality.derives_endpoint(name) {
-        Err(element.value_refusal(
+        Err(element.value_violation(
             "temporal-attribute-declared",
             format!("{name} is an endpoint the entity's temporality derives"),
         ))
@@ -76,7 +79,7 @@ pub(crate) fn write(attribute: AttributeMetadata<'_>) -> Written {
             "maxLength",
             attribute
                 .max_length()
-                .map(|max_length| Document::Integer(i64::from(max_length).into())),
+                .map(|max_length| JsonValue::Integer(i64::from(max_length).into())),
         )
         .with_flag("readOnly", attribute.read_only())
         .with_flag("optimisticLocking", attribute.optimistic_locking())

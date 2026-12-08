@@ -5,7 +5,7 @@ use std::fmt;
 use std::fs;
 use std::path::Path;
 
-use parallax_yaml_json::{Document, Mapping};
+use parallax_yaml_json::{JsonValue, Mapping};
 
 /// The corpus directory, relative to the repository root, beneath which every
 /// case the adapter answers sits: the only paths an envelope can echo
@@ -44,21 +44,21 @@ impl Case {
         };
         let reference = reference(root, path).map_err(unreadable)?;
         let text = fs::read_to_string(path).map_err(|error| unreadable(error.to_string()))?;
-        let Document::Mapping(case) =
+        let JsonValue::Mapping(case) =
             parallax_yaml_json::parse_yaml(&text).map_err(|error| unreadable(error.to_string()))?
         else {
             return Err(unreadable("it is not a mapping".to_owned()));
         };
         let shape = match case.get("shape") {
-            Some(Document::String(shape)) => shape.clone(),
+            Some(JsonValue::String(shape)) => shape.clone(),
             _ => return Err(unreadable("its shape is not a string".to_owned())),
         };
         let tags = match case.get("tags") {
             None => Vec::new(),
-            Some(Document::Sequence(tags)) => tags
+            Some(JsonValue::Sequence(tags)) => tags
                 .iter()
                 .map(|tag| match tag {
-                    Document::String(tag) => Ok(tag.clone()),
+                    JsonValue::String(tag) => Ok(tag.clone()),
                     _ => Err(unreadable("a tag is not a string".to_owned())),
                 })
                 .collect::<Result<_, _>>()?,
@@ -66,7 +66,7 @@ impl Case {
         };
         let when = match case.get("when") {
             None => Mapping::default(),
-            Some(Document::Mapping(when)) => when.clone(),
+            Some(JsonValue::Mapping(when)) => when.clone(),
             Some(_) => return Err(unreadable("its `when` is not a mapping".to_owned())),
         };
         Ok(Self {
@@ -86,7 +86,7 @@ impl Case {
     }
 
     /// The single input a `rejected` case presents, by its `when` key.
-    pub(crate) fn rejected_input(&self) -> Option<(&str, &Document)> {
+    pub(crate) fn rejected_input(&self) -> Option<(&str, &JsonValue)> {
         match self.when.iter().collect::<Vec<_>>()[..] {
             [(kind, input)] => Some((kind, input)),
             _ => None,

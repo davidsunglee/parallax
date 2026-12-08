@@ -1,6 +1,6 @@
 use std::error::Error;
 
-use parallax_yaml_json::Document;
+use parallax_yaml_json::JsonValue;
 
 use super::{Entries, ExportError, ExportTarget};
 
@@ -8,22 +8,22 @@ use super::{Entries, ExportError, ExportTarget};
 /// is reached here by provoking that fault directly.
 #[test]
 fn a_defect_reports_its_target_and_preserves_its_cause() {
-    let document = Entries::default()
-        .with("name", Document::Null)
-        .with("name", Document::Null)
+    let json_value = Entries::default()
+        .with("name", JsonValue::Null)
+        .with("name", JsonValue::Null)
         .build()
         .unwrap_err();
-    assert_eq!(document.target(), ExportTarget::Document);
-    assert_eq!(document.code(), "descriptor-export-failed");
+    assert_eq!(json_value.target(), ExportTarget::JsonValue);
+    assert_eq!(json_value.code(), "descriptor-export-failed");
     assert!(
-        document
+        json_value
             .to_string()
-            .starts_with("descriptor-export-failed at the Document target: ")
+            .starts_with("descriptor-export-failed at the JsonValue target: ")
     );
-    assert!(document.source().is_some());
+    assert!(json_value.source().is_some());
 
     let json =
-        ExportError::json(parallax_yaml_json::to_json(&Document::Float(f64::NAN)).unwrap_err());
+        ExportError::json(parallax_yaml_json::to_json(&JsonValue::Float(f64::NAN)).unwrap_err());
     assert_eq!(json.target(), ExportTarget::Json);
     assert!(json.source().is_some());
 }

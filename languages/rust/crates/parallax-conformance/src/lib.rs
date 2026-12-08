@@ -13,7 +13,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use parallax_descriptor::__private::Undiagnosed;
-use parallax_yaml_json::Document;
+use parallax_yaml_json::JsonValue;
 
 pub use case::CaseError;
 pub use claim::ClaimError;
@@ -223,7 +223,7 @@ impl Adapter {
 /// [`Undiagnosed`] when formation accepts the model, refuses it with more
 /// than one issue, or an ingestion phase refuses it outside the diagnosed
 /// family shapes.
-pub fn rejected_rule(model: &Document) -> Result<&'static str, Undiagnosed> {
+pub fn rejected_rule(model: &JsonValue) -> Result<&'static str, Undiagnosed> {
     parallax_descriptor::__private::diagnose(model).map(|issue| issue.code())
 }
 

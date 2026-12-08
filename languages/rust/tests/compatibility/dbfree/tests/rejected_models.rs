@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use parallax_conformance::{Adapter, Envelope};
 use parallax_descriptor::{DescriptorError, LoadError};
-use parallax_yaml_json::{Document, Mapping};
+use parallax_yaml_json::{JsonValue, Mapping};
 
 /// The modules through which a case's model reaches formation's owners: the
 /// formation contract itself, and the descriptor door it enters by.
@@ -62,31 +62,31 @@ fn slices(capabilities: &Mapping) -> Vec<&str> {
 
 fn json(envelope: &Envelope) -> Mapping {
     match parallax_yaml_json::parse_json(&envelope.to_json()).unwrap() {
-        Document::Mapping(envelope) => envelope,
+        JsonValue::Mapping(envelope) => envelope,
         other => panic!("an envelope is an object, found {other:?}"),
     }
 }
 
-fn mapping<'a>(document: &'a Document, what: &str) -> &'a Mapping {
-    match document {
-        Document::Mapping(mapping) => mapping,
+fn mapping<'a>(value: &'a JsonValue, what: &str) -> &'a Mapping {
+    match value {
+        JsonValue::Mapping(mapping) => mapping,
         other => panic!("{what} is a mapping, found {other:?}"),
     }
 }
 
 fn text<'a>(mapping: &'a Mapping, key: &str) -> Option<&'a str> {
     match mapping.get(key) {
-        Some(Document::String(text)) => Some(text),
+        Some(JsonValue::String(text)) => Some(text),
         _ => None,
     }
 }
 
 fn texts<'a>(mapping: &'a Mapping, key: &str) -> Vec<&'a str> {
     match mapping.get(key) {
-        Some(Document::Sequence(items)) => items
+        Some(JsonValue::Sequence(items)) => items
             .iter()
             .filter_map(|item| match item {
-                Document::String(text) => Some(text.as_str()),
+                JsonValue::String(text) => Some(text.as_str()),
                 _ => None,
             })
             .collect(),
@@ -113,12 +113,12 @@ struct Case {
     /// The path relative to the repository root, as an envelope echoes it.
     reference: String,
     path: PathBuf,
-    document: Mapping,
+    value: Mapping,
 }
 
 impl Case {
     fn tags(&self) -> Vec<&str> {
-        texts(&self.document, "tags")
+        texts(&self.value, "tags")
     }
 
     fn modules(&self) -> impl Iterator<Item = &str> {
@@ -126,16 +126,16 @@ impl Case {
     }
 
     fn model(&self) -> Option<&Mapping> {
-        let when = mapping(self.document.get("when")?, "when");
+        let when = mapping(self.value.get("when")?, "when");
         when.get("model").map(|model| mapping(model, "the model"))
     }
 
     fn rule(&self) -> Option<&str> {
-        text(mapping(self.document.get("then")?, "then"), "rejectedRule")
+        text(mapping(self.value.get("then")?, "then"), "rejectedRule")
     }
 
     fn is_rejected_model(&self) -> bool {
-        text(&self.document, "shape") == Some("rejected") && self.model().is_some()
+        text(&self.value, "shape") == Some("rejected") && self.model().is_some()
     }
 }
 
@@ -175,16 +175,15 @@ fn corpus() -> Vec<Case> {
                 .map(|component| component.as_os_str().to_string_lossy())
                 .collect::<Vec<_>>()
                 .join("/");
-            let document = match parallax_yaml_json::parse_yaml(&fs::read_to_string(&path).unwrap())
-            {
-                Ok(Document::Mapping(document)) => document,
+            let value = match parallax_yaml_json::parse_yaml(&fs::read_to_string(&path).unwrap()) {
+                Ok(JsonValue::Mapping(value)) => value,
                 other => panic!("{name}: {other:?}"),
             };
             Case {
                 name,
                 reference,
                 path,
-                document,
+                value,
             }
         })
         .collect()
@@ -233,7 +232,7 @@ fn claims(capabilities: &Mapping, command: &str, dialect: &str, case: &Case) -> 
     let tags = case.tags();
     texts(capabilities, "commands").contains(&command)
         && texts(capabilities, "dialects").contains(&dialect)
-        && text(&case.document, "shape")
+        && text(&case.value, "shape")
             .is_some_and(|shape| texts(capabilities, "caseShapes").contains(&shape))
         && case
             .modules()
@@ -264,8 +263,8 @@ fn run_mismatch(adapter: &Adapter, case: &Case) -> Option<String> {
             Some("ok"),
             Some(echoed),
             Some(PROFILE),
-            Some(Document::Sequence(emissions)),
-            Some(Document::Integer(calls)),
+            Some(JsonValue::Sequence(emissions)),
+            Some(JsonValue::Integer(calls)),
             Some(rule),
         ) if echoed == case.reference
             && emissions.is_empty()
@@ -335,7 +334,7 @@ fn compile_answers_every_claimed_rejected_case_run_only() {
             let compile = adapter.compile(&case.path, "postgres").unwrap();
             let envelope = json(&compile);
             let diagnostic = match envelope.get("diagnostics") {
-                Some(Document::Sequence(diagnostics)) => diagnostics
+                Some(JsonValue::Sequence(diagnostics)) => diagnostics
                     .first()
                     .and_then(|first| text(mapping(first, "a diagnostic"), "code")),
                 _ => None,
@@ -357,7 +356,7 @@ fn every_formation_case_is_refused_with_exactly_its_rule() {
     let failures: Vec<String> = judged
         .iter()
         .filter_map(|case| {
-            let model = Document::Mapping(case.model().unwrap().clone());
+            let model = JsonValue::Mapping(case.model().unwrap().clone());
             match (parallax_conformance::rejected_rule(&model), case.rule()) {
                 (Ok(rule), Some(expected)) if rule == expected => None,
                 (Ok(rule), expected) => Some(format!(
@@ -408,7 +407,7 @@ fn strict_ingestion_refuses_each_schema_refused_family_shape_by_the_schema() {
         .iter()
         .filter(|case| SCHEMA_REFUSED_FAMILY_SHAPES.contains(&case.name.as_str()))
         .map(|case| {
-            let model = Document::Mapping(case.model().unwrap().clone());
+            let model = JsonValue::Mapping(case.model().unwrap().clone());
             let text = parallax_yaml_json::to_json(&model).unwrap();
             (
                 case.name.as_str(),
@@ -419,9 +418,9 @@ fn strict_ingestion_refuses_each_schema_refused_family_shape_by_the_schema() {
     assert_eq!(shapes.len(), SCHEMA_REFUSED_FAMILY_SHAPES.len());
     let not_schema_errors: Vec<&str> = shapes
         .iter()
-        .filter(|(_, refusal)| {
+        .filter(|(_, error)| {
             !matches!(
-                refusal,
+                error,
                 Some(LoadError::Descriptor(DescriptorError::Schema(_)))
             )
         })

@@ -1,6 +1,6 @@
 //! A relationship, read and written in one place.
 
-use crate::element::{Element, Read, Vocabulary};
+use crate::element::{Element, ElementError, ElementResult, Vocabulary};
 use crate::entity::nonempty;
 use crate::export::{Entries, Written, text, written_sequence};
 use parallax_core::{
@@ -42,10 +42,10 @@ impl Vocabulary for NullPlacement {
     }
 }
 
-pub(crate) fn read(element: &Element<'_>) -> Read<RelationshipDeclaration> {
+pub(crate) fn read(element: &Element<'_>) -> ElementResult<RelationshipDeclaration> {
     let name = element.text("name")?.to_owned();
     let declaration = match element.optional_text("reverseOf")? {
-        Some(reverse_of) => reverse(element, name, reverse_of)?,
+        Some(reverse_of) => reverse(name, reverse_of)?,
         None => defining(element, name)?,
     };
     Ok(declaration.order_by(element.each("orderBy", order)?))
@@ -53,13 +53,8 @@ pub(crate) fn read(element: &Element<'_>) -> Read<RelationshipDeclaration> {
 
 /// A reverse relationship: `reverseOf` names the peer's entity and, after
 /// the final dot, the peer.
-fn reverse(element: &Element<'_>, name: String, reverse_of: &str) -> Read<RelationshipDeclaration> {
-    let (entity, relationship) = reverse_of.rsplit_once('.').ok_or_else(|| {
-        element.schema_refusal(
-            "pattern",
-            "reverseOf names an entity and a relationship".to_owned(),
-        )
-    })?;
+fn reverse(name: String, reverse_of: &str) -> ElementResult<RelationshipDeclaration> {
+    let (entity, relationship) = reverse_of.rsplit_once('.').ok_or(ElementError::OffSchema)?;
     Ok(RelationshipDeclaration::reverse(
         name,
         EntityReference::parse(entity),
@@ -67,10 +62,10 @@ fn reverse(element: &Element<'_>, name: String, reverse_of: &str) -> Read<Relati
     ))
 }
 
-fn defining(element: &Element<'_>, name: String) -> Read<RelationshipDeclaration> {
+fn defining(element: &Element<'_>, name: String) -> ElementResult<RelationshipDeclaration> {
     let cardinality = element
         .word("cardinality")?
-        .ok_or_else(|| element.schema_refusal("required", "cardinality is required".to_owned()))?;
+        .ok_or(ElementError::OffSchema)?;
     let join = element.at("join")?;
     let target = join.at("target")?;
     Ok(RelationshipDeclaration::defining(
@@ -83,7 +78,7 @@ fn defining(element: &Element<'_>, name: String) -> Read<RelationshipDeclaration
     ))
 }
 
-fn order(element: &Element<'_>) -> Read<OrderDeclaration> {
+fn order(element: &Element<'_>) -> ElementResult<OrderDeclaration> {
     Ok(OrderDeclaration::new(
         element.text("attribute")?.to_owned(),
         element.word("direction")?.unwrap_or_default(),

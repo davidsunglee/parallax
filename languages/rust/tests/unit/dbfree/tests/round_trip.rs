@@ -1,6 +1,6 @@
 //! Each writer's output read back by its own reader.
 
-use parallax_yaml_json::{Document, Mapping, parse_json, parse_yaml, to_json, to_yaml};
+use parallax_yaml_json::{JsonValue, Mapping, parse_json, parse_yaml, to_json, to_yaml};
 
 const TRICKY: [&str; 24] = [
     "",
@@ -62,55 +62,48 @@ impl Generator {
     }
 
     /// An `i64`, or an integer of up to 40 digits that one rarely holds.
-    fn integer(&mut self) -> Document {
+    fn integer(&mut self) -> JsonValue {
         if self.below(2) == 0 {
-            return Document::Integer(self.next().cast_signed().into());
+            return JsonValue::Integer(self.next().cast_signed().into());
         }
         let sign = if self.below(2) == 0 { "-" } else { "" };
         let wide = format!("{sign}{}{:020}", self.next() | 1, self.next());
         parse_json(&wide).unwrap()
     }
 
-    fn document(&mut self, depth: usize) -> Document {
+    fn value(&mut self, depth: usize) -> JsonValue {
         match self.below(if depth == 0 { 5 } else { 7 }) {
-            0 => Document::Null,
-            1 => Document::Bool(self.below(2) == 0),
+            0 => JsonValue::Null,
+            1 => JsonValue::Bool(self.below(2) == 0),
             2 => self.integer(),
-            3 => Document::Float(self.float()),
-            4 => Document::String(self.text()),
-            5 => Document::Sequence(
-                (0..self.below(4))
-                    .map(|_| self.document(depth - 1))
-                    .collect(),
-            ),
+            3 => JsonValue::Float(self.float()),
+            4 => JsonValue::String(self.text()),
+            5 => JsonValue::Sequence((0..self.below(4)).map(|_| self.value(depth - 1)).collect()),
             _ => {
                 let entries: Vec<_> = (0..self.below(4))
-                    .map(|_| (self.text(), self.document(depth - 1)))
+                    .map(|_| (self.text(), self.value(depth - 1)))
                     .collect();
-                Mapping::from_entries(entries).map_or(Document::Null, Document::Mapping)
+                Mapping::from_entries(entries).map_or(JsonValue::Null, JsonValue::Mapping)
             }
         }
     }
 }
 
 #[test]
-fn both_writers_produce_text_their_reader_reads_back_to_the_same_document() {
+fn both_writers_produce_text_their_reader_reads_back_to_the_same_value() {
     let mut generator = Generator(0x9E37_79B9_7F4A_7C15);
     for _ in 0..2000 {
-        let document = generator.document(4);
-        let yaml = to_yaml(&document);
-        assert_eq!(parse_yaml(&yaml).unwrap(), document, "{yaml}");
-        let json = to_json(&document).unwrap();
-        assert_eq!(parse_json(&json).unwrap(), document, "{json}");
+        let value = generator.value(4);
+        let yaml = to_yaml(&value);
+        assert_eq!(parse_yaml(&yaml).unwrap(), value, "{yaml}");
+        let json = to_json(&value).unwrap();
+        assert_eq!(parse_json(&json).unwrap(), value, "{json}");
     }
 }
 
 #[test]
 fn writing_is_deterministic() {
-    let document = Generator(7).document(4);
-    assert_eq!(to_yaml(&document), to_yaml(&document.clone()));
-    assert_eq!(
-        to_json(&document).unwrap(),
-        to_json(&document.clone()).unwrap()
-    );
+    let value = Generator(7).value(4);
+    assert_eq!(to_yaml(&value), to_yaml(&value.clone()));
+    assert_eq!(to_json(&value).unwrap(), to_json(&value.clone()).unwrap());
 }

@@ -2,7 +2,7 @@ use std::cmp::Ordering;
 use std::fmt;
 use std::hash::{Hash, Hasher};
 
-/// One step of a document path: an object member name or an array index.
+/// One step of a descriptor path: an object member name or an array index.
 ///
 /// Segments order names by codepoint and indices numerically.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -11,7 +11,7 @@ pub enum PathSegment {
     Index(usize),
 }
 
-/// A rule a descriptor breaks at one document path.
+/// A rule a descriptor breaks at one descriptor path.
 ///
 /// Equality, hashing and order use the path and the rule only; the message
 /// explains and never distinguishes. Violations order by path, a strict
@@ -32,7 +32,7 @@ impl Violation {
         }
     }
 
-    /// The path from the document root, empty for the root itself.
+    /// The path from the descriptor root, empty for the root itself.
     #[must_use]
     pub fn path(&self) -> &[PathSegment] {
         &self.path

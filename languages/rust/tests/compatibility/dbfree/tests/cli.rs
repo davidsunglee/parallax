@@ -5,7 +5,7 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use parallax_conformance::{Answer, command_line};
-use parallax_yaml_json::{Document, Integer, Mapping};
+use parallax_yaml_json::{Integer, JsonValue, Mapping};
 
 const CLAIMED: &str = "core/compatibility/cases/m-metamodel-011-rejected-primary-key-missing.yaml";
 const UNCLAIMED: &str =
@@ -29,31 +29,31 @@ fn invoke(arguments: &[&str]) -> Answer {
 fn envelope(answer: &Answer) -> Mapping {
     assert!(answer.stderr.is_empty(), "{}", answer.stderr);
     match parallax_yaml_json::parse_json(&answer.stdout).unwrap() {
-        Document::Mapping(envelope) => envelope,
+        JsonValue::Mapping(envelope) => envelope,
         other => panic!("an envelope is an object, found {other:?}"),
     }
 }
 
 fn text<'a>(mapping: &'a Mapping, key: &str) -> &'a str {
     match mapping.get(key) {
-        Some(Document::String(text)) => text,
+        Some(JsonValue::String(text)) => text,
         other => panic!("{key} is a string, found {other:?}"),
     }
 }
 
 fn object<'a>(mapping: &'a Mapping, key: &str) -> &'a Mapping {
     match mapping.get(key) {
-        Some(Document::Mapping(object)) => object,
+        Some(JsonValue::Mapping(object)) => object,
         other => panic!("{key} is an object, found {other:?}"),
     }
 }
 
 fn texts<'a>(mapping: &'a Mapping, key: &str) -> Vec<&'a str> {
     match mapping.get(key) {
-        Some(Document::Sequence(items)) => items
+        Some(JsonValue::Sequence(items)) => items
             .iter()
             .map(|item| match item {
-                Document::String(text) => text.as_str(),
+                JsonValue::String(text) => text.as_str(),
                 other => panic!("{key} holds strings, found {other:?}"),
             })
             .collect(),
@@ -64,8 +64,8 @@ fn texts<'a>(mapping: &'a Mapping, key: &str) -> Vec<&'a str> {
 /// The code of the envelope's first diagnostic.
 fn diagnostic(envelope: &Mapping) -> &str {
     match envelope.get("diagnostics") {
-        Some(Document::Sequence(diagnostics)) => match diagnostics.first() {
-            Some(Document::Mapping(first)) => {
+        Some(JsonValue::Sequence(diagnostics)) => match diagnostics.first() {
+            Some(JsonValue::Mapping(first)) => {
                 assert_ne!(text(first, "message"), "");
                 text(first, "code")
             }
@@ -119,7 +119,7 @@ fn run_answers_a_claimed_rejected_model_with_its_rule_and_no_database_call() {
     assert_eq!(text(&run, "profile"), "pg-full");
     assert_eq!(text(&run, "dialect"), "postgres");
     assert_eq!(text(&run, "caseShape"), "rejected");
-    assert_eq!(run.get("emissions"), Some(&Document::Sequence(Vec::new())));
+    assert_eq!(run.get("emissions"), Some(&JsonValue::Sequence(Vec::new())));
     let observations = object(&run, "observations");
     assert_eq!(
         text(observations, "rejectedRule"),
@@ -127,7 +127,7 @@ fn run_answers_a_claimed_rejected_model_with_its_rule_and_no_database_call() {
     );
     assert_eq!(
         observations.get("databaseCalls"),
-        Some(&Document::Integer(Integer::from(0)))
+        Some(&JsonValue::Integer(Integer::from(0)))
     );
 }
 

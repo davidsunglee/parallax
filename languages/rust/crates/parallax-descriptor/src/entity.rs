@@ -3,9 +3,9 @@ use std::borrow::Cow;
 use parallax_core::{
     EntityDeclaration, EntityIdentity, EntityMetadata, PersistenceMode, StorageLayout, Temporality,
 };
-use parallax_yaml_json::Document;
+use parallax_yaml_json::JsonValue;
 
-use crate::element::{Element, Read, Vocabulary, both};
+use crate::element::{Element, ElementResult, Vocabulary, both};
 use crate::export::{Entries, ExportError, Written, text, written_sequence};
 use crate::{attribute, index, inheritance, relationship, value_object};
 
@@ -32,15 +32,15 @@ impl Vocabulary for Temporality {
     }
 }
 
-/// The entities of a document: its single `entity`, or each of `entities`.
-pub(crate) fn read_all(document: &Element<'_>) -> Read<Vec<EntityDeclaration>> {
-    match document.optional_at("entity")? {
+/// The entities of a descriptor: its single `entity`, or each of `entities`.
+pub(crate) fn read_all(descriptor: &Element<'_>) -> ElementResult<Vec<EntityDeclaration>> {
+    match descriptor.optional_at("entity")? {
         Some(entity) => read(&entity).map(|declaration| vec![declaration]),
-        None => document.each("entities", read),
+        None => descriptor.each("entities", read),
     }
 }
 
-fn read(element: &Element<'_>) -> Read<EntityDeclaration> {
+fn read(element: &Element<'_>) -> ElementResult<EntityDeclaration> {
     let identity = EntityIdentity::from_strings(
         element.optional_text("namespace")?.map(str::to_owned),
         element.text("name")?.to_owned(),
@@ -80,7 +80,7 @@ fn read(element: &Element<'_>) -> Read<EntityDeclaration> {
 
 /// The declared layout: a document's structured column, or none, the only
 /// spelling of columns.
-fn read_layout(element: &Element<'_>) -> Read<Option<StorageLayout>> {
+fn read_layout(element: &Element<'_>) -> ElementResult<Option<StorageLayout>> {
     element
         .optional_at("layout")?
         .map(|layout| {
@@ -95,7 +95,7 @@ fn read_layout(element: &Element<'_>) -> Read<Option<StorageLayout>> {
 }
 
 /// The declared layout, when it is a document: columns has no spelling.
-fn write_layout(layout: Option<&StorageLayout>) -> Result<Option<Document>, ExportError> {
+fn write_layout(layout: Option<&StorageLayout>) -> Result<Option<JsonValue>, ExportError> {
     match layout {
         Some(StorageLayout::Document { column }) => {
             let document = Entries::default().with("column", text(column)).build()?;
@@ -108,12 +108,12 @@ fn write_layout(layout: Option<&StorageLayout>) -> Result<Option<Document>, Expo
     }
 }
 
-/// The document of the entities: the single-`entity` form for one entity,
+/// The descriptor of the entities: the single-`entity` form for one entity,
 /// `entities` for more.
-pub(crate) fn write_all(entities: Vec<Document>) -> Written {
-    let entities = match <[Document; 1]>::try_from(entities) {
+pub(crate) fn write_all(entities: Vec<JsonValue>) -> Written {
+    let entities = match <[JsonValue; 1]>::try_from(entities) {
         Ok([entity]) => ("entity", entity),
-        Err(entities) => ("entities", Document::Sequence(entities)),
+        Err(entities) => ("entities", JsonValue::Sequence(entities)),
     };
     Entries::default().with(entities.0, entities.1).build()
 }
@@ -152,7 +152,7 @@ pub(crate) fn write(entity: EntityMetadata<'_>) -> Written {
         .build()
 }
 
-pub(crate) fn nonempty(sequence: Document) -> Option<Document> {
+pub(crate) fn nonempty(sequence: JsonValue) -> Option<JsonValue> {
     Some(sequence)
-        .filter(|sequence| !matches!(sequence, Document::Sequence(items) if items.is_empty()))
+        .filter(|sequence| !matches!(sequence, JsonValue::Sequence(items) if items.is_empty()))
 }

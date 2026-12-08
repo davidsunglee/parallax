@@ -5,7 +5,7 @@
 use std::error::Error;
 use std::fmt;
 
-use parallax_yaml_json::{Document, Mapping};
+use parallax_yaml_json::{JsonValue, Mapping};
 
 /// A claim the adapter describes and classifies case commands against.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -154,8 +154,8 @@ fn fences<'p>(
                 .map_err(|error| {
                     ClaimError::new(format!("a `{info}` block is unreadable: {error}"))
                 })
-                .and_then(|document| match document {
-                    Document::Mapping(fence) => Ok(fence),
+                .and_then(|value| match value {
+                    JsonValue::Mapping(fence) => Ok(fence),
                     _ => Err(ClaimError::new(format!(
                         "a `{info}` block is not an object"
                     ))),
@@ -166,14 +166,14 @@ fn fences<'p>(
 
 fn mapping<'m>(parent: &'m Mapping, key: &str) -> Result<&'m Mapping, ClaimError> {
     match parent.get(key) {
-        Some(Document::Mapping(mapping)) => Ok(mapping),
+        Some(JsonValue::Mapping(mapping)) => Ok(mapping),
         _ => Err(ClaimError::new(format!("`{key}` is not an object"))),
     }
 }
 
 fn text(parent: &Mapping, key: &str) -> Result<String, ClaimError> {
     match parent.get(key) {
-        Some(Document::String(text)) => Ok(text.clone()),
+        Some(JsonValue::String(text)) => Ok(text.clone()),
         _ => Err(ClaimError::new(format!("`{key}` is not a string"))),
     }
 }
@@ -181,10 +181,10 @@ fn text(parent: &Mapping, key: &str) -> Result<String, ClaimError> {
 fn texts(parent: &Mapping, key: &str) -> Result<Vec<String>, ClaimError> {
     let not_strings = || ClaimError::new(format!("`{key}` is not a list of strings"));
     match parent.get(key) {
-        Some(Document::Sequence(items)) => items
+        Some(JsonValue::Sequence(items)) => items
             .iter()
             .map(|item| match item {
-                Document::String(text) => Ok(text.clone()),
+                JsonValue::String(text) => Ok(text.clone()),
                 _ => Err(not_strings()),
             })
             .collect(),

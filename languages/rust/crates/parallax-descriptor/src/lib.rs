@@ -23,7 +23,7 @@ use parallax_core::DomainModel;
 
 pub use drift::{Difference, Drift, DriftError, check_drift};
 pub use error::{DescriptorError, LoadError};
-pub use export::{ExportError, ExportTarget, to_document, to_json, to_yaml};
+pub use export::{ExportError, ExportTarget, to_json, to_json_value, to_yaml};
 pub use parallax_yaml_json::{Format, SyntaxError};
 pub use violation::{PathSegment, Violation, Violations};
 

@@ -2,12 +2,12 @@
 
 use std::error::Error;
 
-use parallax_yaml_json::{Document, Format, Mapping, SyntaxError, parse_yaml};
+use parallax_yaml_json::{Format, JsonValue, Mapping, SyntaxError, parse_yaml};
 
 const MAX_DEPTH: usize = 128;
 
-fn mapping(entries: Vec<(&str, Document)>) -> Document {
-    Document::Mapping(
+fn mapping(entries: Vec<(&str, JsonValue)>) -> JsonValue {
+    JsonValue::Mapping(
         Mapping::from_entries(
             entries
                 .into_iter()
@@ -17,8 +17,8 @@ fn mapping(entries: Vec<(&str, Document)>) -> Document {
     )
 }
 
-fn string(text: &str) -> Document {
-    Document::String(text.to_owned())
+fn string(text: &str) -> JsonValue {
+    JsonValue::String(text.to_owned())
 }
 
 fn refused(text: &str) -> SyntaxError {
@@ -47,15 +47,15 @@ empty:
     let expected = mapping(vec![
         (
             "plain",
-            Document::Sequence(vec![
-                Document::Null,
-                Document::Null,
-                Document::Bool(true),
-                Document::Integer(15.into()),
-                Document::Integer(31.into()),
-                Document::Integer(17.into()),
-                Document::Float(1.5),
-                Document::Float(f64::INFINITY),
+            JsonValue::Sequence(vec![
+                JsonValue::Null,
+                JsonValue::Null,
+                JsonValue::Bool(true),
+                JsonValue::Integer(15.into()),
+                JsonValue::Integer(31.into()),
+                JsonValue::Integer(17.into()),
+                JsonValue::Float(1.5),
+                JsonValue::Float(f64::INFINITY),
                 string("yes"),
                 string("2024-01-01"),
                 string(""),
@@ -63,11 +63,11 @@ empty:
         ),
         (
             "quoted",
-            Document::Sequence(vec![string("1"), string("true"), string("null")]),
+            JsonValue::Sequence(vec![string("1"), string("true"), string("null")]),
         ),
         ("literal", string("010\n")),
         ("folded", string("true\n")),
-        ("empty", Document::Null),
+        ("empty", JsonValue::Null),
     ]);
     assert_eq!(parse_yaml(text).unwrap(), expected);
 }
@@ -75,23 +75,23 @@ empty:
 #[test]
 fn mappings_keep_the_order_written() {
     let nested = mapping(vec![
-        ("z", Document::Integer(1.into())),
-        ("y", Document::Integer(2.into())),
+        ("z", JsonValue::Integer(1.into())),
+        ("y", JsonValue::Integer(2.into())),
     ]);
     let written = parse_yaml("b: 1\na: 2\nc: {z: 1, y: 2}\n").unwrap();
     assert_eq!(
         written,
         mapping(vec![
-            ("b", Document::Integer(1.into())),
-            ("a", Document::Integer(2.into())),
+            ("b", JsonValue::Integer(1.into())),
+            ("a", JsonValue::Integer(2.into())),
             ("c", nested.clone()),
         ])
     );
     assert_ne!(
         written,
         mapping(vec![
-            ("a", Document::Integer(2.into())),
-            ("b", Document::Integer(1.into())),
+            ("a", JsonValue::Integer(2.into())),
+            ("b", JsonValue::Integer(1.into())),
             ("c", nested),
         ])
     );
@@ -100,7 +100,7 @@ fn mappings_keep_the_order_written() {
 #[test]
 fn a_stream_without_a_document_is_null() {
     for text in ["", "# only a comment\n", "---\n", "--- ~\n..."] {
-        assert_eq!(parse_yaml(text).unwrap(), Document::Null, "{text:?}");
+        assert_eq!(parse_yaml(text).unwrap(), JsonValue::Null, "{text:?}");
     }
 }
 
@@ -141,25 +141,25 @@ fn a_key_that_is_not_a_string_scalar_is_refused() {
 
 #[test]
 fn aliases_resolve_to_a_copy_of_the_anchored_node() {
-    let document =
+    let value =
         parse_yaml("a: &shared {x: [1, 2]}\nb: *shared\nc: &s text\nd: *s\ne: &f true\nf: *f\n")
             .unwrap();
     let shared = mapping(vec![(
         "x",
-        Document::Sequence(vec![
-            Document::Integer(1.into()),
-            Document::Integer(2.into()),
+        JsonValue::Sequence(vec![
+            JsonValue::Integer(1.into()),
+            JsonValue::Integer(2.into()),
         ]),
     )]);
     assert_eq!(
-        document,
+        value,
         mapping(vec![
             ("a", shared.clone()),
             ("b", shared),
             ("c", string("text")),
             ("d", string("text")),
-            ("e", Document::Bool(true)),
-            ("f", Document::Bool(true)),
+            ("e", JsonValue::Bool(true)),
+            ("f", JsonValue::Bool(true)),
         ])
     );
 }
@@ -190,11 +190,11 @@ fn aliases_of_a_long_string_are_charged_for_its_bytes() {
         format!("s: &s {}\ncopies: [{aliases}]\n", "x".repeat(9_999))
     };
     let within = parse_yaml(&aliased(100)).unwrap();
-    let Document::Mapping(within) = within else {
+    let JsonValue::Mapping(within) = within else {
         panic!("{within:?}")
     };
     assert!(
-        matches!(within.get("copies"), Some(Document::Sequence(copies)) if copies.len() == 100)
+        matches!(within.get("copies"), Some(JsonValue::Sequence(copies)) if copies.len() == 100)
     );
     let error = refused(&aliased(101));
     assert!(error.message().contains("1000000 units"), "{error}");
@@ -264,17 +264,17 @@ fn core_tags_set_the_type_and_the_non_specific_tag_makes_a_string() {
 ";
     assert_eq!(
         parse_yaml(text).unwrap(),
-        Document::Sequence(vec![
+        JsonValue::Sequence(vec![
             string("1"),
-            Document::Integer(5.into()),
-            Document::Float(1.0),
-            Document::Bool(true),
-            Document::Null,
+            JsonValue::Integer(5.into()),
+            JsonValue::Float(1.0),
+            JsonValue::Bool(true),
+            JsonValue::Null,
             string("12"),
-            Document::Integer(7.into()),
-            Document::Sequence(vec![Document::Integer(1.into())]),
-            mapping(vec![("a", Document::Integer(1.into()))]),
-            Document::Sequence(vec![Document::Integer(2.into())]),
+            JsonValue::Integer(7.into()),
+            JsonValue::Sequence(vec![JsonValue::Integer(1.into())]),
+            mapping(vec![("a", JsonValue::Integer(1.into()))]),
+            JsonValue::Sequence(vec![JsonValue::Integer(2.into())]),
             mapping(vec![]),
         ])
     );
@@ -330,7 +330,7 @@ fn an_integer_beyond_i64_keeps_every_digit_whether_plain_or_tagged() {
         ("0x8000000000000000", "9223372036854775808"),
         ("0o1777777777777777777777", "18446744073709551615"),
     ] {
-        let Document::Integer(integer) = parse_yaml(text).unwrap() else {
+        let JsonValue::Integer(integer) = parse_yaml(text).unwrap() else {
             panic!("{text} is an integer");
         };
         assert_eq!(integer.to_string(), digits, "{text}");

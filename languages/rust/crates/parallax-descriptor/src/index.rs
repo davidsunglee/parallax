@@ -1,10 +1,10 @@
 use parallax_core::{IndexDeclaration, IndexMetadata};
-use parallax_yaml_json::Document;
+use parallax_yaml_json::JsonValue;
 
-use crate::element::{Element, Read};
+use crate::element::{Element, ElementResult};
 use crate::export::{Entries, Written, text};
 
-pub(crate) fn read(element: &Element<'_>) -> Read<IndexDeclaration> {
+pub(crate) fn read(element: &Element<'_>) -> ElementResult<IndexDeclaration> {
     let attributes = element.each("attributes", |component| {
         component.as_text().map(str::to_owned)
     })?;
@@ -22,7 +22,7 @@ pub(crate) fn write(index: IndexMetadata<'_>) -> Written {
         .collect();
     Entries::default()
         .with("name", text(index.name()))
-        .with("attributes", Document::Sequence(attributes))
+        .with("attributes", JsonValue::Sequence(attributes))
         .with_flag("unique", index.unique())
         .build()
 }

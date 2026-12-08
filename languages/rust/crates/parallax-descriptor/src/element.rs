@@ -1,30 +1,28 @@
-//! Reading a schema-checked document. An accessor that finds what the schema
-//! phase refuses reports a schema violation at its path rather than panicking;
-//! the value phase's own refusals are gathered across every element.
+//! Reading a schema-checked descriptor. An accessor that finds what the
+//! schema refuses reports the descriptor as off-schema rather than panicking,
+//! since the family diagnosis reads descriptors the schema refuses; the value
+//! phase's own violations are gathered across every element.
 
-use std::cmp::Ordering;
+use parallax_yaml_json::{JsonValue, Mapping};
 
-use parallax_yaml_json::{Document, Mapping};
-
-use crate::error::DescriptorError;
 use crate::violation::{PathSegment, Violation, Violations};
 
-/// A value of a schema-checked document and the path that reaches it.
+/// A value of a schema-checked descriptor and the path that reaches it.
 #[derive(Debug, Clone)]
 pub(crate) struct Element<'d> {
-    value: &'d Document,
+    value: &'d JsonValue,
     path: Vec<PathSegment>,
 }
 
-/// Why a read failed: the one schema rule the document breaks, or every value
-/// rule it breaks.
+/// Why a read failed: the descriptor has a shape the schema refuses, or it
+/// breaks every value rule listed.
 #[derive(Debug)]
-pub(crate) enum Refusal {
-    Schema(Violation),
-    Value(Violation, Vec<Violation>),
+pub(crate) enum ElementError {
+    OffSchema,
+    Violations(Violation, Vec<Violation>),
 }
 
-pub(crate) type Read<T> = Result<T, Refusal>;
+pub(crate) type ElementResult<T> = Result<T, ElementError>;
 
 /// A closed set of descriptor words, each naming one value of `Self`.
 pub(crate) trait Vocabulary: Copy + 'static {
@@ -34,77 +32,72 @@ pub(crate) trait Vocabulary: Copy + 'static {
 }
 
 impl<'d> Element<'d> {
-    pub(crate) fn root(value: &'d Document) -> Self {
+    pub(crate) fn root(value: &'d JsonValue) -> Self {
         Self {
             value,
             path: Vec::new(),
         }
     }
 
-    fn child(&self, segment: PathSegment, value: &'d Document) -> Self {
+    fn child(&self, segment: PathSegment, value: &'d JsonValue) -> Self {
         Self {
             value,
             path: self.path.iter().cloned().chain([segment]).collect(),
         }
     }
 
-    pub(crate) fn schema_refusal(&self, rule: &'static str, message: String) -> Refusal {
-        Refusal::Schema(Violation::new(self.path.clone(), rule, message))
+    pub(crate) fn value_violation(&self, rule: &'static str, message: String) -> ElementError {
+        ElementError::Violations(Violation::new(self.path.clone(), rule, message), Vec::new())
     }
 
-    pub(crate) fn value_refusal(&self, rule: &'static str, message: String) -> Refusal {
-        Refusal::Value(Violation::new(self.path.clone(), rule, message), Vec::new())
-    }
-
-    fn mapping(&self) -> Read<&'d Mapping> {
+    fn mapping(&self) -> ElementResult<&'d Mapping> {
         match self.value {
-            Document::Mapping(mapping) => Ok(mapping),
-            _ => Err(self.schema_refusal("type", "expected an object".to_owned())),
+            JsonValue::Mapping(mapping) => Ok(mapping),
+            _ => Err(ElementError::OffSchema),
         }
     }
 
     /// The member `key`, if present.
-    pub(crate) fn optional_at(&self, key: &str) -> Read<Option<Self>> {
+    pub(crate) fn optional_at(&self, key: &str) -> ElementResult<Option<Self>> {
         Ok(self
             .mapping()?
             .get(key)
             .map(|value| self.child(PathSegment::Name(key.to_owned()), value)))
     }
 
-    pub(crate) fn at(&self, key: &str) -> Read<Self> {
-        self.optional_at(key)?
-            .ok_or_else(|| self.schema_refusal("required", format!("{key} is required")))
+    pub(crate) fn at(&self, key: &str) -> ElementResult<Self> {
+        self.optional_at(key)?.ok_or(ElementError::OffSchema)
     }
 
-    pub(crate) fn as_text(&self) -> Read<&'d str> {
+    pub(crate) fn as_text(&self) -> ElementResult<&'d str> {
         match self.value {
-            Document::String(text) => Ok(text),
-            _ => Err(self.schema_refusal("type", "expected a string".to_owned())),
+            JsonValue::String(text) => Ok(text),
+            _ => Err(ElementError::OffSchema),
         }
     }
 
-    pub(crate) fn text(&self, key: &str) -> Read<&'d str> {
+    pub(crate) fn text(&self, key: &str) -> ElementResult<&'d str> {
         self.at(key)?.as_text()
     }
 
-    pub(crate) fn optional_text(&self, key: &str) -> Read<Option<&'d str>> {
+    pub(crate) fn optional_text(&self, key: &str) -> ElementResult<Option<&'d str>> {
         self.optional_at(key)?
             .map(|element| element.as_text())
             .transpose()
     }
 
     /// The boolean member `key`, `false` when absent.
-    pub(crate) fn flag(&self, key: &str) -> Read<bool> {
+    pub(crate) fn flag(&self, key: &str) -> ElementResult<bool> {
         self.optional_at(key)?
             .map_or(Ok(false), |element| match element.value {
-                Document::Bool(flag) => Ok(*flag),
-                _ => Err(element.schema_refusal("type", "expected a boolean".to_owned())),
+                JsonValue::Bool(flag) => Ok(*flag),
+                _ => Err(ElementError::OffSchema),
             })
     }
 
     /// The length bound `key`, if present: an integer from one to the largest
     /// `i32`, the bounds the schema sets.
-    pub(crate) fn optional_length(&self, key: &str) -> Read<Option<u32>> {
+    pub(crate) fn optional_length(&self, key: &str) -> ElementResult<Option<u32>> {
         Ok(self
             .optional_integer(key, 1, i64::from(i32::MAX))?
             .and_then(|count| u32::try_from(count).ok()))
@@ -117,55 +110,40 @@ impl<'d> Element<'d> {
         key: &str,
         minimum: i64,
         maximum: i64,
-    ) -> Read<Option<i64>> {
+    ) -> ElementResult<Option<i64>> {
         self.optional_at(key)?
             .map(|element| {
-                let value = match element.value {
-                    Document::Integer(value) => value.as_i64(),
-                    Document::Float(value) if value.fract() == 0.0 => float_integer(*value),
-                    _ => {
-                        return Err(
-                            element.schema_refusal("type", "expected an integer".to_owned())
-                        );
-                    }
-                };
-                match value {
-                    Some(value) if (minimum..=maximum).contains(&value) => Ok(value),
-                    _ if element
-                        .value
-                        .numeric_cmp(&Document::Integer(minimum.into()))
-                        == Some(Ordering::Less) =>
-                    {
-                        Err(element
-                            .schema_refusal("minimum", format!("expected at least {minimum}")))
-                    }
-                    _ => {
-                        Err(element
-                            .schema_refusal("maximum", format!("expected at most {maximum}")))
-                    }
+                match element.value {
+                    JsonValue::Integer(value) => value.as_i64(),
+                    JsonValue::Float(value) if value.fract() == 0.0 => float_integer(*value),
+                    _ => None,
                 }
+                .filter(|value| (minimum..=maximum).contains(value))
+                .ok_or(ElementError::OffSchema)
             })
             .transpose()
     }
 
     /// The vocabulary word at `key`, if present.
-    pub(crate) fn word<V: Vocabulary>(&self, key: &str) -> Read<Option<V>> {
+    pub(crate) fn word<V: Vocabulary>(&self, key: &str) -> ElementResult<Option<V>> {
         self.optional_text(key)?
             .map(|text| {
                 V::VALUES
                     .iter()
                     .copied()
                     .find(|value| value.word() == text)
-                    .ok_or_else(|| {
-                        self.schema_refusal("enum", format!("{text} is not a word of {key}"))
-                    })
+                    .ok_or(ElementError::OffSchema)
             })
             .transpose()
     }
 
     /// Reads each item of the array at `key`, an absent one as empty, and
-    /// gathers the refusals of every item.
-    pub(crate) fn each<T>(&self, key: &str, read: impl Fn(&Self) -> Read<T>) -> Read<Vec<T>> {
+    /// gathers the errors of every item.
+    pub(crate) fn each<T>(
+        &self,
+        key: &str,
+        read: impl Fn(&Self) -> ElementResult<T>,
+    ) -> ElementResult<Vec<T>> {
         let items = match self.optional_at(key)? {
             None => Vec::new(),
             Some(element) => element.items()?,
@@ -173,14 +151,14 @@ impl<'d> Element<'d> {
         items.iter().map(read).fold(Ok(Vec::new()), gather)
     }
 
-    fn items(&self) -> Read<Vec<Self>> {
+    fn items(&self) -> ElementResult<Vec<Self>> {
         match self.value {
-            Document::Sequence(items) => Ok(items
+            JsonValue::Sequence(items) => Ok(items
                 .iter()
                 .enumerate()
                 .map(|(index, value)| self.child(PathSegment::Index(index), value))
                 .collect()),
-            _ => Err(self.schema_refusal("type", "expected an array".to_owned())),
+            _ => Err(ElementError::OffSchema),
         }
     }
 }
@@ -195,44 +173,43 @@ fn float_integer(value: f64) -> Option<i64> {
     (-BOUND..BOUND).contains(&value).then_some(value as i64)
 }
 
-/// The values read so far and one more read, gathering every refusal.
-fn gather<T>(gathered: Read<Vec<T>>, item: Read<T>) -> Read<Vec<T>> {
+/// The values read so far and one more read, gathering every error.
+fn gather<T>(gathered: ElementResult<Vec<T>>, item: ElementResult<T>) -> ElementResult<Vec<T>> {
     both(gathered, item).map(|(mut values, value)| {
         values.push(value);
         values
     })
 }
 
-impl Refusal {
-    /// One refusal for two reads: a schema refusal wins, and value refusals
+impl ElementError {
+    /// The value violations, or `None` for an off-schema shape.
+    pub(crate) fn violations(self) -> Option<Violations> {
+        match self {
+            Self::OffSchema => None,
+            Self::Violations(first, rest) => Some(Violations::from_nonempty(first, rest)),
+        }
+    }
+
+    /// One error for two reads: an off-schema shape wins, and violations
     /// accumulate.
-    pub(crate) fn merge(self, other: Self) -> Self {
+    fn merge(self, other: Self) -> Self {
         match (self, other) {
-            (schema @ Self::Schema(_), _) | (Self::Value(..), schema @ Self::Schema(_)) => schema,
-            (Self::Value(first, mut rest), Self::Value(other_first, other_rest)) => {
+            (Self::OffSchema, _) | (_, Self::OffSchema) => Self::OffSchema,
+            (Self::Violations(first, mut rest), Self::Violations(other_first, other_rest)) => {
                 rest.push(other_first);
                 rest.extend(other_rest);
-                Self::Value(first, rest)
+                Self::Violations(first, rest)
             }
         }
     }
 }
 
-/// Both reads, gathering the refusals of each.
-pub(crate) fn both<A, B>(left: Read<A>, right: Read<B>) -> Read<(A, B)> {
+/// Both reads, gathering the errors of each.
+pub(crate) fn both<A, B>(left: ElementResult<A>, right: ElementResult<B>) -> ElementResult<(A, B)> {
     match (left, right) {
         (Ok(left), Ok(right)) => Ok((left, right)),
-        (Err(refusal), Ok(_)) | (Ok(_), Err(refusal)) => Err(refusal),
+        (Err(error), Ok(_)) | (Ok(_), Err(error)) => Err(error),
         (Err(left), Err(right)) => Err(left.merge(right)),
-    }
-}
-
-impl From<Refusal> for DescriptorError {
-    fn from(refusal: Refusal) -> Self {
-        match refusal {
-            Refusal::Schema(violation) => Self::Schema(Violations::from_nonempty(violation, [])),
-            Refusal::Value(first, rest) => Self::Value(Violations::from_nonempty(first, rest)),
-        }
     }
 }
 

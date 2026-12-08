@@ -43,8 +43,8 @@ impl core::marker::UnsafeUnpin for parallax_descriptor::DriftError
 impl !core::panic::unwind_safe::RefUnwindSafe for parallax_descriptor::DriftError
 impl !core::panic::unwind_safe::UnwindSafe for parallax_descriptor::DriftError
 pub enum parallax_descriptor::ExportTarget
-pub parallax_descriptor::ExportTarget::Document
 pub parallax_descriptor::ExportTarget::Json
+pub parallax_descriptor::ExportTarget::JsonValue
 pub parallax_descriptor::ExportTarget::Yaml
 impl core::clone::Clone for parallax_descriptor::ExportTarget
 pub fn parallax_descriptor::ExportTarget::clone(&self) -> Self
@@ -232,6 +232,6 @@ impl core::panic::unwind_safe::UnwindSafe for parallax_descriptor::Violations
 pub fn parallax_descriptor::check_drift(&parallax_core::model::domain_model::DomainModel, &parallax_core::model::domain_model::DomainModel) -> core::result::Result<(), parallax_descriptor::DriftError>
 pub fn parallax_descriptor::from_json(&str) -> core::result::Result<parallax_core::model::domain_model::DomainModel, parallax_descriptor::LoadError>
 pub fn parallax_descriptor::from_yaml(&str) -> core::result::Result<parallax_core::model::domain_model::DomainModel, parallax_descriptor::LoadError>
-pub fn parallax_descriptor::to_document(&parallax_core::model::domain_model::DomainModel) -> core::result::Result<parallax_yaml_json::document::Document, parallax_descriptor::ExportError>
 pub fn parallax_descriptor::to_json(&parallax_core::model::domain_model::DomainModel) -> core::result::Result<alloc::string::String, parallax_descriptor::ExportError>
+pub fn parallax_descriptor::to_json_value(&parallax_core::model::domain_model::DomainModel) -> core::result::Result<parallax_yaml_json::json_value::JsonValue, parallax_descriptor::ExportError>
 pub fn parallax_descriptor::to_yaml(&parallax_core::model::domain_model::DomainModel) -> core::result::Result<alloc::string::String, parallax_descriptor::ExportError>
