@@ -30,7 +30,6 @@ from parallax.core.internal.entity._model import model_of
 from parallax.core.internal.metamodel import (
     MemberDefinition,
     MemberShape,
-    UnresolvedEntityDeclaration,
 )
 from tests._support import mirrored_models as mm
 from tests._support import snapshot_models as sm
@@ -43,6 +42,7 @@ from tests.unit._authored_storage_support import (
     forge_into_storage,
     stored_state,
 )
+from tests.unit._metamodel_support import source
 from tests.unit.core.entity._value_object_document_support import inserted_document
 
 _SPEC_CODES = frozenset({"entity-row-member-missing", "entity-row-malformed-provenance"})
@@ -157,14 +157,6 @@ def _every_construction_door[E: Entity](cls: type[E], state: dict[str, Any]) -> 
     )
 
 
-class _ClasslessSource:
-    """A descriptor-frontend formation input: a model composing no Entity Class."""
-
-    @property
-    def entities(self) -> tuple[UnresolvedEntityDeclaration, ...]:
-        return (Widget,)
-
-
 def _account(balance: str = "100.00") -> mm.Account:
     return mm.Account(id=1, owner="Ada", balance=Decimal(balance))
 
@@ -185,7 +177,7 @@ def _accounts() -> TypedWriteSource:
 def test_a_model_composing_no_entity_class_still_derives_rows() -> None:
     # The reading resolves against declared metadata and never consults the
     # class index, so it is total where materialization is not.
-    descriptor_backed = DomainModel._from_unresolved(_ClasslessSource())  # pyright: ignore[reportPrivateUsage] - the model's private descriptor-frontend seam
+    descriptor_backed = DomainModel._from_unresolved(source(Widget))  # pyright: ignore[reportPrivateUsage] - the model's private descriptor-frontend seam
     assert TypedWriteSource(descriptor_backed).row(Widget(id=1, label="a")) == {
         "id": 1,
         "label": "a",

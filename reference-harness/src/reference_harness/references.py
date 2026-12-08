@@ -30,21 +30,9 @@ def resolve_definition(
         namespace = owner.get("namespace")
         identity = reference if namespace is None else f"{namespace}.{reference}"
     try:
-        return _definition_index(entity_defs)[identity]
+        return {entity_identity(definition): definition for definition in entity_defs}[identity]
     except KeyError as exc:
         raise KeyError(f"{entity_identity(owner)} references unknown entity {reference!r}") from exc
-
-
-def _definition_index(entity_defs: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
-    result = {entity_identity(definition): definition for definition in entity_defs}
-    local_counts: dict[str, int] = {}
-    for definition in entity_defs:
-        name = definition["name"]
-        local_counts[name] = local_counts.get(name, 0) + 1
-    for definition in entity_defs:
-        if local_counts[definition["name"]] == 1:
-            result[definition["name"]] = definition
-    return result
 
 
 def split_reference(spelling: str) -> tuple[str | None, tuple[str, ...]]:

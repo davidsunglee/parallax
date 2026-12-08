@@ -273,6 +273,10 @@ class _IdentityDefinitions(dict[str, dict[str, Any]]):
         matches = self._local_keys.get(name, [])
         return matches[0] if len(matches) == 1 else name
 
+    def declares(self, identity: str) -> bool:
+        """Whether ``identity`` is exactly a declared Entity's, with no local alias."""
+        return dict.__contains__(self, identity)
+
     def ambiguous_spellings(self, name: str) -> tuple[str, ...]:
         """The canonical spellings ``name`` would name when more than one namespace
         declares it, else empty — an exact identity and an unambiguous local alias
@@ -307,20 +311,16 @@ class Family:
             {self._keys[id(definition)]: definition for definition in definitions}
         )
         self.order = [self._keys[id(definition)] for definition in definitions]
-        identities = {
-            _qualified_name(definition): self._keys[id(definition)] for definition in definitions
-        }
+        # Each parent is the exact or owner-relative identity its reference names,
+        # declared or not: a parent walk follows only declared identities.
         self.parents: dict[str, str | None] = {}
         for key, definition in self.defs.items():
             parent = parent_of(definition)
-            if parent is None:
-                self.parents[key] = None
-            elif "." in parent:
-                self.parents[key] = identities.get(parent, parent)
+            namespace = definition.get("namespace")
+            if parent is None or "." in parent or namespace is None:
+                self.parents[key] = parent
             else:
-                namespace = definition.get("namespace")
-                qualified = parent if namespace is None else f"{namespace}.{parent}"
-                self.parents[key] = identities.get(qualified, parent)
+                self.parents[key] = f"{namespace}.{parent}"
 
     def key_of(self, definition: dict[str, Any]) -> str:
         return self._keys[id(definition)]
@@ -361,7 +361,7 @@ class Family:
         chain: list[str] = []
         seen: set[str] = set()
         current: str | None = self.defs.canonical_key(name)
-        while current is not None and current in self.defs and current not in seen:
+        while current is not None and self.defs.declares(current) and current not in seen:
             seen.add(current)
             chain.append(current)
             current = self.parents[current]
@@ -957,7 +957,7 @@ def _check_parents_acyclic(family: Family, participants: list[dict[str, Any]]) -
                     f"parent links from {definition['name']!r} form a cycle at {current!r}",
                 )
             seen.add(current)
-            current = family.parents[current] if current in family.defs else None
+            current = family.parents[current] if family.defs.declares(current) else None
 
 
 def _declares_version_attribute(definition: dict[str, Any]) -> bool:

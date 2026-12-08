@@ -521,14 +521,17 @@ def test_the_lifecycle_reach_inventory_names_a_new_reach_and_passes_the_public_d
 #
 # The descriptor record graph is NOT here: the adapter composes corpus models
 # through the public `domain_model_from_*` doors and reads the accepted model's
-# own vocabulary, so no descriptor RECORD is reached at all. The one
-# `parallax.descriptor` private module the tree does reach is `_type_spelling`,
-# and it is reached for the opposite reason: a described evolution's Neutral Type
-# fact is spelled in the corpus exactly as a model descriptor spells it, which is
-# `m-descriptor`'s own contract. Naming its formatter is what keeps the corpus
-# spelling ONE rule; the alternative — a second formatter beside the encoder, or
-# widening the descriptor's developer surface to serve a dev-only consumer —
-# would put the same contract in two places.
+# own vocabulary, so no descriptor RECORD is reached at all. The tree reaches two
+# `parallax.descriptor` private names. `_type_spelling` is reached for the
+# opposite reason: a described evolution's Neutral Type fact is spelled in the
+# corpus exactly as a model descriptor spells it, which is `m-descriptor`'s own
+# contract. Naming its formatter is what keeps the corpus spelling ONE rule; the
+# alternative — a second formatter beside the encoder, or widening the
+# descriptor's developer surface to serve a dev-only consumer — would put the same
+# contract in two places. `_hub.diagnosed_document` is the public diagnosis with
+# the model it forms in place of `None`: the rejected lane resolves a case binding
+# against that model, so an inline model forms once, without widening the public
+# diagnosis to return a model only the lane uses.
 #
 # `read_projection` is one of the second-frontend fixture's two additions: it
 # drives the production Page reader, which converts every row against the
@@ -710,6 +713,9 @@ ACCEPTED_CONFORMANCE_PRIVATE_REACHES: dict[tuple[str, str], frozenset[str]] = {
         "parallax.conformance.evolution_wire",
         "parallax.descriptor._type_spelling",
     ): frozenset({"format_type_spelling"}),
+    ("parallax.conformance._lanes.rejected", "parallax.descriptor._hub"): frozenset(
+        {"diagnosed_document"}
+    ),
     # The harness's own driver sessions execute through the SHIPPED scoped
     # execution and get the SHIPPED per-connection setup, so a statement the
     # harness runs directly is decoded, classified, and demarcated exactly as an

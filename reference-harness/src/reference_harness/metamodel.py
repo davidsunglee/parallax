@@ -23,7 +23,7 @@ from typing import Any
 from .inheritance import Family, inheritance_of, parent_of
 from .references import resolve_definition
 from .storage_layout import derived_primary_key_index
-from .temporality import TEMPORAL_MEMBERS, temporal_axes
+from .temporality import TEMPORAL_MEMBERS, declared_axes
 from .value_object_resolve import RejectionError
 
 METAMODEL_DUPLICATE_ENTITY_IDENTITY = "metamodel-duplicate-entity-identity"
@@ -108,7 +108,7 @@ def validate_temporal_member_names(entity_defs: Sequence[Mapping[str, Any]]) -> 
             continue
         derived = {
             endpoint.name
-            for axis in temporal_axes(definition)
+            for axis in declared_axes(definition)
             for endpoint in (axis.start, axis.end)
         }
         members = [
@@ -298,7 +298,7 @@ def validate_index_components(entity_defs: Sequence[Mapping[str, Any]]) -> None:
         applicable = _applicable_attribute_names(family, definition)
         endpoints = {
             endpoint.name
-            for axis in temporal_axes(definition)
+            for axis in declared_axes(definition)
             for endpoint in (axis.start, axis.end)
         }
         for index in _declared(definition, "indices"):

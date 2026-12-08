@@ -70,7 +70,6 @@ from parallax.core.internal.execution import (
     prepare_model,
 )
 from parallax.core.internal.metamodel import (
-    UnresolvedEntityDeclaration,
     judge_assignment,
 )
 from parallax.core.internal.object_query import deserialize
@@ -98,6 +97,7 @@ from tests._support.errors import raises_code
 from tests._support.query_probes import canonical_query, predicate_node, typed_resolved
 from tests._support.root_ownership import own_root
 from tests.unit import _deep_include_support as deep
+from tests.unit._metamodel_support import source
 from tests.unit._transact_support import FIXED
 
 _NS = "parallax.compatibility"
@@ -145,28 +145,13 @@ PRICED = DomainModel(Priced)
 REPRICED = DomainModel(Repriced)
 
 
-class _Source:
-    """A minimal Unresolved Metamodel composing no Entity Class."""
-
-    @property
-    def entities(self) -> tuple[UnresolvedEntityDeclaration, ...]:
-        return (Gizmo,)
-
-
 # The one Domain Model provenance that composes no Entity Class, and therefore
 # the only connection left that cannot materialize a Snapshot.
-CLASSLESS = _Fixed._from_unresolved(_Source())  # pyright: ignore[reportPrivateUsage] - the model's private descriptor-frontend seam
+CLASSLESS = _Fixed._from_unresolved(source(Gizmo))  # pyright: ignore[reportPrivateUsage] - the model's private descriptor-frontend seam
 
 
-class _RelatedSource:
-    """A classless composition with relationships for an Include to traverse."""
-
-    @property
-    def entities(self) -> tuple[UnresolvedEntityDeclaration, ...]:
-        return (sm.SnapOrder, sm.SnapOrderItem, sm.SnapOrderStatus)
-
-
-CLASSLESS_ORDERS = _Fixed._from_unresolved(_RelatedSource())  # pyright: ignore[reportPrivateUsage] - the model's private descriptor-frontend seam
+_ORDERS = source(sm.SnapOrder, sm.SnapOrderItem, sm.SnapOrderStatus)
+CLASSLESS_ORDERS = _Fixed._from_unresolved(_ORDERS)  # pyright: ignore[reportPrivateUsage] - the model's private descriptor-frontend seam
 
 
 class Book(Entity, table="book", namespace=_NS):
@@ -265,7 +250,7 @@ def test_connect_accepts_a_descriptor_backed_model_and_refuses_typed_reads() -> 
     # which constructor ran: a descriptor-backed model connects and serves Wire,
     # and only the Typed read it cannot materialize is refused — at the read
     # call, before any I/O, which the raising port proves.
-    descriptor_backed = _Fixed._from_unresolved(_Source())  # pyright: ignore[reportPrivateUsage] - the model's private descriptor-frontend seam
+    descriptor_backed = _Fixed._from_unresolved(source(Gizmo))  # pyright: ignore[reportPrivateUsage] - the model's private descriptor-frontend seam
     database = own_root(
         Database.connect(
             RefusingAdapter(), descriptor_backed, clock=FixedClock(FIXED), binding=TEST_BINDING

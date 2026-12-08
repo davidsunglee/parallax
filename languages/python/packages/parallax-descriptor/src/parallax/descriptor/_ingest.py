@@ -217,9 +217,14 @@ def _type_spelling_violations(
 def _endpoint_names(entity: Mapping[str, object]) -> frozenset[str]:
     """The canonical Attribute names ``entity``'s Temporality Profile derives.
 
-    The schema phase has already fixed ``temporality`` to a profile spelling, so
-    the derivation cannot refuse it.
+    A subtype's profile is its root's to declare and derives nothing, so an
+    endpoint name it authors is formation's to judge. The schema phase has
+    already fixed ``temporality`` to a profile spelling, so the derivation
+    cannot refuse it.
     """
+    inheritance = cast("Mapping[str, object] | None", entity.get("inheritance"))
+    if inheritance is not None and inheritance.get("role") != "root":
+        return frozenset()
     temporality = cast("str | None", entity.get("temporality"))
     return frozenset(
         endpoint.name

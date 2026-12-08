@@ -30,6 +30,7 @@ from parallax.core.internal.metamodel import (
     EntityLocation,
     IssueCode,
     MetamodelIssue,
+    MisplacedFamilyFact,
     Rejected,
     Resolved,
     Table,
@@ -150,6 +151,11 @@ class _ExplodingSource:
     @property
     def entities(self) -> Sequence[UnresolvedEntityDeclaration]:
         raise RuntimeError("the frontend could not enumerate its declarations")
+
+    def misplaced_family_facts(
+        self, declaration: UnresolvedEntityDeclaration
+    ) -> tuple[MisplacedFamilyFact, ...]:
+        return ()
 
 
 @dataclass(frozen=True, slots=True)

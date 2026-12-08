@@ -69,7 +69,6 @@ class Declaration:
     value_objects: tuple[ValueObjectOccurrenceDeclaration, ...] = ()
     as_of_axes: tuple[AsOfAxisMetadata, ...] = ()
     inheritance: UnresolvedInheritance | None = None
-    misplaced_family_facts: tuple[MisplacedFamilyFact, ...] = ()
     authored_indices: tuple[IndexMetadata, ...] = ()
     declared_primary_key_index: IndexMetadata | None = None
     derive_primary_index: bool = True
@@ -100,6 +99,11 @@ class Source:
     """An Unresolved Metamodel over hand-built declarations."""
 
     entities: tuple[UnresolvedEntityDeclaration, ...]
+
+    def misplaced_family_facts(
+        self, declaration: UnresolvedEntityDeclaration
+    ) -> tuple[MisplacedFamilyFact, ...]:
+        return ()
 
 
 def identity(name: str, namespace: str | None = NAMESPACE) -> EntityIdentity:

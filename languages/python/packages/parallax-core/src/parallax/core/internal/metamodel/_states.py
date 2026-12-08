@@ -80,8 +80,6 @@ class UnresolvedEntityDeclaration(Protocol):
     @property
     def inheritance(self) -> UnresolvedInheritance | None: ...
     @property
-    def misplaced_family_facts(self) -> Sequence[MisplacedFamilyFact]: ...
-    @property
     def declared_primary_key_index(self) -> IndexMetadata | None: ...
     @property
     def authored_indices(self) -> Sequence[IndexMetadata]: ...
@@ -99,6 +97,17 @@ class UnresolvedMetamodel(Protocol):
 
     @property
     def entities(self) -> Sequence[UnresolvedEntityDeclaration]: ...
+
+    def misplaced_family_facts(
+        self, declaration: UnresolvedEntityDeclaration
+    ) -> Sequence[MisplacedFamilyFact]:
+        """The family facts this source states for ``declaration`` where the
+        inheritance algebra has no place for them.
+
+        The source answers rather than the declaration, so no frontend publishes
+        the name on a declaration it shares with application code.
+        """
+        ...
 
 
 class EntityDeclaration(Protocol):

@@ -46,6 +46,14 @@ _VO_CARDINALITIES: frozenset[str] = frozenset({"one", "many"})
 _TEMPORALITIES: frozenset[str] = frozenset({"nontemporal", "transaction-time", "bitemporal"})
 _ROLES: frozenset[str] = frozenset({"root", "abstract-subtype", "concrete-subtype"})
 _STRATEGIES: frozenset[str] = frozenset({"table-per-hierarchy", "table-per-concrete-subtype"})
+_FOREIGN_INHERITANCE_KEYS: dict[str, frozenset[str]] = {
+    "root": frozenset({"parent", "tagValue"}),
+    "abstract-subtype": frozenset({"tag", "tagValue"}),
+    "concrete-subtype": frozenset({"tag"}),
+}
+"""The inheritance keys a role never takes, which the closed algebra has no place
+for. The schema refuses each; a family shape formed as written refuses each here
+rather than dropping it, so no other key rides along unseen."""
 
 
 def _mapping(value: object, where: str) -> Mapping[str, object]:
@@ -334,6 +342,12 @@ def _inheritance_from(value: object, where: str) -> Inheritance:
         if strategy_raw is not None
         else None
     )
+    foreign = sorted(key for key in _FOREIGN_INHERITANCE_KEYS[role] if m.get(key) is not None)
+    if foreign:
+        rendered = ", ".join(f"`{key}`" for key in foreign)
+        raise DescriptorError(
+            DESCRIPTOR_SCHEMA_INVALID, f"{where}: the role {role} does not take {rendered}"
+        )
     tag = m.get("tag")
     tag_column = _tag_column(tag, where) if tag is not None else None
     return Inheritance(

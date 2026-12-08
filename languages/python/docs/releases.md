@@ -150,6 +150,23 @@ with a plain `ValueError`; an amendment stating nothing beside such a key was dr
 without an error.
 [Target writes](guide/04-writing.md#target-writes) describes it.
 
+`parallax.descriptor.validate_inheritance_families` is gone. `diagnose_document(document)`
+replaces it and judges every model rule, not only family ones. It returns the one
+`MetamodelIssue` that refuses the document, or `None` when the document forms, where the
+old door raised `UsageError` with the violated rule as its code. It raises `DescriptorError`
+for a document ingestion refuses, unless the only schema violation is a family shape such
+as a subtype that declares the strategy. Formation then answers that shape with its issue.
+When formation reports several issues, it raises `MetamodelValidationError`. To migrate,
+import `diagnose_document` and read the returned issue's `code` in place of catching
+`UsageError`. An unknown parent is now reported as `metamodel-unresolved-entity-reference`,
+in place of `inheritance-unknown-parent`.
+
+An Entity Class with a `namespace` can no longer name an Entity without one as its parent,
+relationship target or reverse peer. `DomainModel` raises `MetamodelValidationError` with
+the issue `metamodel-entity-reference-not-expressible`. Such a model used to form, but its
+descriptor export wrote a bare reference, which reloads as the Entity of that name in the
+referring Entity's own namespace. Give both Entities a namespace, or neither.
+
 ## 0.2.0
 
 You now have to tell Parallax where your tables live. `connect(adapter, model)`,

@@ -48,7 +48,7 @@ from referencing.exceptions import Unresolvable
 from . import serde
 from .paths import schemas_dir
 from .schemas import CoreSchemaValidator, load_json
-from .temporality import TEMPORALITY_PROFILES, temporal_axes
+from .temporality import TEMPORALITY_PROFILES, declared_axes
 
 __all__ = [
     "Violation",
@@ -141,7 +141,7 @@ def _endpoint_names(entity: Any) -> frozenset[str]:
     if profile not in TEMPORALITY_PROFILES:
         return frozenset()
     return frozenset(
-        endpoint.name for axis in temporal_axes(entity) for endpoint in (axis.start, axis.end)
+        endpoint.name for axis in declared_axes(entity) for endpoint in (axis.start, axis.end)
     )
 
 

@@ -20,10 +20,11 @@ from parallax.core._execution._unit_work import instructions
 from parallax.core.internal.base import ParallaxError
 from parallax.core.internal.database_binding import BindingError, ResolvedBinding
 from parallax.core.internal.metamodel import Metamodel as AcceptedMetamodel
+from parallax.core.internal.metamodel import MetamodelIssue
 from parallax.core.internal.model_formation import MetamodelValidationError
 from parallax.core.internal.object_query import deserialize as deserialize_query
 from parallax.core.internal.unit_work import KeyedWriteInstruction
-from parallax.descriptor import diagnose_document, domain_model_from_document
+from parallax.descriptor._hub import diagnosed_document
 from parallax.postgres import PostgresBinding
 
 __all__ = ["rejected_rule", "run_rejected_case"]
@@ -98,11 +99,11 @@ def run_rejected_case(case: case_format.Case) -> str:
     every read uses, then checked by production's own read gate
     (`execution._read_query.resolve_read_query`), which owns target resolution, so
     the two paths cannot drift. A `model` input is diagnosed by the descriptor
-    frontend's public :func:`~parallax.descriptor.diagnose_document` door, which
+    frontend's :func:`~parallax.descriptor.diagnose_document` door, which
     applies `m-case-format`'s admission rule: the canonical schema first, then
     formation, except that a single violation of an admitted family shape is
     formed as written and answered by formation's one issue at that Entity. A
-    model it finds no issue in is resolved under the case binding.
+    model it forms is resolved under the case binding.
 
     A `write` input is one of four, dispatched in order on the members the input
     itself carries (`m-case-format` Rejected cases) — never on the case's tags or
@@ -156,7 +157,7 @@ def _rejected_object_query(
 
 def _rejected_model(case: case_format.Case, inline_model: Mapping[str, object]) -> str:
     try:
-        issue = diagnose_document(inline_model)
+        diagnosis = diagnosed_document(inline_model)
     except MetamodelValidationError as exc:
         codes = tuple(issue.code for issue in exc.issues)
         raise UnclassifiedEngineError(
@@ -165,11 +166,10 @@ def _rejected_model(case: case_format.Case, inline_model: Mapping[str, object]) 
         ) from exc
     except ParallaxError as exc:
         return rejected_rule(exc, case)
-    if issue is not None:
-        return issue.code
+    if isinstance(diagnosis, MetamodelIssue):
+        return diagnosis.code
     try:
-        accepted = models.accepted_model_of(domain_model_from_document(inline_model))
-        ResolvedBinding(accepted, case_binding(case))
+        ResolvedBinding(models.accepted_model_of(diagnosis), case_binding(case))
     except BindingError as exc:
         return _single_binding_issue(case, exc)
     raise UnclassifiedEngineError(

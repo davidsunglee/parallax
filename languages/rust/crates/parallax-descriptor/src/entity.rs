@@ -1,5 +1,5 @@
 use parallax_core::{
-    EntityDeclaration, EntityIdentity, EntityMetadata, PersistenceMode, Temporality,
+    EntityDeclaration, EntityIdentity, EntityMetadata, Inheritance, PersistenceMode, Temporality,
 };
 use parallax_yaml_json::Document;
 
@@ -49,9 +49,17 @@ fn read(element: &Element<'_>) -> Read<EntityDeclaration> {
         .map(|inheritance| inheritance::read(&inheritance))
         .transpose()?
         .unzip();
+    // A subtype's profile is its root's to declare and derives no endpoint, so
+    // an endpoint name it authors is formation's to judge.
+    let deriving = match inheritance {
+        Some(Inheritance::AbstractSubtype { .. } | Inheritance::ConcreteSubtype { .. }) => {
+            Temporality::Nontemporal
+        }
+        _ => temporality.unwrap_or_default(),
+    };
     let (attributes, indices) = both(
         element.each("attributes", |attribute| {
-            attribute::read(attribute, temporality.unwrap_or_default())
+            attribute::read(attribute, deriving)
         }),
         element.each("indices", index::read),
     )?;
