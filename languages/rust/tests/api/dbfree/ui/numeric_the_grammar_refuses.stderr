@@ -1,0 +1,23 @@
+error: this is a count of digits
+ --> ui/numeric_the_grammar_refuses.rs:8:24
+  |
+8 |     #[parallax(numeric(-1, 0))]
+  |                        ^
+
+error: this is a count of digits
+  --> ui/numeric_the_grammar_refuses.rs:17:27
+   |
+17 |     #[parallax(numeric(1, 4294967296))]
+   |                           ^^^^^^^^^^
+
+error: `numeric` takes a precision and a scale
+  --> ui/numeric_the_grammar_refuses.rs:26:28
+   |
+26 |     #[parallax(numeric(1, 0, 0))]
+   |                            ^
+
+error: this key is declared twice
+  --> ui/numeric_the_grammar_refuses.rs:35:31
+   |
+35 |     #[parallax(numeric(1, 0), numeric(2, 0))]
+   |                               ^^^^^^^^^^^^^

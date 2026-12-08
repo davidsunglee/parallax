@@ -6,6 +6,7 @@ fn keyed(name: &'static str) -> EntityDeclaration {
     EntityDeclaration::new(EntityIdentity::new(None, name)).attributes([AttributeDeclaration::new(
         "id",
         NeutralType::Int64,
+        None,
     )
     .primary_key(Some(PrimaryKeyGeneration::ApplicationAssigned))])
 }

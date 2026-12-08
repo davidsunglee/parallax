@@ -309,9 +309,10 @@ The application picks each field's type. The supported community crates are
 | `Timestamp`, `Date`, `Time` | `jiff::Timestamp`, `jiff::civil::Date`, `jiff::civil::Time` |
 | `Uuid` | `uuid::Uuid` |
 
-`Option` of a field type declares a nullable attribute and `Vec` of one a
-scalar collection, so `Vec<String>` holds strings and `Vec<Vec<u8>>` byte
-strings. A collection is never nullable, so `Option<Vec<T>>` is no field type.
+`Option` of a type in the table declares a nullable attribute and `Vec` of one
+a scalar collection, so `Option<Vec<u8>>` holds nullable bytes, `Vec<String>`
+strings and `Vec<Vec<u8>>` byte strings. A collection is never nullable, so
+`Option` of a collection, such as `Option<Vec<String>>`, is no field type.
 
 Parallax's own value types cover what the framework hands out and what Wire
 carries. `Timestamp`, `Date`, `Time`, `Numeric` and `Uuid` keep core's

@@ -1,0 +1,41 @@
+error: this key is declared twice
+ --> ui/temporality_or_version_header_the_grammar_refuses.rs:4:51
+  |
+4 | #[parallax(table = "a", temporality = bitemporal, temporality = bitemporal)]
+  |                                                   ^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: this key is declared twice
+  --> ui/temporality_or_version_header_the_grammar_refuses.rs:11:59
+   |
+11 | #[parallax(table = "b", optimistic_locking(version: i64), optimistic_locking(v: i32))]
+   |                                                           ^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: unknown version key
+  --> ui/temporality_or_version_header_the_grammar_refuses.rs:18:58
+   |
+18 | #[parallax(table = "c", optimistic_locking(version: i64, width = "8"))]
+   |                                                          ^^^^^
+
+error: this key is declared twice
+  --> ui/temporality_or_version_header_the_grammar_refuses.rs:25:72
+   |
+25 | #[parallax(table = "d", optimistic_locking(version: i64, column = "a", column = "b"))]
+   |                                                                        ^^^^^^
+
+error: this name is empty
+  --> ui/temporality_or_version_header_the_grammar_refuses.rs:32:67
+   |
+32 | #[parallax(table = "e", optimistic_locking(version: i64, column = ""))]
+   |                                                                   ^^
+
+error: `Version` is not a member name: it begins with a lowercase letter and continues with letters, digits and underscores
+  --> ui/temporality_or_version_header_the_grammar_refuses.rs:39:65
+   |
+39 | #[parallax(table = "f", optimistic_locking(version: i64, name = "Version"))]
+   |                                                                 ^^^^^^^^^
+
+error: another member already has the canonical name `id`
+  --> ui/temporality_or_version_header_the_grammar_refuses.rs:46:44
+   |
+46 | #[parallax(table = "g", optimistic_locking(id: i64))]
+   |                                            ^^

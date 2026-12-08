@@ -1,6 +1,15 @@
+use std::borrow::Cow;
+
 use parallax_core::{
     AttributeDeclaration, KeySequence, Multiplicity, NeutralType, PrimaryKeyGeneration,
 };
+
+/// Closes every trait of this module to the types implemented here: each
+/// states a fact core checks, which a downstream implementation could
+/// misstate.
+mod sealed {
+    pub trait Sealed {}
+}
 
 /// A type a field of an entity may have, and the member it declares.
 #[diagnostic::on_unimplemented(
@@ -8,7 +17,7 @@ use parallax_core::{
     label = "unsupported field type",
     note = "the supported field types are the implementors of `parallax::FieldType`"
 )]
-pub trait FieldType {
+pub trait FieldType: sealed::Sealed {
     #[doc(hidden)]
     const SCALAR: Scalar;
 }
@@ -64,6 +73,10 @@ impl Scalar {
 macro_rules! field_types {
     ($($field_type:ty => $kind:expr),* $(,)?) => {
         $(
+            impl sealed::Sealed for $field_type {}
+            impl sealed::Sealed for Option<$field_type> {}
+            impl sealed::Sealed for Vec<$field_type> {}
+
             impl FieldType for $field_type {
                 const SCALAR: Scalar = Scalar::one($kind);
             }
@@ -185,7 +198,7 @@ impl SequenceKeyFieldType for Option<i64> {}
     message = "a version is `i32` or `i64`, and `{Self}` is neither",
     label = "not a version width"
 )]
-pub trait VersionWidth {
+pub trait VersionWidth: sealed::Sealed {
     const NEUTRAL_TYPE: NeutralType;
 }
 
@@ -260,10 +273,14 @@ pub const fn numeric<T: NumericFieldType>(precision: u32, scale: u32) -> ScalarA
     }
 }
 
-/// The attribute a field declares.
+/// The attribute a field declares, stored in `column` or its default.
 #[must_use]
-pub fn attribute(name: &'static str, scalar: ScalarAttribute) -> AttributeDeclaration {
-    AttributeDeclaration::new(name, scalar.neutral_type)
+pub fn attribute(
+    name: &'static str,
+    column: Option<&'static str>,
+    scalar: ScalarAttribute,
+) -> AttributeDeclaration {
+    AttributeDeclaration::new(name, scalar.neutral_type, column.map(Cow::Borrowed))
         .nullable(scalar.nullable)
         .multiplicity(scalar.multiplicity)
 }
@@ -288,10 +305,15 @@ pub const fn max_length<T: LengthBounded>(count: u32) -> Option<u32> {
     Some(count)
 }
 
-/// The explicit version `optimistic_locking(name: T)` declares.
+/// The explicit version `optimistic_locking(name: T)` declares, stored in
+/// `column` or its default.
 #[must_use]
-pub fn version<T: VersionWidth>(name: &'static str) -> AttributeDeclaration {
-    AttributeDeclaration::new(name, T::NEUTRAL_TYPE).optimistic_locking(true)
+pub fn version<T: VersionWidth>(
+    name: &'static str,
+    column: Option<&'static str>,
+) -> AttributeDeclaration {
+    AttributeDeclaration::new(name, T::NEUTRAL_TYPE, column.map(Cow::Borrowed))
+        .optimistic_locking(true)
 }
 
 #[cfg(test)]

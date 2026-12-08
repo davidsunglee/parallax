@@ -206,26 +206,30 @@ fn entity(
 }
 
 /// The authored attributes followed by the endpoints of each axis the
-/// temporality derives, and those axes.
+/// temporality derives, and those axes. Each endpoint takes its id from the
+/// position it is appended at.
 fn with_endpoints(
     authored: Vec<AttributeDeclaration>,
     temporality: Temporality,
     attribute_id: impl Fn(usize) -> AttributeId,
 ) -> (Vec<AttributeDeclaration>, Vec<AsOfAxisData>) {
-    let authored_count = authored.len();
+    let mut attributes = authored;
+    let mut append = |endpoint: AttributeDeclaration| {
+        let id = attribute_id(attributes.len());
+        attributes.push(endpoint);
+        id
+    };
     let axes = temporality
         .dimensions()
         .iter()
-        .enumerate()
-        .map(|(index, &dimension)| AsOfAxisData {
-            dimension,
-            start: attribute_id(authored_count + 2 * index),
-            end: attribute_id(authored_count + 2 * index + 1),
+        .map(|&dimension| {
+            let [start, end] = dimension.endpoint_attributes().map(&mut append);
+            AsOfAxisData {
+                dimension,
+                start,
+                end,
+            }
         })
-        .collect();
-    let attributes = authored
-        .into_iter()
-        .chain(temporality.endpoint_attributes())
         .collect();
     (attributes, axes)
 }

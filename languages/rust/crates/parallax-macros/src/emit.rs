@@ -15,10 +15,7 @@ pub(crate) fn entity(entity: &EntityInput) -> TokenStream {
     let field_idents: Vec<_> = entity.fields.iter().map(|field| &field.ident).collect();
     let field_types: Vec<_> = entity.fields.iter().map(|field| &field.ty).collect();
     let field_names: Vec<_> = entity.fields.iter().map(|field| &field.name).collect();
-    let namespace = entity.header.namespace.as_ref().map_or_else(
-        || quote!(::core::option::Option::None),
-        |namespace| quote!(::core::option::Option::Some(#namespace)),
-    );
+    let namespace = optional_text(entity.header.namespace.as_ref());
     let table = entity
         .header
         .table
@@ -69,8 +66,11 @@ pub(crate) fn entity(entity: &EntityInput) -> TokenStream {
     }
 }
 
-fn column(column: Option<&syn::LitStr>) -> Option<TokenStream> {
-    column.map(|column| quote!(.column(::core::option::Option::Some(#column))))
+fn optional_text(text: Option<&syn::LitStr>) -> TokenStream {
+    text.map_or_else(
+        || quote!(::core::option::Option::None),
+        |text| quote!(::core::option::Option::Some(#text)),
+    )
 }
 
 /// The field's attribute. Its scalar facts are a constant, so a numeric field
@@ -85,7 +85,7 @@ fn attribute(field: &FieldInput) -> TokenStream {
             quote!(::parallax::__private::numeric::<#ty>(#precision, #scale))
         },
     );
-    let column = column(field.column.as_ref());
+    let column = optional_text(field.column.as_ref());
     let primary_key = field.primary_key.then(|| {
         let generation = field.key_sequence.as_ref().map_or_else(
             || quote!(::parallax::PrimaryKeyGeneration::ApplicationAssigned),
@@ -98,11 +98,11 @@ fn attribute(field: &FieldInput) -> TokenStream {
         |max_length| quote!(.max_length(::parallax::__private::max_length::<#ty>(#max_length))),
     );
     quote! {
-        ::parallax::__private::attribute(#name, {
+        ::parallax::__private::attribute(#name, #column, {
             const SCALAR: ::parallax::__private::ScalarAttribute = #scalar;
             SCALAR
         })
-            #column #primary_key #read_only #max_length
+            #primary_key #read_only #max_length
     }
 }
 
@@ -127,8 +127,8 @@ fn key_sequence(ty: &syn::Type, sequence: &KeySequenceInput) -> TokenStream {
 fn version(version: &VersionInput) -> TokenStream {
     let ty = &version.ty;
     let name = &version.name;
-    let column = column(version.column.as_ref());
-    quote!(::parallax::__private::version::<#ty>(#name) #column)
+    let column = optional_text(version.column.as_ref());
+    quote!(::parallax::__private::version::<#ty>(#name, #column))
 }
 
 fn index(index: &IndexInput) -> TokenStream {

@@ -1,6 +1,8 @@
 //! A temporality and the As-Of Axes it derives, each with its two endpoint
 //! attributes over framework-fixed columns.
 
+use std::borrow::Cow;
+
 use super::declaration::AttributeDeclaration;
 use crate::NeutralType;
 
@@ -47,23 +49,22 @@ impl Temporality {
         TemporalDimension::reserving(name)
             .is_some_and(|dimension| self.dimensions().contains(&dimension))
     }
-
-    /// The endpoint attributes of every derived axis: Valid Time before
-    /// Transaction Time, each start before its end.
-    pub(crate) fn endpoint_attributes(self) -> impl Iterator<Item = AttributeDeclaration> {
-        self.dimensions()
-            .iter()
-            .flat_map(|dimension| [dimension.start(), dimension.end()])
-            .map(|endpoint| {
-                AttributeDeclaration::new(endpoint.name, NeutralType::Timestamp)
-                    .column(Some(endpoint.column))
-            })
-    }
 }
 
 impl TemporalDimension {
     /// Both dimensions, in canonical order.
     pub(crate) const ALL: [Self; 2] = [Self::ValidTime, Self::TransactionTime];
+
+    /// The axis's start and end attributes.
+    pub(crate) fn endpoint_attributes(self) -> [AttributeDeclaration; 2] {
+        [self.start(), self.end()].map(|endpoint| {
+            AttributeDeclaration::new(
+                endpoint.name,
+                NeutralType::Timestamp,
+                Some(Cow::Borrowed(endpoint.column)),
+            )
+        })
+    }
 
     const fn start(self) -> Endpoint {
         match self {

@@ -112,7 +112,7 @@ pub trait parallax::Entity: core::marker::Sized + 'static
 pub type parallax::Entity::Fields
 pub const parallax::Entity::FIELDS: Self::Fields
 pub const parallax::Entity::IDENTITY: parallax_core::model::identity::EntityIdentity
-pub trait parallax::FieldType
+pub trait parallax::FieldType: parallax::field_type::sealed::Sealed
 impl parallax::FieldType for alloc::string::String
 impl parallax::FieldType for alloc::vec::Vec<alloc::string::String>
 impl parallax::FieldType for alloc::vec::Vec<alloc::vec::Vec<u8>>
