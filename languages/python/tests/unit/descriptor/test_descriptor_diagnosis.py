@@ -150,6 +150,14 @@ def test_a_shape_formation_accepts_as_written_stays_the_schemas() -> None:
         diagnose_document({"entity": keyed})
 
 
+def test_a_family_shape_formation_refuses_with_several_issues_stays_the_schemas() -> None:
+    # The root's missing table is the one schema violation; the subtype's table
+    # is a second formation issue the schema cannot see.
+    tableless = {key: value for key, value in _ROOT.items() if key != "table"}
+    with raises_code(DescriptorError, DESCRIPTOR_SCHEMA_INVALID):
+        diagnose_document({"entities": [tableless, {**_dog(), "table": "dog"}]})
+
+
 def test_a_model_formation_refuses_with_several_issues_is_not_diagnosed() -> None:
     keyless = {
         "name": "Keyless",
