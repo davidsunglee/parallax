@@ -989,7 +989,6 @@ def _resolve_reverse(
                 ),
             )
         )
-        return None, issues
 
     unresolvable = _unresolvable_attribute(location, peer_entity, peer, index, issues)
     order_by: list[RelationshipOrder] = []

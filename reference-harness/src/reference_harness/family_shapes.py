@@ -1,9 +1,13 @@
 """The family shapes the schema also refuses (m-case-format): which schema-invalid
-inline ``when.model`` a rejected case may pin, and with which rules."""
+inline ``when.model`` a rejected case may pin, with which rules, and the model
+whose formation shows the answer is that shape's one issue."""
 
 from __future__ import annotations
 
+import copy
 from collections.abc import Mapping
+from dataclasses import dataclass
+from itertools import count
 from pathlib import Path
 from typing import Any, Final
 
@@ -17,12 +21,10 @@ from .inheritance import (
 )
 from .schemas import registry_for, validator_for
 
-__all__ = ["admitted_rules", "is_schema_valid"]
+__all__ = ["FamilyShape", "family_shape"]
 
 _SCHEMAS, _REGISTRY = registry_for(Path(__file__))
-_METAMODEL: Final = validator_for(
-    {"$ref": f"{_SCHEMAS['metamodel.schema.json']['$id']}#"}, _REGISTRY
-)
+_METAMODEL: Final = validator_for(_SCHEMAS["metamodel.schema.json"], _REGISTRY)
 
 # Keyed by whether the violation is at the Entity's `inheritance`, and its keyword.
 _ADMITTED: Final[dict[tuple[bool, str], frozenset[str]]] = {
@@ -42,27 +44,30 @@ _FOREIGN_INHERITANCE_KEYS: Final[dict[str, frozenset[str]]] = {
 }
 
 
-def _violations(model: Mapping[str, Any]) -> set[tuple[tuple[Any, ...], str]]:
-    """The schema's violations by ``(path, keyword)`` identity."""
-    return {
-        (tuple(error.absolute_path), str(error.validator))
-        for error in _METAMODEL.iter_errors(model)
-    }
+@dataclass(frozen=True)
+class FamilyShape:
+    """An inline model's one admitted family-shape violation.
+
+    ``rules`` may answer it. ``repaired`` is the model with the violating fact
+    undone: it forms exactly when formation's answer to the model is one issue
+    at the violating Entity.
+    """
+
+    rules: frozenset[str]
+    repaired: dict[str, Any]
 
 
-def is_schema_valid(model: Mapping[str, Any]) -> bool:
-    return not _violations(model)
-
-
-def admitted_rules(case_name: str, model: Mapping[str, Any]) -> frozenset[str] | None:
-    """``None`` for a schema-valid model, else the rules that may answer its one
-    admitted family-shape violation.
+def family_shape(case_name: str, model: Mapping[str, Any]) -> FamilyShape | None:
+    """``None`` for a schema-valid model, else its one admitted family shape.
 
     Raises :class:`CaseFailure` when the schema's refusal stands: several
     violations, a violation no family shape produces, or an Entity that also
     states an ``inheritance`` key its role never takes.
     """
-    violations = _violations(model)
+    violations = {
+        (tuple(error.absolute_path), str(error.validator))
+        for error in _METAMODEL.iter_errors(model)
+    }
     if not violations:
         return None
     refused = CaseFailure(
@@ -80,15 +85,26 @@ def admitted_rules(case_name: str, model: Mapping[str, Any]) -> frozenset[str] |
         case _:
             raise refused
     rules = _ADMITTED.get((inheritance, keyword))
-    entity: Any = model
+    repaired = copy.deepcopy(dict(model))
+    entity: Any = repaired
     for segment in path[: 2 if path[0] == "entities" else 1]:
         entity = entity[segment]
     block = entity.get("inheritance")
-    foreign = (
-        _FOREIGN_INHERITANCE_KEYS.get(str(block.get("role")), frozenset())
-        if isinstance(block, dict)
-        else frozenset()
-    )
-    if rules is None or any(key in block for key in foreign):
+    role = str(block.get("role")) if isinstance(block, dict) else ""
+    if rules is None or any(key in block for key in _FOREIGN_INHERITANCE_KEYS.get(role, ())):
         raise refused
-    return rules
+    if keyword == "required":
+        entity["table"] = _unused_table(repaired, str(entity["name"]).lower())
+        return FamilyShape(rules, repaired)
+    holder, fact = (
+        (block, "tag" if role == "root" else "strategy") if inheritance else (entity, "table")
+    )
+    if holder.pop(fact, None) is None:
+        raise refused
+    return FamilyShape(rules, repaired)
+
+
+def _unused_table(model: Mapping[str, Any], base: str) -> str:
+    entities = model.get("entities", [model.get("entity")])
+    taken = {entity.get("table") for entity in entities if isinstance(entity, dict)}
+    return next(name for i in count() if (name := f"{base}{i or ''}") not in taken)
