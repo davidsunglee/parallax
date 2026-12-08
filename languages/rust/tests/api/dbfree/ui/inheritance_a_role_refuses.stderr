@@ -63,3 +63,9 @@ error: an abstract subtype or a `table_per_concrete_subtype` root owns no rows, 
    |
 81 | #[parallax(table = "f", role = abstract_subtype)]
    |                    ^^^
+
+error: a standalone entity declares at least one member
+  --> ui/inheritance_a_role_refuses.rs:89:12
+   |
+89 | pub struct StandaloneWithoutMembers {}
+   |            ^^^^^^^^^^^^^^^^^^^^^^^^

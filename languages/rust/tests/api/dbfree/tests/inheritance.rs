@@ -3,7 +3,7 @@ use parallax::{
     AttributeMetadata, DomainModel, EntityIdentity, EntityMetadata, InheritanceMetadata,
     InheritanceStrategy, PersistenceMode, TemporalDimension, Temporality,
 };
-use parallax_descriptor::{check_drift, from_json, from_yaml, to_json, to_yaml};
+use parallax_descriptor::{LoadError, check_drift, from_json, from_yaml, to_json, to_yaml};
 
 #[derive(Entity)]
 #[parallax(namespace = "billing", table = "payments", persistence = read_only)]
@@ -70,6 +70,15 @@ pub struct ChequePayment {
     pub payment: Payment,
     #[parallax(column = "amount")]
     pub face_value: i64,
+}
+
+#[derive(Entity)]
+#[parallax(namespace = "billing", tag_value = "voucher")]
+pub struct VoucherPayment {
+    #[parallax(parent)]
+    pub payment: Payment,
+    #[parallax(name = "voucherAmount")]
+    pub amount: i64,
 }
 
 const SHARED_YAML: &str = "\
@@ -255,6 +264,71 @@ fn a_subtype_s_field_tokens_reach_every_inherited_member() {
     assert_eq!(CardPayment::FIELDS.gateway.name(), "gateway");
     assert_eq!(CardPayment::FIELDS.amount.name(), "amount");
     assert_eq!(CardPayment::FIELDS.id.name(), "id");
+}
+
+#[test]
+fn a_subtype_s_field_tokens_reach_each_ancestor_s_through_its_parent_field() {
+    assert_eq!(CardPayment::FIELDS.online.gateway.name(), "gateway");
+    assert_eq!(CardPayment::FIELDS.online.payment.id.name(), "id");
+    assert_eq!(VoucherPayment::FIELDS.amount.name(), "voucherAmount");
+    assert_eq!(VoucherPayment::FIELDS.payment.amount.name(), "amount");
+}
+
+#[test]
+fn an_inherited_attribute_names_the_entity_that_declares_it() {
+    for model in [compiled(), from_yaml(SHARED_YAML).unwrap()] {
+        let card = entity(&model, "billing", "CardPayment");
+        let declaring = |name: &str| card.attribute(name).unwrap().entity().to_string();
+        assert_eq!(declaring("amount"), "billing.Payment");
+        assert_eq!(declaring("gateway"), "billing.OnlinePayment");
+        assert_eq!(declaring("lastFour"), "billing.CardPayment");
+        assert_eq!(card.primary_key().entity().to_string(), "billing.Payment");
+        let credit = entity(&model, "ledger", "Credit");
+        let axis = credit.as_of_axis(TemporalDimension::ValidTime).unwrap();
+        assert_eq!(axis.start().entity().to_string(), "ledger.Entry");
+    }
+}
+
+#[test]
+fn an_index_on_an_inherited_member_is_judged_by_every_declaration_of_the_ancestor() {
+    const CHILD: &str = "
+  - name: Child
+    indices:
+      - { name: byNote, attributes: [note] }
+    inheritance: { role: concrete-subtype, parent: Parent, tagValue: child }";
+    const PARENT_WITH_NOTE: &str = "
+  - name: Parent
+    table: parents
+    attributes:
+      - { name: id, type: int64, primaryKey: true }
+      - { name: note, type: string }
+    inheritance: { strategy: table-per-hierarchy, role: root, tag: { column: kind } }";
+    const PARENT_WITHOUT_NOTE: &str = "
+  - name: Parent
+    table: parents
+    attributes:
+      - { name: id, type: int64, primaryKey: true }
+    inheritance: { strategy: table-per-hierarchy, role: root, tag: { column: kind } }";
+    let issues = |parents: [&str; 2]| -> Vec<(String, &'static str)> {
+        let Err(LoadError::Model(issues)) =
+            from_yaml(&format!("entities:{CHILD}{}{}", parents[0], parents[1]))
+        else {
+            panic!("formation refuses two declarations of one entity");
+        };
+        issues
+            .iter()
+            .map(|issue| (issue.location().to_string(), issue.code()))
+            .collect()
+    };
+    let noted_first = issues([PARENT_WITH_NOTE, PARENT_WITHOUT_NOTE]);
+    assert_eq!(noted_first, issues([PARENT_WITHOUT_NOTE, PARENT_WITH_NOTE]));
+    assert!(
+        noted_first.contains(&(
+            "Child.byNote".to_owned(),
+            "metamodel-index-attribute-not-local"
+        )),
+        "{noted_first:?}"
+    );
 }
 
 #[test]

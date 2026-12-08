@@ -1,16 +1,11 @@
+use parallax_core::DomainModel;
 use parallax_yaml_json::{Document, Format, SyntaxError};
 
-use crate::error::DescriptorError;
+use crate::element::Element;
+use crate::entity;
+use crate::error::{DescriptorError, LoadError};
 use crate::schema::SCHEMA;
 use crate::violation::Violations;
-
-/// The decoded document, once phase 1 (syntax) and phase 2 (schema) accept it.
-pub(crate) fn checked_document(text: &str, format: Format) -> Result<Document, DescriptorError> {
-    let document = parsed(text, format).map_err(DescriptorError::Syntax)?;
-    Violations::from_unordered(SCHEMA.violations(&document)).map_or(Ok(document), |violations| {
-        Err(DescriptorError::Schema(violations))
-    })
-}
 
 /// The decoded document, once phase 1 (syntax) accepts it.
 pub(crate) fn parsed(text: &str, format: Format) -> Result<Document, SyntaxError> {
@@ -18,6 +13,16 @@ pub(crate) fn parsed(text: &str, format: Format) -> Result<Document, SyntaxError
         Format::Json => parallax_yaml_json::parse_json(text),
         Format::Yaml => parallax_yaml_json::parse_yaml(text),
     }
+}
+
+/// The model of a decoded document, once phases 2 (schema) and 3 (value)
+/// accept it and Model Formation accepts its declarations.
+pub(crate) fn formed(document: &Document) -> Result<DomainModel, LoadError> {
+    if let Some(violations) = Violations::from_unordered(SCHEMA.violations(document)) {
+        return Err(DescriptorError::Schema(violations).into());
+    }
+    let declarations = entity::read_all(&Element::root(document)).map_err(DescriptorError::from)?;
+    parallax_core::form_model(declarations).map_err(LoadError::Model)
 }
 
 #[cfg(test)]

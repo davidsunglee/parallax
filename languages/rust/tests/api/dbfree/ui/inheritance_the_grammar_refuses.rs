@@ -77,4 +77,11 @@ pub struct TagWithMoreThanItsColumn {
     pub id: i64,
 }
 
+#[derive(Entity)]
+#[parallax(tag_value = "")]
+pub struct EmptyTagValue {
+    #[parallax(parent)]
+    pub payment: Payment,
+}
+
 fn main() {}

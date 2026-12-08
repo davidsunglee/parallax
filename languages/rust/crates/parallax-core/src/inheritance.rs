@@ -2,12 +2,12 @@
 //! entity has through its parents, is resolution's; this module gives each
 //! family its meaning: its root, its strategy, its members and their tree.
 
-use std::collections::HashMap;
 use std::collections::hash_map::Entry;
+use std::collections::{BTreeMap, HashMap};
 
 use crate::model::{
-    AttributeMetadata, Candidate, CandidateDomainModel, EntityMetadata, InheritanceMetadata,
-    InheritanceStrategy, Issue, IssueCode, MisplacedFamilyFact, ModelLocation,
+    AttributeMetadata, Candidate, CandidateDomainModel, EntityIdentity, EntityMetadata,
+    InheritanceMetadata, InheritanceStrategy, Issue, IssueCode, MisplacedFamilyFact, ModelLocation,
 };
 
 #[derive(Debug, Clone, Copy)]
@@ -117,50 +117,51 @@ pub(crate) fn families(candidate: &CandidateDomainModel) -> Families<'_> {
             })
         })
         .collect();
-    let children_of = |entity: Entity<'_>| -> Vec<Entity<'_>> {
-        members
-            .iter()
-            .filter(|member| {
-                member
-                    .inheritance
-                    .parent()
-                    .is_some_and(|parent| parent.identity() == entity.identity())
-            })
-            .map(|member| member.entity)
-            .collect()
-    };
+    let mut children: HashMap<&EntityIdentity, Vec<Entity<'_>>> = members
+        .iter()
+        .filter_map(|member| {
+            member
+                .inheritance
+                .parent()
+                .map(|parent| (parent.identity(), member.entity))
+        })
+        .fold(HashMap::new(), |mut children, (parent, child)| {
+            children.entry(parent).or_default().push(child);
+            children
+        });
     let participants: Vec<Participant<'_>> = members
         .iter()
         .map(|&member| Participant {
             member,
             ancestry: ancestry(member.entity),
-            children: children_of(member.entity),
+            children: children
+                .remove(member.entity.identity())
+                .unwrap_or_default(),
         })
         .collect();
-    let mut families = participants
+    let families = participants
         .iter()
         .filter_map(|participant| match &participant.ancestry {
             Ancestry::Rooted(chain, strategy) => Some((chain[0], *strategy, participant.member)),
             Ancestry::Cyclic(_) | Ancestry::Unrooted => None,
         })
         .fold(
-            Vec::<Family<'_>>::new(),
+            BTreeMap::<&EntityIdentity, Family<'_>>::new(),
             |mut families, (root, strategy, member)| {
-                match families
-                    .iter_mut()
-                    .find(|family| family.root.identity() == root.identity())
-                {
-                    Some(family) => family.members.push(member),
-                    None => families.push(Family {
+                families
+                    .entry(root.identity())
+                    .or_insert_with(|| Family {
                         root,
                         strategy,
-                        members: vec![member],
-                    }),
-                }
+                        members: Vec::new(),
+                    })
+                    .members
+                    .push(member);
                 families
             },
-        );
-    families.sort_by(|left, right| left.root.identity().cmp(right.root.identity()));
+        )
+        .into_values()
+        .collect();
     Families {
         participants,
         families,
@@ -210,7 +211,7 @@ pub(crate) fn validate(
         let standalone = entity
             .inheritance()
             .is_none()
-            .then(|| materialization_issues(&[entity]));
+            .then(|| materialization_issues(entity));
         type_column_issues(entity)
             .into_iter()
             .chain(misplaced_issues(entity))
@@ -280,9 +281,13 @@ fn unrooted_issue(participant: &Participant<'_>) -> InheritanceIssue {
 fn position_issues(participant: &Participant<'_>, chain: &[Entity<'_>]) -> Vec<InheritanceIssue> {
     let member = participant.member;
     let entity = member.entity;
-    let root = chain[0];
-    let descendant =
-        (root.identity() != entity.identity()).then(|| root_owned_issues(entity, root));
+    let (root_owned, shadowing) = match chain {
+        [root, between @ .., _] => (
+            root_owned_issues(entity, *root),
+            shadowing_issues(entity, *between.last().unwrap_or(root)),
+        ),
+        _ => (Vec::new(), Vec::new()),
+    };
     let leaf = (member.is_concrete() && !participant.children.is_empty()).then(|| {
         issue(
             InheritanceCode::ConcreteSubtypeWithChildren,
@@ -295,12 +300,11 @@ fn position_issues(participant: &Participant<'_>, chain: &[Entity<'_>]) -> Vec<I
             "this concrete subtype is the parent of other positions; only leaves may be concrete",
         )
     });
-    let rendered = member.is_concrete().then(|| materialization_issues(chain));
-    descendant
+    let rendered = member.is_concrete().then(|| materialization_issues(entity));
+    root_owned
         .into_iter()
-        .flatten()
-        .chain(primary_key_issue(entity, chain))
-        .chain(shadowing_issues(chain))
+        .chain(primary_key_issue(entity))
+        .chain(shadowing)
         .chain(leaf)
         .chain(rendered.into_iter().flatten())
         .collect()
@@ -343,12 +347,11 @@ fn root_owned_issues(entity: Entity<'_>, root: Entity<'_>) -> Vec<InheritanceIss
         .collect()
 }
 
-/// The one-key rule over the position's ancestry chain, which is what a read
-/// or write of the position sees.
-fn primary_key_issue(entity: Entity<'_>, chain: &[Entity<'_>]) -> Option<InheritanceIssue> {
-    let keys: Vec<AttributeMetadata<'_>> = chain
-        .iter()
-        .flat_map(EntityMetadata::declared_attributes)
+/// The one-key rule over the attributes the position has through its
+/// ancestry chain, which is what a read or write of the position sees.
+fn primary_key_issue(entity: Entity<'_>) -> Option<InheritanceIssue> {
+    let keys: Vec<AttributeMetadata<'_>> = entity
+        .attributes()
         .filter(AttributeMetadata::is_primary_key)
         .collect();
     match keys.len() {
@@ -368,29 +371,17 @@ fn primary_key_issue(entity: Entity<'_>, chain: &[Entity<'_>]) -> Option<Inherit
     }
 }
 
-/// The position's own members that an ancestor already declares, each
-/// related to the nearest declaration it hides.
-fn shadowing_issues(chain: &[Entity<'_>]) -> Vec<InheritanceIssue> {
-    let (own, ancestors) = (chain[chain.len() - 1], &chain[..chain.len() - 1]);
-    let inherited: HashMap<&str, ModelLocation> =
-        ancestors
-            .iter()
-            .rev()
-            .fold(HashMap::new(), |mut inherited, ancestor| {
-                ancestor.declared_attributes().for_each(|attribute| {
-                    inherited
-                        .entry(attribute.name())
-                        .or_insert_with(|| attribute.location());
-                });
-                inherited
-            });
-    own.declared_attributes()
+/// The descendant's own members that its parent already has, each related to
+/// the nearest declaration it hides, which the parent's lookup answers.
+fn shadowing_issues(entity: Entity<'_>, parent: Entity<'_>) -> Vec<InheritanceIssue> {
+    entity
+        .declared_attributes()
         .filter_map(|attribute| {
-            inherited.get(attribute.name()).map(|shadowed| {
+            parent.attribute(attribute.name()).map(|shadowed| {
                 issue(
                     InheritanceCode::MemberShadowing,
                     attribute.location(),
-                    vec![shadowed.clone()],
+                    vec![shadowed.location()],
                     "an ancestor already declares this member",
                 )
             })
@@ -399,12 +390,11 @@ fn shadowing_issues(chain: &[Entity<'_>]) -> Vec<InheritanceIssue> {
 }
 
 /// The key collisions of one rendered node, whose scalar fields render under
-/// their columns, over the declarations it is made of, root first.
-fn materialization_issues(chain: &[Entity<'_>]) -> Vec<InheritanceIssue> {
+/// their columns, over the attributes the entity has, root first.
+fn materialization_issues(entity: Entity<'_>) -> Vec<InheritanceIssue> {
     let mut claimed: HashMap<&str, ModelLocation> = HashMap::new();
-    chain
-        .iter()
-        .flat_map(EntityMetadata::declared_attributes)
+    entity
+        .attributes()
         .filter_map(|attribute| match claimed.entry(attribute.column()) {
             Entry::Vacant(vacant) => {
                 vacant.insert(attribute.location());

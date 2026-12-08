@@ -9,8 +9,7 @@ use parallax_yaml_json::{Document, Format};
 
 use crate::element::Element;
 use crate::entity;
-use crate::error::DescriptorError;
-use crate::schema::SCHEMA;
+use crate::error::{DescriptorError, LoadError};
 use crate::violation::{PathSegment, Violation, Violations};
 
 /// Why a descriptor has no one diagnosed issue.
@@ -58,21 +57,15 @@ pub fn diagnose_json(text: &str) -> Result<ModelIssue, Undiagnosed> {
 fn diagnose(text: &str, format: Format) -> Result<ModelIssue, Undiagnosed> {
     let document = crate::ingest::parsed(text, format)
         .map_err(|error| Undiagnosed::Descriptor(DescriptorError::Syntax(error)))?;
-    match Violations::from_unordered(SCHEMA.violations(&document)) {
-        None => match formed(&document)? {
-            Err(issues) => sole(issues),
-            Ok(()) => Err(Undiagnosed::Accepted),
-        },
-        Some(violations) => family_shape(&document, &violations)
-            .ok_or(Undiagnosed::Descriptor(DescriptorError::Schema(violations))),
+    match crate::ingest::formed(&document) {
+        Ok(_) => Err(Undiagnosed::Accepted),
+        Err(LoadError::Model(issues)) => sole(issues),
+        Err(LoadError::Descriptor(DescriptorError::Schema(violations))) => {
+            family_shape(&document, &violations)
+                .ok_or(Undiagnosed::Descriptor(DescriptorError::Schema(violations)))
+        }
+        Err(LoadError::Descriptor(error)) => Err(Undiagnosed::Descriptor(error)),
     }
-}
-
-/// Formation's verdict on the document's declarations.
-fn formed(document: &Document) -> Result<Result<(), ModelIssues>, Undiagnosed> {
-    let declarations = entity::read_all(&Element::root(document))
-        .map_err(|refusal| Undiagnosed::Descriptor(refusal.into()))?;
-    Ok(parallax_core::form_model(declarations).map(|_| ()))
 }
 
 fn sole(issues: ModelIssues) -> Result<ModelIssue, Undiagnosed> {

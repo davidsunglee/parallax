@@ -2927,9 +2927,9 @@ A `when.model` case carries an **inline** model descriptor — an
 instance of `metamodel.schema.json` with an accepted-model formation defect, or
 one of the bounded family shapes below — kept inside the
 case rather than in the shared `models/` registry, so an invalid model cannot
-break the sibling cases that load real models. The inline descriptor is
-**round-tripped through descriptor serde** (layer 4) like any other model before
-semantic validation asserts the rejection; the case's top-level `model:` still
+break the sibling cases that load real models. A schema-valid inline descriptor
+is **round-tripped through descriptor serde** (layer 4) like any other model
+before semantic validation asserts the rejection; the case's top-level `model:` still
 names a real, loadable descriptor (its identity/registry role is unchanged). A
 model-aware validator (and every language implementation) MUST reject the inline
 model pre-SQL with **exactly** the named rule.

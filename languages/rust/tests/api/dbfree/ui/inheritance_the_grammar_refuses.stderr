@@ -57,3 +57,9 @@ error: a tag names only its column
    |
 74 | #[parallax(table = "f", strategy = table_per_hierarchy, tag(column = "kind", column = "type"))]
    |                                                                            ^
+
+error: this name is empty
+  --> ui/inheritance_the_grammar_refuses.rs:81:24
+   |
+81 | #[parallax(tag_value = "")]
+   |                        ^^

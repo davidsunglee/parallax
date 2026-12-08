@@ -260,6 +260,7 @@ impl<'m> core::panic::unwind_safe::UnwindSafe for parallax_core::AsOfAxisMetadat
 pub struct parallax_core::AttributeMetadata<'m>
 impl<'m> parallax_core::AttributeMetadata<'m>
 pub fn parallax_core::AttributeMetadata<'m>::column(&self) -> &'m str
+pub fn parallax_core::AttributeMetadata<'m>::entity(&self) -> &'m parallax_core::EntityIdentity
 pub fn parallax_core::AttributeMetadata<'m>::framework_owned(&self) -> bool
 pub fn parallax_core::AttributeMetadata<'m>::is_primary_key(&self) -> bool
 pub fn parallax_core::AttributeMetadata<'m>::key_generation(&self) -> core::option::Option<&'m parallax_core::PrimaryKeyGeneration>

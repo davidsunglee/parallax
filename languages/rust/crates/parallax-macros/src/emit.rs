@@ -5,7 +5,9 @@ use quote::{format_ident, quote};
 use syn::ext::IdentExt;
 
 use crate::canonical_name::variant_name;
-use crate::grammar::{EntityInput, FieldInput, IndexInput, KeySequenceInput, VersionInput};
+use crate::grammar::{
+    EntityInput, FieldInput, IndexInput, KeySequenceInput, ParentInput, VersionInput,
+};
 
 pub(crate) fn entity(entity: &EntityInput) -> TokenStream {
     let ident = &entity.ident;
@@ -42,19 +44,19 @@ pub(crate) fn entity(entity: &EntityInput) -> TokenStream {
     let parent_token = entity
         .parent
         .as_ref()
-        .map(|parent| quote!(_parent: <#parent as ::parallax::Entity>::Fields,));
+        .map(|ParentInput { ident, ty }| quote!(pub #ident: <#ty as ::parallax::Entity>::Fields,));
     let parent_tokens = entity
         .parent
         .as_ref()
-        .map(|parent| quote!(_parent: <#parent as ::parallax::Entity>::FIELDS,));
-    let inherited_tokens = entity.parent.as_ref().map(|parent| {
+        .map(|ParentInput { ident, ty }| quote!(#ident: <#ty as ::parallax::Entity>::FIELDS,));
+    let inherited_tokens = entity.parent.as_ref().map(|ParentInput { ident, ty }| {
         quote! {
             #[automatically_derived]
             impl ::core::ops::Deref for #fields_ident {
-                type Target = <#parent as ::parallax::Entity>::Fields;
+                type Target = <#ty as ::parallax::Entity>::Fields;
 
                 fn deref(&self) -> &Self::Target {
-                    &self._parent
+                    &self.#ident
                 }
             }
         }
@@ -96,7 +98,10 @@ pub(crate) fn entity(entity: &EntityInput) -> TokenStream {
 /// its parent field.
 fn inheritance(entity: &EntityInput) -> Option<TokenStream> {
     let header = &entity.header;
-    let position = match (&entity.parent, &header.strategy) {
+    let position = match (
+        entity.parent.as_ref().map(|parent| &parent.ty),
+        &header.strategy,
+    ) {
         (Some(parent), _) if header.role.is_some() => {
             quote!(::parallax::__private::abstract_subtype::<#parent>())
         }

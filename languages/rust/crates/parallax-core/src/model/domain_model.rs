@@ -43,7 +43,9 @@ pub(crate) struct EntityData {
     pub(crate) version: Option<AttributeId>,
     pub(crate) persistence: PersistenceMode,
     pub(crate) temporality: Temporality,
-    pub(crate) as_of_axes: Vec<AsOfAxisData>,
+    /// The entity whose root-owned settings this one reads, its As-Of Axes
+    /// among them: its family root, or itself outside a family or on a cycle.
+    pub(crate) root: EntityId,
 }
 
 #[derive(Debug)]
@@ -60,7 +62,7 @@ pub(crate) struct AsOfAxisData {
     pub(crate) end: AttributeId,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct EntityId(pub(crate) usize);
 
 /// An attribute by the entity that declares it and its position there.

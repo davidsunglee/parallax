@@ -387,6 +387,8 @@ EntityMetadata
   authored_indices: immutable sequence<IndexMetadata>
   indices: immutable sequence<IndexMetadata>
   attributes: immutable sequence<AttributeMetadata>
+  relationships: immutable sequence<RelationshipDeclaration>
+  value_objects: immutable sequence<ValueObjectMetadata>
   primary_key: AttributeMetadata | absent
   version: AttributeMetadata | absent
   persistence: PersistenceMode
@@ -396,10 +398,11 @@ EntityMetadata
 Every property whose value may differ through inheritance has a `declared_`
 qualifier and holds only the Entity's own declaration. The unqualified
 properties are its **membership**, which resolution populates, parents first,
-before any semantic rule set runs. `attributes` is every ancestor's declared
-Attributes, root first, followed by the Entity's own; each is the declaring
-Entity's Metadata and keeps that Entity's identity, so an inherited Attribute
-still names the ancestor that introduced it. `primary_key`, `version`,
+before any semantic rule set runs. `attributes`, `relationships`, and
+`value_objects` are every ancestor's declared members of that kind, root
+first, followed by the Entity's own; each is the declaring Entity's Metadata
+and keeps that Entity's identity, so an inherited member still names the
+ancestor that introduced it. `primary_key`, `version`,
 `persistence`, the Temporality Profile, and `as_of_axes` are the family root's,
 which an Entity outside any family declares itself. Membership looks upward
 through parent links and needs no strategy; family meaning belongs to
@@ -415,7 +418,8 @@ sets read each such defect from the `declared_` properties.
 it and gives it no meaning.
 
 Exact lookup is total, nonthrowing, and expected amortized `O(1)`.
-`EntityMetadata.attribute` resolves a name across the Entity's membership;
+`EntityMetadata.attribute`, `EntityMetadata.relationship`, and
+`EntityMetadata.value_object` resolve a name across the Entity's membership;
 every other lookup is local:
 
 ```text
