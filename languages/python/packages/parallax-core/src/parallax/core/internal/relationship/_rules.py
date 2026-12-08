@@ -297,7 +297,10 @@ def _declaration_key(identity: RelationshipIdentity) -> tuple[str, str, str]:
     return (namespace, name, identity.name)
 
 
-def _duplicate_claim_issues(candidate: CandidateMetamodel) -> list[MetamodelIssue]:
+def _duplicate_claim_issues(
+    candidate: CandidateMetamodel,
+    declarations: Mapping[RelationshipIdentity, RelationshipDeclaration],
+) -> list[MetamodelIssue]:
     """The defining declarations more than one reverse declaration claims.
 
     A defining declaration owns one association's mapping facts, and a reverse
@@ -306,12 +309,15 @@ def _duplicate_claim_issues(candidate: CandidateMetamodel) -> list[MetamodelIssu
     name and leave the defining direction with two peers to report. Several
     defining declarations may join one Attribute pair — they are distinct
     associations that happen to share a foreign key, each free to order its own
-    direction — so the defining side carries no such exclusivity.
+    direction — so the defining side carries no such exclusivity. A reverse whose
+    peer is not a defining declaration claims nothing.
     """
     claimants: dict[RelationshipIdentity, list[RelationshipIdentity]] = {}
     for entity in candidate.entities:
         for declaration in entity.relationships:
-            if isinstance(declaration, ReverseRelationshipDeclaration):
+            if isinstance(declaration, ReverseRelationshipDeclaration) and isinstance(
+                declarations.get(declaration.reverse_of), DefiningRelationshipDeclaration
+            ):
                 claimants.setdefault(declaration.reverse_of, []).append(declaration.identity)
     issues: list[MetamodelIssue] = []
     for claiming in claimants.values():
@@ -348,7 +354,7 @@ def validate_relationships(candidate: CandidateMetamodel) -> tuple[MetamodelIssu
                     issues.extend(
                         _reverse_issues(entity.identity, declaration, declarations, positions)
                     )
-    issues.extend(_duplicate_claim_issues(candidate))
+    issues.extend(_duplicate_claim_issues(candidate, declarations))
     return tuple(issues)
 
 
