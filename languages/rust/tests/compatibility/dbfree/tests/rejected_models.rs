@@ -32,15 +32,6 @@ const SCHEMA_REFUSED_FAMILY_SHAPES: [&str; 6] = [
     "m-inheritance-177-rejected-tpcs-abstract-subtype-with-table.yaml",
 ];
 
-/// A case whose rule core's formation contract does not emit, with the code
-/// formation reports instead: `m-metamodel` and `m-inheritance` give an
-/// unknown parent the foundational reference code, while the case names
-/// `inheritance-unknown-parent`, which no formation owner declares.
-const DISAGREEING: [(&str, &str); 1] = [(
-    "m-inheritance-020-rejected-unknown-parent.yaml",
-    "metamodel-unresolved-entity-reference",
-)];
-
 fn cases() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../../../core/compatibility/cases")
 }
@@ -106,13 +97,9 @@ fn json(model: &Mapping) -> String {
 }
 
 /// The mismatch between the diagnosis and the case's rule, if any.
-fn judge(name: &str, model: &Mapping, rule: &str) -> Option<String> {
-    let expected = DISAGREEING
-        .iter()
-        .find(|(case, _)| *case == name)
-        .map_or(rule, |(_, code)| code);
+fn judge(model: &Mapping, rule: &str) -> Option<String> {
     match parallax_descriptor::diagnose_json(&json(model)) {
-        Ok(issue) if issue.code() == expected => None,
+        Ok(issue) if issue.code() == rule => None,
         Ok(issue) => Some(format!("diagnosed {}", issue.code())),
         Err(Undiagnosed::Accepted) => Some("the model was accepted".to_owned()),
         Err(undiagnosed) => Some(format!("no single issue answers: {undiagnosed}")),
@@ -148,7 +135,7 @@ fn every_formed_rejected_model_is_diagnosed_with_exactly_its_rule() {
         .iter()
         .filter_map(|(name, document)| {
             formed_rejection(mapping(document, name))
-                .map(|(model, rule)| (name.as_str(), judge(name, model, rule)))
+                .map(|(model, rule)| (name.as_str(), judge(model, rule)))
         })
         .collect();
     let failures: Vec<String> = judged
@@ -168,12 +155,9 @@ fn every_formed_rejected_model_is_diagnosed_with_exactly_its_rule() {
             "the sweep graded a {module} case"
         );
     }
-    for name in SCHEMA_REFUSED_FAMILY_SHAPES
-        .iter()
-        .chain(DISAGREEING.iter().map(|(name, _)| name))
-    {
+    for name in SCHEMA_REFUSED_FAMILY_SHAPES {
         assert!(
-            judged.iter().any(|(judged, _)| judged == name),
+            judged.iter().any(|(judged, _)| *judged == name),
             "the sweep graded {name}"
         );
     }

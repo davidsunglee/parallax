@@ -306,7 +306,9 @@ spells the resolved Entity Identity exactly: `parent: parallax.compatibility.Ani
 for a namespaced parent, and the bare local name only when the parent is
 ownerless. Sharing the child's namespace shortens nothing — one canonical
 interface has one spelling for an Entity, and a reference position that resolves
-must be re-readable without knowing which Entity declared it.
+must be re-readable without knowing which Entity declared it. Formation
+refuses a namespaced Entity's reference to an ownerless one (`m-metamodel`), so
+a bare spelling of an ownerless target is only ever read from an ownerless Entity.
 
 `join.source` is local to the declaring Entity. `join.target.attribute` and
 each `orderBy.attribute` are local to the target Entity. Omitted ordering

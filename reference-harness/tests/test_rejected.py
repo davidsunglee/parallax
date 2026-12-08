@@ -55,7 +55,6 @@ from reference_harness.inheritance import (
     INHERITANCE_MISSING_ROOT,
     INHERITANCE_MISSING_TAG_VALUE,
     INHERITANCE_TEMPORALITY_NOT_ROOT_OWNED,
-    INHERITANCE_UNKNOWN_PARENT,
     MODEL_REJECTED_RULES,
     SUBTYPE_ATTRIBUTE_OUTSIDE_NARROW_SCOPE,
     SUBTYPE_WRITE_METADATA_FIELD,
@@ -180,7 +179,7 @@ def test_model_negatives_use_closed_owner_vocabularies() -> None:
         f"model rejection rules are outside the closed owner vocabularies: {sorted(unexpected)}"
     )
     # Structural invariants that a family MUST reject have at least one witness.
-    assert {INHERITANCE_UNKNOWN_PARENT, INHERITANCE_MISSING_ROOT} <= used
+    assert INHERITANCE_MISSING_ROOT in used
     assert {"binding-table-collision", STORAGE_LAYOUT_COLUMN_COLLISION} <= used
     assert METAMODEL_MODEL_REJECTED_RULES <= used
     assert PK_GEN_MODEL_REJECTED_RULES <= used

@@ -249,13 +249,13 @@ Build Domain Models from JSON or YAML descriptors, and export them.
 
 ### Functions
 
+- `diagnose_document`: Diagnose the one Metamodel Issue that refuses a descriptor document.
 - `domain_model_from_document`: Build a Domain Model from an already-parsed descriptor document.
 - `domain_model_from_json`: Build a Domain Model from JSON descriptor text.
 - `domain_model_from_yaml`: Build a Domain Model from YAML descriptor text.
 - `export_document`: Export a Domain Model as a canonical descriptor document.
 - `export_json`: Export a Domain Model as canonical JSON descriptor text.
 - `export_yaml`: Export a Domain Model as canonical YAML descriptor text.
-- `validate_inheritance_families`: Check a descriptor document's inheritance families before building a model.
 
 ### Classes
 

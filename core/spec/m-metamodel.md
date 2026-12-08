@@ -162,6 +162,14 @@ Exact. Native class targets are Exact even when unnamespaced. There is no
 module-global evaluation, global unique-name fallback, or retained source
 spelling. Ownerless core calls consume exact Identities.
 
+A descriptor spells a bare name relative to the declaring Entity's namespace and
+qualifies a name only with a namespace, so it has no spelling for an ownerless
+Entity from a namespaced one. Every Entity Reference position therefore refuses
+a reference that a namespaced Entity declares and that resolves to an ownerless
+Entity (`metamodel-entity-reference-not-expressible`), at the location an
+unresolved reference in that position takes. Only an Exact reference can do so,
+and every accepted model exports and re-reads to the same Identities.
+
 The fixed foundational resolver aggregates every foundational issue and
 returns either one Candidate Metamodel or no resolved value. Semantic rule sets
 never run after resolution issues. The resolver performs only identity,
@@ -737,6 +745,7 @@ in [`m-model-formation`](m-model-formation.md). No other module may emit a
 | `metamodel-invalid-entity-identity` | Namespace/name violates the canonical Entity Identity grammar. |
 | `metamodel-duplicate-entity-identity` | Two Unresolved declarations resolve to the same Entity Identity. |
 | `metamodel-unresolved-entity-reference` | An Entity Reference does not resolve under the exact/relative namespace rule. |
+| `metamodel-entity-reference-not-expressible` | An Entity Reference that a namespaced Entity declares resolves to an ownerless Entity, which no descriptor spelling names from that Entity. |
 | `metamodel-unresolved-attribute-reference` | An Attribute Reference does not resolve to an Attribute declared on or inherited by the referenced Entity. |
 | `metamodel-unresolved-relationship-reference` | A Relationship Reference does not resolve to a declared local Relationship. |
 | `metamodel-local-member-collision` | Attribute, Relationship, or top-level Value Object names collide in one Entity, or scalar/nested names collide in one Value Object. |

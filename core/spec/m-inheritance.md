@@ -609,7 +609,11 @@ owns the complete code-set declaration; this module owns each code's meaning.
   is temporal (`inheritance-temporality-not-root-owned`). This holds for BOTH
   malformed shapes: a non-temporal root with a descendant that declares a
   profile, and a temporal root whose descendant repeats, widens, or narrows one.
-  Only the root may ever carry `temporality` (*Inherited members*, above).
+  Only the root may ever carry `temporality` (*Inherited members*, above). A
+  descendant that declares any profile, `nontemporal` included, is reported
+  once, at its Entity, relating the root. Its declared profile derives no As-Of
+  Axes, so a frontend carries the declaration itself into formation and the
+  descendant has no axis or endpoint of its own to report.
 - **Optimistic locking is root-owned** — an `abstract-subtype` or
   `concrete-subtype` declares no `optimisticLocking` attribute of its own,
   regardless of whether the root itself declares one

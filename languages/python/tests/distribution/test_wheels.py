@@ -228,9 +228,9 @@ def test_descriptor_wheel_ships_the_privatized_frontend(wheelhouse: Wheelhouse) 
     assert _modules_directly_in(wheelhouse, "parallax-descriptor", "parallax/descriptor/") == {
         "parallax/descriptor/__init__.py",
         "parallax/descriptor/_adapter.py",
+        "parallax/descriptor/_diagnosis.py",
         "parallax/descriptor/_errors.py",
         "parallax/descriptor/_export.py",
-        "parallax/descriptor/_family.py",
         "parallax/descriptor/_hub.py",
         "parallax/descriptor/_ingest.py",
         "parallax/descriptor/_parse.py",

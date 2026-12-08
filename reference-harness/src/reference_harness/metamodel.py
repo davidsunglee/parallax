@@ -20,7 +20,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-from .inheritance import Family, inheritance_of
+from .inheritance import Family, inheritance_of, parent_of
 from .references import resolve_definition
 from .storage_layout import derived_primary_key_index
 from .temporality import TEMPORAL_MEMBERS, temporal_axes
@@ -228,16 +228,20 @@ def _refuse_unresolved_attribute(
 
 
 def validate_references(entity_defs: Sequence[Mapping[str, Any]]) -> None:
-    """Refuse a relationship reference that resolves to nothing.
+    """Refuse an Entity, Attribute, or Relationship reference that resolves to
+    nothing.
 
-    A defining join's target Entity and Attribute, a reverse declaration's peer
-    Entity and Relationship, and each ordering term resolve here. A join's source
-    is an Identity on the declaring Entity rather than a reference, so its validity
-    is Relationship's rule; an inheritance parent is Inheritance's.
+    An inheritance parent, a defining join's target Entity and Attribute, a
+    reverse declaration's peer Entity and Relationship, and each ordering term
+    resolve here. A join's source is an Identity on the declaring Entity rather
+    than a reference, so its validity is Relationship's rule.
     """
     definitions = _definitions(entity_defs)
     family = Family(definitions)
     for owner in definitions:
+        parent = parent_of(owner)
+        if parent is not None:
+            _resolve_entity(definitions, owner, parent)
         for relationship in _declared(owner, "relationships"):
             site = f"{_identity(owner)}.{relationship.get('name')}"
             join = relationship.get("join")

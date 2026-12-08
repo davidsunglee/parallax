@@ -53,6 +53,7 @@ from parallax.core.internal.inheritance._rules import (
     TPH_DESCENDANT_TABLE_FORBIDDEN,
 )
 from parallax.core.internal.metamodel import EntityIdentity, EntityLocation, PersistenceMode
+from parallax.core.internal.metamodel._resolve import ENTITY_REFERENCE_NOT_EXPRESSIBLE
 from parallax.core.internal.model_formation import MetamodelValidationError
 from tests._support import inheritance_models as im
 from tests._support.errors import raises_code
@@ -164,6 +165,28 @@ def test_a_concrete_subtype_subclassed_by_another_concrete_is_a_formation_issue(
     (issue,) = caught.value.issues
     assert issue.location == EntityLocation(_identity("Tug"))
     assert issue.related == (EntityLocation(_identity("Barge")),)
+
+
+def test_a_namespaced_subtype_of_an_ownerless_parent_is_a_formation_issue() -> None:
+    # Subclassing names the parent exactly, but a descriptor spells a bare parent
+    # relative to the child's namespace and has no spelling for an ownerless one,
+    # so the family could not be exported and re-read.
+    class Vehicle(Entity, inheritance=AbstractRoot(TABLE_PER_CONCRETE_SUBTYPE)):
+        id: Attr[int] = attr(primary_key=True)
+
+    class Truck(Vehicle, table="truck", namespace="fleet", inheritance=ConcreteSubtype):
+        axles: Attr[int | None] = attr(type=Int32)
+
+    class Van(Vehicle, table="van", inheritance=ConcreteSubtype):
+        seats: Attr[int | None] = attr(type=Int32)
+
+    with pytest.raises(MetamodelValidationError) as caught:
+        DomainModel(Vehicle, Truck)
+    (issue,) = caught.value.issues
+    assert issue.code == ENTITY_REFERENCE_NOT_EXPRESSIBLE
+    assert issue.location == EntityLocation(EntityIdentity("fleet", "Truck"))
+    assert issue.related == (EntityLocation(EntityIdentity(None, "Vehicle")),)
+    DomainModel(Vehicle, Van)
 
 
 def test_a_descendant_declaring_its_own_version_attribute_is_a_formation_issue() -> None:

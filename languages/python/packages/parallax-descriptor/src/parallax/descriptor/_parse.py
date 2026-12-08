@@ -455,8 +455,6 @@ def _entity_from(value: object) -> Entity:
         _attribute_from(item, f"{where}.attributes")
         for item in _list(m.get("attributes", []), where)
     )
-    endpoints, as_of = _temporal_structure(temporality)
-    attributes = (*authored, *endpoints)
     rel_raw = m.get("relationships")
     relationships = (
         tuple(_relationship_from(item, f"{where}.relationships") for item in _list(rel_raw, where))
@@ -478,6 +476,9 @@ def _entity_from(value: object) -> Entity:
     inheritance = (
         _inheritance_from(m["inheritance"], where) if m.get("inheritance") is not None else None
     )
+    owns_profile = inheritance is None or inheritance.role == "root"
+    endpoints, as_of = _temporal_structure(temporality if owns_profile else None)
+    attributes = (*authored, *endpoints)
     entity = Entity(
         name=name,
         namespace=_opt_str(m, "namespace", where),

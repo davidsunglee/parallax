@@ -60,6 +60,7 @@ from parallax.core.internal.metamodel._resolve import (
     AS_OF_ATTRIBUTE_TYPE,
     AS_OF_DIMENSION_DUPLICATE,
     DUPLICATE_ENTITY_IDENTITY,
+    ENTITY_REFERENCE_NOT_EXPRESSIBLE,
     INDEX_ATTRIBUTE_DUPLICATE,
     INDEX_ATTRIBUTE_MISSING,
     INDEX_ATTRIBUTE_NOT_LOCAL,
@@ -171,36 +172,89 @@ def test_a_reverse_declaration_resolves_only_to_its_peer_identity() -> None:
     )
 
 
-def test_an_exact_unnamespaced_reference_is_not_an_owner_relative_name() -> None:
-    ownerless = EntityIdentity(None, "Item")
-    order = Declaration(
-        identity=_ORDER,
-        attributes=(key(_ORDER),),
+def _items_of(entity: EntityIdentity, target: EntityIdentity) -> Declaration:
+    """``entity`` keyed and defining ``items`` over an exact ``target``."""
+    return Declaration(
+        identity=entity,
+        attributes=(key(entity),),
         relationships=(
             UnresolvedDefiningRelationshipDeclaration(
-                identity=RelationshipIdentity(_ORDER, "items"),
+                identity=RelationshipIdentity(entity, "items"),
                 cardinality=Cardinality.ONE_TO_MANY,
                 join=UnresolvedRelationshipJoin(
-                    source=AttributeIdentity(_ORDER, "id"),
-                    target=AttributeReference(ExactEntityReference(ownerless), "orderId"),
+                    source=AttributeIdentity(entity, "id"),
+                    target=AttributeReference(ExactEntityReference(target), "orderId"),
                 ),
             ),
         ),
     )
+
+
+def test_an_exact_unnamespaced_reference_is_not_an_owner_relative_name() -> None:
+    ownerless = EntityIdentity(None, "Item")
     namespaced_peer = Declaration(
         identity=_ITEM, attributes=(key(_ITEM), attribute(_ITEM, "orderId"))
     )
-    assert codes(source(order, namespaced_peer)) == (UNRESOLVED_ENTITY_REFERENCE,)
+    assert codes(source(_items_of(_ORDER, ownerless), namespaced_peer)) == (
+        UNRESOLVED_ENTITY_REFERENCE,
+    )
 
+    ownerless_order = EntityIdentity(None, "Order")
     ownerless_peer = Declaration(
         identity=ownerless, attributes=(key(ownerless), attribute(ownerless, "orderId"))
     )
-    candidate = accepted(source(order, ownerless_peer))
-    resolved = candidate.entity(_ORDER)
+    candidate = accepted(source(_items_of(ownerless_order, ownerless), ownerless_peer))
+    resolved = candidate.entity(ownerless_order)
     assert resolved is not None
     declared = resolved.relationships[0]
     assert isinstance(declared, DefiningRelationshipDeclaration)
     assert declared.join.target.entity == ownerless
+
+
+def test_a_namespaced_entitys_reference_to_an_ownerless_entity_is_not_expressible() -> None:
+    ownerless = EntityIdentity(None, "Item")
+    ownerless_peer = Declaration(
+        identity=ownerless,
+        attributes=(key(ownerless), attribute(ownerless, "orderId")),
+        relationships=(
+            UnresolvedDefiningRelationshipDeclaration(
+                identity=RelationshipIdentity(ownerless, "order"),
+                cardinality=Cardinality.MANY_TO_ONE,
+                join=UnresolvedRelationshipJoin(
+                    source=AttributeIdentity(ownerless, "orderId"),
+                    target=AttributeReference(RelativeEntityReference("Order"), "id"),
+                ),
+            ),
+        ),
+        inheritance=AbstractRoot(TablePerHierarchy("kind")),
+    )
+    reverse = UnresolvedReverseRelationshipDeclaration(
+        identity=RelationshipIdentity(_PET, "orders"),
+        reverse_of=RelationshipReference(ExactEntityReference(ownerless), "order"),
+    )
+    subtype = Declaration(
+        identity=_PET,
+        relationships=(reverse,),
+        inheritance=ConcreteSubtype(ExactEntityReference(ownerless), "pet"),
+    )
+    order = EntityIdentity(None, "Order")
+    ownerless_order = Declaration(identity=order, attributes=(key(order),))
+    related = (EntityLocation(ownerless),)
+    assert rejection(
+        source(_items_of(_ORDER, ownerless), ownerless_peer, subtype, ownerless_order)
+    ) == (
+        MetamodelIssue(
+            ENTITY_REFERENCE_NOT_EXPRESSIBLE,
+            RelationshipLocation(RelationshipIdentity(_ORDER, "items")),
+            related,
+        ),
+        MetamodelIssue(ENTITY_REFERENCE_NOT_EXPRESSIBLE, EntityLocation(_PET), related),
+        MetamodelIssue(
+            ENTITY_REFERENCE_NOT_EXPRESSIBLE,
+            RelationshipLocation(RelationshipIdentity(_PET, "orders")),
+            related,
+        ),
+    )
 
 
 def test_a_qualified_reference_reaches_another_namespace() -> None:

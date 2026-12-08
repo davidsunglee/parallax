@@ -1754,7 +1754,6 @@
             "metamodel-temporal-member-reserved",
             "pk-gen-key-sequence-conflict",
             "pk-gen-key-sequence-subtype-override",
-            "inheritance-unknown-parent",
             "inheritance-cycle",
             "inheritance-missing-root",
             "inheritance-concrete-without-abstract-root",

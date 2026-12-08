@@ -79,7 +79,6 @@ _TAG_COLUMN_MAX_LENGTH = 32
 
 # --- rule vocabulary (kept in lockstep with the compatibility-case schema) --
 
-INHERITANCE_UNKNOWN_PARENT = "inheritance-unknown-parent"
 INHERITANCE_CYCLE = "inheritance-cycle"
 INHERITANCE_MISSING_ROOT = "inheritance-missing-root"
 INHERITANCE_CONCRETE_WITHOUT_ABSTRACT_ROOT = "inheritance-concrete-without-abstract-root"
@@ -126,7 +125,6 @@ TYPE_KEY = "_type"
 
 MODEL_REJECTED_RULES: frozenset[str] = frozenset(
     {
-        INHERITANCE_UNKNOWN_PARENT,
         INHERITANCE_CYCLE,
         INHERITANCE_MISSING_ROOT,
         INHERITANCE_CONCRETE_WITHOUT_ABSTRACT_ROOT,
@@ -854,8 +852,8 @@ def _independent_families(
 
     A position declares at most one parent, so two roots can never share an
     ancestry and every participant falls in exactly one family. Meaningful only
-    once unknown parents and cycles are rejected, which is what makes each
-    upward walk terminate at a single top.
+    once foundational resolution has refused unknown parents and cycles are
+    rejected, which is what makes each upward walk terminate at a single top.
     """
     grouped: dict[str, list[dict[str, Any]]] = {}
     for definition in participants:
@@ -881,7 +879,6 @@ def validate_family_defs(entity_defs: list[dict[str, Any]]) -> None:
         return
 
     family = Family(entity_defs)
-    _check_parents_declared(family, participants)
     _check_parents_acyclic(family, participants)
     _check_root_owned_declarations(participants)
     _check_concrete_root_ancestry(family, participants)
@@ -946,18 +943,6 @@ def _check_member_shadowing(family: Family, participants: list[dict[str, Any]]) 
             raise RejectionError(
                 INHERITANCE_MEMBER_SHADOWING,
                 f"{definition['name']!r} redeclares inherited member(s) {shadowed!r}",
-            )
-
-
-def _check_parents_declared(family: Family, participants: list[dict[str, Any]]) -> None:
-    for definition in participants:
-        key = family.key_of(definition)
-        parent = family.parents[key]
-        if parent is not None and parent not in family.defs:
-            raise RejectionError(
-                INHERITANCE_UNKNOWN_PARENT,
-                f"{definition['name']!r} names parent {parent!r}, which the descriptor "
-                f"does not declare",
             )
 
 

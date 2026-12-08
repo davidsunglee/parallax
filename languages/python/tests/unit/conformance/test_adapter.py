@@ -783,7 +783,7 @@ def test_run_case_rejected_model_reports_the_classified_rule() -> None:
     validate_adapter_envelope(envelope)
     assert envelope["status"] == "ok"
     assert envelope["observations"] == {
-        "rejectedRule": "inheritance-unknown-parent",
+        "rejectedRule": "metamodel-unresolved-entity-reference",
         "databaseCalls": 0,
     }
 

@@ -23,7 +23,7 @@ from parallax.core.internal.metamodel import Metamodel as AcceptedMetamodel
 from parallax.core.internal.model_formation import MetamodelValidationError
 from parallax.core.internal.object_query import deserialize as deserialize_query
 from parallax.core.internal.unit_work import KeyedWriteInstruction
-from parallax.descriptor import domain_model_from_document, validate_inheritance_families
+from parallax.descriptor import diagnose_document, domain_model_from_document
 from parallax.postgres import PostgresBinding
 
 __all__ = ["rejected_rule", "run_rejected_case"]
@@ -97,17 +97,12 @@ def run_rejected_case(case: case_format.Case) -> str:
     `objectQuery` input is deserialized through the same `m-object-query` serde
     every read uses, then checked by production's own read gate
     (`execution._read_query.resolve_read_query`), which owns target resolution, so
-    the two paths cannot drift. A `model` input first
-    passes the descriptor frontend's own pre-formation family validator
-    (:func:`~parallax.descriptor.validate_inheritance_families`) for descriptor
-    spellings the accepted algebra cannot represent, then goes through the same
-    public :func:`~parallax.descriptor.domain_model_from_document` door every
-    reusable corpus model does. **That order is load-bearing, not incidental**:
-    the document door gates on the canonical schema FIRST, and four inline
-    `rejected` models violate that schema on purpose, so forming first would
-    report each as `descriptor-schema-invalid` instead of the family rule the
-    case authored. The family validator parses shape only and has no schema phase,
-    which is exactly why it can answer for a document expected never to form.
+    the two paths cannot drift. A `model` input is diagnosed by the descriptor
+    frontend's public :func:`~parallax.descriptor.diagnose_document` door, which
+    applies `m-case-format`'s admission rule: the canonical schema first, then
+    formation, except that a single violation of an admitted family shape is
+    formed as written and answered by formation's one issue at that Entity. A
+    model it finds no issue in is resolved under the case binding.
 
     A `write` input is one of four, dispatched in order on the members the input
     itself carries (`m-case-format` Rejected cases) — never on the case's tags or
@@ -161,21 +156,22 @@ def _rejected_object_query(
 
 def _rejected_model(case: case_format.Case, inline_model: Mapping[str, object]) -> str:
     try:
-        validate_inheritance_families(inline_model)
+        issue = diagnose_document(inline_model)
+    except MetamodelValidationError as exc:
+        codes = tuple(issue.code for issue in exc.issues)
+        raise UnclassifiedEngineError(
+            f"{case.path.name}: inline model produced {len(codes)} formation issues "
+            f"{codes!r}; a rejected case must isolate exactly one rule"
+        ) from exc
+    except ParallaxError as exc:
+        return rejected_rule(exc, case)
+    if issue is not None:
+        return issue.code
+    try:
         accepted = models.accepted_model_of(domain_model_from_document(inline_model))
         ResolvedBinding(accepted, case_binding(case))
     except BindingError as exc:
         return _single_binding_issue(case, exc)
-    except MetamodelValidationError as exc:
-        codes = tuple(issue.code for issue in exc.issues)
-        if len(codes) != 1:
-            raise UnclassifiedEngineError(
-                f"{case.path.name}: inline model produced {len(codes)} formation issues "
-                f"{codes!r}; a rejected case must isolate exactly one rule"
-            ) from exc
-        return codes[0]
-    except ParallaxError as exc:
-        return rejected_rule(exc, case)
     raise UnclassifiedEngineError(
         f"{case.path.name}: the model-aware validator accepted an inline model the case "
         "expects rejected pre-SQL"

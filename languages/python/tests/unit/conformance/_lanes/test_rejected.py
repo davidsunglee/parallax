@@ -235,20 +235,48 @@ def test_run_rejected_case_raises_for_a_malformed_query() -> None:
 
 
 def test_run_rejected_case_raises_for_a_malformed_inline_model() -> None:
-    # The family door parses shape only, so a document that is not a descriptor
-    # at all is ITS refusal — reported against the case rather than graded as a
-    # family rule, because no rule was violated by a model that never parsed.
+    # The schema answers first, so a document that is not a descriptor at all is
+    # ITS refusal — reported against the case rather than graded as a rule.
     malformed_model: dict[str, object] = {"model": {"entities": [{"attributes": []}]}}
-    with pytest.raises(UnclassifiedEngineError, match="`name` must be a string"):
+    with pytest.raises(UnclassifiedEngineError, match="descriptor-schema-invalid"):
         rejected.run_rejected_case(_synthetic_rejected(malformed_model))
 
 
+def test_an_admitted_family_shape_beside_a_second_schema_violation_is_the_schemas() -> None:
+    # A subtype that declares the strategy is admitted alone; a misspelled type
+    # elsewhere is a second violation, which leaves the schema's refusal standing.
+    model: dict[str, object] = {
+        "entities": [
+            {
+                "name": "Animal",
+                "table": "animal",
+                "inheritance": {
+                    "role": "root",
+                    "strategy": "table-per-hierarchy",
+                    "tag": {"column": "kind"},
+                },
+                "attributes": [{"name": "id", "type": "int64", "primaryKey": True}],
+            },
+            {
+                "name": "Dog",
+                "inheritance": {
+                    "role": "concrete-subtype",
+                    "strategy": "table-per-hierarchy",
+                    "parent": "Animal",
+                    "tagValue": "dog",
+                },
+                "attributes": [{"name": "bark", "type": "int32", "nullable": "yes"}],
+            },
+        ]
+    }
+    with pytest.raises(UnclassifiedEngineError, match="descriptor-schema-invalid"):
+        rejected.run_rejected_case(_synthetic_rejected({"model": model}))
+
+
 def test_run_rejected_case_raises_for_an_inline_model_the_schema_refuses() -> None:
-    # The second door's own refusal, which the first cannot reach: a document
-    # whose families are well formed but whose canonical schema they are not.
-    # The family validator has no schema phase and returns, so this arrives at
-    # `domain_model_from_document` and is `descriptor-schema-invalid` — an engine
-    # report, never a graded rule, since a rejected case names a model rule.
+    # A schema refusal no admitted family shape answers stays
+    # `descriptor-schema-invalid`: an engine report, never a graded rule, since a
+    # rejected case names a model rule.
     schema_invalid: dict[str, object] = {
         "model": {
             "entities": [

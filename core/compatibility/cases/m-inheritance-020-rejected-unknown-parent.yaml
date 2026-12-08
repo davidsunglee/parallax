@@ -1,5 +1,5 @@
-# Negative (m-inheritance, resolved Q3/Q4): a concrete subtype names a parent that
-# the descriptor does not declare.
+# Negative (m-inheritance, m-metamodel): a concrete subtype names a parent that the
+# descriptor does not declare, which foundational reference resolution refuses.
 model: models/payment.yaml
 tags: [m-inheritance, m-descriptor, m-metamodel, m-model-formation, rejected, negative, slice-snapshot-1]
 shape: rejected
@@ -22,4 +22,4 @@ when:
         attributes:
           - { name: barkVolume, type: int32, column: bark_volume, nullable: true }
 then:
-  rejectedRule: inheritance-unknown-parent
+  rejectedRule: metamodel-unresolved-entity-reference

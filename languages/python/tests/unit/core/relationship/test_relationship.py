@@ -36,6 +36,7 @@ from parallax.core.internal.metamodel import (
     IssueCode,
     Metamodel,
     MetamodelIssue,
+    MisplacedFamilyFact,
     Multiplicity,
     NullPlacement,
     PersistenceMode,
@@ -247,6 +248,7 @@ class _Declared:
     value_objects: tuple[ValueObjectOccurrenceDeclaration, ...] = ()
     as_of_axes: tuple[AsOfAxisMetadata, ...] = ()
     inheritance: InheritanceMetadata | None = None
+    misplaced_family_facts: tuple[MisplacedFamilyFact, ...] = ()
     indices: tuple[IndexMetadata, ...] = ()
     declared_primary_key_index: IndexMetadata | None = None
     authored_indices: tuple[IndexMetadata, ...] = ()

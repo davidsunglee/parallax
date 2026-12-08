@@ -2869,7 +2869,7 @@ endpoint bears a reserved temporal endpoint name (see `m-metamodel`),
 allocator key but disagree on its settings or key type (see `m-pk-gen`),
 `pk-gen-key-sequence-subtype-override`: an inheritance subtype declares a
 KeySequence key of its own (see `m-pk-gen`),
-`inheritance-unknown-parent`, `inheritance-cycle`,
+`inheritance-cycle`,
 `inheritance-missing-root`,
 `inheritance-concrete-without-abstract-root`,
 `inheritance-concrete-subtype-with-children`,
