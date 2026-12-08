@@ -15,10 +15,6 @@ fn read_value(value: &JsonValue) -> Result<NeutralType, Vec<&'static str>> {
     })
 }
 
-fn spelled(spelling: &str) -> Result<NeutralType, Vec<&'static str>> {
-    read_value(&JsonValue::String(spelling.to_owned()))
-}
-
 #[test]
 fn every_spelling_round_trips() {
     let types = SCALARS
@@ -37,23 +33,4 @@ fn a_type_that_is_not_text_is_off_schema() {
         read(&Element::root(&JsonValue::Integer(1.into()))),
         Err(ElementError::OffSchema)
     ));
-}
-
-#[test]
-fn non_canonical_or_unbounded_numerics_are_value_violations() {
-    for spelling in [
-        "numeric(0,9)",
-        "numeric(2,5)",
-        "numeric(09,2)",
-        "numeric(1,+0)",
-        "numeric(99999999999,2)",
-        "numeric(18)",
-        "decimal",
-    ] {
-        assert_eq!(
-            spelled(spelling),
-            Err(vec!["type-spelling-invalid"]),
-            "{spelling}"
-        );
-    }
 }

@@ -5,6 +5,9 @@ use std::fmt;
 use crate::Integer;
 
 /// A value of JSON's data model, which a YAML or JSON document decodes to.
+///
+/// A YAML float may also be infinite or NaN, which JSON cannot represent and
+/// [`to_json`](crate::to_json) refuses.
 #[derive(Debug, Clone, PartialEq)]
 pub enum JsonValue {
     Null,

@@ -79,6 +79,3 @@ impl Error for DescriptorError {
         }
     }
 }
-
-#[cfg(test)]
-mod tests;

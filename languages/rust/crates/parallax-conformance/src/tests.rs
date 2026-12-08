@@ -411,6 +411,18 @@ entities:
     persistence: read-only
     inheritance: { role: concrete-subtype, parent: Payment, tagValue: card }
 ",
+        // A repeated persistence beside a table the strategy forbids.
+        "\
+entities:
+  - name: Payment
+    table: payments
+    attributes: [{ name: id, type: int64, primaryKey: true }]
+    inheritance: { strategy: table-per-hierarchy, role: root, tag: { column: kind } }
+  - name: CardPayment
+    table: cards
+    persistence: read-only
+    inheritance: { role: concrete-subtype, parent: Payment, tagValue: card }
+",
     ] {
         let reason = undiagnosed(model);
         let Undiagnosed::Descriptor(error @ DescriptorError::Schema(_)) = &reason else {

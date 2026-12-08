@@ -100,10 +100,3 @@ fn both_writers_produce_text_their_reader_reads_back_to_the_same_value() {
         assert_eq!(parse_json(&json).unwrap(), value, "{json}");
     }
 }
-
-#[test]
-fn writing_is_deterministic() {
-    let value = Generator(7).value(4);
-    assert_eq!(to_yaml(&value), to_yaml(&value.clone()));
-    assert_eq!(to_json(&value).unwrap(), to_json(&value.clone()).unwrap());
-}

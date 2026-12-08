@@ -26,6 +26,3 @@ pub(crate) fn formed(descriptor: &JsonValue) -> Result<DomainModel, LoadError> {
     })?;
     parallax_core::form_model(declarations).map_err(LoadError::Model)
 }
-
-#[cfg(test)]
-mod tests;

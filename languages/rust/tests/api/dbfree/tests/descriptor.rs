@@ -279,6 +279,8 @@ entity:
     - { name: id, type: int64, primaryKey: true }
     - { name: amount, type: 'numeric(2,5)' }
     - { name: fee, type: 'numeric(09,2)' }
+    - { name: rate, type: 'numeric(0,9)' }
+    - { name: total, type: 'numeric(99999999999,2)' }
 ",
     )
     .unwrap_err();
@@ -286,22 +288,24 @@ entity:
         panic!("an ingestion refusal");
     };
     assert_eq!(refused.code(), "descriptor-value-invalid");
+    assert!(std::error::Error::source(&refused).is_none());
     let DescriptorError::Value(found) = &refused else {
         panic!("a value-phase refusal");
     };
     assert_eq!(
         violations(found),
-        [
-            (
-                "entity/attributes/1/type".to_owned(),
+        (1..=4)
+            .map(|index| (
+                format!("entity/attributes/{index}/type"),
                 "type-spelling-invalid"
-            ),
-            (
-                "entity/attributes/2/type".to_owned(),
-                "type-spelling-invalid"
-            ),
-        ]
+            ))
+            .collect::<Vec<_>>()
     );
+    let written = refused.to_string();
+    let lines: Vec<&str> = written.lines().collect();
+    assert_eq!(lines.len(), 5);
+    assert_eq!(lines[0], "descriptor-value-invalid:");
+    assert!(lines[1].starts_with("  $.entity.attributes[1].type type-spelling-invalid: "));
 }
 
 fn model_issues(refused: &LoadError) -> &ModelIssues {
@@ -406,6 +410,12 @@ fn an_ingestion_refusal_arrives_as_its_descriptor_error() {
         panic!("an ingestion refusal");
     };
     assert_eq!(error.code(), "descriptor-invalid-syntax");
+    assert!(
+        error
+            .to_string()
+            .starts_with("descriptor-invalid-syntax: json syntax error")
+    );
+    assert!(std::error::Error::source(error).is_some());
     assert_eq!(refused.to_string(), error.to_string());
     let source = std::error::Error::source(&refused).and_then(|source| source.downcast_ref());
     assert!(std::ptr::eq(source.unwrap(), error));
