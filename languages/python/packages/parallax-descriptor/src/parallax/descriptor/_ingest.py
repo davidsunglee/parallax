@@ -2,12 +2,14 @@ from __future__ import annotations
 
 import functools
 import json
-from collections.abc import Iterable, Mapping
+import re
+from collections.abc import Iterable, Iterator, Mapping
 from importlib import resources
 from typing import Any, cast
 
 import jsonschema
 import yaml
+from jsonschema import validators
 from jsonschema.protocols import Validator
 
 from parallax.core.internal.metamodel import UnresolvedMetamodel, derive_temporal_structure
@@ -144,8 +146,42 @@ def _judged(
 
 
 @functools.cache
+def _ecma_regex(pattern: str) -> re.Pattern[str]:
+    """``pattern`` with ECMA-262's ``$``, which asserts the end of input.
+
+    Python's ``$`` also matches before a final newline, so ``^[a-z]+$`` would
+    accept ``"name\\n"``.
+    """
+    translated: list[str] = []
+    escaped = in_class = False
+    for char in pattern:
+        if escaped:
+            escaped = False
+        elif char == "\\":
+            escaped = True
+        elif in_class:
+            in_class = char != "]"
+        elif char == "[":
+            in_class = True
+        elif char == "$":
+            char = r"\Z"
+        translated.append(char)
+    return re.compile("".join(translated))
+
+
+def _ecma_pattern(
+    validator: Validator, pattern: str, instance: object, schema: object
+) -> Iterator[jsonschema.ValidationError]:
+    if isinstance(instance, str) and not _ecma_regex(pattern).search(instance):
+        yield jsonschema.ValidationError(f"{instance!r} does not match {pattern!r}")
+
+
+@functools.cache
 def _validator() -> Validator:
-    return jsonschema.Draft202012Validator(json.loads(schema_text()))
+    ecma: type[Validator] = cast("Any", validators).extend(
+        jsonschema.Draft202012Validator, {"pattern": _ecma_pattern}
+    )
+    return ecma(json.loads(schema_text()))
 
 
 def _validate_schema(document: object) -> None:

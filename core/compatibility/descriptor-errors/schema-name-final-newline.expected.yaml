@@ -1,0 +1,9 @@
+phase: schema
+code: descriptor-schema-invalid
+violations:
+  - path: [entity, attributes, 1, name]
+    rule: pattern
+  - path: [entity, indices, 0, name]
+    rule: pattern
+  - path: [entity, name]
+    rule: pattern
