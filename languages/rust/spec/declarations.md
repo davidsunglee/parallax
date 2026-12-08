@@ -127,7 +127,19 @@ in four ways:
   `join`, `order_by` and `attributes` name fields: in `join(a = b)`, `a` is a
   field of the declaring struct and `b` one of the related struct.
   `reverse_of` names a relationship by the name its own group declares, as
-  `Customer.orders`.
+  `Customer.orders`. A relationship's token sits among the fields' tokens, so
+  a group that names a relationship where it needs a field, or a field where
+  it needs a relationship, compiles, and formation refuses it.
+- A defining group is `one_to_many`, `many_to_one` or `one_to_one`, and states
+  its `join(a = b)`; `dependent` marks an owned target. A reverse group
+  states neither, because its peer owns them. An ordering term is a field of
+  the related struct with at most one direction and one null placement, as
+  `order_by(placed_at.desc().nulls_first(), id)`: ascending with nulls last
+  unless stated.
+- `layout(document(column = ".."))` selects document storage. Columns, the
+  default, has no spelling. The layout is the family root's, and the schema
+  admits it on any entity, so the derive accepts it on a subtype and
+  formation refuses it there.
 - `numeric(precision, scale)` accompanies every numeric field, because core
   requires both and the field's type supplies neither.
 - The version is declared in the header, because the struct does not hold it:

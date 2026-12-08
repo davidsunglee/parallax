@@ -713,3 +713,242 @@ fn the_family_grammar_refuses_what_it_cannot_read() {
         assert!(refusal(input).contains(message), "{message}");
     }
 }
+
+#[test]
+fn relationships_and_a_layout_expand_to_tokens_and_declarations() {
+    let output = entity(quote! {
+        #[parallax(table = "orders", layout(document(column = "body")))]
+        #[parallax(reverse_of(r#customer: Customer.orders, name = "buyer", order_by(id)))]
+        #[parallax(one_to_many(order_lines: Line, join(id = order_id), dependent, order_by(line_no.desc().nulls_first(), id.asc().nulls_last())))]
+        #[parallax(one_to_one(invoice: Invoice, join(id = order_id)))]
+        pub struct Order {
+            #[parallax(primary_key)]
+            pub id: i64,
+        }
+    });
+    let expected = quote! {
+        #[doc = "The field tokens of [`Order`]."]
+        pub struct OrderFields {
+            pub id: ::parallax::Field<Order, i64>,
+            pub r#customer: ::parallax::Related<Order, Customer>,
+            pub order_lines: ::parallax::Related<Order, Line>,
+            pub invoice: ::parallax::Related<Order, Invoice>,
+        }
+
+        #[automatically_derived]
+        impl ::parallax::Entity for Order {
+            type Fields = OrderFields;
+            const FIELDS: OrderFields = OrderFields {
+                id: ::parallax::Field::new("id"),
+                r#customer: ::parallax::Related::new("buyer"),
+                order_lines: ::parallax::Related::new("orderLines"),
+                invoice: ::parallax::Related::new("invoice"),
+            };
+            const IDENTITY: ::parallax::EntityIdentity =
+                ::parallax::EntityIdentity::new(::core::option::Option::None, "Order");
+
+            fn declaration() -> ::parallax::__private::EntityDeclaration {
+                ::parallax::__private::EntityDeclaration::new(<Self as ::parallax::Entity>::IDENTITY)
+                    .table(::core::option::Option::Some("orders"))
+                    .layout(::core::option::Option::Some(::parallax::__private::document_layout("body")))
+                    .attributes([
+                        ::parallax::__private::attribute("id", ::core::option::Option::None, {
+                            const SCALAR: ::parallax::__private::ScalarAttribute =
+                                ::parallax::__private::scalar::<i64>();
+                            SCALAR
+                        })
+                        .primary_key(::parallax::__private::key::<i64>(
+                            ::parallax::PrimaryKeyGeneration::ApplicationAssigned
+                        ))
+                    ])
+                    .relationships([
+                        ::parallax::__private::reverse::<Customer>(
+                            "buyer",
+                            <Customer as ::parallax::Entity>::FIELDS.orders.name(),
+                        )
+                        .order_by([::parallax::__private::OrderDeclaration::new(
+                            <Customer as ::parallax::Entity>::FIELDS.id.name(),
+                            ::parallax::SortDirection::Ascending,
+                            ::parallax::NullPlacement::NullsLast,
+                        )]),
+                        ::parallax::__private::defining::<Line>(
+                            "orderLines",
+                            ::parallax::Cardinality::OneToMany,
+                            <Self as ::parallax::Entity>::FIELDS.id.name(),
+                            <Line as ::parallax::Entity>::FIELDS.order_id.name(),
+                            true,
+                        )
+                        .order_by([
+                            ::parallax::__private::OrderDeclaration::new(
+                                <Line as ::parallax::Entity>::FIELDS.line_no.name(),
+                                ::parallax::SortDirection::Descending,
+                                ::parallax::NullPlacement::NullsFirst,
+                            ),
+                            ::parallax::__private::OrderDeclaration::new(
+                                <Line as ::parallax::Entity>::FIELDS.id.name(),
+                                ::parallax::SortDirection::Ascending,
+                                ::parallax::NullPlacement::NullsLast,
+                            )
+                        ]),
+                        ::parallax::__private::defining::<Invoice>(
+                            "invoice",
+                            ::parallax::Cardinality::OneToOne,
+                            <Self as ::parallax::Entity>::FIELDS.id.name(),
+                            <Invoice as ::parallax::Entity>::FIELDS.order_id.name(),
+                            false,
+                        )
+                    ])
+            }
+        }
+    };
+    assert_eq!(output.to_string(), expected.to_string());
+}
+
+#[test]
+fn the_relationship_grammar_refuses_what_it_cannot_read() {
+    for (group, message) in [
+        (
+            quote!(one_to_many(orders: Order)),
+            "names its `join(a = b)`",
+        ),
+        (
+            quote!(one_to_many(orders: Order, join(id = a), cascade)),
+            "unknown relationship key",
+        ),
+        (
+            quote!(reverse_of(customer: Customer.orders, join(id = id))),
+            "are its defining peer's",
+        ),
+        (
+            quote!(reverse_of(customer: Customer.orders, dependent)),
+            "are its defining peer's",
+        ),
+        (
+            quote!(one_to_many(orders: Order, join(id = a), join(id = b))),
+            "this key is declared twice",
+        ),
+        (
+            quote!(one_to_many(orders: Order, join(id = a), dependent, dependent)),
+            "this key is declared twice",
+        ),
+        (
+            quote!(one_to_many(orders: Order, join(id = a), order_by(id), order_by(id))),
+            "this key is declared twice",
+        ),
+        (
+            quote!(one_to_many(orders: Order, join(id = a), name = "a", name = "b")),
+            "this key is declared twice",
+        ),
+        (
+            quote!(one_to_many(orders: Order, join(id = a, b = c))),
+            "a join pairs one field with one field",
+        ),
+        (
+            quote!(one_to_many(orders: Order, join(id = a), order_by())),
+            "an ordering names at least one field",
+        ),
+        (
+            quote!(one_to_many(orders: Order, join(id = a), order_by(id.asc().desc()))),
+            "already states this modifier's choice",
+        ),
+        (
+            quote!(one_to_many(orders: Order, join(id = a), order_by(id.nulls_last().nulls_first()))),
+            "already states this modifier's choice",
+        ),
+        (
+            quote!(one_to_many(orders: Order, join(id = a), order_by(id.descending()))),
+            "an ordering modifier is",
+        ),
+        (
+            quote!(one_to_many(orders: Order, join(id = a), order_by(id.desc(true)))),
+            "an ordering modifier takes no argument",
+        ),
+    ] {
+        let output = refusal(quote! {
+            #[parallax(table = "t", #group)]
+            struct Customer { id: i64 }
+        });
+        assert!(output.contains(message), "{message}: {output}");
+    }
+}
+
+#[test]
+fn a_reserved_or_colliding_relationship_name_is_a_compile_error() {
+    for (input, message) in [
+        (
+            quote! {
+                #[parallax(table = "t", one_to_many(version: Order, join(id = a)))]
+                struct Customer { id: i64 }
+            },
+            "`version` is a method every node handle has",
+        ),
+        (
+            quote! {
+                #[parallax(table = "t", one_to_many(orders: Order, name = "Orders", join(id = a)))]
+                struct Customer { id: i64 }
+            },
+            "`Orders` is not a member name",
+        ),
+        (
+            quote! {
+                #[parallax(table = "t", one_to_many(orders: Order, join(id = a)))]
+                struct Customer { id: i64, orders: i64 }
+            },
+            "another member already has the canonical name `orders`",
+        ),
+        (
+            quote! {
+                #[parallax(table = "t", one_to_many(orders: Order, name = "purchases", join(id = a)))]
+                struct Customer { id: i64, #[parallax(name = "orderCount")] orders: i64 }
+            },
+            "another member is already declared as `orders`",
+        ),
+        (
+            quote! {
+                #[parallax(one_to_many(account: Order, name = "orders", join(id = a)))]
+                struct Customer { #[parallax(parent)] account: Account }
+            },
+            "another member is already declared as `account`",
+        ),
+    ] {
+        let output = refusal(input);
+        assert!(output.contains(message), "{message}: {output}");
+    }
+}
+
+#[test]
+fn the_layout_grammar_refuses_what_it_cannot_read() {
+    for (input, message) in [
+        (
+            quote!(layout(columns)),
+            "columns, the default, has no spelling",
+        ),
+        (quote!(layout(document())), "names its column in"),
+        (
+            quote!(layout(document(name = "body"))),
+            "names only its column",
+        ),
+        (
+            quote!(layout(document(column = "body", column = "doc"))),
+            "names only its column",
+        ),
+        (quote!(layout(document(column = ""))), "this name is empty"),
+        (
+            quote!(layout(document(column = "body"), document(column = "doc"))),
+            "a layout is one document",
+        ),
+        (
+            quote!(
+                layout(document(column = "a")),
+                layout(document(column = "b"))
+            ),
+            "this key is declared twice",
+        ),
+    ] {
+        let output = refusal(quote! {
+            #[parallax(table = "t", #input)]
+            struct Note { id: i64 }
+        });
+        assert!(output.contains(message), "{message}: {output}");
+    }
+}

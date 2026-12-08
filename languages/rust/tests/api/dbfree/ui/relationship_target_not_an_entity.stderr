@@ -1,0 +1,22 @@
+error[E0277]: the trait bound `Ledger: parallax::Entity` is not satisfied
+ --> ui/relationship_target_not_an_entity.rs:9:32
+  |
+9 | #[parallax(many_to_one(ledger: Ledger, join(ledger_id = id)))]
+  |                                ^^^^^^ unsatisfied trait bound
+  |
+help: the trait `parallax::Entity` is not implemented for `Ledger`
+ --> ui/relationship_target_not_an_entity.rs:3:1
+  |
+3 | pub struct Ledger {
+  | ^^^^^^^^^^^^^^^^^
+help: the trait `parallax::Entity` is implemented for `Entry`
+ --> ui/relationship_target_not_an_entity.rs:7:10
+  |
+7 | #[derive(Entity)]
+  |          ^^^^^^
+note: required by a bound in `parallax::__private::defining`
+ --> $WORKSPACE/crates/parallax/src/entity.rs
+  |
+  | pub fn defining<T: Entity>(
+  |                    ^^^^^^ required by this bound in `defining`
+  = note: this error originates in the derive macro `Entity` (in Nightly builds, run with -Z macro-backtrace for more info)

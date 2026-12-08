@@ -1,11 +1,13 @@
+use std::borrow::Cow;
+
 use parallax_core::{
-    EntityDeclaration, EntityIdentity, EntityMetadata, PersistenceMode, Temporality,
+    EntityDeclaration, EntityIdentity, EntityMetadata, PersistenceMode, StorageLayout, Temporality,
 };
 use parallax_yaml_json::Document;
 
 use crate::element::{Element, Read, Vocabulary, both};
-use crate::export::{Entries, Written, text, written_sequence};
-use crate::{attribute, index, inheritance};
+use crate::export::{Entries, ExportError, Written, text, written_sequence};
+use crate::{attribute, index, inheritance, relationship};
 
 impl Vocabulary for PersistenceMode {
     const VALUES: &'static [Self] = &[Self::ReadWrite, Self::ReadOnly];
@@ -52,17 +54,54 @@ fn read(element: &Element<'_>) -> Read<EntityDeclaration> {
         .table(element.optional_text("table")?.map(str::to_owned))
         .persistence(element.word("persistence")?)
         .temporality(element.word("temporality")?)
+        .layout(read_layout(element)?)
         .inheritance(inheritance)
         .misplaced(misplaced.into_iter().flatten());
     // An endpoint name a subtype authors is formation's to judge.
     let deriving = declaration.deriving_temporality();
-    let (attributes, indices) = both(
-        element.each("attributes", |attribute| {
-            attribute::read(attribute, deriving)
-        }),
+    let ((attributes, relationships), indices) = both(
+        both(
+            element.each("attributes", |attribute| {
+                attribute::read(attribute, deriving)
+            }),
+            element.each("relationships", relationship::read),
+        ),
         element.each("indices", index::read),
     )?;
-    Ok(declaration.attributes(attributes).indices(indices))
+    Ok(declaration
+        .attributes(attributes)
+        .relationships(relationships)
+        .indices(indices))
+}
+
+/// The declared layout: a document's structured column, or none, the only
+/// spelling of columns.
+fn read_layout(element: &Element<'_>) -> Read<Option<StorageLayout>> {
+    element
+        .optional_at("layout")?
+        .map(|layout| {
+            layout
+                .at("document")?
+                .text("column")
+                .map(|column| StorageLayout::Document {
+                    column: Cow::Owned(column.to_owned()),
+                })
+        })
+        .transpose()
+}
+
+/// The declared layout, when it is a document: columns has no spelling.
+fn write_layout(layout: Option<&StorageLayout>) -> Result<Option<Document>, ExportError> {
+    match layout {
+        Some(StorageLayout::Document { column }) => {
+            let document = Entries::default().with("column", text(column)).build()?;
+            Entries::default()
+                .with("document", document)
+                .build()
+                .map(Some)
+        }
+        Some(StorageLayout::Columns) | None => Ok(None),
+    }
 }
 
 /// The document of the entities: the single-`entity` form for one entity,
@@ -75,15 +114,17 @@ pub(crate) fn write_all(entities: Vec<Document>) -> Written {
     Entries::default().with(entities.0, entities.1).build()
 }
 
-/// The entity's own declaration, less core's omission set. Persistence and
-/// temporality are its family root's to declare, so only a root or a
-/// standalone entity writes them.
+/// The entity's own declaration, less core's omission set. Persistence,
+/// layout and temporality are its family root's to declare, so only a root
+/// or a standalone entity writes them.
 pub(crate) fn write(entity: EntityMetadata<'_>) -> Written {
     let identity = entity.identity();
     let persistence = entity.declared_persistence().unwrap_or_default();
     let temporality = entity.declared_temporality().unwrap_or_default();
     let attributes = written_sequence(entity.authored_attributes().map(attribute::write))?;
+    let relationships = written_sequence(entity.declared_relationships().map(relationship::write))?;
     let indices = written_sequence(entity.authored_indices().map(index::write))?;
+    let layout = write_layout(entity.declared_layout())?;
     let inheritance = entity.inheritance().map(inheritance::write).transpose()?;
     Entries::default()
         .with("name", text(identity.name()))
@@ -93,17 +134,19 @@ pub(crate) fn write(entity: EntityMetadata<'_>) -> Written {
             "persistence",
             (persistence != PersistenceMode::ReadWrite).then(|| text(persistence.word())),
         )
+        .with_optional("layout", layout)
         .with_optional(
             "temporality",
             (temporality != Temporality::Nontemporal).then(|| text(temporality.word())),
         )
         .with_optional("attributes", nonempty(attributes))
+        .with_optional("relationships", nonempty(relationships))
         .with_optional("indices", nonempty(indices))
         .with_optional("inheritance", inheritance)
         .build()
 }
 
-fn nonempty(sequence: Document) -> Option<Document> {
+pub(crate) fn nonempty(sequence: Document) -> Option<Document> {
     Some(sequence)
         .filter(|sequence| !matches!(sequence, Document::Sequence(items) if items.is_empty()))
 }

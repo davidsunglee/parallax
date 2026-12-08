@@ -14,6 +14,10 @@ use syn::{
 
 use crate::canonical_name::canonical_name;
 
+mod relationship;
+
+pub(crate) use relationship::{FormInput, OrderInput, RelationshipInput};
+
 pub(crate) struct EntityInput {
     pub(crate) ident: Ident,
     pub(crate) vis: Visibility,
@@ -36,6 +40,9 @@ pub(crate) struct Header {
     pub(crate) tag_column: Option<LitStr>,
     pub(crate) role: Option<Ident>,
     pub(crate) tag_value: Option<LitStr>,
+    pub(crate) relationships: Vec<RelationshipInput>,
+    /// A document layout's structured column.
+    pub(crate) layout: Option<LitStr>,
 }
 
 /// `optimistic_locking(version: i64, column = "..", name = "..")`.
@@ -131,7 +138,8 @@ impl EntityInput {
             parent.is_some(),
             !fields.is_empty() || header.version.is_some(),
         )?;
-        refuse_colliding_names(&fields, header.version.as_ref())?;
+        refuse_colliding_names(&fields, header.version.as_ref(), &header.relationships)?;
+        refuse_colliding_tokens(&fields, parent.as_ref(), &header.relationships)?;
         Ok(Self {
             ident: input.ident,
             vis: input.vis,
@@ -323,6 +331,10 @@ fn header_line(header: Header, attribute: &Attribute) -> Result<Header> {
             header.role = once(header.role.as_ref(), role, &meta)?;
         } else if meta.path.is_ident("tag_value") {
             header.tag_value = once(header.tag_value.as_ref(), nonempty(&meta)?, &meta)?;
+        } else if relationship::heads_group(&meta) {
+            header.relationships.push(relationship::relationship(&meta)?);
+        } else if meta.path.is_ident("layout") {
+            header.layout = once(header.layout.as_ref(), relationship::layout(&meta)?, &meta)?;
         } else {
             return Err(meta.error("unknown entity key"));
         }
@@ -629,18 +641,54 @@ fn spanned<T: ToTokens>(condition: bool, key: Option<&T>) -> Option<&dyn ToToken
 }
 
 /// Refuses a member whose canonical name an earlier one already has: the
-/// fields in order, then the version the header declares.
-fn refuse_colliding_names(fields: &[FieldInput], version: Option<&VersionInput>) -> Result<()> {
+/// fields in order, then the version the header declares, then the
+/// relationships, which share the members' one namespace.
+fn refuse_colliding_names(
+    fields: &[FieldInput],
+    version: Option<&VersionInput>,
+    relationships: &[RelationshipInput],
+) -> Result<()> {
     let mut seen = HashSet::new();
     fields
         .iter()
         .map(|field| (&field.ident, field.name.as_str()))
         .chain(version.map(|version| (&version.ident, version.name.as_str())))
+        .chain(
+            relationships
+                .iter()
+                .map(|relationship| (&relationship.ident, relationship.name.as_str())),
+        )
         .find(|(_, name)| !seen.insert(*name))
         .map_or(Ok(()), |(ident, name)| {
             Err(Error::new_spanned(
                 ident,
                 format!("another member already has the canonical name `{name}`"),
+            ))
+        })
+}
+
+/// Refuses a relationship declared under the Rust name of a field, the
+/// parent field, or an earlier relationship: each is one field of the
+/// struct's tokens.
+fn refuse_colliding_tokens(
+    fields: &[FieldInput],
+    parent: Option<&ParentInput>,
+    relationships: &[RelationshipInput],
+) -> Result<()> {
+    let mut seen: HashSet<String> = fields
+        .iter()
+        .map(|field| &field.ident)
+        .chain(parent.map(|parent| &parent.ident))
+        .map(|ident| ident.unraw().to_string())
+        .collect();
+    relationships
+        .iter()
+        .map(|relationship| &relationship.ident)
+        .find(|ident| !seen.insert(ident.unraw().to_string()))
+        .map_or(Ok(()), |ident| {
+            Err(Error::new_spanned(
+                ident,
+                format!("another member is already declared as `{}`", ident.unraw()),
             ))
         })
 }

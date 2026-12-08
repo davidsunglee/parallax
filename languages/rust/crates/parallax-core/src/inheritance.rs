@@ -3,11 +3,12 @@
 //! family its meaning: its root, its strategy, its members and their tree.
 
 use std::collections::hash_map::Entry;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::model::{
     AttributeMetadata, Candidate, CandidateDomainModel, EntityIdentity, EntityMetadata,
     InheritanceMetadata, InheritanceStrategy, Issue, IssueCode, MisplacedFamilyFact, ModelLocation,
+    RelationshipMetadata,
 };
 
 #[derive(Debug, Clone, Copy)]
@@ -30,6 +31,7 @@ pub(crate) enum InheritanceCode {
     TemporalityNotRootOwned,
     OptimisticLockingNotRootOwned,
     PersistenceNotRootOwned,
+    LayoutNotRootOwned,
     MemberShadowing,
     MaterializationKeyCollision,
 }
@@ -55,6 +57,7 @@ impl IssueCode for InheritanceCode {
             Self::TemporalityNotRootOwned => "inheritance-temporality-not-root-owned",
             Self::OptimisticLockingNotRootOwned => "inheritance-optimistic-locking-not-root-owned",
             Self::PersistenceNotRootOwned => "inheritance-persistence-not-root-owned",
+            Self::LayoutNotRootOwned => "inheritance-layout-not-root-owned",
             Self::MemberShadowing => "inheritance-member-shadowing",
             Self::MaterializationKeyCollision => "inheritance-materialization-key-collision",
         }
@@ -105,6 +108,23 @@ struct Family<'m> {
     root: Entity<'m>,
     strategy: &'m InheritanceStrategy,
     members: Vec<Member<'m>>,
+}
+
+/// One independent physical mapping owner and the table it lays out: a
+/// standalone entity, a table-per-hierarchy family, or a concrete subtype of
+/// a table-per-concrete-subtype family.
+pub(crate) struct TableGroup<'m> {
+    /// The entity whose declaration supplies the table.
+    pub(crate) owner: Entity<'m>,
+    /// The entity whose declaration carries the root-owned policies: the
+    /// owner, but for a table-per-concrete-subtype subtype, its root.
+    pub(crate) root: Entity<'m>,
+    pub(crate) table: &'m str,
+    /// The tag column of a table-per-hierarchy family.
+    pub(crate) tag_column: Option<&'m str>,
+    /// The declarations whose members the table holds, in the family
+    /// declaration sequence.
+    pub(crate) declarations: Vec<Entity<'m>>,
 }
 
 pub(crate) fn families(candidate: &CandidateDomainModel) -> Families<'_> {
@@ -166,6 +186,108 @@ pub(crate) fn families(candidate: &CandidateDomainModel) -> Families<'_> {
         participants,
         families,
     }
+}
+
+impl<'m> Families<'m> {
+    /// Every mapping owner whose family, strategy, ancestry and table are
+    /// unambiguous, in canonical owner order. A malformed family or a
+    /// missing table is the Inheritance Rule Set's to report, so it forms no
+    /// group.
+    pub(crate) fn table_groups(&self, candidate: &'m CandidateDomainModel) -> Vec<TableGroup<'m>> {
+        let chains: HashMap<&EntityIdentity, &[Entity<'m>]> = self
+            .participants
+            .iter()
+            .filter_map(|participant| match &participant.ancestry {
+                Ancestry::Rooted(chain, _) => {
+                    Some((participant.member.entity.identity(), chain.as_slice()))
+                }
+                Ancestry::Cyclic(_) | Ancestry::Unrooted => None,
+            })
+            .collect();
+        let standalone = candidate
+            .entities()
+            .filter(|entity| entity.inheritance().is_none())
+            .filter_map(|entity| {
+                entity.table().map(|table| TableGroup {
+                    owner: entity,
+                    root: entity,
+                    table,
+                    tag_column: None,
+                    declarations: vec![entity],
+                })
+            });
+        let families = self
+            .families
+            .iter()
+            .flat_map(|family| family_groups(family, &chains));
+        let mut groups: Vec<TableGroup<'m>> = standalone.chain(families).collect();
+        groups.sort_by(|left, right| left.owner.identity().cmp(right.owner.identity()));
+        groups
+    }
+}
+
+fn family_groups<'m>(
+    family: &Family<'m>,
+    chains: &HashMap<&EntityIdentity, &[Entity<'m>]>,
+) -> Vec<TableGroup<'m>> {
+    let concretes = family.members.iter().filter(|member| member.is_concrete());
+    match family.strategy {
+        InheritanceStrategy::TablePerHierarchy { tag_column } => family
+            .root
+            .table()
+            .map(|table| TableGroup {
+                owner: family.root,
+                root: family.root,
+                table,
+                tag_column: Some(tag_column),
+                declarations: declaration_sequence(
+                    family,
+                    &concretes
+                        .filter_map(|member| chains.get(member.entity.identity()).copied())
+                        .collect::<Vec<_>>(),
+                ),
+            })
+            .into_iter()
+            .collect(),
+        InheritanceStrategy::TablePerConcreteSubtype => concretes
+            .filter_map(|member| {
+                let chain = chains.get(member.entity.identity())?;
+                member.entity.table().map(|table| TableGroup {
+                    owner: member.entity,
+                    root: family.root,
+                    table,
+                    tag_column: None,
+                    declarations: chain.to_vec(),
+                })
+            })
+            .collect(),
+    }
+}
+
+/// The family declaration sequence over the concretes' root-first chains:
+/// each ancestor at its first encounter, then the concretes, then every
+/// dormant member, the root first and the rest in canonical order.
+fn declaration_sequence<'m>(family: &Family<'m>, chains: &[&[Entity<'m>]]) -> Vec<Entity<'m>> {
+    let mut encountered: HashSet<&EntityIdentity> = chains
+        .iter()
+        .filter_map(|chain| chain.last().map(EntityMetadata::identity))
+        .collect();
+    let ancestors: Vec<Entity<'m>> = chains
+        .iter()
+        .flat_map(|chain| chain.split_last().map_or(&[][..], |(_, above)| above))
+        .filter(|ancestor| encountered.insert(ancestor.identity()))
+        .copied()
+        .collect();
+    let concretes = chains.iter().filter_map(|chain| chain.last().copied());
+    let dormant = std::iter::once(family.root)
+        .chain(family.members.iter().map(|member| member.entity))
+        .filter(|member| encountered.insert(member.identity()))
+        .collect::<Vec<_>>();
+    ancestors
+        .into_iter()
+        .chain(concretes)
+        .chain(dormant)
+        .collect()
 }
 
 /// The ancestry walk of a participant, upward through its parents.
@@ -282,9 +404,9 @@ fn position_issues(participant: &Participant<'_>, chain: &[Entity<'_>]) -> Vec<I
     let member = participant.member;
     let entity = member.entity;
     let (root_owned, shadowing) = match chain {
-        [root, between @ .., _] => (
+        [root, .., _] => (
             root_owned_issues(entity, *root),
-            shadowing_issues(entity, *between.last().unwrap_or(root)),
+            shadowing_issues(entity, chain),
         ),
         _ => (Vec::new(), Vec::new()),
     };
@@ -340,10 +462,19 @@ fn root_owned_issues(entity: Entity<'_>, root: Entity<'_>) -> Vec<InheritanceIss
             "only a family root declares a Persistence Mode",
         )
     });
+    let layout = entity.declared_layout().map(|_| {
+        issue(
+            InheritanceCode::LayoutNotRootOwned,
+            entity.location(),
+            related(),
+            "only a family root declares a Storage Layout",
+        )
+    });
     temporality
         .into_iter()
         .chain(versions)
         .chain(persistence)
+        .chain(layout)
         .collect()
 }
 
@@ -371,43 +502,97 @@ fn primary_key_issue(entity: Entity<'_>) -> Option<InheritanceIssue> {
     }
 }
 
-/// The descendant's own members that its parent already has, each related to
-/// the nearest declaration it hides, which the parent's lookup answers.
-fn shadowing_issues(entity: Entity<'_>, parent: Entity<'_>) -> Vec<InheritanceIssue> {
-    entity
+/// The descendant's own members, attributes then relationships, that an
+/// ancestor already declares, each related to the nearest declaration it
+/// hides. Members share one namespace, so a relationship can hide an
+/// attribute.
+fn shadowing_issues(entity: Entity<'_>, chain: &[Entity<'_>]) -> Vec<InheritanceIssue> {
+    let ancestors = &chain[..chain.len() - 1];
+    let own = entity
         .declared_attributes()
-        .filter_map(|attribute| {
-            parent.attribute(attribute.name()).map(|shadowed| {
+        .map(|attribute| (attribute.name(), attribute.location()))
+        .chain(
+            entity
+                .declared_relationships()
+                .map(|relationship| (relationship.name(), relationship.location())),
+        );
+    own.filter_map(|(name, location)| {
+        ancestors.iter().rev().find_map(|ancestor| {
+            declared_member(*ancestor, name).map(|shadowed| {
                 issue(
                     InheritanceCode::MemberShadowing,
-                    attribute.location(),
-                    vec![shadowed.location()],
+                    location.clone(),
+                    vec![shadowed],
                     "an ancestor already declares this member",
                 )
             })
         })
-        .collect()
+    })
+    .collect()
 }
 
-/// The key collisions of one rendered node, whose scalar fields render under
-/// their columns, over the attributes the entity has, root first.
+/// The location of the member the entity's own declaration holds under the
+/// name, an attribute before a relationship.
+fn declared_member(entity: Entity<'_>, name: &str) -> Option<ModelLocation> {
+    let attribute = entity
+        .attribute(name)
+        .filter(|attribute| attribute.entity() == entity.identity())
+        .map(|attribute| attribute.location());
+    attribute.or_else(|| {
+        entity
+            .relationship(name)
+            .filter(|relationship| relationship.entity().is(&entity))
+            .map(|relationship| relationship.location())
+    })
+}
+
+/// The key collisions of one rendered node over the members the entity has,
+/// root first: scalar fields render under their columns, then relationships
+/// under their names. A column that opens a relationship's narrowed-view key
+/// collides with that relationship too.
 fn materialization_issues(entity: Entity<'_>) -> Vec<InheritanceIssue> {
     let mut claimed: HashMap<&str, ModelLocation> = HashMap::new();
-    entity
+    let keys = entity
         .attributes()
-        .filter_map(|attribute| match claimed.entry(attribute.column()) {
+        .map(|attribute| (attribute.column(), attribute.location()))
+        .chain(
+            entity
+                .relationships()
+                .map(|relationship| (relationship.name(), relationship.location())),
+        );
+    let collisions: Vec<InheritanceIssue> = keys
+        .filter_map(|(key, location)| match claimed.entry(key) {
             Entry::Vacant(vacant) => {
-                vacant.insert(attribute.location());
+                vacant.insert(location);
                 None
             }
             Entry::Occupied(occupied) => Some(issue(
                 InheritanceCode::MaterializationKeyCollision,
-                attribute.location(),
+                location,
                 vec![occupied.get().clone()],
                 "another field of this node already renders under this key",
             )),
         })
-        .collect()
+        .collect();
+    let relationships: Vec<RelationshipMetadata<'_, Candidate>> = entity.relationships().collect();
+    let narrowed = entity.attributes().flat_map(|attribute| {
+        relationships
+            .iter()
+            .filter(move |relationship| {
+                attribute
+                    .column()
+                    .starts_with(&format!("{}[", relationship.name()))
+            })
+            .map(move |relationship| {
+                issue(
+                    InheritanceCode::MaterializationKeyCollision,
+                    attribute.location(),
+                    vec![relationship.location()],
+                    "this column occupies the narrowed-view keys of a relationship",
+                )
+            })
+    });
+    collisions.into_iter().chain(narrowed).collect()
 }
 
 /// The members and tag the entity stores in a column spelled like the key

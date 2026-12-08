@@ -6,6 +6,7 @@ use std::borrow::Cow;
 
 use super::family::{EntityReference, Inheritance, MisplacedFamilyFact};
 use super::identity::{EntityIdentity, Name, default_column};
+use super::relationship::RelationshipDeclaration;
 use super::temporal::Temporality;
 use crate::NeutralType;
 
@@ -23,6 +24,17 @@ pub enum Multiplicity {
     #[default]
     One,
     Many,
+}
+
+/// How a mapping owner lays its rows out in its table: a column per member,
+/// or one structured column that carries every member without a direct role.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
+pub enum StorageLayout {
+    #[default]
+    Columns,
+    Document {
+        column: Cow<'static, str>,
+    },
 }
 
 /// How a primary key's values are allocated.
@@ -50,7 +62,9 @@ pub struct EntityDeclaration {
     pub(crate) table: Option<Name>,
     pub(crate) persistence: Option<PersistenceMode>,
     pub(crate) temporality: Option<Temporality>,
+    pub(crate) layout: Option<StorageLayout>,
     pub(crate) attributes: Vec<AttributeDeclaration>,
+    pub(crate) relationships: Vec<RelationshipDeclaration>,
     pub(crate) indices: Vec<IndexDeclaration>,
     pub(crate) inheritance: Option<Inheritance<EntityReference>>,
     pub(crate) misplaced: Vec<MisplacedFamilyFact>,
@@ -86,7 +100,9 @@ impl EntityDeclaration {
             table: None,
             persistence: None,
             temporality: None,
+            layout: None,
             attributes: Vec::new(),
+            relationships: Vec::new(),
             indices: Vec::new(),
             inheritance: None,
             misplaced: Vec::new(),
@@ -121,6 +137,26 @@ impl EntityDeclaration {
     pub fn attributes(self, attributes: impl IntoIterator<Item = AttributeDeclaration>) -> Self {
         Self {
             attributes: self.attributes.into_iter().chain(attributes).collect(),
+            ..self
+        }
+    }
+
+    #[must_use]
+    pub fn layout(self, layout: Option<StorageLayout>) -> Self {
+        Self { layout, ..self }
+    }
+
+    #[must_use]
+    pub fn relationships(
+        self,
+        relationships: impl IntoIterator<Item = RelationshipDeclaration>,
+    ) -> Self {
+        Self {
+            relationships: self
+                .relationships
+                .into_iter()
+                .chain(relationships)
+                .collect(),
             ..self
         }
     }

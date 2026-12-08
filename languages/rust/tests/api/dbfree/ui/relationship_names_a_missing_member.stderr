@@ -1,0 +1,35 @@
+error[E0609]: no field `customer_ref` on type `MissingJoinSourceFields`
+  --> ui/relationship_names_a_missing_member.rs:21:49
+   |
+21 | #[parallax(many_to_one(customer: Customer, join(customer_ref = id)))]
+   |                                                 ^^^^^^^^^^^^ unknown field
+   |
+help: a field with a similar name exists
+   |
+21 - #[parallax(many_to_one(customer: Customer, join(customer_ref = id)))]
+21 + #[parallax(many_to_one(customer: Customer, join(customer = id)))]
+   |
+
+error[E0609]: no field `buyer_id` on type `OrderFields`
+  --> ui/relationship_names_a_missing_member.rs:29:49
+   |
+29 | #[parallax(one_to_many(orders: Order, join(id = buyer_id)))]
+   |                                                 ^^^^^^^^ unknown field
+   |
+   = note: available fields are: `id`, `customer_id`
+
+error[E0609]: no field `placed_at` on type `OrderFields`
+  --> ui/relationship_names_a_missing_member.rs:37:72
+   |
+37 | #[parallax(one_to_many(orders: Order, join(id = customer_id), order_by(placed_at)))]
+   |                                                                        ^^^^^^^^^ unknown field
+   |
+   = note: available fields are: `id`, `customer_id`
+
+error[E0609]: no field `purchases` on type `CustomerFields`
+  --> ui/relationship_names_a_missing_member.rs:45:42
+   |
+45 | #[parallax(reverse_of(customer: Customer.purchases))]
+   |                                          ^^^^^^^^^ unknown field
+   |
+   = note: available fields are: `id`, `orders`

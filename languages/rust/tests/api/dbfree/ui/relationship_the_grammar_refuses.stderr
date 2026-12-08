@@ -1,0 +1,71 @@
+error: a defining relationship names its `join(a = b)`
+  --> ui/relationship_the_grammar_refuses.rs:13:24
+   |
+13 | #[parallax(one_to_many(orders: Order))]
+   |                        ^^^^^^
+
+error: unknown relationship key
+  --> ui/relationship_the_grammar_refuses.rs:21:63
+   |
+21 | #[parallax(one_to_many(orders: Order, join(id = customer_id), cascade))]
+   |                                                               ^^^^^^^
+
+error: a reverse relationship's join and dependence are its defining peer's
+  --> ui/relationship_the_grammar_refuses.rs:29:40
+   |
+29 | #[parallax(reverse_of(order: Order.id, dependent))]
+   |                                        ^^^^^^^^^
+
+error: this key is declared twice
+  --> ui/relationship_the_grammar_refuses.rs:37:63
+   |
+37 | #[parallax(one_to_many(orders: Order, join(id = customer_id), join(id = customer_id)))]
+   |                                                               ^^^^
+
+error: a join pairs one field with one field
+  --> ui/relationship_the_grammar_refuses.rs:45:60
+   |
+45 | #[parallax(one_to_many(orders: Order, join(id = customer_id, id = id)))]
+   |                                                            ^
+
+error: an ordering names at least one field
+  --> ui/relationship_the_grammar_refuses.rs:53:63
+   |
+53 | #[parallax(one_to_many(orders: Order, join(id = customer_id), order_by()))]
+   |                                                               ^^^^^^^^
+
+error: this term already states this modifier's choice
+  --> ui/relationship_the_grammar_refuses.rs:61:81
+   |
+61 | #[parallax(one_to_many(orders: Order, join(id = customer_id), order_by(id.asc().desc())))]
+   |                                                                                 ^^^^
+
+error: this term already states this modifier's choice
+  --> ui/relationship_the_grammar_refuses.rs:69:89
+   |
+69 | #[parallax(one_to_many(orders: Order, join(id = customer_id), order_by(id.nulls_first().nulls_last())))]
+   |                                                                                         ^^^^^^^^^^
+
+error: an ordering modifier is `asc()`, `desc()`, `nulls_first()` or `nulls_last()`
+  --> ui/relationship_the_grammar_refuses.rs:77:75
+   |
+77 | #[parallax(one_to_many(orders: Order, join(id = customer_id), order_by(id.descending())))]
+   |                                                                           ^^^^^^^^^^
+
+error: an ordering modifier takes no argument
+  --> ui/relationship_the_grammar_refuses.rs:85:80
+   |
+85 | #[parallax(one_to_many(orders: Order, join(id = customer_id), order_by(id.desc(true))))]
+   |                                                                                ^^^^
+
+error: this key is declared twice
+  --> ui/relationship_the_grammar_refuses.rs:93:77
+   |
+93 | #[parallax(one_to_many(orders: Order, join(id = customer_id), order_by(id), order_by(id)))]
+   |                                                                             ^^^^^^^^
+
+error: unknown entity key
+   --> ui/relationship_the_grammar_refuses.rs:101:12
+    |
+101 | #[parallax(many_to_many(orders: Order, join(id = customer_id)))]
+    |            ^^^^^^^^^^^^

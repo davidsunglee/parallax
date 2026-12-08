@@ -7,11 +7,13 @@ use super::declaration::{
     AttributeDeclaration, EntityDeclaration, IndexDeclaration, PersistenceMode,
 };
 use super::domain_model::{
-    AsOfAxisData, AttributeId, CandidateDomainModel, EntityData, EntityId, IndexData, Model,
+    AsOfAxisData, AttributeId, CandidateDomainModel, EntityData, EntityId, IndexData, JoinData,
+    JoinSource, Model, OrderData, RelationshipData, RelationshipForm, RelationshipId,
 };
 use super::family::{EntityReference, Inheritance};
 use super::identity::{EntityIdentity, Name, is_member_identifier};
 use super::issue::{Issue, IssueCode, ModelLocation};
+use super::relationship::{DeclaredForm, OrderDeclaration, RelationshipDeclaration};
 use super::temporal::{TemporalDimension, Temporality};
 
 #[derive(Debug, Clone, Copy)]
@@ -20,6 +22,8 @@ pub(crate) enum ResolutionCode {
     DuplicateEntityIdentity,
     UnresolvedEntityReference,
     EntityReferenceNotExpressible,
+    UnresolvedAttributeReference,
+    UnresolvedRelationshipReference,
     LocalMemberCollision,
     TemporalMemberReserved,
     PrimaryKeyMissing,
@@ -39,6 +43,8 @@ impl IssueCode for ResolutionCode {
             Self::DuplicateEntityIdentity => "metamodel-duplicate-entity-identity",
             Self::UnresolvedEntityReference => "metamodel-unresolved-entity-reference",
             Self::EntityReferenceNotExpressible => "metamodel-entity-reference-not-expressible",
+            Self::UnresolvedAttributeReference => "metamodel-unresolved-attribute-reference",
+            Self::UnresolvedRelationshipReference => "metamodel-unresolved-relationship-reference",
             Self::LocalMemberCollision => "metamodel-local-member-collision",
             Self::TemporalMemberReserved => "metamodel-temporal-member-reserved",
             Self::PrimaryKeyMissing => "metamodel-primary-key-missing",
@@ -68,25 +74,33 @@ pub(crate) fn resolve(
             by_identity
         },
     );
-    let (entities, issues, missing) = declarations
+    let (entities, issues, missing, relationships) = declarations
         .into_iter()
         .enumerate()
         .map(|(position, declaration)| entity(EntityId(position), declaration, &by_identity))
         .fold(
-            (Vec::new(), duplicates, Vec::new()),
-            |(mut entities, mut issues, mut missing), resolved| {
+            (Vec::new(), duplicates, Vec::new(), Vec::new()),
+            |(mut entities, mut issues, mut missing, mut relationships), resolved| {
                 entities.push(resolved.data);
                 issues.extend(resolved.issues);
                 missing.extend(resolved.missing);
-                (entities, issues, missing)
+                relationships.push(resolved.relationships);
+                (entities, issues, missing, relationships)
             },
         );
-    let model = populated(entities, by_identity);
+    let mut model = populated(entities, by_identity);
+    let (resolved, relationship_issues) = resolved_relationships(&model, &relationships);
     let issues: Vec<ResolutionIssue> = issues
         .into_iter()
         .chain(missing.iter().map(|component| component.issue(&model)))
+        .chain(relationship_issues)
         .collect();
     if issues.is_empty() {
+        model
+            .entities
+            .iter_mut()
+            .zip(resolved)
+            .for_each(|(entity, relationships)| entity.declared_relationships = relationships);
         Ok(CandidateDomainModel::new(model))
     } else {
         Err(issues)
@@ -119,16 +133,21 @@ struct Local<'d> {
     identity: &'d EntityIdentity,
     attributes: &'d [AttributeDeclaration],
     authored: usize,
+    relationships: &'d [RelationshipDeclaration],
     axes: &'d [AsOfAxisData],
+    /// The keys of an entity outside a family, which alone judges its own.
+    standalone_keys: Option<&'d [AttributeId]>,
 }
 
 /// One entity resolved from its own declaration, with what is true of it
-/// still its own, the local issues that block it, and the index components
-/// it does not declare, which name an inherited attribute or none.
+/// still its own, the local issues that block it, the index components it
+/// does not declare, which name an inherited attribute or none, and its
+/// relationships, whose references resolve once every entity is populated.
 struct Resolved {
     data: EntityData,
     issues: Vec<ResolutionIssue>,
     missing: Vec<MissingComponent>,
+    relationships: Vec<RelationshipDeclaration>,
 }
 
 struct MissingComponent {
@@ -152,7 +171,9 @@ fn entity(
         table,
         persistence,
         temporality,
+        layout,
         attributes: authored,
+        relationships,
         indices: authored_indices,
         inheritance,
         misplaced,
@@ -160,72 +181,74 @@ fn entity(
     let (declared_inheritance, parent_issue) =
         resolved_inheritance(&identity, inheritance, by_identity);
     let authored_count = authored.len();
-    let primary_key_index_name =
-        EntityDeclaration::primary_key_index_name_for(&identity, table.as_deref());
     let attribute_id = |position| AttributeId {
         entity: id,
         position,
     };
     let (declared_attributes, axes) = with_endpoints(authored, deriving, attribute_id);
-    let attributes: Vec<AttributeId> = (0..declared_attributes.len()).map(attribute_id).collect();
+    let (attributes, attribute_by_name) = positions(
+        &declared_attributes,
+        |attribute| &attribute.name,
+        attribute_id,
+    );
+    let keys: Vec<AttributeId> = attributes
+        .iter()
+        .copied()
+        .filter(|key| declared_attributes[key.position].primary_key.is_some())
+        .collect();
     let local = Local {
         identity: &identity,
         attributes: &declared_attributes,
         authored: authored_count,
+        relationships: &relationships,
         axes: &axes,
+        standalone_keys: standalone.then_some(keys.as_slice()),
     };
-    let attribute_by_name: HashMap<Name, AttributeId> = declared_attributes
-        .iter()
-        .map(|attribute| attribute.name.clone())
-        .zip(attributes.iter().copied())
-        .collect();
-    let keys: Vec<AttributeId> = declared_attributes
-        .iter()
-        .zip(attributes.iter().copied())
-        .filter(|(attribute, _)| attribute.primary_key.is_some())
-        .map(|(_, id)| id)
-        .collect();
-    let primary_key_index = primary_key_index(primary_key_index_name, &keys, &axes);
+    let primary_key_index = primary_key_index(
+        EntityDeclaration::primary_key_index_name_for(&identity, table.as_deref()),
+        &keys,
+        &axes,
+    );
     let authored_from = usize::from(primary_key_index.is_some());
-    let ResolvedIndices {
-        indices,
-        index_by_name,
-        issues: index_issues,
-        missing,
-    } = indices(
+    let resolved = indices(
         &local,
         id,
         primary_key_index,
         &authored_indices,
         &attribute_by_name,
     );
-    let issues: Vec<ResolutionIssue> = invalid_identity(&identity)
-        .into_iter()
-        .chain(parent_issue)
-        .chain(member_collisions(&local))
-        .chain(reserved_members(&local))
-        .chain(standalone.then(|| key_issue(&local, &keys)).flatten())
-        .chain(index_issues)
-        .collect();
+    let issues = local_issues(&local, parent_issue, resolved.issues);
     let version = declared_attributes
         .iter()
         .position(|attribute| attribute.optimistic_locking)
         .map(attribute_id);
+    let (relationship_ids, relationship_by_name) = positions(
+        &relationships,
+        |relationship| &relationship.name,
+        |position| RelationshipId {
+            entity: id,
+            position,
+        },
+    );
     let data = EntityData {
         identity,
         table,
         declared_persistence: persistence,
         declared_temporality: temporality,
+        declared_layout: layout,
         declared_attributes,
         authored_attributes: authored_count,
         declared_as_of_axes: axes,
+        declared_relationships: Vec::new(),
         declared_inheritance,
         misplaced,
-        indices,
+        indices: resolved.indices,
         authored_from,
-        index_by_name,
+        index_by_name: resolved.index_by_name,
         attributes,
         attribute_by_name,
+        relationships: relationship_ids,
+        relationship_by_name,
         primary_key: keys.first().copied(),
         version,
         persistence: persistence.unwrap_or_default(),
@@ -235,8 +258,47 @@ fn entity(
     Resolved {
         data,
         issues,
-        missing,
+        missing: resolved.missing,
+        relationships,
     }
+}
+
+/// Every local issue: the identity, the parent reference, member names, the
+/// keys of an entity outside a family, then the indices.
+fn local_issues(
+    local: &Local<'_>,
+    parent: Option<ResolutionIssue>,
+    index_issues: Vec<ResolutionIssue>,
+) -> Vec<ResolutionIssue> {
+    invalid_identity(local.identity)
+        .into_iter()
+        .chain(parent)
+        .chain(member_collisions(local))
+        .chain(reserved_members(local))
+        .chain(
+            local
+                .standalone_keys
+                .and_then(|keys| key_issue(local, keys)),
+        )
+        .chain(index_issues)
+        .collect()
+}
+
+/// The id of each member in declaration order, and the ids by name, the last
+/// member of a name winning: a repeated name is a collision resolution
+/// reports.
+fn positions<T, I: Copy>(
+    members: &[T],
+    name: impl Fn(&T) -> &Name,
+    id: impl Fn(usize) -> I,
+) -> (Vec<I>, HashMap<Name, I>) {
+    let ids: Vec<I> = (0..members.len()).map(id).collect();
+    let by_name = members
+        .iter()
+        .map(|member| name(member).clone())
+        .zip(ids.iter().copied())
+        .collect();
+    (ids, by_name)
 }
 
 /// The derived primary-key index of the entity's own keys, if it declares
@@ -414,6 +476,37 @@ impl Local<'_> {
         ModelLocation::Attribute(self.identity.clone(), name.clone())
     }
 
+    fn relationship_location(&self, name: &Name) -> ModelLocation {
+        ModelLocation::Relationship(self.identity.clone(), name.clone())
+    }
+
+    /// Every member the declaration holds, with its location: attributes,
+    /// the endpoints its temporality derives among them, then relationships,
+    /// which share one namespace.
+    fn members(&self) -> impl Iterator<Item = (&Name, ModelLocation)> {
+        self.members_from(self.attributes)
+    }
+
+    /// The members the declaration authored: its members less the endpoints.
+    fn authored_members(&self) -> impl Iterator<Item = (&Name, ModelLocation)> {
+        self.members_from(&self.attributes[..self.authored])
+    }
+
+    fn members_from<'s>(
+        &'s self,
+        attributes: &'s [AttributeDeclaration],
+    ) -> impl Iterator<Item = (&'s Name, ModelLocation)> {
+        attributes
+            .iter()
+            .map(|attribute| (&attribute.name, self.attribute_location(&attribute.name)))
+            .chain(self.relationships.iter().map(|relationship| {
+                (
+                    &relationship.name,
+                    self.relationship_location(&relationship.name),
+                )
+            }))
+    }
+
     fn declares(&self, dimension: TemporalDimension) -> bool {
         self.axes.iter().any(|axis| axis.dimension == dimension)
     }
@@ -423,43 +516,43 @@ impl Local<'_> {
     }
 }
 
+/// An issue for each member whose name an earlier member bears, related to
+/// the first member of that name.
 fn member_collisions<'d>(local: &'d Local<'d>) -> impl Iterator<Item = ResolutionIssue> + 'd {
-    let mut seen = HashSet::new();
+    let mut first: HashMap<&Name, ModelLocation> = HashMap::new();
     local
-        .attributes
-        .iter()
-        .filter(move |attribute| !seen.insert(&attribute.name))
-        .map(|attribute| {
-            let location = local.attribute_location(&attribute.name);
-            Issue::new(
+        .members()
+        .filter_map(move |(name, location)| match first.get(name) {
+            None => {
+                first.insert(name, location);
+                None
+            }
+            Some(declared) => Some(Issue::new(
                 ResolutionCode::LocalMemberCollision,
-                location.clone(),
-                vec![location],
-                format!("the member name {} is already declared", attribute.name),
-            )
+                location,
+                vec![declared.clone()],
+                format!("the member name {name} is already declared"),
+            )),
         })
 }
 
-/// An issue for each authored attribute that bears an endpoint name, related
-/// to the axis of the name's dimension when the entity declares it.
+/// An issue for each authored member that bears an endpoint name, related to
+/// the axis of the name's dimension when the entity declares it.
 fn reserved_members<'d>(local: &'d Local<'d>) -> impl Iterator<Item = ResolutionIssue> + 'd {
-    local.attributes[..local.authored]
-        .iter()
-        .filter_map(|attribute| {
-            TemporalDimension::reserving(&attribute.name).map(|dimension| (attribute, dimension))
+    local
+        .authored_members()
+        .filter_map(|(name, location)| {
+            TemporalDimension::reserving(name).map(|dimension| (name, location, dimension))
         })
-        .map(|(attribute, dimension)| {
+        .map(|(name, location, dimension)| {
             let related = local
                 .declares(dimension)
                 .then(|| ModelLocation::AsOfAxis(local.identity.clone(), dimension));
             Issue::new(
                 ResolutionCode::TemporalMemberReserved,
-                local.attribute_location(&attribute.name),
+                location,
                 related.into_iter().collect(),
-                format!(
-                    "the member name {} is reserved for a temporal endpoint",
-                    attribute.name
-                ),
+                format!("the member name {name} is reserved for a temporal endpoint"),
             )
         })
 }
@@ -623,9 +716,9 @@ impl MissingComponent {
     /// every declaration of each ancestor.
     fn issue(&self, model: &Model) -> ResolutionIssue {
         let entity = model.entity(self.entity);
-        let inherited = entity.attribute_by_name.contains_key(&self.component)
-            || inherits(model, entity, &self.component);
-        let (code, message) = if inherited {
+        let is_inherited = entity.attribute_by_name.contains_key(&self.component)
+            || inherited(model, self.entity, &self.component).is_some();
+        let (code, message) = if is_inherited {
             (
                 ResolutionCode::IndexAttributeNotLocal,
                 format!(
@@ -654,44 +747,251 @@ impl MissingComponent {
     }
 }
 
-/// Whether an ancestor of the entity declares the name. Every declaration
-/// bearing an ancestor's identity is asked, so the answer does not depend on
-/// which of two declarations of one identity resolution kept; the walk stops
-/// where it meets an identity it has already asked.
-fn inherits(model: &Model, entity: &EntityData, name: &Name) -> bool {
+/// The attribute an ancestor of the entity declares under the name. Every
+/// declaration bearing an ancestor's identity is asked, so the answer does not
+/// depend on which of two declarations of one identity resolution kept; the
+/// walk stops where it meets an identity it has already asked.
+fn inherited(model: &Model, entity: EntityId, name: &str) -> Option<AttributeId> {
     let mut asked: HashSet<EntityId> = HashSet::new();
-    let mut pending: Vec<&EntityData> = vec![entity];
+    let mut pending: Vec<EntityId> = vec![entity];
     while let Some(current) = pending.pop() {
-        let ancestors = current
+        let ancestors: Vec<EntityId> = model
+            .entity(current)
             .parent()
             .filter(|&parent| asked.insert(parent))
-            .map_or_else(Vec::new, |parent| bearers(model, parent));
-        if ancestors.iter().any(|ancestor| {
-            ancestor
-                .declared_attributes
-                .iter()
-                .any(|attribute| &attribute.name == name)
-        }) {
-            return true;
+            .map_or_else(Vec::new, |parent| bearers(model, parent).collect());
+        if let Some(found) = ancestors
+            .iter()
+            .find_map(|&ancestor| declared_attribute(model, ancestor, name))
+        {
+            return Some(found);
         }
         pending.extend(ancestors);
     }
-    false
+    None
+}
+
+fn declared_attribute(model: &Model, entity: EntityId, name: &str) -> Option<AttributeId> {
+    model
+        .entity(entity)
+        .declared_attributes
+        .iter()
+        .position(|attribute| attribute.name == name)
+        .map(|position| AttributeId { entity, position })
 }
 
 /// The entity a resolved reference names and every later entity of its
 /// identity: a reference resolves to the first, and entities are in identity
 /// order.
-fn bearers(model: &Model, first: EntityId) -> Vec<&EntityData> {
+fn bearers(model: &Model, first: EntityId) -> impl Iterator<Item = EntityId> + '_ {
     let identity = &model.entity(first).identity;
-    model.entities[first.0..]
+    (first.0..model.entities.len())
+        .take_while(move |&position| &model.entities[position].identity == identity)
+        .map(EntityId)
+}
+
+/// The attribute the entity has under the name, its own or inherited, asked
+/// of every declaration bearing its identity.
+fn applicable_attribute(model: &Model, entity: EntityId, name: &str) -> Option<AttributeId> {
+    bearers(model, entity).find_map(|bearer| {
+        model
+            .entity(bearer)
+            .attribute_by_name
+            .get(name)
+            .copied()
+            .or_else(|| inherited(model, bearer, name))
+    })
+}
+
+/// Each entity's relationships with their references resolved, and the
+/// issue of every reference that does not resolve. A relationship with such
+/// an issue is left out, and resolution refuses the model.
+fn resolved_relationships(
+    model: &Model,
+    declared: &[Vec<RelationshipDeclaration>],
+) -> (Vec<Vec<RelationshipData>>, Vec<ResolutionIssue>) {
+    declared
         .iter()
-        .take_while(|entity| &entity.identity == identity)
-        .collect()
+        .enumerate()
+        .map(|(position, relationships)| {
+            relationships
+                .iter()
+                .map(|relationship| {
+                    References {
+                        model,
+                        declared,
+                        owner: EntityId(position),
+                        location: ModelLocation::Relationship(
+                            model.entities[position].identity.clone(),
+                            relationship.name.clone(),
+                        ),
+                    }
+                    .resolve(relationship)
+                })
+                .fold((Vec::new(), Vec::new()), gather)
+        })
+        .fold(
+            (Vec::new(), Vec::new()),
+            |(mut entities, mut issues), (relationships, found)| {
+                entities.push(relationships);
+                issues.extend(found);
+                (entities, issues)
+            },
+        )
+}
+
+fn gather<T>(
+    (mut values, mut issues): (Vec<T>, Vec<ResolutionIssue>),
+    resolved: Result<T, Vec<ResolutionIssue>>,
+) -> (Vec<T>, Vec<ResolutionIssue>) {
+    match resolved {
+        Ok(value) => values.push(value),
+        Err(found) => issues.extend(found),
+    }
+    (values, issues)
+}
+
+/// What resolving one relationship's references reads: the populated model,
+/// every entity's declared relationships, and the relationship's owner and
+/// location.
+struct References<'r> {
+    model: &'r Model,
+    declared: &'r [Vec<RelationshipDeclaration>],
+    owner: EntityId,
+    location: ModelLocation,
+}
+
+impl References<'_> {
+    fn resolve(
+        &self,
+        relationship: &RelationshipDeclaration,
+    ) -> Result<RelationshipData, Vec<ResolutionIssue>> {
+        let owner = self.model.entity(self.owner);
+        let named = match &relationship.form {
+            DeclaredForm::Defining { target, .. } => target,
+            DeclaredForm::Reverse { entity, .. } => entity,
+        };
+        let (reached, reference) = referenced_entity(
+            &owner.identity,
+            named,
+            &self.location,
+            &self.model.by_identity,
+        );
+        let Some(reached) = reached else {
+            return Err(reference.into_iter().collect());
+        };
+        let mut misses = Misses::default();
+        let form = match &relationship.form {
+            DeclaredForm::Defining {
+                cardinality,
+                source,
+                target_attribute,
+                dependent,
+                ..
+            } => misses
+                .attribute(self, reached, target_attribute)
+                .map(|target| RelationshipForm::Defining {
+                    cardinality: *cardinality,
+                    join: JoinData {
+                        source: owner.attribute_by_name.get(source.as_ref()).map_or_else(
+                            || JoinSource::Unresolved(source.clone()),
+                            |&id| JoinSource::Attribute(id),
+                        ),
+                        target_entity: reached,
+                        target,
+                    },
+                    dependent: *dependent,
+                }),
+            DeclaredForm::Reverse { relationship, .. } => self
+                .peer(reached, relationship, &mut misses)
+                .map(|reverse_of| RelationshipForm::Reverse { reverse_of }),
+        };
+        let order_by: Vec<Option<OrderData>> = relationship
+            .order_by
+            .iter()
+            .map(|term| misses.order(self, reached, term))
+            .collect();
+        let issues: Vec<ResolutionIssue> = reference.into_iter().chain(misses.issues).collect();
+        match (form, order_by.into_iter().collect::<Option<Vec<_>>>()) {
+            (Some(form), Some(order_by)) if issues.is_empty() => Ok(RelationshipData {
+                name: relationship.name.clone(),
+                form,
+                order_by,
+            }),
+            _ => Err(issues),
+        }
+    }
+
+    /// The relationship the peer entity declares under the name, asked of
+    /// every declaration bearing its identity.
+    fn peer(&self, peer: EntityId, name: &Name, misses: &mut Misses) -> Option<RelationshipId> {
+        let found = bearers(self.model, peer).find_map(|bearer| {
+            self.declared[bearer.0]
+                .iter()
+                .position(|relationship| &relationship.name == name)
+                .map(|position| RelationshipId {
+                    entity: bearer,
+                    position,
+                })
+        });
+        if found.is_none() {
+            let peer = &self.model.entity(peer).identity;
+            misses.issues.push(Issue::new(
+                ResolutionCode::UnresolvedRelationshipReference,
+                self.location.clone(),
+                vec![ModelLocation::Relationship(peer.clone(), name.clone())],
+                format!("the entity {peer} declares no relationship {name}"),
+            ));
+        }
+        found
+    }
+}
+
+/// The attribute references of one relationship that resolve to nothing,
+/// each name reported once however many references reach it.
+#[derive(Default)]
+struct Misses {
+    reported: HashSet<Name>,
+    issues: Vec<ResolutionIssue>,
+}
+
+impl Misses {
+    fn attribute(
+        &mut self,
+        references: &References<'_>,
+        entity: EntityId,
+        name: &Name,
+    ) -> Option<AttributeId> {
+        let found = applicable_attribute(references.model, entity, name);
+        if found.is_none() && self.reported.insert(name.clone()) {
+            let entity = &references.model.entity(entity).identity;
+            self.issues.push(Issue::new(
+                ResolutionCode::UnresolvedAttributeReference,
+                references.location.clone(),
+                vec![ModelLocation::Attribute(entity.clone(), name.clone())],
+                format!("the entity {entity} has no attribute {name}"),
+            ));
+        }
+        found
+    }
+
+    fn order(
+        &mut self,
+        references: &References<'_>,
+        entity: EntityId,
+        term: &OrderDeclaration,
+    ) -> Option<OrderData> {
+        self.attribute(references, entity, &term.attribute)
+            .map(|attribute| OrderData {
+                attribute,
+                direction: term.direction,
+                nulls: term.nulls,
+            })
+    }
 }
 
 /// The model of the entities, each subtype populated after its parent with
-/// what it has through its ancestry: its parent's attributes before its own,
+/// what it has through its ancestry: its parent's members before its own,
 /// and its root's key, version, persistence, temporality and axes. An entity
 /// outside a family, a root, and an entity whose ancestry walk revisits an
 /// entity, so is on or below a parent cycle, keep their own.
@@ -729,6 +1029,8 @@ fn depth(entities: &[EntityData], id: EntityId) -> Option<usize> {
 struct Membership {
     attributes: Vec<AttributeId>,
     attribute_by_name: HashMap<Name, AttributeId>,
+    relationships: Vec<RelationshipId>,
+    relationship_by_name: HashMap<Name, RelationshipId>,
     primary_key: Option<AttributeId>,
     version: Option<AttributeId>,
     persistence: PersistenceMode,
@@ -737,8 +1039,8 @@ struct Membership {
 }
 
 impl Membership {
-    /// The parent's attributes and then the subtype's own, a subtype's name
-    /// winning the lookup, and the parent's root-owned settings, which are
+    /// The parent's attributes and relationships and then the subtype's own,
+    /// a subtype's name winning the lookup, and the parent's root-owned settings, which are
     /// its root's. A root-owned setting the subtype redeclares therefore
     /// reads as its root's.
     fn inherited(parent: &EntityData, own: &EntityData) -> Self {
@@ -755,6 +1057,18 @@ impl Membership {
                 .chain(&own.attribute_by_name)
                 .map(|(name, &id)| (name.clone(), id))
                 .collect(),
+            relationships: parent
+                .relationships
+                .iter()
+                .chain(&own.relationships)
+                .copied()
+                .collect(),
+            relationship_by_name: parent
+                .relationship_by_name
+                .iter()
+                .chain(&own.relationship_by_name)
+                .map(|(name, &id)| (name.clone(), id))
+                .collect(),
             primary_key: parent.primary_key,
             version: parent.version,
             persistence: parent.persistence,
@@ -766,6 +1080,8 @@ impl Membership {
     fn apply(self, data: &mut EntityData) {
         data.attributes = self.attributes;
         data.attribute_by_name = self.attribute_by_name;
+        data.relationships = self.relationships;
+        data.relationship_by_name = self.relationship_by_name;
         data.primary_key = self.primary_key;
         data.version = self.version;
         data.persistence = self.persistence;

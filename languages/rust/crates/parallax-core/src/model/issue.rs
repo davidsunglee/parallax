@@ -23,6 +23,7 @@ pub struct ModelIssue {
 pub enum ModelLocation {
     Entity(EntityIdentity),
     Attribute(EntityIdentity, Name),
+    Relationship(EntityIdentity, Name),
     AsOfAxis(EntityIdentity, TemporalDimension),
     Index(EntityIdentity, Name),
 }
@@ -121,6 +122,7 @@ impl ModelLocation {
         match self {
             Self::Entity(entity)
             | Self::Attribute(entity, _)
+            | Self::Relationship(entity, _)
             | Self::AsOfAxis(entity, _)
             | Self::Index(entity, _) => entity,
         }
@@ -131,15 +133,18 @@ impl ModelLocation {
         match self {
             Self::Entity(_) => 0,
             Self::Attribute(..) => 1,
-            Self::AsOfAxis(..) => 2,
-            Self::Index(..) => 3,
+            Self::Relationship(..) => 2,
+            Self::AsOfAxis(..) => 3,
+            Self::Index(..) => 4,
         }
     }
 
     fn member(&self) -> Option<&str> {
         match self {
             Self::Entity(_) | Self::AsOfAxis(..) => None,
-            Self::Attribute(_, name) | Self::Index(_, name) => Some(name),
+            Self::Attribute(_, name) | Self::Relationship(_, name) | Self::Index(_, name) => {
+                Some(name)
+            }
         }
     }
 
