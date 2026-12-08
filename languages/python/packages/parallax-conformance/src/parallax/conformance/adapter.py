@@ -29,6 +29,7 @@ __all__ = [
     "compile_case",
     "describe",
     "error",
+    "load_case",
     "run_case",
     "unsupported",
 ]
@@ -124,12 +125,24 @@ def unsupported(command: str, diagnostic: Diagnostic, adapter: Adapter = ADAPTER
 
 
 def _case_ref(path: Path) -> str:
-    """The case path relative to the repo root (the `case` envelope field)."""
+    """The case path relative to the repo root (the `case` envelope field).
+
+    Raises ``ValueError`` for a case outside the corpus, which no `case` field
+    can name.
+    """
     root = case_format.find_repo_root()
-    try:
-        return str(path.resolve().relative_to(root))
-    except ValueError:  # pragma: no cover - case outside the repo tree
-        return str(path)
+    resolved = path.resolve()
+    if not resolved.is_relative_to(root / "core" / "compatibility" / "cases"):
+        raise ValueError(f"it is not beneath core/compatibility/cases of {root}")
+    return str(resolved.relative_to(root))
+
+
+def load_case(case_path: str | Path) -> case_format.Case:
+    """The case at ``case_path``, refused with ``ValueError`` when it lies
+    outside the corpus."""
+    path = Path(case_path)
+    _case_ref(path)
+    return case_format.load_case(path)
 
 
 def _echo(
@@ -425,7 +438,7 @@ def compile_case(
     answer the same ``run-only`` envelope unconditionally — their run-only status
     is shape-intrinsic, not authored per-case (see :data:`_RUN_GRADED_SHAPES`).
     """
-    case = case_format.load_case(Path(case_path))
+    case = load_case(case_path)
     diagnostic = classify("compile", dialect, case, claim)
     if diagnostic is not None:
         return _non_ok("compile", "unsupported", diagnostic, adapter)
@@ -479,7 +492,7 @@ def run_case(
     if run.name not in {declared.name for declared in PROFILES}:
         diagnostic = Diagnostic("unsupported-profile", f"unknown profile {run.name!r}")
         return _non_ok("run", "unsupported", diagnostic, adapter)
-    case = case_format.load_case(Path(case_path))
+    case = load_case(case_path)
     dialect = run.port.dialect.name
     diagnostic = classify("run", dialect, case, claim) or _transport_diagnostic(case, run.port)
     if diagnostic is not None:

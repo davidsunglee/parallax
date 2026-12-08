@@ -2,10 +2,9 @@ from __future__ import annotations
 
 import argparse
 import json
-from pathlib import Path
 from typing import Final
 
-from parallax.conformance import adapter, case_format, engine, provision
+from parallax.conformance import adapter, engine, provision
 from parallax.conformance.profile import profile_for
 
 __all__ = ["main"]
@@ -61,7 +60,7 @@ def _run_self_managed(
         profile = profile_for(profile_name)
     except ValueError as exc:
         return adapter.unsupported("run", adapter.Diagnostic("unsupported-profile", str(exc)))
-    case = case_format.load_case(Path(case_path))
+    case = adapter.load_case(case_path)
     diagnostic = adapter.classify("run", profile.dialect.name, case)
     if diagnostic is not None:
         return adapter.unsupported("run", diagnostic)
