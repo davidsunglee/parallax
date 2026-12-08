@@ -93,7 +93,7 @@ impl Adapter {
     ///
     /// # Errors
     ///
-    /// [`CaseError`] when the case file is unreadable.
+    /// [`CaseError`] when the case file is unreadable or outside the corpus.
     pub fn compile(&self, case: &Path, dialect: &str) -> Result<Envelope, CaseError> {
         let case = Case::read(&self.root, case)?;
         Ok(match self.unclaimed(Command::Compile, dialect, &case) {
@@ -121,7 +121,7 @@ impl Adapter {
     ///
     /// # Errors
     ///
-    /// [`CaseError`] when the case file is unreadable.
+    /// [`CaseError`] when the case file is unreadable or outside the corpus.
     pub fn run(&self, case: &Path, profile: &str) -> Result<Envelope, CaseError> {
         let Some(profile) = PROFILES.iter().find(|declared| declared.name == profile) else {
             return Ok(Envelope::unsupported(

@@ -7,11 +7,16 @@ use std::path::Path;
 
 use parallax_yaml_json::{Document, Mapping};
 
+/// The corpus directory, relative to the repository root, beneath which every
+/// case the adapter answers sits: the only paths an envelope can echo
+/// (`m-conformance-adapter`).
+const CORPUS: &str = "core/compatibility/cases";
+
 /// A case file, decoded.
 #[derive(Debug)]
 pub(crate) struct Case {
-    /// The path the envelope echoes: relative to the repository root when the
-    /// case sits beneath it.
+    /// The path the envelope echoes: the case's path relative to the
+    /// repository root, beneath the corpus directory.
     pub(crate) reference: String,
     pub(crate) shape: String,
     pub(crate) tags: Vec<String>,
@@ -37,6 +42,7 @@ impl Case {
         let unreadable = |reason: String| CaseError {
             message: format!("cannot read case {}: {reason}", path.display()),
         };
+        let reference = reference(root, path).map_err(unreadable)?;
         let text = fs::read_to_string(path).map_err(|error| unreadable(error.to_string()))?;
         let Document::Mapping(case) =
             parallax_yaml_json::parse_yaml(&text).map_err(|error| unreadable(error.to_string()))?
@@ -64,7 +70,7 @@ impl Case {
             Some(_) => return Err(unreadable("its `when` is not a mapping".to_owned())),
         };
         Ok(Self {
-            reference: reference(root, path),
+            reference,
             shape,
             tags,
             when,
@@ -76,7 +82,7 @@ impl Case {
         self.tags
             .iter()
             .map(String::as_str)
-            .filter(|tag| tag.starts_with("m-"))
+            .filter(|tag| names_a_module(tag))
     }
 
     /// The single input a `rejected` case presents, by its `when` key.
@@ -88,17 +94,31 @@ impl Case {
     }
 }
 
-fn reference(root: &Path, path: &Path) -> String {
-    path.canonicalize()
-        .ok()
-        .and_then(|path| {
-            path.strip_prefix(root).ok().map(|relative| {
-                relative
-                    .components()
-                    .map(|component| component.as_os_str().to_string_lossy())
-                    .collect::<Vec<_>>()
-                    .join("/")
-            })
+/// The reserved module tag grammar `^m-[a-z0-9]+(-[a-z0-9]+)*$`
+/// (`m-case-format`); every other tag is a feature tag.
+fn names_a_module(tag: &str) -> bool {
+    tag.strip_prefix("m-").is_some_and(|slug| {
+        slug.split('-').all(|part| {
+            !part.is_empty()
+                && part
+                    .bytes()
+                    .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit())
         })
-        .unwrap_or_else(|| path.display().to_string())
+    })
+}
+
+fn reference(root: &Path, path: &Path) -> Result<String, String> {
+    let path = path.canonicalize().map_err(|error| error.to_string())?;
+    let relative = path
+        .strip_prefix(root.join(CORPUS))
+        .map_err(|_| format!("it is not beneath {CORPUS} of {}", root.display()))?;
+    Ok([CORPUS.into()]
+        .into_iter()
+        .chain(
+            relative
+                .components()
+                .map(|component| component.as_os_str().to_string_lossy()),
+        )
+        .collect::<Vec<_>>()
+        .join("/"))
 }

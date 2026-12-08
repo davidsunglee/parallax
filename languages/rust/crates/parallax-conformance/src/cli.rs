@@ -1,6 +1,7 @@
 //! The command line: arguments to one adapter command, and its answer to
 //! what the process writes and the status it exits with.
 
+use std::ffi::OsString;
 use std::path::Path;
 
 use crate::envelope::{Command, Diagnostic, Envelope};
@@ -27,11 +28,12 @@ usage: parallax-conformance describe
 /// Answers the command `arguments` name, program name excluded, with the
 /// adapter of the checkout at `root`.
 ///
-/// A malformed command line exits 2 with the usage on stderr, and an
-/// unreadable case exits 2 with an `error` envelope.
+/// A malformed command line, a non-UTF-8 argument included, exits 2 with the
+/// usage on stderr, and an unreadable case exits 2 with an `error` envelope.
 #[must_use]
-pub fn command_line(root: &Path, arguments: &[String]) -> Answer {
-    let Some(request) = Request::parse(arguments) else {
+pub fn command_line(root: &Path, arguments: &[OsString]) -> Answer {
+    let arguments: Option<Vec<&str>> = arguments.iter().map(|argument| argument.to_str()).collect();
+    let Some(request) = arguments.as_deref().and_then(Request::parse) else {
         return Answer {
             stdout: String::new(),
             stderr: USAGE.to_owned(),
@@ -65,35 +67,31 @@ enum Request<'a> {
 }
 
 impl<'a> Request<'a> {
-    fn parse(arguments: &'a [String]) -> Option<Self> {
+    fn parse(arguments: &[&'a str]) -> Option<Self> {
         let (command, flags) = arguments.split_first()?;
-        let flag = |name: &str| -> Option<&'a str> {
-            let values: Vec<&'a str> = flags
-                .chunks(2)
-                .filter(|pair| pair[0] == name)
-                .map(|pair| pair.get(1).map(String::as_str))
-                .collect::<Option<_>>()?;
-            match values[..] {
-                [value] => Some(value),
+        let flags: Vec<(&str, &'a str)> = flags
+            .chunks(2)
+            .map(|pair| match *pair {
+                [name, value] if !value.starts_with("--") => Some((name, value)),
                 _ => None,
+            })
+            .collect::<Option<_>>()?;
+        let values = |case_flag: &str, other_flag: &str| match flags[..] {
+            [(first, case), (second, other)] | [(second, other), (first, case)]
+                if (first, second) == (case_flag, other_flag) =>
+            {
+                Some((case, other))
             }
+            _ => None,
         };
-        let only = |names: &[&str]| {
-            flags.len() == 2 * names.len()
-                && flags
-                    .chunks(2)
-                    .all(|pair| names.contains(&pair[0].as_str()))
-        };
-        match command.as_str() {
+        match *command {
             "describe" if flags.is_empty() => Some(Self::Describe),
-            "compile" if only(&["--case", "--dialect"]) => Some(Self::Compile {
-                case: flag("--case")?,
-                dialect: flag("--dialect")?,
-            }),
-            "run" if only(&["--case", "--profile"]) => Some(Self::Run {
-                case: flag("--case")?,
-                profile: flag("--profile")?,
-            }),
+            "compile" => {
+                values("--case", "--dialect").map(|(case, dialect)| Self::Compile { case, dialect })
+            }
+            "run" => {
+                values("--case", "--profile").map(|(case, profile)| Self::Run { case, profile })
+            }
             _ => None,
         }
     }

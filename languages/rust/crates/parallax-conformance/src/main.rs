@@ -5,7 +5,7 @@ use std::path::Path;
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
-    let arguments: Vec<String> = std::env::args().skip(1).collect();
+    let arguments: Vec<_> = std::env::args_os().skip(1).collect();
     let answer = parallax_conformance::command_line(
         &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../.."),
         &arguments,

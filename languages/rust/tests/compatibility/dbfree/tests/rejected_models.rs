@@ -94,9 +94,24 @@ fn texts<'a>(mapping: &'a Mapping, key: &str) -> Vec<&'a str> {
     }
 }
 
+/// Whether `tag` is in `m-case-format`'s reserved module grammar
+/// `^m-[a-z0-9]+(-[a-z0-9]+)*$`.
+fn names_a_module(tag: &str) -> bool {
+    let slug_part = |part: &str| {
+        !part.is_empty()
+            && part
+                .chars()
+                .all(|character| character.is_ascii_lowercase() || character.is_ascii_digit())
+    };
+    tag.strip_prefix("m-")
+        .is_some_and(|slug| slug.split('-').all(slug_part))
+}
+
 /// One corpus case file.
 struct Case {
     name: String,
+    /// The path relative to the repository root, as an envelope echoes it.
+    reference: String,
     path: PathBuf,
     document: Mapping,
 }
@@ -107,7 +122,7 @@ impl Case {
     }
 
     fn modules(&self) -> impl Iterator<Item = &str> {
-        self.tags().into_iter().filter(|tag| tag.starts_with("m-"))
+        self.tags().into_iter().filter(|tag| names_a_module(tag))
     }
 
     fn model(&self) -> Option<&Mapping> {
@@ -124,20 +139,42 @@ impl Case {
     }
 }
 
-fn corpus() -> Vec<Case> {
-    let mut paths: Vec<PathBuf> = fs::read_dir(root().join("core/compatibility/cases"))
+/// The YAML files beneath `directory`, at any depth.
+fn yaml_files(directory: &Path) -> Vec<PathBuf> {
+    fs::read_dir(directory)
         .unwrap()
         .map(|entry| entry.unwrap().path())
-        .filter(|path| {
-            path.extension()
+        .flat_map(|path| {
+            if path.is_dir() {
+                yaml_files(&path)
+            } else if path
+                .extension()
                 .is_some_and(|extension| extension == "yaml")
+            {
+                vec![path]
+            } else {
+                Vec::new()
+            }
         })
-        .collect();
+        .collect()
+}
+
+/// Every case under `core/compatibility/cases/`.
+fn corpus() -> Vec<Case> {
+    let root = root();
+    let mut paths = yaml_files(&root.join("core/compatibility/cases"));
     paths.sort();
     paths
         .into_iter()
         .map(|path| {
             let name = path.file_name().unwrap().to_string_lossy().into_owned();
+            let reference = path
+                .strip_prefix(&root)
+                .unwrap()
+                .components()
+                .map(|component| component.as_os_str().to_string_lossy())
+                .collect::<Vec<_>>()
+                .join("/");
             let document = match parallax_yaml_json::parse_yaml(&fs::read_to_string(&path).unwrap())
             {
                 Ok(Document::Mapping(document)) => document,
@@ -145,6 +182,7 @@ fn corpus() -> Vec<Case> {
             };
             Case {
                 name,
+                reference,
                 path,
                 document,
             }
@@ -158,6 +196,7 @@ fn formation_owners() -> BTreeSet<String> {
     let page = fs::read_to_string(root().join("core/spec/m-model-formation.md")).unwrap();
     let owners: BTreeSet<String> = page
         .lines()
+        .map(str::trim)
         .skip_while(|line| !line.starts_with("## Authoritative formation manifest"))
         .skip_while(|line| !line.starts_with("| Owner |"))
         .skip(2)
@@ -210,7 +249,6 @@ fn run_mismatch(adapter: &Adapter, case: &Case) -> Option<String> {
     let observations = envelope
         .get("observations")
         .map(|observations| mapping(observations, "observations"));
-    let expected_case = format!("core/compatibility/cases/{}", case.name);
     let answered = (
         run.exit_code(),
         text(&envelope, "status"),
@@ -229,7 +267,7 @@ fn run_mismatch(adapter: &Adapter, case: &Case) -> Option<String> {
             Some(Document::Sequence(emissions)),
             Some(Document::Integer(calls)),
             Some(rule),
-        ) if echoed == expected_case
+        ) if echoed == case.reference
             && emissions.is_empty()
             && calls.as_i64() == Some(0)
             && Some(rule) == case.rule() =>
