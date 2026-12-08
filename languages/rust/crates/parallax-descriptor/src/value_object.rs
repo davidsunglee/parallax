@@ -40,8 +40,8 @@ fn read_nested(element: &Element<'_>) -> ElementResult<NestedValueObjectOccurren
     ))
 }
 
-/// The occurrence's attributes and nested occurrences, gathering the value
-/// violations of both.
+/// The occurrence's attributes and nested occurrences, combining the errors
+/// of both.
 fn shape(element: &Element<'_>) -> ElementResult<ValueObjectDeclaration> {
     let (attributes, nested) = both(
         element.each("attributes", read_attribute),

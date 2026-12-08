@@ -1,7 +1,6 @@
 //! Reading a schema-checked descriptor. An accessor that finds what the
 //! schema refuses reports the descriptor as off-schema rather than panicking,
-//! since the family diagnosis reads descriptors the schema refuses; the value
-//! phase's own violations are gathered across every element.
+//! since the family diagnosis reads descriptors the schema refuses.
 
 use parallax_yaml_json::{JsonValue, Mapping};
 
@@ -15,7 +14,9 @@ pub(crate) struct Element<'d> {
 }
 
 /// Why a read failed: the descriptor has a shape the schema refuses, or it
-/// breaks every value rule listed.
+/// breaks every value rule listed. Combining the errors of several reads
+/// yields `OffSchema` when any of them is off-schema, and otherwise every
+/// violation of every read.
 #[derive(Debug)]
 pub(crate) enum ElementError {
     OffSchema,
@@ -137,8 +138,8 @@ impl<'d> Element<'d> {
             .transpose()
     }
 
-    /// Reads each item of the array at `key`, an absent one as empty, and
-    /// gathers the errors of every item.
+    /// Reads each item of the array at `key`, an absent one as empty,
+    /// combining the errors of every item.
     pub(crate) fn each<T>(
         &self,
         key: &str,
@@ -173,7 +174,7 @@ fn float_integer(value: f64) -> Option<i64> {
     (-BOUND..BOUND).contains(&value).then_some(value as i64)
 }
 
-/// The values read so far and one more read, gathering every error.
+/// The values read so far and one more read, combining their errors.
 fn gather<T>(gathered: ElementResult<Vec<T>>, item: ElementResult<T>) -> ElementResult<Vec<T>> {
     both(gathered, item).map(|(mut values, value)| {
         values.push(value);
@@ -190,8 +191,6 @@ impl ElementError {
         }
     }
 
-    /// One error for two reads: an off-schema shape wins, and violations
-    /// accumulate.
     fn merge(self, other: Self) -> Self {
         match (self, other) {
             (Self::OffSchema, _) | (_, Self::OffSchema) => Self::OffSchema,
@@ -204,7 +203,7 @@ impl ElementError {
     }
 }
 
-/// Both reads, gathering the errors of each.
+/// Both reads, combining their errors.
 pub(crate) fn both<A, B>(left: ElementResult<A>, right: ElementResult<B>) -> ElementResult<(A, B)> {
     match (left, right) {
         (Ok(left), Ok(right)) => Ok((left, right)),
