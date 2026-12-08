@@ -1,13 +1,17 @@
 """The family shapes the schema also refuses (m-case-format): which schema-invalid
-inline ``when.model`` a rejected case may pin, with which rules, and the model
-whose formation shows the answer is that shape's one issue."""
+inline ``when.model`` a rejected case may pin, and with which rules.
+
+The harness grades the shape's one schema violation and the rule formation
+answers the model as written with. Its validators stop at the first issue and
+carry no location, so they cannot see that the answer is formation's one issue
+at the violating Entity; the bindings that collect every issue with its
+location (Python, Rust) grade that part of the admission rule.
+"""
 
 from __future__ import annotations
 
-import copy
 from collections.abc import Mapping
 from dataclasses import dataclass
-from itertools import count
 from pathlib import Path
 from typing import Any, Final
 
@@ -46,18 +50,10 @@ _FOREIGN_INHERITANCE_KEYS: Final[dict[str, frozenset[str]]] = {
 
 @dataclass(frozen=True)
 class FamilyShape:
-    """An inline model's one admitted family-shape violation.
-
-    ``rules`` may answer it. ``repaired`` is the model with the violating fact
-    undone: once the model as written passes the formation stages ahead of family
-    formation, ``repaired`` passes the stages from family formation on exactly
-    when formation's answer to the model is one issue at the violating Entity.
-    Its invented or removed table renames table-derived facts, so it is never
-    graded by the earlier stages or by binding resolution.
-    """
+    """An inline model's one admitted family-shape violation, which ``rules``
+    may answer."""
 
     rules: frozenset[str]
-    repaired: dict[str, Any]
 
 
 def family_shape(case_name: str, model: Mapping[str, Any]) -> FamilyShape | None:
@@ -88,26 +84,11 @@ def family_shape(case_name: str, model: Mapping[str, Any]) -> FamilyShape | None
         case _:
             raise refused
     rules = _ADMITTED.get((inheritance, keyword))
-    repaired = copy.deepcopy(dict(model))
-    entity: Any = repaired
+    entity: Any = model
     for segment in path[: 2 if path[0] == "entities" else 1]:
         entity = entity[segment]
     block = entity.get("inheritance")
     role = str(block.get("role")) if isinstance(block, dict) else ""
     if rules is None or any(key in block for key in _FOREIGN_INHERITANCE_KEYS.get(role, ())):
         raise refused
-    if keyword == "required":
-        entity["table"] = _unused_table(repaired, str(entity["name"]).lower())
-        return FamilyShape(rules, repaired)
-    holder, fact = (
-        (block, "tag" if role == "root" else "strategy") if inheritance else (entity, "table")
-    )
-    if holder.pop(fact, None) is None:
-        raise refused
-    return FamilyShape(rules, repaired)
-
-
-def _unused_table(model: Mapping[str, Any], base: str) -> str:
-    entities = model.get("entities", [model.get("entity")])
-    taken = {entity.get("table") for entity in entities if isinstance(entity, dict)}
-    return next(name for i in count() if (name := f"{base}{i or ''}") not in taken)
+    return FamilyShape(rules)

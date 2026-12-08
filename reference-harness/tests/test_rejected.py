@@ -1055,11 +1055,6 @@ def test_keyed_instruction_applicability_precedes_undeclared_members() -> None:
         run_case(case, None)
 
 
-def _concrete_dog_with_a_table_first(entities: list[dict[str, Any]]) -> None:
-    entities[2]["table"] = "dog"
-    entities.insert(1, entities.pop(2))
-
-
 @pytest.mark.parametrize(
     "mutate",
     [
@@ -1072,10 +1067,6 @@ def _concrete_dog_with_a_table_first(entities: list[dict[str, Any]]) -> None:
             lambda entities: entities[1]["attributes"][0].update(name="licenseId\n"),
             id="ecma-pattern",
         ),
-        pytest.param(
-            lambda entities: entities[2].update(table="dog"), id="second-formation-issue-after"
-        ),
-        pytest.param(_concrete_dog_with_a_table_first, id="second-formation-issue-before"),
     ],
 )
 def test_a_family_shape_beside_another_violation_leaves_the_schemas_refusal_standing(
@@ -1091,48 +1082,6 @@ def test_a_family_shape_beside_another_violation_leaves_the_schemas_refusal_stan
     mutate(raw["when"]["model"]["entities"])
     with pytest.raises(CaseFailure, match="schema's refusal stands"):
         run_case(dataclasses.replace(case, raw=raw), None)
-
-
-def _farm_animal_root_with_its_tabled_index_name(entities: list[dict[str, Any]]) -> None:
-    entities[0].update(name="FarmAnimal", indices=[{"name": "farmanimal_pk", "attributes": ["id"]}])
-    entities[1]["inheritance"]["parent"] = "FarmAnimal"
-
-
-def _tpcs_root_with_its_tableless_index_name(entities: list[dict[str, Any]]) -> None:
-    entities[0].update(table="actual_table", indices=[{"name": "animal_pk", "attributes": ["id"]}])
-
-
-def _root_key_sequence_named_after_its_entity(entities: list[dict[str, Any]]) -> None:
-    entities[0]["attributes"][0]["pkGeneration"] = {"strategy": "key-sequence", "name": "animal"}
-
-
-@pytest.mark.parametrize(
-    ("case_name", "mutate"),
-    [
-        pytest.param(
-            "m-inheritance-175-rejected-tph-root-without-table.yaml",
-            _farm_animal_root_with_its_tabled_index_name,
-            id="added-table-renames-the-key-index",
-        ),
-        pytest.param(
-            "m-inheritance-024-rejected-abstract-root-with-table.yaml",
-            _tpcs_root_with_its_tableless_index_name,
-            id="dropped-table-renames-the-key-index",
-        ),
-        pytest.param(
-            "m-inheritance-175-rejected-tph-root-without-table.yaml",
-            _root_key_sequence_named_after_its_entity,
-            id="added-table-meets-a-key-sequence",
-        ),
-    ],
-)
-def test_a_family_shape_is_graded_without_facts_that_depend_on_the_undone_fact(
-    case_name: str, mutate: Callable[[list[dict[str, Any]]], None]
-) -> None:
-    case = load_case(_COMPATIBILITY_ROOT, _COMPATIBILITY_ROOT / "cases" / case_name)
-    raw = copy.deepcopy(case.raw)
-    mutate(raw["when"]["model"]["entities"])
-    run_case(dataclasses.replace(case, raw=raw), None)
 
 
 @pytest.mark.parametrize("case", _rejected_cases(), ids=[c.path.stem for c in _rejected_cases()])
