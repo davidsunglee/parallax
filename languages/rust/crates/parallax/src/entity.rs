@@ -22,6 +22,14 @@ pub trait Entity: Sized + 'static {
     fn declaration() -> EntityDeclaration;
 }
 
+/// The target type of the relationship at `POSITION` in an entity's header.
+/// The derive implements it on the entity, so `Self` in the type, however it
+/// is spelled, means that entity, as it cannot in the tokens struct beside it.
+#[doc(hidden)]
+pub trait RelationshipTarget<const POSITION: usize> {
+    type Target;
+}
+
 /// The token of one member of the entity `E`, whose field has the type `T`.
 pub struct Field<E, T> {
     name: &'static str,

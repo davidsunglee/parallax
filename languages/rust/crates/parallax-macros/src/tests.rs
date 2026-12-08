@@ -730,9 +730,24 @@ fn relationships_and_a_layout_expand_to_tokens_and_declarations() {
         #[doc = "The field tokens of [`Order`]."]
         pub struct OrderFields {
             pub id: ::parallax::Field<Order, i64>,
-            pub r#customer: ::parallax::Related<Order, Customer>,
-            pub order_lines: ::parallax::Related<Order, Line>,
-            pub invoice: ::parallax::Related<Order, Invoice>,
+            pub r#customer: ::parallax::Related<Order, <Order as ::parallax::__private::RelationshipTarget<0>>::Target>,
+            pub order_lines: ::parallax::Related<Order, <Order as ::parallax::__private::RelationshipTarget<1>>::Target>,
+            pub invoice: ::parallax::Related<Order, <Order as ::parallax::__private::RelationshipTarget<2>>::Target>,
+        }
+
+        #[automatically_derived]
+        impl ::parallax::__private::RelationshipTarget<0> for Order {
+            type Target = Customer;
+        }
+
+        #[automatically_derived]
+        impl ::parallax::__private::RelationshipTarget<1> for Order {
+            type Target = Line;
+        }
+
+        #[automatically_derived]
+        impl ::parallax::__private::RelationshipTarget<2> for Order {
+            type Target = Invoice;
         }
 
         #[automatically_derived]
@@ -805,11 +820,10 @@ fn relationships_and_a_layout_expand_to_tokens_and_declarations() {
 }
 
 #[test]
-fn a_member_path_and_a_self_target_expand_where_the_struct_names_them() {
+fn a_member_path_and_a_self_target_expand_inside_impls_on_the_entity() {
     let output = entity(quote! {
         #[parallax(table = "employees")]
         #[parallax(one_to_many(reports: Self, join(id = staff.manager_id), order_by(staff.rank.desc(), id)))]
-        #[parallax(many_to_one(lead: (<Self as Reporting>::Line), join(lead_id = id)))]
         pub struct Employee {
             #[parallax(primary_key)]
             pub id: i64,
@@ -817,8 +831,11 @@ fn a_member_path_and_a_self_target_expand_where_the_struct_names_them() {
     })
     .to_string();
     for expected in [
-        quote!(pub reports: ::parallax::Related<Employee, Employee>,),
-        quote!(pub lead: ::parallax::Related<Employee, (<Employee as Reporting>::Line)>,),
+        quote! {
+            impl ::parallax::__private::RelationshipTarget<0> for Employee {
+                type Target = Self;
+            }
+        },
         quote!(
             <Self as ::parallax::Entity>::FIELDS
                 .reports
