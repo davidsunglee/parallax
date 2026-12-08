@@ -1024,14 +1024,13 @@ fn populated(entities: Vec<EntityData>, by_identity: HashMap<EntityIdentity, Ent
 /// two declarations of one identity resolution kept. A descriptor bounds no
 /// ancestry depth, so the order grows from the roots instead of recursing.
 fn rooted_ancestry_order(entities: &[EntityData]) -> Vec<EntityId> {
-    let mut unrooted_parents: Vec<usize> = entities
-        .iter()
-        .map(|entity| {
-            entity
-                .parent()
-                .map_or(0, |parent| bearers(entities, parent).count())
-        })
-        .collect();
+    let mut unrooted_bearers = entities.iter().fold(
+        HashMap::<&EntityIdentity, usize>::new(),
+        |mut counts, entity| {
+            *counts.entry(&entity.identity).or_default() += 1;
+            counts
+        },
+    );
     let children = (0..entities.len())
         .map(EntityId)
         .filter_map(|id| entities[id.0].parent().map(|parent| (id, parent)))
@@ -1047,16 +1046,16 @@ fn rooted_ancestry_order(entities: &[EntityData]) -> Vec<EntityId> {
         );
     let mut ready: VecDeque<EntityId> = (0..entities.len())
         .map(EntityId)
-        .filter(|&id| unrooted_parents[id.0] == 0)
+        .filter(|&id| entities[id.0].parent().is_none())
         .collect();
     let mut order = Vec::new();
     while let Some(id) = ready.pop_front() {
         order.push(id);
-        for &child in children.get(&entities[id.0].identity).into_iter().flatten() {
-            unrooted_parents[child.0] -= 1;
-            if unrooted_parents[child.0] == 0 {
-                ready.push_back(child);
-            }
+        let identity = &entities[id.0].identity;
+        let unrooted = unrooted_bearers.entry(identity).or_default();
+        *unrooted -= 1;
+        if *unrooted == 0 {
+            ready.extend(children.get(identity).into_iter().flatten());
         }
     }
     order

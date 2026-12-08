@@ -939,13 +939,9 @@ pub struct Desk {
 }
 
 #[test]
-fn a_relationship_declares_the_target_its_token_reaches() {
-    let _: &parallax::Related<Desk, Employee> = &Desk::FIELDS.occupant;
-    let model = TypedModel::builder()
-        .entity::<Employee>()
-        .entity::<Desk>()
-        .build()
-        .unwrap();
+fn a_type_macro_in_a_target_reads_self_as_its_entity() {
+    let _: &parallax::Related<Desk, Desk> = &Desk::FIELDS.occupant;
+    let model = TypedModel::builder().entity::<Desk>().build().unwrap();
     let occupant = model
         .domain_model()
         .entity(&EntityIdentity::new(None, "Desk"))
@@ -954,7 +950,7 @@ fn a_relationship_declares_the_target_its_token_reaches() {
         .unwrap();
     assert_eq!(
         occupant.target().identity(),
-        &EntityIdentity::new(None, "Employee")
+        &EntityIdentity::new(None, "Desk")
     );
 }
 

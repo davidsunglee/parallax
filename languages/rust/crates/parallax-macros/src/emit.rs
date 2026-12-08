@@ -1,6 +1,6 @@
 //! The items `#[derive(Entity)]` generates beside the struct.
 
-use proc_macro2::{Group, TokenStream, TokenTree};
+use proc_macro2::{Literal, TokenStream};
 use quote::{format_ident, quote, quote_spanned};
 use syn::ext::IdentExt;
 use syn::spanned::Spanned;
@@ -45,6 +45,7 @@ pub(crate) fn entity(entity: &EntityInput) -> TokenStream {
             }
         }
     });
+    let relationship_targets = relationship_targets(entity);
     let fields_doc = format!("The field tokens of [`{entity_name}`].");
     quote! {
         #[doc = #fields_doc]
@@ -53,6 +54,8 @@ pub(crate) fn entity(entity: &EntityInput) -> TokenStream {
         }
 
         #inherited_tokens
+
+        #(#relationship_targets)*
 
         #[automatically_derived]
         impl ::parallax::Entity for #ident {
@@ -92,16 +95,15 @@ fn tokens(entity: &EntityInput) -> impl Iterator<Item = (TokenStream, TokenStrea
             )
         },
     );
-    let relationships = entity.header.relationships.iter().map(
-        move |RelationshipInput {
+    let relationships = entity.header.relationships.iter().enumerate().map(
+        move |(position, RelationshipInput {
                   ident: relationship,
-                  target,
                   name,
                   ..
-              }| {
-            let target = outside_the_impl(quote!(#target), ident);
+              })| {
+            let position = Literal::usize_unsuffixed(position);
             (
-                quote!(pub #relationship: ::parallax::Related<#ident, #target>,),
+                quote!(pub #relationship: ::parallax::Related<#ident, <#ident as ::parallax::__private::RelationshipTarget<#position>>::Target>,),
                 quote!(#relationship: ::parallax::Related::new(#name),),
             )
         },
@@ -115,26 +117,21 @@ fn tokens(entity: &EntityInput) -> impl Iterator<Item = (TokenStream, TokenStrea
     fields.chain(relationships).chain(parent)
 }
 
-/// The type as an item beside the struct names it: there `Self` is not the
-/// entity, wherever in the type it occurs.
-fn outside_the_impl(target: TokenStream, entity: &syn::Ident) -> TokenStream {
-    target
-        .into_iter()
-        .map(|token| match token {
-            TokenTree::Ident(word) if word == "Self" => {
-                let mut named = entity.clone();
-                named.set_span(word.span());
-                TokenTree::Ident(named)
+/// Each relationship's target type, read inside an impl on the entity, where
+/// `Self` is the entity however the type spells it.
+fn relationship_targets(entity: &EntityInput) -> impl Iterator<Item = TokenStream> + '_ {
+    let ident = &entity.ident;
+    entity.header.relationships.iter().enumerate().map(
+        move |(position, RelationshipInput { target, .. })| {
+            let position = Literal::usize_unsuffixed(position);
+            quote! {
+                #[automatically_derived]
+                impl ::parallax::__private::RelationshipTarget<#position> for #ident {
+                    type Target = #target;
+                }
             }
-            TokenTree::Group(group) => {
-                let mut resolved =
-                    Group::new(group.delimiter(), outside_the_impl(group.stream(), entity));
-                resolved.set_span(group.span());
-                TokenTree::Group(resolved)
-            }
-            other => other,
-        })
-        .collect()
+        },
+    )
 }
 
 /// The table and the root-owned policies the header declares.
