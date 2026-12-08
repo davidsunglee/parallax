@@ -1,0 +1,11 @@
+{
+  "entity": {
+    "name": "Product\n",
+    "table": "products",
+    "attributes": [
+      { "name": "id", "type": "int64", "primaryKey": true },
+      { "name": "sku\n", "type": "string" }
+    ],
+    "indices": [{ "name": "bySku\n", "attributes": ["sku"], "unique": true }]
+  }
+}

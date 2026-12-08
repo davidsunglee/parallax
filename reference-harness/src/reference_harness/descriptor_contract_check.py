@@ -36,12 +36,13 @@ from __future__ import annotations
 import json
 import re
 import sys
+from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 import yaml
-from jsonschema import Draft202012Validator
+from jsonschema import Draft202012Validator, ValidationError, validators
 from jsonschema.exceptions import SchemaError
 from referencing.exceptions import Unresolvable
 
@@ -91,6 +92,39 @@ def violation_sort_key(violation: Violation) -> tuple[tuple[tuple[int, int, str]
     return (path_key, violation.rule)
 
 
+def _ecma_regex(pattern: str) -> re.Pattern[str]:
+    """*pattern* with ECMA-262's ``$``, which asserts the end of input.
+
+    Python's ``$`` also matches before a final newline, so ``^[a-z]+$`` would
+    accept ``"name\\n"``.
+    """
+    translated: list[str] = []
+    escaped = in_class = False
+    for char in pattern:
+        if escaped:
+            escaped = False
+        elif char == "\\":
+            escaped = True
+        elif in_class:
+            in_class = char != "]"
+        elif char == "[":
+            in_class = True
+        elif char == "$":
+            char = r"\Z"
+        translated.append(char)
+    return re.compile("".join(translated))
+
+
+def _ecma_pattern(
+    validator: Any, pattern: str, instance: Any, schema: Any
+) -> Iterator[ValidationError]:
+    if isinstance(instance, str) and not _ecma_regex(pattern).search(instance):
+        yield ValidationError(f"{instance!r} does not match {pattern!r}")
+
+
+_EcmaPatternValidator = validators.extend(Draft202012Validator, {"pattern": _ecma_pattern})
+
+
 def canonical_violations(document: Any, schema: dict[str, Any]) -> list[Violation]:
     """The document's schema violations, deduplicated and canonically ordered.
 
@@ -107,7 +141,7 @@ def canonical_violations(document: Any, schema: dict[str, Any]) -> list[Violatio
     ``referencing.exceptions.Unresolvable``. The CLI boundary vets the schema
     and converts both into reported diagnostics.
     """
-    validator = Draft202012Validator(schema)
+    validator = _EcmaPatternValidator(schema)
     identities = {
         Violation(tuple(error.absolute_path), str(error.validator))
         for error in validator.iter_errors(document)
