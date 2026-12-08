@@ -227,6 +227,43 @@ fn the_derive_reads_its_own_constants_past_inherent_ones() {
     assert_eq!(indices, ["shadows_pk", "shadows_code"]);
 }
 
+mod shadowed_primitives {
+    #![expect(
+        unused_imports,
+        reason = "the imports shadow names a derive must not read"
+    )]
+    #![expect(dead_code, reason = "the test builds a model and no objects")]
+    use core::num::NonZeroU32 as u32;
+    use core::num::NonZeroUsize as usize;
+    use std::convert::Infallible as bool;
+    use std::convert::Infallible as str;
+
+    use parallax::prelude::*;
+
+    #[derive(ValueObject)]
+    pub struct Note {
+        pub text: String,
+    }
+
+    #[derive(Entity)]
+    #[parallax(table = "ledgers")]
+    #[parallax(many_to_one(previous: Self, join(previous_id = id)))]
+    pub struct Ledger {
+        #[parallax(primary_key)]
+        pub id: i64,
+        pub previous_id: Option<i64>,
+        pub note: Option<Note>,
+    }
+}
+
+#[test]
+fn the_derive_reads_no_name_an_application_import_shadows() {
+    TypedModel::builder()
+        .entity::<shadowed_primitives::Ledger>()
+        .build()
+        .unwrap();
+}
+
 #[derive(Entity)]
 #[parallax(table = "matches")]
 pub struct r#Match {
