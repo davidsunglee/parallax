@@ -249,6 +249,7 @@ impl core::marker::UnsafeUnpin for parallax_descriptor::Violations
 impl core::panic::unwind_safe::RefUnwindSafe for parallax_descriptor::Violations
 impl core::panic::unwind_safe::UnwindSafe for parallax_descriptor::Violations
 pub fn parallax_descriptor::check_drift(&parallax_core::model::domain_model::DomainModel, &parallax_core::model::domain_model::DomainModel) -> core::result::Result<(), parallax_descriptor::DriftError>
+pub fn parallax_descriptor::diagnose_document(&parallax_yaml_json::document::Document) -> core::result::Result<parallax_core::model::issue::ModelIssue, parallax_descriptor::Undiagnosed>
 pub fn parallax_descriptor::diagnose_json(&str) -> core::result::Result<parallax_core::model::issue::ModelIssue, parallax_descriptor::Undiagnosed>
 pub fn parallax_descriptor::diagnose_yaml(&str) -> core::result::Result<parallax_core::model::issue::ModelIssue, parallax_descriptor::Undiagnosed>
 pub fn parallax_descriptor::from_json(&str) -> core::result::Result<parallax_core::model::domain_model::DomainModel, parallax_descriptor::LoadError>

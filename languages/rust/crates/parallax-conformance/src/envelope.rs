@@ -1,0 +1,259 @@
+//! The JSON documents the adapter answers with
+//! (`core/schemas/conformance-adapter.schema.json`).
+
+use parallax_yaml_json::{Document, Integer, Mapping};
+
+use crate::case::Case;
+use crate::claim::Claim;
+
+/// A command of the adapter contract.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Command {
+    Describe,
+    Compile,
+    Run,
+}
+
+impl Command {
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::Describe => "describe",
+            Self::Compile => "compile",
+            Self::Run => "run",
+        }
+    }
+}
+
+/// One diagnostic: the filter a case command failed, or why the adapter
+/// failed it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Diagnostic {
+    pub(crate) code: &'static str,
+    pub(crate) message: String,
+}
+
+impl Diagnostic {
+    pub(crate) fn new(code: &'static str, message: impl Into<String>) -> Self {
+        Self {
+            code,
+            message: message.into(),
+        }
+    }
+}
+
+/// What a case command echoes of the case it answered.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Echo {
+    case: String,
+    dialect: String,
+    shape: String,
+}
+
+impl Echo {
+    pub(crate) fn new(case: &Case, dialect: &str) -> Self {
+        Self {
+            case: case.reference.clone(),
+            dialect: dialect.to_owned(),
+            shape: case.shape.clone(),
+        }
+    }
+}
+
+/// The one JSON document a command writes, and the exit status it implies.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Envelope {
+    command: Command,
+    answer: Answer,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Answer {
+    Described(Claim),
+    RunOnly(Echo, Diagnostic),
+    Rejected {
+        echo: Echo,
+        profile: &'static str,
+        rule: &'static str,
+    },
+    Unsupported(Diagnostic),
+    Failed(Diagnostic),
+}
+
+impl Envelope {
+    pub(crate) fn described(claim: Claim) -> Self {
+        Self {
+            command: Command::Describe,
+            answer: Answer::Described(claim),
+        }
+    }
+
+    pub(crate) fn run_only(echo: Echo, diagnostic: Diagnostic) -> Self {
+        Self {
+            command: Command::Compile,
+            answer: Answer::RunOnly(echo, diagnostic),
+        }
+    }
+
+    pub(crate) fn rejected(echo: Echo, profile: &'static str, rule: &'static str) -> Self {
+        Self {
+            command: Command::Run,
+            answer: Answer::Rejected {
+                echo,
+                profile,
+                rule,
+            },
+        }
+    }
+
+    pub(crate) fn unsupported(command: Command, diagnostic: Diagnostic) -> Self {
+        Self {
+            command,
+            answer: Answer::Unsupported(diagnostic),
+        }
+    }
+
+    pub(crate) fn failed(command: Command, diagnostic: Diagnostic) -> Self {
+        Self {
+            command,
+            answer: Answer::Failed(diagnostic),
+        }
+    }
+
+    /// The exit status the contract pairs with the envelope's status: 0 for
+    /// `ok`, 10 for `unsupported`, 11 for `run-only` and 1 for `error`.
+    #[must_use]
+    pub fn exit_code(&self) -> u8 {
+        match self.answer {
+            Answer::Described(_) | Answer::Rejected { .. } => 0,
+            Answer::Unsupported(_) => 10,
+            Answer::RunOnly(..) => 11,
+            Answer::Failed(_) => 1,
+        }
+    }
+
+    /// The envelope as one JSON document.
+    #[must_use]
+    #[expect(
+        clippy::expect_used,
+        clippy::missing_panics_doc,
+        reason = "an envelope holds no float, the one value JSON cannot write"
+    )]
+    pub fn to_json(&self) -> String {
+        parallax_yaml_json::to_json(&self.document()).expect("an envelope is writable as JSON")
+    }
+
+    fn document(&self) -> Document {
+        let status = match self.answer {
+            Answer::Described(_) | Answer::Rejected { .. } => "ok",
+            Answer::Unsupported(_) => "unsupported",
+            Answer::RunOnly(..) => "run-only",
+            Answer::Failed(_) => "error",
+        };
+        let common = [
+            ("schemaVersion", string("1")),
+            ("command", string(self.command.name())),
+            ("status", string(status)),
+            (
+                "adapter",
+                object([
+                    ("language", string("rust")),
+                    ("name", string(env!("CARGO_PKG_NAME"))),
+                    ("version", string(env!("CARGO_PKG_VERSION"))),
+                ]),
+            ),
+        ];
+        let specific = match &self.answer {
+            Answer::Described(claim) => vec![("capabilities", capabilities(claim))],
+            Answer::RunOnly(echo, diagnostic) => [
+                echoed(echo, None),
+                vec![("diagnostics", diagnostics(diagnostic))],
+            ]
+            .concat(),
+            Answer::Rejected {
+                echo,
+                profile,
+                rule,
+            } => [
+                echoed(echo, Some(profile)),
+                vec![
+                    ("emissions", Document::Sequence(Vec::new())),
+                    (
+                        "observations",
+                        object([
+                            ("rejectedRule", string(rule)),
+                            ("databaseCalls", Document::Integer(Integer::from(0))),
+                        ]),
+                    ),
+                ],
+            ]
+            .concat(),
+            Answer::Unsupported(diagnostic) | Answer::Failed(diagnostic) => {
+                vec![("diagnostics", diagnostics(diagnostic))]
+            }
+        };
+        object(common.into_iter().chain(specific))
+    }
+}
+
+/// The echoed case fields; `profile` only for `run`, which executes under one.
+fn echoed(echo: &Echo, profile: Option<&str>) -> Vec<(&'static str, Document)> {
+    [("case", string(&echo.case))]
+        .into_iter()
+        .chain(profile.map(|profile| ("profile", string(profile))))
+        .chain([
+            ("dialect", string(&echo.dialect)),
+            ("caseShape", string(&echo.shape)),
+        ])
+        .collect()
+}
+
+fn capabilities(claim: &Claim) -> Document {
+    let case_tags = [("include", &claim.include), ("exclude", &claim.exclude)]
+        .into_iter()
+        .filter(|(_, tags)| !tags.is_empty())
+        .map(|(key, tags)| (key, strings(tags)))
+        .collect::<Vec<_>>();
+    object(
+        [
+            ("modules", strings(&claim.modules)),
+            ("dialects", strings(&claim.dialects)),
+            ("caseShapes", strings(&claim.case_shapes)),
+        ]
+        .into_iter()
+        .chain((!case_tags.is_empty()).then(|| ("caseTags", object(case_tags))))
+        .chain([
+            ("commands", strings(&claim.commands)),
+            ("provisioning", string(&claim.provisioning)),
+        ]),
+    )
+}
+
+fn diagnostics(diagnostic: &Diagnostic) -> Document {
+    Document::Sequence(vec![object([
+        ("code", string(diagnostic.code)),
+        ("message", string(&diagnostic.message)),
+    ])])
+}
+
+fn string(text: &str) -> Document {
+    Document::String(text.to_owned())
+}
+
+fn strings(texts: &[String]) -> Document {
+    Document::Sequence(texts.iter().map(|text| string(text)).collect())
+}
+
+#[expect(
+    clippy::expect_used,
+    reason = "every envelope object is written with distinct literal keys"
+)]
+fn object<'k>(entries: impl IntoIterator<Item = (&'k str, Document)>) -> Document {
+    Document::Mapping(
+        Mapping::from_entries(
+            entries
+                .into_iter()
+                .map(|(key, value)| (key.to_owned(), value)),
+        )
+        .expect("envelope keys are distinct"),
+    )
+}

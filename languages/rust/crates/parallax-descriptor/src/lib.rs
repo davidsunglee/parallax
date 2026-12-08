@@ -21,7 +21,7 @@ mod violation;
 
 use parallax_core::DomainModel;
 
-pub use diagnosis::{Undiagnosed, diagnose_json, diagnose_yaml};
+pub use diagnosis::{Undiagnosed, diagnose_document, diagnose_json, diagnose_yaml};
 pub use drift::{Difference, Drift, DriftError, check_drift};
 pub use error::{DescriptorError, LoadError};
 pub use export::{ExportError, ExportTarget, to_document, to_json, to_yaml};

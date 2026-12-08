@@ -49,6 +49,19 @@ Prove a behavior at the most public seam that can observe it:
    grading logic of `parallax-conformance` and `xtask`, where a bug makes a
    check silently stop checking.
 
+### Grading ahead of the claim
+
+The compatibility surface asks `parallax-conformance` what an external runner
+would: `run` answers every case the claim selects, and every other case is
+`unsupported`, so passing cases never widen what `describe` advertises. The
+surface also grades the slice's model rejections whose every module is an
+owner in the
+[formation manifest](../../core/spec/m-model-formation.md#authoritative-formation-manifest),
+`m-model-formation` itself, or `m-descriptor`, the door a case's model enters
+by. It grades them claimed or not, through the rule function `run` answers
+with. Formation's rules are then graded before the concept
+modules that own them leave `unclaimed`.
+
 ## Scheduling classes
 
 A test's class follows from what its package depends on

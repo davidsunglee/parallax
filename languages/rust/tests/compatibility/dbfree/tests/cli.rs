@@ -1,0 +1,218 @@
+//! The adapter's command line: one JSON envelope per command on stdout, and
+//! the contract's exit status.
+
+use std::path::{Path, PathBuf};
+
+use parallax_conformance::{Answer, command_line};
+use parallax_yaml_json::{Document, Integer, Mapping};
+
+const CLAIMED: &str = "core/compatibility/cases/m-metamodel-011-rejected-primary-key-missing.yaml";
+const UNCLAIMED: &str =
+    "core/compatibility/cases/m-pk-gen-015-rejected-shared-sequence-batch-size.yaml";
+
+fn root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../../..")
+}
+
+fn invoke(arguments: &[&str]) -> Answer {
+    let arguments: Vec<String> = arguments
+        .iter()
+        .map(|argument| match argument.strip_prefix("core/") {
+            Some(_) => root().join(argument).display().to_string(),
+            None => (*argument).to_owned(),
+        })
+        .collect();
+    command_line(&root(), &arguments)
+}
+
+fn envelope(answer: &Answer) -> Mapping {
+    assert!(answer.stderr.is_empty(), "{}", answer.stderr);
+    match parallax_yaml_json::parse_json(&answer.stdout).unwrap() {
+        Document::Mapping(envelope) => envelope,
+        other => panic!("an envelope is an object, found {other:?}"),
+    }
+}
+
+fn text<'a>(mapping: &'a Mapping, key: &str) -> &'a str {
+    match mapping.get(key) {
+        Some(Document::String(text)) => text,
+        other => panic!("{key} is a string, found {other:?}"),
+    }
+}
+
+fn object<'a>(mapping: &'a Mapping, key: &str) -> &'a Mapping {
+    match mapping.get(key) {
+        Some(Document::Mapping(object)) => object,
+        other => panic!("{key} is an object, found {other:?}"),
+    }
+}
+
+fn texts<'a>(mapping: &'a Mapping, key: &str) -> Vec<&'a str> {
+    match mapping.get(key) {
+        Some(Document::Sequence(items)) => items
+            .iter()
+            .map(|item| match item {
+                Document::String(text) => text.as_str(),
+                other => panic!("{key} holds strings, found {other:?}"),
+            })
+            .collect(),
+        other => panic!("{key} is a list, found {other:?}"),
+    }
+}
+
+/// The code of the envelope's first diagnostic.
+fn diagnostic(envelope: &Mapping) -> &str {
+    match envelope.get("diagnostics") {
+        Some(Document::Sequence(diagnostics)) => match diagnostics.first() {
+            Some(Document::Mapping(first)) => {
+                assert_ne!(text(first, "message"), "");
+                text(first, "code")
+            }
+            other => panic!("a diagnostic is an object, found {other:?}"),
+        },
+        other => panic!("diagnostics is a list, found {other:?}"),
+    }
+}
+
+fn common(envelope: &Mapping, command: &str, status: &str) {
+    assert_eq!(text(envelope, "schemaVersion"), "1");
+    assert_eq!(text(envelope, "command"), command);
+    assert_eq!(text(envelope, "status"), status);
+    let adapter = object(envelope, "adapter");
+    assert_eq!(text(adapter, "language"), "rust");
+    assert_eq!(text(adapter, "name"), "parallax-conformance");
+}
+
+#[test]
+fn describe_reports_the_effective_claim() {
+    let answer = invoke(&["describe"]);
+    let described = envelope(&answer);
+
+    assert_eq!(answer.exit_code, 0);
+    common(&described, "describe", "ok");
+    let capabilities = object(&described, "capabilities");
+    assert_eq!(
+        texts(capabilities, "modules"),
+        ["m-descriptor", "m-metamodel", "m-model-formation"]
+    );
+    assert_eq!(texts(capabilities, "dialects"), ["postgres"]);
+    assert_eq!(
+        texts(capabilities, "commands"),
+        ["describe", "compile", "run"]
+    );
+    assert!(texts(capabilities, "caseShapes").contains(&"rejected"));
+    let case_tags = object(capabilities, "caseTags");
+    assert_eq!(texts(case_tags, "include"), ["slice-snapshot-1"]);
+    assert_eq!(texts(case_tags, "exclude"), ["ordered-write-transport"]);
+    assert_eq!(text(capabilities, "provisioning"), "self-managed");
+}
+
+#[test]
+fn run_answers_a_claimed_rejected_model_with_its_rule_and_no_database_call() {
+    let answer = invoke(&["run", "--case", CLAIMED, "--profile", "pg-full"]);
+    let run = envelope(&answer);
+
+    assert_eq!(answer.exit_code, 0);
+    common(&run, "run", "ok");
+    assert_eq!(text(&run, "case"), CLAIMED);
+    assert_eq!(text(&run, "profile"), "pg-full");
+    assert_eq!(text(&run, "dialect"), "postgres");
+    assert_eq!(text(&run, "caseShape"), "rejected");
+    assert_eq!(run.get("emissions"), Some(&Document::Sequence(Vec::new())));
+    let observations = object(&run, "observations");
+    assert_eq!(
+        text(observations, "rejectedRule"),
+        "metamodel-primary-key-missing"
+    );
+    assert_eq!(
+        observations.get("databaseCalls"),
+        Some(&Document::Integer(Integer::from(0)))
+    );
+}
+
+#[test]
+fn compile_answers_a_claimed_rejected_case_run_only() {
+    let answer = invoke(&["compile", "--dialect", "postgres", "--case", CLAIMED]);
+    let compiled = envelope(&answer);
+
+    assert_eq!(answer.exit_code, 11);
+    common(&compiled, "compile", "run-only");
+    assert_eq!(text(&compiled, "case"), CLAIMED);
+    assert_eq!(text(&compiled, "dialect"), "postgres");
+    assert_eq!(text(&compiled, "caseShape"), "rejected");
+    assert!(compiled.get("profile").is_none());
+    assert_eq!(diagnostic(&compiled), "compile-run-only");
+}
+
+#[test]
+fn an_unclaimed_case_command_is_unsupported_and_names_the_first_failed_filter() {
+    for (arguments, command, code) in [
+        (
+            ["run", "--case", UNCLAIMED, "--profile", "pg-full"],
+            "run",
+            "unsupported-module",
+        ),
+        (
+            ["compile", "--case", CLAIMED, "--dialect", "mariadb"],
+            "compile",
+            "unsupported-dialect",
+        ),
+        (
+            ["run", "--case", CLAIMED, "--profile", "maria-full"],
+            "run",
+            "unsupported-profile",
+        ),
+    ] {
+        let answer = invoke(&arguments);
+        let unsupported = envelope(&answer);
+
+        assert_eq!(answer.exit_code, 10, "{arguments:?}");
+        common(&unsupported, command, "unsupported");
+        assert_eq!(diagnostic(&unsupported), code, "{arguments:?}");
+    }
+}
+
+#[test]
+fn an_unreadable_case_is_an_error_envelope_with_the_usage_status() {
+    let answer = invoke(&[
+        "run",
+        "--case",
+        "core/no-such-case.yaml",
+        "--profile",
+        "pg-full",
+    ]);
+    let failed = envelope(&answer);
+
+    assert_eq!(answer.exit_code, 2);
+    common(&failed, "run", "error");
+    assert_eq!(diagnostic(&failed), "unreadable-case");
+}
+
+#[test]
+fn a_malformed_command_line_prints_the_usage_and_no_envelope() {
+    for arguments in [
+        &[][..],
+        &["status"],
+        &["describe", "--case", CLAIMED],
+        &["run", "--case", CLAIMED],
+        &["run", "--case", CLAIMED, "--case", CLAIMED],
+        &["compile", "--case", CLAIMED, "--profile", "pg-full"],
+        &["compile", "--case", CLAIMED, "--dialect"],
+    ] {
+        let answer = invoke(arguments);
+
+        assert_eq!(answer.exit_code, 2, "{arguments:?}");
+        assert!(answer.stdout.is_empty(), "{arguments:?}");
+        assert!(answer.stderr.starts_with("usage: "), "{arguments:?}");
+    }
+}
+
+#[test]
+fn an_adapter_without_its_binding_page_fails_every_command() {
+    let answer = command_line(&root().join("core"), &["describe".to_owned()]);
+    let failed = envelope(&answer);
+
+    assert_eq!(answer.exit_code, 1);
+    common(&failed, "describe", "error");
+    assert_eq!(diagnostic(&failed), "adapter-failed");
+}

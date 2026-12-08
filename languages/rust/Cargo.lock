@@ -135,6 +135,7 @@ dependencies = [
  "parallax",
  "parallax-descriptor",
  "parallax-postgres",
+ "parallax-yaml-json",
 ]
 
 [[package]]
@@ -182,6 +183,7 @@ dependencies = [
 name = "parallax-test-compatibility-dbfree"
 version = "0.0.0"
 dependencies = [
+ "parallax-conformance",
  "parallax-descriptor",
  "parallax-yaml-json",
 ]
