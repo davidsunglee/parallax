@@ -1,0 +1,11 @@
+phase: schema
+code: descriptor-schema-invalid
+violations:
+  - path: [entities, 0, attributes, 0, pkGeneration]
+    rule: oneOf
+  - path: [entities, 1, attributes, 0, pkGeneration]
+    rule: oneOf
+  - path: [entities, 2, attributes, 0, pkGeneration]
+    rule: oneOf
+  - path: [entities, 3, attributes, 0, pkGeneration]
+    rule: oneOf

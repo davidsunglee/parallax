@@ -29,6 +29,20 @@ pub struct InitialValueBeyondI64 {
 }
 
 #[derive(Entity)]
+#[parallax(table = "h")]
+pub struct InitialValueBelowI64 {
+    #[parallax(primary_key, key_sequence("s", initial_value = -9223372036854775809))]
+    pub id: i64,
+}
+
+#[derive(Entity)]
+#[parallax(table = "i")]
+pub struct BatchSizeBeyondI64 {
+    #[parallax(primary_key, key_sequence("s", batch_size = 9223372036854775808))]
+    pub id: i64,
+}
+
+#[derive(Entity)]
 #[parallax(table = "e")]
 pub struct RepeatedSequenceKey {
     #[parallax(primary_key, key_sequence("s", batch_size = 1, batch_size = 2))]

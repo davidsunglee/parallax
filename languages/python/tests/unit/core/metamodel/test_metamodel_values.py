@@ -102,6 +102,21 @@ def test_an_ill_formed_entity_name_stays_constructible_so_it_can_locate_its_issu
             lambda: KeySequence("s", initial_value=cast("int", 1.0)),
             id="key-sequence-initial-value",
         ),
+        pytest.param(
+            lambda: KeySequence("s", batch_size=2**63), id="key-sequence-batch-size-beyond-i64"
+        ),
+        pytest.param(
+            lambda: KeySequence("s", increment_size=2**63),
+            id="key-sequence-increment-size-beyond-i64",
+        ),
+        pytest.param(
+            lambda: KeySequence("s", initial_value=2**63),
+            id="key-sequence-initial-value-above-i64",
+        ),
+        pytest.param(
+            lambda: KeySequence("s", initial_value=-(2**63) - 1),
+            id="key-sequence-initial-value-below-i64",
+        ),
         pytest.param(lambda: TablePerHierarchy(""), id="tag-column"),
         pytest.param(lambda: ConcreteSubtype(_ORDERS, ""), id="tag-value"),
         pytest.param(
@@ -222,6 +237,18 @@ def test_a_generation_is_reachable_only_through_the_primary_key_branch() -> None
         "order_seq", batch_size=100, initial_value=1, increment_size=1
     )
     assert not hasattr(NOT_PRIMARY_KEY, "generation")
+
+
+def test_key_sequence_terms_span_the_64_bit_signed_range() -> None:
+    widest = KeySequence(
+        "s", batch_size=2**63 - 1, initial_value=-(2**63), increment_size=2**63 - 1
+    )
+    assert (widest.batch_size, widest.initial_value, widest.increment_size) == (
+        2**63 - 1,
+        -(2**63),
+        2**63 - 1,
+    )
+    assert KeySequence("s", initial_value=2**63 - 1).initial_value == 2**63 - 1
 
 
 _IDENTIFIERS = (base.INT32, base.INT64, base.STRING, base.UUID)

@@ -1,5 +1,4 @@
 pub mod parallax
-pub use parallax::Accepted
 pub use parallax::AsOfAxisMetadata
 pub use parallax::AttributeMetadata
 pub use parallax::DomainModel

@@ -8,7 +8,7 @@ mod typed_model;
 pub use entity::{Entity, Field};
 pub use field_type::FieldType;
 pub use parallax_core::{
-    Accepted, AsOfAxisMetadata, AttributeMetadata, DomainModel, EntityIdentity, EntityMetadata,
+    AsOfAxisMetadata, AttributeMetadata, DomainModel, EntityIdentity, EntityMetadata,
     IndexMetadata, KeySequence, ModelIssue, ModelIssues, ModelLocation, Multiplicity, NeutralType,
     Numeric, PersistenceMode, PrimaryKeyGeneration, TemporalDimension, Temporality,
 };

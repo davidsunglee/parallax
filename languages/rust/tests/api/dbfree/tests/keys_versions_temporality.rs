@@ -558,12 +558,12 @@ entity:
 }
 
 #[test]
-fn a_key_sequence_term_beyond_its_bounds_or_an_i64_is_a_schema_violation() {
-    for (term, rule) in [
-        ("batchSize: 0", "oneOf"),
-        ("incrementSize: -1", "oneOf"),
-        ("initialValue: 1.5", "oneOf"),
-        ("initialValue: 9223372036854775808", "maximum"),
+fn a_key_sequence_term_outside_its_bounds_is_a_schema_violation() {
+    for term in [
+        "batchSize: 0",
+        "incrementSize: -1",
+        "initialValue: 1.5",
+        "initialValue: 9223372036854775808",
     ] {
         let refused = from_yaml(&format!(
             "\
@@ -582,7 +582,7 @@ entity:
             .iter()
             .map(parallax_descriptor::Violation::rule)
             .collect();
-        assert_eq!(rules, [rule], "{term}");
+        assert_eq!(rules, ["oneOf"], "{term}");
     }
 }
 

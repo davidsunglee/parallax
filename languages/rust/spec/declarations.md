@@ -136,7 +136,11 @@ in four ways:
   width is always written. The name is a member name as a field's is, and
   reaches the descriptor and the column alone: the handle's accessor is
   `version()` whatever the header names the attribute
-  ([Keys and versions](#keys-and-versions)).
+  ([Keys and versions](#keys-and-versions)). The version attribute always
+  follows the fields in attribute order, because a header line has no place
+  among them, so no struct's
+  [canonical export](../../../core/spec/m-descriptor.md#metamodel-serde-protocol-seam)
+  equals a descriptor that declares its version before a field.
 
 ## Composition and publication
 

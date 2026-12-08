@@ -1,0 +1,29 @@
+entities:
+  - name: Badge
+    table: badge
+    attributes:
+      - name: id
+        type: int64
+        primaryKey: true
+        pkGeneration: {strategy: key-sequence, name: badge_ids, batchSize: 9223372036854775808}
+  - name: Ticket
+    table: ticket
+    attributes:
+      - name: id
+        type: int64
+        primaryKey: true
+        pkGeneration: {strategy: key-sequence, name: ticket_ids, initialValue: -9223372036854775809}
+  - name: Voucher
+    table: voucher
+    attributes:
+      - name: id
+        type: int64
+        primaryKey: true
+        pkGeneration: {strategy: key-sequence, name: voucher_ids, initialValue: 9223372036854775808}
+  - name: Wristband
+    table: wristband
+    attributes:
+      - name: id
+        type: int64
+        primaryKey: true
+        pkGeneration: {strategy: key-sequence, name: wristband_ids, incrementSize: 9223372036854775808}
