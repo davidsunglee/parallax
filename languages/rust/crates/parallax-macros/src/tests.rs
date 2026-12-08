@@ -809,6 +809,7 @@ fn a_member_path_and_a_self_target_expand_where_the_struct_names_them() {
     let output = entity(quote! {
         #[parallax(table = "employees")]
         #[parallax(one_to_many(reports: Self, join(id = staff.manager_id), order_by(staff.rank.desc(), id)))]
+        #[parallax(many_to_one(lead: (<Self as Reporting>::Line), join(lead_id = id)))]
         pub struct Employee {
             #[parallax(primary_key)]
             pub id: i64,
@@ -817,6 +818,7 @@ fn a_member_path_and_a_self_target_expand_where_the_struct_names_them() {
     .to_string();
     for expected in [
         quote!(pub reports: ::parallax::Related<Employee, Employee>,),
+        quote!(pub lead: ::parallax::Related<Employee, (<Employee as Reporting>::Line)>,),
         quote!(<Self as ::parallax::Entity>::FIELDS.staff.manager_id.name()),
         quote! {
             ::parallax::__private::OrderDeclaration::new(

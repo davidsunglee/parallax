@@ -884,10 +884,32 @@ pub struct Employee {
     pub manager_id: i64,
 }
 
+pub trait Reporting {
+    type Line;
+}
+
+impl Reporting for Employee {
+    type Line = Employee;
+}
+
+#[derive(Entity)]
+#[parallax(table = "teams")]
+#[parallax(many_to_one(lead: <Self as Reporting>::Line, join(lead_id = id)))]
+pub struct Team {
+    #[parallax(primary_key)]
+    pub id: i64,
+    pub lead_id: i64,
+}
+
+impl Reporting for Team {
+    type Line = Employee;
+}
+
 #[test]
 fn a_relationship_to_its_own_entity_is_a_token_reaching_that_entity() {
     let _: &parallax::Related<Employee, Employee> = &Employee::FIELDS.manager;
     let _: &parallax::Related<Employee, Employee> = &Employee::FIELDS.reports;
+    let _: &parallax::Related<Team, Employee> = &Team::FIELDS.lead;
     let model = TypedModel::builder().entity::<Employee>().build().unwrap();
     let employee = model
         .domain_model()
@@ -1032,4 +1054,58 @@ fn an_entity_on_a_parent_cycle_has_only_its_own_members_at_every_reference() {
             ),
         ]
     );
+}
+
+#[test]
+fn a_cycle_through_either_declaration_of_a_repeated_parent_leaves_its_subtype_its_own_members() {
+    let cyclic_root = "
+  - name: Root
+    inheritance: {role: abstract-subtype, parent: Branch}
+    attributes:
+      - {name: note, type: int64}";
+    let keyed_root = "
+  - name: Root
+    table: roots
+    inheritance: {role: root, strategy: table-per-hierarchy, tag: {column: kind}}
+    attributes:
+      - {name: id, type: int64, primaryKey: true}
+      - {name: code, type: int64}";
+    let model = |roots: [&str; 2]| {
+        format!(
+            "\
+entities:{}{}
+  - name: Branch
+    inheritance: {{role: abstract-subtype, parent: Root}}
+    attributes:
+      - {{name: shelf, type: int64}}
+    indices:
+      - {{name: byCode, attributes: [code]}}
+  - name: Clinic
+    table: clinics
+    attributes:
+      - {{name: id, type: int64, primaryKey: true}}
+    relationships:
+      - name: branch
+        cardinality: many-to-one
+        join: {{source: id, target: {{entity: Branch, attribute: code}}}}
+        orderBy: [{{attribute: code}}]
+",
+            roots[0], roots[1]
+        )
+    };
+    let expected = [
+        issue(
+            "Branch.byCode",
+            "metamodel-index-attribute-missing",
+            &["Branch.code"],
+        ),
+        issue(
+            "Clinic.branch",
+            "metamodel-unresolved-attribute-reference",
+            &["Branch.code"],
+        ),
+        issue("Root", "metamodel-duplicate-entity-identity", &[]),
+    ];
+    assert_eq!(refused(&model([cyclic_root, keyed_root])), expected);
+    assert_eq!(refused(&model([keyed_root, cyclic_root])), expected);
 }
