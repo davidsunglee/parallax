@@ -125,7 +125,9 @@ in four ways:
   canonical names that collide.
 - A group names a member as Rust declares it, never by its canonical name.
   `join`, `order_by` and `attributes` name fields: in `join(a = b)`, `a` is a
-  field of the declaring struct and `b` one of the related struct.
+  field of the declaring struct and `b` one of the related struct. `join` and
+  `order_by` name an inherited field whose flat name another token hides
+  through the parent's token, as `join(account.owner_id = id)`.
   `reverse_of` names a relationship by the name its own group declares, as
   `Customer.orders`. A relationship's token sits among the fields' tokens, so
   a group that names a relationship where it needs a field, or a field where
@@ -134,8 +136,8 @@ in four ways:
   its `join(a = b)`; `dependent` marks an owned target. A reverse group
   states neither, because its peer owns them. An ordering term is a field of
   the related struct with at most one direction and one null placement, as
-  `order_by(placed_at.desc().nulls_first(), id)`: ascending with nulls last
-  unless stated.
+  `order_by(placed_at.desc().nulls_first(), id)`, each unstated choice
+  defaulting as [core's](../../../core/spec/m-metamodel.md) does.
 - `layout(document(column = ".."))` selects document storage. Columns, the
   default, has no spelling. The layout is the family root's, and the schema
   admits it on any entity, so the derive accepts it on a subtype and

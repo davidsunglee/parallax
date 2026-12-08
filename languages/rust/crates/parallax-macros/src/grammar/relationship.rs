@@ -1,11 +1,13 @@
 //! The relationship groups of a struct's header: `one_to_many(..)`,
 //! `many_to_one(..)`, `one_to_one(..)` and `reverse_of(..)`.
 
+use proc_macro2::TokenStream;
+use quote::{ToTokens, format_ident};
 use syn::ext::IdentExt;
 use syn::meta::ParseNestedMeta;
 use syn::parse::ParseStream;
 use syn::punctuated::Punctuated;
-use syn::{Error, Ident, LitStr, Result, Token, Type, parenthesized};
+use syn::{Error, Ident, LitStr, Result, Token, Type, parenthesized, token};
 
 use super::member_name;
 
@@ -31,23 +33,54 @@ pub(crate) struct RelationshipInput {
 }
 
 pub(crate) enum FormInput {
-    /// `join(source = target)`, a field of the declaring struct and one of
+    /// `join(source = target)`, a token of the declaring struct and one of
     /// the target's.
     Defining {
         cardinality: Ident,
-        source: Ident,
-        target_member: Ident,
+        source: MemberPath,
+        target_member: MemberPath,
         dependent: bool,
     },
     /// The relationship of the target the group names after its dot.
     Reverse { relationship: Ident },
 }
 
-/// One ordering term: a field of the reached struct and its modifiers.
+/// One ordering term: a token of the reached struct and the
+/// `SortDirection` and `NullPlacement` variants its modifiers state.
 pub(crate) struct OrderInput {
-    pub(crate) ident: Ident,
-    pub(crate) descending: bool,
-    pub(crate) nulls_first: bool,
+    pub(crate) member: MemberPath,
+    pub(crate) direction: Option<Ident>,
+    pub(crate) nulls: Option<Ident>,
+}
+
+/// A token of a struct's `FIELDS`, `a`, or one an embedded parent's tokens
+/// hold, `parent.a`, the path a flat name cannot reach.
+pub(crate) struct MemberPath(Vec<Ident>);
+
+impl MemberPath {
+    /// The segments up to an ordering modifier, which a parenthesis follows.
+    fn parse(input: ParseStream<'_>) -> Result<Self> {
+        let mut segments = vec![input.parse::<Ident>()?];
+        while input.peek(Token![.]) && !heads_modifier(input) {
+            input.parse::<Token![.]>()?;
+            segments.push(input.parse()?);
+        }
+        Ok(Self(segments))
+    }
+}
+
+impl ToTokens for MemberPath {
+    fn to_tokens(&self, tokens: &mut TokenStream) {
+        let segments = &self.0;
+        tokens.extend(quote::quote!(#(#segments).*));
+    }
+}
+
+fn heads_modifier(input: ParseStream<'_>) -> bool {
+    let fork = input.fork();
+    fork.parse::<Token![.]>().is_ok()
+        && fork.call(Ident::parse_any).is_ok()
+        && fork.peek(token::Paren)
 }
 
 /// Whether the key heads a relationship group.
@@ -64,12 +97,12 @@ pub(crate) fn relationship(meta: &ParseNestedMeta<'_>) -> Result<RelationshipInp
     let reverse = head == "reverse_of";
     let content;
     parenthesized!(content in meta.input);
-    let ident: Ident = content.call(Ident::parse_any)?;
+    let ident: Ident = content.parse()?;
     content.parse::<Token![:]>()?;
     let target: Type = content.parse()?;
     let relationship = if reverse {
         content.parse::<Token![.]>()?;
-        Some(content.call(Ident::parse_any)?)
+        Some(content.parse()?)
     } else {
         None
     };
@@ -106,7 +139,7 @@ pub(crate) fn relationship(meta: &ParseNestedMeta<'_>) -> Result<RelationshipInp
 /// The keys after a group's target, each at most once.
 #[derive(Default)]
 struct Keys {
-    join: Option<(Ident, Ident)>,
+    join: Option<(MemberPath, MemberPath)>,
     order_by: Vec<OrderInput>,
     ordered: bool,
     dependent: bool,
@@ -152,12 +185,12 @@ impl Keys {
 }
 
 /// `join(a = b)`.
-fn join(content: ParseStream<'_>) -> Result<(Ident, Ident)> {
+fn join(content: ParseStream<'_>) -> Result<(MemberPath, MemberPath)> {
     let pair;
     parenthesized!(pair in content);
-    let source = pair.call(Ident::parse_any)?;
+    let source = MemberPath::parse(&pair)?;
     pair.parse::<Token![=]>()?;
-    let target = pair.call(Ident::parse_any)?;
+    let target = MemberPath::parse(&pair)?;
     if !pair.is_empty() {
         return Err(pair.error("a join pairs one field with one field"));
     }
@@ -181,12 +214,13 @@ fn order_by(content: ParseStream<'_>, key: &Ident) -> Result<Vec<OrderInput>> {
     Ok(terms)
 }
 
-/// A field and its modifiers: one direction, `.asc()` or `.desc()`, and one
-/// null placement, `.nulls_first()` or `.nulls_last()`.
+/// A token and its modifiers: one direction, `.asc()` or `.desc()`, and one
+/// null placement, `.nulls_first()` or `.nulls_last()`. An omitted one is
+/// left to core's default.
 fn order_term(input: ParseStream<'_>) -> Result<OrderInput> {
-    let ident = input.call(Ident::parse_any)?;
-    let mut direction: Option<bool> = None;
-    let mut placement: Option<bool> = None;
+    let member = MemberPath::parse(input)?;
+    let mut direction: Option<Ident> = None;
+    let mut nulls: Option<Ident> = None;
     while input.peek(Token![.]) {
         input.parse::<Token![.]>()?;
         let modifier: Ident = input.parse()?;
@@ -195,11 +229,11 @@ fn order_term(input: ParseStream<'_>) -> Result<OrderInput> {
         if !empty.is_empty() {
             return Err(empty.error("an ordering modifier takes no argument"));
         }
-        let (slot, value) = match modifier.to_string().as_str() {
-            "asc" => (&mut direction, false),
-            "desc" => (&mut direction, true),
-            "nulls_first" => (&mut placement, true),
-            "nulls_last" => (&mut placement, false),
+        let (slot, variant) = match modifier.to_string().as_str() {
+            "asc" => (&mut direction, "Ascending"),
+            "desc" => (&mut direction, "Descending"),
+            "nulls_first" => (&mut nulls, "NullsFirst"),
+            "nulls_last" => (&mut nulls, "NullsLast"),
             _ => {
                 return Err(Error::new_spanned(
                     modifier,
@@ -213,12 +247,12 @@ fn order_term(input: ParseStream<'_>) -> Result<OrderInput> {
                 "this term already states this modifier's choice",
             ));
         }
-        *slot = Some(value);
+        *slot = Some(format_ident!("{variant}", span = modifier.span()));
     }
     Ok(OrderInput {
-        ident,
-        descending: direction.unwrap_or(false),
-        nulls_first: placement.unwrap_or(false),
+        member,
+        direction,
+        nulls,
     })
 }
 

@@ -749,9 +749,11 @@ impl MissingComponent {
 
 /// The attribute an ancestor of the entity declares under the name. Every
 /// declaration bearing an ancestor's identity is asked, so the answer does not
-/// depend on which of two declarations of one identity resolution kept; the
-/// walk stops where it meets an identity it has already asked.
+/// depend on which of two declarations of one identity resolution kept. An
+/// entity whose parent links meet a cycle inherits nothing, as its membership
+/// holds only its own members.
 fn inherited(model: &Model, entity: EntityId, name: &str) -> Option<AttributeId> {
+    depth(&model.entities, entity)?;
     let mut asked: HashSet<EntityId> = HashSet::new();
     let mut pending: Vec<EntityId> = vec![entity];
     while let Some(current) = pending.pop() {

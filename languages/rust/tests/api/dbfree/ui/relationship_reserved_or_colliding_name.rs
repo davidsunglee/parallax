@@ -51,4 +51,11 @@ pub struct InvalidName {
     pub id: i64,
 }
 
+#[derive(Entity)]
+#[parallax(one_to_many(account: Order, name = "orders", join(id = customer_id)))]
+pub struct CollidingParentToken {
+    #[parallax(parent)]
+    pub account: Order,
+}
+
 fn main() {}

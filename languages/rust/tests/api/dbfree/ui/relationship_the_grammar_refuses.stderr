@@ -69,3 +69,27 @@ error: unknown entity key
     |
 101 | #[parallax(many_to_many(orders: Order, join(id = customer_id)))]
     |            ^^^^^^^^^^^^
+
+error: a reverse relationship's join and dependence are its defining peer's
+   --> ui/relationship_the_grammar_refuses.rs:109:40
+    |
+109 | #[parallax(reverse_of(order: Order.id, join(id = customer_id)))]
+    |                                        ^^^^
+
+error: this key is declared twice
+   --> ui/relationship_the_grammar_refuses.rs:117:74
+    |
+117 | #[parallax(one_to_many(orders: Order, join(id = customer_id), dependent, dependent))]
+    |                                                                          ^^^^^^^^^
+
+error: this key is declared twice
+   --> ui/relationship_the_grammar_refuses.rs:125:75
+    |
+125 | #[parallax(one_to_many(orders: Order, join(id = customer_id), name = "a", name = "b"))]
+    |                                                                           ^^^^
+
+error: expected identifier, found keyword `type`
+   --> ui/relationship_the_grammar_refuses.rs:133:49
+    |
+133 | #[parallax(one_to_many(orders: Order, join(id = type)))]
+    |                                                 ^^^^
