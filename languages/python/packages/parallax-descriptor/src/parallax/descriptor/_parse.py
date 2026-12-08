@@ -5,6 +5,7 @@ from typing import Literal, cast
 
 from parallax.core.internal.metamodel import (
     APPLICATION_ASSIGNED,
+    DerivedAxis,
     KeySequence,
     PkGeneration,
     default_column_name,
@@ -37,7 +38,7 @@ from parallax.descriptor._records import (
     ValueObjectAttribute,
 )
 
-__all__ = ["parse_document"]
+__all__ = ["derived_axes", "parse_document"]
 
 _PERSISTENCE_MODES: frozenset[str] = frozenset({"read-write", "read-only"})
 _PK_STRATEGIES: frozenset[str] = frozenset({"application-assigned", "key-sequence"})
@@ -298,16 +299,30 @@ def _index_from(value: object, where: str) -> Index:
     return Index(name=name, attributes=attrs, unique=_bool(m, "unique", default=False, where=where))
 
 
+def derived_axes(entity: Mapping[str, object]) -> tuple[DerivedAxis, ...]:
+    """The As-Of Axes ``entity`` derives from the Temporality Profile it declares.
+
+    A subtype's profile is its root's to declare and derives nothing, so an
+    endpoint name it authors is formation's to judge. ``entity``'s
+    ``temporality``, when present, is already a profile spelling.
+    """
+    inheritance = entity.get("inheritance")
+    owns_profile = not isinstance(inheritance, Mapping) or (
+        cast("Mapping[str, object]", inheritance).get("role") == "root"
+    )
+    temporality = cast("str | None", entity.get("temporality")) if owns_profile else None
+    return derive_temporal_structure(temporality)
+
+
 def _temporal_structure(
-    temporality: Temporality | None,
+    axes: tuple[DerivedAxis, ...],
 ) -> tuple[tuple[Attribute, ...], tuple[AsOfAxisMetadata, ...]]:
-    """The endpoint Attributes and As-Of Axes a Temporality Profile derives.
+    """The endpoint Attributes and As-Of Axes metadata of ``axes``.
 
     Every endpoint is a non-nullable Timestamp over the framework-fixed physical
     column the shared derivation supplies — not over ``defaultColumn``, which
     would fold ``txStart`` to ``tx_start`` rather than ``in_z``.
     """
-    axes = derive_temporal_structure(temporality)
     attributes = tuple(
         Attribute(name=endpoint.name, type="timestamp", column=endpoint.column)
         for axis in axes
@@ -490,8 +505,7 @@ def _entity_from(value: object) -> Entity:
     inheritance = (
         _inheritance_from(m["inheritance"], where) if m.get("inheritance") is not None else None
     )
-    owns_profile = inheritance is None or inheritance.role == "root"
-    endpoints, as_of = _temporal_structure(temporality if owns_profile else None)
+    endpoints, as_of = _temporal_structure(derived_axes(m))
     attributes = (*authored, *endpoints)
     entity = Entity(
         name=name,

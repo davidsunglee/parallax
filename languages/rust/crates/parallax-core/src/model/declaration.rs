@@ -154,12 +154,19 @@ impl EntityDeclaration {
         }
     }
 
-    /// Whether the declaration places its entity below a family root, where
-    /// root-owned facts are inherited rather than declared.
-    pub(crate) fn is_subtype(&self) -> bool {
-        self.inheritance
+    /// The temporality whose endpoints the declaration derives: its own, or
+    /// none for a subtype, whose temporality is its root's to declare.
+    #[must_use]
+    pub fn deriving_temporality(&self) -> Temporality {
+        if self
+            .inheritance
             .as_ref()
             .is_some_and(|inheritance| inheritance.parent().is_some())
+        {
+            Temporality::Nontemporal
+        } else {
+            self.temporality.unwrap_or_default()
+        }
     }
 
     /// The name of the derived primary-key index: the entity's table, or its

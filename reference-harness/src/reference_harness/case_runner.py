@@ -89,7 +89,7 @@ from .ddl_builder import (
 )
 from .document_codec import encode_collection, encode_document, encode_leaf
 from .evolution_validate import validate_evolution
-from .family_shapes import admitted_rules, is_schema_valid
+from .family_shapes import family_shape
 from .inheritance import (
     MODEL_REJECTED_RULES,
     PREDICATE_REJECTED_RULES,
@@ -455,13 +455,11 @@ def _rejected_input(case: Case) -> list[Any]:
     # A rejected case carries the invalid input under `when.objectQuery` (a
     # schema-valid m-object-query document — serde it), `when.write` (a neutral
     # write row, which has no query to serde), OR `when.model` (an inline
-    # descriptor, round-tripped through descriptor serde only when schema-valid:
-    # an admitted family shape is not, m-case-format). The referenced (valid)
-    # descriptor still round-trips after it.
+    # descriptor, which `_validate_rejected_model` round-trips once it knows the
+    # descriptor is schema-valid: an admitted family shape is not, m-case-format).
+    # The referenced (valid) descriptor still round-trips after it.
     if "objectQuery" in case.when:
         return [case.when["objectQuery"]]
-    if "model" in case.when and is_schema_valid(case.when["model"]):
-        return [case.when["model"]]
     return []
 
 
@@ -852,28 +850,42 @@ def _validate_rejected_model(case: Case) -> None:
     """Run every formation rule over the inline ``when.model``, then resolve the
     model it describes under the case binding.
 
-    A schema-invalid model is graded only as one admitted family shape: its
-    rejection must be a rule the shape admits, and nothing else may answer it.
+    A schema-valid model round-trips through descriptor serde first. A
+    schema-invalid one is graded only as one admitted family shape: its
+    rejection must be a rule the shape admits, and the model with the violating
+    fact undone must form, so that rejection is the one issue, at the violating
+    Entity.
     """
-    admitted = admitted_rules(case.path.name, case.when["model"])
+    document = case.when["model"]
+    shape = family_shape(case.path.name, document)
+    if shape is None:
+        serde.assert_roundtrip(document)
     try:
-        _form_rejected_model(case)
+        _refuse_binding(case, _formed_inline(case, document), _rejected_model_bindings(case))
     except RejectionError as exc:
-        if admitted is not None and exc.rule not in admitted:
+        if shape is None:
+            raise
+        if exc.rule not in shape.rules:
             raise CaseFailure(
-                f"{case.path.name}: the inline model's family shape admits {sorted(admitted)!r}, "
-                f"but formation answered {exc.rule!r}"
+                f"{case.path.name}: the inline model's family shape admits "
+                f"{sorted(shape.rules)!r}, but formation answered {exc.rule!r}"
+            ) from exc
+        if not _forms(case, shape.repaired):
+            raise CaseFailure(
+                f"{case.path.name}: formation reports another issue than the family shape's "
+                "one at the violating Entity, so the schema's refusal stands"
             ) from exc
         raise
-    if admitted is not None:
-        raise CaseFailure(
-            f"{case.path.name}: formation accepted a schema-invalid inline model, so the "
-            "schema's refusal stands"
-        )
 
 
-def _form_rejected_model(case: Case) -> None:
-    inline_model = derive_temporal_structure(case.when["model"])
+def _rejected_model_bindings(case: Case) -> dict[str, Mapping[str, Any]]:
+    return {dialect: case.binding_document(dialect) for dialect in _BINDING_DIALECTS}
+
+
+def _formed_inline(case: Case, document: Mapping[str, Any]) -> Model:
+    """The model the inline *document* describes, raising :class:`RejectionError`
+    with the first formation rule it breaks."""
+    inline_model = derive_temporal_structure(document)
     inline_entities = inline_model.get("entities")
     if not isinstance(inline_entities, list):
         inline_entity = inline_model.get("entity")
@@ -884,12 +896,19 @@ def _form_rejected_model(case: Case) -> None:
     validate_storage_layout(inline_entities)
     validate_relationship_types(inline_entities)
     validate_relationship_declarations(inline_entities)
-    accepted = Model(path=case.path, descriptor=inline_model)
-    _refuse_binding(
-        case,
-        accepted,
-        {dialect: case.binding_document(dialect) for dialect in _BINDING_DIALECTS},
-    )
+    return Model(path=case.path, descriptor=inline_model)
+
+
+def _forms(case: Case, document: Mapping[str, Any]) -> bool:
+    """Whether the inline *document* forms and resolves under every dialect's
+    case binding."""
+    try:
+        model = _formed_inline(case, document)
+        for dialect, binding in _rejected_model_bindings(case).items():
+            resolve_binding(model, normalize_binding(binding, dialect), dialect)
+    except RejectionError, BindingRejection:
+        return False
+    return True
 
 
 def _validate_rejected_binding(case: Case) -> None:

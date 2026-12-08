@@ -12,7 +12,7 @@ import yaml
 from jsonschema import validators
 from jsonschema.protocols import Validator
 
-from parallax.core.internal.metamodel import UnresolvedMetamodel, derive_temporal_structure
+from parallax.core.internal.metamodel import UnresolvedMetamodel
 from parallax.descriptor._adapter import unresolved_metamodel
 from parallax.descriptor._errors import (
     DESCRIPTOR_INVALID_SYNTAX,
@@ -24,7 +24,7 @@ from parallax.descriptor._errors import (
     DescriptorViolation,
     canonical_violations,
 )
-from parallax.descriptor._parse import parse_document
+from parallax.descriptor._parse import derived_axes, parse_document
 from parallax.descriptor._records import Metamodel
 from parallax.descriptor._type_spelling import parse_type_spelling
 
@@ -215,21 +215,9 @@ def _type_spelling_violations(
 
 
 def _endpoint_names(entity: Mapping[str, object]) -> frozenset[str]:
-    """The canonical Attribute names ``entity``'s Temporality Profile derives.
-
-    A subtype's profile is its root's to declare and derives nothing, so an
-    endpoint name it authors is formation's to judge. The schema phase has
-    already fixed ``temporality`` to a profile spelling, so the derivation
-    cannot refuse it.
-    """
-    inheritance = cast("Mapping[str, object] | None", entity.get("inheritance"))
-    if inheritance is not None and inheritance.get("role") != "root":
-        return frozenset()
-    temporality = cast("str | None", entity.get("temporality"))
+    """The canonical Attribute names ``entity``'s Temporality Profile derives."""
     return frozenset(
-        endpoint.name
-        for axis in derive_temporal_structure(temporality)
-        for endpoint in (axis.start, axis.end)
+        endpoint.name for axis in derived_axes(entity) for endpoint in (axis.start, axis.end)
     )
 
 

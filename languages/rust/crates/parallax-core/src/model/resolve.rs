@@ -145,13 +145,8 @@ fn entity(
     by_identity: &HashMap<EntityIdentity, EntityId>,
 ) -> Resolved {
     let standalone = declaration.inheritance.is_none();
-    // A subtype's temporality is its root's, so a profile it declares derives
-    // nothing and is the Inheritance Rule Set's to refuse.
-    let deriving = if declaration.is_subtype() {
-        Temporality::Nontemporal
-    } else {
-        declaration.temporality.unwrap_or_default()
-    };
+    // A profile a subtype declares is the Inheritance Rule Set's to refuse.
+    let deriving = declaration.deriving_temporality();
     let EntityDeclaration {
         identity,
         table,

@@ -1055,17 +1055,31 @@ def test_keyed_instruction_applicability_precedes_undeclared_members() -> None:
         run_case(case, None)
 
 
+def _concrete_dog_with_a_table_first(entities: list[dict[str, Any]]) -> None:
+    entities[2]["table"] = "dog"
+    entities.insert(1, entities.pop(2))
+
+
 @pytest.mark.parametrize(
     "mutate",
     [
-        pytest.param(lambda pet: pet.update(colour="brown"), id="unrelated-property"),
+        pytest.param(lambda entities: entities[1].update(colour="brown"), id="unrelated-property"),
         pytest.param(
-            lambda pet: pet["inheritance"].update(tag={"column": "kind"}), id="role-foreign-key"
+            lambda entities: entities[1]["inheritance"].update(tag={"column": "kind"}),
+            id="role-foreign-key",
         ),
+        pytest.param(
+            lambda entities: entities[1]["attributes"][0].update(name="licenseId\n"),
+            id="ecma-pattern",
+        ),
+        pytest.param(
+            lambda entities: entities[2].update(table="dog"), id="second-formation-issue-after"
+        ),
+        pytest.param(_concrete_dog_with_a_table_first, id="second-formation-issue-before"),
     ],
 )
 def test_a_family_shape_beside_another_violation_leaves_the_schemas_refusal_standing(
-    mutate: Callable[[dict[str, Any]], None],
+    mutate: Callable[[list[dict[str, Any]]], None],
 ) -> None:
     path = (
         _COMPATIBILITY_ROOT
@@ -1074,7 +1088,7 @@ def test_a_family_shape_beside_another_violation_leaves_the_schemas_refusal_stan
     )
     case = load_case(_COMPATIBILITY_ROOT, path)
     raw = copy.deepcopy(case.raw)
-    mutate(raw["when"]["model"]["entities"][1])
+    mutate(raw["when"]["model"]["entities"])
     with pytest.raises(CaseFailure, match="schema's refusal stands"):
         run_case(dataclasses.replace(case, raw=raw), None)
 

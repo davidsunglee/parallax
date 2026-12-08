@@ -263,6 +263,7 @@ def test_an_inexpressible_reference_still_has_its_known_target_s_members_checked
     reverse = UnresolvedReverseRelationshipDeclaration(
         identity=RelationshipIdentity(_PET, "items"),
         reverse_of=RelationshipReference(ExactEntityReference(ownerless), "absent"),
+        order_by=(UnresolvedRelationshipOrder("absent"),),
     )
     pet = Declaration(identity=_PET, attributes=(key(_PET),), relationships=(reverse,))
     issues = rejection(source(_items_of(_ORDER, ownerless), keyed_only, pet))
@@ -281,6 +282,10 @@ def test_an_inexpressible_reference_still_has_its_known_target_s_members_checked
         ),
         (
             UNRESOLVED_RELATIONSHIP_REFERENCE,
+            RelationshipLocation(RelationshipIdentity(_PET, "items")),
+        ),
+        (
+            UNRESOLVED_ATTRIBUTE_REFERENCE,
             RelationshipLocation(RelationshipIdentity(_PET, "items")),
         ),
     }

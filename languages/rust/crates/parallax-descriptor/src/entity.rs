@@ -1,5 +1,5 @@
 use parallax_core::{
-    EntityDeclaration, EntityIdentity, EntityMetadata, Inheritance, PersistenceMode, Temporality,
+    EntityDeclaration, EntityIdentity, EntityMetadata, PersistenceMode, Temporality,
 };
 use parallax_yaml_json::Document;
 
@@ -43,34 +43,26 @@ fn read(element: &Element<'_>) -> Read<EntityDeclaration> {
         element.optional_text("namespace")?.map(str::to_owned),
         element.text("name")?.to_owned(),
     );
-    let temporality = element.word("temporality")?;
     let (inheritance, misplaced) = element
         .optional_at("inheritance")?
         .map(|inheritance| inheritance::read(&inheritance))
         .transpose()?
         .unzip();
-    // A subtype's profile is its root's to declare and derives no endpoint, so
-    // an endpoint name it authors is formation's to judge.
-    let deriving = match inheritance {
-        Some(Inheritance::AbstractSubtype { .. } | Inheritance::ConcreteSubtype { .. }) => {
-            Temporality::Nontemporal
-        }
-        _ => temporality.unwrap_or_default(),
-    };
+    let declaration = EntityDeclaration::new(identity)
+        .table(element.optional_text("table")?.map(str::to_owned))
+        .persistence(element.word("persistence")?)
+        .temporality(element.word("temporality")?)
+        .inheritance(inheritance)
+        .misplaced(misplaced.into_iter().flatten());
+    // An endpoint name a subtype authors is formation's to judge.
+    let deriving = declaration.deriving_temporality();
     let (attributes, indices) = both(
         element.each("attributes", |attribute| {
             attribute::read(attribute, deriving)
         }),
         element.each("indices", index::read),
     )?;
-    Ok(EntityDeclaration::new(identity)
-        .table(element.optional_text("table")?.map(str::to_owned))
-        .persistence(element.word("persistence")?)
-        .temporality(temporality)
-        .attributes(attributes)
-        .indices(indices)
-        .inheritance(inheritance)
-        .misplaced(misplaced.into_iter().flatten()))
+    Ok(declaration.attributes(attributes).indices(indices))
 }
 
 /// The document of the entities: the single-`entity` form for one entity,
