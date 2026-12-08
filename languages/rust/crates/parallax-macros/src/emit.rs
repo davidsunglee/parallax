@@ -1,6 +1,6 @@
 //! The items `#[derive(Entity)]` generates beside the struct.
 
-use proc_macro2::{Ident, Literal, TokenStream};
+use proc_macro2::{Ident, Literal, TokenStream, TokenTree};
 use quote::{ToTokens, format_ident, quote, quote_spanned};
 use syn::ext::IdentExt;
 use syn::spanned::Spanned;
@@ -26,7 +26,7 @@ pub(crate) fn entity(entity: &EntityInput) -> TokenStream {
         .map(|(position, field)| {
             let ty = named_type(ident, position, &field.ty);
             let fact = fact(field, &ty);
-            let member = member(field, &ty, &fact);
+            let member = member(field, &ty, &quote!(const { #fact }));
             (fact, member)
         })
         .unzip();
@@ -118,9 +118,9 @@ fn tokens(entity: &EntityInput) -> impl Iterator<Item = (TokenStream, TokenStrea
             },
         )| {
             let doc = format!(
-                "The token of the `{}` field, of type `{}`.",
+                "The token of the `{}` field, of type {}.",
                 field.unraw(),
-                spelling(ty)
+                code_span(ty)
             );
             let ty = named_type(ident, position, ty);
             (
@@ -140,9 +140,9 @@ fn tokens(entity: &EntityInput) -> impl Iterator<Item = (TokenStream, TokenStrea
             },
         )| {
             let doc = format!(
-                "The token of the `{}` relationship, targeting `{}`.",
+                "The token of the `{}` relationship, targeting {}.",
                 relationship.unraw(),
-                spelling(target)
+                code_span(target)
             );
             let target = named_type(ident, entity.fields.len() + position, target);
             (
@@ -153,9 +153,9 @@ fn tokens(entity: &EntityInput) -> impl Iterator<Item = (TokenStream, TokenStrea
     );
     let parent = entity.parent.iter().map(move |ParentInput { ident, ty }| {
         let doc = format!(
-            "The field tokens of the parent field `{}`, of type `{}`.",
+            "The field tokens of the parent field `{}`, of type {}.",
             ident.unraw(),
-            spelling(ty)
+            code_span(ty)
         );
         let ty = parent_type(entity, ty);
         (
@@ -242,32 +242,48 @@ fn types_ident(ident: &Ident) -> Ident {
     format_ident!("__{}Types", ident.unraw())
 }
 
-/// The type as its author wrote it, where the compiler gives the whole of its
-/// source, and otherwise its tokens spaced as Rust code usually is.
-fn spelling(ty: &syn::Type) -> String {
-    let tokens = ty.to_token_stream().to_string();
-    ty.span()
-        .source_text()
-        .filter(|text| {
-            text.parse::<TokenStream>()
-                .is_ok_and(|source| source.to_string() == tokens)
-        })
-        .unwrap_or_else(|| {
-            [
-                (" :: ", "::"),
-                (":: ", "::"),
-                ("< ", "<"),
-                (" <", "<"),
-                (" >", ">"),
-                (" ,", ","),
-                (" ;", ";"),
-                ("& ", "&"),
-            ]
-            .into_iter()
-            .fold(tokens, |text, (spaced, joined)| {
-                text.replace(spaced, joined)
-            })
-        })
+/// The type as a Markdown code span, its tokens spaced as Rust code usually
+/// is, in a fence that outruns any backticks in the type. On stable the
+/// compiler gives no type's source beyond its first token.
+fn code_span(ty: &syn::Type) -> String {
+    let spelling = spaced(ty.to_token_stream());
+    let backticks = spelling
+        .split(|character| character != '`')
+        .map(str::len)
+        .max()
+        .unwrap_or_default();
+    let fence = "`".repeat(backticks + 1);
+    let padding = if backticks == 0 { "" } else { " " };
+    format!("{fence}{padding}{spelling}{padding}{fence}")
+}
+
+/// The tokens spaced as Rust code usually is. Whitespace inside a literal is
+/// its value, so tokens holding such a literal keep their own spacing.
+fn spaced(tokens: TokenStream) -> String {
+    let text = tokens.to_string();
+    if spaced_literal(tokens) {
+        return text;
+    }
+    [
+        (" :: ", "::"),
+        (":: ", "::"),
+        ("< ", "<"),
+        (" <", "<"),
+        (" >", ">"),
+        (" ,", ","),
+        (" ;", ";"),
+        ("& ", "&"),
+    ]
+    .into_iter()
+    .fold(text, |text, (spaced, joined)| text.replace(spaced, joined))
+}
+
+fn spaced_literal(tokens: TokenStream) -> bool {
+    tokens.into_iter().any(|token| match token {
+        TokenTree::Group(group) => spaced_literal(group.stream()),
+        TokenTree::Literal(literal) => literal.to_string().contains(char::is_whitespace),
+        TokenTree::Ident(_) | TokenTree::Punct(_) => false,
+    })
 }
 
 /// The table and the root-owned policies the header declares.
@@ -338,7 +354,7 @@ pub(crate) fn value_object(value_object: &ValueObjectInput) -> TokenStream {
                 field.numeric.as_ref(),
             );
             let name = &field.name;
-            let member = quote!(::parallax::__private::value_object_member(#name, #fact));
+            let member = quote!(::parallax::__private::value_object_member(#name, const { #fact }));
             (fact, member)
         })
         .unzip();

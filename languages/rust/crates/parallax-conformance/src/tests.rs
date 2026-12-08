@@ -253,6 +253,31 @@ fn a_case_outside_the_corpus_is_refused() {
 }
 
 #[test]
+fn a_case_without_a_yaml_suffix_is_refused() {
+    let root = scratch("suffix");
+    let text = "shape: rejected\ntags: [slice-s-1, m-a]\nwhen:\n  model: {}\n";
+    let adapter = adapter(&root, "");
+
+    for name in ["case.yaml.bak", "upper.YAML", ".yaml"] {
+        let refusal = adapter
+            .compile(&case(&root, name, text), "postgres")
+            .unwrap_err();
+        assert!(
+            refusal.to_string().contains("not a `.yaml` or `.yml` file"),
+            "{name}: {refusal}"
+        );
+    }
+    for name in ["case.yaml", "case.yml"] {
+        assert!(
+            adapter
+                .compile(&case(&root, name, text), "postgres")
+                .is_ok(),
+            "{name}"
+        );
+    }
+}
+
+#[test]
 fn an_m_prefixed_tag_outside_the_module_grammar_is_a_feature_tag() {
     let root = scratch("feature");
     let adapter = adapter(&root, "");

@@ -112,6 +112,12 @@ fn reference(root: &Path, path: &Path) -> Result<String, String> {
     let relative = path
         .strip_prefix(root.join(CORPUS))
         .map_err(|_| format!("it is not beneath {CORPUS} of {}", root.display()))?;
+    if !path
+        .extension()
+        .is_some_and(|extension| extension == "yaml" || extension == "yml")
+    {
+        return Err("it is not a `.yaml` or `.yml` file".to_owned());
+    }
     Ok([CORPUS.into()]
         .into_iter()
         .chain(

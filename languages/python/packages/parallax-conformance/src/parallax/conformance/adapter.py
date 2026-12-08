@@ -127,19 +127,21 @@ def unsupported(command: str, diagnostic: Diagnostic, adapter: Adapter = ADAPTER
 def _case_ref(path: Path) -> str:
     """The case path relative to the repo root (the `case` envelope field).
 
-    Raises ``ValueError`` for a case outside the corpus, which no `case` field
-    can name.
+    Raises ``ValueError`` for a path no `case` field can name: one outside the
+    corpus or without a ``.yaml`` or ``.yml`` suffix.
     """
     root = case_format.find_repo_root()
     resolved = path.resolve()
     if not resolved.is_relative_to(root / "core" / "compatibility" / "cases"):
         raise ValueError(f"it is not beneath core/compatibility/cases of {root}")
-    return str(resolved.relative_to(root))
+    if resolved.suffix not in (".yaml", ".yml"):
+        raise ValueError("it is not a `.yaml` or `.yml` file")
+    return resolved.relative_to(root).as_posix()
 
 
 def load_case(case_path: str | Path) -> case_format.Case:
-    """The case at ``case_path``, refused with ``ValueError`` when it lies
-    outside the corpus."""
+    """The case at ``case_path``, refused with ``ValueError`` when no `case`
+    field can name its path."""
     path = Path(case_path)
     _case_ref(path)
     return case_format.load_case(path)
