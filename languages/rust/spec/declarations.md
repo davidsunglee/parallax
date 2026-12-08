@@ -97,12 +97,14 @@ value object reads as a plain field: `customer.billing.city`.
 
 `#[derive(ValueObject)]` takes no header, and a field of a value object takes
 `name = ".."` and `numeric(precision, scale)` alone. A value object's members
-live in the document of the occurrence that holds them, so the column is the
-holding entity field's `column = ".."`, as `phones_doc` above, and nested
-occurrences have none. A value object has no key, version, read-only member or
-length bound; the derive refuses those keys and the compiler refuses
-`primary_key`, `read_only` and `max_length` on an entity field whose type is a
-value object.
+live in the document of the occurrence that holds them, so the holding entity
+field alone declares a column, with `column = ".."` as `phones_doc` above, and
+nested occurrences declare none. Under `layout(document(..))` the occurrence
+lives in the layout's column, and formation refuses a `column = ".."` on it. A
+value object has no key, version, read-only member or length bound; the derive
+refuses those keys and the compiler refuses `primary_key`, `read_only`,
+`max_length` and `numeric(..)` on an entity field whose type is a value
+object.
 
 A value object type declares its shape once, however many fields hold it:
 `Address` is one shape under `billing` and `shipping`. A field may hold its own

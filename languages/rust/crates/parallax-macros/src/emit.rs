@@ -1,7 +1,7 @@
 //! The items `#[derive(Entity)]` generates beside the struct.
 
-use proc_macro2::{Literal, TokenStream};
-use quote::{format_ident, quote, quote_spanned};
+use proc_macro2::{Group, Ident, Literal, TokenStream, TokenTree};
+use quote::{ToTokens, format_ident, quote, quote_spanned};
 use syn::ext::IdentExt;
 use syn::spanned::Spanned;
 
@@ -19,7 +19,7 @@ pub(crate) fn entity(entity: &EntityInput) -> TokenStream {
     let (token_types, token_values): (Vec<_>, Vec<_>) = tokens(entity).unzip();
     let namespace = optional_text(entity.header.namespace.as_ref());
     let policies = policies(entity);
-    let members = entity.fields.iter().map(member);
+    let members = entity.fields.iter().map(|field| member(field, ident));
     let version = entity.header.version.as_ref().map(|header| {
         let version = version(header);
         quote!(.attributes([#version]))
@@ -224,11 +224,11 @@ pub(crate) fn value_object(value_object: &ValueObjectInput) -> TokenStream {
     let ident = &value_object.ident;
     let members = value_object.fields.iter().map(|field| {
         let name = &field.name;
-        let declared = declared(&field.ty, field.numeric.as_ref());
+        let declared = declared(&self_spelled(&field.ty, ident), field.numeric.as_ref());
         quote! {
             ::parallax::__private::value_object_member(#name, {
-                const DECLARED: ::parallax::__private::Declared = #declared;
-                DECLARED
+                const __PARALLAX_DECLARED: ::parallax::__private::Declared = #declared;
+                __PARALLAX_DECLARED
             })
         }
     });
@@ -242,9 +242,35 @@ pub(crate) fn value_object(value_object: &ValueObjectInput) -> TokenStream {
     }
 }
 
+/// The field type `ty` with each `Self` spelled as the struct `ident`: the
+/// constant that evaluates a field's facts is an item of its own, where
+/// `Self` names nothing.
+fn self_spelled(ty: &syn::Type, ident: &Ident) -> TokenStream {
+    spelled_as(ty.to_token_stream(), ident)
+}
+
+fn spelled_as(tokens: TokenStream, ident: &Ident) -> TokenStream {
+    tokens
+        .into_iter()
+        .map(|token| match token {
+            TokenTree::Ident(word) if word == "Self" => {
+                let mut spelled = ident.clone();
+                spelled.set_span(word.span());
+                TokenTree::Ident(spelled)
+            }
+            TokenTree::Group(group) => {
+                let mut spelled = Group::new(group.delimiter(), spelled_as(group.stream(), ident));
+                spelled.set_span(group.span());
+                TokenTree::Group(spelled)
+            }
+            other => other,
+        })
+        .collect()
+}
+
 /// What a field of type `ty` declares: the attribute its `numeric(..)`
 /// states, or else whatever member its type declares on its own.
-fn declared(ty: &syn::Type, numeric: Option<&NumericInput>) -> TokenStream {
+fn declared(ty: &TokenStream, numeric: Option<&NumericInput>) -> TokenStream {
     numeric.map_or_else(
         || quote!(::parallax::__private::declared::<#ty>()),
         |numeric| {
@@ -263,8 +289,8 @@ fn declared(ty: &syn::Type, numeric: Option<&NumericInput>) -> TokenStream {
 /// without `numeric(..)`, or one its type cannot hold, fails to compile. A
 /// key only an attribute takes makes the field a scalar attribute, so on a
 /// value object field it fails to compile.
-fn member(field: &FieldInput) -> TokenStream {
-    let ty = &field.ty;
+fn member(field: &FieldInput, entity: &Ident) -> TokenStream {
+    let ty = &self_spelled(&field.ty, entity);
     let name = &field.name;
     let column = optional_text(field.column.as_ref());
     let scalar_keys = field.primary_key || field.read_only || field.max_length.is_some();
@@ -272,8 +298,8 @@ fn member(field: &FieldInput) -> TokenStream {
         let declared = declared(ty, field.numeric.as_ref());
         return quote! {
             ::parallax::__private::member(#name, #column, {
-                const DECLARED: ::parallax::__private::Declared = #declared;
-                DECLARED
+                const __PARALLAX_DECLARED: ::parallax::__private::Declared = #declared;
+                __PARALLAX_DECLARED
             })
         };
     }
@@ -300,15 +326,15 @@ fn member(field: &FieldInput) -> TokenStream {
     quote! {
         ::parallax::__private::DeclaredMember::Attribute(
             ::parallax::__private::attribute(#name, #column, {
-                const SCALAR: ::parallax::__private::ScalarAttribute = #scalar;
-                SCALAR
+                const __PARALLAX_SCALAR: ::parallax::__private::ScalarAttribute = #scalar;
+                __PARALLAX_SCALAR
             })
                 #primary_key #read_only #max_length
         )
     }
 }
 
-fn key_sequence(ty: &syn::Type, sequence: &KeySequenceInput) -> TokenStream {
+fn key_sequence(ty: &TokenStream, sequence: &KeySequenceInput) -> TokenStream {
     let option = |value: Option<i64>| {
         value.map_or_else(
             || quote!(::core::option::Option::None),

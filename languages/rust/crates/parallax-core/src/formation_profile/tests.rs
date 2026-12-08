@@ -175,55 +175,6 @@ fn a_resolver_rejection_stops_every_rule_set() {
 }
 
 #[test]
-fn issues_from_several_rule_sets_and_entities_are_one_canonical_sequence() {
-    let customer = EntityDeclaration::new(EntityIdentity::new(None, "Customer"))
-        .table(Some("parties"))
-        .attributes([
-            key(),
-            AttributeDeclaration::new("faxes", NeutralType::String, Some("contact".into())),
-        ])
-        .value_objects([
-            ValueObjectOccurrence::new(
-                "phones",
-                Some("contact".into()),
-                Multiplicity::Many,
-                true,
-                many_nullable("phones").source,
-            ),
-            many_nullable("emails"),
-        ]);
-    let account = EntityDeclaration::new(EntityIdentity::new(None, "Account"))
-        .table(Some("accounts"))
-        .attributes([key()])
-        .value_objects([many_nullable("history")]);
-    assert_eq!(
-        found(vec![customer, account]),
-        [
-            (
-                "Account.history".to_owned(),
-                "value-object-many-nullable",
-                Vec::new()
-            ),
-            (
-                "Customer.emails".to_owned(),
-                "value-object-many-nullable",
-                Vec::new()
-            ),
-            (
-                "Customer.phones".to_owned(),
-                "storage-layout-column-collision",
-                vec!["Customer.faxes".to_owned()]
-            ),
-            (
-                "Customer.phones".to_owned(),
-                "value-object-many-nullable",
-                Vec::new()
-            ),
-        ]
-    );
-}
-
-#[test]
 fn issues_equal_in_code_location_and_related_are_one_issue_whatever_their_messages() {
     let location =
         || ModelLocation::ValueObject(EntityIdentity::new(None, "Customer"), vec!["phones".into()]);

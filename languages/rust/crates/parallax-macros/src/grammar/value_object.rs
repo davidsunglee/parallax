@@ -7,7 +7,7 @@ use std::collections::HashSet;
 use syn::meta::ParseNestedMeta;
 use syn::{Data, DeriveInput, Error, Fields, Ident, LitStr, Result, Type};
 
-use super::{NumericInput, member_name, numeric, once, parallax_attributes};
+use super::{NumericInput, member_name, numeric, once, parallax_attributes, refuse_generics};
 
 pub(crate) struct ValueObjectInput {
     pub(crate) ident: Ident,
@@ -70,6 +70,7 @@ impl ValueObjectInput {
                 "`#[derive(ValueObject)]` applies to a struct with named fields",
             )
         })?;
+        refuse_generics(&input.generics, "ValueObject")?;
         let fields = named
             .into_iter()
             .filter_map(|mut field| field.ident.take().map(|ident| (ident, field)))

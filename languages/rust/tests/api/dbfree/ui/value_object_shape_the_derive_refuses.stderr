@@ -15,3 +15,15 @@ error: a value object declares no header; the entity field that holds it names i
    |
 12 | #[parallax(table = "addresses")]
    | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: `#[derive(ValueObject)]` applies to a struct without generic parameters
+  --> ui/value_object_shape_the_derive_refuses.rs:18:18
+   |
+18 | pub struct Tagged<T> {
+   |                  ^^^
+
+error: `#[derive(ValueObject)]` applies to a struct without generic parameters
+  --> ui/value_object_shape_the_derive_refuses.rs:23:20
+   |
+23 | pub struct Borrowed<'a> {
+   |                    ^^^^

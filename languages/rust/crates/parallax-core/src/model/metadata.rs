@@ -13,7 +13,7 @@ use super::domain_model::{
     RelationshipForm, RelationshipId, ShapeData, ShapeId, ValueObjectId,
 };
 use super::family::{Inheritance, InheritanceStrategy, MisplacedFamilyFact};
-use super::identity::{EntityIdentity, Name, default_column};
+use super::identity::{EntityIdentity, Name, column_override};
 use super::issue::ModelLocation;
 use super::relationship::{Cardinality, NullPlacement, SortDirection};
 use super::temporal::{TemporalDimension, Temporality};
@@ -696,8 +696,7 @@ impl<'m> AttributeMetadata<'m> {
     /// The column, when it is not the one the attribute's name defaults to.
     #[must_use]
     pub fn column_override(&self) -> Option<&'m str> {
-        let column = self.column();
-        (column != default_column(self.name())).then_some(column)
+        column_override(self.name(), self.column())
     }
 
     #[must_use]
@@ -907,7 +906,9 @@ impl<'m> ValueObjectMetadata<'m> {
         &self.model.entity(self.id.entity).identity
     }
 
-    /// The structured column that stores the whole value object.
+    /// The column the occurrence declares: its override, or its name's
+    /// default. Under a `Document` layout the occurrence resides in the
+    /// layout's structured column instead.
     #[must_use]
     pub fn column(&self) -> &'m str {
         &self.data().column
@@ -916,8 +917,7 @@ impl<'m> ValueObjectMetadata<'m> {
     /// The column, when it is not the one the occurrence's name defaults to.
     #[must_use]
     pub fn column_override(&self) -> Option<&'m str> {
-        let column = self.column();
-        (column != default_column(self.name())).then_some(column)
+        column_override(self.name(), self.column())
     }
 
     #[must_use]
