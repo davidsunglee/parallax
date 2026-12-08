@@ -4,6 +4,7 @@
 mod concurrency;
 mod formation;
 mod formation_profile;
+mod inheritance;
 mod model;
 mod neutral_type;
 mod pk_gen;
@@ -12,7 +13,8 @@ pub use formation::ModelIssues;
 pub use formation_profile::form_model;
 pub use model::{
     AsOfAxisMetadata, AttributeDeclaration, AttributeMetadata, DomainModel, EntityDeclaration,
-    EntityIdentity, EntityMetadata, IndexDeclaration, IndexMetadata, KeySequence, ModelIssue,
+    EntityIdentity, EntityMetadata, EntityReference, IndexDeclaration, IndexMetadata, Inheritance,
+    InheritanceMetadata, InheritanceStrategy, KeySequence, MisplacedFamilyFact, ModelIssue,
     ModelLocation, Multiplicity, PersistenceMode, PrimaryKeyGeneration, TemporalDimension,
     Temporality, default_column,
 };

@@ -465,3 +465,237 @@ fn a_max_length_beyond_the_largest_i32_is_a_compile_error() {
         "{output}"
     );
 }
+
+#[test]
+fn a_concrete_subtype_expands_to_its_parent_and_inherited_field_tokens() {
+    let output = entity(quote! {
+        #[parallax(tag_value = "card")]
+        pub struct CardPayment {
+            #[parallax(parent)]
+            pub payment: Payment,
+            pub last_four: String,
+        }
+    });
+    let expected = quote! {
+        #[doc = "The field tokens of [`CardPayment`]."]
+        pub struct CardPaymentFields {
+            pub last_four: ::parallax::Field<CardPayment, String>,
+            _parent: <Payment as ::parallax::Entity>::Fields,
+        }
+
+        #[automatically_derived]
+        impl ::core::ops::Deref for CardPaymentFields {
+            type Target = <Payment as ::parallax::Entity>::Fields;
+
+            fn deref(&self) -> &Self::Target {
+                &self._parent
+            }
+        }
+
+        #[automatically_derived]
+        impl ::parallax::Entity for CardPayment {
+            type Fields = CardPaymentFields;
+            const FIELDS: CardPaymentFields = CardPaymentFields {
+                last_four: ::parallax::Field::new("lastFour"),
+                _parent: <Payment as ::parallax::Entity>::FIELDS,
+            };
+            const IDENTITY: ::parallax::EntityIdentity =
+                ::parallax::EntityIdentity::new(::core::option::Option::None, "CardPayment");
+
+            fn declaration() -> ::parallax::__private::EntityDeclaration {
+                ::parallax::__private::EntityDeclaration::new(<Self as ::parallax::Entity>::IDENTITY)
+                    .attributes([
+                        ::parallax::__private::attribute("lastFour", ::core::option::Option::None, {
+                            const SCALAR: ::parallax::__private::ScalarAttribute =
+                                ::parallax::__private::scalar::<String>();
+                            SCALAR
+                        })
+                    ])
+                    .inheritance(::core::option::Option::Some(
+                        ::parallax::__private::concrete_subtype::<Payment>(
+                            ::core::option::Option::Some("card")
+                        )
+                    ))
+            }
+        }
+    };
+    assert_eq!(output.to_string(), expected.to_string());
+}
+
+#[test]
+fn each_family_position_declares_its_inheritance() {
+    let position = |input| {
+        let output = entity(input).to_string();
+        let start = output.find(". inheritance (").expect(&output);
+        output[start..].to_owned()
+    };
+    assert!(
+        position(quote! {
+            #[parallax(table = "payments", strategy = table_per_hierarchy, tag(column = "kind"))]
+            struct Payment { #[parallax(primary_key)] id: i64 }
+        })
+        .contains(":: parallax :: __private :: table_per_hierarchy (\"kind\")")
+    );
+    assert!(
+        position(quote! {
+            #[parallax(strategy = table_per_concrete_subtype)]
+            struct Payment { #[parallax(primary_key)] id: i64 }
+        })
+        .contains(":: parallax :: __private :: table_per_concrete_subtype ()")
+    );
+    assert!(
+        position(quote! {
+            #[parallax(role = abstract_subtype)]
+            struct OnlinePayment { #[parallax(parent)] payment: Payment }
+        })
+        .contains(":: parallax :: __private :: abstract_subtype :: < Payment > ()")
+    );
+    assert!(
+        position(quote! {
+            struct CardPayment { #[parallax(parent)] payment: Payment }
+        })
+        .contains("concrete_subtype :: < Payment > (:: core :: option :: Option :: None)")
+    );
+}
+
+#[test]
+fn a_family_key_the_struct_s_role_does_not_take_is_a_compile_error() {
+    for (input, message) in [
+        (
+            quote! {
+                #[parallax(strategy = table_per_hierarchy)]
+                struct CardPayment { #[parallax(parent)] payment: Payment }
+            },
+            "a subtype's strategy is its root's",
+        ),
+        (
+            quote! {
+                #[parallax(persistence = read_only)]
+                struct CardPayment { #[parallax(parent)] payment: Payment }
+            },
+            "a subtype's Persistence Mode is its root's",
+        ),
+        (
+            quote! {
+                #[parallax(table = "t", role = abstract_subtype)]
+                struct Payment { id: i64 }
+            },
+            "`role = abstract_subtype` declares a subtype",
+        ),
+        (
+            quote! {
+                #[parallax(strategy = table_per_concrete_subtype, tag(column = "kind"))]
+                struct Payment { id: i64 }
+            },
+            "only a `table_per_hierarchy` root names a tag column",
+        ),
+        (
+            quote! {
+                #[parallax(table = "t", strategy = table_per_hierarchy)]
+                struct Payment { id: i64 }
+            },
+            "names its tag column in",
+        ),
+        (
+            quote! {
+                #[parallax(role = abstract_subtype, tag_value = "a")]
+                struct OnlinePayment { #[parallax(parent)] payment: Payment }
+            },
+            "declares a `tag_value`",
+        ),
+        (
+            quote! {
+                #[parallax(strategy = table_per_hierarchy, tag(column = "kind"))]
+                struct Payment { id: i64 }
+            },
+            "declares the `table` its family shares",
+        ),
+        (
+            quote! {
+                #[parallax(table = "t", strategy = table_per_concrete_subtype)]
+                struct Payment { id: i64 }
+            },
+            "owns no rows, so it declares no `table`",
+        ),
+        (
+            quote! {
+                #[parallax(table = "t", role = abstract_subtype)]
+                struct OnlinePayment { #[parallax(parent)] payment: Payment }
+            },
+            "owns no rows, so it declares no `table`",
+        ),
+    ] {
+        assert!(refusal(input).contains(message), "{message}");
+    }
+}
+
+#[test]
+fn the_family_grammar_refuses_what_it_cannot_read() {
+    for (input, message) in [
+        (
+            quote! {
+                #[parallax(table = "t", strategy = table_per_table)]
+                struct Payment { id: i64 }
+            },
+            "`strategy` is",
+        ),
+        (
+            quote! {
+                #[parallax(role = concrete_subtype)]
+                struct CardPayment { #[parallax(parent)] payment: Payment }
+            },
+            "`role` is `abstract_subtype`",
+        ),
+        (
+            quote! {
+                #[parallax(table = "t", strategy = table_per_hierarchy, tag())]
+                struct Payment { id: i64 }
+            },
+            "a tag names its column",
+        ),
+        (
+            quote! {
+                #[parallax(table = "t", strategy = table_per_hierarchy, tag(name = "kind"))]
+                struct Payment { id: i64 }
+            },
+            "unknown tag key",
+        ),
+        (
+            quote! {
+                #[parallax(table = "t", strategy = table_per_hierarchy, tag(column = ""))]
+                struct Payment { id: i64 }
+            },
+            "this name is empty",
+        ),
+        (
+            quote! {
+                #[parallax(table = "t", strategy = table_per_hierarchy, tag(column = "a", column = "b"))]
+                struct Payment { id: i64 }
+            },
+            "a tag names only its column",
+        ),
+        (
+            quote! {
+                struct CardPayment { #[parallax(parent, read_only)] payment: Payment }
+            },
+            "the parent alone",
+        ),
+        (
+            quote! {
+                struct CardPayment { #[parallax(parent)] #[parallax(read_only)] payment: Payment }
+            },
+            "the parent alone",
+        ),
+        (
+            quote! {
+                struct CardPayment {
+                    #[parallax(parent)] payment: Payment,
+                    #[parallax(parent)] other: Payment,
+                }
+            },
+            "names its one parent",
+        ),
+    ] {
+        assert!(refusal(input).contains(message), "{message}");
+    }
+}

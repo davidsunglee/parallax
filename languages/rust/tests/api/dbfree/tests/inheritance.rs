@@ -1,0 +1,305 @@
+use parallax::prelude::*;
+use parallax::{
+    AttributeMetadata, DomainModel, EntityIdentity, EntityMetadata, InheritanceMetadata,
+    InheritanceStrategy, PersistenceMode, TemporalDimension, Temporality,
+};
+use parallax_descriptor::{check_drift, from_json, from_yaml, to_json, to_yaml};
+
+#[derive(Entity)]
+#[parallax(namespace = "billing", table = "payments", persistence = read_only)]
+#[parallax(strategy = table_per_hierarchy, tag(column = "kind"))]
+#[parallax(optimistic_locking(version: i64))]
+pub struct Payment {
+    #[parallax(primary_key, key_sequence("payment_id"))]
+    pub id: i64,
+    pub amount: i64,
+}
+
+#[derive(Entity)]
+#[parallax(namespace = "billing", role = abstract_subtype)]
+pub struct OnlinePayment {
+    #[parallax(parent)]
+    pub payment: Payment,
+    pub gateway: String,
+}
+
+#[derive(Entity)]
+#[parallax(namespace = "billing", tag_value = "card")]
+pub struct CardPayment {
+    #[parallax(parent)]
+    pub online: OnlinePayment,
+    pub last_four: String,
+}
+
+#[derive(Entity)]
+#[parallax(namespace = "billing", tag_value = "wallet")]
+pub struct WalletPayment {
+    #[parallax(parent)]
+    pub online: OnlinePayment,
+}
+
+#[derive(Entity)]
+#[parallax(namespace = "ledger", temporality = bitemporal)]
+#[parallax(strategy = table_per_concrete_subtype)]
+pub struct Entry {
+    #[parallax(primary_key)]
+    pub id: i64,
+}
+
+#[derive(Entity)]
+#[parallax(namespace = "ledger", table = "credits")]
+pub struct Credit {
+    #[parallax(parent)]
+    pub entry: Entry,
+    pub amount: i64,
+}
+
+#[derive(Entity)]
+#[parallax(namespace = "billing", tag_value = "refund")]
+pub struct Refund {
+    #[parallax(parent)]
+    pub payment: Payment,
+    #[parallax(primary_key, key_sequence("refund_id"))]
+    pub refund_id: i64,
+}
+
+#[derive(Entity)]
+#[parallax(namespace = "billing", tag_value = "cheque")]
+pub struct ChequePayment {
+    #[parallax(parent)]
+    pub payment: Payment,
+    #[parallax(column = "amount")]
+    pub face_value: i64,
+}
+
+const SHARED_YAML: &str = "\
+entities:
+  - name: CardPayment
+    namespace: billing
+    attributes:
+      - { name: lastFour, type: string }
+    inheritance: { role: concrete-subtype, parent: OnlinePayment, tagValue: card }
+  - name: OnlinePayment
+    namespace: billing
+    attributes:
+      - { name: gateway, type: string }
+    inheritance: { role: abstract-subtype, parent: billing.Payment }
+  - name: Payment
+    namespace: billing
+    table: payments
+    persistence: read-only
+    attributes:
+      - name: id
+        type: int64
+        primaryKey: true
+        pkGeneration: { strategy: key-sequence, name: payment_id }
+      - { name: amount, type: int64 }
+      - { name: version, type: int64, optimisticLocking: true }
+    inheritance:
+      strategy: table-per-hierarchy
+      role: root
+      tag: { column: kind }
+  - name: WalletPayment
+    namespace: billing
+    inheritance: { role: concrete-subtype, parent: OnlinePayment, tagValue: wallet }
+  - name: Credit
+    namespace: ledger
+    table: credits
+    attributes:
+      - { name: amount, type: int64 }
+    inheritance: { role: concrete-subtype, parent: Entry }
+  - name: Entry
+    namespace: ledger
+    temporality: bitemporal
+    attributes:
+      - { name: id, type: int64, primaryKey: true }
+    inheritance: { strategy: table-per-concrete-subtype, role: root }
+";
+
+fn compiled() -> DomainModel {
+    TypedModel::builder()
+        .entity::<Payment>()
+        .entity::<OnlinePayment>()
+        .entity::<CardPayment>()
+        .entity::<WalletPayment>()
+        .entity::<Entry>()
+        .entity::<Credit>()
+        .build()
+        .unwrap()
+        .domain_model()
+        .clone()
+}
+
+fn entity<'m>(
+    model: &'m DomainModel,
+    namespace: &'static str,
+    name: &'static str,
+) -> EntityMetadata<'m> {
+    model
+        .entity(&EntityIdentity::new(Some(namespace), name))
+        .unwrap()
+}
+
+fn names<'m>(attributes: impl Iterator<Item = AttributeMetadata<'m>>) -> Vec<&'m str> {
+    attributes.map(|attribute| attribute.name()).collect()
+}
+
+#[test]
+fn a_typed_family_matches_its_descriptor_under_both_strategies() {
+    let compiled = compiled();
+    let shared = from_yaml(SHARED_YAML).unwrap();
+    check_drift(&compiled, &shared).unwrap();
+    let yaml = to_yaml(&compiled).unwrap();
+    assert_eq!(yaml, to_yaml(&shared).unwrap());
+    check_drift(&compiled, &from_yaml(&yaml).unwrap()).unwrap();
+    check_drift(&compiled, &from_json(&to_json(&compiled).unwrap()).unwrap()).unwrap();
+}
+
+#[test]
+fn a_descendant_sees_its_ancestors_members_and_declares_only_its_own() {
+    for model in [compiled(), from_yaml(SHARED_YAML).unwrap()] {
+        let card = entity(&model, "billing", "CardPayment");
+        assert_eq!(
+            names(card.attributes()),
+            ["id", "amount", "version", "gateway", "lastFour"]
+        );
+        assert_eq!(names(card.declared_attributes()), ["lastFour"]);
+        assert_eq!(names(card.authored_attributes()), ["lastFour"]);
+        assert_eq!(card.attribute("amount").unwrap().name(), "amount");
+        assert_eq!(card.primary_key().name(), "id");
+        assert_eq!(
+            card.primary_key().key_sequence().unwrap().name(),
+            "payment_id"
+        );
+        assert_eq!(card.version().unwrap().name(), "version");
+        assert_eq!(card.persistence(), PersistenceMode::ReadOnly);
+        assert_eq!(card.declared_persistence(), None);
+        assert!(card.table().is_none());
+        assert_eq!(
+            names(entity(&model, "billing", "WalletPayment").declared_attributes()),
+            Vec::<&str>::new()
+        );
+    }
+}
+
+#[test]
+fn a_descendant_inherits_its_root_s_temporality_and_axes_and_declares_neither() {
+    for model in [compiled(), from_yaml(SHARED_YAML).unwrap()] {
+        let credit = entity(&model, "ledger", "Credit");
+        assert_eq!(credit.temporality(), Temporality::Bitemporal);
+        assert_eq!(credit.declared_temporality(), None);
+        assert_eq!(credit.declared_as_of_axes().count(), 0);
+        let axes: Vec<TemporalDimension> =
+            credit.as_of_axes().map(|axis| axis.dimension()).collect();
+        assert_eq!(
+            axes,
+            [
+                TemporalDimension::ValidTime,
+                TemporalDimension::TransactionTime
+            ]
+        );
+        assert!(
+            credit
+                .as_of_axis(TemporalDimension::TransactionTime)
+                .is_some()
+        );
+        let entry = entity(&model, "ledger", "Entry");
+        assert_eq!(entry.declared_temporality(), Some(Temporality::Bitemporal));
+        assert_eq!(
+            names(credit.attributes()),
+            names(entry.attributes())
+                .into_iter()
+                .chain(["amount"])
+                .collect::<Vec<_>>()
+        );
+    }
+}
+
+#[test]
+fn each_position_states_its_role_strategy_and_parent() {
+    let model = compiled();
+    let payment = entity(&model, "billing", "Payment");
+    assert!(matches!(
+        payment.inheritance(),
+        Some(InheritanceMetadata::Root(InheritanceStrategy::TablePerHierarchy { tag_column })) if tag_column == "kind"
+    ));
+    assert!(payment.inheritance().unwrap().parent().is_none());
+    let online = entity(&model, "billing", "OnlinePayment");
+    assert!(matches!(
+        online.inheritance(),
+        Some(InheritanceMetadata::AbstractSubtype { parent }) if parent.identity() == payment.identity()
+    ));
+    let card = entity(&model, "billing", "CardPayment");
+    assert!(matches!(
+        card.inheritance(),
+        Some(InheritanceMetadata::ConcreteSubtype { parent, tag_value: Some("card") }) if parent.identity() == online.identity()
+    ));
+    assert!(matches!(
+        entity(&model, "ledger", "Entry").inheritance(),
+        Some(InheritanceMetadata::Root(
+            InheritanceStrategy::TablePerConcreteSubtype
+        ))
+    ));
+    assert!(matches!(
+        entity(&model, "ledger", "Credit").inheritance(),
+        Some(InheritanceMetadata::ConcreteSubtype {
+            tag_value: None,
+            ..
+        })
+    ));
+}
+
+#[test]
+fn a_subtype_s_field_tokens_reach_every_inherited_member() {
+    assert_eq!(CardPayment::FIELDS.last_four.name(), "lastFour");
+    assert_eq!(CardPayment::FIELDS.gateway.name(), "gateway");
+    assert_eq!(CardPayment::FIELDS.amount.name(), "amount");
+    assert_eq!(CardPayment::FIELDS.id.name(), "id");
+}
+
+#[test]
+fn a_subtype_that_declares_a_key_sequence_is_refused() {
+    let issues = TypedModel::builder()
+        .entity::<Payment>()
+        .entity::<Refund>()
+        .build()
+        .unwrap_err();
+    let found: Vec<(String, &str)> = issues
+        .iter()
+        .map(|issue| (issue.location().to_string(), issue.code()))
+        .collect();
+    assert!(
+        found.contains(&(
+            "billing.Refund.refundId".to_owned(),
+            "pk-gen-key-sequence-subtype-override"
+        )),
+        "{found:?}"
+    );
+}
+
+#[test]
+fn a_subtype_member_rendered_under_an_inherited_column_is_refused() {
+    let issues = TypedModel::builder()
+        .entity::<Payment>()
+        .entity::<ChequePayment>()
+        .build()
+        .unwrap_err();
+    let found: Vec<(String, &str, Vec<String>)> = issues
+        .iter()
+        .map(|issue| {
+            (
+                issue.location().to_string(),
+                issue.code(),
+                issue.related().iter().map(ToString::to_string).collect(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        found,
+        [(
+            "billing.ChequePayment.faceValue".to_owned(),
+            "inheritance-materialization-key-collision",
+            vec!["billing.Payment.amount".to_owned()]
+        )]
+    );
+}

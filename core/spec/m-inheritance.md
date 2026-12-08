@@ -650,12 +650,15 @@ owns the complete code-set declaration; this module owns each code's meaning.
 ## The Inheritance Facet
 
 After validation, the `m-inheritance` Model Compiler produces the immutable
-`InheritanceFacet`. The facet owns ancestry, family identity, effective member
-applicability, strategy, table selection, and the effective root-owned
-Persistence Mode; the Temporal and Concurrency facets derive their own
-root-owned facts through this facet rather than this facet repeating them.
-Every Metadata value the facet returns keeps its declaring identity and
-provenance, so an inherited member still names the ancestor that introduced it.
+`InheritanceFacet`. The facet owns family meaning: ancestry, family identity,
+strategy, table selection, tags, and each position's concrete-subtype set.
+Membership — the members an Entity has through its ancestry and the root-owned
+facts it reads, its key, version, Persistence Mode, and temporality among
+them — is resolution's ([m-metamodel](m-metamodel.md#entity-metadata)), so the
+facet's member views and root-owned answers read that membership rather than
+deriving it again. Every Metadata value the facet returns keeps its declaring
+identity and provenance, so an inherited member still names the ancestor that
+introduced it.
 
 The facet answers three questions: `entity(...)` gives one Entity's view,
 `position(...)` the view of an arbitrary resolved position, and `family(...)` one
@@ -697,9 +700,9 @@ retains its contextual Entity identity and storage metadata.
   table-per-concrete-subtype and for a standalone Entity.
 - `persistence` is the effective root-owned Persistence Mode and is never
   absent; a standalone Entity's view carries its own normalized value.
-- The `applicable_*` sequences are the position's effective navigable members:
-  the ancestry chain's declared members in ancestry order, each ancestor's in
-  declaration order. The `applicable_*` lookups resolve one local name across
+- The `applicable_*` sequences are the position's effective navigable members,
+  its membership: the ancestry chain's declared members in ancestry order, each
+  ancestor's in declaration order. The `applicable_*` lookups resolve one local name across
   the whole chain; ancestry-wide name uniqueness
   (`inheritance-member-shadowing`) makes each lookup unambiguous. A concrete
   subtype's `applicable_attributes` is exactly the accepted-field chain of a

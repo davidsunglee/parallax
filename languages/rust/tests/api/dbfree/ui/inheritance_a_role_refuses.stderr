@@ -1,0 +1,65 @@
+error: a subtype's strategy is its root's, so a struct with a `#[parallax(parent)]` field declares none
+  --> ui/inheritance_a_role_refuses.rs:11:23
+   |
+11 | #[parallax(strategy = table_per_concrete_subtype)]
+   |                       ^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: a subtype's Persistence Mode is its root's, so a struct with a `#[parallax(parent)]` field declares none
+  --> ui/inheritance_a_role_refuses.rs:18:26
+   |
+18 | #[parallax(persistence = read_only)]
+   |                          ^^^^^^^^^
+
+error: `role = abstract_subtype` declares a subtype, which names its parent in a `#[parallax(parent)]` field
+  --> ui/inheritance_a_role_refuses.rs:25:32
+   |
+25 | #[parallax(table = "a", role = abstract_subtype)]
+   |                                ^^^^^^^^^^^^^^^^
+
+error: only a `table_per_hierarchy` root names a tag column
+  --> ui/inheritance_a_role_refuses.rs:32:64
+   |
+32 | #[parallax(strategy = table_per_concrete_subtype, tag(column = "kind"))]
+   |                                                                ^^^^^^
+
+error: only a `table_per_hierarchy` root names a tag column
+  --> ui/inheritance_a_role_refuses.rs:39:25
+   |
+39 | #[parallax(tag(column = "kind"))]
+   |                         ^^^^^^
+
+error: a `table_per_hierarchy` root names its tag column in `tag(column = "..")`
+  --> ui/inheritance_a_role_refuses.rs:46:36
+   |
+46 | #[parallax(table = "b", strategy = table_per_hierarchy)]
+   |                                    ^^^^^^^^^^^^^^^^^^^
+
+error: only a concrete subtype, a struct with a `#[parallax(parent)]` field and no `role`, declares a `tag_value`
+  --> ui/inheritance_a_role_refuses.rs:53:37
+   |
+53 | #[parallax(table = "c", tag_value = "c")]
+   |                                     ^^^
+
+error: only a concrete subtype, a struct with a `#[parallax(parent)]` field and no `role`, declares a `tag_value`
+  --> ui/inheritance_a_role_refuses.rs:60:49
+   |
+60 | #[parallax(role = abstract_subtype, tag_value = "d")]
+   |                                                 ^^^
+
+error: a `table_per_hierarchy` root declares the `table` its family shares
+  --> ui/inheritance_a_role_refuses.rs:68:12
+   |
+68 | pub struct HierarchyRootWithoutTable {
+   |            ^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: an abstract subtype or a `table_per_concrete_subtype` root owns no rows, so it declares no `table`
+  --> ui/inheritance_a_role_refuses.rs:74:20
+   |
+74 | #[parallax(table = "e", strategy = table_per_concrete_subtype)]
+   |                    ^^^
+
+error: an abstract subtype or a `table_per_concrete_subtype` root owns no rows, so it declares no `table`
+  --> ui/inheritance_a_role_refuses.rs:81:20
+   |
+81 | #[parallax(table = "f", role = abstract_subtype)]
+   |                    ^^^

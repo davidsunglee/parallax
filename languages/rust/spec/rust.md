@@ -98,6 +98,8 @@ gives it, declared on its own struct or on an ancestor's.
 | A numeric field without `numeric(precision, scale)`, a `numeric(..)` outside core's bounds or wider than the field's type holds, or `numeric(..)` on a field that is not numeric | The derive, which computes the field's Neutral Type in a constant by core's one constructor. |
 | A primary key, key sequence or version of a type core does not admit for it | The derive, whose generated declaration bounds the field's or the version's type by the role. |
 | Two members with one canonical name | The derive. |
+| A family key the struct's role does not take, or a table its role must or must not declare | The derive, against the descriptor schema's rules for one entity ([Declarations](declarations.md#inheritance)). |
+| A parent field whose type is not an entity | The derive, whose generated declaration bounds the parent's type by `Entity`. |
 | A member that `join`, `order_by`, `attributes` or `reverse_of` names and the struct it belongs to lacks | The field tokens of that struct, through which the derive names the member. |
 
 A row that rests on an entity's generated types does not reach Wire input,

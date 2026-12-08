@@ -10,17 +10,19 @@ use super::domain_model::{
     AsOfAxisData, AttributeId, CandidateDomainModel, DomainModel, EntityData, EntityId, IndexData,
     Model,
 };
+use super::family::{Inheritance, InheritanceStrategy, MisplacedFamilyFact};
 use super::identity::EntityIdentity;
 use super::issue::ModelLocation;
 use super::temporal::{TemporalDimension, Temporality};
 use crate::NeutralType;
 
-use stage::{Accepted, Candidate, Stage};
+pub(crate) use stage::Candidate;
+use stage::{Accepted, Stage};
 
 /// The formation stages a cursor reads. The module is private, so no other
 /// crate names a stage or adds one.
 mod stage {
-    pub trait Stage {}
+    pub trait Stage: Copy + std::fmt::Debug {}
 
     /// The stage of a model formation has accepted.
     #[derive(Debug, Clone, Copy)]
@@ -40,6 +42,33 @@ pub struct EntityMetadata<'m, S: Stage = Accepted> {
     model: &'m Model,
     id: EntityId,
     stage: PhantomData<S>,
+}
+
+/// An entity's position in its inheritance family, as its own declaration
+/// states it. The variant is the role.
+#[derive(Debug, Clone, Copy)]
+pub enum InheritanceMetadata<'m, S: Stage = Accepted> {
+    Root(&'m InheritanceStrategy),
+    AbstractSubtype {
+        parent: EntityMetadata<'m, S>,
+    },
+    ConcreteSubtype {
+        parent: EntityMetadata<'m, S>,
+        tag_value: Option<&'m str>,
+    },
+}
+
+impl<'m, S: Stage> InheritanceMetadata<'m, S> {
+    /// The parent a subtype names; a root has none.
+    #[must_use]
+    pub fn parent(&self) -> Option<EntityMetadata<'m, S>> {
+        match self {
+            Self::Root(_) => None,
+            Self::AbstractSubtype { parent } | Self::ConcreteSubtype { parent, .. } => {
+                Some(*parent)
+            }
+        }
+    }
 }
 
 /// An attribute of a model.
@@ -117,18 +146,65 @@ impl<'m, S: Stage> EntityMetadata<'m, S> {
         self.data().table.as_deref()
     }
 
+    /// The entity's Persistence Mode: its family root's.
     #[must_use]
     pub fn persistence(&self) -> PersistenceMode {
-        self.data().declared_persistence.unwrap_or_default()
+        self.data().persistence
     }
 
+    /// The Persistence Mode the entity's own declaration states, if any.
+    #[must_use]
+    pub fn declared_persistence(&self) -> Option<PersistenceMode> {
+        self.data().declared_persistence
+    }
+
+    /// The entity's temporality: its family root's.
     #[must_use]
     pub fn temporality(&self) -> Temporality {
-        self.data().declared_temporality.unwrap_or_default()
+        self.data().temporality
     }
 
-    /// Every attribute the entity has, in declaration order, the endpoints of
-    /// its As-Of Axes last.
+    /// The temporality the entity's own declaration states, if any.
+    #[must_use]
+    pub fn declared_temporality(&self) -> Option<Temporality> {
+        self.data().declared_temporality
+    }
+
+    /// The entity's position in its inheritance family, if it has one.
+    #[must_use]
+    pub fn inheritance(&self) -> Option<InheritanceMetadata<'m, S>> {
+        let model = self.model;
+        let cursor = |id| EntityMetadata {
+            model,
+            id,
+            stage: PhantomData,
+        };
+        self.data()
+            .declared_inheritance
+            .as_ref()
+            .map(|inheritance| match inheritance {
+                Inheritance::Root(strategy) => InheritanceMetadata::Root(strategy),
+                Inheritance::AbstractSubtype { parent } => InheritanceMetadata::AbstractSubtype {
+                    parent: cursor(*parent),
+                },
+                Inheritance::ConcreteSubtype { parent, tag_value } => {
+                    InheritanceMetadata::ConcreteSubtype {
+                        parent: cursor(*parent),
+                        tag_value: tag_value.as_deref(),
+                    }
+                }
+            })
+    }
+
+    /// The family facts the entity's declaration states where the closed
+    /// inheritance shape has no place for them.
+    pub(crate) fn misplaced_family_facts(&self) -> &'m [MisplacedFamilyFact] {
+        &self.data().misplaced
+    }
+
+    /// Every attribute the entity has: its ancestors' first, root first, and
+    /// each declaring entity's in declaration order, the endpoints of that
+    /// entity's As-Of Axes after its authored attributes.
     pub fn attributes(&self) -> impl Iterator<Item = AttributeMetadata<'m>> + use<'m, S> {
         let model = self.model;
         self.data()
@@ -160,6 +236,7 @@ impl<'m, S: Stage> EntityMetadata<'m, S> {
         })
     }
 
+    /// The attribute of this name the entity has, its own or inherited.
     #[must_use]
     pub fn attribute(&self, name: &str) -> Option<AttributeMetadata<'m>> {
         self.data()
@@ -168,14 +245,23 @@ impl<'m, S: Stage> EntityMetadata<'m, S> {
             .map(|&id| self.attribute_metadata(id))
     }
 
-    /// The explicit version attribute, if the entity declares one.
+    /// The explicit version attribute the entity has: its family root's.
     #[must_use]
     pub fn version(&self) -> Option<AttributeMetadata<'m>> {
         self.data().version.map(|id| self.attribute_metadata(id))
     }
 
-    /// The entity's As-Of Axes, in canonical order.
+    /// The entity's As-Of Axes, its family root's, in canonical order.
     pub fn as_of_axes(&self) -> impl Iterator<Item = AsOfAxisMetadata<'m>> + use<'m, S> {
+        let model = self.model;
+        self.data()
+            .as_of_axes
+            .iter()
+            .map(move |axis| AsOfAxisMetadata { model, axis })
+    }
+
+    /// The As-Of Axes the entity's own temporality derives.
+    pub fn declared_as_of_axes(&self) -> impl Iterator<Item = AsOfAxisMetadata<'m>> + use<'m, S> {
         let model = self.model;
         self.data()
             .declared_as_of_axes

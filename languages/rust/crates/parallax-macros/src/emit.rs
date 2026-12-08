@@ -38,18 +38,43 @@ pub(crate) fn entity(entity: &EntityInput) -> TokenStream {
         let indices = entity.header.indices.iter().map(index);
         quote!(.indices([#(#indices),*]))
     });
+    let inheritance = inheritance(entity);
+    let parent_token = entity
+        .parent
+        .as_ref()
+        .map(|parent| quote!(_parent: <#parent as ::parallax::Entity>::Fields,));
+    let parent_tokens = entity
+        .parent
+        .as_ref()
+        .map(|parent| quote!(_parent: <#parent as ::parallax::Entity>::FIELDS,));
+    let inherited_tokens = entity.parent.as_ref().map(|parent| {
+        quote! {
+            #[automatically_derived]
+            impl ::core::ops::Deref for #fields_ident {
+                type Target = <#parent as ::parallax::Entity>::Fields;
+
+                fn deref(&self) -> &Self::Target {
+                    &self._parent
+                }
+            }
+        }
+    });
     let fields_doc = format!("The field tokens of [`{entity_name}`].");
     quote! {
         #[doc = #fields_doc]
         #vis struct #fields_ident {
             #(pub #field_idents: ::parallax::Field<#ident, #field_types>,)*
+            #parent_token
         }
+
+        #inherited_tokens
 
         #[automatically_derived]
         impl ::parallax::Entity for #ident {
             type Fields = #fields_ident;
             const FIELDS: #fields_ident = #fields_ident {
                 #(#field_idents: ::parallax::Field::new(#field_names),)*
+                #parent_tokens
             };
             const IDENTITY: ::parallax::EntityIdentity =
                 ::parallax::EntityIdentity::new(#namespace, #entity_name);
@@ -61,9 +86,33 @@ pub(crate) fn entity(entity: &EntityInput) -> TokenStream {
                     #temporality
                     .attributes([#(#attributes),*])
                     #indices
+                    #inheritance
             }
         }
     }
+}
+
+/// The struct's position in its family: a root by its strategy, a subtype by
+/// its parent field.
+fn inheritance(entity: &EntityInput) -> Option<TokenStream> {
+    let header = &entity.header;
+    let position = match (&entity.parent, &header.strategy) {
+        (Some(parent), _) if header.role.is_some() => {
+            quote!(::parallax::__private::abstract_subtype::<#parent>())
+        }
+        (Some(parent), _) => {
+            let tag_value = optional_text(header.tag_value.as_ref());
+            quote!(::parallax::__private::concrete_subtype::<#parent>(#tag_value))
+        }
+        (None, Some(strategy)) => match &header.tag_column {
+            Some(column) if strategy == "table_per_hierarchy" => {
+                quote!(::parallax::__private::table_per_hierarchy(#column))
+            }
+            _ => quote!(::parallax::__private::table_per_concrete_subtype()),
+        },
+        (None, None) => return None,
+    };
+    Some(quote!(.inheritance(::core::option::Option::Some(#position))))
 }
 
 fn optional_text(text: Option<&syn::LitStr>) -> TokenStream {

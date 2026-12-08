@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use super::declaration::{AttributeDeclaration, PersistenceMode};
+use super::family::{Inheritance, MisplacedFamilyFact};
 use super::identity::{EntityIdentity, Name};
 use super::temporal::{TemporalDimension, Temporality};
 
@@ -14,7 +15,8 @@ pub(crate) struct Model {
 }
 
 /// An entity in the resolved model. `declared_` fields hold what the entity's
-/// own declaration says; the others hold what is true of the entity.
+/// own declaration says. The fields after them hold what is true of the
+/// entity: its ancestors' members and its family root's settings included.
 #[derive(Debug)]
 pub(crate) struct EntityData {
     pub(crate) identity: EntityIdentity,
@@ -26,15 +28,22 @@ pub(crate) struct EntityData {
     pub(crate) declared_attributes: Vec<AttributeDeclaration>,
     pub(crate) authored_attributes: usize,
     pub(crate) declared_as_of_axes: Vec<AsOfAxisData>,
-    pub(crate) primary_key: Option<AttributeId>,
-    pub(crate) version: Option<AttributeId>,
+    pub(crate) declared_inheritance: Option<Inheritance<EntityId>>,
+    pub(crate) misplaced: Vec<MisplacedFamilyFact>,
     /// The derived primary-key index, if any, then the authored indices,
-    /// which start at `authored_from`.
+    /// which start at `authored_from`. Indices are never inherited.
     pub(crate) indices: Vec<IndexData>,
     pub(crate) authored_from: usize,
     pub(crate) index_by_name: HashMap<Name, usize>,
+    /// Every attribute, root first: each points at its declaring entity's
+    /// value, so nothing inherited is copied and provenance is kept.
     pub(crate) attributes: Vec<AttributeId>,
     pub(crate) attribute_by_name: HashMap<Name, AttributeId>,
+    pub(crate) primary_key: Option<AttributeId>,
+    pub(crate) version: Option<AttributeId>,
+    pub(crate) persistence: PersistenceMode,
+    pub(crate) temporality: Temporality,
+    pub(crate) as_of_axes: Vec<AsOfAxisData>,
 }
 
 #[derive(Debug)]
@@ -44,7 +53,7 @@ pub(crate) struct IndexData {
     pub(crate) unique: bool,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy)]
 pub(crate) struct AsOfAxisData {
     pub(crate) dimension: TemporalDimension,
     pub(crate) start: AttributeId,
@@ -76,6 +85,15 @@ impl Model {
 
     pub(crate) fn attribute(&self, id: AttributeId) -> &AttributeDeclaration {
         &self.entity(id.entity).declared_attributes[id.position]
+    }
+}
+
+impl EntityData {
+    pub(crate) fn parent(&self) -> Option<EntityId> {
+        self.declared_inheritance
+            .as_ref()
+            .and_then(Inheritance::parent)
+            .copied()
     }
 }
 

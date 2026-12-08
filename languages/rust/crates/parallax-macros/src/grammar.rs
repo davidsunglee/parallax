@@ -3,6 +3,7 @@
 
 use std::collections::HashSet;
 
+use quote::ToTokens;
 use syn::ext::IdentExt;
 use syn::meta::ParseNestedMeta;
 use syn::punctuated::Punctuated;
@@ -17,6 +18,9 @@ pub(crate) struct EntityInput {
     pub(crate) ident: Ident,
     pub(crate) vis: Visibility,
     pub(crate) header: Header,
+    /// The `#[parallax(parent)]` field's type, which makes the struct a
+    /// subtype of that entity.
+    pub(crate) parent: Option<Type>,
     pub(crate) fields: Vec<FieldInput>,
 }
 
@@ -28,6 +32,10 @@ pub(crate) struct Header {
     pub(crate) temporality: Option<Ident>,
     pub(crate) version: Option<VersionInput>,
     pub(crate) indices: Vec<IndexInput>,
+    pub(crate) strategy: Option<Ident>,
+    pub(crate) tag_column: Option<LitStr>,
+    pub(crate) role: Option<Ident>,
+    pub(crate) tag_value: Option<LitStr>,
 }
 
 /// `optimistic_locking(version: i64, column = "..", name = "..")`.
@@ -86,24 +94,68 @@ impl EntityInput {
             )
         })?;
         let header = parallax_attributes(&input.attrs).try_fold(Header::default(), header_line)?;
-        if header.table.is_none() {
-            return Err(Error::new_spanned(
-                &input.ident,
-                "a standalone entity declares its `table`",
-            ));
-        }
-        let fields = named
+        let (parents, fields) = named
             .into_iter()
             .filter_map(|mut field| field.ident.take().map(|ident| (ident, field)))
-            .map(|(ident, field)| FieldInput::parse(ident, field))
-            .collect::<Result<Vec<_>>>()?;
+            .map(|(ident, field)| Member::parse(ident, field))
+            .collect::<Result<Vec<_>>>()?
+            .into_iter()
+            .fold(
+                (Vec::new(), Vec::new()),
+                |(mut parents, mut fields), member| {
+                    match member {
+                        Member::Parent(ident, ty) => parents.push((ident, ty)),
+                        Member::Field(field) => fields.push(field),
+                    }
+                    (parents, fields)
+                },
+            );
+        if let Some((second, _)) = parents.get(1) {
+            return Err(Error::new_spanned(
+                second,
+                "a subtype names its one parent in one `#[parallax(parent)]` field",
+            ));
+        }
+        let parent = parents.into_iter().next().map(|(_, ty)| ty);
+        refuse_foreign_family_keys(&input.ident, &header, parent.is_some())?;
         refuse_colliding_names(&fields, header.version.as_ref())?;
         Ok(Self {
             ident: input.ident,
             vis: input.vis,
             header,
+            parent,
             fields,
         })
+    }
+}
+
+/// A struct field: a member, or the parent a subtype embeds.
+enum Member {
+    Parent(Ident, Type),
+    Field(FieldInput),
+}
+
+impl Member {
+    /// The field `#[parallax(parent)]` marks, which carries no other key, or
+    /// the member any other field declares.
+    fn parse(ident: Ident, field: syn::Field) -> Result<Self> {
+        let marks: Vec<&Attribute> = parallax_attributes(&field.attrs)
+            .filter(|attribute| {
+                attribute
+                    .parse_args::<Ident>()
+                    .is_ok_and(|key| key == "parent")
+            })
+            .collect();
+        match marks[..] {
+            [] => FieldInput::parse(ident, field).map(Self::Field),
+            [_] if parallax_attributes(&field.attrs).count() == 1 => {
+                Ok(Self::Parent(ident, field.ty))
+            }
+            _ => Err(Error::new_spanned(
+                &ident,
+                "a `#[parallax(parent)]` field is the parent alone and carries no other key",
+            )),
+        }
     }
 }
 
@@ -156,6 +208,36 @@ fn temporality_word(meta: &ParseNestedMeta<'_>) -> Result<Ident> {
         &["nontemporal", "transaction_time", "bitemporal"],
         "`temporality` is `nontemporal`, `transaction_time` or `bitemporal`",
     )
+}
+
+fn strategy_word(meta: &ParseNestedMeta<'_>) -> Result<Ident> {
+    word(
+        meta,
+        &["table_per_hierarchy", "table_per_concrete_subtype"],
+        "`strategy` is `table_per_hierarchy` or `table_per_concrete_subtype`",
+    )
+}
+
+/// `tag(column = "..")`.
+fn tag(meta: &ParseNestedMeta<'_>) -> Result<LitStr> {
+    let content;
+    parenthesized!(content in meta.input);
+    if content.is_empty() {
+        return Err(meta.error("a tag names its column in `tag(column = \"..\")`"));
+    }
+    let key: Ident = content.parse()?;
+    if key != "column" {
+        return Err(Error::new_spanned(key, "unknown tag key"));
+    }
+    content.parse::<Token![=]>()?;
+    let column: LitStr = content.parse()?;
+    if column.value().is_empty() {
+        return Err(Error::new_spanned(column, "this name is empty"));
+    }
+    if !content.is_empty() {
+        return Err(content.error("a tag names only its column"));
+    }
+    Ok(column)
 }
 
 /// A member name: its canonical name, or the `name = ".."` override that
@@ -215,6 +297,19 @@ fn header_line(header: Header, attribute: &Attribute) -> Result<Header> {
             header.version = once(header.version.as_ref(), version(&meta)?, &meta)?;
         } else if meta.path.is_ident("index") {
             header.indices.push(index(&meta)?);
+        } else if meta.path.is_ident("strategy") {
+            header.strategy = once(header.strategy.as_ref(), strategy_word(&meta)?, &meta)?;
+        } else if meta.path.is_ident("tag") {
+            header.tag_column = once(header.tag_column.as_ref(), tag(&meta)?, &meta)?;
+        } else if meta.path.is_ident("role") {
+            let role = word(
+                &meta,
+                &["abstract_subtype"],
+                "`role` is `abstract_subtype`: a root has a `strategy` and a concrete subtype is any other struct with a parent field",
+            )?;
+            header.role = once(header.role.as_ref(), role, &meta)?;
+        } else if meta.path.is_ident("tag_value") {
+            header.tag_value = once(header.tag_value.as_ref(), meta.value()?.parse()?, &meta)?;
         } else {
             return Err(meta.error("unknown entity key"));
         }
@@ -419,6 +514,10 @@ impl FieldInput {
             *name_override = once(name_override.as_ref(), meta.value()?.parse()?, meta)?;
         } else if meta.path.is_ident("column") {
             self.column = once(self.column.as_ref(), nonempty(meta)?, meta)?;
+        } else if meta.path.is_ident("parent") {
+            return Err(meta.error(
+                "a `#[parallax(parent)]` field is the parent alone and carries no other key",
+            ));
         } else if meta.path.is_ident("max_length") {
             let max_length: LitInt = meta.value()?.parse()?;
             let count = integer(
@@ -432,6 +531,78 @@ impl FieldInput {
         }
         Ok(())
     }
+}
+
+/// Refuses what the descriptor schema refuses of one entity's family keys:
+/// a key the struct's role does not take, and a table that role must or must
+/// not declare. The role is the syntax's: a parent field makes a subtype,
+/// `role = abstract_subtype` an abstract one, and a `strategy` a root. What
+/// depends on the family, such as a concrete subtype's table, is formation's.
+fn refuse_foreign_family_keys(ident: &Ident, header: &Header, subtype: bool) -> Result<()> {
+    let root = header.strategy.is_some() && !subtype;
+    let hierarchy = root
+        && header
+            .strategy
+            .as_ref()
+            .is_some_and(|strategy| strategy == "table_per_hierarchy");
+    let abstract_subtype = subtype && header.role.is_some();
+    let concrete_subtype = subtype && header.role.is_none();
+    let standalone = !subtype && header.strategy.is_none();
+    let table_required = (standalone || hierarchy) && header.table.is_none();
+    let refusals: [(Option<&dyn ToTokens>, &str); 9] = [
+        (
+            spanned(subtype, header.strategy.as_ref()),
+            "a subtype's strategy is its root's, so a struct with a `#[parallax(parent)]` field declares none",
+        ),
+        (
+            spanned(subtype, header.persistence.as_ref()),
+            "a subtype's Persistence Mode is its root's, so a struct with a `#[parallax(parent)]` field declares none",
+        ),
+        (
+            spanned(!subtype, header.role.as_ref()),
+            "`role = abstract_subtype` declares a subtype, which names its parent in a `#[parallax(parent)]` field",
+        ),
+        (
+            spanned(!hierarchy, header.tag_column.as_ref()),
+            "only a `table_per_hierarchy` root names a tag column",
+        ),
+        (
+            spanned(
+                hierarchy && header.tag_column.is_none(),
+                header.strategy.as_ref(),
+            ),
+            "a `table_per_hierarchy` root names its tag column in `tag(column = \"..\")`",
+        ),
+        (
+            spanned(!concrete_subtype, header.tag_value.as_ref()),
+            "only a concrete subtype, a struct with a `#[parallax(parent)]` field and no `role`, declares a `tag_value`",
+        ),
+        (
+            spanned(standalone && table_required, Some(ident)),
+            "a standalone entity declares its `table`",
+        ),
+        (
+            spanned(hierarchy && table_required, Some(ident)),
+            "a `table_per_hierarchy` root declares the `table` its family shares",
+        ),
+        (
+            spanned(
+                (root && !hierarchy) || abstract_subtype,
+                header.table.as_ref(),
+            ),
+            "an abstract subtype or a `table_per_concrete_subtype` root owns no rows, so it declares no `table`",
+        ),
+    ];
+    refusals
+        .into_iter()
+        .find_map(|(spanned, message)| spanned.map(|spanned| Error::new_spanned(spanned, message)))
+        .map_or(Ok(()), Err)
+}
+
+/// The tokens a refusal points at, when its condition holds and the key is
+/// declared.
+fn spanned<T: ToTokens>(condition: bool, key: Option<&T>) -> Option<&dyn ToTokens> {
+    key.filter(|_| condition).map(|key| key as &dyn ToTokens)
 }
 
 /// Refuses a member whose canonical name an earlier one already has: the

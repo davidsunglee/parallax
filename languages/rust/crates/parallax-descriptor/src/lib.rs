@@ -3,6 +3,7 @@
 //! models.
 
 mod attribute;
+mod diagnosis;
 mod drift;
 mod element;
 mod entity;
@@ -10,6 +11,7 @@ mod error;
 mod export;
 mod index;
 mod ingest;
+mod inheritance;
 mod key_generation;
 mod schema;
 mod type_spelling;
@@ -17,6 +19,7 @@ mod violation;
 
 use parallax_core::DomainModel;
 
+pub use diagnosis::{Undiagnosed, diagnose_json, diagnose_yaml};
 pub use drift::{Difference, Drift, DriftError, check_drift};
 pub use error::{DescriptorError, LoadError};
 pub use export::{ExportError, ExportTarget, to_document, to_json, to_yaml};

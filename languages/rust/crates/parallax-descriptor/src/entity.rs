@@ -5,7 +5,7 @@ use parallax_yaml_json::Document;
 
 use crate::element::{Element, Read, Vocabulary, both};
 use crate::export::{Entries, Written, text, written_sequence};
-use crate::{attribute, index};
+use crate::{attribute, index, inheritance};
 
 impl Vocabulary for PersistenceMode {
     const VALUES: &'static [Self] = &[Self::ReadWrite, Self::ReadOnly];
@@ -44,6 +44,11 @@ fn read(element: &Element<'_>) -> Read<EntityDeclaration> {
         element.text("name")?.to_owned(),
     );
     let temporality = element.word("temporality")?;
+    let (inheritance, misplaced) = element
+        .optional_at("inheritance")?
+        .map(|inheritance| inheritance::read(&inheritance))
+        .transpose()?
+        .unzip();
     let (attributes, indices) = both(
         element.each("attributes", |attribute| {
             attribute::read(attribute, temporality.unwrap_or_default())
@@ -55,7 +60,9 @@ fn read(element: &Element<'_>) -> Read<EntityDeclaration> {
         .persistence(element.word("persistence")?)
         .temporality(temporality)
         .attributes(attributes)
-        .indices(indices))
+        .indices(indices)
+        .inheritance(inheritance)
+        .misplaced(misplaced.into_iter().flatten()))
 }
 
 /// The document of the entities: the single-`entity` form for one entity,
@@ -68,11 +75,16 @@ pub(crate) fn write_all(entities: Vec<Document>) -> Written {
     Entries::default().with(entities.0, entities.1).build()
 }
 
+/// The entity's own declaration, less core's omission set. Persistence and
+/// temporality are its family root's to declare, so only a root or a
+/// standalone entity writes them.
 pub(crate) fn write(entity: EntityMetadata<'_>) -> Written {
     let identity = entity.identity();
-    let persistence = entity.persistence();
-    let temporality = entity.temporality();
+    let persistence = entity.declared_persistence().unwrap_or_default();
+    let temporality = entity.declared_temporality().unwrap_or_default();
+    let attributes = written_sequence(entity.authored_attributes().map(attribute::write))?;
     let indices = written_sequence(entity.authored_indices().map(index::write))?;
+    let inheritance = entity.inheritance().map(inheritance::write).transpose()?;
     Entries::default()
         .with("name", text(identity.name()))
         .with_optional("namespace", identity.namespace().map(text))
@@ -85,15 +97,13 @@ pub(crate) fn write(entity: EntityMetadata<'_>) -> Written {
             "temporality",
             (temporality != Temporality::Nontemporal).then(|| text(temporality.word())),
         )
-        .with(
-            "attributes",
-            written_sequence(entity.authored_attributes().map(attribute::write))?,
-        )
-        .with_optional(
-            "indices",
-            Some(indices).filter(
-                |indices| !matches!(indices, Document::Sequence(items) if items.is_empty()),
-            ),
-        )
+        .with_optional("attributes", nonempty(attributes))
+        .with_optional("indices", nonempty(indices))
+        .with_optional("inheritance", inheritance)
         .build()
+}
+
+fn nonempty(sequence: Document) -> Option<Document> {
+    Some(sequence)
+        .filter(|sequence| !matches!(sequence, Document::Sequence(items) if items.is_empty()))
 }
