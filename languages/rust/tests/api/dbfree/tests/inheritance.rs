@@ -295,6 +295,46 @@ fn a_subtype_s_field_tokens_reach_each_ancestor_s_through_its_parent_field() {
     assert_eq!(VoucherPayment::FIELDS.payment.amount.name(), "amount");
 }
 
+#[derive(Entity)]
+#[parallax(namespace = "aviation", table = "crafts")]
+#[parallax(strategy = table_per_hierarchy, tag(column = "kind"))]
+pub struct Craft {
+    #[parallax(primary_key)]
+    pub id: i64,
+}
+
+pub trait Lineage {
+    type Parent;
+}
+
+#[derive(Entity)]
+#[parallax(namespace = "aviation", tag_value = "glider")]
+pub struct Glider {
+    #[parallax(parent)]
+    pub craft: <Self as Lineage>::Parent,
+    pub wingspan: i32,
+}
+
+impl Lineage for Glider {
+    type Parent = Craft;
+}
+
+#[test]
+fn a_parent_type_spelled_through_self_reads_self_as_its_entity() {
+    let _: &CraftFields = &Glider::FIELDS.craft;
+    assert_eq!(Glider::FIELDS.id.name(), "id");
+    let model = TypedModel::builder()
+        .entity::<Craft>()
+        .entity::<Glider>()
+        .build()
+        .unwrap();
+    let craft = entity(model.domain_model(), "aviation", "Craft");
+    assert!(matches!(
+        entity(model.domain_model(), "aviation", "Glider").inheritance(),
+        Some(InheritanceMetadata::ConcreteSubtype { parent, tag_value: Some("glider") }) if parent.identity() == craft.identity()
+    ));
+}
+
 #[test]
 fn an_inherited_attribute_names_the_entity_that_declares_it() {
     for model in [compiled(), from_yaml(SHARED_YAML).unwrap()] {

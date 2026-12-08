@@ -71,15 +71,6 @@ impl EntityIdentity {
     }
 }
 
-/// Whether `name` follows core's member identifier constraint: a lowercase
-/// ASCII letter, then ASCII letters, digits and underscores.
-pub(crate) fn is_member_identifier(name: &str) -> bool {
-    starts_with(name, |first| first.is_ascii_lowercase())
-        && name
-            .chars()
-            .all(|character| character.is_ascii_alphanumeric() || character == '_')
-}
-
 fn starts_with(text: &str, predicate: impl Fn(char) -> bool) -> bool {
     text.chars().next().is_some_and(predicate)
 }

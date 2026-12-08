@@ -25,11 +25,31 @@ fn a_plain_entity_expands_to_its_declaration_and_field_tokens() {
         #[doc = "The field tokens of [`Product`]."]
         pub struct ProductFields {
             #[doc = "The token of the `id` field."]
-            pub id: ::parallax::Field<Product, i64>,
+            pub id: ::parallax::Field<Product, <Product as __ProductTypes<0>>::Type>,
             #[doc = "The token of the `sku` field."]
-            pub sku: ::parallax::Field<Product, String>,
+            pub sku: ::parallax::Field<Product, <Product as __ProductTypes<1>>::Type>,
             #[doc = "The token of the `type` field."]
-            pub r#type: ::parallax::Field<Product, String>,
+            pub r#type: ::parallax::Field<Product, <Product as __ProductTypes<2>>::Type>,
+        }
+
+        #[doc(hidden)]
+        trait __ProductTypes<const POSITION: usize> {
+            type Type;
+        }
+
+        #[automatically_derived]
+        impl __ProductTypes<0> for Product {
+            type Type = i64;
+        }
+
+        #[automatically_derived]
+        impl __ProductTypes<1> for Product {
+            type Type = String;
+        }
+
+        #[automatically_derived]
+        impl __ProductTypes<2> for Product {
+            type Type = String;
         }
 
         const _: () = {
@@ -492,19 +512,35 @@ fn a_concrete_subtype_expands_to_its_parent_and_inherited_field_tokens() {
         #[doc = "The field tokens of [`CardPayment`]."]
         pub struct CardPaymentFields {
             #[doc = "The token of the `last_four` field."]
-            pub last_four: ::parallax::Field<CardPayment, String>,
+            pub last_four: ::parallax::Field<CardPayment, <CardPayment as __CardPaymentTypes<0>>::Type>,
             #[doc = "The field tokens of the parent field `payment`."]
-            pub payment: <Payment as ::parallax::Entity>::Fields,
+            pub payment: < <CardPayment as ::parallax::__private::Subtype>::Parent as ::parallax::Entity>::Fields,
+        }
+
+        #[automatically_derived]
+        impl ::parallax::__private::Subtype for CardPayment {
+            type Parent = Payment;
         }
 
         #[automatically_derived]
         impl ::core::ops::Deref for CardPaymentFields {
-            type Target = <Payment as ::parallax::Entity>::Fields;
+            type Target = < <CardPayment as ::parallax::__private::Subtype>::Parent as ::parallax::Entity>::Fields;
 
             fn deref(&self) -> &Self::Target {
                 &self.payment
             }
         }
+
+        #[doc(hidden)]
+        trait __CardPaymentTypes<const POSITION: usize> {
+            type Type;
+        }
+
+        #[automatically_derived]
+        impl __CardPaymentTypes<0> for CardPayment {
+            type Type = String;
+        }
+
 
         const _: () = {
             impl CardPayment {
@@ -520,7 +556,7 @@ fn a_concrete_subtype_expands_to_its_parent_and_inherited_field_tokens() {
             type Fields = CardPaymentFields;
             const FIELDS: CardPaymentFields = CardPaymentFields {
                 last_four: ::parallax::Field::new("lastFour"),
-                payment: <Payment as ::parallax::Entity>::FIELDS,
+                payment: < <CardPayment as ::parallax::__private::Subtype>::Parent as ::parallax::Entity>::FIELDS,
             };
             const IDENTITY: ::parallax::EntityIdentity =
                 ::parallax::EntityIdentity::new(::core::option::Option::None, "CardPayment");
@@ -748,26 +784,31 @@ fn relationships_and_a_layout_expand_to_tokens_and_declarations() {
         #[doc = "The field tokens of [`Order`]."]
         pub struct OrderFields {
             #[doc = "The token of the `id` field."]
-            pub id: ::parallax::Field<Order, i64>,
+            pub id: ::parallax::Field<Order, <Order as __OrderTypes<0>>::Type>,
             #[doc = "The token of the `customer` relationship."]
-            pub r#customer: ::parallax::Related<Order, <Order as __OrderTargets<0>>::Target>,
+            pub r#customer: ::parallax::Related<Order, <Order as __OrderTypes<1>>::Type>,
             #[doc = "The token of the `order_lines` relationship."]
-            pub order_lines: ::parallax::Related<Order, <Order as __OrderTargets<1>>::Target>,
+            pub order_lines: ::parallax::Related<Order, <Order as __OrderTypes<2>>::Type>,
         }
 
         #[doc(hidden)]
-        trait __OrderTargets<const POSITION: usize> {
-            type Target;
+        trait __OrderTypes<const POSITION: usize> {
+            type Type;
         }
 
         #[automatically_derived]
-        impl __OrderTargets<0> for Order {
-            type Target = Customer;
+        impl __OrderTypes<0> for Order {
+            type Type = i64;
         }
 
         #[automatically_derived]
-        impl __OrderTargets<1> for Order {
-            type Target = Line;
+        impl __OrderTypes<1> for Order {
+            type Type = Customer;
+        }
+
+        #[automatically_derived]
+        impl __OrderTypes<2> for Order {
+            type Type = Line;
         }
 
         const _: () = {

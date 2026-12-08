@@ -304,6 +304,52 @@ fn formation_refuses_a_value_object_field_that_holds_its_own_struct() {
     );
 }
 
+/// A rejection by the fixed resolver stops every Rule Set, so `Journal`'s
+/// value-object and storage-layout issues go unreported.
+#[test]
+fn a_resolver_rejection_stops_every_rule_set() {
+    assert_eq!(
+        refused(
+            TypedModel::builder()
+                .entity::<Journal>()
+                .entity::<Journal>()
+                .build()
+        ),
+        [(
+            "Journal".to_owned(),
+            "metamodel-duplicate-entity-identity",
+            Vec::new()
+        )]
+    );
+}
+
+pub trait Holding {
+    type Payload;
+}
+
+#[derive(Entity)]
+#[parallax(table = "registers")]
+pub struct Register {
+    #[parallax(primary_key)]
+    pub id: i64,
+    pub payload: <Self as Holding>::Payload,
+}
+
+impl Holding for Register {
+    type Payload = Note;
+}
+
+#[test]
+fn a_field_type_spelled_through_self_reads_self_as_its_entity() {
+    let _: &parallax::Field<Register, Note> = &Register::FIELDS.payload;
+    let model = TypedModel::builder().entity::<Register>().build().unwrap();
+    let register = model
+        .domain_model()
+        .entity(&EntityIdentity::new(None, "Register"))
+        .unwrap();
+    assert!(register.value_object("payload").is_some());
+}
+
 #[derive(ValueObject)]
 pub struct Outline {
     pub title: String,

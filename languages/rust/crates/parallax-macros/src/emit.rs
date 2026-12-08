@@ -39,19 +39,28 @@ pub(crate) fn entity(entity: &EntityInput) -> TokenStream {
         quote!(.indices([#(#indices),*]))
     });
     let inheritance = inheritance(entity);
-    let inherited_tokens = entity.parent.as_ref().map(|ParentInput { ident, ty }| {
-        quote! {
-            #[automatically_derived]
-            impl ::core::ops::Deref for #fields_ident {
-                type Target = <#ty as ::parallax::Entity>::Fields;
+    let inherited_tokens = entity
+        .parent
+        .as_ref()
+        .map(|ParentInput { ident: field, ty }| {
+            let parent = parent_type(entity, ty);
+            quote! {
+                #[automatically_derived]
+                impl ::parallax::__private::Subtype for #ident {
+                    type Parent = #ty;
+                }
 
-                fn deref(&self) -> &Self::Target {
-                    &self.#ident
+                #[automatically_derived]
+                impl ::core::ops::Deref for #fields_ident {
+                    type Target = <#parent as ::parallax::Entity>::Fields;
+
+                    fn deref(&self) -> &Self::Target {
+                        &self.#field
+                    }
                 }
             }
-        }
-    });
-    let relationship_targets = relationship_targets(entity);
+        });
+    let named_types = named_types(entity);
     let fields_doc = format!("The field tokens of [`{entity_name}`].");
     quote! {
         #[doc = #fields_doc]
@@ -61,7 +70,7 @@ pub(crate) fn entity(entity: &EntityInput) -> TokenStream {
 
         #inherited_tokens
 
-        #relationship_targets
+        #named_types
 
         #facts
 
@@ -93,13 +102,17 @@ pub(crate) fn entity(entity: &EntityInput) -> TokenStream {
 /// the relationships', then the parent's.
 fn tokens(entity: &EntityInput) -> impl Iterator<Item = (TokenStream, TokenStream)> + '_ {
     let ident = &entity.ident;
-    let fields = entity.fields.iter().map(
-        move |FieldInput {
-                  ident: field,
-                  ty,
-                  name,
-                  ..
-              }| {
+    let fields = entity.fields.iter().enumerate().map(
+        move |(
+            position,
+            FieldInput {
+                ident: field,
+                ty,
+                name,
+                ..
+            },
+        )| {
+            let ty = named_type(entity, position, ty);
             let doc = format!("The token of the `{}` field.", field.unraw());
             (
                 quote!(#[doc = #doc] pub #field: ::parallax::Field<#ident, #ty>,),
@@ -107,25 +120,26 @@ fn tokens(entity: &EntityInput) -> impl Iterator<Item = (TokenStream, TokenStrea
             )
         },
     );
-    let targets = targets_ident(entity);
     let relationships = entity.header.relationships.iter().enumerate().map(
         move |(
             position,
             RelationshipInput {
                 ident: relationship,
+                target,
                 name,
                 ..
             },
         )| {
-            let position = Literal::usize_unsuffixed(position);
+            let target = named_type(entity, entity.fields.len() + position, target);
             let doc = format!("The token of the `{}` relationship.", relationship.unraw());
             (
-                quote!(#[doc = #doc] pub #relationship: ::parallax::Related<#ident, <#ident as #targets<#position>>::Target>,),
+                quote!(#[doc = #doc] pub #relationship: ::parallax::Related<#ident, #target>,),
                 quote!(#relationship: ::parallax::Related::new(#name),),
             )
         },
     );
-    let parent = entity.parent.iter().map(|ParentInput { ident, ty }| {
+    let parent = entity.parent.iter().map(move |ParentInput { ident, ty }| {
+        let ty = parent_type(entity, ty);
         let doc = format!("The field tokens of the parent field `{}`.", ident.unraw());
         (
             quote!(#[doc = #doc] pub #ident: <#ty as ::parallax::Entity>::Fields,),
@@ -135,32 +149,60 @@ fn tokens(entity: &EntityInput) -> impl Iterator<Item = (TokenStream, TokenStrea
     fields.chain(relationships).chain(parent)
 }
 
-/// The trait naming each relationship's target type by its position,
+/// The authored types the tokens struct names beside the parent's, in token
+/// order: the fields', then the relationships' targets.
+fn authored_types(entity: &EntityInput) -> impl Iterator<Item = &syn::Type> {
+    let fields = entity.fields.iter().map(|field| &field.ty);
+    let targets = entity
+        .header
+        .relationships
+        .iter()
+        .map(|relationship| &relationship.target);
+    fields.chain(targets)
+}
+
+/// The parent's type, read through the entity's `Subtype` impl and reported
+/// at the authored type.
+fn parent_type(entity: &EntityInput, authored: &syn::Type) -> TokenStream {
+    let ident = &entity.ident;
+    quote_spanned!(authored.span()=> <#ident as ::parallax::__private::Subtype>::Parent)
+}
+
+/// The type the tokens struct names at `position`, read through the entity's
+/// implementation of its types trait and reported at the authored type.
+fn named_type(entity: &EntityInput, position: usize, authored: &syn::Type) -> TokenStream {
+    let ident = &entity.ident;
+    let types = types_ident(entity);
+    let position = Literal::usize_unsuffixed(position);
+    quote_spanned!(authored.span()=> <#ident as #types<#position>>::Type)
+}
+
+/// The trait naming each field type and relationship target by its position,
 /// implemented on the entity, where `Self` is the entity however the type
-/// spells it. It is private to the entity's module, so a target may be less
-/// visible than the entity or be selected through a private trait.
-fn relationship_targets(entity: &EntityInput) -> Option<TokenStream> {
-    let relationships = &entity.header.relationships;
-    (!relationships.is_empty()).then(|| {
-        let ident = &entity.ident;
-        let targets = targets_ident(entity);
-        let impls = relationships
-            .iter()
-            .enumerate()
-            .map(|(position, relationship)| {
-                let position = Literal::usize_unsuffixed(position);
-                let target = &relationship.target;
-                quote! {
-                    #[automatically_derived]
-                    impl #targets<#position> for #ident {
-                        type Target = #target;
-                    }
+/// spells it. The tokens struct is a different `Self` context, so it names
+/// each type through this trait rather than as authored. The trait is
+/// private to the entity's module, so a named type may be less visible than
+/// the entity or be selected through a private trait.
+fn named_types(entity: &EntityInput) -> Option<TokenStream> {
+    let ident = &entity.ident;
+    let types = types_ident(entity);
+    let impls: Vec<TokenStream> = authored_types(entity)
+        .enumerate()
+        .map(|(position, ty)| {
+            let position = Literal::usize_unsuffixed(position);
+            quote! {
+                #[automatically_derived]
+                impl #types<#position> for #ident {
+                    type Type = #ty;
                 }
-            });
+            }
+        })
+        .collect();
+    (!impls.is_empty()).then(|| {
         quote! {
             #[doc(hidden)]
-            trait #targets<const POSITION: usize> {
-                type Target;
+            trait #types<const POSITION: usize> {
+                type Type;
             }
 
             #(#impls)*
@@ -168,8 +210,8 @@ fn relationship_targets(entity: &EntityInput) -> Option<TokenStream> {
     })
 }
 
-fn targets_ident(entity: &EntityInput) -> syn::Ident {
-    format_ident!("__{}Targets", entity.ident.unraw())
+fn types_ident(entity: &EntityInput) -> syn::Ident {
+    format_ident!("__{}Types", entity.ident.unraw())
 }
 
 /// The table and the root-owned policies the header declares.

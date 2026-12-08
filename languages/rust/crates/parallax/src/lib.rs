@@ -29,7 +29,7 @@ pub mod prelude {
 #[doc(hidden)]
 pub mod __private {
     pub use crate::entity::{
-        abstract_subtype, concrete_subtype, defining, document_layout, reverse,
+        Subtype, abstract_subtype, concrete_subtype, defining, document_layout, reverse,
         table_per_concrete_subtype, table_per_hierarchy,
     };
     pub use crate::field_type::{

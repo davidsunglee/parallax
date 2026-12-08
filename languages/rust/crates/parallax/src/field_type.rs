@@ -388,7 +388,8 @@ pub enum DeclaredMember {
     ValueObject(ValueObjectOccurrence),
 }
 
-/// The member a field declares, stored in `column` or its default.
+/// The member a field declares, whose declared column is `column` or else
+/// its default.
 #[must_use]
 pub fn member(
     name: &'static str,
@@ -487,7 +488,8 @@ pub const fn read_only<T: ScalarFieldType>() -> bool {
     true
 }
 
-/// The attribute a field declares, stored in `column` or its default.
+/// The attribute a field declares, whose declared column is `column` or else
+/// its default.
 #[must_use]
 pub fn attribute(
     name: &'static str,
@@ -519,8 +521,8 @@ pub const fn max_length<T: LengthBounded>(count: u32) -> Option<u32> {
     Some(count)
 }
 
-/// The explicit version `optimistic_locking(name: T)` declares, stored in
-/// `column` or its default.
+/// The explicit version `optimistic_locking(name: T)` declares, whose
+/// declared column is `column` or else its default.
 #[must_use]
 pub fn version<T: VersionWidth>(
     name: &'static str,
