@@ -853,8 +853,11 @@ def _validate_rejected_model(case: Case) -> None:
     A schema-valid model round-trips through descriptor serde first. A
     schema-invalid one is graded only as one admitted family shape: its
     rejection must be a rule the shape admits, and the model with the violating
-    fact undone must form, so that rejection is the one issue, at the violating
-    Entity.
+    fact undone must pass every formation stage from family formation on, so
+    that rejection is formation's one issue, at the violating Entity. The stages
+    ahead of family formation already passed on the model as written, and
+    binding resolution is no formation stage: rerunning either on the undone
+    model would grade the table names its repair invents or removes.
     """
     document = case.when["model"]
     shape = family_shape(case.path.name, document)
@@ -870,7 +873,7 @@ def _validate_rejected_model(case: Case) -> None:
                 f"{case.path.name}: the inline model's family shape admits "
                 f"{sorted(shape.rules)!r}, but formation answered {exc.rule!r}"
             ) from exc
-        if not _forms(case, shape.repaired):
+        if not _forms_from_families(shape.repaired):
             raise CaseFailure(
                 f"{case.path.name}: formation reports another issue than the family shape's "
                 "one at the violating Entity, so the schema's refusal stands"
@@ -886,29 +889,39 @@ def _formed_inline(case: Case, document: Mapping[str, Any]) -> Model:
     """The model the inline *document* describes, raising :class:`RejectionError`
     with the first formation rule it breaks."""
     inline_model = derive_temporal_structure(document)
-    inline_entities = inline_model.get("entities")
-    if not isinstance(inline_entities, list):
-        inline_entity = inline_model.get("entity")
-        inline_entities = [inline_entity] if isinstance(inline_entity, dict) else []
+    inline_entities = _inline_entities(inline_model)
     validate_foundations(inline_entities)
     validate_shared_allocators(inline_entities)
+    _validate_from_families(inline_model, inline_entities)
+    return Model(path=case.path, descriptor=inline_model)
+
+
+def _forms_from_families(document: Mapping[str, Any]) -> bool:
+    """Whether the inline *document* passes every formation stage from family
+    formation on."""
+    inline_model = derive_temporal_structure(document)
+    try:
+        _validate_from_families(inline_model, _inline_entities(inline_model))
+    except RejectionError:
+        return False
+    return True
+
+
+def _inline_entities(inline_model: Mapping[str, Any]) -> list[dict[str, Any]]:
+    inline_entities = inline_model.get("entities")
+    if isinstance(inline_entities, list):
+        return inline_entities
+    inline_entity = inline_model.get("entity")
+    return [inline_entity] if isinstance(inline_entity, dict) else []
+
+
+def _validate_from_families(
+    inline_model: dict[str, Any], inline_entities: list[dict[str, Any]]
+) -> None:
     validate_family(inline_model)
     validate_storage_layout(inline_entities)
     validate_relationship_types(inline_entities)
     validate_relationship_declarations(inline_entities)
-    return Model(path=case.path, descriptor=inline_model)
-
-
-def _forms(case: Case, document: Mapping[str, Any]) -> bool:
-    """Whether the inline *document* forms and resolves under every dialect's
-    case binding."""
-    try:
-        model = _formed_inline(case, document)
-        for dialect, binding in _rejected_model_bindings(case).items():
-            resolve_binding(model, normalize_binding(binding, dialect), dialect)
-    except RejectionError, BindingRejection:
-        return False
-    return True
 
 
 def _validate_rejected_binding(case: Case) -> None:
