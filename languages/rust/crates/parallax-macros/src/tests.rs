@@ -762,39 +762,39 @@ fn relationships_and_a_layout_expand_to_tokens_and_declarations() {
                         ))
                     ])
                     .relationships([
-                        ::parallax::__private::reverse::<Customer>(
-                            "buyer",
-                            <Customer as ::parallax::Entity>::FIELDS.orders.name(),
+                        ::parallax::__private::reverse(
+                            &<Self as ::parallax::Entity>::FIELDS.r#customer,
+                            <Self as ::parallax::Entity>::FIELDS.r#customer.target_fields().orders.name(),
                         )
                         .order_by([::parallax::__private::OrderDeclaration::new(
-                            <Customer as ::parallax::Entity>::FIELDS.id.name(),
+                            <Self as ::parallax::Entity>::FIELDS.r#customer.target_fields().id.name(),
                             ::core::default::Default::default(),
                             ::core::default::Default::default(),
                         )]),
-                        ::parallax::__private::defining::<Line>(
-                            "orderLines",
+                        ::parallax::__private::defining(
+                            &<Self as ::parallax::Entity>::FIELDS.order_lines,
                             ::parallax::Cardinality::OneToMany,
                             <Self as ::parallax::Entity>::FIELDS.id.name(),
-                            <Line as ::parallax::Entity>::FIELDS.order_id.name(),
+                            <Self as ::parallax::Entity>::FIELDS.order_lines.target_fields().order_id.name(),
                             true,
                         )
                         .order_by([
                             ::parallax::__private::OrderDeclaration::new(
-                                <Line as ::parallax::Entity>::FIELDS.line_no.name(),
+                                <Self as ::parallax::Entity>::FIELDS.order_lines.target_fields().line_no.name(),
                                 ::parallax::SortDirection::Descending,
                                 ::parallax::NullPlacement::NullsFirst,
                             ),
                             ::parallax::__private::OrderDeclaration::new(
-                                <Line as ::parallax::Entity>::FIELDS.id.name(),
+                                <Self as ::parallax::Entity>::FIELDS.order_lines.target_fields().id.name(),
                                 ::parallax::SortDirection::Ascending,
                                 ::parallax::NullPlacement::NullsLast,
                             )
                         ]),
-                        ::parallax::__private::defining::<Invoice>(
-                            "invoice",
+                        ::parallax::__private::defining(
+                            &<Self as ::parallax::Entity>::FIELDS.invoice,
                             ::parallax::Cardinality::OneToOne,
                             <Self as ::parallax::Entity>::FIELDS.id.name(),
-                            <Invoice as ::parallax::Entity>::FIELDS.order_id.name(),
+                            <Self as ::parallax::Entity>::FIELDS.invoice.target_fields().order_id.name(),
                             false,
                         )
                     ])
@@ -819,10 +819,17 @@ fn a_member_path_and_a_self_target_expand_where_the_struct_names_them() {
     for expected in [
         quote!(pub reports: ::parallax::Related<Employee, Employee>,),
         quote!(pub lead: ::parallax::Related<Employee, (<Employee as Reporting>::Line)>,),
-        quote!(<Self as ::parallax::Entity>::FIELDS.staff.manager_id.name()),
+        quote!(
+            <Self as ::parallax::Entity>::FIELDS
+                .reports
+                .target_fields()
+                .staff
+                .manager_id
+                .name()
+        ),
         quote! {
             ::parallax::__private::OrderDeclaration::new(
-                <Self as ::parallax::Entity>::FIELDS.staff.rank.name(),
+                <Self as ::parallax::Entity>::FIELDS.reports.target_fields().staff.rank.name(),
                 ::parallax::SortDirection::Descending,
                 ::core::default::Default::default(),
             )

@@ -471,3 +471,43 @@ fn a_namespaced_subtype_of_an_ownerless_parent_is_refused_because_no_descriptor_
             .is_ok()
     );
 }
+
+#[test]
+fn a_deep_ancestry_resolves_to_its_issues() {
+    const DEPTH: usize = 20_000;
+    let subtypes = (0..DEPTH).map(|level| {
+        let index = if level == 0 {
+            "\n    indices:\n      - {name: byShelf, attributes: [shelf]}"
+        } else {
+            ""
+        };
+        format!(
+            "\n  - name: L{level:05}\n    inheritance: {{role: abstract-subtype, parent: L{:05}}}{index}",
+            level + 1
+        )
+    });
+    let yaml = format!(
+        "entities:{}
+  - name: L{DEPTH:05}
+    table: levels
+    inheritance: {{role: root, strategy: table-per-hierarchy, tag: {{column: kind}}}}
+    attributes:
+      - {{name: id, type: int64, primaryKey: true}}
+",
+        subtypes.collect::<String>()
+    );
+    let Err(LoadError::Model(issues)) = from_yaml(&yaml) else {
+        panic!("formation refuses the model");
+    };
+    let found: Vec<(String, &str)> = issues
+        .iter()
+        .map(|issue| (issue.location().to_string(), issue.code()))
+        .collect();
+    assert_eq!(
+        found,
+        [(
+            "L00000.byShelf".to_owned(),
+            "metamodel-index-attribute-missing"
+        )]
+    );
+}
