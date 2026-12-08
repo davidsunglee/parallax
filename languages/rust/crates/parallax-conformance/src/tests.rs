@@ -89,8 +89,10 @@ fn adapter(root: &Path, unclaimed: &str) -> Adapter {
     }
 }
 
+/// The case file `name` beneath the corpus directory of the checkout `root`.
 fn case(root: &Path, name: &str, text: &str) -> PathBuf {
-    let path = root.join(name);
+    let path = root.join("core/compatibility/cases").join(name);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
     fs::write(&path, text).unwrap();
     path
 }
@@ -207,16 +209,72 @@ fn a_case_file_the_adapter_cannot_read_is_refused() {
 }
 
 #[test]
-fn a_case_outside_the_root_is_echoed_as_given() {
-    let root = scratch("outside");
-    let elsewhere = scratch("elsewhere");
+fn a_case_is_echoed_by_its_path_beneath_the_corpus() {
+    let root = scratch("nested");
     let path = case(
-        &elsewhere,
-        "case.yaml",
+        &root,
+        "nested/case.yaml",
         "shape: rejected\ntags: [slice-s-1, m-a]\nwhen:\n  model: {}\n",
     );
 
     let compiled = adapter(&root, "").compile(&path, "postgres").unwrap();
 
-    assert!(compiled.to_json().contains(&path.display().to_string()));
+    assert!(
+        compiled
+            .to_json()
+            .contains(r#""case": "core/compatibility/cases/nested/case.yaml""#)
+    );
+}
+
+#[test]
+fn a_case_outside_the_corpus_is_refused() {
+    let root = scratch("outside");
+    let elsewhere = scratch("elsewhere");
+    let text = "shape: rejected\ntags: [slice-s-1, m-a]\nwhen:\n  model: {}\n";
+    let adapter = adapter(&root, "");
+
+    for path in [case(&elsewhere, "case.yaml", text), {
+        let beside = root.join("case.yaml");
+        fs::write(&beside, text).unwrap();
+        beside
+    }] {
+        let refusal = adapter.compile(&path, "postgres").unwrap_err();
+        assert!(
+            refusal
+                .to_string()
+                .contains("not beneath core/compatibility/cases"),
+            "{refusal}"
+        );
+    }
+}
+
+#[test]
+fn an_m_prefixed_tag_outside_the_module_grammar_is_a_feature_tag() {
+    let root = scratch("feature");
+    let adapter = adapter(&root, "");
+    let compile = |name: &str, tags: &str| {
+        let text =
+            format!("shape: rejected\ntags: [slice-s-1, m-a, {tags}]\nwhen:\n  model: {{}}\n");
+        let compiled = adapter
+            .compile(&case(&root, name, &text), "postgres")
+            .unwrap();
+        (compiled.exit_code(), diagnostic_code(&compiled))
+    };
+
+    for (name, tag) in [
+        ("underscore.yaml", "m-preview_v2"),
+        ("upper.yaml", "m-Preview"),
+        ("trailing.yaml", "m-preview-"),
+        ("bare.yaml", "m-"),
+    ] {
+        assert_eq!(
+            compile(name, tag),
+            (11, "compile-run-only".to_owned()),
+            "{tag}"
+        );
+    }
+    assert_eq!(
+        compile("module.yaml", "m-preview-2"),
+        (10, "unsupported-module".to_owned())
+    );
 }

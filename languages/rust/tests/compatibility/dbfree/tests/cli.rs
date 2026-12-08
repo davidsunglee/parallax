@@ -1,6 +1,7 @@
 //! The adapter's command line: one JSON envelope per command on stdout, and
 //! the contract's exit status.
 
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use parallax_conformance::{Answer, command_line};
@@ -15,11 +16,11 @@ fn root() -> PathBuf {
 }
 
 fn invoke(arguments: &[&str]) -> Answer {
-    let arguments: Vec<String> = arguments
+    let arguments: Vec<OsString> = arguments
         .iter()
         .map(|argument| match argument.strip_prefix("core/") {
-            Some(_) => root().join(argument).display().to_string(),
-            None => (*argument).to_owned(),
+            Some(_) => root().join(argument).into_os_string(),
+            None => (*argument).into(),
         })
         .collect();
     command_line(&root(), &arguments)
@@ -198,6 +199,9 @@ fn a_malformed_command_line_prints_the_usage_and_no_envelope() {
         &["run", "--case", CLAIMED, "--case", CLAIMED],
         &["compile", "--case", CLAIMED, "--profile", "pg-full"],
         &["compile", "--case", CLAIMED, "--dialect"],
+        &["compile", "--case", CLAIMED, "--dialect", "--case"],
+        &["run", "--case", CLAIMED, "--profile", "--case"],
+        &["run", "--profile", "pg-full", "--case", "--profile"],
     ] {
         let answer = invoke(arguments);
 
@@ -207,9 +211,30 @@ fn a_malformed_command_line_prints_the_usage_and_no_envelope() {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn a_non_utf8_argument_is_a_malformed_command_line() {
+    use std::os::unix::ffi::OsStringExt;
+
+    let answer = command_line(
+        &root(),
+        &[
+            "run".into(),
+            "--case".into(),
+            OsString::from_vec(b"case-\xff.yaml".to_vec()),
+            "--profile".into(),
+            "pg-full".into(),
+        ],
+    );
+
+    assert_eq!(answer.exit_code, 2);
+    assert_eq!(answer.stdout, "");
+    assert!(answer.stderr.starts_with("usage: "));
+}
+
 #[test]
 fn an_adapter_without_its_binding_page_fails_every_command() {
-    let answer = command_line(&root().join("core"), &["describe".to_owned()]);
+    let answer = command_line(&root().join("core"), &["describe".into()]);
     let failed = envelope(&answer);
 
     assert_eq!(answer.exit_code, 1);
