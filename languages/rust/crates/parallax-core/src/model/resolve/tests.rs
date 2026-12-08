@@ -1,13 +1,14 @@
 use super::*;
 use crate::NeutralType;
-use crate::model::declaration::AttributeDeclaration;
+use crate::model::declaration::{AttributeDeclaration, PrimaryKeyGeneration};
 
 #[test]
 fn an_authored_index_name_that_is_no_member_identifier_is_refused_once() {
     let declaration = EntityDeclaration::new(EntityIdentity::new(None, "Product"))
         .table(Some("products"))
         .attributes([
-            AttributeDeclaration::new("id", NeutralType::Int64).primary_key(true),
+            AttributeDeclaration::new("id", NeutralType::Int64)
+                .primary_key(Some(PrimaryKeyGeneration::ApplicationAssigned)),
             AttributeDeclaration::new("sku", NeutralType::String),
         ])
         .indices([

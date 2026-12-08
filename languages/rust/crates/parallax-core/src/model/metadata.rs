@@ -1,59 +1,98 @@
-//! The cursors every reader of a model uses: export, the drift check and
-//! applications alike.
+//! The cursors every reader of a model uses: the Rule Sets, export, the drift
+//! check and applications alike.
 
-use super::declaration::{AttributeDeclaration, PersistenceMode};
-use super::domain_model::{AttributeId, DomainModel, EntityData, EntityId, IndexData, Model};
+use std::marker::PhantomData;
+
+use super::declaration::{
+    AttributeDeclaration, KeySequence, Multiplicity, PersistenceMode, PrimaryKeyGeneration,
+};
+use super::domain_model::{
+    AsOfAxisData, AttributeId, CandidateDomainModel, DomainModel, EntityData, EntityId, IndexData,
+    Model,
+};
 use super::identity::EntityIdentity;
+use super::issue::ModelLocation;
+use super::temporal::{TemporalDimension, Temporality};
 use crate::NeutralType;
 
-/// An entity of an accepted model.
+/// The stage of a model formation has accepted.
 #[derive(Debug, Clone, Copy)]
-pub struct EntityMetadata<'m> {
+pub enum Accepted {}
+
+/// The stage of a resolved model formation has not judged yet.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Candidate {}
+
+/// An entity of a model at the stage `S`.
+#[derive(Debug, Clone, Copy)]
+pub struct EntityMetadata<'m, S = Accepted> {
     model: &'m Model,
     id: EntityId,
+    stage: PhantomData<S>,
 }
 
-/// An attribute of an accepted model.
+/// An attribute of a model.
 #[derive(Debug, Clone, Copy)]
 pub struct AttributeMetadata<'m> {
-    attribute: &'m AttributeDeclaration,
+    model: &'m Model,
+    id: AttributeId,
 }
 
-/// An index of an accepted model.
+/// An As-Of Axis of an entity.
+#[derive(Debug, Clone, Copy)]
+pub struct AsOfAxisMetadata<'m> {
+    model: &'m Model,
+    axis: &'m AsOfAxisData,
+}
+
+/// An index of a model.
 #[derive(Debug, Clone, Copy)]
 pub struct IndexMetadata<'m> {
     model: &'m Model,
     index: &'m IndexData,
 }
 
+fn entities<S>(model: &Model) -> impl ExactSizeIterator<Item = EntityMetadata<'_, S>> {
+    (0..model.entities.len()).map(move |position| EntityMetadata {
+        model,
+        id: EntityId(position),
+        stage: PhantomData,
+    })
+}
+
 impl DomainModel {
     /// The entities in canonical order: by namespace, then name.
     pub fn entities(&self) -> impl ExactSizeIterator<Item = EntityMetadata<'_>> {
-        let model = self.model();
-        (0..model.entities.len()).map(move |position| EntityMetadata {
-            model,
-            id: EntityId(position),
-        })
+        entities(self.model())
     }
 
     #[must_use]
     pub fn entity(&self, identity: &EntityIdentity) -> Option<EntityMetadata<'_>> {
         let model = self.model();
-        model
-            .by_identity
-            .get(identity)
-            .map(|&id| EntityMetadata { model, id })
+        model.by_identity.get(identity).map(|&id| EntityMetadata {
+            model,
+            id,
+            stage: PhantomData,
+        })
     }
 }
 
-impl<'m> EntityMetadata<'m> {
+impl CandidateDomainModel {
+    /// The entities in canonical order, as a Rule Set reads them.
+    pub(crate) fn entities(&self) -> impl ExactSizeIterator<Item = EntityMetadata<'_, Candidate>> {
+        entities(self.model())
+    }
+}
+
+impl<'m, S> EntityMetadata<'m, S> {
     fn data(&self) -> &'m EntityData {
         self.model.entity(self.id)
     }
 
     fn attribute_metadata(&self, id: AttributeId) -> AttributeMetadata<'m> {
         AttributeMetadata {
-            attribute: self.model.attribute(id),
+            model: self.model,
+            id,
         }
     }
 
@@ -72,21 +111,42 @@ impl<'m> EntityMetadata<'m> {
         self.data().declared_persistence.unwrap_or_default()
     }
 
-    /// Every attribute the entity has, in declaration order.
-    pub fn attributes(&self) -> impl Iterator<Item = AttributeMetadata<'m>> {
-        let entity = *self;
+    #[must_use]
+    pub fn temporality(&self) -> Temporality {
+        self.data().declared_temporality.unwrap_or_default()
+    }
+
+    /// Every attribute the entity has, in declaration order, the endpoints of
+    /// its As-Of Axes last.
+    pub fn attributes(&self) -> impl Iterator<Item = AttributeMetadata<'m>> + use<'m, S> {
+        let model = self.model;
         self.data()
             .attributes
             .iter()
-            .map(move |&id| entity.attribute_metadata(id))
+            .map(move |&id| AttributeMetadata { model, id })
     }
 
-    /// The attributes the entity's own declaration holds.
-    pub fn declared_attributes(&self) -> impl Iterator<Item = AttributeMetadata<'m>> {
-        self.data()
-            .declared_attributes
-            .iter()
-            .map(|attribute| AttributeMetadata { attribute })
+    /// The attributes the entity's own declaration holds, the endpoints its
+    /// temporality derives included.
+    pub fn declared_attributes(&self) -> impl Iterator<Item = AttributeMetadata<'m>> + use<'m, S> {
+        self.declared_range(0..self.data().declared_attributes.len())
+    }
+
+    /// The attributes the entity's declaration authored: its declared
+    /// attributes less the endpoints its temporality derives.
+    pub fn authored_attributes(&self) -> impl Iterator<Item = AttributeMetadata<'m>> + use<'m, S> {
+        self.declared_range(0..self.data().authored_attributes)
+    }
+
+    fn declared_range(
+        &self,
+        positions: std::ops::Range<usize>,
+    ) -> impl Iterator<Item = AttributeMetadata<'m>> + use<'m, S> {
+        let (model, entity) = (self.model, self.id);
+        positions.map(move |position| AttributeMetadata {
+            model,
+            id: AttributeId { entity, position },
+        })
     }
 
     #[must_use]
@@ -97,25 +157,28 @@ impl<'m> EntityMetadata<'m> {
             .map(|&id| self.attribute_metadata(id))
     }
 
+    /// The explicit version attribute, if the entity declares one.
     #[must_use]
-    #[expect(
-        clippy::missing_panics_doc,
-        reason = "formation accepts only an entity with exactly one primary key"
-    )]
-    pub fn primary_key(&self) -> AttributeMetadata<'m> {
-        #[expect(
-            clippy::expect_used,
-            reason = "formation accepts only an entity with exactly one primary key"
-        )]
-        let id = self
-            .data()
-            .primary_key
-            .expect("an accepted entity has a primary key");
-        self.attribute_metadata(id)
+    pub fn version(&self) -> Option<AttributeMetadata<'m>> {
+        self.data().version.map(|id| self.attribute_metadata(id))
+    }
+
+    /// The entity's As-Of Axes, in canonical order.
+    pub fn as_of_axes(&self) -> impl Iterator<Item = AsOfAxisMetadata<'m>> + use<'m, S> {
+        let model = self.model;
+        self.data()
+            .declared_as_of_axes
+            .iter()
+            .map(move |axis| AsOfAxisMetadata { model, axis })
+    }
+
+    #[must_use]
+    pub fn as_of_axis(&self, dimension: TemporalDimension) -> Option<AsOfAxisMetadata<'m>> {
+        self.as_of_axes().find(|axis| axis.dimension() == dimension)
     }
 
     /// The derived primary-key index first, then the authored indices.
-    pub fn indices(&self) -> impl Iterator<Item = IndexMetadata<'m>> {
+    pub fn indices(&self) -> impl Iterator<Item = IndexMetadata<'m>> + use<'m, S> {
         let model = self.model;
         self.data()
             .indices
@@ -124,7 +187,7 @@ impl<'m> EntityMetadata<'m> {
     }
 
     /// The indices the entity's declaration authored.
-    pub fn authored_indices(&self) -> impl Iterator<Item = IndexMetadata<'m>> {
+    pub fn authored_indices(&self) -> impl Iterator<Item = IndexMetadata<'m>> + use<'m, S> {
         let model = self.model;
         let data = self.data();
         data.indices[data.authored_from..]
@@ -141,42 +204,133 @@ impl<'m> EntityMetadata<'m> {
             index: &data.indices[position],
         })
     }
+
+    pub(crate) fn location(&self) -> ModelLocation {
+        ModelLocation::Entity(self.identity().clone())
+    }
+}
+
+impl<'m> EntityMetadata<'m, Accepted> {
+    #[must_use]
+    #[expect(
+        clippy::missing_panics_doc,
+        reason = "formation accepts only an entity with exactly one primary key"
+    )]
+    pub fn primary_key(&self) -> AttributeMetadata<'m> {
+        #[expect(
+            clippy::expect_used,
+            reason = "formation accepts only an entity with exactly one primary key"
+        )]
+        let id = self
+            .data()
+            .primary_key
+            .expect("an accepted entity has a primary key");
+        self.attribute_metadata(id)
+    }
 }
 
 impl<'m> AttributeMetadata<'m> {
+    fn declaration(&self) -> &'m AttributeDeclaration {
+        self.model.attribute(self.id)
+    }
+
     #[must_use]
     pub fn name(&self) -> &'m str {
-        &self.attribute.name
+        &self.declaration().name
     }
 
     #[must_use]
     pub fn neutral_type(&self) -> NeutralType {
-        self.attribute.neutral_type
+        self.declaration().neutral_type
     }
 
     #[must_use]
     pub fn column(&self) -> &'m str {
-        &self.attribute.column
+        &self.declaration().column
     }
 
     #[must_use]
     pub fn is_primary_key(&self) -> bool {
-        self.attribute.primary_key
+        self.declaration().primary_key.is_some()
+    }
+
+    /// How the attribute's values are allocated, if it is the primary key.
+    #[must_use]
+    pub fn key_generation(&self) -> Option<&'m PrimaryKeyGeneration> {
+        self.declaration().primary_key.as_ref()
+    }
+
+    /// The key sequence that allocates the attribute's values, if any.
+    #[must_use]
+    pub fn key_sequence(&self) -> Option<&'m KeySequence> {
+        match self.key_generation() {
+            Some(PrimaryKeyGeneration::KeySequence(sequence)) => Some(sequence),
+            Some(PrimaryKeyGeneration::ApplicationAssigned) | None => None,
+        }
     }
 
     #[must_use]
     pub fn nullable(&self) -> bool {
-        self.attribute.nullable
+        self.declaration().nullable
     }
 
     #[must_use]
     pub fn read_only(&self) -> bool {
-        self.attribute.read_only
+        self.declaration().read_only
     }
 
     #[must_use]
     pub fn max_length(&self) -> Option<u32> {
-        self.attribute.max_length
+        self.declaration().max_length
+    }
+
+    /// Whether the attribute is its entity's explicit version.
+    #[must_use]
+    pub fn optimistic_locking(&self) -> bool {
+        self.declaration().optimistic_locking
+    }
+
+    #[must_use]
+    pub fn multiplicity(&self) -> Multiplicity {
+        self.declaration().multiplicity
+    }
+
+    /// Whether the framework, never the caller, supplies the attribute's
+    /// value: an explicit version, or an endpoint of an As-Of Axis.
+    #[must_use]
+    pub fn framework_owned(&self) -> bool {
+        self.optimistic_locking()
+            || self.id.position >= self.model.entity(self.id.entity).authored_attributes
+    }
+
+    pub(crate) fn location(&self) -> ModelLocation {
+        ModelLocation::Attribute(
+            self.model.entity(self.id.entity).identity.clone(),
+            self.declaration().name.clone(),
+        )
+    }
+}
+
+impl<'m> AsOfAxisMetadata<'m> {
+    #[must_use]
+    pub fn dimension(&self) -> TemporalDimension {
+        self.axis.dimension
+    }
+
+    #[must_use]
+    pub fn start(&self) -> AttributeMetadata<'m> {
+        AttributeMetadata {
+            model: self.model,
+            id: self.axis.start,
+        }
+    }
+
+    #[must_use]
+    pub fn end(&self) -> AttributeMetadata<'m> {
+        AttributeMetadata {
+            model: self.model,
+            id: self.axis.end,
+        }
     }
 }
 
@@ -187,14 +341,12 @@ impl<'m> IndexMetadata<'m> {
     }
 
     /// The index's components, in order.
-    pub fn attributes(&self) -> impl Iterator<Item = AttributeMetadata<'m>> {
+    pub fn attributes(&self) -> impl Iterator<Item = AttributeMetadata<'m>> + use<'m> {
         let model = self.model;
         self.index
             .attributes
             .iter()
-            .map(move |&id| AttributeMetadata {
-                attribute: model.attribute(id),
-            })
+            .map(move |&id| AttributeMetadata { model, id })
     }
 
     #[must_use]

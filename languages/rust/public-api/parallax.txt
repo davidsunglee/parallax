@@ -1,16 +1,23 @@
 pub mod parallax
+pub use parallax::Accepted
+pub use parallax::AsOfAxisMetadata
 pub use parallax::AttributeMetadata
 pub use parallax::DomainModel
 pub use parallax::Entity
 pub use parallax::EntityIdentity
 pub use parallax::EntityMetadata
 pub use parallax::IndexMetadata
+pub use parallax::KeySequence
 pub use parallax::ModelIssue
 pub use parallax::ModelIssues
 pub use parallax::ModelLocation
+pub use parallax::Multiplicity
 pub use parallax::NeutralType
 pub use parallax::Numeric
 pub use parallax::PersistenceMode
+pub use parallax::PrimaryKeyGeneration
+pub use parallax::TemporalDimension
+pub use parallax::Temporality
 pub mod parallax::prelude
 pub use parallax::prelude::Entity
 pub struct parallax::prelude::TypedModel
@@ -107,5 +114,38 @@ pub const parallax::Entity::FIELDS: Self::Fields
 pub const parallax::Entity::IDENTITY: parallax_core::model::identity::EntityIdentity
 pub trait parallax::FieldType
 impl parallax::FieldType for alloc::string::String
+impl parallax::FieldType for alloc::vec::Vec<alloc::string::String>
+impl parallax::FieldType for alloc::vec::Vec<alloc::vec::Vec<u8>>
+impl parallax::FieldType for alloc::vec::Vec<bool>
+impl parallax::FieldType for alloc::vec::Vec<f32>
+impl parallax::FieldType for alloc::vec::Vec<f64>
+impl parallax::FieldType for alloc::vec::Vec<i32>
+impl parallax::FieldType for alloc::vec::Vec<i64>
+impl parallax::FieldType for alloc::vec::Vec<jiff::civil::date::Date>
+impl parallax::FieldType for alloc::vec::Vec<jiff::civil::time::Time>
+impl parallax::FieldType for alloc::vec::Vec<jiff::timestamp::Timestamp>
+impl parallax::FieldType for alloc::vec::Vec<rust_decimal::decimal::Decimal>
+impl parallax::FieldType for alloc::vec::Vec<u8>
+impl parallax::FieldType for alloc::vec::Vec<uuid::Uuid>
+impl parallax::FieldType for bool
+impl parallax::FieldType for core::option::Option<alloc::string::String>
+impl parallax::FieldType for core::option::Option<alloc::vec::Vec<u8>>
+impl parallax::FieldType for core::option::Option<bool>
+impl parallax::FieldType for core::option::Option<f32>
+impl parallax::FieldType for core::option::Option<f64>
+impl parallax::FieldType for core::option::Option<i32>
+impl parallax::FieldType for core::option::Option<i64>
+impl parallax::FieldType for core::option::Option<jiff::civil::date::Date>
+impl parallax::FieldType for core::option::Option<jiff::civil::time::Time>
+impl parallax::FieldType for core::option::Option<jiff::timestamp::Timestamp>
+impl parallax::FieldType for core::option::Option<rust_decimal::decimal::Decimal>
+impl parallax::FieldType for core::option::Option<uuid::Uuid>
+impl parallax::FieldType for f32
+impl parallax::FieldType for f64
 impl parallax::FieldType for i32
 impl parallax::FieldType for i64
+impl parallax::FieldType for jiff::civil::date::Date
+impl parallax::FieldType for jiff::civil::time::Time
+impl parallax::FieldType for jiff::timestamp::Timestamp
+impl parallax::FieldType for rust_decimal::decimal::Decimal
+impl parallax::FieldType for uuid::Uuid

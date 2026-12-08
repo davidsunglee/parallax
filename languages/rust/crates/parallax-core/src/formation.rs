@@ -9,9 +9,36 @@ use crate::model::{Issue, IssueCode, ModelIssue};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ModelIssues(Vec<ModelIssue>);
 
+/// The issues one contributor returned.
+pub(crate) struct Contribution(Vec<ModelIssue>);
+
+impl<C: IssueCode> From<Vec<Issue<C>>> for Contribution {
+    fn from(issues: Vec<Issue<C>>) -> Self {
+        Self(issues.into_iter().map(Issue::into_model_issue).collect())
+    }
+}
+
 /// The issues resolution returned, as the error formation raises.
 pub(crate) fn rejection<C: IssueCode>(issues: Vec<Issue<C>>) -> ModelIssues {
-    let mut issues: Vec<ModelIssue> = issues.into_iter().map(Issue::into_model_issue).collect();
+    canonical(Contribution::from(issues).0)
+}
+
+/// The Rule Sets' verdict: every issue they returned, each once and in
+/// canonical order, or acceptance when they returned none.
+pub(crate) fn verdict<const N: usize>(contributions: [Contribution; N]) -> Result<(), ModelIssues> {
+    let issues: Vec<ModelIssue> = contributions
+        .into_iter()
+        .flat_map(|contribution| contribution.0)
+        .collect();
+    if issues.is_empty() {
+        Ok(())
+    } else {
+        Err(canonical(issues))
+    }
+}
+
+fn canonical(issues: Vec<ModelIssue>) -> ModelIssues {
+    let mut issues = issues;
     issues.sort();
     issues.dedup();
     ModelIssues(issues)

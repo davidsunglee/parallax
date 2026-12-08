@@ -142,6 +142,13 @@ impl Fixture {
             .expect("the package")
     }
 
+    fn undepend(&mut self, name: &str, dependency: &str) {
+        self.package_mut(name)["dependencies"]
+            .as_array_mut()
+            .expect("dependencies")
+            .retain(|declared| declared["name"] != dependency);
+    }
+
     fn depend(&mut self, name: &str, dependency: &str, kind: Option<&str>) {
         self.package_mut(name)["dependencies"]
             .as_array_mut()
@@ -272,8 +279,8 @@ fn an_artifact_row_edited_alone_fails() {
     let mut repository = Fixture::repository();
     replace_once(
         &mut repository.page,
-        "| (none) | `parallax-core`, `parallax-macros` |",
-        "| (none) | `parallax-core` |",
+        "| `jiff`, `rust_decimal`, `uuid` | `parallax-core`, `parallax-macros` |",
+        "| `jiff`, `rust_decimal`, `uuid` | `parallax-core` |",
     );
 
     assert_eq!(
@@ -289,8 +296,7 @@ fn an_artifact_row_edited_alone_fails() {
 #[test]
 fn a_manifest_within_its_allowance_still_fails_a_row_naming_more() {
     let mut repository = Fixture::repository();
-    let parallax = repository.package_mut("parallax");
-    parallax["dependencies"] = json!([{"name": "parallax-core", "kind": null}]);
+    repository.undepend("parallax", "parallax-macros");
 
     assert_eq!(
         repository.violations(),
@@ -516,12 +522,11 @@ fn a_crate_outside_every_scope_fails() {
 fn a_support_scope_without_its_crate_fails() {
     let mut repository = Fixture::repository();
     repository.remove("parallax-macros");
-    repository.package_mut("parallax")["dependencies"] =
-        json!([{"name": "parallax-core", "kind": null}]);
+    repository.undepend("parallax", "parallax-macros");
     replace_once(
         &mut repository.page,
-        "| (none) | `parallax-core`, `parallax-macros` |",
-        "| (none) | `parallax-core` |",
+        "| `jiff`, `rust_decimal`, `uuid` | `parallax-core`, `parallax-macros` |",
+        "| `jiff`, `rust_decimal`, `uuid` | `parallax-core` |",
     );
 
     assert_eq!(

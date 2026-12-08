@@ -3,12 +3,13 @@
 
 use std::collections::{HashMap, HashSet};
 
-use super::declaration::{EntityDeclaration, IndexDeclaration};
+use super::declaration::{AttributeDeclaration, EntityDeclaration, IndexDeclaration};
 use super::domain_model::{
-    AttributeId, CandidateDomainModel, EntityData, EntityId, IndexData, Model,
+    AsOfAxisData, AttributeId, CandidateDomainModel, EntityData, EntityId, IndexData, Model,
 };
 use super::identity::{EntityIdentity, Name, is_member_identifier};
 use super::issue::{Issue, IssueCode, ModelLocation};
+use super::temporal::{TemporalDimension, Temporality};
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum ResolutionCode {
@@ -22,6 +23,7 @@ pub(crate) enum ResolutionCode {
     IndexIdentityDuplicate,
     IndexAttributeMissing,
     IndexAttributeDuplicate,
+    IndexTemporalAttribute,
 }
 
 impl IssueCode for ResolutionCode {
@@ -37,14 +39,12 @@ impl IssueCode for ResolutionCode {
             Self::IndexIdentityDuplicate => "metamodel-index-identity-duplicate",
             Self::IndexAttributeMissing => "metamodel-index-attribute-missing",
             Self::IndexAttributeDuplicate => "metamodel-index-attribute-duplicate",
+            Self::IndexTemporalAttribute => "metamodel-index-temporal-attribute",
         }
     }
 }
 
 type ResolutionIssue = Issue<ResolutionCode>;
-
-/// The member names reserved for As-Of Axis endpoints in every entity.
-const RESERVED_TEMPORAL_NAMES: [&str; 4] = ["validStart", "validEnd", "txStart", "txEnd"];
 
 pub(crate) fn resolve(
     declarations: Vec<EntityDeclaration>,
@@ -93,63 +93,85 @@ fn duplicate_identities(
         })
 }
 
+/// What one entity's declaration holds once its temporality's endpoints are
+/// derived: the authored attributes and then the endpoints.
+struct Local<'d> {
+    identity: &'d EntityIdentity,
+    attributes: &'d [AttributeDeclaration],
+    authored: usize,
+    axes: &'d [AsOfAxisData],
+}
+
 /// The entity the declaration resolves to, or every local issue that
 /// blocks it. Each fact is derived once and the entity keeps what was checked.
 fn entity(
     id: EntityId,
     declaration: EntityDeclaration,
 ) -> Result<EntityData, Vec<ResolutionIssue>> {
-    let identity = &declaration.identity;
-    let attributes: Vec<AttributeId> = (0..declaration.attributes.len())
-        .map(|position| AttributeId {
-            entity: id,
-            position,
-        })
-        .collect();
-    let attribute_by_name: HashMap<Name, AttributeId> = declaration
-        .attributes
+    let EntityDeclaration {
+        identity,
+        table,
+        persistence,
+        temporality,
+        attributes: authored,
+        indices: authored_indices,
+    } = declaration;
+    let authored_count = authored.len();
+    let primary_key_index_name =
+        EntityDeclaration::primary_key_index_name_for(&identity, table.as_deref());
+    let attribute_id = |position| AttributeId {
+        entity: id,
+        position,
+    };
+    let (declared_attributes, axes) =
+        with_endpoints(authored, temporality.unwrap_or_default(), attribute_id);
+    let attributes: Vec<AttributeId> = (0..declared_attributes.len()).map(attribute_id).collect();
+    let local = Local {
+        identity: &identity,
+        attributes: &declared_attributes,
+        authored: authored_count,
+        axes: &axes,
+    };
+    let attribute_by_name: HashMap<Name, AttributeId> = declared_attributes
         .iter()
         .map(|attribute| attribute.name.clone())
         .zip(attributes.iter().copied())
         .collect();
-    let keys: Vec<AttributeId> = declaration
-        .attributes
+    let keys: Vec<AttributeId> = declared_attributes
         .iter()
         .zip(attributes.iter().copied())
-        .filter(|(attribute, _)| attribute.primary_key)
+        .filter(|(attribute, _)| attribute.primary_key.is_some())
         .map(|(_, id)| id)
         .collect();
+    // A read at the present Transaction Time pins its end by equality and
+    // bounds the Valid-Time end by a range, so the Transaction-Time end leads.
+    let axis_ends = axes.iter().rev().map(|axis| axis.end);
     let primary_key_index = (!keys.is_empty()).then(|| IndexData {
-        name: declaration.primary_key_index_name(),
-        attributes: keys.clone(),
+        name: primary_key_index_name,
+        attributes: keys.iter().copied().chain(axis_ends).collect(),
         unique: true,
     });
     let derived_component_issues: Vec<ResolutionIssue> = primary_key_index
         .iter()
-        .flat_map(|index| repeated_key_components(identity, index, &declaration))
+        .flat_map(|index| repeated_key_components(&local, index))
         .collect();
     let authored_from = usize::from(primary_key_index.is_some());
-    let (authored, component_issues): (Vec<IndexData>, Vec<Vec<ResolutionIssue>>) = declaration
-        .indices
-        .iter()
-        .map(|index| authored_index(identity, index, &attribute_by_name))
-        .unzip();
-    let indices: Vec<IndexData> = primary_key_index.into_iter().chain(authored).collect();
-    let invalid_identity = (!identity.is_canonical()).then(|| {
-        Issue::new(
-            ResolutionCode::InvalidEntityIdentity,
-            ModelLocation::Entity(identity.clone()),
-            Vec::new(),
-            format!("{identity} breaks the entity identity grammar"),
-        )
-    });
-    let issues: Vec<ResolutionIssue> = invalid_identity
+    let (authored_index_data, component_issues): (Vec<IndexData>, Vec<Vec<ResolutionIssue>>) =
+        authored_indices
+            .iter()
+            .map(|index| authored_index(&local, index, &attribute_by_name))
+            .unzip();
+    let indices: Vec<IndexData> = primary_key_index
         .into_iter()
-        .chain(member_collisions(&declaration))
-        .chain(reserved_members(&declaration))
-        .chain(key_issue(&declaration, &keys))
-        .chain(invalid_index_names(identity, &declaration.indices))
-        .chain(duplicate_index_names(identity, &indices))
+        .chain(authored_index_data)
+        .collect();
+    let issues: Vec<ResolutionIssue> = invalid_identity(&identity)
+        .into_iter()
+        .chain(member_collisions(&local))
+        .chain(reserved_members(&local))
+        .chain(key_issue(&local, &keys))
+        .chain(invalid_index_names(&identity, &authored_indices))
+        .chain(duplicate_index_names(&identity, &indices))
         .chain(derived_component_issues)
         .chain(component_issues.into_iter().flatten())
         .collect();
@@ -161,12 +183,20 @@ fn entity(
         .enumerate()
         .map(|(position, index)| (index.name.clone(), position))
         .collect();
+    let version = declared_attributes
+        .iter()
+        .position(|attribute| attribute.optimistic_locking)
+        .map(attribute_id);
     Ok(EntityData {
-        identity: declaration.identity,
-        table: declaration.table,
-        declared_persistence: declaration.persistence,
-        declared_attributes: declaration.attributes,
+        identity,
+        table,
+        declared_persistence: persistence,
+        declared_temporality: temporality,
+        declared_attributes,
+        authored_attributes: authored_count,
+        declared_as_of_axes: axes,
         primary_key: <[AttributeId; 1]>::try_from(keys).ok().map(|[key]| key),
+        version,
         indices,
         authored_from,
         index_by_name,
@@ -175,18 +205,68 @@ fn entity(
     })
 }
 
-fn attribute_location(identity: &EntityIdentity, name: &Name) -> ModelLocation {
-    ModelLocation::Attribute(identity.clone(), name.clone())
+/// The authored attributes followed by the endpoints of each axis the
+/// temporality derives, and those axes.
+fn with_endpoints(
+    authored: Vec<AttributeDeclaration>,
+    temporality: Temporality,
+    attribute_id: impl Fn(usize) -> AttributeId,
+) -> (Vec<AttributeDeclaration>, Vec<AsOfAxisData>) {
+    let authored_count = authored.len();
+    let axes = temporality
+        .dimensions()
+        .iter()
+        .enumerate()
+        .map(|(index, &dimension)| AsOfAxisData {
+            dimension,
+            start: attribute_id(authored_count + 2 * index),
+            end: attribute_id(authored_count + 2 * index + 1),
+        })
+        .collect();
+    let attributes = authored
+        .into_iter()
+        .chain(temporality.endpoint_attributes())
+        .collect();
+    (attributes, axes)
 }
 
-fn member_collisions(declaration: &EntityDeclaration) -> impl Iterator<Item = ResolutionIssue> {
+fn invalid_identity(identity: &EntityIdentity) -> Option<ResolutionIssue> {
+    (!identity.is_canonical()).then(|| {
+        Issue::new(
+            ResolutionCode::InvalidEntityIdentity,
+            ModelLocation::Entity(identity.clone()),
+            Vec::new(),
+            format!("{identity} breaks the entity identity grammar"),
+        )
+    })
+}
+
+impl Local<'_> {
+    fn name(&self, id: AttributeId) -> &Name {
+        &self.attributes[id.position].name
+    }
+
+    fn attribute_location(&self, name: &Name) -> ModelLocation {
+        ModelLocation::Attribute(self.identity.clone(), name.clone())
+    }
+
+    fn declares(&self, dimension: TemporalDimension) -> bool {
+        self.axes.iter().any(|axis| axis.dimension == dimension)
+    }
+
+    fn is_endpoint(&self, id: AttributeId) -> bool {
+        id.position >= self.authored
+    }
+}
+
+fn member_collisions<'d>(local: &'d Local<'d>) -> impl Iterator<Item = ResolutionIssue> + 'd {
     let mut seen = HashSet::new();
-    declaration
+    local
         .attributes
         .iter()
         .filter(move |attribute| !seen.insert(&attribute.name))
         .map(|attribute| {
-            let location = attribute_location(&declaration.identity, &attribute.name);
+            let location = local.attribute_location(&attribute.name);
             Issue::new(
                 ResolutionCode::LocalMemberCollision,
                 location.clone(),
@@ -196,16 +276,22 @@ fn member_collisions(declaration: &EntityDeclaration) -> impl Iterator<Item = Re
         })
 }
 
-fn reserved_members(declaration: &EntityDeclaration) -> impl Iterator<Item = ResolutionIssue> {
-    declaration
-        .attributes
+/// An issue for each authored attribute that bears an endpoint name, related
+/// to the axis of the name's dimension when the entity declares it.
+fn reserved_members<'d>(local: &'d Local<'d>) -> impl Iterator<Item = ResolutionIssue> + 'd {
+    local.attributes[..local.authored]
         .iter()
-        .filter(|attribute| RESERVED_TEMPORAL_NAMES.contains(&attribute.name.as_ref()))
-        .map(|attribute| {
+        .filter_map(|attribute| {
+            TemporalDimension::reserving(&attribute.name).map(|dimension| (attribute, dimension))
+        })
+        .map(|(attribute, dimension)| {
+            let related = local
+                .declares(dimension)
+                .then(|| ModelLocation::AsOfAxis(local.identity.clone(), dimension));
             Issue::new(
                 ResolutionCode::TemporalMemberReserved,
-                attribute_location(&declaration.identity, &attribute.name),
-                Vec::new(),
+                local.attribute_location(&attribute.name),
+                related.into_iter().collect(),
                 format!(
                     "the member name {} is reserved for a temporal endpoint",
                     attribute.name
@@ -214,8 +300,8 @@ fn reserved_members(declaration: &EntityDeclaration) -> impl Iterator<Item = Res
         })
 }
 
-fn key_issue(declaration: &EntityDeclaration, keys: &[AttributeId]) -> Option<ResolutionIssue> {
-    let location = ModelLocation::Entity(declaration.identity.clone());
+fn key_issue(local: &Local<'_>, keys: &[AttributeId]) -> Option<ResolutionIssue> {
+    let location = ModelLocation::Entity(local.identity.clone());
     match keys.len() {
         0 => Some(Issue::new(
             ResolutionCode::PrimaryKeyMissing,
@@ -228,12 +314,7 @@ fn key_issue(declaration: &EntityDeclaration, keys: &[AttributeId]) -> Option<Re
             ResolutionCode::PrimaryKeyMultiple,
             location,
             keys.iter()
-                .map(|key| {
-                    attribute_location(
-                        &declaration.identity,
-                        &declaration.attributes[key.position].name,
-                    )
-                })
+                .map(|&key| local.attribute_location(local.name(key)))
                 .collect(),
             format!("{count} primary-key attributes are declared; exactly one is allowed"),
         )),
@@ -282,41 +363,49 @@ fn duplicate_index_names<'d>(
 /// An issue for each key component of the derived index whose name an
 /// earlier component already bears.
 fn repeated_key_components<'d>(
-    identity: &'d EntityIdentity,
+    local: &'d Local<'d>,
     index: &'d IndexData,
-    declaration: &'d EntityDeclaration,
 ) -> impl Iterator<Item = ResolutionIssue> + 'd {
-    let location = ModelLocation::Index(identity.clone(), index.name.clone());
+    let location = ModelLocation::Index(local.identity.clone(), index.name.clone());
     let mut seen = HashSet::new();
     index
         .attributes
         .iter()
-        .map(|component| &declaration.attributes[component.position].name)
+        .map(|&component| local.name(component))
         .filter(move |name| !seen.insert(*name))
-        .map(move |name| repeated_component(identity, location.clone(), name))
+        .map(move |name| repeated_component(local, location.clone(), name))
 }
 
 fn repeated_component(
-    identity: &EntityIdentity,
+    local: &Local<'_>,
     location: ModelLocation,
     component: &Name,
 ) -> ResolutionIssue {
     Issue::new(
         ResolutionCode::IndexAttributeDuplicate,
         location,
-        vec![attribute_location(identity, component)],
+        vec![local.attribute_location(component)],
         format!("the attribute {component} occurs more than once in the index"),
     )
 }
 
 /// The authored index with the components that resolve, and an issue for
-/// each component that names no attribute or repeats one.
+/// each component that names no attribute, repeats one, or names an axis
+/// endpoint.
 fn authored_index(
-    identity: &EntityIdentity,
+    local: &Local<'_>,
     index: &IndexDeclaration,
     attribute_by_name: &HashMap<Name, AttributeId>,
 ) -> (IndexData, Vec<ResolutionIssue>) {
-    let location = ModelLocation::Index(identity.clone(), index.name.clone());
+    let location = ModelLocation::Index(local.identity.clone(), index.name.clone());
+    let issue = |code, component: &Name, message: String| {
+        Issue::new(
+            code,
+            location.clone(),
+            vec![local.attribute_location(component)],
+            message,
+        )
+    };
     let mut seen = HashSet::new();
     let (components, issues): (Vec<Option<AttributeId>>, Vec<Option<ResolutionIssue>>) = index
         .attributes
@@ -324,15 +413,24 @@ fn authored_index(
         .map(|component| match attribute_by_name.get(component) {
             _ if !seen.insert(component) => (
                 None,
-                Some(repeated_component(identity, location.clone(), component)),
+                Some(repeated_component(local, location.clone(), component)),
+            ),
+            Some(&id) if local.is_endpoint(id) => (
+                None,
+                Some(issue(
+                    ResolutionCode::IndexTemporalAttribute,
+                    component,
+                    format!(
+                        "the index component {component} is an As-Of Axis endpoint, which no authored index names"
+                    ),
+                )),
             ),
             Some(&id) => (Some(id), None),
             None => (
                 None,
-                Some(Issue::new(
+                Some(issue(
                     ResolutionCode::IndexAttributeMissing,
-                    location.clone(),
-                    vec![attribute_location(identity, component)],
+                    component,
                     format!("the index component {component} names no declared attribute"),
                 )),
             ),

@@ -1,0 +1,19 @@
+error[E0080]: evaluation panicked: `numeric(precision, scale)` needs a precision of at least 1 and a scale of at most the precision
+ --> ui/numeric_outside_core_bounds.rs:3:10
+  |
+3 | #[derive(Entity)]
+  |          ^^^^^^ evaluation of `<Invoice as parallax::Entity>::declaration::SCALAR` failed inside this call
+  |
+note: inside `parallax::__private::numeric::<Decimal>`
+ --> $RUST/core/src/panic.rs
+  |
+  |           $crate::panicking::panic_fmt($crate::const_format_args!($($t)+));
+  |           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ the failure occurred here
+  |
+ ::: $WORKSPACE/crates/parallax/src/field_type.rs
+  |
+  |           None => panic!(
+  |  _________________-
+  | |             "`numeric(precision, scale)` needs a precision of at least 1 and a scale of at most the precision"
+  | |         ),
+  | |_________- in this macro invocation

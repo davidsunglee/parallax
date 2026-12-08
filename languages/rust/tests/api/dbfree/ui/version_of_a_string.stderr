@@ -1,0 +1,20 @@
+error[E0277]: a version is `i32` or `i64`, and `std::string::String` is neither
+ --> ui/version_of_a_string.rs:4:58
+  |
+4 | #[parallax(table = "orders", optimistic_locking(version: String))]
+  |                                                          ^^^^^^ not a version width
+  |
+  = help: the trait `parallax::__private::VersionWidth` is not implemented for `std::string::String`
+help: the following other types implement trait `parallax::__private::VersionWidth`
+ --> $WORKSPACE/crates/parallax/src/field_type.rs
+  |
+  | impl VersionWidth for i32 {
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^ `i32`
+...
+  | impl VersionWidth for i64 {
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^ `i64`
+note: required by a bound in `parallax::__private::version`
+ --> $WORKSPACE/crates/parallax/src/field_type.rs
+  |
+  | pub fn version<T: VersionWidth>(name: &'static str) -> AttributeDeclaration {
+  |                   ^^^^^^^^^^^^ required by this bound in `version`

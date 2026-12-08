@@ -48,7 +48,7 @@ impl<'d> Element<'d> {
         }
     }
 
-    fn schema_refusal(&self, rule: &'static str, message: String) -> Refusal {
+    pub(crate) fn schema_refusal(&self, rule: &'static str, message: String) -> Refusal {
         Refusal::Schema(Violation::new(self.path.clone(), rule, message))
     }
 
@@ -103,28 +103,46 @@ impl<'d> Element<'d> {
     }
 
     /// The length bound `key`, if present: an integer from one to the largest
-    /// `i32`, the bounds the schema sets. A float with a zero fractional part
-    /// is an integer, as Draft 2020-12 says.
+    /// `i32`, the bounds the schema sets.
     pub(crate) fn optional_length(&self, key: &str) -> Read<Option<u32>> {
-        const MAX_LENGTH: u32 = i32::MAX.unsigned_abs();
+        Ok(self
+            .optional_integer(key, 1, i64::from(i32::MAX))?
+            .and_then(|count| u32::try_from(count).ok()))
+    }
+
+    /// The integer member `key`, if present, within `minimum..=maximum`. A
+    /// float with a zero fractional part is an integer, as Draft 2020-12 says.
+    pub(crate) fn optional_integer(
+        &self,
+        key: &str,
+        minimum: i64,
+        maximum: i64,
+    ) -> Read<Option<i64>> {
         self.optional_at(key)?
             .map(|element| {
-                let count = match element.value {
-                    Document::Integer(count) => count.as_i64(),
-                    Document::Float(count) if count.fract() == 0.0 => float_integer(*count),
-                    _ => return Err(element.schema_refusal("type", "expected an integer".to_owned())),
+                let value = match element.value {
+                    Document::Integer(value) => value.as_i64(),
+                    Document::Float(value) if value.fract() == 0.0 => float_integer(*value),
+                    _ => {
+                        return Err(
+                            element.schema_refusal("type", "expected an integer".to_owned())
+                        );
+                    }
                 };
-                match count.map(u32::try_from) {
-                    Some(Ok(count)) if (1..=MAX_LENGTH).contains(&count) => Ok(count),
-                    _ if element.value.numeric_cmp(&Document::Integer(1.into()))
+                match value {
+                    Some(value) if (minimum..=maximum).contains(&value) => Ok(value),
+                    _ if element
+                        .value
+                        .numeric_cmp(&Document::Integer(minimum.into()))
                         == Some(Ordering::Less) =>
                     {
-                        Err(element.schema_refusal("minimum", "expected a positive length".to_owned()))
+                        Err(element
+                            .schema_refusal("minimum", format!("expected at least {minimum}")))
                     }
-                    _ => Err(element.schema_refusal(
-                        "maximum",
-                        format!("expected a length of at most {MAX_LENGTH}"),
-                    )),
+                    _ => {
+                        Err(element
+                            .schema_refusal("maximum", format!("expected at most {maximum}")))
+                    }
                 }
             })
             .transpose()

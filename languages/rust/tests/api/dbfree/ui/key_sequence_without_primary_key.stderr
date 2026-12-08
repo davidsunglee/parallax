@@ -1,0 +1,5 @@
+error: `key_sequence(..)` allocates a primary key, and this field is not `primary_key`
+ --> ui/key_sequence_without_primary_key.rs:8:29
+  |
+8 |     #[parallax(key_sequence("order_no"))]
+  |                             ^^^^^^^^^^

@@ -83,10 +83,14 @@ its fixture crate and its profile together.
   ignored or not, before either: diff-cover's line inventory counts only what
   git tracks, so the gate refuses an untracked source, and a report measured
   beside one is named for a tree the gate never grades.
-- `just rust-check-public-api` compares each production crate's public API
-  with its listing in [public-api/](public-api/), and leaves the API it read
+- `just rust-check-public-api` compares each production crate's public API,
+  every feature on, with its listing in [public-api/](public-api/), and leaves the API it read
   under `target/public-api/`. To accept a change, copy those files over the
   listings. A new production crate starts as an empty listing named for it.
+- `just rust-check-dependency-floor` builds the workspace with each direct
+  dependency at the lowest version its requirement admits. A failure means a
+  requirement admits a version the workspace does not build with: raise the
+  requirement in the workspace manifest.
 - `just rust-format` applies rustfmt.
 - `just rust-check` is the merge gate for a change confined to
   `languages/rust/`.
@@ -94,15 +98,15 @@ its fixture crate and its profile together.
 ## Host tools
 
 `rustup toolchain install`, run inside `languages/rust/`, installs the pinned
-toolchain. The public API check also needs the dated nightly the root
-justfile's `rust_nightly` names:
+toolchain. The public API check and the dependency-floor check also need the
+dated nightly the root justfile's `rust_nightly` names:
 
 ```bash
 rustup toolchain install "$(just --evaluate rust_nightly)" --profile minimal
 ```
 
-The gates also need `cargo-nextest`, `cargo-llvm-cov`, `cargo-deny` and
-`cargo-public-api` on the host, and `just check` runs those gates, so every
+The gates also need `cargo-nextest`, `cargo-llvm-cov`, `cargo-deny`,
+`cargo-hack` and `cargo-public-api` on the host, and `just check` runs those gates, so every
 host that runs it needs them. `cargo-expand` prints what a derive generates.
 Homebrew has a formula of each name and of `rustup`. The
 [CI workflow](../../.github/workflows/ci.yml) pins the versions CI's verdict

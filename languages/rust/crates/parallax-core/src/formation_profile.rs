@@ -2,9 +2,10 @@
 
 use crate::formation::{self, ModelIssues};
 use crate::model::{self, DomainModel, EntityDeclaration};
+use crate::{concurrency, pk_gen};
 
 /// Forms the model the declarations describe: foundational resolution, then
-/// acceptance.
+/// the Rule Sets in core's invocation order, then acceptance.
 ///
 /// # Errors
 ///
@@ -12,5 +13,9 @@ use crate::model::{self, DomainModel, EntityDeclaration};
 #[doc(hidden)]
 pub fn form_model(declarations: Vec<EntityDeclaration>) -> Result<DomainModel, ModelIssues> {
     let candidate = model::resolve(declarations).map_err(formation::rejection)?;
+    formation::verdict([
+        pk_gen::validate(&candidate).into(),
+        concurrency::validate(&candidate).into(),
+    ])?;
     Ok(candidate.accept())
 }

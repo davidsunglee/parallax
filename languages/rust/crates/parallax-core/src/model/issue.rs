@@ -3,6 +3,7 @@ use std::fmt;
 use std::marker::PhantomData;
 
 use super::identity::{EntityIdentity, Name};
+use super::temporal::TemporalDimension;
 
 /// One reason formation refused a model.
 ///
@@ -22,6 +23,7 @@ pub struct ModelIssue {
 pub enum ModelLocation {
     Entity(EntityIdentity),
     Attribute(EntityIdentity, Name),
+    AsOfAxis(EntityIdentity, TemporalDimension),
     Index(EntityIdentity, Name),
 }
 
@@ -117,7 +119,10 @@ impl fmt::Display for ModelIssue {
 impl ModelLocation {
     fn entity(&self) -> &EntityIdentity {
         match self {
-            Self::Entity(entity) | Self::Attribute(entity, _) | Self::Index(entity, _) => entity,
+            Self::Entity(entity)
+            | Self::Attribute(entity, _)
+            | Self::AsOfAxis(entity, _)
+            | Self::Index(entity, _) => entity,
         }
     }
 
@@ -126,14 +131,22 @@ impl ModelLocation {
         match self {
             Self::Entity(_) => 0,
             Self::Attribute(..) => 1,
-            Self::Index(..) => 2,
+            Self::AsOfAxis(..) => 2,
+            Self::Index(..) => 3,
         }
     }
 
     fn member(&self) -> Option<&str> {
         match self {
-            Self::Entity(_) => None,
+            Self::Entity(_) | Self::AsOfAxis(..) => None,
             Self::Attribute(_, name) | Self::Index(_, name) => Some(name),
+        }
+    }
+
+    fn dimension(&self) -> Option<TemporalDimension> {
+        match self {
+            Self::AsOfAxis(_, dimension) => Some(*dimension),
+            _ => None,
         }
     }
 }
@@ -146,19 +159,26 @@ impl PartialOrd for ModelLocation {
 
 impl Ord for ModelLocation {
     fn cmp(&self, other: &Self) -> Ordering {
-        (self.entity(), self.rank(), self.member()).cmp(&(
+        (self.entity(), self.rank(), self.member(), self.dimension()).cmp(&(
             other.entity(),
             other.rank(),
             other.member(),
+            other.dimension(),
         ))
     }
 }
 
 impl fmt::Display for ModelLocation {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self.member() {
-            Some(member) => write!(formatter, "{}.{member}", self.entity()),
-            None => write!(formatter, "{}", self.entity()),
+        match (self.member(), self.dimension()) {
+            (Some(member), _) => write!(formatter, "{}.{member}", self.entity()),
+            (None, Some(TemporalDimension::ValidTime)) => {
+                write!(formatter, "{} valid-time axis", self.entity())
+            }
+            (None, Some(TemporalDimension::TransactionTime)) => {
+                write!(formatter, "{} transaction-time axis", self.entity())
+            }
+            (None, None) => write!(formatter, "{}", self.entity()),
         }
     }
 }

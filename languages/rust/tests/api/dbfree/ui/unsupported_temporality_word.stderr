@@ -1,0 +1,5 @@
+error: `temporality` is `nontemporal`, `transaction_time` or `bitemporal`
+ --> ui/unsupported_temporality_word.rs:4:44
+  |
+4 | #[parallax(table = "prices", temporality = valid_time)]
+  |                                            ^^^^^^^^^^
