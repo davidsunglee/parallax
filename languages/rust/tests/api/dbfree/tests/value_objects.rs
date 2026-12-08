@@ -237,7 +237,7 @@ pub struct Nothing {}
 #[derive(ValueObject)]
 pub struct Tree {
     pub label: String,
-    pub children: Vec<Tree>,
+    pub children: Vec<Self>,
 }
 
 #[derive(Entity)]
@@ -252,13 +252,22 @@ pub struct Journal {
     pub other: Note,
 }
 
-fn refused(model: Result<TypedModel, ModelIssues>) -> Vec<(String, &'static str)> {
-    model
-        .err()
-        .unwrap()
+/// Each issue as its location, code and related locations.
+fn spelled(issues: &ModelIssues) -> Vec<(String, &'static str, Vec<String>)> {
+    issues
         .iter()
-        .map(|issue| (issue.location().to_string(), issue.code()))
+        .map(|issue| {
+            (
+                issue.location().to_string(),
+                issue.code(),
+                issue.related().iter().map(ToString::to_string).collect(),
+            )
+        })
         .collect()
+}
+
+fn refused(model: Result<TypedModel, ModelIssues>) -> Vec<(String, &'static str, Vec<String>)> {
+    spelled(&model.err().unwrap())
 }
 
 #[test]
@@ -266,15 +275,117 @@ fn formation_refuses_an_empty_a_recursive_and_a_nullable_many_value_object_field
     assert_eq!(
         refused(TypedModel::builder().entity::<Journal>().build()),
         [
-            ("Journal.empty".to_owned(), "value-object-empty"),
-            ("Journal.notes".to_owned(), "value-object-many-nullable"),
+            ("Journal.empty".to_owned(), "value-object-empty", Vec::new()),
+            (
+                "Journal.notes".to_owned(),
+                "value-object-many-nullable",
+                Vec::new()
+            ),
             (
                 "Journal.other".to_owned(),
-                "storage-layout-column-collision"
+                "storage-layout-column-collision",
+                vec!["Journal.notes".to_owned()]
             ),
             (
                 "Journal.tree.children".to_owned(),
-                "value-object-containment-cycle"
+                "value-object-containment-cycle",
+                vec!["Journal.tree".to_owned()]
+            ),
+        ]
+    );
+}
+
+#[derive(ValueObject)]
+pub struct Outline {
+    pub title: String,
+    pub empty: Nothing,
+    pub notes: Option<Vec<Note>>,
+    pub tree: Tree,
+}
+
+#[derive(Entity)]
+#[parallax(table = "books")]
+pub struct Book {
+    #[parallax(primary_key)]
+    pub id: i64,
+    pub outline: Outline,
+}
+
+/// A cycle relates the occurrences from the first that expands its shape,
+/// not the occurrences above it.
+#[test]
+fn formation_refuses_a_value_object_below_the_top_level_at_its_path() {
+    assert_eq!(
+        refused(TypedModel::builder().entity::<Book>().build()),
+        [
+            (
+                "Book.outline.empty".to_owned(),
+                "value-object-empty",
+                Vec::new()
+            ),
+            (
+                "Book.outline.notes".to_owned(),
+                "value-object-many-nullable",
+                Vec::new()
+            ),
+            (
+                "Book.outline.tree.children".to_owned(),
+                "value-object-containment-cycle",
+                vec!["Book.outline.tree".to_owned()]
+            ),
+        ]
+    );
+}
+
+#[derive(Entity)]
+#[parallax(table = "parties")]
+pub struct Party {
+    #[parallax(primary_key)]
+    pub id: i64,
+    #[parallax(column = "contact")]
+    pub faxes: String,
+    #[parallax(column = "contact")]
+    pub phones: Option<Vec<Note>>,
+    pub emails: Option<Vec<Note>>,
+}
+
+#[derive(Entity)]
+#[parallax(table = "accounts")]
+pub struct Account {
+    #[parallax(primary_key)]
+    pub id: i64,
+    pub history: Option<Vec<Note>>,
+}
+
+#[test]
+fn issues_from_several_rule_sets_and_entities_are_one_canonical_sequence() {
+    assert_eq!(
+        refused(
+            TypedModel::builder()
+                .entity::<Party>()
+                .entity::<Account>()
+                .build()
+        ),
+        [
+            (
+                "Account.history".to_owned(),
+                "value-object-many-nullable",
+                Vec::new()
+            ),
+            (
+                "Party.emails".to_owned(),
+                "value-object-many-nullable",
+                Vec::new()
+            ),
+            (
+                "Party.phones".to_owned(),
+                "storage-layout-column-collision",
+                vec!["Party.faxes".to_owned()]
+            ),
+            (
+                "Party.phones".to_owned(),
+                "value-object-many-nullable",
+                Vec::new()
             ),
         ]
     );
@@ -286,16 +397,42 @@ fn descriptor_issues(text: &str) -> Vec<(String, &'static str, Vec<String>)> {
     let Err(LoadError::Model(issues)) = from_yaml(text) else {
         panic!("formation refuses the descriptor");
     };
-    issues
-        .iter()
-        .map(|issue| {
+    spelled(&issues)
+}
+
+#[test]
+fn members_of_one_name_collide_inside_an_occurrence_at_the_later_member() {
+    assert_eq!(
+        descriptor_issues(
+            "\
+entity:
+  name: Customer
+  table: customers
+  attributes:
+    - {name: id, type: int64, primaryKey: true}
+  valueObjects:
+    - name: address
+      attributes: [{name: geo, type: string}]
+      valueObjects:
+        - name: geo
+          attributes: [{name: lat, type: float64}]
+    - name: billing
+      attributes: [{name: street, type: string}, {name: street, type: string}]
+"
+        ),
+        [
             (
-                issue.location().to_string(),
-                issue.code(),
-                issue.related().iter().map(ToString::to_string).collect(),
-            )
-        })
-        .collect()
+                "Customer.address.geo".to_owned(),
+                "metamodel-local-member-collision",
+                vec!["Customer.address.geo".to_owned()]
+            ),
+            (
+                "Customer.billing.street".to_owned(),
+                "metamodel-local-member-collision",
+                vec!["Customer.billing.street".to_owned()]
+            ),
+        ]
+    );
 }
 
 #[test]

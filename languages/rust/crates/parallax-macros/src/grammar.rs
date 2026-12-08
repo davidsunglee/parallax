@@ -8,8 +8,8 @@ use syn::ext::IdentExt;
 use syn::meta::ParseNestedMeta;
 use syn::punctuated::Punctuated;
 use syn::{
-    Attribute, Data, DeriveInput, Error, Fields, Ident, LitInt, LitStr, Result, Token, Type,
-    Visibility, parenthesized,
+    Attribute, Data, DeriveInput, Error, Fields, Generics, Ident, LitInt, LitStr, Result, Token,
+    Type, Visibility, parenthesized,
 };
 
 use crate::canonical_name::canonical_name;
@@ -107,6 +107,7 @@ impl EntityInput {
                 "`#[derive(Entity)]` applies to a struct with named fields",
             )
         })?;
+        refuse_generics(&input.generics, "Entity")?;
         let header = parallax_attributes(&input.attrs).try_fold(Header::default(), header_line)?;
         let (parents, fields) = named
             .into_iter()
@@ -179,6 +180,19 @@ impl Member {
                 "a `#[parallax(parent)]` field is the parent alone and carries no other key",
             )),
         }
+    }
+}
+
+/// Refuses a generic struct: a derive declares one model member for one
+/// type, and a generic struct names a type per instantiation.
+fn refuse_generics(generics: &Generics, derive: &str) -> Result<()> {
+    if generics.params.is_empty() {
+        Ok(())
+    } else {
+        Err(Error::new_spanned(
+            generics,
+            format!("`#[derive({derive})]` applies to a struct without generic parameters"),
+        ))
     }
 }
 

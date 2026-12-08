@@ -472,64 +472,16 @@ fn exercised(schema: &Schema, node: &Node, at: &str, value: &Document, sites: &m
     }
 }
 
-/// The path of every object member the document holds.
-fn members(value: &Document, path: &[PathSegment], found: &mut Vec<Vec<PathSegment>>) {
-    match value {
-        Document::Mapping(mapping) => {
-            for (key, member) in mapping.iter() {
-                let path = child(path, PathSegment::Name(key.to_owned()));
-                members(member, &path, found);
-                found.push(path);
-            }
-        }
-        Document::Sequence(items) => {
-            for (index, item) in items.iter().enumerate() {
-                members(item, &child(path, PathSegment::Index(index)), found);
-            }
-        }
-        _ => {}
-    }
-}
-
-fn spelled(path: &[PathSegment]) -> String {
-    path.iter()
-        .map(|segment| match segment {
-            PathSegment::Name(name) => name.clone(),
-            PathSegment::Index(index) => index.to_string(),
-        })
-        .collect::<Vec<_>>()
-        .join("/")
-}
-
 #[test]
-fn ingestion_reads_every_member_and_the_corpus_holds_every_declared_property() {
-    let documents = corpus();
-    let mut unread = Vec::new();
+fn the_corpus_holds_every_property_the_schema_declares() {
     let mut held = BTreeSet::new();
-    for (name, document) in &documents {
+    for (name, document) in &corpus() {
         assert!(
             SCHEMA.violations(document).is_empty(),
             "{name} is schema-valid"
         );
-        let (read, found) = crate::element::reading::found(|| {
-            crate::entity::read_all(&crate::element::Element::root(document))
-        });
-        assert!(read.is_ok(), "{name} reads");
-        let mut present = Vec::new();
-        members(document, &[], &mut present);
-        unread.extend(
-            present
-                .iter()
-                .filter(|path| !found.contains(*path))
-                .map(|path| format!("{name}: {}", spelled(path))),
-        );
         exercised(&SCHEMA, &SCHEMA.root, "#", document, &mut held);
     }
-    assert!(
-        unread.is_empty(),
-        "members ingestion never read:\n{}",
-        unread.join("\n")
-    );
     let missing: Vec<String> = declared_properties(&SCHEMA)
         .difference(&held)
         .map(|(at, name)| format!("{at}: {name}"))

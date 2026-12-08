@@ -14,6 +14,15 @@ pub struct Customer {
     pub billing: Address,
     #[parallax(max_length = 20)]
     pub shipping: Option<Address>,
+    #[parallax(numeric(10, 2))]
+    pub billing_history: Vec<Address>,
+}
+
+#[derive(ValueObject)]
+pub struct Contact {
+    pub name: String,
+    #[parallax(numeric(10, 2))]
+    pub home: Address,
 }
 
 #[derive(Entity)]

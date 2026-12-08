@@ -243,7 +243,7 @@ fn lowercase_first(name: &str) -> String {
 }
 
 impl AttributeDeclaration {
-    /// An attribute stored in `column`, or in its name's default column when
+    /// An attribute declaring `column`, or its name's default column when
     /// `column` is `None`.
     #[must_use]
     pub fn new(

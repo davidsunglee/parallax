@@ -50,24 +50,6 @@ fn found(declarations: Vec<EntityDeclaration>) -> Vec<(String, &'static str, Vec
         .collect()
 }
 
-struct Tree;
-
-/// A value object type that holds itself one level down.
-fn tree() -> ValueObjectDeclaration {
-    ValueObjectDeclaration::new(
-        [scalar("label")],
-        [NestedValueObjectOccurrence::new(
-            "child",
-            Multiplicity::One,
-            true,
-            ValueObjectSource::Type {
-                key: TypeId::of::<Tree>(),
-                declare: tree,
-            },
-        )],
-    )
-}
-
 struct Address;
 
 fn address() -> ValueObjectDeclaration {
@@ -79,107 +61,6 @@ fn typed_address() -> ValueObjectSource {
         key: TypeId::of::<Address>(),
         declare: address,
     }
-}
-
-#[test]
-fn an_occurrence_with_neither_attributes_nor_nested_occurrences_is_empty_at_every_depth() {
-    let declaration = entity([top(
-        "outer",
-        Multiplicity::One,
-        false,
-        inline(
-            [],
-            [NestedValueObjectOccurrence::new(
-                "inner",
-                Multiplicity::One,
-                false,
-                inline([], []),
-            )],
-        ),
-    )]);
-    assert_eq!(
-        found(vec![declaration]),
-        [(
-            "Customer.outer.inner".to_owned(),
-            "value-object-empty",
-            Vec::new()
-        )]
-    );
-}
-
-#[test]
-fn a_many_nullable_occurrence_is_refused_at_its_own_depth() {
-    let declaration = entity([top(
-        "phones",
-        Multiplicity::Many,
-        true,
-        inline(
-            [scalar("number")],
-            [NestedValueObjectOccurrence::new(
-                "extensions",
-                Multiplicity::Many,
-                true,
-                inline([scalar("digits")], []),
-            )],
-        ),
-    )]);
-    assert_eq!(
-        found(vec![declaration]),
-        [
-            (
-                "Customer.phones".to_owned(),
-                "value-object-many-nullable",
-                Vec::new()
-            ),
-            (
-                "Customer.phones.extensions".to_owned(),
-                "value-object-many-nullable",
-                Vec::new()
-            ),
-        ]
-    );
-}
-
-#[test]
-fn a_type_that_contains_itself_is_one_cycle_at_the_occurrence_that_closes_it() {
-    let source = ValueObjectSource::Type {
-        key: TypeId::of::<Tree>(),
-        declare: tree,
-    };
-    let declaration = entity([top("tree", Multiplicity::One, true, source)]);
-    assert_eq!(
-        found(vec![declaration]),
-        [(
-            "Customer.tree.child".to_owned(),
-            "value-object-containment-cycle",
-            vec!["Customer.tree".to_owned()]
-        )]
-    );
-}
-
-#[test]
-fn a_cycle_relates_every_occurrence_from_the_first_expanding_its_shape() {
-    let source = inline(
-        [scalar("name")],
-        [NestedValueObjectOccurrence::new(
-            "tree",
-            Multiplicity::One,
-            true,
-            ValueObjectSource::Type {
-                key: TypeId::of::<Tree>(),
-                declare: tree,
-            },
-        )],
-    );
-    let declaration = entity([top("forest", Multiplicity::One, false, source)]);
-    assert_eq!(
-        found(vec![declaration]),
-        [(
-            "Customer.forest.tree.child".to_owned(),
-            "value-object-containment-cycle",
-            vec!["Customer.forest.tree".to_owned()]
-        )]
-    );
 }
 
 #[test]
@@ -222,28 +103,6 @@ fn one_type_at_several_paths_is_one_shape_and_no_cycle() {
 }
 
 #[test]
-fn a_scalar_and_a_nested_occurrence_of_one_name_collide_in_their_shape() {
-    let source = inline(
-        [scalar("geo")],
-        [NestedValueObjectOccurrence::new(
-            "geo",
-            Multiplicity::One,
-            false,
-            inline([scalar("lat")], []),
-        )],
-    );
-    let declaration = entity([top("address", Multiplicity::One, false, source)]);
-    assert_eq!(
-        found(vec![declaration]),
-        [(
-            "Customer.address.geo".to_owned(),
-            "metamodel-local-member-collision",
-            vec!["Customer.address.geo".to_owned()]
-        )]
-    );
-}
-
-#[test]
 fn a_collision_inside_a_recursive_type_is_reported_once_per_path_before_the_cycle() {
     struct Knot;
     fn knot() -> ValueObjectDeclaration {
@@ -276,25 +135,38 @@ fn a_collision_inside_a_recursive_type_is_reported_once_per_path_before_the_cycl
 }
 
 #[test]
-fn a_repeated_attribute_name_collides_at_the_later_attribute() {
-    let repeated = || inline([scalar("street"), scalar("street")], []);
-    let declaration = entity([
-        top("billing", Multiplicity::One, false, repeated()),
-        top("shipping", Multiplicity::One, false, repeated()),
-    ]);
-    assert_eq!(
-        found(vec![declaration]),
-        [
-            (
-                "Customer.billing.street".to_owned(),
-                "metamodel-local-member-collision",
-                vec!["Customer.billing.street".to_owned()]
-            ),
-            (
-                "Customer.shipping.street".to_owned(),
-                "metamodel-local-member-collision",
-                vec!["Customer.shipping.street".to_owned()]
-            ),
-        ]
+#[should_panic(expected = "a Many value object attribute is never nullable")]
+fn a_nullable_many_value_object_attribute_is_unconstructible() {
+    let _ =
+        ValueObjectAttributeDeclaration::new("tags", NeutralType::String, true, Multiplicity::Many);
+}
+
+#[test]
+#[should_panic(expected = "name is nonempty")]
+fn an_unnamed_value_object_attribute_is_unconstructible() {
+    let _ = scalar("");
+}
+
+#[test]
+#[should_panic(expected = "name is nonempty")]
+fn an_unnamed_occurrence_is_unconstructible() {
+    let _ = top("", Multiplicity::One, false, typed_address());
+}
+
+#[test]
+#[should_panic(expected = "name is nonempty")]
+fn an_occurrence_in_an_empty_column_is_unconstructible() {
+    let _ = ValueObjectOccurrence::new(
+        "address",
+        Some("".into()),
+        Multiplicity::One,
+        false,
+        typed_address(),
     );
+}
+
+#[test]
+#[should_panic(expected = "name is nonempty")]
+fn an_unnamed_nested_occurrence_is_unconstructible() {
+    let _ = NestedValueObjectOccurrence::new("", Multiplicity::One, false, typed_address());
 }

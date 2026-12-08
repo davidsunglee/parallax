@@ -14,4 +14,14 @@ pub struct Address {
     pub street: String,
 }
 
+#[derive(ValueObject)]
+pub struct Tagged<T> {
+    pub tag: T,
+}
+
+#[derive(ValueObject)]
+pub struct Borrowed<'a> {
+    pub text: &'a str,
+}
+
 fn main() {}

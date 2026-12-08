@@ -93,6 +93,12 @@ impl fmt::Display for EntityIdentity {
     }
 }
 
+/// `column`, unless it is the default column of the member `name`: what a
+/// member's column says beyond its name.
+pub(crate) fn column_override<'c>(name: &str, column: &'c str) -> Option<&'c str> {
+    (column != default_column(name)).then_some(column)
+}
+
 /// The portable default column of an entity-level member: each ASCII
 /// uppercase letter becomes `_` and its lowercase form.
 #[doc(hidden)]

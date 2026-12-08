@@ -28,7 +28,7 @@ pub struct ValueObjectAttributeDeclaration {
     pub(crate) multiplicity: Multiplicity,
 }
 
-/// A value object an entity holds, stored in one structured column.
+/// A value object an entity holds, and the column it declares.
 #[doc(hidden)]
 #[derive(Debug, Clone)]
 pub struct ValueObjectOccurrence {
@@ -76,6 +76,10 @@ impl ValueObjectDeclaration {
 }
 
 impl ValueObjectAttributeDeclaration {
+    /// # Panics
+    ///
+    /// When `name` is empty, or the attribute is nullable and `Many`: a
+    /// collection of values is never null, and core constructs neither.
     #[must_use]
     pub fn new(
         name: impl Into<Cow<'static, str>>,
@@ -83,8 +87,13 @@ impl ValueObjectAttributeDeclaration {
         nullable: bool,
         multiplicity: Multiplicity,
     ) -> Self {
+        let name = nonempty(name.into());
+        assert!(
+            !(nullable && multiplicity == Multiplicity::Many),
+            "a Many value object attribute is never nullable"
+        );
         Self {
-            name: name.into(),
+            name,
             neutral_type,
             nullable,
             multiplicity,
@@ -93,8 +102,12 @@ impl ValueObjectAttributeDeclaration {
 }
 
 impl ValueObjectOccurrence {
-    /// An occurrence stored in `column`, or in its name's default column
-    /// when `column` is `None`.
+    /// An occurrence declaring `column`, or its name's default column when
+    /// `column` is `None`.
+    ///
+    /// # Panics
+    ///
+    /// When `name` or `column` is empty: core constructs neither.
     #[must_use]
     pub fn new(
         name: impl Into<Cow<'static, str>>,
@@ -103,8 +116,8 @@ impl ValueObjectOccurrence {
         nullable: bool,
         source: ValueObjectSource,
     ) -> Self {
-        let name = name.into();
-        let column = column.unwrap_or_else(|| Cow::Owned(default_column(&name)));
+        let name = nonempty(name.into());
+        let column = column.map_or_else(|| Cow::Owned(default_column(&name)), nonempty);
         Self {
             name,
             column,
@@ -116,6 +129,9 @@ impl ValueObjectOccurrence {
 }
 
 impl NestedValueObjectOccurrence {
+    /// # Panics
+    ///
+    /// When `name` is empty, which core never constructs.
     #[must_use]
     pub fn new(
         name: impl Into<Cow<'static, str>>,
@@ -124,10 +140,18 @@ impl NestedValueObjectOccurrence {
         source: ValueObjectSource,
     ) -> Self {
         Self {
-            name: name.into(),
+            name: nonempty(name.into()),
             multiplicity,
             nullable,
             source,
         }
     }
+}
+
+fn nonempty(name: Name) -> Name {
+    assert!(
+        !name.is_empty(),
+        "a value object member or column name is nonempty"
+    );
+    name
 }
