@@ -13,14 +13,13 @@ unclaimed.
   "unclaimed": [
     "m-api-conformance", "m-auto-retry", "m-case-format", "m-concurrency",
     "m-conformance-adapter", "m-core", "m-database-binding", "m-db-error",
-    "m-descriptor", "m-dialect", "m-document-codec", "m-edit", "m-execution",
+    "m-dialect", "m-document-codec", "m-edit", "m-execution",
     "m-execution-authority", "m-execution-lifecycle", "m-inheritance",
-    "m-metamodel", "m-model-evolution", "m-model-formation", "m-navigate",
-    "m-object-query", "m-pk-gen", "m-planned-step", "m-predicate",
-    "m-predicate-write", "m-read-delivery", "m-read-planning", "m-relationship",
-    "m-schema-delta", "m-snapshot-read", "m-sql", "m-storage-layout",
-    "m-temporal-read", "m-temporal-write", "m-unit-work", "m-value-object",
-    "m-wire", "m-write-payload"
+    "m-model-evolution", "m-navigate", "m-object-query", "m-pk-gen",
+    "m-planned-step", "m-predicate", "m-predicate-write", "m-read-delivery",
+    "m-read-planning", "m-relationship", "m-schema-delta", "m-snapshot-read",
+    "m-sql", "m-storage-layout", "m-temporal-read", "m-temporal-write",
+    "m-unit-work", "m-value-object", "m-wire", "m-write-payload"
   ]
 }
 ```
@@ -326,7 +325,7 @@ Test packages under the test root are workspace members and no artifact.
 | `parallax-descriptor` (descriptor interchange) | production, optional | `parallax_descriptor` | `regex` | `parallax-core`, `parallax-yaml-json` | `parallax_descriptor`: descriptor ingestion and export |
 | `parallax-yaml-json` (document reading and writing) | production, optional | `parallax_yaml_json` | `saphyr-parser`, `serde`, `serde_json` | (none) | `parallax_yaml_json`: the YAML and JSON reader and writer of the crates that read documents |
 | `parallax-postgres` (Postgres database adapter) | production | `parallax_postgres` | (none) | `parallax-core` | `parallax_postgres`: the adapter an application constructs |
-| `parallax-conformance` | development-only | `parallax_conformance` | (none) | `parallax`, `parallax-descriptor`, `parallax-postgres` | the compatibility corpus adapter |
+| `parallax-conformance` | development-only | `parallax_conformance` | (none) | `parallax`, `parallax-descriptor`, `parallax-postgres`, `parallax-yaml-json` | the compatibility corpus adapter |
 | `xtask` | development-only | `xtask` | `proc-macro2`, `serde`, `serde_json`, `toml` | (none) | `cargo xtask`, the workspace's own automation |
 
 - **Common runtime manifest proof.** `parallax-core`'s manifest declares no

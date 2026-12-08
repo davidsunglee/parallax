@@ -54,18 +54,29 @@ pub fn diagnose_json(text: &str) -> Result<ModelIssue, Undiagnosed> {
     diagnose(text, Format::Json)
 }
 
-fn diagnose(text: &str, format: Format) -> Result<ModelIssue, Undiagnosed> {
-    let document = crate::ingest::parsed(text, format)
-        .map_err(|error| Undiagnosed::Descriptor(DescriptorError::Syntax(error)))?;
-    match crate::ingest::formed(&document) {
+/// The one issue that refuses a descriptor already decoded from YAML or JSON,
+/// diagnosed as [`diagnose_json`] diagnoses its text.
+///
+/// # Errors
+///
+/// [`Undiagnosed`] says why no single issue answers.
+pub fn diagnose_document(document: &Document) -> Result<ModelIssue, Undiagnosed> {
+    match crate::ingest::formed(document) {
         Ok(_) => Err(Undiagnosed::Accepted),
         Err(LoadError::Model(issues)) => sole(issues),
         Err(LoadError::Descriptor(DescriptorError::Schema(violations))) => {
-            family_shape(&document, &violations)
+            family_shape(document, &violations)
                 .ok_or(Undiagnosed::Descriptor(DescriptorError::Schema(violations)))
         }
         Err(LoadError::Descriptor(error)) => Err(Undiagnosed::Descriptor(error)),
     }
+}
+
+fn diagnose(text: &str, format: Format) -> Result<ModelIssue, Undiagnosed> {
+    diagnose_document(
+        &crate::ingest::parsed(text, format)
+            .map_err(|error| Undiagnosed::Descriptor(DescriptorError::Syntax(error)))?,
+    )
 }
 
 fn sole(issues: ModelIssues) -> Result<ModelIssue, Undiagnosed> {

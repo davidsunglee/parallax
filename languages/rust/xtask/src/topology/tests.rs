@@ -260,8 +260,8 @@ fn an_allowance_reaches_no_crate_through_another() {
     repository.depend("parallax-conformance", "parallax-macros", None);
     replace_once(
         &mut repository.page,
-        "| `parallax-conformance` | development-only | `parallax_conformance` | (none) | `parallax`, `parallax-descriptor`, `parallax-postgres` |",
-        "| `parallax-conformance` | development-only | `parallax_conformance` | (none) | `parallax`, `parallax-descriptor`, `parallax-macros`, `parallax-postgres` |",
+        "| `parallax-conformance` | development-only | `parallax_conformance` | (none) | `parallax`, `parallax-descriptor`, `parallax-postgres`, `parallax-yaml-json` |",
+        "| `parallax-conformance` | development-only | `parallax_conformance` | (none) | `parallax`, `parallax-descriptor`, `parallax-macros`, `parallax-postgres`, `parallax-yaml-json` |",
     );
 
     assert_eq!(

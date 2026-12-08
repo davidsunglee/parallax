@@ -1,24 +1,21 @@
-//! Every rejected case of a module formation enforces, diagnosed through the
-//! public JSON door with exactly its named rule.
+//! Rejected models through the adapter. Every case the adapter's claim selects
+//! is answered by `run` with exactly its rule, and every other case is
+//! unsupported. Every model rejection of the slice whose modules are formation's
+//! owners and frontends is graded with the same rule function, claimed or not.
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use parallax_descriptor::{DescriptorError, LoadError, Undiagnosed};
+use parallax_conformance::{Adapter, Envelope};
+use parallax_descriptor::{DescriptorError, LoadError};
 use parallax_yaml_json::{Document, Mapping};
 
-/// The modules whose rules formation enforces.
-const FORMED_MODULES: [&str; 9] = [
-    "m-metamodel",
-    "m-model-formation",
-    "m-descriptor",
-    "m-pk-gen",
-    "m-concurrency",
-    "m-inheritance",
-    "m-relationship",
-    "m-storage-layout",
-    "m-value-object",
-];
+/// The modules through which a case's model reaches formation's owners: the
+/// formation contract itself, and the descriptor door it enters by.
+const FRONTENDS: [&str; 2] = ["m-model-formation", "m-descriptor"];
+
+const PROFILE: &str = "pg-full";
 
 /// The cases whose inline model breaks a family shape the schema itself
 /// refuses, which strict ingestion reports as a schema error and the family
@@ -38,14 +35,49 @@ const VALUE_OBJECT_STORAGE_CASES: [&str; 2] = [
     "m-storage-layout-002-rejected-tpcs-inherited-column-collision.yaml",
 ];
 
-fn cases() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../../../core/compatibility/cases")
+fn root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../../..")
+}
+
+fn adapter() -> Adapter {
+    Adapter::load(root()).unwrap()
+}
+
+/// The capabilities the adapter describes.
+fn capabilities(adapter: &Adapter) -> Mapping {
+    mapping(
+        json(&adapter.describe()).get("capabilities").unwrap(),
+        "capabilities",
+    )
+    .clone()
+}
+
+/// The slice tags the described claim includes.
+fn slices(capabilities: &Mapping) -> Vec<&str> {
+    texts(
+        mapping(capabilities.get("caseTags").unwrap(), "caseTags"),
+        "include",
+    )
+}
+
+fn json(envelope: &Envelope) -> Mapping {
+    match parallax_yaml_json::parse_json(&envelope.to_json()).unwrap() {
+        Document::Mapping(envelope) => envelope,
+        other => panic!("an envelope is an object, found {other:?}"),
+    }
 }
 
 fn mapping<'a>(document: &'a Document, what: &str) -> &'a Mapping {
     match document {
         Document::Mapping(mapping) => mapping,
         other => panic!("{what} is a mapping, found {other:?}"),
+    }
+}
+
+fn text<'a>(mapping: &'a Mapping, key: &str) -> Option<&'a str> {
+    match mapping.get(key) {
+        Some(Document::String(text)) => Some(text),
+        _ => None,
     }
 }
 
@@ -62,43 +94,38 @@ fn texts<'a>(mapping: &'a Mapping, key: &str) -> Vec<&'a str> {
     }
 }
 
-/// The inline model and the rule it is refused with, when the case is a
-/// rejected model of modules formation enforces.
-fn formed_rejection(case: &Mapping) -> Option<(&Mapping, &str)> {
-    let rejected =
-        matches!(case.get("shape"), Some(Document::String(shape)) if shape == "rejected");
-    let model = case
-        .get("when")
-        .and_then(|when| mapping(when, "when").get("model"))
-        .map(|model| mapping(model, "the model"))?;
-    let formed = texts(case, "tags")
-        .iter()
-        .filter(|tag| tag.starts_with("m-"))
-        .all(|tag| FORMED_MODULES.contains(tag));
-    let rule = match mapping(case.get("then")?, "then").get("rejectedRule") {
-        Some(Document::String(rule)) => rule.as_str(),
-        _ => return None,
-    };
-    (rejected && formed).then_some((model, rule))
+/// One corpus case file.
+struct Case {
+    name: String,
+    path: PathBuf,
+    document: Mapping,
 }
 
-fn json(model: &Mapping) -> String {
-    parallax_yaml_json::to_json(&Document::Mapping(model.clone())).unwrap()
-}
+impl Case {
+    fn tags(&self) -> Vec<&str> {
+        texts(&self.document, "tags")
+    }
 
-/// The mismatch between the diagnosis and the case's rule, if any.
-fn judge(model: &Mapping, rule: &str) -> Option<String> {
-    match parallax_descriptor::diagnose_json(&json(model)) {
-        Ok(issue) if issue.code() == rule => None,
-        Ok(issue) => Some(format!("diagnosed {}", issue.code())),
-        Err(Undiagnosed::Accepted) => Some("the model was accepted".to_owned()),
-        Err(undiagnosed) => Some(format!("no single issue answers: {undiagnosed}")),
+    fn modules(&self) -> impl Iterator<Item = &str> {
+        self.tags().into_iter().filter(|tag| tag.starts_with("m-"))
+    }
+
+    fn model(&self) -> Option<&Mapping> {
+        let when = mapping(self.document.get("when")?, "when");
+        when.get("model").map(|model| mapping(model, "the model"))
+    }
+
+    fn rule(&self) -> Option<&str> {
+        text(mapping(self.document.get("then")?, "then"), "rejectedRule")
+    }
+
+    fn is_rejected_model(&self) -> bool {
+        text(&self.document, "shape") == Some("rejected") && self.model().is_some()
     }
 }
 
-/// Every case file, by name, as a document.
-fn case_documents() -> Vec<(String, Document)> {
-    let mut paths: Vec<PathBuf> = fs::read_dir(cases())
+fn corpus() -> Vec<Case> {
+    let mut paths: Vec<PathBuf> = fs::read_dir(root().join("core/compatibility/cases"))
         .unwrap()
         .map(|entry| entry.unwrap().path())
         .filter(|path| {
@@ -108,29 +135,203 @@ fn case_documents() -> Vec<(String, Document)> {
         .collect();
     paths.sort();
     paths
-        .iter()
+        .into_iter()
         .map(|path| {
             let name = path.file_name().unwrap().to_string_lossy().into_owned();
-            let document = parallax_yaml_json::parse_yaml(&fs::read_to_string(path).unwrap())
-                .unwrap_or_else(|error| panic!("{name}: {error}"));
-            (name, document)
+            let document = match parallax_yaml_json::parse_yaml(&fs::read_to_string(&path).unwrap())
+            {
+                Ok(Document::Mapping(document)) => document,
+                other => panic!("{name}: {other:?}"),
+            };
+            Case {
+                name,
+                path,
+                document,
+            }
         })
         .collect()
 }
 
-#[test]
-fn every_formed_rejected_model_is_diagnosed_with_exactly_its_rule() {
-    let documents = case_documents();
-    let judged: Vec<(&str, Option<String>)> = documents
+/// The owners of the authoritative formation manifest, from the first column
+/// of its table in `core/spec/m-model-formation.md`.
+fn formation_owners() -> BTreeSet<String> {
+    let page = fs::read_to_string(root().join("core/spec/m-model-formation.md")).unwrap();
+    let owners: BTreeSet<String> = page
+        .lines()
+        .skip_while(|line| !line.starts_with("## Authoritative formation manifest"))
+        .skip_while(|line| !line.starts_with("| Owner |"))
+        .skip(2)
+        .take_while(|line| line.starts_with('|'))
+        .filter_map(|row| row.split('|').nth(1))
+        .map(|owner| owner.trim().trim_matches('`').to_owned())
+        .collect();
+    assert!(owners.contains("m-metamodel"), "{owners:?}");
+    owners
+}
+
+/// The slice's model rejections whose every module is a formation owner or
+/// frontend, selected without reading the rule they expect.
+fn formation_cases<'c>(corpus: &'c [Case], slices: &[&str]) -> Vec<&'c Case> {
+    let owners = formation_owners();
+    corpus
         .iter()
-        .filter_map(|(name, document)| {
-            formed_rejection(mapping(document, name))
-                .map(|(model, rule)| (name.as_str(), judge(model, rule)))
+        .filter(|case| case.tags().iter().any(|tag| slices.contains(tag)))
+        .filter(|case| case.is_rejected_model())
+        .filter(|case| {
+            case.modules()
+                .all(|module| owners.contains(module) || FRONTENDS.contains(&module))
+        })
+        .collect()
+}
+
+/// The capability filters of `m-conformance-adapter` for `command` in
+/// `dialect`, applied to `case` as the described claim states them.
+fn claims(capabilities: &Mapping, command: &str, dialect: &str, case: &Case) -> bool {
+    let case_tags = capabilities
+        .get("caseTags")
+        .map_or_default(|tags| mapping(tags, "caseTags").clone());
+    let (include, exclude) = (texts(&case_tags, "include"), texts(&case_tags, "exclude"));
+    let tags = case.tags();
+    texts(capabilities, "commands").contains(&command)
+        && texts(capabilities, "dialects").contains(&dialect)
+        && text(&case.document, "shape")
+            .is_some_and(|shape| texts(capabilities, "caseShapes").contains(&shape))
+        && case
+            .modules()
+            .all(|module| texts(capabilities, "modules").contains(&module))
+        && (include.is_empty() || tags.iter().any(|tag| include.contains(tag)))
+        && !tags.iter().any(|tag| exclude.contains(tag))
+}
+
+/// The mismatch between the adapter's `run` and the case, if any.
+fn run_mismatch(adapter: &Adapter, case: &Case) -> Option<String> {
+    let run = adapter.run(&case.path, PROFILE).unwrap();
+    let envelope = json(&run);
+    let observations = envelope
+        .get("observations")
+        .map(|observations| mapping(observations, "observations"));
+    let expected_case = format!("core/compatibility/cases/{}", case.name);
+    let answered = (
+        run.exit_code(),
+        text(&envelope, "status"),
+        text(&envelope, "case"),
+        text(&envelope, "profile"),
+        envelope.get("emissions"),
+        observations.and_then(|observations| observations.get("databaseCalls")),
+        observations.and_then(|observations| text(observations, "rejectedRule")),
+    );
+    match answered {
+        (
+            0,
+            Some("ok"),
+            Some(echoed),
+            Some(PROFILE),
+            Some(Document::Sequence(emissions)),
+            Some(Document::Integer(calls)),
+            Some(rule),
+        ) if echoed == expected_case
+            && emissions.is_empty()
+            && calls.as_i64() == Some(0)
+            && Some(rule) == case.rule() =>
+        {
+            None
+        }
+        _ => Some(run.to_json()),
+    }
+}
+
+#[test]
+fn every_claimed_case_is_answered_by_run_and_every_other_case_is_unsupported() {
+    let adapter = adapter();
+    let corpus = corpus();
+    let capabilities = capabilities(&adapter);
+    let formation: Vec<&str> = formation_cases(&corpus, &slices(&capabilities))
+        .iter()
+        .map(|case| case.name.as_str())
+        .collect();
+    let (claimed, unclaimed): (Vec<&Case>, Vec<&Case>) = corpus
+        .iter()
+        .partition(|case| claims(&capabilities, "run", "postgres", case));
+
+    let failures: Vec<String> = claimed
+        .iter()
+        .filter_map(|case| run_mismatch(&adapter, case).map(|run| format!("{}: {run}", case.name)))
+        .chain(unclaimed.iter().filter_map(|case| {
+            let run = adapter.run(&case.path, PROFILE).unwrap();
+            (run.exit_code() != 10).then(|| format!("{}: {}", case.name, run.to_json()))
+        }))
+        .collect();
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+
+    assert!(!claimed.is_empty(), "the claim selects a case");
+    let outside_formation: Vec<&str> = claimed
+        .iter()
+        .map(|case| case.name.as_str())
+        .filter(|name| !formation.contains(name))
+        .collect();
+    assert!(
+        outside_formation.is_empty(),
+        "every claimed case is a formation case: {outside_formation:?}"
+    );
+    assert!(
+        unclaimed
+            .iter()
+            .any(|case| formation.contains(&case.name.as_str())),
+        "a formation case outside the claim is answered unsupported"
+    );
+}
+
+#[test]
+fn compile_answers_every_claimed_rejected_case_run_only() {
+    let adapter = adapter();
+    let capabilities = capabilities(&adapter);
+    let corpus = corpus();
+    let claimed: Vec<&Case> = corpus
+        .iter()
+        .filter(|case| claims(&capabilities, "compile", "postgres", case))
+        .collect();
+    assert!(!claimed.is_empty());
+    let failures: Vec<String> = claimed
+        .iter()
+        .filter_map(|case| {
+            let compile = adapter.compile(&case.path, "postgres").unwrap();
+            let envelope = json(&compile);
+            let diagnostic = match envelope.get("diagnostics") {
+                Some(Document::Sequence(diagnostics)) => diagnostics
+                    .first()
+                    .and_then(|first| text(mapping(first, "a diagnostic"), "code")),
+                _ => None,
+            };
+            let run_only = (compile.exit_code(), text(&envelope, "status"), diagnostic)
+                == (11, Some("run-only"), Some("compile-run-only"))
+                && text(&envelope, "caseShape") == Some("rejected");
+            (!run_only).then(|| format!("{}: {}", case.name, compile.to_json()))
         })
         .collect();
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn every_formation_case_is_refused_with_exactly_its_rule() {
+    let capabilities = capabilities(&adapter());
+    let corpus = corpus();
+    let judged = formation_cases(&corpus, &slices(&capabilities));
     let failures: Vec<String> = judged
         .iter()
-        .filter_map(|(name, failure)| failure.as_ref().map(|failure| format!("{name}: {failure}")))
+        .filter_map(|case| {
+            let model = Document::Mapping(case.model().unwrap().clone());
+            match (parallax_conformance::rejected_rule(&model), case.rule()) {
+                (Ok(rule), Some(expected)) if rule == expected => None,
+                (Ok(rule), expected) => Some(format!(
+                    "{}: refused with {rule}, expected {expected:?}",
+                    case.name
+                )),
+                (Err(undiagnosed), _) => Some(format!(
+                    "{}: no single rule refuses it: {undiagnosed}",
+                    case.name
+                )),
+            }
+        })
         .collect();
     assert!(
         failures.is_empty(),
@@ -147,7 +348,7 @@ fn every_formed_rejected_model_is_diagnosed_with_exactly_its_rule() {
         "m-storage-layout",
     ] {
         assert!(
-            judged.iter().any(|(name, _)| name.starts_with(module)),
+            judged.iter().any(|case| case.name.starts_with(module)),
             "the sweep graded a {module} case"
         );
     }
@@ -156,7 +357,7 @@ fn every_formed_rejected_model_is_diagnosed_with_exactly_its_rule() {
         .chain(&VALUE_OBJECT_STORAGE_CASES)
     {
         assert!(
-            judged.iter().any(|(judged, _)| judged == name),
+            judged.iter().any(|case| case.name == *name),
             "the sweep graded {name}"
         );
     }
@@ -164,17 +365,17 @@ fn every_formed_rejected_model_is_diagnosed_with_exactly_its_rule() {
 
 #[test]
 fn strict_ingestion_refuses_each_schema_refused_family_shape_by_the_schema() {
-    let documents = case_documents();
-    let shapes: Vec<(&str, Option<LoadError>)> = documents
+    let corpus = corpus();
+    let shapes: Vec<(&str, Option<LoadError>)> = corpus
         .iter()
-        .filter(|(name, _)| SCHEMA_REFUSED_FAMILY_SHAPES.contains(&name.as_str()))
-        .filter_map(|(name, document)| {
-            formed_rejection(mapping(document, name)).map(|(model, _)| {
-                (
-                    name.as_str(),
-                    parallax_descriptor::from_json(&json(model)).err(),
-                )
-            })
+        .filter(|case| SCHEMA_REFUSED_FAMILY_SHAPES.contains(&case.name.as_str()))
+        .map(|case| {
+            let model = Document::Mapping(case.model().unwrap().clone());
+            let text = parallax_yaml_json::to_json(&model).unwrap();
+            (
+                case.name.as_str(),
+                parallax_descriptor::from_json(&text).err(),
+            )
         })
         .collect();
     assert_eq!(shapes.len(), SCHEMA_REFUSED_FAMILY_SHAPES.len());
