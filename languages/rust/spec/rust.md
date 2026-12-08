@@ -60,7 +60,7 @@ Python binding, and the shared descriptor is the contract between them
 | Secrets | `Password` never prints its content. |
 | Third-party types | The third-party items in the public API are the scalar types an application chose for its fields, `futures_core::Stream`, which a stream implements, and serde's traits behind the `serde` feature. No driver or TLS type appears. |
 | Imports | `parallax::prelude` brings in what a call site needs, less every name that the standard library, tokio, axum, serde or a supported type crate also exports. Those are written with their path: `parallax::Error`, `parallax::Query`, `parallax::Timestamp`, `parallax::Date`, `parallax::Time`, `parallax::Uuid` and `parallax::Version`. The prelude defines no `Result` alias. |
-| Generated names | A derive generates two tiers of item. An item an application writes is public API and stands beside the struct, named for the entity and one word for what it holds: `OrderFields`, `OrderDraft`, `OrderRelationships`, `PaymentVariant`. `OrderRelationships` is a trait, so a module that calls a relationship accessor imports it beside the struct ([Declarations](declarations.md#relationships)). A helper an application never writes goes inside `const _: () = { .. };` when no item outside it names it, and otherwise stands beside the struct, `#[doc(hidden)]` and named `__<Entity><Word>`: `__OrderTypes`. An associated item a derive adds to the struct itself is named `__PARALLAX_<NAME>`. Both tiers' names are reserved beside each derived struct, and every `__PARALLAX_` name on it. Generated paths are absolute and start at `::parallax::`, so an application imports the crate under that name. Generated names and documentation pass the lints an application may deny or forbid, such as `missing_docs` and `non_camel_case_types`, and generated items carry no `#[allow]` or `#[expect]`, which a crate-level `forbid` refuses. |
+| Generated names | A derive generates two tiers of item. An item an application writes is public API and stands beside the struct, named for the entity and one word for what it holds: `OrderFields`, `OrderDraft`, `OrderRelationships`, `PaymentVariant`. `OrderRelationships` is a trait, so a module that calls a relationship accessor imports it beside the struct ([Declarations](declarations.md#relationships)). A helper an application never writes goes inside `const _: () = { .. };` when no item outside it names it, and otherwise stands beside the struct, `#[doc(hidden)]` and named `__<Entity><Word>`. `__OrderTypes` is the one such name a derived struct has, and a derive adds no associated item to the struct itself. Both tiers' names are reserved beside each derived struct. Generated paths are absolute and start at `::parallax::`, so an application imports the crate under that name. Generated names and documentation pass the lints an application may deny or forbid, such as `missing_docs` and `non_camel_case_types`, and generated items carry no `#[allow]` or `#[expect]`, which a crate-level `forbid` refuses. |
 | Reserved names | `Node<T>` reserves the method names `version`, `edit`, `to_wire`, `variant`, `valid_start` and `valid_end`. A method added to `Node<T>` before 1.0 joins the list, and `Inserted<T>` has no method outside it. A derive refuses a relationship of a reserved name. The version's accessor is `version()` whatever name its header declares ([Declarations](declarations.md#keys-and-versions)), so that name is not checked against this list. A method on the application's struct is hidden when called through a handle that has a method of the same name, and stays reachable on the struct. An operation added to `Node<T>` after 1.0 is an associated function, `Node::op(&node)`, so it hides no application method. |
 
 ## Compile-time refusals
@@ -145,6 +145,16 @@ transaction, and a write backed by a value another attempt read or inserted.
   differently under the two.
 - **A repeated key is a syntax error**, in a YAML or a JSON descriptor. Core
   does not say, and Python keeps the last value.
+- **The adapter's `pg-full` profile records its dialect and names no
+  recipe.** The
+  [provider contract](../../../core/spec/database-provider-test-contract.md#3-provider-and-matrix-contract)
+  has a profile derive its dialect from its adapter's declaration and name
+  the recipe that runs its matrix, and Rust has no Postgres adapter yet.
+  `parallax-conformance` answers `run` under `pg-full` with the `postgres`
+  dialect. The profile grades only claimed rejected cases, which make no
+  database call and emit nothing, so it cannot report a database run that did
+  not happen. The change that builds the Postgres adapter derives the
+  profile from that adapter's declaration and names its recipe.
 
 ## Dependency and artifact contracts
 

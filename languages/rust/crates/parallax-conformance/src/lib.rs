@@ -12,7 +12,7 @@ mod envelope;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use parallax_descriptor::Undiagnosed;
+use parallax_descriptor::__private::Undiagnosed;
 use parallax_yaml_json::Document;
 
 pub use case::CaseError;
@@ -39,8 +39,8 @@ struct Profile {
     dialect: &'static str,
 }
 
-/// The profiles `run` answers under. A rejected case is the only one the
-/// claim selects, and it executes nothing, so no profile opens a database yet.
+/// The profiles `run` answers under. The binding page records why a profile
+/// names its dialect.
 const PROFILES: [Profile; 1] = [Profile {
     name: "pg-full",
     dialect: "postgres",
@@ -222,7 +222,7 @@ impl Adapter {
 /// than one issue, or an ingestion phase refuses it outside the diagnosed
 /// family shapes.
 pub fn rejected_rule(model: &Document) -> Result<&'static str, Undiagnosed> {
-    parallax_descriptor::diagnose_document(model).map(|issue| issue.code())
+    parallax_descriptor::__private::diagnose(model).map(|issue| issue.code())
 }
 
 #[cfg(test)]

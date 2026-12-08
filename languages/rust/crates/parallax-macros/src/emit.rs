@@ -1,7 +1,7 @@
 //! The items `#[derive(Entity)]` generates beside the struct.
 
 use proc_macro2::{Ident, Literal, TokenStream};
-use quote::{format_ident, quote, quote_spanned};
+use quote::{ToTokens, format_ident, quote, quote_spanned};
 use syn::ext::IdentExt;
 use syn::spanned::Spanned;
 
@@ -23,9 +23,14 @@ pub(crate) fn entity(entity: &EntityInput) -> TokenStream {
         .fields
         .iter()
         .enumerate()
-        .map(|(position, field)| member(field, position))
+        .map(|(position, field)| {
+            let ty = named_type(ident, position, &field.ty);
+            let fact = fact(field, &ty);
+            let member = member(field, &ty, &fact);
+            (fact, member)
+        })
         .unzip();
-    let facts = field_facts(ident, &facts);
+    let facts = evaluated(&facts);
     let version = entity.header.version.as_ref().map(|header| {
         let version = version(header);
         quote!(.attributes([#version]))
@@ -60,7 +65,7 @@ pub(crate) fn entity(entity: &EntityInput) -> TokenStream {
                 }
             }
         });
-    let named_types = named_types(entity);
+    let named_types = named_types(ident, authored_types(entity));
     let fields_doc = format!("The field tokens of [`{entity_name}`].");
     quote! {
         #[doc = #fields_doc]
@@ -112,8 +117,12 @@ fn tokens(entity: &EntityInput) -> impl Iterator<Item = (TokenStream, TokenStrea
                 ..
             },
         )| {
-            let ty = named_type(entity, position, ty);
-            let doc = format!("The token of the `{}` field.", field.unraw());
+            let doc = format!(
+                "The token of the `{}` field, of type `{}`.",
+                field.unraw(),
+                spelling(ty)
+            );
+            let ty = named_type(ident, position, ty);
             (
                 quote!(#[doc = #doc] pub #field: ::parallax::Field<#ident, #ty>,),
                 quote!(#field: ::parallax::Field::new(#name),),
@@ -130,8 +139,12 @@ fn tokens(entity: &EntityInput) -> impl Iterator<Item = (TokenStream, TokenStrea
                 ..
             },
         )| {
-            let target = named_type(entity, entity.fields.len() + position, target);
-            let doc = format!("The token of the `{}` relationship.", relationship.unraw());
+            let doc = format!(
+                "The token of the `{}` relationship, targeting `{}`.",
+                relationship.unraw(),
+                spelling(target)
+            );
+            let target = named_type(ident, entity.fields.len() + position, target);
             (
                 quote!(#[doc = #doc] pub #relationship: ::parallax::Related<#ident, #target>,),
                 quote!(#relationship: ::parallax::Related::new(#name),),
@@ -139,8 +152,12 @@ fn tokens(entity: &EntityInput) -> impl Iterator<Item = (TokenStream, TokenStrea
         },
     );
     let parent = entity.parent.iter().map(move |ParentInput { ident, ty }| {
+        let doc = format!(
+            "The field tokens of the parent field `{}`, of type `{}`.",
+            ident.unraw(),
+            spelling(ty)
+        );
         let ty = parent_type(entity, ty);
-        let doc = format!("The field tokens of the parent field `{}`.", ident.unraw());
         (
             quote!(#[doc = #doc] pub #ident: <#ty as ::parallax::Entity>::Fields,),
             quote!(#ident: <#ty as ::parallax::Entity>::FIELDS,),
@@ -168,25 +185,36 @@ fn parent_type(entity: &EntityInput, authored: &syn::Type) -> TokenStream {
     quote_spanned!(authored.span()=> <#ident as ::parallax::__private::Subtype>::Parent)
 }
 
-/// The type the tokens struct names at `position`, read through the entity's
-/// implementation of its types trait and reported at the authored type.
-fn named_type(entity: &EntityInput, position: usize, authored: &syn::Type) -> TokenStream {
-    let ident = &entity.ident;
-    let types = types_ident(entity);
+/// The type at `position` of the struct `ident`, read through the struct's
+/// implementation of its types trait. Its first and last tokens take the
+/// authored type's, so the compiler reports it across the whole authored
+/// type.
+fn named_type(ident: &Ident, position: usize, authored: &syn::Type) -> TokenStream {
+    let types = types_ident(ident);
     let position = Literal::usize_unsuffixed(position);
-    quote_spanned!(authored.span()=> <#ident as #types<#position>>::Type)
+    let first = authored.span();
+    let last = authored
+        .to_token_stream()
+        .into_iter()
+        .last()
+        .map_or(first, |token| token.span());
+    let projection = quote_spanned!(first=> <#ident as #types<#position>>::);
+    quote_spanned!(last=> #projection Type)
 }
 
-/// The trait naming each field type and relationship target by its position,
-/// implemented on the entity, where `Self` is the entity however the type
-/// spells it. The tokens struct is a different `Self` context, so it names
-/// each type through this trait rather than as authored. The trait is
-/// private to the entity's module, so a named type may be less visible than
-/// the entity or be selected through a private trait.
-fn named_types(entity: &EntityInput) -> Option<TokenStream> {
-    let ident = &entity.ident;
-    let types = types_ident(entity);
-    let impls: Vec<TokenStream> = authored_types(entity)
+/// The trait naming each of a derived struct's authored types by its
+/// position, implemented on the struct, where `Self` is the struct however
+/// the type spells it. Every other context the derive generates names a
+/// field's type through this trait rather than as authored: the tokens
+/// struct, the field's evaluated facts and the declaration. The trait is
+/// private to the struct's module, so a named type may be less visible than
+/// the struct or be selected through a private trait.
+fn named_types<'a>(
+    ident: &Ident,
+    authored: impl Iterator<Item = &'a syn::Type>,
+) -> Option<TokenStream> {
+    let types = types_ident(ident);
+    let impls: Vec<TokenStream> = authored
         .enumerate()
         .map(|(position, ty)| {
             let position = Literal::usize_unsuffixed(position);
@@ -210,8 +238,36 @@ fn named_types(entity: &EntityInput) -> Option<TokenStream> {
     })
 }
 
-fn types_ident(entity: &EntityInput) -> syn::Ident {
-    format_ident!("__{}Types", entity.ident.unraw())
+fn types_ident(ident: &Ident) -> Ident {
+    format_ident!("__{}Types", ident.unraw())
+}
+
+/// The type as its author wrote it, where the compiler gives the whole of its
+/// source, and otherwise its tokens spaced as Rust code usually is.
+fn spelling(ty: &syn::Type) -> String {
+    let tokens = ty.to_token_stream().to_string();
+    ty.span()
+        .source_text()
+        .filter(|text| {
+            text.parse::<TokenStream>()
+                .is_ok_and(|source| source.to_string() == tokens)
+        })
+        .unwrap_or_else(|| {
+            [
+                (" :: ", "::"),
+                (":: ", "::"),
+                ("< ", "<"),
+                (" <", "<"),
+                (" >", ">"),
+                (" ,", ","),
+                (" ;", ";"),
+                ("& ", "&"),
+            ]
+            .into_iter()
+            .fold(tokens, |text, (spaced, joined)| {
+                text.replace(spaced, joined)
+            })
+        })
 }
 
 /// The table and the root-owned policies the header declares.
@@ -277,18 +333,20 @@ pub(crate) fn value_object(value_object: &ValueObjectInput) -> TokenStream {
         .iter()
         .enumerate()
         .map(|(position, field)| {
-            let fact = Fact {
-                name: fact_name(position),
-                ty: quote!(::parallax::__private::Declared),
-                value: declared(&field.ty, field.numeric.as_ref()),
-            };
-            let (name, constant) = (&field.name, &fact.name);
-            let member = quote!(::parallax::__private::value_object_member(#name, Self::#constant));
+            let fact = declared(
+                &named_type(ident, position, &field.ty),
+                field.numeric.as_ref(),
+            );
+            let name = &field.name;
+            let member = quote!(::parallax::__private::value_object_member(#name, #fact));
             (fact, member)
         })
         .unzip();
-    let facts = field_facts(ident, &facts);
+    let named_types = named_types(ident, value_object.fields.iter().map(|field| &field.ty));
+    let facts = evaluated(&facts);
     quote! {
+        #named_types
+
         #facts
 
         #[automatically_derived]
@@ -300,38 +358,15 @@ pub(crate) fn value_object(value_object: &ValueObjectInput) -> TokenStream {
     }
 }
 
-/// What one field declares, which the struct's declaration reads.
-struct Fact {
-    name: Ident,
-    ty: TokenStream,
-    value: TokenStream,
-}
-
-fn fact_name(position: usize) -> Ident {
-    format_ident!("__PARALLAX_MEMBER_{position}")
-}
-
-/// Each field's facts as a private constant of the struct. An impl on the
-/// struct resolves `Self` in a field's type however the type spells it, and
-/// naming each constant in `const _` evaluates it, so a field whose facts
-/// core refuses fails to compile whether or not anything calls the
-/// declaration.
-fn field_facts(ident: &Ident, facts: &[Fact]) -> Option<TokenStream> {
+/// Evaluates each field's facts where the struct is declared, so a field
+/// whose facts core refuses fails to compile whether or not anything calls
+/// the declaration. A constant read only from a function body is not
+/// evaluated by `cargo check`.
+fn evaluated(facts: &[TokenStream]) -> Option<TokenStream> {
     (!facts.is_empty()).then(|| {
-        let constants = facts.iter().map(|Fact { name, ty, value }| {
-            quote! {
-                #[doc(hidden)]
-                const #name: #ty = #value;
-            }
-        });
-        let names = facts.iter().map(|fact| &fact.name);
         quote! {
             const _: () = {
-                impl #ident {
-                    #(#constants)*
-                }
-
-                #(let _ = #ident::#names;)*
+                #(let _ = #facts;)*
             };
         }
     })
@@ -339,7 +374,7 @@ fn field_facts(ident: &Ident, facts: &[Fact]) -> Option<TokenStream> {
 
 /// What a field of type `ty` declares: the attribute its `numeric(..)`
 /// states, or else whatever member its type declares on its own.
-fn declared(ty: &syn::Type, numeric: Option<&NumericInput>) -> TokenStream {
+fn declared(ty: &TokenStream, numeric: Option<&NumericInput>) -> TokenStream {
     numeric.map_or_else(
         || quote!(::parallax::__private::declared::<#ty>()),
         |numeric| {
@@ -353,35 +388,37 @@ fn declared(ty: &syn::Type, numeric: Option<&NumericInput>) -> TokenStream {
     )
 }
 
-/// The field's member, a value object occurrence or a scalar attribute,
-/// whichever its type declares, and the fact it reads. A numeric field
-/// without `numeric(..)`, or one its type cannot hold, fails to compile. A
-/// key only an attribute takes makes the field a scalar attribute, so on a
-/// value object field it fails to compile.
-fn member(field: &FieldInput, position: usize) -> (Fact, TokenStream) {
-    let ty = &field.ty;
-    let name = &field.name;
-    let column = optional_text(field.column.as_ref());
-    let constant = fact_name(position);
-    let scalar_keys = field.primary_key || field.read_only || field.max_length.is_some();
-    if !scalar_keys {
-        let fact = Fact {
-            name: constant.clone(),
-            ty: quote!(::parallax::__private::Declared),
-            value: declared(ty, field.numeric.as_ref()),
-        };
-        return (
-            fact,
-            quote!(::parallax::__private::member(#name, #column, Self::#constant)),
-        );
+/// What the field of type `ty` declares on its own: a scalar attribute when
+/// it carries a key only an attribute takes, and otherwise the member its
+/// type declares. A numeric field without `numeric(..)`, or one its type
+/// cannot hold, fails to compile, and so does a value object field with a
+/// key only an attribute takes.
+fn fact(field: &FieldInput, ty: &TokenStream) -> TokenStream {
+    if !takes_attribute_keys(field) {
+        return declared(ty, field.numeric.as_ref());
     }
-    let scalar = field.numeric.as_ref().map_or_else(
+    field.numeric.as_ref().map_or_else(
         || quote!(::parallax::__private::scalar::<#ty>()),
         |numeric| {
             let (precision, scale) = (numeric.precision, numeric.scale);
             quote!(::parallax::__private::numeric::<#ty>(#precision, #scale))
         },
-    );
+    )
+}
+
+fn takes_attribute_keys(field: &FieldInput) -> bool {
+    field.primary_key || field.read_only || field.max_length.is_some()
+}
+
+/// The member of the field of type `ty` from its `fact`: a value object
+/// occurrence or a scalar attribute, whichever its type declares, or a scalar
+/// attribute with the keys only an attribute takes.
+fn member(field: &FieldInput, ty: &TokenStream, fact: &TokenStream) -> TokenStream {
+    let name = &field.name;
+    let column = optional_text(field.column.as_ref());
+    if !takes_attribute_keys(field) {
+        return quote!(::parallax::__private::member(#name, #column, #fact));
+    }
     let primary_key = field.primary_key.then(|| {
         let generation = field.key_sequence.as_ref().map_or_else(
             || quote!(::parallax::PrimaryKeyGeneration::ApplicationAssigned),
@@ -395,21 +432,15 @@ fn member(field: &FieldInput, position: usize) -> (Fact, TokenStream) {
     let max_length = field.max_length.map(
         |max_length| quote!(.max_length(::parallax::__private::max_length::<#ty>(#max_length))),
     );
-    let fact = Fact {
-        name: constant.clone(),
-        ty: quote!(::parallax::__private::ScalarAttribute),
-        value: scalar,
-    };
-    let member = quote! {
+    quote! {
         ::parallax::__private::DeclaredMember::Attribute(
-            ::parallax::__private::attribute(#name, #column, Self::#constant)
+            ::parallax::__private::attribute(#name, #column, #fact)
                 #primary_key #read_only #max_length
         )
-    };
-    (fact, member)
+    }
 }
 
-fn key_sequence(ty: &syn::Type, sequence: &KeySequenceInput) -> TokenStream {
+fn key_sequence(ty: &TokenStream, sequence: &KeySequenceInput) -> TokenStream {
     let option = |value: Option<i64>| {
         value.map_or_else(
             || quote!(::core::option::Option::None),

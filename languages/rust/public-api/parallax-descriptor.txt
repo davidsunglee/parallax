@@ -110,25 +110,6 @@ impl core::marker::Unpin for parallax_descriptor::PathSegment
 impl core::marker::UnsafeUnpin for parallax_descriptor::PathSegment
 impl core::panic::unwind_safe::RefUnwindSafe for parallax_descriptor::PathSegment
 impl core::panic::unwind_safe::UnwindSafe for parallax_descriptor::PathSegment
-pub enum parallax_descriptor::Undiagnosed
-pub parallax_descriptor::Undiagnosed::Accepted
-pub parallax_descriptor::Undiagnosed::Descriptor(parallax_descriptor::DescriptorError)
-pub parallax_descriptor::Undiagnosed::Several(parallax_core::formation::ModelIssues)
-impl core::error::Error for parallax_descriptor::Undiagnosed
-pub fn parallax_descriptor::Undiagnosed::source(&self) -> core::option::Option<&(dyn core::error::Error + 'static)>
-impl core::fmt::Debug for parallax_descriptor::Undiagnosed
-pub fn parallax_descriptor::Undiagnosed::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl core::fmt::Display for parallax_descriptor::Undiagnosed
-pub fn parallax_descriptor::Undiagnosed::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl core::marker::Forget for parallax_descriptor::Undiagnosed
-impl core::marker::Freeze for parallax_descriptor::Undiagnosed
-impl core::marker::Move for parallax_descriptor::Undiagnosed
-impl core::marker::Send for parallax_descriptor::Undiagnosed
-impl core::marker::Sync for parallax_descriptor::Undiagnosed
-impl core::marker::Unpin for parallax_descriptor::Undiagnosed
-impl core::marker::UnsafeUnpin for parallax_descriptor::Undiagnosed
-impl !core::panic::unwind_safe::RefUnwindSafe for parallax_descriptor::Undiagnosed
-impl !core::panic::unwind_safe::UnwindSafe for parallax_descriptor::Undiagnosed
 pub struct parallax_descriptor::Difference
 impl core::clone::Clone for parallax_descriptor::Difference
 pub fn parallax_descriptor::Difference::clone(&self) -> Self
@@ -249,9 +230,6 @@ impl core::marker::UnsafeUnpin for parallax_descriptor::Violations
 impl core::panic::unwind_safe::RefUnwindSafe for parallax_descriptor::Violations
 impl core::panic::unwind_safe::UnwindSafe for parallax_descriptor::Violations
 pub fn parallax_descriptor::check_drift(&parallax_core::model::domain_model::DomainModel, &parallax_core::model::domain_model::DomainModel) -> core::result::Result<(), parallax_descriptor::DriftError>
-pub fn parallax_descriptor::diagnose_document(&parallax_yaml_json::document::Document) -> core::result::Result<parallax_core::model::issue::ModelIssue, parallax_descriptor::Undiagnosed>
-pub fn parallax_descriptor::diagnose_json(&str) -> core::result::Result<parallax_core::model::issue::ModelIssue, parallax_descriptor::Undiagnosed>
-pub fn parallax_descriptor::diagnose_yaml(&str) -> core::result::Result<parallax_core::model::issue::ModelIssue, parallax_descriptor::Undiagnosed>
 pub fn parallax_descriptor::from_json(&str) -> core::result::Result<parallax_core::model::domain_model::DomainModel, parallax_descriptor::LoadError>
 pub fn parallax_descriptor::from_yaml(&str) -> core::result::Result<parallax_core::model::domain_model::DomainModel, parallax_descriptor::LoadError>
 pub fn parallax_descriptor::to_document(&parallax_core::model::domain_model::DomainModel) -> core::result::Result<parallax_yaml_json::document::Document, parallax_descriptor::ExportError>
