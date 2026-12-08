@@ -47,8 +47,5 @@ pub fn from_json(text: &str) -> Result<DomainModel, LoadError> {
 }
 
 fn ingest(text: &str, format: Format) -> Result<DomainModel, LoadError> {
-    let document = ingest::checked_document(text, format)?;
-    let declarations =
-        entity::read_all(&element::Element::root(&document)).map_err(DescriptorError::from)?;
-    parallax_core::form_model(declarations).map_err(LoadError::Model)
+    ingest::formed(&ingest::parsed(text, format).map_err(DescriptorError::Syntax)?)
 }

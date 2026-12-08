@@ -221,7 +221,7 @@ fn entity(
         declared_temporality: temporality,
         declared_attributes,
         authored_attributes: authored_count,
-        declared_as_of_axes: axes.clone(),
+        declared_as_of_axes: axes,
         declared_inheritance,
         misplaced,
         indices,
@@ -233,7 +233,7 @@ fn entity(
         version,
         persistence: persistence.unwrap_or_default(),
         temporality: deriving,
-        as_of_axes: axes,
+        root: id,
     };
     Resolved {
         data,
@@ -593,7 +593,7 @@ impl MissingComponent {
     /// it names no attribute the entity has.
     fn issue(&self, model: &Model) -> ResolutionIssue {
         let entity = model.entity(self.entity);
-        let (code, message) = if entity.attribute_by_name.contains_key(&self.component) {
+        let (code, message) = if inherits(model, entity, &self.component) {
             (
                 ResolutionCode::IndexAttributeNotLocal,
                 format!(
@@ -622,92 +622,123 @@ impl MissingComponent {
     }
 }
 
-/// The model of the entities, each populated parents first with what it has
-/// through its ancestry: their attributes before its own, its root's key,
-/// version, persistence and temporality. An entity whose ancestry walk
-/// revisits an entity, so is on or below a parent cycle, keeps its own.
+/// Whether an ancestor of the entity declares the name. Every declaration
+/// bearing an ancestor's identity is asked, so the answer does not depend on
+/// which of two declarations of one identity resolution kept; the walk stops
+/// where it meets an identity it has already asked.
+fn inherits(model: &Model, entity: &EntityData, name: &Name) -> bool {
+    let mut asked: HashSet<EntityId> = HashSet::new();
+    let mut pending: Vec<&EntityData> = vec![entity];
+    while let Some(current) = pending.pop() {
+        let ancestors = current
+            .parent()
+            .filter(|&parent| asked.insert(parent))
+            .map_or_else(Vec::new, |parent| bearers(model, parent));
+        if ancestors.iter().any(|ancestor| {
+            ancestor
+                .declared_attributes
+                .iter()
+                .any(|attribute| &attribute.name == name)
+        }) {
+            return true;
+        }
+        pending.extend(ancestors);
+    }
+    false
+}
+
+/// The entity a resolved reference names and every later entity of its
+/// identity: a reference resolves to the first, and entities are in identity
+/// order.
+fn bearers(model: &Model, first: EntityId) -> Vec<&EntityData> {
+    let identity = &model.entity(first).identity;
+    model.entities[first.0..]
+        .iter()
+        .take_while(|entity| &entity.identity == identity)
+        .collect()
+}
+
+/// The model of the entities, each subtype populated after its parent with
+/// what it has through its ancestry: its parent's attributes before its own,
+/// and its root's key, version, persistence, temporality and axes. An entity
+/// outside a family, a root, and an entity whose ancestry walk revisits an
+/// entity, so is on or below a parent cycle, keep their own.
 fn populated(entities: Vec<EntityData>, by_identity: HashMap<EntityIdentity, EntityId>) -> Model {
-    let effective: Vec<Effective> = (0..entities.len())
-        .map(|position| Effective::of(&entities, &ancestry(&entities, EntityId(position))))
+    let mut subtypes: Vec<(usize, EntityId, EntityId)> = (0..entities.len())
+        .map(EntityId)
+        .filter_map(|id| {
+            let parent = entities[id.0].parent()?;
+            depth(&entities, id).map(|depth| (depth, id, parent))
+        })
         .collect();
+    subtypes.sort_by_key(|&(depth, ..)| depth);
+    let mut entities = entities;
+    for (_, id, parent) in subtypes {
+        let membership = Membership::inherited(&entities[parent.0], &entities[id.0]);
+        membership.apply(&mut entities[id.0]);
+    }
     Model {
-        entities: entities
-            .into_iter()
-            .zip(effective)
-            .map(|(data, effective)| effective.apply(data))
-            .collect(),
+        entities,
         by_identity,
     }
 }
 
-/// The entity's ancestry, root first and ending at the entity, or the entity
-/// alone when its walk meets a cycle: a walk longer than the model repeats.
-fn ancestry(entities: &[EntityData], id: EntityId) -> Vec<EntityId> {
-    let walk: Vec<EntityId> =
-        std::iter::successors(Some(id), |&current| entities[current.0].parent())
-            .take(entities.len() + 1)
-            .collect();
-    if walk.len() > entities.len() {
-        vec![id]
-    } else {
-        walk.into_iter().rev().collect()
-    }
+/// How many parent links lead upward from the entity until one ends, or none
+/// when the walk meets a cycle: a walk longer than the model repeats.
+fn depth(entities: &[EntityData], id: EntityId) -> Option<usize> {
+    let walk = std::iter::successors(Some(id), |&current| entities[current.0].parent())
+        .take(entities.len() + 1)
+        .count();
+    (walk <= entities.len()).then(|| walk - 1)
 }
 
-/// What is true of an entity through its ancestry.
-struct Effective {
+/// What a subtype has through its parent, whose own membership is already
+/// populated.
+struct Membership {
     attributes: Vec<AttributeId>,
     attribute_by_name: HashMap<Name, AttributeId>,
     primary_key: Option<AttributeId>,
     version: Option<AttributeId>,
     persistence: PersistenceMode,
     temporality: Temporality,
-    as_of_axes: Vec<AsOfAxisData>,
+    root: EntityId,
 }
 
-impl Effective {
-    /// Read from the entities as their own declarations resolved: the
-    /// ancestry's attributes in order, a later name winning the lookup, and
-    /// the topmost entity's settings. A root-owned setting a descendant
-    /// redeclares therefore reads as its root's.
-    fn of(entities: &[EntityData], ancestry: &[EntityId]) -> Self {
-        let top = &entities[ancestry[0].0];
-        let attributes: Vec<AttributeId> = ancestry
-            .iter()
-            .flat_map(|&entity| {
-                (0..entities[entity.0].declared_attributes.len())
-                    .map(move |position| AttributeId { entity, position })
-            })
-            .collect();
-        let declaration = |id: AttributeId| &entities[id.entity.0].declared_attributes[id.position];
+impl Membership {
+    /// The parent's attributes and then the subtype's own, a subtype's name
+    /// winning the lookup, and the parent's root-owned settings, which are
+    /// its root's. A root-owned setting the subtype redeclares therefore
+    /// reads as its root's.
+    fn inherited(parent: &EntityData, own: &EntityData) -> Self {
         Self {
-            attribute_by_name: attributes
+            attributes: parent
+                .attributes
                 .iter()
-                .map(|&id| (declaration(id).name.clone(), id))
-                .collect(),
-            primary_key: attributes
-                .iter()
+                .chain(&own.attributes)
                 .copied()
-                .find(|&id| declaration(id).primary_key.is_some()),
-            attributes,
-            version: top.version,
-            persistence: top.persistence,
-            temporality: top.temporality,
-            as_of_axes: top.as_of_axes.clone(),
+                .collect(),
+            attribute_by_name: parent
+                .attribute_by_name
+                .iter()
+                .chain(&own.attribute_by_name)
+                .map(|(name, &id)| (name.clone(), id))
+                .collect(),
+            primary_key: parent.primary_key,
+            version: parent.version,
+            persistence: parent.persistence,
+            temporality: parent.temporality,
+            root: parent.root,
         }
     }
 
-    fn apply(self, data: EntityData) -> EntityData {
-        EntityData {
-            attributes: self.attributes,
-            attribute_by_name: self.attribute_by_name,
-            primary_key: self.primary_key,
-            version: self.version,
-            persistence: self.persistence,
-            temporality: self.temporality,
-            as_of_axes: self.as_of_axes,
-            ..data
-        }
+    fn apply(self, data: &mut EntityData) {
+        data.attributes = self.attributes;
+        data.attribute_by_name = self.attribute_by_name;
+        data.primary_key = self.primary_key;
+        data.version = self.version;
+        data.persistence = self.persistence;
+        data.temporality = self.temporality;
+        data.root = self.root;
     }
 }
 

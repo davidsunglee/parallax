@@ -77,8 +77,9 @@ TemporalShape =
 
 Both lookups are total and nonthrowing. The shape covers **every** accepted
 Entity and is absent only for an identity outside the accepted Metamodel: an
-Entity's shape derives from its family root's declared axes (the Inheritance
-Facet supplies the root), and a standalone Entity is its own root. The axis is
+Entity's shape derives from its membership's `as_of_axes`
+([m-metamodel](m-metamodel.md#entity-metadata)), which are its family root's
+declared axes, and a standalone Entity is its own root. The axis is
 absent for an unknown identity or a dimension the Entity's shape does not
 declare. The closed `TemporalShape` algebra makes the unsupported Valid-Time-Only
 formation unrepresentable: no variant declares Valid Time without Transaction

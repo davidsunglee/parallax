@@ -242,16 +242,19 @@ fn total<P: IsA<Payment>>(payments: &[Node<P>]) -> Decimal { .. }
   `match` on `variant()` is exhaustive.
 - The derive refuses what the descriptor schema refuses of one entity's
   family keys: a key its role does not take, a table a standalone entity or a
-  table-per-hierarchy root lacks, and a table an abstract subtype or a
-  table-per-concrete-subtype root declares. A rule that depends on the
+  table-per-hierarchy root lacks, a table an abstract subtype or a
+  table-per-concrete-subtype root declares, and a standalone entity without
+  members. A rule that depends on the
   family, such as whether a concrete subtype declares a table, is the model
   build's.
 - The model build refuses a subtype member named like an inherited one, so no
-  member is hidden.
+  member is hidden. A field whose Rust name repeats an inherited one under
+  another `name` hides it from flat access only.
 - Entities are data: a method an application writes on a parent struct is
   callable on a subtype and cannot be overridden.
 - The parent is a public field, so the explicit path `card.payment.amount`
-  stays available. Struct literals and patterns spell the nesting, and two
+  stays available, and the field tokens name it alike:
+  `CardPayment::FIELDS.payment.amount`. Struct literals and patterns spell the nesting, and two
   simultaneous mutable borrows, one of an inherited member and one of an own
   member, need the explicit path.
 

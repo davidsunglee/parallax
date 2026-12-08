@@ -254,8 +254,9 @@ impl<'m, S: Stage> EntityMetadata<'m, S> {
     /// The entity's As-Of Axes, its family root's, in canonical order.
     pub fn as_of_axes(&self) -> impl Iterator<Item = AsOfAxisMetadata<'m>> + use<'m, S> {
         let model = self.model;
-        self.data()
-            .as_of_axes
+        model
+            .entity(self.data().root)
+            .declared_as_of_axes
             .iter()
             .map(move |axis| AsOfAxisMetadata { model, axis })
     }
@@ -336,6 +337,13 @@ impl<'m> AttributeMetadata<'m> {
         &self.declaration().name
     }
 
+    /// The entity that declares the attribute, which an inherited attribute
+    /// keeps: with [`name`](Self::name), the attribute's identity.
+    #[must_use]
+    pub fn entity(&self) -> &'m EntityIdentity {
+        &self.model.entity(self.id.entity).identity
+    }
+
     #[must_use]
     pub fn neutral_type(&self) -> NeutralType {
         self.declaration().neutral_type
@@ -401,10 +409,7 @@ impl<'m> AttributeMetadata<'m> {
     }
 
     pub(crate) fn location(&self) -> ModelLocation {
-        ModelLocation::Attribute(
-            self.model.entity(self.id.entity).identity.clone(),
-            self.declaration().name.clone(),
-        )
+        ModelLocation::Attribute(self.entity().clone(), self.declaration().name.clone())
     }
 }
 

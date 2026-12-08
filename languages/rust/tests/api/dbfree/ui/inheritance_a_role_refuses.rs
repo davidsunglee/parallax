@@ -84,4 +84,8 @@ pub struct AbstractSubtypeWithTable {
     pub payment: Payment,
 }
 
+#[derive(Entity)]
+#[parallax(table = "things")]
+pub struct StandaloneWithoutMembers {}
+
 fn main() {}

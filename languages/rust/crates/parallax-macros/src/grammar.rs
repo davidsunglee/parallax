@@ -18,9 +18,9 @@ pub(crate) struct EntityInput {
     pub(crate) ident: Ident,
     pub(crate) vis: Visibility,
     pub(crate) header: Header,
-    /// The `#[parallax(parent)]` field's type, which makes the struct a
-    /// subtype of that entity.
-    pub(crate) parent: Option<Type>,
+    /// The `#[parallax(parent)]` field, whose type makes the struct a subtype
+    /// of that entity.
+    pub(crate) parent: Option<ParentInput>,
     pub(crate) fields: Vec<FieldInput>,
 }
 
@@ -64,6 +64,11 @@ pub(crate) struct IndexInput {
     pub(crate) name: LitStr,
     pub(crate) attributes: Vec<Ident>,
     pub(crate) unique: bool,
+}
+
+pub(crate) struct ParentInput {
+    pub(crate) ident: Ident,
+    pub(crate) ty: Type,
 }
 
 pub(crate) struct FieldInput {
@@ -116,8 +121,16 @@ impl EntityInput {
                 "a subtype names its one parent in one `#[parallax(parent)]` field",
             ));
         }
-        let parent = parents.into_iter().next().map(|(_, ty)| ty);
-        refuse_foreign_family_keys(&input.ident, &header, parent.is_some())?;
+        let parent = parents
+            .into_iter()
+            .next()
+            .map(|(ident, ty)| ParentInput { ident, ty });
+        refuse_foreign_family_keys(
+            &input.ident,
+            &header,
+            parent.is_some(),
+            !fields.is_empty() || header.version.is_some(),
+        )?;
         refuse_colliding_names(&fields, header.version.as_ref())?;
         Ok(Self {
             ident: input.ident,
@@ -309,7 +322,7 @@ fn header_line(header: Header, attribute: &Attribute) -> Result<Header> {
             )?;
             header.role = once(header.role.as_ref(), role, &meta)?;
         } else if meta.path.is_ident("tag_value") {
-            header.tag_value = once(header.tag_value.as_ref(), meta.value()?.parse()?, &meta)?;
+            header.tag_value = once(header.tag_value.as_ref(), nonempty(&meta)?, &meta)?;
         } else {
             return Err(meta.error("unknown entity key"));
         }
@@ -534,11 +547,17 @@ impl FieldInput {
 }
 
 /// Refuses what the descriptor schema refuses of one entity's family keys:
-/// a key the struct's role does not take, and a table that role must or must
-/// not declare. The role is the syntax's: a parent field makes a subtype,
-/// `role = abstract_subtype` an abstract one, and a `strategy` a root. What
-/// depends on the family, such as a concrete subtype's table, is formation's.
-fn refuse_foreign_family_keys(ident: &Ident, header: &Header, subtype: bool) -> Result<()> {
+/// a key the struct's role does not take, a table that role must or must not
+/// declare, and a standalone entity without members. The role is the
+/// syntax's: a parent field makes a subtype, `role = abstract_subtype` an
+/// abstract one, and a `strategy` a root. What depends on the family, such as
+/// a concrete subtype's table, is formation's.
+fn refuse_foreign_family_keys(
+    ident: &Ident,
+    header: &Header,
+    subtype: bool,
+    members: bool,
+) -> Result<()> {
     let root = header.strategy.is_some() && !subtype;
     let hierarchy = root
         && header
@@ -549,7 +568,7 @@ fn refuse_foreign_family_keys(ident: &Ident, header: &Header, subtype: bool) -> 
     let concrete_subtype = subtype && header.role.is_none();
     let standalone = !subtype && header.strategy.is_none();
     let table_required = (standalone || hierarchy) && header.table.is_none();
-    let refusals: [(Option<&dyn ToTokens>, &str); 9] = [
+    let refusals: [(Option<&dyn ToTokens>, &str); 10] = [
         (
             spanned(subtype, header.strategy.as_ref()),
             "a subtype's strategy is its root's, so a struct with a `#[parallax(parent)]` field declares none",
@@ -584,6 +603,10 @@ fn refuse_foreign_family_keys(ident: &Ident, header: &Header, subtype: bool) -> 
         (
             spanned(hierarchy && table_required, Some(ident)),
             "a `table_per_hierarchy` root declares the `table` its family shares",
+        ),
+        (
+            spanned(standalone && !members, Some(ident)),
+            "a standalone entity declares at least one member",
         ),
         (
             spanned(

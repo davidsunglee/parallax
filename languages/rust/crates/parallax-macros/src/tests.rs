@@ -480,7 +480,7 @@ fn a_concrete_subtype_expands_to_its_parent_and_inherited_field_tokens() {
         #[doc = "The field tokens of [`CardPayment`]."]
         pub struct CardPaymentFields {
             pub last_four: ::parallax::Field<CardPayment, String>,
-            _parent: <Payment as ::parallax::Entity>::Fields,
+            pub payment: <Payment as ::parallax::Entity>::Fields,
         }
 
         #[automatically_derived]
@@ -488,7 +488,7 @@ fn a_concrete_subtype_expands_to_its_parent_and_inherited_field_tokens() {
             type Target = <Payment as ::parallax::Entity>::Fields;
 
             fn deref(&self) -> &Self::Target {
-                &self._parent
+                &self.payment
             }
         }
 
@@ -497,7 +497,7 @@ fn a_concrete_subtype_expands_to_its_parent_and_inherited_field_tokens() {
             type Fields = CardPaymentFields;
             const FIELDS: CardPaymentFields = CardPaymentFields {
                 last_four: ::parallax::Field::new("lastFour"),
-                _parent: <Payment as ::parallax::Entity>::FIELDS,
+                payment: <Payment as ::parallax::Entity>::FIELDS,
             };
             const IDENTITY: ::parallax::EntityIdentity =
                 ::parallax::EntityIdentity::new(::core::option::Option::None, "CardPayment");
@@ -624,6 +624,13 @@ fn a_family_key_the_struct_s_role_does_not_take_is_a_compile_error() {
             },
             "owns no rows, so it declares no `table`",
         ),
+        (
+            quote! {
+                #[parallax(table = "things")]
+                struct Thing {}
+            },
+            "a standalone entity declares at least one member",
+        ),
     ] {
         assert!(refusal(input).contains(message), "{message}");
     }
@@ -664,6 +671,13 @@ fn the_family_grammar_refuses_what_it_cannot_read() {
             quote! {
                 #[parallax(table = "t", strategy = table_per_hierarchy, tag(column = ""))]
                 struct Payment { id: i64 }
+            },
+            "this name is empty",
+        ),
+        (
+            quote! {
+                #[parallax(tag_value = "")]
+                struct CardPayment { #[parallax(parent)] payment: Payment }
             },
             "this name is empty",
         ),
