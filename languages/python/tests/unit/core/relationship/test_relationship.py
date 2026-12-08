@@ -930,6 +930,14 @@ def test_two_reverse_declarations_naming_one_defining_peer_are_rejected() -> Non
     assert issue.related == (RelationshipLocation(RelationshipIdentity(_ITEM, "order")),)
 
 
+def test_reverse_declarations_naming_another_reverse_claim_nothing() -> None:
+    first = _reverse(_TAG, "order", peer=_ITEM, peer_name="order")
+    second = _reverse(_TAG, "parent", peer=_ITEM, peer_name="order")
+    order, item, _ = _orders((_ITEMS,), (_ORDER_OF_ITEM,))
+    tag = Declaration(identity=_TAG, attributes=(key(_TAG),), relationships=(first, second))
+    assert _codes(order, item, tag) == [REVERSE_NOT_DEFINING, REVERSE_NOT_DEFINING]
+
+
 # --------------------------------------------------------------------------
 # Ordering.
 # --------------------------------------------------------------------------
