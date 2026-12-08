@@ -4,9 +4,9 @@ use std::ops::Range;
 
 use serde::de::{self, DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visitor};
 
-use crate::document::MappingBuilder;
 use crate::error::Position;
-use crate::{Document, Format, Integer, SyntaxError};
+use crate::json_value::MappingBuilder;
+use crate::{Format, Integer, JsonValue, SyntaxError};
 
 /// Reads one JSON document.
 ///
@@ -17,7 +17,7 @@ use crate::{Document, Format, Integer, SyntaxError};
 ///
 /// [`SyntaxError`] for text that is not one JSON value, a repeated key, a
 /// float beyond `f64`, or nesting deeper than 128.
-pub fn parse_json(text: &str) -> Result<Document, SyntaxError> {
+pub fn parse_json(text: &str) -> Result<JsonValue, SyntaxError> {
     let literals = integer_literals(text);
     let masked = mask(text, &literals);
     let integers = RefCell::new(
@@ -28,11 +28,11 @@ pub fn parse_json(text: &str) -> Result<Document, SyntaxError> {
             .into_iter(),
     );
     let mut deserializer = serde_json::Deserializer::from_str(&masked);
-    DocumentSeed {
+    ValueSeed {
         integers: &integers,
     }
     .deserialize(&mut deserializer)
-    .and_then(|document| deserializer.end().map(|()| document))
+    .and_then(|value| deserializer.end().map(|()| value))
     .map_err(|error| json_failure(text, error))
 }
 
@@ -135,15 +135,15 @@ fn position(text: &str, line: usize, byte_column: usize) -> Option<Position> {
 }
 
 #[derive(Clone, Copy)]
-struct DocumentSeed<'s, 't> {
+struct ValueSeed<'s, 't> {
     /// The integer literals not yet read, in order.
     integers: &'s RefCell<std::vec::IntoIter<&'t str>>,
 }
 
-impl DocumentSeed<'_, '_> {
+impl ValueSeed<'_, '_> {
     /// The next integer literal, which the masked zero `serde_json` just read
     /// stands for.
-    fn integer<E: de::Error>(self) -> Result<Document, E> {
+    fn integer<E: de::Error>(self) -> Result<JsonValue, E> {
         self.integers
             .borrow_mut()
             .next()
@@ -153,54 +153,54 @@ impl DocumentSeed<'_, '_> {
                     .map_or((false, literal), |digits| (true, digits));
                 Integer::from_digits(negative, digits, 10)
             })
-            .map(Document::Integer)
+            .map(JsonValue::Integer)
             .ok_or_else(|| E::custom("an integer was read where no literal stands"))
     }
 }
 
-impl<'de> DeserializeSeed<'de> for DocumentSeed<'_, '_> {
-    type Value = Document;
+impl<'de> DeserializeSeed<'de> for ValueSeed<'_, '_> {
+    type Value = JsonValue;
 
-    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Document, D::Error> {
+    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<JsonValue, D::Error> {
         deserializer.deserialize_any(self)
     }
 }
 
-impl<'de> Visitor<'de> for DocumentSeed<'_, '_> {
-    type Value = Document;
+impl<'de> Visitor<'de> for ValueSeed<'_, '_> {
+    type Value = JsonValue;
 
     fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str("a JSON value")
     }
 
-    fn visit_unit<E: de::Error>(self) -> Result<Document, E> {
-        Ok(Document::Null)
+    fn visit_unit<E: de::Error>(self) -> Result<JsonValue, E> {
+        Ok(JsonValue::Null)
     }
 
-    fn visit_bool<E: de::Error>(self, value: bool) -> Result<Document, E> {
-        Ok(Document::Bool(value))
+    fn visit_bool<E: de::Error>(self, value: bool) -> Result<JsonValue, E> {
+        Ok(JsonValue::Bool(value))
     }
 
     /// Every integer reaches `serde_json` masked as an unsigned zero.
-    fn visit_u64<E: de::Error>(self, _masked: u64) -> Result<Document, E> {
+    fn visit_u64<E: de::Error>(self, _masked: u64) -> Result<JsonValue, E> {
         self.integer()
     }
 
-    fn visit_f64<E: de::Error>(self, value: f64) -> Result<Document, E> {
-        Ok(Document::Float(value))
+    fn visit_f64<E: de::Error>(self, value: f64) -> Result<JsonValue, E> {
+        Ok(JsonValue::Float(value))
     }
 
-    fn visit_str<E: de::Error>(self, value: &str) -> Result<Document, E> {
-        Ok(Document::String(value.to_owned()))
+    fn visit_str<E: de::Error>(self, value: &str) -> Result<JsonValue, E> {
+        Ok(JsonValue::String(value.to_owned()))
     }
 
-    fn visit_seq<A: SeqAccess<'de>>(self, mut items: A) -> Result<Document, A::Error> {
+    fn visit_seq<A: SeqAccess<'de>>(self, mut items: A) -> Result<JsonValue, A::Error> {
         std::iter::from_fn(|| items.next_element_seed(self).transpose())
             .collect::<Result<Vec<_>, _>>()
-            .map(Document::Sequence)
+            .map(JsonValue::Sequence)
     }
 
-    fn visit_map<A: MapAccess<'de>>(self, mut entries: A) -> Result<Document, A::Error> {
+    fn visit_map<A: MapAccess<'de>>(self, mut entries: A) -> Result<JsonValue, A::Error> {
         let mut builder = MappingBuilder::default();
         while let Some(key) = entries.next_key::<String>()? {
             builder.insert_with(
@@ -209,7 +209,7 @@ impl<'de> Visitor<'de> for DocumentSeed<'_, '_> {
                 <A::Error as de::Error>::custom,
             )?;
         }
-        Ok(Document::Mapping(builder.build()))
+        Ok(JsonValue::Mapping(builder.build()))
     }
 }
 

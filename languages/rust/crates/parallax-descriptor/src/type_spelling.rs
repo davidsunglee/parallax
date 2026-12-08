@@ -1,9 +1,9 @@
 //! The spelling of a Neutral Type, read and written in one place.
 
 use parallax_core::NeutralType;
-use parallax_yaml_json::Document;
+use parallax_yaml_json::JsonValue;
 
-use crate::element::{Element, Read};
+use crate::element::{Element, ElementResult};
 
 const SCALARS: [(NeutralType, &str); 11] = [
     (NeutralType::Boolean, "boolean"),
@@ -19,14 +19,14 @@ const SCALARS: [(NeutralType, &str); 11] = [
     (NeutralType::Uuid, "uuid"),
 ];
 
-pub(crate) fn read(element: &Element<'_>) -> Read<NeutralType> {
+pub(crate) fn read(element: &Element<'_>) -> ElementResult<NeutralType> {
     let spelling = element.as_text()?;
     SCALARS
         .iter()
         .find_map(|&(neutral_type, scalar)| (scalar == spelling).then_some(neutral_type))
         .or_else(|| numeric(spelling))
         .ok_or_else(|| {
-            element.value_refusal(
+            element.value_violation(
                 "type-spelling-invalid",
                 format!("{spelling} denotes no Neutral Type"),
             )
@@ -50,7 +50,7 @@ fn canonical_digits(digits: &str) -> Option<u32> {
         .filter(|_| digits.bytes().all(|byte| byte.is_ascii_digit()))
 }
 
-pub(crate) fn write(neutral_type: NeutralType) -> Document {
+pub(crate) fn write(neutral_type: NeutralType) -> JsonValue {
     let spelling = match neutral_type {
         NeutralType::Numeric(numeric) => {
             format!("numeric({},{})", numeric.precision(), numeric.scale())
@@ -61,7 +61,7 @@ pub(crate) fn write(neutral_type: NeutralType) -> Document {
             .unwrap_or_default()
             .to_owned(),
     };
-    Document::String(spelling)
+    JsonValue::String(spelling)
 }
 
 #[cfg(test)]

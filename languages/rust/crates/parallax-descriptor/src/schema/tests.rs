@@ -3,10 +3,10 @@ use std::collections::BTreeSet;
 use super::*;
 use crate::violation::Violations;
 
-fn judged(schema: &str, document: &str) -> Vec<(String, &'static str)> {
+fn judged(schema: &str, instance: &str) -> Vec<(String, &'static str)> {
     let schema = Schema::parse(schema).unwrap();
-    let document = parallax_yaml_json::parse_json(document).unwrap();
-    Violations::from_unordered(schema.violations(&document)).map_or_else(Vec::new, |violations| {
+    let value = parallax_yaml_json::parse_json(instance).unwrap();
+    Violations::from_unordered(schema.violations(&value)).map_or_else(Vec::new, |violations| {
         violations
             .iter()
             .map(|violation| {
@@ -121,11 +121,11 @@ fn annotations_are_accepted_and_ignored() {
 #[test]
 fn type_follows_draft_2020_12_including_integral_floats() {
     let integer = r#"{"type": "integer"}"#;
-    for document in ["1", "-1.0", "1e2"] {
-        assert_eq!(judged(integer, document), no_violations(), "{document}");
+    for instance in ["1", "-1.0", "1e2"] {
+        assert_eq!(judged(integer, instance), no_violations(), "{instance}");
     }
-    for document in ["1.5", "\"1\"", "true", "null"] {
-        assert_eq!(judged(integer, document), at_root("type"), "{document}");
+    for instance in ["1.5", "\"1\"", "true", "null"] {
+        assert_eq!(judged(integer, instance), at_root("type"), "{instance}");
     }
     for (name, admitted, refused) in [
         ("number", "1.5", "\"1\""),
@@ -161,13 +161,13 @@ fn const_and_enum_use_json_schema_equality() {
         judged(nested, r#"{"b": null, "a": [1.0, "x"]}"#),
         no_violations()
     );
-    for document in [
+    for instance in [
         r#"{"a": [1, "x"]}"#,
         r#"{"a": [1, "x"], "c": null}"#,
         r#"{"a": [1], "b": null}"#,
         r#"{"a": [2, "x"], "b": null}"#,
     ] {
-        assert_eq!(judged(nested, document), at_root("const"), "{document}");
+        assert_eq!(judged(nested, instance), at_root("const"), "{instance}");
     }
     let words = r#"{"enum": ["read-write", "read-only"]}"#;
     assert_eq!(judged(words, "\"read-only\""), no_violations());
@@ -195,11 +195,11 @@ fn min_length_counts_characters() {
 #[test]
 fn minimum_compares_numbers_by_value() {
     let schema = r#"{"minimum": 1}"#;
-    for document in ["1", "1.0", "1.5", "\"0\""] {
-        assert_eq!(judged(schema, document), no_violations(), "{document}");
+    for instance in ["1", "1.0", "1.5", "\"0\""] {
+        assert_eq!(judged(schema, instance), no_violations(), "{instance}");
     }
-    for document in ["0", "0.5", "-9223372036854775808"] {
-        assert_eq!(judged(schema, document), at_root("minimum"), "{document}");
+    for instance in ["0", "0.5", "-9223372036854775808"] {
+        assert_eq!(judged(schema, instance), at_root("minimum"), "{instance}");
     }
     assert_eq!(judged(r#"{"minimum": 1.5}"#, "1"), at_root("minimum"));
 }
@@ -316,7 +316,7 @@ fn branching_keywords_collapse_to_one_violation_at_their_location() {
 }
 
 #[test]
-fn the_whole_document_is_judged_without_stopping_at_the_first_violation() {
+fn the_whole_value_is_judged_without_stopping_at_the_first_violation() {
     let schema = r#"{
         "type": "object",
         "properties": {"a": {"type": "string"}, "b": {"items": {"minimum": 0}}},
@@ -334,7 +334,7 @@ fn the_whole_document_is_judged_without_stopping_at_the_first_violation() {
 }
 
 /// Every accepted corpus model, by file name.
-fn corpus() -> Vec<(String, Document)> {
+fn corpus() -> Vec<(String, JsonValue)> {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../../../core/compatibility/models");
     let mut paths: Vec<std::path::PathBuf> = std::fs::read_dir(root)
@@ -409,12 +409,18 @@ fn applicator_name(applicator: &Applicator) -> &'static str {
     }
 }
 
-/// The declared properties a document holds, following the subschemas that
+/// The declared properties a value holds, following the subschemas that
 /// apply to it.
-fn exercised(schema: &Schema, node: &Node, at: &str, value: &Document, sites: &mut BTreeSet<Site>) {
+fn exercised(
+    schema: &Schema,
+    node: &Node,
+    at: &str,
+    value: &JsonValue,
+    sites: &mut BTreeSet<Site>,
+) {
     for applicator in &node.applicators {
         match (applicator, value) {
-            (Applicator::Properties(properties), Document::Mapping(mapping)) => {
+            (Applicator::Properties(properties), JsonValue::Mapping(mapping)) => {
                 for (name, child) in properties {
                     if let Some(member) = mapping.get(name) {
                         sites.insert((at.to_owned(), name.clone()));
@@ -428,7 +434,7 @@ fn exercised(schema: &Schema, node: &Node, at: &str, value: &Document, sites: &m
                     }
                 }
             }
-            (Applicator::Items(child), Document::Sequence(items)) => {
+            (Applicator::Items(child), JsonValue::Sequence(items)) => {
                 for item in items {
                     exercised(schema, child, &format!("{at}/items"), item, sites);
                 }
@@ -475,12 +481,12 @@ fn exercised(schema: &Schema, node: &Node, at: &str, value: &Document, sites: &m
 #[test]
 fn the_corpus_holds_every_property_the_schema_declares() {
     let mut held = BTreeSet::new();
-    for (name, document) in &corpus() {
+    for (name, descriptor) in &corpus() {
         assert!(
-            SCHEMA.violations(document).is_empty(),
+            SCHEMA.violations(descriptor).is_empty(),
             "{name} is schema-valid"
         );
-        exercised(&SCHEMA, &SCHEMA.root, "#", document, &mut held);
+        exercised(&SCHEMA, &SCHEMA.root, "#", descriptor, &mut held);
     }
     let missing: Vec<String> = declared_properties(&SCHEMA)
         .difference(&held)
@@ -488,7 +494,7 @@ fn the_corpus_holds_every_property_the_schema_declares() {
         .collect();
     assert!(
         missing.is_empty(),
-        "properties no document holds:\n{}",
+        "properties no corpus model holds:\n{}",
         missing.join("\n")
     );
 }

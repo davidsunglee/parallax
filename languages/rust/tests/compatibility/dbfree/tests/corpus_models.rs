@@ -1,13 +1,13 @@
 //! Every corpus model through the public descriptor doors: export reproduces
-//! the authored document, enumerates entities in the model's order, and
+//! the authored descriptor, enumerates entities in the model's order, and
 //! re-imports from both formats without drift into a model that exports the
 //! same bytes.
 
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use parallax_descriptor::{check_drift, from_json, from_yaml, to_document, to_json, to_yaml};
-use parallax_yaml_json::{Document, Mapping};
+use parallax_descriptor::{check_drift, from_json, from_yaml, to_json, to_json_value, to_yaml};
+use parallax_yaml_json::{JsonValue, Mapping};
 
 fn models() -> Vec<(String, String)> {
     let root =
@@ -34,61 +34,61 @@ fn models() -> Vec<(String, String)> {
 
 fn text<'d>(mapping: &'d Mapping, key: &str) -> Option<&'d str> {
     match mapping.get(key) {
-        Some(Document::String(text)) => Some(text),
+        Some(JsonValue::String(text)) => Some(text),
         _ => None,
     }
 }
 
-fn identity(entity: &Document) -> (Option<&str>, Option<&str>) {
+fn identity(entity: &JsonValue) -> (Option<&str>, Option<&str>) {
     match entity {
-        Document::Mapping(entity) => (text(entity, "namespace"), text(entity, "name")),
+        JsonValue::Mapping(entity) => (text(entity, "namespace"), text(entity, "name")),
         _ => (None, None),
     }
 }
 
-fn entities(document: &Document) -> Vec<&Document> {
-    let Document::Mapping(root) = document else {
+fn entities(descriptor: &JsonValue) -> Vec<&JsonValue> {
+    let JsonValue::Mapping(root) = descriptor else {
         return Vec::new();
     };
     match (root.get("entities"), root.get("entity")) {
-        (Some(Document::Sequence(entities)), _) => entities.iter().collect(),
+        (Some(JsonValue::Sequence(entities)), _) => entities.iter().collect(),
         (_, Some(entity)) => vec![entity],
         _ => Vec::new(),
     }
 }
 
-/// The document with every mapping's keys sorted and the entity sequence in
+/// The descriptor with every mapping's keys sorted and the entity sequence in
 /// identity order: everything else compares exactly as written.
-fn order_free(document: &Document) -> Document {
-    let normalized = sorted_keys(document);
-    let Document::Mapping(root) = &normalized else {
+fn order_free(descriptor: &JsonValue) -> JsonValue {
+    let normalized = sorted_keys(descriptor);
+    let JsonValue::Mapping(root) = &normalized else {
         return normalized;
     };
     let entries = root.iter().map(|(key, value)| {
         let value = match (key, value) {
-            ("entities", Document::Sequence(entities)) => {
+            ("entities", JsonValue::Sequence(entities)) => {
                 let mut entities = entities.clone();
                 entities.sort_by(|left, right| identity(left).cmp(&identity(right)));
-                Document::Sequence(entities)
+                JsonValue::Sequence(entities)
             }
             _ => value.clone(),
         };
         (key.to_owned(), value)
     });
-    Document::Mapping(Mapping::from_entries(entries).unwrap())
+    JsonValue::Mapping(Mapping::from_entries(entries).unwrap())
 }
 
-fn sorted_keys(document: &Document) -> Document {
-    match document {
-        Document::Mapping(mapping) => {
-            let mut entries: Vec<(String, Document)> = mapping
+fn sorted_keys(value: &JsonValue) -> JsonValue {
+    match value {
+        JsonValue::Mapping(mapping) => {
+            let mut entries: Vec<(String, JsonValue)> = mapping
                 .iter()
                 .map(|(key, value)| (key.to_owned(), sorted_keys(value)))
                 .collect();
             entries.sort_by(|left, right| left.0.cmp(&right.0));
-            Document::Mapping(Mapping::from_entries(entries).unwrap())
+            JsonValue::Mapping(Mapping::from_entries(entries).unwrap())
         }
-        Document::Sequence(items) => Document::Sequence(items.iter().map(sorted_keys).collect()),
+        JsonValue::Sequence(items) => JsonValue::Sequence(items.iter().map(sorted_keys).collect()),
         other => other.clone(),
     }
 }
@@ -97,14 +97,14 @@ fn sorted_keys(document: &Document) -> Document {
 fn judge(source: &str) -> Vec<String> {
     let model = match from_yaml(source) {
         Ok(model) => model,
-        Err(refusal) => return vec![format!("refused: {refusal}")],
+        Err(error) => return vec![format!("refused: {error}")],
     };
     let authored = parallax_yaml_json::parse_yaml(source).unwrap();
-    let exported = to_document(&model).unwrap();
+    let exported = to_json_value(&model).unwrap();
     let mut failures = Vec::new();
     if order_free(&exported) != order_free(&authored) {
         failures.push(format!(
-            "export differs from the authored document:\n{}",
+            "export differs from the authored descriptor:\n{}",
             to_yaml(&model).unwrap()
         ));
     }
@@ -132,7 +132,7 @@ fn judge(source: &str) -> Vec<String> {
                     failures.push(format!("the {format} re-import exports other bytes"));
                 }
             }
-            Err(refusal) => failures.push(format!("the {format} export is refused: {refusal}")),
+            Err(error) => failures.push(format!("the {format} export is refused: {error}")),
         }
     }
     failures

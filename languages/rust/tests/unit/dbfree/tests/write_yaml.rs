@@ -1,9 +1,9 @@
 //! The YAML writer, through `to_yaml`, read back by `parse_yaml`.
 
-use parallax_yaml_json::{Document, Mapping, parse_yaml, to_yaml};
+use parallax_yaml_json::{JsonValue, Mapping, parse_yaml, to_yaml};
 
-fn mapping(entries: Vec<(&str, Document)>) -> Document {
-    Document::Mapping(
+fn mapping(entries: Vec<(&str, JsonValue)>) -> JsonValue {
+    JsonValue::Mapping(
         Mapping::from_entries(
             entries
                 .into_iter()
@@ -13,42 +13,42 @@ fn mapping(entries: Vec<(&str, Document)>) -> Document {
     )
 }
 
-fn text(text: &str) -> Document {
-    Document::String(text.to_owned())
+fn text(text: &str) -> JsonValue {
+    JsonValue::String(text.to_owned())
 }
 
 /// The one-line spelling of a top-level scalar, without its final newline.
-fn written(document: &Document) -> String {
-    to_yaml(document).strip_suffix('\n').unwrap().to_owned()
+fn written(value: &JsonValue) -> String {
+    to_yaml(value).strip_suffix('\n').unwrap().to_owned()
 }
 
 fn string_written(text: &str) -> String {
-    let written = written(&Document::String(text.to_owned()));
+    let written = written(&JsonValue::String(text.to_owned()));
     assert_eq!(
         parse_yaml(&written).unwrap(),
-        Document::String(text.to_owned())
+        JsonValue::String(text.to_owned())
     );
     written
 }
 
 #[test]
 fn blocks_indent_two_spaces_in_the_order_given() {
-    let document = mapping(vec![
+    let value = mapping(vec![
         ("name", text("Order")),
         (
             "attributes",
-            Document::Sequence(vec![
+            JsonValue::Sequence(vec![
                 mapping(vec![
                     ("name", text("id")),
-                    ("primaryKey", Document::Bool(true)),
+                    ("primaryKey", JsonValue::Bool(true)),
                 ]),
                 mapping(vec![(
                     "tags",
-                    Document::Sequence(vec![
+                    JsonValue::Sequence(vec![
                         text("a"),
-                        Document::Sequence(vec![
-                            Document::Integer(1.into()),
-                            Document::Integer(2.into()),
+                        JsonValue::Sequence(vec![
+                            JsonValue::Integer(1.into()),
+                            JsonValue::Integer(2.into()),
                         ]),
                     ]),
                 )]),
@@ -58,18 +58,18 @@ fn blocks_indent_two_spaces_in_the_order_given() {
             "layout",
             mapping(vec![(
                 "document",
-                mapping(vec![("column", Document::Null)]),
+                mapping(vec![("column", JsonValue::Null)]),
             )]),
         ),
-        ("empty", Document::Sequence(Vec::new())),
+        ("empty", JsonValue::Sequence(Vec::new())),
         ("none", mapping(vec![])),
         (
             "items",
-            Document::Sequence(vec![Document::Sequence(Vec::new()), mapping(vec![])]),
+            JsonValue::Sequence(vec![JsonValue::Sequence(Vec::new()), mapping(vec![])]),
         ),
     ]);
     assert_eq!(
-        to_yaml(&document),
+        to_yaml(&value),
         "\
 name: Order
 attributes:
@@ -93,14 +93,14 @@ items:
 
 #[test]
 fn a_top_level_scalar_or_empty_collection_is_one_line() {
-    assert_eq!(to_yaml(&Document::Null), "null\n");
-    assert_eq!(to_yaml(&Document::Integer((-4).into())), "-4\n");
+    assert_eq!(to_yaml(&JsonValue::Null), "null\n");
+    assert_eq!(to_yaml(&JsonValue::Integer((-4).into())), "-4\n");
     let wide = parallax_yaml_json::parse_yaml("-99999999999999999999999").unwrap();
     assert_eq!(to_yaml(&wide), "-99999999999999999999999\n");
-    assert_eq!(to_yaml(&Document::Sequence(Vec::new())), "[]\n");
+    assert_eq!(to_yaml(&JsonValue::Sequence(Vec::new())), "[]\n");
     assert_eq!(to_yaml(&mapping(vec![])), "{}\n");
     assert_eq!(
-        to_yaml(&Document::Sequence(vec![Document::Bool(false)])),
+        to_yaml(&JsonValue::Sequence(vec![JsonValue::Bool(false)])),
         "- false\n"
     );
 }
@@ -109,19 +109,19 @@ fn a_top_level_scalar_or_empty_collection_is_one_line() {
 fn a_key_too_long_to_be_implicit_is_written_explicitly() {
     let long = "k".repeat(2000);
     let quoted_long = format!("-{}", "q".repeat(1023));
-    let document = mapping(vec![
-        (&long, Document::Integer(1.into())),
-        (&quoted_long, mapping(vec![("short", Document::Null)])),
-        ("short", Document::Integer(2.into())),
+    let value = mapping(vec![
+        (&long, JsonValue::Integer(1.into())),
+        (&quoted_long, mapping(vec![("short", JsonValue::Null)])),
+        ("short", JsonValue::Integer(2.into())),
         (
             "items",
-            Document::Sequence(vec![mapping(vec![
-                (&long, Document::Sequence(vec![Document::Bool(true)])),
-                ("after", Document::Sequence(Vec::new())),
+            JsonValue::Sequence(vec![mapping(vec![
+                (&long, JsonValue::Sequence(vec![JsonValue::Bool(true)])),
+                ("after", JsonValue::Sequence(Vec::new())),
             ])]),
         ),
     ]);
-    let yaml = to_yaml(&document);
+    let yaml = to_yaml(&value);
     assert_eq!(
         yaml,
         format!(
@@ -140,16 +140,16 @@ items:
 "
         )
     );
-    assert_eq!(parse_yaml(&yaml).unwrap(), document);
+    assert_eq!(parse_yaml(&yaml).unwrap(), value);
 }
 
 #[test]
 fn a_key_of_at_most_1024_characters_stays_implicit() {
     for key in ["k".repeat(1024), "é".repeat(1024), "short".to_owned()] {
-        let document = mapping(vec![(&key, Document::Integer(1.into()))]);
-        let yaml = to_yaml(&document);
+        let value = mapping(vec![(&key, JsonValue::Integer(1.into()))]);
+        let yaml = to_yaml(&value);
         assert_eq!(yaml, format!("{key}: 1\n"));
-        assert_eq!(parse_yaml(&yaml).unwrap(), document);
+        assert_eq!(parse_yaml(&yaml).unwrap(), value);
     }
 }
 
@@ -258,10 +258,10 @@ fn floats_are_written_so_both_readers_read_a_float() {
         (f64::NEG_INFINITY, "-.inf"),
         (f64::NAN, ".nan"),
     ] {
-        assert_eq!(written(&Document::Float(value)), spelling);
+        assert_eq!(written(&JsonValue::Float(value)), spelling);
         let read = parse_yaml(spelling).unwrap();
         assert!(
-            matches!(read, Document::Float(back) if back.to_bits() == value.to_bits() || back.is_nan() && value.is_nan())
+            matches!(read, JsonValue::Float(back) if back.to_bits() == value.to_bits() || back.is_nan() && value.is_nan())
         );
     }
 }

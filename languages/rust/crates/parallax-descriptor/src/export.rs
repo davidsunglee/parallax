@@ -3,7 +3,7 @@
 use std::fmt;
 
 use parallax_core::DomainModel;
-use parallax_yaml_json::{Document, JsonWriteError, Mapping, RepeatedKey};
+use parallax_yaml_json::{JsonValue, JsonWriteError, Mapping, RepeatedKey};
 
 use crate::entity;
 
@@ -17,7 +17,7 @@ pub struct ExportError {
 /// The form export was producing when it failed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ExportTarget {
-    Document,
+    JsonValue,
     Json,
     Yaml,
 }
@@ -28,24 +28,24 @@ enum Cause {
     Json(JsonWriteError),
 }
 
-pub(crate) type Written = Result<Document, ExportError>;
+pub(crate) type Written = Result<JsonValue, ExportError>;
 
 /// The entries of one exported mapping, in the order export writes them.
 #[derive(Default)]
-pub(crate) struct Entries(Vec<(String, Document)>);
+pub(crate) struct Entries(Vec<(String, JsonValue)>);
 
-pub(crate) fn text(value: &str) -> Document {
-    Document::String(value.to_owned())
+pub(crate) fn text(value: &str) -> JsonValue {
+    JsonValue::String(value.to_owned())
 }
 
 pub(crate) fn written_sequence(items: impl Iterator<Item = Written>) -> Written {
     items
-        .collect::<Result<Vec<Document>, ExportError>>()
-        .map(Document::Sequence)
+        .collect::<Result<Vec<JsonValue>, ExportError>>()
+        .map(JsonValue::Sequence)
 }
 
 impl Entries {
-    pub(crate) fn with(self, key: &str, value: Document) -> Self {
+    pub(crate) fn with(self, key: &str, value: JsonValue) -> Self {
         Self(
             self.0
                 .into_iter()
@@ -54,7 +54,7 @@ impl Entries {
         )
     }
 
-    pub(crate) fn with_optional(self, key: &str, value: Option<Document>) -> Self {
+    pub(crate) fn with_optional(self, key: &str, value: Option<JsonValue>) -> Self {
         match value {
             Some(value) => self.with(key, value),
             None => self,
@@ -63,28 +63,28 @@ impl Entries {
 
     /// A boolean whose default, `false`, export omits.
     pub(crate) fn with_flag(self, key: &str, flag: bool) -> Self {
-        self.with_optional(key, flag.then_some(Document::Bool(true)))
+        self.with_optional(key, flag.then_some(JsonValue::Bool(true)))
     }
 
     pub(crate) fn build(self) -> Written {
         Mapping::from_entries(self.0)
-            .map(Document::Mapping)
-            .map_err(ExportError::document)
+            .map(JsonValue::Mapping)
+            .map_err(ExportError::json_value)
     }
 }
 
-/// Each entity's canonical document, in canonical order.
-pub(crate) fn entity_documents(model: &DomainModel) -> Result<Vec<Document>, ExportError> {
+/// Each entity's canonical value, in canonical order.
+pub(crate) fn entity_values(model: &DomainModel) -> Result<Vec<JsonValue>, ExportError> {
     model.entities().map(entity::write).collect()
 }
 
-/// The model's canonical descriptor document.
+/// The model's canonical descriptor as a JSON value.
 ///
 /// # Errors
 ///
-/// [`ExportError`] reports a defect at the document target.
-pub fn to_document(model: &DomainModel) -> Result<Document, ExportError> {
-    entity::write_all(entity_documents(model)?)
+/// [`ExportError`] reports a defect at the JSON value target.
+pub fn to_json_value(model: &DomainModel) -> Result<JsonValue, ExportError> {
+    entity::write_all(entity_values(model)?)
 }
 
 /// The model's canonical YAML descriptor. Repeated exports of one model are
@@ -92,9 +92,9 @@ pub fn to_document(model: &DomainModel) -> Result<Document, ExportError> {
 ///
 /// # Errors
 ///
-/// [`ExportError`] reports a defect at the document target.
+/// [`ExportError`] reports a defect at the JSON value target.
 pub fn to_yaml(model: &DomainModel) -> Result<String, ExportError> {
-    to_document(model).map(|document| parallax_yaml_json::to_yaml(&document))
+    to_json_value(model).map(|descriptor| parallax_yaml_json::to_yaml(&descriptor))
 }
 
 /// The model's canonical JSON descriptor. Repeated exports of one model are
@@ -102,15 +102,15 @@ pub fn to_yaml(model: &DomainModel) -> Result<String, ExportError> {
 ///
 /// # Errors
 ///
-/// [`ExportError`] reports a defect at the document or JSON target.
+/// [`ExportError`] reports a defect at the JSON value or JSON target.
 pub fn to_json(model: &DomainModel) -> Result<String, ExportError> {
-    parallax_yaml_json::to_json(&to_document(model)?).map_err(ExportError::json)
+    parallax_yaml_json::to_json(&to_json_value(model)?).map_err(ExportError::json)
 }
 
 impl ExportError {
-    fn document(cause: RepeatedKey) -> Self {
+    fn json_value(cause: RepeatedKey) -> Self {
         Self {
-            target: ExportTarget::Document,
+            target: ExportTarget::JsonValue,
             cause: Cause::RepeatedKey(cause),
         }
     }

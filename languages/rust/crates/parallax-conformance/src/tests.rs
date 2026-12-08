@@ -50,7 +50,7 @@ fn a_binding_without_an_unclaimed_list_claims_the_canonical_claim() {
 
 #[test]
 fn a_page_without_exactly_one_claim_yields_none() {
-    let refusals = [
+    let errors = [
         Claim::effective(SLICES, "no manifest"),
         Claim::effective(SLICES, &binding("").repeat(2)),
         Claim::effective(SLICES, &binding("").replace("slice-s-1", "slice-t-1")),
@@ -71,8 +71,8 @@ fn a_page_without_exactly_one_claim_yields_none() {
         ),
     ];
 
-    for refusal in refusals {
-        assert_ne!(refusal.unwrap_err().to_string(), "");
+    for error in errors {
+        assert_ne!(error.unwrap_err().to_string(), "");
     }
 }
 
@@ -242,12 +242,12 @@ fn a_case_outside_the_corpus_is_refused() {
         fs::write(&beside, text).unwrap();
         beside
     }] {
-        let refusal = adapter.compile(&path, "postgres").unwrap_err();
+        let error = adapter.compile(&path, "postgres").unwrap_err();
         assert!(
-            refusal
+            error
                 .to_string()
                 .contains("not beneath core/compatibility/cases"),
-            "{refusal}"
+            "{error}"
         );
     }
 }
@@ -259,12 +259,12 @@ fn a_case_without_a_yaml_suffix_is_refused() {
     let adapter = adapter(&root, "");
 
     for name in ["case.yaml.bak", "upper.YAML", ".yaml"] {
-        let refusal = adapter
+        let error = adapter
             .compile(&case(&root, name, text), "postgres")
             .unwrap_err();
         assert!(
-            refusal.to_string().contains("not a `.yaml` or `.yml` file"),
-            "{name}: {refusal}"
+            error.to_string().contains("not a `.yaml` or `.yml` file"),
+            "{name}: {error}"
         );
     }
     for name in ["case.yaml", "case.yml"] {
@@ -412,12 +412,12 @@ entities:
     inheritance: { role: concrete-subtype, parent: Payment, tagValue: card }
 ",
     ] {
-        let refusal = undiagnosed(model);
-        let Undiagnosed::Descriptor(error @ DescriptorError::Schema(_)) = &refusal else {
-            panic!("{model}: {refusal:?}");
+        let reason = undiagnosed(model);
+        let Undiagnosed::Descriptor(error @ DescriptorError::Schema(_)) = &reason else {
+            panic!("{model}: {reason:?}");
         };
-        assert_eq!(refusal.to_string(), error.to_string());
-        assert!(refusal.source().is_some());
+        assert_eq!(reason.to_string(), error.to_string());
+        assert!(reason.source().is_some());
     }
 }
 

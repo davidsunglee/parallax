@@ -1,13 +1,13 @@
 use parallax_core::NeutralType;
-use parallax_yaml_json::Document;
+use parallax_yaml_json::JsonValue;
 
 use super::{SCALARS, read, write};
-use crate::element::{Element, Refusal};
+use crate::element::{Element, ElementError};
 
-fn read_document(document: &Document) -> Result<NeutralType, Vec<&'static str>> {
-    read(&Element::root(document)).map_err(|refusal| match refusal {
-        Refusal::Schema(violation) => vec![violation.rule()],
-        Refusal::Value(first, rest) => [first]
+fn read_value(value: &JsonValue) -> Result<NeutralType, Vec<&'static str>> {
+    read(&Element::root(value)).map_err(|error| match error {
+        ElementError::OffSchema => panic!("{value:?} is off-schema"),
+        ElementError::Violations(first, rest) => [first]
             .iter()
             .chain(&rest)
             .map(crate::violation::Violation::rule)
@@ -16,7 +16,7 @@ fn read_document(document: &Document) -> Result<NeutralType, Vec<&'static str>> 
 }
 
 fn spelled(spelling: &str) -> Result<NeutralType, Vec<&'static str>> {
-    read_document(&Document::String(spelling.to_owned()))
+    read_value(&JsonValue::String(spelling.to_owned()))
 }
 
 #[test]
@@ -27,16 +27,16 @@ fn every_spelling_round_trips() {
         .chain(NeutralType::numeric(18, 2))
         .chain(NeutralType::numeric(1, 0));
     for neutral_type in types {
-        assert_eq!(read_document(&write(neutral_type)), Ok(neutral_type));
+        assert_eq!(read_value(&write(neutral_type)), Ok(neutral_type));
     }
 }
 
 #[test]
-fn a_type_that_is_not_text_is_a_schema_violation() {
-    assert_eq!(
-        read_document(&Document::Integer(1.into())),
-        Err(vec!["type"])
-    );
+fn a_type_that_is_not_text_is_off_schema() {
+    assert!(matches!(
+        read(&Element::root(&JsonValue::Integer(1.into()))),
+        Err(ElementError::OffSchema)
+    ));
 }
 
 #[test]

@@ -1,30 +1,4 @@
 pub mod parallax_yaml_json
-pub enum parallax_yaml_json::Document
-pub parallax_yaml_json::Document::Bool(bool)
-pub parallax_yaml_json::Document::Float(f64)
-pub parallax_yaml_json::Document::Integer(parallax_yaml_json::Integer)
-pub parallax_yaml_json::Document::Mapping(parallax_yaml_json::Mapping)
-pub parallax_yaml_json::Document::Null
-pub parallax_yaml_json::Document::Sequence(alloc::vec::Vec<parallax_yaml_json::Document>)
-pub parallax_yaml_json::Document::String(alloc::string::String)
-impl parallax_yaml_json::Document
-pub fn parallax_yaml_json::Document::numeric_cmp(&self, &Self) -> core::option::Option<core::cmp::Ordering>
-impl core::clone::Clone for parallax_yaml_json::Document
-pub fn parallax_yaml_json::Document::clone(&self) -> Self
-impl core::cmp::PartialEq for parallax_yaml_json::Document
-pub fn parallax_yaml_json::Document::eq(&self, &Self) -> bool
-impl core::fmt::Debug for parallax_yaml_json::Document
-pub fn parallax_yaml_json::Document::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl core::marker::StructuralPartialEq for parallax_yaml_json::Document
-impl core::marker::Forget for parallax_yaml_json::Document
-impl core::marker::Freeze for parallax_yaml_json::Document
-impl core::marker::Move for parallax_yaml_json::Document
-impl core::marker::Send for parallax_yaml_json::Document
-impl core::marker::Sync for parallax_yaml_json::Document
-impl core::marker::Unpin for parallax_yaml_json::Document
-impl core::marker::UnsafeUnpin for parallax_yaml_json::Document
-impl core::panic::unwind_safe::RefUnwindSafe for parallax_yaml_json::Document
-impl core::panic::unwind_safe::UnwindSafe for parallax_yaml_json::Document
 pub enum parallax_yaml_json::Format
 pub parallax_yaml_json::Format::Json
 pub parallax_yaml_json::Format::Yaml
@@ -50,6 +24,32 @@ impl core::marker::Unpin for parallax_yaml_json::Format
 impl core::marker::UnsafeUnpin for parallax_yaml_json::Format
 impl core::panic::unwind_safe::RefUnwindSafe for parallax_yaml_json::Format
 impl core::panic::unwind_safe::UnwindSafe for parallax_yaml_json::Format
+pub enum parallax_yaml_json::JsonValue
+pub parallax_yaml_json::JsonValue::Bool(bool)
+pub parallax_yaml_json::JsonValue::Float(f64)
+pub parallax_yaml_json::JsonValue::Integer(parallax_yaml_json::Integer)
+pub parallax_yaml_json::JsonValue::Mapping(parallax_yaml_json::Mapping)
+pub parallax_yaml_json::JsonValue::Null
+pub parallax_yaml_json::JsonValue::Sequence(alloc::vec::Vec<parallax_yaml_json::JsonValue>)
+pub parallax_yaml_json::JsonValue::String(alloc::string::String)
+impl parallax_yaml_json::JsonValue
+pub fn parallax_yaml_json::JsonValue::numeric_cmp(&self, &Self) -> core::option::Option<core::cmp::Ordering>
+impl core::clone::Clone for parallax_yaml_json::JsonValue
+pub fn parallax_yaml_json::JsonValue::clone(&self) -> Self
+impl core::cmp::PartialEq for parallax_yaml_json::JsonValue
+pub fn parallax_yaml_json::JsonValue::eq(&self, &Self) -> bool
+impl core::fmt::Debug for parallax_yaml_json::JsonValue
+pub fn parallax_yaml_json::JsonValue::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for parallax_yaml_json::JsonValue
+impl core::marker::Forget for parallax_yaml_json::JsonValue
+impl core::marker::Freeze for parallax_yaml_json::JsonValue
+impl core::marker::Move for parallax_yaml_json::JsonValue
+impl core::marker::Send for parallax_yaml_json::JsonValue
+impl core::marker::Sync for parallax_yaml_json::JsonValue
+impl core::marker::Unpin for parallax_yaml_json::JsonValue
+impl core::marker::UnsafeUnpin for parallax_yaml_json::JsonValue
+impl core::panic::unwind_safe::RefUnwindSafe for parallax_yaml_json::JsonValue
+impl core::panic::unwind_safe::UnwindSafe for parallax_yaml_json::JsonValue
 pub struct parallax_yaml_json::Integer(_)
 impl parallax_yaml_json::Integer
 pub fn parallax_yaml_json::Integer::as_i64(&self) -> core::option::Option<i64>
@@ -98,10 +98,10 @@ impl !core::panic::unwind_safe::RefUnwindSafe for parallax_yaml_json::JsonWriteE
 impl !core::panic::unwind_safe::UnwindSafe for parallax_yaml_json::JsonWriteError
 pub struct parallax_yaml_json::Mapping
 impl parallax_yaml_json::Mapping
-pub fn parallax_yaml_json::Mapping::from_entries(impl core::iter::traits::collect::IntoIterator<Item = (alloc::string::String, parallax_yaml_json::Document)>) -> core::result::Result<Self, parallax_yaml_json::RepeatedKey>
-pub fn parallax_yaml_json::Mapping::get(&self, &str) -> core::option::Option<&parallax_yaml_json::Document>
+pub fn parallax_yaml_json::Mapping::from_entries(impl core::iter::traits::collect::IntoIterator<Item = (alloc::string::String, parallax_yaml_json::JsonValue)>) -> core::result::Result<Self, parallax_yaml_json::RepeatedKey>
+pub fn parallax_yaml_json::Mapping::get(&self, &str) -> core::option::Option<&parallax_yaml_json::JsonValue>
 pub fn parallax_yaml_json::Mapping::is_empty(&self) -> bool
-pub fn parallax_yaml_json::Mapping::iter(&self) -> impl core::iter::traits::exact_size::ExactSizeIterator<Item = (&str, &parallax_yaml_json::Document)>
+pub fn parallax_yaml_json::Mapping::iter(&self) -> impl core::iter::traits::exact_size::ExactSizeIterator<Item = (&str, &parallax_yaml_json::JsonValue)>
 pub fn parallax_yaml_json::Mapping::len(&self) -> usize
 impl core::clone::Clone for parallax_yaml_json::Mapping
 pub fn parallax_yaml_json::Mapping::clone(&self) -> Self
@@ -166,7 +166,7 @@ impl core::marker::Unpin for parallax_yaml_json::SyntaxError
 impl core::marker::UnsafeUnpin for parallax_yaml_json::SyntaxError
 impl !core::panic::unwind_safe::RefUnwindSafe for parallax_yaml_json::SyntaxError
 impl !core::panic::unwind_safe::UnwindSafe for parallax_yaml_json::SyntaxError
-pub fn parallax_yaml_json::parse_json(&str) -> core::result::Result<parallax_yaml_json::Document, parallax_yaml_json::SyntaxError>
-pub fn parallax_yaml_json::parse_yaml(&str) -> core::result::Result<parallax_yaml_json::Document, parallax_yaml_json::SyntaxError>
-pub fn parallax_yaml_json::to_json(&parallax_yaml_json::Document) -> core::result::Result<alloc::string::String, parallax_yaml_json::JsonWriteError>
-pub fn parallax_yaml_json::to_yaml(&parallax_yaml_json::Document) -> alloc::string::String
+pub fn parallax_yaml_json::parse_json(&str) -> core::result::Result<parallax_yaml_json::JsonValue, parallax_yaml_json::SyntaxError>
+pub fn parallax_yaml_json::parse_yaml(&str) -> core::result::Result<parallax_yaml_json::JsonValue, parallax_yaml_json::SyntaxError>
+pub fn parallax_yaml_json::to_json(&parallax_yaml_json::JsonValue) -> core::result::Result<alloc::string::String, parallax_yaml_json::JsonWriteError>
+pub fn parallax_yaml_json::to_yaml(&parallax_yaml_json::JsonValue) -> alloc::string::String

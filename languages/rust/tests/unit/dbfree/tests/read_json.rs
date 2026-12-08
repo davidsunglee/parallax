@@ -2,7 +2,7 @@
 
 use std::error::Error;
 
-use parallax_yaml_json::{Document, Format, Mapping, SyntaxError, parse_json};
+use parallax_yaml_json::{Format, JsonValue, Mapping, SyntaxError, parse_json};
 
 fn refused(text: &str) -> SyntaxError {
     parse_json(text).unwrap_err()
@@ -10,41 +10,44 @@ fn refused(text: &str) -> SyntaxError {
 
 #[test]
 fn values_decode_to_the_shared_tree_in_the_order_written() {
-    let document =
-        parse_json(r#"{"b": [null, true, -3, 7, 1.0, 2e3, "ü"], "a": {}, "c": []}"#).unwrap();
-    let expected = Document::Mapping(
+    let value =
+        parse_json(r#"{"b": [null, true, -3, 7, -0, 1.0, 2e3, "ü", "x\"7"], "a1": {}, "c": []}"#)
+            .unwrap();
+    let expected = JsonValue::Mapping(
         Mapping::from_entries([
             (
                 "b".to_owned(),
-                Document::Sequence(vec![
-                    Document::Null,
-                    Document::Bool(true),
-                    Document::Integer((-3).into()),
-                    Document::Integer(7.into()),
-                    Document::Float(1.0),
-                    Document::Float(2000.0),
-                    Document::String("ü".to_owned()),
+                JsonValue::Sequence(vec![
+                    JsonValue::Null,
+                    JsonValue::Bool(true),
+                    JsonValue::Integer((-3).into()),
+                    JsonValue::Integer(7.into()),
+                    JsonValue::Integer(0.into()),
+                    JsonValue::Float(1.0),
+                    JsonValue::Float(2000.0),
+                    JsonValue::String("ü".to_owned()),
+                    JsonValue::String("x\"7".to_owned()),
                 ]),
             ),
-            ("a".to_owned(), Document::Mapping(Mapping::default())),
-            ("c".to_owned(), Document::Sequence(Vec::new())),
+            ("a1".to_owned(), JsonValue::Mapping(Mapping::default())),
+            ("c".to_owned(), JsonValue::Sequence(Vec::new())),
         ])
         .unwrap(),
     );
-    assert_eq!(document, expected);
+    assert_eq!(value, expected);
 }
 
 #[test]
 fn an_integer_of_any_size_keeps_every_digit() {
     let vast = format!("-{}", "9".repeat(400));
     let text = format!("[9223372036854775808, 18446744073709551616, {vast}, -0]");
-    let Document::Sequence(items) = parse_json(&text).unwrap() else {
+    let JsonValue::Sequence(items) = parse_json(&text).unwrap() else {
         panic!("an array");
     };
     let written: Vec<String> = items
         .iter()
         .map(|item| match item {
-            Document::Integer(integer) => integer.to_string(),
+            JsonValue::Integer(integer) => integer.to_string(),
             other => panic!("{other:?} is not an integer"),
         })
         .collect();
@@ -59,7 +62,7 @@ fn an_integer_of_any_size_keeps_every_digit() {
     );
     assert_eq!(
         parse_json("9223372036854775807").unwrap(),
-        Document::Integer(i64::MAX.into())
+        JsonValue::Integer(i64::MAX.into())
     );
 }
 
@@ -90,6 +93,10 @@ fn malformed_text_keeps_the_parser_cause_and_its_position() {
     );
     assert!(refused("{} {}").message().contains("trailing characters"));
     assert!(refused("").message().contains("EOF"));
+    assert!(refused(r#"["open"#).message().contains("EOF"));
+    for text in ["[01]", "[-]"] {
+        assert!(refused(text).message().contains("invalid number"), "{text}");
+    }
 }
 
 #[test]

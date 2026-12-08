@@ -4,9 +4,9 @@ use std::collections::HashMap;
 use std::fmt;
 
 use parallax_core::DomainModel;
-use parallax_yaml_json::{Document, Mapping};
+use parallax_yaml_json::{JsonValue, Mapping};
 
-use crate::export::{ExportError, entity_documents};
+use crate::export::{ExportError, entity_values};
 
 /// The differences between a compiled model and a shared descriptor's model.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -56,8 +56,8 @@ pub enum DriftError {
 /// [`DriftError::Drift`] lists every difference; [`DriftError::Export`]
 /// reports an export defect.
 pub fn check_drift(compiled: &DomainModel, shared: &DomainModel) -> Result<(), DriftError> {
-    let compiled = entity_documents(compiled).map_err(DriftError::Export)?;
-    let shared = entity_documents(shared).map_err(DriftError::Export)?;
+    let compiled = entity_values(compiled).map_err(DriftError::Export)?;
+    let shared = entity_values(shared).map_err(DriftError::Export)?;
     let differences = sequences(&compiled, &shared, &At::default());
     if differences.is_empty() {
         Ok(())
@@ -104,7 +104,7 @@ impl At {
         }
     }
 
-    fn changed(&self, compiled: Option<&Document>, shared: Option<&Document>) -> Difference {
+    fn changed(&self, compiled: Option<&JsonValue>, shared: Option<&JsonValue>) -> Difference {
         self.difference(DifferenceKind::Changed {
             fact: self.fact.clone(),
             compiled: compiled.map(summary),
@@ -113,10 +113,12 @@ impl At {
     }
 }
 
-fn compare(compiled: &Document, shared: &Document, at: &At) -> Vec<Difference> {
+fn compare(compiled: &JsonValue, shared: &JsonValue, at: &At) -> Vec<Difference> {
     match (compiled, shared) {
-        (Document::Mapping(compiled), Document::Mapping(shared)) => mappings(compiled, shared, at),
-        (Document::Sequence(compiled), Document::Sequence(shared)) => {
+        (JsonValue::Mapping(compiled), JsonValue::Mapping(shared)) => {
+            mappings(compiled, shared, at)
+        }
+        (JsonValue::Sequence(compiled), JsonValue::Sequence(shared)) => {
             sequences(compiled, shared, at)
         }
         _ if compiled == shared => Vec::new(),
@@ -133,8 +135,8 @@ fn mappings(compiled: &Mapping, shared: &Mapping, at: &At) -> Vec<Difference> {
             let at = at.key(key);
             match (compiled.get(key), shared.get(key)) {
                 (Some(compiled), Some(shared)) => compare(compiled, shared, &at),
-                (None, Some(Document::Sequence(shared))) => sequences(&[], shared, &at),
-                (Some(Document::Sequence(compiled)), None) => sequences(compiled, &[], &at),
+                (None, Some(JsonValue::Sequence(shared))) => sequences(&[], shared, &at),
+                (Some(JsonValue::Sequence(compiled)), None) => sequences(compiled, &[], &at),
                 (compiled, shared) => vec![at.changed(compiled, shared)],
             }
         })
@@ -143,12 +145,12 @@ fn mappings(compiled: &Mapping, shared: &Mapping, at: &At) -> Vec<Difference> {
 
 /// The name a sequence element is matched by: an entity's identity, or a
 /// member's or an index's name.
-fn element_name(element: &Document) -> Option<String> {
-    let Document::Mapping(mapping) = element else {
+fn element_name(element: &JsonValue) -> Option<String> {
+    let JsonValue::Mapping(mapping) = element else {
         return None;
     };
     let text = |key| match mapping.get(key) {
-        Some(Document::String(text)) => Some(text.as_str()),
+        Some(JsonValue::String(text)) => Some(text.as_str()),
         _ => None,
     };
     text("name").map(|name| match text("namespace") {
@@ -158,7 +160,7 @@ fn element_name(element: &Document) -> Option<String> {
 }
 
 /// Each item with its name, when every item has one.
-fn named(items: &[Document]) -> Option<Vec<(String, &Document)>> {
+fn named(items: &[JsonValue]) -> Option<Vec<(String, &JsonValue)>> {
     items
         .iter()
         .map(|item| element_name(item).map(|name| (name, item)))
@@ -167,7 +169,7 @@ fn named(items: &[Document]) -> Option<Vec<(String, &Document)>> {
 
 /// Named items are matched by name, so an empty side holds every name the
 /// other side has as missing; other sequences are matched by position.
-fn sequences(compiled: &[Document], shared: &[Document], at: &At) -> Vec<Difference> {
+fn sequences(compiled: &[JsonValue], shared: &[JsonValue], at: &At) -> Vec<Difference> {
     match (named(compiled), named(shared)) {
         (Some(compiled), Some(shared)) => named_sequences(&compiled, &shared, at),
         _ => positional_sequences(compiled, shared, at),
@@ -175,12 +177,12 @@ fn sequences(compiled: &[Document], shared: &[Document], at: &At) -> Vec<Differe
 }
 
 fn named_sequences(
-    compiled: &[(String, &Document)],
-    shared: &[(String, &Document)],
+    compiled: &[(String, &JsonValue)],
+    shared: &[(String, &JsonValue)],
     at: &At,
 ) -> Vec<Difference> {
-    let compiled_by_name: HashMap<&str, &Document> = by_name(compiled);
-    let shared_by_name: HashMap<&str, &Document> = by_name(shared);
+    let compiled_by_name: HashMap<&str, &JsonValue> = by_name(compiled);
+    let shared_by_name: HashMap<&str, &JsonValue> = by_name(shared);
     let pairs = compiled.iter().flat_map(|(name, compiled)| {
         let element = at.element(name.clone());
         match shared_by_name.get(name.as_str()) {
@@ -209,7 +211,7 @@ fn named_sequences(
     pairs.chain(compiled_missing).chain(reordered).collect()
 }
 
-fn by_name<'i, 'd>(items: &'i [(String, &'d Document)]) -> HashMap<&'i str, &'d Document> {
+fn by_name<'i, 'd>(items: &'i [(String, &'d JsonValue)]) -> HashMap<&'i str, &'d JsonValue> {
     items
         .iter()
         .map(|(name, item)| (name.as_str(), *item))
@@ -217,7 +219,7 @@ fn by_name<'i, 'd>(items: &'i [(String, &'d Document)]) -> HashMap<&'i str, &'d 
 }
 
 /// The names of `items` that `other` also holds, in the order of `items`.
-fn common(items: &[(String, &Document)], other: &HashMap<&str, &Document>) -> Vec<String> {
+fn common(items: &[(String, &JsonValue)], other: &HashMap<&str, &JsonValue>) -> Vec<String> {
     items
         .iter()
         .filter(|(name, _)| other.contains_key(name.as_str()))
@@ -225,7 +227,7 @@ fn common(items: &[(String, &Document)], other: &HashMap<&str, &Document>) -> Ve
         .collect()
 }
 
-fn positional_sequences(compiled: &[Document], shared: &[Document], at: &At) -> Vec<Difference> {
+fn positional_sequences(compiled: &[JsonValue], shared: &[JsonValue], at: &At) -> Vec<Difference> {
     (0..compiled.len().max(shared.len()))
         .flat_map(|position| {
             let at = at.position(position);
@@ -237,19 +239,19 @@ fn positional_sequences(compiled: &[Document], shared: &[Document], at: &At) -> 
         .collect()
 }
 
-/// A one-line rendering of a document value.
-fn summary(document: &Document) -> String {
-    match document {
-        Document::Null => "null".to_owned(),
-        Document::Bool(flag) => flag.to_string(),
-        Document::Integer(integer) => integer.to_string(),
-        Document::Float(float) => float.to_string(),
-        Document::String(text) => format!("{text:?}"),
-        Document::Sequence(items) => format!(
+/// A one-line rendering of a value.
+fn summary(value: &JsonValue) -> String {
+    match value {
+        JsonValue::Null => "null".to_owned(),
+        JsonValue::Bool(flag) => flag.to_string(),
+        JsonValue::Integer(integer) => integer.to_string(),
+        JsonValue::Float(float) => float.to_string(),
+        JsonValue::String(text) => format!("{text:?}"),
+        JsonValue::Sequence(items) => format!(
             "[{}]",
             items.iter().map(summary).collect::<Vec<_>>().join(", ")
         ),
-        Document::Mapping(mapping) => format!(
+        JsonValue::Mapping(mapping) => format!(
             "{{{}}}",
             mapping
                 .iter()

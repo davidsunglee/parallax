@@ -2,26 +2,24 @@
 
 use parallax_core::{KeySequence, PrimaryKeyGeneration};
 
-use crate::element::{Element, Read};
+use crate::element::{Element, ElementError, ElementResult};
 use crate::export::{Entries, Written, text};
 
 const APPLICATION_ASSIGNED: &str = "application-assigned";
 const KEY_SEQUENCE: &str = "key-sequence";
 
-pub(crate) fn read(element: &Element<'_>) -> Read<PrimaryKeyGeneration> {
+pub(crate) fn read(element: &Element<'_>) -> ElementResult<PrimaryKeyGeneration> {
     match element.as_text() {
         Ok(APPLICATION_ASSIGNED) => Ok(PrimaryKeyGeneration::ApplicationAssigned),
-        Ok(word) => Err(element.schema_refusal("oneOf", format!("{word} is no key generation"))),
+        Ok(_) => Err(ElementError::OffSchema),
         Err(_) => match element.text("strategy")? {
             KEY_SEQUENCE => key_sequence(element),
-            word => {
-                Err(element.schema_refusal("const", format!("{word} is no key-sequence strategy")))
-            }
+            _ => Err(ElementError::OffSchema),
         },
     }
 }
 
-fn key_sequence(element: &Element<'_>) -> Read<PrimaryKeyGeneration> {
+fn key_sequence(element: &Element<'_>) -> ElementResult<PrimaryKeyGeneration> {
     Ok(PrimaryKeyGeneration::KeySequence(KeySequence::new(
         element.text("name")?.to_owned(),
         element.optional_integer("batchSize", 1, i64::MAX)?,
@@ -37,7 +35,7 @@ pub(crate) fn write(generation: &PrimaryKeyGeneration) -> Option<Written> {
         return None;
     };
     let unless_default = |value: i64, default: i64| {
-        (value != default).then(|| parallax_yaml_json::Document::Integer(value.into()))
+        (value != default).then(|| parallax_yaml_json::JsonValue::Integer(value.into()))
     };
     Some(
         Entries::default()

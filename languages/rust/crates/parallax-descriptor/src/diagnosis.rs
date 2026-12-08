@@ -5,7 +5,7 @@ use std::error::Error;
 use std::fmt;
 
 use parallax_core::{ModelIssue, ModelIssues, ModelLocation};
-use parallax_yaml_json::Document;
+use parallax_yaml_json::JsonValue;
 
 use crate::element::Element;
 use crate::entity;
@@ -42,12 +42,12 @@ pub enum Undiagnosed {
 /// # Errors
 ///
 /// [`Undiagnosed`] says why no single issue answers.
-pub fn diagnose(document: &Document) -> Result<ModelIssue, Undiagnosed> {
-    match crate::ingest::formed(document) {
+pub fn diagnose(descriptor: &JsonValue) -> Result<ModelIssue, Undiagnosed> {
+    match crate::ingest::formed(descriptor) {
         Ok(_) => Err(Undiagnosed::Accepted),
         Err(LoadError::Model(issues)) => sole(issues),
         Err(LoadError::Descriptor(DescriptorError::Schema(violations))) => {
-            family_shape(document, &violations)
+            family_shape(descriptor, &violations)
                 .ok_or(Undiagnosed::Descriptor(DescriptorError::Schema(violations)))
         }
         Err(LoadError::Descriptor(error)) => Err(Undiagnosed::Descriptor(error)),
@@ -61,15 +61,15 @@ fn sole(issues: ModelIssues) -> Result<ModelIssue, Undiagnosed> {
     }
 }
 
-/// The issue that answers the document's one violation, when it is an
+/// The issue that answers the descriptor's one violation, when it is an
 /// admitted family shape and formation reports exactly one issue, at that
 /// entity, under a rule the shape admits.
-fn family_shape(document: &Document, violations: &Violations) -> Option<ModelIssue> {
+fn family_shape(descriptor: &JsonValue, violations: &Violations) -> Option<ModelIssue> {
     let [violation] = violations.iter().as_slice() else {
         return None;
     };
     let (position, rules) = admitted(violation)?;
-    let declarations = entity::read_all(&Element::root(document)).ok()?;
+    let declarations = entity::read_all(&Element::root(descriptor)).ok()?;
     let location = ModelLocation::Entity(declarations.get(position)?.identity().clone());
     let issue = sole(parallax_core::form_model(declarations).err()?).ok()?;
     (issue.location() == &location && rules.contains(&issue.code())).then_some(issue)

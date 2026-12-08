@@ -1,6 +1,6 @@
 use std::error::Error;
 
-use parallax_yaml_json::Document;
+use parallax_yaml_json::JsonValue;
 
 use super::{DriftError, summary};
 use crate::export::Entries;
@@ -8,8 +8,8 @@ use crate::export::Entries;
 #[test]
 fn an_export_defect_is_its_own_arm() {
     let defect = Entries::default()
-        .with("name", Document::Null)
-        .with("name", Document::Null)
+        .with("name", JsonValue::Null)
+        .with("name", JsonValue::Null)
         .build()
         .unwrap_err();
     let message = defect.to_string();
@@ -21,14 +21,14 @@ fn an_export_defect_is_its_own_arm() {
 #[test]
 fn a_value_summary_is_one_line() {
     let mapping = Entries::default()
-        .with("flag", Document::Bool(true))
-        .with("none", Document::Null)
-        .with("ratio", Document::Float(0.5))
+        .with("flag", JsonValue::Bool(true))
+        .with("none", JsonValue::Null)
+        .with("ratio", JsonValue::Float(0.5))
         .with(
             "items",
-            Document::Sequence(vec![
-                Document::Integer(1.into()),
-                Document::String("a".to_owned()),
+            JsonValue::Sequence(vec![
+                JsonValue::Integer(1.into()),
+                JsonValue::String("a".to_owned()),
             ]),
         )
         .build()

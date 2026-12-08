@@ -4,19 +4,19 @@ use std::fmt;
 
 use crate::Integer;
 
-/// A decoded YAML or JSON document.
+/// A value of JSON's data model, which a YAML or JSON document decodes to.
 #[derive(Debug, Clone, PartialEq)]
-pub enum Document {
+pub enum JsonValue {
     Null,
     Bool(bool),
     Integer(Integer),
     Float(f64),
     String(String),
-    Sequence(Vec<Document>),
+    Sequence(Vec<JsonValue>),
     Mapping(Mapping),
 }
 
-impl Document {
+impl JsonValue {
     /// Compares two numbers by value, an integer exactly against a float;
     /// `None` when either is not a number, or is NaN.
     #[must_use]
@@ -36,7 +36,7 @@ impl Document {
 /// A mapping in the order its entries were given. No key repeats.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Mapping {
-    entries: Vec<(String, Document)>,
+    entries: Vec<(String, JsonValue)>,
 }
 
 /// The key a mapping was given twice.
@@ -53,7 +53,7 @@ impl Mapping {
     ///
     /// [`RepeatedKey`] names the first repeated key and its entry's position.
     pub fn from_entries(
-        entries: impl IntoIterator<Item = (String, Document)>,
+        entries: impl IntoIterator<Item = (String, JsonValue)>,
     ) -> Result<Self, RepeatedKey> {
         entries
             .into_iter()
@@ -65,13 +65,13 @@ impl Mapping {
     }
 
     #[must_use]
-    pub fn get(&self, key: &str) -> Option<&Document> {
+    pub fn get(&self, key: &str) -> Option<&JsonValue> {
         self.entries
             .iter()
             .find_map(|(candidate, value)| (candidate == key).then_some(value))
     }
 
-    pub fn iter(&self) -> impl ExactSizeIterator<Item = (&str, &Document)> {
+    pub fn iter(&self) -> impl ExactSizeIterator<Item = (&str, &JsonValue)> {
         self.entries
             .iter()
             .map(|(key, value)| (key.as_str(), value))
@@ -112,7 +112,7 @@ impl std::error::Error for RepeatedKey {}
 /// The one place a mapping gains an entry, for every format's reader.
 #[derive(Default)]
 pub(crate) struct MappingBuilder {
-    entries: Vec<(String, Document)>,
+    entries: Vec<(String, JsonValue)>,
     seen: HashSet<String>,
 }
 
@@ -122,7 +122,7 @@ impl MappingBuilder {
     pub(crate) fn insert_with<E>(
         &mut self,
         key: String,
-        value: impl FnOnce() -> Result<Document, E>,
+        value: impl FnOnce() -> Result<JsonValue, E>,
         repeated: impl FnOnce(RepeatedKey) -> E,
     ) -> Result<(), E> {
         if self.seen.contains(&key) {

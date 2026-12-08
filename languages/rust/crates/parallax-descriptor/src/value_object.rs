@@ -12,12 +12,12 @@ use parallax_core::{
     ValueObjectMetadata, ValueObjectOccurrence, ValueObjectSource,
 };
 
-use crate::element::{Element, Read, Vocabulary, both};
+use crate::element::{Element, ElementResult, Vocabulary, both};
 use crate::entity::nonempty;
 use crate::export::{Entries, Written, text, written_sequence};
 use crate::type_spelling;
 
-pub(crate) fn read(element: &Element<'_>) -> Read<ValueObjectOccurrence> {
+pub(crate) fn read(element: &Element<'_>) -> ElementResult<ValueObjectOccurrence> {
     let shape = shape(element)?;
     Ok(ValueObjectOccurrence::new(
         element.text("name")?.to_owned(),
@@ -30,7 +30,7 @@ pub(crate) fn read(element: &Element<'_>) -> Read<ValueObjectOccurrence> {
     ))
 }
 
-fn read_nested(element: &Element<'_>) -> Read<NestedValueObjectOccurrence> {
+fn read_nested(element: &Element<'_>) -> ElementResult<NestedValueObjectOccurrence> {
     let shape = shape(element)?;
     Ok(NestedValueObjectOccurrence::new(
         element.text("name")?.to_owned(),
@@ -41,8 +41,8 @@ fn read_nested(element: &Element<'_>) -> Read<NestedValueObjectOccurrence> {
 }
 
 /// The occurrence's attributes and nested occurrences, gathering the value
-/// refusals of both.
-fn shape(element: &Element<'_>) -> Read<ValueObjectDeclaration> {
+/// violations of both.
+fn shape(element: &Element<'_>) -> ElementResult<ValueObjectDeclaration> {
     let (attributes, nested) = both(
         element.each("attributes", read_attribute),
         element.each("valueObjects", read_nested),
@@ -50,7 +50,7 @@ fn shape(element: &Element<'_>) -> Read<ValueObjectDeclaration> {
     Ok(ValueObjectDeclaration::new(attributes, nested))
 }
 
-fn read_attribute(element: &Element<'_>) -> Read<ValueObjectAttributeDeclaration> {
+fn read_attribute(element: &Element<'_>) -> ElementResult<ValueObjectAttributeDeclaration> {
     let name = element.text("name")?.to_owned();
     Ok(ValueObjectAttributeDeclaration::new(
         name,
@@ -106,6 +106,6 @@ fn write_attribute(attribute: &ValueObjectAttributeMetadata<'_>) -> Written {
         .build()
 }
 
-fn multiplicity(multiplicity: Multiplicity) -> Option<parallax_yaml_json::Document> {
+fn multiplicity(multiplicity: Multiplicity) -> Option<parallax_yaml_json::JsonValue> {
     (multiplicity != Multiplicity::One).then(|| text(multiplicity.word()))
 }

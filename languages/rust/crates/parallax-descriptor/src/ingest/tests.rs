@@ -20,7 +20,7 @@ fn text_is_judged_by_its_own_format() {
 #[test]
 fn schema_violations_are_reported_together_in_canonical_order() {
     let Err(LoadError::Descriptor(error)) = formed(&parse_yaml("{}").unwrap()) else {
-        panic!("the schema refuses an empty document");
+        panic!("the schema refuses an empty descriptor");
     };
     assert_eq!(error.code(), "descriptor-schema-invalid");
     assert!(error.source().is_none());

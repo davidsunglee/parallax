@@ -3,9 +3,9 @@ use std::collections::HashMap;
 use saphyr_parser::{Event, Parser, ScalarStyle, ScanError, Span, StrInput, Tag};
 
 use crate::core_schema;
-use crate::document::MappingBuilder;
 use crate::error::Position;
-use crate::{Document, Format, SyntaxError};
+use crate::json_value::MappingBuilder;
+use crate::{Format, JsonValue, SyntaxError};
 
 /// The deepest nesting of collections a document may have, the same bound
 /// `serde_json` applies to JSON.
@@ -23,7 +23,7 @@ const NON_SPECIFIC_TAG: &str = "!";
 ///
 /// A plain scalar is null, a boolean, an integer of any size or a float in
 /// that schema's spellings, and otherwise the string written; any other
-/// scalar is a string. An empty stream is [`Document::Null`].
+/// scalar is a string. An empty stream is [`JsonValue::Null`].
 ///
 /// # Errors
 ///
@@ -33,7 +33,7 @@ const NON_SPECIFIC_TAG: &str = "!";
 /// deeper than that where it is placed, or aliases whose
 /// copies together exceed 1 000 000 units, counting one per node and one per
 /// byte of each string and key and each digit of an integer beyond `i64`.
-pub fn parse_yaml(text: &str) -> Result<Document, SyntaxError> {
+pub fn parse_yaml(text: &str) -> Result<JsonValue, SyntaxError> {
     let mut reader = Reader {
         parser: Parser::new_from_str(text),
         anchors: HashMap::new(),
@@ -42,17 +42,17 @@ pub fn parse_yaml(text: &str) -> Result<Document, SyntaxError> {
     reader.next_event()?;
     let (start, _) = reader.next_event()?;
     if !matches!(start, Event::DocumentStart(_)) {
-        return Ok(Document::Null);
+        return Ok(JsonValue::Null);
     }
     let (event, span) = reader.next_event()?;
-    let document = reader.node(event, span, 0)?;
+    let value = reader.node(event, span, 0)?;
     reader.next_event()?;
     match reader.next_event()? {
         (Event::DocumentStart(_), span) => Err(failure(
             span,
             "a YAML stream must hold one document".to_owned(),
         )),
-        _ => Ok(document),
+        _ => Ok(value),
     }
 }
 
@@ -63,7 +63,7 @@ struct Reader<'input> {
 }
 
 struct Anchored {
-    document: Document,
+    value: JsonValue,
     extent: Extent,
 }
 
@@ -96,8 +96,8 @@ impl<'input> Reader<'input> {
         event: Event<'input>,
         span: Span,
         depth: usize,
-    ) -> Result<Document, SyntaxError> {
-        let (document, anchor) = match event {
+    ) -> Result<JsonValue, SyntaxError> {
+        let (value, anchor) = match event {
             Event::Alias(anchor) => return self.alias(anchor, span, depth),
             Event::Scalar(value, style, anchor, tag) => {
                 (scalar(&value, style, tag.as_deref(), span)?, anchor)
@@ -116,17 +116,17 @@ impl<'input> Reader<'input> {
             self.anchors.insert(
                 anchor,
                 Anchored {
-                    extent: extent(&document),
-                    document: document.clone(),
+                    extent: extent(&value),
+                    value: value.clone(),
                 },
             );
         }
-        Ok(document)
+        Ok(value)
     }
 
     /// Copies the anchored node to an alias placed inside collections nested
     /// `depth` deep, refusing the copy before it is made.
-    fn alias(&mut self, anchor: usize, span: Span, depth: usize) -> Result<Document, SyntaxError> {
+    fn alias(&mut self, anchor: usize, span: Span, depth: usize) -> Result<JsonValue, SyntaxError> {
         let anchored = self.anchors.get(&anchor).ok_or_else(|| {
             failure(
                 span,
@@ -143,29 +143,29 @@ impl<'input> Reader<'input> {
                 ),
             ));
         }
-        Ok(anchored.document.clone())
+        Ok(anchored.value.clone())
     }
 
-    fn sequence(&mut self, start: Span, depth: usize) -> Result<Document, SyntaxError> {
+    fn sequence(&mut self, start: Span, depth: usize) -> Result<JsonValue, SyntaxError> {
         nesting(start, depth)?;
         let mut items = Vec::new();
         loop {
             match self.next_event()? {
-                (Event::SequenceEnd, _) => return Ok(Document::Sequence(items)),
+                (Event::SequenceEnd, _) => return Ok(JsonValue::Sequence(items)),
                 (event, span) => items.push(self.node(event, span, depth)?),
             }
         }
     }
 
-    fn mapping(&mut self, start: Span, depth: usize) -> Result<Document, SyntaxError> {
+    fn mapping(&mut self, start: Span, depth: usize) -> Result<JsonValue, SyntaxError> {
         nesting(start, depth)?;
         let mut builder = MappingBuilder::default();
         loop {
             let (event, key_span) = match self.next_event()? {
-                (Event::MappingEnd, _) => return Ok(Document::Mapping(builder.build())),
+                (Event::MappingEnd, _) => return Ok(JsonValue::Mapping(builder.build())),
                 key => key,
             };
-            let Document::String(key) = self.node(event, key_span, depth)? else {
+            let JsonValue::String(key) = self.node(event, key_span, depth)? else {
                 return Err(failure(
                     key_span,
                     "a mapping key must be a string".to_owned(),
@@ -188,14 +188,14 @@ fn scalar(
     style: ScalarStyle,
     tag: Option<&Tag>,
     span: Span,
-) -> Result<Document, SyntaxError> {
-    let tagged = |resolved: Option<Document>, name: &str| {
+) -> Result<JsonValue, SyntaxError> {
+    let tagged = |resolved: Option<JsonValue>, name: &str| {
         resolved.ok_or_else(|| failure(span, format!("{value:?} is not a core-schema {name}")))
     };
     match tag.map(full_name).as_deref() {
         None if style == ScalarStyle::Plain => Ok(core_schema::resolve_plain(value)),
         None | Some(NON_SPECIFIC_TAG | "tag:yaml.org,2002:str") => {
-            Ok(Document::String(value.to_owned()))
+            Ok(JsonValue::String(value.to_owned()))
         }
         Some("tag:yaml.org,2002:null") => tagged(core_schema::null(value), "null"),
         Some("tag:yaml.org,2002:bool") => tagged(core_schema::boolean(value), "bool"),
@@ -235,21 +235,21 @@ fn nesting(span: Span, depth: usize) -> Result<(), SyntaxError> {
     Ok(())
 }
 
-fn extent(document: &Document) -> Extent {
-    match document {
-        Document::String(text) => Extent {
+fn extent(value: &JsonValue) -> Extent {
+    match value {
+        JsonValue::String(text) => Extent {
             size: 1 + text.len(),
             height: 0,
         },
-        Document::Sequence(items) => collection(items.iter().map(extent)),
-        Document::Mapping(mapping) => collection(mapping.iter().map(|(key, value)| {
+        JsonValue::Sequence(items) => collection(items.iter().map(extent)),
+        JsonValue::Mapping(mapping) => collection(mapping.iter().map(|(key, value)| {
             let value = extent(value);
             Extent {
                 size: 1 + key.len() + value.size,
                 height: value.height,
             }
         })),
-        Document::Integer(integer) => Extent {
+        JsonValue::Integer(integer) => Extent {
             size: 1 + integer.owned_bytes(),
             height: 0,
         },

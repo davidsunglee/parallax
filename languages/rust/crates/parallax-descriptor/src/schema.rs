@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::fmt;
 use std::sync::LazyLock;
 
-use parallax_yaml_json::{Document, Mapping};
+use parallax_yaml_json::{JsonValue, Mapping};
 use regex::Regex;
 
 use crate::violation::{PathSegment, Violation};
@@ -55,12 +55,12 @@ struct Node {
 /// A keyword that reports one violation at the value it applies to.
 enum Assertion {
     Type(JsonType),
-    Const(Document),
-    Enum(Vec<Document>),
+    Const(JsonValue),
+    Enum(Vec<JsonValue>),
     Pattern(Regex),
     MinLength(usize),
-    Minimum(Document),
-    Maximum(Document),
+    Minimum(JsonValue),
+    Maximum(JsonValue),
     Required(Vec<String>),
     ClosedProperties(Vec<String>),
     MinItems(usize),
@@ -101,9 +101,9 @@ enum JsonType {
 
 impl Schema {
     pub(crate) fn parse(text: &str) -> Result<Self, SchemaDefect> {
-        let document = parallax_yaml_json::parse_json(text)
+        let schema = parallax_yaml_json::parse_json(text)
             .map_err(|error| SchemaDefect(format!("the schema is not JSON: {error}")))?;
-        let root = object(&document)?;
+        let root = object(&schema)?;
         let empty = Mapping::default();
         let defs = match root.get("$defs") {
             Some(defs) => object(defs)?,
@@ -113,7 +113,7 @@ impl Schema {
             def_names: defs.iter().map(|(name, _)| name).collect(),
         };
         Ok(Self {
-            root: reader.node(&document, true)?,
+            root: reader.node(&schema, true)?,
             defs: defs
                 .iter()
                 .map(|(name, def)| Ok((name.to_owned(), reader.node(def, false)?)))
@@ -121,12 +121,12 @@ impl Schema {
         })
     }
 
-    /// Every violation in the document, in no particular order.
-    pub(crate) fn violations(&self, document: &Document) -> Vec<Violation> {
-        self.judge(&self.root, document, &[])
+    /// Every violation in the value, in no particular order.
+    pub(crate) fn violations(&self, value: &JsonValue) -> Vec<Violation> {
+        self.judge(&self.root, value, &[])
     }
 
-    fn judge(&self, node: &Node, value: &Document, path: &[PathSegment]) -> Vec<Violation> {
+    fn judge(&self, node: &Node, value: &JsonValue, path: &[PathSegment]) -> Vec<Violation> {
         let asserted = node.assertions.iter().filter_map(|assertion| {
             self.assert(assertion, value)
                 .map(|(rule, message)| Violation::new(path.to_vec(), rule, message))
@@ -138,12 +138,12 @@ impl Schema {
         asserted.chain(applied).collect()
     }
 
-    fn valid(&self, node: &Node, value: &Document) -> bool {
+    fn valid(&self, node: &Node, value: &JsonValue) -> bool {
         self.judge(node, value, &[]).is_empty()
     }
 
     /// The rule and message of a failed assertion.
-    fn assert(&self, assertion: &Assertion, value: &Document) -> Option<(&'static str, String)> {
+    fn assert(&self, assertion: &Assertion, value: &JsonValue) -> Option<(&'static str, String)> {
         let failed = |rule: &'static str, holds: bool, message: &dyn Fn() -> String| {
             (!holds).then(|| (rule, message()))
         };
@@ -161,17 +161,17 @@ impl Schema {
                 allowed.iter().any(|candidate| json_equal(value, candidate)),
                 &|| format!("{} is not one of the allowed values", brief(value)),
             ),
-            (Assertion::Pattern(pattern), Document::String(text)) => {
+            (Assertion::Pattern(pattern), JsonValue::String(text)) => {
                 failed("pattern", pattern.is_match(text), &|| {
                     format!("{text:?} does not match {:?}", pattern.as_str())
                 })
             }
-            (Assertion::MinLength(min), Document::String(text)) => {
+            (Assertion::MinLength(min), JsonValue::String(text)) => {
                 failed("minLength", text.chars().count() >= *min, &|| {
                     format!("{text:?} is shorter than {min} characters")
                 })
             }
-            (Assertion::Minimum(minimum), Document::Integer(_) | Document::Float(_)) => failed(
+            (Assertion::Minimum(minimum), JsonValue::Integer(_) | JsonValue::Float(_)) => failed(
                 "minimum",
                 value.numeric_cmp(minimum) != Some(Ordering::Less),
                 &|| {
@@ -182,7 +182,7 @@ impl Schema {
                     )
                 },
             ),
-            (Assertion::Maximum(maximum), Document::Integer(_) | Document::Float(_)) => failed(
+            (Assertion::Maximum(maximum), JsonValue::Integer(_) | JsonValue::Float(_)) => failed(
                 "maximum",
                 value.numeric_cmp(maximum) != Some(Ordering::Greater),
                 &|| {
@@ -193,7 +193,7 @@ impl Schema {
                     )
                 },
             ),
-            (Assertion::Required(names), Document::Mapping(mapping)) => {
+            (Assertion::Required(names), JsonValue::Mapping(mapping)) => {
                 let missing: Vec<&str> = names
                     .iter()
                     .map(String::as_str)
@@ -203,7 +203,7 @@ impl Schema {
                     format!("required members are missing: {}", missing.join(", "))
                 })
             }
-            (Assertion::ClosedProperties(known), Document::Mapping(mapping)) => {
+            (Assertion::ClosedProperties(known), JsonValue::Mapping(mapping)) => {
                 let extra: Vec<&str> = mapping
                     .iter()
                     .map(|(key, _)| key)
@@ -213,12 +213,12 @@ impl Schema {
                     format!("members are not allowed: {}", extra.join(", "))
                 })
             }
-            (Assertion::MinItems(min), Document::Sequence(items)) => {
+            (Assertion::MinItems(min), JsonValue::Sequence(items)) => {
                 failed("minItems", items.len() >= *min, &|| {
                     format!("{} items are fewer than {min}", items.len())
                 })
             }
-            (Assertion::Contains { schema, min, max }, Document::Sequence(items)) => {
+            (Assertion::Contains { schema, min, max }, JsonValue::Sequence(items)) => {
                 self.contains(schema, *min, *max, items)
             }
             _ => None,
@@ -232,7 +232,7 @@ impl Schema {
         schema: &Node,
         min: usize,
         max: Option<usize>,
-        items: &[Document],
+        items: &[JsonValue],
     ) -> Option<(&'static str, String)> {
         let matched = items.iter().filter(|item| self.valid(schema, item)).count();
         if let Some(max) = max.filter(|max| matched > *max) {
@@ -255,7 +255,7 @@ impl Schema {
     fn apply(
         &self,
         applicator: &Applicator,
-        value: &Document,
+        value: &JsonValue,
         path: &[PathSegment],
     ) -> Vec<Violation> {
         let collapsed = |rule: &'static str, holds: bool, message: &str| {
@@ -266,7 +266,7 @@ impl Schema {
             }
         };
         match (applicator, value) {
-            (Applicator::Properties(properties), Document::Mapping(mapping)) => properties
+            (Applicator::Properties(properties), JsonValue::Mapping(mapping)) => properties
                 .iter()
                 .filter_map(|(name, node)| {
                     mapping
@@ -275,7 +275,7 @@ impl Schema {
                 })
                 .flat_map(|(path, node, member)| self.judge(node, member, &path))
                 .collect(),
-            (Applicator::Items(node), Document::Sequence(items)) => items
+            (Applicator::Items(node), JsonValue::Sequence(items)) => items
                 .iter()
                 .enumerate()
                 .flat_map(|(index, item)| {
@@ -334,7 +334,7 @@ struct Reader<'s> {
 }
 
 impl Reader<'_> {
-    fn node(&self, schema: &Document, root: bool) -> Result<Node, SchemaDefect> {
+    fn node(&self, schema: &JsonValue, root: bool) -> Result<Node, SchemaDefect> {
         let keywords = object(schema)?;
         let assertions = keywords
             .iter()
@@ -363,7 +363,7 @@ impl Reader<'_> {
         &self,
         keywords: &Mapping,
         keyword: &str,
-        value: &Document,
+        value: &JsonValue,
     ) -> Result<Option<Assertion>, SchemaDefect> {
         Ok(Some(match keyword {
             "type" => Assertion::Type(JsonType::named(string(value)?)?),
@@ -383,7 +383,7 @@ impl Reader<'_> {
                     .collect::<Result<_, _>>()?,
             ),
             "additionalProperties" => match value {
-                Document::Bool(false) => Assertion::ClosedProperties(
+                JsonValue::Bool(false) => Assertion::ClosedProperties(
                     keywords
                         .get("properties")
                         .map(object)
@@ -392,7 +392,7 @@ impl Reader<'_> {
                             properties.iter().map(|(name, _)| name.to_owned()).collect()
                         }),
                 ),
-                Document::Bool(true) => return Ok(None),
+                JsonValue::Bool(true) => return Ok(None),
                 _ => {
                     return Err(SchemaDefect(
                         "additionalProperties must be a boolean".to_owned(),
@@ -417,9 +417,9 @@ impl Reader<'_> {
         &self,
         keywords: &Mapping,
         keyword: &str,
-        value: &Document,
+        value: &JsonValue,
     ) -> Result<Option<Applicator>, SchemaDefect> {
-        let boxed = |schema: &Document| self.node(schema, false).map(Box::new);
+        let boxed = |schema: &JsonValue| self.node(schema, false).map(Box::new);
         let optional = |name: &str| keywords.get(name).map(boxed).transpose();
         Ok(Some(match keyword {
             "properties" => Applicator::Properties(
@@ -443,7 +443,7 @@ impl Reader<'_> {
         }))
     }
 
-    fn nodes(&self, value: &Document) -> Result<Vec<Node>, SchemaDefect> {
+    fn nodes(&self, value: &JsonValue) -> Result<Vec<Node>, SchemaDefect> {
         sequence(value)?
             .iter()
             .map(|schema| self.node(schema, false))
@@ -517,16 +517,16 @@ impl JsonType {
     }
 
     /// An integer is any number with a zero fractional part, as Draft 2020-12 says.
-    fn admits(self, value: &Document) -> bool {
+    fn admits(self, value: &JsonValue) -> bool {
         match (self, value) {
-            (Self::Null, Document::Null)
-            | (Self::Boolean, Document::Bool(_))
-            | (Self::Object, Document::Mapping(_))
-            | (Self::Array, Document::Sequence(_))
-            | (Self::String, Document::String(_))
-            | (Self::Number | Self::Integer, Document::Integer(_))
-            | (Self::Number, Document::Float(_)) => true,
-            (Self::Integer, Document::Float(value)) => value.fract() == 0.0,
+            (Self::Null, JsonValue::Null)
+            | (Self::Boolean, JsonValue::Bool(_))
+            | (Self::Object, JsonValue::Mapping(_))
+            | (Self::Array, JsonValue::Sequence(_))
+            | (Self::String, JsonValue::String(_))
+            | (Self::Number | Self::Integer, JsonValue::Integer(_))
+            | (Self::Number, JsonValue::Float(_)) => true,
+            (Self::Integer, JsonValue::Float(value)) => value.fract() == 0.0,
             _ => false,
         }
     }
@@ -534,19 +534,20 @@ impl JsonType {
 
 /// JSON Schema equality: numbers by value, so `1` equals `1.0`, and objects
 /// regardless of member order.
-fn json_equal(left: &Document, right: &Document) -> bool {
+fn json_equal(left: &JsonValue, right: &JsonValue) -> bool {
     match (left, right) {
-        (Document::Integer(_) | Document::Float(_), Document::Integer(_) | Document::Float(_)) => {
-            left.numeric_cmp(right) == Some(Ordering::Equal)
-        }
-        (Document::Sequence(left), Document::Sequence(right)) => {
+        (
+            JsonValue::Integer(_) | JsonValue::Float(_),
+            JsonValue::Integer(_) | JsonValue::Float(_),
+        ) => left.numeric_cmp(right) == Some(Ordering::Equal),
+        (JsonValue::Sequence(left), JsonValue::Sequence(right)) => {
             left.len() == right.len()
                 && left
                     .iter()
                     .zip(right)
                     .all(|(left, right)| json_equal(left, right))
         }
-        (Document::Mapping(left), Document::Mapping(right)) => {
+        (JsonValue::Mapping(left), JsonValue::Mapping(right)) => {
             left.len() == right.len()
                 && left.iter().all(|(key, value)| {
                     right.get(key).is_some_and(|other| json_equal(value, other))
@@ -556,28 +557,28 @@ fn json_equal(left: &Document, right: &Document) -> bool {
     }
 }
 
-fn bound(keyword: &str, value: &Document) -> Result<Document, SchemaDefect> {
+fn bound(keyword: &str, value: &JsonValue) -> Result<JsonValue, SchemaDefect> {
     match value {
-        Document::Integer(_) | Document::Float(_) => Ok(value.clone()),
+        JsonValue::Integer(_) | JsonValue::Float(_) => Ok(value.clone()),
         _ => Err(SchemaDefect(format!("{keyword} must be a number"))),
     }
 }
 
-fn brief(value: &Document) -> String {
+fn brief(value: &JsonValue) -> String {
     match value {
-        Document::Null => "null".to_owned(),
-        Document::Bool(value) => value.to_string(),
-        Document::Integer(value) => value.to_string(),
-        Document::Float(value) => value.to_string(),
-        Document::String(value) => format!("{value:?}"),
-        Document::Sequence(_) => "an array".to_owned(),
-        Document::Mapping(_) => "an object".to_owned(),
+        JsonValue::Null => "null".to_owned(),
+        JsonValue::Bool(value) => value.to_string(),
+        JsonValue::Integer(value) => value.to_string(),
+        JsonValue::Float(value) => value.to_string(),
+        JsonValue::String(value) => format!("{value:?}"),
+        JsonValue::Sequence(_) => "an array".to_owned(),
+        JsonValue::Mapping(_) => "an object".to_owned(),
     }
 }
 
-fn object(value: &Document) -> Result<&Mapping, SchemaDefect> {
+fn object(value: &JsonValue) -> Result<&Mapping, SchemaDefect> {
     match value {
-        Document::Mapping(mapping) => Ok(mapping),
+        JsonValue::Mapping(mapping) => Ok(mapping),
         _ => Err(SchemaDefect(format!(
             "{} is not a schema object",
             brief(value)
@@ -585,23 +586,23 @@ fn object(value: &Document) -> Result<&Mapping, SchemaDefect> {
     }
 }
 
-fn sequence(value: &Document) -> Result<&[Document], SchemaDefect> {
+fn sequence(value: &JsonValue) -> Result<&[JsonValue], SchemaDefect> {
     match value {
-        Document::Sequence(items) => Ok(items),
+        JsonValue::Sequence(items) => Ok(items),
         _ => Err(SchemaDefect(format!("{} is not an array", brief(value)))),
     }
 }
 
-fn string(value: &Document) -> Result<&str, SchemaDefect> {
+fn string(value: &JsonValue) -> Result<&str, SchemaDefect> {
     match value {
-        Document::String(text) => Ok(text),
+        JsonValue::String(text) => Ok(text),
         _ => Err(SchemaDefect(format!("{} is not a string", brief(value)))),
     }
 }
 
-fn count(value: &Document) -> Result<usize, SchemaDefect> {
+fn count(value: &JsonValue) -> Result<usize, SchemaDefect> {
     match value {
-        Document::Integer(count) => count.as_i64().and_then(|count| usize::try_from(count).ok()),
+        JsonValue::Integer(count) => count.as_i64().and_then(|count| usize::try_from(count).ok()),
         _ => None,
     }
     .ok_or_else(|| SchemaDefect(format!("{} is not a non-negative integer", brief(value))))

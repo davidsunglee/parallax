@@ -1,38 +1,38 @@
 use super::*;
 
-fn resolved(text: &str) -> Document {
+fn resolved(text: &str) -> JsonValue {
     resolve_plain(text)
 }
 
 #[test]
 fn null_and_boolean_take_only_the_core_spellings() {
     for text in NULL_WORDS {
-        assert_eq!(resolved(text), Document::Null);
+        assert_eq!(resolved(text), JsonValue::Null);
     }
-    assert_eq!(resolved("True"), Document::Bool(true));
-    assert_eq!(resolved("FALSE"), Document::Bool(false));
+    assert_eq!(resolved("True"), JsonValue::Bool(true));
+    assert_eq!(resolved("FALSE"), JsonValue::Bool(false));
     for text in ["yes", "No", "on", "OFF", "y", "nULL", "tRUE"] {
-        assert_eq!(resolved(text), Document::String(text.to_owned()));
+        assert_eq!(resolved(text), JsonValue::String(text.to_owned()));
     }
 }
 
 #[test]
 fn integers_are_decimal_octal_or_hexadecimal() {
-    assert_eq!(resolved("010"), Document::Integer(10.into()));
-    assert_eq!(resolved("-17"), Document::Integer((-17).into()));
-    assert_eq!(resolved("+3"), Document::Integer(3.into()));
-    assert_eq!(resolved("0o17"), Document::Integer(15.into()));
-    assert_eq!(resolved("0x1F"), Document::Integer(31.into()));
+    assert_eq!(resolved("010"), JsonValue::Integer(10.into()));
+    assert_eq!(resolved("-17"), JsonValue::Integer((-17).into()));
+    assert_eq!(resolved("+3"), JsonValue::Integer(3.into()));
+    assert_eq!(resolved("0o17"), JsonValue::Integer(15.into()));
+    assert_eq!(resolved("0x1F"), JsonValue::Integer(31.into()));
     assert_eq!(
         resolved("9223372036854775807"),
-        Document::Integer(i64::MAX.into())
+        JsonValue::Integer(i64::MAX.into())
     );
     assert_eq!(
         resolved("-9223372036854775808"),
-        Document::Integer(i64::MIN.into())
+        JsonValue::Integer(i64::MIN.into())
     );
     for text in ["0o18", "0x", "-0o7", "1_000", "1:30", "0b101", "+", "0xG"] {
-        assert_eq!(resolved(text), Document::String(text.to_owned()), "{text}");
+        assert_eq!(resolved(text), JsonValue::String(text.to_owned()), "{text}");
     }
 }
 
@@ -50,9 +50,9 @@ fn floats_take_the_core_spellings() {
         ("-.Inf", f64::NEG_INFINITY),
         ("+.INF", f64::INFINITY),
     ] {
-        assert_eq!(resolved(text), Document::Float(value), "{text}");
+        assert_eq!(resolved(text), JsonValue::Float(value), "{text}");
     }
-    assert!(matches!(resolved(".NaN"), Document::Float(value) if value.is_nan()));
+    assert!(matches!(resolved(".NaN"), JsonValue::Float(value) if value.is_nan()));
 }
 
 #[test]
@@ -72,6 +72,6 @@ fn near_floats_are_strings() {
         "..5",
         "1.e",
     ] {
-        assert_eq!(resolved(text), Document::String(text.to_owned()), "{text}");
+        assert_eq!(resolved(text), JsonValue::String(text.to_owned()), "{text}");
     }
 }

@@ -6,7 +6,7 @@ use parallax_core::{
     EntityReference, Inheritance, InheritanceMetadata, InheritanceStrategy, MisplacedFamilyFact,
 };
 
-use crate::element::{Element, Read, Vocabulary};
+use crate::element::{Element, ElementError, ElementResult, Vocabulary};
 use crate::export::{Entries, Written, text};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -48,14 +48,14 @@ impl Vocabulary for Strategy {
 /// The entity's position, and the family facts it states where the closed
 /// shape has no place for them: a strategy on a subtype, or a tag on a
 /// table-per-concrete-subtype root. The schema refuses both, so only the
-/// family diagnosis reads one. Any other key a role does not take is the
-/// schema violation it is.
+/// family diagnosis reads one. Any other key a role does not take is
+/// off-schema.
 pub(crate) fn read(
     element: &Element<'_>,
-) -> Read<(Inheritance<EntityReference>, Vec<MisplacedFamilyFact>)> {
+) -> ElementResult<(Inheritance<EntityReference>, Vec<MisplacedFamilyFact>)> {
     let role = element
         .word::<Role>("role")?
-        .ok_or_else(|| element.schema_refusal("required", "role is required".to_owned()))?;
+        .ok_or(ElementError::OffSchema)?;
     let strategy = element.word::<Strategy>("strategy")?;
     let tag_column = element
         .optional_at("tag")?
@@ -69,14 +69,11 @@ pub(crate) fn read(
         Role::ConcreteSubtype => tag_column.is_some(),
     };
     if foreign {
-        return Err(element.schema_refusal(
-            "not",
-            format!("the role {} does not take this key", role.word()),
-        ));
+        return Err(ElementError::OffSchema);
     }
     match (role, parent) {
-        (Role::Root, _) => root(element, strategy, tag_column),
-        (_, None) => Err(element.schema_refusal("required", "parent is required".to_owned())),
+        (Role::Root, _) => root(strategy, tag_column),
+        (_, None) => Err(ElementError::OffSchema),
         (_, Some(parent)) => {
             let parent = EntityReference::parse(parent);
             let misplaced = strategy.map(|_| MisplacedFamilyFact::SubtypeStrategy);
@@ -94,10 +91,9 @@ pub(crate) fn read(
 }
 
 fn root(
-    element: &Element<'_>,
     strategy: Option<Strategy>,
     tag_column: Option<&str>,
-) -> Read<(Inheritance<EntityReference>, Vec<MisplacedFamilyFact>)> {
+) -> ElementResult<(Inheritance<EntityReference>, Vec<MisplacedFamilyFact>)> {
     match (strategy, tag_column) {
         (Some(Strategy::TablePerHierarchy), Some(column)) => Ok((
             Inheritance::Root(InheritanceStrategy::TablePerHierarchy {
@@ -112,10 +108,7 @@ fn root(
                 .into_iter()
                 .collect(),
         )),
-        (Some(Strategy::TablePerHierarchy), None) => {
-            Err(element.schema_refusal("required", "tag is required".to_owned()))
-        }
-        (None, _) => Err(element.schema_refusal("required", "strategy is required".to_owned())),
+        (Some(Strategy::TablePerHierarchy), None) | (None, _) => Err(ElementError::OffSchema),
     }
 }
 
