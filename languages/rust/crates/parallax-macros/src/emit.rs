@@ -1,9 +1,8 @@
 //! The items `#[derive(Entity)]` generates beside the struct.
 
-use proc_macro2::TokenStream;
-use quote::{format_ident, quote, quote_spanned};
+use proc_macro2::{Group, TokenStream, TokenTree};
+use quote::{format_ident, quote};
 use syn::ext::IdentExt;
-use syn::spanned::Spanned;
 
 use crate::canonical_name::variant_name;
 use crate::grammar::{
@@ -99,7 +98,7 @@ fn tokens(entity: &EntityInput) -> impl Iterator<Item = (TokenStream, TokenStrea
                   name,
                   ..
               }| {
-            let target = outside_the_impl(target, ident);
+            let target = outside_the_impl(quote!(#target), ident);
             (
                 quote!(pub #relationship: ::parallax::Related<#ident, #target>,),
                 quote!(#relationship: ::parallax::Related::new(#name),),
@@ -116,14 +115,25 @@ fn tokens(entity: &EntityInput) -> impl Iterator<Item = (TokenStream, TokenStrea
 }
 
 /// The type as an item beside the struct names it: there `Self` is not the
-/// entity.
-fn outside_the_impl(target: &syn::Type, entity: &syn::Ident) -> TokenStream {
-    match target {
-        syn::Type::Path(path) if path.qself.is_none() && path.path.is_ident("Self") => {
-            quote_spanned!(target.span()=> #entity)
-        }
-        _ => quote!(#target),
-    }
+/// entity, wherever in the type it occurs.
+fn outside_the_impl(target: TokenStream, entity: &syn::Ident) -> TokenStream {
+    target
+        .into_iter()
+        .map(|token| match token {
+            TokenTree::Ident(word) if word == "Self" => {
+                let mut named = entity.clone();
+                named.set_span(word.span());
+                TokenTree::Ident(named)
+            }
+            TokenTree::Group(group) => {
+                let mut resolved =
+                    Group::new(group.delimiter(), outside_the_impl(group.stream(), entity));
+                resolved.set_span(group.span());
+                TokenTree::Group(resolved)
+            }
+            other => other,
+        })
+        .collect()
 }
 
 /// The table and the root-owned policies the header declares.

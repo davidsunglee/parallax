@@ -750,10 +750,13 @@ impl MissingComponent {
 /// The attribute an ancestor of the entity declares under the name. Every
 /// declaration bearing an ancestor's identity is asked, so the answer does not
 /// depend on which of two declarations of one identity resolution kept. An
-/// entity whose parent links meet a cycle inherits nothing, as its membership
-/// holds only its own members.
+/// entity whose parent links meet a cycle inherits nothing, as population
+/// left it only its own members and its own root.
 fn inherited(model: &Model, entity: EntityId, name: &str) -> Option<AttributeId> {
-    depth(&model.entities, entity)?;
+    let data = model.entity(entity);
+    if data.parent().is_some() && data.root == entity {
+        return None;
+    }
     let mut asked: HashSet<EntityId> = HashSet::new();
     let mut pending: Vec<EntityId> = vec![entity];
     while let Some(current) = pending.pop() {
@@ -761,7 +764,9 @@ fn inherited(model: &Model, entity: EntityId, name: &str) -> Option<AttributeId>
             .entity(current)
             .parent()
             .filter(|&parent| asked.insert(parent))
-            .map_or_else(Vec::new, |parent| bearers(model, parent).collect());
+            .map_or_else(Vec::new, |parent| {
+                bearers(&model.entities, parent).collect()
+            });
         if let Some(found) = ancestors
             .iter()
             .find_map(|&ancestor| declared_attribute(model, ancestor, name))
@@ -785,17 +790,17 @@ fn declared_attribute(model: &Model, entity: EntityId, name: &str) -> Option<Att
 /// The entity a resolved reference names and every later entity of its
 /// identity: a reference resolves to the first, and entities are in identity
 /// order.
-fn bearers(model: &Model, first: EntityId) -> impl Iterator<Item = EntityId> + '_ {
-    let identity = &model.entity(first).identity;
-    (first.0..model.entities.len())
-        .take_while(move |&position| &model.entities[position].identity == identity)
+fn bearers(entities: &[EntityData], first: EntityId) -> impl Iterator<Item = EntityId> + '_ {
+    let identity = &entities[first.0].identity;
+    (first.0..entities.len())
+        .take_while(move |&position| &entities[position].identity == identity)
         .map(EntityId)
 }
 
 /// The attribute the entity has under the name, its own or inherited, asked
 /// of every declaration bearing its identity.
 fn applicable_attribute(model: &Model, entity: EntityId, name: &str) -> Option<AttributeId> {
-    bearers(model, entity).find_map(|bearer| {
+    bearers(&model.entities, entity).find_map(|bearer| {
         model
             .entity(bearer)
             .attribute_by_name
@@ -927,7 +932,7 @@ impl References<'_> {
     /// The relationship the peer entity declares under the name, asked of
     /// every declaration bearing its identity.
     fn peer(&self, peer: EntityId, name: &Name, misses: &mut Misses) -> Option<RelationshipId> {
-        let found = bearers(self.model, peer).find_map(|bearer| {
+        let found = bearers(&self.model.entities, peer).find_map(|bearer| {
             self.declared[bearer.0]
                 .iter()
                 .position(|relationship| &relationship.name == name)
@@ -995,19 +1000,15 @@ impl Misses {
 /// The model of the entities, each subtype populated after its parent with
 /// what it has through its ancestry: its parent's members before its own,
 /// and its root's key, version, persistence, temporality and axes. An entity
-/// outside a family, a root, and an entity whose ancestry walk revisits an
-/// entity, so is on or below a parent cycle, keep their own.
+/// outside a family, a root, and an entity whose parent links meet a cycle
+/// keep their own.
 fn populated(entities: Vec<EntityData>, by_identity: HashMap<EntityIdentity, EntityId>) -> Model {
-    let mut subtypes: Vec<(usize, EntityId, EntityId)> = (0..entities.len())
-        .map(EntityId)
-        .filter_map(|id| {
-            let parent = entities[id.0].parent()?;
-            depth(&entities, id).map(|depth| (depth, id, parent))
-        })
+    let subtypes: Vec<(EntityId, EntityId)> = rooted_ancestry_order(&entities)
+        .into_iter()
+        .filter_map(|id| entities[id.0].parent().map(|parent| (id, parent)))
         .collect();
-    subtypes.sort_by_key(|&(depth, ..)| depth);
     let mut entities = entities;
-    for (_, id, parent) in subtypes {
+    for (id, parent) in subtypes {
         let membership = Membership::inherited(&entities[parent.0], &entities[id.0]);
         membership.apply(&mut entities[id.0]);
     }
@@ -1017,13 +1018,48 @@ fn populated(entities: Vec<EntityData>, by_identity: HashMap<EntityIdentity, Ent
     }
 }
 
-/// How many parent links lead upward from the entity until one ends, or none
-/// when the walk meets a cycle: a walk longer than the model repeats.
-fn depth(entities: &[EntityData], id: EntityId) -> Option<usize> {
-    let walk = std::iter::successors(Some(id), |&current| entities[current.0].parent())
-        .take(entities.len() + 1)
-        .count();
-    (walk <= entities.len()).then(|| walk - 1)
+/// Every entity whose parent links end at a root, each after its ancestors.
+/// A parent link is followed into every declaration bearing the parent's
+/// identity, so whether an entity meets a cycle does not depend on which of
+/// two declarations of one identity resolution kept.
+fn rooted_ancestry_order(entities: &[EntityData]) -> Vec<EntityId> {
+    #[derive(Clone, Copy, PartialEq)]
+    enum Ancestry {
+        Unvisited,
+        Walking,
+        Rooted,
+        Cyclic,
+    }
+    fn visit(
+        entities: &[EntityData],
+        id: EntityId,
+        ancestry: &mut [Ancestry],
+        order: &mut Vec<EntityId>,
+    ) -> Ancestry {
+        match ancestry[id.0] {
+            Ancestry::Unvisited => {}
+            Ancestry::Walking => return Ancestry::Cyclic,
+            settled => return settled,
+        }
+        ancestry[id.0] = Ancestry::Walking;
+        let rooted = entities[id.0].parent().is_none_or(|parent| {
+            bearers(entities, parent)
+                .all(|bearer| visit(entities, bearer, ancestry, order) == Ancestry::Rooted)
+        });
+        ancestry[id.0] = if rooted {
+            order.push(id);
+            Ancestry::Rooted
+        } else {
+            Ancestry::Cyclic
+        };
+        ancestry[id.0]
+    }
+    let mut ancestry = vec![Ancestry::Unvisited; entities.len()];
+    let mut order = Vec::new();
+    for position in 0..entities.len() {
+        visit(entities, EntityId(position), &mut ancestry, &mut order);
+    }
+    order
 }
 
 /// What a subtype has through its parent, whose own membership is already
