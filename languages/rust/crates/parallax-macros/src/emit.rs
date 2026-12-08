@@ -1,6 +1,6 @@
 //! The items `#[derive(Entity)]` generates beside the struct.
 
-use proc_macro2::{Literal, TokenStream};
+use proc_macro2::TokenStream;
 use quote::{format_ident, quote, quote_spanned};
 use syn::ext::IdentExt;
 use syn::spanned::Spanned;
@@ -55,7 +55,7 @@ pub(crate) fn entity(entity: &EntityInput) -> TokenStream {
 
         #inherited_tokens
 
-        #(#relationship_targets)*
+        #relationship_targets
 
         #[automatically_derived]
         impl ::parallax::Entity for #ident {
@@ -95,15 +95,15 @@ fn tokens(entity: &EntityInput) -> impl Iterator<Item = (TokenStream, TokenStrea
             )
         },
     );
-    let relationships = entity.header.relationships.iter().enumerate().map(
-        move |(position, RelationshipInput {
+    let targets = targets_ident(entity);
+    let relationships = entity.header.relationships.iter().map(
+        move |RelationshipInput {
                   ident: relationship,
                   name,
                   ..
-              })| {
-            let position = Literal::usize_unsuffixed(position);
+              }| {
             (
-                quote!(pub #relationship: ::parallax::Related<#ident, <#ident as ::parallax::__private::RelationshipTarget<#position>>::Target>,),
+                quote!(pub #relationship: ::parallax::Related<#ident, <#ident as #targets>::#relationship>,),
                 quote!(#relationship: ::parallax::Related::new(#name),),
             )
         },
@@ -117,21 +117,38 @@ fn tokens(entity: &EntityInput) -> impl Iterator<Item = (TokenStream, TokenStrea
     fields.chain(relationships).chain(parent)
 }
 
-/// Each relationship's target type, read inside an impl on the entity, where
-/// `Self` is the entity however the type spells it.
-fn relationship_targets(entity: &EntityInput) -> impl Iterator<Item = TokenStream> + '_ {
-    let ident = &entity.ident;
-    entity.header.relationships.iter().enumerate().map(
-        move |(position, RelationshipInput { target, .. })| {
-            let position = Literal::usize_unsuffixed(position);
-            quote! {
-                #[automatically_derived]
-                impl ::parallax::__private::RelationshipTarget<#position> for #ident {
-                    type Target = #target;
-                }
+/// The trait naming each relationship's target type, implemented on the
+/// entity, where `Self` is the entity however the type spells it. It is
+/// private to the entity's module, so a target may be less visible than the
+/// entity or be selected through a private trait.
+fn relationship_targets(entity: &EntityInput) -> Option<TokenStream> {
+    let relationships = &entity.header.relationships;
+    (!relationships.is_empty()).then(|| {
+        let ident = &entity.ident;
+        let targets = targets_ident(entity);
+        let names: Vec<_> = relationships
+            .iter()
+            .map(|relationship| &relationship.ident)
+            .collect();
+        let types = relationships
+            .iter()
+            .map(|relationship| &relationship.target);
+        quote! {
+            #[allow(non_camel_case_types)]
+            trait #targets {
+                #(type #names;)*
             }
-        },
-    )
+
+            #[automatically_derived]
+            impl #targets for #ident {
+                #(type #names = #types;)*
+            }
+        }
+    })
+}
+
+fn targets_ident(entity: &EntityInput) -> syn::Ident {
+    format_ident!("{}Targets", entity.ident.unraw())
 }
 
 /// The table and the root-owned policies the header declares.

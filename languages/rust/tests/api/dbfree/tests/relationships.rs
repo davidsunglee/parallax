@@ -884,12 +884,8 @@ pub struct Employee {
     pub manager_id: i64,
 }
 
-pub trait Reporting {
+trait Reporting {
     type Line;
-}
-
-impl Reporting for Employee {
-    type Line = Employee;
 }
 
 #[derive(Entity)]
@@ -909,7 +905,6 @@ impl Reporting for Team {
 fn a_relationship_to_its_own_entity_is_a_token_reaching_that_entity() {
     let _: &parallax::Related<Employee, Employee> = &Employee::FIELDS.manager;
     let _: &parallax::Related<Employee, Employee> = &Employee::FIELDS.reports;
-    let _: &parallax::Related<Team, Employee> = &Team::FIELDS.lead;
     let model = TypedModel::builder().entity::<Employee>().build().unwrap();
     let employee = model
         .domain_model()
@@ -951,6 +946,65 @@ fn a_type_macro_in_a_target_reads_self_as_its_entity() {
     assert_eq!(
         occupant.target().identity(),
         &EntityIdentity::new(None, "Desk")
+    );
+}
+
+#[derive(Entity)]
+#[parallax(table = "branches")]
+#[parallax(one_to_many(tellers: Teller, join(id = branch_id)))]
+pub struct Branch {
+    #[parallax(primary_key)]
+    pub id: i64,
+}
+
+#[derive(Entity)]
+#[parallax(table = "tellers")]
+#[parallax(reverse_of(branch: Branch.tellers))]
+#[expect(dead_code, reason = "no test reads a teller's values")]
+pub(crate) struct Teller {
+    #[parallax(primary_key)]
+    pub id: i64,
+    pub branch_id: i64,
+}
+
+#[test]
+fn a_public_entity_reaches_a_less_visible_one() {
+    let _: &parallax::Related<Branch, Teller> = &Branch::FIELDS.tellers;
+    let _: &parallax::Related<Teller, Branch> = &Teller::FIELDS.branch;
+    let model = TypedModel::builder()
+        .entity::<Branch>()
+        .entity::<Teller>()
+        .build()
+        .unwrap();
+    let tellers = model
+        .domain_model()
+        .entity(&EntityIdentity::new(None, "Branch"))
+        .unwrap()
+        .relationship("tellers")
+        .unwrap();
+    assert_eq!(
+        tellers.target().identity(),
+        &EntityIdentity::new(None, "Teller")
+    );
+}
+
+#[test]
+fn a_target_selected_through_a_private_trait_is_its_entity() {
+    let _: &parallax::Related<Team, Employee> = &Team::FIELDS.lead;
+    let model = TypedModel::builder()
+        .entity::<Team>()
+        .entity::<Employee>()
+        .build()
+        .unwrap();
+    let lead = model
+        .domain_model()
+        .entity(&EntityIdentity::new(None, "Team"))
+        .unwrap()
+        .relationship("lead")
+        .unwrap();
+    assert_eq!(
+        lead.target().identity(),
+        &EntityIdentity::new(None, "Employee")
     );
 }
 
