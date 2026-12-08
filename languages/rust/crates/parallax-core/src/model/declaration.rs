@@ -4,6 +4,7 @@
 
 use std::borrow::Cow;
 
+use super::family::{EntityReference, Inheritance, MisplacedFamilyFact};
 use super::identity::{EntityIdentity, Name, default_column};
 use super::temporal::Temporality;
 use crate::NeutralType;
@@ -51,6 +52,8 @@ pub struct EntityDeclaration {
     pub(crate) temporality: Option<Temporality>,
     pub(crate) attributes: Vec<AttributeDeclaration>,
     pub(crate) indices: Vec<IndexDeclaration>,
+    pub(crate) inheritance: Option<Inheritance<EntityReference>>,
+    pub(crate) misplaced: Vec<MisplacedFamilyFact>,
 }
 
 #[doc(hidden)]
@@ -85,6 +88,8 @@ impl EntityDeclaration {
             temporality: None,
             attributes: Vec::new(),
             indices: Vec::new(),
+            inheritance: None,
+            misplaced: Vec::new(),
         }
     }
 
@@ -126,6 +131,35 @@ impl EntityDeclaration {
             indices: self.indices.into_iter().chain(indices).collect(),
             ..self
         }
+    }
+
+    #[must_use]
+    pub fn identity(&self) -> &EntityIdentity {
+        &self.identity
+    }
+
+    #[must_use]
+    pub fn inheritance(self, inheritance: Option<Inheritance<EntityReference>>) -> Self {
+        Self {
+            inheritance,
+            ..self
+        }
+    }
+
+    #[must_use]
+    pub fn misplaced(self, facts: impl IntoIterator<Item = MisplacedFamilyFact>) -> Self {
+        Self {
+            misplaced: self.misplaced.into_iter().chain(facts).collect(),
+            ..self
+        }
+    }
+
+    /// Whether the declaration places its entity below a family root, where
+    /// root-owned facts are inherited rather than declared.
+    pub(crate) fn is_subtype(&self) -> bool {
+        self.inheritance
+            .as_ref()
+            .is_some_and(|inheritance| inheritance.parent().is_some())
     }
 
     /// The name of the derived primary-key index: the entity's table, or its

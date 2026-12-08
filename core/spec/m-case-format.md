@@ -2924,7 +2924,8 @@ case binding):
 - `binding-sequence-table-collision`
 
 A `when.model` case carries an **inline** model descriptor — an
-instance of `metamodel.schema.json` with an accepted-model formation defect — kept inside the
+instance of `metamodel.schema.json` with an accepted-model formation defect, or
+one of the bounded family shapes below — kept inside the
 case rather than in the shared `models/` registry, so an invalid model cannot
 break the sibling cases that load real models. The inline descriptor is
 **round-tripped through descriptor serde** (layer 4) like any other model before
@@ -2967,6 +2968,30 @@ schema-valid accepted-model formation defects, including standalone/table-level
 collisions and cross-entity family invariants. Table legality is strategy-relative
 and therefore belongs to whole-model formation: a TPH root owns the shared table,
 whereas a TPCS concrete subtype owns its table.
+
+#### Family shapes the schema also refuses
+
+The schema states a few family rules for one Entity, so a model breaking one is
+refused at layer 1 although the defect is a family invariant with its own
+formation rule. A `when.model` case may pin such a model with that rule when its
+inline descriptor has **exactly one** schema violation and the violation is one
+of these shapes:
+
+| Schema violation | Admitted rules |
+|---|---|
+| `required` at an Entity | `inheritance-tph-root-table-required` |
+| `not` at an Entity | `inheritance-tph-descendant-table-forbidden`, `inheritance-tpcs-abstract-table-forbidden` |
+| `not` at an Entity's `inheritance` | `inheritance-strategy-redeclared`, `inheritance-tag-on-concrete-subtype-strategy` |
+
+Strict ingestion is unchanged: an application's descriptor with such a shape is
+refused as `descriptor-schema-invalid` and never forms, and the case is not
+round-tripped. A language's rejected-model lane diagnoses the case instead. It
+forms the declarations as written, carrying a strategy a subtype states or a tag
+column a table-per-concrete-subtype root states into formation, and passes only
+when formation reports exactly one issue, located at the violating Entity, under
+the case's rule, which is one its shape admits. Any other violation, a second
+violation, or any other formation answer leaves the schema's refusal standing,
+and the diagnosis never publishes a model.
 
 #### What decides a bare write row
 

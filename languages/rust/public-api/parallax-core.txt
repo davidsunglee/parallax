@@ -1,4 +1,50 @@
 pub mod parallax_core
+pub enum parallax_core::InheritanceMetadata<'m, S: parallax_core::model::metadata::stage::Stage>
+pub parallax_core::InheritanceMetadata::AbstractSubtype
+pub parallax_core::InheritanceMetadata::AbstractSubtype::parent: parallax_core::EntityMetadata<'m, S>
+pub parallax_core::InheritanceMetadata::ConcreteSubtype
+pub parallax_core::InheritanceMetadata::ConcreteSubtype::parent: parallax_core::EntityMetadata<'m, S>
+pub parallax_core::InheritanceMetadata::ConcreteSubtype::tag_value: core::option::Option<&'m str>
+pub parallax_core::InheritanceMetadata::Root(&'m parallax_core::InheritanceStrategy)
+impl<'m, S: parallax_core::model::metadata::stage::Stage> parallax_core::InheritanceMetadata<'m, S>
+pub fn parallax_core::InheritanceMetadata<'m, S>::parent(&self) -> core::option::Option<parallax_core::EntityMetadata<'m, S>>
+impl<'m, S: core::clone::Clone + parallax_core::model::metadata::stage::Stage> core::clone::Clone for parallax_core::InheritanceMetadata<'m, S>
+pub fn parallax_core::InheritanceMetadata<'m, S>::clone(&self) -> Self
+impl<'m, S: core::fmt::Debug + parallax_core::model::metadata::stage::Stage> core::fmt::Debug for parallax_core::InheritanceMetadata<'m, S>
+pub fn parallax_core::InheritanceMetadata<'m, S>::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl<'m, S: core::marker::Copy + parallax_core::model::metadata::stage::Stage> core::marker::Copy for parallax_core::InheritanceMetadata<'m, S>
+impl<'m, S> core::marker::Forget for parallax_core::InheritanceMetadata<'m, S>
+impl<'m, S> core::marker::Freeze for parallax_core::InheritanceMetadata<'m, S>
+impl<'m, S> core::marker::Move for parallax_core::InheritanceMetadata<'m, S>
+impl<'m, S> core::marker::Send for parallax_core::InheritanceMetadata<'m, S> where S: core::marker::Send
+impl<'m, S> core::marker::Sync for parallax_core::InheritanceMetadata<'m, S> where S: core::marker::Sync
+impl<'m, S> core::marker::Unpin for parallax_core::InheritanceMetadata<'m, S> where S: core::marker::Unpin
+impl<'m, S> core::marker::UnsafeUnpin for parallax_core::InheritanceMetadata<'m, S>
+impl<'m, S> core::panic::unwind_safe::RefUnwindSafe for parallax_core::InheritanceMetadata<'m, S> where S: core::panic::unwind_safe::RefUnwindSafe
+impl<'m, S> core::panic::unwind_safe::UnwindSafe for parallax_core::InheritanceMetadata<'m, S> where S: core::panic::unwind_safe::UnwindSafe
+pub enum parallax_core::InheritanceStrategy
+pub parallax_core::InheritanceStrategy::TablePerConcreteSubtype
+pub parallax_core::InheritanceStrategy::TablePerHierarchy
+pub parallax_core::InheritanceStrategy::TablePerHierarchy::tag_column: alloc::borrow::Cow<'static, str>
+impl core::clone::Clone for parallax_core::InheritanceStrategy
+pub fn parallax_core::InheritanceStrategy::clone(&self) -> Self
+impl core::cmp::Eq for parallax_core::InheritanceStrategy
+impl core::cmp::PartialEq for parallax_core::InheritanceStrategy
+pub fn parallax_core::InheritanceStrategy::eq(&self, &Self) -> bool
+impl core::fmt::Debug for parallax_core::InheritanceStrategy
+pub fn parallax_core::InheritanceStrategy::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for parallax_core::InheritanceStrategy
+pub fn parallax_core::InheritanceStrategy::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::StructuralPartialEq for parallax_core::InheritanceStrategy
+impl core::marker::Forget for parallax_core::InheritanceStrategy
+impl core::marker::Freeze for parallax_core::InheritanceStrategy
+impl core::marker::Move for parallax_core::InheritanceStrategy
+impl core::marker::Send for parallax_core::InheritanceStrategy
+impl core::marker::Sync for parallax_core::InheritanceStrategy
+impl core::marker::Unpin for parallax_core::InheritanceStrategy
+impl core::marker::UnsafeUnpin for parallax_core::InheritanceStrategy
+impl core::panic::unwind_safe::RefUnwindSafe for parallax_core::InheritanceStrategy
+impl core::panic::unwind_safe::UnwindSafe for parallax_core::InheritanceStrategy
 pub enum parallax_core::ModelLocation
 pub parallax_core::ModelLocation::AsOfAxis(parallax_core::EntityIdentity, parallax_core::TemporalDimension)
 pub parallax_core::ModelLocation::Attribute(parallax_core::EntityIdentity, alloc::borrow::Cow<'static, str>)
@@ -295,10 +341,14 @@ pub fn parallax_core::EntityMetadata<'m, S>::attribute(&self, &str) -> core::opt
 pub fn parallax_core::EntityMetadata<'m, S>::attributes(&self) -> impl core::iter::traits::iterator::Iterator<Item = parallax_core::AttributeMetadata<'m>> + use<'m, S>
 pub fn parallax_core::EntityMetadata<'m, S>::authored_attributes(&self) -> impl core::iter::traits::iterator::Iterator<Item = parallax_core::AttributeMetadata<'m>> + use<'m, S>
 pub fn parallax_core::EntityMetadata<'m, S>::authored_indices(&self) -> impl core::iter::traits::iterator::Iterator<Item = parallax_core::IndexMetadata<'m>> + use<'m, S>
+pub fn parallax_core::EntityMetadata<'m, S>::declared_as_of_axes(&self) -> impl core::iter::traits::iterator::Iterator<Item = parallax_core::AsOfAxisMetadata<'m>> + use<'m, S>
 pub fn parallax_core::EntityMetadata<'m, S>::declared_attributes(&self) -> impl core::iter::traits::iterator::Iterator<Item = parallax_core::AttributeMetadata<'m>> + use<'m, S>
+pub fn parallax_core::EntityMetadata<'m, S>::declared_persistence(&self) -> core::option::Option<parallax_core::PersistenceMode>
+pub fn parallax_core::EntityMetadata<'m, S>::declared_temporality(&self) -> core::option::Option<parallax_core::Temporality>
 pub fn parallax_core::EntityMetadata<'m, S>::identity(&self) -> &'m parallax_core::EntityIdentity
 pub fn parallax_core::EntityMetadata<'m, S>::index(&self, &str) -> core::option::Option<parallax_core::IndexMetadata<'m>>
 pub fn parallax_core::EntityMetadata<'m, S>::indices(&self) -> impl core::iter::traits::iterator::Iterator<Item = parallax_core::IndexMetadata<'m>> + use<'m, S>
+pub fn parallax_core::EntityMetadata<'m, S>::inheritance(&self) -> core::option::Option<parallax_core::InheritanceMetadata<'m, S>>
 pub fn parallax_core::EntityMetadata<'m, S>::persistence(&self) -> parallax_core::PersistenceMode
 pub fn parallax_core::EntityMetadata<'m, S>::table(&self) -> core::option::Option<&'m str>
 pub fn parallax_core::EntityMetadata<'m, S>::temporality(&self) -> parallax_core::Temporality

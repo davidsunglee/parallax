@@ -141,6 +141,13 @@ in four ways:
   among them, so no struct's
   [canonical export](../../../core/spec/m-descriptor.md#metamodel-serde-protocol-seam)
   equals a descriptor that declares its version before a field.
+- An inheritance role is stated by the syntax where it can be. A struct with a
+  `strategy` and no parent field is a root, which names its strategy and, for
+  a shared table, its tag column: `strategy = table_per_hierarchy`,
+  `tag(column = "kind")`. A struct with a `#[parallax(parent)]` field is a
+  concrete subtype, which may declare `tag_value = ".."`, unless its header
+  says `role = abstract_subtype`, the one role written. The parent field
+  carries no other key.
 
 ## Composition and publication
 
@@ -233,6 +240,12 @@ fn total<P: IsA<Payment>>(payments: &[Node<P>]) -> Decimal { .. }
   on these and never on `Deref`.
 - Each abstract position has a generated enum of its concrete subtypes, so a
   `match` on `variant()` is exhaustive.
+- The derive refuses what the descriptor schema refuses of one entity's
+  family keys: a key its role does not take, a table a standalone entity or a
+  table-per-hierarchy root lacks, and a table an abstract subtype or a
+  table-per-concrete-subtype root declares. A rule that depends on the
+  family, such as whether a concrete subtype declares a table, is the model
+  build's.
 - The model build refuses a subtype member named like an inherited one, so no
   member is hidden.
 - Entities are data: a method an application writes on a parent struct is

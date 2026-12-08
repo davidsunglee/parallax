@@ -3,6 +3,7 @@
 
 mod declaration;
 mod domain_model;
+mod family;
 mod identity;
 mod issue;
 mod metadata;
@@ -15,9 +16,13 @@ pub use declaration::{
 };
 pub(crate) use domain_model::CandidateDomainModel;
 pub use domain_model::DomainModel;
+pub use family::{EntityReference, Inheritance, InheritanceStrategy, MisplacedFamilyFact};
 pub use identity::{EntityIdentity, default_column};
 pub(crate) use issue::{Issue, IssueCode};
 pub use issue::{ModelIssue, ModelLocation};
-pub use metadata::{AsOfAxisMetadata, AttributeMetadata, EntityMetadata, IndexMetadata};
+pub(crate) use metadata::Candidate;
+pub use metadata::{
+    AsOfAxisMetadata, AttributeMetadata, EntityMetadata, IndexMetadata, InheritanceMetadata,
+};
 pub(crate) use resolve::resolve;
 pub use temporal::{TemporalDimension, Temporality};

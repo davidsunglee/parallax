@@ -41,7 +41,8 @@ pub(crate) fn validate(candidate: &CandidateDomainModel) -> Vec<Issue<Concurrenc
                 )
             });
             let transaction_time = entity
-                .as_of_axis(TemporalDimension::TransactionTime)
+                .declared_as_of_axes()
+                .find(|axis| axis.dimension() == TemporalDimension::TransactionTime)
                 .map(|axis| ModelLocation::AsOfAxis(entity.identity().clone(), axis.dimension()));
             let temporal = transaction_time.into_iter().flat_map(|axis| {
                 versions.iter().map(move |version| {

@@ -2,10 +2,11 @@
 
 `m-metamodel` defines Parallax's representation-independent model contract.
 It owns normalized declarations, canonical model identities, foundational
-resolution, immutable accepted Metadata, document shapes derived from it, and
-model-relative lookup. It does
-not own JSON/YAML spelling, inherited/effective semantic views, query behavior,
-SQL lowering, lifecycle behavior, or database execution.
+resolution, membership — what an Entity has through its ancestry — immutable
+accepted Metadata, document shapes derived from it, and model-relative lookup.
+It does not own JSON/YAML spelling, family meaning such as strategy, tables,
+tags, and concrete subtypes, query behavior, SQL lowering, lifecycle behavior,
+or database execution.
 
 The canonical descriptor (`m-descriptor`) and each native language declaration
 frontend are inputs to this contract. They do not become alternative accepted
@@ -367,9 +368,9 @@ there is no parallel role field. Root strategy, descendant tag, storage, and
 family rules belong to `m-inheritance` formation rather than foundational
 resolution.
 
-## Declared metadata
+## Entity metadata
 
-`EntityMetadata` is the local declaration view:
+`EntityMetadata` is one Entity's declaration and its membership:
 
 ```text
 EntityMetadata
@@ -385,15 +386,37 @@ EntityMetadata
   declared_primary_key_index: IndexMetadata | absent
   authored_indices: immutable sequence<IndexMetadata>
   indices: immutable sequence<IndexMetadata>
+  attributes: immutable sequence<AttributeMetadata>
+  primary_key: AttributeMetadata | absent
+  version: AttributeMetadata | absent
+  persistence: PersistenceMode
+  as_of_axes: immutable sequence<AsOfAxisMetadata>
 ```
 
-It never copies inherited or otherwise effective facts. Every property whose
-effective value may differ through inheritance has a `declared_` qualifier.
-Owner modules expose contextual effective views through compiled facets.
+Every property whose value may differ through inheritance has a `declared_`
+qualifier and holds only the Entity's own declaration. The unqualified
+properties are its **membership**, which resolution populates, parents first,
+before any semantic rule set runs. `attributes` is every ancestor's declared
+Attributes, root first, followed by the Entity's own; each is the declaring
+Entity's Metadata and keeps that Entity's identity, so an inherited Attribute
+still names the ancestor that introduced it. `primary_key`, `version`,
+`persistence`, the Temporality Profile, and `as_of_axes` are the family root's,
+which an Entity outside any family declares itself. Membership looks upward
+through parent links and needs no strategy; family meaning belongs to
+[Inheritance](m-inheritance.md).
+
+An invalid family still populates, by fixed rules, so a rule set can report
+its defects deterministically: an Entity whose parent links meet a cycle has
+only its own members, a root-owned fact a descendant redeclares reads as the
+root's, and a member named like an inherited one wins the name lookup. Rule
+sets read each such defect from the `declared_` properties.
+
 `StorageLayout` is the selection `m-storage-layout` states; this module carries
 it and gives it no meaning.
 
-Exact lookup is local-only, total, nonthrowing, and expected amortized `O(1)`:
+Exact lookup is total, nonthrowing, and expected amortized `O(1)`.
+`EntityMetadata.attribute` resolves a name across the Entity's membership;
+every other lookup is local:
 
 ```text
 Metamodel.entity(EntityIdentity) -> EntityMetadata | absent
@@ -610,7 +633,7 @@ is not authored; its end components are the derivation's.
 declares the key, or absent when it declares none. “Declared” means belonging
 to this Entity's declaration, not explicitly authored. A tableless root retains
 its derived Index; a subtype inheriting its key declares no additional one.
-Family-effective keys belong to [Inheritance](m-inheritance.md), and physical
+An Entity's effective key is its membership's `primary_key`, and physical
 primary-key Indices belong to [Storage Layout](m-storage-layout.md).
 
 `authored_indices` retains the authored sequence. `indices` combines the derived

@@ -6,6 +6,8 @@ pub use parallax::Entity
 pub use parallax::EntityIdentity
 pub use parallax::EntityMetadata
 pub use parallax::IndexMetadata
+pub use parallax::InheritanceMetadata
+pub use parallax::InheritanceStrategy
 pub use parallax::KeySequence
 pub use parallax::ModelIssue
 pub use parallax::ModelIssues

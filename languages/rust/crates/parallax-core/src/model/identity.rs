@@ -35,6 +35,14 @@ impl EntityIdentity {
         }
     }
 
+    pub(crate) fn from_names(namespace: Option<Name>, name: Name) -> Self {
+        Self { namespace, name }
+    }
+
+    pub(crate) fn namespace_name(&self) -> Option<&Name> {
+        self.namespace.as_ref()
+    }
+
     #[must_use]
     pub fn namespace(&self) -> Option<&str> {
         self.namespace.as_deref()
