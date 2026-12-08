@@ -1,7 +1,7 @@
 //! Foundational resolution: the declarations become one indexed model, or
 //! every foundational issue that blocks it.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, HashSet};
 
 use super::declaration::{
     AttributeDeclaration, EntityDeclaration, IndexDeclaration, PersistenceMode,
@@ -764,9 +764,7 @@ fn inherited(model: &Model, entity: EntityId, name: &str) -> Option<AttributeId>
             .entity(current)
             .parent()
             .filter(|&parent| asked.insert(parent))
-            .map_or_else(Vec::new, |parent| {
-                bearers(&model.entities, parent).collect()
-            });
+            .map_or_else(Vec::new, |parent| bearers(model, parent).collect());
         if let Some(found) = ancestors
             .iter()
             .find_map(|&ancestor| declared_attribute(model, ancestor, name))
@@ -790,17 +788,17 @@ fn declared_attribute(model: &Model, entity: EntityId, name: &str) -> Option<Att
 /// The entity a resolved reference names and every later entity of its
 /// identity: a reference resolves to the first, and entities are in identity
 /// order.
-fn bearers(entities: &[EntityData], first: EntityId) -> impl Iterator<Item = EntityId> + '_ {
-    let identity = &entities[first.0].identity;
-    (first.0..entities.len())
-        .take_while(move |&position| &entities[position].identity == identity)
+fn bearers(model: &Model, first: EntityId) -> impl Iterator<Item = EntityId> + '_ {
+    let identity = &model.entity(first).identity;
+    (first.0..model.entities.len())
+        .take_while(move |&position| &model.entities[position].identity == identity)
         .map(EntityId)
 }
 
 /// The attribute the entity has under the name, its own or inherited, asked
 /// of every declaration bearing its identity.
 fn applicable_attribute(model: &Model, entity: EntityId, name: &str) -> Option<AttributeId> {
-    bearers(&model.entities, entity).find_map(|bearer| {
+    bearers(model, entity).find_map(|bearer| {
         model
             .entity(bearer)
             .attribute_by_name
@@ -932,7 +930,7 @@ impl References<'_> {
     /// The relationship the peer entity declares under the name, asked of
     /// every declaration bearing its identity.
     fn peer(&self, peer: EntityId, name: &Name, misses: &mut Misses) -> Option<RelationshipId> {
-        let found = bearers(&self.model.entities, peer).find_map(|bearer| {
+        let found = bearers(self.model, peer).find_map(|bearer| {
             self.declared[bearer.0]
                 .iter()
                 .position(|relationship| &relationship.name == name)
@@ -1024,38 +1022,34 @@ fn populated(entities: Vec<EntityData>, by_identity: HashMap<EntityIdentity, Ent
 /// two declarations of one identity resolution kept. A descriptor bounds no
 /// ancestry depth, so the order grows from the roots instead of recursing.
 fn rooted_ancestry_order(entities: &[EntityData]) -> Vec<EntityId> {
-    let mut unrooted_bearers = entities.iter().fold(
-        HashMap::<&EntityIdentity, usize>::new(),
-        |mut counts, entity| {
-            *counts.entry(&entity.identity).or_default() += 1;
-            counts
-        },
-    );
-    let children = (0..entities.len())
-        .map(EntityId)
-        .filter_map(|id| entities[id.0].parent().map(|parent| (id, parent)))
-        .fold(
-            HashMap::<&EntityIdentity, Vec<EntityId>>::new(),
-            |mut children, (id, parent)| {
-                children
+    let ids = || (0..entities.len()).map(EntityId);
+    // Per identity: its declarations not yet rooted, and the subtypes whose
+    // parent bears it, released once the count reaches zero.
+    let mut waiting = ids().fold(
+        HashMap::<&EntityIdentity, (usize, Vec<EntityId>)>::new(),
+        |mut waiting, id| {
+            let entity = &entities[id.0];
+            waiting.entry(&entity.identity).or_default().0 += 1;
+            if let Some(parent) = entity.parent() {
+                waiting
                     .entry(&entities[parent.0].identity)
                     .or_default()
+                    .1
                     .push(id);
-                children
-            },
-        );
-    let mut ready: VecDeque<EntityId> = (0..entities.len())
-        .map(EntityId)
+            }
+            waiting
+        },
+    );
+    let mut ready: Vec<EntityId> = ids()
         .filter(|&id| entities[id.0].parent().is_none())
         .collect();
-    let mut order = Vec::new();
-    while let Some(id) = ready.pop_front() {
+    let mut order = Vec::with_capacity(entities.len());
+    while let Some(id) = ready.pop() {
         order.push(id);
-        let identity = &entities[id.0].identity;
-        let unrooted = unrooted_bearers.entry(identity).or_default();
+        let (unrooted, children) = waiting.entry(&entities[id.0].identity).or_default();
         *unrooted -= 1;
         if *unrooted == 0 {
-            ready.extend(children.get(identity).into_iter().flatten());
+            ready.append(children);
         }
     }
     order
