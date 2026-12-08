@@ -2,7 +2,7 @@ error[E0080]: evaluation panicked: this `numeric(precision, scale)` needs more d
  --> ui/numeric_wider_than_its_type.rs:3:10
   |
 3 | #[derive(Entity)]
-  |          ^^^^^^ evaluation of `<Invoice as parallax::Entity>::declaration::SCALAR` failed inside this call
+  |          ^^^^^^ evaluation of `<Invoice as parallax::Entity>::declaration::DECLARED` failed inside this call
   |
 note: inside `parallax::__private::numeric::<Decimal>`
  --> $RUST/core/src/panic.rs

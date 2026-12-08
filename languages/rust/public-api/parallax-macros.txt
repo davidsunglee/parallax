@@ -1,2 +1,3 @@
 pub mod parallax_macros
 pub proc macro parallax_macros::#[derive(Entity)]
+pub proc macro parallax_macros::#[derive(ValueObject)]

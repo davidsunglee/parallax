@@ -101,6 +101,8 @@ gives it, declared on its own struct or on an ancestor's.
 | A family key the struct's role does not take, a table its role must or must not declare, or a standalone struct without members | The derive, against the descriptor schema's rules for one entity ([Declarations](declarations.md#inheritance)). |
 | A parent field whose type is not an entity | The derive, whose generated declaration bounds the parent's type by `Entity`. |
 | A member that `join`, `order_by`, `attributes` or `reverse_of` names and the struct it belongs to lacks | The field tokens of that struct, through which the derive names the member. |
+| A key on a value object, or on a value object's field, that only an entity or a scalar attribute takes: a header, `column`, `primary_key`, `key_sequence`, `read_only`, `max_length` or `parent` | `#[derive(ValueObject)]` ([Declarations](declarations.md#value-objects)). |
+| `primary_key`, `read_only` or `max_length` on an entity field whose type is a value object | The derive, whose generated declaration bounds a field carrying a scalar key by the scalar field types. |
 
 A row that rests on an entity's generated types does not reach Wire input,
 which has none, so core's run-time refusals apply to it unchanged. Every other

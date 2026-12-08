@@ -16,6 +16,7 @@ mod key_generation;
 mod relationship;
 mod schema;
 mod type_spelling;
+mod value_object;
 mod violation;
 
 use parallax_core::DomainModel;

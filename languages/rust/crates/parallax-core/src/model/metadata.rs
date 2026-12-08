@@ -9,13 +9,15 @@ use super::declaration::{
 };
 use super::domain_model::{
     AsOfAxisData, AttributeId, CandidateDomainModel, DomainModel, EntityData, EntityId, IndexData,
-    JoinData, JoinSource, Model, OrderData, RelationshipData, RelationshipForm, RelationshipId,
+    JoinData, JoinSource, Model, NestedData, OccurrenceData, OrderData, RelationshipData,
+    RelationshipForm, RelationshipId, ShapeData, ShapeId, ValueObjectId,
 };
 use super::family::{Inheritance, InheritanceStrategy, MisplacedFamilyFact};
-use super::identity::{EntityIdentity, default_column};
+use super::identity::{EntityIdentity, Name, default_column};
 use super::issue::ModelLocation;
 use super::relationship::{Cardinality, NullPlacement, SortDirection};
 use super::temporal::{TemporalDimension, Temporality};
+use super::value_object::ValueObjectAttributeDeclaration;
 use crate::NeutralType;
 
 pub(crate) use stage::Candidate;
@@ -119,6 +121,32 @@ pub struct RelationshipOrderMetadata<'m> {
 pub struct AttributeMetadata<'m> {
     model: &'m Model,
     id: AttributeId,
+}
+
+/// A value object an entity's own declaration holds, stored in one
+/// structured column.
+#[derive(Debug, Clone, Copy)]
+pub struct ValueObjectMetadata<'m> {
+    model: &'m Model,
+    id: ValueObjectId,
+}
+
+/// A value object another value object holds, inside its ancestor's column,
+/// at its path of occurrence names from the entity.
+#[derive(Debug, Clone)]
+pub struct NestedValueObjectMetadata<'m> {
+    model: &'m Model,
+    entity: EntityId,
+    path: Vec<&'m Name>,
+    nested: &'m NestedData,
+}
+
+/// A scalar member of a value object occurrence.
+#[derive(Debug, Clone)]
+pub struct ValueObjectAttributeMetadata<'m> {
+    entity: &'m EntityIdentity,
+    path: Vec<&'m Name>,
+    attribute: &'m ValueObjectAttributeDeclaration,
 }
 
 /// An As-Of Axis of an entity.
@@ -363,6 +391,38 @@ impl<'m, S: Stage> EntityMetadata<'m, S> {
             .relationship_by_name
             .get(name)
             .map(|&id| RelationshipMetadata::at(self.model, id))
+    }
+
+    /// Every value object occurrence the entity has: its ancestors' first,
+    /// root first, and each declaring entity's in declaration order.
+    pub fn value_objects(&self) -> impl Iterator<Item = ValueObjectMetadata<'m>> + use<'m, S> {
+        let model = self.model;
+        self.data()
+            .value_objects
+            .iter()
+            .map(move |&id| ValueObjectMetadata { model, id })
+    }
+
+    /// The value object occurrences the entity's own declaration holds.
+    pub fn declared_value_objects(
+        &self,
+    ) -> impl Iterator<Item = ValueObjectMetadata<'m>> + use<'m, S> {
+        let (model, entity) = (self.model, self.id);
+        (0..self.data().declared_value_objects.len()).map(move |position| ValueObjectMetadata {
+            model,
+            id: ValueObjectId { entity, position },
+        })
+    }
+
+    /// The value object occurrence of this name the entity has, its own or
+    /// inherited.
+    #[must_use]
+    pub fn value_object(&self, name: &str) -> Option<ValueObjectMetadata<'m>> {
+        let model = self.model;
+        self.data()
+            .value_object_by_name
+            .get(name)
+            .map(|&id| ValueObjectMetadata { model, id })
     }
 
     /// The derived primary-key index first, then the authored indices.
@@ -744,5 +804,262 @@ impl<'m> IndexMetadata<'m> {
     #[must_use]
     pub fn unique(&self) -> bool {
         self.index.unique
+    }
+}
+
+/// What any occurrence holds through its shape, at its path.
+struct Occurrence<'m> {
+    model: &'m Model,
+    entity: EntityId,
+    path: Vec<&'m Name>,
+    shape: ShapeId,
+}
+
+impl<'m> Occurrence<'m> {
+    fn shape(&self) -> &'m ShapeData {
+        self.model.shape(self.shape)
+    }
+
+    fn attribute_at(
+        &self,
+        attribute: &'m ValueObjectAttributeDeclaration,
+    ) -> ValueObjectAttributeMetadata<'m> {
+        ValueObjectAttributeMetadata {
+            entity: &self.model.entity(self.entity).identity,
+            path: self.path.clone(),
+            attribute,
+        }
+    }
+
+    fn nested_at(&self, nested: &'m NestedData) -> NestedValueObjectMetadata<'m> {
+        NestedValueObjectMetadata {
+            model: self.model,
+            entity: self.entity,
+            path: self.path.iter().copied().chain([&nested.name]).collect(),
+            nested,
+        }
+    }
+
+    fn attributes(self) -> impl Iterator<Item = ValueObjectAttributeMetadata<'m>> {
+        let shape = self.shape();
+        shape
+            .attributes
+            .iter()
+            .map(move |attribute| self.attribute_at(attribute))
+    }
+
+    fn value_objects(self) -> impl Iterator<Item = NestedValueObjectMetadata<'m>> {
+        let shape = self.shape();
+        shape
+            .nested
+            .iter()
+            .map(move |nested| self.nested_at(nested))
+    }
+
+    fn attribute(&self, name: &str) -> Option<ValueObjectAttributeMetadata<'m>> {
+        let shape = self.shape();
+        shape
+            .attribute_by_name
+            .get(name)
+            .map(|&position| self.attribute_at(&shape.attributes[position]))
+    }
+
+    fn value_object(&self, name: &str) -> Option<NestedValueObjectMetadata<'m>> {
+        let shape = self.shape();
+        shape
+            .nested_by_name
+            .get(name)
+            .map(|&position| self.nested_at(&shape.nested[position]))
+    }
+
+    fn location(&self) -> ModelLocation {
+        ModelLocation::ValueObject(
+            self.model.entity(self.entity).identity.clone(),
+            self.path.iter().map(|&name| name.clone()).collect(),
+        )
+    }
+}
+
+impl<'m> ValueObjectMetadata<'m> {
+    fn data(&self) -> &'m OccurrenceData {
+        self.model.value_object(self.id)
+    }
+
+    fn occurrence(&self) -> Occurrence<'m> {
+        let data = self.data();
+        Occurrence {
+            model: self.model,
+            entity: self.id.entity,
+            path: vec![&data.name],
+            shape: data.shape,
+        }
+    }
+
+    #[must_use]
+    pub fn name(&self) -> &'m str {
+        &self.data().name
+    }
+
+    /// The entity that declares the occurrence, which an inherited one
+    /// keeps: with [`name`](Self::name), its identity.
+    #[must_use]
+    pub fn entity(&self) -> &'m EntityIdentity {
+        &self.model.entity(self.id.entity).identity
+    }
+
+    /// The structured column that stores the whole value object.
+    #[must_use]
+    pub fn column(&self) -> &'m str {
+        &self.data().column
+    }
+
+    /// The column, when it is not the one the occurrence's name defaults to.
+    #[must_use]
+    pub fn column_override(&self) -> Option<&'m str> {
+        let column = self.column();
+        (column != default_column(self.name())).then_some(column)
+    }
+
+    #[must_use]
+    pub fn multiplicity(&self) -> Multiplicity {
+        self.data().multiplicity
+    }
+
+    #[must_use]
+    pub fn nullable(&self) -> bool {
+        self.data().nullable
+    }
+
+    /// The value object's scalar attributes, in declaration order.
+    pub fn attributes(&self) -> impl Iterator<Item = ValueObjectAttributeMetadata<'m>> + use<'m> {
+        self.occurrence().attributes()
+    }
+
+    /// The value objects nested one level inside, in declaration order.
+    pub fn value_objects(&self) -> impl Iterator<Item = NestedValueObjectMetadata<'m>> + use<'m> {
+        self.occurrence().value_objects()
+    }
+
+    #[must_use]
+    pub fn attribute(&self, name: &str) -> Option<ValueObjectAttributeMetadata<'m>> {
+        self.occurrence().attribute(name)
+    }
+
+    #[must_use]
+    pub fn value_object(&self, name: &str) -> Option<NestedValueObjectMetadata<'m>> {
+        self.occurrence().value_object(name)
+    }
+
+    pub(crate) fn location(&self) -> ModelLocation {
+        self.occurrence().location()
+    }
+
+    pub(crate) fn id(&self) -> ValueObjectId {
+        self.id
+    }
+
+    pub(crate) fn shape(&self) -> ShapeId {
+        self.data().shape
+    }
+}
+
+impl<'m> NestedValueObjectMetadata<'m> {
+    fn occurrence(&self) -> Occurrence<'m> {
+        Occurrence {
+            model: self.model,
+            entity: self.entity,
+            path: self.path.clone(),
+            shape: self.nested.shape,
+        }
+    }
+
+    #[must_use]
+    pub fn name(&self) -> &'m str {
+        &self.nested.name
+    }
+
+    /// The names of the occurrences from the entity down to this one: with
+    /// [`entity`](Self::entity), its identity.
+    pub fn path(&self) -> impl Iterator<Item = &'m str> + use<'m> {
+        self.path.clone().into_iter().map(AsRef::as_ref)
+    }
+
+    /// The entity that declares the top-level occurrence enclosing this one.
+    #[must_use]
+    pub fn entity(&self) -> &'m EntityIdentity {
+        &self.model.entity(self.entity).identity
+    }
+
+    #[must_use]
+    pub fn multiplicity(&self) -> Multiplicity {
+        self.nested.multiplicity
+    }
+
+    #[must_use]
+    pub fn nullable(&self) -> bool {
+        self.nested.nullable
+    }
+
+    /// The value object's scalar attributes, in declaration order.
+    pub fn attributes(&self) -> impl Iterator<Item = ValueObjectAttributeMetadata<'m>> + use<'m> {
+        self.occurrence().attributes()
+    }
+
+    /// The value objects nested one level inside, in declaration order.
+    pub fn value_objects(&self) -> impl Iterator<Item = NestedValueObjectMetadata<'m>> + use<'m> {
+        self.occurrence().value_objects()
+    }
+
+    #[must_use]
+    pub fn attribute(&self, name: &str) -> Option<ValueObjectAttributeMetadata<'m>> {
+        self.occurrence().attribute(name)
+    }
+
+    #[must_use]
+    pub fn value_object(&self, name: &str) -> Option<NestedValueObjectMetadata<'m>> {
+        self.occurrence().value_object(name)
+    }
+
+    pub(crate) fn location(&self) -> ModelLocation {
+        self.occurrence().location()
+    }
+
+    pub(crate) fn shape(&self) -> ShapeId {
+        self.nested.shape
+    }
+}
+
+impl<'m> ValueObjectAttributeMetadata<'m> {
+    #[must_use]
+    pub fn name(&self) -> &'m str {
+        &self.attribute.name
+    }
+
+    /// The names of the occurrences from the entity down to the one that
+    /// holds the attribute.
+    pub fn path(&self) -> impl Iterator<Item = &'m str> + use<'m> {
+        self.path.clone().into_iter().map(AsRef::as_ref)
+    }
+
+    /// The entity that declares the top-level occurrence holding the
+    /// attribute.
+    #[must_use]
+    pub fn entity(&self) -> &'m EntityIdentity {
+        self.entity
+    }
+
+    #[must_use]
+    pub fn neutral_type(&self) -> NeutralType {
+        self.attribute.neutral_type
+    }
+
+    #[must_use]
+    pub fn nullable(&self) -> bool {
+        self.attribute.nullable
+    }
+
+    #[must_use]
+    pub fn multiplicity(&self) -> Multiplicity {
+        self.attribute.multiplicity
     }
 }

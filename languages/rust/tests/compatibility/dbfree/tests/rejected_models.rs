@@ -1,5 +1,5 @@
-//! Every rejected case whose inline model uses only what formation builds so
-//! far, diagnosed through the public JSON door with exactly its named rule.
+//! Every rejected case of a module formation enforces, diagnosed through the
+//! public JSON door with exactly its named rule.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -7,8 +7,8 @@ use std::path::{Path, PathBuf};
 use parallax_descriptor::{DescriptorError, LoadError, Undiagnosed};
 use parallax_yaml_json::{Document, Mapping};
 
-/// The modules whose rules formation enforces so far.
-const FORMED_MODULES: [&str; 8] = [
+/// The modules whose rules formation enforces.
+const FORMED_MODULES: [&str; 9] = [
     "m-metamodel",
     "m-model-formation",
     "m-descriptor",
@@ -17,10 +17,8 @@ const FORMED_MODULES: [&str; 8] = [
     "m-inheritance",
     "m-relationship",
     "m-storage-layout",
+    "m-value-object",
 ];
-
-/// The entity keys of constructs formation does not build yet.
-const UNFORMED_ENTITY_KEYS: [&str; 1] = ["valueObjects"];
 
 /// The cases whose inline model breaks a family shape the schema itself
 /// refuses, which strict ingestion reports as a schema error and the family
@@ -32,6 +30,12 @@ const SCHEMA_REFUSED_FAMILY_SHAPES: [&str; 6] = [
     "m-inheritance-030-rejected-tpcs-root-tag.yaml",
     "m-inheritance-175-rejected-tph-root-without-table.yaml",
     "m-inheritance-177-rejected-tpcs-abstract-subtype-with-table.yaml",
+];
+
+/// The storage-layout cases whose models need value objects.
+const VALUE_OBJECT_STORAGE_CASES: [&str; 2] = [
+    "m-storage-layout-001-rejected-standalone-attribute-value-object-column-collision.yaml",
+    "m-storage-layout-002-rejected-tpcs-inherited-column-collision.yaml",
 ];
 
 fn cases() -> PathBuf {
@@ -58,19 +62,8 @@ fn texts<'a>(mapping: &'a Mapping, key: &str) -> Vec<&'a str> {
     }
 }
 
-fn entities(model: &Mapping) -> Vec<&Mapping> {
-    match (model.get("entities"), model.get("entity")) {
-        (Some(Document::Sequence(entities)), _) => entities
-            .iter()
-            .map(|entity| mapping(entity, "an entity"))
-            .collect(),
-        (_, Some(entity)) => vec![mapping(entity, "an entity")],
-        _ => Vec::new(),
-    }
-}
-
 /// The inline model and the rule it is refused with, when the case is a
-/// rejected model whose every module and construct formation already builds.
+/// rejected model of modules formation enforces.
 fn formed_rejection(case: &Mapping) -> Option<(&Mapping, &str)> {
     let rejected =
         matches!(case.get("shape"), Some(Document::String(shape)) if shape == "rejected");
@@ -81,12 +74,7 @@ fn formed_rejection(case: &Mapping) -> Option<(&Mapping, &str)> {
     let formed = texts(case, "tags")
         .iter()
         .filter(|tag| tag.starts_with("m-"))
-        .all(|tag| FORMED_MODULES.contains(tag))
-        && entities(model).iter().all(|entity| {
-            UNFORMED_ENTITY_KEYS
-                .iter()
-                .all(|key| entity.get(key).is_none())
-        });
+        .all(|tag| FORMED_MODULES.contains(tag));
     let rule = match mapping(case.get("then")?, "then").get("rejectedRule") {
         Some(Document::String(rule)) => rule.as_str(),
         _ => return None,
@@ -163,9 +151,12 @@ fn every_formed_rejected_model_is_diagnosed_with_exactly_its_rule() {
             "the sweep graded a {module} case"
         );
     }
-    for name in SCHEMA_REFUSED_FAMILY_SHAPES {
+    for name in SCHEMA_REFUSED_FAMILY_SHAPES
+        .iter()
+        .chain(&VALUE_OBJECT_STORAGE_CASES)
+    {
         assert!(
-            judged.iter().any(|(judged, _)| *judged == name),
+            judged.iter().any(|(judged, _)| judged == name),
             "the sweep graded {name}"
         );
     }

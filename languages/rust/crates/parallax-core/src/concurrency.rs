@@ -2,21 +2,13 @@
 //! and none when Transaction Time already versions it.
 
 use crate::model::{
-    AttributeMetadata, CandidateDomainModel, Issue, IssueCode, ModelLocation, TemporalDimension,
+    AttributeMetadata, CandidateDomainModel, Issue, ModelLocation, TemporalDimension, issue_codes,
 };
 
-#[derive(Debug, Clone, Copy)]
-pub(crate) enum ConcurrencyCode {
-    MultipleVersionAttributes,
-    TemporalExplicitVersion,
-}
-
-impl IssueCode for ConcurrencyCode {
-    fn code(self) -> &'static str {
-        match self {
-            Self::MultipleVersionAttributes => "concurrency-multiple-version-attributes",
-            Self::TemporalExplicitVersion => "concurrency-temporal-explicit-version",
-        }
+issue_codes! {
+    pub(crate) enum ConcurrencyCode {
+        MultipleVersionAttributes => "concurrency-multiple-version-attributes",
+        TemporalExplicitVersion => "concurrency-temporal-explicit-version",
     }
 }
 

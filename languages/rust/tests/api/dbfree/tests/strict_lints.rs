@@ -8,6 +8,29 @@ use parallax::prelude::*;
 use parallax::{EntityIdentity, TypedModel};
 use rust_decimal::Decimal;
 
+/// A postal address.
+#[derive(ValueObject)]
+pub struct Address {
+    /// The street.
+    pub street: String,
+    /// The postal code.
+    #[parallax(name = "postCode")]
+    pub zip: Option<String>,
+    /// Where the address is.
+    pub point: Option<GeoPoint>,
+}
+
+/// A point on the globe.
+#[derive(ValueObject)]
+pub struct GeoPoint {
+    /// The latitude.
+    #[parallax(numeric(9, 6))]
+    pub latitude: Decimal,
+    /// The longitude.
+    #[parallax(numeric(9, 6))]
+    pub longitude: Decimal,
+}
+
 /// A branch.
 #[derive(Entity)]
 #[parallax(namespace = "bank", table = "branches", temporality = bitemporal)]
@@ -22,6 +45,11 @@ pub struct Branch {
     pub code: String,
     /// The branch this one reports to.
     pub parent_id: Option<i64>,
+    /// Where the branch is.
+    pub address: Address,
+    /// Where the branch was.
+    #[parallax(column = "past_addresses")]
+    pub history: Vec<Address>,
 }
 
 /// An entity whose name is the one a branch's helpers would take beside
@@ -41,6 +69,8 @@ pub struct BranchTargets {
     pub branch_id: i64,
     /// The code.
     pub code: String,
+    /// The mailing address, resident in the document.
+    pub mailing: Option<Address>,
 }
 
 /// An account at the root of a hierarchy table.
@@ -92,6 +122,12 @@ mod ledger {
     pub(crate) struct Entry {
         #[parallax(primary_key)]
         pub(crate) id: i64,
+        pub(crate) memo: Option<Memo>,
+    }
+
+    #[derive(parallax::ValueObject)]
+    pub(crate) struct Memo {
+        pub(crate) text: String,
     }
 
     #[derive(Entity)]

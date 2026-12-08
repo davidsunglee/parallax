@@ -7,8 +7,8 @@ use syn::spanned::Spanned;
 
 use crate::canonical_name::variant_name;
 use crate::grammar::{
-    EntityInput, FieldInput, FormInput, IndexInput, KeySequenceInput, OrderInput, ParentInput,
-    RelationshipInput, VersionInput,
+    EntityInput, FieldInput, FormInput, IndexInput, KeySequenceInput, NumericInput, OrderInput,
+    ParentInput, RelationshipInput, ValueObjectInput, VersionInput,
 };
 
 pub(crate) fn entity(entity: &EntityInput) -> TokenStream {
@@ -19,11 +19,11 @@ pub(crate) fn entity(entity: &EntityInput) -> TokenStream {
     let (token_types, token_values): (Vec<_>, Vec<_>) = tokens(entity).unzip();
     let namespace = optional_text(entity.header.namespace.as_ref());
     let policies = policies(entity);
-    let attributes = entity
-        .fields
-        .iter()
-        .map(attribute)
-        .chain(entity.header.version.as_ref().map(version));
+    let members = entity.fields.iter().map(member);
+    let version = entity.header.version.as_ref().map(|header| {
+        let version = version(header);
+        quote!(.attributes([#version]))
+    });
     let relationships = (!entity.header.relationships.is_empty()).then(|| {
         let relationships = entity.header.relationships.iter().map(relationship);
         quote!(.relationships([#(#relationships),*]))
@@ -67,9 +67,12 @@ pub(crate) fn entity(entity: &EntityInput) -> TokenStream {
                 ::parallax::EntityIdentity::new(#namespace, #entity_name);
 
             fn declaration() -> ::parallax::__private::EntityDeclaration {
-                ::parallax::__private::EntityDeclaration::new(<Self as ::parallax::Entity>::IDENTITY)
-                    #policies
-                    .attributes([#(#attributes),*])
+                ::parallax::__private::with_members(
+                    ::parallax::__private::EntityDeclaration::new(<Self as ::parallax::Entity>::IDENTITY)
+                        #policies,
+                    [#(#members),*],
+                )
+                    #version
                     #relationships
                     #indices
                     #inheritance
@@ -216,11 +219,64 @@ fn optional_text(text: Option<&syn::LitStr>) -> TokenStream {
     )
 }
 
-/// The field's attribute. Its scalar facts are a constant, so a numeric field
-/// without `numeric(..)`, or one its type cannot hold, fails to compile.
-fn attribute(field: &FieldInput) -> TokenStream {
+/// The value object's declaration from its fields' members.
+pub(crate) fn value_object(value_object: &ValueObjectInput) -> TokenStream {
+    let ident = &value_object.ident;
+    let members = value_object.fields.iter().map(|field| {
+        let name = &field.name;
+        let declared = declared(&field.ty, field.numeric.as_ref());
+        quote! {
+            ::parallax::__private::value_object_member(#name, {
+                const DECLARED: ::parallax::__private::Declared = #declared;
+                DECLARED
+            })
+        }
+    });
+    quote! {
+        #[automatically_derived]
+        impl ::parallax::ValueObject for #ident {
+            fn declaration() -> ::parallax::__private::ValueObjectDeclaration {
+                ::parallax::__private::value_object([#(#members),*])
+            }
+        }
+    }
+}
+
+/// What a field of type `ty` declares: the attribute its `numeric(..)`
+/// states, or else whatever member its type declares on its own.
+fn declared(ty: &syn::Type, numeric: Option<&NumericInput>) -> TokenStream {
+    numeric.map_or_else(
+        || quote!(::parallax::__private::declared::<#ty>()),
+        |numeric| {
+            let (precision, scale) = (numeric.precision, numeric.scale);
+            quote! {
+                ::parallax::__private::Declared::Attribute(
+                    ::parallax::__private::numeric::<#ty>(#precision, #scale)
+                )
+            }
+        },
+    )
+}
+
+/// The field's member: a value object occurrence or a scalar attribute,
+/// whichever its type declares. Its facts are a constant, so a numeric field
+/// without `numeric(..)`, or one its type cannot hold, fails to compile. A
+/// key only an attribute takes makes the field a scalar attribute, so on a
+/// value object field it fails to compile.
+fn member(field: &FieldInput) -> TokenStream {
     let ty = &field.ty;
     let name = &field.name;
+    let column = optional_text(field.column.as_ref());
+    let scalar_keys = field.primary_key || field.read_only || field.max_length.is_some();
+    if !scalar_keys {
+        let declared = declared(ty, field.numeric.as_ref());
+        return quote! {
+            ::parallax::__private::member(#name, #column, {
+                const DECLARED: ::parallax::__private::Declared = #declared;
+                DECLARED
+            })
+        };
+    }
     let scalar = field.numeric.as_ref().map_or_else(
         || quote!(::parallax::__private::scalar::<#ty>()),
         |numeric| {
@@ -228,7 +284,6 @@ fn attribute(field: &FieldInput) -> TokenStream {
             quote!(::parallax::__private::numeric::<#ty>(#precision, #scale))
         },
     );
-    let column = optional_text(field.column.as_ref());
     let primary_key = field.primary_key.then(|| {
         let generation = field.key_sequence.as_ref().map_or_else(
             || quote!(::parallax::PrimaryKeyGeneration::ApplicationAssigned),
@@ -236,16 +291,20 @@ fn attribute(field: &FieldInput) -> TokenStream {
         );
         quote!(.primary_key(::parallax::__private::key::<#ty>(#generation)))
     });
-    let read_only = field.read_only.then(|| quote!(.read_only(true)));
+    let read_only = field
+        .read_only
+        .then(|| quote!(.read_only(::parallax::__private::read_only::<#ty>())));
     let max_length = field.max_length.map(
         |max_length| quote!(.max_length(::parallax::__private::max_length::<#ty>(#max_length))),
     );
     quote! {
-        ::parallax::__private::attribute(#name, #column, {
-            const SCALAR: ::parallax::__private::ScalarAttribute = #scalar;
-            SCALAR
-        })
-            #primary_key #read_only #max_length
+        ::parallax::__private::DeclaredMember::Attribute(
+            ::parallax::__private::attribute(#name, #column, {
+                const SCALAR: ::parallax::__private::ScalarAttribute = #scalar;
+                SCALAR
+            })
+                #primary_key #read_only #max_length
+        )
     }
 }
 

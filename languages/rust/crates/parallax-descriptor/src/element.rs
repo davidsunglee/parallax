@@ -65,10 +65,15 @@ impl<'d> Element<'d> {
 
     /// The member `key`, if present.
     pub(crate) fn optional_at(&self, key: &str) -> Read<Option<Self>> {
-        Ok(self
+        let member = self
             .mapping()?
             .get(key)
-            .map(|value| self.child(PathSegment::Name(key.to_owned()), value)))
+            .map(|value| self.child(PathSegment::Name(key.to_owned()), value));
+        #[cfg(test)]
+        if let Some(member) = &member {
+            reading::record(&member.path);
+        }
+        Ok(member)
     }
 
     pub(crate) fn at(&self, key: &str) -> Read<Self> {
@@ -233,6 +238,36 @@ impl From<Refusal> for DescriptorError {
             Refusal::Schema(violation) => Self::Schema(Violations::from_nonempty(violation, [])),
             Refusal::Value(first, rest) => Self::Value(Violations::from_nonempty(first, rest)),
         }
+    }
+}
+
+/// The paths of the members a read looked up and found, so a test can show
+/// that ingestion reads every member a document holds.
+#[cfg(test)]
+pub(crate) mod reading {
+    use std::cell::RefCell;
+    use std::collections::HashSet;
+
+    use crate::violation::PathSegment;
+
+    thread_local! {
+        static FOUND: RefCell<Option<HashSet<Vec<PathSegment>>>> = const { RefCell::new(None) };
+    }
+
+    pub(super) fn record(path: &[PathSegment]) {
+        FOUND.with_borrow_mut(|found| {
+            if let Some(found) = found {
+                found.insert(path.to_vec());
+            }
+        });
+    }
+
+    /// What `read` returns, and the path of every member it found.
+    pub(crate) fn found<T>(read: impl FnOnce() -> T) -> (T, HashSet<Vec<PathSegment>>) {
+        FOUND.with_borrow_mut(|found| *found = Some(HashSet::new()));
+        let value = read();
+        let found = FOUND.with_borrow_mut(Option::take).unwrap_or_default();
+        (value, found)
     }
 }
 

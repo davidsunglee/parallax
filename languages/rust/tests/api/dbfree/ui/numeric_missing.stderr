@@ -2,9 +2,14 @@ error[E0080]: evaluation panicked: a numeric field declares its `numeric(precisi
  --> ui/numeric_missing.rs:3:10
   |
 3 | #[derive(Entity)]
-  |          ^^^^^^ evaluation of `<Invoice as parallax::Entity>::declaration::SCALAR` failed inside this call
+  |          ^^^^^^ evaluation of `<Invoice as parallax::Entity>::declaration::DECLARED` failed inside this call
   |
-note: inside `parallax::__private::scalar::<Decimal>`
+note: inside `parallax::__private::declared::<Decimal>`
+ --> $WORKSPACE/crates/parallax/src/field_type.rs
+  |
+  |         Member::Scalar(scalar) => Declared::Attribute(fixed(scalar)),
+  |                                                       ^^^^^^^^^^^^^
+note: inside `parallax::field_type::fixed`
  --> $RUST/core/src/panic.rs
   |
   |         $crate::panicking::panic_fmt($crate::const_format_args!($($t)+));

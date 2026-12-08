@@ -15,6 +15,7 @@ pub use parallax::ModelIssue
 pub use parallax::ModelIssues
 pub use parallax::ModelLocation
 pub use parallax::Multiplicity
+pub use parallax::NestedValueObjectMetadata
 pub use parallax::NeutralType
 pub use parallax::NullPlacement
 pub use parallax::Numeric
@@ -27,8 +28,12 @@ pub use parallax::SortDirection
 pub use parallax::StorageLayout
 pub use parallax::TemporalDimension
 pub use parallax::Temporality
+pub use parallax::ValueObject
+pub use parallax::ValueObjectAttributeMetadata
+pub use parallax::ValueObjectMetadata
 pub mod parallax::prelude
 pub use parallax::prelude::Entity
+pub use parallax::prelude::ValueObject
 pub struct parallax::prelude::TypedModel
 impl parallax::TypedModel
 pub fn parallax::TypedModel::builder() -> parallax::TypedModelBuilder<parallax::Empty>
@@ -50,6 +55,7 @@ pub trait parallax::prelude::Entity: core::marker::Sized + 'static
 pub type parallax::prelude::Entity::Fields
 pub const parallax::prelude::Entity::FIELDS: Self::Fields
 pub const parallax::prelude::Entity::IDENTITY: parallax_core::model::identity::EntityIdentity
+pub trait parallax::prelude::ValueObject: core::marker::Sized + 'static
 pub enum parallax::Composed
 impl core::fmt::Debug for parallax::Composed
 pub fn parallax::Composed::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
@@ -168,3 +174,8 @@ impl parallax::FieldType for jiff::civil::time::Time
 impl parallax::FieldType for jiff::timestamp::Timestamp
 impl parallax::FieldType for rust_decimal::decimal::Decimal
 impl parallax::FieldType for uuid::Uuid
+impl<T: parallax::ValueObject> parallax::FieldType for T
+impl<T: parallax::ValueObject> parallax::FieldType for alloc::vec::Vec<T>
+impl<T: parallax::ValueObject> parallax::FieldType for core::option::Option<T>
+impl<T: parallax::ValueObject> parallax::FieldType for core::option::Option<alloc::vec::Vec<T>>
+pub trait parallax::ValueObject: core::marker::Sized + 'static

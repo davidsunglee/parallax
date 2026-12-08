@@ -7,29 +7,21 @@ use std::collections::{HashMap, HashSet};
 use crate::inheritance::{Families, TableGroup};
 use crate::model::{
     AttributeId, AttributeMetadata, Candidate, CandidateDomainModel, EntityMetadata, Issue,
-    IssueCode, ModelLocation, Multiplicity, StorageLayout,
+    ModelLocation, Multiplicity, StorageLayout, ValueObjectMetadata, issue_codes,
 };
 use crate::relationship::Endpoints;
 
-#[derive(Debug, Clone, Copy)]
-pub(crate) enum StorageLayoutCode {
-    ColumnCollision,
-    DocumentMemberColumnOverride,
-    IndexOverDocumentMember,
-}
-
-impl IssueCode for StorageLayoutCode {
-    fn code(self) -> &'static str {
-        match self {
-            Self::ColumnCollision => "storage-layout-column-collision",
-            Self::DocumentMemberColumnOverride => "storage-layout-document-member-column-override",
-            Self::IndexOverDocumentMember => "storage-layout-index-over-document-member",
-        }
+issue_codes! {
+    pub(crate) enum StorageLayoutCode {
+        ColumnCollision => "storage-layout-column-collision",
+        DocumentMemberColumnOverride => "storage-layout-document-member-column-override",
+        IndexOverDocumentMember => "storage-layout-index-over-document-member",
     }
 }
 
 type StorageLayoutIssue = Issue<StorageLayoutCode>;
 type Attribute<'m> = AttributeMetadata<'m>;
+type ValueObject<'m> = ValueObjectMetadata<'m>;
 type Entity<'m> = EntityMetadata<'m, Candidate>;
 
 /// Every column and layout defect of the candidate, mapping owner by mapping
@@ -59,33 +51,61 @@ pub(crate) fn validate(
         })
         .filter(|(attribute, _)| seen.insert(attribute.id()))
         .collect();
-    let overrides = resident.iter().filter_map(|(attribute, root)| {
-        attribute.column_override().map(|column| {
-            Issue::new(
-                StorageLayoutCode::DocumentMemberColumnOverride,
-                attribute.location(),
-                vec![root.location()],
-                format!(
-                    "the document-resident member {} declares the column {column}, which it does not occupy",
-                    attribute.name(),
-                ),
-            )
+    let mut seen_documents = HashSet::new();
+    let resident_documents = groups
+        .iter()
+        .filter(|owner| owner.document.is_some())
+        .flat_map(|owner| {
+            owner
+                .value_objects
+                .iter()
+                .map(move |&value_object| (value_object, owner.group.root))
         })
-    });
+        .filter(|(value_object, _)| seen_documents.insert(value_object.id()));
+    let overrides = resident
+        .iter()
+        .filter_map(|(attribute, root)| {
+            attribute
+                .column_override()
+                .map(|column| override_issue(attribute.location(), attribute.name(), column, *root))
+        })
+        .chain(resident_documents.filter_map(|(value_object, root)| {
+            value_object.column_override().map(|column| {
+                override_issue(value_object.location(), value_object.name(), column, root)
+            })
+        }));
     collisions
         .chain(overrides)
         .chain(index_issues(candidate, &seen))
         .collect()
 }
 
+fn override_issue(
+    location: ModelLocation,
+    name: &str,
+    column: &str,
+    root: Entity<'_>,
+) -> StorageLayoutIssue {
+    Issue::new(
+        StorageLayoutCode::DocumentMemberColumnOverride,
+        location,
+        vec![root.location()],
+        format!(
+            "the document-resident member {name} declares the column {column}, which it does not occupy"
+        ),
+    )
+}
+
 /// One mapping owner's group, its attributes split once into those that keep
-/// a column of their own and those its document carries, and, when its root
-/// lays rows out as a document, the structured column that carries them.
+/// a column of their own and those its document carries, its value object
+/// occurrences, and, when its root lays rows out as a document, the
+/// structured column that carries them, value objects included.
 struct Owner<'m> {
     group: TableGroup<'m>,
     document: Option<&'m str>,
     direct: Vec<Attribute<'m>>,
     resident: Vec<Attribute<'m>>,
+    value_objects: Vec<ValueObject<'m>>,
 }
 
 impl<'m> Owner<'m> {
@@ -102,16 +122,23 @@ impl<'m> Owner<'m> {
             Some(_) => attributes.partition(|attribute| direct(&group, endpoints, attribute)),
             None => (attributes.collect(), Vec::new()),
         };
+        let value_objects = group
+            .declarations
+            .iter()
+            .flat_map(EntityMetadata::declared_value_objects)
+            .collect();
         Self {
             group,
             document,
             direct,
             resident,
+            value_objects,
         }
     }
 
     /// The table's column claims in diagnostic order: keys, the tag, the
-    /// remaining direct attributes, then the structured column. A
+    /// remaining direct attributes, the value objects' columns, then the
+    /// structured column, which carries the value objects in their place. A
     /// framework-owned claim is located at the root's declaration.
     fn claims(&self) -> impl Iterator<Item = (&'m str, ModelLocation)> + '_ {
         let root = self.group.root.location();
@@ -120,10 +147,16 @@ impl<'m> Owner<'m> {
             .iter()
             .partition(|attribute| attribute.is_primary_key());
         let attribute = |attribute: &Attribute<'m>| (attribute.column(), attribute.location());
+        let documents = self
+            .value_objects
+            .iter()
+            .filter(|_| self.document.is_none())
+            .map(|value_object| (value_object.column(), value_object.location()));
         keys.into_iter()
             .map(attribute)
             .chain(self.group.tag_column.map(|tag| (tag, root.clone())))
             .chain(rest.into_iter().map(attribute))
+            .chain(documents)
             .chain(self.document.map(|column| (column, root.clone())))
     }
 

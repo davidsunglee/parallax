@@ -15,8 +15,10 @@ use syn::{
 use crate::canonical_name::canonical_name;
 
 mod relationship;
+mod value_object;
 
 pub(crate) use relationship::{FormInput, OrderInput, RelationshipInput};
+pub(crate) use value_object::ValueObjectInput;
 
 pub(crate) struct EntityInput {
     pub(crate) ident: Ident,

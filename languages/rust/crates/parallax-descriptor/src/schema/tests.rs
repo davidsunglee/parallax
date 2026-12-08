@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+
 use super::*;
 use crate::violation::Violations;
 
@@ -328,5 +330,213 @@ fn the_whole_document_is_judged_without_stopping_at_the_first_violation() {
             ("b/0".to_owned(), "minimum"),
             ("b/2".to_owned(), "minimum"),
         ]
+    );
+}
+
+/// Every accepted corpus model, by file name.
+fn corpus() -> Vec<(String, Document)> {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../../core/compatibility/models");
+    let mut paths: Vec<std::path::PathBuf> = std::fs::read_dir(root)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect();
+    paths.sort();
+    paths
+        .iter()
+        .map(|path| {
+            let text = std::fs::read_to_string(path).unwrap();
+            (
+                path.file_name().unwrap().to_string_lossy().into_owned(),
+                parallax_yaml_json::parse_yaml(&text).unwrap(),
+            )
+        })
+        .collect()
+}
+
+/// The schema path of a subschema and the name of a property it declares.
+type Site = (String, String);
+
+/// Every property the schema declares, outside the subschemas that only test
+/// a value: `not`, an `if` condition, and `contains`.
+fn declared_properties(schema: &Schema) -> BTreeSet<Site> {
+    let mut sites = BTreeSet::new();
+    declared(&schema.root, "#", &mut sites);
+    for (name, node) in &schema.defs {
+        declared(node, &format!("#/$defs/{name}"), &mut sites);
+    }
+    sites
+}
+
+fn declared(node: &Node, at: &str, sites: &mut BTreeSet<Site>) {
+    for applicator in &node.applicators {
+        match applicator {
+            Applicator::Properties(properties) => {
+                for (name, child) in properties {
+                    sites.insert((at.to_owned(), name.clone()));
+                    declared(child, &format!("{at}/properties/{name}"), sites);
+                }
+            }
+            Applicator::Items(child) => declared(child, &format!("{at}/items"), sites),
+            Applicator::AllOf(nodes) | Applicator::AnyOf(nodes) | Applicator::OneOf(nodes) => {
+                for (index, child) in nodes.iter().enumerate() {
+                    declared(
+                        child,
+                        &format!("{at}/{}/{index}", applicator_name(applicator)),
+                        sites,
+                    );
+                }
+            }
+            Applicator::Conditional {
+                then, otherwise, ..
+            } => {
+                for (branch, child) in [("then", then), ("else", otherwise)] {
+                    if let Some(child) = child {
+                        declared(child, &format!("{at}/{branch}"), sites);
+                    }
+                }
+            }
+            Applicator::Ref(_) | Applicator::Not(_) => {}
+        }
+    }
+}
+
+fn applicator_name(applicator: &Applicator) -> &'static str {
+    match applicator {
+        Applicator::AnyOf(_) => "anyOf",
+        Applicator::OneOf(_) => "oneOf",
+        _ => "allOf",
+    }
+}
+
+/// The declared properties a document holds, following the subschemas that
+/// apply to it.
+fn exercised(schema: &Schema, node: &Node, at: &str, value: &Document, sites: &mut BTreeSet<Site>) {
+    for applicator in &node.applicators {
+        match (applicator, value) {
+            (Applicator::Properties(properties), Document::Mapping(mapping)) => {
+                for (name, child) in properties {
+                    if let Some(member) = mapping.get(name) {
+                        sites.insert((at.to_owned(), name.clone()));
+                        exercised(
+                            schema,
+                            child,
+                            &format!("{at}/properties/{name}"),
+                            member,
+                            sites,
+                        );
+                    }
+                }
+            }
+            (Applicator::Items(child), Document::Sequence(items)) => {
+                for item in items {
+                    exercised(schema, child, &format!("{at}/items"), item, sites);
+                }
+            }
+            (Applicator::AllOf(nodes) | Applicator::AnyOf(nodes) | Applicator::OneOf(nodes), _) => {
+                for (index, child) in nodes.iter().enumerate() {
+                    if matches!(applicator, Applicator::AllOf(_)) || schema.valid(child, value) {
+                        let at = format!("{at}/{}/{index}", applicator_name(applicator));
+                        exercised(schema, child, &at, value, sites);
+                    }
+                }
+            }
+            (
+                Applicator::Conditional {
+                    condition,
+                    then,
+                    otherwise,
+                },
+                _,
+            ) => {
+                let (branch, child) = if schema.valid(condition, value) {
+                    ("then", then)
+                } else {
+                    ("else", otherwise)
+                };
+                if let Some(child) = child {
+                    exercised(schema, child, &format!("{at}/{branch}"), value, sites);
+                }
+            }
+            (Applicator::Ref(name), _) => {
+                exercised(
+                    schema,
+                    &schema.defs[name],
+                    &format!("#/$defs/{name}"),
+                    value,
+                    sites,
+                );
+            }
+            _ => {}
+        }
+    }
+}
+
+/// The path of every object member the document holds.
+fn members(value: &Document, path: &[PathSegment], found: &mut Vec<Vec<PathSegment>>) {
+    match value {
+        Document::Mapping(mapping) => {
+            for (key, member) in mapping.iter() {
+                let path = child(path, PathSegment::Name(key.to_owned()));
+                members(member, &path, found);
+                found.push(path);
+            }
+        }
+        Document::Sequence(items) => {
+            for (index, item) in items.iter().enumerate() {
+                members(item, &child(path, PathSegment::Index(index)), found);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn spelled(path: &[PathSegment]) -> String {
+    path.iter()
+        .map(|segment| match segment {
+            PathSegment::Name(name) => name.clone(),
+            PathSegment::Index(index) => index.to_string(),
+        })
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+#[test]
+fn ingestion_reads_every_member_and_the_corpus_holds_every_declared_property() {
+    let documents = corpus();
+    let mut unread = Vec::new();
+    let mut held = BTreeSet::new();
+    for (name, document) in &documents {
+        assert!(
+            SCHEMA.violations(document).is_empty(),
+            "{name} is schema-valid"
+        );
+        let (read, found) = crate::element::reading::found(|| {
+            crate::entity::read_all(&crate::element::Element::root(document))
+        });
+        assert!(read.is_ok(), "{name} reads");
+        let mut present = Vec::new();
+        members(document, &[], &mut present);
+        unread.extend(
+            present
+                .iter()
+                .filter(|path| !found.contains(*path))
+                .map(|path| format!("{name}: {}", spelled(path))),
+        );
+        exercised(&SCHEMA, &SCHEMA.root, "#", document, &mut held);
+    }
+    assert!(
+        unread.is_empty(),
+        "members ingestion never read:\n{}",
+        unread.join("\n")
+    );
+    let missing: Vec<String> = declared_properties(&SCHEMA)
+        .difference(&held)
+        .map(|(at, name)| format!("{at}: {name}"))
+        .collect();
+    assert!(
+        missing.is_empty(),
+        "properties no document holds:\n{}",
+        missing.join("\n")
     );
 }

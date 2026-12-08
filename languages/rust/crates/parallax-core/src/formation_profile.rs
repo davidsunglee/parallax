@@ -1,8 +1,42 @@
 //! The fixed composition of Model Formation's contributors.
 
-use crate::formation::{self, ModelIssues};
-use crate::model::{self, DomainModel, EntityDeclaration};
-use crate::{concurrency, inheritance, pk_gen, relationship, storage_layout};
+use crate::formation::{self, Contribution, ModelIssues};
+use crate::inheritance::Families;
+use crate::model::{self, CandidateDomainModel, DomainModel, EntityDeclaration};
+use crate::relationship::Endpoints;
+use crate::{concurrency, inheritance, pk_gen, relationship, storage_layout, value_object};
+
+/// What a Rule Set may read: the candidate and the analyses computed once
+/// over it.
+struct Analyses<'m> {
+    candidate: &'m CandidateDomainModel,
+    families: Families<'m>,
+    endpoints: Endpoints<'m>,
+}
+
+type RuleSet = for<'a, 'm> fn(&'a Analyses<'m>) -> Contribution;
+
+/// Each Rule Set beside the module that owns it, in core's invocation order.
+const RULE_SETS: [(&str, RuleSet); 6] = [
+    ("m-pk-gen", |analyses| {
+        pk_gen::validate(analyses.candidate).into()
+    }),
+    ("m-inheritance", |analyses| {
+        inheritance::validate(analyses.candidate, &analyses.families).into()
+    }),
+    ("m-storage-layout", |analyses| {
+        storage_layout::validate(analyses.candidate, &analyses.families, &analyses.endpoints).into()
+    }),
+    ("m-value-object", |analyses| {
+        value_object::validate(analyses.candidate).into()
+    }),
+    ("m-relationship", |analyses| {
+        relationship::validate(analyses.candidate, &analyses.endpoints).into()
+    }),
+    ("m-concurrency", |analyses| {
+        concurrency::validate(analyses.candidate).into()
+    }),
+];
 
 /// Forms the model the declarations describe: foundational resolution, then
 /// the Rule Sets in core's invocation order, then acceptance.
@@ -13,14 +47,14 @@ use crate::{concurrency, inheritance, pk_gen, relationship, storage_layout};
 #[doc(hidden)]
 pub fn form_model(declarations: Vec<EntityDeclaration>) -> Result<DomainModel, ModelIssues> {
     let candidate = model::resolve(declarations).map_err(formation::rejection)?;
-    let families = inheritance::families(&candidate);
-    let endpoints = relationship::endpoints(&candidate);
-    formation::verdict([
-        pk_gen::validate(&candidate).into(),
-        inheritance::validate(&candidate, &families).into(),
-        storage_layout::validate(&candidate, &families, &endpoints).into(),
-        relationship::validate(&candidate, &endpoints).into(),
-        concurrency::validate(&candidate).into(),
-    ])?;
+    let analyses = Analyses {
+        candidate: &candidate,
+        families: inheritance::families(&candidate),
+        endpoints: relationship::endpoints(&candidate),
+    };
+    formation::verdict(RULE_SETS.map(|(_, rule_set)| rule_set(&analyses)))?;
     Ok(candidate.accept())
 }
+
+#[cfg(test)]
+mod tests;

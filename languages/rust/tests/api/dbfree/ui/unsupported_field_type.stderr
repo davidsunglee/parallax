@@ -4,7 +4,7 @@ error[E0277]: `u8` is not a field type Parallax supports
 8 |     pub reading: u8,
   |                  ^^ unsupported field type
   |
-  = help: the trait `FieldType` is not implemented for `u8`
+  = help: the trait `parallax::ValueObject` is not implemented for `u8`
   = note: the supported field types are the implementors of `parallax::FieldType`
 help: the following other types implement trait `FieldType`
  --> $WORKSPACE/crates/parallax/src/field_type.rs
@@ -25,9 +25,10 @@ help: the following other types implement trait `FieldType`
   | |     Vec<u8> => Kind::Fixed(NeutralType::Bytes),
   | | }
   | |_- in this macro invocation
-note: required by a bound in `parallax::__private::scalar`
+  = note: required for `u8` to implement `FieldType`
+note: required by a bound in `parallax::__private::declared`
  --> $WORKSPACE/crates/parallax/src/field_type.rs
   |
-  | pub const fn scalar<T: FieldType>() -> ScalarAttribute {
-  |                        ^^^^^^^^^ required by this bound in `scalar`
+  | pub const fn declared<T: FieldType>() -> Declared {
+  |                          ^^^^^^^^^ required by this bound in `declared`
   = note: this error originates in the macro `field_types` (in Nightly builds, run with -Z macro-backtrace for more info)
