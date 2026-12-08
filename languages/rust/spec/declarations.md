@@ -238,7 +238,6 @@ code checks.
 | `metamodel-as-of-attribute-duplicate` | As for `metamodel-as-of-dimension-duplicate`. |
 | `metamodel-invalid-index-identity` | The derive refuses an index name that is no member identifier, and the descriptor schema refuses it by the same pattern. |
 | `metamodel-index-empty` | The derive refuses `attributes()` without a member, and the descriptor schema an index without one. |
-| `inheritance-persistence-not-root-owned` | The derive refuses `persistence` on a struct with a `#[parallax(parent)]` field, and the descriptor schema refuses `persistence` on a subtype. |
 | `relationship-join-target-invalid` | Resolution looks a join's target member up on the target entity the relationship names, so a member it finds belongs to that entity, and one it does not find is `metamodel-unresolved-attribute-reference`. |
 | `concurrency-multiple-version-attributes` | The derive declares an explicit version only in its one `optimistic_locking(..)` header, and the descriptor schema refuses a second `optimisticLocking` attribute on an entity. |
 | `value-object-empty` | The derive refuses a value object struct without fields, and the descriptor schema an occurrence without members. |

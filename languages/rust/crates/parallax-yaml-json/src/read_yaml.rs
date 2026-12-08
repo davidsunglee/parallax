@@ -21,9 +21,10 @@ const NON_SPECIFIC_TAG: &str = "!";
 
 /// Reads one YAML document under the YAML 1.2 core schema.
 ///
-/// A plain scalar is null, a boolean, an integer of any size or a float in
-/// that schema's spellings, and otherwise the string written; any other
-/// scalar is a string. An empty stream is [`JsonValue::Null`].
+/// An untagged plain scalar is null, a boolean, an integer of any size or a
+/// float in that schema's spellings, and otherwise the string written; any
+/// other untagged scalar is a string. A core-schema tag sets the type of the
+/// node it tags. An empty stream is [`JsonValue::Null`].
 ///
 /// # Errors
 ///

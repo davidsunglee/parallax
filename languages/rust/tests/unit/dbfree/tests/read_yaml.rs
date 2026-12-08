@@ -34,7 +34,7 @@ fn nested_sequences(depth: usize, inner: &str) -> String {
 }
 
 #[test]
-fn plain_scalars_take_core_types_and_every_other_style_is_a_string() {
+fn untagged_plain_scalars_take_core_types_and_every_other_untagged_style_is_a_string() {
     let text = "\
 plain: [null, ~, true, 0o17, 0x1f, 017, 1.5, .inf, yes, 2024-01-01, '']
 quoted: ['1', \"true\", 'null']
@@ -70,6 +70,93 @@ empty:
         ("empty", JsonValue::Null),
     ]);
     assert_eq!(parse_yaml(text).unwrap(), expected);
+}
+
+fn plain(text: &str) -> JsonValue {
+    parse_yaml(text).unwrap()
+}
+
+#[test]
+fn null_and_boolean_take_only_the_core_spellings() {
+    for text in ["~", "null", "Null", "NULL"] {
+        assert_eq!(plain(text), JsonValue::Null, "{text}");
+    }
+    for (text, value) in [
+        ("true", true),
+        ("True", true),
+        ("TRUE", true),
+        ("false", false),
+        ("False", false),
+        ("FALSE", false),
+    ] {
+        assert_eq!(plain(text), JsonValue::Bool(value), "{text}");
+    }
+    for text in ["yes", "No", "on", "OFF", "y", "nULL", "tRUE"] {
+        assert_eq!(plain(text), string(text), "{text}");
+    }
+}
+
+#[test]
+fn plain_integers_are_decimal_octal_or_hexadecimal() {
+    for (text, value) in [
+        ("010", 10),
+        ("-17", -17),
+        ("+3", 3),
+        ("0o17", 15),
+        ("0x1F", 31),
+        ("9223372036854775807", i64::MAX),
+        ("-9223372036854775808", i64::MIN),
+    ] {
+        assert_eq!(plain(text), JsonValue::Integer(value.into()), "{text}");
+    }
+    for text in ["0o18", "0x", "-0o7", "1_000", "1:30", "0b101", "+", "0xG"] {
+        assert_eq!(plain(text), string(text), "{text}");
+    }
+}
+
+#[test]
+fn plain_floats_take_the_core_spellings() {
+    for (text, value) in [
+        ("1.5", 1.5),
+        ("1.", 1.0),
+        (".5", 0.5),
+        ("-.5e3", -500.0),
+        ("1e3", 1000.0),
+        ("2E-2", 0.02),
+        ("+1.0e+2", 100.0),
+        (".inf", f64::INFINITY),
+        ("-.Inf", f64::NEG_INFINITY),
+        ("+.INF", f64::INFINITY),
+    ] {
+        assert_eq!(plain(text), JsonValue::Float(value), "{text}");
+    }
+    for text in [".nan", ".NaN", ".NAN"] {
+        assert!(
+            matches!(plain(text), JsonValue::Float(value) if value.is_nan()),
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn near_floats_are_strings() {
+    for text in [
+        ".",
+        "1.2.3",
+        "e3",
+        "1e",
+        "1e+",
+        "-.nan",
+        "inf",
+        "nan",
+        ".infinity",
+        "1,5",
+        "1.5x",
+        "..5",
+        "1.e",
+    ] {
+        assert_eq!(plain(text), string(text), "{text}");
+    }
 }
 
 #[test]
@@ -328,6 +415,10 @@ fn an_integer_beyond_i64_keeps_every_digit_whether_plain_or_tagged() {
             "123456789012345678901234567890",
         ),
         ("0x8000000000000000", "9223372036854775808"),
+        (
+            "0x1000000000000000000000000",
+            "79228162514264337593543950336",
+        ),
         ("0o1777777777777777777777", "18446744073709551615"),
     ] {
         let JsonValue::Integer(integer) = parse_yaml(text).unwrap() else {

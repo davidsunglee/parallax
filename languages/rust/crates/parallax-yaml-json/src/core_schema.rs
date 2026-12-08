@@ -83,6 +83,3 @@ fn unsigned(text: &str) -> &str {
 fn all_digits(text: &str, radix: u32) -> bool {
     !text.is_empty() && text.chars().all(|c| c.is_digit(radix))
 }
-
-#[cfg(test)]
-mod tests;

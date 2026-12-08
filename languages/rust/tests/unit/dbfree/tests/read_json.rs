@@ -39,7 +39,7 @@ fn values_decode_to_the_shared_tree_in_the_order_written() {
 
 #[test]
 fn an_integer_of_any_size_keeps_every_digit() {
-    let vast = format!("-{}", "9".repeat(400));
+    let vast = format!("-{}", "9".repeat(200_000));
     let text = format!("[9223372036854775808, 18446744073709551616, {vast}, -0]");
     let JsonValue::Sequence(items) = parse_json(&text).unwrap() else {
         panic!("an array");
