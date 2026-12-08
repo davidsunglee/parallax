@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import shutil
 import subprocess
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -84,6 +85,24 @@ def test_unreadable_case_exit_2(capsys: pytest.CaptureFixture[str]) -> None:
     validate_adapter_envelope(envelope)
     assert envelope["status"] == "error"
     assert envelope["diagnostics"][0]["code"] == "unreadable-case"
+
+
+@pytest.mark.parametrize(
+    "argv", [["compile", "--dialect", "postgres"], ["run", "--profile", "pg-full"]]
+)
+def test_a_case_outside_the_corpus_exit_2(
+    capsys: pytest.CaptureFixture[str], tmp_path: Path, argv: list[str]
+) -> None:
+    elsewhere = tmp_path / "m-predicate-002-eq.yaml"
+    shutil.copyfile(_READ_CASE, elsewhere)
+    beside = case_format.find_repo_root() / "core" / "compatibility" / "models" / "account.yaml"
+    for case_path in (elsewhere, beside):
+        code, envelope = _run(capsys, [*argv, "--case", str(case_path)])
+        assert code == 2
+        validate_adapter_envelope(envelope)
+        assert envelope["status"] == "error"
+        assert envelope["diagnostics"][0]["code"] == "unreadable-case"
+        assert "not beneath core/compatibility/cases" in envelope["diagnostics"][0]["message"]
 
 
 def test_missing_subcommand_is_a_usage_error() -> None:
