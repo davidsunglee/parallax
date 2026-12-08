@@ -104,7 +104,7 @@ class Animal(
     )
 
 
-class Dog(Animal, inheritance=ConcreteSubtype("dog")):
+class Dog(Animal, namespace="pets", inheritance=ConcreteSubtype("dog")):
     pass
 
 

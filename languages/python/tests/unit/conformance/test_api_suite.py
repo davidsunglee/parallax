@@ -15,8 +15,6 @@ from parallax.conformance.api_suite import Example, Skip, SkipFamily
 from parallax.conformance.graph_stories import GRAPH_STORIES, graph_story_snippet
 from parallax.conformance.read_stories import READ_STORIES, read_story_snippet
 from parallax.core._formation_profile import BUILTIN_MANIFEST
-from parallax.core.internal.base import UsageError
-from parallax.descriptor import validate_inheritance_families
 from tests._support.case_corpus import cases
 
 # A leading-underscore identifier (never a legitimate public-API token): the
@@ -213,14 +211,6 @@ def _rejected_rule(case: case_format.Case) -> object:
     return cast("Mapping[str, object]", case.document["then"]).get("rejectedRule")
 
 
-def _descriptor_family_refusal(case: case_format.Case) -> str | None:
-    try:
-        validate_inheritance_families(cast("Mapping[str, object]", _when(case)["model"]))
-    except UsageError as refusal:
-        return refusal.code
-    return None
-
-
 def _hands_a_value(case: case_format.Case) -> bool:
     """A scenario with a step carrying the `value` provenance token, which the
     case schema admits on keyed write action steps alone."""
@@ -240,17 +230,13 @@ def _ids(selected: list[case_format.Case]) -> set[str]:
 
 def _graded_by_owner(owner: str) -> Callable[[list[case_format.Case]], set[str]]:
     """The `when.model` rejects whose rule ``owner`` owns in the formation
-    manifest, plus, for the inheritance owner, those the raw-descriptor family
-    check refuses ahead of formation."""
+    manifest."""
     (entry,) = (entry for entry in BUILTIN_MANIFEST.entries if entry.owner == owner)
 
     def owned(case: case_format.Case) -> bool:
         if case.shape != "rejected" or "model" not in _when(case):
             return False
-        rule = _rejected_rule(case)
-        if rule in entry.issue_codes:
-            return True
-        return owner == "m-inheritance" and _descriptor_family_refusal(case) == rule
+        return _rejected_rule(case) in entry.issue_codes
 
     return lambda corpus: {case.case_id for case in corpus if owned(case)}
 

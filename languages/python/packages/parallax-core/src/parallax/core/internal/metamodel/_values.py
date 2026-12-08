@@ -54,6 +54,7 @@ __all__ = [
     "InheritanceMetadata",
     "InheritanceStrategy",
     "LocalIndices",
+    "MisplacedFamilyFact",
     "Multiplicity",
     "NestedValueObjectOccurrenceDeclaration",
     "NotPrimaryKey",
@@ -386,6 +387,24 @@ class ConcreteSubtype[Parent]:
 type Inheritance[Parent] = AbstractRoot | AbstractSubtype[Parent] | ConcreteSubtype[Parent]
 """The parent-parameterized inheritance algebra; the variant is the role, so no
 parallel role field exists and no descendant copies the root strategy."""
+
+
+class MisplacedFamilyFact(enum.Enum):
+    """A family fact a descriptor states where the closed inheritance algebra
+    has no place for it. The Inheritance Rule Set refuses each, so no accepted
+    model holds one."""
+
+    SUBTYPE_STRATEGY = "subtype-strategy"
+    """A subtype declares the family strategy, which only its root declares."""
+
+    TABLE_PER_CONCRETE_SUBTYPE_TAG = "table-per-concrete-subtype-tag"
+    """A table-per-concrete-subtype root declares a tag column, which only a
+    shared table has."""
+
+    SUBTYPE_TEMPORALITY = "subtype-temporality"
+    """A subtype declares a Temporality Profile, ``nontemporal`` included. The
+    profile is its root's, so the declaration derives no As-Of Axes."""
+
 
 type InheritanceMetadata = Inheritance[EntityIdentity]
 """Inheritance whose parent reference has been resolved."""

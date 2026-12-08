@@ -199,13 +199,13 @@
   "parallax.descriptor": [
     "DescriptorError",
     "DescriptorViolation",
+    "diagnose_document",
     "domain_model_from_document",
     "domain_model_from_json",
     "domain_model_from_yaml",
     "export_document",
     "export_json",
-    "export_yaml",
-    "validate_inheritance_families"
+    "export_yaml"
   ],
   "parallax.evolution": [
     "ABSENT",

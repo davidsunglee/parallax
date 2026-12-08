@@ -352,13 +352,13 @@ construction it may reference any behavioral module it harnesses.
   (the resolved `to` list must be a non-empty subset of the position's **effective
   concrete-subtype set**) is stated in `m-inheritance`'s vocabulary. The algebra
   therefore references the inheritance family model, not the reverse.
-- **`m-descriptor --> m-inheritance`.** A descriptor document may declare an
-  inheritance family that never forms — an unknown parent, a parent cycle, a
-  non-root redeclaring a family-owned fact — and those defects are only
-  observable on the raw records, before resolution discards or normalizes the
-  authored spelling. The interchange module therefore validates the family
-  invariants it can see and reports them in `m-inheritance`'s own rule
-  vocabulary rather than minting a second one. The edge runs the direction
+- **`m-descriptor --> m-inheritance`.** A descriptor document may state a
+  family fact the closed inheritance shape has no place for — a strategy on a
+  subtype, a tag column on a table-per-concrete-subtype root — or break a family
+  rule the schema states for one Entity. The interchange module carries such
+  authored facts into formation, and its diagnosis admits a schema-refused family
+  shape only under `m-inheritance`'s own rule vocabulary rather than minting a
+  second one (`m-case-format`). The edge runs the direction
   descriptor already travels (`--> m-core`, `--> m-metamodel`) and stays
   one-way: `m-inheritance` reaches only `m-metamodel` and `m-model-formation`,
   neither of which names a descriptor record.

@@ -53,6 +53,7 @@ from parallax.core.internal.metamodel._values import (
     DefiningRelationshipDeclaration,
     InheritanceMetadata,
     LocalIndices,
+    MisplacedFamilyFact,
     Multiplicity,
     PersistenceMode,
     PrimaryKey,
@@ -101,6 +102,12 @@ UNRESOLVED_ENTITY_REFERENCE: Final[IssueCode] = "metamodel-unresolved-entity-ref
 """A relationship target, reverse peer owner, or inheritance parent names an
 Entity no declaration bears. The lexical rule alone decides the Identity: there
 is no global unique-name fallback that could rescue the reference."""
+
+ENTITY_REFERENCE_NOT_EXPRESSIBLE: Final[IssueCode] = "metamodel-entity-reference-not-expressible"
+"""A namespaced Entity's reference resolves to an ownerless Entity. A descriptor
+spells a bare name relative to the declaring namespace and qualifies only with a
+namespace, so no spelling names that target, and export would rebind it on
+reload. Only an exact reference, such as a class target, can reach this."""
 
 UNRESOLVED_ATTRIBUTE_REFERENCE: Final[IssueCode] = "metamodel-unresolved-attribute-reference"
 """A join target or ordering term names an Attribute its Entity does not declare
@@ -190,6 +197,7 @@ RESOLVER_ISSUE_CODES: Final[frozenset[IssueCode]] = frozenset(
         INVALID_ENTITY_IDENTITY,
         DUPLICATE_ENTITY_IDENTITY,
         UNRESOLVED_ENTITY_REFERENCE,
+        ENTITY_REFERENCE_NOT_EXPRESSIBLE,
         UNRESOLVED_ATTRIBUTE_REFERENCE,
         UNRESOLVED_RELATIONSHIP_REFERENCE,
         LOCAL_MEMBER_COLLISION,
@@ -227,6 +235,7 @@ class _EntityDeclaration(LocalIndices):
     value_objects: tuple[ValueObjectOccurrenceDeclaration, ...]
     as_of_axes: tuple[AsOfAxisMetadata, ...]
     inheritance: InheritanceMetadata | None
+    misplaced_family_facts: tuple[MisplacedFamilyFact, ...]
 
 
 @dataclass(frozen=True, slots=True)
@@ -354,6 +363,7 @@ def resolve(unresolved: UnresolvedMetamodel) -> ResolutionResult:
                 value_objects=tuple(declaration.value_objects),
                 as_of_axes=tuple(declaration.as_of_axes),
                 inheritance=inheritance,
+                misplaced_family_facts=tuple(declaration.misplaced_family_facts),
                 declared_primary_key_index=declaration.declared_primary_key_index,
                 authored_indices=tuple(declaration.authored_indices),
             )
@@ -914,9 +924,12 @@ def _resolve_defining(
     target_identity = resolve_entity_reference(
         declaration.identity, relationship.join.target.entity
     )
-    target = index.get(target_identity, ())
-    if not target:
-        return None, [_unresolved_entity(location, target_identity)]
+    reference_issue = _entity_reference_issue(
+        declaration.identity, location, target_identity, index
+    )
+    if reference_issue is not None:
+        return None, [reference_issue]
+    target = index[target_identity]
 
     issues: list[MetamodelIssue] = []
     unresolvable = _unresolvable_attribute(location, target_identity, target, index, issues)
@@ -955,9 +968,10 @@ def _resolve_reverse(
 ) -> tuple[RelationshipDeclaration | None, list[MetamodelIssue]]:
     location = RelationshipLocation(relationship.identity)
     peer_entity = resolve_entity_reference(declaration.identity, relationship.reverse_of.entity)
-    peer = index.get(peer_entity, ())
-    if not peer:
-        return None, [_unresolved_entity(location, peer_entity)]
+    reference_issue = _entity_reference_issue(declaration.identity, location, peer_entity, index)
+    if reference_issue is not None:
+        return None, [reference_issue]
+    peer = index[peer_entity]
 
     peer_identity = RelationshipIdentity(peer_entity, relationship.reverse_of.name)
     if not any(
@@ -1022,18 +1036,40 @@ def _resolve_parent(
     index: Mapping[EntityIdentity, Sequence[UnresolvedEntityDeclaration]],
 ) -> tuple[EntityIdentity | None, list[MetamodelIssue]]:
     identity = resolve_entity_reference(declaration.identity, parent)
-    if identity in index:
-        return identity, []
-    return None, [_unresolved_entity(EntityLocation(declaration.identity), identity)]
-
-
-def _unresolved_entity(location: ModelLocation, target: EntityIdentity) -> MetamodelIssue:
-    return MetamodelIssue(
-        UNRESOLVED_ENTITY_REFERENCE,
-        location,
-        (EntityLocation(target),),
-        message=f"no declaration resolves to Entity {target.canonical!r}",
+    issue = _entity_reference_issue(
+        declaration.identity, EntityLocation(declaration.identity), identity, index
     )
+    if issue is None:
+        return identity, []
+    return (None if identity not in index else identity), [issue]
+
+
+def _entity_reference_issue(
+    owner: EntityIdentity,
+    location: ModelLocation,
+    target: EntityIdentity,
+    index: Mapping[EntityIdentity, Sequence[UnresolvedEntityDeclaration]],
+) -> MetamodelIssue | None:
+    """The foundational defect of the Entity Reference ``owner`` declares at
+    ``location``, which resolves to ``target``: every reference position asks it."""
+    if target not in index:
+        return MetamodelIssue(
+            UNRESOLVED_ENTITY_REFERENCE,
+            location,
+            (EntityLocation(target),),
+            message=f"no declaration resolves to Entity {target.canonical!r}",
+        )
+    if owner.namespace is not None and target.namespace is None:
+        return MetamodelIssue(
+            ENTITY_REFERENCE_NOT_EXPRESSIBLE,
+            location,
+            (EntityLocation(target),),
+            message=(
+                f"a descriptor has no spelling for the ownerless Entity {target.canonical!r} "
+                f"from namespace {owner.namespace!r}"
+            ),
+        )
+    return None
 
 
 def _unresolved_attribute(location: ModelLocation, target: AttributeIdentity) -> MetamodelIssue:

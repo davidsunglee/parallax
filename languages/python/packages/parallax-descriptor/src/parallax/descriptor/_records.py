@@ -240,8 +240,9 @@ class Entity:
     — Columns storage, Non-Temporal — and the inherit signal on a descendant.
 
     ``attributes`` and ``as_of_axes`` are the *derived* temporal structure once
-    ``temporality`` names a profile: the two endpoint attributes per axis follow
-    every authored attribute, and the axes reference them. Nothing else in the
+    ``temporality`` names a profile the entity owns: the two endpoint attributes
+    per axis follow every authored attribute, and the axes reference them. A
+    subtype's profile is its root's, so one it declares derives nothing. Nothing else in the
     record distinguishes a derived member from an authored one, because past
     this point nothing needs to.
     """

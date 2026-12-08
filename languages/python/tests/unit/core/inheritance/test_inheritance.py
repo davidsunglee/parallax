@@ -35,6 +35,7 @@ from parallax.core.internal.inheritance._rules import (
     PERSISTENCE_NOT_ROOT_OWNED,
     PRIMARY_KEY_MISSING,
     PRIMARY_KEY_MULTIPLE,
+    STRATEGY_REDECLARED,
     TAG_ON_CONCRETE_SUBTYPE_STRATEGY,
     TEMPORALITY_NOT_ROOT_OWNED,
     TPCS_ABSTRACT_TABLE_FORBIDDEN,
@@ -64,7 +65,6 @@ from parallax.core.internal.metamodel import (
     Table,
     TablePerConcreteSubtype,
     TablePerHierarchy,
-    TemporalDimension,
     UnresolvedDefiningRelationshipDeclaration,
     UnresolvedRelationshipJoin,
     ValueObjectAttributeDeclaration,
@@ -77,7 +77,6 @@ from parallax.core.internal.metamodel import (
     judge_assignment,
     sort_issues,
 )
-from parallax.core.internal.metamodel import AsOfAxisLocation as AxisLocation
 from parallax.core.internal.metamodel import Metamodel as AcceptedMetamodel
 from parallax.core.internal.metamodel._resolve import UNRESOLVED_ENTITY_REFERENCE
 from parallax.core.internal.model_formation import MetamodelValidationError
@@ -396,10 +395,12 @@ _RULE_SET_REJECTIONS: Final[Mapping[str, IssueCode]] = {
     "m-inheritance-021-rejected-cycle": CYCLE,
     "m-inheritance-023-rejected-concrete-without-abstract-root": CONCRETE_WITHOUT_ABSTRACT_ROOT,
     "m-inheritance-024-rejected-abstract-root-with-table": TPCS_ABSTRACT_TABLE_FORBIDDEN,
+    "m-inheritance-025-rejected-strategy-redeclared": STRATEGY_REDECLARED,
     "m-inheritance-026-rejected-tpcs-concrete-tag-value": TAG_ON_CONCRETE_SUBTYPE_STRATEGY,
     "m-inheritance-027-rejected-duplicate-tag-value": DUPLICATE_TAG_VALUE,
     "m-inheritance-028-rejected-inconsistent-hierarchy-table": TPH_DESCENDANT_TABLE_FORBIDDEN,
     "m-inheritance-029-rejected-abstract-subtype-with-table": TPH_DESCENDANT_TABLE_FORBIDDEN,
+    "m-inheritance-030-rejected-tpcs-root-tag": TAG_ON_CONCRETE_SUBTYPE_STRATEGY,
     "m-inheritance-031-rejected-tph-missing-tag-value": MISSING_TAG_VALUE,
     "m-inheritance-032-rejected-missing-root": MISSING_ROOT,
     "m-inheritance-121-rejected-missing-concrete-subtype": MISSING_CONCRETE_SUBTYPE,
@@ -423,6 +424,9 @@ _RULE_SET_REJECTIONS: Final[Mapping[str, IssueCode]] = {
         MATERIALIZATION_KEY_COLLISION
     ),
     "m-inheritance-122-rejected-layout-declared-on-descendant": LAYOUT_NOT_ROOT_OWNED,
+    "m-inheritance-129-rejected-temporality-declared-under-a-temporal-root": (
+        TEMPORALITY_NOT_ROOT_OWNED
+    ),
     "m-inheritance-165-rejected-standalone-attribute-type-column": (MATERIALIZATION_KEY_COLLISION),
     "m-inheritance-166-rejected-dormant-attribute-type-column": (MATERIALIZATION_KEY_COLLISION),
     "m-inheritance-167-rejected-standalone-value-object-type-column": (
@@ -444,25 +448,6 @@ _RESOLVER_REJECTIONS: Final[Mapping[str, IssueCode]] = {
 }
 """An unknown parent is foundational reference resolution's answer, so the
 model never reaches a Rule Set and no inheritance-owned code duplicates it."""
-
-_UNREPRESENTABLE: Final[tuple[str, ...]] = (
-    "m-inheritance-025-rejected-strategy-redeclared",
-    "m-inheritance-030-rejected-tpcs-root-tag",
-)
-"""The fixtures the accepted inheritance algebra makes unconstructible: the
-strategy lives on the root variant alone and the tag column lives on the
-table-per-hierarchy strategy alone, so neither spelling survives adaptation and
-neither reaches formation as a model to reject."""
-
-_FRONTEND_OWNED: Final[tuple[str, ...]] = (
-    "m-inheritance-129-rejected-temporality-declared-under-a-temporal-root",
-)
-"""The fixtures whose defect is invisible past the `m-metamodel` seam. The seam
-carries derived As-Of Axes rather than the authored Temporality Profile, so a
-descendant declaring `nontemporal` — the one profile deriving no axis — reaches
-formation carrying nothing to reject. The raw-descriptor family validator
-(`parallax.descriptor._family`) owns that refusal, which is why it
-runs before formation for a `when.model` rejected case."""
 
 
 def _formation_error(model: dict[str, Any]) -> MetamodelValidationError:
@@ -504,8 +489,6 @@ def test_every_corpus_rejection_fixture_is_classified() -> None:
     classified = {
         *_RULE_SET_REJECTIONS,
         *_RESOLVER_REJECTIONS,
-        *_UNREPRESENTABLE,
-        *_FRONTEND_OWNED,
     }
     assert classified == {stem for stem, _, _ in _REJECTIONS}
 
@@ -517,31 +500,6 @@ def test_every_corpus_rejection_fixture_is_classified() -> None:
 def test_a_rejection_fixture_forms_into_its_one_issue(stem: str, code: IssueCode) -> None:
     (model,) = [inline for name, inline, _ in _REJECTIONS if name == stem]
     assert [issue.code for issue in _formation_error(model).issues] == [code]
-
-
-@pytest.mark.parametrize("stem", _UNREPRESENTABLE)
-def test_an_unrepresentable_fixture_carries_no_declaration_to_reject(stem: str) -> None:
-    (model,) = [inline for name, inline, _ in _REJECTIONS if name == stem]
-    formed = form_metamodel(unresolved_metamodel(parse_document(model)))
-    for entity in formed.entities:
-        match entity.inheritance:
-            case AbstractRoot(strategy):
-                # A root's strategy is the only place one exists, and the
-                # table-per-concrete-subtype variant carries no tag column.
-                assert isinstance(strategy, TablePerConcreteSubtype | TablePerHierarchy)
-            case ConcreteSubtype() | AbstractSubtype():
-                assert not hasattr(entity.inheritance, "strategy")
-            case None:
-                pass
-
-
-@pytest.mark.parametrize("stem", _FRONTEND_OWNED)
-def test_a_frontend_owned_fixture_reaches_formation_carrying_nothing_to_reject(stem: str) -> None:
-    (model,) = [inline for name, inline, _ in _REJECTIONS if name == stem]
-    formed = form_metamodel(unresolved_metamodel(parse_document(model)))
-    for entity in formed.entities:
-        if isinstance(entity.inheritance, AbstractSubtype | ConcreteSubtype):
-            assert entity.declared_as_of_axes == ()
 
 
 def test_a_cycle_is_reported_once_from_its_canonically_first_member() -> None:
@@ -599,17 +557,24 @@ def test_a_rootless_family_is_reported_beside_a_rooted_one() -> None:
     ]
 
 
-def test_a_descendant_temporality_is_rejected_at_the_axis_its_profile_derives() -> None:
-    (model,) = [
-        inline
-        for name, inline, _ in _REJECTIONS
-        if name == "m-inheritance-098-rejected-temporality-declared-on-abstract-subtype"
-    ]
+@pytest.mark.parametrize(
+    ("stem", "subtype", "root"),
+    [
+        ("m-inheritance-098-rejected-temporality-declared-on-abstract-subtype", "Pet", "Animal"),
+        (
+            "m-inheritance-129-rejected-temporality-declared-under-a-temporal-root",
+            "CardLedger",
+            "Ledger",
+        ),
+    ],
+)
+def test_a_descendant_temporality_nontemporal_included_is_one_issue_at_the_descendant(
+    stem: str, subtype: str, root: str
+) -> None:
+    (model,) = [inline for name, inline, _ in _REJECTIONS if name == stem]
     (issue,) = _formation_error(model).issues
-    assert issue.location == AxisLocation(
-        EntityIdentity(None, "Pet"), TemporalDimension.TRANSACTION_TIME
-    )
-    assert issue.related == (EntityLocation(EntityIdentity(None, "Animal")),)
+    assert issue.location == EntityLocation(EntityIdentity(None, subtype))
+    assert issue.related == (EntityLocation(EntityIdentity(None, root)),)
 
 
 def test_a_model_without_participants_reports_nothing() -> None:

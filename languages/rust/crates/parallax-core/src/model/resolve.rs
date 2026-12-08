@@ -19,6 +19,7 @@ pub(crate) enum ResolutionCode {
     InvalidEntityIdentity,
     DuplicateEntityIdentity,
     UnresolvedEntityReference,
+    EntityReferenceNotExpressible,
     LocalMemberCollision,
     TemporalMemberReserved,
     PrimaryKeyMissing,
@@ -37,6 +38,7 @@ impl IssueCode for ResolutionCode {
             Self::InvalidEntityIdentity => "metamodel-invalid-entity-identity",
             Self::DuplicateEntityIdentity => "metamodel-duplicate-entity-identity",
             Self::UnresolvedEntityReference => "metamodel-unresolved-entity-reference",
+            Self::EntityReferenceNotExpressible => "metamodel-entity-reference-not-expressible",
             Self::LocalMemberCollision => "metamodel-local-member-collision",
             Self::TemporalMemberReserved => "metamodel-temporal-member-reserved",
             Self::PrimaryKeyMissing => "metamodel-primary-key-missing",
@@ -258,32 +260,63 @@ fn primary_key_index(name: Name, keys: &[AttributeId], axes: &[AsOfAxisData]) ->
     })
 }
 
-/// The declared position with its parent resolved, or the issue that the
-/// parent names no entity.
+/// The declared position with its parent resolved, and the issue that
+/// refuses the parent reference, if any.
 fn resolved_inheritance(
     owner: &EntityIdentity,
     inheritance: Option<Inheritance<EntityReference>>,
     by_identity: &HashMap<EntityIdentity, EntityId>,
 ) -> (Option<Inheritance<EntityId>>, Option<ResolutionIssue>) {
-    let resolved = inheritance
-        .map(|inheritance| {
-            inheritance.try_map_parent(|parent| {
-                let target = parent.resolve(owner);
-                by_identity.get(&target).copied().ok_or(target)
-            })
-        })
-        .transpose();
-    match resolved {
-        Ok(resolved) => (resolved, None),
-        Err(target) => (
+    let location = ModelLocation::Entity(owner.clone());
+    let (parent, refusal) = inheritance
+        .as_ref()
+        .and_then(Inheritance::parent)
+        .map_or((None, None), |parent| {
+            referenced_entity(owner, parent, &location, by_identity)
+        });
+    let resolved =
+        inheritance.and_then(|inheritance| inheritance.try_map_parent(|_| parent.ok_or(())).ok());
+    (resolved, refusal)
+}
+
+/// The entity a reference that `owner` declares at `location` names, and the
+/// issue that refuses the reference, if any. A reference that names no
+/// declaration resolves to nothing. One from a namespaced entity to an
+/// ownerless one resolves, but no descriptor can spell it: a bare name is
+/// relative to the owner's namespace, and a qualified one carries a namespace.
+fn referenced_entity(
+    owner: &EntityIdentity,
+    reference: &EntityReference,
+    location: &ModelLocation,
+    by_identity: &HashMap<EntityIdentity, EntityId>,
+) -> (Option<EntityId>, Option<ResolutionIssue>) {
+    let target = reference.resolve(owner);
+    let refusal = |code, message: String| {
+        Some(Issue::new(
+            code,
+            location.clone(),
+            vec![ModelLocation::Entity(target.clone())],
+            message,
+        ))
+    };
+    match by_identity.get(&target) {
+        None => (
             None,
-            Some(Issue::new(
+            refusal(
                 ResolutionCode::UnresolvedEntityReference,
-                ModelLocation::Entity(owner.clone()),
-                vec![ModelLocation::Entity(target.clone())],
                 format!("no declaration resolves to the entity {target}"),
-            )),
+            ),
         ),
+        Some(&id) if owner.namespace().is_some() && target.namespace().is_none() => (
+            Some(id),
+            refusal(
+                ResolutionCode::EntityReferenceNotExpressible,
+                format!(
+                    "a descriptor has no spelling for the ownerless entity {target} from the namespaced entity {owner}"
+                ),
+            ),
+        ),
+        Some(&id) => (Some(id), None),
     }
 }
 

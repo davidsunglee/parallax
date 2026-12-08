@@ -45,7 +45,6 @@ from parallax.core.internal.metamodel import (
 )
 from parallax.core.internal.model_formation import MetamodelValidationError
 from parallax.descriptor import _records as records
-from parallax.descriptor import validate_inheritance_families
 from parallax.descriptor._adapter import unresolved_metamodel
 from parallax.descriptor._errors import (
     DESCRIPTOR_SCHEMA_INVALID,
@@ -141,11 +140,11 @@ def test_parse_leaves_a_relationship_target_unresolved() -> None:
 
 def test_the_shape_door_rejects_an_empty_or_ambiguous_source() -> None:
     with raises_code(DescriptorError, DESCRIPTOR_SCHEMA_INVALID, match="must not be empty"):
-        validate_inheritance_families({"entities": []})
+        parse_document({"entities": []})
     with raises_code(DescriptorError, DESCRIPTOR_SCHEMA_INVALID, match="exactly one"):
-        validate_inheritance_families({})
+        parse_document({})
     with raises_code(DescriptorError, DESCRIPTOR_SCHEMA_INVALID, match="exactly one"):
-        validate_inheritance_families({"entity": {}, "entities": []})
+        parse_document({"entity": {}, "entities": []})
 
 
 _KEY: dict[str, object] = {"name": "id", "type": "int64", "primaryKey": True}
@@ -344,11 +343,11 @@ def _ordered(term: dict[str, object]) -> dict[str, Any]:
 def test_the_shape_door_rejects_a_shape_defect_naming_where_it_sits(
     document: dict[str, Any], message: str
 ) -> None:
-    # `validate_inheritance_families` parses shape alone, with no schema phase in
-    # front of it, so a malformed document reaching that door is refused by the
-    # parse and nowhere earlier.
+    # `parse_document` parses shape alone, with no schema phase in front of it,
+    # so a malformed document reaching it is refused by the parse and nowhere
+    # earlier.
     with raises_code(DescriptorError, DESCRIPTOR_SCHEMA_INVALID, match=re.escape(message)):
-        validate_inheritance_families(document)
+        parse_document(document)
 
 
 def test_the_adapter_rejects_an_empty_record_model() -> None:
@@ -745,7 +744,7 @@ def test_a_key_sequence_spelled_as_a_bare_token_names_its_object_form() -> None:
     with raises_code(
         DescriptorError, DESCRIPTOR_SCHEMA_INVALID, match="the object form with `strategy"
     ):
-        validate_inheritance_families(document)
+        parse_document(document)
 
 
 def test_a_temporal_profile_derives_its_axis_endpoints_and_columns() -> None:

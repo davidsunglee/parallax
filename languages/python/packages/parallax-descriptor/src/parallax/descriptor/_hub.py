@@ -6,13 +6,23 @@ from collections.abc import Mapping
 import yaml
 
 from parallax.core.internal.entity._model import DomainModel, model_of
-from parallax.core.internal.metamodel import UnresolvedMetamodel
+from parallax.core.internal.metamodel import (
+    EntityIdentity,
+    EntityLocation,
+    MetamodelIssue,
+    UnresolvedMetamodel,
+)
+from parallax.core.internal.model_formation import MetamodelValidationError
 from parallax.descriptor._adapter import unresolved_metamodel
+from parallax.descriptor._diagnosis import admitted_family_shape
+from parallax.descriptor._errors import DESCRIPTOR_SCHEMA_INVALID, DescriptorError
 from parallax.descriptor._export import ExportTarget, export_defect
 from parallax.descriptor._export import export_document as _document_of_model
 from parallax.descriptor._ingest import ingest_document, parse_json, parse_yaml
+from parallax.descriptor._parse import parse_document
 
 __all__ = [
+    "diagnose_document",
     "domain_model_from_document",
     "domain_model_from_json",
     "domain_model_from_yaml",
@@ -63,6 +73,76 @@ def domain_model_from_yaml(text: str | bytes) -> DomainModel:
     :func:`domain_model_from_json`, reporting ``format="yaml"``.
     """
     return _sealed(parse_yaml(text))
+
+
+def diagnose_document(document: Mapping[str, object]) -> MetamodelIssue | None:
+    """Diagnose the one Metamodel Issue that refuses a descriptor document.
+
+    Returns ``None`` when ``document`` forms. A schema-valid document is ingested and formed as
+    :func:`domain_model_from_document` does it. A schema-invalid one is
+    diagnosed only when its single violation is a family shape the schema
+    refuses for one Entity, which core's case format admits: a
+    table-per-hierarchy root without a table, an abstract subtype or a
+    table-per-concrete-subtype root with one, a subtype that declares the
+    strategy, or a table-per-concrete-subtype root that declares a tag. Its
+    declarations are formed as written, and the answer is the one issue
+    formation reports at that Entity under a rule the shape admits.
+
+    Raises :class:`~parallax.descriptor.DescriptorError` when an ingestion phase
+    refuses the document, including every schema refusal the family shapes do
+    not answer, and
+    :class:`~parallax.core.internal.model_formation.MetamodelValidationError`
+    when formation reports more than one issue. No model is returned.
+    """
+    try:
+        records = ingest_document(document)
+    except DescriptorError as refusal:
+        issue = _family_shape(document, refusal)
+        if issue is None:
+            raise
+        return issue
+    match _formation_issues(unresolved_metamodel(records)):
+        case ():
+            return None
+        case (issue,):
+            return issue
+        case several:
+            raise MetamodelValidationError(several)
+
+
+def _formation_issues(source: UnresolvedMetamodel) -> tuple[MetamodelIssue, ...]:
+    """Every issue formation refuses ``source`` with, none when it forms."""
+    try:
+        _sealed(source)
+    except MetamodelValidationError as refusal:
+        return refusal.issues
+    return ()
+
+
+def _family_shape(
+    document: Mapping[str, object], refusal: DescriptorError
+) -> MetamodelIssue | None:
+    """The issue that answers ``refusal``'s one schema violation, when it is an
+    admitted family shape and formation of the declarations as written reports
+    exactly one issue, at that Entity, under a rule the shape admits."""
+    if refusal.code != DESCRIPTOR_SCHEMA_INVALID or len(refusal.violations) != 1:
+        return None
+    admitted = admitted_family_shape(refusal.violations[0])
+    if admitted is None:
+        return None
+    position, rules = admitted
+    try:
+        records = parse_document(document)
+        source = unresolved_metamodel(records)
+    except DescriptorError:
+        return None
+    entity = records.entities[position]
+    location = EntityLocation(EntityIdentity(entity.namespace, entity.name))
+    match _formation_issues(source):
+        case (issue,) if issue.code in rules and issue.location == location:
+            return issue
+        case _:
+            return None
 
 
 def export_document(model: DomainModel) -> dict[str, object]:

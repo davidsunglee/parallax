@@ -14,7 +14,6 @@ from parallax.core.internal.inheritance._table_groups import (
 )
 from parallax.core.internal.metamodel import (
     AbstractRoot,
-    AsOfAxisLocation,
     AttributeLocation,
     CandidateMetamodel,
     ConcreteSubtype,
@@ -24,6 +23,7 @@ from parallax.core.internal.metamodel import (
     InheritanceStrategy,
     IssueCode,
     MetamodelIssue,
+    MisplacedFamilyFact,
     ModelLocation,
     PrimaryKey,
     RelationshipLocation,
@@ -68,8 +68,8 @@ concrete leaves partially is legal and composing none of them is not."""
 
 STRATEGY_REDECLARED: Final[IssueCode] = "inheritance-strategy-redeclared"
 """A non-root position declares the family strategy. The accepted inheritance
-algebra carries the strategy on the root variant alone, so no candidate can
-represent this; the code is owned here because the rule is this module's."""
+algebra carries the strategy on the root variant alone, so the declaration
+reaches formation as a misplaced family fact."""
 
 MISSING_TAG_VALUE: Final[IssueCode] = "inheritance-missing-tag-value"
 """A table-per-hierarchy concrete subtype declares no tag value, so the shared
@@ -80,8 +80,9 @@ DUPLICATE_TAG_VALUE: Final[IssueCode] = "inheritance-duplicate-tag-value"
 so a shared-table row names two variants."""
 
 TAG_ON_CONCRETE_SUBTYPE_STRATEGY: Final[IssueCode] = "inheritance-tag-on-concrete-subtype-strategy"
-"""A table-per-concrete-subtype family declares a tag value. That strategy
-discriminates by which table a row is in, so there is no column to carry it."""
+"""A table-per-concrete-subtype family declares a tag column or tag value. That
+strategy discriminates by which table a row is in, so there is no column to
+carry it."""
 
 TPH_ROOT_TABLE_REQUIRED: Final[IssueCode] = "inheritance-tph-root-table-required"
 """A table-per-hierarchy root declares no container. The root owns the family's
@@ -109,9 +110,11 @@ PRIMARY_KEY_MULTIPLE: Final[IssueCode] = "inheritance-primary-key-multiple"
 Attribute. Composite keys are not part of the contract."""
 
 TEMPORALITY_NOT_ROOT_OWNED: Final[IssueCode] = "inheritance-temporality-not-root-owned"
-"""A descendant declares a Temporality Profile. Temporality is a whole-family
-coordinate system its root owns, so a descendant may not redeclare, add, remove,
-override, or shadow it — not even by repeating the root's declaration."""
+"""A descendant declares a Temporality Profile, ``nontemporal`` included.
+Temporality is a whole-family coordinate system its root owns, so a descendant
+may not redeclare, add, remove, override, or shadow it — not even by repeating
+the root's declaration. The declared profile derives no axes, so the defect is
+one issue at the descendant."""
 
 OPTIMISTIC_LOCKING_NOT_ROOT_OWNED: Final[IssueCode] = (
     "inheritance-optimistic-locking-not-root-owned"
@@ -439,15 +442,16 @@ def _root_owned_issues(
     if declaration.identity == root:
         return []
     related = (EntityLocation(root),)
-    issues: list[MetamodelIssue] = [
-        MetamodelIssue(
-            TEMPORALITY_NOT_ROOT_OWNED,
-            AsOfAxisLocation(declaration.identity, axis.dimension),
-            related,
-            message="only a family root declares a Temporality Profile",
+    issues: list[MetamodelIssue] = []
+    if MisplacedFamilyFact.SUBTYPE_TEMPORALITY in declaration.misplaced_family_facts:
+        issues.append(
+            MetamodelIssue(
+                TEMPORALITY_NOT_ROOT_OWNED,
+                EntityLocation(declaration.identity),
+                related,
+                message="only a family root declares a Temporality Profile",
+            )
         )
-        for axis in declaration.as_of_axes
-    ]
     issues.extend(
         MetamodelIssue(
             OPTIMISTIC_LOCKING_NOT_ROOT_OWNED,
@@ -476,6 +480,32 @@ def _root_owned_issues(
                 message="only a family root declares a Storage Layout",
             )
         )
+    return issues
+
+
+_MISPLACED_RULES: Final[Mapping[MisplacedFamilyFact, tuple[IssueCode, str]]] = {
+    MisplacedFamilyFact.SUBTYPE_STRATEGY: (
+        STRATEGY_REDECLARED,
+        "only a family root declares the strategy",
+    ),
+    MisplacedFamilyFact.TABLE_PER_CONCRETE_SUBTYPE_TAG: (
+        TAG_ON_CONCRETE_SUBTYPE_STRATEGY,
+        "a table-per-concrete-subtype family has no tag column",
+    ),
+}
+"""The misplaced facts refused wherever they are stated. A subtype's temporality
+is a root-owned fact instead, refused with the family's root related."""
+
+
+def _misplaced_issues(declaration: EntityDeclaration) -> list[MetamodelIssue]:
+    issues: list[MetamodelIssue] = []
+    for fact in declaration.misplaced_family_facts:
+        rule = _MISPLACED_RULES.get(fact)
+        if rule is not None:
+            code, message = rule
+            issues.append(
+                MetamodelIssue(code, EntityLocation(declaration.identity), message=message)
+            )
     return issues
 
 
@@ -619,8 +649,10 @@ def _record_materialization_issues(
 
 def validate_inheritance(candidate: CandidateMetamodel) -> tuple[MetamodelIssue, ...]:
     """Every family or materialization-key defect, reported rather than the first."""
-    type_column_issues = [
-        issue for declaration in candidate.entities for issue in _type_column_issues(declaration)
+    entity_issues = [
+        issue
+        for declaration in candidate.entities
+        for issue in (*_type_column_issues(declaration), *_misplaced_issues(declaration))
     ]
     materialization_issues: dict[_IssueKey, MetamodelIssue] = {}
     for declaration in candidate.entities:
@@ -630,7 +662,7 @@ def validate_inheritance(candidate: CandidateMetamodel) -> tuple[MetamodelIssue,
     topology = project_topology(candidate)
     participants = topology.participants
     if not participants:
-        return (*type_column_issues, *materialization_issues.values())
+        return (*entity_issues, *materialization_issues.values())
 
     resolutions = topology.resolutions
     issues = _cycle_issues(resolutions)
@@ -659,7 +691,7 @@ def validate_inheritance(candidate: CandidateMetamodel) -> tuple[MetamodelIssue,
         if missing_concrete is not None:
             issues.append(missing_concrete)
         issues.extend(_family_issues(family.root, family.members, family.strategy))
-    issues.extend(type_column_issues)
+    issues.extend(entity_issues)
     issues.extend(materialization_issues.values())
     return tuple(issues)
 

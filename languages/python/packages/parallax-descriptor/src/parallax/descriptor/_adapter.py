@@ -27,6 +27,7 @@ from parallax.core.internal.metamodel import (
     IndexMetadata,
     InheritanceStrategy,
     LocalIndices,
+    MisplacedFamilyFact,
     Multiplicity,
     NestedValueObjectOccurrenceDeclaration,
     NullPlacement,
@@ -107,6 +108,7 @@ class _EntityDeclaration(LocalIndices):
     value_objects: tuple[ValueObjectOccurrenceDeclaration, ...]
     as_of_axes: tuple[AsOfAxisMetadata, ...]
     inheritance: UnresolvedInheritance | None
+    misplaced_family_facts: tuple[MisplacedFamilyFact, ...]
 
 
 @dataclass(frozen=True, slots=True)
@@ -169,11 +171,35 @@ def _declaration(entity: _records.Entity) -> UnresolvedEntityDeclaration:
         value_objects=tuple(_value_object(member, where) for member in entity.value_objects),
         as_of_axes=as_of_axes,
         inheritance=None if entity.inheritance is None else _inheritance(entity.inheritance, where),
+        misplaced_family_facts=_misplaced_family_facts(entity),
         declared_primary_key_index=derive_primary_key_index(
             entity=identity, container=container, attributes=attributes, as_of_axes=as_of_axes
         ),
         authored_indices=tuple(_index(identity, member) for member in entity.indices),
     )
+
+
+def _misplaced_family_facts(entity: _records.Entity) -> tuple[MisplacedFamilyFact, ...]:
+    """The family facts ``entity`` states where the inheritance algebra has no
+    place for them, which formation refuses rather than this adapter dropping.
+
+    The canonical schema refuses a stated strategy or tag; only a document
+    formed as written carries one this far.
+    """
+    inheritance = entity.inheritance
+    if inheritance is None:
+        return ()
+    if inheritance.role == "root":
+        tagged = inheritance.strategy == "table-per-concrete-subtype" and (
+            inheritance.tag_column is not None
+        )
+        return (MisplacedFamilyFact.TABLE_PER_CONCRETE_SUBTYPE_TAG,) if tagged else ()
+    facts: list[MisplacedFamilyFact] = []
+    if inheritance.strategy is not None:
+        facts.append(MisplacedFamilyFact.SUBTYPE_STRATEGY)
+    if entity.temporality is not None:
+        facts.append(MisplacedFamilyFact.SUBTYPE_TEMPORALITY)
+    return tuple(facts)
 
 
 def _persistence(entity: _records.Entity) -> PersistenceMode | None:

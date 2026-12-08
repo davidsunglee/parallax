@@ -66,6 +66,7 @@ from parallax.core.internal.metamodel import (
     IndexMetadata,
     KeySequence,
     MemberShape,
+    MisplacedFamilyFact,
     PersistenceMode,
     PrimaryKey,
     RelationshipLocation,
@@ -175,6 +176,9 @@ class EntityMeta(ModelMetaclass):
     """The temporal axes this Entity itself owns; empty below a family root."""
     inheritance: UnresolvedInheritance | None
     """This Entity's inheritance position, or ``None`` when standalone."""
+    misplaced_family_facts: Sequence[MisplacedFamilyFact]
+    """Always empty: a class has nowhere to state a family fact the algebra has
+    no place for."""
     declared_primary_key_index: IndexMetadata | None
     authored_indices: Sequence[IndexMetadata]
     indices: Sequence[IndexMetadata]

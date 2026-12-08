@@ -81,6 +81,27 @@ pub struct VoucherPayment {
     pub amount: i64,
 }
 
+#[derive(Entity)]
+#[parallax(strategy = table_per_concrete_subtype)]
+pub struct Vehicle {
+    #[parallax(primary_key)]
+    pub id: i64,
+}
+
+#[derive(Entity)]
+#[parallax(table = "vans")]
+pub struct Van {
+    #[parallax(parent)]
+    pub vehicle: Vehicle,
+}
+
+#[derive(Entity)]
+#[parallax(namespace = "fleet", table = "trucks")]
+pub struct Truck {
+    #[parallax(parent)]
+    pub vehicle: Vehicle,
+}
+
 const SHARED_YAML: &str = "\
 entities:
   - name: CardPayment
@@ -375,5 +396,46 @@ fn a_subtype_member_rendered_under_an_inherited_column_is_refused() {
             "inheritance-materialization-key-collision",
             vec!["billing.Payment.amount".to_owned()]
         )]
+    );
+}
+
+#[test]
+fn a_namespaced_subtype_of_an_ownerless_parent_is_refused_because_no_descriptor_spells_it() {
+    let issues = TypedModel::builder()
+        .entity::<Vehicle>()
+        .entity::<Truck>()
+        .build()
+        .unwrap_err();
+    let found: Vec<(String, &str, Vec<String>)> = issues
+        .iter()
+        .map(|issue| {
+            (
+                issue.location().to_string(),
+                issue.code(),
+                issue.related().iter().map(ToString::to_string).collect(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        found,
+        [(
+            "fleet.Truck".to_owned(),
+            "metamodel-entity-reference-not-expressible",
+            vec!["Vehicle".to_owned()]
+        )]
+    );
+    assert!(
+        TypedModel::builder()
+            .entity::<Vehicle>()
+            .entity::<Van>()
+            .build()
+            .is_ok()
+    );
+    assert!(
+        TypedModel::builder()
+            .entity::<Entry>()
+            .entity::<Credit>()
+            .build()
+            .is_ok()
     );
 }
