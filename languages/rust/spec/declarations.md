@@ -100,18 +100,17 @@ value object reads as a plain field: `customer.billing.city`.
 live in the document of the occurrence that holds them, so the holding entity
 field alone declares a column, with `column = ".."` as `phones_doc` above, and
 nested occurrences declare none. Under `layout(document(..))` the occurrence
-lives in the layout's column, and formation refuses a `column = ".."` on it. A
-value object has no key, version, read-only member or length bound; the derive
-refuses those keys and the compiler refuses `primary_key`, `read_only`,
-`max_length` and `numeric(..)` on an entity field whose type is a value
-object.
+lives in the layout's column, and formation refuses a `column = ".."` that
+names any column but the field's default. A value object has no key, version,
+read-only member or length bound; the derive refuses those keys and the
+compiler refuses `primary_key`, `read_only`, `max_length` and `numeric(..)` on
+an entity field whose type is a value object.
 
 A value object type declares its shape once, however many fields hold it:
 `Address` is one shape under `billing` and `shipping`. A field may hold its own
-struct through `Vec`, spelled `Vec<Self>` or by name; it compiles, and formation
-refuses it with `value-object-containment-cycle`, as it refuses the same cycle
-in a descriptor. A value object struct without fields, and `Option<Vec<T>>` of
-a value object, do not compile
+struct through `Vec`, spelled `Vec<Self>` or by name; it compiles, and
+formation refuses it with `value-object-containment-cycle`. A value object
+struct without fields, and `Option<Vec<T>>` of a value object, do not compile
 ([Compile-time refusals](rust.md#compile-time-refusals)): a value object holds
 a member, and a collection of value objects is possibly empty and never null.
 
@@ -237,7 +236,10 @@ code checks.
 | `metamodel-as-of-attribute-type` | As for `metamodel-as-of-dimension-duplicate`. |
 | `metamodel-as-of-attribute-noncanonical` | As for `metamodel-as-of-dimension-duplicate`. |
 | `metamodel-as-of-attribute-duplicate` | As for `metamodel-as-of-dimension-duplicate`. |
+| `metamodel-invalid-index-identity` | The derive refuses an index name that is no member identifier, and the descriptor schema refuses it by the same pattern. |
+| `metamodel-index-empty` | The derive refuses `attributes()` without a member, and the descriptor schema an index without one. |
 | `relationship-join-target-invalid` | Resolution looks a join's target member up on the target entity the relationship names, so a member it finds belongs to that entity, and one it does not find is `metamodel-unresolved-attribute-reference`. |
+| `concurrency-multiple-version-attributes` | The derive declares an explicit version only in its one `optimistic_locking(..)` header, and the descriptor schema refuses a second `optimisticLocking` attribute on an entity. |
 | `value-object-empty` | The derive refuses a value object struct without fields, and the descriptor schema an occurrence without members. |
 | `value-object-many-nullable` | No field type declares a nullable collection of value objects, and the descriptor schema refuses a nullable `many` occurrence. |
 

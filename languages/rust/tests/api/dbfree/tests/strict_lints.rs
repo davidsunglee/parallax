@@ -34,7 +34,7 @@ pub struct GeoPoint {
 /// A branch.
 #[derive(Entity)]
 #[parallax(namespace = "bank", table = "branches", temporality = bitemporal)]
-#[parallax(one_to_many(targets: BranchTargets, join(id = branch_id), order_by(code.desc())))]
+#[parallax(one_to_many(targets: BranchTypes, join(id = branch_id), order_by(code.desc())))]
 #[parallax(many_to_one(parent_branch: Self, join(parent_id = id)))]
 #[parallax(index("branches_code", attributes(code), unique))]
 pub struct Branch {
@@ -57,13 +57,13 @@ pub struct Branch {
 #[derive(Entity)]
 #[parallax(
     namespace = "bank",
-    table = "branch_targets",
+    table = "branch_types",
     layout(document(column = "body"))
 )]
 #[parallax(reverse_of(branch: Branch.targets))]
-pub struct BranchTargets {
+pub struct BranchTypes {
     /// The key.
-    #[parallax(primary_key, key_sequence("branch_target_id", batch_size = 10))]
+    #[parallax(primary_key, key_sequence("branch_type_id", batch_size = 10))]
     pub id: i64,
     /// The branch.
     pub branch_id: i64,
@@ -141,12 +141,12 @@ mod ledger {
 
 #[test]
 fn every_construct_the_derive_supports_forms_a_model_under_strict_lints() {
-    let _: &parallax::Related<Branch, BranchTargets> = &Branch::FIELDS.targets;
+    let _: &parallax::Related<Branch, BranchTypes> = &Branch::FIELDS.targets;
     let _: &parallax::Related<Branch, Branch> = &Branch::FIELDS.parent_branch;
-    let _: &parallax::Related<BranchTargets, Branch> = &BranchTargets::FIELDS.branch;
+    let _: &parallax::Related<BranchTypes, Branch> = &BranchTypes::FIELDS.branch;
     let model = TypedModel::builder()
         .entity::<Branch>()
-        .entity::<BranchTargets>()
+        .entity::<BranchTypes>()
         .entity::<Account>()
         .entity::<OnlineAccount>()
         .entity::<SavingsAccount>()
@@ -157,7 +157,7 @@ fn every_construct_the_derive_supports_forms_a_model_under_strict_lints() {
     assert!(
         model
             .domain_model()
-            .entity(&EntityIdentity::new(Some("bank"), "BranchTargets"))
+            .entity(&EntityIdentity::new(Some("bank"), "BranchTypes"))
             .is_some()
     );
 }

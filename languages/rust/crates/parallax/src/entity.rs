@@ -135,6 +135,14 @@ pub fn table_per_concrete_subtype() -> Inheritance<EntityReference> {
     Inheritance::Root(InheritanceStrategy::TablePerConcreteSubtype)
 }
 
+/// A subtype, naming its parent entity where `Self` is the subtype. The
+/// subtype's field tokens reach the parent's through it: their `Deref` impl
+/// cannot name a trait private to the subtype's module.
+#[doc(hidden)]
+pub trait Subtype {
+    type Parent: Entity;
+}
+
 #[doc(hidden)]
 #[must_use]
 pub fn abstract_subtype<P: Entity>() -> Inheritance<EntityReference> {

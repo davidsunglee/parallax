@@ -3,3 +3,9 @@ error: `#[derive(Entity)]` applies to a struct without generic parameters
   |
 5 | pub struct Boxed<T> {
   |                 ^^^
+
+error: `#[derive(Entity)]` applies to a struct without generic parameters
+  --> ui/generic_entity.rs:13:18
+   |
+13 | pub struct Device<const SLOT: u32 = 0> {
+   |                  ^^^^^^^^^^^^^^^^^^^^^

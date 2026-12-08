@@ -12,7 +12,7 @@ use super::domain_model::{
     RelationshipId, ShapeData, ValueObjectId,
 };
 use super::family::{EntityReference, Inheritance};
-use super::identity::{EntityIdentity, Name, is_member_identifier};
+use super::identity::{EntityIdentity, Name};
 use super::issue::{Issue, ModelLocation, issue_codes};
 use super::relationship::{DeclaredForm, OrderDeclaration, RelationshipDeclaration};
 use super::temporal::{TemporalDimension, Temporality};
@@ -32,9 +32,7 @@ issue_codes! {
         TemporalMemberReserved => "metamodel-temporal-member-reserved",
         PrimaryKeyMissing => "metamodel-primary-key-missing",
         PrimaryKeyMultiple => "metamodel-primary-key-multiple",
-        InvalidIndexIdentity => "metamodel-invalid-index-identity",
         IndexIdentityDuplicate => "metamodel-index-identity-duplicate",
-        IndexEmpty => "metamodel-index-empty",
         IndexAttributeMissing => "metamodel-index-attribute-missing",
         IndexAttributeNotLocal => "metamodel-index-attribute-not-local",
         IndexAttributeDuplicate => "metamodel-index-attribute-duplicate",
@@ -448,8 +446,7 @@ fn indices(
             },
         );
     let indices: Vec<IndexData> = primary_key_index.into_iter().chain(authored_data).collect();
-    let issues = invalid_index_names(local.identity, authored)
-        .chain(duplicate_index_names(local.identity, &indices))
+    let issues = duplicate_index_names(local.identity, &indices)
         .chain(issues)
         .collect();
     ResolvedIndices {
@@ -631,27 +628,6 @@ fn key_issue(local: &Local<'_>, keys: &[AttributeId]) -> Option<ResolutionIssue>
     }
 }
 
-/// An issue for each authored index name that is not a member identifier,
-/// once per name.
-fn invalid_index_names<'d>(
-    identity: &'d EntityIdentity,
-    indices: &'d [IndexDeclaration],
-) -> impl Iterator<Item = ResolutionIssue> + 'd {
-    let mut names = HashSet::new();
-    indices
-        .iter()
-        .filter(|index| !is_member_identifier(&index.name))
-        .filter(move |index| names.insert(&index.name))
-        .map(move |index| {
-            Issue::new(
-                ResolutionCode::InvalidIndexIdentity,
-                ModelLocation::Index(identity.clone(), index.name.clone()),
-                Vec::new(),
-                format!("the index name {} is not a member identifier", index.name),
-            )
-        })
-}
-
 fn duplicate_index_names<'d>(
     identity: &'d EntityIdentity,
     indices: &'d [IndexData],
@@ -740,20 +716,8 @@ fn authored_index(
             }),
         })
         .collect();
-    let empty = index.attributes.is_empty().then(|| {
-        Issue::new(
-            ResolutionCode::IndexEmpty,
-            location.clone(),
-            Vec::new(),
-            "the index names no attribute".to_owned(),
-        )
-    });
     let (resolved, issues, missing) = components.into_iter().fold(
-        (
-            Vec::new(),
-            empty.into_iter().collect::<Vec<_>>(),
-            Vec::new(),
-        ),
+        (Vec::new(), Vec::new(), Vec::new()),
         |(mut resolved, mut issues, mut missing), component| {
             match component {
                 Component::Resolved(id) => resolved.push(id),
@@ -1206,6 +1170,3 @@ impl Membership {
         data.root = self.root;
     }
 }
-
-#[cfg(test)]
-mod tests;

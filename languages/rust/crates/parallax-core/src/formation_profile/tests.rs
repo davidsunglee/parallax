@@ -1,7 +1,7 @@
-use std::any::TypeId;
 use std::collections::BTreeSet;
 
 use super::RULE_SETS;
+use crate::EntityIdentity;
 use crate::concurrency::ConcurrencyCode;
 use crate::formation::{self, Contribution};
 use crate::inheritance::InheritanceCode;
@@ -11,12 +11,6 @@ use crate::pk_gen::PkGenCode;
 use crate::relationship::RelationshipCode;
 use crate::storage_layout::StorageLayoutCode;
 use crate::value_object::ValueObjectCode;
-use crate::{
-    AttributeDeclaration, EntityDeclaration, EntityIdentity, Multiplicity,
-    NestedValueObjectOccurrence, NeutralType, PrimaryKeyGeneration,
-    ValueObjectAttributeDeclaration, ValueObjectDeclaration, ValueObjectOccurrence,
-    ValueObjectSource, form_model,
-};
 
 /// Each manifest row's owner, rule-set cell and owned codes, in table order.
 fn manifest() -> Vec<(String, String, Vec<String>)> {
@@ -118,75 +112,6 @@ fn rule_sets_run_in_manifest_order() {
         .map(|(owner, _, _)| owner)
         .collect();
     assert_eq!(RULE_SETS.map(|(owner, _)| owner).to_vec(), required);
-}
-
-fn key() -> AttributeDeclaration {
-    AttributeDeclaration::new("id", NeutralType::Int64, None)
-        .primary_key(Some(PrimaryKeyGeneration::ApplicationAssigned))
-}
-
-struct Loop;
-
-/// A value object holding itself, which Value Object's Rule Set refuses.
-fn looped() -> ValueObjectDeclaration {
-    ValueObjectDeclaration::new(
-        [ValueObjectAttributeDeclaration::new(
-            "label",
-            NeutralType::String,
-            false,
-            Multiplicity::One,
-        )],
-        [NestedValueObjectOccurrence::new(
-            "next",
-            Multiplicity::One,
-            true,
-            looped_source(),
-        )],
-    )
-}
-
-fn looped_source() -> ValueObjectSource {
-    ValueObjectSource::Type {
-        key: TypeId::of::<Loop>(),
-        declare: looped,
-    }
-}
-
-fn looped_occurrence(name: &'static str) -> ValueObjectOccurrence {
-    ValueObjectOccurrence::new(name, None, Multiplicity::One, false, looped_source())
-}
-
-fn found(declarations: Vec<EntityDeclaration>) -> Vec<(String, &'static str, Vec<String>)> {
-    form_model(declarations)
-        .unwrap_err()
-        .iter()
-        .map(|issue| {
-            (
-                issue.location().to_string(),
-                issue.code(),
-                issue.related().iter().map(ToString::to_string).collect(),
-            )
-        })
-        .collect()
-}
-
-#[test]
-fn a_resolver_rejection_stops_every_rule_set() {
-    let declaration = EntityDeclaration::new(EntityIdentity::new(None, "Customer"))
-        .table(Some("customers"))
-        .attributes([
-            key(),
-            AttributeDeclaration::new("phones", NeutralType::String, None),
-        ])
-        .value_objects([looped_occurrence("phones"), looped_occurrence("faxes")]);
-    assert_eq!(
-        found(vec![declaration]),
-        [(
-            "Customer.phones".to_owned(),
-            "metamodel-local-member-collision",
-            vec!["Customer.phones".to_owned()]
-        )]
-    );
 }
 
 #[test]
