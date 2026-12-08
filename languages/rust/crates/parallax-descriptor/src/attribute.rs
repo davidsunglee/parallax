@@ -93,3 +93,6 @@ pub(crate) fn write(attribute: AttributeMetadata<'_>) -> Written {
         )
         .build()
 }
+
+#[cfg(test)]
+mod tests;

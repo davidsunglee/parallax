@@ -18,6 +18,6 @@ pub use domain_model::DomainModel;
 pub use identity::{EntityIdentity, default_column};
 pub(crate) use issue::{Issue, IssueCode};
 pub use issue::{ModelIssue, ModelLocation};
-pub use metadata::{Accepted, AsOfAxisMetadata, AttributeMetadata, EntityMetadata, IndexMetadata};
+pub use metadata::{AsOfAxisMetadata, AttributeMetadata, EntityMetadata, IndexMetadata};
 pub(crate) use resolve::resolve;
 pub use temporal::{TemporalDimension, Temporality};

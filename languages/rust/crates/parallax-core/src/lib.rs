@@ -11,9 +11,9 @@ mod pk_gen;
 pub use formation::ModelIssues;
 pub use formation_profile::form_model;
 pub use model::{
-    Accepted, AsOfAxisMetadata, AttributeDeclaration, AttributeMetadata, DomainModel,
-    EntityDeclaration, EntityIdentity, EntityMetadata, IndexDeclaration, IndexMetadata,
-    KeySequence, ModelIssue, ModelLocation, Multiplicity, PersistenceMode, PrimaryKeyGeneration,
-    TemporalDimension, Temporality, default_column,
+    AsOfAxisMetadata, AttributeDeclaration, AttributeMetadata, DomainModel, EntityDeclaration,
+    EntityIdentity, EntityMetadata, IndexDeclaration, IndexMetadata, KeySequence, ModelIssue,
+    ModelLocation, Multiplicity, PersistenceMode, PrimaryKeyGeneration, TemporalDimension,
+    Temporality, default_column,
 };
 pub use neutral_type::{NeutralType, Numeric};

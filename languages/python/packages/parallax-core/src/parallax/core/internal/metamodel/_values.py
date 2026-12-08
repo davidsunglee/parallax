@@ -5,7 +5,15 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Final
 
-from parallax.core.internal.base import Int32, Int64, NeutralType, String, Uuid
+from parallax.core.internal.base import (
+    INT64,
+    Int32,
+    Int64,
+    NeutralType,
+    String,
+    Uuid,
+    integer_bounds,
+)
 from parallax.core.internal.metamodel._identities import (
     AttributeIdentity,
     AttributeReference,
@@ -243,6 +251,9 @@ class ApplicationAssigned:
 APPLICATION_ASSIGNED: Final[ApplicationAssigned] = ApplicationAssigned()
 
 
+_INT64_MIN, _INT64_MAX = integer_bounds(INT64)
+
+
 @dataclass(frozen=True, slots=True)
 class KeySequence:
     """Key generation that hands out keys from blocks a native database sequence reserves.
@@ -250,8 +261,9 @@ class KeySequence:
     ``name`` is the model-wide logical allocator the binding places. Each
     reservation advances the sequence by ``batch_size * increment_size`` and
     hands its keys out ``increment_size`` apart; ``initial_value`` is where a
-    newly created sequence starts. An empty name, or a nonpositive batch or
-    increment size, raises :class:`ValueError`.
+    newly created sequence starts. An empty name, a nonpositive batch or
+    increment size, or a term outside the 64-bit signed range raises
+    :class:`ValueError`.
     """
 
     name: str
@@ -266,11 +278,17 @@ class KeySequence:
             ("batch size", self.batch_size),
             ("increment size", self.increment_size),
         ):
-            if type(value) is not int or value < 1:
-                raise ValueError(f"a KeySequence {label} is a positive integer, got {value!r}")
-        if type(self.initial_value) is not int:
+            if type(value) is not int or not 1 <= value <= _INT64_MAX:
+                raise ValueError(
+                    f"a KeySequence {label} is an integer from 1 to {_INT64_MAX}, got {value!r}"
+                )
+        if (
+            type(self.initial_value) is not int
+            or not _INT64_MIN <= self.initial_value <= _INT64_MAX
+        ):
             raise ValueError(
-                f"a KeySequence initial value is an integer, got {self.initial_value!r}"
+                f"a KeySequence initial value is an integer from {_INT64_MIN} to {_INT64_MAX}, "
+                f"got {self.initial_value!r}"
             )
 
 

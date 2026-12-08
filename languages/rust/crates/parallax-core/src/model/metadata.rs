@@ -15,17 +15,28 @@ use super::issue::ModelLocation;
 use super::temporal::{TemporalDimension, Temporality};
 use crate::NeutralType;
 
-/// The stage of a model formation has accepted.
-#[derive(Debug, Clone, Copy)]
-pub enum Accepted {}
+use stage::{Accepted, Candidate, Stage};
 
-/// The stage of a resolved model formation has not judged yet.
-#[derive(Debug, Clone, Copy)]
-pub(crate) enum Candidate {}
+/// The formation stages a cursor reads. The module is private, so no other
+/// crate names a stage or adds one.
+mod stage {
+    pub trait Stage {}
 
-/// An entity of a model at the stage `S`.
+    /// The stage of a model formation has accepted.
+    #[derive(Debug, Clone, Copy)]
+    pub enum Accepted {}
+
+    /// The stage of a resolved model formation has not judged yet.
+    #[derive(Debug, Clone, Copy)]
+    pub(crate) enum Candidate {}
+
+    impl Stage for Accepted {}
+    impl Stage for Candidate {}
+}
+
+/// An entity of a model, by default one formation has accepted.
 #[derive(Debug, Clone, Copy)]
-pub struct EntityMetadata<'m, S = Accepted> {
+pub struct EntityMetadata<'m, S: Stage = Accepted> {
     model: &'m Model,
     id: EntityId,
     stage: PhantomData<S>,
@@ -52,7 +63,7 @@ pub struct IndexMetadata<'m> {
     index: &'m IndexData,
 }
 
-fn entities<S>(model: &Model) -> impl ExactSizeIterator<Item = EntityMetadata<'_, S>> {
+fn entities<S: Stage>(model: &Model) -> impl ExactSizeIterator<Item = EntityMetadata<'_, S>> {
     (0..model.entities.len()).map(move |position| EntityMetadata {
         model,
         id: EntityId(position),
@@ -84,7 +95,7 @@ impl CandidateDomainModel {
     }
 }
 
-impl<'m, S> EntityMetadata<'m, S> {
+impl<'m, S: Stage> EntityMetadata<'m, S> {
     fn data(&self) -> &'m EntityData {
         self.model.entity(self.id)
     }

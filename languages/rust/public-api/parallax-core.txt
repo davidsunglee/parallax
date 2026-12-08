@@ -1,19 +1,4 @@
 pub mod parallax_core
-pub enum parallax_core::Accepted
-impl core::clone::Clone for parallax_core::Accepted
-pub fn parallax_core::Accepted::clone(&self) -> Self
-impl core::fmt::Debug for parallax_core::Accepted
-pub fn parallax_core::Accepted::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl core::marker::Copy for parallax_core::Accepted
-impl core::marker::Forget for parallax_core::Accepted
-impl core::marker::Freeze for parallax_core::Accepted
-impl core::marker::Move for parallax_core::Accepted
-impl core::marker::Send for parallax_core::Accepted
-impl core::marker::Sync for parallax_core::Accepted
-impl core::marker::Unpin for parallax_core::Accepted
-impl core::marker::UnsafeUnpin for parallax_core::Accepted
-impl core::panic::unwind_safe::RefUnwindSafe for parallax_core::Accepted
-impl core::panic::unwind_safe::UnwindSafe for parallax_core::Accepted
 pub enum parallax_core::ModelLocation
 pub parallax_core::ModelLocation::AsOfAxis(parallax_core::EntityIdentity, parallax_core::TemporalDimension)
 pub parallax_core::ModelLocation::Attribute(parallax_core::EntityIdentity, alloc::borrow::Cow<'static, str>)
@@ -302,8 +287,8 @@ impl core::marker::Unpin for parallax_core::EntityIdentity
 impl core::marker::UnsafeUnpin for parallax_core::EntityIdentity
 impl core::panic::unwind_safe::RefUnwindSafe for parallax_core::EntityIdentity
 impl core::panic::unwind_safe::UnwindSafe for parallax_core::EntityIdentity
-pub struct parallax_core::EntityMetadata<'m, S>
-impl<'m, S> parallax_core::EntityMetadata<'m, S>
+pub struct parallax_core::EntityMetadata<'m, S: parallax_core::model::metadata::stage::Stage>
+impl<'m, S: parallax_core::model::metadata::stage::Stage> parallax_core::EntityMetadata<'m, S>
 pub fn parallax_core::EntityMetadata<'m, S>::as_of_axes(&self) -> impl core::iter::traits::iterator::Iterator<Item = parallax_core::AsOfAxisMetadata<'m>> + use<'m, S>
 pub fn parallax_core::EntityMetadata<'m, S>::as_of_axis(&self, parallax_core::TemporalDimension) -> core::option::Option<parallax_core::AsOfAxisMetadata<'m>>
 pub fn parallax_core::EntityMetadata<'m, S>::attribute(&self, &str) -> core::option::Option<parallax_core::AttributeMetadata<'m>>
@@ -318,13 +303,13 @@ pub fn parallax_core::EntityMetadata<'m, S>::persistence(&self) -> parallax_core
 pub fn parallax_core::EntityMetadata<'m, S>::table(&self) -> core::option::Option<&'m str>
 pub fn parallax_core::EntityMetadata<'m, S>::temporality(&self) -> parallax_core::Temporality
 pub fn parallax_core::EntityMetadata<'m, S>::version(&self) -> core::option::Option<parallax_core::AttributeMetadata<'m>>
-impl<'m> parallax_core::EntityMetadata<'m, parallax_core::Accepted>
-pub fn parallax_core::EntityMetadata<'m, parallax_core::Accepted>::primary_key(&self) -> parallax_core::AttributeMetadata<'m>
-impl<'m, S: core::clone::Clone> core::clone::Clone for parallax_core::EntityMetadata<'m, S>
+impl<'m> parallax_core::EntityMetadata<'m, parallax_core::model::metadata::stage::Accepted>
+pub fn parallax_core::EntityMetadata<'m, parallax_core::model::metadata::stage::Accepted>::primary_key(&self) -> parallax_core::AttributeMetadata<'m>
+impl<'m, S: core::clone::Clone + parallax_core::model::metadata::stage::Stage> core::clone::Clone for parallax_core::EntityMetadata<'m, S>
 pub fn parallax_core::EntityMetadata<'m, S>::clone(&self) -> Self
-impl<'m, S: core::fmt::Debug> core::fmt::Debug for parallax_core::EntityMetadata<'m, S>
+impl<'m, S: core::fmt::Debug + parallax_core::model::metadata::stage::Stage> core::fmt::Debug for parallax_core::EntityMetadata<'m, S>
 pub fn parallax_core::EntityMetadata<'m, S>::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl<'m, S: core::marker::Copy> core::marker::Copy for parallax_core::EntityMetadata<'m, S>
+impl<'m, S: core::marker::Copy + parallax_core::model::metadata::stage::Stage> core::marker::Copy for parallax_core::EntityMetadata<'m, S>
 impl<'m, S> core::marker::Forget for parallax_core::EntityMetadata<'m, S>
 impl<'m, S> core::marker::Freeze for parallax_core::EntityMetadata<'m, S>
 impl<'m, S> core::marker::Move for parallax_core::EntityMetadata<'m, S>

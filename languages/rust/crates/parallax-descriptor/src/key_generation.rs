@@ -52,6 +52,3 @@ pub(crate) fn write(generation: &PrimaryKeyGeneration) -> Option<Written> {
             .build(),
     )
 }
-
-#[cfg(test)]
-mod tests;

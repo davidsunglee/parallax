@@ -273,7 +273,8 @@ def _ordered(term: dict[str, object]) -> dict[str, Any]:
                     "pkGeneration": {"strategy": "key-sequence", "name": "ids", "batchSize": 0},
                 }
             ),
-            "entity Bad.attributes.id: a KeySequence batch size is a positive integer, got 0",
+            "entity Bad.attributes.id: a KeySequence batch size is an integer from 1 to "
+            "9223372036854775807, got 0",
         ),
         (
             _entity_with(indices=[{"name": "i", "attributes": "id"}]),

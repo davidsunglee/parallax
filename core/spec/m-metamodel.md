@@ -450,9 +450,9 @@ reserved variant this contract gave up.
 PrimaryKeyGeneration =
     ApplicationAssigned
   | KeySequence(name: nonempty string,
-                batch_size: positive integer,
-                initial_value: integer,
-                increment_size: positive integer)
+                batch_size: integer in 1..9223372036854775807,
+                initial_value: integer in -9223372036854775808..9223372036854775807,
+                increment_size: integer in 1..9223372036854775807)
 
 PrimaryKey =
     NotPrimaryKey
@@ -493,7 +493,9 @@ join endpoint by `m-relationship`, and an Index component by `m-storage-layout`.
 `column` and `read_only` keep their ordinary meaning for it.
 
 `max_length` is at most 2147483647, the largest 32-bit signed integer, so
-every binding holds every bound in a native integer.
+every binding holds every bound in a native integer. The KeySequence terms lie
+within the 64-bit signed range for the same reason, and because the widest key
+a sequence allocates is Int64 (`m-pk-gen`).
 
 An application-assigned primary key MUST have exactly one of the declared scalar types Int32, Int64, String, or Uuid. Boolean, Float32, Float64, Numeric, Bytes, Date, Time, and Timestamp remain valid ordinary scalar attributes but cannot be primary keys. Structured values and collections cannot be primary keys. KeySequence requires Int32 or Int64 as specified by [Primary-Key Generation](m-pk-gen.md); Uuid eligibility introduces no framework UUID generator.
 
