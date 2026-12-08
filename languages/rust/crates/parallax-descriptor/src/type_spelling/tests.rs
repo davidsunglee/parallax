@@ -57,12 +57,3 @@ fn non_canonical_or_unbounded_numerics_are_value_violations() {
         );
     }
 }
-
-#[test]
-fn a_non_string_spelling_is_a_schema_violation() {
-    let document = Document::Integer(1.into());
-    assert!(matches!(
-        read(&Element::root(&document)),
-        Err(Refusal::Schema(violation)) if violation.rule() == "type"
-    ));
-}

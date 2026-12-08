@@ -92,9 +92,8 @@ pub(crate) fn column_override<'c>(name: &str, column: &'c str) -> Option<&'c str
 
 /// The portable default column of an entity-level member: each ASCII
 /// uppercase letter becomes `_` and its lowercase form.
-#[doc(hidden)]
 #[must_use]
-pub fn default_column(name: &str) -> String {
+pub(crate) fn default_column(name: &str) -> String {
     name.chars()
         .flat_map(|character| {
             let underscore = character.is_ascii_uppercase().then_some('_');

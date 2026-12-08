@@ -213,9 +213,8 @@ fn flag_once(flag: bool, meta: &ParseNestedMeta<'_>) -> Result<bool> {
     once(flag.then_some(&()), (), meta).map(|_| true)
 }
 
-/// A string value that names something, which an empty one cannot.
-fn nonempty(meta: &ParseNestedMeta<'_>) -> Result<LitStr> {
-    let text: LitStr = meta.value()?.parse()?;
+/// A string that names something, which an empty one cannot.
+fn nonempty(text: LitStr) -> Result<LitStr> {
     if text.value().is_empty() {
         return Err(Error::new_spanned(text, "this name is empty"));
     }
@@ -267,10 +266,7 @@ fn tag(meta: &ParseNestedMeta<'_>) -> Result<LitStr> {
         return Err(Error::new_spanned(key, "unknown tag key"));
     }
     content.parse::<Token![=]>()?;
-    let column: LitStr = content.parse()?;
-    if column.value().is_empty() {
-        return Err(Error::new_spanned(column, "this name is empty"));
-    }
+    let column = nonempty(content.parse()?)?;
     if !content.is_empty() {
         return Err(content.error("a tag names only its column"));
     }
@@ -323,7 +319,7 @@ fn header_line(header: Header, attribute: &Attribute) -> Result<Header> {
         if meta.path.is_ident("namespace") {
             header.namespace = once(header.namespace.as_ref(), meta.value()?.parse()?, &meta)?;
         } else if meta.path.is_ident("table") {
-            header.table = once(header.table.as_ref(), nonempty(&meta)?, &meta)?;
+            header.table = once(header.table.as_ref(), nonempty(meta.value()?.parse()?)?, &meta)?;
         } else if meta.path.is_ident("persistence") {
             header.persistence =
                 once(header.persistence.as_ref(), persistence_word(&meta)?, &meta)?;
@@ -346,7 +342,7 @@ fn header_line(header: Header, attribute: &Attribute) -> Result<Header> {
             )?;
             header.role = once(header.role.as_ref(), role, &meta)?;
         } else if meta.path.is_ident("tag_value") {
-            header.tag_value = once(header.tag_value.as_ref(), nonempty(&meta)?, &meta)?;
+            header.tag_value = once(header.tag_value.as_ref(), nonempty(meta.value()?.parse()?)?, &meta)?;
         } else if relationship::heads_group(&meta) {
             header.relationships.push(relationship::relationship(&meta)?);
         } else if meta.path.is_ident("layout") {
@@ -434,11 +430,7 @@ fn version(meta: &ParseNestedMeta<'_>) -> Result<VersionInput> {
             return Err(Error::new_spanned(key, "this key is declared twice"));
         }
         content.parse::<Token![=]>()?;
-        let text: LitStr = content.parse()?;
-        if text.value().is_empty() {
-            return Err(Error::new_spanned(text, "this name is empty"));
-        }
-        *slot = Some(text);
+        *slot = Some(nonempty(content.parse()?)?);
     }
     Ok(VersionInput {
         name: member_name(&ident, name_override.as_ref())?,
@@ -453,12 +445,8 @@ fn key_sequence(meta: &ParseNestedMeta<'_>) -> Result<KeySequenceInput> {
     const POSITIVE: &str = "this is a count from 1 to 9223372036854775807";
     let content;
     parenthesized!(content in meta.input);
-    let name: LitStr = content.parse()?;
-    if name.value().is_empty() {
-        return Err(Error::new_spanned(name, "this name is empty"));
-    }
     let mut sequence = KeySequenceInput {
-        name,
+        name: nonempty(content.parse()?)?,
         batch_size: None,
         initial_value: None,
         increment_size: None,
@@ -554,7 +542,11 @@ impl FieldInput {
         } else if meta.path.is_ident("name") {
             *name_override = once(name_override.as_ref(), meta.value()?.parse()?, meta)?;
         } else if meta.path.is_ident("column") {
-            self.column = once(self.column.as_ref(), nonempty(meta)?, meta)?;
+            self.column = once(
+                self.column.as_ref(),
+                nonempty(meta.value()?.parse()?)?,
+                meta,
+            )?;
         } else if meta.path.is_ident("parent") {
             return Err(meta.error(
                 "a `#[parallax(parent)]` field is the parent alone and carries no other key",

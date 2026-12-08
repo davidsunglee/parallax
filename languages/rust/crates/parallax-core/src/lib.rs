@@ -24,6 +24,5 @@ pub use model::{
     RelationshipMetadata, RelationshipOrderMetadata, SortDirection, StorageLayout,
     TemporalDimension, Temporality, ValueObjectAttributeDeclaration, ValueObjectAttributeMetadata,
     ValueObjectDeclaration, ValueObjectMetadata, ValueObjectOccurrence, ValueObjectSource,
-    default_column,
 };
 pub use neutral_type::{NeutralType, Numeric};

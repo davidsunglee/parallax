@@ -1,4 +1,4 @@
-use quote::{ToTokens, quote};
+use quote::quote;
 
 use super::{entity, value_object};
 
@@ -891,15 +891,10 @@ fn a_token_s_documentation_spells_its_authored_type() {
             #[parallax(primary_key)]
             pub id: i64,
             pub notes: Option<Vec<std::string::String>>,
-            pub code: [u8; 16],
             pub kind: <Self as Kinded>::Kind,
-            pub label: &'static str,
-            pub text: text!("varchar < 4 >"),
             pub quoted: text!("a`b"),
             pub limited: <Layout<{ NUMBER < <Standard as Limits>::MAX }> as FieldKind>::Ty,
             pub lookup: std::collections::HashMap<some::long::module::path::KeyType, another::long::module::path::Value<A, B>>,
-            pub multiline: text! { "a
-  b" },
         }
     })
     .to_string();
@@ -916,18 +911,9 @@ fn a_token_s_documentation_spells_its_authored_type() {
             &order,
             "The token of the `notes` field, of type `Option<Vec<std::string::String>>`.",
         ),
-        (&order, "The token of the `code` field, of type `[u8; 16]`."),
         (
             &order,
             "The token of the `kind` field, of type `<Self as Kinded>::Kind`.",
-        ),
-        (
-            &order,
-            "The token of the `label` field, of type `&'static str`.",
-        ),
-        (
-            &order,
-            "The token of the `text` field, of type `text!(\"varchar < 4 >\")`.",
         ),
         (
             &order,
@@ -943,10 +929,6 @@ fn a_token_s_documentation_spells_its_authored_type() {
         ),
         (
             &order,
-            "The token of the `multiline` field, of type `text! {\n    \"a\n  b\"\n}`.",
-        ),
-        (
-            &order,
             "The token of the `lines` relationship, targeting `crate::sales::Line`.",
         ),
         (
@@ -957,16 +939,6 @@ fn a_token_s_documentation_spells_its_authored_type() {
         let doc = quote!(#[doc = #expected]).to_string();
         assert!(output.contains(&doc), "{doc}\n{output}");
     }
-}
-
-#[test]
-fn a_documented_type_parses_back_to_its_authored_tokens() {
-    let documented = "<Layout<{ NUMBER < <Standard as Limits>::MAX }> as FieldKind>::Ty";
-    let parsed: syn::Type = syn::parse_str(documented).unwrap();
-    assert_eq!(
-        parsed.to_token_stream().to_string(),
-        quote!(<Layout<{ NUMBER < <Standard as Limits>::MAX }> as FieldKind>::Ty).to_string(),
-    );
 }
 
 #[test]

@@ -19,7 +19,7 @@ pub use declaration::{
 pub use domain_model::DomainModel;
 pub(crate) use domain_model::{AttributeId, CandidateDomainModel, RelationshipId, ShapeId};
 pub use family::{EntityReference, Inheritance, InheritanceStrategy, MisplacedFamilyFact};
-pub use identity::{EntityIdentity, default_column};
+pub use identity::EntityIdentity;
 pub(crate) use issue::{Issue, IssueCode, issue_codes};
 pub use issue::{ModelIssue, ModelLocation};
 pub(crate) use metadata::Candidate;

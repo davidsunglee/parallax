@@ -9,7 +9,7 @@ use syn::parse::ParseStream;
 use syn::punctuated::Punctuated;
 use syn::{Error, Ident, LitStr, Result, Token, Type, parenthesized, token};
 
-use super::member_name;
+use super::{member_name, nonempty};
 
 /// The method names a node handle reserves, which a relationship's accessor
 /// would hide.
@@ -141,7 +141,6 @@ pub(crate) fn relationship(meta: &ParseNestedMeta<'_>) -> Result<RelationshipInp
 struct Keys {
     join: Option<(MemberPath, MemberPath)>,
     order_by: Vec<OrderInput>,
-    ordered: bool,
     dependent: bool,
     name: Option<LitStr>,
 }
@@ -160,7 +159,7 @@ impl Keys {
                     ));
                 }
                 "join" => keys.join.is_some(),
-                "order_by" => keys.ordered,
+                "order_by" => !keys.order_by.is_empty(),
                 "dependent" => keys.dependent,
                 "name" => keys.name.is_some(),
                 _ => return Err(Error::new_spanned(key, "unknown relationship key")),
@@ -172,7 +171,6 @@ impl Keys {
                 keys.join = Some(join(content)?);
             } else if key == "order_by" {
                 keys.order_by = order_by(content, &key)?;
-                keys.ordered = true;
             } else if key == "dependent" {
                 keys.dependent = true;
             } else {
@@ -283,10 +281,7 @@ pub(crate) fn layout(meta: &ParseNestedMeta<'_>) -> Result<LitStr> {
         ));
     }
     document.parse::<Token![=]>()?;
-    let column: LitStr = document.parse()?;
-    if column.value().is_empty() {
-        return Err(Error::new_spanned(column, "this name is empty"));
-    }
+    let column = nonempty(document.parse()?)?;
     if !document.is_empty() {
         return Err(document.error("a document layout names only its column"));
     }

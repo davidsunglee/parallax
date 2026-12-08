@@ -39,7 +39,7 @@ pub mod __private {
 /// [`LoadError::Descriptor`] reports the first failing ingestion phase,
 /// syntax, schema or value, and [`LoadError::Model`] Model Formation's issues.
 pub fn from_yaml(text: &str) -> Result<DomainModel, LoadError> {
-    ingest(text, Format::Yaml)
+    ingest::formed(&parallax_yaml_json::parse_yaml(text).map_err(DescriptorError::Syntax)?)
 }
 
 /// Ingests a JSON descriptor and forms its model.
@@ -49,9 +49,5 @@ pub fn from_yaml(text: &str) -> Result<DomainModel, LoadError> {
 /// [`LoadError::Descriptor`] reports the first failing ingestion phase,
 /// syntax, schema or value, and [`LoadError::Model`] Model Formation's issues.
 pub fn from_json(text: &str) -> Result<DomainModel, LoadError> {
-    ingest(text, Format::Json)
-}
-
-fn ingest(text: &str, format: Format) -> Result<DomainModel, LoadError> {
-    ingest::formed(&ingest::parsed(text, format).map_err(DescriptorError::Syntax)?)
+    ingest::formed(&parallax_yaml_json::parse_json(text).map_err(DescriptorError::Syntax)?)
 }

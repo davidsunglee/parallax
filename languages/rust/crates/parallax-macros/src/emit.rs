@@ -1,6 +1,6 @@
 //! The items `#[derive(Entity)]` generates beside the struct.
 
-use proc_macro2::{Ident, Literal, TokenStream, TokenTree};
+use proc_macro2::{Ident, Literal, TokenStream};
 use quote::{ToTokens, format_ident, quote, quote_spanned};
 use syn::ext::IdentExt;
 use syn::spanned::Spanned;
@@ -257,34 +257,22 @@ fn code_span(ty: &syn::Type) -> String {
     format!("{fence}{padding}{spelling}{padding}{fence}")
 }
 
-/// The type printed as Rust code. The printer breaks a long type across
-/// lines, always between tokens, so each break and its indentation become one
-/// space, unless a literal in the type holds a line break of its own.
+/// The type printed as Rust code on one line. The printer breaks a long type
+/// across lines, and a line that begins with `>` or `#` would open a
+/// Markdown block and end the code span, so each break and the indentation
+/// after it become one space, as Markdown renders a line break in a code span.
 fn spelling(ty: &syn::Type) -> String {
     let item: syn::File = syn::parse_quote!(type T = #ty;);
     let printed = prettyplease::unparse(&item);
-    let printed = printed
+    printed
         .trim_end()
         .strip_prefix("type T = ")
         .and_then(|item| item.strip_suffix(';'))
-        .unwrap_or(&printed);
-    if breaks_line_in_literal(ty.to_token_stream()) {
-        printed.to_owned()
-    } else {
-        printed
-            .lines()
-            .map(str::trim_start)
-            .collect::<Vec<_>>()
-            .join(" ")
-    }
-}
-
-fn breaks_line_in_literal(tokens: TokenStream) -> bool {
-    tokens.into_iter().any(|token| match token {
-        TokenTree::Group(group) => breaks_line_in_literal(group.stream()),
-        TokenTree::Literal(literal) => literal.to_string().contains(['\n', '\r']),
-        TokenTree::Ident(_) | TokenTree::Punct(_) => false,
-    })
+        .unwrap_or(&printed)
+        .lines()
+        .map(str::trim_start)
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// The table and the root-owned policies the header declares.
