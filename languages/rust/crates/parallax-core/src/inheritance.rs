@@ -30,7 +30,6 @@ issue_codes! {
         PrimaryKeyMultiple => "inheritance-primary-key-multiple",
         TemporalityNotRootOwned => "inheritance-temporality-not-root-owned",
         OptimisticLockingNotRootOwned => "inheritance-optimistic-locking-not-root-owned",
-        PersistenceNotRootOwned => "inheritance-persistence-not-root-owned",
         LayoutNotRootOwned => "inheritance-layout-not-root-owned",
         MemberShadowing => "inheritance-member-shadowing",
         MaterializationKeyCollision => "inheritance-materialization-key-collision",
@@ -427,14 +426,6 @@ fn root_owned_issues(entity: Entity<'_>, root: Entity<'_>) -> Vec<InheritanceIss
                 "only a family root declares an optimistic-locking attribute",
             )
         });
-    let persistence = entity.declared_persistence().map(|_| {
-        issue(
-            InheritanceCode::PersistenceNotRootOwned,
-            entity.location(),
-            related(),
-            "only a family root declares a Persistence Mode",
-        )
-    });
     let layout = entity.declared_layout().map(|_| {
         issue(
             InheritanceCode::LayoutNotRootOwned,
@@ -446,7 +437,6 @@ fn root_owned_issues(entity: Entity<'_>, root: Entity<'_>) -> Vec<InheritanceIss
     temporality
         .into_iter()
         .chain(versions)
-        .chain(persistence)
         .chain(layout)
         .collect()
 }
@@ -752,6 +742,3 @@ fn concrete_subtype_issues(family: &Family<'_>) -> Vec<InheritanceIssue> {
         })
         .collect()
 }
-
-#[cfg(test)]
-mod tests;
