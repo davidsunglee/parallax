@@ -14,7 +14,11 @@ schema that carries such a cross-file ``$ref`` MUST resolve it through a
 place that loads the core schemas and wires that registry, so the main
 ``schema_validate`` entrypoint and the DB-free schema fidelity tests resolve
 cross-file references identically. Every harness validator is a
-:data:`CoreSchemaValidator`, which judges ``pattern`` with ECMA-262 semantics.
+:data:`CoreSchemaValidator`, which judges ``pattern`` with ECMA-262 semantics
+within the schema it was built for. A ``$ref`` to a whole schema that declares
+its own ``$schema`` is judged by jsonschema's stock validator for that dialect,
+so a pattern reached that way keeps Python's ``$``; validating such a schema
+directly applies the ECMA-262 rule.
 """
 
 from __future__ import annotations
