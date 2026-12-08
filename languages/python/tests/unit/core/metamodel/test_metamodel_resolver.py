@@ -257,6 +257,35 @@ def test_a_namespaced_entitys_reference_to_an_ownerless_entity_is_not_expressibl
     )
 
 
+def test_an_inexpressible_reference_still_has_its_known_target_s_members_checked() -> None:
+    ownerless = EntityIdentity(None, "Item")
+    keyed_only = Declaration(identity=ownerless, attributes=(key(ownerless),))
+    reverse = UnresolvedReverseRelationshipDeclaration(
+        identity=RelationshipIdentity(_PET, "items"),
+        reverse_of=RelationshipReference(ExactEntityReference(ownerless), "absent"),
+    )
+    pet = Declaration(identity=_PET, attributes=(key(_PET),), relationships=(reverse,))
+    issues = rejection(source(_items_of(_ORDER, ownerless), keyed_only, pet))
+    assert {(issue.code, issue.location) for issue in issues} == {
+        (
+            ENTITY_REFERENCE_NOT_EXPRESSIBLE,
+            RelationshipLocation(RelationshipIdentity(_ORDER, "items")),
+        ),
+        (
+            UNRESOLVED_ATTRIBUTE_REFERENCE,
+            RelationshipLocation(RelationshipIdentity(_ORDER, "items")),
+        ),
+        (
+            ENTITY_REFERENCE_NOT_EXPRESSIBLE,
+            RelationshipLocation(RelationshipIdentity(_PET, "items")),
+        ),
+        (
+            UNRESOLVED_RELATIONSHIP_REFERENCE,
+            RelationshipLocation(RelationshipIdentity(_PET, "items")),
+        ),
+    }
+
+
 def test_a_qualified_reference_reaches_another_namespace() -> None:
     other = EntityIdentity("other", "Item")
     order = Declaration(

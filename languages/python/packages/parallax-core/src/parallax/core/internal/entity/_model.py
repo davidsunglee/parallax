@@ -22,6 +22,7 @@ from parallax.core.internal.metamodel import (
     AttributeIdentity,
     EntityIdentity,
     Metamodel,
+    MisplacedFamilyFact,
     Multiplicity,
     RelationshipIdentity,
     UnresolvedDefiningRelationshipDeclaration,
@@ -42,6 +43,12 @@ class _ClassSource:
     """
 
     entities: tuple[UnresolvedEntityDeclaration, ...]
+
+    def misplaced_family_facts(
+        self, declaration: UnresolvedEntityDeclaration
+    ) -> tuple[MisplacedFamilyFact, ...]:
+        """None: a class has nowhere to state a family fact the algebra has no place for."""
+        return ()
 
 
 @dataclass(frozen=True, slots=True)

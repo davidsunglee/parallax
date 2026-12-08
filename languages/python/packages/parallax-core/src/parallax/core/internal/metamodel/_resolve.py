@@ -363,7 +363,7 @@ def resolve(unresolved: UnresolvedMetamodel) -> ResolutionResult:
                 value_objects=tuple(declaration.value_objects),
                 as_of_axes=tuple(declaration.as_of_axes),
                 inheritance=inheritance,
-                misplaced_family_facts=tuple(declaration.misplaced_family_facts),
+                misplaced_family_facts=tuple(unresolved.misplaced_family_facts(declaration)),
                 declared_primary_key_index=declaration.declared_primary_key_index,
                 authored_indices=tuple(declaration.authored_indices),
             )
@@ -927,11 +927,11 @@ def _resolve_defining(
     reference_issue = _entity_reference_issue(
         declaration.identity, location, target_identity, index
     )
-    if reference_issue is not None:
-        return None, [reference_issue]
+    issues = [] if reference_issue is None else [reference_issue]
+    if target_identity not in index:
+        return None, issues
     target = index[target_identity]
 
-    issues: list[MetamodelIssue] = []
     unresolvable = _unresolvable_attribute(location, target_identity, target, index, issues)
     target_name = relationship.join.target.name
     unresolvable(target_name)
@@ -969,15 +969,16 @@ def _resolve_reverse(
     location = RelationshipLocation(relationship.identity)
     peer_entity = resolve_entity_reference(declaration.identity, relationship.reverse_of.entity)
     reference_issue = _entity_reference_issue(declaration.identity, location, peer_entity, index)
-    if reference_issue is not None:
-        return None, [reference_issue]
+    issues = [] if reference_issue is None else [reference_issue]
+    if peer_entity not in index:
+        return None, issues
     peer = index[peer_entity]
 
     peer_identity = RelationshipIdentity(peer_entity, relationship.reverse_of.name)
     if not any(
         declared.identity == peer_identity for bearer in peer for declared in bearer.relationships
     ):
-        return None, [
+        issues.append(
             MetamodelIssue(
                 UNRESOLVED_RELATIONSHIP_REFERENCE,
                 location,
@@ -987,9 +988,9 @@ def _resolve_reverse(
                     f"{relationship.reverse_of.name!r}"
                 ),
             )
-        ]
+        )
+        return None, issues
 
-    issues: list[MetamodelIssue] = []
     unresolvable = _unresolvable_attribute(location, peer_entity, peer, index, issues)
     order_by: list[RelationshipOrder] = []
     for term in relationship.order_by:

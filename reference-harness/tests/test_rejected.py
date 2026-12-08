@@ -61,6 +61,7 @@ from reference_harness.inheritance import (
     SUBTYPE_WRITE_SET_BASED_UNSUPPORTED,
     SUBTYPE_WRITE_SIBLING_ATTRIBUTE,
     WRITE_REJECTED_RULES,
+    Family,
     resolve_effective_definition,
     validate_family,
 )
@@ -71,6 +72,8 @@ from reference_harness.keyed_write_validate import (
 )
 from reference_harness.metamodel import (
     METAMODEL_TEMPORAL_MEMBER_RESERVED,
+    METAMODEL_UNRESOLVED_ENTITY_REFERENCE,
+    validate_references,
     validate_temporal_member_names,
 )
 from reference_harness.metamodel import (
@@ -250,6 +253,26 @@ def test_a_top_level_member_bearing_an_endpoint_name_it_is_not_is_refused(
     assert caught.value.rule == METAMODEL_TEMPORAL_MEMBER_RESERVED
 
 
+def test_a_subtype_s_profile_derives_no_endpoint_its_attributes_could_repeat() -> None:
+    subtype = derive_temporal_structure(
+        {
+            "entity": {
+                "name": "Ledger",
+                "temporality": "transaction-time",
+                "inheritance": {"role": "concrete-subtype", "parent": "Animal"},
+                "attributes": [
+                    {"name": "id", "type": "int64"},
+                    {"name": "txStart", "type": "timestamp"},
+                ],
+            }
+        }
+    )["entity"]
+    assert [attribute["name"] for attribute in subtype["attributes"]] == ["id", "txStart"]
+    with pytest.raises(RejectionError) as caught:
+        validate_temporal_member_names([subtype])
+    assert caught.value.rule == METAMODEL_TEMPORAL_MEMBER_RESERVED
+
+
 # --- inheritance family invariants -------------------------------------------
 #
 # Two family invariants the per-entity metamodel schema deliberately delegates to
@@ -273,6 +296,25 @@ def _tph_root(**overrides: Any) -> dict[str, Any]:
     }
     definition.update(overrides)
     return definition
+
+
+def test_an_ownerless_subtype_s_bare_parent_names_no_namespaced_entity() -> None:
+    # A bare reference resolves relative to its owner, with no global unique-name
+    # fallback (m-metamodel), so an ownerless Dog's `Animal` is the ownerless one.
+    entities = [
+        _tph_root(namespace="zoo"),
+        {
+            "name": "Dog",
+            "inheritance": {"role": "concrete-subtype", "parent": "Animal", "tagValue": "dog"},
+            "attributes": [
+                {"name": "barkVolume", "type": "int32", "column": "bark_volume", "nullable": True}
+            ],
+        },
+    ]
+    with pytest.raises(RejectionError) as exc:
+        validate_references(entities)
+    assert exc.value.rule == METAMODEL_UNRESOLVED_ENTITY_REFERENCE
+    assert Family(entities).ancestry("Dog") == ["Dog"]
 
 
 def test_tph_concrete_subtype_missing_tag_value_is_rejected() -> None:
@@ -1011,6 +1053,30 @@ def test_keyed_instruction_applicability_precedes_undeclared_members() -> None:
     )
     with pytest.raises(CaseFailure, match="a temporal target takes no delete"):
         run_case(case, None)
+
+
+@pytest.mark.parametrize(
+    "mutate",
+    [
+        pytest.param(lambda pet: pet.update(colour="brown"), id="unrelated-property"),
+        pytest.param(
+            lambda pet: pet["inheritance"].update(tag={"column": "kind"}), id="role-foreign-key"
+        ),
+    ],
+)
+def test_a_family_shape_beside_another_violation_leaves_the_schemas_refusal_standing(
+    mutate: Callable[[dict[str, Any]], None],
+) -> None:
+    path = (
+        _COMPATIBILITY_ROOT
+        / "cases"
+        / "m-inheritance-029-rejected-abstract-subtype-with-table.yaml"
+    )
+    case = load_case(_COMPATIBILITY_ROOT, path)
+    raw = copy.deepcopy(case.raw)
+    mutate(raw["when"]["model"]["entities"][1])
+    with pytest.raises(CaseFailure, match="schema's refusal stands"):
+        run_case(dataclasses.replace(case, raw=raw), None)
 
 
 @pytest.mark.parametrize("case", _rejected_cases(), ids=[c.path.stem for c in _rejected_cases()])

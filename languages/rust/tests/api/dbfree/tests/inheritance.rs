@@ -353,6 +353,29 @@ fn an_index_on_an_inherited_member_is_judged_by_every_declaration_of_the_ancesto
 }
 
 #[test]
+fn a_subtype_s_profile_derives_no_endpoint_its_attributes_could_repeat() {
+    let Err(LoadError::Model(issues)) = from_yaml(
+        "
+entities:
+  - name: Animal
+    table: animal
+    attributes:
+      - { name: id, type: int64, primaryKey: true }
+    inheritance: { strategy: table-per-hierarchy, role: root, tag: { column: kind } }
+  - name: Dog
+    temporality: transaction-time
+    attributes:
+      - { name: txStart, type: timestamp }
+    inheritance: { role: concrete-subtype, parent: Animal, tagValue: dog }
+",
+    ) else {
+        panic!("formation judges the subtype's authored endpoint name");
+    };
+    let codes: Vec<&str> = issues.iter().map(parallax::ModelIssue::code).collect();
+    assert_eq!(codes, ["metamodel-temporal-member-reserved"]);
+}
+
+#[test]
 fn a_subtype_that_declares_a_key_sequence_is_refused() {
     let issues = TypedModel::builder()
         .entity::<Payment>()

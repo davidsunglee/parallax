@@ -35,28 +35,20 @@ from parallax.core.internal.db_port import DatabaseAdapter
 from parallax.core.internal.entity import DomainModel
 from parallax.core.internal.entity import _graph_construction as graph_construction_module
 from parallax.core.internal.entity import _layout as layout_module
-from parallax.core.internal.metamodel import UnresolvedEntityDeclaration
 from parallax.snapshot import Database, ScopedDatabase, TxnContext, connect
 from tests._support import mirrored_models as mm
 from tests._support.bindings import TEST_BINDING
 from tests._support.db_port import Read, RefusingAdapter, ScriptedAdapter, Transact, Write
 from tests._support.errors import raises_code
 from tests._support.root_ownership import own_root
+from tests.unit._metamodel_support import source
 from tests.unit._transact_support import FIXED, NEW_ROW, new_account
 
 _ACCOUNT: Final = mm.ACCOUNT_MODEL
 
 
-class _ClasslessSource:
-    """A descriptor-frontend formation input composing no Entity Class."""
-
-    @property
-    def entities(self) -> tuple[UnresolvedEntityDeclaration, ...]:
-        return (mm.Account, mm.Branch)
-
-
 def _descriptor_backed() -> DomainModel:
-    return DomainModel._from_unresolved(_ClasslessSource())  # pyright: ignore[reportPrivateUsage] - the model's private descriptor-frontend seam
+    return DomainModel._from_unresolved(source(mm.Account, mm.Branch))  # pyright: ignore[reportPrivateUsage] - the model's private descriptor-frontend seam
 
 
 def _refuse_every_derivation(monkeypatch: pytest.MonkeyPatch) -> None:

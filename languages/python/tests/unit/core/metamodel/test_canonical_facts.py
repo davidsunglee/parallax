@@ -257,7 +257,6 @@ def test_custom_combined_view_cannot_hide_an_index_from_validation(derived: bool
         value_objects = original.value_objects
         as_of_axes = original.as_of_axes
         inheritance = original.inheritance
-        misplaced_family_facts = original.misplaced_family_facts
         declared_primary_key_index = invalid if derived else None
         authored_indices = () if derived else (invalid,)
         indices: tuple[IndexMetadata, ...] = ()

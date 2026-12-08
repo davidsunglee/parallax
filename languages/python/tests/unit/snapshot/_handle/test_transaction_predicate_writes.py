@@ -66,7 +66,7 @@ from parallax.core.internal.entity._layout import LayoutCatalog
 from parallax.core.internal.entity._model import DomainModel as _Fixed
 from parallax.core.internal.entity._model import class_index, model_of
 from parallax.core.internal.execution import ServingModel, prepare_model
-from parallax.core.internal.metamodel import UnresolvedEntityDeclaration
+from parallax.core.internal.metamodel import MisplacedFamilyFact, UnresolvedEntityDeclaration
 from parallax.core.internal.predicate._interpretation import COMPARE
 from parallax.core.internal.unit_work import (
     PredicateWriteInstruction,
@@ -247,6 +247,11 @@ def test_one_member_is_assigned_once_in_a_predicate_selected_write() -> None:
 @dataclass(frozen=True, slots=True)
 class _ClassSource:
     entities: tuple[UnresolvedEntityDeclaration, ...]
+
+    def misplaced_family_facts(
+        self, declaration: UnresolvedEntityDeclaration
+    ) -> tuple[MisplacedFamilyFact, ...]:
+        return ()
 
 
 def _classless(model: DomainModel) -> DomainModel:

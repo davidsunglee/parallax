@@ -623,10 +623,14 @@ fn authored_index(
 
 impl MissingComponent {
     /// The component's issue: it is inherited, which no index may name, or
-    /// it names no attribute the entity has.
+    /// it names no attribute the entity has. The entity's populated
+    /// membership answers an inherited name; only a name it lacks walks
+    /// every declaration of each ancestor.
     fn issue(&self, model: &Model) -> ResolutionIssue {
         let entity = model.entity(self.entity);
-        let (code, message) = if inherits(model, entity, &self.component) {
+        let inherited = entity.attribute_by_name.contains_key(&self.component)
+            || inherits(model, entity, &self.component);
+        let (code, message) = if inherited {
             (
                 ResolutionCode::IndexAttributeNotLocal,
                 format!(

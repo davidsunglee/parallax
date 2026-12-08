@@ -24,6 +24,7 @@ __all__ = [
     "TEMPORAL_MEMBERS",
     "Axis",
     "Endpoint",
+    "declared_axes",
     "derive_temporal_structure",
     "temporal_axes",
 ]
@@ -97,6 +98,15 @@ def temporal_axes(definition: Mapping[str, Any]) -> tuple[Axis, ...]:
     )
 
 
+def declared_axes(definition: Mapping[str, Any]) -> tuple[Axis, ...]:
+    """The As-Of Axes ``definition`` derives as declared: none for a subtype,
+    whose profile is its root's to declare and derives nothing (m-inheritance)."""
+    inheritance = definition.get("inheritance")
+    if isinstance(inheritance, Mapping) and inheritance.get("role") != "root":
+        return ()
+    return temporal_axes(definition)
+
+
 def derive_temporal_structure(descriptor: Any) -> Any:
     """``descriptor`` with each entity's derived endpoint attributes appended.
 
@@ -118,7 +128,7 @@ def derive_temporal_structure(descriptor: Any) -> Any:
 def _append_endpoints(definition: dict[str, Any]) -> None:
     endpoints = [
         {"name": endpoint.name, "type": "timestamp", "column": endpoint.column}
-        for axis in temporal_axes(definition)
+        for axis in declared_axes(definition)
         for endpoint in (axis.start, axis.end)
     ]
     if endpoints:

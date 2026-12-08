@@ -46,7 +46,6 @@ from parallax.core.internal.execution import (
     ServingModel,
     prepare_model,
 )
-from parallax.core.internal.metamodel import UnresolvedEntityDeclaration
 from parallax.snapshot import connect
 from tests._support import mirrored_models as mm
 from tests._support.bindings import TEST_BINDING, binding_for
@@ -61,6 +60,7 @@ from tests._support.db_port import (
     WriteCall,
 )
 from tests._support.root_ownership import own_root
+from tests.unit._metamodel_support import source
 
 _ACCOUNT: Final = mm.ACCOUNT_MODEL
 _ACCOUNT_SPELLING: Final = mm.Account.identity.canonical
@@ -131,16 +131,8 @@ class _AdvancingWindow:
             self._serving._selection = self._further  # pyright: ignore[reportPrivateUsage] - the third publisher this stands in for, replacing where one could
 
 
-class _ClasslessSource:
-    """A descriptor-frontend formation input composing no Entity Class."""
-
-    @property
-    def entities(self) -> tuple[UnresolvedEntityDeclaration, ...]:
-        return (mm.Account,)
-
-
 def _descriptor_backed() -> DomainModel:
-    return DomainModel._from_unresolved(_ClasslessSource())  # pyright: ignore[reportPrivateUsage] - the model's private descriptor-frontend seam
+    return DomainModel._from_unresolved(source(mm.Account))  # pyright: ignore[reportPrivateUsage] - the model's private descriptor-frontend seam
 
 
 def _refuse_every_derivation(monkeypatch: pytest.MonkeyPatch) -> None:

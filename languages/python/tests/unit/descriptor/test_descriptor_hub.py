@@ -431,6 +431,32 @@ def test_authoring_a_derived_endpoint_stays_an_ingestion_value_defect(
     assert [v.rule for v in caught.value.violations] == ["temporal-attribute-declared"]
 
 
+def test_a_subtype_s_profile_derives_no_endpoint_its_attributes_could_repeat() -> None:
+    # The subtype's profile is its root's to declare, so `txStart` is an
+    # ordinary authored name that formation reserves.
+    document = {
+        "entities": [
+            {
+                "name": "Animal",
+                "table": "animal",
+                "inheritance": {
+                    "role": "root",
+                    "strategy": "table-per-hierarchy",
+                    "tag": {"column": "kind"},
+                },
+                "attributes": [{"name": "id", "type": "int64", "primaryKey": True}],
+            },
+            {
+                "name": "Dog",
+                "temporality": "transaction-time",
+                "inheritance": {"role": "concrete-subtype", "parent": "Animal", "tagValue": "dog"},
+                "attributes": [{"name": "txStart", "type": "timestamp"}],
+            },
+        ]
+    }
+    assert _formation_codes(document) == ["metamodel-temporal-member-reserved"]
+
+
 def test_a_non_temporal_descriptor_relationship_may_not_bear_an_endpoint_name() -> None:
     document = {
         "entities": [

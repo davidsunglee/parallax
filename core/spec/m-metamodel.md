@@ -427,8 +427,9 @@ it and gives it no meaning.
 
 Exact lookup is total, nonthrowing, and expected amortized `O(1)`.
 `EntityMetadata.attribute`, `EntityMetadata.relationship`, and
-`EntityMetadata.value_object` resolve a name across the Entity's membership;
-every other lookup is local:
+`EntityMetadata.value_object` resolve a name across the Entity's membership,
+and `EntityMetadata.as_of_axis` resolves a dimension across its membership
+`as_of_axes`; every other lookup is local:
 
 ```text
 Metamodel.entity(EntityIdentity) -> EntityMetadata | absent

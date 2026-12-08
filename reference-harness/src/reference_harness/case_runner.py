@@ -89,6 +89,7 @@ from .ddl_builder import (
 )
 from .document_codec import encode_collection, encode_document, encode_leaf
 from .evolution_validate import validate_evolution
+from .family_shapes import admitted_rules, is_schema_valid
 from .inheritance import (
     MODEL_REJECTED_RULES,
     PREDICATE_REJECTED_RULES,
@@ -453,13 +454,13 @@ def _step_queries(steps: list[dict[str, Any]]) -> list[Any]:
 def _rejected_input(case: Case) -> list[Any]:
     # A rejected case carries the invalid input under `when.objectQuery` (a
     # schema-valid m-object-query document — serde it), `when.write` (a neutral
-    # write row, which has no query to serde), OR `when.model` (an inline invalid
-    # inheritance descriptor — round-tripped through descriptor serde before
-    # semantic validation asserts the rejection, m-inheritance resolved Q3). The
-    # referenced (valid) descriptor still round-trips after it.
+    # write row, which has no query to serde), OR `when.model` (an inline
+    # descriptor, round-tripped through descriptor serde only when schema-valid:
+    # an admitted family shape is not, m-case-format). The referenced (valid)
+    # descriptor still round-trips after it.
     if "objectQuery" in case.when:
         return [case.when["objectQuery"]]
-    if "model" in case.when:
+    if "model" in case.when and is_schema_valid(case.when["model"]):
         return [case.when["model"]]
     return []
 
@@ -849,7 +850,29 @@ _BINDING_DIALECTS: Final = ("postgres", "mariadb")
 
 def _validate_rejected_model(case: Case) -> None:
     """Run every formation rule over the inline ``when.model``, then resolve the
-    model it describes under the case binding."""
+    model it describes under the case binding.
+
+    A schema-invalid model is graded only as one admitted family shape: its
+    rejection must be a rule the shape admits, and nothing else may answer it.
+    """
+    admitted = admitted_rules(case.path.name, case.when["model"])
+    try:
+        _form_rejected_model(case)
+    except RejectionError as exc:
+        if admitted is not None and exc.rule not in admitted:
+            raise CaseFailure(
+                f"{case.path.name}: the inline model's family shape admits {sorted(admitted)!r}, "
+                f"but formation answered {exc.rule!r}"
+            ) from exc
+        raise
+    if admitted is not None:
+        raise CaseFailure(
+            f"{case.path.name}: formation accepted a schema-invalid inline model, so the "
+            "schema's refusal stands"
+        )
+
+
+def _form_rejected_model(case: Case) -> None:
     inline_model = derive_temporal_structure(case.when["model"])
     inline_entities = inline_model.get("entities")
     if not isinstance(inline_entities, list):

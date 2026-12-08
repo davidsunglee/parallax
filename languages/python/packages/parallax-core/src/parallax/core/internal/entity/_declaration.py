@@ -97,7 +97,6 @@ from parallax.core.internal.metamodel import (
     LocalIndices,
     MemberDefinition,
     MemberShape,
-    MisplacedFamilyFact,
     Multiplicity,
     NestedValueObjectOccurrenceDeclaration,
     NullPlacement,
@@ -256,7 +255,6 @@ DECLARATION_MEMBER_NAMES: Final[frozenset[str]] = frozenset(
         "value_objects",
         "as_of_axes",
         "inheritance",
-        "misplaced_family_facts",
         "indices",
         "declared_primary_key_index",
         "authored_indices",
@@ -443,11 +441,6 @@ class EntityDeclaration(LocalIndices):
     value_objects: tuple[ValueObjectOccurrenceDeclaration, ...]
     as_of_axes: tuple[AsOfAxisMetadata, ...]
     inheritance: UnresolvedInheritance | None
-
-    @property
-    def misplaced_family_facts(self) -> tuple[MisplacedFamilyFact, ...]:
-        """Always empty: a class has nowhere to state a family fact the algebra has no place for."""
-        return ()
 
 
 @dataclass(frozen=True, slots=True)

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Final
+from typing import Final, cast
 
 from parallax.core.internal.base import NeutralType, UsageError
 from parallax.core.internal.metamodel import (
@@ -116,6 +116,12 @@ class _UnresolvedMetamodel:
     """A nonempty enumeration of adapted declarations in document order."""
 
     entities: tuple[UnresolvedEntityDeclaration, ...]
+
+    def misplaced_family_facts(
+        self, declaration: UnresolvedEntityDeclaration
+    ) -> tuple[MisplacedFamilyFact, ...]:
+        # Formation asks only about the declarations this source enumerates.
+        return cast("_EntityDeclaration", declaration).misplaced_family_facts
 
 
 def unresolved_metamodel(metamodel: _records.Metamodel) -> UnresolvedMetamodel:

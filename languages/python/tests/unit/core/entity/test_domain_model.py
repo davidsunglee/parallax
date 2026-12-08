@@ -100,6 +100,16 @@ def test_an_argument_that_is_not_a_domain_entity_class_is_rejected_by_position(
     assert caught.value.args[1].startswith("argument 1 ")
 
 
+def test_a_member_named_like_a_formation_input_the_class_frontend_never_states_is_its_own() -> None:
+    class Ledger(Entity, table="ledger"):
+        id: Attr[int] = attr(primary_key=True)
+        misplaced_family_facts: Attr[str]
+
+    model = DomainModel(Ledger)
+
+    assert model.entity(Ledger).declared.attribute("misplacedFamilyFacts") is not None
+
+
 def test_a_repeated_class_object_is_rejected_at_its_own_index() -> None:
     class Gadget(Entity, table="gadget"):
         id: Attr[int] = attr(primary_key=True)

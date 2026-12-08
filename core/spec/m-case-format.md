@@ -2991,7 +2991,10 @@ column a table-per-concrete-subtype root states into formation, and passes only
 when formation reports exactly one issue, located at the violating Entity, under
 the case's rule, which is one its shape admits. Any other violation, a second
 violation, or any other formation answer leaves the schema's refusal standing,
-and the diagnosis never publishes a model.
+and the diagnosis never publishes a model. One schema violation can cover more
+than one fact, so an Entity that also states an `inheritance` key its role never
+takes — a root's `parent` or `tagValue`, an abstract subtype's `tag` or
+`tagValue`, a concrete subtype's `tag` — has such another violation.
 
 #### What decides a bare write row
 

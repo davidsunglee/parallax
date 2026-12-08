@@ -95,6 +95,61 @@ def test_a_shape_the_schema_refuses_outside_the_admitted_rules_stays_the_schemas
         diagnose_document({"entities": [_ROOT, {**_dog(), "persistence": "read-only"}]})
 
 
+_TPCS_ROOT: Final[dict[str, Any]] = {
+    "name": "Animal",
+    "inheritance": {"role": "root", "strategy": "table-per-concrete-subtype"},
+    "attributes": [{"name": "id", "type": "int64", "primaryKey": True}],
+}
+
+
+@pytest.mark.parametrize(
+    "entities",
+    [
+        pytest.param(
+            [_TPCS_ROOT, {**_dog(tag={"column": "kind"}), "table": "dog"}],
+            id="subtype-tag-beside-a-formation-defect",
+        ),
+        pytest.param(
+            [_ROOT, _dog(strategy="table-per-hierarchy", tag={"column": "kind"})],
+            id="subtype-tag-beside-its-strategy",
+        ),
+        pytest.param(
+            [
+                {
+                    **_TPCS_ROOT,
+                    "inheritance": {
+                        **_TPCS_ROOT["inheritance"],
+                        "tag": {"column": "kind"},
+                        "tagValue": "x",
+                    },
+                },
+                {
+                    "name": "Dog",
+                    "table": "dog",
+                    "inheritance": {"role": "concrete-subtype", "parent": "Animal"},
+                },
+            ],
+            id="root-tag-value-beside-its-tag",
+        ),
+    ],
+)
+def test_a_key_the_role_never_takes_leaves_the_schemas_refusal_standing(
+    entities: list[dict[str, Any]],
+) -> None:
+    # Each is one `not` at the Entity's `inheritance`, the admitted shape's own
+    # violation, but the key no formation can carry is not formed as written.
+    with raises_code(DescriptorError, DESCRIPTOR_SCHEMA_INVALID):
+        diagnose_document({"entities": entities})
+
+
+def test_a_shape_formation_accepts_as_written_stays_the_schemas() -> None:
+    # A standalone Entity without a table is `required` at the Entity, the shape
+    # a table-per-hierarchy root without one takes, but formation accepts it.
+    keyed = {"name": "Ledger", "attributes": [{"name": "id", "type": "int64", "primaryKey": True}]}
+    with raises_code(DescriptorError, DESCRIPTOR_SCHEMA_INVALID):
+        diagnose_document({"entity": keyed})
+
+
 def test_a_model_formation_refuses_with_several_issues_is_not_diagnosed() -> None:
     keyless = {
         "name": "Keyless",

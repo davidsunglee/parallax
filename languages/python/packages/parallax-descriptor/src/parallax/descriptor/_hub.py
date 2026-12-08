@@ -23,6 +23,7 @@ from parallax.descriptor._parse import parse_document
 
 __all__ = [
     "diagnose_document",
+    "diagnosed_document",
     "domain_model_from_document",
     "domain_model_from_json",
     "domain_model_from_yaml",
@@ -94,6 +95,16 @@ def diagnose_document(document: Mapping[str, object]) -> MetamodelIssue | None:
     :class:`~parallax.core.internal.model_formation.MetamodelValidationError`
     when formation reports more than one issue. No model is returned.
     """
+    diagnosis = diagnosed_document(document)
+    return None if isinstance(diagnosis, DomainModel) else diagnosis
+
+
+def diagnosed_document(document: Mapping[str, object]) -> DomainModel | MetamodelIssue:
+    """:func:`diagnose_document`'s answer, with the model formed in place of ``None``.
+
+    For a first-party caller that goes on to use an accepted model, so the
+    document is formed once.
+    """
     try:
         records = ingest_document(document)
     except DescriptorError as refusal:
@@ -101,13 +112,14 @@ def diagnose_document(document: Mapping[str, object]) -> MetamodelIssue | None:
         if issue is None:
             raise
         return issue
-    match _formation_issues(unresolved_metamodel(records)):
-        case ():
-            return None
-        case (issue,):
-            return issue
-        case several:
-            raise MetamodelValidationError(several)
+    try:
+        return _sealed(unresolved_metamodel(records))
+    except MetamodelValidationError as refusal:
+        match refusal.issues:
+            case (issue,):
+                return issue
+            case _:
+                raise
 
 
 def _formation_issues(source: UnresolvedMetamodel) -> tuple[MetamodelIssue, ...]:
