@@ -1,5 +1,5 @@
 model: models/account.yaml
-tags: [m-unit-work, insert-update-combining, scenario, slice-snapshot-1]
+tags: [m-unit-work, insert-update-combining, locking-mode, scenario, slice-snapshot-1]
 shape: scenario
 when:
   uow:

@@ -1449,19 +1449,22 @@ A **scenario** case proves the unit-of-work contract as an ordered list of
 steps over one provisioned database. A **read step** issues an `objectQuery`
 (naming its own `target`, as a read case does) with its declared Database Call
 count. A **write step** (`write`) commits golden DML between finds, so later
-reads observe its effects. With **`rollback: true`** an ungrouped step applies
-then rolls back its DML through the provider's manual-commit session seam; a
-later find observes the original rows. A grouped step states no fate of its
-own: its group's is stated once, in `then.units` (*Unit fates*, below).
+reads observe its effects. With **`rollback: true`** an ungrouped step's unit
+of work aborts once the step's call has run instead of committing: what that call
+presented — a predicate write's statement, the reads its writes owe — stands in
+its golden as a committed step's does, and its still-buffered writes issue
+nothing (`m-unit-work` *Abort*); a later find observes the original rows. A
+grouped step states no fate of its own: its group's is stated once, in
+`then.units` (*Unit fates*, below).
 
 A write step with **`databaseCalls: 0`** and no golden SQL is a **no-op** write —
 a versioned `UPDATE` whose `set` changes no attribute issues no DML
 (`m-unit-work` *Empty updates issue no DML*), unless it is a grouped step whose
-writes a later step's Flush presents (*Which step a statement belongs to*, below).
-Rolled-back DML still executes and
-counts its statements as Database Calls. The harness checks per-step call /
-golden-SQL count consistency and executes each step; it never compiles a query
-to SQL. A scenario authoring `then.tableState` also grades the final table state.
+writes a later step's Flush presents (*Which step a statement belongs to*, below),
+or a keyed write owing no read whose unit of work aborts with it still buffered.
+The harness checks per-step call / golden-SQL count consistency and executes each
+step; it never compiles a query to SQL. A scenario authoring `then.tableState`
+also grades the final table state.
 
 A scenario case MAY carry an out-of-band **`given.apply`**, applied after the
 model's fixtures load and **before the first step** — the same position the
@@ -1510,9 +1513,11 @@ state a later, ungrouped find would see.
 
 A golden-graded scenario lists each statement at **the step whose call presented
 it to the database**. An ungrouped step presents its own statements, its commit's
-included. Inside a `uow` group a keyed write step's call queues its writes rather
-than presenting them: they reach the database in the next Flush its group runs
-(`m-execution-lifecycle`), and that Flush belongs to the step whose call ran it.
+included; one carrying `rollback: true` runs no commit, so a keyed write it
+leaves buffered presents nothing. Inside a `uow` group a keyed write step's call
+queues its writes rather than presenting them: they reach the database in the
+next Flush its group runs (`m-execution-lifecycle`), and that Flush belongs to the
+step whose call ran it.
 
 - A **find** runs a Flush of what its group has pending before it reads, and
   lists that Flush in its **`flush`** member. Its `statements` stay its read: the
@@ -1525,12 +1530,14 @@ than presenting them: they reach the database in the next Flush its group runs
   the writes its group had pending first, then its own statement, last.
 - The group's **commit** flushes what is still pending after its last step, and
   that Flush belongs to the last step, as an ungrouped step's commit belongs to
-  it.
+  it. A group its callback abandons (*Unit fates*) runs no commit: what it still
+  has pending after its last step issues nothing (`m-unit-work` *Abort*).
 
 A **keyed write** step of a group therefore lists what its own call presents and,
-when it is its group's last step, its commit's Flush. A keyed write step that is
-not its group's last lists no statements, since its call presents none: what a
-Locking target submission acquires at its call is counted and never authored
+when it is the last step of a group that runs to commit, its commit's Flush. A
+keyed write step that is not its group's last, or that ends a group its callback
+abandons, lists no statements, since its call presents none: what a Locking
+target submission acquires at its call is counted and never authored
 (*Resolving reads a write owes*). A step's `databaseCalls` counts everything its
 call presented — its `flush`, its `statements`, and the reads it owes. Wherever a
 scenario's statements are read as one sequence, a step's `flush` precedes its
@@ -1821,11 +1828,11 @@ entry flushes after it. The golden SQL of the Flush that delivers the buffer is 
 **independent expected lowering of that flush**, listed at the step whose call
 presented it (*Which step a statement belongs to*) — the buffer's own step when it
 is ungrouped or its group's last, else the find or predicate write step that next
-flushes its group — and never the source an adapter deduces the writes from, so
-the step encodes **every** requested mutation explicitly and an adapter exercises
-the flush from the instructions themselves. Valid-Time bounds are `validFrom` and
-`until`; the Transaction-Time instant rides as Clock-context `at`, never an
-instruction field.
+flushes its group, and nowhere when an abort discards the buffer unsent — and
+never the source an adapter deduces the writes from, so the step encodes
+**every** requested mutation explicitly and an adapter exercises the flush from
+the instructions themselves. Valid-Time bounds are `validFrom` and `until`; the
+Transaction-Time instant rides as Clock-context `at`, never an instruction field.
 
 The buffer is **general**: it spans a **single** keyed write (a buffer of one), a
 **mixed multi-object flush** — an `insert`, `amend`, and `delete` of **different**
@@ -1963,7 +1970,8 @@ back. It reports no emissions: nothing grades which statements a flush chose.
 label. **`outcome`** is `committed` — the group commits after its last step, the
 fate a golden-graded group stating none takes — or `rolledBack`: the group rolls
 back after its last step instead. A rolled-back group stating no flush failure is
-one its callback abandons once its last step has run. A group stating a
+one its callback abandons once its last step has run, so the writes it still has
+pending issue nothing (`m-unit-work` *Abort*). A group stating a
 **`flushFailure`** is one a flush ended: `at` is where that flush ran — the
 group's last step, where that is a find or a write step whose predicate
 submission runs the group's last flush, or `commit`, where

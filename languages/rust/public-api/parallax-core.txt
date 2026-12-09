@@ -925,7 +925,7 @@ impl<'m> core::panic::unwind_safe::RefUnwindSafe for parallax_core::AttributeMet
 impl<'m> core::panic::unwind_safe::UnwindSafe for parallax_core::AttributeMetadata<'m>
 pub struct parallax_core::Binding
 impl parallax_core::Binding
-pub fn parallax_core::Binding::new(&'static parallax_core::Dialect, &'static str, core::option::Option<parallax_core::Location>, impl core::iter::traits::collect::IntoIterator<Item = (alloc::string::String, parallax_core::Location)>, impl core::iter::traits::collect::IntoIterator<Item = (parallax_core::EntityIdentity, parallax_core::TableOverride)>) -> Self
+pub fn parallax_core::Binding::new(&'static parallax_core::Dialect, &'static str, core::option::Option<parallax_core::Location>, impl core::iter::traits::collect::IntoIterator<Item = (alloc::string::String, parallax_core::Location)>, impl core::iter::traits::collect::IntoIterator<Item = (parallax_core::EntityIdentity, parallax_core::TableOverride)>, impl core::iter::traits::collect::IntoIterator<Item = (alloc::string::String, parallax_core::SequenceOverride)>) -> Self
 impl core::clone::Clone for parallax_core::Binding
 pub fn parallax_core::Binding::clone(&self) -> Self
 impl core::cmp::Eq for parallax_core::Binding
@@ -1965,6 +1965,7 @@ impl core::panic::unwind_safe::RefUnwindSafe for parallax_core::ResolvedBinding
 impl core::panic::unwind_safe::UnwindSafe for parallax_core::ResolvedBinding
 pub struct parallax_core::ResolvedTable
 impl parallax_core::ResolvedTable
+pub fn parallax_core::ResolvedTable::name(&self) -> &str
 pub fn parallax_core::ResolvedTable::qualifier(&self) -> &[alloc::string::String]
 pub fn parallax_core::ResolvedTable::sql_reference(&self) -> &str
 impl core::clone::Clone for parallax_core::ResolvedTable
@@ -2013,7 +2014,6 @@ pub fn parallax_core::Runtime::edition(&self) -> parallax_core::Edition
 pub fn parallax_core::Runtime::id(&self) -> parallax_core::RootId
 pub fn parallax_core::Runtime::model(&self) -> &parallax_core::DomainModel
 pub async fn parallax_core::Runtime::open(&dyn parallax_core::DatabaseAdapter, parallax_core::DomainModel, &parallax_core::Binding, usize) -> core::result::Result<Self, parallax_core::Error>
-impl parallax_core::Runtime
 pub async fn parallax_core::Runtime::read(&self, &dyn parallax_core::PortConnection, &parallax_core::ReadPlan, parallax_core::Origin) -> core::result::Result<parallax_core::Fetched, parallax_core::Error>
 impl core::fmt::Debug for parallax_core::Runtime
 pub fn parallax_core::Runtime::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
@@ -2026,6 +2026,28 @@ impl core::marker::Unpin for parallax_core::Runtime
 impl core::marker::UnsafeUnpin for parallax_core::Runtime
 impl !core::panic::unwind_safe::RefUnwindSafe for parallax_core::Runtime
 impl !core::panic::unwind_safe::UnwindSafe for parallax_core::Runtime
+pub struct parallax_core::SequenceOverride
+impl parallax_core::SequenceOverride
+pub fn parallax_core::SequenceOverride::new(core::option::Option<parallax_core::Location>, core::option::Option<alloc::string::String>) -> Self
+impl core::clone::Clone for parallax_core::SequenceOverride
+pub fn parallax_core::SequenceOverride::clone(&self) -> Self
+impl core::cmp::Eq for parallax_core::SequenceOverride
+impl core::cmp::PartialEq for parallax_core::SequenceOverride
+pub fn parallax_core::SequenceOverride::eq(&self, &Self) -> bool
+impl core::default::Default for parallax_core::SequenceOverride
+pub fn parallax_core::SequenceOverride::default() -> Self
+impl core::fmt::Debug for parallax_core::SequenceOverride
+pub fn parallax_core::SequenceOverride::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for parallax_core::SequenceOverride
+impl core::marker::Forget for parallax_core::SequenceOverride
+impl core::marker::Freeze for parallax_core::SequenceOverride
+impl core::marker::Move for parallax_core::SequenceOverride
+impl core::marker::Send for parallax_core::SequenceOverride
+impl core::marker::Sync for parallax_core::SequenceOverride
+impl core::marker::Unpin for parallax_core::SequenceOverride
+impl core::marker::UnsafeUnpin for parallax_core::SequenceOverride
+impl core::panic::unwind_safe::RefUnwindSafe for parallax_core::SequenceOverride
+impl core::panic::unwind_safe::UnwindSafe for parallax_core::SequenceOverride
 pub struct parallax_core::SlotPosition(_)
 impl parallax_core::SlotPosition
 pub fn parallax_core::SlotPosition::index(self) -> usize

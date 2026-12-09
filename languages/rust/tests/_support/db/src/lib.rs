@@ -8,6 +8,8 @@
 mod server;
 mod tables;
 
+pub use tables::provisioning_statements;
+
 use std::fmt::Display;
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -161,11 +163,17 @@ impl TestDatabase {
             .collect()
     }
 
-    /// Creates the schemas and tables `binding` places `model`'s row owners
-    /// in, each with its columns in table order.
+    /// Creates the schemas `binding` places `model`'s tables in, then runs
+    /// [`provisioning_statements`].
     pub async fn create_tables(&self, model: &DomainModel, binding: impl Into<Binding>) {
+        let binding = binding.into();
+        let statements = tables::schema_statements(model, &binding)
+            .into_iter()
+            .chain(provisioning_statements(model, binding))
+            .collect::<Vec<_>>()
+            .join(";\n");
         self.control
-            .batch_execute(&tables::ddl(model, &binding.into()))
+            .batch_execute(&statements)
             .await
             .unwrap_or_else(|error| failed("the test tables could not be created", error));
     }

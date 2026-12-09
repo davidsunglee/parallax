@@ -11,7 +11,8 @@ use crate::concurrency::ReadLock;
 use crate::database_binding::ResolvedBinding;
 use crate::dialect::Dialect;
 use crate::model::{DomainModel, EntityId, EntityMetadata, MemberPosition};
-use crate::planned_step::PlannedStep;
+use crate::planned_step::{Bound, PlannedStep};
+use crate::read_planning::Filter;
 use crate::storage_layout::{SlotContributor, SlotPosition};
 
 /// Everything a statement's text depends on, and nothing else: a read's
@@ -91,29 +92,6 @@ impl StatementShape {
             },
         }
     }
-}
-
-/// Which rows a read selects.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(crate) enum Filter {
-    All,
-    /// The rows whose member equals one bound value.
-    Equals(MemberPosition),
-    /// The rows whose member equals one of a bound array's values.
-    In(MemberPosition),
-}
-
-/// What one placeholder of a write binds.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Bound {
-    /// The value the step's rows hold for the member, which is the same in
-    /// each.
-    Member(MemberPosition),
-    /// The value each of the step's rows holds for the member, in the step's
-    /// order, as one array.
-    Each(MemberPosition),
-    /// The version the step's gate compares.
-    Gate,
 }
 
 /// A shape's text, the cell of each member of the entity a read returns, and

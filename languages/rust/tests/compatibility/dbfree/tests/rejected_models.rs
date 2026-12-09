@@ -1,6 +1,6 @@
-//! Rejected models through the adapter. Every case the adapter's claim selects
-//! is answered by `run` with exactly its rule, and every other case is
-//! unsupported. Every model rejection of the slice whose modules are formation's
+//! Rejected cases through the adapter. Every rejected case the adapter's claim
+//! selects is answered by `run` with exactly its rule, and every unclaimed
+//! case is unsupported. Every model rejection of the slice whose modules are formation's
 //! owners and frontends is graded with the same rule function, claimed or not.
 
 use std::collections::BTreeSet;
@@ -278,7 +278,7 @@ fn run_mismatch(adapter: &Adapter, case: &Case) -> Option<String> {
 }
 
 #[test]
-fn every_claimed_case_is_answered_by_run_and_every_other_case_is_unsupported() {
+fn every_claimed_rejected_case_is_answered_by_run_and_every_unclaimed_case_is_unsupported() {
     let adapter = adapter();
     let corpus = corpus();
     let capabilities = capabilities(&adapter);
@@ -290,8 +290,10 @@ fn every_claimed_case_is_answered_by_run_and_every_other_case_is_unsupported() {
         .iter()
         .partition(|case| claims(&capabilities, "run", "postgres", case));
 
+    let rejected = |case: &&&Case| text(&case.value, "shape") == Some("rejected");
     let failures: Vec<String> = claimed
         .iter()
+        .filter(rejected)
         .filter_map(|case| run_mismatch(&adapter, case).map(|run| format!("{}: {run}", case.name)))
         .chain(unclaimed.iter().filter_map(|case| {
             let run = adapter.run(&case.path, PROFILE).unwrap();
@@ -303,12 +305,13 @@ fn every_claimed_case_is_answered_by_run_and_every_other_case_is_unsupported() {
     assert!(!claimed.is_empty(), "the claim selects a case");
     let outside_formation: Vec<&str> = claimed
         .iter()
+        .filter(|case| case.is_rejected_model())
         .map(|case| case.name.as_str())
         .filter(|name| !formation.contains(name))
         .collect();
     assert!(
         outside_formation.is_empty(),
-        "every claimed case is a formation case: {outside_formation:?}"
+        "every claimed rejected model is a formation case: {outside_formation:?}"
     );
     assert!(
         unclaimed
@@ -326,6 +329,7 @@ fn compile_answers_every_claimed_rejected_case_run_only() {
     let claimed: Vec<&Case> = corpus
         .iter()
         .filter(|case| claims(&capabilities, "compile", "postgres", case))
+        .filter(|case| text(&case.value, "shape") == Some("rejected"))
         .collect();
     assert!(!claimed.is_empty());
     let failures: Vec<String> = claimed

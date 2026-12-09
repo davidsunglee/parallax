@@ -13,7 +13,7 @@ use crate::port::{
     AccessMode, DatabaseAdapter, DatabasePort, PortConnection, Statement, TaskId, TransactionEnd,
 };
 use crate::provenance::{AttemptId, Origin, ReadEvidence, RootId};
-use crate::read_delivery::Fetched;
+use crate::read_delivery::{self, Fetched};
 use crate::read_planning::ReadPlan;
 use crate::sql::{StatementCache, StatementShape};
 use crate::unit_work::{Payload, Source, UnitOfWork, enforce};
@@ -47,6 +47,27 @@ impl std::fmt::Debug for Runtime {
 }
 
 impl Runtime {
+    /// Runs `plan` on `connection`, locking as `origin` and the entity's
+    /// version source require.
+    ///
+    /// # Errors
+    ///
+    /// When the statement fails.
+    pub async fn read(
+        &self,
+        connection: &dyn PortConnection,
+        plan: &ReadPlan,
+        origin: Origin,
+    ) -> Result<Fetched, Error> {
+        read_delivery::read(
+            connection,
+            plan,
+            origin,
+            (self.model(), self.statements(), self.binding()),
+        )
+        .await
+    }
+
     /// Places `model` as `binding` says, then opens `adapter`. Nothing is
     /// acquired unless the binding places the whole model.
     ///

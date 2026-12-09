@@ -1,7 +1,7 @@
 # A binding document is closed: the ticket's illustrative `defaults` spelling is
 # no section of the format, refused before the binding is resolved at all.
 model: models/wallet.yaml
-tags: [m-database-binding, rejected, negative, binding, slice-snapshot-1]
+tags: [m-database-binding, rejected, negative, binding, binding-document-shape, slice-snapshot-1]
 shape: rejected
 when:
   binding:

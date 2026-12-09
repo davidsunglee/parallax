@@ -9,6 +9,7 @@ fn main() -> ExitCode {
     let answer = parallax_conformance::command_line(
         &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../.."),
         &arguments,
+        Some(parallax_fixture_db::provisioner()),
     );
     let written = std::io::stdout()
         .write_all(answer.stdout.as_bytes())

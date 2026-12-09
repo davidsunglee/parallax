@@ -12,14 +12,19 @@ unclaimed.
   "slice": "slice-snapshot-1",
   "unclaimed": [
     "m-api-conformance", "m-auto-retry", "m-case-format", "m-concurrency",
-    "m-conformance-adapter", "m-core", "m-database-binding", "m-db-error",
-    "m-dialect", "m-document-codec", "m-edit", "m-execution",
+    "m-conformance-adapter", "m-core", "m-document-codec",
     "m-execution-authority", "m-execution-lifecycle", "m-inheritance",
     "m-model-evolution", "m-navigate", "m-object-query", "m-pk-gen",
-    "m-planned-step", "m-predicate", "m-predicate-write", "m-read-delivery",
-    "m-read-planning", "m-relationship", "m-schema-delta", "m-snapshot-read",
-    "m-sql", "m-storage-layout", "m-temporal-read", "m-temporal-write",
-    "m-unit-work", "m-value-object", "m-wire", "m-write-payload"
+    "m-predicate", "m-predicate-write", "m-relationship", "m-schema-delta",
+    "m-storage-layout", "m-temporal-read", "m-temporal-write",
+    "m-value-object", "m-wire",
+    "bitemporal", "binding-document-shape", "closed-world", "concurrency",
+    "database-options", "deadlock", "deep-fetch", "fk-ordering", "graph",
+    "greaterThan", "grouped-effect", "inheritance", "isolation", "lessThan",
+    "locking-mode", "lockWaitTimeout", "materialization", "paged-delivery",
+    "read-committed", "relationship", "repeatable-read", "sequence",
+    "serialization", "sharing-scope", "stream", "streamed-delivery",
+    "target-write", "temporal", "to-many", "to-one", "write-group"
   ]
 }
 ```
@@ -53,7 +58,7 @@ Python binding, and the shared descriptor is the contract between them
 | Futures | The future of an operation Parallax runs alone is `Send`. A transaction's future also runs the application's closure, and [Execution](execution.md#transactions) states when it is `Send`. Dropping a future is safe, and [Execution](execution.md#dropping-and-deadlines) states what dropping one before it completes does to a transaction and to a single operation. |
 | Errors | `parallax::Error` and `Unloaded` are standard errors (`std::error::Error + Send + Sync + 'static`), and `Unloaded` converts into `Error`. The driver's own error is not reachable; database detail comes through Parallax's accessors. `ErrorKind` may gain kinds without a breaking release. |
 | Small types | Parallax's own value types, such as `Timestamp`, `Numeric` and `Version`, compare, order, hash, print and parse, and serialize behind a `serde` feature. |
-| Conversions | A stored value converts into the type of the field that declares it, because the compiler refuses a field type too small for its declaration ([Declarations](declarations.md#scalar-types)), with one exception: `jiff::Timestamp` ends before Parallax's last instant, so a read into such a field of a stored instant past `jiff::Timestamp::MAX` fails as `field-value-out-of-range`, while a `parallax::Timestamp` field and a Wire node hold the same value. The other direction can fail only where the field holds a value finer or wider than Parallax stores, and that failure arrives at the awaited call as `member-value-invalid`, or `operand-invalid` for a query's operand. Outside a declaration, a conversion between a Parallax value type and a community type fails where the destination cannot represent the value. |
+| Conversions | A stored value converts into the type of the field that declares it, because the compiler refuses a field type too small for its declaration ([Declarations](declarations.md#scalar-types)), with one exception: `jiff::Timestamp` ends before Parallax's last instant, so a read into such a field of a stored instant past `jiff::Timestamp::MAX` fails as `field-value-out-of-range`, while a `parallax::Timestamp` field and a Wire node hold the same value. The other direction can fail only where the field holds a value finer or wider than Parallax stores, and that failure arrives at the awaited call as `field-value-unstorable`, or `operand-invalid` for a query's operand. Outside a declaration, a conversion between a Parallax value type and a community type fails where the destination cannot represent the value. |
 | Community crate majors | A new major version of a supported type crate arrives as a second Cargo feature beside the first. |
 | Operands | Comparison and assignment accept what the member's type accepts through a Parallax trait: `qty.eq(5)` works for every integer width and `note.set("gift")` for an optional string, and a wrong type gets a message that names the member's type. |
 | Who may implement what | `CredentialSource` is open to applications. `Entity`, `IsA` and the write-target traits are implemented only by the derives, and `Readable` only by Parallax. |
@@ -86,7 +91,8 @@ gives it, declared on its own struct or on an ancestor's.
 | `AsOf(Latest)`, and any range but `start..end` | The selection argument of `valid_time` and `tx_time`. |
 | `terminate` of a non-temporal object, or `delete` of a temporal one | `tx.terminate` and `tx.delete`. |
 | `next_key` for an entity whose key has no key sequence | `tx.next_key`, which takes only an entity whose key has one. |
-| An insert of a read or inserted object | `insert`, which takes a struct or a Wire row and no `Node` or `Inserted`. |
+| An insert of a read or inserted object, whichever database read it | `insert`, which takes a struct or a Wire row and no `Node` or `Inserted`. |
+| An amendment of a struct or Wire row that no read or insertion answered | `edit(..)`, which only `Node<T>` and `Inserted<T>` offer, and `amend`, which takes only the `Edit` it returns. |
 | An assignment of a key or read-only field | The generated draft, which has no field for either. |
 | A version read from a node of an entity without an explicit version | `Node<T>::version()`, which only an entity whose header declares `optimistic_locking(..)` satisfies. A Wire node reads its version as a member, by the name its entity declares. |
 | A version or a milestone read from an inserted object | `Inserted<T>`, which `insert` returns, has no `version()` and no milestone accessor. A call of such a name reaches only a method the application wrote on its struct. |
@@ -148,23 +154,6 @@ transaction, and a write backed by a value another attempt read or inserted.
   differently under the two.
 - **A repeated key is a syntax error**, in a YAML or a JSON descriptor. Core
   does not say, and Python keeps the last value.
-- **The adapter's `pg-full` profile records its dialect and names no
-  recipe.** The
-  [provider contract](../../../core/spec/database-provider-test-contract.md#3-provider-and-matrix-contract)
-  has a profile derive its dialect from its adapter's declaration and name
-  the recipe that runs its matrix, and Rust has no Postgres adapter yet.
-  `parallax-conformance` answers `run` under `pg-full` with the `postgres`
-  dialect. The profile grades only claimed rejected cases, which make no
-  database call and emit nothing, so it cannot report a database run that did
-  not happen. The change that builds the Postgres adapter derives the
-  profile from that adapter's declaration and names its recipe.
-
-## Dependency and artifact contracts
-
-The following two sections are independent specification inputs to dependency
-enforcement. A change to a crate boundary, a first-party or restricted external
-grant, or a deployable artifact updates them together with the Cargo manifests
-that realize it.
 
 ## 7. Source-enforcement topology
 
@@ -186,14 +175,14 @@ crate, test package or child module the workspace does not hold yet.
 | `m-concurrency` | `parallax_core` |
 | `m-conformance-adapter` | `parallax_conformance` |
 | `m-core` | `parallax_core` |
-| `m-database-binding` | `parallax_core` |
+| `m-database-binding` | `parallax_core::database_binding` |
 | `m-db-error` | `parallax_core::db_error` |
 | `m-db-port` | `parallax_core` |
 | `m-descriptor` | `parallax_descriptor` |
 | `m-dialect` | `parallax_core::dialect` |
 | `m-document-codec` | `parallax_core` |
-| `m-edit` | `parallax_core` |
-| `m-execution` | `parallax_core` |
+| `m-edit` | `parallax_core::edit` |
+| `m-execution` | `parallax_core::execution` |
 | `m-execution-authority` | `parallax_core` |
 | `m-execution-lifecycle` | `parallax_core` |
 | `m-inheritance` | `parallax_core` |
@@ -203,22 +192,22 @@ crate, test package or child module the workspace does not hold yet.
 | `m-navigate` | `parallax_core` |
 | `m-object-query` | `parallax_core` |
 | `m-pk-gen` | `parallax_core` |
-| `m-planned-step` | `parallax_core` |
+| `m-planned-step` | `parallax_core::planned_step` |
 | `m-predicate` | `parallax_core` |
 | `m-predicate-write` | `parallax_core` |
-| `m-read-delivery` | `parallax_core` |
-| `m-read-planning` | `parallax_core` |
+| `m-read-delivery` | `parallax_core::read_delivery` |
+| `m-read-planning` | `parallax_core::read_planning` |
 | `m-relationship` | `parallax_core` |
 | `m-schema-delta` | `parallax_evolution` |
 | `m-snapshot-read` | `parallax` |
-| `m-sql` | `parallax_core` |
+| `m-sql` | `parallax_core::sql` |
 | `m-storage-layout` | `parallax_core::storage_layout` |
 | `m-temporal-read` | `parallax_core` |
 | `m-temporal-write` | `parallax_core` |
-| `m-unit-work` | `parallax_core` |
+| `m-unit-work` | `parallax_core::unit_work` |
 | `m-value-object` | `parallax_core` |
 | `m-wire` | `parallax_core` |
-| `m-write-payload` | `parallax_core` |
+| `m-write-payload` | `parallax_core::write_payload` |
 
 The second table declares only the edges no module tag carries. A scope the
 first table gives no module has no edge in
@@ -236,26 +225,40 @@ declares.
 | Enforcement scope | Allowed direct first-party dependencies |
 |---|---|
 | `parallax` | `parallax_macros` |
-| `parallax_conformance` | `parallax`, `parallax_descriptor`, `parallax_postgres`, `parallax_yaml_json` |
+| `parallax_conformance` | `parallax`, `parallax_core`, `parallax_descriptor`, `parallax_fixture_db`, `parallax_postgres`, `parallax_yaml_json` |
 | `parallax_core` | (none) |
+| `parallax_core::database_binding` | `parallax_core` |
 | `parallax_core::db_error` | (none) |
 | `parallax_core::dialect` | (none) |
+| `parallax_core::edit` | `parallax_core` |
+| `parallax_core::execution` | `parallax_core::model` |
 | `parallax_core::formation` | (none) |
 | `parallax_core::formation_profile` | `parallax_core`, `parallax_core::formation`, `parallax_core::model`, `parallax_core::storage_layout` |
-| `parallax_core::storage_layout` | (none) |
 | `parallax_core::model` | (none) |
+| `parallax_core::planned_step` | (none) |
+| `parallax_core::read_delivery` | `parallax_core::database_binding`, `parallax_core::model` |
+| `parallax_core::read_planning` | `parallax_core::model` |
+| `parallax_core::sql` | (none) |
+| `parallax_core::storage_layout` | (none) |
+| `parallax_core::unit_work` | `parallax_core::model` |
+| `parallax_core::write_payload` | (none) |
 | `parallax_descriptor` | `parallax_yaml_json` |
 | `parallax_evolution` | (none) |
 | `parallax_fixture_db` | `parallax_core`, `parallax_postgres` |
 | `parallax_macros` | (none) |
 | `parallax_postgres` | `parallax_core` |
 | `parallax_test_api` | `parallax`, `parallax_descriptor`, `parallax_fixture_db`, `parallax_postgres` |
-| `parallax_test_compatibility` | `parallax_conformance`, `parallax_descriptor`, `parallax_yaml_json` |
+| `parallax_test_compatibility` | `parallax_conformance`, `parallax_core`, `parallax_descriptor`, `parallax_fixture_db`, `parallax_postgres`, `parallax_yaml_json` |
 | `parallax_test_dialect` | `parallax_core`, `parallax_postgres` |
 | `parallax_test_provider_contract` | `parallax_core`, `parallax_fixture_db`, `parallax_postgres` |
 | `parallax_test_unit` | `parallax_core`, `parallax_yaml_json` |
 | `parallax_yaml_json` | (none) |
 | `xtask` | (none) |
+
+The rows of `parallax_core`'s child scopes grant only what core's graph
+already implies: a scope its module reaches through another module's edge,
+which a direct-only allowance would otherwise refuse, or the crate root,
+where `Value` and the port's types live.
 
 The third table names the database driver by its import name; its Cargo package
 is `tokio-postgres`. A grant names a crate, the grain at which a manifest
@@ -283,12 +286,21 @@ crate of its own.
 
 | Child enforcement scope | Parent enforcement scope | Import policy |
 |---|---|---|
+| `parallax_core::database_binding` | `parallax_core` | ordinary |
 | `parallax_core::db_error` | `parallax_core` | ordinary |
 | `parallax_core::dialect` | `parallax_core` | ordinary |
+| `parallax_core::edit` | `parallax_core` | ordinary |
+| `parallax_core::execution` | `parallax_core` | ordinary |
 | `parallax_core::formation` | `parallax_core` | ordinary |
 | `parallax_core::formation_profile` | `parallax_core` | ordinary |
 | `parallax_core::model` | `parallax_core` | ordinary |
+| `parallax_core::planned_step` | `parallax_core` | ordinary |
+| `parallax_core::read_delivery` | `parallax_core` | ordinary |
+| `parallax_core::read_planning` | `parallax_core` | ordinary |
+| `parallax_core::sql` | `parallax_core` | ordinary |
 | `parallax_core::storage_layout` | `parallax_core` | ordinary |
+| `parallax_core::unit_work` | `parallax_core` | ordinary |
+| `parallax_core::write_payload` | `parallax_core` | ordinary |
 
 - **Dependency-analysis tool.** Cargo. A scope declares its dependencies in its
   own `Cargo.toml`, the [workspace manifest](../Cargo.toml) holds their shared
@@ -355,7 +367,7 @@ Test packages under the test root are workspace members and no artifact.
 | `parallax-descriptor` (descriptor interchange) | production, optional | `parallax_descriptor` | `regex` | `parallax-core`, `parallax-yaml-json` | `parallax_descriptor`: descriptor ingestion and export |
 | `parallax-yaml-json` (document reading and writing) | production, optional | `parallax_yaml_json` | `saphyr-parser`, `serde`, `serde_json` | (none) | `parallax_yaml_json`: the YAML and JSON reader and writer of the crates that read documents |
 | `parallax-postgres` (Postgres database adapter) | production | `parallax_postgres` | `bytes`, `tokio`, `tokio-postgres` | `parallax-core` | `parallax_postgres`: the adapter an application constructs |
-| `parallax-conformance` | development-only | `parallax_conformance` | (none) | `parallax`, `parallax-descriptor`, `parallax-postgres`, `parallax-yaml-json` | the compatibility corpus adapter |
+| `parallax-conformance` | development-only | `parallax_conformance` | `tokio` | `parallax`, `parallax-core`, `parallax-descriptor`, `parallax-postgres`, `parallax-yaml-json` | the compatibility corpus adapter |
 | `xtask` | development-only | `xtask` | `proc-macro2`, `serde`, `serde_json`, `toml` | (none) | `cargo xtask`, the workspace's own automation |
 
 - **Common runtime manifest proof.** `parallax-core`'s manifest declares no

@@ -4,6 +4,8 @@
 use std::ffi::OsString;
 use std::path::Path;
 
+use parallax_fixture_db::Provisioner;
+
 use crate::envelope::{Command, Diagnostic, Envelope};
 use crate::{Adapter, CaseError};
 
@@ -26,12 +28,17 @@ usage: parallax-conformance describe
 ";
 
 /// Answers the command `arguments` name, program name excluded, with the
-/// adapter of the checkout at `root`.
+/// adapter of the checkout at `root`, whose live runs make their databases
+/// with `provisioner`.
 ///
 /// A malformed command line, a non-UTF-8 argument included, exits 2 with the
 /// usage on stderr, and an unreadable case exits 2 with an `error` envelope.
 #[must_use]
-pub fn command_line(root: &Path, arguments: &[OsString]) -> Answer {
+pub fn command_line(
+    root: &Path,
+    arguments: &[OsString],
+    provisioner: Option<Provisioner>,
+) -> Answer {
     let arguments: Option<Vec<&str>> = arguments.iter().map(|argument| argument.to_str()).collect();
     let Some(request) = arguments.as_deref().and_then(Request::parse) else {
         return Answer {
@@ -45,7 +52,11 @@ pub fn command_line(root: &Path, arguments: &[OsString]) -> Answer {
     };
     let (envelope, exit_code) = match Adapter::load(root) {
         Err(error) => (failed("adapter-failed", &error), 1),
-        Ok(adapter) => match request.answer(&adapter) {
+        Ok(adapter) => match request.answer(
+            &provisioner
+                .into_iter()
+                .fold(adapter, Adapter::with_provisioner),
+        ) {
             Ok(envelope) => {
                 let exit_code = envelope.exit_code();
                 (envelope, exit_code)

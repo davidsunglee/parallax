@@ -5,6 +5,7 @@ mod preparation;
 
 use std::collections::{HashMap, HashSet};
 
+use crate::edit::{edited, keyed};
 use crate::error::{Error, ErrorKind};
 use crate::model::{DomainModel, EntityMetadata, MemberPosition, PersistenceMode};
 use crate::planned_step::{ObjectKey, ObjectStateKey, Objects, PlannedStep};
@@ -181,7 +182,7 @@ impl UnitOfWork {
         if assigned.present().next().is_none() {
             return Ok(());
         }
-        let row = key_row(entity, source.row).overlaid(assigned);
+        let row = edited(entity, source.row, assigned);
         self.claim(entity, source.origin, (&key, observed), row, Change::Assign)
     }
 
@@ -189,7 +190,7 @@ impl UnitOfWork {
     pub(crate) fn delete(&mut self, root: RootId, source: Source<'_>) -> Result<(), Error> {
         let entity = source.entity;
         let (key, observed) = self.admit(root, source, Verb::Delete)?;
-        let row = key_row(entity, source.row);
+        let row = keyed(entity, source.row);
         self.claim(
             entity,
             source.origin,
@@ -472,14 +473,6 @@ fn advanced(
                 ),
             )
         })
-}
-
-/// `row` with only its key members present.
-fn key_row(entity: EntityMetadata<'_>, row: &EntityRow) -> EntityRow {
-    entity.key_members().fold(
-        EntityRow::absent(entity.attributes().count()),
-        |keyed, key| keyed.with(key, row.get(key).cloned().unwrap_or(Value::Null)),
-    )
 }
 
 fn refusal(code: &'static str, entity: EntityMetadata<'_>, key: &ObjectKey, why: &str) -> Error {

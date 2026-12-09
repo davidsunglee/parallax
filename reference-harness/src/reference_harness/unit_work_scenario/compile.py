@@ -280,6 +280,12 @@ class UnitFate:
     def last_step(self) -> int:
         return self.steps[-1]
 
+    @property
+    def abandoned(self) -> bool:
+        """Whether its callback abandons it once its last step ran, so what it
+        still has pending issues nothing (`m-unit-work` "Abort")."""
+        return self.rolls_back and self.flush_failure is None
+
 
 @dataclass(frozen=True)
 class CompiledScenario:
@@ -670,7 +676,8 @@ def _unit_fates(
     fates: dict[str, UnitFate] = {}
     for label, members in groups.items():
         fate = authored.get(label) or {}
-        flushes = _group_flushes(members)
+        abandoned = fate.get("outcome") == "rolledBack" and "flushFailure" not in fate
+        flushes = _group_flushes(members, commits=not abandoned)
         fates[label] = UnitFate(
             label=label,
             steps=tuple(step.index for step in members),
@@ -717,15 +724,16 @@ def _flush_failure(
     )
 
 
-def _group_flushes(members: list[_CompiledStep]) -> tuple[GroupFlush, ...]:
+def _group_flushes(members: list[_CompiledStep], *, commits: bool) -> tuple[GroupFlush, ...]:
     """Each nonempty Flush a group runs, in order.
 
     A find flushes what is pending before it reads; a predicate write that
     writes something — a direct one, or a buffered predicate submission —
     flushes what is pending and executes in that Flush, so its Flush is nonempty
     whatever was pending; one writing nothing runs nothing and leaves what is
-    pending as it was. The commit flushes what is still pending after the last
-    step, and its Flush belongs to that step.
+    pending as it was. A group that ``commits`` flushes what is still pending
+    after the last step, and that Flush belongs to that step; one its callback
+    abandons discards it unsent.
     """
     flushes: list[GroupFlush] = []
     pending: list[str] = []
@@ -744,7 +752,7 @@ def _group_flushes(members: list[_CompiledStep]) -> tuple[GroupFlush, ...]:
         elif isinstance(step, _RowPublishingStep) and pending:
             flushes.append(GroupFlush(step.index, step.index, tuple(pending)))
             pending = []
-    if pending:
+    if pending and commits:
         flushes.append(GroupFlush(members[-1].index, "commit", tuple(pending)))
     return tuple(flushes)
 
@@ -756,27 +764,39 @@ def _assert_statement_placement(
     (`m-case-format` *Which step a statement belongs to*).
 
     A keyed write step that is not its group's last presents nothing of its
-    own, since its writes wait for a later step's Flush; a native key
-    reservation would be presented at its insert's own call, so a statement
-    tagged ``purpose: reservation`` is passed over. A find lists a ``flush``
-    exactly when its group has writes pending, since its call then runs one.
+    own, since its writes wait for a later step's Flush, and neither does one
+    ending a group its callback abandons or an ungrouped one that rolls back,
+    whose writes the abort discards unsent; a native key reservation would be
+    presented at its insert's own call, so a statement tagged ``purpose:
+    reservation`` is passed over. A find lists a ``flush`` exactly when its
+    group has writes pending, since its call then runs one.
     """
+    for step in steps:
+        if isinstance(step, _UngroupedWrite) and step.rolls_back and step.entries:
+            _refuse_own_statements(
+                case,
+                step,
+                "whose unit of work rolls back with its writes still buffered: the abort "
+                "discards them unsent.",
+            )
     for fate in units.values():
         flushed_at = {flush.at for flush in fate.flushes}
         for index in fate.steps:
             step = steps[index]
             if isinstance(step, _GroupedWrite) and not step.runs_flush:
-                own = [
-                    entry
-                    for entry in step.statements.entries
-                    if not (isinstance(entry, Mapping) and entry.get("purpose") == "reservation")
-                ]
-                if own and index != fate.last_step:
-                    raise CaseFailure(
-                        f"{case.path.name}: scenario[{index}] lists {len(own)} golden "
-                        f"statement(s), but it is a keyed write step before its group's last, "
-                        f"whose call presents none: its writes belong to the step whose call "
-                        f"presents the Flush delivering them."
+                if index != fate.last_step:
+                    _refuse_own_statements(
+                        case,
+                        step,
+                        "before its group's last, whose call presents none: its writes belong "
+                        "to the step whose call presents the Flush delivering them.",
+                    )
+                elif fate.abandoned:
+                    _refuse_own_statements(
+                        case,
+                        step,
+                        f"ending group {fate.label!r}, which its callback abandons: the abort "
+                        f"discards what the group still has pending unsent.",
                     )
             elif isinstance(step, _RowPublishingStep):
                 pending = index in flushed_at
@@ -791,6 +811,22 @@ def _assert_statement_placement(
                             "its call flushes before it reads."
                         )
                     )
+
+
+def _refuse_own_statements(case: Case, step: _GroupedWrite | _UngroupedWrite, why: str) -> None:
+    """Refuse a keyed write step listing golden statements its own call does not
+    present, passing over the native key reservations its inserts present at
+    that call."""
+    own = [
+        entry
+        for entry in step.statements.entries
+        if not (isinstance(entry, Mapping) and entry.get("purpose") == "reservation")
+    ]
+    if own:
+        raise CaseFailure(
+            f"{case.path.name}: scenario[{step.index}] lists {len(own)} golden statement(s), "
+            f"but it is a keyed write step {why}"
+        )
 
 
 def _group_instant(case: Case, label: str, members: list[_CompiledStep]) -> str | None:

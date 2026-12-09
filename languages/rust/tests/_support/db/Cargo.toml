@@ -8,6 +8,7 @@ publish.workspace = true
 [dependencies]
 parallax-core.workspace = true
 parallax-postgres.workspace = true
+sha2.workspace = true
 tokio = { workspace = true, features = ["rt", "sync", "time"] }
 tokio-postgres.workspace = true
 

@@ -38,9 +38,9 @@ from parallax.conformance._mechanism.model_facts import (
 )
 from parallax.conformance._mechanism.planned_reads import planned_read
 from parallax.conformance._mechanism.transaction_control import (
+    abandoning,
     absorbing_rollback,
     transact,
-    write_adapter,
 )
 from parallax.conformance._simulated_write_steps import SimulatedWriteSteps
 from parallax.conformance._wire_submission import (
@@ -637,7 +637,8 @@ def _simulated_unit(
     rollback: bool,
 ) -> Generator[_SimulatedUnit]:
     """One simulated transaction's unit of work, ending with the pre-commit
-    flush that lowers its writes.
+    flush that lowers its writes, or, for a ``rollback`` transaction, with the
+    abort that discards them unflushed (`m-unit-work` "Abort").
 
     The unit of work is production's own, planned by the SAME
     ``build_write_planner`` factory, over the attempt's lifetime
@@ -645,8 +646,8 @@ def _simulated_unit(
     execution, which records the statements they lower to, and every row
     acquisition is refused: a deferred range or group reading its coverage, and
     a Locking target write reading its stored row, need a database. The
-    lifetime closes however the transaction ends, and a failure or ``rollback``
-    discards what the unit of work holds.
+    lifetime closes however the transaction ends, and a failure discards what
+    the unit of work holds.
     """
     resolved = ResolvedBinding(model, binding)
     dialect = resolved.dialect
@@ -668,14 +669,15 @@ def _simulated_unit(
     )
     try:
         yield _SimulatedUnit(model, uow, steps)
-        uow.flush(trigger="pre_commit")
+        if rollback:
+            uow.discard()
+        else:
+            uow.flush(trigger="pre_commit")
     except BaseException:
         uow.discard()
         raise
     finally:
         lifetime.close()
-    if rollback:
-        uow.discard()
 
 
 def _refuse_row_acquisition(request: object, consumer: object, /) -> Never:
@@ -699,7 +701,7 @@ def lower_writes(
     the COMPILE lane's own lowering, with no database: the statements its
     pre-commit flush recorded, whose count the entries' authored ``statements``
     are graded against (:func:`_check_statement_count_consistency`). A
-    ``rollback`` transaction still flushes."""
+    ``rollback`` transaction flushes nothing, so its writes lower to none."""
     translated = read_submissions(model, entries)
     resolved = _resolve_entries(entries, model, preparation, translated)
     with _simulated_unit(model, binding, concurrency, tx_instant, rollback=rollback) as unit:
@@ -861,7 +863,7 @@ def _lower_group(
     start: int,
     end: int,
     *,
-    doomed: bool,
+    abandoned: bool,
 ) -> list[LoweredStep]:
     """One CONTIGUOUS `uow` group's steps (index *start*..*end* inclusive) as
     ONE simulated transaction, with no database — the compile peer of the run
@@ -870,10 +872,11 @@ def _lower_group(
     Every write step buffers into the group's one unit of work, at the group's
     one Transaction Instant (:func:`group_tx_instant`); a find step's read
     flushes what is buffered before it is compiled, and the group's end runs
-    the pre-commit flush. A DOOMED group still flushes. Each flush belongs to
-    the step whose call ran it, as the run lane attributes a held group's
-    (:func:`presented`): a find's to its `flush`, a predicate write's to its own
-    statements, and the pre-commit flush to the group's last step.
+    the pre-commit flush, unless the group is ABANDONED, whose end discards what
+    is still buffered unflushed. Each flush belongs to the step whose call ran
+    it, as the run lane attributes a held group's (:func:`presented`): a find's
+    to its `flush`, a predicate write's to its own statements, and the
+    pre-commit flush to the group's last step.
     """
     model = context.model
     starts: list[tuple[int, int]] = []
@@ -883,7 +886,7 @@ def _lower_group(
         context.binding,
         context.concurrency,
         group_tx_instant(steps, range(start, end + 1)),
-        rollback=doomed,
+        rollback=abandoned,
     ) as unit:
         for index in range(start, end + 1):
             starts.append((index, len(unit.statements)))
@@ -915,7 +918,7 @@ def _lower_group(
 def _compiled_groups(
     case: case_format.Case, steps: Sequence[Mapping[str, object]]
 ) -> dict[int, tuple[int, bool]]:
-    """Each `uow` group's own step span, keyed ``start -> (end, doomed)``.
+    """Each `uow` group's own step span, keyed ``start -> (end, abandoned)``.
 
     An interleaved two-group race (:func:`_scenario_uow_spans` returns
     ``None``) is refused: it needs two concurrent units a simulated transaction
@@ -929,7 +932,7 @@ def _compiled_groups(
             "which compiling cannot model; the case must declare "
             "`compileEligibility: run-only`"
         )
-    return {start: (end, _group_is_doomed(case, label)) for label, (start, end) in spans.items()}
+    return {start: (end, _group_is_abandoned(case, label)) for label, (start, end) in spans.items()}
 
 
 def _scenario_lowered(case: case_format.Case, dialect_name: str) -> list[LoweredStep]:
@@ -970,8 +973,10 @@ def _scenario_lowered(case: case_format.Case, dialect_name: str) -> list[Lowered
         while index < len(steps):
             group = groups.get(index)
             if group is not None:
-                end, doomed = group
-                lowered.extend(_lower_group(context, dialect, steps, index, end, doomed=doomed))
+                end, abandoned = group
+                lowered.extend(
+                    _lower_group(context, dialect, steps, index, end, abandoned=abandoned)
+                )
                 index = end + 1
                 continue
             lowered.append(_lower_scenario_step(context, dialect, steps[index], index))
@@ -1086,10 +1091,7 @@ def _execute_write_unit(
     instant = normalize_instant(dt.datetime.fromisoformat(tx_instant))
     observed = lifecycle.observation()
     with observed.connect(
-        write_adapter(port, rollback=rollback),
-        context.serving,
-        options=context.options,
-        clock=FixedClock(instant),
+        port, context.serving, options=context.options, clock=FixedClock(instant)
     ) as _root_database:
         database = _root_database.using_database_login()
 
@@ -1100,7 +1102,7 @@ def _execute_write_unit(
                 submitter.submit_unit(submissions, before_writes=resolving.close)
 
         with absorbing_rollback():
-            transact(database, body, **context.requests)
+            transact(database, abandoning(body, rollback=rollback), **context.requests)
         ran = tuple(
             envelope.Reservation(call.statement)
             if call.purpose == "reservation"
@@ -1154,10 +1156,7 @@ def _run_readless_predicate_write(
     instant = normalize_instant(dt.datetime.fromisoformat(tx_instant))
     observed = lifecycle.observation()
     with observed.connect(
-        write_adapter(port, rollback=rollback),
-        context.serving,
-        options=context.options,
-        clock=FixedClock(instant),
+        port, context.serving, options=context.options, clock=FixedClock(instant)
     ) as _root_database:
         database = _root_database.using_database_login()
         affected: list[int] = []
@@ -1170,7 +1169,7 @@ def _run_readless_predicate_write(
             affected[:] = [outcome.affected]
 
         with absorbing_rollback():
-            transact(database, body, **context.requests)
+            transact(database, abandoning(body, rollback=rollback), **context.requests)
         (count,) = affected
         return observed.writes, observed.database_calls, count
 
@@ -1251,10 +1250,12 @@ def group_tx_instant(steps: Sequence[Mapping[str, object]], indices: Iterable[in
     return INERT_CLOCK_INSTANT
 
 
-def _group_is_doomed(case: case_format.Case, label: str) -> bool:
-    """Whether a `uow` group ROLLS BACK after its last step: its fate in
-    ``then.units`` is `rolledBack` (`m-case-format` *Unit fates*)."""
-    return case_document.unit_fate(case, label).get("outcome") == "rolledBack"
+def _group_is_abandoned(case: case_format.Case, label: str) -> bool:
+    """Whether a `uow` group's callback abandons its unit of work once its last
+    step ran: its fate in ``then.units`` is a plain `rolledBack`, stating no
+    flush failure (`m-case-format` *Unit fates*)."""
+    fate = case_document.unit_fate(case, label)
+    return fate.get("outcome") == "rolledBack" and "flushFailure" not in fate
 
 
 @dataclass(frozen=True, slots=True)
@@ -1441,11 +1442,10 @@ def _run_uow_group(
     Reports and source references are attempt-local; delivered lifecycle calls, including
     failed attempts, remain cumulative."""
     tx_instant = group_tx_instant(steps, range(start, end + 1))
-    stated = case_document.unit_fate(case, cast("str", steps[start]["uow"]))
-    abandoned = stated.get("outcome") == "rolledBack" and "flushFailure" not in stated
+    abandoned = _group_is_abandoned(case, cast("str", steps[start]["uow"]))
     instant = normalize_instant(dt.datetime.fromisoformat(tx_instant))
     observation = lifecycle.observation()
-    session = GroupSession(write_adapter(port, rollback=abandoned), context, instant, observation)
+    session = GroupSession(port, context, instant, observation)
     try:
         rows_observed: list[dict[str, object]] = []
         step_graphs: list[dict[str, object]] = []
@@ -1481,7 +1481,7 @@ def _run_uow_group(
         fate: dict[str, object] = {"outcome": "rolledBack" if abandoned else "committed"}
         try:
             with absorbing_rollback():
-                transact(session.database, body, **context.requests)
+                transact(session.database, abandoning(body, rollback=abandoned), **context.requests)
         except ConflictError as failure:
             if not is_flush_failure(failure):
                 raise
@@ -1580,14 +1580,12 @@ def _run_state_graded_group(
     step whose predicate submission flushed, or at commit — which is the fate it
     reports.
     """
-    label = cast("str", steps[start]["uow"])
-    fate = case_document.unit_fate(case, label)
-    abandoned = fate.get("outcome") == "rolledBack" and "flushFailure" not in fate
+    abandoned = _group_is_abandoned(case, cast("str", steps[start]["uow"]))
     instant = normalize_instant(
         dt.datetime.fromisoformat(group_tx_instant(steps, range(start, end + 1)))
     )
     observation = lifecycle.observation()
-    session = GroupSession(write_adapter(port, rollback=abandoned), context, instant, observation)
+    session = GroupSession(port, context, instant, observation)
     report = GroupReport()
     rows_observed: list[dict[str, object]] = []
     running: list[int] = []
@@ -1609,7 +1607,7 @@ def _run_state_graded_group(
     outcome: dict[str, object] = {"outcome": "rolledBack" if abandoned else "committed"}
     try:
         with absorbing_rollback():
-            transact(session.database, body, **context.requests)
+            transact(session.database, abandoning(body, rollback=abandoned), **context.requests)
     except ConflictError as failure:
         if not is_flush_failure(failure):
             raise

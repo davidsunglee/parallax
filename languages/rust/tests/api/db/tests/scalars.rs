@@ -231,7 +231,7 @@ async fn a_numeric_takes_its_declared_scale_and_refuses_one_it_cannot_hold() {
         .await;
     assert_eq!(
         app_failure(finer),
-        (ErrorKind::Usage, "member-value-invalid")
+        (ErrorKind::Usage, "field-value-unstorable")
     );
     let wider = db
         .transact(async |tx| {
@@ -245,7 +245,7 @@ async fn a_numeric_takes_its_declared_scale_and_refuses_one_it_cannot_hold() {
         .await;
     assert_eq!(
         app_failure(wider),
-        (ErrorKind::Usage, "member-value-invalid")
+        (ErrorKind::Usage, "field-value-unstorable")
     );
 }
 
@@ -399,7 +399,7 @@ async fn a_community_value_parallax_cannot_store_is_refused_where_it_is_given() 
             .await;
         assert_eq!(
             app_failure(result),
-            (ErrorKind::Usage, "member-value-invalid")
+            (ErrorKind::Usage, "field-value-unstorable")
         );
     }
     let amended = db
@@ -411,7 +411,7 @@ async fn a_community_value_parallax_cannot_store_is_refused_where_it_is_given() 
         .await;
     assert_eq!(
         app_failure(amended),
-        (ErrorKind::Usage, "member-value-invalid")
+        (ErrorKind::Usage, "field-value-unstorable")
     );
     let compared = db
         .transact(async |tx| {
@@ -442,7 +442,7 @@ async fn a_value_parallax_cannot_store_is_refused_in_admission_order() {
     let refused_member = |error: parallax::Error| {
         assert_eq!(
             (error.kind(), error.code()),
-            (ErrorKind::Usage, "member-value-invalid")
+            (ErrorKind::Usage, "field-value-unstorable")
         );
         ["price", "stamp", "at"]
             .into_iter()

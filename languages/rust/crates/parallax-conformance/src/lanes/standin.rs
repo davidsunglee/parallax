@@ -1,0 +1,209 @@
+//! A stand-in for the database behind the public port, for the commands
+//! that execute nothing: `compile`, and the run of a rejected write. The
+//! shipped `Database` API plans and renders through it exactly as it does
+//! through a real adapter.
+//!
+//! It holds the rows a case's `given` state and its earlier writes leave,
+//! and answers a read only with the rows a lane asked it to, since nothing
+//! here evaluates SQL. A statement's affected-row count is the number of
+//! rows it carries: the length of its array binds, or one.
+
+use std::collections::{BTreeMap, VecDeque};
+use std::num::NonZeroUsize;
+use std::sync::{Arc, Mutex, PoisonError};
+
+use parallax::{EntityMetadata, NeutralType, Value};
+use parallax_core::{
+    AccessMode, Bind, CellError, DatabaseAdapter, DatabasePort, Dialect, PortConnection,
+    PortFuture, Release, ResultSet, ResultSetRow, Statement, TaskId, TransactionEnd,
+};
+
+/// One row a case states: each attribute's value by its name.
+pub(crate) type Row = Vec<(String, Value)>;
+
+/// What the stand-in holds: each entity's rows, and the result sets queued
+/// for the reads to come.
+#[derive(Debug, Default)]
+pub(crate) struct Standin {
+    tables: Mutex<BTreeMap<String, Vec<Row>>>,
+    answers: Mutex<VecDeque<Vec<Vec<Value>>>>,
+}
+
+impl Standin {
+    /// Adds `rows` to `entity`'s rows.
+    pub(crate) fn insert(&self, entity: &str, rows: impl IntoIterator<Item = Row>) {
+        self.tables
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .entry(entity.to_owned())
+            .or_default()
+            .extend(rows);
+    }
+
+    /// Assigns each of `rows`' values to the row of `entity` whose `key`
+    /// it names.
+    pub(crate) fn amend(&self, entity: &str, key: &str, rows: &[Row]) {
+        let mut tables = self.tables.lock().unwrap_or_else(PoisonError::into_inner);
+        let stored = tables.entry(entity.to_owned()).or_default();
+        for row in rows {
+            if let Some(target) = stored
+                .iter_mut()
+                .find(|stored| value(stored, key) == value(row, key))
+            {
+                for (name, assigned) in row {
+                    match target.iter_mut().find(|(stored, _)| stored == name) {
+                        Some((_, held)) => *held = assigned.clone(),
+                        None => target.push((name.clone(), assigned.clone())),
+                    }
+                }
+            }
+        }
+    }
+
+    /// Removes the rows of `entity` whose `key` one of `rows` names.
+    pub(crate) fn delete(&self, entity: &str, key: &str, rows: &[Row]) {
+        self.tables
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .entry(entity.to_owned())
+            .or_default()
+            .retain(|stored| !rows.iter().any(|row| value(row, key) == value(stored, key)));
+    }
+
+    /// Queues, as the next read's result, the rows of `entity` whose `key`
+    /// is one of `keys`, each in the order the entity declares its
+    /// attributes, which a find selects them in.
+    pub(crate) fn answer(&self, entity: EntityMetadata<'_>, key: &str, keys: &[Value]) {
+        let name = entity.identity().to_string();
+        let rows = self
+            .tables
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&name)
+            .map_or_else(Vec::new, |stored| {
+                stored
+                    .iter()
+                    .filter(|row| value(row, key).is_some_and(|held| keys.contains(held)))
+                    .map(|row| {
+                        entity
+                            .attributes()
+                            .map(|attribute| {
+                                value(row, attribute.name()).cloned().unwrap_or(Value::Null)
+                            })
+                            .collect()
+                    })
+                    .collect()
+            });
+        self.answers
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push_back(rows);
+    }
+
+    fn next_answer(&self) -> Vec<Vec<Value>> {
+        self.answers
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .pop_front()
+            .unwrap_or_default()
+    }
+}
+
+fn value<'r>(row: &'r [(String, Value)], name: &str) -> Option<&'r Value> {
+    row.iter()
+        .find(|(held, _)| held == name)
+        .map(|(_, value)| value)
+}
+
+/// The adapter whose connections answer from a [`Standin`].
+pub(crate) struct StandinAdapter(pub(crate) Arc<Standin>);
+
+impl DatabaseAdapter for StandinAdapter {
+    fn dialect(&self) -> &'static Dialect {
+        &Dialect::POSTGRES
+    }
+
+    fn open(&self, _: NonZeroUsize) -> PortFuture<'_, Box<dyn DatabasePort>> {
+        let port: Box<dyn DatabasePort> = Box::new(StandinPort(Arc::clone(&self.0)));
+        Box::pin(async move { Ok(port) })
+    }
+}
+
+struct StandinPort(Arc<Standin>);
+
+impl DatabasePort for StandinPort {
+    fn dialect(&self) -> &'static Dialect {
+        &Dialect::POSTGRES
+    }
+
+    fn acquire(&self) -> PortFuture<'_, Box<dyn PortConnection>> {
+        let connection: Box<dyn PortConnection> = Box::new(StandinConnection(Arc::clone(&self.0)));
+        Box::pin(async move { Ok(connection) })
+    }
+
+    fn current_task(&self) -> Option<TaskId> {
+        tokio::task::try_id()
+            .and_then(|id| id.to_string().parse().ok())
+            .map(TaskId::new)
+    }
+
+    fn close(&self) {}
+}
+
+struct StandinConnection(Arc<Standin>);
+
+impl PortConnection for StandinConnection {
+    fn begin(&self, _: AccessMode) -> PortFuture<'_, ()> {
+        Box::pin(async { Ok(()) })
+    }
+
+    fn execute_rows<'a>(&'a self, _: &'a Statement) -> PortFuture<'a, Box<dyn ResultSet>> {
+        let rows: Box<dyn ResultSet> = Box::new(Answered(
+            self.0.next_answer().into_iter().map(AnsweredRow).collect(),
+        ));
+        Box::pin(async move { Ok(rows) })
+    }
+
+    fn execute_count<'a>(&'a self, statement: &'a Statement) -> PortFuture<'a, u64> {
+        let carried = statement
+            .binds()
+            .iter()
+            .filter_map(|bind| match bind {
+                Bind::Array(_, values) => Some(values.len()),
+                Bind::Scalar(_) => None,
+            })
+            .max()
+            .unwrap_or(1);
+        Box::pin(async move { Ok(u64::try_from(carried).unwrap_or(u64::MAX)) })
+    }
+
+    fn release(self: Box<Self>) -> Release {
+        Release::Returned
+    }
+
+    fn finish(self: Box<Self>, _: TransactionEnd) -> PortFuture<'static, Release> {
+        Box::pin(async { Ok(Release::Returned) })
+    }
+}
+
+struct Answered(Vec<AnsweredRow>);
+
+impl ResultSet for Answered {
+    fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    fn row(&self, index: usize) -> &dyn ResultSetRow {
+        &self.0[index]
+    }
+}
+
+struct AnsweredRow(Vec<Value>);
+
+impl ResultSetRow for AnsweredRow {
+    fn value(&self, column: usize, neutral_type: NeutralType) -> Result<Value, CellError> {
+        self.0.get(column).cloned().ok_or_else(|| {
+            CellError::new(column, neutral_type, "the stand-in answered no such column")
+        })
+    }
+}

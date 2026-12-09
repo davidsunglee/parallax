@@ -44,10 +44,8 @@ the same payload object in source and result. The two values MUST nevertheless
 own independent bindings: rebinding the result MUST NOT rebind the source,
 while mutating the shared payload is visible through both references.
 
-Installing carried state MUST NOT invoke an application assignment hook. A
-read-only binding cannot refuse carry, and an intercepting setter cannot alter
-the carried value. This rule constrains the observable result, not the storage
-or attribute mechanism used to produce it.
+Installing carried state MUST NOT invoke an application assignment hook, so
+none can refuse or alter carried state.
 
 An edit preserves occurrence presence as well as member values. In particular,
 an unassigned Value Object member absent from the source remains absent from the
@@ -58,8 +56,8 @@ restate their representation.
 
 ## Explicitly declared derived caches
 
-State that the value's class or equivalent native declaration explicitly marks
-as a **derived cache** is the one application-owned exception to complement
+State that the value's type declaration explicitly marks as a **derived
+cache** is the one application-owned exception to complement
 preservation. Every edit MUST exclude the source's declared derived-cache state,
 including a change-free edit and an edit that assigns a member the cached
 calculation does not read. No dependency tracking is implied or permitted by
@@ -89,7 +87,6 @@ the roles it supports. A language with no native derived-cache or assignment-hoo
 mechanism MAY record that one role as inapplicable, but MUST NOT silently skip a
 supported native witness or the portable preservation contract.
 
-The mechanism is non-normative. A language MAY use constructors, immutable
-records, descriptor-bypassing storage seams, generated copy functions, or any
-other implementation whose observable source, result, identity, presence,
-cache, and hook behavior satisfies this contract.
+The mechanism is non-normative: any implementation whose observable source,
+result, identity, presence, cache, and hook behavior satisfies this contract
+conforms.

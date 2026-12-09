@@ -403,10 +403,13 @@ The transaction topology is:
    acquiring afresh.
 8. Commit or terminal failure finishes the invocation.
 
-Rollback failure preserves both diagnostics. An ordinary triggering error plus
-rollback failure surfaces through a language-idiomatic Transaction Rollback
-Error exposing both live errors and chaining the rollback error. If rollback
-succeeds, the triggering error propagates unchanged. A control-flow or fatal
+Rollback failure preserves both diagnostics. In a language that raises errors,
+an ordinary triggering error plus rollback failure surfaces through a
+language-idiomatic Transaction Rollback Error exposing both live errors and
+chaining the rollback error. A binding whose errors are the application's
+returned, typed values instead returns the triggering error unchanged and
+records both failures in the attempt's `AttemptRollbackFailed` outcome, which
+the attempt's Handler receives. If rollback succeeds, the triggering error propagates unchanged. A control-flow or fatal
 trigger remains primary and attaches rollback failure using the language's
 native chaining mechanism. Rollback failure never retries and requires the
 uncertain connection to be discarded, even when the triggering failure was

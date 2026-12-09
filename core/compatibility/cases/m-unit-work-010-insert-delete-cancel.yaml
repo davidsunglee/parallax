@@ -1,5 +1,5 @@
 model: models/account.yaml
-tags: [m-unit-work, same-transaction-coalescing, insert-delete-cancel, scenario, slice-snapshot-1]
+tags: [m-unit-work, same-transaction-coalescing, insert-delete-cancel, locking-mode, scenario, slice-snapshot-1]
 shape: scenario
 given:
   fixtures: true

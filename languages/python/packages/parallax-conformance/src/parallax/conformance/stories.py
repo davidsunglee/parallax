@@ -86,6 +86,7 @@ def aborted_update_is_discarded(db: ScopedDatabase) -> list[Entity]:
     def doomed(tx: TxnContext) -> None:
         fetched = tx.find(Account.where(Account.id == 1)).result()
         tx.amend(fetched.edit(balance=Decimal("999.00")))
+        tx.find(Account.where(Account.id == 1))
         raise RuntimeError("changed my mind")
 
     with contextlib.suppress(RuntimeError):

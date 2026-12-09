@@ -1,0 +1,149 @@
+//! What a compatibility case states and an envelope reports, read the same
+//! way by every sweep over the corpus: the case files, their goldens under
+//! the pointer of the step that authors them, and the emissions an envelope
+//! carries.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use parallax_yaml_json::JsonValue;
+
+pub fn root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../../..")
+        .canonicalize()
+        .unwrap()
+}
+
+pub fn cases(root: &Path) -> Vec<PathBuf> {
+    let mut paths: Vec<PathBuf> = fs::read_dir(root.join("core/compatibility/cases"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| {
+            path.extension()
+                .is_some_and(|extension| extension == "yaml")
+        })
+        .collect();
+    paths.sort();
+    paths
+}
+
+pub fn get<'v>(value: &'v JsonValue, key: &str) -> Option<&'v JsonValue> {
+    match value {
+        JsonValue::Mapping(mapping) => mapping.get(key),
+        _ => None,
+    }
+}
+
+pub fn text(value: Option<&JsonValue>) -> &str {
+    match value {
+        Some(JsonValue::String(text)) => text,
+        _ => "",
+    }
+}
+
+pub fn sequence(value: Option<&JsonValue>) -> &[JsonValue] {
+    match value {
+        Some(JsonValue::Sequence(items)) => items,
+        _ => &[],
+    }
+}
+
+/// The statements a case states, each under the pointer of the step its
+/// golden is authored at.
+pub fn stated(case: &JsonValue, then: &JsonValue) -> Vec<(String, String, JsonValue)> {
+    let under = |pointer: String, entries: &[JsonValue]| {
+        entries
+            .iter()
+            .map(|entry| {
+                let (sql, binds) = statement(entry);
+                (pointer.clone(), sql, binds)
+            })
+            .collect::<Vec<_>>()
+    };
+    let when = get(case, "when");
+    match text(get(case, "shape")) {
+        "read" => under("/objectQuery".to_owned(), sequence(get(then, "statements"))),
+        "error" => sequence(get(then, "statements"))
+            .iter()
+            .enumerate()
+            .flat_map(|(index, entry)| {
+                under(
+                    format!("/then/statements/{index}"),
+                    std::slice::from_ref(entry),
+                )
+            })
+            .collect(),
+        "writeSequence" => {
+            let statements = sequence(get(then, "statements"));
+            let counts = sequence(when.and_then(|when| get(when, "writeSequence")))
+                .iter()
+                .map(|entry| match get(entry, "statements") {
+                    Some(JsonValue::Integer(count)) => {
+                        usize::try_from(count.as_i64().unwrap()).unwrap()
+                    }
+                    _ => 1,
+                });
+            counts
+                .enumerate()
+                .scan(0, |start, (index, count)| {
+                    let entries = statements.get(*start..*start + count).unwrap_or(&[]);
+                    *start += count;
+                    Some(under(format!("/writeSequence/{index}"), entries))
+                })
+                .flatten()
+                .collect()
+        }
+        "scenario" => sequence(when.and_then(|when| get(when, "scenario")))
+            .iter()
+            .enumerate()
+            .flat_map(|(index, step)| {
+                let own = if get(step, "objectQuery").is_some() {
+                    "objectQuery"
+                } else {
+                    "write"
+                };
+                under(
+                    format!("/scenario/{index}/flush"),
+                    sequence(get(step, "flush")),
+                )
+                .into_iter()
+                .chain(under(
+                    format!("/scenario/{index}/{own}"),
+                    sequence(get(step, "statements")),
+                ))
+            })
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// SQL as the comparison reads it: whitespace runs collapsed.
+pub fn normalized(sql: &str) -> String {
+    sql.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// A statement as the comparison reads it: its normalized Postgres text and
+/// its binds.
+pub fn statement(entry: &JsonValue) -> (String, JsonValue) {
+    let sql = match get(entry, "sql") {
+        Some(JsonValue::String(sql)) => sql.as_str(),
+        dialects => text(dialects.and_then(|dialects| get(dialects, "postgres"))),
+    };
+    (
+        normalized(sql),
+        JsonValue::Sequence(sequence(get(entry, "binds")).to_vec()),
+    )
+}
+
+/// The statements an envelope emitted, each under its case pointer, read as
+/// a golden is.
+pub fn emitted(envelope: &JsonValue) -> Vec<(String, String, JsonValue)> {
+    sequence(get(envelope, "emissions"))
+        .iter()
+        .map(|emission| {
+            let (sql, binds) = statement(emission);
+            (text(get(emission, "casePointer")).to_owned(), sql, binds)
+        })
+        .collect()
+}

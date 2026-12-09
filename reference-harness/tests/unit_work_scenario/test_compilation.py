@@ -72,23 +72,22 @@ def test_every_authored_scenario_is_judged_clean_before_any_database(scenario_ca
                 pass  # judged clean, then asked for a database
 
 
-def test_rollback_scenario_step_is_discovered_and_self_describes(corpus_case) -> None:
+def test_rollback_scenario_force_flushes_inside_its_group_and_aborts_unsent(corpus_case) -> None:
     case = corpus_case("m-unit-work-002-rollback-discards-writes.yaml")
     abandoned = {
         label for label, fate in case.then["units"].items() if fate["outcome"] == "rolledBack"
     }
-    rollback_steps = [
-        step for step in case.scenario if step.get("uow") in abandoned and "write" in step
-    ]
-    assert rollback_steps, "no rollback scenario step discovered"
-    for step in rollback_steps:
-        # An ABORTED write step is still a write step that lists golden DML (it is
-        # applied then rolled back) and declares its Database Calls (the DML executes).
-        assert "write" in step
-        assert step.get("statements"), "a rollback write step must list golden DML"
-        assert step["databaseCalls"] >= 1
-    # The rolled-back step's statements are counted as Database Calls exactly like a
-    # committed write, so the count-consistency check MUST still hold.
+    group = [step for step in case.scenario if step.get("uow") in abandoned]
+    writes = [step for step in group if "write" in step]
+    assert writes, "no rollback scenario write step discovered"
+    for step in writes:
+        # A grouped keyed write's call queues its writes, so it lists no golden DML
+        # and costs no Database Call of its own.
+        assert not step.get("statements")
+        assert step["databaseCalls"] == 0
+    # The find re-issued inside the doomed group presents the forced flush its
+    # abort then erases.
+    assert "objectQuery" in group[-1] and group[-1].get("flush")
     assert_judged(case)
 
 
@@ -204,6 +203,35 @@ def test_a_keyed_write_before_its_groups_last_step_lists_no_statements(damaged_c
     write["statements"] = find.pop("flush")
     write["databaseCalls"], find["databaseCalls"] = 1, 1
     with pytest.raises(CaseFailure, match=r"scenario\[1\] lists 1 golden statement"):
+        assert_judged(case)
+
+
+def test_a_keyed_write_ending_an_abandoned_group_lists_no_statements(damaged_case) -> None:
+    case = damaged_case("m-unit-work-002-rollback-discards-writes.yaml")
+    _observe, write, find, _after = case.when["scenario"]
+    write["statements"] = find.pop("flush")
+    write["databaseCalls"], find["databaseCalls"] = 1, 1
+    case.when["scenario"].remove(find)
+    case.then["databaseCalls"] = 3
+    with pytest.raises(CaseFailure, match=r"scenario\[1\] .* which its callback abandons"):
+        assert_judged(case)
+
+
+def test_an_ungrouped_keyed_write_that_rolls_back_lists_no_statements(damaged_case) -> None:
+    case = damaged_case("m-unit-work-011-rollback-discards-insert.yaml")
+    write = case.when["scenario"][0]
+    write["statements"] = [
+        {
+            "sql": {
+                "postgres": "insert into px.account(id, owner, balance, version) "
+                "values (?, ?, ?, ?)"
+            },
+            "binds": [7, "Newton", "5.00", 1],
+        }
+    ]
+    write["databaseCalls"] = 1
+    case.then["databaseCalls"] = 2
+    with pytest.raises(CaseFailure, match=r"scenario\[0\] .* still buffered"):
         assert_judged(case)
 
 

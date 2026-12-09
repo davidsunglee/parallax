@@ -227,7 +227,7 @@ source is never changed. `order.edit(..)` is the input of `amend` and
   null, while a field never set keeps its stored value.
 - `amend` and `delete` answer `()`. Values are judged when the write is
   awaited: a draft accepts `f64::NAN`, and `amend` refuses it as
-  `member-value-invalid`.
+  `field-value-unstorable`.
 - An amendment of an explicitly versioned object whose version is already its
   declared width's largest value cannot advance it, and is refused as
   `version-exhausted` of kind `Usage`.
@@ -247,11 +247,17 @@ tx.delete(&order).await?;
 - A nullable member an inserted row omits is inserted null, and a member
   stated twice keeps its last value.
 - A value is judged against its member's Neutral Type when the write is
-  awaited, and its carrier is never converted: `set("total", 5)` states an
-  `i32`, which an `Int64` member refuses as `member-value-invalid`.
-- A member the entity lacks is refused as `member-not-in-entity`, an
-  amendment of a key or read-only member as `member-not-assignable`, and a
-  required member omitted or set to `Value::Null` as
+  awaited, and its carrier is never converted. It is refused as core refuses a
+  [serialized value](../../../core/spec/m-unit-work.md#serialized-write-elaboration):
+  `set("total", 5)` states an `i32`, which an `Int64` member refuses as
+  `neutral-literal-type-mismatch`, and `f64::NAN`, or a numeric its
+  declaration cannot hold, is `neutral-literal-out-of-space`. A `Value` holds
+  a value rather than a spelling, so no Wire value is
+  `neutral-literal-noncanonical`, and a numeric stated at a smaller scale is
+  the same value at its declared one.
+- A member the entity lacks is refused as `write-name-undeclared`, an
+  amendment of a key or read-only member as `write-attribute-not-assignable`,
+  and a required member omitted or set to `Value::Null` as
   `write-required-attribute-missing`.
 
 ### Stated targets
@@ -303,6 +309,15 @@ There is one node type, whatever read it, and one inserted type, so no type
 says which attempt a value belongs to: core's
 [Current-attempt source admission](../../../core/spec/m-unit-work.md#current-attempt-source-admission)
 stays a run-time refusal.
+
+A value's type carries the rest of its provenance. `insert` takes no read or
+inserted object, so core's AlreadyStored refusal, and its ForeignLifecycle
+refusal of an insert, cannot be written, and a struct or Wire row has no
+`edit(..)` to hand to `amend` ([Rust binding](rust.md#compile-time-refusals)).
+Each `Database` is its own framework-managed source, even over the same store.
+What stays at run time is an edit of a node another `Database` read, refused
+as `write-value-foreign-lifecycle`, and an edit of an inserted object whose
+insertion's authority has ended, refused as `write-value-not-stored`.
 
 ## Errors
 

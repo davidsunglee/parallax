@@ -1,0 +1,18 @@
+[package]
+name = "parallax-test-compatibility-db"
+description = "The portable compatibility corpus run against a real database through the in-process adapter, and the fixture's provisioning graded against the corpus."
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dev-dependencies]
+parallax-conformance.workspace = true
+parallax-core.workspace = true
+parallax-descriptor.workspace = true
+parallax-fixture-db.workspace = true
+parallax-postgres.workspace = true
+parallax-yaml-json.workspace = true
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+
+[lints]
+workspace = true

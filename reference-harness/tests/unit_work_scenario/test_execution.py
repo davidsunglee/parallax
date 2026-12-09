@@ -88,23 +88,25 @@ def test_a_group_shares_one_session_and_commits_after_its_last_step(corpus_case)
 
 
 def test_a_doomed_group_rolls_back_and_the_post_abort_find_leaves_it(corpus_case) -> None:
-    # m-unit-work-002: steps 0-1 share the doomed `doomed-update` group (the write
-    # declares `rollback: true`); step 2, the post-abort find, is UNGROUPED. The
-    # group's session ROLLS BACK, never commits, and the re-resolve runs on the
-    # provider's own connection instead — exactly the abort contract's promise that
-    # the aborted group's connection never serves it.
+    # m-unit-work-002: steps 0-2 share the doomed `doomed-update` group, whose
+    # re-issued find runs the forced flush on the held session; step 3, the
+    # post-abort find, is UNGROUPED. The group's session ROLLS BACK, never commits,
+    # and the re-resolve runs on the provider's own connection instead — exactly
+    # the abort contract's promise that the aborted group's connection never
+    # serves it.
     case = corpus_case("m-unit-work-002-rollback-discards-writes.yaml")
-    observe, restored = _observed(case)
-    with ScriptedProvider(script=[observe, Affected(1), restored]) as db:
+    observe, flushed, restored = _observed(case)
+    with ScriptedProvider(script=[observe, Affected(1), flushed, restored]) as db:
         assert_unit_work_scenario(case, db)
 
     assert db.sessions == 1
     assert [call for call in db.chronology if not isinstance(call, (Reset, Ddl, Fixtures))] == [
         Opened(0),
         Queried(0, *_pair(case, 0)),
-        Executed(0, *_pair(case, 1)),
+        Executed(0, *_pair(case, 2, member="flush")),
+        Queried(0, *_pair(case, 2)),
         RolledBack(0),
-        Queried(None, *_pair(case, 2)),
+        Queried(None, *_pair(case, 3)),
     ]
 
 
@@ -175,18 +177,18 @@ def test_an_ungrouped_committed_write_applies_on_the_providers_own_connection(
 
 
 def test_an_ungrouped_rolled_back_write_opens_its_own_single_step_session(corpus_case) -> None:
-    # m-unit-work-011: the write lands in the atomic scope the abort discards, so it
-    # gets a session of its OWN, rolled back at the end of that one step, while the
-    # find that follows re-resolves on the provider's connection.
+    # m-unit-work-011: the write is its own unit of work, so it gets a session of
+    # its OWN, rolled back at the end of that one step with its insert still
+    # buffered and therefore never sent, while the find that follows re-resolves
+    # on the provider's connection.
     case = corpus_case("m-unit-work-011-rollback-discards-insert.yaml")
     (observed,) = _observed(case)
-    with ScriptedProvider(script=[Affected(1), observed]) as db:
+    with ScriptedProvider(script=[observed]) as db:
         assert_unit_work_scenario(case, db)
 
     assert db.sessions == 1
     assert [call for call in db.chronology if not isinstance(call, (Reset, Ddl, Fixtures))] == [
         Opened(0),
-        Executed(0, *_pair(case, 0)),
         RolledBack(0),
         Queried(None, *_pair(case, 1)),
     ]

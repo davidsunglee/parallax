@@ -409,9 +409,12 @@ name = "parallax-conformance"
 version = "0.0.0"
 dependencies = [
  "parallax",
+ "parallax-core",
  "parallax-descriptor",
+ "parallax-fixture-db",
  "parallax-postgres",
  "parallax-yaml-json",
+ "tokio",
 ]
 
 [[package]]
@@ -439,6 +442,7 @@ version = "0.0.0"
 dependencies = [
  "parallax-core",
  "parallax-postgres",
+ "sha2",
  "tokio",
  "tokio-postgres",
 ]
@@ -489,6 +493,19 @@ dependencies = [
  "rust_decimal",
  "trybuild",
  "uuid",
+]
+
+[[package]]
+name = "parallax-test-compatibility-db"
+version = "0.0.0"
+dependencies = [
+ "parallax-conformance",
+ "parallax-core",
+ "parallax-descriptor",
+ "parallax-fixture-db",
+ "parallax-postgres",
+ "parallax-yaml-json",
+ "tokio",
 ]
 
 [[package]]

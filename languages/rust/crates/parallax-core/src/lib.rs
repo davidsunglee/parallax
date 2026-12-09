@@ -7,6 +7,7 @@ mod credentials;
 mod database_binding;
 mod db_error;
 mod dialect;
+mod edit;
 mod error;
 mod execution;
 mod facets;
@@ -35,7 +36,7 @@ mod write_payload;
 pub use cache::LruCache;
 pub use database_binding::{
     Binding, BindingIssue, BindingPhase, BindingRefusal, Location, ResolvedBinding, ResolvedTable,
-    TableOverride, resolve,
+    SequenceOverride, TableOverride, resolve,
 };
 pub use error::{Error, ErrorKind};
 pub use execution::{Attempt, Edition, Runtime};

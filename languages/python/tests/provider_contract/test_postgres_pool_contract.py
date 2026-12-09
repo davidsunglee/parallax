@@ -1505,7 +1505,7 @@ def test_an_idle_reservation_connection_is_released_by_the_writer_s_idle_limit(
     application_name = f"parallax_reservation_{uuid.uuid4().hex[:12]}"
     runtime = _runtime(
         profile_run,
-        pool=PoolOptions(min_size=1, max_size=1, max_idle=0.5),
+        pool=PoolOptions(min_size=1, max_size=1, idle_timeout=0.5),
         settings={"application_name": application_name},
     )
     try:

@@ -109,14 +109,14 @@ class PoolOptions(_SharedRetention):
     """Keep connections between operations, within a bounded capacity.
 
     ``min_size`` is the capacity the runtime tries to keep ready and ``max_size``
-    the ceiling it may grow to; ``max_idle`` retires capacity above the minimum
+    the ceiling it may grow to; ``idle_timeout`` retires capacity above the minimum
     incrementally rather than giving each connection an exact idle deadline.
     Neither that retirement nor retirement by age interrupts a connection an
     operation is using.
     """
 
     min_size: int = 1
-    max_idle: float = 600.0
+    idle_timeout: float = 600.0
 
     def __post_init__(self) -> None:
         super().__post_init__()
@@ -126,7 +126,7 @@ class PoolOptions(_SharedRetention):
                 f"min_size takes 0 through max_size={self.max_size} (got {self.min_size!r})"
             )
         _set_normalized_fields(
-            self, min_size=minimum, max_idle=positive_seconds("max_idle", self.max_idle)
+            self, min_size=minimum, idle_timeout=positive_seconds("idle_timeout", self.idle_timeout)
         )
 
 
@@ -139,7 +139,7 @@ class OnDemandOptions(_SharedRetention):
     which case it is handed straight on, or replaced on a pool worker if it came
     back broken or expired. So this bounds concurrency without holding inventory — it does NOT
     promise a brand-new physical connection per operation, and there is no
-    ``min_size`` or ``max_idle`` here because there is no inventory for either to
+    ``min_size`` or ``idle_timeout`` here because there is no inventory for either to
     describe. ``max_lifetime``, ``reconnect_timeout``, and ``num_workers`` still
     apply: they govern the replacement and hand-on paths rather than idle
     retention.

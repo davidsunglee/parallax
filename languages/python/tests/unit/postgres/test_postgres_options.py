@@ -33,19 +33,19 @@ _SECRET = Password("hunter2")
 def test_the_retaining_defaults_are_the_documented_starting_point() -> None:
     options = PoolOptions()
     assert (options.min_size, options.max_size) == (1, 10)
-    assert (options.max_waiting, options.max_idle) == (0, 600.0)
+    assert (options.max_waiting, options.idle_timeout) == (0, 600.0)
     assert options.max_lifetime == 3600.0
     assert (options.reconnect_timeout, options.num_workers) == (300.0, 3)
 
 
 def test_on_demand_exposes_no_setting_for_inventory_it_does_not_keep() -> None:
-    # `min_size` and `max_idle` describe retained capacity, so a policy that
+    # `min_size` and `idle_timeout` describe retained capacity, so a policy that
     # retains none has no spelling for either rather than a spelling that means
     # nothing.
     options = OnDemandOptions()
     assert options.max_size == 10
     assert not hasattr(options, "min_size")
-    assert not hasattr(options, "max_idle")
+    assert not hasattr(options, "idle_timeout")
 
 
 def test_omitting_the_policy_selects_the_retaining_defaults() -> None:
@@ -120,7 +120,7 @@ def _options(**overrides: object) -> PoolOptions:
     return PoolOptions(**cast("Any", overrides))
 
 
-@pytest.mark.parametrize("field", ["max_idle", "max_lifetime", "reconnect_timeout"])
+@pytest.mark.parametrize("field", ["idle_timeout", "max_lifetime", "reconnect_timeout"])
 def test_a_duration_takes_finite_positive_seconds(field: str) -> None:
     # Zero and infinity would be sentinels for "disabled" and "unlimited", and
     # neither is a control this configuration offers.
@@ -218,7 +218,7 @@ def test_no_relationship_is_invented_between_independent_controls() -> None:
     # retirement longer than a lifetime, are odd rather than invalid: they are
     # separate controls and Parallax states no ordering between them.
     assert _adapter(acquire_timeout=60.0, startup_timeout=1.0).acquire_timeout == 60.0
-    assert PoolOptions(max_idle=7200.0, max_lifetime=60.0).max_idle == 7200.0
+    assert PoolOptions(idle_timeout=7200.0, max_lifetime=60.0).idle_timeout == 7200.0
 
 
 def test_the_policy_itself_is_typed_and_a_bare_flag_is_not_one() -> None:

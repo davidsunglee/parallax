@@ -9,7 +9,7 @@ import pytest
 
 from parallax.conformance import _case_ingress, models
 from parallax.conformance._mechanism.envelope import UnclassifiedEngineError
-from parallax.conformance._mechanism.transaction_control import transact, write_adapter
+from parallax.conformance._mechanism.transaction_control import transact
 from parallax.conformance._simulated_write_steps import SimulatedWriteSteps
 from parallax.conformance._wire_submission import (
     Buffered,
@@ -55,9 +55,7 @@ def _run[T](
     domain = models.load_domain_model(models.default_models_dir() / f"{name}.yaml")
     model = models.accepted_model_of(domain)
     serving = ServingModel(prepare_model(domain, edition=name, binding=TEST_BINDING))
-    with Database.connect(
-        write_adapter(port, rollback=False), serving, clock=FixedClock(_NOW)
-    ) as root:
+    with Database.connect(port, serving, clock=FixedClock(_NOW)) as root:
 
         def attempt(tx: TxnContext) -> T:
             return body(WireSubmitter(tx, model), tx, model)

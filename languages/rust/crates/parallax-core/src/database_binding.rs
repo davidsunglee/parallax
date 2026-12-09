@@ -1,14 +1,15 @@
-//! Database Binding: where one deployment places a model's tables, and the
-//! offline resolution that places every mapping owner of a model or refuses.
+//! Database Binding: where one deployment places a model's tables and
+//! sequences, and the offline resolution that places every mapping owner and
+//! every logical allocator of a model or refuses.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 
 use crate::dialect::Dialect;
-use crate::model::{DomainModel, EntityId, EntityIdentity, EntityMetadata};
+use crate::model::{DomainModel, EntityId, EntityIdentity, EntityMetadata, KeySequence};
 
-/// A location's qualifier: the components that place a table, in the
-/// backend's order, each a raw identifier.
+/// A location's qualifier: the components that place a table or a sequence,
+/// in the backend's order, each a raw identifier.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Location(Vec<String>);
 
@@ -33,6 +34,20 @@ impl TableOverride {
     }
 }
 
+/// One logical allocator's override: a location, a sequence name, or both.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SequenceOverride {
+    location: Option<Location>,
+    sequence: Option<String>,
+}
+
+impl SequenceOverride {
+    #[must_use]
+    pub fn new(location: Option<Location>, sequence: Option<String>) -> Self {
+        Self { location, sequence }
+    }
+}
+
 /// A binding for one backend, normalized: each map in canonical order.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Binding {
@@ -42,6 +57,7 @@ pub struct Binding {
     default: Option<Location>,
     namespaces: BTreeMap<String, Location>,
     entities: BTreeMap<EntityIdentity, TableOverride>,
+    sequences: BTreeMap<String, SequenceOverride>,
 }
 
 impl Binding {
@@ -54,6 +70,7 @@ impl Binding {
         default: Option<Location>,
         namespaces: impl IntoIterator<Item = (String, Location)>,
         entities: impl IntoIterator<Item = (EntityIdentity, TableOverride)>,
+        sequences: impl IntoIterator<Item = (String, SequenceOverride)>,
     ) -> Self {
         Self {
             backend,
@@ -61,6 +78,7 @@ impl Binding {
             default,
             namespaces: namespaces.into_iter().collect(),
             entities: entities.into_iter().collect(),
+            sequences: sequences.into_iter().collect(),
         }
     }
 }
@@ -155,6 +173,12 @@ impl ResolvedTable {
         &self.qualifier
     }
 
+    /// The raw local name, unqualified and unquoted.
+    #[must_use]
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
     /// The qualified reference every statement naming the table reads.
     #[must_use]
     pub fn sql_reference(&self) -> &str {
@@ -219,7 +243,13 @@ impl Binding {
                 )
             })
         });
-        default.chain(namespaces).chain(entities)
+        let sequences = self.sequences.iter().filter_map(move |(allocator, entry)| {
+            entry
+                .location
+                .as_ref()
+                .map(|location| (path(&["sequences", allocator, component]), location))
+        });
+        default.chain(namespaces).chain(entities).chain(sequences)
     }
 
     /// The issues of the binding's own shape.
@@ -240,6 +270,28 @@ impl Binding {
                     )
                 })
         });
+        let empty_sequences = self.sequences.iter().filter_map(|(allocator, entry)| {
+            entry
+                .sequence
+                .as_ref()
+                .filter(|sequence| sequence.is_empty())
+                .map(|_| {
+                    BindingIssue::new(
+                        "binding-identifier-invalid",
+                        path(&["sequences", allocator, "sequence"]),
+                    )
+                })
+        });
+        let sequence_keys = self
+            .sequences
+            .keys()
+            .filter(|allocator| allocator.is_empty())
+            .map(|allocator| {
+                BindingIssue::new(
+                    "binding-sequence-key-invalid",
+                    path(&["sequences", allocator]),
+                )
+            });
         let namespace_keys = self
             .namespaces
             .keys()
@@ -267,14 +319,17 @@ impl Binding {
             BindingPhase::Definition,
             empty_locations
                 .chain(empty_tables)
+                .chain(empty_sequences)
                 .chain(namespace_keys)
                 .chain(entity_keys)
+                .chain(sequence_keys)
                 .collect(),
         )
     }
 }
 
-/// Places every mapping owner of `model` as `binding` says.
+/// Places every mapping owner and every logical allocator of `model` as
+/// `binding` says.
 ///
 /// # Errors
 ///
@@ -335,12 +390,16 @@ pub fn resolve(binding: &Binding, model: &DomainModel) -> Result<ResolvedBinding
         .filter_map(|placed| placed.as_ref().err())
         .flatten()
         .cloned();
+    let sequences = sequence_issues(binding, model, &holders);
     refused(
         BindingPhase::Resolution,
         unknown_entities
             .chain(unknown_namespaces)
+            .chain(sequences.unknown)
             .chain(unplaced)
+            .chain(sequences.unplaced)
             .chain(collisions)
+            .chain(sequences.collisions)
             .collect(),
     )?;
     Ok(ResolvedBinding {
@@ -353,39 +412,117 @@ pub fn resolve(binding: &Binding, model: &DomainModel) -> Result<ResolvedBinding
     })
 }
 
+/// The issues of placing a model's logical allocators, by the position each
+/// group takes among resolution's issues.
+struct SequenceIssues {
+    unknown: Vec<BindingIssue>,
+    unplaced: Vec<BindingIssue>,
+    collisions: Vec<BindingIssue>,
+}
+
+/// Places every logical allocator of `model`, judging each against the
+/// tables `holders` already hold.
+fn sequence_issues(
+    binding: &Binding,
+    model: &DomainModel,
+    holders: &HashMap<(&[String], &str), &EntityIdentity>,
+) -> SequenceIssues {
+    let allocators: BTreeSet<&str> = model
+        .entities()
+        .flat_map(|entity| entity.attributes().collect::<Vec<_>>())
+        .filter_map(|attribute| attribute.key_sequence().map(KeySequence::name))
+        .collect();
+    let unknown_sequences = binding
+        .sequences
+        .keys()
+        .filter(|allocator| !allocators.contains(allocator.as_str()))
+        .map(|allocator| {
+            BindingIssue::new("binding-sequence-unknown", path(&["sequences", allocator]))
+        });
+    let sequences: Vec<Result<(&str, Relation), Vec<BindingIssue>>> = allocators
+        .iter()
+        .map(|&allocator| place_sequence(binding, allocator).map(|sequence| (allocator, sequence)))
+        .collect();
+    let placed_sequences: Vec<&(&str, Relation)> = sequences
+        .iter()
+        .filter_map(|placed| placed.as_ref().ok())
+        .collect();
+    let mut sequence_holders: HashMap<&Relation, &str> = HashMap::new();
+    let sequence_collisions: Vec<BindingIssue> = placed_sequences
+        .iter()
+        .filter_map(|(allocator, sequence)| {
+            sequence_holders
+                .insert(sequence, allocator)
+                .map(|earlier| BindingIssue {
+                    related: vec![path(&["sequences", earlier])],
+                    ..BindingIssue::new(
+                        "binding-sequence-collision",
+                        path(&["sequences", allocator]),
+                    )
+                })
+        })
+        .collect();
+    let sequence_table_collisions = placed_sequences.iter().filter_map(|(allocator, sequence)| {
+        holders
+            .get(&(sequence.qualifier.as_slice(), sequence.name.as_str()))
+            .map(|owner| BindingIssue {
+                related: vec![path(&["entities", &owner.to_string()])],
+                ..BindingIssue::new(
+                    "binding-sequence-table-collision",
+                    path(&["sequences", allocator]),
+                )
+            })
+    });
+    let unplaced_sequences = sequences
+        .iter()
+        .filter_map(|placed| placed.as_ref().err())
+        .flatten()
+        .cloned();
+    SequenceIssues {
+        unknown: unknown_sequences.collect(),
+        unplaced: unplaced_sequences.collect(),
+        collisions: sequence_collisions
+            .into_iter()
+            .chain(sequence_table_collisions)
+            .collect(),
+    }
+}
+
+/// Where an entry or a section of the binding supplies a location, and the
+/// path of that position.
+type Supplied<'b> = Option<(&'b Location, Vec<String>)>;
+
+/// The location a section supplies at `section_path`.
+fn supplied<'b>(
+    location: Option<&'b Location>,
+    section_path: Vec<String>,
+    component: &str,
+) -> Supplied<'b> {
+    location.map(|location| (location, [section_path, path(&[component])].concat()))
+}
+
 /// The owner's physical table: its location from its entry, its namespace or
-/// the default, and its name from its entry or its declared table. The
-/// location and the name are judged apart, so each reports its own issue.
+/// the default, and its name from its entry or its declared table.
 fn place(binding: &Binding, owner: EntityMetadata<'_>) -> Result<ResolvedTable, Vec<BindingIssue>> {
     let identity = owner.identity();
     let entry_path = path(&["entities", &identity.to_string()]);
     let entry = binding.entities.get(identity);
-    let namespace = identity
-        .namespace()
-        .and_then(|namespace| binding.namespaces.get_key_value(namespace));
-    let location = entry
-        .and_then(|entry| entry.location.as_ref())
-        .map(|location| {
-            (
-                location,
-                [entry_path.clone(), path(&[binding.component])].concat(),
-            )
-        })
-        .or_else(|| {
-            namespace.map(|(namespace, location)| {
-                (
-                    location,
-                    path(&["namespaces", namespace, binding.component]),
-                )
+    let component = binding.component;
+    let location = supplied(
+        entry.and_then(|entry| entry.location.as_ref()),
+        entry_path.clone(),
+        component,
+    )
+    .or_else(|| {
+        identity
+            .namespace()
+            .and_then(|namespace| binding.namespaces.get_key_value(namespace))
+            .and_then(|(namespace, location)| {
+                supplied(Some(location), path(&["namespaces", namespace]), component)
             })
-        })
-        .or_else(|| {
-            binding
-                .default
-                .as_ref()
-                .map(|location| (location, path(&["default", binding.component])))
-        });
-    let (name, name_path) = entry.and_then(|entry| entry.table.clone()).map_or_else(
+    })
+    .or_else(|| supplied(binding.default.as_ref(), path(&["default"]), component));
+    let name = entry.and_then(|entry| entry.table.clone()).map_or_else(
         || {
             (
                 owner.table().unwrap_or_default().to_owned(),
@@ -394,10 +531,65 @@ fn place(binding: &Binding, owner: EntityMetadata<'_>) -> Result<ResolvedTable, 
         },
         |table| (table, [entry_path.clone(), path(&["table"])].concat()),
     );
-    let invalid =
-        |component: &str| component.contains('\0') || component.len() > MAX_IDENTIFIER_BYTES;
-    let location_issue = match &location {
-        None => Some(BindingIssue::new("binding-table-unresolved", entry_path)),
+    let relation = judged(
+        &location,
+        name,
+        BindingIssue::new("binding-table-unresolved", entry_path),
+    )?;
+    let reference = relation
+        .qualifier
+        .iter()
+        .chain([&relation.name])
+        .map(|component| binding.backend.quote(component).into_owned())
+        .collect::<Vec<_>>()
+        .join(".");
+    Ok(ResolvedTable {
+        qualifier: relation.qualifier,
+        name: relation.name,
+        reference,
+    })
+}
+
+/// A relation's physical name: its qualifier and its local name.
+#[derive(Debug, PartialEq, Eq, Hash)]
+struct Relation {
+    qualifier: Vec<String>,
+    name: String,
+}
+
+/// The allocator's physical sequence: its location from its entry or the
+/// default, and its name from its entry or its allocator key. Sequences
+/// follow no namespace.
+fn place_sequence(binding: &Binding, allocator: &str) -> Result<Relation, Vec<BindingIssue>> {
+    let entry_path = path(&["sequences", allocator]);
+    let entry = binding.sequences.get(allocator);
+    let component = binding.component;
+    let location = supplied(
+        entry.and_then(|entry| entry.location.as_ref()),
+        entry_path.clone(),
+        component,
+    )
+    .or_else(|| supplied(binding.default.as_ref(), path(&["default"]), component));
+    let name = entry.and_then(|entry| entry.sequence.clone()).map_or_else(
+        || (allocator.to_owned(), entry_path.clone()),
+        |sequence| (sequence, [entry_path.clone(), path(&["sequence"])].concat()),
+    );
+    judged(
+        &location,
+        name,
+        BindingIssue::new("binding-sequence-unresolved", entry_path),
+    )
+}
+
+/// The relation a location and a name place, each judged apart so that each
+/// reports its own issue, or `unresolved` where no location is supplied.
+fn judged(
+    location: &Supplied<'_>,
+    (name, name_path): (String, Vec<String>),
+    unresolved: BindingIssue,
+) -> Result<Relation, Vec<BindingIssue>> {
+    let location_issue = match location {
+        None => Some(unresolved),
         Some((location, location_path)) => location
             .0
             .iter()
@@ -408,21 +600,16 @@ fn place(binding: &Binding, owner: EntityMetadata<'_>) -> Result<ResolvedTable, 
         invalid(&name).then(|| BindingIssue::new("binding-identifier-invalid", name_path));
     let issues: Vec<BindingIssue> = location_issue.into_iter().chain(name_issue).collect();
     match location {
-        Some((location, _)) if issues.is_empty() => {
-            let dialect = binding.backend;
-            let reference = location
-                .0
-                .iter()
-                .chain([&name])
-                .map(|component| dialect.quote(component).into_owned())
-                .collect::<Vec<_>>()
-                .join(".");
-            Ok(ResolvedTable {
-                qualifier: location.0.clone(),
-                name,
-                reference,
-            })
-        }
+        Some((location, _)) if issues.is_empty() => Ok(Relation {
+            qualifier: location.0.clone(),
+            name,
+        }),
         _ => Err(issues),
     }
+}
+
+/// Whether a resolved identifier component is one the backend cannot keep
+/// whole.
+fn invalid(component: &str) -> bool {
+    component.contains('\0') || component.len() > MAX_IDENTIFIER_BYTES
 }

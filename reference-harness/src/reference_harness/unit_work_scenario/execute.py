@@ -142,12 +142,13 @@ def _apply_ungrouped_write(
 ) -> None:
     """Apply a write that is its own unit of work.
 
-    A ROLLED-BACK one applies each DML statement inside a manual-commit session
-    and then discards it: the write lands in the atomic scope the abort discards,
-    so a later find MUST re-resolve and observe the ORIGINAL rows, never the
-    aborted write. A COMMITTED one applies on the provider's autocommit connection
-    (read-your-own-writes / cache invalidation) and captures no rows; a later find
-    observes the committed state.
+    A ROLLED-BACK one applies what its call presented inside a manual-commit
+    session and then discards it — the keyed writes it left buffered list
+    nothing, the abort having discarded them unsent — so a later find MUST
+    re-resolve and observe the ORIGINAL rows, never the aborted write. A
+    COMMITTED one applies on the provider's autocommit connection
+    (read-your-own-writes / cache invalidation) and captures no rows; a later
+    find observes the committed state.
     """
     pairs = step.statements.pairs(dialect)
     if not step.rolls_back:

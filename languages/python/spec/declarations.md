@@ -162,8 +162,10 @@ An empty edit is legal and preserves an existing Change Record. Entity edits
 carry read provenance and already-loaded relationship objects, including a view
 of the old target when the edit changes a join endpoint.
 
-Application state outside declared members is shallow-carried without invoking
-assignment hooks. Every `functools.cached_property` cache is dropped on every
+Application state outside declared members is shallow-carried by writing the
+copy's instance state rather than assigning its attributes, so a read-only
+property cannot refuse the carry and a property setter neither runs nor alters
+the carried value. Every `functools.cached_property` cache is dropped on every
 edit, including an empty edit. A manually seeded cache has no such declaration
 and is carried. Value Object presence is reflected by `model_fields_set`:
 omission and explicit `None` remain distinct through nested hydration and edits.

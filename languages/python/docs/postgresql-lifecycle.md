@@ -280,7 +280,7 @@ is already waiting for one. Omitting `pool` takes the retaining defaults.
 | `min_size` | 1 | — (no inventory to keep) |
 | `max_size` | 10 | 10 |
 | `max_waiting` | 0 (uncounted) | 0 (uncounted) |
-| `max_idle` | 600.0 s | — (no inventory to retire) |
+| `idle_timeout` | 600.0 s | — (no inventory to retire) |
 | `max_lifetime` | 3600.0 s | 3600.0 s |
 | `reconnect_timeout` | 300.0 s | 300.0 s |
 | `num_workers` | 3 | 3 |
@@ -296,7 +296,7 @@ them optimal** — tune from measured occupancy and queue latency, which the poo
 observation section below is how you obtain.
 
 Three of them are the driver's own maintenance and keep the driver's meanings.
-`max_idle` drives periodic, incremental retirement of excess capacity rather
+`idle_timeout` drives periodic, incremental retirement of excess capacity rather
 than an exact per-connection idle deadline. `max_lifetime` retains the driver's
 jitter, so connections built together do not all retire together.
 `reconnect_timeout` bounds the driver's own background attempts to restore
@@ -368,7 +368,7 @@ A model whose keys come from `KeySequence` declarations
 blocks of keys from their sequences, on writer capacity of its own beside its routes.
 
 **One more pool on the writer.** The runtime opens it with the writer's endpoint,
-credentials, `max_idle` and `max_lifetime`, but at a capacity of one connection with no
+credentials, `idle_timeout` and `max_lifetime`, but at a capacity of one connection with no
 minimum and one maintenance worker; an on-demand writer gets an on-demand reservation
 pool of one instead. The pool, with its scheduler and worker threads, opens with the
 root, whether or not the model generates a key, so the root's pool observations keep one
@@ -571,7 +571,7 @@ Each route proves readiness by acquiring, probing, and returning one
 connection. The retaining pool fills toward `min_size` in the background and
 can finish filling after startup returns. If the probe has to wait for the
 initial fill, the pool can grow to `min_size + 1` at startup, bounded by
-`max_size`. The extra connection can retire after `max_idle`.
+`max_size`. The extra connection can retire after `idle_timeout`.
 
 Readiness proves the writer first and then the reader, within what remains of
 the one `startup_timeout`, and the reader must authenticate the same login as

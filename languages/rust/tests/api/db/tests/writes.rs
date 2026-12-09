@@ -610,10 +610,10 @@ async fn a_payload_is_judged_names_first_then_values() {
     let database = database().await;
     let db = scope(&database).await;
     db.transact(async |tx| {
-        let undeclared = (USAGE, "member-not-in-entity");
+        let undeclared = (USAGE, "write-name-undeclared");
         let missing = (USAGE, "write-required-attribute-missing");
-        let invalid = (USAGE, "member-value-invalid");
-        let unassignable = (USAGE, "member-not-assignable");
+        let mismatched = (USAGE, "neutral-literal-type-mismatch");
+        let unassignable = (USAGE, "write-attribute-not-assignable");
         let row = || Wire::row("Wallet").set("id", 3_i64).set("owner", "lin");
         assert_eq!(
             failure(tx.insert(Wire::row("Purse")).await),
@@ -633,7 +633,7 @@ async fn a_payload_is_judged_names_first_then_values() {
         );
         assert_eq!(
             failure(tx.insert(row().set("balance", 1_i32)).await),
-            invalid
+            mismatched
         );
         let grace = tx.find(Wire::query("Wallet").eq("id", 2_i64)).one().await?;
         assert_eq!(
@@ -659,7 +659,7 @@ async fn a_payload_is_judged_names_first_then_values() {
         );
         assert_eq!(
             failure(tx.amend(grace.edit(|row| row.set("balance", "many"))).await),
-            invalid
+            mismatched
         );
         let red = tx.find(Wire::query("Tag").eq("code", "red")).one().await?;
         assert_eq!(
@@ -669,7 +669,15 @@ async fn a_payload_is_judged_names_first_then_values() {
         let reading = tx.find(Reading::all()).one().await?;
         assert_eq!(
             failure(tx.amend(reading.edit(|r| r.measure.set(f64::NAN))).await),
-            invalid
+            (USAGE, "field-value-unstorable")
+        );
+        let reading = tx.find(Wire::query("Reading")).one().await?;
+        assert_eq!(
+            failure(
+                tx.amend(reading.edit(|row| row.set("measure", f64::NAN)))
+                    .await
+            ),
+            (USAGE, "neutral-literal-out-of-space")
         );
         Ok::<_, AppError>(())
     })
