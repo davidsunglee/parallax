@@ -1,8 +1,11 @@
 //! The claimed corpus run against the pinned server through the in-process
-//! adapter: every claimed case's run envelope agrees with what the case
-//! states. A case on the `api-conformance` lane is answered `error`, since
-//! the API suite grades it.
+//! adapter: every case the described claim selects is answered, and its run
+//! envelope agrees with what the case states. A case on the
+//! `api-conformance` lane is answered `error`, since the API suite grades
+//! it.
 
+#[path = "../../claim.rs"]
+mod claim;
 #[path = "../../goldens.rs"]
 mod goldens;
 
@@ -50,11 +53,35 @@ fn stated_steps(case: &JsonValue) -> (Vec<JsonValue>, Vec<JsonValue>) {
     )
 }
 
-/// The rows of a table as an order-free comparison reads them.
-fn sorted(rows: &[JsonValue]) -> Vec<String> {
-    let mut rows: Vec<String> = rows.iter().map(|row| format!("{row:?}")).collect();
+/// `value` as a comparison reads it: every mapping's entries in key order,
+/// since a mapping's equality ignores the order its keys are written in.
+fn canonical(value: &JsonValue) -> JsonValue {
+    match value {
+        JsonValue::Mapping(mapping) => {
+            let mut entries: Vec<(String, JsonValue)> = mapping
+                .iter()
+                .map(|(key, value)| (key.to_owned(), canonical(value)))
+                .collect();
+            entries.sort_by(|(left, _), (right, _)| left.cmp(right));
+            JsonValue::Mapping(Mapping::from_entries(entries).unwrap())
+        }
+        JsonValue::Sequence(items) => JsonValue::Sequence(items.iter().map(canonical).collect()),
+        other => other.clone(),
+    }
+}
+
+/// Rows as their order-insensitive comparison reads them, where `rows` is
+/// a list of them.
+fn rows(rows: Option<&JsonValue>) -> Option<Vec<String>> {
+    let Some(JsonValue::Sequence(rows)) = rows else {
+        return None;
+    };
+    let mut rows: Vec<String> = rows
+        .iter()
+        .map(|row| format!("{:?}", canonical(row)))
+        .collect();
     rows.sort();
-    rows
+    Some(rows)
 }
 
 fn same_table_state(observed: Option<&JsonValue>, stated: &JsonValue) -> bool {
@@ -66,15 +93,54 @@ fn same_table_state(observed: Option<&JsonValue>, stated: &JsonValue) -> bool {
         let JsonValue::Mapping(tables) = tables else {
             return false;
         };
-        tables.iter().all(|(table, rows)| {
+        tables.iter().all(|(table, stated)| {
             observed
                 .get(schema)
                 .and_then(|observed| get(observed, table))
-                .is_some_and(|observed| {
-                    sorted(sequence(Some(observed))) == sorted(sequence(Some(rows)))
-                })
+                .is_some_and(|observed| rows(Some(observed)) == rows(Some(stated)))
         })
     })
+}
+
+/// Whether each step's published rows are the ones it states, steps in
+/// order and each step's rows in any.
+fn same_step_rows(observed: Option<&JsonValue>, stated: &[JsonValue]) -> bool {
+    let observed = sequence(observed);
+    observed.len() == stated.len()
+        && observed.iter().zip(stated).all(|(observed, stated)| {
+            get(observed, "at") == get(stated, "at")
+                && rows(get(observed, "rows")) == rows(get(stated, "rows"))
+        })
+}
+
+/// The fate of each `uow` group the scenario labels: the one `then.units`
+/// states, else `committed`, the fate of a group stating none; none where
+/// the scenario labels no group.
+fn stated_units(case: &JsonValue, then: &JsonValue) -> Option<JsonValue> {
+    let steps = sequence(get(case, "when").and_then(|when| get(when, "scenario")));
+    let labels = steps
+        .iter()
+        .map(|step| text(get(step, "uow")))
+        .filter(|label| !label.is_empty());
+    let entries = labels.fold(Vec::<(String, JsonValue)>::new(), |mut entries, label| {
+        if !entries.iter().any(|(held, _)| held == label) {
+            let fate = get(then, "units")
+                .and_then(|units| get(units, label))
+                .cloned()
+                .unwrap_or_else(|| {
+                    JsonValue::Mapping(
+                        Mapping::from_entries([(
+                            "outcome".to_owned(),
+                            JsonValue::String("committed".to_owned()),
+                        )])
+                        .unwrap(),
+                    )
+                });
+            entries.push((label.to_owned(), fate));
+        }
+        entries
+    });
+    (!entries.is_empty()).then(|| JsonValue::Mapping(Mapping::from_entries(entries).unwrap()))
 }
 
 /// Every disagreement between a claimed case and its run envelope.
@@ -118,9 +184,9 @@ fn disagreements(case: &JsonValue, envelope: &JsonValue) -> Vec<String> {
             observed("databaseCalls")
         ),
     );
-    if let Some(rows) = get(&then, "rows") {
+    if let Some(stated_rows) = get(&then, "rows") {
         check(
-            observed("rows") == Some(rows),
+            rows(observed("rows")) == rows(Some(stated_rows)),
             &format!("rows: observed {:?}", observed("rows")),
         );
     }
@@ -131,24 +197,23 @@ fn disagreements(case: &JsonValue, envelope: &JsonValue) -> Vec<String> {
         );
     }
     if shape == "scenario" {
-        let (calls, rows) = stated_steps(case);
+        let (calls, step_rows) = stated_steps(case);
         check(
-            observed("stepDatabaseCalls") == Some(&JsonValue::Sequence(calls)),
+            observed("stepDatabaseCalls").map(canonical)
+                == Some(canonical(&JsonValue::Sequence(calls))),
             &format!(
                 "stepDatabaseCalls: observed {:?}",
                 observed("stepDatabaseCalls")
             ),
         );
         check(
-            observed("stepRows") == Some(&JsonValue::Sequence(rows)),
+            same_step_rows(observed("stepRows"), &step_rows),
             &format!("stepRows: observed {:?}", observed("stepRows")),
         );
-        if let Some(units) = get(&then, "units") {
-            check(
-                observed("units") == Some(units),
-                &format!("units: observed {:?}", observed("units")),
-            );
-        }
+        check(
+            observed("units").map(canonical) == stated_units(case, &then).as_ref().map(canonical),
+            &format!("units: observed {:?}", observed("units")),
+        );
     }
     if let Some(class) = get(&then, "errorClass") {
         check(observed("errorClass") == Some(class), "errorClass");
@@ -164,15 +229,20 @@ fn every_claimed_case_runs_as_it_states() {
     let adapter = Adapter::load(&root)
         .unwrap()
         .with_provisioner(provisioner());
+    let capabilities = claim::capabilities(&adapter);
+    let mut graded = 0;
     let failures: Vec<String> = cases(&root)
         .iter()
         .filter_map(|path| {
+            let case = parse_yaml(&fs::read_to_string(path).unwrap()).unwrap();
+            claim::claims(&capabilities, "run", "postgres", &case).then_some((path, case))
+        })
+        .filter_map(|(path, case)| {
+            graded += 1;
             let envelope = parse_json(&adapter.run(path, "pg-full").unwrap().to_json()).unwrap();
             let name = path.file_stem().unwrap().to_string_lossy().into_owned();
-            let case = parse_yaml(&fs::read_to_string(path).unwrap()).unwrap();
             let on_api_lane = text(get(&case, "lane")) == "api-conformance";
             match text(get(&envelope, "status")) {
-                "unsupported" => None,
                 "error" if on_api_lane => None,
                 "ok" if !on_api_lane => {
                     let found = disagreements(&case, &envelope);
@@ -193,4 +263,5 @@ fn every_claimed_case_runs_as_it_states() {
         failures.len(),
         failures.join("\n")
     );
+    assert!(graded > 0, "the claim selects a case");
 }
