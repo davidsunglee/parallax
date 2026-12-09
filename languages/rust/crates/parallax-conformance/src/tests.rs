@@ -454,6 +454,7 @@ fn a_stored_cell_reads_back_as_its_canonical_literal() {
     let string = |text: &str| JsonValue::String(text.to_owned());
     for (declared, text, literal) in [
         (NeutralType::Float32, "1.5", JsonValue::Float(1.5)),
+        (NeutralType::Float32, "1.1", JsonValue::Float(1.1)),
         (NeutralType::Float64, "0.1", JsonValue::Float(0.1)),
         (
             NeutralType::Timestamp,
