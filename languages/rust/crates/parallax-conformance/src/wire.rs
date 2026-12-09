@@ -44,7 +44,10 @@ pub(crate) fn literal(value: &Value) -> JsonValue {
         Value::Boolean(boolean) => JsonValue::Bool(*boolean),
         Value::Int32(integer) => JsonValue::Integer(Integer::from(i64::from(*integer))),
         Value::Int64(integer) => JsonValue::Integer(Integer::from(*integer)),
-        Value::Float32(float) => JsonValue::Float(f64::from(*float)),
+        // The shortest binary32 round trip, not the binary32's exact widening.
+        Value::Float32(float) => {
+            JsonValue::Float(float.to_string().parse().unwrap_or(f64::from(*float)))
+        }
         Value::Float64(float) => JsonValue::Float(*float),
         Value::String(text) => JsonValue::String(text.clone()),
         Value::Numeric(numeric) => JsonValue::String(numeric.to_string()),
