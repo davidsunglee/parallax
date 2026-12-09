@@ -7,7 +7,7 @@ use std::pin::Pin;
 
 use parallax_core::{
     ConversionError, EntityMetadata, EntityRow, Error, ErrorKind, Fetched, MemberCells,
-    MemberPosition, NeutralType, ObjectQuery, Origin, ReadPlan, Value, entity_named,
+    MemberPosition, ObjectQuery, Origin, Payload, ReadPlan, Value, entity_named,
 };
 
 use crate::database::Root;
@@ -48,47 +48,39 @@ impl<'f> MemberReader<'f> {
 /// carries passes over every member but the key and the framework-owned
 /// ones.
 #[doc(hidden)]
-pub struct MemberWriter {
-    /// Each member's value beside the place its author stated it: a draft's
-    /// assignment where it was first made, and a struct's every field at
-    /// once, so its fields keep declaration order.
-    values: Vec<Option<(u64, Value)>>,
-    /// Each member's declared type, in member order.
-    types: Box<[NeutralType]>,
-    /// The index of each member a writer of a write source keeps.
-    kept: Option<Box<[usize]>>,
-    /// The first member whose value Parallax cannot store, and why.
-    refused: Option<(MemberPosition, ConversionError)>,
+pub struct MemberWriter<'m> {
+    entity: EntityMetadata<'m>,
+    kept: Kept,
+    /// Each member's value, or why Parallax cannot store the value it was
+    /// given, beside the place its author stated it: a draft's assignment
+    /// where it was first made, and a struct's every field at once, so its
+    /// fields keep declaration order.
+    values: Vec<Option<(u64, Result<Value, ConversionError>)>>,
 }
 
-impl MemberWriter {
+/// The members a writer keeps.
+#[derive(Clone, Copy)]
+enum Kept {
+    Every,
+    /// What a write source carries.
+    Source,
+}
+
+impl<'m> MemberWriter<'m> {
     /// A writer of every member of `entity`.
-    pub(crate) fn all(entity: EntityMetadata<'_>) -> Self {
+    pub(crate) fn all(entity: EntityMetadata<'m>) -> Self {
         Self {
+            entity,
+            kept: Kept::Every,
             values: Vec::new(),
-            types: entity
-                .attributes()
-                .map(|attribute| attribute.neutral_type())
-                .collect(),
-            kept: None,
-            refused: None,
         }
     }
 
     /// A writer of what a write source of `entity` carries: its key members
     /// and its framework-owned ones, a versioned object's version among them.
-    pub(crate) fn source(entity: EntityMetadata<'_>) -> Self {
+    pub(crate) fn source(entity: EntityMetadata<'m>) -> Self {
         Self {
-            kept: Some(
-                entity
-                    .attributes()
-                    .enumerate()
-                    .filter(|(_, attribute)| {
-                        attribute.is_primary_key() || attribute.framework_owned()
-                    })
-                    .map(|(position, _)| position)
-                    .collect(),
-            ),
+            kept: Kept::Source,
             ..Self::all(entity)
         }
     }
@@ -109,50 +101,26 @@ impl MemberWriter {
     /// Writes a framework-owned member's managed value.
     pub(crate) fn put(&mut self, value: Value) {
         let kept = self.kept();
-        self.values.push(kept.then_some((0, value)));
+        self.values.push(kept.then_some((0, Ok(value))));
     }
 
     /// Whether the writer keeps the member it writes next.
     fn kept(&self) -> bool {
-        let position = self.values.len();
-        self.kept
-            .as_ref()
-            .is_none_or(|kept| kept.contains(&position))
+        match self.kept {
+            Kept::Every => true,
+            Kept::Source => {
+                let attribute = self.entity.member(MemberPosition::new(self.values.len()));
+                attribute.is_primary_key() || attribute.framework_owned()
+            }
+        }
     }
 
     fn push<'v, T: FieldType + 'v>(&mut self, value: impl FnOnce() -> Option<(u64, &'v T)>) {
-        let member = MemberPosition::new(self.values.len());
-        let encoded = self
-            .kept()
-            .then(value)
-            .flatten()
-            .and_then(|(stated, value)| {
-                let codec = T::CODEC.unwrap_or_else(|| unreachable!());
-                codec
-                    .encode(value)
-                    .map_err(|refused| {
-                        self.refused.get_or_insert((member, refused));
-                    })
-                    .ok()
-                    .map(|value| (stated, value))
-            });
+        let encoded = self.kept().then(value).flatten().map(|(stated, value)| {
+            let codec = T::CODEC.unwrap_or_else(|| unreachable!());
+            (stated, codec.encode(value))
+        });
         self.values.push(encoded);
-    }
-
-    /// The refusal of a value written that Parallax cannot store.
-    fn refusal(
-        entity: EntityMetadata<'_>,
-        (member, refused): (MemberPosition, ConversionError),
-    ) -> Error {
-        Error::new(
-            ErrorKind::Usage,
-            "member-value-invalid",
-            format!(
-                "the member {} of {} is given a value Parallax cannot store: {refused}",
-                entity.member(member).name(),
-                entity.identity()
-            ),
-        )
     }
 
     /// The row of every member, each value as its declared type spells it;
@@ -160,33 +128,22 @@ impl MemberWriter {
     /// it. A struct a snapshot holds was read or admitted, so each of its
     /// values converts.
     pub(crate) fn row(self) -> EntityRow {
-        let types = self.types;
         self.values
             .into_iter()
             .map(Some)
             .chain(std::iter::repeat(None))
-            .zip(types.iter())
-            .map(|(value, neutral_type)| {
+            .zip(self.entity.attributes())
+            .map(|(value, attribute)| {
                 value
                     .flatten()
-                    .map(|(_, value)| value.canonical(*neutral_type))
+                    .and_then(|(_, value)| value.ok())
+                    .map(|value| value.canonical(attribute.neutral_type()))
             })
             .collect()
     }
 
     /// Each member written, in the order its author stated it.
-    ///
-    /// # Errors
-    ///
-    /// A [`ErrorKind::Usage`] error naming the first member written a value
-    /// Parallax cannot store.
-    pub(crate) fn stated(
-        self,
-        entity: EntityMetadata<'_>,
-    ) -> Result<Vec<(MemberPosition, Value)>, Error> {
-        if let Some(refused) = self.refused {
-            return Err(Self::refusal(entity, refused));
-        }
+    pub(crate) fn stated(self) -> Payload {
         let mut stated: Vec<_> = self
             .values
             .into_iter()
@@ -196,10 +153,12 @@ impl MemberWriter {
             })
             .collect();
         stated.sort_by_key(|(stated, ..)| *stated);
-        Ok(stated
-            .into_iter()
-            .map(|(_, member, value)| (member, value))
-            .collect())
+        Payload::Positioned(
+            stated
+                .into_iter()
+                .map(|(_, member, value)| (member, value))
+                .collect(),
+        )
     }
 }
 

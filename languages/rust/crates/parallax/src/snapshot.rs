@@ -57,7 +57,7 @@ pub trait Representation: sealed::Sealed + Send + Sync + 'static {
     fn source<'r>(stored: &'r Self::Stored, entity: EntityMetadata<'_>) -> Cow<'r, EntityRow>;
 
     #[doc(hidden)]
-    fn assignments(draft: Self::Draft, entity: EntityMetadata<'_>) -> Result<Payload, Error>;
+    fn assignments(draft: Self::Draft, entity: EntityMetadata<'_>) -> Payload;
 }
 
 impl<T: Entity> Representation for T {
@@ -83,10 +83,10 @@ impl<T: Entity> Representation for T {
         Cow::Owned(written(stored, MemberWriter::source(entity)))
     }
 
-    fn assignments(draft: T::Draft, entity: EntityMetadata<'_>) -> Result<Payload, Error> {
+    fn assignments(draft: T::Draft, entity: EntityMetadata<'_>) -> Payload {
         let mut writer = MemberWriter::all(entity);
         T::encode_draft(&draft, &mut writer);
-        writer.stated(entity).map(Payload::Positioned)
+        writer.stated()
     }
 }
 
@@ -94,7 +94,7 @@ impl<T: Entity> Representation for T {
 /// values beside it.
 fn written<T: Entity>(
     (fields, framework_owned): &(T, T::FrameworkOwned),
-    mut writer: MemberWriter,
+    mut writer: MemberWriter<'_>,
 ) -> EntityRow {
     fields.encode(&mut writer);
     framework_owned.write(&mut writer);
@@ -122,8 +122,8 @@ impl Representation for Wire {
         Cow::Borrowed(row)
     }
 
-    fn assignments(draft: WireDraft, _: EntityMetadata<'_>) -> Result<Payload, Error> {
-        Ok(Payload::Named(draft.into_members()))
+    fn assignments(draft: WireDraft, _: EntityMetadata<'_>) -> Payload {
+        Payload::Named(draft.into_members())
     }
 }
 

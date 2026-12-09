@@ -17,7 +17,7 @@ pub trait FrameworkOwned: sealed::Sealed + Send + Sync + Sized + 'static {
     fn read(reader: &mut MemberReader<'_>) -> Result<Self, Error>;
 
     /// Writes each value after a struct's fields.
-    fn write(&self, writer: &mut MemberWriter);
+    fn write(&self, writer: &mut MemberWriter<'_>);
 
     /// The values an insertion opened `row` with.
     fn opened(entity: EntityMetadata<'_>, row: &EntityRow) -> Self;
@@ -35,7 +35,7 @@ impl FrameworkOwned for Unversioned {
         Ok(Self)
     }
 
-    fn write(&self, _: &mut MemberWriter) {}
+    fn write(&self, _: &mut MemberWriter<'_>) {}
 
     fn opened(_: EntityMetadata<'_>, _: &EntityRow) -> Self {
         Self
@@ -72,15 +72,14 @@ impl FrameworkOwned for ExplicitVersion {
         reader.value().map(Self)
     }
 
-    fn write(&self, writer: &mut MemberWriter) {
+    fn write(&self, writer: &mut MemberWriter<'_>) {
         writer.put(self.0.clone());
     }
 
     fn opened(entity: EntityMetadata<'_>, row: &EntityRow) -> Self {
         let version = entity
-            .attributes()
-            .position(|attribute| attribute.optimistic_locking())
-            .and_then(|version| row.values().nth(version).flatten().cloned());
+            .version_member()
+            .and_then(|version| row.values().nth(version.index()).flatten().cloned());
         Self(version.unwrap_or_else(|| unreachable!("an opened row holds its version")))
     }
 }

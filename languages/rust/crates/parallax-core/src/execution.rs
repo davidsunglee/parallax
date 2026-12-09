@@ -268,7 +268,7 @@ impl Attempt {
     pub fn insert(
         &self,
         entity: EntityMetadata<'_>,
-        payload: impl FnOnce() -> Result<Payload, Error>,
+        payload: Payload,
     ) -> Result<(EntityRow, Origin), Error> {
         self.writable()?
             .insert(entity, payload)
@@ -280,7 +280,8 @@ impl Attempt {
     /// # Errors
     ///
     /// A [`ErrorKind::Usage`] error for an amendment the attempt does not
-    /// admit, or why the attempt is doomed.
+    /// admit or whose payload holds a value Parallax cannot store, or why
+    /// the attempt is doomed.
     pub fn amend(
         &self,
         runtime: &Runtime,

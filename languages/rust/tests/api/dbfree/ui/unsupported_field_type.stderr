@@ -104,13 +104,13 @@ help: the following other types implement trait `FieldType`
   | | }
   | |_- in this macro invocation
   = note: required for `u8` to implement `FieldType`
-note: required by a bound in `parallax::__private::MemberWriter::write`
+note: required by a bound in `parallax::__private::MemberWriter::<'m>::write`
  --> $WORKSPACE/crates/parallax/src/read.rs
   |
-  | impl MemberWriter {
+  | impl<'m> MemberWriter<'m> {
 ...
   |     pub fn write<T: FieldType>(&mut self, field: &T) {
-  |                     ^^^^^^^^^ required by this bound in `MemberWriter::write`
+  |                     ^^^^^^^^^ required by this bound in `MemberWriter::<'m>::write`
   = note: this error originates in the macro `field_types` (in Nightly builds, run with -Z macro-backtrace for more info)
 
 error[E0277]: `u8` is not a field type Parallax supports
@@ -144,11 +144,11 @@ help: the following other types implement trait `FieldType`
   | | }
   | |_- in this macro invocation
   = note: required for `u8` to implement `FieldType`
-note: required by a bound in `parallax::__private::MemberWriter::assign`
+note: required by a bound in `parallax::__private::MemberWriter::<'m>::assign`
  --> $WORKSPACE/crates/parallax/src/read.rs
   |
-  | impl MemberWriter {
+  | impl<'m> MemberWriter<'m> {
 ...
   |     pub fn assign<T: FieldType>(&mut self, assignment: &Assignment<T>) {
-  |                      ^^^^^^^^^ required by this bound in `MemberWriter::assign`
+  |                      ^^^^^^^^^ required by this bound in `MemberWriter::<'m>::assign`
   = note: this error originates in the macro `field_types` (in Nightly builds, run with -Z macro-backtrace for more info)

@@ -40,11 +40,11 @@ pub trait Entity: Sized + Send + Sync + 'static {
 
     /// Writes each field, in declaration order.
     #[doc(hidden)]
-    fn encode(&self, writer: &mut MemberWriter);
+    fn encode(&self, writer: &mut MemberWriter<'_>);
 
     /// Writes each field the draft assigns, in declaration order.
     #[doc(hidden)]
-    fn encode_draft(draft: &Self::Draft, writer: &mut MemberWriter);
+    fn encode_draft(draft: &Self::Draft, writer: &mut MemberWriter<'_>);
 
     /// Every row of the entity.
     #[must_use]

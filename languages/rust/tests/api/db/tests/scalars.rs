@@ -423,6 +423,74 @@ async fn a_community_value_parallax_cannot_store_is_refused_where_it_is_given() 
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_value_parallax_cannot_store_is_refused_in_admission_order() {
+    let database = database().await;
+    let db = scope(&database).await;
+    let finer = jiff::Timestamp::from_nanosecond(1).unwrap();
+    let finer_time = jiff::civil::time(1, 0, 0, 1);
+    let too_wide = rust_decimal::Decimal::from(10_i64.pow(15));
+    let whole = Community {
+        id: uuid::Uuid::nil(),
+        price: rust_decimal::Decimal::ONE,
+        stamp: jiff::Timestamp::UNIX_EPOCH,
+        day: None,
+        at: None,
+    };
+    db.transact(async |tx| tx.insert(whole.clone()).await.map(drop))
+        .await
+        .unwrap();
+    let refused_member = |error: parallax::Error| {
+        assert_eq!(
+            (error.kind(), error.code()),
+            (ErrorKind::Usage, "member-value-invalid")
+        );
+        ["price", "stamp", "at"]
+            .into_iter()
+            .find(|member| error.to_string().contains(&format!("the member {member} ")))
+            .unwrap()
+    };
+    let standalone = db.find(Community::all()).one().await.unwrap();
+    db.transact(async |tx| {
+        let unbacked = tx.amend(standalone.edit(|c| c.stamp.set(finer))).await;
+        assert_eq!(
+            unbacked.map_err(|error| error.code()),
+            Err("write-evidence-unavailable")
+        );
+        let earlier_invalid = Community {
+            id: uuid::Uuid::max(),
+            price: too_wide,
+            stamp: finer,
+            ..whole.clone()
+        };
+        assert_eq!(
+            refused_member(tx.insert(earlier_invalid).await.unwrap_err()),
+            "price"
+        );
+        let read = tx.find(Community::all()).one().await?;
+        let refused = |edit| async { refused_member(tx.amend(edit).await.unwrap_err()) };
+        assert_eq!(
+            refused(read.edit(|c| {
+                c.price.set(too_wide);
+                c.stamp.set(finer);
+            }))
+            .await,
+            "price"
+        );
+        assert_eq!(
+            refused(read.edit(|c| {
+                c.at.set(Some(finer_time));
+                c.stamp.set(finer);
+            }))
+            .await,
+            "at"
+        );
+        Ok::<_, AppError>(())
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn the_upper_bound_instant_reads_natively_and_refuses_a_narrower_field() {
     let database = database().await;
     database
