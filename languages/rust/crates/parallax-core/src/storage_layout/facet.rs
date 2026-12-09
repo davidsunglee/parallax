@@ -7,7 +7,7 @@ use super::{Owner, owners};
 use crate::inheritance::Families;
 use crate::model::{
     Accepted, AttributeId, Candidate, CandidateDomainModel, EntityId, EntityMetadata,
-    InheritanceMetadata, MemberPosition, Multiplicity, Name,
+    InheritanceMetadata, MemberPosition, Multiplicity, Name, ValueObjectId,
 };
 use crate::relationship::Endpoints;
 
@@ -152,7 +152,9 @@ struct Claim {
 #[derive(Clone)]
 enum Contributor {
     Attribute(AttributeId),
-    ValueObject(Name),
+    /// A value object occurrence, by its declaration: disjoint siblings may
+    /// each declare an occurrence of one name.
+    ValueObject(ValueObjectId, Name),
     Discriminator,
     Document,
 }
@@ -246,7 +248,10 @@ impl Owner<'_> {
             .map(|value_object| Claim {
                 column: value_object.column().to_owned().into(),
                 tier: ColumnTier::Document,
-                contributor: Contributor::ValueObject(value_object.name().to_owned().into()),
+                contributor: Contributor::ValueObject(
+                    value_object.id(),
+                    value_object.name().to_owned().into(),
+                ),
                 nullable: value_object.nullable(),
             });
         let tag = self.group.tag_column.map(|column| Claim {
@@ -286,7 +291,10 @@ impl<'m> RowOwner<'m> {
     fn holds(&self, contributor: &Contributor) -> bool {
         match contributor {
             Contributor::Attribute(id) => self.members.contains_key(id),
-            Contributor::ValueObject(name) => self.entity.value_object(name).is_some(),
+            Contributor::ValueObject(id, name) => self
+                .entity
+                .value_object(name)
+                .is_some_and(|value_object| value_object.id() == *id),
             Contributor::Discriminator | Contributor::Document => true,
         }
     }
@@ -306,7 +314,7 @@ impl<'m> RowOwner<'m> {
                     tier: claim.tier,
                     contributor: match &claim.contributor {
                         Contributor::Attribute(id) => SlotContributor::Attribute(self.members[id]),
-                        Contributor::ValueObject(name) => {
+                        Contributor::ValueObject(_, name) => {
                             SlotContributor::ValueObject(name.clone())
                         }
                         Contributor::Discriminator => SlotContributor::Discriminator,

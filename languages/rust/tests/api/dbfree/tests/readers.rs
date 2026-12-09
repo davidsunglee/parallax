@@ -5,7 +5,8 @@ use parallax::{
     Error, Node, ReadOnlyTxnContext, Readable, ScopedDatabase, Snapshot, TxnContext, Wire,
 };
 
-#[derive(Entity, Debug)]
+/// No `Debug`: a node prints without it.
+#[derive(Entity)]
 #[parallax(table = "wallet")]
 pub struct Wallet {
     pub owner: String,

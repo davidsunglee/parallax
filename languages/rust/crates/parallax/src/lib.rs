@@ -43,8 +43,8 @@ pub mod __private {
         table_per_concrete_subtype, table_per_hierarchy,
     };
     pub use crate::field_type::{
-        Codec, Comparable, Declared, DeclaredMember, KeyFieldType, LengthBounded, Member,
-        NumericFieldType, Occurrence, Scalar, ScalarAttribute, ScalarFieldType,
+        CarriedScalar, Codec, Comparable, Declared, DeclaredMember, KeyFieldType, LengthBounded,
+        Member, NumericFieldType, Occurrence, Scalar, ScalarAttribute, ScalarFieldType,
         SequenceKeyFieldType, ValueObjectMember, VersionWidth, attribute, declared, key,
         key_sequence, max_length, member, numeric, read_only, scalar, value_object,
         value_object_member, version, with_members,

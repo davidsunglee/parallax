@@ -52,21 +52,27 @@ impl<T> Codec<T> {
     }
 }
 
-/// A non-null scalar field type whose values a read carries, and an equality
-/// compares.
+/// A non-null scalar field type whose values a read carries.
+#[doc(hidden)]
+pub trait CarriedScalar: ScalarFieldType + Clone + Into<Value> {
+    fn carried(value: Value) -> Option<Self>;
+}
+
+/// A field type an equality compares, and the non-null value it compares
+/// with: the type itself, or the type its `Option` holds.
 #[doc(hidden)]
 #[diagnostic::on_unimplemented(
     message = "`{Self}` is not a field type an equality compares",
     label = "not comparable"
 )]
-pub trait Comparable: ScalarFieldType + Clone + Into<Value> {
-    fn carried(value: Value) -> Option<Self>;
+pub trait Comparable: ScalarFieldType {
+    type Operand: CarriedScalar;
 }
 
-macro_rules! comparable {
+macro_rules! carried_scalars {
     ($($field_type:ty => $variant:ident),* $(,)?) => {
         $(
-            impl Comparable for $field_type {
+            impl CarriedScalar for $field_type {
                 fn carried(value: Value) -> Option<Self> {
                     match value {
                         Value::$variant(field) => Some(field),
@@ -74,11 +80,19 @@ macro_rules! comparable {
                     }
                 }
             }
+
+            impl Comparable for $field_type {
+                type Operand = $field_type;
+            }
+
+            impl Comparable for Option<$field_type> {
+                type Operand = $field_type;
+            }
         )*
     };
 }
 
-comparable! {
+carried_scalars! {
     bool => Boolean,
     i32 => Int32,
     i64 => Int64,
@@ -87,7 +101,7 @@ comparable! {
     String => String,
 }
 
-fn encode_one<T: Comparable>(field: &T) -> Value {
+fn encode_one<T: CarriedScalar>(field: &T) -> Value {
     field.clone().into()
 }
 
@@ -95,7 +109,7 @@ fn encode_one<T: Comparable>(field: &T) -> Value {
     clippy::option_option,
     reason = "the outer option says whether the value is of the type, the inner is the field"
 )]
-fn decode_optional<T: Comparable>(value: Value) -> Option<Option<T>> {
+fn decode_optional<T: CarriedScalar>(value: Value) -> Option<Option<T>> {
     match value {
         Value::Null => Some(None),
         value => T::carried(value).map(Some),
@@ -106,18 +120,18 @@ fn decode_optional<T: Comparable>(value: Value) -> Option<Option<T>> {
     clippy::ref_option,
     reason = "a codec encodes every field type through a reference to the field"
 )]
-fn encode_optional<T: Comparable>(field: &Option<T>) -> Value {
+fn encode_optional<T: CarriedScalar>(field: &Option<T>) -> Value {
     field.clone().map_or(Value::Null, Into::into)
 }
 
-const fn one<T: Comparable>() -> Codec<T> {
+const fn one<T: CarriedScalar>() -> Codec<T> {
     Codec {
         decode: T::carried,
         encode: encode_one::<T>,
     }
 }
 
-const fn optional<T: Comparable>() -> Codec<Option<T>> {
+const fn optional<T: CarriedScalar>() -> Codec<Option<T>> {
     Codec {
         decode: decode_optional::<T>,
         encode: encode_optional::<T>,

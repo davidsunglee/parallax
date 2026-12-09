@@ -18,7 +18,9 @@ pub use declaration::{
 };
 pub use domain_model::DomainModel;
 pub use domain_model::EntityId;
-pub(crate) use domain_model::{AttributeId, CandidateDomainModel, RelationshipId, ShapeId};
+pub(crate) use domain_model::{
+    AttributeId, CandidateDomainModel, RelationshipId, ShapeId, ValueObjectId,
+};
 pub use family::{EntityReference, Inheritance, InheritanceStrategy, MisplacedFamilyFact};
 pub use identity::EntityIdentity;
 pub(crate) use identity::Name;

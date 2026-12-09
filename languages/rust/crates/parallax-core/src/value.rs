@@ -14,6 +14,26 @@ pub enum Value {
     String(String),
 }
 
+impl Value {
+    /// The value as its value space holds it, with a float's zero positive,
+    /// or `None` for a float that is not finite, which no value space holds.
+    pub(crate) fn admitted(self) -> Option<Self> {
+        match self {
+            Self::Float32(float) => {
+                float
+                    .is_finite()
+                    .then_some(Self::Float32(if float == 0.0 { 0.0 } else { float }))
+            }
+            Self::Float64(float) => {
+                float
+                    .is_finite()
+                    .then_some(Self::Float64(if float == 0.0 { 0.0 } else { float }))
+            }
+            value => Some(value),
+        }
+    }
+}
+
 macro_rules! values_from {
     ($($from:ty => $variant:ident),* $(,)?) => {
         $(

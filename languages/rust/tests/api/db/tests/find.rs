@@ -193,6 +193,63 @@ async fn invalid_stored_data_fails_the_read_in_both_representations() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_stored_float_that_is_not_finite_fails_the_read_and_a_negative_zero_reads_as_zero() {
+    let database = database().await;
+    database
+        .query("update px.reading set ratio = '-0', measure = 'NaN'")
+        .await;
+    let db = scope(&database).await;
+    let invalid = (ErrorKind::InvalidData, "stored-value-invalid");
+    assert_eq!(failure(db.find(Reading::all()).await), invalid);
+    assert_eq!(failure(db.find(Wire::query("Reading")).await), invalid);
+    database.query("update px.reading set measure = '-0'").await;
+    let reading = db.find(Reading::all()).one().await.unwrap();
+    assert!(reading.ratio.is_sign_positive() && reading.measure.is_sign_positive());
+    let wire = db.find(Wire::query("Reading")).one().await.unwrap();
+    assert!(
+        matches!(wire.to_wire().get("measure"), Some(Value::Float64(zero)) if zero.is_sign_positive())
+    );
+    let json = serde_json::to_string(&wire.to_wire()).unwrap();
+    assert!(json.contains(r#""ratio":0.0,"measure":0.0"#), "{json}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_float_operand_that_is_not_finite_is_refused() {
+    let database = database().await;
+    let db = scope(&database).await;
+    let refused = (ErrorKind::Usage, "operand-invalid");
+    assert_eq!(
+        failure(db.find(Reading::filter(|r| r.measure.eq(f64::NAN))).await),
+        refused
+    );
+    assert_eq!(
+        failure(
+            db.find(Wire::query("Reading").eq("gain", f64::INFINITY))
+                .await
+        ),
+        refused
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_optional_member_compares_with_a_value_of_the_type_it_holds() {
+    let database = database().await;
+    let db = scope(&database).await;
+    let reading = db
+        .find(Reading::filter(|r| r.sensor.eq(3)))
+        .one()
+        .await
+        .unwrap();
+    assert_eq!(reading.id, 7);
+    let wallet = db
+        .find(Wallet::filter(|w| w.note.eq("savings")))
+        .one()
+        .await
+        .unwrap();
+    assert_eq!(*wallet, grace());
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_cell_of_another_type_fails_the_read_as_invalid_data() {
     let database = database().await;
     database

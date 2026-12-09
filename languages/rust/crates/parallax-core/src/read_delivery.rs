@@ -7,37 +7,19 @@ use std::sync::Arc;
 use crate::concurrency::read_lock;
 use crate::error::{Error, ErrorKind};
 use crate::execution::{Origin, Runtime};
-use crate::model::{AttributeMetadata, EntityId, MemberPosition};
-use crate::neutral_type::NeutralType;
+use crate::model::{DomainModel, EntityId, EntityMetadata, MemberPosition};
 use crate::port::{Bind, PortConnection, PortError, ResultSet, ResultSetRow, Statement};
 use crate::read_planning::ReadPlan;
-use crate::sql::StatementShape;
+use crate::sql::{StatementShape, StatementTemplate};
 use crate::value::{EntityRow, Value};
 
-/// Where one member's value is in a fetched row, and what it must be.
-struct MemberCell {
-    cell: usize,
-    neutral_type: NeutralType,
-    nullable: bool,
-    name: Arc<str>,
-}
-
-impl MemberCell {
-    fn of(cell: usize, attribute: AttributeMetadata<'_>) -> Self {
-        Self {
-            cell,
-            neutral_type: attribute.neutral_type(),
-            nullable: attribute.nullable(),
-            name: attribute.name().into(),
-        }
-    }
-}
-
-/// The rows a read fetched, with each member's cell.
+/// The rows a read fetched, and the template that says where each member's
+/// cell is.
 pub struct Fetched {
+    model: DomainModel,
     entity: EntityId,
+    template: Arc<StatementTemplate>,
     rows: Box<dyn ResultSet>,
-    members: Arc<[MemberCell]>,
 }
 
 impl Fetched {
@@ -58,7 +40,8 @@ impl Fetched {
     pub fn members(&self, index: usize) -> MemberCells<'_> {
         MemberCells {
             row: self.rows.row(index),
-            members: &self.members,
+            entity: self.model.entity_by_id(self.entity),
+            cells: self.template.member_cells(),
             next: 0,
         }
     }
@@ -71,7 +54,7 @@ impl Fetched {
     /// its member admits.
     pub fn entity_row(&self, index: usize) -> Result<EntityRow, Error> {
         let mut members = self.members(index);
-        (0..self.members.len())
+        (0..self.template.member_cells().len())
             .map(|_| members.next_value().map(Some))
             .collect()
     }
@@ -80,7 +63,9 @@ impl Fetched {
 /// One fetched row's members, read in member order.
 pub struct MemberCells<'f> {
     row: &'f dyn ResultSetRow,
-    members: &'f [MemberCell],
+    entity: EntityMetadata<'f>,
+    /// Each member's cell, in member order.
+    cells: &'f [usize],
     next: usize,
 }
 
@@ -90,18 +75,22 @@ impl MemberCells<'_> {
     /// # Errors
     ///
     /// An [`ErrorKind::InvalidData`] error when the stored value is not one
-    /// the member admits, such as a null in a member that is not nullable.
+    /// the member admits, such as a null in a member that is not nullable,
+    /// or a float that is not finite.
     pub fn next_value(&mut self) -> Result<Value, Error> {
-        let member = &self.members[self.next];
+        let member = self.entity.member(MemberPosition::new(self.next));
+        let cell = self.cells[self.next];
         self.next += 1;
         let value = self
             .row
-            .value(member.cell, member.neutral_type)
+            .value(cell, member.neutral_type())
             .map_err(|error| Error::from(PortError::Cell(error)))?;
-        if value == Value::Null && !member.nullable {
-            return Err(self.invalid("a null"));
+        match value {
+            Value::Null if !member.nullable() => Err(self.invalid("a null")),
+            value => value
+                .admitted()
+                .ok_or_else(|| self.invalid("a float that is not finite")),
         }
-        Ok(value)
     }
 
     /// The next member's value, decoded by `decode`, which answers `None`
@@ -118,10 +107,9 @@ impl MemberCells<'_> {
 
     /// The refusal of the member last read, which held `stored`.
     fn invalid(&self, stored: &str) -> Error {
-        let name = self
-            .next
-            .checked_sub(1)
-            .map_or("", |member| &*self.members[member].name);
+        let name = self.next.checked_sub(1).map_or("", |member| {
+            self.entity.member(MemberPosition::new(member)).name()
+        });
         Error::new(
             ErrorKind::InvalidData,
             "stored-value-invalid",
@@ -144,24 +132,15 @@ impl Runtime {
         origin: Origin,
     ) -> Result<Fetched, Error> {
         let model = self.model();
-        let entity = model.entity_by_id(plan.entity());
         let shape = StatementShape::Read {
             entity: plan.entity(),
             filter: plan.filter(),
-            lock: read_lock(matches!(origin, Origin::TxnAttempt(_)), entity),
+            lock: read_lock(
+                matches!(origin, Origin::TxnAttempt(_)),
+                model.entity_by_id(plan.entity()),
+            ),
         };
         let template = self.statements().template(&shape, model, self.binding());
-        let layout = entity.layout();
-        let members = entity
-            .attributes()
-            .enumerate()
-            .map(|(position, attribute)| {
-                let cell = layout
-                    .and_then(|layout| layout.slot_of(MemberPosition::new(position)))
-                    .and_then(|slot| template.cell_of(slot));
-                cell.map_or_else(|| unreachable!(), |cell| MemberCell::of(cell, attribute))
-            })
-            .collect();
         let binds = plan
             .operand()
             .cloned()
@@ -171,9 +150,10 @@ impl Runtime {
         let statement = Statement::new(Arc::clone(template.sql()), binds);
         let rows = connection.execute_rows(&statement).await?;
         Ok(Fetched {
+            model: model.clone(),
             entity: plan.entity(),
+            template,
             rows,
-            members,
         })
     }
 }

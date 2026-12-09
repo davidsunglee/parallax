@@ -310,7 +310,7 @@ pub fn resolve(binding: &Binding, model: &DomainModel) -> Result<ResolvedBinding
                 path(&["namespaces", namespace]),
             )
         });
-    let placed: Vec<Result<(EntityMetadata<'_>, ResolvedTable), BindingIssue>> = owners
+    let placed: Vec<Result<(EntityMetadata<'_>, ResolvedTable), Vec<BindingIssue>>> = owners
         .iter()
         .map(|&owner| place(binding, owner).map(|table| (owner, table)))
         .collect();
@@ -332,7 +332,9 @@ pub fn resolve(binding: &Binding, model: &DomainModel) -> Result<ResolvedBinding
         .collect();
     let unplaced = placed
         .iter()
-        .filter_map(|placed| placed.as_ref().err().cloned());
+        .filter_map(|placed| placed.as_ref().err())
+        .flatten()
+        .cloned();
     refused(
         BindingPhase::Resolution,
         unknown_entities
@@ -352,15 +354,16 @@ pub fn resolve(binding: &Binding, model: &DomainModel) -> Result<ResolvedBinding
 }
 
 /// The owner's physical table: its location from its entry, its namespace or
-/// the default, and its name from its entry or its declared table.
-fn place(binding: &Binding, owner: EntityMetadata<'_>) -> Result<ResolvedTable, BindingIssue> {
+/// the default, and its name from its entry or its declared table. The
+/// location and the name are judged apart, so each reports its own issue.
+fn place(binding: &Binding, owner: EntityMetadata<'_>) -> Result<ResolvedTable, Vec<BindingIssue>> {
     let identity = owner.identity();
     let entry_path = path(&["entities", &identity.to_string()]);
     let entry = binding.entities.get(identity);
     let namespace = identity
         .namespace()
         .and_then(|namespace| binding.namespaces.get_key_value(namespace));
-    let (location, location_path) = entry
+    let location = entry
         .and_then(|entry| entry.location.as_ref())
         .map(|location| {
             (
@@ -381,8 +384,7 @@ fn place(binding: &Binding, owner: EntityMetadata<'_>) -> Result<ResolvedTable, 
                 .default
                 .as_ref()
                 .map(|location| (location, path(&["default", binding.component])))
-        })
-        .ok_or_else(|| BindingIssue::new("binding-table-unresolved", entry_path.clone()))?;
+        });
     let (name, name_path) = entry.and_then(|entry| entry.table.clone()).map_or_else(
         || {
             (
@@ -394,26 +396,33 @@ fn place(binding: &Binding, owner: EntityMetadata<'_>) -> Result<ResolvedTable, 
     );
     let invalid =
         |component: &str| component.contains('\0') || component.len() > MAX_IDENTIFIER_BYTES;
-    if location.0.iter().any(|component| invalid(component)) {
-        return Err(BindingIssue::new(
-            "binding-identifier-invalid",
-            location_path,
-        ));
+    let location_issue = match &location {
+        None => Some(BindingIssue::new("binding-table-unresolved", entry_path)),
+        Some((location, location_path)) => location
+            .0
+            .iter()
+            .any(|component| invalid(component))
+            .then(|| BindingIssue::new("binding-identifier-invalid", location_path.clone())),
+    };
+    let name_issue =
+        invalid(&name).then(|| BindingIssue::new("binding-identifier-invalid", name_path));
+    let issues: Vec<BindingIssue> = location_issue.into_iter().chain(name_issue).collect();
+    match location {
+        Some((location, _)) if issues.is_empty() => {
+            let dialect = binding.backend;
+            let reference = location
+                .0
+                .iter()
+                .chain([&name])
+                .map(|component| dialect.quote(component).into_owned())
+                .collect::<Vec<_>>()
+                .join(".");
+            Ok(ResolvedTable {
+                qualifier: location.0.clone(),
+                name,
+                reference,
+            })
+        }
+        _ => Err(issues),
     }
-    if invalid(&name) {
-        return Err(BindingIssue::new("binding-identifier-invalid", name_path));
-    }
-    let dialect = binding.backend;
-    let reference = location
-        .0
-        .iter()
-        .chain([&name])
-        .map(|component| dialect.quote(component).into_owned())
-        .collect::<Vec<_>>()
-        .join(".");
-    Ok(ResolvedTable {
-        qualifier: location.0.clone(),
-        name,
-        reference,
-    })
 }
