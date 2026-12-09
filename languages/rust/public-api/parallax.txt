@@ -166,7 +166,7 @@ impl<T> core::panic::unwind_safe::RefUnwindSafe for parallax::EntityQuery<T>
 impl<T> core::panic::unwind_safe::UnwindSafe for parallax::EntityQuery<T>
 pub struct parallax::Field<E, T>
 impl<E, T> parallax::Field<E, T>
-pub fn parallax::Field<E, T>::eq(&self, impl core::convert::Into<T>) -> parallax::Predicate<E> where T: Comparable
+pub fn parallax::Field<E, T>::eq(&self, impl core::convert::Into<<T as >::Operand>) -> parallax::Predicate<E> where T: Comparable
 impl<E, T> core::marker::Forget for parallax::Field<E, T>
 impl<E, T> core::marker::Freeze for parallax::Field<E, T>
 impl<E, T> core::marker::Move for parallax::Field<E, T>
@@ -226,7 +226,7 @@ impl<R: parallax::Representation> parallax::Node<R>
 pub fn parallax::Node<R>::to_wire(&self) -> parallax::WireObject
 impl<R: parallax::Representation> core::clone::Clone for parallax::Node<R>
 pub fn parallax::Node<R>::clone(&self) -> Self
-impl<R: parallax::Representation> core::fmt::Debug for parallax::Node<R> where <R as parallax::Representation>::Row: core::fmt::Debug
+impl<R: parallax::Representation> core::fmt::Debug for parallax::Node<R>
 pub fn parallax::Node<R>::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl<R: parallax::Representation> core::ops::deref::Deref for parallax::Node<R>
 pub type parallax::Node<R>::Target = <R as parallax::Representation>::Row

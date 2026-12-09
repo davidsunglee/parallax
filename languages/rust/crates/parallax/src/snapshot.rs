@@ -191,12 +191,18 @@ impl<R: Representation> Clone for Node<R> {
     }
 }
 
-impl<R: Representation> fmt::Debug for Node<R>
-where
-    R::Row: fmt::Debug,
-{
+/// Prints the entity and the row's Wire values, so a node prints whether or
+/// not the application's struct does.
+impl<R: Representation> fmt::Debug for Node<R> {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        fmt::Debug::fmt(&**self, formatter)
+        let entity = self.snapshot.model.entity_by_id(self.snapshot.entity);
+        let wire = self.to_wire();
+        wire.iter()
+            .fold(
+                &mut formatter.debug_struct(&entity.identity().to_string()),
+                |node, (name, value)| node.field(name, value),
+            )
+            .finish_non_exhaustive()
     }
 }
 

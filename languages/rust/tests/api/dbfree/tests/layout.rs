@@ -31,6 +31,8 @@ pub struct CardPayment {
     #[parallax(parent)]
     pub payment: Payment,
     pub last_four: String,
+    #[parallax(column = "card_billing")]
+    pub billing: Address,
 }
 
 #[derive(Entity)]
@@ -38,6 +40,8 @@ pub struct CardPayment {
 pub struct CashPayment {
     #[parallax(parent)]
     pub payment: Payment,
+    #[parallax(column = "cash_billing")]
+    pub billing: Address,
 }
 
 #[derive(Entity)]
@@ -117,6 +121,27 @@ fn a_layout_lists_its_columns_in_table_order_by_tier() {
             ("kind", ColumnTier::Discriminator, false, "discriminator"),
             ("amount", ColumnTier::Domain, false, "amount"),
             ("last_four", ColumnTier::Domain, true, "lastFour"),
+            (
+                "card_billing",
+                ColumnTier::Document,
+                true,
+                "value object billing"
+            ),
+        ]
+        .map(named)
+    );
+    assert_eq!(
+        columns(entity(&typed, "CashPayment")),
+        [
+            ("id", ColumnTier::Identity, false, "id"),
+            ("kind", ColumnTier::Discriminator, false, "discriminator"),
+            ("amount", ColumnTier::Domain, false, "amount"),
+            (
+                "cash_billing",
+                ColumnTier::Document,
+                true,
+                "value object billing"
+            ),
         ]
         .map(named)
     );

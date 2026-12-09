@@ -33,7 +33,8 @@ impl ReadPlan {
     /// # Errors
     ///
     /// A [`ErrorKind::Usage`] error when the entity is not one this read
-    /// path can deliver yet, or the query names a member it lacks.
+    /// path can deliver yet, the query names a member it lacks, or it
+    /// compares with a float that is not finite.
     pub fn new(entity: EntityMetadata<'_>, query: ObjectQuery) -> Result<Self, Error> {
         readable(entity)?;
         let (filter, operand) = match query {
@@ -49,6 +50,13 @@ impl ReadPlan {
                             format!("{} has no member {name}", entity.identity()),
                         )
                     })?;
+                let value = value.admitted().ok_or_else(|| {
+                    Error::new(
+                        ErrorKind::Usage,
+                        "operand-invalid",
+                        format!("{name} is compared with a float that is not finite"),
+                    )
+                })?;
                 (Filter::Equals(MemberPosition::new(member)), Some(value))
             }
         };

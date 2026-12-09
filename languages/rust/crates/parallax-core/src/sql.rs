@@ -30,13 +30,13 @@ pub(crate) enum Filter {
     Equals(MemberPosition),
 }
 
-/// A shape's text, and the slots of the entity's layout its cells hold.
+/// A shape's text, and the cell of each member of the entity it reads.
 #[derive(Debug)]
 pub(crate) struct StatementTemplate {
     sql: Arc<str>,
-    /// Each slot's cell: the inverse of the select list, which projects the
-    /// slots it names in its own order.
-    cells: Box<[Option<usize>]>,
+    /// Each member's cell, in member order: the member's slot taken through
+    /// the inverse of the select list, which projects slots in its own order.
+    member_cells: Box<[usize]>,
 }
 
 impl StatementTemplate {
@@ -44,9 +44,8 @@ impl StatementTemplate {
         &self.sql
     }
 
-    /// The cell that holds `slot`, if the statement returns it.
-    pub(crate) fn cell_of(&self, slot: SlotPosition) -> Option<usize> {
-        self.cells.get(slot.index()).copied().flatten()
+    pub(crate) fn member_cells(&self) -> &[usize] {
+        &self.member_cells
     }
 }
 
@@ -88,7 +87,8 @@ fn render(
     } = *shape;
     let entity = model.entity_by_id(entity);
     let dialect = binding.dialect();
-    let columns = entity.layout().map_or(&[][..], |layout| layout.columns());
+    let layout = entity.layout();
+    let columns = layout.map_or(&[][..], |layout| layout.columns());
     let column =
         |slot: SlotPosition| format!("{ALIAS}.{}", dialect.quote(columns[slot.index()].column()));
     let projection: Box<[SlotPosition]> = (0..columns.len()).map(SlotPosition::new).collect();
@@ -104,7 +104,7 @@ fn render(
             .map_or("", |table| table.sql_reference()),
     );
     if let Filter::Equals(member) = filter {
-        let slot = entity.layout().and_then(|layout| layout.slot_of(member));
+        let slot = layout.and_then(|layout| layout.slot_of(member));
         let _ = write!(sql, " where {} = ?", slot.map_or_else(String::new, column));
     }
     if lock == ReadLock::Shared {
@@ -115,8 +115,17 @@ fn render(
         .iter()
         .enumerate()
         .for_each(|(cell, slot)| cells[slot.index()] = Some(cell));
+    let member_cells = entity
+        .attributes()
+        .enumerate()
+        .map(|(position, _)| {
+            let slot = layout.and_then(|layout| layout.slot_of(MemberPosition::new(position)));
+            let cell = slot.and_then(|slot| cells[slot.index()]);
+            cell.unwrap_or_else(|| unreachable!())
+        })
+        .collect();
     StatementTemplate {
         sql: sql.into(),
-        cells: cells.into_boxed_slice(),
+        member_cells,
     }
 }

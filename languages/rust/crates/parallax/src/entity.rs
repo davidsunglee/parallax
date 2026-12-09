@@ -69,9 +69,9 @@ impl<E, T> Field<E, T> {
         self.name
     }
 
-    /// The rows whose member equals `value`.
+    /// The rows whose member equals `value`, which is never null.
     #[must_use]
-    pub fn eq(&self, value: impl Into<T>) -> Predicate<E>
+    pub fn eq(&self, value: impl Into<T::Operand>) -> Predicate<E>
     where
         T: Comparable,
     {

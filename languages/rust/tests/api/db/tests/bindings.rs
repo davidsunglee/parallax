@@ -164,6 +164,43 @@ async fn an_identifier_longer_than_postgres_keeps_is_refused_at_resolution() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn an_owner_reports_its_location_and_its_name_each_refused() {
+    let long = "s".repeat(64);
+    let error = refusal(
+        PostgresBinding::default()
+            .entity(
+                Wallet::IDENTITY,
+                PostgresTable::default()
+                    .schema(long.clone())
+                    .name(long.clone()),
+            )
+            .entity(
+                common::Reading::IDENTITY,
+                PostgresTable::default().name(long),
+            ),
+    )
+    .await;
+    assert_eq!(
+        issues(&error).1,
+        vec![
+            ("binding-table-unresolved", path(&["entities", "Reading"])),
+            (
+                "binding-identifier-invalid",
+                path(&["entities", "Reading", "table"])
+            ),
+            (
+                "binding-identifier-invalid",
+                path(&["entities", "Wallet", "schema"])
+            ),
+            (
+                "binding-identifier-invalid",
+                path(&["entities", "Wallet", "table"])
+            ),
+        ]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn an_entity_override_outranks_its_namespace_and_the_default() {
     let database = common::database().await;
     database

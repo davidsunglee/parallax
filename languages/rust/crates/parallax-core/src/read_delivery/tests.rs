@@ -1,10 +1,11 @@
-use std::sync::Arc;
-
-use super::{MemberCell, MemberCells};
+use super::MemberCells;
 use crate::error::ErrorKind;
 use crate::neutral_type::NeutralType;
 use crate::port::{CellError, ResultSetRow};
 use crate::value::Value;
+use crate::{
+    AttributeDeclaration, EntityDeclaration, EntityIdentity, PrimaryKeyGeneration, form_model,
+};
 
 struct Row(Value);
 
@@ -16,16 +17,21 @@ impl ResultSetRow for Row {
 
 #[test]
 fn a_value_the_decoder_refuses_is_invalid_data_naming_its_member() {
-    let members = [MemberCell {
-        cell: 0,
-        neutral_type: NeutralType::Int64,
-        nullable: false,
-        name: Arc::from("balance"),
-    }];
+    let identity = EntityIdentity::new(None, "Wallet");
+    let model = form_model(vec![
+        EntityDeclaration::new(identity.clone())
+            .table(Some("wallet"))
+            .attributes([
+                AttributeDeclaration::new("balance", NeutralType::Int64, None)
+                    .primary_key(Some(PrimaryKeyGeneration::ApplicationAssigned)),
+            ]),
+    ])
+    .unwrap();
     let row = Row(Value::Int64(7));
     let mut cells = MemberCells {
         row: &row,
-        members: &members,
+        entity: model.entity(&identity).unwrap(),
+        cells: &[0],
         next: 0,
     };
     let error = cells.next_decoded(|_| None::<i64>).unwrap_err();
