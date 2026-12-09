@@ -3,6 +3,7 @@
 
 use crate::error::{Error, ErrorKind};
 use crate::model::{DomainModel, EntityIdentity, EntityMetadata, MemberPosition};
+use crate::port::Bind;
 use crate::sql::Filter;
 use crate::supported::plain;
 use crate::value::Value;
@@ -12,7 +13,7 @@ use crate::value::Value;
 pub struct ReadPlan {
     entity: crate::model::EntityId,
     filter: Filter,
-    operand: Option<Value>,
+    operand: Option<Bind>,
 }
 
 /// The query a reader states, before it is lowered against a model.
@@ -22,6 +23,8 @@ pub enum ObjectQuery {
     All,
     /// The rows whose member of this name equals the value.
     Equals(String, Value),
+    /// The rows whose member of this name equals one of the values.
+    In(String, Vec<Value>),
 }
 
 impl ReadPlan {
@@ -30,31 +33,49 @@ impl ReadPlan {
     /// # Errors
     ///
     /// A [`ErrorKind::Usage`] error when the entity is not one this read
-    /// path can deliver yet, the query names a member it lacks, or it
-    /// compares with a float that is not finite.
+    /// path can deliver yet, the query names a member it lacks, compares
+    /// with a float that is not finite, or compares with an empty list.
     pub fn new(entity: EntityMetadata<'_>, query: ObjectQuery) -> Result<Self, Error> {
         plain(entity)?;
+        let member = |name: &str| {
+            entity
+                .attributes()
+                .position(|attribute| attribute.name() == name)
+                .map(MemberPosition::new)
+                .ok_or_else(|| {
+                    Error::new(
+                        ErrorKind::Usage,
+                        "member-not-in-entity",
+                        format!("{} has no member {name}", entity.identity()),
+                    )
+                })
+        };
+        let invalid = |name: &str, why: &str| {
+            Error::new(
+                ErrorKind::Usage,
+                "operand-invalid",
+                format!("{name} is compared with {why}"),
+            )
+        };
+        let not_finite = |name: &str| invalid(name, "a float that is not finite");
         let (filter, operand) = match query {
             ObjectQuery::All => (Filter::All, None),
             ObjectQuery::Equals(name, value) => {
-                let member = entity
-                    .attributes()
-                    .position(|attribute| attribute.name() == name)
-                    .ok_or_else(|| {
-                        Error::new(
-                            ErrorKind::Usage,
-                            "member-not-in-entity",
-                            format!("{} has no member {name}", entity.identity()),
-                        )
-                    })?;
-                let value = value.admitted().ok_or_else(|| {
-                    Error::new(
-                        ErrorKind::Usage,
-                        "operand-invalid",
-                        format!("{name} is compared with a float that is not finite"),
-                    )
-                })?;
-                (Filter::Equals(MemberPosition::new(member)), Some(value))
+                let member = member(&name)?;
+                let value = value.admitted().ok_or_else(|| not_finite(&name))?;
+                (Filter::Equals(member), Some(Bind::Scalar(value)))
+            }
+            ObjectQuery::In(name, values) => {
+                let member = member(&name)?;
+                if values.is_empty() {
+                    return Err(invalid(&name, "an empty list"));
+                }
+                let values = values
+                    .into_iter()
+                    .map(|value| value.admitted().ok_or_else(|| not_finite(&name)))
+                    .collect::<Result<_, _>>()?;
+                let element = entity.member(member).neutral_type();
+                (Filter::In(member), Some(Bind::Array(element, values)))
             }
         };
         Ok(Self {
@@ -72,7 +93,7 @@ impl ReadPlan {
         self.filter
     }
 
-    pub(crate) fn operand(&self) -> Option<&Value> {
+    pub(crate) fn operand(&self) -> Option<&Bind> {
         self.operand.as_ref()
     }
 }

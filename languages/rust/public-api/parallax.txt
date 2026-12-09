@@ -504,6 +504,7 @@ impl core::panic::unwind_safe::UnwindSafe for parallax::WireObject
 pub struct parallax::WireQuery
 impl parallax::WireQuery
 pub fn parallax::WireQuery::eq(self, impl core::convert::Into<alloc::string::String>, impl core::convert::Into<parallax_core::value::Value>) -> Self
+pub fn parallax::WireQuery::is_in<V: core::convert::Into<parallax_core::value::Value>>(self, impl core::convert::Into<alloc::string::String>, impl core::iter::traits::collect::IntoIterator<Item = V>) -> Self
 impl core::clone::Clone for parallax::WireQuery
 pub fn parallax::WireQuery::clone(&self) -> Self
 impl core::fmt::Debug for parallax::WireQuery

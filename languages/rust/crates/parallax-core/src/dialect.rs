@@ -5,12 +5,22 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;
 
+use crate::neutral_type::NeutralType;
+
 /// One database's answers, declared by the adapter that executes its SQL.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Dialect {
     name: &'static str,
     quote: char,
     native_error_code: NativeErrorCode,
+    array_cast: ArrayCast,
+}
+
+/// How a dialect spells the cast of an array parameter to the array of its
+/// elements' type.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ArrayCast {
+    Postgres,
 }
 
 /// Which native code a database reports a failure under, which is what
@@ -40,6 +50,7 @@ impl Dialect {
         name: "postgres",
         quote: '"',
         native_error_code: NativeErrorCode::Sqlstate,
+        array_cast: ArrayCast::Postgres,
     };
 
     /// The stable identifier a case keys its per-dialect statements by.
@@ -51,6 +62,29 @@ impl Dialect {
     #[must_use]
     pub const fn native_error_code(&self) -> NativeErrorCode {
         self.native_error_code
+    }
+
+    /// The placeholder of one array parameter of `element` values, cast to
+    /// the array of the unmodified type a column of `element` compares in.
+    #[must_use]
+    pub fn array_parameter(&self, element: NeutralType) -> String {
+        let element = match self.array_cast {
+            ArrayCast::Postgres => match element {
+                NeutralType::Boolean => "boolean",
+                NeutralType::Int32 => "int",
+                NeutralType::Int64 => "bigint",
+                NeutralType::Float32 => "real",
+                NeutralType::Float64 => "double precision",
+                NeutralType::Numeric(_) => "decimal",
+                NeutralType::String => "text",
+                NeutralType::Bytes => "bytea",
+                NeutralType::Date => "date",
+                NeutralType::Time => "time",
+                NeutralType::Timestamp => "timestamptz",
+                NeutralType::Uuid => "uuid",
+            },
+        };
+        format!("cast(? as {element}[])")
     }
 
     /// `identifier` as SQL: bare when it is a simple lowercase name outside

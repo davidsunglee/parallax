@@ -3,11 +3,11 @@
 
 mod preparation;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::error::{Error, ErrorKind};
-use crate::model::{EntityMetadata, MemberPosition, PersistenceMode};
-use crate::planned_step::{ObjectKey, ObjectStateKey, PlannedStep};
+use crate::model::{DomainModel, EntityMetadata, MemberPosition, PersistenceMode};
+use crate::planned_step::{ObjectKey, ObjectStateKey, Objects, PlannedStep};
 use crate::provenance::{AttemptId, InsertionAuthority, Origin, RootId, Stamp};
 use crate::supported::plain;
 use crate::value::{EntityRow, Value};
@@ -76,6 +76,26 @@ struct Pending {
     /// The version a versioned object's existing-row write settles against,
     /// which scopes its claim.
     observed: Option<Version>,
+    /// Whether the write keeps a statement of its own whatever its
+    /// neighbours: an insertion a pending deletion of its object must
+    /// precede, or a write its object's insertion authorized.
+    barrier: bool,
+}
+
+impl Pending {
+    /// Whether `next` shares this write's statement when it follows it: two
+    /// writes neither of which is a barrier or settles against an observed
+    /// version, doing the same to rows of one entity that present the same
+    /// members.
+    fn collapses_with(&self, next: &Self) -> bool {
+        let collapsible = |write: &Self| !write.barrier && write.observed.is_none();
+        let members = |row: &EntityRow| row.present().map(|(member, _)| member).collect::<Vec<_>>();
+        collapsible(self)
+            && collapsible(next)
+            && self.key.entity() == next.key.entity()
+            && std::mem::discriminant(&self.change) == std::mem::discriminant(&next.change)
+            && members(&self.row) == members(&next.row)
+    }
 }
 
 /// The verb a source-backed write was handed to.
@@ -132,11 +152,16 @@ impl UnitOfWork {
         }
         let authority = InsertionAuthority::grant(self.attempt);
         self.standing.insert(key.clone(), authority);
+        let barrier = self
+            .pending
+            .iter()
+            .any(|pending| pending.key == key && pending.change == Change::Destroy);
         self.pending.push(Pending {
             key,
             row: row.clone(),
             change: Change::Insert(authority),
             observed: None,
+            barrier,
         });
         Ok((row, authority))
     }
@@ -294,19 +319,24 @@ impl UnitOfWork {
                     row,
                     change,
                     observed,
+                    barrier: authorized,
                 });
             }
             (Some((index, Change::Insert(_))), Change::Destroy) if authorized => {
                 self.pending.remove(index);
             }
-            (Some((index, Change::Insert(_) | Change::Assign)), Change::Assign)
-                if authorized || self.pending[index].change == Change::Assign =>
-            {
+            (Some((index, Change::Insert(_))), Change::Assign) if authorized => {
                 self.pending[index].row.overlay(row);
+            }
+            (Some((index, Change::Assign)), Change::Assign) => {
+                let pending = &mut self.pending[index];
+                pending.row.overlay(row);
+                pending.barrier |= authorized;
             }
             (Some((index, Change::Assign)), Change::Destroy) => {
                 let pending = &mut self.pending[index];
                 (pending.row, pending.change) = (row, change);
+                pending.barrier |= authorized;
             }
             (Some((_, Change::Destroy)), Change::Destroy) => {}
             (Some(_), _) => {
@@ -325,22 +355,28 @@ impl UnitOfWork {
     }
 
     /// Takes every buffered write as the steps a flush runs, in the order
-    /// their verbs admitted them.
-    pub(crate) fn plan(&mut self) -> Vec<PlannedStep> {
+    /// their verbs admitted them, each run of adjacent writes that collapse
+    /// with one another as one step. A run of updates that assign different
+    /// values stays one step per write.
+    pub(crate) fn plan(&mut self, model: &DomainModel) -> Vec<PlannedStep> {
         self.pending
             .drain(..)
-            .map(
-                |Pending {
-                     key,
-                     row,
-                     change,
-                     observed,
-                 }| match change {
-                    Change::Insert(_) => PlannedStep::Insert { key, row },
-                    Change::Assign => PlannedStep::Update { key, row, observed },
-                    Change::Destroy => PlannedStep::Delete { key, row, observed },
-                },
-            )
+            .fold(Vec::<Vec<Pending>>::new(), |mut runs, write| {
+                match runs.last_mut() {
+                    Some(run) if run[0].collapses_with(&write) => run.push(write),
+                    _ => runs.push(vec![write]),
+                }
+                runs
+            })
+            .into_iter()
+            .flat_map(|run| {
+                let entity = model.entity_by_id(run[0].key.entity());
+                if run[0].change == Change::Assign && !uniform(entity, &run) {
+                    run.into_iter().map(|write| step(vec![write])).collect()
+                } else {
+                    vec![step(run)]
+                }
+            })
             .collect()
     }
 
@@ -350,21 +386,51 @@ impl UnitOfWork {
     pub(crate) fn completed(&mut self, step: &PlannedStep) {
         match step {
             PlannedStep::Update {
-                key,
                 observed: Some(observed),
                 ..
             } => {
-                let state = ObjectStateKey::new(key.clone(), *observed);
-                self.revised
-                    .extend(observed.next().map(|next| (state, next)));
+                let next = observed.next();
+                self.revised.extend(step.keys().filter_map(|key| {
+                    next.map(|next| (ObjectStateKey::new(key.clone(), *observed), next))
+                }));
             }
-            PlannedStep::Delete { key, .. } => {
-                self.deleted.insert(key.clone(), Stamp::now());
-                self.revised.retain(|state, _| state.key() != key);
+            PlannedStep::Delete { .. } => {
+                let deleted = Stamp::now();
+                self.deleted
+                    .extend(step.keys().map(|key| (key.clone(), deleted)));
+                let keys: HashSet<_> = step.keys().collect();
+                self.revised.retain(|state, _| !keys.contains(state.key()));
             }
             PlannedStep::Insert { .. } | PlannedStep::Update { .. } => {}
         }
     }
+}
+
+/// The step of a run of writes that collapse with one another.
+fn step(run: Vec<Pending>) -> PlannedStep {
+    let (change, observed) = (run[0].change, run[0].observed);
+    let objects: Objects = run
+        .into_iter()
+        .map(|Pending { key, row, .. }| (key, row))
+        .collect();
+    match change {
+        Change::Insert(_) => PlannedStep::Insert { objects },
+        Change::Assign => PlannedStep::Update { objects, observed },
+        Change::Destroy => PlannedStep::Delete { objects, observed },
+    }
+}
+
+/// Whether every write of `run` assigns the values its first one does.
+fn uniform(entity: EntityMetadata<'_>, run: &[Pending]) -> bool {
+    let assigned =
+        |(member, _): &(MemberPosition, &Value)| !entity.member(*member).is_primary_key();
+    run[1..].iter().all(|write| {
+        run[0]
+            .row
+            .present()
+            .filter(assigned)
+            .eq(write.row.present().filter(assigned))
+    })
 }
 
 /// Refuses a write to an entity this build does not write or whose
@@ -435,14 +501,19 @@ pub(crate) fn enforce(
     let Some(expected) = step.expected_rows() else {
         return Ok(());
     };
+    let keys = step
+        .keys()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join(", ");
+    let keyed = if step.is_collapsed() { "keys" } else { "key" };
     let classified = |kind, code: &'static str| {
         Error::new(
             kind,
             code,
             format!(
-                "a write of the {} of key {} expected {expected} row(s) and affected {affected}",
+                "a write of the {} of {keyed} {keys} expected {expected} row(s) and affected {affected}",
                 entity.identity(),
-                step.key()
             ),
         )
     };

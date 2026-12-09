@@ -1,5 +1,5 @@
-//! Planned steps: what a finalized write does to stored rows, and the key
-//! that identifies the object it addresses.
+//! Planned steps: what finalized writes do to stored rows, and the keys
+//! that identify the objects they address.
 
 use std::fmt;
 use std::hash::{Hash, Hasher};
@@ -87,41 +87,77 @@ impl ObjectStateKey {
     }
 }
 
-/// One semantic effect of a write on stored rows.
+/// One semantic effect of writes on stored rows: of one object, or of
+/// several objects of one entity whose like writes the planner collapsed
+/// into one statement.
 #[derive(Debug)]
 pub(crate) enum PlannedStep {
-    /// Opens the row, with the members it holds present.
-    Insert { key: ObjectKey, row: EntityRow },
-    /// Revises the object's row: its present members beside the key are the
+    /// Opens each object's row, with the members it holds present.
+    Insert { objects: Objects },
+    /// Revises each object's row: its present members beside the key are the
     /// assignments, a versioned row's advanced version among them.
     Update {
-        key: ObjectKey,
-        row: EntityRow,
+        objects: Objects,
         observed: Option<Version>,
     },
-    /// Removes the object's row, which `row` names by its key alone.
+    /// Removes each object's row, which its row names by its key alone.
     Delete {
-        key: ObjectKey,
-        row: EntityRow,
+        objects: Objects,
         observed: Option<Version>,
     },
 }
 
+/// The objects a step writes, at least one, in the order their writes were
+/// admitted: each object's key and the row its write states. The rows of
+/// several objects present the same members, and an update assigns each
+/// the same values.
+#[derive(Debug)]
+pub(crate) struct Objects(Box<[(ObjectKey, EntityRow)]>);
+
+impl FromIterator<(ObjectKey, EntityRow)> for Objects {
+    fn from_iter<I: IntoIterator<Item = (ObjectKey, EntityRow)>>(objects: I) -> Self {
+        Self(objects.into_iter().collect())
+    }
+}
+
 impl PlannedStep {
-    pub(crate) fn key(&self) -> &ObjectKey {
+    fn objects(&self) -> &Objects {
         match self {
-            Self::Insert { key, .. } | Self::Update { key, .. } | Self::Delete { key, .. } => key,
+            Self::Insert { objects }
+            | Self::Update { objects, .. }
+            | Self::Delete { objects, .. } => objects,
         }
     }
 
+    /// The entity whose rows the step writes.
+    pub(crate) fn entity(&self) -> EntityId {
+        self.objects().0[0].0.entity()
+    }
+
+    /// Each object's key, in the step's order.
+    pub(crate) fn keys(&self) -> impl ExactSizeIterator<Item = &ObjectKey> {
+        self.objects().0.iter().map(|(key, _)| key)
+    }
+
+    /// Each object's row, in the step's order.
+    pub(crate) fn rows(&self) -> impl ExactSizeIterator<Item = &EntityRow> {
+        self.objects().0.iter().map(|(_, row)| row)
+    }
+
+    /// The first object's row, whose present members and assigned values
+    /// every row of the step shares.
     pub(crate) fn row(&self) -> &EntityRow {
-        match self {
-            Self::Insert { row, .. } | Self::Update { row, .. } | Self::Delete { row, .. } => row,
-        }
+        &self.objects().0[0].1
+    }
+
+    /// Whether the step writes several objects in one statement.
+    pub(crate) fn is_collapsed(&self) -> bool {
+        self.objects().0.len() > 1
     }
 
     /// The state the step settles against: the version its source's
-    /// authority reaches, for a versioned object's update or deletion.
+    /// authority reaches, for a versioned object's update or deletion, which
+    /// never collapses.
     pub(crate) fn observed(&self) -> Option<Version> {
         match self {
             Self::Insert { .. } => None,
@@ -141,11 +177,14 @@ impl PlannedStep {
         self.row().present().map(|(member, _)| member).collect()
     }
 
-    /// How many rows the step must affect, for a step that expects a count.
+    /// How many rows the step must affect, for a step that expects a count:
+    /// one for each object it updates or deletes.
     pub(crate) fn expected_rows(&self) -> Option<u64> {
         match self {
             Self::Insert { .. } => None,
-            Self::Update { .. } | Self::Delete { .. } => Some(1),
+            Self::Update { objects, .. } | Self::Delete { objects, .. } => {
+                u64::try_from(objects.0.len()).ok()
+            }
         }
     }
 }

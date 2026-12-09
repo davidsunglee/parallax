@@ -220,6 +220,20 @@ impl WireQuery {
             ..self
         }
     }
+
+    /// The rows whose member `member` equals one of `values`, which is not
+    /// empty.
+    #[must_use]
+    pub fn is_in<V: Into<Value>>(
+        self,
+        member: impl Into<String>,
+        values: impl IntoIterator<Item = V>,
+    ) -> Self {
+        Self {
+            query: ObjectQuery::In(member.into(), values.into_iter().map(Into::into).collect()),
+            ..self
+        }
+    }
 }
 
 pub(crate) mod sealed {

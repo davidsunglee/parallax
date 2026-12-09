@@ -131,3 +131,28 @@ pub fn app_failure<T: fmt::Debug>(result: Result<T, AppError>) -> (ErrorKind, &'
         other => panic!("expected a Parallax failure, got {other:?}"),
     }
 }
+
+/// Records the text of each statement that writes `table`'s rows, once per
+/// statement, in a log the server keeps beside it.
+pub async fn log_writes(database: &TestDatabase, table: &str) {
+    database
+        .query(&format!(
+            "create table if not exists px.write_log (position serial, statement text); \
+             create or replace function px.log_write() returns trigger language plpgsql as \
+             $$ begin insert into px.write_log (statement) values (current_query()); \
+             return null; end $$; \
+             create trigger log_write after insert or update or delete on {table} \
+             for each statement execute function px.log_write()"
+        ))
+        .await;
+}
+
+/// The text of each statement [`log_writes`] recorded, in the order they ran.
+pub async fn logged_writes(database: &TestDatabase) -> Vec<String> {
+    database
+        .query("select statement from px.write_log order by position")
+        .await
+        .into_iter()
+        .filter_map(|row| row.into_iter().next().flatten())
+        .collect()
+}
