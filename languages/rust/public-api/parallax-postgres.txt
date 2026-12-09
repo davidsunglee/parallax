@@ -1,1 +1,59 @@
 pub mod parallax_postgres
+pub struct parallax_postgres::PostgresAdapter
+impl parallax_postgres::PostgresAdapter
+pub fn parallax_postgres::PostgresAdapter::builder(parallax_postgres::PostgresEndpoint) -> parallax_postgres::PostgresAdapterBuilder
+impl core::clone::Clone for parallax_postgres::PostgresAdapter
+pub fn parallax_postgres::PostgresAdapter::clone(&self) -> Self
+impl core::fmt::Debug for parallax_postgres::PostgresAdapter
+pub fn parallax_postgres::PostgresAdapter::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl parallax_core::port::DatabaseAdapter for parallax_postgres::PostgresAdapter
+pub fn parallax_postgres::PostgresAdapter::dialect(&self) -> &'static parallax_core::dialect::Dialect
+pub fn parallax_postgres::PostgresAdapter::open(&self) -> parallax_core::port::PortFuture<'_, alloc::boxed::Box<dyn parallax_core::port::DatabasePort>>
+impl core::marker::Forget for parallax_postgres::PostgresAdapter
+impl core::marker::Freeze for parallax_postgres::PostgresAdapter
+impl core::marker::Move for parallax_postgres::PostgresAdapter
+impl core::marker::Send for parallax_postgres::PostgresAdapter
+impl core::marker::Sync for parallax_postgres::PostgresAdapter
+impl core::marker::Unpin for parallax_postgres::PostgresAdapter
+impl core::marker::UnsafeUnpin for parallax_postgres::PostgresAdapter
+impl !core::panic::unwind_safe::RefUnwindSafe for parallax_postgres::PostgresAdapter
+impl !core::panic::unwind_safe::UnwindSafe for parallax_postgres::PostgresAdapter
+pub struct parallax_postgres::PostgresAdapterBuilder
+impl parallax_postgres::PostgresAdapterBuilder
+pub fn parallax_postgres::PostgresAdapterBuilder::acquire_timeout(self, core::time::Duration) -> Self
+pub fn parallax_postgres::PostgresAdapterBuilder::build(self) -> parallax_postgres::PostgresAdapter
+impl core::clone::Clone for parallax_postgres::PostgresAdapterBuilder
+pub fn parallax_postgres::PostgresAdapterBuilder::clone(&self) -> Self
+impl core::fmt::Debug for parallax_postgres::PostgresAdapterBuilder
+pub fn parallax_postgres::PostgresAdapterBuilder::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Forget for parallax_postgres::PostgresAdapterBuilder
+impl core::marker::Freeze for parallax_postgres::PostgresAdapterBuilder
+impl core::marker::Move for parallax_postgres::PostgresAdapterBuilder
+impl core::marker::Send for parallax_postgres::PostgresAdapterBuilder
+impl core::marker::Sync for parallax_postgres::PostgresAdapterBuilder
+impl core::marker::Unpin for parallax_postgres::PostgresAdapterBuilder
+impl core::marker::UnsafeUnpin for parallax_postgres::PostgresAdapterBuilder
+impl !core::panic::unwind_safe::RefUnwindSafe for parallax_postgres::PostgresAdapterBuilder
+impl !core::panic::unwind_safe::UnwindSafe for parallax_postgres::PostgresAdapterBuilder
+pub struct parallax_postgres::PostgresEndpoint
+impl parallax_postgres::PostgresEndpoint
+pub fn parallax_postgres::PostgresEndpoint::idle_timeout(self, core::time::Duration) -> Self
+pub fn parallax_postgres::PostgresEndpoint::max_lifetime(self, core::time::Duration) -> Self
+pub fn parallax_postgres::PostgresEndpoint::max_size(self, usize) -> Self
+pub fn parallax_postgres::PostgresEndpoint::max_waiting(self, usize) -> Self
+pub fn parallax_postgres::PostgresEndpoint::min_size(self, usize) -> Self
+pub fn parallax_postgres::PostgresEndpoint::new(impl core::convert::Into<alloc::string::String>, impl core::convert::Into<parallax_core::credentials::Credentials>) -> Self
+impl core::clone::Clone for parallax_postgres::PostgresEndpoint
+pub fn parallax_postgres::PostgresEndpoint::clone(&self) -> Self
+impl core::fmt::Debug for parallax_postgres::PostgresEndpoint
+pub fn parallax_postgres::PostgresEndpoint::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Forget for parallax_postgres::PostgresEndpoint
+impl core::marker::Freeze for parallax_postgres::PostgresEndpoint
+impl core::marker::Move for parallax_postgres::PostgresEndpoint
+impl core::marker::Send for parallax_postgres::PostgresEndpoint
+impl core::marker::Sync for parallax_postgres::PostgresEndpoint
+impl core::marker::Unpin for parallax_postgres::PostgresEndpoint
+impl core::marker::UnsafeUnpin for parallax_postgres::PostgresEndpoint
+impl !core::panic::unwind_safe::RefUnwindSafe for parallax_postgres::PostgresEndpoint
+impl !core::panic::unwind_safe::UnwindSafe for parallax_postgres::PostgresEndpoint
+pub const parallax_postgres::DIALECT: parallax_core::dialect::Dialect

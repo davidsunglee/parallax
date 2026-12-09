@@ -28,10 +28,11 @@
 # classifying that way would segregate this listing and repeat every recipe once
 # per class.
 #
-# A recipe declaring `[metadata("scheduling:db")]` starts Testcontainers
-# containers and needs a reachable Docker daemon. README.md "Developing
-# Parallax" has the one-time ~/.testcontainers.properties fix for runtimes other
-# than Docker Desktop. One declaring `[metadata("scheduling:cloud")]`
+# A recipe declaring `[metadata("scheduling:db")]` starts database containers
+# and needs a reachable Docker daemon. The Python and harness ones start them
+# through Testcontainers, and README.md "Developing Parallax" has the one-time
+# ~/.testcontainers.properties fix for runtimes other than Docker Desktop; the
+# Rust one runs `docker` itself, on OrbStack's context on macOS. One declaring `[metadata("scheduling:cloud")]`
 # needs a deployed provider environment and credentials for it, which only CI
 # holds.
 
@@ -72,7 +73,7 @@ tree_id := "{ git rev-parse 'HEAD^{tree}'; git diff HEAD; } | git hash-object --
 # Path to the Rust implementation module.
 rust := "languages/rust"
 
-# Where the Rust test class leaves its lcov report, relative to that module, in a
+# Where each Rust test class leaves its lcov report, relative to that module, in a
 # directory of its own as the Python classes do.
 rust_coverage := "reports/coverage"
 
@@ -81,7 +82,7 @@ rust_coverage := "reports/coverage"
 # refuses, since Cargo builds an ignored source from disk all the same.
 rust_untracked_sources := "git ls-files --others --full-name -- ':(glob)**/*.rs' ':(glob)**/Cargo.toml' ':(exclude)target'"
 
-# What the Rust test class names its report: the tree under test as `tree_id` names
+# What a Rust test class names its report: the tree under test as `tree_id` names
 # it, plus each untracked Rust source by path and content, so the two agree whenever
 # there is none. A report measured beside an untracked source then names a tree the
 # changed-line gate, which refuses one, never grades.
@@ -140,7 +141,7 @@ check-all: check check-cost check-cloud report-check-all-summary
 check-dbfree: core-check lint-markdown lint-duplication harness-check-dbfree infra-check-dbfree python-check-dbfree rust-check-dbfree
 
 [doc("Every blocking check that needs a live database (Docker).")]
-check-db: harness-check-db python-check-db
+check-db: harness-check-db python-check-db rust-check-db
 
 [doc("Every blocking check needing a measurement process no other test shares, or the committed cost evidence.")]
 check-cost: python-check-cost
@@ -745,7 +746,7 @@ python-format:
 # ===========================================================================
 
 [doc("Merge gate over the Rust implementation: every check a change confined to it can fail.")]
-rust-check: rust-check-dbfree rust-check-coverage rust-check-shared
+rust-check: rust-check-dbfree rust-check-db rust-check-coverage rust-check-shared
 
 [doc("Checks outside Rust's class aggregates that a change confined to it can fail.")]
 rust-check-shared: check-gates lint-markdown core-check-language-spec core-check-contract-tools rust-lint-duplication harness-test-dbfree
@@ -753,10 +754,13 @@ rust-check-shared: check-gates lint-markdown core-check-language-spec core-check
 [doc("Every Rust check that needs no live database.")]
 rust-check-dbfree: rust-check-static rust-test-dbfree
 
-[doc("Independent Rust source, dependency, and documentation validation.")]
-rust-check-static: rust-format-check rust-lint rust-check-features rust-check-dependency-floor rust-check-topology rust-check-toolchain rust-check-rustdoc rust-check-public-api rust-check-lock rust-audit
+[doc("Every Rust check that needs a live database (Docker).")]
+rust-check-db: rust-test-db
 
-[doc("Changed-line coverage and the source inventory it relies on.")]
+[doc("Independent Rust source, dependency, and documentation validation.")]
+rust-check-static: rust-format-check rust-lint rust-check-features rust-check-dependency-floor rust-check-topology rust-check-database-access rust-check-toolchain rust-check-rustdoc rust-check-public-api rust-check-lock rust-audit
+
+[doc("Changed-line coverage, the line floor, and the source inventory they rely on.")]
 rust-check-coverage: rust-coverage-diff
 
 # cargo-llvm-cov leaves the test root out of its report by default; the report
@@ -764,11 +768,20 @@ rust-check-coverage: rust-coverage-diff
 # and every in-crate test module, which lives in a `tests.rs` of its own.
 # The documentation examples are a selection nextest cannot run, so they are the
 # second step the testing contract admits, and measuring them would need a nightly.
+# The line floor is graded once both classes have measured, by the coverage gate.
 [metadata("runtime:medium", "scheduling:dbfree")]
 [doc("Every Rust test that reaches no database, measuring the production crates' coverage, then the documentation examples.")]
 rust-test-dbfree:
-    cd {{rust}} && rm -rf {{rust_coverage}}/dbfree && mkdir -p {{rust_coverage}}/dbfree && cargo llvm-cov nextest --profile dbfree --locked $(printf -- '--exclude-from-report %s ' xtask {{rust_development_crates}})--ignore-filename-regex '/tests\.rs$' --fail-under-lines 95 --lcov --output-path {{rust_coverage}}/dbfree/$({{rust_tree_id}}).lcov
+    cd {{rust}} && rm -rf {{rust_coverage}}/dbfree && mkdir -p {{rust_coverage}}/dbfree && cargo llvm-cov nextest --profile dbfree --locked $(printf -- '--exclude-from-report %s ' xtask {{rust_development_crates}})--ignore-filename-regex '/tests\.rs$' --lcov --output-path {{rust_coverage}}/dbfree/$({{rust_tree_id}}).lcov
     cd {{rust}} && cargo test --doc --workspace --locked
+
+# The class builds into a target directory of its own, so it can run beside the
+# database-free class without either erasing the other's instrumentation. The
+# fixture crate finds or starts the shared server itself.
+[metadata("runtime:slow", "scheduling:db")]
+[doc("Every Rust test that reaches a database (Docker), measuring the production crates' coverage.")]
+rust-test-db:
+    cd {{rust}} && rm -rf {{rust_coverage}}/db && mkdir -p {{rust_coverage}}/db && CARGO_TARGET_DIR=target/db cargo llvm-cov nextest --profile db --locked $(printf -- '--exclude-from-report %s ' xtask {{rust_development_crates}})--ignore-filename-regex '/tests\.rs$' --lcov --output-path {{rust_coverage}}/db/$({{rust_tree_id}}).lcov
 
 # The six semantic surfaces are focused selectors for iteration, and deliberately
 # no gate's dependencies: each cuts across the scheduling partition, so an
@@ -804,15 +817,16 @@ rust-test-provider-contract:
 rust-test-distribution:
     cd {{rust}} && cargo xtask test-surface tests/distribution
 
-# Reads the report the class command left rather than depending on it, as
-# python-coverage-diff does: in CI the class runs as another job, whose report
-# lands in a directory of its own under the same root. Only the report named for
-# this tree counts, so a missing or stale one fails the gate rather than passing
-# it. The untracked-source check is a soundness condition: diff-cover takes its
-# line inventory from git.
+# Reads the reports the class commands left rather than depending on them, as
+# python-coverage-diff does: in CI each class runs as another job, whose report
+# lands in a directory of its own under the same root. Only the reports named for
+# this tree count, and the floor names both, so a missing or stale one fails the
+# gate rather than passing it. The untracked-source check is a soundness
+# condition: diff-cover takes its line inventory from git.
 [metadata("runtime:fast")]
-[doc("Every changed production line is covered by a database-free test.")]
+[doc("Every changed production line is covered by a test, and the production crates' line coverage holds its floor.")]
 rust-coverage-diff: rust-check-untracked-sources
+    cd {{rust}} && tree=$({{rust_tree_id}}) && cargo xtask coverage-floor 95 {{rust_coverage}}/dbfree/$tree.lcov {{rust_coverage}}/db/$tree.lcov
     cd {{rust}} && uv run --project ../../{{harness}} diff-cover {{rust_coverage}}/*/$({{rust_tree_id}}).lcov --compare-branch origin/main --fail-under 100
 
 [metadata("runtime:fast")]
@@ -853,6 +867,11 @@ rust-lint-duplication:
 [doc("The crates, their manifests and the test packages agree with spec/rust.md §7 and §8 and core's module graph.")]
 rust-check-topology:
     cd {{rust}} && cargo xtask check-topology
+
+[metadata("runtime:fast")]
+[doc("Only the db fixture crate reaches the test server, and tests and conformance take their endpoints from it.")]
+rust-check-database-access:
+    cd {{rust}} && cargo xtask check-database-access
 
 [metadata("runtime:fast")]
 [doc("The pinned toolchain is a release of the workspace rust-version every member states.")]

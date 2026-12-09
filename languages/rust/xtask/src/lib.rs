@@ -1,6 +1,8 @@
 //! Development-only automation for the Parallax Rust workspace, run from the
 //! workspace as `cargo xtask <command>`.
 
+pub mod coverage_floor;
+pub mod database_access;
 mod layout;
 pub mod test_surface;
 pub mod toolchain;

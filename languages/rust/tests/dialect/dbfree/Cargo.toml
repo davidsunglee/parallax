@@ -1,0 +1,13 @@
+[package]
+name = "parallax-test-dialect-dbfree"
+description = "The Postgres dialect's spelling and failure classification, reaching no database."
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dev-dependencies]
+parallax-core.workspace = true
+parallax-postgres.workspace = true
+
+[lints]
+workspace = true

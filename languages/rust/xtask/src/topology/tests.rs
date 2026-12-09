@@ -447,22 +447,9 @@ fn a_child_of_a_planned_crate_owning_no_module_fails() {
     );
 }
 
-/// The repository with the adapter's manifest and §8 row declaring the
-/// driver.
-fn with_driver() -> Fixture {
-    let mut repository = Fixture::repository();
-    repository.depend("parallax-postgres", "tokio-postgres", None);
-    replace_once(
-        &mut repository.page,
-        "| `parallax_postgres` | (none) | `parallax-core` |",
-        "| `parallax_postgres` | `tokio-postgres` | `parallax-core` |",
-    );
-    repository
-}
-
 #[test]
 fn a_restricted_package_outside_its_grantees_fails() {
-    let mut repository = with_driver();
+    let mut repository = Fixture::repository();
     repository.depend("parallax-core", "tokio-postgres", None);
 
     assert_eq!(
@@ -483,17 +470,17 @@ fn a_restricted_package_outside_its_grantees_fails() {
 
 #[test]
 fn a_restricted_grant_withdrawn_alone_fails() {
-    let mut repository = with_driver();
+    let mut repository = Fixture::repository();
     replace_once(
         &mut repository.page,
-        "| `tokio_postgres` | `parallax_postgres`, `parallax_conformance` |",
-        "| `tokio_postgres` | `parallax_conformance` |",
+        "| `tokio_postgres` | `parallax_fixture_db`, `parallax_postgres` |",
+        "| `tokio_postgres` | `parallax_postgres` |",
     );
 
     assert_eq!(
         repository.violations(),
         [Violation::RestrictedDependency {
-            package: "parallax-postgres".to_owned(),
+            package: "parallax-fixture-db".to_owned(),
             external: "tokio_postgres".to_owned(),
         }]
     );
@@ -677,61 +664,41 @@ fn a_crate_keeping_its_own_tests_fails() {
     );
 }
 
-/// The repository with a `db` class: its fixture crate, its profile, and one
-/// API test package of each class.
-fn with_database_class() -> Fixture {
-    let mut repository = Fixture::repository();
-    repository.add("parallax-fixture-db", "tests/_support/db", &[]);
-    repository.add(
-        "parallax-test-api-db",
-        "tests/api/db",
-        &[("parallax", None), ("parallax-fixture-db", None)],
-    );
-    repository.add(
-        "parallax-test-api-dbfree",
-        "tests/api/dbfree",
-        &[("parallax-postgres", None)],
-    );
-    repository.nextest = "[profile.dbfree]\ndefault-filter = 'not rdeps(parallax-fixture-db)'\n\
-                          [profile.db]\ndefault-filter = 'rdeps(parallax-fixture-db)'\n"
-        .to_owned();
-    repository
-}
-
-#[test]
-fn a_class_with_its_fixture_crate_and_derived_filters_passes() {
-    assert_eq!(with_database_class().violations(), []);
-}
-
 #[test]
 fn a_test_package_reaching_another_class_fixture_fails() {
-    let mut repository = with_database_class();
+    let mut repository = Fixture::repository();
     repository.depend(
-        "parallax-test-api-dbfree",
+        "parallax-test-dialect-dbfree",
         "parallax-fixture-db",
         Some("dev"),
     );
 
     assert_eq!(
         repository.violations(),
-        [Violation::FixtureDependencies {
-            package: "parallax-test-api-dbfree".to_owned(),
-            expected: names(&[]),
-            actual: names(&["parallax-fixture-db"]),
-        }]
+        [
+            Violation::ForbiddenDependency {
+                package: "parallax-test-dialect-dbfree".to_owned(),
+                dependency: "parallax-fixture-db".to_owned(),
+                scope: scope("parallax_test_dialect"),
+            },
+            Violation::FixtureDependencies {
+                package: "parallax-test-dialect-dbfree".to_owned(),
+                expected: names(&[]),
+                actual: names(&["parallax-fixture-db"]),
+            },
+        ]
     );
 }
 
 #[test]
 fn a_test_package_without_its_class_fixture_fails() {
-    let mut repository = with_database_class();
-    repository.package_mut("parallax-test-api-db")["dependencies"] =
-        json!([{"name": "parallax", "kind": null}]);
+    let mut repository = Fixture::repository();
+    repository.undepend("parallax-test-provider-contract-db", "parallax-fixture-db");
 
     assert_eq!(
         repository.violations(),
         [Violation::FixtureDependencies {
-            package: "parallax-test-api-db".to_owned(),
+            package: "parallax-test-provider-contract-db".to_owned(),
             expected: names(&["parallax-fixture-db"]),
             actual: names(&[]),
         }]
@@ -740,8 +707,8 @@ fn a_test_package_without_its_class_fixture_fails() {
 
 #[test]
 fn a_test_package_is_held_to_its_surface_scope() {
-    let mut repository = with_database_class();
-    repository.depend("parallax-test-api-dbfree", "parallax-core", None);
+    let mut repository = Fixture::repository();
+    repository.depend("parallax-test-api-dbfree", "parallax-core", Some("dev"));
 
     assert_eq!(
         repository.violations(),
@@ -754,27 +721,98 @@ fn a_test_package_is_held_to_its_surface_scope() {
 }
 
 #[test]
-fn a_test_package_depending_on_another_test_package_fails() {
-    let mut repository = with_database_class();
-    repository.add("parallax-test-unit-dbfree", "tests/unit/dbfree", &[]);
+fn a_test_surface_without_its_row_fails() {
+    let mut repository = Fixture::repository();
     repository.add(
         "parallax-test-distribution-dbfree",
         "tests/distribution/dbfree",
-        &[("parallax-test-unit-dbfree", Some("dev"))],
+        &[],
     );
 
     assert_eq!(
         repository.violations(),
-        [Violation::TestRootDependency {
+        [Violation::UndeclaredScope {
             package: "parallax-test-distribution-dbfree".to_owned(),
-            dependency: "parallax-test-unit-dbfree".to_owned(),
+            scope: scope("parallax_test_distribution"),
         }]
     );
 }
 
 #[test]
-fn a_crate_depending_on_a_fixture_crate_fails_whatever_its_row_lists() {
-    let mut repository = with_database_class();
+fn a_fixture_crate_is_held_to_its_row() {
+    let mut repository = Fixture::repository();
+    repository.depend("parallax-fixture-db", "parallax", None);
+
+    assert_eq!(
+        repository.violations(),
+        [Violation::ForbiddenDependency {
+            package: "parallax-fixture-db".to_owned(),
+            dependency: "parallax".to_owned(),
+            scope: scope("parallax_fixture_db"),
+        }]
+    );
+}
+
+#[test]
+fn a_fixture_crate_without_its_row_fails() {
+    let mut repository = Fixture::repository();
+    replace_once(
+        &mut repository.page,
+        "| `parallax_fixture_db` | `parallax_core`, `parallax_postgres` |\n",
+        "",
+    );
+    replace_once(
+        &mut repository.page,
+        "| `parallax_core`, `parallax_fixture_db`, `parallax_postgres` |",
+        "| `parallax_core`, `parallax_postgres` |",
+    );
+    replace_once(
+        &mut repository.page,
+        "| `tokio_postgres` | `parallax_fixture_db`, `parallax_postgres` |",
+        "| `tokio_postgres` | `parallax_postgres` |",
+    );
+
+    let violations = repository.violations();
+
+    for expected in [
+        Violation::UndeclaredScope {
+            package: "parallax-fixture-db".to_owned(),
+            scope: scope("parallax_fixture_db"),
+        },
+        Violation::ForbiddenDependency {
+            package: "parallax-test-provider-contract-db".to_owned(),
+            dependency: "parallax-fixture-db".to_owned(),
+            scope: scope("parallax_test_provider_contract"),
+        },
+    ] {
+        assert!(
+            violations.contains(&expected),
+            "{expected:?} in {violations:?}"
+        );
+    }
+}
+
+#[test]
+fn a_test_package_depending_on_another_test_package_fails() {
+    let mut repository = Fixture::repository();
+    repository.depend(
+        "parallax-test-unit-dbfree",
+        "parallax-test-dialect-dbfree",
+        Some("dev"),
+    );
+
+    assert_eq!(
+        repository.violations(),
+        [Violation::TestRootDependency {
+            package: "parallax-test-unit-dbfree".to_owned(),
+            dependency: "parallax-test-dialect-dbfree".to_owned(),
+        }]
+    );
+}
+
+#[test]
+fn a_crate_depending_on_a_fixture_crate_without_a_grant_fails() {
+    let mut repository = Fixture::repository();
     repository.depend("parallax-core", "parallax-fixture-db", None);
     replace_once(
         &mut repository.page,
@@ -785,9 +823,10 @@ fn a_crate_depending_on_a_fixture_crate_fails_whatever_its_row_lists() {
     assert_eq!(
         repository.violations(),
         [
-            Violation::TestRootDependency {
+            Violation::ForbiddenDependency {
                 package: "parallax-core".to_owned(),
                 dependency: "parallax-fixture-db".to_owned(),
+                scope: scope("parallax_core"),
             },
             Violation::ArtifactDependencies {
                 artifact: "parallax-core".to_owned(),
@@ -800,19 +839,19 @@ fn a_crate_depending_on_a_fixture_crate_fails_whatever_its_row_lists() {
 
 #[test]
 fn a_profile_filter_the_fixtures_do_not_derive_fails() {
-    let mut repository = with_database_class();
+    let mut repository = Fixture::repository();
     replace_once(
         &mut repository.nextest,
+        "'not package(/^parallax-(fixture|test-.+)-db$/)'",
         "'not rdeps(parallax-fixture-db)'",
-        "'all()'",
     );
 
     assert_eq!(
         repository.violations(),
         [Violation::ProfileFilter {
             class: "dbfree".to_owned(),
-            expected: "not rdeps(parallax-fixture-db)".to_owned(),
-            actual: Some("all()".to_owned()),
+            expected: "not package(/^parallax-(fixture|test-.+)-db$/)".to_owned(),
+            actual: Some("not rdeps(parallax-fixture-db)".to_owned()),
         }]
     );
 }
@@ -820,14 +859,14 @@ fn a_profile_filter_the_fixtures_do_not_derive_fails() {
 #[test]
 fn a_profile_without_its_fixture_crate_fails() {
     let mut repository = Fixture::repository();
-    repository
-        .nextest
-        .push_str("[profile.db]\ndefault-filter = 'rdeps(parallax-fixture-db)'\n");
+    repository.nextest.push_str(
+        "[profile.cost]\ndefault-filter = 'package(/^parallax-(fixture|test-.+)-cost$/)'\n",
+    );
 
     assert_eq!(
         repository.violations(),
         [Violation::ProfileWithoutFixture {
-            class: "db".to_owned()
+            class: "cost".to_owned()
         }]
     );
 }
@@ -848,15 +887,15 @@ fn a_catalog_without_the_resource_free_class_fails() {
 }
 
 #[test]
-fn the_resource_free_filter_excludes_every_fixture() {
+fn the_resource_free_filter_excludes_every_class() {
     assert_eq!(super::resource_free_filter(&[]), "all()");
     assert_eq!(
-        super::resource_free_filter(&["parallax-fixture-db"]),
-        "not rdeps(parallax-fixture-db)"
+        super::resource_free_filter(&["db"]),
+        "not package(/^parallax-(fixture|test-.+)-db$/)"
     );
     assert_eq!(
-        super::resource_free_filter(&["parallax-fixture-cost", "parallax-fixture-db"]),
-        "not (rdeps(parallax-fixture-cost) | rdeps(parallax-fixture-db))"
+        super::resource_free_filter(&["cost", "db"]),
+        "not (package(/^parallax-(fixture|test-.+)-cost$/) | package(/^parallax-(fixture|test-.+)-db$/))"
     );
 }
 

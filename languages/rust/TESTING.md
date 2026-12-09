@@ -75,11 +75,24 @@ is named for its path, with hyphens for a surface directory's underscores:
 are `dbfree`. A surface with tests of two classes holds two packages.
 
 A class is one profile in [.config/nextest.toml](.config/nextest.toml). Its
-filter follows from the fixture crates: a class with a resource selects the
-packages that depend on its fixture crate, and `dbfree` selects the rest.
+filter selects packages by name: a class with a resource selects its fixture
+crate and the test packages named for it, and `dbfree` selects the rest. A
+filter by dependency would reach too far, since a package that depends on a
+crate depending on the fixture crate is no test of the class.
 `just rust-check-topology` holds a package's directory, name and fixture
 dependency and each profile's filter to one another, so a new class arrives as
 its fixture crate and its profile together.
+
+### The `db` class
+
+`parallax-fixture-db` finds or starts one Postgres server, the image pinned in
+[core/compatibility/postgres-image](../../core/compatibility/postgres-image),
+and shares it with every test process and worktree on the host; nothing stops
+it after a run. On macOS it runs `docker` on OrbStack's `orbstack` context and
+on no other engine; elsewhere it uses the default context. Each test asks it
+for a database of its own, which is dropped when the value is, and takes its
+endpoint from that database rather than spelling one, as
+`just rust-check-database-access` holds.
 
 ## Entrypoints
 
@@ -91,11 +104,15 @@ its fixture crate and its profile together.
   examples, as the
   [testing contract](../../core/spec/language-testing.md#7-command-roles-and-composition)
   admits. The examples add nothing to the report.
-- `just rust-check-coverage` grades changed lines from that report, so run it
-  after `just rust-test-dbfree` on the same tree. Stage every new source,
-  ignored or not, before either: diff-cover's line inventory counts only what
-  git tracks, so the gate refuses an untracked source, and a report measured
-  beside one is named for a tree the gate never grades.
+- `just rust-test-db` runs every test that reaches a database, in a target
+  directory of its own so it can run beside the `dbfree` class, and leaves an
+  lcov report named for the tree it measured.
+- `just rust-check-coverage` grades changed lines and the production line
+  floor from both reports, so run it after both classes on the same tree.
+  Stage every new source, ignored or not, before any of them: diff-cover's
+  line inventory counts only what git tracks, so the gate refuses an untracked
+  source, and a report measured beside one is named for a tree the gate never
+  grades.
 - `just rust-check-public-api` compares each production crate's public API,
   every feature on, with its listing in [public-api/](public-api/), and leaves the API it read
   under `target/public-api/`. To accept a change, copy those files over the

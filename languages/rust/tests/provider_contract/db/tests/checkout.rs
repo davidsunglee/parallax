@@ -1,0 +1,162 @@
+mod common;
+
+use std::time::Duration;
+
+use common::{acquisition_reason, backend, database, open, open_within};
+use parallax_core::{AcquisitionReason, Release};
+use tokio::time::{sleep, timeout};
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_returned_connection_serves_the_next_lease() {
+    let database = database().await;
+    let runtime = open(database.endpoint()).await.unwrap();
+    let first = runtime.acquire().await.unwrap();
+    let session = backend(first.as_ref()).await;
+    assert_eq!(first.release(), Release::Returned);
+    let second = runtime.acquire().await.unwrap();
+    assert_eq!(backend(second.as_ref()).await, session);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_caller_beyond_capacity_waits_for_a_returned_lease() {
+    let database = database().await;
+    let runtime = open(database.endpoint().max_size(2)).await.unwrap();
+    let first = runtime.acquire().await.unwrap();
+    let second = runtime.acquire().await.unwrap();
+    let held = backend(first.as_ref()).await;
+    let waiting = async {
+        let third = runtime.acquire().await.unwrap();
+        backend(third.as_ref()).await
+    };
+    let returning = async {
+        sleep(Duration::from_millis(200)).await;
+        first.release()
+    };
+    let (third, released) = tokio::join!(waiting, returning);
+    assert_eq!((released, third), (Release::Returned, held));
+    drop(second);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_caller_that_waits_past_its_budget_times_out() {
+    let database = database().await;
+    let runtime = open_within(database.endpoint().max_size(1), Duration::from_millis(300))
+        .await
+        .unwrap();
+    let _held = runtime.acquire().await.unwrap();
+    let refused = runtime.acquire().await.err();
+    assert_eq!(
+        refused.as_ref().and_then(acquisition_reason),
+        Some(AcquisitionReason::Timeout)
+    );
+    assert_eq!(
+        refused.map(|error| error.to_string()).as_deref(),
+        Some("no connection was acquired: the acquisition budget was spent")
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_full_queue_refuses_another_waiter_at_once() {
+    let database = database().await;
+    let runtime = open(database.endpoint().max_size(1).max_waiting(1))
+        .await
+        .unwrap();
+    let _held = runtime.acquire().await.unwrap();
+    let queued = runtime.acquire();
+    let refused = async {
+        sleep(Duration::from_millis(100)).await;
+        timeout(Duration::from_secs(1), runtime.acquire()).await
+    };
+    tokio::select! {
+        _ = queued => panic!("the queued caller acquired a held connection"),
+        refused = refused => assert_eq!(
+            refused.ok().and_then(Result::err).map(|error| error.to_string()).as_deref(),
+            Some("no connection was acquired: the waiting queue is full")
+        ),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_queue_of_zero_refuses_to_wait() {
+    let database = database().await;
+    let runtime = open(database.endpoint().max_size(1).max_waiting(0))
+        .await
+        .unwrap();
+    let _held = runtime.acquire().await.unwrap();
+    let refused = timeout(Duration::from_secs(1), runtime.acquire()).await;
+    assert_eq!(
+        refused
+            .ok()
+            .and_then(Result::err)
+            .as_ref()
+            .and_then(acquisition_reason),
+        Some(AcquisitionReason::QueueRejected)
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_closed_runtime_refuses_acquisition_and_closes_its_sessions() {
+    let database = database().await;
+    let runtime = open(database.endpoint().min_size(2)).await.unwrap();
+    let held = runtime.acquire().await.unwrap();
+    runtime.close();
+    let refused = runtime.acquire().await.err();
+    assert_eq!(
+        (
+            refused.as_ref().and_then(acquisition_reason),
+            refused.as_ref().map(ToString::to_string),
+            held.release()
+        ),
+        (
+            Some(AcquisitionReason::Closed),
+            Some("no connection was acquired: the runtime is closed".to_owned()),
+            Release::Returned
+        )
+    );
+    common::eventually("every session closing", || async {
+        database.sessions().await == 0
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn two_runtimes_over_one_endpoint_keep_separate_pools() {
+    let database = database().await;
+    let endpoint = database.endpoint().max_size(1).min_size(0);
+    let first = open(endpoint.clone()).await.unwrap();
+    let second = open(endpoint).await.unwrap();
+    let from_first = first.acquire().await.unwrap();
+    let from_second = second.acquire().await.unwrap();
+    first.close();
+    let still_served = second.acquire();
+    drop(from_second);
+    let still_served = still_served.await.unwrap();
+    assert_ne!(
+        backend(from_first.as_ref()).await,
+        backend(still_served.as_ref()).await
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_connection_made_while_the_runtime_closes_is_not_leased() {
+    let database = database().await;
+    let source = common::Delayed::new(database.password(), Duration::from_millis(300));
+    let runtime = open(database.endpoint_with(source).min_size(0))
+        .await
+        .unwrap();
+    let held = runtime.acquire().await.unwrap();
+    let closing = async {
+        sleep(Duration::from_millis(100)).await;
+        runtime.close();
+    };
+    let (refused, ()) = tokio::join!(runtime.acquire(), closing);
+    assert_eq!(
+        refused.err().as_ref().and_then(acquisition_reason),
+        Some(AcquisitionReason::Closed)
+    );
+    drop(held);
+    common::eventually("every session closing", || async {
+        database.sessions().await == 0
+    })
+    .await;
+}

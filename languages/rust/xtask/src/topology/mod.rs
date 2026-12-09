@@ -77,7 +77,9 @@ fn read(root: &Path, relative: &str) -> Result<String, Box<dyn Error>> {
         .map_err(|error| format!("cannot read {relative}: {error}").into())
 }
 
-fn rust_sources(root: &Path, directory: &Path) -> io::Result<Vec<(PathBuf, String)>> {
+/// Every Rust source under `directory`, keyed by its path relative to
+/// `root`.
+pub(crate) fn rust_sources(root: &Path, directory: &Path) -> io::Result<Vec<(PathBuf, String)>> {
     fs::read_dir(root.join(directory))?
         .map(|entry| {
             let entry = entry?;
@@ -163,14 +165,19 @@ fn surface_scope(surface: &str) -> Scope {
     Scope::of_crate(&format!("parallax_test_{surface}"))
 }
 
-/// The filter the resource-free class derives from the fixture crates: every
-/// test reaching none of them.
-fn resource_free_filter(fixtures: &[&str]) -> String {
-    let reaches: Vec<String> = fixtures
-        .iter()
-        .map(|name| format!("rdeps({name})"))
-        .collect();
-    match reaches.as_slice() {
+/// The filter selecting the tests of `class`: its test packages and its
+/// fixture crate, by name. A package's name is held to its directory and its
+/// fixture dependency, and selecting by name keeps a package that reaches a
+/// fixture crate only through another crate out of the class.
+fn class_filter(class: &str) -> String {
+    format!("package(/^parallax-(fixture|test-.+)-{class}$/)")
+}
+
+/// The filter the resource-free class derives from the classes the fixture
+/// crates provide: every test in none of them.
+fn resource_free_filter(classes: &[&str]) -> String {
+    let selected: Vec<String> = classes.iter().map(|class| class_filter(class)).collect();
+    match selected.as_slice() {
         [] => "all()".to_owned(),
         [one] => format!("not {one}"),
         many => format!("not ({})", many.join(" | ")),
@@ -240,11 +247,11 @@ impl<'i> Check<'i> {
             .map(|member| {
                 let placement = layout::placement(member, inputs.workspace.test_root());
                 let scope = match placement {
-                    Placement::Crate | Placement::Tool => Some(crate_scope_of(member)),
-                    Placement::Test { surface, .. } => {
-                        Some(surface_scope(surface)).filter(|scope| declared_crates.contains(scope))
+                    Placement::Crate | Placement::Tool | Placement::Fixture { .. } => {
+                        Some(crate_scope_of(member))
                     }
-                    Placement::Fixture { .. } | Placement::Elsewhere => None,
+                    Placement::Test { surface, .. } => Some(surface_scope(surface)),
+                    Placement::Elsewhere => None,
                 };
                 Placed {
                     member,
@@ -321,12 +328,17 @@ impl<'i> Check<'i> {
             })
     }
 
-    fn fixtures(&self) -> Vec<&'i str> {
-        self.placed
+    /// The classes the fixture crates provide.
+    fn resource_classes(&self) -> Vec<&'i str> {
+        let classes: BTreeSet<&'i str> = self
+            .placed
             .iter()
-            .filter(|placed| matches!(placed.placement, Placement::Fixture { .. }))
-            .map(|placed| placed.member.name())
-            .collect()
+            .filter_map(|placed| match placed.placement {
+                Placement::Fixture { class } => Some(class),
+                _ => None,
+            })
+            .collect();
+        classes.into_iter().collect()
     }
 
     /// The scopes `scope` is allowed directly: its own row and the owners of
@@ -420,9 +432,7 @@ impl<'i> Check<'i> {
 
     fn ownership(&self) -> Vec<Violation> {
         let undeclared = self.placed.iter().filter_map(|placed| match &placed.scope {
-            Some(scope)
-                if placed.placement.is_artifact() && !self.declared_crates.contains(scope) =>
-            {
+            Some(scope) if !self.declared_crates.contains(scope) => {
                 Some(Violation::UndeclaredScope {
                     package: placed.member.name().to_owned(),
                     scope: scope.clone(),
@@ -532,8 +542,8 @@ impl<'i> Check<'i> {
         unmapped_claim.chain(unknown).chain(unmapped).collect()
     }
 
-    /// Each scoped member's dependencies on crates and the tool, against its
-    /// scope's allowed crates.
+    /// Each scoped member's dependencies on crates, the tool and fixture
+    /// crates, against its scope's allowed crates.
     fn allowance(&self) -> Vec<Violation> {
         self.placed
             .iter()
@@ -541,7 +551,7 @@ impl<'i> Check<'i> {
             .flat_map(|(placed, scope)| {
                 let allowed = self.crate_allowances(scope);
                 self.first_party(placed)
-                    .filter(|(_, target)| target.placement.is_artifact())
+                    .filter(|(_, target)| !matches!(target.placement, Placement::Test { .. }))
                     .filter(move |(_, target)| {
                         !target
                             .scope
@@ -558,8 +568,8 @@ impl<'i> Check<'i> {
             .collect()
     }
 
-    /// No member depends on a test package, no crate or tool on a fixture
-    /// crate, and no path dependency leaves the workspace's members.
+    /// No member depends on a test package, and no path dependency leaves the
+    /// workspace's members.
     fn test_root(&self) -> Vec<Violation> {
         self.placed
             .iter()
@@ -577,9 +587,7 @@ impl<'i> Check<'i> {
                                 dependency: dependency_name,
                             }),
                             Target::Member(target)
-                                if matches!(target.placement, Placement::Test { .. })
-                                    || (matches!(target.placement, Placement::Fixture { .. })
-                                        && placed.placement.is_artifact()) =>
+                                if matches!(target.placement, Placement::Test { .. }) =>
                             {
                                 Some(Violation::TestRootDependency {
                                     package: package.to_owned(),
@@ -675,7 +683,7 @@ impl<'i> Check<'i> {
     }
 
     fn classes(&self) -> Vec<Violation> {
-        let fixtures = self.fixtures();
+        let classes = self.resource_classes();
         let dependencies = self.placed.iter().filter_map(|placed| {
             let Placement::Test { class, .. } = placed.placement else {
                 return None;
@@ -702,15 +710,13 @@ impl<'i> Check<'i> {
             });
         let profiles = filters.iter().filter_map(|(class, actual)| {
             let expected = if class == RESOURCE_FREE_CLASS {
-                resource_free_filter(&fixtures)
+                resource_free_filter(&classes)
+            } else if classes.contains(&class.as_str()) {
+                class_filter(class)
             } else {
-                let fixture = layout::fixture_name(class);
-                if !fixtures.contains(&fixture.as_str()) {
-                    return Some(Violation::ProfileWithoutFixture {
-                        class: class.clone(),
-                    });
-                }
-                format!("rdeps({fixture})")
+                return Some(Violation::ProfileWithoutFixture {
+                    class: class.clone(),
+                });
             };
             (actual.as_deref() != Some(expected.as_str())).then(|| Violation::ProfileFilter {
                 class: class.clone(),

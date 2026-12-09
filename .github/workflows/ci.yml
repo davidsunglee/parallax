@@ -652,13 +652,53 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  # The changed-line gate over what rust-test-dbfree measured, on the same tree.
-  # It fetches that job's artifact by id, never an earlier attempt's, and the
-  # artifact carries its class directory, the layout the class leaves locally; a
-  # report for another tree, or none, fails the gate.
+  # Every Rust test that reaches a database, instrumented once in a target
+  # directory of its own. The fixture crate starts the pinned server on the
+  # runner's Docker. Its lcov report is named for the tree it measured, as the
+  # database-free class's is.
+  rust-check-db:
+    if: github.event_name == 'push' || github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    outputs:
+      coverage-artifact: ${{ steps.coverage.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # The tree rust-check-coverage grades.
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: extractions/setup-just@v4
+      - name: Install the pinned Rust toolchain
+        working-directory: languages/rust
+        run: rustup toolchain install
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest@0.9.152,cargo-llvm-cov@0.9.3
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            languages/rust/target
+          key: rust-check-db-${{ runner.os }}-${{ hashFiles('languages/rust/Cargo.lock', 'languages/rust/rust-toolchain.toml') }}
+      - name: just rust-check-db
+        run: just rust-check-db
+      - name: Retain coverage data
+        id: coverage
+        uses: actions/upload-artifact@v7
+        with:
+          name: rust-coverage-db-${{ github.run_attempt }}
+          path: languages/rust/reports/coverage/
+          if-no-files-found: error
+          retention-days: 7
+
+  # The changed-line gate and the line floor over what both classes measured, on
+  # the same tree. It fetches each class job's artifact by id, never an earlier
+  # attempt's, and each artifact carries its class directory, so merged they land
+  # in the layout the classes leave locally; a report for another tree, or none,
+  # fails the gate.
   rust-check-coverage:
     if: github.event_name == 'push' || github.event_name == 'pull_request'
-    needs: rust-test-dbfree
+    needs: [rust-test-dbfree, rust-check-db]
     runs-on: ubuntu-latest
     env:
       UV_FROZEN: "1"
@@ -688,7 +728,8 @@ jobs:
       - name: Fetch coverage data
         uses: actions/download-artifact@v8
         with:
-          artifact-ids: ${{ needs.rust-test-dbfree.outputs.coverage-artifact }}
+          artifact-ids: ${{ needs.rust-test-dbfree.outputs.coverage-artifact }},${{ needs.rust-check-db.outputs.coverage-artifact }}
+          merge-multiple: true
           path: languages/rust/reports/coverage
       - name: just rust-check-coverage
         run: just rust-check-coverage

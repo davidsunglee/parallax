@@ -1,15 +1,24 @@
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Final
+
+from parallax.conformance import case_format
 
 __all__ = ["POSTGRES_DIGEST", "POSTGRES_IMAGE", "POSTGRES_TAG"]
 
-POSTGRES_TAG: Final[str] = "postgres:18.6-alpine"
-POSTGRES_DIGEST: Final[str] = (
-    "sha256:d3e1620b530c944afa6e887d22eb899824da68e19c52024bf98f5220c88a65b2"
-)
-
 # The exact image reference (tag pinned to its content digest) the provisioner
-# boots. Digest-pinning makes the base image reproducible; the human-readable tag
-# rides alongside for inspection.
-POSTGRES_IMAGE: Final[str] = f"{POSTGRES_TAG}@{POSTGRES_DIGEST}"
+# boots, shared with every binding. Digest-pinning makes the base image
+# reproducible; the human-readable tag rides alongside for inspection.
+POSTGRES_IMAGE: Final[str] = (
+    (
+        case_format.find_repo_root(Path(__file__).parent)
+        / "core"
+        / "compatibility"
+        / "postgres-image"
+    )
+    .read_text(encoding="utf-8")
+    .strip()
+)
+POSTGRES_TAG: Final[str] = POSTGRES_IMAGE.partition("@")[0]
+POSTGRES_DIGEST: Final[str] = POSTGRES_IMAGE.partition("@")[2]

@@ -8,11 +8,13 @@ rust-version = "1.100"
 publish = false
 
 [workspace.dependencies]
+bytes = "1.12.2"
 jiff = { version = "1.1.0", default-features = false }
 parallax = { path = "crates/parallax" }
 parallax-conformance = { path = "crates/parallax-conformance" }
 parallax-core = { path = "crates/parallax-core" }
 parallax-descriptor = { path = "crates/parallax-descriptor" }
+parallax-fixture-db = { path = "tests/_support/db" }
 parallax-macros = { path = "crates/parallax-macros" }
 parallax-postgres = { path = "crates/parallax-postgres" }
 parallax-yaml-json = { path = "crates/parallax-yaml-json" }
@@ -22,9 +24,11 @@ quote = { version = "1.0.47", default-features = false }
 regex = { version = "1.13.2", default-features = false, features = ["std", "unicode-perl"] }
 rust_decimal = { version = "1.43.0", default-features = false }
 saphyr-parser = "0.4.1"
-serde = { version = "1.0.229", features = ["derive"] }
+serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 syn = { version = "3.0.10", default-features = false, features = ["derive", "parsing", "printing", "proc-macro"] }
+tokio = { version = "1.54.1", default-features = false }
+tokio-postgres = { version = "0.7.19", default-features = false, features = ["runtime"] }
 toml = "1.2.3"
 trybuild = "1.0.126"
 uuid = { version = "1.29.3", default-features = false }

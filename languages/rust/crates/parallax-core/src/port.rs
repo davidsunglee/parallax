@@ -1,0 +1,142 @@
+//! The database port: the execution and lifetime interface the engine reaches
+//! an adapter through. Only adapter crates implement it.
+
+mod error;
+
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::Arc;
+
+use crate::dialect::Dialect;
+use crate::neutral_type::NeutralType;
+use crate::value::Value;
+
+pub use error::{
+    AcquisitionError, AcquisitionReason, CellError, ConfigurationError, PortError, StartupError,
+    StartupPhase,
+};
+
+/// The future of a port call.
+pub type PortFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, PortError>> + Send + 'a>>;
+
+/// An adapter's configuration: immutable, holding no resource, and opening an
+/// independent runtime each time.
+pub trait DatabaseAdapter: Send + Sync {
+    /// The dialect every statement this adapter executes is spelled in,
+    /// answered without a connection.
+    fn dialect(&self) -> &'static Dialect;
+
+    /// A runtime that has proved it can execute: it acquired a connection,
+    /// read a value back through it and released it. An open that fails
+    /// publishes nothing and releases what it took.
+    fn open(&self) -> PortFuture<'_, Box<dyn DatabasePort>>;
+}
+
+/// A running adapter: the resource one database root owns.
+pub trait DatabasePort: Send + Sync + 'static {
+    fn dialect(&self) -> &'static Dialect;
+
+    /// One single-use lease on a connection, within the adapter's acquisition
+    /// budget. Dropping the future gives up the caller's place and leaves
+    /// nothing leased.
+    fn acquire(&self) -> PortFuture<'_, Box<dyn PortConnection>>;
+
+    /// Stops admission and releases what the runtime holds idle; a lease
+    /// already handed out finishes its work. Closing twice changes nothing.
+    fn close(&self);
+}
+
+/// One lease's execution access. Dropping it takes the same release path
+/// [`PortConnection::release`] does.
+///
+/// Dropping an execution's future before the server answers leaves the lease
+/// suspect, so its release disposes of the connection rather than reuse a
+/// session whose statement may still run.
+pub trait PortConnection: Send + Sync {
+    /// Runs `statement`, whose answer is rows.
+    fn execute_rows<'a>(&'a self, statement: &'a Statement) -> PortFuture<'a, Box<dyn ResultSet>>;
+
+    /// Runs `statement`, whose answer is the affected-row count.
+    fn execute_count<'a>(&'a self, statement: &'a Statement) -> PortFuture<'a, u64>;
+
+    /// Inspects the connection, disposes of it unless it can be reused, and
+    /// hands it back, reporting what that established.
+    fn release(self: Box<Self>) -> Release;
+}
+
+/// The rows a statement answered, in its select-list order.
+pub trait ResultSet: Send {
+    fn len(&self) -> usize;
+
+    fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// The row at `index`, which is below [`ResultSet::len`].
+    fn row(&self, index: usize) -> &dyn ResultSetRow;
+}
+
+/// One row of a statement's result, converted one cell at a time as it is
+/// asked.
+pub trait ResultSetRow: Send + Sync {
+    /// The cell at `column`, read as `neutral_type`.
+    ///
+    /// # Errors
+    ///
+    /// When the cell cannot be read as `neutral_type`.
+    fn value(&self, column: usize, neutral_type: NeutralType) -> Result<Value, CellError>;
+}
+
+/// Canonical SQL, with the dialect's `?` placeholders, and its binds in
+/// placeholder order.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Statement {
+    sql: Arc<str>,
+    binds: Vec<Bind>,
+}
+
+impl Statement {
+    #[must_use]
+    pub fn new(sql: impl Into<Arc<str>>, binds: Vec<Bind>) -> Self {
+        Self {
+            sql: sql.into(),
+            binds,
+        }
+    }
+
+    #[must_use]
+    pub fn sql(&self) -> &str {
+        &self.sql
+    }
+
+    #[must_use]
+    pub fn binds(&self) -> &[Bind] {
+        &self.binds
+    }
+}
+
+/// One placeholder's value.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Bind {
+    Scalar(Value),
+}
+
+/// What releasing a connection established.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Release {
+    /// The handoff completed. Whether the pool keeps the connection is its
+    /// own concern.
+    Returned,
+    /// The connection was disposed of before it was handed back.
+    Invalidated(Invalidation),
+}
+
+/// Why a released connection could not be reused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Invalidation {
+    /// The session had ended.
+    Closed,
+    /// Execution left it in a state nothing may reuse, such as a statement
+    /// abandoned while it ran.
+    Suspect,
+}

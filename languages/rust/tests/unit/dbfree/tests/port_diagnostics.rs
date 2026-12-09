@@ -1,0 +1,74 @@
+use std::error::Error;
+use std::future::{self, Future};
+
+use parallax_core::{
+    CellError, ConfigurationError, CredentialSource, Credentials, DriverManaged, Invalidation,
+    NeutralType, Password, PortError, Release, StartupError, StartupPhase,
+};
+
+struct Vault;
+
+impl CredentialSource for Vault {
+    fn password(
+        &self,
+    ) -> impl Future<Output = Result<Password, Box<dyn Error + Send + Sync>>> + Send {
+        future::ready(Ok(Password::new("secret")))
+    }
+}
+
+#[test]
+fn credentials_never_show_their_secret() {
+    let rendered: Vec<String> = [
+        format!("{:?}", Password::new("secret")),
+        format!("{:?}", Credentials::from(Password::new("secret"))),
+        format!("{:?}", Credentials::from(Vault)),
+        format!("{:?}", Credentials::from(DriverManaged)),
+    ]
+    .into();
+    assert_eq!(
+        rendered,
+        [
+            "Password(..)",
+            "Credentials::Password",
+            "Credentials::Source",
+            "Credentials::DriverManaged",
+        ]
+    );
+}
+
+#[test]
+fn a_failed_probe_names_its_phase_cause_and_release() {
+    let cause = PortError::Cell(CellError::new(0, NeutralType::Int64, "a different value"));
+    let startup = StartupError::new(
+        StartupPhase::Probe,
+        cause,
+        Some(Release::Invalidated(Invalidation::Suspect)),
+    );
+    let error = PortError::Startup(startup.clone());
+    assert_eq!(
+        (
+            startup.phase(),
+            startup.release(),
+            error.to_string(),
+            error.source().map(ToString::to_string),
+        ),
+        (
+            StartupPhase::Probe,
+            Some(Release::Invalidated(Invalidation::Suspect)),
+            "the database did not become ready while probing the connection".to_owned(),
+            Some("column 0 cannot be read as Int64: a different value".to_owned()),
+        )
+    );
+}
+
+#[test]
+fn a_configuration_error_reads_as_its_fixed_reason_alone() {
+    let error = PortError::Configuration(ConfigurationError::new("max_size must be at least 1"));
+    assert_eq!(
+        (error.to_string(), error.source().is_none()),
+        (
+            "the database configuration is invalid: max_size must be at least 1".to_owned(),
+            true
+        )
+    );
+}
