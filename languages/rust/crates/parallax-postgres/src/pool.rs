@@ -3,32 +3,80 @@
 
 use std::error::Error;
 use std::fmt;
+use std::future::{Future, poll_fn};
 use std::io;
+use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
+use std::task::Poll;
 use std::time::Duration;
 
 use parallax_core::{
     AcquisitionError, AcquisitionReason, CredentialError, Credentials, Invalidation,
     PortConnection, PortError, PortFuture, Release, ResultSet, Statement,
 };
-use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+use tokio::runtime::Handle;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, TryAcquireError};
+use tokio::task::AbortHandle;
 use tokio::time::{Instant, MissedTickBehavior, timeout_at};
+use tokio_postgres::tls::NoTlsStream;
 use tokio_postgres::types::ToSql;
-use tokio_postgres::{Client, Config, NoTls};
+use tokio_postgres::{Client, Config, Connection, NoTls, Socket};
 
 use crate::codec::{Parameter, Rows, database_error, driver_sql};
 use crate::endpoint::PoolOptions;
 
+/// The driver's half of a connection, which owns the socket.
+type Socketed = Connection<Socket, NoTlsStream>;
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 /// One physical connection and when it was established.
+///
+/// Dropping it closes the session once the driver has finished the work
+/// already sent; [`Physical::dispose`] closes the socket at once.
 struct Physical {
     client: Client,
+    /// Polled by a spawned task, and dropped, which closes the socket and
+    /// fails what the client still sends, when the session ends or the pool
+    /// takes it away.
+    socket: Arc<Mutex<Option<Socketed>>>,
+    driver: AbortHandle,
     established: Instant,
 }
 
 impl Physical {
+    fn new(client: Client, socketed: Socketed) -> Self {
+        let socket = Arc::new(Mutex::new(Some(socketed)));
+        let polled = Arc::clone(&socket);
+        let driver = tokio::spawn(poll_fn(move |context| {
+            let mut slot = lock(&polled);
+            let progress = slot.as_mut().map_or(Poll::Ready(()), |socketed| {
+                Pin::new(socketed).poll(context).map(drop)
+            });
+            if progress.is_ready() {
+                slot.take();
+            }
+            progress
+        }));
+        Self {
+            client,
+            socket,
+            driver: driver.abort_handle(),
+            established: Instant::now(),
+        }
+    }
+
     fn reusable(&self, max_lifetime: Duration) -> bool {
         !self.client.is_closed() && self.established.elapsed() < max_lifetime
+    }
+
+    /// Closes the socket before returning, whatever the driver still awaits.
+    fn dispose(self) {
+        drop(lock(&self.socket).take());
+        self.driver.abort();
     }
 }
 
@@ -120,6 +168,9 @@ struct State {
 }
 
 pub(crate) struct Pool {
+    /// The runtime the pool opened on, which carries a cancellation however
+    /// a lease is released.
+    runtime: Handle,
     config: Config,
     credentials: Credentials,
     options: PoolOptions,
@@ -142,6 +193,7 @@ impl Pool {
         acquire_timeout: Duration,
     ) -> Self {
         Self {
+            runtime: Handle::current(),
             config,
             credentials,
             options,
@@ -153,7 +205,7 @@ impl Pool {
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
-        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+        lock(&self.state)
     }
 
     pub(crate) fn deadline(&self) -> Instant {
@@ -166,22 +218,40 @@ impl Pool {
         deadline: Instant,
     ) -> Result<Lease, AcquisitionError> {
         let permit = self.permit(deadline).await?;
-        let physical = match self.take_idle() {
-            Some(physical) => physical,
-            None => self.establish(deadline).await?,
+        let physical = match self.take_idle_or_reserve() {
+            Ok(physical) => physical,
+            Err(reservation) => self.establish(reservation, deadline).await?,
         };
-        let admitted = !self.state().closed;
-        if admitted {
-            Ok(Lease::new(Arc::clone(self), physical, permit))
+        self.admit(physical, permit, deadline)
+    }
+
+    /// Leases `physical` unless the pool has closed or `deadline` has passed
+    /// meanwhile, handing it back otherwise.
+    fn admit(
+        self: &Arc<Self>,
+        physical: Physical,
+        permit: OwnedSemaphorePermit,
+        deadline: Instant,
+    ) -> Result<Lease, AcquisitionError> {
+        let refusal = if self.state().closed {
+            Some(closed())
         } else {
-            self.dispose(physical);
-            Err(closed())
+            (Instant::now() >= deadline).then(|| self.expired())
+        };
+        match refusal {
+            None => Ok(Lease::new(Arc::clone(self), physical, permit)),
+            Some(refusal) => {
+                self.give_back(physical);
+                Err(refusal)
+            }
         }
     }
 
     async fn permit(&self, deadline: Instant) -> Result<OwnedSemaphorePermit, AcquisitionError> {
-        if let Ok(permit) = Arc::clone(&self.permits).try_acquire_owned() {
-            return Ok(permit);
+        match Arc::clone(&self.permits).try_acquire_owned() {
+            Ok(permit) => return Ok(permit),
+            Err(TryAcquireError::Closed) => return Err(closed()),
+            Err(TryAcquireError::NoPermits) => {}
         }
         let _waiter = Waiter::enter(self)?;
         match timeout_at(deadline, Arc::clone(&self.permits).acquire_owned()).await {
@@ -201,8 +271,10 @@ impl Pool {
     }
 
     /// The most recently returned idle connection that can still be reused,
-    /// disposing of the newer ones that cannot.
-    fn take_idle(&self) -> Option<Physical> {
+    /// closing the newer ones that cannot, or, when there is none, a
+    /// reservation for a new one, counted under the same lock so that upkeep
+    /// cannot count the same room.
+    fn take_idle_or_reserve(&self) -> Result<Physical, Reservation<'_>> {
         let mut state = self.state();
         let max_lifetime = self.options.max_lifetime;
         let reusable = state
@@ -211,11 +283,23 @@ impl Pool {
             .rposition(|idle| idle.physical.reusable(max_lifetime));
         let discarded = state.idle.split_off(reusable.map_or(0, |index| index + 1));
         state.managed -= discarded.len();
-        reusable.and(state.idle.pop()).map(|idle| idle.physical)
+        reusable
+            .and(state.idle.pop())
+            .map(|idle| idle.physical)
+            .ok_or_else(|| {
+                state.managed += 1;
+                Reservation {
+                    pool: self,
+                    kept: false,
+                }
+            })
     }
 
-    async fn establish(&self, deadline: Instant) -> Result<Physical, AcquisitionError> {
-        let reservation = Reservation::count(self);
+    async fn establish(
+        &self,
+        reservation: Reservation<'_>,
+        deadline: Instant,
+    ) -> Result<Physical, AcquisitionError> {
         match timeout_at(deadline, self.dial()).await {
             Ok(Ok(physical)) => {
                 reservation.keep();
@@ -248,15 +332,11 @@ impl Pool {
                 config
             },
         );
-        let (client, connection) = config
+        let (client, socketed) = config
             .connect(NoTls)
             .await
             .map_err(|error| DialFailure::refused(&error))?;
-        tokio::spawn(connection);
-        Ok(Physical {
-            client,
-            established: Instant::now(),
-        })
+        Ok(Physical::new(client, socketed))
     }
 
     /// The one release path: inspect, then dispose of the connection unless
@@ -269,7 +349,7 @@ impl Pool {
             }
             Some(invalidation) => {
                 if invalidation == Invalidation::Suspect {
-                    cancel_abandoned(&physical.client);
+                    self.cancel_abandoned(&physical.client);
                 }
                 self.dispose(physical);
                 Release::Invalidated(invalidation)
@@ -292,8 +372,16 @@ impl Pool {
     }
 
     fn dispose(&self, physical: Physical) {
-        drop(physical);
+        physical.dispose();
         self.state().managed -= 1;
+    }
+
+    /// Asks the server to stop a statement nobody awaits any more, so that it
+    /// holds no locks while it runs on past its socket's closing.
+    fn cancel_abandoned(&self, client: &Client) {
+        let token = client.cancel_token();
+        self.runtime
+            .spawn(async move { token.cancel_query(NoTls).await });
     }
 
     pub(crate) fn close(&self) {
@@ -361,15 +449,6 @@ impl Pool {
     }
 }
 
-/// Asks the server to stop a statement nobody awaits any more, so that it
-/// holds no locks past its session's disposal. Without a runtime to send it
-/// on, the server ends the statement when it next notices the closed socket.
-fn cancel_abandoned(client: &Client) {
-    let token = client.cancel_token();
-    let cancel = async move { token.cancel_query(NoTls).await };
-    drop(tokio::runtime::Handle::try_current().map(|runtime| runtime.spawn(cancel)));
-}
-
 async fn upkeep(pool: Weak<Pool>, period: Duration) {
     let mut rounds = tokio::time::interval(period);
     rounds.set_missed_tick_behavior(MissedTickBehavior::Delay);
@@ -413,12 +492,7 @@ struct Reservation<'p> {
     kept: bool,
 }
 
-impl<'p> Reservation<'p> {
-    fn count(pool: &'p Pool) -> Self {
-        pool.state().managed += 1;
-        Self { pool, kept: false }
-    }
-
+impl Reservation<'_> {
     fn keep(mut self) {
         self.kept = true;
     }

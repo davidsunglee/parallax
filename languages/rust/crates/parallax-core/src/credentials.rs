@@ -32,8 +32,11 @@ impl fmt::Debug for Password {
 
 /// Produces the password for each attempt to establish a physical connection.
 ///
-/// An implementation bounds the I/O it performs, because nothing above it can
-/// interrupt it, and puts no secret in what it returns as an error.
+/// An implementation bounds the I/O it performs, because the background task
+/// that keeps a pool's minimum open sets no deadline above it. An acquisition
+/// drops the future at an await when its budget is spent or its caller stops
+/// waiting, so an implementation leaves nothing unfinished that dropping it
+/// there would harm. It puts no secret in what it returns as an error.
 pub trait CredentialSource: Send + Sync + 'static {
     fn password(
         &self,

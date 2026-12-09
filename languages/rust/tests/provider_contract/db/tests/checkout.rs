@@ -94,6 +94,31 @@ async fn a_queue_of_zero_refuses_to_wait() {
     );
 }
 
+#[tokio::test]
+async fn a_lease_granted_after_the_budget_is_spent_is_refused_as_a_timeout() {
+    let database = database().await;
+    let runtime = open_within(database.endpoint().max_size(1), Duration::from_millis(300))
+        .await
+        .unwrap();
+    let held = runtime.acquire().await.unwrap();
+    let session = backend(held.as_ref()).await;
+    let returning = async {
+        sleep(Duration::from_millis(100)).await;
+        let released = held.release();
+        // Blocks the one runtime thread, so the waiter is next polled with
+        // its capacity granted and its budget spent.
+        std::thread::sleep(Duration::from_millis(400));
+        released
+    };
+    let (late, released) = tokio::join!(runtime.acquire(), returning);
+    assert_eq!(
+        (late.err().as_ref().and_then(acquisition_reason), released),
+        (Some(AcquisitionReason::Timeout), Release::Returned)
+    );
+    let next = runtime.acquire().await.unwrap();
+    assert_eq!(backend(next.as_ref()).await, session);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_closed_runtime_refuses_acquisition_and_closes_its_sessions() {
     let database = database().await;
@@ -117,6 +142,41 @@ async fn a_closed_runtime_refuses_acquisition_and_closes_its_sessions() {
         database.sessions().await == 0
     })
     .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_closed_runtime_reports_closure_rather_than_a_full_queue() {
+    let database = database().await;
+    let runtime = open(database.endpoint().max_size(1).max_waiting(0))
+        .await
+        .unwrap();
+    let _held = runtime.acquire().await.unwrap();
+    runtime.close();
+    assert_eq!(
+        runtime
+            .acquire()
+            .await
+            .err()
+            .as_ref()
+            .and_then(acquisition_reason),
+        Some(AcquisitionReason::Closed)
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_caller_waiting_when_the_runtime_closes_is_refused_as_closed() {
+    let database = database().await;
+    let runtime = open(database.endpoint().max_size(1)).await.unwrap();
+    let _held = runtime.acquire().await.unwrap();
+    let closing = async {
+        sleep(Duration::from_millis(100)).await;
+        runtime.close();
+    };
+    let (refused, ()) = tokio::join!(runtime.acquire(), closing);
+    assert_eq!(
+        refused.err().as_ref().and_then(acquisition_reason),
+        Some(AcquisitionReason::Closed)
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

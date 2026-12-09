@@ -54,6 +54,22 @@ fn docker_outside_the_fixture_fails() {
 }
 
 #[test]
+fn docker_by_path_outside_the_fixture_fails() {
+    let found = check(&sources(&[(
+        "tests/api/dbfree/tests/escape.rs",
+        "fn start() {\n    Command::new(\"/usr/bin/docker\");\n    Command::new(r\"C:\\bin\\docker\");\n    Command::new(\"dockerd\");\n}\n",
+    )]));
+
+    assert_eq!(
+        found,
+        [2, 3].map(|line| Finding::Docker {
+            file: PathBuf::from("tests/api/dbfree/tests/escape.rs"),
+            line,
+        })
+    );
+}
+
+#[test]
 fn the_fixture_state_outside_the_fixture_fails_raw_or_not() {
     let found = check(&sources(&[(
         "crates/parallax-conformance/src/server.rs",
