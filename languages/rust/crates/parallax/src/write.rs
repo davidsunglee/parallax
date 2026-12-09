@@ -160,7 +160,7 @@ pub trait InsertPayload: sealed::InsertPayload + Send {
     fn entity<'r>(&self, root: &'r Root) -> Result<EntityMetadata<'r>, Error>;
 
     #[doc(hidden)]
-    fn payload(&self, entity: EntityMetadata<'_>) -> Result<Payload, Error>;
+    fn payload(&self, entity: EntityMetadata<'_>) -> Payload;
 
     /// What the inserted object holds, given the row the insertion opened.
     #[doc(hidden)]
@@ -180,10 +180,10 @@ impl<T: Entity> InsertPayload for T {
         root.entity_of(TypeId::of::<T>(), &T::IDENTITY)
     }
 
-    fn payload(&self, entity: EntityMetadata<'_>) -> Result<Payload, Error> {
+    fn payload(&self, entity: EntityMetadata<'_>) -> Payload {
         let mut writer = MemberWriter::all(entity);
         self.encode(&mut writer);
-        writer.stated(entity).map(Payload::Positioned)
+        writer.stated()
     }
 
     fn inserted(self, entity: EntityMetadata<'_>, opened: EntityRow) -> (T, T::FrameworkOwned) {
@@ -201,8 +201,8 @@ impl InsertPayload for WireRow {
         entity_named(root.model(), &self.entity)
     }
 
-    fn payload(&self, _: EntityMetadata<'_>) -> Result<Payload, Error> {
-        Ok(Payload::Named(self.members.clone()))
+    fn payload(&self, _: EntityMetadata<'_>) -> Payload {
+        Payload::Named(self.members.clone())
     }
 
     fn inserted(self, _: EntityMetadata<'_>, opened: EntityRow) -> EntityRow {
@@ -358,9 +358,7 @@ impl<'t, P: InsertPayload + 't> IntoFuture for Insert<'t, P> {
             let Self { context, payload } = self;
             let root = context.root();
             let entity = payload.entity(root)?;
-            let (opened, origin) = context
-                .attempt()
-                .insert(entity, || payload.payload(entity))?;
+            let (opened, origin) = context.attempt().insert(entity, payload.payload(entity))?;
             let stored = payload.inserted(entity, opened);
             Ok(Inserted(Node::alone(root, entity.id(), stored, origin)))
         })
@@ -382,7 +380,7 @@ impl<'t, R: Representation> IntoFuture for Amend<'t, R> {
             context.attempt().amend(
                 context.root().runtime(),
                 source(&node, &carried),
-                R::assignments(draft, node.entity())?,
+                R::assignments(draft, node.entity()),
             )
         })
     }

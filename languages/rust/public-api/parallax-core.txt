@@ -450,7 +450,7 @@ impl core::panic::unwind_safe::RefUnwindSafe for parallax_core::Origin
 impl core::panic::unwind_safe::UnwindSafe for parallax_core::Origin
 pub enum parallax_core::Payload
 pub parallax_core::Payload::Named(alloc::vec::Vec<(alloc::string::String, parallax_core::Value)>)
-pub parallax_core::Payload::Positioned(alloc::vec::Vec<(parallax_core::MemberPosition, parallax_core::Value)>)
+pub parallax_core::Payload::Positioned(alloc::vec::Vec<(parallax_core::MemberPosition, core::result::Result<parallax_core::Value, parallax_core::ConversionError>)>)
 impl core::clone::Clone for parallax_core::Payload
 pub fn parallax_core::Payload::clone(&self) -> Self
 impl core::fmt::Debug for parallax_core::Payload
@@ -856,7 +856,7 @@ pub fn parallax_core::Attempt::amend(&self, &parallax_core::Runtime, parallax_co
 pub async fn parallax_core::Attempt::begin(&parallax_core::Runtime, parallax_core::AccessMode) -> core::result::Result<Self, parallax_core::Error>
 pub async fn parallax_core::Attempt::commit(self, &parallax_core::Runtime) -> core::result::Result<(), parallax_core::Error>
 pub fn parallax_core::Attempt::delete(&self, &parallax_core::Runtime, parallax_core::Source<'_>) -> core::result::Result<(), parallax_core::Error>
-pub fn parallax_core::Attempt::insert(&self, parallax_core::EntityMetadata<'_>, impl core::ops::function::FnOnce() -> core::result::Result<parallax_core::Payload, parallax_core::Error>) -> core::result::Result<(parallax_core::EntityRow, parallax_core::Origin), parallax_core::Error>
+pub fn parallax_core::Attempt::insert(&self, parallax_core::EntityMetadata<'_>, parallax_core::Payload) -> core::result::Result<(parallax_core::EntityRow, parallax_core::Origin), parallax_core::Error>
 pub async fn parallax_core::Attempt::read(&self, &parallax_core::Runtime, &parallax_core::ReadPlan) -> core::result::Result<(parallax_core::Fetched, parallax_core::Origin), parallax_core::Error>
 pub async fn parallax_core::Attempt::rollback(self)
 impl core::ops::drop::Drop for parallax_core::Attempt
@@ -1361,6 +1361,8 @@ impl<'m> core::marker::UnsafeUnpin for parallax_core::EntityLayout<'m>
 impl<'m> core::panic::unwind_safe::RefUnwindSafe for parallax_core::EntityLayout<'m>
 impl<'m> core::panic::unwind_safe::UnwindSafe for parallax_core::EntityLayout<'m>
 pub struct parallax_core::EntityMetadata<'m, S: parallax_core::model::metadata::stage::Stage>
+impl parallax_core::EntityMetadata<'_, parallax_core::model::metadata::stage::Accepted>
+pub fn parallax_core::EntityMetadata<'_, parallax_core::model::metadata::stage::Accepted>::version_member(&self) -> core::option::Option<parallax_core::MemberPosition>
 impl<'m, S: parallax_core::model::metadata::stage::Stage> parallax_core::EntityMetadata<'m, S>
 pub fn parallax_core::EntityMetadata<'m, S>::as_of_axes(&self) -> impl core::iter::traits::iterator::Iterator<Item = parallax_core::AsOfAxisMetadata<'m>> + use<'m, S>
 pub fn parallax_core::EntityMetadata<'m, S>::as_of_axis(&self, parallax_core::TemporalDimension) -> core::option::Option<parallax_core::AsOfAxisMetadata<'m>>

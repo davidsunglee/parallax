@@ -97,13 +97,13 @@ pub(crate) fn entity(entity: &EntityInput) -> TokenStream {
                 #decode
             }
 
-            fn encode(&self, writer: &mut ::parallax::__private::MemberWriter) {
+            fn encode(&self, writer: &mut ::parallax::__private::MemberWriter<'_>) {
                 #encode
             }
 
             fn encode_draft(
                 draft: &Self::Draft,
-                writer: &mut ::parallax::__private::MemberWriter,
+                writer: &mut ::parallax::__private::MemberWriter<'_>,
             ) {
                 #encode_draft
             }

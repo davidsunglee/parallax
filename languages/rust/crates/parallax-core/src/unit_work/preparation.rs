@@ -4,28 +4,37 @@
 use crate::error::{Error, ErrorKind};
 use crate::model::{AttributeMetadata, EntityMetadata, MemberPosition};
 use crate::value::{EntityRow, Value};
+use crate::value_types::ConversionError;
 use crate::version::Version;
 
 use super::Payload;
+
+/// A member's stated value, or why Parallax cannot store the value it was
+/// given.
+type Stated = Result<Value, ConversionError>;
 
 /// The complete row an insertion opens: every member judged in declaration
 /// order, a nullable one Wire input omits stated empty, and an explicit
 /// version opened at its initial version.
 pub(super) fn opening(entity: EntityMetadata<'_>, payload: Payload) -> Result<EntityRow, Error> {
-    let row = stated(entity, payload, |_| Ok(()))?.into_iter().fold(
-        EntityRow::absent(entity.attributes().count()),
-        |row, (member, value)| row.with(member, value),
+    let members = entity.attributes().count();
+    let stated = stated(entity, payload, |_| Ok(()))?.into_iter().fold(
+        (0..members).map(|_| None).collect::<Vec<_>>(),
+        |mut row, (member, value)| {
+            row[member.index()] = Some(value);
+            row
+        },
     );
     entity
         .attributes()
-        .enumerate()
-        .map(|(position, attribute)| {
+        .zip(stated)
+        .map(|(attribute, value)| {
             let value = if attribute.optimistic_locking() {
-                Version::INITIAL.value(attribute.neutral_type())
+                Version::INITIAL.value(attribute.neutral_type()).map(Ok)
             } else {
-                row.get(MemberPosition::new(position)).cloned()
+                value
             };
-            judged(entity, attribute, value.unwrap_or(Value::Null)).map(Some)
+            judged(entity, attribute, value.unwrap_or(Ok(Value::Null))).map(Some)
         })
         .collect()
 }
@@ -71,7 +80,7 @@ fn stated(
     entity: EntityMetadata<'_>,
     payload: Payload,
     assignable: impl Fn(AttributeMetadata<'_>) -> Result<(), Error>,
-) -> Result<Vec<(MemberPosition, Value)>, Error> {
+) -> Result<Vec<(MemberPosition, Stated)>, Error> {
     match payload {
         Payload::Positioned(members) => Ok(members),
         Payload::Named(members) => named(entity, members, assignable),
@@ -85,7 +94,7 @@ fn named(
     entity: EntityMetadata<'_>,
     members: Vec<(String, Value)>,
     assignable: impl Fn(AttributeMetadata<'_>) -> Result<(), Error>,
-) -> Result<Vec<(MemberPosition, Value)>, Error> {
+) -> Result<Vec<(MemberPosition, Stated)>, Error> {
     members
         .into_iter()
         .map(|(name, value)| {
@@ -111,7 +120,7 @@ fn named(
                 ));
             }
             assignable(attribute)?;
-            Ok((MemberPosition::new(position), value))
+            Ok((MemberPosition::new(position), Ok(value)))
         })
         .collect()
 }
@@ -123,8 +132,19 @@ fn named(
 fn judged(
     entity: EntityMetadata<'_>,
     attribute: AttributeMetadata<'_>,
-    value: Value,
+    value: Stated,
 ) -> Result<Value, Error> {
+    let value = value.map_err(|refused| {
+        Error::new(
+            ErrorKind::Usage,
+            "member-value-invalid",
+            format!(
+                "the member {} of {} is given a value Parallax cannot store: {refused}",
+                attribute.name(),
+                entity.identity()
+            ),
+        )
+    })?;
     if value == Value::Null {
         let admits_null = attribute.nullable() && !attribute.is_primary_key();
         return admits_null.then_some(Value::Null).ok_or_else(|| {

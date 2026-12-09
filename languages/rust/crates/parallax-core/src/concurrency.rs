@@ -79,6 +79,15 @@ impl EntityMetadata<'_, Accepted> {
     pub(crate) fn version_source(&self) -> VersionSource {
         self.facets().concurrency.version_sources[self.id().index()]
     }
+
+    /// The member that versions the entity's rows explicitly, if it has one.
+    #[must_use]
+    pub fn version_member(&self) -> Option<MemberPosition> {
+        match self.version_source() {
+            VersionSource::Explicit(version) => Some(version),
+            VersionSource::Unversioned => None,
+        }
+    }
 }
 
 /// An entity's Effective Concurrency Strategy under the built-in optimistic

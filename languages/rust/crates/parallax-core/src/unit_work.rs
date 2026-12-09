@@ -5,13 +5,13 @@ mod preparation;
 
 use std::collections::HashMap;
 
-use crate::concurrency::VersionSource;
 use crate::error::{Error, ErrorKind};
 use crate::model::{EntityMetadata, MemberPosition, PersistenceMode};
 use crate::planned_step::{ObjectKey, ObjectStateKey, PlannedStep};
 use crate::provenance::{AttemptId, InsertionAuthority, Origin, RootId, Stamp};
 use crate::supported::plain;
 use crate::value::{EntityRow, Value};
+use crate::value_types::ConversionError;
 use crate::version::Version;
 
 use preparation::{assignments, opening};
@@ -48,10 +48,12 @@ impl<'s> Source<'s> {
 
 /// The members a write states, each with its value, in the order their
 /// author stated them: by position from a struct or draft, or by name from
-/// Wire input.
+/// Wire input. A positioned member carries why Parallax cannot store the
+/// value it was given in place of the value, which preparation refuses
+/// where it judges that member.
 #[derive(Debug, Clone)]
 pub enum Payload {
-    Positioned(Vec<(MemberPosition, Value)>),
+    Positioned(Vec<(MemberPosition, Result<Value, ConversionError>)>),
     Named(Vec<(String, Value)>),
 }
 
@@ -115,10 +117,10 @@ impl UnitOfWork {
     pub(crate) fn insert(
         &mut self,
         entity: EntityMetadata<'_>,
-        payload: impl FnOnce() -> Result<Payload, Error>,
+        payload: Payload,
     ) -> Result<(EntityRow, InsertionAuthority), Error> {
         target(entity)?;
-        let row = opening(entity, payload()?)?;
+        let row = opening(entity, payload)?;
         let key = ObjectKey::of(entity, &row);
         if self.standing.contains_key(&key) {
             return Err(refusal(
@@ -235,9 +237,9 @@ impl UnitOfWork {
             Origin::Inserted(_) => Err(consumed()),
         }?;
         target(entity)?;
-        let observed = match entity.version_source() {
-            VersionSource::Unversioned => None,
-            VersionSource::Explicit(version) => {
+        let observed = match entity.version_member() {
+            None => None,
+            Some(version) => {
                 let observed = match source.origin {
                     Origin::Inserted(_) => Some(Version::INITIAL),
                     _ => source.row.get(version).and_then(Version::of),
@@ -386,7 +388,7 @@ fn advanced(
     row: EntityRow,
     observed: Option<Version>,
 ) -> Result<EntityRow, Error> {
-    let VersionSource::Explicit(member) = entity.version_source() else {
+    let Some(member) = entity.version_member() else {
         return Ok(row);
     };
     observed

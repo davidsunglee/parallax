@@ -346,10 +346,7 @@ impl TryFrom<Numeric> for rust_decimal::Decimal {
                 Self::try_from_i128_with_scale(coefficient, numeric.scale).ok()
             })
         };
-        value
-            .rescaled(value.scale.min(Self::MAX_SCALE))
-            .as_ref()
-            .and_then(exact)
+        exact(&value)
             .or_else(|| exact(&value.trimmed()))
             .ok_or_else(|| {
                 ConversionError::new(format!("{value} has no exact rust_decimal::Decimal"))

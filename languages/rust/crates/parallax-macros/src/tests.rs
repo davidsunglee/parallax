@@ -51,7 +51,7 @@ fn product_draft() -> (proc_macro2::TokenStream, proc_macro2::TokenStream) {
             }
         },
         quote! {
-            fn encode_draft(draft: &Self::Draft, writer: &mut ::parallax::__private::MemberWriter,) {
+            fn encode_draft(draft: &Self::Draft, writer: &mut ::parallax::__private::MemberWriter<'_>,) {
                 writer.skip();
                 writer.skip();
                 writer.assign::< <Product as __ProductTypes<2>>::Type>(&draft.r#type);
@@ -70,7 +70,7 @@ fn order_draft() -> (proc_macro2::TokenStream, proc_macro2::TokenStream) {
             pub struct OrderDraft {}
         },
         quote! {
-            fn encode_draft(draft: &Self::Draft, writer: &mut ::parallax::__private::MemberWriter,) {
+            fn encode_draft(draft: &Self::Draft, writer: &mut ::parallax::__private::MemberWriter<'_>,) {
                 let _ = draft;
                 writer.skip();
             }
@@ -109,7 +109,7 @@ fn card_payment_draft() -> (proc_macro2::TokenStream, proc_macro2::TokenStream) 
 
         },
         quote! {
-            fn encode_draft(draft: &Self::Draft, writer: &mut ::parallax::__private::MemberWriter,) {
+            fn encode_draft(draft: &Self::Draft, writer: &mut ::parallax::__private::MemberWriter<'_>,) {
                 < <CardPayment as ::parallax::__private::Subtype>::Parent as ::parallax::Entity>::encode_draft(&draft.payment, writer);
                 writer.assign::< <CardPayment as __CardPaymentTypes<0>>::Type>(&draft.last_four);
             }
@@ -219,7 +219,7 @@ fn a_plain_entity_expands_to_its_declaration_and_field_tokens() {
             }
 
             fn decode(reader: &mut ::parallax::__private::MemberReader<'_>,) -> ::core::result::Result<Self, ::parallax::Error> { ::core::result::Result::Ok(Self { id: reader.read::< <Product as __ProductTypes<0>>::Type>()?, sku: reader.read::< <Product as __ProductTypes<1>>::Type>()?, r#type: reader.read::< <Product as __ProductTypes<2>>::Type>()?, }) }
-            fn encode(&self, writer: &mut ::parallax::__private::MemberWriter) { writer.write::< <Product as __ProductTypes<0>>::Type>(&self.id); writer.write::< <Product as __ProductTypes<1>>::Type>(&self.sku); writer.write::< <Product as __ProductTypes<2>>::Type>(&self.r#type); }
+            fn encode(&self, writer: &mut ::parallax::__private::MemberWriter<'_>) { writer.write::< <Product as __ProductTypes<0>>::Type>(&self.id); writer.write::< <Product as __ProductTypes<1>>::Type>(&self.sku); writer.write::< <Product as __ProductTypes<2>>::Type>(&self.r#type); }
             #encode_draft
         }
     };
@@ -702,7 +702,7 @@ fn a_concrete_subtype_expands_to_its_parent_and_inherited_field_tokens() {
                 })
             }
 
-            fn encode(&self, writer: &mut ::parallax::__private::MemberWriter) {
+            fn encode(&self, writer: &mut ::parallax::__private::MemberWriter<'_>) {
                 ::parallax::Entity::encode(&self.payment, writer);
                 writer.write::< <CardPayment as __CardPaymentTypes<0>>::Type>(&self.last_four);
             }
@@ -1009,7 +1009,7 @@ fn relationships_and_a_storage_policy_expand_to_tokens_and_declarations() {
             }
 
             fn decode(reader: &mut ::parallax::__private::MemberReader<'_>,) -> ::core::result::Result<Self, ::parallax::Error> { ::core::result::Result::Ok(Self { id: reader.read::< <Order as __OrderTypes<0>>::Type>()?, }) }
-            fn encode(&self, writer: &mut ::parallax::__private::MemberWriter) { writer.write::< <Order as __OrderTypes<0>>::Type>(&self.id); }
+            fn encode(&self, writer: &mut ::parallax::__private::MemberWriter<'_>) { writer.write::< <Order as __OrderTypes<0>>::Type>(&self.id); }
             #encode_draft
         }
     };
