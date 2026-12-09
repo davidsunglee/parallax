@@ -17,16 +17,19 @@ pub use declaration::{
     PersistenceMode, PrimaryKeyGeneration, StorageLayout,
 };
 pub use domain_model::DomainModel;
+pub use domain_model::EntityId;
 pub(crate) use domain_model::{AttributeId, CandidateDomainModel, RelationshipId, ShapeId};
 pub use family::{EntityReference, Inheritance, InheritanceStrategy, MisplacedFamilyFact};
 pub use identity::EntityIdentity;
+pub(crate) use identity::Name;
 pub(crate) use issue::{Issue, IssueCode, issue_codes};
 pub use issue::{ModelIssue, ModelLocation};
-pub(crate) use metadata::Candidate;
+pub(crate) use metadata::{Accepted, Candidate};
 pub use metadata::{
     AsOfAxisMetadata, AttributeMetadata, EntityMetadata, IndexMetadata, InheritanceMetadata,
-    JoinMetadata, NestedValueObjectMetadata, RelationshipKind, RelationshipMetadata,
-    RelationshipOrderMetadata, ValueObjectAttributeMetadata, ValueObjectMetadata,
+    JoinMetadata, MemberPosition, NestedValueObjectMetadata, RelationshipKind,
+    RelationshipMetadata, RelationshipOrderMetadata, ValueObjectAttributeMetadata,
+    ValueObjectMetadata,
 };
 pub use relationship::{
     Cardinality, NullPlacement, OrderDeclaration, RelationshipDeclaration, SortDirection,

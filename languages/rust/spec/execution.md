@@ -18,8 +18,13 @@ let adapter = PostgresAdapter::builder(writer)                             // th
     .reader(PostgresEndpoint::new(reader_conninfo, rds_tokens))            // any CredentialSource
     .build();
 let local = PostgresEndpoint::new("host=/var/run/postgresql dbname=app", DriverManaged);
-let binding = PostgresBinding::default();                                  // places the model's tables and sequences
+let binding = PostgresBinding::default().default_schema("app");           // places the model's tables and sequences
 let database = Database::connect(adapter, model, binding).await?;
+// or, setting a root option:
+let database = Database::builder(adapter, model, binding)
+    .statement_cache_capacity(4096)                                        // 1024 by default
+    .connect()
+    .await?;
 // PostgresEndpoint::new(conninfo)   does not compile: an endpoint says how it authenticates
 ```
 
@@ -43,6 +48,14 @@ let database = Database::connect(adapter, model, binding).await?;
   appears in the public API. The application may supply root certificates.
 - **The pool is private.** Its options are `max_size`, `min_size`,
   `max_waiting`, `max_lifetime`, `acquire_timeout` and `idle_timeout`.
+- **The binding is resolved before anything is acquired.** A binding that
+  does not place every table of the model is refused at `connect` with every
+  problem at its document path
+  ([Database Binding](../../../core/spec/m-database-binding.md)).
+- **Root options are set on `Database::builder(..)`.** `Database::connect`
+  takes every default. `statement_cache_capacity` bounds both the root's
+  rendered statements and the statements each connection keeps prepared, so
+  it bounds server memory too.
 - **Routing is a writer and an optional reader.** The builder takes the
   writer and `.reader(..)` adds the reader. `ReadPolicy` names core's read
   policies, as `ReadPolicy::ReaderPreferred`

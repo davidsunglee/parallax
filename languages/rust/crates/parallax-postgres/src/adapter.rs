@@ -1,3 +1,4 @@
+use std::num::NonZeroUsize;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -107,7 +108,7 @@ async fn readiness(pool: &Arc<Pool>) -> Result<(), Unready> {
 }
 
 impl PostgresAdapter {
-    fn pool(&self) -> Result<Pool, ConfigurationError> {
+    fn pool(&self, prepared_statements: NonZeroUsize) -> Result<Pool, ConfigurationError> {
         (!self.acquire_timeout.is_zero())
             .then_some(())
             .ok_or(ConfigurationError::new("acquire_timeout must be positive"))?;
@@ -116,13 +117,20 @@ impl PostgresAdapter {
             self.writer.credentials().clone(),
             self.writer.pool().validated()?,
             self.acquire_timeout,
+            prepared_statements,
         ))
     }
 
     /// A runtime published only once readiness held; a pool that never
     /// became ready is closed before the failure is reported.
-    async fn open_runtime(&self) -> Result<Box<dyn DatabasePort>, PortError> {
-        let pool = Arc::new(self.pool().map_err(PortError::Configuration)?);
+    async fn open_runtime(
+        &self,
+        prepared_statements: NonZeroUsize,
+    ) -> Result<Box<dyn DatabasePort>, PortError> {
+        let pool = Arc::new(
+            self.pool(prepared_statements)
+                .map_err(PortError::Configuration)?,
+        );
         match readiness(&pool).await {
             Ok(()) => {
                 pool.start_upkeep();
@@ -141,8 +149,8 @@ impl DatabaseAdapter for PostgresAdapter {
         &DIALECT
     }
 
-    fn open(&self) -> PortFuture<'_, Box<dyn DatabasePort>> {
-        Box::pin(self.open_runtime())
+    fn open(&self, prepared_statements: NonZeroUsize) -> PortFuture<'_, Box<dyn DatabasePort>> {
+        Box::pin(self.open_runtime(prepared_statements))
     }
 }
 

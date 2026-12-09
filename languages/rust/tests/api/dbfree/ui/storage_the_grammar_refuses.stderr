@@ -1,0 +1,47 @@
+error: a storage policy is `document(column = "..")`: columns, the default, has no spelling
+ --> ui/storage_the_grammar_refuses.rs:4:33
+  |
+4 | #[parallax(table = "a", storage(columns))]
+  |                                 ^^^^^^^
+
+error: a document storage policy names its column in `column = ".."`
+  --> ui/storage_the_grammar_refuses.rs:11:33
+   |
+11 | #[parallax(table = "b", storage(document()))]
+   |                                 ^^^^^^^^
+
+error: this name is empty
+  --> ui/storage_the_grammar_refuses.rs:18:51
+   |
+18 | #[parallax(table = "c", storage(document(column = "")))]
+   |                                                   ^^
+
+error: a document storage policy names only its column
+  --> ui/storage_the_grammar_refuses.rs:25:42
+   |
+25 | #[parallax(table = "d", storage(document(name = "body")))]
+   |                                          ^^^^
+
+error: a document storage policy names only its column
+  --> ui/storage_the_grammar_refuses.rs:32:57
+   |
+32 | #[parallax(table = "e", storage(document(column = "body", column = "doc")))]
+   |                                                         ^
+
+error: this key is declared twice
+  --> ui/storage_the_grammar_refuses.rs:39:61
+   |
+39 | #[parallax(table = "f", storage(document(column = "body")), storage(document(column = "doc")))]
+   |                                                             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: a storage policy is one document
+  --> ui/storage_the_grammar_refuses.rs:46:58
+   |
+46 | #[parallax(table = "g", storage(document(column = "body"), document(column = "doc")))]
+   |                                                          ^
+
+error: unexpected end of input, expected identifier
+  --> ui/storage_the_grammar_refuses.rs:53:33
+   |
+53 | #[parallax(table = "h", storage())]
+   |                                 ^

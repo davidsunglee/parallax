@@ -66,6 +66,7 @@ pub(crate) fn entity(entity: &EntityInput) -> TokenStream {
             }
         });
     let named_types = named_types(ident, authored_types(entity));
+    let (decode, encode) = codec(entity);
     let fields_doc = format!("The field tokens of [`{entity_name}`].");
     quote! {
         #[doc = #fields_doc]
@@ -99,8 +100,58 @@ pub(crate) fn entity(entity: &EntityInput) -> TokenStream {
                     #indices
                     #inheritance
             }
+
+            fn decode(
+                reader: &mut ::parallax::__private::MemberReader<'_>,
+            ) -> ::core::result::Result<Self, ::parallax::Error> {
+                #decode
+            }
+
+            fn encode(&self, writer: &mut ::parallax::__private::MemberWriter) {
+                #encode
+            }
         }
     }
+}
+
+/// The bodies of `decode` and `encode`, which read and write the members in
+/// member order: the parent's, then each field's in declaration order.
+fn codec(entity: &EntityInput) -> (TokenStream, TokenStream) {
+    let ident = &entity.ident;
+    let (parent_read, parent_write) = entity
+        .parent
+        .as_ref()
+        .map(|ParentInput { ident: field, ty }| {
+            let parent = parent_type(entity, ty);
+            (
+                quote!(#field: <#parent as ::parallax::Entity>::decode(reader)?,),
+                quote!(::parallax::Entity::encode(&self.#field, writer);),
+            )
+        })
+        .unzip();
+    let (reads, writes): (Vec<_>, Vec<_>) = entity
+        .fields
+        .iter()
+        .enumerate()
+        .map(
+            |(
+                position,
+                FieldInput {
+                    ident: field, ty, ..
+                },
+            )| {
+                let ty = named_type(ident, position, ty);
+                (
+                    quote!(#field: reader.read::<#ty>()?,),
+                    quote!(writer.write::<#ty>(&self.#field);),
+                )
+            },
+        )
+        .unzip();
+    (
+        quote!(::core::result::Result::Ok(Self { #parent_read #(#reads)* })),
+        quote!(#parent_write #(#writes)*),
+    )
 }
 
 /// Each token's field in the tokens struct and its value: the fields', then
@@ -291,10 +342,10 @@ fn policies(entity: &EntityInput) -> TokenStream {
     let temporality = header.temporality.as_ref().map(word).map(|variant| {
         quote!(.temporality(::core::option::Option::Some(::parallax::Temporality::#variant)))
     });
-    let layout = header.layout.as_ref().map(|column| {
-        quote!(.layout(::core::option::Option::Some(::parallax::__private::document_layout(#column))))
+    let storage = header.storage.as_ref().map(|column| {
+        quote!(.storage(::core::option::Option::Some(::parallax::__private::document_storage(#column))))
     });
-    quote!(#table #persistence #temporality #layout)
+    quote!(#table #persistence #temporality #storage)
 }
 
 /// The struct's position in its family: a root by its strategy, a subtype by

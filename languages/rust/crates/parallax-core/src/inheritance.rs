@@ -435,7 +435,7 @@ fn root_owned_issues(entity: Entity<'_>, root: Entity<'_>) -> Vec<InheritanceIss
             "only a family root declares a Persistence Mode",
         )
     });
-    let layout = entity.declared_layout().map(|_| {
+    let layout = entity.declared_storage().map(|_| {
         issue(
             InheritanceCode::LayoutNotRootOwned,
             entity.location(),

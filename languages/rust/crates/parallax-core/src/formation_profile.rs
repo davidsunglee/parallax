@@ -1,5 +1,6 @@
 //! The fixed composition of Model Formation's contributors.
 
+use crate::facets::Facets;
 use crate::formation::{self, Contribution, ModelIssues};
 use crate::inheritance::Families;
 use crate::model::{self, CandidateDomainModel, DomainModel, EntityDeclaration};
@@ -39,7 +40,8 @@ const RULE_SETS: [(&str, RuleSet); 6] = [
 ];
 
 /// Forms the model the declarations describe: foundational resolution, then
-/// the Rule Sets in core's invocation order, then acceptance.
+/// the Rule Sets in core's invocation order, then acceptance with the facets
+/// compiled from the analyses the Rule Sets read.
 ///
 /// # Errors
 ///
@@ -53,7 +55,12 @@ pub fn form_model(declarations: Vec<EntityDeclaration>) -> Result<DomainModel, M
         endpoints: relationship::endpoints(&candidate),
     };
     formation::verdict(RULE_SETS.map(|(_, rule_set)| rule_set(&analyses)))?;
-    Ok(candidate.accept())
+    let facets = Facets {
+        layout: storage_layout::compile(&candidate, &analyses.families, &analyses.endpoints),
+        concurrency: concurrency::compile(&candidate),
+    };
+    drop(analyses);
+    Ok(candidate.accept(facets))
 }
 
 #[cfg(test)]

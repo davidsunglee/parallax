@@ -279,8 +279,8 @@ fn an_artifact_row_edited_alone_fails() {
     let mut repository = Fixture::repository();
     replace_once(
         &mut repository.page,
-        "| `jiff`, `rust_decimal`, `uuid` | `parallax-core`, `parallax-macros` |",
-        "| `jiff`, `rust_decimal`, `uuid` | `parallax-core` |",
+        "| `jiff`, `rust_decimal`, `serde`, `uuid` | `parallax-core`, `parallax-macros` |",
+        "| `jiff`, `rust_decimal`, `serde`, `uuid` | `parallax-core` |",
     );
 
     assert_eq!(
@@ -512,8 +512,8 @@ fn a_support_scope_without_its_crate_fails() {
     repository.undepend("parallax", "parallax-macros");
     replace_once(
         &mut repository.page,
-        "| `jiff`, `rust_decimal`, `uuid` | `parallax-core`, `parallax-macros` |",
-        "| `jiff`, `rust_decimal`, `uuid` | `parallax-core` |",
+        "| `jiff`, `rust_decimal`, `serde`, `uuid` | `parallax-core`, `parallax-macros` |",
+        "| `jiff`, `rust_decimal`, `serde`, `uuid` | `parallax-core` |",
     );
 
     assert_eq!(
@@ -768,6 +768,11 @@ fn a_fixture_crate_without_its_row_fails() {
     );
     replace_once(
         &mut repository.page,
+        "| `parallax`, `parallax_descriptor`, `parallax_fixture_db`, `parallax_postgres` |",
+        "| `parallax`, `parallax_descriptor`, `parallax_postgres` |",
+    );
+    replace_once(
+        &mut repository.page,
         "| `tokio_postgres` | `parallax_fixture_db`, `parallax_postgres` |",
         "| `tokio_postgres` | `parallax_postgres` |",
     );
@@ -783,6 +788,11 @@ fn a_fixture_crate_without_its_row_fails() {
             package: "parallax-test-provider-contract-db".to_owned(),
             dependency: "parallax-fixture-db".to_owned(),
             scope: scope("parallax_test_provider_contract"),
+        },
+        Violation::ForbiddenDependency {
+            package: "parallax-test-api-db".to_owned(),
+            dependency: "parallax-fixture-db".to_owned(),
+            scope: scope("parallax_test_api"),
         },
     ] {
         assert!(

@@ -1,0 +1,198 @@
+//! The one error every Parallax operation fails with.
+
+use std::fmt;
+use std::sync::Arc;
+
+use crate::database_binding::{BindingPhase, BindingRefusal};
+use crate::db_error::{Category, DatabaseError};
+use crate::port::{AcquisitionReason, PortError};
+
+/// What a failure asks of its caller. A kind exists only where handling
+/// differs; [`Error::code`] tells failures of one kind apart.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum ErrorKind {
+    /// The call cannot succeed as written.
+    Usage,
+    Conflict,
+    Precondition,
+    /// A read that asked for one result selected none.
+    NoResult,
+    /// A read that asked for at most one result selected more.
+    TooManyResults,
+    /// A statement failed at the database.
+    Database,
+    /// No connection could be had.
+    Unavailable,
+    /// Stored data is not what the model declares.
+    InvalidData,
+    /// Parallax broke its own contract.
+    Internal,
+}
+
+/// A Parallax failure: its kind, a stable code, and the detail its kind
+/// carries.
+#[derive(Clone)]
+pub struct Error(Box<Detail>);
+
+#[derive(Clone)]
+struct Detail {
+    kind: ErrorKind,
+    code: &'static str,
+    message: String,
+    transient: bool,
+    database: Option<DatabaseError>,
+    binding: Option<BindingRefusal>,
+    source: Option<Arc<dyn std::error::Error + Send + Sync>>,
+}
+
+impl Error {
+    #[doc(hidden)]
+    #[must_use]
+    pub fn new(kind: ErrorKind, code: &'static str, message: impl Into<String>) -> Self {
+        Self(Box::new(Detail {
+            kind,
+            code,
+            message: message.into(),
+            transient: false,
+            database: None,
+            binding: None,
+            source: None,
+        }))
+    }
+
+    fn transient(mut self) -> Self {
+        self.0.transient = true;
+        self
+    }
+
+    fn caused_by(mut self, source: impl std::error::Error + Send + Sync + 'static) -> Self {
+        self.0.source = Some(Arc::new(source));
+        self
+    }
+
+    #[must_use]
+    pub fn kind(&self) -> ErrorKind {
+        self.0.kind
+    }
+
+    /// The failure's stable identifier, in kebab case.
+    #[must_use]
+    pub fn code(&self) -> &'static str {
+        self.0.code
+    }
+
+    /// Whether a later attempt of the same work may succeed.
+    #[must_use]
+    pub fn is_transient(&self) -> bool {
+        self.0.transient
+    }
+
+    /// A database failure's detail.
+    #[must_use]
+    pub fn as_database_error(&self) -> Option<&DatabaseError> {
+        self.0.database.as_ref()
+    }
+
+    /// A refused binding's issues.
+    #[must_use]
+    pub fn as_binding_refusal(&self) -> Option<&BindingRefusal> {
+        self.0.binding.as_ref()
+    }
+}
+
+impl From<BindingRefusal> for Error {
+    fn from(refusal: BindingRefusal) -> Self {
+        let code = match refusal.phase() {
+            BindingPhase::Definition => "binding-definition-rejected",
+            BindingPhase::Resolution => "binding-resolution-rejected",
+        };
+        let mut error = Self::new(ErrorKind::Usage, code, refusal.to_string());
+        error.0.binding = Some(refusal);
+        error
+    }
+}
+
+impl From<PortError> for Error {
+    fn from(error: PortError) -> Self {
+        match error {
+            PortError::Database(database) => {
+                let transient = matches!(
+                    database.category(),
+                    Some(Category::Deadlock | Category::LockWaitTimeout)
+                );
+                let mut error = Self::new(
+                    ErrorKind::Database,
+                    "database-statement-failed",
+                    database.to_string(),
+                );
+                error.0.transient = transient;
+                error.0.database = Some(database);
+                error
+            }
+            PortError::Acquisition(acquisition) => {
+                let transient = !matches!(
+                    acquisition.reason(),
+                    AcquisitionReason::Closed | AcquisitionReason::AuthenticationRefused
+                );
+                let error = Self::new(
+                    ErrorKind::Unavailable,
+                    "connection-unavailable",
+                    acquisition.to_string(),
+                );
+                let error = if transient { error.transient() } else { error };
+                error.caused_by(acquisition)
+            }
+            PortError::Startup(startup) => Self::new(
+                ErrorKind::Unavailable,
+                "database-not-ready",
+                startup.to_string(),
+            )
+            .transient()
+            .caused_by(startup),
+            PortError::Configuration(configuration) => Self::new(
+                ErrorKind::Usage,
+                "database-configuration-invalid",
+                configuration.to_string(),
+            ),
+            PortError::Cell(cell) => Self::new(
+                ErrorKind::InvalidData,
+                "stored-value-invalid",
+                cell.to_string(),
+            )
+            .caused_by(cell),
+        }
+    }
+}
+
+impl fmt::Debug for Error {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("Error")
+            .field("kind", &self.0.kind)
+            .field("code", &self.0.code)
+            .field("message", &self.0.message)
+            .finish_non_exhaustive()
+    }
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "[{}] {}", self.0.code, self.0.message)
+    }
+}
+
+impl std::error::Error for Error {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        self.0
+            .database
+            .as_ref()
+            .map(|database| database as &(dyn std::error::Error + 'static))
+            .or_else(|| {
+                self.0
+                    .source
+                    .as_deref()
+                    .map(|source| source as &(dyn std::error::Error + 'static))
+            })
+    }
+}

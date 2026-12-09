@@ -1,0 +1,24 @@
+error[E0596]: cannot borrow `kept` as mutable, as it is a captured variable in a `Fn` closure
+ --> ui/a_transaction_context_cannot_escape_its_closure.rs:6:19
+  |
+4 |     let mut kept: Option<&TxnContext> = None;
+  |         -------- `kept` declared here, outside the closure
+5 |     let _ = db
+6 |         .transact(async |tx| {
+  |                   ^^^^^^^^^^
+  |                   |
+  |                   cannot borrow as mutable
+  |                   in this closure
+7 |             kept = Some(tx);
+  |             ---- mutable borrow occurs due to use of `kept` in closure
+
+error[E0521]: borrowed data escapes outside of closure
+ --> ui/a_transaction_context_cannot_escape_its_closure.rs:7:13
+  |
+4 |     let mut kept: Option<&TxnContext> = None;
+  |         -------- `kept` declared here, outside of the closure body
+5 |     let _ = db
+6 |         .transact(async |tx| {
+  |                          -- `tx` is only valid in the closure body
+7 |             kept = Some(tx);
+  |             ^^^^^^^^^^^^^^^ `tx` escapes the closure body here

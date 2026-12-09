@@ -1,8 +1,6 @@
 //! The cursors every reader of a model uses: the Rule Sets, export, the drift
 //! check and applications alike.
 
-use std::marker::PhantomData;
-
 use super::declaration::{
     AttributeDeclaration, KeySequence, Multiplicity, PersistenceMode, PrimaryKeyGeneration,
     StorageLayout,
@@ -20,13 +18,17 @@ use super::temporal::{TemporalDimension, Temporality};
 use super::value_object::ValueObjectAttributeDeclaration;
 use crate::NeutralType;
 
-pub(crate) use stage::Candidate;
-use stage::{Accepted, Stage};
+use stage::Stage;
+pub(crate) use stage::{Accepted, Candidate};
 
 /// The formation stages a cursor reads. The module is private, so no other
 /// crate names a stage or adds one.
 mod stage {
-    pub trait Stage: Copy + std::fmt::Debug {}
+    /// A stage, and what a cursor of that stage reads beside the model: an
+    /// accepted model's facets, which a candidate has not compiled.
+    pub trait Stage: Copy + std::fmt::Debug {
+        type Facets<'m>: Copy + std::fmt::Debug;
+    }
 
     /// The stage of a model formation has accepted.
     #[derive(Debug, Clone, Copy)]
@@ -36,8 +38,29 @@ mod stage {
     #[derive(Debug, Clone, Copy)]
     pub(crate) enum Candidate {}
 
-    impl Stage for Accepted {}
-    impl Stage for Candidate {}
+    impl Stage for Accepted {
+        type Facets<'m> = &'m crate::facets::Facets;
+    }
+
+    impl Stage for Candidate {
+        type Facets<'m> = ();
+    }
+}
+
+/// A member's position in its entity: its attribute's place in
+/// [`EntityMetadata::attributes`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct MemberPosition(usize);
+
+impl MemberPosition {
+    pub(crate) fn new(position: usize) -> Self {
+        Self(position)
+    }
+
+    #[must_use]
+    pub fn index(self) -> usize {
+        self.0
+    }
 }
 
 /// An entity of a model, by default one formation has accepted.
@@ -45,7 +68,7 @@ mod stage {
 pub struct EntityMetadata<'m, S: Stage = Accepted> {
     model: &'m Model,
     id: EntityId,
-    stage: PhantomData<S>,
+    facets: S::Facets<'m>,
 }
 
 /// An entity's position in its inheritance family, as its own declaration
@@ -80,7 +103,7 @@ impl<'m, S: Stage> InheritanceMetadata<'m, S> {
 pub struct RelationshipMetadata<'m, S: Stage = Accepted> {
     model: &'m Model,
     id: RelationshipId,
-    stage: PhantomData<S>,
+    facets: S::Facets<'m>,
 }
 
 /// What a relationship declares: a join of its own, or the reverse of the
@@ -105,7 +128,7 @@ pub struct JoinMetadata<'m, S: Stage = Accepted> {
     model: &'m Model,
     entity: EntityId,
     join: &'m JoinData,
-    stage: PhantomData<S>,
+    facets: S::Facets<'m>,
 }
 
 /// One ordering term of a relationship: an attribute of the entities it
@@ -163,35 +186,39 @@ pub struct IndexMetadata<'m> {
     index: &'m IndexData,
 }
 
-fn entities<S: Stage>(model: &Model) -> impl ExactSizeIterator<Item = EntityMetadata<'_, S>> {
-    (0..model.entities.len()).map(move |position| EntityMetadata {
-        model,
-        id: EntityId(position),
-        stage: PhantomData,
-    })
+fn entities<'m, S: Stage>(
+    model: &'m Model,
+    facets: S::Facets<'m>,
+) -> impl ExactSizeIterator<Item = EntityMetadata<'m, S>> {
+    (0..model.entities.len()).map(move |position| cursor(model, EntityId(position), facets))
 }
 
 impl DomainModel {
     /// The entities in canonical order: by namespace, then name.
     pub fn entities(&self) -> impl ExactSizeIterator<Item = EntityMetadata<'_>> {
-        entities(self.model())
+        entities(self.model(), self.facets())
     }
 
     #[must_use]
     pub fn entity(&self, identity: &EntityIdentity) -> Option<EntityMetadata<'_>> {
         let model = self.model();
-        model.by_identity.get(identity).map(|&id| EntityMetadata {
-            model,
-            id,
-            stage: PhantomData,
-        })
+        model
+            .by_identity
+            .get(identity)
+            .map(|&id| cursor(model, id, self.facets()))
+    }
+
+    /// The entity `id` names, which an entity of this model answered.
+    #[must_use]
+    pub fn entity_by_id(&self, id: EntityId) -> EntityMetadata<'_> {
+        cursor(self.model(), id, self.facets())
     }
 }
 
 impl CandidateDomainModel {
     /// The entities in canonical order, as a Rule Set reads them.
     pub(crate) fn entities(&self) -> impl ExactSizeIterator<Item = EntityMetadata<'_, Candidate>> {
-        entities(self.model())
+        entities(self.model(), ())
     }
 }
 
@@ -244,12 +271,8 @@ impl<'m, S: Stage> EntityMetadata<'m, S> {
     /// The entity's position in its inheritance family, if it has one.
     #[must_use]
     pub fn inheritance(&self) -> Option<InheritanceMetadata<'m, S>> {
-        let model = self.model;
-        let cursor = |id| EntityMetadata {
-            model,
-            id,
-            stage: PhantomData,
-        };
+        let (model, facets) = (self.model, self.facets);
+        let cursor = |id| cursor(model, id, facets);
         self.data()
             .declared_inheritance
             .as_ref()
@@ -346,41 +369,41 @@ impl<'m, S: Stage> EntityMetadata<'m, S> {
         self.as_of_axes().find(|axis| axis.dimension() == dimension)
     }
 
-    /// How the entity's rows are laid out: its family root's layout, columns
+    /// The policy that stores the entity's rows: its family root's, columns
     /// when the root declares none.
     #[must_use]
-    pub fn layout(&self) -> &'m StorageLayout {
+    pub fn storage(&self) -> &'m StorageLayout {
         static COLUMNS: StorageLayout = StorageLayout::Columns;
         self.model
             .entity(self.data().root)
-            .declared_layout
+            .declared_storage
             .as_ref()
             .unwrap_or(&COLUMNS)
     }
 
-    /// The layout the entity's own declaration states, if any.
+    /// The storage policy the entity's own declaration states, if any.
     #[must_use]
-    pub fn declared_layout(&self) -> Option<&'m StorageLayout> {
-        self.data().declared_layout.as_ref()
+    pub fn declared_storage(&self) -> Option<&'m StorageLayout> {
+        self.data().declared_storage.as_ref()
     }
 
     /// Every relationship the entity has: its ancestors' first, root first,
     /// and each declaring entity's in declaration order.
     pub fn relationships(&self) -> impl Iterator<Item = RelationshipMetadata<'m, S>> + use<'m, S> {
-        let model = self.model;
+        let (model, facets) = (self.model, self.facets);
         self.data()
             .relationships
             .iter()
-            .map(move |&id| RelationshipMetadata::at(model, id))
+            .map(move |&id| RelationshipMetadata::at(model, id, facets))
     }
 
     /// The relationships the entity's own declaration holds.
     pub fn declared_relationships(
         &self,
     ) -> impl Iterator<Item = RelationshipMetadata<'m, S>> + use<'m, S> {
-        let (model, entity) = (self.model, self.id);
+        let (model, entity, facets) = (self.model, self.id, self.facets);
         (0..self.data().declared_relationships.len()).map(move |position| {
-            RelationshipMetadata::at(model, RelationshipId { entity, position })
+            RelationshipMetadata::at(model, RelationshipId { entity, position }, facets)
         })
     }
 
@@ -390,7 +413,7 @@ impl<'m, S: Stage> EntityMetadata<'m, S> {
         self.data()
             .relationship_by_name
             .get(name)
-            .map(|&id| RelationshipMetadata::at(self.model, id))
+            .map(|&id| RelationshipMetadata::at(self.model, id, self.facets))
     }
 
     /// Every value object occurrence the entity has: its ancestors' first,
@@ -457,26 +480,35 @@ impl<'m, S: Stage> EntityMetadata<'m, S> {
         ModelLocation::Entity(self.identity().clone())
     }
 
+    /// The attribute at `member` among [`attributes`](Self::attributes).
+    #[must_use]
+    pub fn member(&self, member: MemberPosition) -> AttributeMetadata<'m> {
+        self.attribute_metadata(self.data().attributes[member.index()])
+    }
+
     pub(crate) fn is(&self, other: &EntityMetadata<'m, S>) -> bool {
         self.id == other.id
     }
-}
 
-fn cursor<S: Stage>(model: &Model, id: EntityId) -> EntityMetadata<'_, S> {
-    EntityMetadata {
-        model,
-        id,
-        stage: PhantomData,
+    /// The entity's handle in its model, which
+    /// [`DomainModel::entity_by_id`] answers with this cursor.
+    #[must_use]
+    pub fn id(&self) -> EntityId {
+        self.id
     }
 }
 
+fn cursor<'m, S: Stage>(
+    model: &'m Model,
+    id: EntityId,
+    facets: S::Facets<'m>,
+) -> EntityMetadata<'m, S> {
+    EntityMetadata { model, id, facets }
+}
+
 impl<'m, S: Stage> RelationshipMetadata<'m, S> {
-    fn at(model: &'m Model, id: RelationshipId) -> Self {
-        Self {
-            model,
-            id,
-            stage: PhantomData,
-        }
+    fn at(model: &'m Model, id: RelationshipId, facets: S::Facets<'m>) -> Self {
+        Self { model, id, facets }
     }
 
     fn data(&self) -> &'m RelationshipData {
@@ -492,7 +524,7 @@ impl<'m, S: Stage> RelationshipMetadata<'m, S> {
     /// relationship keeps: with [`name`](Self::name), its identity.
     #[must_use]
     pub fn entity(&self) -> EntityMetadata<'m, S> {
-        cursor(self.model, self.id.entity)
+        cursor(self.model, self.id.entity, self.facets)
     }
 
     /// The entity the relationship reaches: a defining relationship's join
@@ -500,8 +532,12 @@ impl<'m, S: Stage> RelationshipMetadata<'m, S> {
     #[must_use]
     pub fn target(&self) -> EntityMetadata<'m, S> {
         match &self.data().form {
-            RelationshipForm::Defining { join, .. } => cursor(self.model, join.target_entity),
-            RelationshipForm::Reverse { reverse_of } => cursor(self.model, reverse_of.entity),
+            RelationshipForm::Defining { join, .. } => {
+                cursor(self.model, join.target_entity, self.facets)
+            }
+            RelationshipForm::Reverse { reverse_of } => {
+                cursor(self.model, reverse_of.entity, self.facets)
+            }
         }
     }
 
@@ -518,12 +554,12 @@ impl<'m, S: Stage> RelationshipMetadata<'m, S> {
                     model: self.model,
                     entity: self.id.entity,
                     join,
-                    stage: PhantomData,
+                    facets: self.facets,
                 },
                 dependent: *dependent,
             },
             RelationshipForm::Reverse { reverse_of } => RelationshipKind::Reverse {
-                reverse_of: Self::at(self.model, *reverse_of),
+                reverse_of: Self::at(self.model, *reverse_of, self.facets),
             },
         }
     }
@@ -550,7 +586,7 @@ impl<'m, S: Stage> JoinMetadata<'m, S> {
     /// The entity the join reaches.
     #[must_use]
     pub fn target_entity(&self) -> EntityMetadata<'m, S> {
-        cursor(self.model, self.join.target_entity)
+        cursor(self.model, self.join.target_entity, self.facets)
     }
 
     /// The target attribute, which the target entity declares or inherits.
@@ -648,6 +684,10 @@ impl<'m> RelationshipOrderMetadata<'m> {
 }
 
 impl<'m> EntityMetadata<'m, Accepted> {
+    pub(crate) fn facets(&self) -> &'m crate::facets::Facets {
+        self.facets
+    }
+
     #[must_use]
     #[expect(
         clippy::missing_panics_doc,

@@ -1,6 +1,8 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use crate::facets::Facets;
+
 use super::declaration::{AttributeDeclaration, Multiplicity, PersistenceMode, StorageLayout};
 use super::family::{Inheritance, MisplacedFamilyFact};
 use super::identity::{EntityIdentity, Name};
@@ -29,7 +31,7 @@ pub(crate) struct EntityData {
     pub(crate) table: Option<Name>,
     pub(crate) declared_persistence: Option<PersistenceMode>,
     pub(crate) declared_temporality: Option<Temporality>,
-    pub(crate) declared_layout: Option<StorageLayout>,
+    pub(crate) declared_storage: Option<StorageLayout>,
     /// The authored attributes, then the endpoints of the declared axes, which
     /// start at `authored_attributes`.
     pub(crate) declared_attributes: Vec<AttributeDeclaration>,
@@ -155,8 +157,16 @@ pub(crate) struct NestedData {
     pub(crate) shape: ShapeId,
 }
 
+/// An entity's handle in the model that holds it: opaque, and meaningful
+/// only to that model.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(crate) struct EntityId(pub(crate) usize);
+pub struct EntityId(pub(crate) usize);
+
+impl EntityId {
+    pub(crate) fn index(self) -> usize {
+        self.0
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct ShapeId(pub(crate) usize);
@@ -189,7 +199,15 @@ pub(crate) struct CandidateDomainModel(Model);
 
 /// A model formation accepted: the only value later stages read.
 #[derive(Debug, Clone)]
-pub struct DomainModel(Arc<Model>);
+pub struct DomainModel(Arc<Accepted>);
+
+/// The resolved model and the facets formation compiled from it once it was
+/// accepted.
+#[derive(Debug)]
+struct Accepted {
+    model: Model,
+    facets: Facets,
+}
 
 impl Model {
     pub(crate) fn entity(&self, id: EntityId) -> &EntityData {
@@ -231,13 +249,20 @@ impl CandidateDomainModel {
         &self.0
     }
 
-    pub(crate) fn accept(self) -> DomainModel {
-        DomainModel(Arc::new(self.0))
+    pub(crate) fn accept(self, facets: Facets) -> DomainModel {
+        DomainModel(Arc::new(Accepted {
+            model: self.0,
+            facets,
+        }))
     }
 }
 
 impl DomainModel {
     pub(crate) fn model(&self) -> &Model {
-        &self.0
+        &self.0.model
+    }
+
+    pub(crate) fn facets(&self) -> &Facets {
+        &self.0.facets
     }
 }

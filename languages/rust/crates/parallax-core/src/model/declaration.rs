@@ -63,7 +63,7 @@ pub struct EntityDeclaration {
     pub(crate) table: Option<Name>,
     pub(crate) persistence: Option<PersistenceMode>,
     pub(crate) temporality: Option<Temporality>,
-    pub(crate) layout: Option<StorageLayout>,
+    pub(crate) storage: Option<StorageLayout>,
     pub(crate) attributes: Vec<AttributeDeclaration>,
     pub(crate) relationships: Vec<RelationshipDeclaration>,
     pub(crate) indices: Vec<IndexDeclaration>,
@@ -102,7 +102,7 @@ impl EntityDeclaration {
             table: None,
             persistence: None,
             temporality: None,
-            layout: None,
+            storage: None,
             attributes: Vec::new(),
             relationships: Vec::new(),
             indices: Vec::new(),
@@ -145,8 +145,8 @@ impl EntityDeclaration {
     }
 
     #[must_use]
-    pub fn layout(self, layout: Option<StorageLayout>) -> Self {
-        Self { layout, ..self }
+    pub fn storage(self, storage: Option<StorageLayout>) -> Self {
+        Self { storage, ..self }
     }
 
     #[must_use]

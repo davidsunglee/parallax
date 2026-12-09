@@ -1,11 +1,23 @@
 pub mod parallax
 pub use parallax::AsOfAxisMetadata
 pub use parallax::AttributeMetadata
+pub use parallax::Binding
+pub use parallax::BindingIssue
+pub use parallax::BindingPhase
+pub use parallax::BindingRefusal
 pub use parallax::Cardinality
+pub use parallax::ColumnSlot
+pub use parallax::ColumnTier
+pub use parallax::DatabaseError
 pub use parallax::DomainModel
+pub use parallax::Edition
 pub use parallax::Entity
 pub use parallax::EntityIdentity
+pub use parallax::EntityLayout
 pub use parallax::EntityMetadata
+pub use parallax::EntityRow
+pub use parallax::Error
+pub use parallax::ErrorKind
 pub use parallax::IndexMetadata
 pub use parallax::InheritanceMetadata
 pub use parallax::InheritanceStrategy
@@ -24,10 +36,13 @@ pub use parallax::PrimaryKeyGeneration
 pub use parallax::RelationshipKind
 pub use parallax::RelationshipMetadata
 pub use parallax::RelationshipOrderMetadata
+pub use parallax::SlotContributor
+pub use parallax::SlotPosition
 pub use parallax::SortDirection
 pub use parallax::StorageLayout
 pub use parallax::TemporalDimension
 pub use parallax::Temporality
+pub use parallax::Value
 pub use parallax::ValueObject
 pub use parallax::ValueObjectAttributeMetadata
 pub use parallax::ValueObjectMetadata
@@ -42,6 +57,7 @@ impl core::clone::Clone for parallax::TypedModel
 pub fn parallax::TypedModel::clone(&self) -> Self
 impl core::fmt::Debug for parallax::TypedModel
 pub fn parallax::TypedModel::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl parallax::RootModel for parallax::TypedModel
 impl core::marker::Forget for parallax::TypedModel
 impl core::marker::Freeze for parallax::TypedModel
 impl core::marker::Move for parallax::TypedModel
@@ -51,10 +67,16 @@ impl core::marker::Unpin for parallax::TypedModel
 impl core::marker::UnsafeUnpin for parallax::TypedModel
 impl core::panic::unwind_safe::RefUnwindSafe for parallax::TypedModel
 impl core::panic::unwind_safe::UnwindSafe for parallax::TypedModel
-pub trait parallax::prelude::Entity: core::marker::Sized + 'static
+pub trait parallax::prelude::Entity: core::marker::Sized + core::marker::Send + core::marker::Sync + 'static
 pub type parallax::prelude::Entity::Fields
 pub const parallax::prelude::Entity::FIELDS: Self::Fields
 pub const parallax::prelude::Entity::IDENTITY: parallax_core::model::identity::EntityIdentity
+pub fn parallax::prelude::Entity::all() -> parallax::EntityQuery<Self>
+pub fn parallax::prelude::Entity::filter(impl core::ops::function::FnOnce(&Self::Fields) -> parallax::Predicate<Self>) -> parallax::EntityQuery<Self>
+pub trait parallax::prelude::Readable: parallax::read::sealed::ReadSource
+pub fn parallax::prelude::Readable::find<Q: parallax::Query>(&self, Q) -> parallax::Find<'_, Self, Q> where Self: core::marker::Sized
+impl<S: parallax::read::sealed::ReadSource> parallax::Readable for S
+pub fn S::find<Q: parallax::Query>(&self, Q) -> parallax::Find<'_, Self, Q> where Self: core::marker::Sized
 pub trait parallax::prelude::ValueObject: core::marker::Sized + 'static
 pub enum parallax::Composed
 impl core::fmt::Debug for parallax::Composed
@@ -80,7 +102,71 @@ impl core::marker::Unpin for parallax::Empty
 impl core::marker::UnsafeUnpin for parallax::Empty
 impl core::panic::unwind_safe::RefUnwindSafe for parallax::Empty
 impl core::panic::unwind_safe::UnwindSafe for parallax::Empty
+pub enum parallax::Wire
+impl parallax::Wire
+pub fn parallax::Wire::query(impl core::convert::Into<alloc::string::String>) -> parallax::WireQuery
+impl core::clone::Clone for parallax::Wire
+pub fn parallax::Wire::clone(&self) -> Self
+impl core::fmt::Debug for parallax::Wire
+pub fn parallax::Wire::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for parallax::Wire
+impl parallax::Representation for parallax::Wire
+pub type parallax::Wire::Row = parallax_core::value::EntityRow
+impl core::marker::Forget for parallax::Wire
+impl core::marker::Freeze for parallax::Wire
+impl core::marker::Move for parallax::Wire
+impl core::marker::Send for parallax::Wire
+impl core::marker::Sync for parallax::Wire
+impl core::marker::Unpin for parallax::Wire
+impl core::marker::UnsafeUnpin for parallax::Wire
+impl core::panic::unwind_safe::RefUnwindSafe for parallax::Wire
+impl core::panic::unwind_safe::UnwindSafe for parallax::Wire
+pub struct parallax::Database(_)
+impl parallax::Database
+pub fn parallax::Database::builder<A: parallax_core::port::DatabaseAdapter, M: parallax::RootModel>(A, M, impl core::convert::Into<parallax_core::database_binding::Binding>) -> parallax::DatabaseBuilder<A, M>
+pub async fn parallax::Database::connect<A: parallax_core::port::DatabaseAdapter, M: parallax::RootModel>(A, M, impl core::convert::Into<parallax_core::database_binding::Binding>) -> core::result::Result<Self, parallax_core::error::Error>
+pub fn parallax::Database::using_database_login(&self) -> parallax::ScopedDatabase
+impl core::clone::Clone for parallax::Database
+pub fn parallax::Database::clone(&self) -> Self
+impl core::fmt::Debug for parallax::Database
+pub fn parallax::Database::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Forget for parallax::Database
+impl core::marker::Freeze for parallax::Database
+impl core::marker::Move for parallax::Database
+impl core::marker::Send for parallax::Database
+impl core::marker::Sync for parallax::Database
+impl core::marker::Unpin for parallax::Database
+impl core::marker::UnsafeUnpin for parallax::Database
+impl !core::panic::unwind_safe::RefUnwindSafe for parallax::Database
+impl !core::panic::unwind_safe::UnwindSafe for parallax::Database
+pub struct parallax::DatabaseBuilder<A, M>
+impl<A: parallax_core::port::DatabaseAdapter, M: parallax::RootModel> parallax::DatabaseBuilder<A, M>
+pub async fn parallax::DatabaseBuilder<A, M>::connect(self) -> core::result::Result<parallax::Database, parallax_core::error::Error>
+pub fn parallax::DatabaseBuilder<A, M>::statement_cache_capacity(self, usize) -> Self
+impl<A, M> core::marker::Forget for parallax::DatabaseBuilder<A, M>
+impl<A, M> core::marker::Freeze for parallax::DatabaseBuilder<A, M> where A: core::marker::Freeze, M: core::marker::Freeze
+impl<A, M> core::marker::Move for parallax::DatabaseBuilder<A, M>
+impl<A, M> core::marker::Send for parallax::DatabaseBuilder<A, M> where M: core::marker::Send, A: core::marker::Send
+impl<A, M> core::marker::Sync for parallax::DatabaseBuilder<A, M> where M: core::marker::Sync, A: core::marker::Sync
+impl<A, M> core::marker::Unpin for parallax::DatabaseBuilder<A, M> where M: core::marker::Unpin, A: core::marker::Unpin
+impl<A, M> core::marker::UnsafeUnpin for parallax::DatabaseBuilder<A, M> where A: core::marker::UnsafeUnpin, M: core::marker::UnsafeUnpin
+impl<A, M> core::panic::unwind_safe::RefUnwindSafe for parallax::DatabaseBuilder<A, M> where A: core::panic::unwind_safe::RefUnwindSafe, M: core::panic::unwind_safe::RefUnwindSafe
+impl<A, M> core::panic::unwind_safe::UnwindSafe for parallax::DatabaseBuilder<A, M> where A: core::panic::unwind_safe::UnwindSafe, M: core::panic::unwind_safe::UnwindSafe
+pub struct parallax::EntityQuery<T>
+impl<T: parallax::Entity> parallax::Query for parallax::EntityQuery<T>
+pub type parallax::EntityQuery<T>::Target = T
+impl<T> core::marker::Forget for parallax::EntityQuery<T>
+impl<T> core::marker::Freeze for parallax::EntityQuery<T>
+impl<T> core::marker::Move for parallax::EntityQuery<T>
+impl<T> core::marker::Send for parallax::EntityQuery<T>
+impl<T> core::marker::Sync for parallax::EntityQuery<T>
+impl<T> core::marker::Unpin for parallax::EntityQuery<T>
+impl<T> core::marker::UnsafeUnpin for parallax::EntityQuery<T>
+impl<T> core::panic::unwind_safe::RefUnwindSafe for parallax::EntityQuery<T>
+impl<T> core::panic::unwind_safe::UnwindSafe for parallax::EntityQuery<T>
 pub struct parallax::Field<E, T>
+impl<E, T> parallax::Field<E, T>
+pub fn parallax::Field<E, T>::eq(&self, impl core::convert::Into<T>) -> parallax::Predicate<E> where T: Comparable
 impl<E, T> core::marker::Forget for parallax::Field<E, T>
 impl<E, T> core::marker::Freeze for parallax::Field<E, T>
 impl<E, T> core::marker::Move for parallax::Field<E, T>
@@ -90,6 +176,90 @@ impl<E, T> core::marker::Unpin for parallax::Field<E, T>
 impl<E, T> core::marker::UnsafeUnpin for parallax::Field<E, T>
 impl<E, T> core::panic::unwind_safe::RefUnwindSafe for parallax::Field<E, T>
 impl<E, T> core::panic::unwind_safe::UnwindSafe for parallax::Field<E, T>
+pub struct parallax::Find<'r, S, Q>
+impl<'r, S: parallax::read::sealed::ReadSource, Q: parallax::Query + 'r> parallax::Find<'r, S, Q>
+pub fn parallax::Find<'r, S, Q>::one(self) -> parallax::FindOne<'r, S, Q>
+pub fn parallax::Find<'r, S, Q>::optional(self) -> parallax::FindOptional<'r, S, Q>
+impl<'r, S: parallax::read::sealed::ReadSource, Q: parallax::Query + 'r> core::future::into_future::IntoFuture for parallax::Find<'r, S, Q>
+pub type parallax::Find<'r, S, Q>::IntoFuture = core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<parallax::Snapshot<<Q as parallax::Query>::Target>, parallax_core::error::Error>> + core::marker::Send + 'r)>>
+pub type parallax::Find<'r, S, Q>::Output = core::result::Result<parallax::Snapshot<<Q as parallax::Query>::Target>, parallax_core::error::Error>
+pub fn parallax::Find<'r, S, Q>::into_future(self) -> Self::IntoFuture
+impl<'r, S, Q> core::marker::Forget for parallax::Find<'r, S, Q>
+impl<'r, S, Q> core::marker::Freeze for parallax::Find<'r, S, Q> where Q: core::marker::Freeze
+impl<'r, S, Q> core::marker::Move for parallax::Find<'r, S, Q>
+impl<'r, S, Q> core::marker::Send for parallax::Find<'r, S, Q> where Q: core::marker::Send, S: core::marker::Sync
+impl<'r, S, Q> core::marker::Sync for parallax::Find<'r, S, Q> where Q: core::marker::Sync, S: core::marker::Sync
+impl<'r, S, Q> core::marker::Unpin for parallax::Find<'r, S, Q> where Q: core::marker::Unpin
+impl<'r, S, Q> core::marker::UnsafeUnpin for parallax::Find<'r, S, Q> where Q: core::marker::UnsafeUnpin
+impl<'r, S, Q> core::panic::unwind_safe::RefUnwindSafe for parallax::Find<'r, S, Q> where Q: core::panic::unwind_safe::RefUnwindSafe, S: core::panic::unwind_safe::RefUnwindSafe
+impl<'r, S, Q> core::panic::unwind_safe::UnwindSafe for parallax::Find<'r, S, Q> where Q: core::panic::unwind_safe::UnwindSafe, S: core::panic::unwind_safe::RefUnwindSafe
+pub struct parallax::FindOne<'r, S, Q>(_)
+impl<'r, S: parallax::read::sealed::ReadSource, Q: parallax::Query + 'r> core::future::into_future::IntoFuture for parallax::FindOne<'r, S, Q>
+pub type parallax::FindOne<'r, S, Q>::IntoFuture = core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<parallax::Node<<Q as parallax::Query>::Target>, parallax_core::error::Error>> + core::marker::Send + 'r)>>
+pub type parallax::FindOne<'r, S, Q>::Output = core::result::Result<parallax::Node<<Q as parallax::Query>::Target>, parallax_core::error::Error>
+pub fn parallax::FindOne<'r, S, Q>::into_future(self) -> Self::IntoFuture
+impl<'r, S, Q> core::marker::Forget for parallax::FindOne<'r, S, Q>
+impl<'r, S, Q> core::marker::Freeze for parallax::FindOne<'r, S, Q> where Q: core::marker::Freeze
+impl<'r, S, Q> core::marker::Move for parallax::FindOne<'r, S, Q>
+impl<'r, S, Q> core::marker::Send for parallax::FindOne<'r, S, Q> where Q: core::marker::Send, S: core::marker::Sync
+impl<'r, S, Q> core::marker::Sync for parallax::FindOne<'r, S, Q> where Q: core::marker::Sync, S: core::marker::Sync
+impl<'r, S, Q> core::marker::Unpin for parallax::FindOne<'r, S, Q> where Q: core::marker::Unpin
+impl<'r, S, Q> core::marker::UnsafeUnpin for parallax::FindOne<'r, S, Q> where Q: core::marker::UnsafeUnpin
+impl<'r, S, Q> core::panic::unwind_safe::RefUnwindSafe for parallax::FindOne<'r, S, Q> where Q: core::panic::unwind_safe::RefUnwindSafe, S: core::panic::unwind_safe::RefUnwindSafe
+impl<'r, S, Q> core::panic::unwind_safe::UnwindSafe for parallax::FindOne<'r, S, Q> where Q: core::panic::unwind_safe::UnwindSafe, S: core::panic::unwind_safe::RefUnwindSafe
+pub struct parallax::FindOptional<'r, S, Q>(_)
+impl<'r, S: parallax::read::sealed::ReadSource, Q: parallax::Query + 'r> core::future::into_future::IntoFuture for parallax::FindOptional<'r, S, Q>
+pub type parallax::FindOptional<'r, S, Q>::IntoFuture = core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<core::option::Option<parallax::Node<<Q as parallax::Query>::Target>>, parallax_core::error::Error>> + core::marker::Send + 'r)>>
+pub type parallax::FindOptional<'r, S, Q>::Output = core::result::Result<core::option::Option<parallax::Node<<Q as parallax::Query>::Target>>, parallax_core::error::Error>
+pub fn parallax::FindOptional<'r, S, Q>::into_future(self) -> Self::IntoFuture
+impl<'r, S, Q> core::marker::Forget for parallax::FindOptional<'r, S, Q>
+impl<'r, S, Q> core::marker::Freeze for parallax::FindOptional<'r, S, Q> where Q: core::marker::Freeze
+impl<'r, S, Q> core::marker::Move for parallax::FindOptional<'r, S, Q>
+impl<'r, S, Q> core::marker::Send for parallax::FindOptional<'r, S, Q> where Q: core::marker::Send, S: core::marker::Sync
+impl<'r, S, Q> core::marker::Sync for parallax::FindOptional<'r, S, Q> where Q: core::marker::Sync, S: core::marker::Sync
+impl<'r, S, Q> core::marker::Unpin for parallax::FindOptional<'r, S, Q> where Q: core::marker::Unpin
+impl<'r, S, Q> core::marker::UnsafeUnpin for parallax::FindOptional<'r, S, Q> where Q: core::marker::UnsafeUnpin
+impl<'r, S, Q> core::panic::unwind_safe::RefUnwindSafe for parallax::FindOptional<'r, S, Q> where Q: core::panic::unwind_safe::RefUnwindSafe, S: core::panic::unwind_safe::RefUnwindSafe
+impl<'r, S, Q> core::panic::unwind_safe::UnwindSafe for parallax::FindOptional<'r, S, Q> where Q: core::panic::unwind_safe::UnwindSafe, S: core::panic::unwind_safe::RefUnwindSafe
+pub struct parallax::Node<R: parallax::Representation>
+impl<R: parallax::Representation> parallax::Node<R>
+pub fn parallax::Node<R>::to_wire(&self) -> parallax::WireObject
+impl<R: parallax::Representation> core::clone::Clone for parallax::Node<R>
+pub fn parallax::Node<R>::clone(&self) -> Self
+impl<R: parallax::Representation> core::fmt::Debug for parallax::Node<R> where <R as parallax::Representation>::Row: core::fmt::Debug
+pub fn parallax::Node<R>::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl<R: parallax::Representation> core::ops::deref::Deref for parallax::Node<R>
+pub type parallax::Node<R>::Target = <R as parallax::Representation>::Row
+pub fn parallax::Node<R>::deref(&self) -> &<R as parallax::Representation>::Row
+impl<R> core::marker::Forget for parallax::Node<R>
+impl<R> core::marker::Freeze for parallax::Node<R>
+impl<R> core::marker::Move for parallax::Node<R>
+impl<R> core::marker::Send for parallax::Node<R>
+impl<R> core::marker::Sync for parallax::Node<R>
+impl<R> core::marker::Unpin for parallax::Node<R>
+impl<R> core::marker::UnsafeUnpin for parallax::Node<R>
+impl<R> core::panic::unwind_safe::RefUnwindSafe for parallax::Node<R> where <R as parallax::Representation>::Row: core::panic::unwind_safe::RefUnwindSafe
+impl<R> core::panic::unwind_safe::UnwindSafe for parallax::Node<R> where <R as parallax::Representation>::Row: core::panic::unwind_safe::RefUnwindSafe
+pub struct parallax::Predicate<E>
+impl<E> core::marker::Forget for parallax::Predicate<E>
+impl<E> core::marker::Freeze for parallax::Predicate<E>
+impl<E> core::marker::Move for parallax::Predicate<E>
+impl<E> core::marker::Send for parallax::Predicate<E>
+impl<E> core::marker::Sync for parallax::Predicate<E>
+impl<E> core::marker::Unpin for parallax::Predicate<E>
+impl<E> core::marker::UnsafeUnpin for parallax::Predicate<E>
+impl<E> core::panic::unwind_safe::RefUnwindSafe for parallax::Predicate<E>
+impl<E> core::panic::unwind_safe::UnwindSafe for parallax::Predicate<E>
+pub struct parallax::ReadOnlyTxnContext
+impl core::marker::Forget for parallax::ReadOnlyTxnContext
+impl !core::marker::Freeze for parallax::ReadOnlyTxnContext
+impl core::marker::Move for parallax::ReadOnlyTxnContext
+impl core::marker::Send for parallax::ReadOnlyTxnContext
+impl core::marker::Sync for parallax::ReadOnlyTxnContext
+impl core::marker::Unpin for parallax::ReadOnlyTxnContext
+impl core::marker::UnsafeUnpin for parallax::ReadOnlyTxnContext
+impl !core::panic::unwind_safe::RefUnwindSafe for parallax::ReadOnlyTxnContext
+impl !core::panic::unwind_safe::UnwindSafe for parallax::ReadOnlyTxnContext
 pub struct parallax::Related<E, T>
 impl<E, T> core::marker::Forget for parallax::Related<E, T>
 impl<E, T> core::marker::Freeze for parallax::Related<E, T>
@@ -100,6 +270,57 @@ impl<E, T> core::marker::Unpin for parallax::Related<E, T>
 impl<E, T> core::marker::UnsafeUnpin for parallax::Related<E, T>
 impl<E, T> core::panic::unwind_safe::RefUnwindSafe for parallax::Related<E, T>
 impl<E, T> core::panic::unwind_safe::UnwindSafe for parallax::Related<E, T>
+pub struct parallax::ScopedDatabase(_)
+impl parallax::ScopedDatabase
+pub async fn parallax::ScopedDatabase::read_only<E, T>(&self, impl core::ops::async_function::AsyncFn(&parallax::ReadOnlyTxnContext) -> core::result::Result<T, E>) -> core::result::Result<T, E> where E: core::convert::From<parallax_core::error::Error>
+pub async fn parallax::ScopedDatabase::transact<E, T>(&self, impl core::ops::async_function::AsyncFn(&parallax::TxnContext) -> core::result::Result<T, E>) -> core::result::Result<T, E> where E: core::convert::From<parallax_core::error::Error>
+impl core::clone::Clone for parallax::ScopedDatabase
+pub fn parallax::ScopedDatabase::clone(&self) -> Self
+impl core::fmt::Debug for parallax::ScopedDatabase
+pub fn parallax::ScopedDatabase::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Forget for parallax::ScopedDatabase
+impl core::marker::Freeze for parallax::ScopedDatabase
+impl core::marker::Move for parallax::ScopedDatabase
+impl core::marker::Send for parallax::ScopedDatabase
+impl core::marker::Sync for parallax::ScopedDatabase
+impl core::marker::Unpin for parallax::ScopedDatabase
+impl core::marker::UnsafeUnpin for parallax::ScopedDatabase
+impl !core::panic::unwind_safe::RefUnwindSafe for parallax::ScopedDatabase
+impl !core::panic::unwind_safe::UnwindSafe for parallax::ScopedDatabase
+pub struct parallax::Snapshot<R: parallax::Representation>(_)
+impl<R: parallax::Representation> parallax::Snapshot<R>
+pub fn parallax::Snapshot<R>::edition(&self) -> parallax_core::execution::Edition
+pub fn parallax::Snapshot<R>::first(&self) -> core::option::Option<parallax::Node<R>>
+pub fn parallax::Snapshot<R>::is_empty(&self) -> bool
+pub fn parallax::Snapshot<R>::iter(&self) -> impl core::iter::traits::exact_size::ExactSizeIterator<Item = parallax::Node<R>> + '_
+pub fn parallax::Snapshot<R>::len(&self) -> usize
+impl<'s, R: parallax::Representation> core::iter::traits::collect::IntoIterator for &'s parallax::Snapshot<R>
+pub type &'s parallax::Snapshot<R>::IntoIter = alloc::boxed::Box<(dyn core::iter::traits::exact_size::ExactSizeIterator<Item = parallax::Node<R>> + 's)>
+pub type &'s parallax::Snapshot<R>::Item = parallax::Node<R>
+pub fn &'s parallax::Snapshot<R>::into_iter(self) -> Self::IntoIter
+impl<R: parallax::Representation> core::clone::Clone for parallax::Snapshot<R>
+pub fn parallax::Snapshot<R>::clone(&self) -> Self
+impl<R: parallax::Representation> core::fmt::Debug for parallax::Snapshot<R>
+pub fn parallax::Snapshot<R>::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl<R> core::marker::Forget for parallax::Snapshot<R>
+impl<R> core::marker::Freeze for parallax::Snapshot<R>
+impl<R> core::marker::Move for parallax::Snapshot<R>
+impl<R> core::marker::Send for parallax::Snapshot<R>
+impl<R> core::marker::Sync for parallax::Snapshot<R>
+impl<R> core::marker::Unpin for parallax::Snapshot<R>
+impl<R> core::marker::UnsafeUnpin for parallax::Snapshot<R>
+impl<R> core::panic::unwind_safe::RefUnwindSafe for parallax::Snapshot<R> where <R as parallax::Representation>::Row: core::panic::unwind_safe::RefUnwindSafe
+impl<R> core::panic::unwind_safe::UnwindSafe for parallax::Snapshot<R> where <R as parallax::Representation>::Row: core::panic::unwind_safe::RefUnwindSafe
+pub struct parallax::TxnContext
+impl core::marker::Forget for parallax::TxnContext
+impl !core::marker::Freeze for parallax::TxnContext
+impl core::marker::Move for parallax::TxnContext
+impl core::marker::Send for parallax::TxnContext
+impl core::marker::Sync for parallax::TxnContext
+impl core::marker::Unpin for parallax::TxnContext
+impl core::marker::UnsafeUnpin for parallax::TxnContext
+impl !core::panic::unwind_safe::RefUnwindSafe for parallax::TxnContext
+impl !core::panic::unwind_safe::UnwindSafe for parallax::TxnContext
 pub struct parallax::TypedModel
 impl parallax::TypedModel
 pub fn parallax::TypedModel::builder() -> parallax::TypedModelBuilder<parallax::Empty>
@@ -108,6 +329,7 @@ impl core::clone::Clone for parallax::TypedModel
 pub fn parallax::TypedModel::clone(&self) -> Self
 impl core::fmt::Debug for parallax::TypedModel
 pub fn parallax::TypedModel::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl parallax::RootModel for parallax::TypedModel
 impl core::marker::Forget for parallax::TypedModel
 impl core::marker::Freeze for parallax::TypedModel
 impl core::marker::Move for parallax::TypedModel
@@ -133,11 +355,53 @@ impl<State> core::marker::Unpin for parallax::TypedModelBuilder<State> where Sta
 impl<State> core::marker::UnsafeUnpin for parallax::TypedModelBuilder<State>
 impl<State> core::panic::unwind_safe::RefUnwindSafe for parallax::TypedModelBuilder<State> where State: core::panic::unwind_safe::RefUnwindSafe
 impl<State> core::panic::unwind_safe::UnwindSafe for parallax::TypedModelBuilder<State> where State: core::panic::unwind_safe::UnwindSafe
-pub trait parallax::Entity: core::marker::Sized + 'static
+pub struct parallax::WireObject(_)
+impl parallax::WireObject
+pub fn parallax::WireObject::get(&self, &str) -> core::option::Option<&parallax_core::value::Value>
+pub fn parallax::WireObject::iter(&self) -> impl core::iter::traits::exact_size::ExactSizeIterator<Item = (&str, &parallax_core::value::Value)>
+impl core::clone::Clone for parallax::WireObject
+pub fn parallax::WireObject::clone(&self) -> Self
+impl core::cmp::PartialEq for parallax::WireObject
+pub fn parallax::WireObject::eq(&self, &Self) -> bool
+impl core::fmt::Debug for parallax::WireObject
+pub fn parallax::WireObject::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for parallax::WireObject
+impl serde_core::ser::Serialize for parallax::WireObject
+pub fn parallax::WireObject::serialize<S: serde_core::ser::Serializer>(&self, S) -> core::result::Result<<S as serde_core::ser::Serializer>::Ok, <S as serde_core::ser::Serializer>::Error>
+impl core::marker::Forget for parallax::WireObject
+impl core::marker::Freeze for parallax::WireObject
+impl core::marker::Move for parallax::WireObject
+impl core::marker::Send for parallax::WireObject
+impl core::marker::Sync for parallax::WireObject
+impl core::marker::Unpin for parallax::WireObject
+impl core::marker::UnsafeUnpin for parallax::WireObject
+impl core::panic::unwind_safe::RefUnwindSafe for parallax::WireObject
+impl core::panic::unwind_safe::UnwindSafe for parallax::WireObject
+pub struct parallax::WireQuery
+impl parallax::WireQuery
+pub fn parallax::WireQuery::eq(self, impl core::convert::Into<alloc::string::String>, impl core::convert::Into<parallax_core::value::Value>) -> Self
+impl core::clone::Clone for parallax::WireQuery
+pub fn parallax::WireQuery::clone(&self) -> Self
+impl core::fmt::Debug for parallax::WireQuery
+pub fn parallax::WireQuery::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl parallax::Query for parallax::WireQuery
+pub type parallax::WireQuery::Target = parallax::Wire
+impl core::marker::Forget for parallax::WireQuery
+impl core::marker::Freeze for parallax::WireQuery
+impl core::marker::Move for parallax::WireQuery
+impl core::marker::Send for parallax::WireQuery
+impl core::marker::Sync for parallax::WireQuery
+impl core::marker::Unpin for parallax::WireQuery
+impl core::marker::UnsafeUnpin for parallax::WireQuery
+impl core::panic::unwind_safe::RefUnwindSafe for parallax::WireQuery
+impl core::panic::unwind_safe::UnwindSafe for parallax::WireQuery
+pub trait parallax::Entity: core::marker::Sized + core::marker::Send + core::marker::Sync + 'static
 pub type parallax::Entity::Fields
 pub const parallax::Entity::FIELDS: Self::Fields
 pub const parallax::Entity::IDENTITY: parallax_core::model::identity::EntityIdentity
-pub trait parallax::FieldType: parallax::field_type::sealed::Sealed
+pub fn parallax::Entity::all() -> parallax::EntityQuery<Self>
+pub fn parallax::Entity::filter(impl core::ops::function::FnOnce(&Self::Fields) -> parallax::Predicate<Self>) -> parallax::EntityQuery<Self>
+pub trait parallax::FieldType: parallax::field_type::sealed::Sealed + core::marker::Sized
 impl parallax::FieldType for alloc::string::String
 impl parallax::FieldType for alloc::vec::Vec<alloc::string::String>
 impl parallax::FieldType for alloc::vec::Vec<alloc::vec::Vec<u8>>
@@ -177,4 +441,23 @@ impl parallax::FieldType for uuid::Uuid
 impl<T: parallax::ValueObject> parallax::FieldType for T
 impl<T: parallax::ValueObject> parallax::FieldType for alloc::vec::Vec<T>
 impl<T: parallax::ValueObject> parallax::FieldType for core::option::Option<T>
+pub trait parallax::Query: parallax::read::sealed::Lowered + core::marker::Send
+pub type parallax::Query::Target: parallax::Representation
+impl parallax::Query for parallax::WireQuery
+pub type parallax::WireQuery::Target = parallax::Wire
+impl<T: parallax::Entity> parallax::Query for parallax::EntityQuery<T>
+pub type parallax::EntityQuery<T>::Target = T
+pub trait parallax::Readable: parallax::read::sealed::ReadSource
+pub fn parallax::Readable::find<Q: parallax::Query>(&self, Q) -> parallax::Find<'_, Self, Q> where Self: core::marker::Sized
+impl<S: parallax::read::sealed::ReadSource> parallax::Readable for S
+pub fn S::find<Q: parallax::Query>(&self, Q) -> parallax::Find<'_, Self, Q> where Self: core::marker::Sized
+pub trait parallax::Representation: parallax::snapshot::sealed::Sealed + core::marker::Send + core::marker::Sync + 'static
+pub type parallax::Representation::Row: core::marker::Send + core::marker::Sync + 'static
+impl parallax::Representation for parallax::Wire
+pub type parallax::Wire::Row = parallax_core::value::EntityRow
+impl<T: parallax::Entity> parallax::Representation for T
+pub type T::Row = T
+pub trait parallax::RootModel: parallax::database::sealed::Sealed
+impl parallax::RootModel for parallax::TypedModel
+impl parallax::RootModel for parallax_core::model::domain_model::DomainModel
 pub trait parallax::ValueObject: core::marker::Sized + 'static

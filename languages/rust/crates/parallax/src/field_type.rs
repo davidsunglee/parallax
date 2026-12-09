@@ -3,7 +3,7 @@ use std::borrow::Cow;
 
 use parallax_core::{
     AttributeDeclaration, EntityDeclaration, KeySequence, Multiplicity,
-    NestedValueObjectOccurrence, NeutralType, PrimaryKeyGeneration,
+    NestedValueObjectOccurrence, NeutralType, PrimaryKeyGeneration, Value,
     ValueObjectAttributeDeclaration, ValueObjectDeclaration, ValueObjectOccurrence,
     ValueObjectSource,
 };
@@ -25,9 +25,103 @@ mod sealed {
     label = "unsupported field type",
     note = "the supported field types are the implementors of `parallax::FieldType`"
 )]
-pub trait FieldType: sealed::Sealed {
+pub trait FieldType: sealed::Sealed + Sized {
     #[doc(hidden)]
     const MEMBER: Member;
+
+    /// How a value of the type crosses the port, for a type a read carries.
+    #[doc(hidden)]
+    const CODEC: Option<Codec<Self>> = None;
+}
+
+/// How values of a field type become managed values and back.
+#[doc(hidden)]
+pub struct Codec<T> {
+    decode: fn(Value) -> Option<T>,
+    encode: fn(&T) -> Value,
+}
+
+impl<T> Codec<T> {
+    /// The field value `value` holds, if it holds one of the type.
+    pub(crate) fn decode(&self, value: Value) -> Option<T> {
+        (self.decode)(value)
+    }
+
+    pub(crate) fn encode(&self, field: &T) -> Value {
+        (self.encode)(field)
+    }
+}
+
+/// A non-null scalar field type whose values a read carries, and an equality
+/// compares.
+#[doc(hidden)]
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` is not a field type an equality compares",
+    label = "not comparable"
+)]
+pub trait Comparable: ScalarFieldType + Clone + Into<Value> {
+    fn carried(value: Value) -> Option<Self>;
+}
+
+macro_rules! comparable {
+    ($($field_type:ty => $variant:ident),* $(,)?) => {
+        $(
+            impl Comparable for $field_type {
+                fn carried(value: Value) -> Option<Self> {
+                    match value {
+                        Value::$variant(field) => Some(field),
+                        _ => None,
+                    }
+                }
+            }
+        )*
+    };
+}
+
+comparable! {
+    bool => Boolean,
+    i32 => Int32,
+    i64 => Int64,
+    f32 => Float32,
+    f64 => Float64,
+    String => String,
+}
+
+fn encode_one<T: Comparable>(field: &T) -> Value {
+    field.clone().into()
+}
+
+#[expect(
+    clippy::option_option,
+    reason = "the outer option says whether the value is of the type, the inner is the field"
+)]
+fn decode_optional<T: Comparable>(value: Value) -> Option<Option<T>> {
+    match value {
+        Value::Null => Some(None),
+        value => T::carried(value).map(Some),
+    }
+}
+
+#[expect(
+    clippy::ref_option,
+    reason = "a codec encodes every field type through a reference to the field"
+)]
+fn encode_optional<T: Comparable>(field: &Option<T>) -> Value {
+    field.clone().map_or(Value::Null, Into::into)
+}
+
+const fn one<T: Comparable>() -> Codec<T> {
+    Codec {
+        decode: T::carried,
+        encode: encode_one::<T>,
+    }
+}
+
+const fn optional<T: Comparable>() -> Codec<Option<T>> {
+    Codec {
+        decode: decode_optional::<T>,
+        encode: encode_optional::<T>,
+    }
 }
 
 /// A field type that declares a scalar attribute.
@@ -108,7 +202,7 @@ impl Scalar {
 /// Each type, `Option` of it for a nullable attribute, and `Vec` of it for
 /// a collection of its values.
 macro_rules! field_types {
-    ($($field_type:ty => $kind:expr),* $(,)?) => {
+    ($($field_type:ty => $kind:expr $(=> $one:ident $optional:ident)?),* $(,)?) => {
         $(
             impl sealed::Sealed for $field_type {}
             impl sealed::Sealed for Option<$field_type> {}
@@ -128,10 +222,12 @@ macro_rules! field_types {
 
             impl FieldType for $field_type {
                 const MEMBER: Member = Member::Scalar(<Self as ScalarFieldType>::SCALAR);
+                $(const CODEC: Option<Codec<Self>> = Some($one::<$field_type>());)?
             }
 
             impl FieldType for Option<$field_type> {
                 const MEMBER: Member = Member::Scalar(<Self as ScalarFieldType>::SCALAR);
+                $(const CODEC: Option<Codec<Self>> = Some($optional::<$field_type>());)?
             }
 
             impl FieldType for Vec<$field_type> {
@@ -142,12 +238,12 @@ macro_rules! field_types {
 }
 
 field_types! {
-    bool => Kind::Fixed(NeutralType::Boolean),
-    i32 => Kind::Fixed(NeutralType::Int32),
-    i64 => Kind::Fixed(NeutralType::Int64),
-    f32 => Kind::Fixed(NeutralType::Float32),
-    f64 => Kind::Fixed(NeutralType::Float64),
-    String => Kind::Fixed(NeutralType::String),
+    bool => Kind::Fixed(NeutralType::Boolean) => one optional,
+    i32 => Kind::Fixed(NeutralType::Int32) => one optional,
+    i64 => Kind::Fixed(NeutralType::Int64) => one optional,
+    f32 => Kind::Fixed(NeutralType::Float32) => one optional,
+    f64 => Kind::Fixed(NeutralType::Float64) => one optional,
+    String => Kind::Fixed(NeutralType::String) => one optional,
     // Bytes, which no list of `u8` stands for: core has no 8-bit integer.
     Vec<u8> => Kind::Fixed(NeutralType::Bytes),
 }

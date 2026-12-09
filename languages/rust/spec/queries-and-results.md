@@ -113,10 +113,11 @@ across its pages:
 [Stability under concurrent writing](../../../core/spec/m-read-delivery.md#stability-under-concurrent-writing)
 owns what a delivery promises.
 
-`Node<T>` is a small handle into a snapshot. It dereferences to the
-application's struct, and it carries what the struct does not hold: the
-relationship state, the version and the milestone's bounds. `version()`,
-`edit(..)` and `to_wire()` are methods of the handle, and relationship
+`Node<T>` is a small handle into a snapshot, which tasks share, so an
+entity's struct is `Send + Sync`. It dereferences to the application's
+struct, and it carries what the struct does not hold: the relationship state,
+the version and the milestone's bounds. `version()`, `edit(..)` and
+`to_wire()` are methods of the handle, and relationship
 accessors come from the entity's generated trait
 ([Declarations](declarations.md#relationships)). Core's
 [Page](../../../core/spec/m-read-delivery.md#entity-state-and-the-page) is no
@@ -194,5 +195,6 @@ Wire uses the same verbs, with the representation in the type: a Wire query
 passed to `find`, `page` or `stream` returns `Snapshot<Wire>`,
 `SnapshotPage<Wire>` or `SnapshotStream<Wire>`, whose elements are
 `Node<Wire>`. A Wire query has no generated type to start from, so it starts
-from the entity's name, `Wire::query("Order")`. A Typed node projects to its
+from the entity's name, `Wire::query("Order")`, and names a member as a
+string, `Wire::query("Order").eq("id", 42_i64)`. A Typed node projects to its
 Wire value with `to_wire()` ([Declarations](declarations.md#json)).

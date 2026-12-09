@@ -58,7 +58,7 @@ pub struct Branch {
 #[parallax(
     namespace = "bank",
     table = "branch_types",
-    layout(document(column = "body"))
+    storage(document(column = "body"))
 )]
 #[parallax(reverse_of(branch: Branch.targets))]
 pub struct BranchTypes {

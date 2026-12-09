@@ -4,6 +4,7 @@
 mod error;
 
 use std::future::Future;
+use std::num::NonZeroUsize;
 use std::pin::Pin;
 use std::sync::Arc;
 
@@ -28,8 +29,9 @@ pub trait DatabaseAdapter: Send + Sync {
 
     /// A runtime that has proved it can execute: it acquired a connection,
     /// read a value back through it and released it. An open that fails
-    /// publishes nothing and releases what it took.
-    fn open(&self) -> PortFuture<'_, Box<dyn DatabasePort>>;
+    /// publishes nothing and releases what it took. Each connection keeps at
+    /// most `prepared_statements` statements prepared on the server.
+    fn open(&self, prepared_statements: NonZeroUsize) -> PortFuture<'_, Box<dyn DatabasePort>>;
 }
 
 /// A running adapter: the resource one database root owns.
@@ -53,6 +55,10 @@ pub trait DatabasePort: Send + Sync + 'static {
 /// suspect, so its release disposes of the connection rather than reuse a
 /// session whose statement may still run.
 pub trait PortConnection: Send + Sync {
+    /// Opens a transaction in `access` mode, which only
+    /// [`PortConnection::finish`] ends.
+    fn begin(&self, access: AccessMode) -> PortFuture<'_, ()>;
+
     /// Runs `statement`, whose answer is rows.
     fn execute_rows<'a>(&'a self, statement: &'a Statement) -> PortFuture<'a, Box<dyn ResultSet>>;
 
@@ -60,8 +66,30 @@ pub trait PortConnection: Send + Sync {
     fn execute_count<'a>(&'a self, statement: &'a Statement) -> PortFuture<'a, u64>;
 
     /// Inspects the connection, disposes of it unless it can be reused, and
-    /// hands it back, reporting what that established.
+    /// hands it back, reporting what that established. A transaction still
+    /// open leaves the connection suspect.
     fn release(self: Box<Self>) -> Release;
+
+    /// Ends the open transaction as `end` asks, then releases the connection.
+    /// The work starts before this returns and runs to completion whether or
+    /// not the future is polled. A connection with an abandoned statement is
+    /// disposed of without a transaction command, and its commit fails. A
+    /// failed transaction command disposes of the connection.
+    fn finish(self: Box<Self>, end: TransactionEnd) -> PortFuture<'static, Release>;
+}
+
+/// Whether a transaction may write.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum AccessMode {
+    ReadOnly,
+    ReadWrite,
+}
+
+/// How a transaction ends.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TransactionEnd {
+    Commit,
+    Rollback,
 }
 
 /// The rows a statement answered, in its select-list order.
@@ -105,7 +133,7 @@ impl Statement {
     }
 
     #[must_use]
-    pub fn sql(&self) -> &str {
+    pub fn sql(&self) -> &Arc<str> {
         &self.sql
     }
 

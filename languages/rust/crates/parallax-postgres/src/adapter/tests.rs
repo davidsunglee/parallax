@@ -1,4 +1,5 @@
 use std::error::Error;
+use std::num::NonZeroUsize;
 
 use parallax_core::{
     AcquisitionReason, ConfigurationError, DatabaseAdapter, Password, PortError, StartupPhase,
@@ -18,7 +19,7 @@ fn unreachable() -> PostgresEndpoint {
 async fn refusal(endpoint: PostgresEndpoint) -> Option<PortError> {
     PostgresAdapter::builder(endpoint)
         .build()
-        .open()
+        .open(NonZeroUsize::MIN)
         .await
         .err()
 }

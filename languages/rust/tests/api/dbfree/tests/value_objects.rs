@@ -168,7 +168,7 @@ mod ledger {
 
     #[derive(Entity)]
     #[parallax(namespace = "parallax.compatibility", table = "ledger")]
-    #[parallax(layout(document(column = "payload")), optimistic_locking(version: i32))]
+    #[parallax(storage(document(column = "payload")), optimistic_locking(version: i32))]
     pub struct Ledger {
         #[parallax(primary_key)]
         pub id: i64,

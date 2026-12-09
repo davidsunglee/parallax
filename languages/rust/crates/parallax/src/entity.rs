@@ -3,14 +3,18 @@ use std::marker::PhantomData;
 use std::borrow::Cow;
 
 use parallax_core::{
-    Cardinality, EntityDeclaration, EntityIdentity, EntityReference, Inheritance,
+    Cardinality, EntityDeclaration, EntityIdentity, EntityReference, Error, Inheritance,
     InheritanceStrategy, RelationshipDeclaration, StorageLayout,
 };
 
+use crate::field_type::Comparable;
+use crate::read::{EntityQuery, MemberReader, MemberWriter, Predicate};
+
 /// A struct that `#[derive(Entity)]` declares as an entity.
 ///
-/// Only the derive implements it.
-pub trait Entity: Sized + 'static {
+/// Only the derive implements it. A snapshot of an entity's structs is
+/// shared between tasks, so an entity is `Send + Sync`.
+pub trait Entity: Sized + Send + Sync + 'static {
     /// The struct's field tokens, one per member.
     type Fields;
 
@@ -20,6 +24,26 @@ pub trait Entity: Sized + 'static {
 
     #[doc(hidden)]
     fn declaration() -> EntityDeclaration;
+
+    /// The struct whose fields the reader holds, in declaration order.
+    #[doc(hidden)]
+    fn decode(reader: &mut MemberReader<'_>) -> Result<Self, Error>;
+
+    /// Writes each field, in declaration order.
+    #[doc(hidden)]
+    fn encode(&self, writer: &mut MemberWriter);
+
+    /// Every row of the entity.
+    #[must_use]
+    fn all() -> EntityQuery<Self> {
+        EntityQuery::new(None)
+    }
+
+    /// The rows the predicate `select` builds from the field tokens selects.
+    #[must_use]
+    fn filter(select: impl FnOnce(&Self::Fields) -> Predicate<Self>) -> EntityQuery<Self> {
+        EntityQuery::new(Some(select(&Self::FIELDS)))
+    }
 }
 
 /// The token of one member of the entity `E`, whose field has the type `T`.
@@ -43,6 +67,15 @@ impl<E, T> Field<E, T> {
     #[must_use]
     pub const fn name(&self) -> &'static str {
         self.name
+    }
+
+    /// The rows whose member equals `value`.
+    #[must_use]
+    pub fn eq(&self, value: impl Into<T>) -> Predicate<E>
+    where
+        T: Comparable,
+    {
+        Predicate::equals(self.name, value.into().into())
     }
 }
 
@@ -115,7 +148,7 @@ pub fn reverse<E, T: Entity>(
 
 #[doc(hidden)]
 #[must_use]
-pub fn document_layout(column: &'static str) -> StorageLayout {
+pub fn document_storage(column: &'static str) -> StorageLayout {
     StorageLayout::Document {
         column: Cow::Borrowed(column),
     }

@@ -1,0 +1,383 @@
+//! The database root, the scopes it gives work, and the transactions a scope
+//! runs.
+
+use std::any::TypeId;
+use std::cell::Cell;
+use std::collections::HashMap;
+use std::fmt;
+use std::future::{Future, poll_fn};
+use std::pin::{Pin, pin};
+use std::sync::Arc;
+
+use parallax_core::{
+    AccessMode, Attempt, Binding, DatabaseAdapter, DomainModel, Edition, EntityId, EntityIdentity,
+    EntityMetadata, Error, ErrorKind, Fetched, Origin, ReadPlan, Runtime,
+};
+
+use crate::read::sealed::ReadSource;
+use crate::typed_model::TypedModel;
+
+/// The statement cache's capacity when the builder sets none.
+const STATEMENT_CACHE_CAPACITY: usize = 1024;
+
+/// What a root owns: its runtime, and the entity each derived struct of a
+/// Typed model declares. Public only so that the sealed read traits can name
+/// it; the module is private.
+pub struct Root {
+    runtime: Runtime,
+    types: HashMap<TypeId, EntityId>,
+}
+
+impl Root {
+    pub(crate) fn model(&self) -> &DomainModel {
+        self.runtime.model()
+    }
+
+    pub(crate) fn edition(&self) -> Edition {
+        self.runtime.edition()
+    }
+
+    /// The entity the struct of type `type_id` declares, which the model
+    /// must serve through that struct.
+    pub(crate) fn entity_of(
+        &self,
+        type_id: TypeId,
+        identity: &EntityIdentity,
+    ) -> Result<EntityMetadata<'_>, Error> {
+        self.types
+            .get(&type_id)
+            .map(|&entity| self.model().entity_by_id(entity))
+            .ok_or_else(|| {
+                Error::new(
+                    ErrorKind::Usage,
+                    "entity-type-not-in-model",
+                    format!("the database's model does not serve {identity} through this struct"),
+                )
+            })
+    }
+}
+
+mod sealed {
+    pub trait Sealed {}
+}
+
+/// A model a database root serves: a [`TypedModel`], which offers Typed and
+/// Wire access, or a descriptor's [`DomainModel`], which offers Wire access.
+pub trait RootModel: sealed::Sealed {
+    #[doc(hidden)]
+    fn into_parts(self) -> (DomainModel, HashMap<TypeId, EntityId>);
+}
+
+impl sealed::Sealed for TypedModel {}
+impl sealed::Sealed for DomainModel {}
+
+impl RootModel for TypedModel {
+    fn into_parts(self) -> (DomainModel, HashMap<TypeId, EntityId>) {
+        self.into_parts()
+    }
+}
+
+impl RootModel for DomainModel {
+    fn into_parts(self) -> (DomainModel, HashMap<TypeId, EntityId>) {
+        (self, HashMap::new())
+    }
+}
+
+/// The database root: one open adapter serving one model edition through
+/// one binding. It cannot read or write until work is given an identity.
+#[derive(Clone)]
+pub struct Database(Arc<Root>);
+
+/// Connects a [`Database`] with options beyond the defaults.
+#[must_use = "a builder connects nothing until `connect` is awaited"]
+pub struct DatabaseBuilder<A, M> {
+    adapter: A,
+    model: M,
+    binding: Binding,
+    statement_cache_capacity: usize,
+}
+
+impl Database {
+    /// Places the model's tables through `binding`, then opens `adapter`.
+    ///
+    /// # Errors
+    ///
+    /// A [`ErrorKind::Usage`] error when the binding does not place the
+    /// whole model, before anything is acquired, and the adapter's failure
+    /// to open.
+    pub async fn connect<A: DatabaseAdapter, M: RootModel>(
+        adapter: A,
+        model: M,
+        binding: impl Into<Binding>,
+    ) -> Result<Self, Error> {
+        Self::builder(adapter, model, binding).connect().await
+    }
+
+    pub fn builder<A: DatabaseAdapter, M: RootModel>(
+        adapter: A,
+        model: M,
+        binding: impl Into<Binding>,
+    ) -> DatabaseBuilder<A, M> {
+        DatabaseBuilder {
+            adapter,
+            model,
+            binding: binding.into(),
+            statement_cache_capacity: STATEMENT_CACHE_CAPACITY,
+        }
+    }
+
+    /// A scope whose work runs as the endpoint's own login.
+    #[must_use]
+    pub fn using_database_login(&self) -> ScopedDatabase {
+        ScopedDatabase(Arc::clone(&self.0))
+    }
+}
+
+impl<A: DatabaseAdapter, M: RootModel> DatabaseBuilder<A, M> {
+    /// How many rendered statements the root keeps, and how many prepared
+    /// statements each connection keeps; 1024 by default.
+    pub fn statement_cache_capacity(self, capacity: usize) -> Self {
+        Self {
+            statement_cache_capacity: capacity,
+            ..self
+        }
+    }
+
+    /// Places the model's tables, then opens the adapter.
+    ///
+    /// # Errors
+    ///
+    /// As [`Database::connect`], and a [`ErrorKind::Usage`] error for a
+    /// capacity of zero.
+    pub async fn connect(self) -> Result<Database, Error> {
+        let (model, types) = self.model.into_parts();
+        let runtime = Runtime::open(
+            &self.adapter,
+            model,
+            &self.binding,
+            self.statement_cache_capacity,
+        )
+        .await?;
+        Ok(Database(Arc::new(Root { runtime, types })))
+    }
+}
+
+impl fmt::Debug for Database {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_tuple("Database")
+            .field(&self.0.runtime)
+            .finish()
+    }
+}
+
+/// A root's work under one identity: it reads, and runs transactions.
+#[derive(Clone)]
+pub struct ScopedDatabase(Arc<Root>);
+
+impl fmt::Debug for ScopedDatabase {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_tuple("ScopedDatabase")
+            .field(&self.0.runtime)
+            .finish()
+    }
+}
+
+type Fetching<'a> = Pin<Box<dyn Future<Output = Result<Fetched, Error>> + Send + 'a>>;
+
+impl ReadSource for ScopedDatabase {
+    fn root(&self) -> &Root {
+        &self.0
+    }
+
+    fn origin(&self) -> Origin {
+        Origin::Standalone
+    }
+
+    fn fetch<'a>(&'a self, plan: &'a ReadPlan) -> Fetching<'a> {
+        Box::pin(async move {
+            let runtime = &self.0.runtime;
+            let connection = runtime.acquire().await?;
+            let fetched = runtime.read(&*connection, plan, Origin::Standalone).await;
+            connection.release();
+            fetched
+        })
+    }
+}
+
+/// One attempt of a writable transaction, which the closure `transact` runs
+/// is handed.
+pub struct TxnContext {
+    root: Arc<Root>,
+    attempt: Attempt,
+}
+
+/// One attempt of a read-only transaction, which the closure `read_only`
+/// runs is handed. It has no write verb.
+pub struct ReadOnlyTxnContext {
+    root: Arc<Root>,
+    attempt: Attempt,
+}
+
+/// A context the attempt runner hands a closure.
+trait Context: Sync {
+    const ACCESS: AccessMode;
+
+    fn new(root: Arc<Root>, attempt: Attempt) -> Self;
+
+    fn into_attempt(self) -> Attempt;
+}
+
+impl Context for TxnContext {
+    const ACCESS: AccessMode = AccessMode::ReadWrite;
+
+    fn new(root: Arc<Root>, attempt: Attempt) -> Self {
+        Self { root, attempt }
+    }
+
+    fn into_attempt(self) -> Attempt {
+        self.attempt
+    }
+}
+
+impl Context for ReadOnlyTxnContext {
+    const ACCESS: AccessMode = AccessMode::ReadOnly;
+
+    fn new(root: Arc<Root>, attempt: Attempt) -> Self {
+        Self { root, attempt }
+    }
+
+    fn into_attempt(self) -> Attempt {
+        self.attempt
+    }
+}
+
+/// Runs `plan` on the attempt's connection.
+fn fetch_in<'a>(root: &'a Root, attempt: &'a Attempt, plan: &'a ReadPlan) -> Fetching<'a> {
+    Box::pin(
+        attempt.operate(move |connection| root.runtime.read(connection, plan, attempt.origin())),
+    )
+}
+
+impl ReadSource for TxnContext {
+    fn root(&self) -> &Root {
+        &self.root
+    }
+
+    fn origin(&self) -> Origin {
+        self.attempt.origin()
+    }
+
+    fn fetch<'a>(&'a self, plan: &'a ReadPlan) -> Fetching<'a> {
+        fetch_in(&self.root, &self.attempt, plan)
+    }
+}
+
+impl ReadSource for ReadOnlyTxnContext {
+    fn root(&self) -> &Root {
+        &self.root
+    }
+
+    fn origin(&self) -> Origin {
+        self.attempt.origin()
+    }
+
+    fn fetch<'a>(&'a self, plan: &'a ReadPlan) -> Fetching<'a> {
+        fetch_in(&self.root, &self.attempt, plan)
+    }
+}
+
+thread_local! {
+    /// Whether the task polled on this thread is inside a transaction.
+    static IN_TRANSACTION: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Marks the thread as inside a transaction for one poll.
+struct Inside(bool);
+
+impl Inside {
+    fn enter() -> Self {
+        Self(IN_TRANSACTION.replace(true))
+    }
+}
+
+impl Drop for Inside {
+    fn drop(&mut self) {
+        IN_TRANSACTION.set(self.0);
+    }
+}
+
+/// Runs `transaction`, refusing it when the task already runs one: a
+/// transaction nested on the same task is polled inside its parent's poll.
+async fn exclusive<T, E: From<Error>>(
+    transaction: impl Future<Output = Result<T, E>>,
+) -> Result<T, E> {
+    if IN_TRANSACTION.get() {
+        return Err(Error::new(
+            ErrorKind::Usage,
+            "transaction-nested",
+            "a transaction cannot begin inside another on the same task: take its context instead",
+        )
+        .into());
+    }
+    let mut transaction = pin!(transaction);
+    poll_fn(|context| {
+        let _inside = Inside::enter();
+        transaction.as_mut().poll(context)
+    })
+    .await
+}
+
+impl ScopedDatabase {
+    /// Runs `work` in a writable transaction, which commits when `work`
+    /// returns `Ok` and rolls back when it returns `Err`.
+    ///
+    /// # Errors
+    ///
+    /// What `work` returned, a failure to begin or commit, and a
+    /// [`ErrorKind::Usage`] error when the task already runs a transaction.
+    pub async fn transact<E, T>(
+        &self,
+        work: impl AsyncFn(&TxnContext) -> Result<T, E>,
+    ) -> Result<T, E>
+    where
+        E: From<Error>,
+    {
+        exclusive(self.attempt(work)).await
+    }
+
+    /// Runs `work` in a read-only transaction.
+    ///
+    /// # Errors
+    ///
+    /// As [`ScopedDatabase::transact`].
+    pub async fn read_only<E, T>(
+        &self,
+        work: impl AsyncFn(&ReadOnlyTxnContext) -> Result<T, E>,
+    ) -> Result<T, E>
+    where
+        E: From<Error>,
+    {
+        exclusive(self.attempt(work)).await
+    }
+
+    /// The one attempt runner: begin in the context's access mode, run the
+    /// closure, then end the transaction as the closure's result asks.
+    async fn attempt<C: Context, T, E: From<Error>>(
+        &self,
+        work: impl AsyncFn(&C) -> Result<T, E>,
+    ) -> Result<T, E> {
+        let attempt = Attempt::begin(&self.0.runtime, C::ACCESS).await?;
+        let context = C::new(Arc::clone(&self.0), attempt);
+        let outcome = work(&context).await;
+        let attempt = context.into_attempt();
+        match outcome {
+            Ok(value) => attempt.commit().await.map(|()| value).map_err(E::from),
+            Err(error) => {
+                attempt.rollback().await;
+                Err(error)
+            }
+        }
+    }
+}
