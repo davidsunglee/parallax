@@ -10,7 +10,7 @@ use crate::concurrency::ReadLock;
 use crate::database_binding::ResolvedBinding;
 use crate::model::{DomainModel, EntityId, EntityMetadata, MemberPosition};
 use crate::planned_step::PlannedStep;
-use crate::storage_layout::SlotPosition;
+use crate::storage_layout::{SlotContributor, SlotPosition};
 
 /// Everything a statement's text depends on, and nothing else: a read's
 /// lock is resolved before its shape exists.
@@ -212,22 +212,19 @@ fn render_write(
     binding: &ResolvedBinding,
 ) -> StatementTemplate {
     let dialect = binding.dialect();
-    let layout = entity.layout();
-    let columns = layout.map_or(&[][..], |layout| layout.columns());
-    let in_table_order = |members: &mut dyn Iterator<Item = MemberPosition>| {
-        let mut placed: Vec<_> = members
-            .filter_map(|member| {
-                let slot = layout.and_then(|layout| layout.slot_of(member))?;
-                Some((slot.index(), member))
+    let columns = entity.layout().map_or(&[][..], |layout| layout.columns());
+    let in_table_order = |written: &dyn Fn(MemberPosition) -> bool| {
+        columns
+            .iter()
+            .filter_map(|slot| match *slot.contributor() {
+                SlotContributor::Attribute(member) if written(member) => {
+                    Some((dialect.quote(slot.column()), member))
+                }
+                _ => None,
             })
-            .collect();
-        placed.sort_unstable_by_key(|(slot, _)| *slot);
-        placed
-            .into_iter()
-            .map(|(slot, member)| (dialect.quote(columns[slot].column()), member))
             .collect::<Vec<_>>()
     };
-    let keys = in_table_order(&mut entity.key_members());
+    let keys = in_table_order(&|member| entity.member(member).is_primary_key());
     let pairs = |columns: &[(std::borrow::Cow<'_, str>, MemberPosition)], separator| {
         columns
             .iter()
@@ -240,7 +237,7 @@ fn render_write(
         .map_or("", |table| table.sql_reference());
     let (sql, bound) = match write {
         Write::Insert(present) => {
-            let written = in_table_order(&mut present.iter().copied());
+            let written = in_table_order(&|member| present.contains(&member));
             let sql = format!(
                 "insert into {table}({}) values ({})",
                 written
@@ -253,7 +250,7 @@ fn render_write(
             (sql, written)
         }
         Write::Update(assigned) => {
-            let written = in_table_order(&mut assigned.iter().copied());
+            let written = in_table_order(&|member| assigned.contains(&member));
             let sql = format!(
                 "update {table} set {} where {}",
                 pairs(&written, ", "),

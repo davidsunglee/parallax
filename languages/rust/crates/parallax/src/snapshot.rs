@@ -73,7 +73,7 @@ impl<T: Entity> Representation for T {
     fn assignments(draft: T::Draft, entity: EntityMetadata<'_>) -> Payload {
         let mut writer = MemberWriter::all(entity);
         T::encode_draft(&draft, &mut writer);
-        Payload::Row(writer.row())
+        Payload::Positioned(writer.stated())
     }
 }
 

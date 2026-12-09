@@ -42,7 +42,10 @@ impl<'f> MemberReader<'f> {
 /// A writer that keeps only the key members passes over every other field.
 #[doc(hidden)]
 pub struct MemberWriter {
-    values: Vec<Option<Value>>,
+    /// Each member's value beside the place its author stated it: a draft's
+    /// assignment where it was first made, and a struct's every field at
+    /// once, so its fields keep declaration order.
+    values: Vec<Option<(u64, Value)>>,
     members: usize,
     /// The index of each key member, for a writer of the key alone.
     keys: Option<Box<[usize]>>,
@@ -67,7 +70,7 @@ impl MemberWriter {
     }
 
     pub fn write<T: FieldType>(&mut self, field: &T) {
-        self.push(|| Some(field));
+        self.push(|| Some((0, field)));
     }
 
     pub fn assign<T: FieldType>(&mut self, assignment: &Assignment<T>) {
@@ -79,24 +82,42 @@ impl MemberWriter {
         self.values.push(None);
     }
 
-    fn push<'v, T: FieldType + 'v>(&mut self, value: impl FnOnce() -> Option<&'v T>) {
+    fn push<'v, T: FieldType + 'v>(&mut self, value: impl FnOnce() -> Option<(u64, &'v T)>) {
         let position = self.values.len();
         let kept = self
             .keys
             .as_ref()
             .is_none_or(|keys| keys.contains(&position));
-        let encoded = kept
-            .then(value)
-            .flatten()
-            .map(|value| T::CODEC.unwrap_or_else(|| unreachable!()).encode(value));
+        let encoded = kept.then(value).flatten().map(|(stated, value)| {
+            let codec = T::CODEC.unwrap_or_else(|| unreachable!());
+            (stated, codec.encode(value).canonical())
+        });
         self.values.push(encoded);
     }
 
     pub(crate) fn row(self) -> EntityRow {
         self.values
             .into_iter()
+            .map(|value| value.map(|(_, value)| value))
             .chain(std::iter::repeat(None))
             .take(self.members)
+            .collect()
+    }
+
+    /// Each member written, in the order its author stated it.
+    pub(crate) fn stated(self) -> Vec<(MemberPosition, Value)> {
+        let mut stated: Vec<_> = self
+            .values
+            .into_iter()
+            .enumerate()
+            .filter_map(|(position, value)| {
+                value.map(|(stated, value)| (stated, MemberPosition::new(position), value))
+            })
+            .collect();
+        stated.sort_by_key(|(stated, ..)| *stated);
+        stated
+            .into_iter()
+            .map(|(_, member, value)| (member, value))
             .collect()
     }
 }

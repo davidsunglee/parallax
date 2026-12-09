@@ -6,6 +6,7 @@ use std::fmt;
 use std::future::{Future, IntoFuture};
 use std::ops::Deref;
 use std::pin::Pin;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use parallax_core::{EntityMetadata, EntityRow, Error, Payload, Source, Value, entity_named};
 
@@ -17,17 +18,28 @@ use crate::read::sealed::ReadSource;
 use crate::snapshot::{Node, Representation, Wire, WireObject};
 
 /// One editable field of a draft: unassigned until `set`, which records
-/// the value it is handed, null included.
-pub struct Assignment<T>(Option<T>);
+/// the value it is handed, null included, and when the field was first
+/// assigned.
+pub struct Assignment<T>(Option<(u64, T)>);
+
+/// The process-wide sequence an assignment's place is drawn from, so a
+/// draft's assignments sort into the order their author stated them, which
+/// the fields' declaration order does not keep.
+static STATED: AtomicU64 = AtomicU64::new(0);
 
 impl<T> Assignment<T> {
-    /// Assigns `value` to the field. A later `set` replaces it.
+    /// Assigns `value` to the field. A later `set` replaces its value and
+    /// keeps the place it was first assigned.
     pub fn set(&mut self, value: impl Assignable<T>) {
-        self.0 = Some(value.into_field());
+        let stated = self.0.as_ref().map_or_else(
+            || STATED.fetch_add(1, Ordering::Relaxed),
+            |(stated, _)| *stated,
+        );
+        self.0 = Some((stated, value.into_field()));
     }
 
-    pub(crate) fn value(&self) -> Option<&T> {
-        self.0.as_ref()
+    pub(crate) fn value(&self) -> Option<(u64, &T)> {
+        self.0.as_ref().map(|(stated, value)| (*stated, value))
     }
 }
 
@@ -166,7 +178,7 @@ impl<T: Entity> InsertPayload for T {
     fn payload(&self, entity: EntityMetadata<'_>) -> Payload {
         let mut writer = MemberWriter::all(entity);
         self.encode(&mut writer);
-        Payload::Row(writer.row())
+        Payload::Positioned(writer.stated())
     }
 
     fn inserted(self, _: EntityRow) -> T {

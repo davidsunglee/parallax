@@ -450,7 +450,7 @@ impl core::panic::unwind_safe::RefUnwindSafe for parallax_core::Origin
 impl core::panic::unwind_safe::UnwindSafe for parallax_core::Origin
 pub enum parallax_core::Payload
 pub parallax_core::Payload::Named(alloc::vec::Vec<(alloc::string::String, parallax_core::Value)>)
-pub parallax_core::Payload::Row(parallax_core::EntityRow)
+pub parallax_core::Payload::Positioned(alloc::vec::Vec<(parallax_core::MemberPosition, parallax_core::Value)>)
 impl core::clone::Clone for parallax_core::Payload
 pub fn parallax_core::Payload::clone(&self) -> Self
 impl core::fmt::Debug for parallax_core::Payload
@@ -758,6 +758,8 @@ pub parallax_core::Value::Int32(i32)
 pub parallax_core::Value::Int64(i64)
 pub parallax_core::Value::Null
 pub parallax_core::Value::String(alloc::string::String)
+impl parallax_core::Value
+pub fn parallax_core::Value::canonical(self) -> Self
 impl core::clone::Clone for parallax_core::Value
 pub fn parallax_core::Value::clone(&self) -> Self
 impl core::cmp::PartialEq for parallax_core::Value
@@ -1524,6 +1526,7 @@ impl<'f> !core::panic::unwind_safe::UnwindSafe for parallax_core::MemberCells<'f
 pub struct parallax_core::MemberPosition(_)
 impl parallax_core::MemberPosition
 pub fn parallax_core::MemberPosition::index(self) -> usize
+pub fn parallax_core::MemberPosition::new(usize) -> Self
 impl core::clone::Clone for parallax_core::MemberPosition
 pub fn parallax_core::MemberPosition::clone(&self) -> Self
 impl core::cmp::Eq for parallax_core::MemberPosition
