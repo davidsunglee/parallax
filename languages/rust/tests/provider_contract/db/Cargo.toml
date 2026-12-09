@@ -1,0 +1,15 @@
+[package]
+name = "parallax-test-provider-contract-db"
+description = "The Postgres adapter's contract with a real server: connections, the pool and statement execution."
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dev-dependencies]
+parallax-core.workspace = true
+parallax-fixture-db.workspace = true
+parallax-postgres.workspace = true
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
+
+[lints]
+workspace = true

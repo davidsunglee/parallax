@@ -16,6 +16,9 @@ private = { ignore = true }
 multiple-versions = "deny"
 wildcards = "deny"
 allow-wildcard-paths = true
+# tokio's I/O driver and the driver's user lookup each target a different WASI
+# interface, and only on a wasm target this workspace never builds for.
+skip = [{ crate = "wasi@0.11.1+wasi-snapshot-preview1", reason = "two WASI interfaces, reached only on a wasm target" }]
 
 [sources]
 unknown-registry = "deny"

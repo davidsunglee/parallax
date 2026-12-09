@@ -184,10 +184,10 @@ crate, test package or child module the workspace does not hold yet.
 | `m-conformance-adapter` | `parallax_conformance` |
 | `m-core` | `parallax_core` |
 | `m-database-binding` | `parallax_core` |
-| `m-db-error` | `parallax_core` |
+| `m-db-error` | `parallax_core::db_error` |
 | `m-db-port` | `parallax_core` |
 | `m-descriptor` | `parallax_descriptor` |
-| `m-dialect` | `parallax_core` |
+| `m-dialect` | `parallax_core::dialect` |
 | `m-document-codec` | `parallax_core` |
 | `m-edit` | `parallax_core` |
 | `m-execution` | `parallax_core` |
@@ -235,14 +235,21 @@ declares.
 | `parallax` | `parallax_macros` |
 | `parallax_conformance` | `parallax`, `parallax_descriptor`, `parallax_postgres`, `parallax_yaml_json` |
 | `parallax_core` | (none) |
+| `parallax_core::db_error` | (none) |
+| `parallax_core::dialect` | (none) |
 | `parallax_core::formation` | (none) |
 | `parallax_core::formation_profile` | `parallax_core`, `parallax_core::formation`, `parallax_core::model` |
 | `parallax_core::model` | (none) |
 | `parallax_descriptor` | `parallax_yaml_json` |
 | `parallax_evolution` | (none) |
+| `parallax_fixture_db` | `parallax_core`, `parallax_postgres` |
 | `parallax_macros` | (none) |
 | `parallax_postgres` | `parallax_core` |
 | `parallax_test_api` | `parallax`, `parallax_descriptor`, `parallax_postgres` |
+| `parallax_test_compatibility` | `parallax_conformance`, `parallax_descriptor`, `parallax_yaml_json` |
+| `parallax_test_dialect` | `parallax_core`, `parallax_postgres` |
+| `parallax_test_provider_contract` | `parallax_core`, `parallax_fixture_db`, `parallax_postgres` |
+| `parallax_test_unit` | `parallax_core`, `parallax_yaml_json` |
 | `parallax_yaml_json` | (none) |
 | `xtask` | (none) |
 
@@ -253,7 +260,7 @@ once its crate uses the driver.
 
 | Restricted external package | Granted enforcement scopes |
 |---|---|
-| `tokio_postgres` | `parallax_postgres`, `parallax_conformance` |
+| `tokio_postgres` | `parallax_fixture_db`, `parallax_postgres` |
 
 The fourth table declares the module-path scopes nested in a crate's scope.
 `parallax_core::formation_profile` owns no module: it holds the fixed
@@ -272,6 +279,8 @@ crate of its own.
 
 | Child enforcement scope | Parent enforcement scope | Import policy |
 |---|---|---|
+| `parallax_core::db_error` | `parallax_core` | ordinary |
+| `parallax_core::dialect` | `parallax_core` | ordinary |
 | `parallax_core::formation` | `parallax_core` | ordinary |
 | `parallax_core::formation_profile` | `parallax_core` | ordinary |
 | `parallax_core::model` | `parallax_core` | ordinary |
@@ -296,12 +305,15 @@ crate of its own.
   non-development dependencies under *Depends on artifacts* and the external
   packages of its `[dependencies]` table under *External runtime
   dependencies*, and a restricted package is a dependency only of the scopes
-  granted it. Fixture crates under
-  `tests/_support/` belong to no scope and stay outside the first comparison.
-  The check holds the test root to rules of its own: a test package depends on
-  the fixture crates of the class its directory names and on no others, no
-  crate depends on a fixture crate, and no package depends on a test package,
-  as [TESTING.md](../TESTING.md#placement) places them.
+  granted it. Every workspace package is a scope: a fixture crate under
+  `tests/_support/` is the scope its library name gives, and a surface's test
+  packages share `parallax_test_<surface>`, so the first comparison bounds
+  them too, and only a scope whose row names a fixture crate may depend on
+  one. The check holds the test root to rules of its own: a test package
+  depends on the fixture crates of the class its directory names and on no
+  others, no package depends on a test package, and each class's nextest
+  filter selects its packages by name, as
+  [TESTING.md](../TESTING.md#placement) places them.
 - **Scopes sharing one artifact.** None do: each scope is one crate, or one
   surface's test packages, and Cargo's graph separates them. What a crate can
   blur is two modules inside it, and two rules over the declared scopes, which
@@ -311,12 +323,15 @@ crate of its own.
   the crate-wide scope, whose files `ordinary` does not grade.
 - **Database seam scopes.** The pure dialect strategy, the abstract
   `m-db-port`, and error classification belong to `parallax_core`, which is
-  granted no driver. `parallax_postgres` is the concrete adapter. The
+  granted no driver. `parallax_postgres` is the concrete adapter, and
+  `parallax_fixture_db`, which provisions test databases and reads them over
+  a control connection, is the only other scope granted the driver. The
   composition root is application or test code that depends on `parallax` and
-  on `parallax_postgres`. Two scopes are granted the adapter to compose it that
-  way, `parallax_conformance` to harness it and `parallax_test_api` to test the
-  public API over it. No production scope is granted the adapter, and none may
-  depend on `parallax_conformance`.
+  on `parallax_postgres`. Only development scopes are granted the adapter to
+  compose it that way: `parallax_conformance` to harness it, the fixture crate
+  to issue its endpoints, and test surfaces to test it. No production scope is
+  granted the adapter, and none may depend on `parallax_conformance` or a
+  fixture crate.
 
 ## 8. Deployable artifact topology
 
@@ -334,7 +349,7 @@ Test packages under the test root are workspace members and no artifact.
 | `parallax-macros` (derive macros) | production, compile-time only | `parallax_macros` | `prettyplease`, `proc-macro2`, `quote`, `syn` | (none) | the derive macros, which an application reaches through `parallax` |
 | `parallax-descriptor` (descriptor interchange) | production, optional | `parallax_descriptor` | `regex` | `parallax-core`, `parallax-yaml-json` | `parallax_descriptor`: descriptor ingestion and export |
 | `parallax-yaml-json` (document reading and writing) | production, optional | `parallax_yaml_json` | `saphyr-parser`, `serde`, `serde_json` | (none) | `parallax_yaml_json`: the YAML and JSON reader and writer of the crates that read documents |
-| `parallax-postgres` (Postgres database adapter) | production | `parallax_postgres` | (none) | `parallax-core` | `parallax_postgres`: the adapter an application constructs |
+| `parallax-postgres` (Postgres database adapter) | production | `parallax_postgres` | `bytes`, `tokio`, `tokio-postgres` | `parallax-core` | `parallax_postgres`: the adapter an application constructs |
 | `parallax-conformance` | development-only | `parallax_conformance` | (none) | `parallax`, `parallax-descriptor`, `parallax-postgres`, `parallax-yaml-json` | the compatibility corpus adapter |
 | `xtask` | development-only | `xtask` | `proc-macro2`, `serde`, `serde_json`, `toml` | (none) | `cargo xtask`, the workspace's own automation |
 

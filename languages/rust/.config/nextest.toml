@@ -1,2 +1,5 @@
 [profile.dbfree]
-default-filter = 'all()'
+default-filter = 'not package(/^parallax-(fixture|test-.+)-db$/)'
+
+[profile.db]
+default-filter = 'package(/^parallax-(fixture|test-.+)-db$/)'

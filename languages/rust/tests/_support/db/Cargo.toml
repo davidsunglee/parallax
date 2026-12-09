@@ -1,0 +1,15 @@
+[package]
+name = "parallax-fixture-db"
+description = "The db class's resource: the pinned test servers, a clean database per test, and its control connection."
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+parallax-core.workspace = true
+parallax-postgres.workspace = true
+tokio = { workspace = true, features = ["rt", "sync", "time"] }
+tokio-postgres.workspace = true
+
+[lints]
+workspace = true

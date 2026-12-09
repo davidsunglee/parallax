@@ -1,0 +1,228 @@
+use std::error::Error;
+use std::fmt;
+use std::sync::Arc;
+
+use crate::db_error::DatabaseError;
+use crate::neutral_type::NeutralType;
+use crate::port::Release;
+
+/// Everything a port call can fail with.
+#[derive(Debug, Clone)]
+pub enum PortError {
+    Configuration(ConfigurationError),
+    Startup(StartupError),
+    Acquisition(AcquisitionError),
+    Database(DatabaseError),
+    Cell(CellError),
+}
+
+impl fmt::Display for PortError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Configuration(error) => error.fmt(formatter),
+            Self::Startup(error) => error.fmt(formatter),
+            Self::Acquisition(error) => error.fmt(formatter),
+            Self::Database(error) => error.fmt(formatter),
+            Self::Cell(error) => error.fmt(formatter),
+        }
+    }
+}
+
+impl Error for PortError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        match self {
+            Self::Configuration(error) => error.source(),
+            Self::Startup(error) => error.source(),
+            Self::Acquisition(error) => error.source(),
+            Self::Database(error) => error.source(),
+            Self::Cell(error) => error.source(),
+        }
+    }
+}
+
+/// An adapter configuration that cannot open a runtime. Its text is fixed and
+/// never quotes the caller's input.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ConfigurationError(&'static str);
+
+impl ConfigurationError {
+    #[must_use]
+    pub const fn new(reason: &'static str) -> Self {
+        Self(reason)
+    }
+}
+
+impl fmt::Display for ConfigurationError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            formatter,
+            "the database configuration is invalid: {}",
+            self.0
+        )
+    }
+}
+
+impl Error for ConfigurationError {}
+
+/// Why an acquisition produced no usable connection. None of these is a
+/// database error category: no modeled statement ran.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AcquisitionReason {
+    /// The budget was spent with no failure on record.
+    Timeout,
+    /// The waiting queue was full.
+    QueueRejected,
+    /// The runtime had closed.
+    Closed,
+    /// No server answered, or it was not accepting connections.
+    Unavailable,
+    /// The server refused the connection for another reason.
+    PreparationFailed,
+    /// The server refused the credential it was offered.
+    AuthenticationRefused,
+    /// The Credential Source produced no credential, so nothing was offered.
+    CredentialsRefused,
+}
+
+/// An acquisition that produced no usable connection.
+#[derive(Debug, Clone)]
+pub struct AcquisitionError {
+    reason: AcquisitionReason,
+    cause: Option<Arc<dyn Error + Send + Sync>>,
+}
+
+impl AcquisitionError {
+    #[must_use]
+    pub fn new(reason: AcquisitionReason, cause: Option<Arc<dyn Error + Send + Sync>>) -> Self {
+        Self { reason, cause }
+    }
+
+    #[must_use]
+    pub fn reason(&self) -> AcquisitionReason {
+        self.reason
+    }
+}
+
+impl fmt::Display for AcquisitionError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let reason = match self.reason {
+            AcquisitionReason::Timeout => "the acquisition budget was spent",
+            AcquisitionReason::QueueRejected => "the waiting queue is full",
+            AcquisitionReason::Closed => "the runtime is closed",
+            AcquisitionReason::Unavailable => "the server is unavailable",
+            AcquisitionReason::PreparationFailed => "the connection could not be prepared",
+            AcquisitionReason::AuthenticationRefused => "the server refused the credential",
+            AcquisitionReason::CredentialsRefused => "no credential was produced",
+        };
+        write!(formatter, "no connection was acquired: {reason}")
+    }
+}
+
+impl Error for AcquisitionError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        self.cause
+            .as_deref()
+            .map(|cause| cause as &(dyn Error + 'static))
+    }
+}
+
+/// The readiness phase that stopped an open.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StartupPhase {
+    /// Taking the connection readiness proves.
+    Acquire,
+    /// Reading a value back through it.
+    Probe,
+}
+
+/// A runtime that did not become ready, with what releasing the connection it
+/// had acquired established.
+#[derive(Debug, Clone)]
+pub struct StartupError {
+    phase: StartupPhase,
+    cause: Box<PortError>,
+    release: Option<Release>,
+}
+
+impl StartupError {
+    #[must_use]
+    pub fn new(phase: StartupPhase, cause: PortError, release: Option<Release>) -> Self {
+        Self {
+            phase,
+            cause: Box::new(cause),
+            release,
+        }
+    }
+
+    #[must_use]
+    pub fn phase(&self) -> StartupPhase {
+        self.phase
+    }
+
+    #[must_use]
+    pub fn cause(&self) -> &PortError {
+        &self.cause
+    }
+
+    #[must_use]
+    pub fn release(&self) -> Option<Release> {
+        self.release
+    }
+}
+
+impl fmt::Display for StartupError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let phase = match self.phase {
+            StartupPhase::Acquire => "acquiring a connection",
+            StartupPhase::Probe => "probing the connection",
+        };
+        write!(formatter, "the database did not become ready while {phase}")
+    }
+}
+
+impl Error for StartupError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        Some(&*self.cause)
+    }
+}
+
+/// A cell that could not be read as the Neutral Type its reader named.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CellError {
+    column: usize,
+    neutral_type: NeutralType,
+    detail: String,
+}
+
+impl CellError {
+    #[must_use]
+    pub fn new(column: usize, neutral_type: NeutralType, detail: impl Into<String>) -> Self {
+        Self {
+            column,
+            neutral_type,
+            detail: detail.into(),
+        }
+    }
+
+    #[must_use]
+    pub fn column(&self) -> usize {
+        self.column
+    }
+
+    #[must_use]
+    pub fn neutral_type(&self) -> NeutralType {
+        self.neutral_type
+    }
+}
+
+impl fmt::Display for CellError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            formatter,
+            "column {} cannot be read as {:?}: {}",
+            self.column, self.neutral_type, self.detail
+        )
+    }
+}
+
+impl Error for CellError {}

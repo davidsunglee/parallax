@@ -56,7 +56,7 @@
 
 - name: aggregate-composing-nothing
   file: justfile
-  old: "check-db: harness-check-db python-check-db"
+  old: "check-db: harness-check-db python-check-db rust-check-db"
   new: "check-db:"
   code: composes-nothing
   message: "`check-db` has no command body and no dependency"
@@ -252,8 +252,8 @@
 
 - name: gate-owned-by-both-classes
   file: justfile
-  old: "check-db: harness-check-db python-check-db"
-  new: "check-db: lint-markdown harness-check-db python-check-db"
+  old: "check-db: harness-check-db python-check-db rust-check-db"
+  new: "check-db: lint-markdown harness-check-db python-check-db rust-check-db"
   code: overlapping-class-aggregates
   message: "`check-db` and `check-dbfree` both run lint-markdown"
 
@@ -731,16 +731,24 @@
 
 - name: cargo-merge-gate-omitting-its-class
   file: justfile
-  old: "rust-check: rust-check-dbfree rust-check-coverage rust-check-shared"
-  new: "rust-check: rust-check-coverage rust-check-shared"
+  old: "rust-check: rust-check-dbfree rust-check-db rust-check-coverage rust-check-shared"
+  new: "rust-check: rust-check-db rust-check-coverage rust-check-shared"
   code: incomplete-merge-gate
   message: "`rust-check` does not compose `rust-check-dbfree`"
   problems: 1
 
+- name: cargo-merge-gate-omitting-its-database-class
+  file: justfile
+  old: "rust-check: rust-check-dbfree rust-check-db rust-check-coverage rust-check-shared"
+  new: "rust-check: rust-check-dbfree rust-check-coverage rust-check-shared"
+  code: incomplete-merge-gate
+  message: "`rust-check` does not compose `rust-check-db`"
+  problems: 1
+
 - name: cargo-merge-gate-reaching-the-cost-aggregate
   file: justfile
-  old: "rust-check: rust-check-dbfree rust-check-coverage rust-check-shared"
-  new: "rust-check: rust-check-dbfree rust-check-coverage rust-check-shared check-cost"
+  old: "rust-check: rust-check-dbfree rust-check-db rust-check-coverage rust-check-shared"
+  new: "rust-check: rust-check-dbfree rust-check-db rust-check-coverage rust-check-shared check-cost"
   code: excluded-class-in-merge-gate
   message: "`rust-check` runs python-check-evidence, python-check-instrument-access, python-test-cost, which the `cost` class owns"
   problems: 1
@@ -751,7 +759,7 @@
   new: "infra-check-dbfree python-check-dbfree rust-check\n"
   code: language-gate-in-repository-aggregate
   message: "`check-dbfree` composes `rust-check`"
-  problems: 2
+  problems: 3
 
 - name: chained-cargo-test-inside-a-lint
   file: justfile
