@@ -6,11 +6,15 @@ use std::fmt;
 use std::ops::Deref;
 use std::sync::Arc;
 
-use parallax_core::{DomainModel, Edition, EntityId, EntityRow, Error, Fetched, Origin, Value};
+use parallax_core::{
+    DomainModel, Edition, EntityId, EntityMetadata, EntityRow, Error, Fetched, Origin, Payload,
+    RootId, Value,
+};
 
 use crate::database::Root;
 use crate::entity::Entity;
 use crate::read::{MemberReader, MemberWriter};
+use crate::write::{Edit, WireDraft};
 
 /// The Wire representation, whose nodes are rows in member order.
 #[derive(Debug, Clone, Copy)]
@@ -28,36 +32,69 @@ pub trait Representation: sealed::Sealed + Send + Sync + 'static {
     /// What a node of the representation dereferences to.
     type Row: Send + Sync + 'static;
 
+    /// What an edit of a node assigns: a struct's generated draft, or a
+    /// [`WireDraft`].
+    type Draft: Default + Send + Sync + 'static;
+
     #[doc(hidden)]
     fn decode(fetched: &Fetched, index: usize) -> Result<Self::Row, Error>;
 
     #[doc(hidden)]
-    fn wire(row: &Self::Row) -> Cow<'_, EntityRow>;
+    fn wire<'r>(row: &'r Self::Row, entity: EntityMetadata<'_>) -> Cow<'r, EntityRow>;
+
+    /// A row holding at least the key members of `row`.
+    #[doc(hidden)]
+    fn keys<'r>(row: &'r Self::Row, entity: EntityMetadata<'_>) -> Cow<'r, EntityRow>;
+
+    #[doc(hidden)]
+    fn assignments(draft: Self::Draft, entity: EntityMetadata<'_>) -> Payload;
 }
 
 impl<T: Entity> Representation for T {
     type Row = T;
+    type Draft = T::Draft;
 
     fn decode(fetched: &Fetched, index: usize) -> Result<T, Error> {
         T::decode(&mut MemberReader::new(fetched.members(index)))
     }
 
-    fn wire(row: &T) -> Cow<'_, EntityRow> {
-        let mut writer = MemberWriter::default();
+    fn wire<'r>(row: &'r T, entity: EntityMetadata<'_>) -> Cow<'r, EntityRow> {
+        let mut writer = MemberWriter::all(entity);
         row.encode(&mut writer);
         Cow::Owned(writer.row())
+    }
+
+    fn keys<'r>(row: &'r T, entity: EntityMetadata<'_>) -> Cow<'r, EntityRow> {
+        let mut writer = MemberWriter::keys(entity);
+        row.encode(&mut writer);
+        Cow::Owned(writer.row())
+    }
+
+    fn assignments(draft: T::Draft, entity: EntityMetadata<'_>) -> Payload {
+        let mut writer = MemberWriter::all(entity);
+        T::encode_draft(&draft, &mut writer);
+        Payload::Row(writer.row())
     }
 }
 
 impl Representation for Wire {
     type Row = EntityRow;
+    type Draft = WireDraft;
 
     fn decode(fetched: &Fetched, index: usize) -> Result<EntityRow, Error> {
         fetched.entity_row(index)
     }
 
-    fn wire(row: &EntityRow) -> Cow<'_, EntityRow> {
+    fn wire<'r>(row: &'r EntityRow, _: EntityMetadata<'_>) -> Cow<'r, EntityRow> {
         Cow::Borrowed(row)
+    }
+
+    fn keys<'r>(row: &'r EntityRow, _: EntityMetadata<'_>) -> Cow<'r, EntityRow> {
+        Cow::Borrowed(row)
+    }
+
+    fn assignments(draft: WireDraft, _: EntityMetadata<'_>) -> Payload {
+        Payload::Named(draft.into_members())
     }
 }
 
@@ -65,6 +102,7 @@ struct Published<R: Representation> {
     rows: Vec<R::Row>,
     model: DomainModel,
     entity: EntityId,
+    root: RootId,
     origin: Origin,
     edition: Edition,
 }
@@ -82,6 +120,7 @@ impl<R: Representation> Snapshot<R> {
             rows,
             model: root.model().clone(),
             entity: fetched.entity(),
+            root: root.id(),
             origin,
             edition: root.edition(),
         })))
@@ -154,11 +193,46 @@ pub struct Node<R: Representation> {
 }
 
 impl<R: Representation> Node<R> {
+    /// A node of its own, holding the one row `origin` published.
+    pub(crate) fn alone(root: &Root, entity: EntityId, row: R::Row, origin: Origin) -> Self {
+        Self {
+            snapshot: Arc::new(Published {
+                rows: vec![row],
+                model: root.model().clone(),
+                entity,
+                root: root.id(),
+                origin,
+                edition: root.edition(),
+            }),
+            index: 0,
+        }
+    }
+
+    /// The entity the row is of, in the model of the root that published
+    /// it.
+    pub(crate) fn entity(&self) -> EntityMetadata<'_> {
+        self.snapshot.model.entity_by_id(self.snapshot.entity)
+    }
+
+    pub(crate) fn root(&self) -> RootId {
+        self.snapshot.root
+    }
+
+    pub(crate) fn origin(&self) -> Origin {
+        self.snapshot.origin
+    }
+
+    /// An edit of the row: what `assign` assigns to a draft, which amending
+    /// writes. The row itself is never changed.
+    pub fn edit(&self, assign: impl FnOnce(&mut R::Draft)) -> Edit<R> {
+        Edit::new(self.clone(), assign)
+    }
+
     /// The row's canonical Wire value.
     #[must_use]
     pub fn to_wire(&self) -> WireObject {
-        let entity = self.snapshot.model.entity_by_id(self.snapshot.entity);
-        let row = R::wire(&self.snapshot.rows[self.index]);
+        let entity = self.entity();
+        let row = R::wire(&self.snapshot.rows[self.index], entity);
         WireObject(
             entity
                 .attributes()

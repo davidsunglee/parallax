@@ -84,3 +84,30 @@ async fn a_read_refuses_an_entity_that_is_not_plain() {
         unsupported
     );
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_write_refuses_an_entity_that_is_not_plain_before_reading_its_payload() {
+    let database = provisioner().provision(&PINNED_POSTGRES).await;
+    let db = Database::connect(
+        PostgresAdapter::builder(database.endpoint()).build(),
+        model(),
+        PostgresBinding::default().namespace("billing", "px"),
+    )
+    .await
+    .unwrap()
+    .using_database_login();
+    db.transact(async |tx| {
+        let unsupported = (ErrorKind::Usage, "entity-shape-unsupported");
+        assert_eq!(
+            failure(tx.insert(Payment { id: 1, amount: 2 }).await),
+            unsupported
+        );
+        assert_eq!(
+            failure(tx.insert(Wire::row("billing.Fee").set("id", 1_i64)).await),
+            unsupported
+        );
+        Ok::<_, parallax::Error>(())
+    })
+    .await
+    .unwrap();
+}

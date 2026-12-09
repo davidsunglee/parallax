@@ -44,29 +44,14 @@ pub(crate) fn entity(entity: &EntityInput) -> TokenStream {
         quote!(.indices([#(#indices),*]))
     });
     let inheritance = inheritance(entity);
-    let inherited_tokens = entity
-        .parent
-        .as_ref()
-        .map(|ParentInput { ident: field, ty }| {
-            let parent = parent_type(entity, ty);
-            quote! {
-                #[automatically_derived]
-                impl ::parallax::__private::Subtype for #ident {
-                    type Parent = #ty;
-                }
-
-                #[automatically_derived]
-                impl ::core::ops::Deref for #fields_ident {
-                    type Target = <#parent as ::parallax::Entity>::Fields;
-
-                    fn deref(&self) -> &Self::Target {
-                        &self.#field
-                    }
-                }
-            }
-        });
+    let inherited_tokens = inherited_tokens(entity, &fields_ident);
     let named_types = named_types(ident, authored_types(entity));
     let (decode, encode) = codec(entity);
+    let draft_ident = format_ident!("{entity_name}Draft");
+    let Draft {
+        items: draft,
+        encode: encode_draft,
+    } = draft(entity, &draft_ident);
     let fields_doc = format!("The field tokens of [`{entity_name}`].");
     quote! {
         #[doc = #fields_doc]
@@ -75,6 +60,8 @@ pub(crate) fn entity(entity: &EntityInput) -> TokenStream {
         }
 
         #inherited_tokens
+
+        #draft
 
         #named_types
 
@@ -88,6 +75,7 @@ pub(crate) fn entity(entity: &EntityInput) -> TokenStream {
             };
             const IDENTITY: ::parallax::EntityIdentity =
                 ::parallax::EntityIdentity::new(#namespace, #entity_name);
+            type Draft = #draft_ident;
 
             fn declaration() -> ::parallax::__private::EntityDeclaration {
                 ::parallax::__private::with_members(
@@ -110,7 +98,134 @@ pub(crate) fn entity(entity: &EntityInput) -> TokenStream {
             fn encode(&self, writer: &mut ::parallax::__private::MemberWriter) {
                 #encode
             }
+
+            fn encode_draft(
+                draft: &Self::Draft,
+                writer: &mut ::parallax::__private::MemberWriter,
+            ) {
+                #encode_draft
+            }
         }
+    }
+}
+
+/// A subtype's parent, and the tokens of its parent's fields, which its own
+/// tokens dereference to.
+fn inherited_tokens(entity: &EntityInput, fields_ident: &Ident) -> Option<TokenStream> {
+    let ident = &entity.ident;
+    entity
+        .parent
+        .as_ref()
+        .map(|ParentInput { ident: field, ty }| {
+            let parent = parent_type(entity, ty);
+            quote! {
+                #[automatically_derived]
+                impl ::parallax::__private::Subtype for #ident {
+                    type Parent = #ty;
+                }
+
+                #[automatically_derived]
+                impl ::core::ops::Deref for #fields_ident {
+                    type Target = <#parent as ::parallax::Entity>::Fields;
+
+                    fn deref(&self) -> &Self::Target {
+                        &self.#field
+                    }
+                }
+            }
+        })
+}
+
+/// The draft struct with what it inherits, and the body of `encode_draft`.
+struct Draft {
+    items: TokenStream,
+    encode: TokenStream,
+}
+
+/// The draft of an entity: an assignment for each field that is neither a
+/// key nor read-only, in declaration order, after the parent's draft, which
+/// the draft dereferences to. Its encoder writes each member in member
+/// order, passing over every member the draft does not hold.
+fn draft(entity: &EntityInput, draft_ident: &Ident) -> Draft {
+    let ident = &entity.ident;
+    let (fields, writes): (Vec<_>, Vec<_>) = entity
+        .fields
+        .iter()
+        .enumerate()
+        .map(|(position, field)| {
+            let ty = named_type(ident, position, &field.ty);
+            let name = &field.ident;
+            if field.primary_key || field.read_only {
+                (None, quote!(writer.skip();))
+            } else {
+                let doc = format!(
+                    "The assignment of the `{}` field, of type {}.",
+                    name.unraw(),
+                    code_span(&field.ty)
+                );
+                (
+                    Some(quote!(#[doc = #doc] pub #name: ::parallax::Assignment<#ty>,)),
+                    quote!(writer.assign::<#ty>(&draft.#name);),
+                )
+            }
+        })
+        .unzip();
+    let parent = entity
+        .parent
+        .as_ref()
+        .map(|ParentInput { ident: field, ty }| {
+            let parent = parent_type(entity, ty);
+            let doc = format!(
+                "The draft of the parent field `{}`, of type {}.",
+                field.unraw(),
+                code_span(ty)
+            );
+            let inherited = quote! {
+                #[automatically_derived]
+                impl ::core::ops::Deref for #draft_ident {
+                    type Target = <#parent as ::parallax::Entity>::Draft;
+
+                    fn deref(&self) -> &Self::Target {
+                        &self.#field
+                    }
+                }
+
+                #[automatically_derived]
+                impl ::core::ops::DerefMut for #draft_ident {
+                    fn deref_mut(&mut self) -> &mut Self::Target {
+                        &mut self.#field
+                    }
+                }
+            };
+            (
+                quote!(#[doc = #doc] pub #field: <#parent as ::parallax::Entity>::Draft,),
+                quote!(<#parent as ::parallax::Entity>::encode_draft(&draft.#field, writer);),
+                inherited,
+            )
+        });
+    let reads_draft = parent.is_some() || fields.iter().any(Option::is_some);
+    let unread = (!reads_draft).then(|| quote!(let _ = draft;));
+    let (parent_field, parent_write, inherited) = match parent {
+        Some((field, write, inherited)) => (Some(field), Some(write), Some(inherited)),
+        None => (None, None, None),
+    };
+    let fields = fields.into_iter().flatten().chain(parent_field);
+    let vis = &entity.vis;
+    let doc = format!(
+        "The editable fields of [`{}`], which an edit assigns.",
+        ident.unraw()
+    );
+    Draft {
+        items: quote! {
+            #[doc = #doc]
+            #[derive(::core::default::Default)]
+            #vis struct #draft_ident {
+                #(#fields)*
+            }
+
+            #inherited
+        },
+        encode: quote!(#unread #parent_write #(#writes)*),
     }
 }
 

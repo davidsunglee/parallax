@@ -8,6 +8,7 @@ mod read;
 mod snapshot;
 mod typed_model;
 mod value_object;
+mod write;
 
 pub use database::{
     Database, DatabaseBuilder, ReadOnlyTxnContext, RootModel, ScopedDatabase, TxnContext,
@@ -29,6 +30,10 @@ pub use read::{EntityQuery, Find, FindOne, FindOptional, Predicate, Query, Reada
 pub use snapshot::{Node, Representation, Snapshot, Wire, WireObject};
 pub use typed_model::{Composed, Empty, TypedModel, TypedModelBuilder};
 pub use value_object::ValueObject;
+pub use write::{
+    Amend, Assignable, Assignment, Delete, Edit, Insert, InsertPayload, Inserted, WireDraft,
+    WireRow, WriteSource,
+};
 
 /// What a call site needs, less every name another crate a Parallax
 /// application uses also exports.
