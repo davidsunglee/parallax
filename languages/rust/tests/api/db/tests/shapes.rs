@@ -106,6 +106,16 @@ async fn a_write_refuses_an_entity_that_is_not_plain_before_reading_its_payload(
             failure(tx.insert(Wire::row("billing.Fee").set("id", 1_i64)).await),
             unsupported
         );
+        assert_eq!(
+            failure(
+                tx.insert(Fee {
+                    id: 1,
+                    codes: vec!["late".to_owned()],
+                })
+                .await
+            ),
+            unsupported
+        );
         Ok::<_, parallax::Error>(())
     })
     .await

@@ -169,15 +169,14 @@ impl Numeric {
     /// The value at the smallest scale that holds it exactly.
     #[cfg(feature = "rust_decimal")]
     fn trimmed(&self) -> Self {
-        let trailing_zeros = self
-            .digits()
-            .iter()
-            .rev()
-            .take_while(|&&digit| digit == 0)
-            .count();
-        let scale = self
-            .scale
-            .saturating_sub(u32::try_from(trailing_zeros).unwrap_or(u32::MAX));
+        let digits = self.digits();
+        let trailing_zeros = digits.iter().rev().take_while(|&&digit| digit == 0).count();
+        let scale = if trailing_zeros == digits.len() {
+            0
+        } else {
+            self.scale
+                .saturating_sub(u32::try_from(trailing_zeros).unwrap_or(u32::MAX))
+        };
         self.rescaled(scale).unwrap_or_else(|| self.clone())
     }
 

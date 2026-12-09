@@ -117,10 +117,10 @@ impl UnitOfWork {
     pub(crate) fn insert(
         &mut self,
         entity: EntityMetadata<'_>,
-        payload: Payload,
+        payload: impl FnOnce() -> Payload,
     ) -> Result<(EntityRow, InsertionAuthority), Error> {
         target(entity)?;
-        let row = opening(entity, payload)?;
+        let row = opening(entity, payload())?;
         let key = ObjectKey::of(entity, &row);
         if self.standing.contains_key(&key) {
             return Err(refusal(
