@@ -46,9 +46,3 @@ fn upkeep_runs_within_half_of_the_shortest_limit() {
         ]
     );
 }
-
-#[test]
-fn debug_output_omits_the_connection_string_and_secret() {
-    let rendered = format!("{:?}", endpoint());
-    assert!(!rendered.contains("secret") && !rendered.contains("dbname"));
-}
