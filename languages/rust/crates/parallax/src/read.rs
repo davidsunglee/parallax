@@ -90,15 +90,17 @@ impl MemberWriter {
             .is_none_or(|keys| keys.contains(&position));
         let encoded = kept.then(value).flatten().map(|(stated, value)| {
             let codec = T::CODEC.unwrap_or_else(|| unreachable!());
-            (stated, codec.encode(value).canonical())
+            (stated, codec.encode(value))
         });
         self.values.push(encoded);
     }
 
+    /// The row of every member, each value as core would admit it; a write
+    /// payload stays as stated, since core's admission normalizes it.
     pub(crate) fn row(self) -> EntityRow {
         self.values
             .into_iter()
-            .map(|value| value.map(|(_, value)| value))
+            .map(|value| value.map(|(_, value)| value.canonical()))
             .chain(std::iter::repeat(None))
             .take(self.members)
             .collect()
