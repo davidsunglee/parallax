@@ -57,7 +57,8 @@ pub(crate) fn literal(value: &Value) -> JsonValue {
 }
 
 /// The literal of a value the server spelled as `text` in a cell declared
-/// `declared`, read back over the control connection.
+/// `declared`, read back over the control connection through
+/// [`stored_text`].
 pub(crate) fn stored(declared: NeutralType, text: Option<&str>) -> Option<JsonValue> {
     let Some(text) = text else {
         return Some(JsonValue::Null);
@@ -72,10 +73,31 @@ pub(crate) fn stored(declared: NeutralType, text: Option<&str>) -> Option<JsonVa
             .parse::<i64>()
             .ok()
             .map(|integer| JsonValue::Integer(Integer::from(integer))),
+        NeutralType::Float32 => text
+            .parse()
+            .ok()
+            .map(|float| literal(&Value::Float32(float))),
+        NeutralType::Float64 => text
+            .parse()
+            .ok()
+            .map(|float| literal(&Value::Float64(float))),
         NeutralType::Bytes => text
             .strip_prefix("\\x")
             .map(|hex| JsonValue::String(hex.to_owned())),
         _ => value(declared, &JsonValue::String(text.to_owned())).map(|value| literal(&value)),
+    }
+}
+
+/// The SQL selecting `column`, declared `declared`, as text [`stored`]
+/// reads: an instant in UTC and a time of day with six fractional digits,
+/// since the server's own spelling of either follows its session.
+pub(crate) fn stored_text(declared: NeutralType, column: &str) -> String {
+    match declared {
+        NeutralType::Timestamp => {
+            format!("to_char({column} at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"')")
+        }
+        NeutralType::Time => format!("to_char({column}::interval, 'HH24:MI:SS.US')"),
+        _ => column.to_owned(),
     }
 }
 

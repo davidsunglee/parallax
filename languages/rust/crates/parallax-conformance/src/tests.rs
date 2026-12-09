@@ -445,3 +445,28 @@ fn a_model_its_values_refuse_is_not_diagnosed() {
         "{value:?}"
     );
 }
+
+#[test]
+fn a_stored_cell_reads_back_as_its_canonical_literal() {
+    use parallax::NeutralType;
+    use parallax_yaml_json::JsonValue;
+
+    let string = |text: &str| JsonValue::String(text.to_owned());
+    for (declared, text, literal) in [
+        (NeutralType::Float32, "1.5", JsonValue::Float(1.5)),
+        (NeutralType::Float64, "0.1", JsonValue::Float(0.1)),
+        (
+            NeutralType::Timestamp,
+            "2024-01-05T12:34:56.100000Z",
+            string("2024-01-05T12:34:56.100000Z"),
+        ),
+        (
+            NeutralType::Time,
+            "12:34:56.100000",
+            string("12:34:56.100000"),
+        ),
+        (NeutralType::Time, "12:34:56.000000", string("12:34:56")),
+    ] {
+        assert_eq!(wire::stored(declared, Some(text)), Some(literal), "{text}");
+    }
+}

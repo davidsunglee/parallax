@@ -255,7 +255,9 @@ async fn table_rows(
         "select {} from {reference}",
         columns
             .iter()
-            .map(|(column, _)| parallax_postgres::DIALECT.quote(column).into_owned())
+            .map(|(column, declared)| {
+                wire::stored_text(*declared, &parallax_postgres::DIALECT.quote(column))
+            })
             .collect::<Vec<_>>()
             .join(", ")
     );

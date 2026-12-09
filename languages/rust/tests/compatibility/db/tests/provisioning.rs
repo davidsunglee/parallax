@@ -5,39 +5,19 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use parallax_conformance::Adapter;
 use parallax_core::{DomainModel, EntityIdentity};
 use parallax_fixture_db::{PINNED_POSTGRES, provisioner, provisioning_statements};
 use parallax_postgres::{PostgresBinding, PostgresTable};
-use parallax_yaml_json::{JsonValue, Mapping, parse_yaml};
-
-/// The modules this binding claims, which a provisioning case's every other
-/// module or feature tag must name.
-const CLAIMED: [&str; 15] = [
-    "m-descriptor",
-    "m-metamodel",
-    "m-model-formation",
-    "m-sql",
-    "m-execution",
-    "m-unit-work",
-    "m-write-payload",
-    "m-planned-step",
-    "m-edit",
-    "m-read-planning",
-    "m-read-delivery",
-    "m-snapshot-read",
-    "m-dialect",
-    "m-db-error",
-    "m-database-binding",
-];
+use parallax_yaml_json::{JsonValue, Mapping, parse_json, parse_yaml};
 
 /// The tags every provisioning case carries for the generator itself, which
-/// the fixture stands in for, and the slice it belongs to.
-const GENERATOR: [&str; 5] = [
+/// the fixture stands in for.
+const GENERATOR: [&str; 4] = [
     "m-model-evolution",
     "m-schema-delta",
     "evolution",
     "provisioning",
-    "slice-snapshot-1",
 ];
 
 fn compatibility(path: &str) -> PathBuf {
@@ -161,9 +141,25 @@ fn postgres_table(document: &JsonValue) -> PostgresTable {
         })
 }
 
-/// Every corpus case tagged `provisioning` whose other tags are each claimed
-/// or the generator's own.
+/// The modules and slices the adapter's described claim names.
+fn claimed() -> Vec<String> {
+    let adapter = Adapter::load(compatibility("../..")).unwrap();
+    let capabilities = get(
+        &parse_json(&adapter.describe().to_json()).unwrap(),
+        "capabilities",
+    )
+    .clone();
+    texts(get(&capabilities, "modules"))
+        .into_iter()
+        .chain(texts(get(get(&capabilities, "caseTags"), "include")))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Every corpus case tagged `provisioning` whose other tags are each a
+/// module or slice the claim names, or the generator's own.
 fn provisioning_cases() -> Vec<Case> {
+    let claimed = claimed();
     let mut paths: Vec<PathBuf> = fs::read_dir(compatibility("cases"))
         .unwrap()
         .map(|entry| entry.unwrap().path())
@@ -182,9 +178,9 @@ fn provisioning_cases() -> Vec<Case> {
         .filter(|case| {
             let tags = mapping(&case.document).get("tags").map_or_default(texts);
             tags.contains(&"provisioning")
-                && tags
-                    .iter()
-                    .all(|tag| CLAIMED.contains(tag) || GENERATOR.contains(tag))
+                && tags.iter().all(|tag| {
+                    claimed.iter().any(|claimed| claimed == tag) || GENERATOR.contains(tag)
+                })
         })
         .collect()
 }

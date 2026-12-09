@@ -4,7 +4,10 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use parallax::{Node, Readable, ScopedDatabase, Snapshot, TxnContext, Value, Wire, WireQuery};
+use parallax::{
+    Inserted, Node, Readable, ScopedDatabase, Snapshot, TxnContext, Value, Wire, WireDraft,
+    WireQuery,
+};
 use parallax_yaml_json::JsonValue;
 use tokio::sync::{Mutex, mpsc, oneshot};
 
@@ -12,26 +15,38 @@ use super::writes::{self, Mutation};
 use super::{Context, Emission, Failure, Ran, count, object};
 use crate::corpus::Unassembled;
 
-/// One write a step submits, owned so a group's task can carry it.
+/// One submission a write step makes, owned so a group's task can carry it.
 #[derive(Clone)]
 struct Write {
     mutation: Mutation,
     entity: String,
     key: String,
-    rows: Vec<Vec<(String, Value)>>,
+    row: Vec<(String, Value)>,
+    on: Option<On>,
 }
 
 impl Write {
-    fn key_of(&self, row: &[(String, Value)]) -> Option<Value> {
-        row.iter()
+    fn key_value(&self) -> Option<&Value> {
+        self.row
+            .iter()
             .find(|(name, _)| *name == self.key)
-            .map(|(_, value)| value.clone())
+            .map(|(_, value)| value)
     }
+}
+
+/// The evidence a submission's `on` names (`m-case-format` *Settling against
+/// a grouped find*).
+#[derive(Clone)]
+enum On {
+    /// The index of a find step of the submission's group.
+    Find(usize),
+    /// The pointer of an insert submission of the submission's group.
+    Insert(String),
 }
 
 /// What a step asks of its transaction.
 enum Command {
-    Find(WireQuery),
+    Find(String, WireQuery),
     Write(Vec<Write>),
 }
 
@@ -40,6 +55,7 @@ type Published = Option<Snapshot<Wire>>;
 
 /// A step a group's task runs, and where it answers.
 struct Request {
+    step: usize,
     command: Command,
     last: bool,
     reply: oneshot::Sender<Result<Published, String>>,
@@ -86,7 +102,7 @@ pub(super) async fn run(context: &Context<'_>) -> Result<Ran, Failure> {
             (None, _) => None,
             (Some(command), None) => {
                 let rollback = matches!(fields.get("rollback"), Some(JsonValue::Bool(true)));
-                alone(context, command, rollback).await?
+                alone(context, index, command, rollback).await?
             }
             (Some(command), Some(label)) => {
                 let last = labels[index + 1..]
@@ -99,6 +115,7 @@ pub(super) async fn run(context: &Context<'_>) -> Result<Ran, Failure> {
                 group
                     .requests
                     .send(Request {
+                        step: index,
                         command,
                         last,
                         reply,
@@ -195,7 +212,10 @@ fn command(
         fields.get("write"),
         fields.get("action"),
     ) {
-        (Some(query), None, None) => Ok(Some(Command::Find(context.query(query)?.1))),
+        (Some(query), None, None) => {
+            let (target, query) = context.query(query)?;
+            Ok(Some(Command::Find(target, query)))
+        }
         (None, Some(JsonValue::Sequence(entries)), None) => Ok(Some(Command::Write(
             entries
                 .iter()
@@ -240,19 +260,20 @@ fn step_emissions<'s>(
 /// says `rollback`.
 async fn alone(
     context: &Context<'_>,
+    step: usize,
     command: Command,
     rollback: bool,
 ) -> Result<Published, Failure> {
     let writes = match command {
-        Command::Find(query) => return Ok(Some(context.scoped.find(query).await?)),
+        Command::Find(_, query) => return Ok(Some(context.scoped.find(query).await?)),
         Command::Write(writes) => writes,
     };
     let outcome = context
         .scoped
         .transact(async |tx| -> Result<(), Failure> {
-            for write in &writes {
-                let sources = resolved(context, tx, write).await?;
-                submit(tx, write, &sources).await?;
+            let mut evidence = resolving_reads(context, tx, step, &writes).await?;
+            for (submission, write) in writes.iter().enumerate() {
+                submit(tx, write, pointer(step, submission), &mut evidence).await?;
             }
             if rollback {
                 Err(Failure::Case(ROLLED_BACK.to_owned()))
@@ -264,7 +285,12 @@ async fn alone(
     match outcome {
         Ok(()) => {
             for write in &writes {
-                context.wrote(write.mutation, &write.entity, &write.key, &write.rows);
+                context.wrote(
+                    write.mutation,
+                    &write.entity,
+                    &write.key,
+                    std::slice::from_ref(&write.row),
+                );
             }
             Ok(None)
         }
@@ -273,26 +299,50 @@ async fn alone(
     }
 }
 
-/// The objects an ungrouped write amends or deletes, found in one read of
-/// its attempt.
-async fn resolved(
+/// The resolving reads an ungrouped write step owes (`m-case-format`
+/// *Resolving reads a write owes*): one read per Entity whose existing
+/// objects its submissions write against, every one before its first write.
+/// A row an earlier submission of the step inserts owes none.
+async fn resolving_reads(
     context: &Context<'_>,
     tx: &TxnContext,
-    write: &Write,
-) -> Result<Vec<Node<Wire>>, Failure> {
-    if write.mutation == Mutation::Insert {
-        return Ok(Vec::new());
-    }
-    let keys: Vec<Value> = write
-        .rows
+    step: usize,
+    writes: &[Write],
+) -> Result<Evidence, Failure> {
+    let owed = writes
         .iter()
-        .filter_map(|row| write.key_of(row))
-        .collect();
-    context.expect_read(context.entity(&write.entity)?, &write.key, &keys);
-    let found = tx
-        .find(Wire::query(write.entity.clone()).is_in(write.key.clone(), keys))
-        .await?;
-    Ok(found.iter().collect())
+        .enumerate()
+        .filter(|(submission, write)| {
+            write.mutation != Mutation::Insert
+                && !writes[..*submission].iter().any(|earlier| {
+                    earlier.mutation == Mutation::Insert
+                        && earlier.entity == write.entity
+                        && earlier.key_value() == write.key_value()
+                })
+        })
+        .filter_map(|(_, write)| write.key_value().map(|key| (write, key.clone())))
+        .fold(
+            Vec::<(&Write, Vec<Value>)>::new(),
+            |mut owed, (write, key)| {
+                match owed
+                    .iter_mut()
+                    .find(|(first, _)| first.entity == write.entity)
+                {
+                    Some((_, keys)) => keys.push(key),
+                    None => owed.push((write, vec![key])),
+                }
+                owed
+            },
+        );
+    let mut evidence = Evidence::default();
+    for (write, keys) in owed {
+        context.expect_read(context.entity(&write.entity)?, &write.key, &keys);
+        let found = tx
+            .find(Wire::query(write.entity.clone()).is_in(write.key.clone(), keys))
+            .await?;
+        evidence.read(step, &write.entity, &found);
+    }
+    Ok(evidence)
 }
 
 /// The marker an attempt the step rolls back returns.
@@ -301,20 +351,21 @@ const ROLLED_BACK: &str = "the step rolls its attempt back";
 /// The task holding a group's transaction, local to the run's thread since
 /// a transaction's future is `Send` only for a closure whose own future is:
 /// it runs each step it is sent
-/// against what the group's finds have published, and ends the transaction
-/// after the last, rolling back when the case states the group rolled back.
+/// against what the group's finds and inserts have answered, and ends the
+/// transaction after the last, rolling back when the case states the group
+/// rolled back.
 fn held(scoped: ScopedDatabase, rolls_back: bool) -> Group {
     let (requests, receiver) = mpsc::unbounded_channel::<Request>();
     let receiver = Arc::new(Mutex::new(receiver));
     let fate = tokio::task::spawn_local(async move {
-        let found: Mutex<Vec<Node<Wire>>> = Mutex::new(Vec::new());
+        let evidence: Mutex<Evidence> = Mutex::new(Evidence::default());
         let ended = scoped
             .transact(async |tx| -> Result<_, Unfinished> {
                 loop {
                     let Some(request) = receiver.lock().await.recv().await else {
                         return Ok(None);
                     };
-                    let outcome = perform(tx, request.command, &found).await;
+                    let outcome = perform(tx, request.step, request.command, &evidence).await;
                     match (request.last, rolls_back) {
                         (false, _) => {
                             let _ = request.reply.send(outcome);
@@ -342,26 +393,27 @@ fn held(scoped: ScopedDatabase, rolls_back: bool) -> Group {
     Group { requests, fate }
 }
 
-/// Runs a group's step in its transaction: a find, whose rows later writes
-/// may name, or writes against the objects its finds published.
+/// Runs a group's step `step` in its transaction: a find, whose rows later
+/// writes may settle against, or writes against what the group holds.
 async fn perform(
     tx: &TxnContext,
+    step: usize,
     command: Command,
-    found: &Mutex<Vec<Node<Wire>>>,
+    evidence: &Mutex<Evidence>,
 ) -> Result<Published, String> {
     match command {
-        Command::Find(query) => {
+        Command::Find(target, query) => {
             let snapshot = tx
                 .find(query)
                 .await
                 .map_err(|error| format!("{error} ({})", error.code()))?;
-            found.lock().await.extend(snapshot.iter());
+            evidence.lock().await.read(step, &target, &snapshot);
             Ok(Some(snapshot))
         }
         Command::Write(writes) => {
-            let sources = found.lock().await.clone();
-            for write in &writes {
-                submit(tx, write, &sources)
+            let mut evidence = evidence.lock().await;
+            for (submission, write) in writes.iter().enumerate() {
+                submit(tx, write, pointer(step, submission), &mut evidence)
                     .await
                     .map_err(|failure| failure.to_string())?;
             }
@@ -370,41 +422,109 @@ async fn perform(
     }
 }
 
-/// Submits `write`'s rows, amending and deleting the objects `sources`
-/// hold.
-async fn submit(tx: &TxnContext, write: &Write, sources: &[Node<Wire>]) -> Result<(), Failure> {
-    for row in &write.rows {
-        let source = || {
-            let key = write.key_of(row);
-            sources
+/// The case pointer of a write step's submission.
+fn pointer(step: usize, submission: usize) -> String {
+    format!("/scenario/{step}/write/{submission}")
+}
+
+/// What a unit of work holds to write against, in the order it met them:
+/// each find's rows under its step and target, and each object an insert
+/// answered under the insert's pointer and entity.
+#[derive(Default)]
+struct Evidence {
+    readings: Vec<(usize, String, Vec<Node<Wire>>)>,
+    inserted: Vec<(String, String, Inserted<Wire>)>,
+}
+
+/// An object a write settles against.
+enum Source {
+    Read(Node<Wire>),
+    Inserted(Inserted<Wire>),
+}
+
+impl Evidence {
+    fn read(&mut self, step: usize, target: &str, snapshot: &Snapshot<Wire>) {
+        self.readings
+            .push((step, target.to_owned(), snapshot.iter().collect()));
+    }
+
+    /// The object `write` settles against: the one its `on` names, else its
+    /// unit's own insert of it, else its unit's latest reading of it.
+    fn source(&self, write: &Write) -> Result<Source, Unassembled> {
+        let key = write.key_value();
+        let names = |object: parallax::WireObject| object.get(&write.key) == key;
+        let read = |step: Option<usize>| {
+            self.readings
                 .iter()
-                .find(|node| node.to_wire().get(&write.key) == key.as_ref())
-                .ok_or_else(|| format!("no source holds the {} row {key:?}", write.entity))
+                .rev()
+                .filter(|(read, target, _)| {
+                    *target == write.entity && step.is_none_or(|step| *read == step)
+                })
+                .find_map(|(_, _, nodes)| nodes.iter().find(|node| names(node.to_wire())))
+                .map(|node| Source::Read(node.clone()))
         };
-        match write.mutation {
-            Mutation::Insert => {
-                let payload = row
-                    .iter()
-                    .fold(Wire::row(write.entity.clone()), |payload, (name, value)| {
-                        payload.set(name.clone(), value.clone())
-                    });
-                tx.insert(payload).await?;
-            }
-            Mutation::Amend => {
-                let edit = source()?.edit(|draft| {
-                    row.iter()
-                        .filter(|(name, _)| *name != write.key)
-                        .for_each(|(name, value)| draft.set(name.clone(), value.clone()));
-                });
-                tx.amend(edit).await?;
-            }
-            Mutation::Delete => tx.delete(source()?).await?,
+        let inserted = |pointer: Option<&str>| {
+            self.inserted
+                .iter()
+                .rev()
+                .find(|(at, entity, inserted)| {
+                    *entity == write.entity
+                        && pointer
+                            .map_or_else(|| names(inserted.to_wire()), |pointer| at == pointer)
+                })
+                .map(|(_, _, inserted)| Source::Inserted(inserted.clone()))
+        };
+        match &write.on {
+            Some(On::Find(step)) => read(Some(*step)),
+            Some(On::Insert(pointer)) => inserted(Some(pointer)),
+            None => inserted(None).or_else(|| read(None)),
         }
+        .ok_or_else(|| format!("no evidence holds the {} row {key:?}", write.entity))
+    }
+}
+
+/// Submits `write`, the submission at `pointer`, against what `evidence`
+/// holds, which then holds the object an insert answers.
+async fn submit(
+    tx: &TxnContext,
+    write: &Write,
+    pointer: String,
+    evidence: &mut Evidence,
+) -> Result<(), Failure> {
+    let assign = |draft: &mut WireDraft| {
+        write
+            .row
+            .iter()
+            .filter(|(name, _)| *name != write.key)
+            .for_each(|(name, value)| draft.set(name.clone(), value.clone()));
+    };
+    match write.mutation {
+        Mutation::Insert => {
+            let payload = write
+                .row
+                .iter()
+                .fold(Wire::row(write.entity.clone()), |payload, (name, value)| {
+                    payload.set(name.clone(), value.clone())
+                });
+            let inserted = tx.insert(payload).await?;
+            evidence
+                .inserted
+                .push((pointer, write.entity.clone(), inserted));
+        }
+        Mutation::Amend => match evidence.source(write)? {
+            Source::Read(node) => tx.amend(node.edit(assign)).await?,
+            Source::Inserted(inserted) => tx.amend(inserted.edit(assign)).await?,
+        },
+        Mutation::Delete => match evidence.source(write)? {
+            Source::Read(node) => tx.delete(&node).await?,
+            Source::Inserted(inserted) => tx.delete(&inserted).await?,
+        },
     }
     Ok(())
 }
 
-/// A buffered write entry: its mutation, its entity and the row it names.
+/// A write step's submission: its mutation, its entity, the row it names
+/// and the evidence its `on` names.
 fn write(context: &Context<'_>, entry: &JsonValue) -> Result<Write, Unassembled> {
     let JsonValue::Mapping(entry) = entry else {
         return Err("a write entry is not a mapping".to_owned());
@@ -422,15 +542,25 @@ fn write(context: &Context<'_>, entry: &JsonValue) -> Result<Write, Unassembled>
         Some(JsonValue::Mapping(row)) => writes::values(entity, row)?,
         _ => return Err("a write entry names no row".to_owned()),
     };
+    let on = match entry.get("on") {
+        None => None,
+        Some(JsonValue::Integer(step)) => Some(On::Find(
+            step.as_i64()
+                .and_then(|step| usize::try_from(step).ok())
+                .ok_or_else(|| "a write entry's `on` is no step index".to_owned())?,
+        )),
+        Some(JsonValue::String(pointer)) => Some(On::Insert(pointer.clone())),
+        Some(_) => return Err("a write entry's `on` is neither an index nor a pointer".to_owned()),
+    };
     Ok(Write {
         mutation,
         entity: name,
         key: writes::key(entity)?.name().to_owned(),
-        rows: vec![
-            row.into_iter()
-                .map(|(attribute, value)| (attribute.name().to_owned(), value))
-                .collect(),
-        ],
+        row: row
+            .into_iter()
+            .map(|(attribute, value)| (attribute.name().to_owned(), value))
+            .collect(),
+        on,
     })
 }
 

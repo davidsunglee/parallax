@@ -3,6 +3,9 @@
 //! case is unsupported. Every model rejection of the slice whose modules are formation's
 //! owners and frontends is graded with the same rule function, claimed or not.
 
+#[path = "../../claim.rs"]
+mod claim;
+
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -45,11 +48,7 @@ fn adapter() -> Adapter {
 
 /// The capabilities the adapter describes.
 fn capabilities(adapter: &Adapter) -> Mapping {
-    mapping(
-        json(&adapter.describe()).get("capabilities").unwrap(),
-        "capabilities",
-    )
-    .clone()
+    mapping(&claim::capabilities(adapter), "capabilities").clone()
 }
 
 /// The slice tags the described claim includes.
@@ -94,19 +93,6 @@ fn texts<'a>(mapping: &'a Mapping, key: &str) -> Vec<&'a str> {
     }
 }
 
-/// Whether `tag` is in `m-case-format`'s reserved module grammar
-/// `^m-[a-z0-9]+(-[a-z0-9]+)*$`.
-fn names_a_module(tag: &str) -> bool {
-    let slug_part = |part: &str| {
-        !part.is_empty()
-            && part
-                .chars()
-                .all(|character| character.is_ascii_lowercase() || character.is_ascii_digit())
-    };
-    tag.strip_prefix("m-")
-        .is_some_and(|slug| slug.split('-').all(slug_part))
-}
-
 /// One corpus case file.
 struct Case {
     name: String,
@@ -122,7 +108,9 @@ impl Case {
     }
 
     fn modules(&self) -> impl Iterator<Item = &str> {
-        self.tags().into_iter().filter(|tag| names_a_module(tag))
+        self.tags()
+            .into_iter()
+            .filter(|tag| claim::names_a_module(tag))
     }
 
     fn model(&self) -> Option<&Mapping> {
@@ -222,23 +210,14 @@ fn formation_cases<'c>(corpus: &'c [Case], slices: &[&str]) -> Vec<&'c Case> {
         .collect()
 }
 
-/// The capability filters of `m-conformance-adapter` for `command` in
-/// `dialect`, applied to `case` as the described claim states them.
+/// Whether the described claim selects `case` for `command` in `dialect`.
 fn claims(capabilities: &Mapping, command: &str, dialect: &str, case: &Case) -> bool {
-    let case_tags = capabilities
-        .get("caseTags")
-        .map_or_default(|tags| mapping(tags, "caseTags").clone());
-    let (include, exclude) = (texts(&case_tags, "include"), texts(&case_tags, "exclude"));
-    let tags = case.tags();
-    texts(capabilities, "commands").contains(&command)
-        && texts(capabilities, "dialects").contains(&dialect)
-        && text(&case.value, "shape")
-            .is_some_and(|shape| texts(capabilities, "caseShapes").contains(&shape))
-        && case
-            .modules()
-            .all(|module| texts(capabilities, "modules").contains(&module))
-        && (include.is_empty() || tags.iter().any(|tag| include.contains(tag)))
-        && !tags.iter().any(|tag| exclude.contains(tag))
+    claim::claims(
+        &JsonValue::Mapping(capabilities.clone()),
+        command,
+        dialect,
+        &JsonValue::Mapping(case.value.clone()),
+    )
 }
 
 /// The mismatch between the adapter's `run` and the case, if any.
