@@ -18,22 +18,26 @@ pub enum Value {
 }
 
 impl Value {
+    /// The value with a float's zero positive: the one value its value
+    /// space holds for both of the zeros a float can carry.
+    #[must_use]
+    pub fn canonical(self) -> Self {
+        match self {
+            Self::Float32(float) => Self::Float32(if float == 0.0 { 0.0 } else { float }),
+            Self::Float64(float) => Self::Float64(if float == 0.0 { 0.0 } else { float }),
+            value => value,
+        }
+    }
+
     /// The value as its value space holds it, with a float's zero positive,
     /// or `None` for a float that is not finite, which no value space holds.
     pub(crate) fn admitted(self) -> Option<Self> {
-        match self {
-            Self::Float32(float) => {
-                float
-                    .is_finite()
-                    .then_some(Self::Float32(if float == 0.0 { 0.0 } else { float }))
-            }
-            Self::Float64(float) => {
-                float
-                    .is_finite()
-                    .then_some(Self::Float64(if float == 0.0 { 0.0 } else { float }))
-            }
-            value => Some(value),
-        }
+        let finite = match &self {
+            Self::Float32(float) => float.is_finite(),
+            Self::Float64(float) => float.is_finite(),
+            _ => true,
+        };
+        finite.then(|| self.canonical())
     }
 
     /// Whether the value is a member of `neutral_type`'s value space: core's

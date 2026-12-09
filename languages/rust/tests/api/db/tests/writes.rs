@@ -27,12 +27,22 @@ pub struct Rate {
     pub percent: f64,
 }
 
+/// An entity whose key field is optional.
+#[derive(Entity, Debug, Clone, PartialEq)]
+#[parallax(table = "badge")]
+pub struct Badge {
+    #[parallax(primary_key)]
+    pub id: Option<i64>,
+    pub name: String,
+}
+
 fn model() -> TypedModel {
     TypedModel::builder()
         .entity::<Wallet>()
         .entity::<Reading>()
         .entity::<Tag>()
         .entity::<Rate>()
+        .entity::<Badge>()
         .build()
         .unwrap()
 }
@@ -668,6 +678,108 @@ async fn a_payload_is_judged_names_first_then_values() {
     assert_eq!(
         wallets(&database).await,
         ["1 ada 100 null", "2 grace 250 savings"]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_typed_amendment_is_judged_in_the_order_its_author_assigned() {
+    let database = database().await;
+    let db = scope(&database).await;
+    db.transact(async |tx| {
+        let reading = tx.find(Reading::all()).one().await?;
+        let refused = |result: Result<(), parallax::Error>| result.unwrap_err().to_string();
+        let measure_first = refused(
+            tx.amend(reading.edit(|r| {
+                r.measure.set(f64::NAN);
+                r.ratio.set(f32::NAN);
+            }))
+            .await,
+        );
+        assert!(measure_first.contains("member measure"), "{measure_first}");
+        let ratio_first = refused(
+            tx.amend(reading.edit(|r| {
+                r.ratio.set(f32::NAN);
+                r.measure.set(f64::NAN);
+                r.ratio.set(f32::INFINITY);
+            }))
+            .await,
+        );
+        assert!(ratio_first.contains("member ratio"), "{ratio_first}");
+        Ok::<_, AppError>(())
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_key_is_required_even_when_its_field_is_optional() {
+    let database = database().await;
+    let db = scope(&database).await;
+    db.transact(async |tx| {
+        let missing = (USAGE, "write-required-attribute-missing");
+        let unnamed = || Wire::row("Badge").set("name", "gold");
+        assert_eq!(
+            failure(
+                tx.insert(Badge {
+                    id: None,
+                    name: "gold".to_owned()
+                })
+                .await
+            ),
+            missing
+        );
+        assert_eq!(failure(tx.insert(unnamed()).await), missing);
+        assert_eq!(
+            failure(tx.insert(unnamed().set("id", Value::Null)).await),
+            missing
+        );
+        tx.insert(Badge {
+            id: Some(1),
+            name: "gold".to_owned(),
+        })
+        .await?;
+        Ok::<_, AppError>(())
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        database.query("select id, name from px.badge").await,
+        [["1", "gold"].map(|cell| Some(cell.to_owned()))]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_inserted_struct_projects_a_negative_zero_as_positive_zero() {
+    let database = database().await;
+    let db = scope(&database).await;
+    let projected = db
+        .transact(async |tx| {
+            let inserted = tx
+                .insert(Reading {
+                    id: 8,
+                    flagged: true,
+                    ratio: -0.0,
+                    measure: -0.0,
+                    sensor: None,
+                    previous: None,
+                    checked: None,
+                    drift: Some(-0.0),
+                    gain: Some(-0.0),
+                })
+                .await?;
+            Ok::<_, AppError>(inserted.to_wire())
+        })
+        .await
+        .unwrap();
+    let positive = |member| match projected.get(member) {
+        Some(&Value::Float32(float)) => float.is_sign_positive(),
+        Some(&Value::Float64(float)) => float.is_sign_positive(),
+        other => panic!("{member} projected as {other:?}"),
+    };
+    assert!(
+        ["ratio", "measure", "drift", "gain"]
+            .into_iter()
+            .all(positive)
     );
 }
 

@@ -6,7 +6,7 @@ mod preparation;
 use std::collections::HashMap;
 
 use crate::error::{Error, ErrorKind};
-use crate::model::{EntityMetadata, PersistenceMode};
+use crate::model::{EntityMetadata, MemberPosition, PersistenceMode};
 use crate::planned_step::{ObjectKey, PlannedStep};
 use crate::provenance::{AttemptId, InsertionAuthority, Origin, RootId, Stamp};
 use crate::supported::plain;
@@ -43,12 +43,12 @@ impl<'s> Source<'s> {
     }
 }
 
-/// The members a write states: a row in member order, each member present or
-/// absent, from a struct or draft; or member names and values in the order
-/// their author stated them, from Wire input.
+/// The members a write states, each with its value, in the order their
+/// author stated them: by position from a struct or draft, or by name from
+/// Wire input.
 #[derive(Debug, Clone)]
 pub enum Payload {
-    Row(EntityRow),
+    Positioned(Vec<(MemberPosition, Value)>),
     Named(Vec<(String, Value)>),
 }
 

@@ -53,7 +53,8 @@ mod stage {
 pub struct MemberPosition(usize);
 
 impl MemberPosition {
-    pub(crate) fn new(position: usize) -> Self {
+    #[must_use]
+    pub fn new(position: usize) -> Self {
         Self(position)
     }
 

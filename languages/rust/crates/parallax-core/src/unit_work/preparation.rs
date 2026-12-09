@@ -10,13 +10,10 @@ use super::Payload;
 /// The complete row an insertion opens: every member judged in declaration
 /// order, a nullable one Wire input omits stated empty.
 pub(super) fn opening(entity: EntityMetadata<'_>, payload: Payload) -> Result<EntityRow, Error> {
-    let row = match payload {
-        Payload::Row(row) => row,
-        Payload::Named(members) => named(entity, members, |_| Ok(()))?.into_iter().fold(
-            EntityRow::absent(entity.attributes().count()),
-            |row, (member, value)| row.with(member, value),
-        ),
-    };
+    let row = stated(entity, payload, |_| Ok(()))?.into_iter().fold(
+        EntityRow::absent(entity.attributes().count()),
+        |row, (member, value)| row.with(member, value),
+    );
     entity
         .attributes()
         .enumerate()
@@ -33,38 +30,46 @@ pub(super) fn assignments(
     entity: EntityMetadata<'_>,
     payload: Payload,
 ) -> Result<EntityRow, Error> {
-    let members = match payload {
-        Payload::Row(row) => row
-            .present()
-            .map(|(member, value)| (member, value.clone()))
-            .collect(),
-        Payload::Named(members) => named(entity, members, |attribute| {
-            if attribute.is_primary_key() || attribute.read_only() {
-                Err(Error::new(
-                    ErrorKind::Usage,
-                    "member-not-assignable",
-                    format!(
-                        "the member {} of {} is {}, so no amendment assigns it",
-                        attribute.name(),
-                        entity.identity(),
-                        if attribute.is_primary_key() {
-                            "its key"
-                        } else {
-                            "read-only"
-                        }
-                    ),
-                ))
-            } else {
-                Ok(())
-            }
-        })?,
-    };
-    members.into_iter().try_fold(
+    stated(entity, payload, |attribute| {
+        if attribute.is_primary_key() || attribute.read_only() {
+            Err(Error::new(
+                ErrorKind::Usage,
+                "member-not-assignable",
+                format!(
+                    "the member {} of {} is {}, so no amendment assigns it",
+                    attribute.name(),
+                    entity.identity(),
+                    if attribute.is_primary_key() {
+                        "its key"
+                    } else {
+                        "read-only"
+                    }
+                ),
+            ))
+        } else {
+            Ok(())
+        }
+    })?
+    .into_iter()
+    .try_fold(
         EntityRow::absent(entity.attributes().count()),
         |row, (member, value)| {
             judged(entity, entity.member(member), value).map(|value| row.with(member, value))
         },
     )
+}
+
+/// The members `payload` states, by position, in the order its author
+/// stated them; a named payload's names are resolved by [`named`].
+fn stated(
+    entity: EntityMetadata<'_>,
+    payload: Payload,
+    assignable: impl Fn(AttributeMetadata<'_>) -> Result<(), Error>,
+) -> Result<Vec<(MemberPosition, Value)>, Error> {
+    match payload {
+        Payload::Positioned(members) => Ok(members),
+        Payload::Named(members) => named(entity, members, assignable),
+    }
 }
 
 /// Resolves each authored name to its member, judging every name before
@@ -95,7 +100,8 @@ fn named(
 }
 
 /// The managed value a member stores for `value`: null only where the
-/// member is nullable, otherwise a member of its type's value space, a
+/// member is nullable and not a key, which addresses its object whatever its
+/// declared nullability, otherwise a member of its type's value space, a
 /// float's zero positive.
 fn judged(
     entity: EntityMetadata<'_>,
@@ -103,7 +109,8 @@ fn judged(
     value: Value,
 ) -> Result<Value, Error> {
     if value == Value::Null {
-        return attribute.nullable().then_some(Value::Null).ok_or_else(|| {
+        let admits_null = attribute.nullable() && !attribute.is_primary_key();
+        return admits_null.then_some(Value::Null).ok_or_else(|| {
             Error::new(
                 ErrorKind::Usage,
                 "write-required-attribute-missing",
