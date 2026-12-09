@@ -435,23 +435,14 @@ def _driver_goldens(entries: list[dict[str, Any]]) -> list[tuple[str, list[objec
     return out
 
 
-def _scenario_goldens(
-    case_id: str, *, skip_rollback: bool = False
-) -> list[tuple[str, list[object]]]:
+def _scenario_goldens(case_id: str) -> list[tuple[str, list[object]]]:
     """The case's flattened per-step golden statements in canonical form, a
     find's ``flush`` ahead of its own ``statements``."""
     doc = case_document(corpus_case(case_id))
     if corpus_case(case_id).shape == "writeSequence":
         return _driver_goldens(cast("list[dict[str, Any]]", doc["then"]["statements"]))
     out: list[tuple[str, list[object]]] = []
-    units = cast("dict[str, dict[str, Any]]", doc.get("then", {}).get("units", {}))
-    abandoned = {label for label, fate in units.items() if fate["outcome"] == "rolledBack"}
     for step in cast("list[dict[str, Any]]", doc["when"]["scenario"]):
-        rolls_back = step.get("rollback") is True or (
-            "write" in step and step.get("uow") in abandoned
-        )
-        if skip_rollback and rolls_back:
-            continue
         for member in ("flush", "statements"):
             out.extend(_driver_goldens(cast("list[dict[str, Any]]", step.get(member, []))))
     return out
@@ -526,18 +517,6 @@ def _db(port: _KeyedSeedPort, story: WriteStory) -> ScopedDatabase:
 _COMMIT_IDS = sorted(s.case_id for s in WRITE_STORIES if s.kind == "commit")
 _ABORT_IDS = sorted(s.case_id for s in WRITE_STORIES if s.kind == "abort")
 
-# Abort stories split into two wire shapes. A PLAIN discard's buffered write
-# never reaches the wire at all (m-unit-work-002/011): the guard asserts
-# `not port.wrote` plus the reads-only goldens. `m-unit-work-012`'s mirrored
-# story instead FORCE-FLUSHES its versioned delete for real (a second find
-# inside the doomed transaction, mirroring `callback_value_withheld_on_
-# abort`'s own force-flush-then-abort pattern) before the deliberate abort
-# rolls it back — the delete DOES reach the wire, so it needs the DIFFERENT
-# graded treatment `test_force_flushed_abort_story_reaches_the_wire_then_
-# rolls_back` below gives it, named here rather than special-cased inline.
-_FORCE_FLUSHED_ABORT_IDS: Final[frozenset[str]] = frozenset({"m-unit-work-012"})
-_PLAIN_DISCARD_ABORT_IDS = sorted(set(_ABORT_IDS) - _FORCE_FLUSHED_ABORT_IDS)
-
 
 @pytest.mark.parametrize("case_id", _COMMIT_IDS, ids=_COMMIT_IDS)
 def test_commit_story_emits_the_golden_dml(case_id: str) -> None:
@@ -553,39 +532,16 @@ def test_commit_story_emits_the_golden_dml(case_id: str) -> None:
     assert RollbackCall() not in port.calls
 
 
-@pytest.mark.parametrize("case_id", _PLAIN_DISCARD_ABORT_IDS, ids=_PLAIN_DISCARD_ABORT_IDS)
-def test_abort_story_discards_the_buffer_and_keeps_the_reads_golden(case_id: str) -> None:
-    # The rolled-back step's DML Database Call is graded by the conformance run
-    # lane (which executes then aborts); through the developer surface the
-    # buffered write is discarded before it reaches the wire, so the guard here
-    # is the abort CONTRACT: nothing written, the abort rolled back, reads golden.
+@pytest.mark.parametrize("case_id", _ABORT_IDS, ids=_ABORT_IDS)
+def test_abort_story_emits_the_golden_statements_then_rolls_back(case_id: str) -> None:
+    # An abort issues none of the writes still buffered (m-unit-work "Abort"),
+    # so a doomed write reaches the wire only where a find inside its unit of
+    # work forces the flush, and the case's goldens are the whole wire.
     story = _STORIES[case_id]
     port = _port_for(story)
     story.run(_db(port, story))
-    assert not port.wrote, (case_id, port.calls)
-    _assert_statements(port, _scenario_goldens(case_id, skip_rollback=True), case_id)
+    _assert_statements(port, _scenario_goldens(case_id), case_id)
     assert RollbackCall() in port.calls
-
-
-@pytest.mark.parametrize(
-    "case_id", sorted(_FORCE_FLUSHED_ABORT_IDS), ids=sorted(_FORCE_FLUSHED_ABORT_IDS)
-)
-def test_force_flushed_abort_story_reaches_the_wire_then_rolls_back(case_id: str) -> None:
-    """`m-unit-work-012`'s mirrored story force-flushes its versioned delete for
-    real before the deliberate abort rolls it back, so — unlike a plain
-    discard — the delete DOES reach the wire. This compares the FULL
-    statement sequence (`skip_rollback=False`: the amended 4-step corpus
-    goldens — observe select, delete, forced-flush select, post-abort select
-    — match the story's own wire order exactly) plus the structural abort
-    contract (the rollback fired, something was written, the trailing
-    post-abort find still committed).
-    """
-    story = _STORIES[case_id]
-    port = _port_for(story)
-    story.run(_db(port, story))
-    _assert_statements(port, _scenario_goldens(case_id, skip_rollback=False), case_id)
-    assert RollbackCall() in port.calls
-    assert port.wrote
     assert port.calls[-1] == CommitCall()
 
 

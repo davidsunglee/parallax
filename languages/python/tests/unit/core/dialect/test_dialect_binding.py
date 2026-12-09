@@ -15,7 +15,6 @@ from decimal import Decimal
 
 import pytest
 
-from parallax.conformance._mechanism.transaction_control import write_connection
 from parallax.conformance.boundary_runner import FaultInjectingPort
 from parallax.core.internal.db_port import (
     DatabaseConnection,
@@ -95,12 +94,6 @@ def test_a_fault_injecting_port_preserves_the_dialect_through_its_own_re_wrap() 
     decorator = FaultInjectingPort(inner, fault=None, persistent=False)
     outcome = decorator.transaction(lambda conn: conn.dialect)
     assert getattr(outcome, "value", None) is BACKTICKED
-
-
-def test_an_aborting_port_reports_the_dialect_of_the_port_it_decorates() -> None:
-    inner = _SpellingPort(BACKTICKED)
-    decorator = write_connection(inner, rollback=True)
-    assert decorator.dialect is BACKTICKED
 
 
 def test_a_connection_compiles_against_the_dialect_its_own_port_declares() -> None:

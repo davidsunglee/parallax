@@ -1,5 +1,5 @@
-"""The conformance engine's transaction control: what a `rollback: true` step's
-aborting boundary passes through, and the one scope that absorbs its abort.
+"""The conformance engine's transaction control: the abort a `rollback: true`
+step's callback ends with, and the one scope that absorbs it.
 
 Docker-free, over the engine's recording fake.
 """
@@ -11,52 +11,45 @@ from collections.abc import Callable
 import pytest
 
 from parallax.conformance._mechanism.transaction_control import (
+    abandoning,
     absorbing_rollback,
     committed,
-    write_connection,
 )
 from parallax.core.internal.db_port import (
     BeginFailed,
     CommitFailed,
-    PipelineStatement,
     RolledBack,
     TransactionOutcome,
 )
-from tests._support.db_port import ScriptedAdapter
 from tests.unit.conformance._recording_ports import FakeWritePort
 
 
-def test_the_aborting_port_passes_reads_and_writes_through() -> None:
-    # It decorates the BOUNDARY alone: every statement still reaches the inner
-    # port unchanged, so the DML a doomed unit of work flushes is the DML it would
-    # have committed.
-    inner = FakeWritePort(find_rows=[{"id": 1}])
-    port = write_connection(inner, rollback=True)
-    assert port.execute("select 1", []) == [(1,)]
-    assert port.execute_pipeline((PipelineStatement("select 1"),)) == [[(1,)]]
-    assert port.execute_write("update px.account set balance = ?", [1]) == 1
-    assert inner.reads and inner.writes
+def test_a_body_that_does_not_roll_back_is_left_as_it_is() -> None:
+    def body(conn: object) -> int:
+        del conn
+        return 1
+
+    assert abandoning(body, rollback=False) is body
 
 
-def test_the_aborting_port_answers_the_inner_ordered_transport_it_leaves_undecorated() -> None:
-    absent = write_connection(FakeWritePort(), rollback=True)
-    assert absent.ordered_write_transport is None
-    inner = ScriptedAdapter(ordered=True)
-    port = write_connection(inner, rollback=True)
-    assert port.ordered_write_transport is inner.ordered_write_transport
-
-
-def test_absorbing_rollback_ends_a_rollback_step_quietly() -> None:
-    # `committed` re-raises whatever ended the boundary, and the scope absorbs
-    # exactly the abort a `rollback: true` step asked for.
+def test_an_abandoned_body_runs_then_aborts_into_absorbing_rollback() -> None:
+    # The abort is raised inside the callback once the body returns, so only
+    # what the body's own calls presented reaches the port, and the scope
+    # absorbs exactly the abort a `rollback: true` step asked for.
     inner = FakeWritePort()
-    port = write_connection(inner, rollback=True)
     ended_early = True
     with absorbing_rollback():
-        committed(port.transaction(lambda conn: conn.execute_write("delete from px.account", [])))
+        committed(
+            inner.transaction(
+                abandoning(
+                    lambda conn: conn.execute_write("delete from px.account", []), rollback=True
+                )
+            )
+        )
         ended_early = False
     assert ended_early
     assert inner.writes == [("delete from px.account", [])]
+    assert inner.rollbacks == 1
 
 
 def test_absorbing_rollback_lets_every_other_failure_through() -> None:

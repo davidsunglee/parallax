@@ -15,7 +15,6 @@ from typing import get_args
 
 import pytest
 
-from parallax.conformance._mechanism.transaction_control import write_connection
 from parallax.conformance.boundary_runner import FaultInjectingPort
 from parallax.core.internal.db_port import (
     ISOLATION_LEVELS,
@@ -158,7 +157,6 @@ class _IntentRecordingPort(ConnectsAsItself):
 
 _DECORATORS: dict[str, Callable[[DatabaseConnection], DatabaseConnection]] = {
     "fault-injecting": lambda inner: FaultInjectingPort(inner, fault=None, persistent=False),
-    "aborting": lambda inner: write_connection(inner, rollback=True),
     "counting": lambda inner: CountingConnection(inner, PortTally()),
 }
 

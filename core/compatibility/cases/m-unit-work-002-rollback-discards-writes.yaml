@@ -29,12 +29,27 @@ when:
         - mutation: amend
           entity: parallax.compatibility.Account
           row: { id: 1, balance: "999.00" }
-      databaseCalls: 1
-      note: "apply a new balance for the OBSERVED account 1; the group's fate is rolledBack, so it ROLLS BACK after this, its last step"
-      statements:
+      databaseCalls: 0
+      note: "buffer a new balance for the OBSERVED account 1, which the find below flushes; the group's fate is rolledBack"
+    - uow: doomed-update
+      objectQuery:
+        target: parallax.compatibility.Account
+        predicate:
+          eq:
+            path: parallax.compatibility.Account.id
+            value: 1
+      databaseCalls: 2
+      note: the SAME find re-issued INSIDE the still-open doomed transaction — it flushes the update and MUST observe 999.00; the group ROLLS BACK after this, its last step
+      flush:
         - sql:
             postgres: update px.account set balance = ?, version = ? where id = ? and version = ?
           binds: ["999.00", 2, 1, 1]
+      statements:
+        - sql:
+            postgres: select t0.id, t0.owner, t0.balance, t0.version from px.account t0 where t0.id = ?
+          binds: [1]
+      expectRows:
+        - { id: 1, owner: Ada, balance: "999.00", version: 2 }
     - objectQuery:
         target: parallax.compatibility.Account
         predicate:
@@ -52,4 +67,4 @@ when:
 then:
   units:
     doomed-update: { outcome: rolledBack }
-  databaseCalls: 3
+  databaseCalls: 4

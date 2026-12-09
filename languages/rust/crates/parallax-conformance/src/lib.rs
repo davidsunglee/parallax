@@ -7,12 +7,17 @@
 mod case;
 mod claim;
 mod cli;
+mod corpus;
 mod envelope;
+mod lanes;
+mod wire;
 
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use parallax_core::Binding;
 use parallax_descriptor::__private::Undiagnosed;
+use parallax_fixture_db::{PINNED_POSTGRES, Provisioner, TestServer};
 use parallax_yaml_json::JsonValue;
 
 pub use case::CaseError;
@@ -24,26 +29,32 @@ use case::Case;
 use claim::Claim;
 use envelope::{Command, Diagnostic, Echo};
 
-// Link-only imports keep each declared edge until code here uses it.
-use parallax as _;
-use parallax_postgres as _;
+/// Why the adapter answers no case on the `api-conformance` lane.
+const API_LANE: &str =
+    "the case is on the api-conformance lane, which Rust's API Conformance Suite grades";
 
 /// The case tag of a case whose run needs a connection holding ordered write
 /// transport (`m-case-format`).
 const ORDERED_WRITE_TRANSPORT: &str = "ordered-write-transport";
 
-/// A declared database matrix profile: the name a run reports under, and the
-/// dialect it executes in.
+/// A declared database matrix profile (`database-provider-test-contract.md`):
+/// the name a run reports under, and the server its runs provision on, whose
+/// adapter's dialect is the one it executes in.
 struct Profile {
     name: &'static str,
-    dialect: &'static str,
+    server: &'static TestServer,
 }
 
-/// The profiles `run` answers under. The binding page records why a profile
-/// names its dialect.
+impl Profile {
+    fn dialect(&self) -> &'static str {
+        self.server.dialect().name()
+    }
+}
+
+/// The profiles `run` answers under.
 const PROFILES: [Profile; 1] = [Profile {
     name: "pg-full",
-    dialect: "postgres",
+    server: &PINNED_POSTGRES,
 }];
 
 /// The adapter of one repository checkout: the claim it describes, and the
@@ -52,6 +63,7 @@ const PROFILES: [Profile; 1] = [Profile {
 pub struct Adapter {
     root: PathBuf,
     claim: Claim,
+    provisioner: Option<Provisioner>,
 }
 
 impl Adapter {
@@ -79,7 +91,18 @@ impl Adapter {
             // The adapter opens no run connection, so none holds ordered
             // write transport (`m-conformance-adapter`).
             claim: claim.excluding([ORDERED_WRITE_TRANSPORT.to_owned()]),
+            provisioner: None,
         })
+    }
+
+    /// The adapter, making the databases its live runs need with
+    /// `provisioner`. Without one, a run that needs a database fails.
+    #[must_use]
+    pub fn with_provisioner(self, provisioner: Provisioner) -> Self {
+        Self {
+            provisioner: Some(provisioner),
+            ..self
+        }
     }
 
     /// The `describe` envelope: the claim, under the adapter's identity.
@@ -88,8 +111,10 @@ impl Adapter {
         Envelope::described(self.claim.clone())
     }
 
-    /// The `compile` envelope of the case at `case` in `dialect`. A claimed
-    /// rejected case is run-only by its shape.
+    /// The `compile` envelope of the case at `case` in `dialect`: the
+    /// statements the shipped API presents to a stand-in that executes
+    /// nothing. A claimed rejected case is run-only by its shape, and any
+    /// other by its declared compile eligibility.
     ///
     /// # Errors
     ///
@@ -106,19 +131,33 @@ impl Adapter {
                     "a rejected case carries no golden SQL, so only run grades it",
                 ),
             ),
-            None => Envelope::failed(
+            None if case.on_api_lane() => Envelope::failed(
                 Command::Compile,
-                Diagnostic::new(
-                    "compile-failed",
-                    format!("Rust compiles no {} case", case.shape),
-                ),
+                Diagnostic::new("compile-failed", API_LANE),
             ),
+            None => match case.run_only() {
+                Some(reason) => Envelope::run_only(
+                    Echo::new(&case, dialect),
+                    Diagnostic::new(
+                        "compile-run-only",
+                        format!("the corpus declares the case run-only: {reason}"),
+                    ),
+                ),
+                None => match lanes::compile(&self.root, &case) {
+                    Ok(emissions) => Envelope::compiled(Echo::new(&case, dialect), emissions),
+                    Err(failure) => Envelope::failed(
+                        Command::Compile,
+                        Diagnostic::new("compile-failed", failure.to_string()),
+                    ),
+                },
+            },
         })
     }
 
     /// The `run` envelope of the case at `case` under the profile named
-    /// `profile`. A claimed rejected model is answered by
-    /// [`rejected_rule`], with no emission and no database call.
+    /// `profile`. A claimed rejected case is answered with its rule, with no
+    /// emission and no database call: a model by [`rejected_rule`], a binding
+    /// by resolving it, and a write by the shipped API over a stand-in.
     ///
     /// # Errors
     ///
@@ -135,27 +174,71 @@ impl Adapter {
             ));
         };
         let case = Case::read(&self.root, case)?;
-        if let Some(diagnostic) = self.unclaimed(Command::Run, profile.dialect, &case) {
+        let dialect = profile.dialect();
+        if let Some(diagnostic) = self.unclaimed(Command::Run, dialect, &case) {
             return Ok(Envelope::unsupported(Command::Run, diagnostic));
         }
         let failed = |message: String| {
             Envelope::failed(Command::Run, Diagnostic::new("run-failed", message))
         };
+        let rejected = |rule| Envelope::rejected(Echo::new(&case, dialect), profile.name, rule);
         Ok(match (case.shape.as_str(), case.rejected_input()) {
+            _ if case.on_api_lane() => failed(API_LANE.to_owned()),
             ("rejected", Some(("model", model))) => match rejected_rule(model) {
-                Ok(rule) => {
-                    Envelope::rejected(Echo::new(&case, profile.dialect), profile.name, rule)
-                }
+                Ok(rule) => rejected(rule),
                 Err(undiagnosed) => {
                     failed(format!("no single rule refuses the model: {undiagnosed}"))
                 }
+            },
+            ("rejected", Some(("write", write))) => {
+                match lanes::rejected_write(&self.root, &case, write) {
+                    Ok(rule) => rejected(rule),
+                    Err(failure) => failed(format!("no rule refuses the write: {failure}")),
+                }
+            }
+            ("rejected", Some(("binding", document))) => match self.binding_rule(&case, document) {
+                Ok(rule) => rejected(rule),
+                Err(message) => failed(message),
             },
             ("rejected", input) => failed(format!(
                 "Rust answers no rejected case presenting {}",
                 input.map_or("no single input", |(kind, _)| kind)
             )),
-            (shape, _) => failed(format!("Rust runs no {shape} case")),
+            _ => match &self.provisioner {
+                None => failed("the adapter was given no provisioner".to_owned()),
+                Some(provisioner) => match lanes::run(&self.root, &case, provisioner) {
+                    Ok(ran) => Envelope::ran(Echo::new(&case, dialect), profile.name, ran),
+                    Err(failure) => failed(failure.to_string()),
+                },
+            },
         })
+    }
+
+    /// The rule that refuses the binding `document` presents for the case's
+    /// model: the code of the one issue resolving it reports.
+    fn binding_rule(&self, case: &Case, document: &JsonValue) -> Result<&'static str, String> {
+        let JsonValue::Mapping(documents) = document else {
+            return Err("the rejected binding is not keyed by dialect".to_owned());
+        };
+        let document = documents
+            .get("postgres")
+            .ok_or_else(|| "the rejected binding names no postgres document".to_owned())?;
+        let model = corpus::model(
+            &self.root,
+            case.model()
+                .ok_or_else(|| "the case names no model".to_owned())?,
+        )?;
+        let binding = Binding::from(corpus::binding(document)?);
+        match parallax_core::resolve(&binding, &model) {
+            Ok(_) => Err("the binding places the whole model".to_owned()),
+            Err(refusal) => match refusal.issues() {
+                [issue] => Ok(issue.code()),
+                issues => Err(format!(
+                    "the binding is refused with {} issues",
+                    issues.len()
+                )),
+            },
+        }
     }
 
     /// The first claim filter the case command fails, in the contract's

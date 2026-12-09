@@ -5,6 +5,7 @@ use parallax_yaml_json::{Integer, JsonValue, Mapping};
 
 use crate::case::Case;
 use crate::claim::Claim;
+use crate::lanes::{Emission, Ran};
 
 /// A command of the adapter contract.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -60,13 +61,13 @@ impl Echo {
 }
 
 /// The one JSON document a command writes, and the exit status it implies.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Envelope {
     command: Command,
     answer: Answer,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 enum Answer {
     Described(Claim),
     RunOnly(Echo, Diagnostic),
@@ -75,6 +76,12 @@ enum Answer {
         profile: &'static str,
         rule: &'static str,
     },
+    Ran {
+        echo: Echo,
+        profile: &'static str,
+        ran: Ran,
+    },
+    Compiled(Echo, Vec<Emission>),
     Unsupported(Diagnostic),
     Failed(Diagnostic),
 }
@@ -105,6 +112,20 @@ impl Envelope {
         }
     }
 
+    pub(crate) fn compiled(echo: Echo, emissions: Vec<Emission>) -> Self {
+        Self {
+            command: Command::Compile,
+            answer: Answer::Compiled(echo, emissions),
+        }
+    }
+
+    pub(crate) fn ran(echo: Echo, profile: &'static str, ran: Ran) -> Self {
+        Self {
+            command: Command::Run,
+            answer: Answer::Ran { echo, profile, ran },
+        }
+    }
+
     pub(crate) fn unsupported(command: Command, diagnostic: Diagnostic) -> Self {
         Self {
             command,
@@ -124,7 +145,10 @@ impl Envelope {
     #[must_use]
     pub fn exit_code(&self) -> u8 {
         match self.answer {
-            Answer::Described(_) | Answer::Rejected { .. } => 0,
+            Answer::Described(_)
+            | Answer::Rejected { .. }
+            | Answer::Ran { .. }
+            | Answer::Compiled(..) => 0,
             Answer::Unsupported(_) => 10,
             Answer::RunOnly(..) => 11,
             Answer::Failed(_) => 1,
@@ -136,7 +160,7 @@ impl Envelope {
     #[expect(
         clippy::expect_used,
         clippy::missing_panics_doc,
-        reason = "an envelope holds no float, the one value JSON cannot write"
+        reason = "an envelope holds no infinite or NaN float, the values JSON cannot write"
     )]
     pub fn to_json(&self) -> String {
         parallax_yaml_json::to_json(&self.json_value()).expect("an envelope is writable as JSON")
@@ -144,7 +168,10 @@ impl Envelope {
 
     fn json_value(&self) -> JsonValue {
         let status = match self.answer {
-            Answer::Described(_) | Answer::Rejected { .. } => "ok",
+            Answer::Described(_)
+            | Answer::Rejected { .. }
+            | Answer::Ran { .. }
+            | Answer::Compiled(..) => "ok",
             Answer::Unsupported(_) => "unsupported",
             Answer::RunOnly(..) => "run-only",
             Answer::Failed(_) => "error",
@@ -187,6 +214,34 @@ impl Envelope {
                 ],
             ]
             .concat(),
+            Answer::Compiled(echo, compiled) => [
+                echoed(echo, None),
+                vec![
+                    ("emissions", emissions(compiled)),
+                    (
+                        "databaseCalls",
+                        JsonValue::Integer(Integer::from(
+                            i64::try_from(compiled.len()).unwrap_or(i64::MAX),
+                        )),
+                    ),
+                ],
+            ]
+            .concat(),
+            Answer::Ran { echo, profile, ran } => [
+                echoed(echo, Some(profile)),
+                vec![
+                    ("emissions", emissions(&ran.emissions)),
+                    (
+                        "observations",
+                        object(
+                            ran.observations
+                                .iter()
+                                .map(|(key, value)| (*key, value.clone())),
+                        ),
+                    ),
+                ],
+            ]
+            .concat(),
             Answer::Unsupported(diagnostic) | Answer::Failed(diagnostic) => {
                 vec![("diagnostics", diagnostics(diagnostic))]
             }
@@ -205,6 +260,21 @@ fn echoed(echo: &Echo, profile: Option<&str>) -> Vec<(&'static str, JsonValue)> 
             ("caseShape", string(&echo.shape)),
         ])
         .collect()
+}
+
+fn emissions(emissions: &[Emission]) -> JsonValue {
+    JsonValue::Sequence(
+        emissions
+            .iter()
+            .map(|emission| {
+                object([
+                    ("casePointer", string(&emission.pointer)),
+                    ("sql", string(&emission.sql)),
+                    ("binds", JsonValue::Sequence(emission.binds.clone())),
+                ])
+            })
+            .collect(),
+    )
 }
 
 fn capabilities(claim: &Claim) -> JsonValue {

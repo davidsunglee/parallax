@@ -4,7 +4,7 @@ use common::{Wallet, failure, model};
 use parallax::prelude::*;
 use parallax::{BindingPhase, Database, Error, ErrorKind};
 use parallax_fixture_db::{PINNED_POSTGRES, provisioner};
-use parallax_postgres::{PostgresAdapter, PostgresBinding, PostgresTable};
+use parallax_postgres::{PostgresAdapter, PostgresBinding, PostgresSequence, PostgresTable};
 
 /// The refusal of `binding`, which comes before the adapter is opened: the
 /// endpoint names a database the server does not hold.
@@ -61,7 +61,9 @@ async fn a_binding_refused_for_its_own_shape_reports_every_issue() {
             .entity(
                 parallax::EntityIdentity::new(None, "not canonical"),
                 PostgresTable::default().schema("px"),
-            ),
+            )
+            .sequence("ids", PostgresSequence::default().name(""))
+            .sequence("", PostgresSequence::default().schema("px")),
     )
     .await;
     assert_eq!(error.code(), "binding-definition-rejected");
@@ -82,6 +84,11 @@ async fn a_binding_refused_for_its_own_shape_reports_every_issue() {
                 (
                     "binding-namespace-key-invalid",
                     path(&["namespaces", "Not A Namespace"])
+                ),
+                ("binding-sequence-key-invalid", path(&["sequences", ""])),
+                (
+                    "binding-identifier-invalid",
+                    path(&["sequences", "ids", "sequence"])
                 ),
             ]
         )

@@ -10,7 +10,7 @@ mod pool;
 use parallax_core::Dialect;
 
 pub use adapter::{PostgresAdapter, PostgresAdapterBuilder};
-pub use binding::{PostgresBinding, PostgresTable};
+pub use binding::{PostgresBinding, PostgresSequence, PostgresTable};
 pub use endpoint::PostgresEndpoint;
 
 /// The dialect this adapter's statements are spelled in, declared without a

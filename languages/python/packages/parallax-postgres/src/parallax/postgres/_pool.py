@@ -311,7 +311,7 @@ def _open_psycopg_pool(
             max_size=options.max_size,
             timeout=acquire_timeout,
             max_waiting=options.max_waiting,
-            max_idle=options.max_idle,
+            max_idle=options.idle_timeout,
             max_lifetime=options.max_lifetime,
             reconnect_timeout=options.reconnect_timeout,
             num_workers=options.num_workers,

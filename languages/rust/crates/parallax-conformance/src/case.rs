@@ -20,6 +20,7 @@ pub(crate) struct Case {
     pub(crate) reference: String,
     pub(crate) shape: String,
     pub(crate) tags: Vec<String>,
+    document: Mapping,
     when: Mapping,
 }
 
@@ -73,6 +74,7 @@ impl Case {
             reference,
             shape,
             tags,
+            document: case,
             when,
         })
     }
@@ -83,6 +85,68 @@ impl Case {
             .iter()
             .map(String::as_str)
             .filter(|tag| names_a_module(tag))
+    }
+
+    pub(crate) fn when(&self) -> &Mapping {
+        &self.when
+    }
+
+    pub(crate) fn given(&self) -> &Mapping {
+        self.section("given")
+    }
+
+    pub(crate) fn then(&self) -> &Mapping {
+        self.section("then")
+    }
+
+    /// The model path the case names, relative to the compatibility
+    /// directory.
+    pub(crate) fn model(&self) -> Option<&str> {
+        match self.document.get("model") {
+            Some(JsonValue::String(model)) => Some(model),
+            _ => None,
+        }
+    }
+
+    /// The Postgres binding document the case places its model with, where
+    /// it names one.
+    pub(crate) fn binding(&self) -> Option<&JsonValue> {
+        match self.document.get("binding") {
+            Some(JsonValue::Mapping(bindings)) => bindings.get("postgres"),
+            _ => None,
+        }
+    }
+
+    /// Whether the harness leaves the case to each language's API
+    /// Conformance Suite (`m-case-format` *Case lanes*).
+    pub(crate) fn on_api_lane(&self) -> bool {
+        matches!(self.document.get("lane"), Some(JsonValue::String(lane)) if lane == "api-conformance")
+    }
+
+    /// Why the corpus declares the case run-only, where it does.
+    pub(crate) fn run_only(&self) -> Option<&str> {
+        match self.document.get("compileEligibility") {
+            Some(JsonValue::Mapping(eligibility)) => {
+                match (eligibility.get("mode"), eligibility.get("reason")) {
+                    (Some(JsonValue::String(mode)), reason) if mode == "run-only" => {
+                        Some(match reason {
+                            Some(JsonValue::String(reason)) => reason.as_str(),
+                            _ => "run-only",
+                        })
+                    }
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    }
+
+    fn section(&self, key: &str) -> &Mapping {
+        static EMPTY: std::sync::LazyLock<Mapping> = std::sync::LazyLock::new(Mapping::default);
+        match self.document.get(key) {
+            Some(JsonValue::Mapping(section)) => section,
+            _ => &EMPTY,
+        }
     }
 
     /// The single input a `rejected` case presents, by its `when` key.

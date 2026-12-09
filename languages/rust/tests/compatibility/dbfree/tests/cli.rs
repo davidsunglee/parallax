@@ -23,7 +23,7 @@ fn invoke(arguments: &[&str]) -> Answer {
             None => (*argument).into(),
         })
         .collect();
-    command_line(&root(), &arguments)
+    command_line(&root(), &arguments, None)
 }
 
 fn envelope(answer: &Answer) -> Mapping {
@@ -94,7 +94,23 @@ fn describe_reports_the_effective_claim() {
     let capabilities = object(&described, "capabilities");
     assert_eq!(
         texts(capabilities, "modules"),
-        ["m-descriptor", "m-metamodel", "m-model-formation"]
+        [
+            "m-database-binding",
+            "m-db-error",
+            "m-read-planning",
+            "m-descriptor",
+            "m-dialect",
+            "m-edit",
+            "m-execution",
+            "m-metamodel",
+            "m-model-formation",
+            "m-read-delivery",
+            "m-snapshot-read",
+            "m-sql",
+            "m-unit-work",
+            "m-write-payload",
+            "m-planned-step",
+        ]
     );
     assert_eq!(texts(capabilities, "dialects"), ["postgres"]);
     assert_eq!(
@@ -104,7 +120,9 @@ fn describe_reports_the_effective_claim() {
     assert!(texts(capabilities, "caseShapes").contains(&"rejected"));
     let case_tags = object(capabilities, "caseTags");
     assert_eq!(texts(case_tags, "include"), ["slice-snapshot-1"]);
-    assert_eq!(texts(case_tags, "exclude"), ["ordered-write-transport"]);
+    let exclude = texts(case_tags, "exclude");
+    assert!(exclude.contains(&"binding-document-shape"));
+    assert_eq!(exclude.last(), Some(&"ordered-write-transport"));
     assert_eq!(text(capabilities, "provisioning"), "self-managed");
 }
 
@@ -225,6 +243,7 @@ fn a_non_utf8_argument_is_a_malformed_command_line() {
             "--profile".into(),
             "pg-full".into(),
         ],
+        None,
     );
 
     assert_eq!(answer.exit_code, 2);
@@ -234,7 +253,7 @@ fn a_non_utf8_argument_is_a_malformed_command_line() {
 
 #[test]
 fn an_adapter_without_its_binding_page_fails_every_command() {
-    let answer = command_line(&root().join("core"), &["describe".into()]);
+    let answer = command_line(&root().join("core"), &["describe".into()], None);
     let failed = envelope(&answer);
 
     assert_eq!(answer.exit_code, 1);

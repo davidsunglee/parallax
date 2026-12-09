@@ -90,6 +90,7 @@ fn adapter(root: &Path, unclaimed: &str) -> Adapter {
     Adapter {
         root: root.to_path_buf(),
         claim: claim(unclaimed).unwrap(),
+        provisioner: None,
     }
 }
 
@@ -149,6 +150,7 @@ fn a_case_command_names_the_first_claim_filter_it_fails() {
             ..adapter.claim.clone()
         },
         root: root.clone(),
+        provisioner: None,
     }
     .run(&claimed, "pg-full")
     .unwrap();

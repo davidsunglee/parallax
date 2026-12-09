@@ -2,9 +2,9 @@
 //! taken from the rows the write states and the version its gate compares.
 
 use crate::model::EntityMetadata;
+use crate::planned_step::Bound;
 use crate::planned_step::PlannedStep;
 use crate::port::Bind;
-use crate::sql::Bound;
 use crate::value::{EntityRow, Value};
 
 /// The bind of each of `bound` for `step`: the value its rows hold for a

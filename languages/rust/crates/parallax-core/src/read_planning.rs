@@ -4,9 +4,18 @@
 use crate::error::{Error, ErrorKind};
 use crate::model::{DomainModel, EntityIdentity, EntityMetadata, MemberPosition};
 use crate::port::Bind;
-use crate::sql::Filter;
 use crate::supported::plain;
 use crate::value::Value;
+
+/// Which rows a read selects.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum Filter {
+    All,
+    /// The rows whose member equals one bound value.
+    Equals(MemberPosition),
+    /// The rows whose member equals one of a bound array's values.
+    In(MemberPosition),
+}
 
 /// An object query over one entity, lowered.
 #[derive(Debug, Clone, PartialEq)]
@@ -45,7 +54,7 @@ impl ReadPlan {
                 .ok_or_else(|| {
                     Error::new(
                         ErrorKind::Usage,
-                        "member-not-in-entity",
+                        "path-unknown-member",
                         format!("{} has no member {name}", entity.identity()),
                     )
                 })

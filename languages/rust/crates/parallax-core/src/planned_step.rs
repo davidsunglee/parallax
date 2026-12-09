@@ -9,6 +9,19 @@ use crate::model::{EntityId, EntityMetadata, MemberPosition};
 use crate::value::{EntityRow, Value};
 use crate::version::Version;
 
+/// What one placeholder of a write binds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Bound {
+    /// The value the step's rows hold for the member, which is the same in
+    /// each.
+    Member(MemberPosition),
+    /// The value each of the step's rows holds for the member, in the step's
+    /// order, as one array.
+    Each(MemberPosition),
+    /// The version the step's gate compares.
+    Gate,
+}
+
 /// An object's identity: its entity and its primary-key values, in key
 /// order.
 #[derive(Debug, Clone, PartialEq)]

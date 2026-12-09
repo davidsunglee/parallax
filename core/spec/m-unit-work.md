@@ -91,6 +91,8 @@ back). A commit makes its writes durable and observable; an **abort discards
 them entirely**. The
 observable contract:
 
+- An abort issues **none of the writes still buffered**: it **MUST** discard
+  them unsent, running no Flush and presenting no statement for them.
 - A write performed inside a unit of work that aborts **MUST NOT** be observable
   after the abort — whether it was still **buffered** or had been
   **force-flushed** to serve a dependent read (read-your-own-writes). A find
@@ -123,19 +125,17 @@ dooming the attempt and returns none of those writes to the buffer, while a
 failure lowering, executing, or enforcing it dooms the attempt as any execution
 failure does.
 
-The suite proves this with a **rollback scenario**: a find, a write step whose
-golden DML is applied and then **rolled back**, and the *same* find re-issued —
-which **MUST** re-resolve and observe the **original** rows, never the aborted
-write. The canonical proof also has a **grouped** form (`m-case-format`'s
-scenario-step `uow` grouping): the observing find, the doomed write, and a
-find RE-ISSUED INSIDE the still-open transaction all share one unit of work,
-so that re-issued find is the forced-flush read-your-own-writes case above —
-it **MUST** observe the write (the deletion, the new value) *before* the
-group's abort, proving the forced flush lands inside the atomic scope the
-abort discards, not merely that the abort discards a buffered write it never
-served to a reader. A find OUTSIDE the doomed group, issued after the group's
-rollback, is the ungrouped rollback scenario above: it re-resolves and
-observes the original, pre-transaction rows.
+The suite proves this with **rollback scenarios** in two forms. In the
+**grouped** form (`m-case-format`'s scenario-step `uow` grouping) the observing
+find, the doomed write, and a find RE-ISSUED INSIDE the still-open transaction
+all share one unit of work, so that re-issued find is the forced-flush
+read-your-own-writes case above: it **MUST** observe the write (the deletion,
+the new value) *before* the group's abort, proving the forced flush lands inside
+the atomic scope the abort erases. In the **ungrouped** form a write step's unit
+of work aborts with its write still buffered, and that write **MUST** issue
+nothing, proving buffered writes are discarded unsent. In both, a find issued
+after the abort, outside the aborted unit of work, **MUST** re-resolve and
+observe the original, pre-transaction rows, never the aborted write.
 
 ## Write instruction vocabulary
 
@@ -261,6 +261,11 @@ version or an As-Of Axis endpoint — **MUST** be refused during preparation as
 `framework-owned-member-assigned`, regardless of its value. This does not
 refuse framework-computed values carried by internal Planned Rows or treat
 `validFrom`, `until`, or target revision arguments as row assignments.
+A name that resolves to no member the target declares or inherits is refused
+as `write-name-undeclared`. Assigning the primary key or a read-only Attribute
+is refused as `write-attribute-not-assignable`, regardless of its value: the key
+addresses the object a write changes, and a read-only Attribute is immutable
+once inserted (`m-descriptor`).
 A payload is the members one write states, and preparation judges it into the
 managed row the write carries. A keyed or target payload's primary key
 addresses the object it writes, and is the first of its values judged, before
@@ -547,6 +552,10 @@ Optimistic, the observation the gate binds (`m-concurrency` *What each strategy
 promises*) — and evidence that reaches no state this attempt still protects is
 refused, as a write-evidence failure tagged **`write-evidence-consumed`**, as
 *Observation ownership and lifetime* states.
+
+An admitted source mutation buffers and answers nothing, as a target write does
+(*Target writes*); an explicit read reports the saved state. Of the keyed verbs,
+only an insert answers a value (*Insertion authority*).
 
 Admission precedes the empty amendment's elimination: an amendment that assigns
 nothing is dropped only once its source is admitted, so stating nothing never

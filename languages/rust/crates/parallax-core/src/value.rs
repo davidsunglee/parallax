@@ -60,17 +60,19 @@ impl Value {
     }
 
     /// The value as a member of `neutral_type`'s value space holds it, or
-    /// `None` for a value outside that space: core's managed membership,
-    /// which no null passes. A float's zero is positive and a numeric takes
-    /// its declared scale.
-    pub(crate) fn admitted_as(self, neutral_type: NeutralType) -> Option<Self> {
+    /// why it is none: core's managed membership, which no null passes. A
+    /// float's zero is positive and a numeric takes its declared scale.
+    pub(crate) fn admitted_as(self, neutral_type: NeutralType) -> Result<Self, Inadmissible> {
         match (self, neutral_type) {
             (Self::Numeric(numeric), NeutralType::Numeric(declared)) => numeric
                 .rescaled(declared.scale())
                 .filter(|numeric| numeric.precision() <= declared.precision())
-                .map(Self::Numeric),
-            (value, neutral_type) if value.is_of(neutral_type) => value.admitted(),
-            _ => None,
+                .map(Self::Numeric)
+                .ok_or(Inadmissible::OutOfSpace),
+            (value, neutral_type) if value.is_of(neutral_type) => {
+                value.admitted().ok_or(Inadmissible::OutOfSpace)
+            }
+            _ => Err(Inadmissible::TypeMismatch),
         }
     }
 
@@ -91,6 +93,16 @@ impl Value {
                 | (Self::Uuid(_), NeutralType::Uuid)
         )
     }
+}
+
+/// Why a value is no member of a Neutral Type's value space.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Inadmissible {
+    /// The value's variant carries another type's values.
+    TypeMismatch,
+    /// The value is of the type and outside its value space: a float that is
+    /// not finite, or a numeric its declared precision and scale cannot hold.
+    OutOfSpace,
 }
 
 macro_rules! values_from {

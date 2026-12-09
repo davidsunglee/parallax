@@ -1,0 +1,131 @@
+error[E0277]: the trait bound `Node<Wallet>: InsertPayload` is not satisfied
+  --> ui/an_insert_takes_no_read_or_inserted_object.rs:16:19
+   |
+16 |         tx.insert(ours).await?;
+   |            ------ ^^^^ the trait `parallax::Entity` is not implemented for `Node<Wallet>`
+   |            |
+   |            required by a bound introduced by this call
+   |
+help: the trait `parallax::Entity` is implemented for `Wallet`
+  --> ui/an_insert_takes_no_read_or_inserted_object.rs:4:10
+   |
+ 4 | #[derive(Entity)]
+   |          ^^^^^^
+   = note: required for `Node<Wallet>` to implement `InsertPayload`
+note: required by a bound in `parallax::write::<impl TxnContext>::insert`
+  --> $WORKSPACE/crates/parallax/src/write.rs
+   |
+   | impl TxnContext {
+...
+   |     pub fn insert<P: InsertPayload>(&self, payload: P) -> Insert<'_, P> {
+   |                      ^^^^^^^^^^^^^ required by this bound in `parallax::write::<impl TxnContext>::insert`
+   = note: this error originates in the derive macro `Entity` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: `Insert<'_, Node<Wallet>>` is not a future
+  --> ui/an_insert_takes_no_read_or_inserted_object.rs:16:25
+   |
+16 |         tx.insert(ours).await?;
+   |                         ^^^^^ `Insert<'_, Node<Wallet>>` is not a future
+   |
+   = help: the trait `IntoFuture` is not implemented for `Insert<'_, Node<Wallet>>`
+   = note: Insert<'_, Node<Wallet>> must be a future or must implement `IntoFuture` to be awaited
+help: the trait `IntoFuture` is conditionally implemented for `Insert<'_, P>`
+  --> $WORKSPACE/crates/parallax/src/write.rs
+   |
+   | impl<'t, P: InsertPayload + 't> IntoFuture for Insert<'t, P> {
+   | ^^^^^^^^^^^^-------------^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |             |
+   |             unsatisfied requirement introduced here: `Node<Wallet>: InsertPayload`
+help: remove the `.await`
+   |
+16 -         tx.insert(ours).await?;
+16 +         tx.insert(ours)?;
+   |
+
+error[E0277]: the trait bound `Node<Wallet>: InsertPayload` is not satisfied
+  --> ui/an_insert_takes_no_read_or_inserted_object.rs:17:19
+   |
+17 |         tx.insert(theirs.clone()).await?;
+   |            ------ ^^^^^^^^^^^^^^ the trait `parallax::Entity` is not implemented for `Node<Wallet>`
+   |            |
+   |            required by a bound introduced by this call
+   |
+help: the trait `parallax::Entity` is implemented for `Wallet`
+  --> ui/an_insert_takes_no_read_or_inserted_object.rs:4:10
+   |
+ 4 | #[derive(Entity)]
+   |          ^^^^^^
+   = note: required for `Node<Wallet>` to implement `InsertPayload`
+note: required by a bound in `parallax::write::<impl TxnContext>::insert`
+  --> $WORKSPACE/crates/parallax/src/write.rs
+   |
+   | impl TxnContext {
+...
+   |     pub fn insert<P: InsertPayload>(&self, payload: P) -> Insert<'_, P> {
+   |                      ^^^^^^^^^^^^^ required by this bound in `parallax::write::<impl TxnContext>::insert`
+   = note: this error originates in the derive macro `Entity` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: `Insert<'_, Node<Wallet>>` is not a future
+  --> ui/an_insert_takes_no_read_or_inserted_object.rs:17:35
+   |
+17 |         tx.insert(theirs.clone()).await?;
+   |                                   ^^^^^ `Insert<'_, Node<Wallet>>` is not a future
+   |
+   = help: the trait `IntoFuture` is not implemented for `Insert<'_, Node<Wallet>>`
+   = note: Insert<'_, Node<Wallet>> must be a future or must implement `IntoFuture` to be awaited
+help: the trait `IntoFuture` is conditionally implemented for `Insert<'_, P>`
+  --> $WORKSPACE/crates/parallax/src/write.rs
+   |
+   | impl<'t, P: InsertPayload + 't> IntoFuture for Insert<'t, P> {
+   | ^^^^^^^^^^^^-------------^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |             |
+   |             unsatisfied requirement introduced here: `Node<Wallet>: InsertPayload`
+help: remove the `.await`
+   |
+17 -         tx.insert(theirs.clone()).await?;
+17 +         tx.insert(theirs.clone())?;
+   |
+
+error[E0277]: the trait bound `Inserted<Wallet>: InsertPayload` is not satisfied
+  --> ui/an_insert_takes_no_read_or_inserted_object.rs:19:19
+   |
+19 |         tx.insert(inserted).await?;
+   |            ------ ^^^^^^^^ the trait `parallax::Entity` is not implemented for `Inserted<Wallet>`
+   |            |
+   |            required by a bound introduced by this call
+   |
+help: the trait `parallax::Entity` is implemented for `Wallet`
+  --> ui/an_insert_takes_no_read_or_inserted_object.rs:4:10
+   |
+ 4 | #[derive(Entity)]
+   |          ^^^^^^
+   = note: required for `Inserted<Wallet>` to implement `InsertPayload`
+note: required by a bound in `parallax::write::<impl TxnContext>::insert`
+  --> $WORKSPACE/crates/parallax/src/write.rs
+   |
+   | impl TxnContext {
+...
+   |     pub fn insert<P: InsertPayload>(&self, payload: P) -> Insert<'_, P> {
+   |                      ^^^^^^^^^^^^^ required by this bound in `parallax::write::<impl TxnContext>::insert`
+   = note: this error originates in the derive macro `Entity` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: `Insert<'_, Inserted<Wallet>>` is not a future
+  --> ui/an_insert_takes_no_read_or_inserted_object.rs:19:29
+   |
+19 |         tx.insert(inserted).await?;
+   |                             ^^^^^ `Insert<'_, Inserted<Wallet>>` is not a future
+   |
+   = help: the trait `IntoFuture` is not implemented for `Insert<'_, Inserted<Wallet>>`
+   = note: Insert<'_, Inserted<Wallet>> must be a future or must implement `IntoFuture` to be awaited
+help: the trait `IntoFuture` is conditionally implemented for `Insert<'_, P>`
+  --> $WORKSPACE/crates/parallax/src/write.rs
+   |
+   | impl<'t, P: InsertPayload + 't> IntoFuture for Insert<'t, P> {
+   | ^^^^^^^^^^^^-------------^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |             |
+   |             unsatisfied requirement introduced here: `Inserted<Wallet>: InsertPayload`
+help: remove the `.await`
+   |
+19 -         tx.insert(inserted).await?;
+19 +         tx.insert(inserted)?;
+   |

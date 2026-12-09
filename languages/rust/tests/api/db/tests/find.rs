@@ -272,7 +272,7 @@ async fn a_wire_query_names_an_entity_and_a_member_the_model_holds() {
     );
     assert_eq!(
         failure(db.find(Wire::query("Wallet").eq("color", "red")).await),
-        (ErrorKind::Usage, "member-not-in-entity")
+        (ErrorKind::Usage, "path-unknown-member")
     );
 }
 
@@ -430,7 +430,7 @@ async fn a_key_set_find_refuses_an_empty_list_a_non_finite_float_and_an_unknown_
         [
             (ErrorKind::Usage, "operand-invalid"),
             (ErrorKind::Usage, "operand-invalid"),
-            (ErrorKind::Usage, "member-not-in-entity")
+            (ErrorKind::Usage, "path-unknown-member")
         ]
     );
 }

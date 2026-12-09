@@ -5,13 +5,13 @@
 use std::sync::Arc;
 
 use crate::concurrency::read_lock;
+use crate::database_binding::ResolvedBinding;
 use crate::error::{Error, ErrorKind};
-use crate::execution::Runtime;
 use crate::model::{DomainModel, EntityId, EntityMetadata, MemberPosition};
 use crate::port::{PortConnection, PortError, ResultSet, ResultSetRow, Statement};
 use crate::provenance::Origin;
 use crate::read_planning::ReadPlan;
-use crate::sql::{StatementShape, StatementTemplate};
+use crate::sql::{StatementCache, StatementShape, StatementTemplate};
 use crate::value::{EntityRow, Value};
 use crate::value_types::ConversionError;
 
@@ -92,7 +92,7 @@ impl MemberCells<'_> {
             Value::Null => Err(self.invalid("a null")),
             value => value
                 .admitted_as(member.neutral_type())
-                .ok_or_else(|| self.invalid("a value outside its declared type")),
+                .map_err(|_| self.invalid("a value outside its declared type")),
         }
     }
 
@@ -141,39 +141,33 @@ impl MemberCells<'_> {
     }
 }
 
-impl Runtime {
-    /// Runs `plan` on `connection`, locking as `origin` and the entity's
-    /// version source require.
-    ///
-    /// # Errors
-    ///
-    /// When the statement fails.
-    pub async fn read(
-        &self,
-        connection: &dyn PortConnection,
-        plan: &ReadPlan,
-        origin: Origin,
-    ) -> Result<Fetched, Error> {
-        let model = self.model();
-        let shape = StatementShape::Read {
-            entity: plan.entity(),
-            filter: plan.filter(),
-            lock: read_lock(
-                matches!(origin, Origin::TxnAttempt(_)),
-                model.entity_by_id(plan.entity()),
-            ),
-        };
-        let template = self.statements().template(&shape, model, self.binding());
-        let binds = plan.operand().cloned().into_iter().collect();
-        let statement = Statement::new(Arc::clone(template.sql()), binds);
-        let rows = connection.execute_rows(&statement).await?;
-        Ok(Fetched {
-            model: model.clone(),
-            entity: plan.entity(),
-            template,
-            rows,
-        })
-    }
+/// Runs `plan` on `connection` with the statement `statements` renders for
+/// `model` placed by `binding`, locking as `origin` and the entity's version
+/// source require.
+pub(crate) async fn read(
+    connection: &dyn PortConnection,
+    plan: &ReadPlan,
+    origin: Origin,
+    (model, statements, binding): (&DomainModel, &StatementCache, &ResolvedBinding),
+) -> Result<Fetched, Error> {
+    let shape = StatementShape::Read {
+        entity: plan.entity(),
+        filter: plan.filter(),
+        lock: read_lock(
+            matches!(origin, Origin::TxnAttempt(_)),
+            model.entity_by_id(plan.entity()),
+        ),
+    };
+    let template = statements.template(&shape, model, binding);
+    let binds = plan.operand().cloned().into_iter().collect();
+    let statement = Statement::new(Arc::clone(template.sql()), binds);
+    let rows = connection.execute_rows(&statement).await?;
+    Ok(Fetched {
+        model: model.clone(),
+        entity: plan.entity(),
+        template,
+        rows,
+    })
 }
 
 #[cfg(test)]

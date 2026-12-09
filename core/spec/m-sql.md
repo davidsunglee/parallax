@@ -102,10 +102,9 @@ makes the comparison deterministic and language-neutral. The rules:
    optimizer-fence form's dialect-owned fenced branch ends in the literal clause
    `offset 0`.
 
-These rules are normative;
-`reference-harness/src/reference_harness/sql_normalize.py` is the comparator every
-runner applies, and where its behavior and these rules disagree the disagreement is
-resolved explicitly. A golden statement's `sql` text is valid only if `normalize(sql) == sql` — i.e. the
+These rules are normative and define the comparison every runner applies; where
+a runner's comparator and these rules disagree, the disagreement is resolved
+explicitly. A golden statement's `sql` text is valid only if `normalize(sql) == sql` — i.e. the
 stored form is already a fixed point of normalization. The harness asserts this
 per case (`m-case-format`, layer 3).
 

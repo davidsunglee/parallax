@@ -10,12 +10,8 @@ when:
           entity: parallax.compatibility.Account
           row: { id: 7, owner: Newton, balance: "5.00" }
       rollback: true
-      databaseCalls: 1
-      note: apply an insert of a new account 7, then ROLL BACK — the insert is discarded
-      statements:
-        - sql:
-            postgres: insert into px.account(id, owner, balance, version) values (?, ?, ?, ?)
-          binds: [7, Newton, "5.00", 1]
+      databaseCalls: 0
+      note: buffer an insert of a new account 7, then ROLL BACK — the abort discards the still-buffered insert unsent
     - objectQuery:
         target: parallax.compatibility.Account
         predicate:
@@ -30,4 +26,4 @@ when:
           binds: [7]
       expectRows: []
 then:
-  databaseCalls: 2
+  databaseCalls: 1

@@ -1176,9 +1176,9 @@ def test_predicate_shaped_write_sequence_entry_refuses_loudly(lane: str) -> None
 
 
 def test_run_scenario_case_readless_predicate_write_rollback_aborts_but_counts_the_call() -> None:
-    # `_run_readless_predicate_write`'s own abort contract mirrors the keyed-
-    # write one: the golden DML still executes (and counts its Database Call)
-    # before the forced flush + intentional abort discards it.
+    # A predicate write executes at its own call, inside the scope the
+    # intentional abort then discards, so its statement still counts its
+    # Database Call.
     case = _synthetic_write(
         "scenario",
         {

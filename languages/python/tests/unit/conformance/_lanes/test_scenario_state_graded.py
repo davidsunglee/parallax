@@ -93,26 +93,25 @@ def _update(row: dict[str, Any], **entry: Any) -> dict[str, Any]:
     ],
 )
 def test_a_flush_failure_is_reported_where_the_flush_ran(steps: list[Any], at: object) -> None:
-    case = _state_graded(steps, {"g": {"outcome": "rolledBack"}})
+    fate = {
+        "outcome": "rolledBack",
+        "flushFailure": {
+            "at": at,
+            "entity": "parallax.compatibility.Account",
+            "key": {"id": 1},
+            "shortfall": "failedPrecondition",
+        },
+    }
+    case = _state_graded(steps, {"g": fate})
     port = FakeWritePort(find_rows=[_ACCOUNT_ROW], zero_affected_for=("update px.account",))
 
     run = scenario.run_scenario_case(case, port)
 
-    assert run.units == {
-        "g": {
-            "outcome": "rolledBack",
-            "flushFailure": {
-                "at": at,
-                "entity": "parallax.compatibility.Account",
-                "key": {"id": 1},
-                "shortfall": "failedPrecondition",
-            },
-        }
-    }
+    assert run.units == {"g": fate}
     assert port.rollbacks == 1
 
 
-def test_an_abandoned_group_rolls_back_what_it_flushed_and_states_no_failure() -> None:
+def test_an_abandoned_group_discards_its_pending_writes_unsent_and_states_no_failure() -> None:
     case = _state_graded(
         [_FIND, {"uow": "g", "write": [_update({"id": 1, "owner": "Bo"}, on=0)]}],
         {"g": {"outcome": "rolledBack"}},
@@ -130,7 +129,7 @@ def test_an_abandoned_group_rolls_back_what_it_flushed_and_states_no_failure() -
     run = scenario.run_scenario_case(case, port)
 
     assert run.units == {"g": {"outcome": "rolledBack"}}
-    assert len(port.writes) == 1
+    assert port.writes == []
     assert port.rollbacks == 1
 
 

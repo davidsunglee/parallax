@@ -1028,7 +1028,7 @@
                 "required": ["objectQuery"]
               },
               {
-                "description": "A write step: applies golden DML between finds. By default the DML is COMMITTED so a later find observes it; with `rollback: true` an UNGROUPED step's DML is applied and then ROLLED BACK; a grouped step's fate is its group's (`then.units`). A no-op write issues NO DML: it declares `databaseCalls: 0` and lists no `statements`. A grouped write's submission MAY name the read step whose result it settles against with `on` (m-case-format *Settling against a grouped find*): the write then settles against the observation that read recorded, rather than one resolved from case state.",
+                "description": "A write step: applies golden DML between finds. By default the DML is COMMITTED so a later find observes it; with `rollback: true` an UNGROUPED step's unit of work ABORTS instead, and the keyed writes it still has buffered issue nothing; a grouped step's fate is its group's (`then.units`). A no-op write issues NO DML: it declares `databaseCalls: 0` and lists no `statements`. A grouped write's submission MAY name the read step whose result it settles against with `on` (m-case-format *Settling against a grouped find*): the write then settles against the observation that read recorded, rather than one resolved from case state.",
                 "required": ["write"]
               },
               {
@@ -1254,7 +1254,7 @@
                 ]
               },
               "rollback": {
-                "description": "Optional (write steps only). When true, the step's golden DML is applied and then ROLLED BACK instead of committed — the observable form of the m-unit-work abort contract. It is the fate of an UNGROUPED step's own unit of work, which rolls back right after it; a grouped step states none, its group's fate being `then.units`'s. The rolled-back DML still executes, so the step's databaseCalls count its statements exactly as a committed write does.",
+                "description": "Optional (write steps only). When true, the step's unit of work ABORTS once the step's call has run instead of committing — the observable form of the m-unit-work abort contract. It is the fate of an UNGROUPED step's own unit of work; a grouped step states none, its group's fate being `then.units`'s. What the step's call presented — a predicate write's statement, the reads its writes owe — is listed and counted exactly as a committed write's is; the keyed writes still buffered at the abort are discarded unsent, so they contribute no statement and no Database Call.",
                 "type": "boolean"
               },
               "uow": {
