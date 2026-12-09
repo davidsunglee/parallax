@@ -9,7 +9,9 @@ use std::sync::{Mutex, PoisonError};
 use crate::database_binding::{Binding, ResolvedBinding, resolve};
 use crate::error::{Error, ErrorKind};
 use crate::model::DomainModel;
-use crate::port::{AccessMode, DatabaseAdapter, DatabasePort, PortConnection, TransactionEnd};
+use crate::port::{
+    AccessMode, DatabaseAdapter, DatabasePort, PortConnection, TaskId, TransactionEnd,
+};
 use crate::sql::StatementCache;
 
 /// The edition of the model a root serves, which every snapshot it delivers
@@ -111,6 +113,12 @@ impl Runtime {
     /// When no connection could be acquired.
     pub async fn acquire(&self) -> Result<Box<dyn PortConnection>, Error> {
         Ok(self.port.acquire().await?)
+    }
+
+    /// The task being polled on the calling thread, as the adapter names it.
+    #[must_use]
+    pub fn current_task(&self) -> Option<TaskId> {
+        self.port.current_task()
     }
 }
 

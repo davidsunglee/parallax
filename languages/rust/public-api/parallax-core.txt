@@ -1774,6 +1774,7 @@ impl core::panic::unwind_safe::UnwindSafe for parallax_core::ResolvedTable
 pub struct parallax_core::Runtime
 impl parallax_core::Runtime
 pub async fn parallax_core::Runtime::acquire(&self) -> core::result::Result<alloc::boxed::Box<dyn parallax_core::PortConnection>, parallax_core::Error>
+pub fn parallax_core::Runtime::current_task(&self) -> core::option::Option<parallax_core::TaskId>
 pub fn parallax_core::Runtime::edition(&self) -> parallax_core::Edition
 pub fn parallax_core::Runtime::model(&self) -> &parallax_core::DomainModel
 pub async fn parallax_core::Runtime::open(&dyn parallax_core::DatabaseAdapter, parallax_core::DomainModel, &parallax_core::Binding, usize) -> core::result::Result<Self, parallax_core::Error>
@@ -1879,6 +1880,27 @@ impl core::marker::Unpin for parallax_core::TableOverride
 impl core::marker::UnsafeUnpin for parallax_core::TableOverride
 impl core::panic::unwind_safe::RefUnwindSafe for parallax_core::TableOverride
 impl core::panic::unwind_safe::UnwindSafe for parallax_core::TableOverride
+pub struct parallax_core::TaskId(_)
+impl parallax_core::TaskId
+pub const fn parallax_core::TaskId::new(u64) -> Self
+impl core::clone::Clone for parallax_core::TaskId
+pub fn parallax_core::TaskId::clone(&self) -> Self
+impl core::cmp::Eq for parallax_core::TaskId
+impl core::cmp::PartialEq for parallax_core::TaskId
+pub fn parallax_core::TaskId::eq(&self, &Self) -> bool
+impl core::fmt::Debug for parallax_core::TaskId
+pub fn parallax_core::TaskId::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for parallax_core::TaskId
+impl core::marker::StructuralPartialEq for parallax_core::TaskId
+impl core::marker::Forget for parallax_core::TaskId
+impl core::marker::Freeze for parallax_core::TaskId
+impl core::marker::Move for parallax_core::TaskId
+impl core::marker::Send for parallax_core::TaskId
+impl core::marker::Sync for parallax_core::TaskId
+impl core::marker::Unpin for parallax_core::TaskId
+impl core::marker::UnsafeUnpin for parallax_core::TaskId
+impl core::panic::unwind_safe::RefUnwindSafe for parallax_core::TaskId
+impl core::panic::unwind_safe::UnwindSafe for parallax_core::TaskId
 pub struct parallax_core::ValueObjectAttributeMetadata<'m>
 impl<'m> parallax_core::ValueObjectAttributeMetadata<'m>
 pub fn parallax_core::ValueObjectAttributeMetadata<'m>::entity(&self) -> &'m parallax_core::EntityIdentity
@@ -1934,6 +1956,7 @@ pub fn parallax_core::DatabaseAdapter::open(&self, core::num::nonzero::NonZeroUs
 pub trait parallax_core::DatabasePort: core::marker::Send + core::marker::Sync + 'static
 pub fn parallax_core::DatabasePort::acquire(&self) -> parallax_core::PortFuture<'_, alloc::boxed::Box<dyn parallax_core::PortConnection>>
 pub fn parallax_core::DatabasePort::close(&self)
+pub fn parallax_core::DatabasePort::current_task(&self) -> core::option::Option<parallax_core::TaskId>
 pub fn parallax_core::DatabasePort::dialect(&self) -> &'static parallax_core::Dialect
 pub trait parallax_core::PortConnection: core::marker::Send + core::marker::Sync
 pub fn parallax_core::PortConnection::begin(&self, parallax_core::AccessMode) -> parallax_core::PortFuture<'_, ()>

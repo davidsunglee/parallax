@@ -5,8 +5,9 @@ use std::time::Duration;
 use parallax_core::{
     AcquisitionError, AcquisitionReason, Bind, CellError, ConfigurationError, DatabaseAdapter,
     DatabasePort, Dialect, NeutralType, PortConnection, PortError, PortFuture, Release,
-    StartupError, StartupPhase, Statement, Value,
+    StartupError, StartupPhase, Statement, TaskId, Value,
 };
+use tokio::task;
 use tokio::time::{Instant, timeout_at};
 
 use crate::DIALECT;
@@ -170,6 +171,13 @@ impl DatabasePort for PostgresRuntime {
                 .map(|lease| Box::new(lease) as Box<dyn PortConnection>)
                 .map_err(PortError::Acquisition)
         })
+    }
+
+    fn current_task(&self) -> Option<TaskId> {
+        // tokio shows a task id's number only through its display.
+        task::try_id()
+            .and_then(|id| id.to_string().parse().ok())
+            .map(TaskId::new)
     }
 
     fn close(&self) {

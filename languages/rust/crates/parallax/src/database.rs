@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use parallax_core::{
     AccessMode, Attempt, Binding, DatabaseAdapter, DomainModel, Edition, EntityId, EntityIdentity,
-    EntityMetadata, Error, ErrorKind, Fetched, Origin, ReadPlan, Runtime,
+    EntityMetadata, Error, ErrorKind, Fetched, Origin, ReadPlan, Runtime, TaskId,
 };
 
 use crate::read::sealed::ReadSource;
@@ -288,32 +288,46 @@ impl ReadSource for ReadOnlyTxnContext {
     }
 }
 
+/// What polls a transaction: a task the adapter names, or a poll outside any
+/// task, which stands for every such poll on its thread.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Poller {
+    Task(TaskId),
+    Untasked,
+}
+
 thread_local! {
-    /// Whether the task polled on this thread is inside a transaction.
-    static IN_TRANSACTION: Cell<bool> = const { Cell::new(false) };
+    /// What is polling a transaction on this thread, if anything is.
+    static POLLING: Cell<Option<Poller>> = const { Cell::new(None) };
 }
 
-/// Marks the thread as inside a transaction for one poll.
-struct Inside(bool);
+/// Marks `poller`'s transaction as polled on this thread for one poll.
+struct Polling(Option<Poller>);
 
-impl Inside {
-    fn enter() -> Self {
-        Self(IN_TRANSACTION.replace(true))
+impl Polling {
+    fn enter(poller: Poller) -> Self {
+        Self(POLLING.replace(Some(poller)))
     }
 }
 
-impl Drop for Inside {
+impl Drop for Polling {
     fn drop(&mut self) {
-        IN_TRANSACTION.set(self.0);
+        POLLING.set(self.0);
     }
 }
 
-/// Runs `transaction`, refusing it when the task already runs one: a
-/// transaction nested on the same task is polled inside its parent's poll.
+/// Runs `transaction`, refusing it when its task already runs one: a
+/// transaction nested on the same task is polled inside its parent's poll,
+/// while another task polled there, as by a `LocalSet`, has an identity of
+/// its own.
 async fn exclusive<T, E: From<Error>>(
+    runtime: &Runtime,
     transaction: impl Future<Output = Result<T, E>>,
 ) -> Result<T, E> {
-    if IN_TRANSACTION.get() {
+    let poller = runtime
+        .current_task()
+        .map_or(Poller::Untasked, Poller::Task);
+    if POLLING.get() == Some(poller) {
         return Err(Error::new(
             ErrorKind::Usage,
             "transaction-nested",
@@ -323,7 +337,7 @@ async fn exclusive<T, E: From<Error>>(
     }
     let mut transaction = pin!(transaction);
     poll_fn(|context| {
-        let _inside = Inside::enter();
+        let _polling = Polling::enter(poller);
         transaction.as_mut().poll(context)
     })
     .await
@@ -344,7 +358,7 @@ impl ScopedDatabase {
     where
         E: From<Error>,
     {
-        exclusive(self.attempt(work)).await
+        exclusive(&self.0.runtime, self.attempt(work)).await
     }
 
     /// Runs `work` in a read-only transaction.
@@ -359,7 +373,7 @@ impl ScopedDatabase {
     where
         E: From<Error>,
     {
-        exclusive(self.attempt(work)).await
+        exclusive(&self.0.runtime, self.attempt(work)).await
     }
 
     /// The one attempt runner: begin in the context's access mode, run the

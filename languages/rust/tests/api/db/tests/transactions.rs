@@ -3,8 +3,11 @@ mod common;
 use std::time::Duration;
 
 use common::{AppError, Reading, Wallet, ada, app_failure, database, scope};
+use futures_util::StreamExt;
+use futures_util::stream::FuturesUnordered;
 use parallax::prelude::*;
-use parallax::{ErrorKind, Wire};
+use parallax::{ErrorKind, ScopedDatabase, Wire};
+use tokio::task::LocalSet;
 use tokio::time::{sleep, timeout};
 
 /// Waits until `condition` holds, failing the test after ten seconds.
@@ -76,6 +79,78 @@ async fn a_transaction_nested_on_the_same_task_is_refused() {
     );
     let after = db.transact(async |_| Ok::<_, AppError>(1)).await.unwrap();
     assert_eq!(after, 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_transaction_nested_inside_a_combinator_on_the_same_task_is_refused() {
+    let database = database().await;
+    let db = scope(&database).await;
+    let local = LocalSet::new();
+    let task = local.spawn_local(async move {
+        let joined = db
+            .transact(async |_| {
+                let (nested, ()) =
+                    tokio::join!(db.read_only(async |_| Ok::<_, AppError>(())), async {});
+                nested
+            })
+            .await;
+        let unordered = db
+            .read_only(async |_| {
+                let mut nested: FuturesUnordered<_> =
+                    [db.transact(async |_| Ok::<_, AppError>(()))]
+                        .into_iter()
+                        .collect();
+                nested.next().await.unwrap()
+            })
+            .await;
+        (joined, unordered)
+    });
+    let (joined, unordered) = local.run_until(task).await.unwrap();
+    assert_eq!(
+        app_failure(joined),
+        (ErrorKind::Usage, "transaction-nested")
+    );
+    assert_eq!(
+        app_failure(unordered),
+        (ErrorKind::Usage, "transaction-nested")
+    );
+}
+
+/// Counts the wallets in a transaction of its own, then nests one
+/// transaction inside another.
+async fn read_then_nest(db: ScopedDatabase) -> (Result<usize, AppError>, Result<(), AppError>) {
+    let wallets = db
+        .read_only(async |tx| Ok::<_, AppError>(tx.find(Wallet::all()).await?.len()))
+        .await;
+    let nested = db
+        .read_only(async |_| db.read_only(async |_| Ok::<_, AppError>(())).await)
+        .await;
+    (wallets, nested)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_local_task_polled_inside_a_transaction_runs_its_own() {
+    let database = database().await;
+    let db = scope(&database).await;
+    let ((wallets, nested_on_local), nested_after) = db
+        .transact(async |_| {
+            let local = LocalSet::new();
+            let child = local.spawn_local(read_then_nest(db.clone()));
+            let on_local = local.run_until(child).await.unwrap();
+            let nested_after = db.read_only(async |_| Ok::<_, AppError>(())).await;
+            Ok::<_, AppError>((on_local, nested_after))
+        })
+        .await
+        .unwrap();
+    assert_eq!(wallets.unwrap(), 2);
+    assert_eq!(
+        app_failure(nested_on_local),
+        (ErrorKind::Usage, "transaction-nested")
+    );
+    assert_eq!(
+        app_failure(nested_after),
+        (ErrorKind::Usage, "transaction-nested")
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

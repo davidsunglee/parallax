@@ -43,6 +43,10 @@ pub trait DatabasePort: Send + Sync + 'static {
     /// nothing leased.
     fn acquire(&self) -> PortFuture<'_, Box<dyn PortConnection>>;
 
+    /// The task of this adapter's async runtime being polled on the calling
+    /// thread, or `None` for a poll outside any task it runs.
+    fn current_task(&self) -> Option<TaskId>;
+
     /// Stops admission and releases what the runtime holds idle; a lease
     /// already handed out finishes its work. Closing twice changes nothing.
     fn close(&self);
@@ -76,6 +80,18 @@ pub trait PortConnection: Send + Sync {
     /// disposed of without a transaction command, and its commit fails. A
     /// failed transaction command disposes of the connection.
     fn finish(self: Box<Self>, end: TransactionEnd) -> PortFuture<'static, Release>;
+}
+
+/// A task of an adapter's async runtime, distinct from every other task that
+/// runtime runs at the same time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TaskId(u64);
+
+impl TaskId {
+    #[must_use]
+    pub const fn new(id: u64) -> Self {
+        Self(id)
+    }
 }
 
 /// Whether a transaction may write.
