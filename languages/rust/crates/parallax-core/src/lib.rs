@@ -56,6 +56,6 @@ pub use neutral_type::{NeutralType, Numeric};
 pub use port::{
     AccessMode, AcquisitionError, AcquisitionReason, Bind, CellError, ConfigurationError,
     DatabaseAdapter, DatabasePort, Invalidation, PortConnection, PortError, PortFuture, Release,
-    ResultSet, ResultSetRow, StartupError, StartupPhase, Statement, TransactionEnd,
+    ResultSet, ResultSetRow, StartupError, StartupPhase, Statement, TaskId, TransactionEnd,
 };
 pub use value::{EntityRow, Value};

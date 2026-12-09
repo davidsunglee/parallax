@@ -455,6 +455,7 @@ dependencies = [
 name = "parallax-test-api-db"
 version = "0.0.0"
 dependencies = [
+ "futures-util",
  "parallax",
  "parallax-descriptor",
  "parallax-fixture-db",

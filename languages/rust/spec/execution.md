@@ -131,7 +131,10 @@ db.transact(async move |tx| {
   `db.transact::<AppError, _>(async move |tx| { .. })`.
 - **A function joins a transaction by taking its context.** There is no
   ambient transaction, and a nested `transact` or `read_only` on the same task
-  is refused at run time.
+  is refused at run time. The adapter names the task: under
+  `parallax-postgres` it is a tokio task, so a `spawn_local` task polled
+  inside a transaction runs its own, and every poll outside a task counts as
+  one task per thread.
 
 ### Dropping and deadlines
 
