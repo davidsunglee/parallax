@@ -1,0 +1,62 @@
+error[E0277]: the trait bound `Declined: From<parallax::Error>` is not satisfied
+ --> ui/transact_requires_an_error_parallax_converts_into.rs:7:8
+  |
+7 |     db.transact(async |_| Err(Declined)).await
+  |        ^^^^^^^^ unsatisfied trait bound
+  |
+help: the trait `From<parallax::Error>` is not implemented for `Declined`
+ --> ui/transact_requires_an_error_parallax_converts_into.rs:4:1
+  |
+4 | struct Declined;
+  | ^^^^^^^^^^^^^^^
+note: required by a bound in `ScopedDatabase::transact`
+ --> $WORKSPACE/crates/parallax/src/database.rs
+  |
+  | impl ScopedDatabase {
+...
+  |     pub async fn transact<E, T>(
+...
+  |         E: From<Error>,
+  |            ^^^^^^^^^^^ required by this bound in `ScopedDatabase::transact`
+
+error[E0277]: the trait bound `Declined: From<parallax::Error>` is not satisfied
+ --> ui/transact_requires_an_error_parallax_converts_into.rs:7:5
+  |
+7 |     db.transact(async |_| Err(Declined)).await
+  |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ unsatisfied trait bound
+  |
+help: the trait `From<parallax::Error>` is not implemented for `Declined`
+ --> ui/transact_requires_an_error_parallax_converts_into.rs:4:1
+  |
+4 | struct Declined;
+  | ^^^^^^^^^^^^^^^
+note: required by a bound in `ScopedDatabase::transact`
+ --> $WORKSPACE/crates/parallax/src/database.rs
+  |
+  | impl ScopedDatabase {
+...
+  |     pub async fn transact<E, T>(
+...
+  |         E: From<Error>,
+  |            ^^^^^^^^^^^ required by this bound in `ScopedDatabase::transact`
+
+error[E0277]: the trait bound `Declined: From<parallax::Error>` is not satisfied
+ --> ui/transact_requires_an_error_parallax_converts_into.rs:7:42
+  |
+7 |     db.transact(async |_| Err(Declined)).await
+  |                                          ^^^^^ unsatisfied trait bound
+  |
+help: the trait `From<parallax::Error>` is not implemented for `Declined`
+ --> ui/transact_requires_an_error_parallax_converts_into.rs:4:1
+  |
+4 | struct Declined;
+  | ^^^^^^^^^^^^^^^
+note: required by a bound in `ScopedDatabase::transact`
+ --> $WORKSPACE/crates/parallax/src/database.rs
+  |
+  | impl ScopedDatabase {
+...
+  |     pub async fn transact<E, T>(
+...
+  |         E: From<Error>,
+  |            ^^^^^^^^^^^ required by this bound in `ScopedDatabase::transact`

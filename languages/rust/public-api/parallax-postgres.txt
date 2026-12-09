@@ -8,7 +8,7 @@ impl core::fmt::Debug for parallax_postgres::PostgresAdapter
 pub fn parallax_postgres::PostgresAdapter::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl parallax_core::port::DatabaseAdapter for parallax_postgres::PostgresAdapter
 pub fn parallax_postgres::PostgresAdapter::dialect(&self) -> &'static parallax_core::dialect::Dialect
-pub fn parallax_postgres::PostgresAdapter::open(&self) -> parallax_core::port::PortFuture<'_, alloc::boxed::Box<dyn parallax_core::port::DatabasePort>>
+pub fn parallax_postgres::PostgresAdapter::open(&self, core::num::nonzero::NonZeroUsize) -> parallax_core::port::PortFuture<'_, alloc::boxed::Box<dyn parallax_core::port::DatabasePort>>
 impl core::marker::Forget for parallax_postgres::PostgresAdapter
 impl core::marker::Freeze for parallax_postgres::PostgresAdapter
 impl core::marker::Move for parallax_postgres::PostgresAdapter
@@ -35,6 +35,32 @@ impl core::marker::Unpin for parallax_postgres::PostgresAdapterBuilder
 impl core::marker::UnsafeUnpin for parallax_postgres::PostgresAdapterBuilder
 impl !core::panic::unwind_safe::RefUnwindSafe for parallax_postgres::PostgresAdapterBuilder
 impl !core::panic::unwind_safe::UnwindSafe for parallax_postgres::PostgresAdapterBuilder
+pub struct parallax_postgres::PostgresBinding
+impl parallax_postgres::PostgresBinding
+pub fn parallax_postgres::PostgresBinding::default_schema(self, impl core::convert::Into<alloc::string::String>) -> Self
+pub fn parallax_postgres::PostgresBinding::entity(self, parallax_core::model::identity::EntityIdentity, parallax_postgres::PostgresTable) -> Self
+pub fn parallax_postgres::PostgresBinding::namespace(self, impl core::convert::Into<alloc::string::String>, impl core::convert::Into<alloc::string::String>) -> Self
+impl core::clone::Clone for parallax_postgres::PostgresBinding
+pub fn parallax_postgres::PostgresBinding::clone(&self) -> Self
+impl core::cmp::Eq for parallax_postgres::PostgresBinding
+impl core::cmp::PartialEq for parallax_postgres::PostgresBinding
+pub fn parallax_postgres::PostgresBinding::eq(&self, &Self) -> bool
+impl core::convert::From<parallax_postgres::PostgresBinding> for parallax_core::database_binding::Binding
+pub fn parallax_core::database_binding::Binding::from(parallax_postgres::PostgresBinding) -> Self
+impl core::default::Default for parallax_postgres::PostgresBinding
+pub fn parallax_postgres::PostgresBinding::default() -> Self
+impl core::fmt::Debug for parallax_postgres::PostgresBinding
+pub fn parallax_postgres::PostgresBinding::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for parallax_postgres::PostgresBinding
+impl core::marker::Forget for parallax_postgres::PostgresBinding
+impl core::marker::Freeze for parallax_postgres::PostgresBinding
+impl core::marker::Move for parallax_postgres::PostgresBinding
+impl core::marker::Send for parallax_postgres::PostgresBinding
+impl core::marker::Sync for parallax_postgres::PostgresBinding
+impl core::marker::Unpin for parallax_postgres::PostgresBinding
+impl core::marker::UnsafeUnpin for parallax_postgres::PostgresBinding
+impl core::panic::unwind_safe::RefUnwindSafe for parallax_postgres::PostgresBinding
+impl core::panic::unwind_safe::UnwindSafe for parallax_postgres::PostgresBinding
 pub struct parallax_postgres::PostgresEndpoint
 impl parallax_postgres::PostgresEndpoint
 pub fn parallax_postgres::PostgresEndpoint::idle_timeout(self, core::time::Duration) -> Self
@@ -56,4 +82,27 @@ impl core::marker::Unpin for parallax_postgres::PostgresEndpoint
 impl core::marker::UnsafeUnpin for parallax_postgres::PostgresEndpoint
 impl !core::panic::unwind_safe::RefUnwindSafe for parallax_postgres::PostgresEndpoint
 impl !core::panic::unwind_safe::UnwindSafe for parallax_postgres::PostgresEndpoint
+pub struct parallax_postgres::PostgresTable
+impl parallax_postgres::PostgresTable
+pub fn parallax_postgres::PostgresTable::name(self, impl core::convert::Into<alloc::string::String>) -> Self
+pub fn parallax_postgres::PostgresTable::schema(self, impl core::convert::Into<alloc::string::String>) -> Self
+impl core::clone::Clone for parallax_postgres::PostgresTable
+pub fn parallax_postgres::PostgresTable::clone(&self) -> Self
+impl core::cmp::Eq for parallax_postgres::PostgresTable
+impl core::cmp::PartialEq for parallax_postgres::PostgresTable
+pub fn parallax_postgres::PostgresTable::eq(&self, &Self) -> bool
+impl core::default::Default for parallax_postgres::PostgresTable
+pub fn parallax_postgres::PostgresTable::default() -> Self
+impl core::fmt::Debug for parallax_postgres::PostgresTable
+pub fn parallax_postgres::PostgresTable::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for parallax_postgres::PostgresTable
+impl core::marker::Forget for parallax_postgres::PostgresTable
+impl core::marker::Freeze for parallax_postgres::PostgresTable
+impl core::marker::Move for parallax_postgres::PostgresTable
+impl core::marker::Send for parallax_postgres::PostgresTable
+impl core::marker::Sync for parallax_postgres::PostgresTable
+impl core::marker::Unpin for parallax_postgres::PostgresTable
+impl core::marker::UnsafeUnpin for parallax_postgres::PostgresTable
+impl core::panic::unwind_safe::RefUnwindSafe for parallax_postgres::PostgresTable
+impl core::panic::unwind_safe::UnwindSafe for parallax_postgres::PostgresTable
 pub const parallax_postgres::DIALECT: parallax_core::dialect::Dialect

@@ -1,10 +1,15 @@
 //! The common runtime: the lifecycle-neutral engine that the lifecycle extension
 //! and every database adapter build on. It names no database driver.
 
+mod cache;
 mod concurrency;
 mod credentials;
+mod database_binding;
 mod db_error;
 mod dialect;
+mod error;
+mod execution;
+mod facets;
 mod formation;
 mod formation_profile;
 mod inheritance;
@@ -12,10 +17,24 @@ mod model;
 mod neutral_type;
 mod pk_gen;
 mod port;
+mod read_delivery;
+mod read_planning;
 mod relationship;
+mod sql;
 mod storage_layout;
 mod value;
 mod value_object;
+
+pub use cache::LruCache;
+pub use database_binding::{
+    Binding, BindingIssue, BindingPhase, BindingRefusal, Location, ResolvedBinding, ResolvedTable,
+    TableOverride, resolve,
+};
+pub use error::{Error, ErrorKind};
+pub use execution::{Attempt, AttemptId, Edition, Origin, Runtime};
+pub use read_delivery::{Fetched, MemberCells};
+pub use read_planning::{ObjectQuery, ReadPlan, entity_named};
+pub use storage_layout::{ColumnSlot, ColumnTier, EntityLayout, SlotContributor, SlotPosition};
 
 pub use credentials::{CredentialError, CredentialSource, Credentials, DriverManaged, Password};
 pub use db_error::{Category, DatabaseError, NativeFailure, PhysicalTable};
@@ -24,9 +43,9 @@ pub use formation::ModelIssues;
 pub use formation_profile::form_model;
 pub use model::{
     AsOfAxisMetadata, AttributeDeclaration, AttributeMetadata, Cardinality, DomainModel,
-    EntityDeclaration, EntityIdentity, EntityMetadata, EntityReference, IndexDeclaration,
+    EntityDeclaration, EntityId, EntityIdentity, EntityMetadata, EntityReference, IndexDeclaration,
     IndexMetadata, Inheritance, InheritanceMetadata, InheritanceStrategy, JoinMetadata,
-    KeySequence, MisplacedFamilyFact, ModelIssue, ModelLocation, Multiplicity,
+    KeySequence, MemberPosition, MisplacedFamilyFact, ModelIssue, ModelLocation, Multiplicity,
     NestedValueObjectMetadata, NestedValueObjectOccurrence, NullPlacement, OrderDeclaration,
     PersistenceMode, PrimaryKeyGeneration, RelationshipDeclaration, RelationshipKind,
     RelationshipMetadata, RelationshipOrderMetadata, SortDirection, StorageLayout,
@@ -35,8 +54,8 @@ pub use model::{
 };
 pub use neutral_type::{NeutralType, Numeric};
 pub use port::{
-    AcquisitionError, AcquisitionReason, Bind, CellError, ConfigurationError, DatabaseAdapter,
-    DatabasePort, Invalidation, PortConnection, PortError, PortFuture, Release, ResultSet,
-    ResultSetRow, StartupError, StartupPhase, Statement,
+    AccessMode, AcquisitionError, AcquisitionReason, Bind, CellError, ConfigurationError,
+    DatabaseAdapter, DatabasePort, Invalidation, PortConnection, PortError, PortFuture, Release,
+    ResultSet, ResultSetRow, StartupError, StartupPhase, Statement, TransactionEnd,
 };
-pub use value::Value;
+pub use value::{EntityRow, Value};

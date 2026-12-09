@@ -1,6 +1,9 @@
+use std::any::TypeId;
+use std::collections::HashMap;
 use std::marker::PhantomData;
+use std::sync::Arc;
 
-use parallax_core::{DomainModel, EntityDeclaration, ModelIssues};
+use parallax_core::{DomainModel, EntityDeclaration, EntityId, EntityIdentity, ModelIssues};
 
 use crate::Entity;
 
@@ -26,6 +29,7 @@ use crate::Entity;
 #[derive(Debug, Clone)]
 pub struct TypedModel {
     model: DomainModel,
+    types: Arc<HashMap<TypeId, EntityId>>,
 }
 
 /// Composes a [`TypedModel`] from its entities. `build()` exists once an
@@ -33,6 +37,7 @@ pub struct TypedModel {
 #[derive(Debug)]
 pub struct TypedModelBuilder<State = Composed> {
     declarations: Vec<EntityDeclaration>,
+    types: Vec<(TypeId, EntityIdentity)>,
     state: PhantomData<State>,
 }
 
@@ -49,6 +54,7 @@ impl TypedModel {
     pub fn builder() -> TypedModelBuilder<Empty> {
         TypedModelBuilder {
             declarations: Vec::new(),
+            types: Vec::new(),
             state: PhantomData,
         }
     }
@@ -58,6 +64,11 @@ impl TypedModel {
     pub fn domain_model(&self) -> &DomainModel {
         &self.model
     }
+
+    pub(crate) fn into_parts(self) -> (DomainModel, HashMap<TypeId, EntityId>) {
+        let types = Arc::unwrap_or_clone(self.types);
+        (self.model, types)
+    }
 }
 
 impl<State> TypedModelBuilder<State> {
@@ -65,8 +76,11 @@ impl<State> TypedModelBuilder<State> {
     pub fn entity<T: Entity>(self) -> TypedModelBuilder<Composed> {
         let mut declarations = self.declarations;
         declarations.push(T::declaration());
+        let mut types = self.types;
+        types.push((TypeId::of::<T>(), T::IDENTITY));
         TypedModelBuilder {
             declarations,
+            types,
             state: PhantomData,
         }
     }
@@ -79,6 +93,17 @@ impl TypedModelBuilder<Composed> {
     ///
     /// [`ModelIssues`] holds every issue formation raises.
     pub fn build(self) -> Result<TypedModel, ModelIssues> {
-        parallax_core::form_model(self.declarations).map(|model| TypedModel { model })
+        let model = parallax_core::form_model(self.declarations)?;
+        let types = self
+            .types
+            .iter()
+            .filter_map(|(type_id, identity)| {
+                model.entity(identity).map(|entity| (*type_id, entity.id()))
+            })
+            .collect();
+        Ok(TypedModel {
+            model,
+            types: Arc::new(types),
+        })
     }
 }

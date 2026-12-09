@@ -54,7 +54,7 @@ fn read(element: &Element<'_>) -> ElementResult<EntityDeclaration> {
         .table(element.optional_text("table")?.map(str::to_owned))
         .persistence(element.word("persistence")?)
         .temporality(element.word("temporality")?)
-        .layout(read_layout(element)?)
+        .storage(read_layout(element)?)
         .inheritance(inheritance)
         .misplaced(misplaced.into_iter().flatten());
     // An endpoint name a subtype authors is formation's to judge.
@@ -129,7 +129,7 @@ pub(crate) fn write(entity: EntityMetadata<'_>) -> Written {
     let relationships = written_sequence(entity.declared_relationships().map(relationship::write))?;
     let indices = written_sequence(entity.authored_indices().map(index::write))?;
     let value_objects = written_sequence(entity.declared_value_objects().map(value_object::write))?;
-    let layout = write_layout(entity.declared_layout())?;
+    let layout = write_layout(entity.declared_storage())?;
     let inheritance = entity.inheritance().map(inheritance::write).transpose()?;
     Entries::default()
         .with("name", text(identity.name()))

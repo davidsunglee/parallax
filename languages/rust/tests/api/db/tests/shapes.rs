@@ -1,0 +1,86 @@
+mod common;
+
+use common::failure;
+use parallax::prelude::*;
+use parallax::{BindingPhase, Database, ErrorKind, Wire};
+use parallax_fixture_db::{PINNED_POSTGRES, provisioner};
+use parallax_postgres::{PostgresAdapter, PostgresBinding, PostgresTable};
+
+#[derive(Entity)]
+#[parallax(namespace = "billing", table = "payments")]
+#[parallax(strategy = table_per_hierarchy, tag(column = "kind"))]
+pub struct Payment {
+    #[parallax(primary_key)]
+    pub id: i64,
+    pub amount: i64,
+}
+
+#[derive(Entity)]
+#[parallax(namespace = "billing", tag_value = "card")]
+pub struct CardPayment {
+    #[parallax(parent)]
+    pub payment: Payment,
+    pub last_four: String,
+}
+
+#[derive(Entity)]
+#[parallax(namespace = "billing", table = "fees")]
+#[parallax(optimistic_locking(version: i64))]
+pub struct Fee {
+    #[parallax(primary_key)]
+    pub id: i64,
+}
+
+fn model() -> TypedModel {
+    TypedModel::builder()
+        .entity::<Payment>()
+        .entity::<CardPayment>()
+        .entity::<Fee>()
+        .build()
+        .unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_subtype_of_a_shared_table_owns_no_table_to_bind() {
+    let database = provisioner().provision(&PINNED_POSTGRES).await;
+    let adapter = PostgresAdapter::builder(database.missing_database_endpoint()).build();
+    let binding = PostgresBinding::default()
+        .namespace("billing", "px")
+        .entity(
+            CardPayment::IDENTITY,
+            PostgresTable::default().name("cards"),
+        );
+    let error = Database::connect(adapter, model(), binding)
+        .await
+        .unwrap_err();
+    let refusal = error.as_binding_refusal().unwrap();
+    assert_eq!(refusal.phase(), BindingPhase::Resolution);
+    assert_eq!(
+        refusal
+            .issues()
+            .iter()
+            .map(parallax::BindingIssue::code)
+            .collect::<Vec<_>>(),
+        ["binding-entity-owns-no-table"]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_read_refuses_an_entity_that_is_not_plain() {
+    let database = provisioner().provision(&PINNED_POSTGRES).await;
+    let db = Database::connect(
+        PostgresAdapter::builder(database.endpoint()).build(),
+        model(),
+        PostgresBinding::default().namespace("billing", "px"),
+    )
+    .await
+    .unwrap()
+    .using_database_login();
+    let unsupported = (ErrorKind::Usage, "entity-shape-unsupported");
+    assert_eq!(failure(db.find(Payment::all()).await), unsupported);
+    assert_eq!(failure(db.find(CardPayment::all()).await), unsupported);
+    assert_eq!(
+        failure(db.find(Wire::query("billing.Fee")).await),
+        unsupported
+    );
+}

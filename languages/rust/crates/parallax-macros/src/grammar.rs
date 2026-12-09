@@ -44,7 +44,7 @@ pub(crate) struct Header {
     pub(crate) tag_value: Option<LitStr>,
     pub(crate) relationships: Vec<RelationshipInput>,
     /// A document layout's structured column.
-    pub(crate) layout: Option<LitStr>,
+    pub(crate) storage: Option<LitStr>,
 }
 
 /// `optimistic_locking(version: i64, column = "..", name = "..")`.
@@ -345,8 +345,8 @@ fn header_line(header: Header, attribute: &Attribute) -> Result<Header> {
             header.tag_value = once(header.tag_value.as_ref(), nonempty(meta.value()?.parse()?)?, &meta)?;
         } else if relationship::heads_group(&meta) {
             header.relationships.push(relationship::relationship(&meta)?);
-        } else if meta.path.is_ident("layout") {
-            header.layout = once(header.layout.as_ref(), relationship::layout(&meta)?, &meta)?;
+        } else if meta.path.is_ident("storage") {
+            header.storage = once(header.storage.as_ref(), relationship::storage(&meta)?, &meta)?;
         } else {
             return Err(meta.error("unknown entity key"));
         }

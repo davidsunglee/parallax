@@ -1,5 +1,7 @@
-//! Storage Layout's Rule Set: the physical column claims of each mapping
-//! owner's table, and the consequences of a document layout.
+//! Storage Layout: the physical column claims of each mapping owner's table,
+//! judged by the Rule Set and compiled into the facet once they hold.
+
+mod facet;
 
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
@@ -10,6 +12,9 @@ use crate::model::{
     ModelLocation, Multiplicity, StorageLayout, ValueObjectMetadata, issue_codes,
 };
 use crate::relationship::Endpoints;
+
+pub use facet::{ColumnSlot, ColumnTier, EntityLayout, SlotContributor, SlotPosition};
+pub(crate) use facet::{StorageLayoutFacet, compile};
 
 issue_codes! {
     pub(crate) enum StorageLayoutCode {
@@ -27,16 +32,12 @@ type Entity<'m> = EntityMetadata<'m, Candidate>;
 /// Every column and layout defect of the candidate, mapping owner by mapping
 /// owner. Two owners that declare one table name are no defect here: a
 /// Database Binding decides whether they share a physical table.
-pub(crate) fn validate(
-    candidate: &CandidateDomainModel,
-    families: &Families<'_>,
-    endpoints: &Endpoints<'_>,
+pub(crate) fn validate<'m>(
+    candidate: &'m CandidateDomainModel,
+    families: &Families<'m>,
+    endpoints: &Endpoints<'m>,
 ) -> Vec<StorageLayoutIssue> {
-    let groups: Vec<Owner<'_>> = families
-        .table_groups(candidate)
-        .into_iter()
-        .map(|group| Owner::new(group, endpoints))
-        .collect();
+    let groups = owners(candidate, families, endpoints);
     let collisions = groups.iter().flat_map(Owner::collisions);
     // A table-per-concrete-subtype family reaches an ancestor's member once
     // per concrete table, under one root: the member is one resident.
@@ -96,6 +97,19 @@ fn override_issue(
     )
 }
 
+/// Every mapping owner's group, analysed once for the Rule Set and the facet.
+fn owners<'m>(
+    candidate: &'m CandidateDomainModel,
+    families: &Families<'m>,
+    endpoints: &Endpoints<'m>,
+) -> Vec<Owner<'m>> {
+    families
+        .table_groups(candidate)
+        .into_iter()
+        .map(|group| Owner::new(group, endpoints))
+        .collect()
+}
+
 /// One mapping owner's group, its attributes split once into those that keep
 /// a column of their own and those its document carries, its value object
 /// occurrences, and, when its root lays rows out as a document, the
@@ -110,7 +124,7 @@ struct Owner<'m> {
 
 impl<'m> Owner<'m> {
     fn new(group: TableGroup<'m>, endpoints: &Endpoints<'m>) -> Self {
-        let document = match group.root.declared_layout() {
+        let document = match group.root.declared_storage() {
             Some(StorageLayout::Document { column }) => Some(column.as_ref()),
             Some(StorageLayout::Columns) | None => None,
         };

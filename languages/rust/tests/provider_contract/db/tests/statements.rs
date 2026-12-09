@@ -207,3 +207,21 @@ async fn a_failed_statement_leaves_the_connection_reusable() {
         (true, true, Release::Returned, true)
     );
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_count_call_the_server_cannot_prepare_reports_why() {
+    let database = database().await;
+    let runtime = open(database.endpoint()).await.unwrap();
+    let lease = runtime.acquire().await.unwrap();
+    let failure = lease
+        .execute_count(&statement("delete from missing_table", []))
+        .await
+        .unwrap_err();
+    let PortError::Database(error) = failure else {
+        panic!("a database error, not {failure:?}");
+    };
+    assert_eq!(
+        (error.native_code(), lease.release()),
+        (Some("42P01"), Release::Returned)
+    );
+}

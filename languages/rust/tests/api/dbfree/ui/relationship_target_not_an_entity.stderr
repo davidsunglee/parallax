@@ -35,5 +35,5 @@ error[E0599]: the method `target_fields` exists for struct `Related<Entry, Ledge
 note: the trait `parallax::Entity` must be implemented
  --> $WORKSPACE/crates/parallax/src/entity.rs
   |
-  | pub trait Entity: Sized + 'static {
-  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  | pub trait Entity: Sized + Send + Sync + 'static {
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

@@ -1,0 +1,5 @@
+error[E0599]: no method named `transact` found for reference `&ReadOnlyTxnContext` in the current scope
+ --> ui/a_read_only_context_begins_no_transaction.rs:4:32
+  |
+4 |     db.read_only(async |tx| tx.transact(async |_| Ok::<_, parallax::Error>(())).await)
+  |                                ^^^^^^^^ method not found in `&ReadOnlyTxnContext`

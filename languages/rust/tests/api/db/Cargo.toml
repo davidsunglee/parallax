@@ -1,0 +1,17 @@
+[package]
+name = "parallax-test-api-db"
+description = "The public API's behaviour against a real database: reads, transactions and their connections."
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dev-dependencies]
+parallax = { workspace = true, features = ["serde"] }
+parallax-descriptor.workspace = true
+parallax-fixture-db.workspace = true
+parallax-postgres.workspace = true
+serde_json.workspace = true
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
+
+[lints]
+workspace = true

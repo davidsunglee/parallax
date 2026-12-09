@@ -99,8 +99,8 @@ value object reads as a plain field: `customer.billing.city`.
 `name = ".."` and `numeric(precision, scale)` alone. A value object's members
 live in the document of the occurrence that holds them, so the holding entity
 field alone declares a column, with `column = ".."` as `phones_doc` above, and
-nested occurrences declare none. Under `layout(document(..))` the occurrence
-lives in the layout's column, and formation refuses a `column = ".."` that
+nested occurrences declare none. Under `storage(document(..))` the occurrence
+lives in the storage policy's column, and formation refuses a `column = ".."` that
 names any column but the field's default. A value object has no key, version,
 read-only member or length bound; the derive refuses those keys and the
 compiler refuses `primary_key`, `read_only`, `max_length` and `numeric(..)` on
@@ -159,8 +159,8 @@ in four ways:
   the related struct with at most one direction and one null placement, as
   `order_by(placed_at.desc().nulls_first(), id)`, each unstated choice
   defaulting as [core's](../../../core/spec/m-metamodel.md) does.
-- `layout(document(column = ".."))` selects document storage. Columns, the
-  default, has no spelling. The layout is the family root's, and the schema
+- `storage(document(column = ".."))` selects document storage. Columns, the
+  default, has no spelling. The storage policy is the family root's, and the schema
   admits it on any entity, so the derive accepts it on a subtype and
   formation refuses it there.
 - `numeric(precision, scale)` accompanies every numeric field, because core

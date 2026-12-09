@@ -6,13 +6,14 @@
 //! application does.
 
 mod server;
+mod tables;
 
 use std::fmt::Display;
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use parallax_core::{Credentials, Dialect, DriverManaged, Password};
+use parallax_core::{Binding, Credentials, Dialect, DomainModel, DriverManaged, Password};
 use parallax_postgres::PostgresEndpoint;
 use tokio_postgres::{Client, SimpleQueryMessage};
 
@@ -158,6 +159,15 @@ impl TestDatabase {
                 _ => None,
             })
             .collect()
+    }
+
+    /// Creates the schemas and tables `binding` places `model`'s row owners
+    /// in, each with its columns in table order.
+    pub async fn create_tables(&self, model: &DomainModel, binding: impl Into<Binding>) {
+        self.control
+            .batch_execute(&tables::ddl(model, &binding.into()))
+            .await
+            .unwrap_or_else(|error| failed("the test tables could not be created", error));
     }
 
     /// Ends every session this database's endpoints opened, answering how

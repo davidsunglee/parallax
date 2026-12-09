@@ -42,7 +42,7 @@ pub struct Invoice {
 #[parallax(
     namespace = "sales",
     table = "notes",
-    layout(document(column = "body"))
+    storage(document(column = "body"))
 )]
 pub struct Note {
     #[parallax(primary_key)]
@@ -297,12 +297,15 @@ fn a_join_source_may_be_inherited_and_a_layout_is_the_root_s() {
         assert_eq!(join.source().name(), "ownerId");
         assert_eq!(join.source().entity().name(), "Account");
         assert_eq!(
-            entity(&model, "Note").layout(),
+            entity(&model, "Note").storage(),
             &StorageLayout::Document {
                 column: "body".into()
             }
         );
-        assert_eq!(entity(&model, "Customer").layout(), &StorageLayout::Columns);
+        assert_eq!(
+            entity(&model, "Customer").storage(),
+            &StorageLayout::Columns
+        );
     }
 }
 
@@ -313,7 +316,7 @@ fn a_descendant_inherits_its_ancestors_relationships() {
     assert!(account.relationship("owner").is_none());
     let business = entity(&model, "BusinessAccount");
     assert_eq!(business.declared_relationships().count(), 1);
-    assert_eq!(business.declared_layout(), None);
+    assert_eq!(business.declared_storage(), None);
 }
 
 #[test]
@@ -581,7 +584,7 @@ pub struct Document {
 }
 
 #[derive(Entity)]
-#[parallax(tag_value = "memo", layout(document(column = "body")))]
+#[parallax(tag_value = "memo", storage(document(column = "body")))]
 pub struct Memo {
     #[parallax(parent)]
     pub document: Document,
@@ -811,7 +814,7 @@ entities:
 }
 
 #[test]
-fn a_document_layout_keeps_a_temporal_entity_s_endpoints_in_their_own_columns() {
+fn a_document_storage_keeps_a_temporal_entity_s_endpoints_in_their_own_columns() {
     let yaml = "\
 entity:
   name: Note
@@ -960,7 +963,6 @@ pub struct Branch {
 #[derive(Entity)]
 #[parallax(table = "tellers")]
 #[parallax(reverse_of(branch: Branch.tellers))]
-#[expect(dead_code, reason = "no test reads a teller's values")]
 pub(crate) struct Teller {
     #[parallax(primary_key)]
     pub id: i64,

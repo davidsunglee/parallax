@@ -1,0 +1,7 @@
+error[E0594]: cannot assign to data in dereference of `Node<Wallet>`
+  --> ui/a_node_is_read_only.rs:13:5
+   |
+13 |     wallet.balance = 0;
+   |     ^^^^^^^^^^^^^^^^^^ cannot assign
+   |
+   = help: trait `DerefMut` is required to modify through a dereference, but it is not implemented for `Node<Wallet>`

@@ -1,11 +1,13 @@
 //! The derive evaluates these functions in constants, where a coverage run
 //! never sees them; these calls run them.
 
-use parallax_core::{Multiplicity, NeutralType};
+use parallax_core::{Multiplicity, NeutralType, Value};
 
 use parallax_core::ValueObjectDeclaration;
 
-use super::{Declared, Kind, Member, Scalar, ScalarAttribute, declared, occurrence, scalar};
+use super::{
+    Declared, Kind, Member, Scalar, ScalarAttribute, declared, occurrence, one, optional, scalar,
+};
 use crate::ValueObject;
 
 fn facts(scalar: ScalarAttribute) -> (NeutralType, bool, Multiplicity) {
@@ -120,4 +122,21 @@ fn an_occurrence_member_carries_its_type_shape() {
         (member.source)(),
         parallax_core::ValueObjectSource::Type { key, .. } if key == std::any::TypeId::of::<Probe>()
     ));
+}
+
+#[test]
+fn a_codec_decodes_only_values_of_its_own_type() {
+    let int = one::<i64>();
+    assert_eq!(int.decode(Value::Int64(7)), Some(7));
+    assert_eq!(int.decode(Value::Boolean(true)), None);
+    assert_eq!(int.encode(&7), Value::Int64(7));
+
+    let text = optional::<String>();
+    assert_eq!(text.decode(Value::Null), Some(None));
+    assert_eq!(text.decode(Value::Int32(1)), None);
+    assert_eq!(text.encode(&None), Value::Null);
+    assert_eq!(
+        text.encode(&Some("a".to_owned())),
+        Value::String("a".to_owned())
+    );
 }

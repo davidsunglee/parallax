@@ -5,6 +5,7 @@ use std::error::Error;
 use std::fmt;
 use std::future::{Future, poll_fn};
 use std::io;
+use std::num::NonZeroUsize;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
@@ -12,8 +13,9 @@ use std::task::Poll;
 use std::time::Duration;
 
 use parallax_core::{
-    AcquisitionError, AcquisitionReason, CredentialError, Credentials, Invalidation,
-    PortConnection, PortError, PortFuture, Release, ResultSet, Statement,
+    AccessMode, AcquisitionError, AcquisitionReason, CredentialError, Credentials, DatabaseError,
+    Invalidation, LruCache, NativeFailure, PortConnection, PortError, PortFuture, Release,
+    ResultSet, Statement, TransactionEnd,
 };
 use tokio::runtime::Handle;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, TryAcquireError};
@@ -23,6 +25,7 @@ use tokio_postgres::tls::NoTlsStream;
 use tokio_postgres::types::ToSql;
 use tokio_postgres::{Client, Config, Connection, NoTls, Socket};
 
+use crate::DIALECT;
 use crate::codec::{Parameter, Rows, database_error, driver_sql};
 use crate::endpoint::PoolOptions;
 
@@ -33,12 +36,18 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// One physical connection and when it was established.
+/// The statements a connection keeps prepared on the server, by canonical
+/// text. Evicting one drops it, which closes it on the server.
+type PreparedStatements = LruCache<Arc<str>, tokio_postgres::Statement>;
+
+/// One physical connection, the statements prepared on it, and when it was
+/// established.
 ///
 /// Dropping it closes the session once the driver has finished the work
 /// already sent; [`Physical::dispose`] closes the socket at once.
 struct Physical {
     client: Client,
+    prepared: PreparedStatements,
     /// Polled by a spawned task, and dropped, which closes the socket and
     /// fails what the client still sends, when the session ends or the pool
     /// takes it away.
@@ -48,7 +57,7 @@ struct Physical {
 }
 
 impl Physical {
-    fn new(client: Client, socketed: Socketed) -> Self {
+    fn new(client: Client, socketed: Socketed, prepared_statements: NonZeroUsize) -> Self {
         let socket = Arc::new(Mutex::new(Some(socketed)));
         let polled = Arc::clone(&socket);
         let driver = tokio::spawn(poll_fn(move |context| {
@@ -63,6 +72,7 @@ impl Physical {
         }));
         Self {
             client,
+            prepared: LruCache::new(prepared_statements),
             socket,
             driver: driver.abort_handle(),
             established: Instant::now(),
@@ -175,6 +185,7 @@ pub(crate) struct Pool {
     credentials: Credentials,
     options: PoolOptions,
     acquire_timeout: Duration,
+    prepared_statements: NonZeroUsize,
     /// One permit per connection a caller may hold or establish.
     permits: Arc<Semaphore>,
     waiting: AtomicUsize,
@@ -191,6 +202,7 @@ impl Pool {
         credentials: Credentials,
         options: PoolOptions,
         acquire_timeout: Duration,
+        prepared_statements: NonZeroUsize,
     ) -> Self {
         Self {
             runtime: Handle::current(),
@@ -198,6 +210,7 @@ impl Pool {
             credentials,
             options,
             acquire_timeout,
+            prepared_statements,
             permits: Arc::new(Semaphore::new(options.max_size)),
             waiting: AtomicUsize::new(0),
             state: Mutex::default(),
@@ -336,7 +349,7 @@ impl Pool {
             .connect(NoTls)
             .await
             .map_err(|error| DialFailure::refused(&error))?;
-        Ok(Physical::new(client, socketed))
+        Ok(Physical::new(client, socketed, self.prepared_statements))
     }
 
     /// The one release path: inspect, then dispose of the connection unless
@@ -516,6 +529,8 @@ pub(crate) struct Lease {
     abandoned: AtomicBool,
     /// Set when the server reported that it ended the session.
     ended: AtomicBool,
+    /// Set while a transaction this lease began is open.
+    in_transaction: AtomicBool,
     _permit: OwnedSemaphorePermit,
 }
 
@@ -526,15 +541,32 @@ impl Lease {
             physical: Some(physical),
             abandoned: AtomicBool::new(false),
             ended: AtomicBool::new(false),
+            in_transaction: AtomicBool::new(false),
             _permit: permit,
         }
     }
 
     /// The leased connection, which only release takes away.
+    fn physical(&self) -> &Physical {
+        self.physical.as_ref().unwrap_or_else(|| unreachable!())
+    }
+
     fn client(&self) -> &Client {
-        self.physical
-            .as_ref()
-            .map_or_else(|| unreachable!(), |held| &held.client)
+        &self.physical().client
+    }
+
+    /// The server-side statement for `sql`, prepared on the first use of its
+    /// text on this connection.
+    async fn prepared(
+        &self,
+        sql: &Arc<str>,
+    ) -> Result<Arc<tokio_postgres::Statement>, tokio_postgres::Error> {
+        let prepared = &self.physical().prepared;
+        if let Some(statement) = prepared.get(sql) {
+            return Ok(statement);
+        }
+        let statement = self.client().prepare(&driver_sql(sql)).await?;
+        Ok(prepared.insert(Arc::clone(sql), statement))
     }
 
     /// Why the connection cannot be reused, if it cannot.
@@ -542,13 +574,13 @@ impl Lease {
         if self.ended.load(Ordering::SeqCst) || physical.client.is_closed() {
             Some(Invalidation::Closed)
         } else {
-            self.abandoned
-                .load(Ordering::SeqCst)
+            (self.abandoned.load(Ordering::SeqCst) || self.in_transaction.load(Ordering::SeqCst))
                 .then_some(Invalidation::Suspect)
         }
     }
 
-    fn finish(&mut self) -> Option<Release> {
+    /// Hands the connection back through the pool's one release path.
+    fn hand_back(&mut self) -> Option<Release> {
         self.physical.take().map(|physical| {
             let invalidation = self.invalidation(&physical);
             self.pool.release(physical, invalidation)
@@ -556,27 +588,39 @@ impl Lease {
     }
 }
 
-/// A statement in the driver's form, with its binds.
-struct Submission<'s> {
-    sql: String,
-    parameters: Vec<Parameter<'s>>,
-}
+/// A statement's binds in the driver's form.
+struct Parameters<'s>(Vec<Parameter<'s>>);
 
-impl<'s> Submission<'s> {
+impl<'s> Parameters<'s> {
     fn of(statement: &'s Statement) -> Self {
-        Self {
-            sql: driver_sql(statement.sql()),
-            parameters: statement.binds().iter().map(Parameter::of).collect(),
-        }
+        Self(statement.binds().iter().map(Parameter::of).collect())
     }
 
-    fn parameters(&self) -> Vec<&(dyn ToSql + Sync)> {
-        self.parameters
+    fn as_driver(&self) -> Vec<&(dyn ToSql + Sync)> {
+        self.0
             .iter()
             .map(|parameter| parameter as &(dyn ToSql + Sync))
             .collect()
     }
 }
+
+/// A failure the server did not report: the port's own refusal, classified
+/// like any message without a code.
+fn unreported(message: &str) -> PortError {
+    PortError::Database(DatabaseError::classify(
+        &DIALECT,
+        NativeFailure {
+            code: None,
+            message,
+            constraint: None,
+            schema: None,
+            table: None,
+        },
+    ))
+}
+
+const ABANDONED_COMMIT: &str =
+    "a statement of this transaction was abandoned, so it was not committed";
 
 /// Whether a failure ended the session it was reported on.
 fn ends_session(error: &tokio_postgres::Error) -> bool {
@@ -615,15 +659,62 @@ impl Drop for Running<'_> {
     }
 }
 
+impl Lease {
+    /// Runs `sql` in a simple query, outside the prepared statements.
+    async fn command(&self, sql: &str) -> Result<(), PortError> {
+        let running = Running::on(self);
+        let outcome = self.client().batch_execute(sql).await;
+        running.answered(outcome)
+    }
+
+    /// Ends the open transaction as `end` asks and releases the connection.
+    async fn end(mut self: Box<Self>, end: TransactionEnd) -> Result<Release, PortError> {
+        if self.abandoned.load(Ordering::SeqCst) || self.ended.load(Ordering::SeqCst) {
+            let release = self.hand_back().unwrap_or(Release::Returned);
+            return match end {
+                TransactionEnd::Commit => Err(unreported(ABANDONED_COMMIT)),
+                TransactionEnd::Rollback => Ok(release),
+            };
+        }
+        let outcome = self
+            .command(match end {
+                TransactionEnd::Commit => "commit",
+                TransactionEnd::Rollback => "rollback",
+            })
+            .await;
+        if outcome.is_ok() {
+            self.in_transaction.store(false, Ordering::SeqCst);
+        }
+        let release = self.hand_back().unwrap_or(Release::Returned);
+        outcome.map(|()| release)
+    }
+}
+
 impl PortConnection for Lease {
+    fn begin(&self, access: AccessMode) -> PortFuture<'_, ()> {
+        Box::pin(async move {
+            self.command(match access {
+                AccessMode::ReadOnly => "start transaction read only",
+                AccessMode::ReadWrite => "start transaction read write",
+            })
+            .await?;
+            self.in_transaction.store(true, Ordering::SeqCst);
+            Ok(())
+        })
+    }
+
     fn execute_rows<'a>(&'a self, statement: &'a Statement) -> PortFuture<'a, Box<dyn ResultSet>> {
         Box::pin(async move {
-            let submission = Submission::of(statement);
+            let parameters = Parameters::of(statement);
             let running = Running::on(self);
-            let outcome = self
-                .client()
-                .query(&submission.sql, &submission.parameters())
-                .await;
+            let outcome = match self.prepared(statement.sql()).await {
+                Ok(prepared) => {
+                    self.client()
+                        .query(&*prepared, &parameters.as_driver())
+                        .await
+                }
+                Err(error) => Err(error),
+            };
             running
                 .answered(outcome)
                 .map(|rows| Box::new(Rows::from(rows)) as Box<dyn ResultSet>)
@@ -632,24 +723,38 @@ impl PortConnection for Lease {
 
     fn execute_count<'a>(&'a self, statement: &'a Statement) -> PortFuture<'a, u64> {
         Box::pin(async move {
-            let submission = Submission::of(statement);
+            let parameters = Parameters::of(statement);
             let running = Running::on(self);
-            let outcome = self
-                .client()
-                .execute(&submission.sql, &submission.parameters())
-                .await;
+            let outcome = match self.prepared(statement.sql()).await {
+                Ok(prepared) => {
+                    self.client()
+                        .execute(&*prepared, &parameters.as_driver())
+                        .await
+                }
+                Err(error) => Err(error),
+            };
             running.answered(outcome)
         })
     }
 
     fn release(mut self: Box<Self>) -> Release {
-        self.finish().unwrap_or(Release::Returned)
+        self.hand_back().unwrap_or(Release::Returned)
+    }
+
+    fn finish(self: Box<Self>, end: TransactionEnd) -> PortFuture<'static, Release> {
+        let runtime = self.pool.runtime.clone();
+        let ending = runtime.spawn(self.end(end));
+        Box::pin(async move {
+            ending
+                .await
+                .unwrap_or_else(|stopped| Err(unreported(&stopped.to_string())))
+        })
     }
 }
 
 impl Drop for Lease {
     fn drop(&mut self) {
-        self.finish();
+        self.hand_back();
     }
 }
 

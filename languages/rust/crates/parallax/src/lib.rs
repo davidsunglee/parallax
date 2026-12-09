@@ -1,44 +1,55 @@
 //! The snapshot lifecycle extension: the API an application depends on. An
 //! application names its database adapter crate beside this one.
 
+mod database;
 mod entity;
 mod field_type;
+mod read;
+mod snapshot;
 mod typed_model;
 mod value_object;
 
+pub use database::{
+    Database, DatabaseBuilder, ReadOnlyTxnContext, RootModel, ScopedDatabase, TxnContext,
+};
 pub use entity::{Entity, Field, Related};
 pub use field_type::FieldType;
 pub use parallax_core::{
-    AsOfAxisMetadata, AttributeMetadata, Cardinality, DomainModel, EntityIdentity, EntityMetadata,
-    IndexMetadata, InheritanceMetadata, InheritanceStrategy, JoinMetadata, KeySequence, ModelIssue,
-    ModelIssues, ModelLocation, Multiplicity, NestedValueObjectMetadata, NeutralType,
-    NullPlacement, Numeric, PersistenceMode, PrimaryKeyGeneration, RelationshipKind,
-    RelationshipMetadata, RelationshipOrderMetadata, SortDirection, StorageLayout,
-    TemporalDimension, Temporality, ValueObjectAttributeMetadata, ValueObjectMetadata,
+    AsOfAxisMetadata, AttributeMetadata, Binding, BindingIssue, BindingPhase, BindingRefusal,
+    Cardinality, ColumnSlot, ColumnTier, DatabaseError, DomainModel, Edition, EntityIdentity,
+    EntityLayout, EntityMetadata, EntityRow, Error, ErrorKind, IndexMetadata, InheritanceMetadata,
+    InheritanceStrategy, JoinMetadata, KeySequence, ModelIssue, ModelIssues, ModelLocation,
+    Multiplicity, NestedValueObjectMetadata, NeutralType, NullPlacement, Numeric, PersistenceMode,
+    PrimaryKeyGeneration, RelationshipKind, RelationshipMetadata, RelationshipOrderMetadata,
+    SlotContributor, SlotPosition, SortDirection, StorageLayout, TemporalDimension, Temporality,
+    Value, ValueObjectAttributeMetadata, ValueObjectMetadata,
 };
 pub use parallax_macros::{Entity, ValueObject};
+pub use read::{EntityQuery, Find, FindOne, FindOptional, Predicate, Query, Readable, WireQuery};
+pub use snapshot::{Node, Representation, Snapshot, Wire, WireObject};
 pub use typed_model::{Composed, Empty, TypedModel, TypedModelBuilder};
 pub use value_object::ValueObject;
 
 /// What a call site needs, less every name another crate a Parallax
 /// application uses also exports.
 pub mod prelude {
-    pub use crate::{Entity, TypedModel, ValueObject};
+    pub use crate::{Entity, Readable, TypedModel, ValueObject};
 }
 
 #[doc(hidden)]
 pub mod __private {
     pub use crate::entity::{
-        Subtype, abstract_subtype, concrete_subtype, defining, document_layout, reverse,
+        Subtype, abstract_subtype, concrete_subtype, defining, document_storage, reverse,
         table_per_concrete_subtype, table_per_hierarchy,
     };
     pub use crate::field_type::{
-        Declared, DeclaredMember, KeyFieldType, LengthBounded, Member, NumericFieldType,
-        Occurrence, Scalar, ScalarAttribute, ScalarFieldType, SequenceKeyFieldType,
-        ValueObjectMember, VersionWidth, attribute, declared, key, key_sequence, max_length,
-        member, numeric, read_only, scalar, value_object, value_object_member, version,
-        with_members,
+        Codec, Comparable, Declared, DeclaredMember, KeyFieldType, LengthBounded, Member,
+        NumericFieldType, Occurrence, Scalar, ScalarAttribute, ScalarFieldType,
+        SequenceKeyFieldType, ValueObjectMember, VersionWidth, attribute, declared, key,
+        key_sequence, max_length, member, numeric, read_only, scalar, value_object,
+        value_object_member, version, with_members,
     };
+    pub use crate::read::{MemberReader, MemberWriter};
     pub use parallax_core::{
         AttributeDeclaration, EntityDeclaration, IndexDeclaration, OrderDeclaration,
         ValueObjectDeclaration,

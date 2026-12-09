@@ -254,15 +254,15 @@ fn order_term(input: ParseStream<'_>) -> Result<OrderInput> {
     })
 }
 
-/// `layout(document(column = ".."))`, the structured column's name.
-pub(crate) fn layout(meta: &ParseNestedMeta<'_>) -> Result<LitStr> {
+/// `storage(document(column = ".."))`, the structured column's name.
+pub(crate) fn storage(meta: &ParseNestedMeta<'_>) -> Result<LitStr> {
     let content;
     parenthesized!(content in meta.input);
     let kind: Ident = content.parse()?;
     if kind != "document" {
         return Err(Error::new_spanned(
             kind,
-            "a layout is `document(column = \"..\")`: columns, the default, has no spelling",
+            "a storage policy is `document(column = \"..\")`: columns, the default, has no spelling",
         ));
     }
     let document;
@@ -270,23 +270,23 @@ pub(crate) fn layout(meta: &ParseNestedMeta<'_>) -> Result<LitStr> {
     if document.is_empty() {
         return Err(Error::new_spanned(
             kind,
-            "a document layout names its column in `column = \"..\"`",
+            "a document storage policy names its column in `column = \"..\"`",
         ));
     }
     let key: Ident = document.parse()?;
     if key != "column" {
         return Err(Error::new_spanned(
             key,
-            "a document layout names only its column",
+            "a document storage policy names only its column",
         ));
     }
     document.parse::<Token![=]>()?;
     let column = nonempty(document.parse()?)?;
     if !document.is_empty() {
-        return Err(document.error("a document layout names only its column"));
+        return Err(document.error("a document storage policy names only its column"));
     }
     if !content.is_empty() {
-        return Err(content.error("a layout is one document"));
+        return Err(content.error("a storage policy is one document"));
     }
     Ok(column)
 }

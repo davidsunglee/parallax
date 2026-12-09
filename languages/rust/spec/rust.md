@@ -209,7 +209,7 @@ crate, test package or child module the workspace does not hold yet.
 | `m-schema-delta` | `parallax_evolution` |
 | `m-snapshot-read` | `parallax` |
 | `m-sql` | `parallax_core` |
-| `m-storage-layout` | `parallax_core` |
+| `m-storage-layout` | `parallax_core::storage_layout` |
 | `m-temporal-read` | `parallax_core` |
 | `m-temporal-write` | `parallax_core` |
 | `m-unit-work` | `parallax_core` |
@@ -238,14 +238,15 @@ declares.
 | `parallax_core::db_error` | (none) |
 | `parallax_core::dialect` | (none) |
 | `parallax_core::formation` | (none) |
-| `parallax_core::formation_profile` | `parallax_core`, `parallax_core::formation`, `parallax_core::model` |
+| `parallax_core::formation_profile` | `parallax_core`, `parallax_core::formation`, `parallax_core::model`, `parallax_core::storage_layout` |
+| `parallax_core::storage_layout` | (none) |
 | `parallax_core::model` | (none) |
 | `parallax_descriptor` | `parallax_yaml_json` |
 | `parallax_evolution` | (none) |
 | `parallax_fixture_db` | `parallax_core`, `parallax_postgres` |
 | `parallax_macros` | (none) |
 | `parallax_postgres` | `parallax_core` |
-| `parallax_test_api` | `parallax`, `parallax_descriptor`, `parallax_postgres` |
+| `parallax_test_api` | `parallax`, `parallax_descriptor`, `parallax_fixture_db`, `parallax_postgres` |
 | `parallax_test_compatibility` | `parallax_conformance`, `parallax_descriptor`, `parallax_yaml_json` |
 | `parallax_test_dialect` | `parallax_core`, `parallax_postgres` |
 | `parallax_test_provider_contract` | `parallax_core`, `parallax_fixture_db`, `parallax_postgres` |
@@ -284,6 +285,7 @@ crate of its own.
 | `parallax_core::formation` | `parallax_core` | ordinary |
 | `parallax_core::formation_profile` | `parallax_core` | ordinary |
 | `parallax_core::model` | `parallax_core` | ordinary |
+| `parallax_core::storage_layout` | `parallax_core` | ordinary |
 
 - **Dependency-analysis tool.** Cargo. A scope declares its dependencies in its
   own `Cargo.toml`, the [workspace manifest](../Cargo.toml) holds their shared
@@ -345,7 +347,7 @@ Test packages under the test root are workspace members and no artifact.
 | Artifact/package | Production or development-only | Included source scopes | External runtime dependencies | Depends on artifacts | Public exports/entry points |
 |---|---|---|---|---|---|
 | `parallax-core` (the common runtime) | production | `parallax_core` | (none) | (none) | `parallax_core`: the engine the other crates build on |
-| `parallax` (snapshot lifecycle extension) | production | `parallax` | `jiff`, `rust_decimal`, `uuid` | `parallax-core`, `parallax-macros` | `parallax`: the API an application calls, and the derives it re-exports |
+| `parallax` (snapshot lifecycle extension) | production | `parallax` | `jiff`, `rust_decimal`, `serde`, `uuid` | `parallax-core`, `parallax-macros` | `parallax`: the API an application calls, and the derives it re-exports |
 | `parallax-macros` (derive macros) | production, compile-time only | `parallax_macros` | `prettyplease`, `proc-macro2`, `quote`, `syn` | (none) | the derive macros, which an application reaches through `parallax` |
 | `parallax-descriptor` (descriptor interchange) | production, optional | `parallax_descriptor` | `regex` | `parallax-core`, `parallax-yaml-json` | `parallax_descriptor`: descriptor ingestion and export |
 | `parallax-yaml-json` (document reading and writing) | production, optional | `parallax_yaml_json` | `saphyr-parser`, `serde`, `serde_json` | (none) | `parallax_yaml_json`: the YAML and JSON reader and writer of the crates that read documents |

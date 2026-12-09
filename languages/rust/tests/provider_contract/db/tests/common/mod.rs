@@ -4,6 +4,7 @@
 )]
 
 use std::future::Future;
+use std::num::NonZeroUsize;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
@@ -32,7 +33,7 @@ pub async fn open_within(
     PostgresAdapter::builder(endpoint)
         .acquire_timeout(acquire_timeout)
         .build()
-        .open()
+        .open(NonZeroUsize::new(16).unwrap())
         .await
 }
 

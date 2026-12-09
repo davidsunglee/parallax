@@ -394,6 +394,7 @@ dependencies = [
  "parallax-core",
  "parallax-macros",
  "rust_decimal",
+ "serde",
  "uuid",
 ]
 
@@ -448,6 +449,18 @@ dependencies = [
  "parallax-core",
  "tokio",
  "tokio-postgres",
+]
+
+[[package]]
+name = "parallax-test-api-db"
+version = "0.0.0"
+dependencies = [
+ "parallax",
+ "parallax-descriptor",
+ "parallax-fixture-db",
+ "parallax-postgres",
+ "serde_json",
+ "tokio",
 ]
 
 [[package]]

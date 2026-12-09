@@ -18,9 +18,9 @@ help: the following other types implement trait `FieldType`
   |               `i64`
 ...
   | / field_types! {
-  | |     bool => Kind::Fixed(NeutralType::Boolean),
-  | |     i32 => Kind::Fixed(NeutralType::Int32),
-  | |     i64 => Kind::Fixed(NeutralType::Int64),
+  | |     bool => Kind::Fixed(NeutralType::Boolean) => one optional,
+  | |     i32 => Kind::Fixed(NeutralType::Int32) => one optional,
+  | |     i64 => Kind::Fixed(NeutralType::Int64) => one optional,
 ... |
   | |     Vec<u8> => Kind::Fixed(NeutralType::Bytes),
   | | }
@@ -31,4 +31,83 @@ note: required by a bound in `parallax::__private::declared`
   |
   | pub const fn declared<T: FieldType>() -> Declared {
   |                          ^^^^^^^^^ required by this bound in `declared`
+  = note: this error originates in the macro `field_types` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: `u8` is not a field type Parallax supports
+ --> ui/unsupported_field_type.rs:8:18
+  |
+3 | #[derive(Entity)]
+  |          ------ required by a bound introduced by this call
+...
+8 |     pub reading: u8,
+  |                  ^^ unsupported field type
+  |
+  = help: the trait `parallax::ValueObject` is not implemented for `u8`
+  = note: the supported field types are the implementors of `parallax::FieldType`
+help: the following other types implement trait `FieldType`
+ --> $WORKSPACE/crates/parallax/src/field_type.rs
+  |
+  |               impl FieldType for $field_type {
+  |               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  |               |
+  |               `f32`
+  |               `f64`
+  |               `i32`
+  |               `i64`
+...
+  | / field_types! {
+  | |     bool => Kind::Fixed(NeutralType::Boolean) => one optional,
+  | |     i32 => Kind::Fixed(NeutralType::Int32) => one optional,
+  | |     i64 => Kind::Fixed(NeutralType::Int64) => one optional,
+... |
+  | |     Vec<u8> => Kind::Fixed(NeutralType::Bytes),
+  | | }
+  | |_- in this macro invocation
+  = note: required for `u8` to implement `FieldType`
+note: required by a bound in `parallax::__private::MemberReader::<'f>::read`
+ --> $WORKSPACE/crates/parallax/src/read.rs
+  |
+  | impl<'f> MemberReader<'f> {
+...
+  |     pub fn read<T: FieldType>(&mut self) -> Result<T, Error> {
+  |                    ^^^^^^^^^ required by this bound in `MemberReader::<'f>::read`
+  = note: this error originates in the macro `field_types` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: `u8` is not a field type Parallax supports
+ --> ui/unsupported_field_type.rs:8:18
+  |
+3 | #[derive(Entity)]
+  |          ------ required by a bound introduced by this call
+...
+8 |     pub reading: u8,
+  |                  ^^ unsupported field type
+  |
+  = help: the trait `parallax::ValueObject` is not implemented for `u8`
+  = note: the supported field types are the implementors of `parallax::FieldType`
+help: the following other types implement trait `FieldType`
+ --> $WORKSPACE/crates/parallax/src/field_type.rs
+  |
+  |               impl FieldType for $field_type {
+  |               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  |               |
+  |               `f32`
+  |               `f64`
+  |               `i32`
+  |               `i64`
+...
+  | / field_types! {
+  | |     bool => Kind::Fixed(NeutralType::Boolean) => one optional,
+  | |     i32 => Kind::Fixed(NeutralType::Int32) => one optional,
+  | |     i64 => Kind::Fixed(NeutralType::Int64) => one optional,
+... |
+  | |     Vec<u8> => Kind::Fixed(NeutralType::Bytes),
+  | | }
+  | |_- in this macro invocation
+  = note: required for `u8` to implement `FieldType`
+note: required by a bound in `parallax::__private::MemberWriter::write`
+ --> $WORKSPACE/crates/parallax/src/read.rs
+  |
+  | impl MemberWriter {
+  |     pub fn write<T: FieldType>(&mut self, field: &T) {
+  |                     ^^^^^^^^^ required by this bound in `MemberWriter::write`
   = note: this error originates in the macro `field_types` (in Nightly builds, run with -Z macro-backtrace for more info)

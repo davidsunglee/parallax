@@ -2,6 +2,7 @@
 //! depend on the driver.
 
 mod adapter;
+mod binding;
 mod codec;
 mod endpoint;
 mod pool;
@@ -9,6 +10,7 @@ mod pool;
 use parallax_core::Dialect;
 
 pub use adapter::{PostgresAdapter, PostgresAdapterBuilder};
+pub use binding::{PostgresBinding, PostgresTable};
 pub use endpoint::PostgresEndpoint;
 
 /// The dialect this adapter's statements are spelled in, declared without a

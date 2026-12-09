@@ -110,6 +110,9 @@ fn a_plain_entity_expands_to_its_declaration_and_field_tokens() {
                         true,
                     )])
             }
+
+            fn decode(reader: &mut ::parallax::__private::MemberReader<'_>,) -> ::core::result::Result<Self, ::parallax::Error> { ::core::result::Result::Ok(Self { id: reader.read::< <Product as __ProductTypes<0>>::Type>()?, sku: reader.read::< <Product as __ProductTypes<1>>::Type>()?, r#type: reader.read::< <Product as __ProductTypes<2>>::Type>()?, }) }
+            fn encode(&self, writer: &mut ::parallax::__private::MemberWriter) { writer.write::< <Product as __ProductTypes<0>>::Type>(&self.id); writer.write::< <Product as __ProductTypes<1>>::Type>(&self.sku); writer.write::< <Product as __ProductTypes<2>>::Type>(&self.r#type); }
         }
     };
     assert_eq!(output.to_string(), expected.to_string());
@@ -576,6 +579,20 @@ fn a_concrete_subtype_expands_to_its_parent_and_inherited_field_tokens() {
                         )
                     ))
             }
+
+            fn decode(
+                reader: &mut ::parallax::__private::MemberReader<'_>,
+            ) -> ::core::result::Result<Self, ::parallax::Error> {
+                ::core::result::Result::Ok(Self {
+                    payment: < <CardPayment as ::parallax::__private::Subtype>::Parent as ::parallax::Entity>::decode(reader)?,
+                    last_four: reader.read::< <CardPayment as __CardPaymentTypes<0>>::Type>()?,
+                })
+            }
+
+            fn encode(&self, writer: &mut ::parallax::__private::MemberWriter) {
+                ::parallax::Entity::encode(&self.payment, writer);
+                writer.write::< <CardPayment as __CardPaymentTypes<0>>::Type>(&self.last_four);
+            }
         }
     };
     assert_eq!(output.to_string(), expected.to_string());
@@ -774,9 +791,9 @@ fn the_family_grammar_refuses_what_it_cannot_read() {
 }
 
 #[test]
-fn relationships_and_a_layout_expand_to_tokens_and_declarations() {
+fn relationships_and_a_storage_policy_expand_to_tokens_and_declarations() {
     let output = entity(quote! {
-        #[parallax(table = "orders", layout(document(column = "body")))]
+        #[parallax(table = "orders", storage(document(column = "body")))]
         #[parallax(reverse_of(r#customer: Customer.orders, name = "buyer", order_by(id)))]
         #[parallax(one_to_many(order_lines: Line, join(id = order_id), dependent, order_by(line_no.desc().nulls_first(), id.asc().nulls_last())))]
         pub struct Order {
@@ -834,7 +851,7 @@ fn relationships_and_a_layout_expand_to_tokens_and_declarations() {
                 ::parallax::__private::with_members(
                     ::parallax::__private::EntityDeclaration::new(<Self as ::parallax::Entity>::IDENTITY)
                         .table(::core::option::Option::Some("orders"))
-                        .layout(::core::option::Option::Some(::parallax::__private::document_layout("body"))),
+                        .storage(::core::option::Option::Some(::parallax::__private::document_storage("body"))),
                     [::parallax::__private::DeclaredMember::Attribute(
                         ::parallax::__private::attribute(
                             "id",
@@ -877,6 +894,9 @@ fn relationships_and_a_layout_expand_to_tokens_and_declarations() {
                         ])
                     ])
             }
+
+            fn decode(reader: &mut ::parallax::__private::MemberReader<'_>,) -> ::core::result::Result<Self, ::parallax::Error> { ::core::result::Result::Ok(Self { id: reader.read::< <Order as __OrderTypes<0>>::Type>()?, }) }
+            fn encode(&self, writer: &mut ::parallax::__private::MemberWriter) { writer.write::< <Order as __OrderTypes<0>>::Type>(&self.id); }
         }
     };
     assert_eq!(output.to_string(), expected.to_string());
@@ -1093,30 +1113,30 @@ fn a_reserved_or_colliding_relationship_name_is_a_compile_error() {
 }
 
 #[test]
-fn the_layout_grammar_refuses_what_it_cannot_read() {
+fn the_storage_grammar_refuses_what_it_cannot_read() {
     for (input, message) in [
         (
-            quote!(layout(columns)),
+            quote!(storage(columns)),
             "columns, the default, has no spelling",
         ),
-        (quote!(layout(document())), "names its column in"),
+        (quote!(storage(document())), "names its column in"),
         (
-            quote!(layout(document(name = "body"))),
+            quote!(storage(document(name = "body"))),
             "names only its column",
         ),
         (
-            quote!(layout(document(column = "body", column = "doc"))),
+            quote!(storage(document(column = "body", column = "doc"))),
             "names only its column",
         ),
-        (quote!(layout(document(column = ""))), "this name is empty"),
+        (quote!(storage(document(column = ""))), "this name is empty"),
         (
-            quote!(layout(document(column = "body"), document(column = "doc"))),
-            "a layout is one document",
+            quote!(storage(document(column = "body"), document(column = "doc"))),
+            "a storage policy is one document",
         ),
         (
             quote!(
-                layout(document(column = "a")),
-                layout(document(column = "b"))
+                storage(document(column = "a")),
+                storage(document(column = "b"))
             ),
             "this key is declared twice",
         ),
