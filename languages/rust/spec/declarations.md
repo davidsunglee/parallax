@@ -383,9 +383,9 @@ The application picks each field's type. The supported community crates are
 | `Float32`, `Float64` | `f32`, `f64` |
 | `String` | `String` |
 | `Bytes` | `Vec<u8>` |
-| `Numeric(p, s)` | `rust_decimal::Decimal` with `numeric(p, s)`, up to 28 digits |
-| `Timestamp`, `Date`, `Time` | `jiff::Timestamp`, `jiff::civil::Date`, `jiff::civil::Time` |
-| `Uuid` | `uuid::Uuid` |
+| `Numeric(p, s)` | `parallax::Numeric` with `numeric(p, s)`, or `rust_decimal::Decimal` with one of up to 28 digits |
+| `Timestamp`, `Date`, `Time` | `parallax::Timestamp`, `parallax::Date`, `parallax::Time`, or `jiff::Timestamp`, `jiff::civil::Date`, `jiff::civil::Time` |
+| `Uuid` | `parallax::Uuid` or `uuid::Uuid` |
 
 `Option` of a type in the table declares a nullable attribute and `Vec` of one
 a scalar collection, so `Option<Vec<u8>>` holds nullable bytes, `Vec<String>`
@@ -395,7 +395,8 @@ strings and `Vec<Vec<u8>>` byte strings. A collection is never nullable, so
 Parallax's own value types cover what the framework hands out and what Wire
 carries. `Timestamp`, `Date`, `Time`, `Numeric` and `Uuid` keep core's
 [Neutral Type](../../../core/spec/m-core.md#the-neutraltype-algebra) names,
-and each is a valid field type too. `Version` is no Neutral Type and no field
+and each is a valid field type too. A read or write of a community type
+converts through the Parallax value type of its Neutral Type. `Version` is no Neutral Type and no field
 type: it is what `version()` returns and `if_version` takes
 ([Keys and versions](#keys-and-versions)), and the header that declares a
 version states its width ([The declaration grammar](#the-declaration-grammar)).

@@ -28,6 +28,8 @@ mod supported;
 mod unit_work;
 mod value;
 mod value_object;
+mod value_types;
+mod version;
 mod write_payload;
 
 pub use cache::LruCache;
@@ -59,10 +61,12 @@ pub use model::{
     TemporalDimension, Temporality, ValueObjectAttributeDeclaration, ValueObjectAttributeMetadata,
     ValueObjectDeclaration, ValueObjectMetadata, ValueObjectOccurrence, ValueObjectSource,
 };
-pub use neutral_type::{NeutralType, Numeric};
+pub use neutral_type::{NeutralType, NumericParameters};
 pub use port::{
     AccessMode, AcquisitionError, AcquisitionReason, Bind, CellError, ConfigurationError,
     DatabaseAdapter, DatabasePort, Invalidation, PortConnection, PortError, PortFuture, Release,
     ResultSet, ResultSetRow, StartupError, StartupPhase, Statement, TaskId, TransactionEnd,
 };
 pub use value::{EntityRow, Value};
+pub use value_types::{ConversionError, Date, Numeric, Time, Timestamp, Uuid};
+pub use version::Version;

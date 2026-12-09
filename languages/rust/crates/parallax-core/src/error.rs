@@ -61,7 +61,7 @@ impl Error {
         }))
     }
 
-    fn transient(mut self) -> Self {
+    pub(crate) fn transient(mut self) -> Self {
         self.0.transient = true;
         self
     }

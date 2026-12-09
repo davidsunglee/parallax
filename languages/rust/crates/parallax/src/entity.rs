@@ -7,7 +7,8 @@ use parallax_core::{
     InheritanceStrategy, RelationshipDeclaration, StorageLayout,
 };
 
-use crate::field_type::Comparable;
+use crate::field_type::{CarriedScalar, Comparable};
+use crate::framework_owned::FrameworkOwned;
 use crate::read::{EntityQuery, MemberReader, MemberWriter, Predicate};
 
 /// A struct that `#[derive(Entity)]` declares as an entity.
@@ -24,6 +25,11 @@ pub trait Entity: Sized + Send + Sync + 'static {
 
     /// The struct's editable fields, which an edit assigns.
     type Draft: Default + Send + Sync + 'static;
+
+    /// The members the framework owns, whose values a snapshot stores
+    /// beside the struct.
+    #[doc(hidden)]
+    type FrameworkOwned: FrameworkOwned;
 
     #[doc(hidden)]
     fn declaration() -> EntityDeclaration;
@@ -82,7 +88,7 @@ impl<E, T> Field<E, T> {
     where
         T: Comparable,
     {
-        Predicate::equals(self.name, value.into().into())
+        Predicate::equals(self.name, value.into().managed())
     }
 }
 

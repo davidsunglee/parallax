@@ -2,9 +2,9 @@ use std::any::TypeId;
 use std::borrow::Cow;
 
 use parallax_core::{
-    AttributeDeclaration, EntityDeclaration, KeySequence, Multiplicity,
-    NestedValueObjectOccurrence, NeutralType, PrimaryKeyGeneration, Value,
-    ValueObjectAttributeDeclaration, ValueObjectDeclaration, ValueObjectOccurrence,
+    AttributeDeclaration, ConversionError, Date, EntityDeclaration, KeySequence, Multiplicity,
+    NestedValueObjectOccurrence, NeutralType, Numeric, PrimaryKeyGeneration, Time, Timestamp, Uuid,
+    Value, ValueObjectAttributeDeclaration, ValueObjectDeclaration, ValueObjectOccurrence,
     ValueObjectSource,
 };
 
@@ -37,25 +37,33 @@ pub trait FieldType: sealed::Sealed + Sized {
 /// How values of a field type become managed values and back.
 #[doc(hidden)]
 pub struct Codec<T> {
-    decode: fn(Value) -> Option<T>,
-    encode: fn(&T) -> Value,
+    decode: fn(Value) -> Result<T, Option<ConversionError>>,
+    encode: fn(&T) -> Result<Value, ConversionError>,
 }
 
 impl<T> Codec<T> {
-    /// The field value `value` holds, if it holds one of the type.
-    pub(crate) fn decode(&self, value: Value) -> Option<T> {
+    /// The field value `value` holds: `Err(None)` for a value of another
+    /// type, and the conversion's failure for one the field's type cannot
+    /// hold.
+    pub(crate) fn decode(&self, value: Value) -> Result<T, Option<ConversionError>> {
         (self.decode)(value)
     }
 
-    pub(crate) fn encode(&self, field: &T) -> Value {
+    /// The managed value of `field`, or why Parallax cannot store it.
+    pub(crate) fn encode(&self, field: &T) -> Result<Value, ConversionError> {
         (self.encode)(field)
     }
 }
 
 /// A non-null scalar field type whose values a read carries.
 #[doc(hidden)]
-pub trait CarriedScalar: ScalarFieldType + Clone + Into<Value> {
-    fn carried(value: Value) -> Option<Self>;
+pub trait CarriedScalar: ScalarFieldType + Clone {
+    /// The field value `value` holds: `Err(None)` for a value of another
+    /// type, and the conversion's failure for one the type cannot hold.
+    fn carried(value: Value) -> Result<Self, Option<ConversionError>>;
+
+    /// The managed value of the field, or why Parallax cannot store it.
+    fn managed(&self) -> Result<Value, ConversionError>;
 }
 
 /// A field type an equality compares, and the non-null value it compares
@@ -69,18 +77,30 @@ pub trait Comparable: ScalarFieldType {
     type Operand: CarriedScalar;
 }
 
+/// Each type that `Value` carries as it is, with the variant carrying it.
 macro_rules! carried_scalars {
     ($($field_type:ty => $variant:ident),* $(,)?) => {
         $(
             impl CarriedScalar for $field_type {
-                fn carried(value: Value) -> Option<Self> {
+                fn carried(value: Value) -> Result<Self, Option<ConversionError>> {
                     match value {
-                        Value::$variant(field) => Some(field),
-                        _ => None,
+                        Value::$variant(field) => Ok(field),
+                        _ => Err(None),
                     }
                 }
-            }
 
+                fn managed(&self) -> Result<Value, ConversionError> {
+                    Ok(Value::$variant(self.clone()))
+                }
+            }
+        )*
+        comparable!($($field_type),*);
+    };
+}
+
+macro_rules! comparable {
+    ($($field_type:ty),* $(,)?) => {
+        $(
             impl Comparable for $field_type {
                 type Operand = $field_type;
             }
@@ -99,35 +119,86 @@ carried_scalars! {
     f32 => Float32,
     f64 => Float64,
     String => String,
+    Vec<u8> => Bytes,
+    Numeric => Numeric,
+    Date => Date,
+    Time => Time,
+    Timestamp => Timestamp,
+    Uuid => Uuid,
 }
 
-fn encode_one<T: CarriedScalar>(field: &T) -> Value {
-    field.clone().into()
+/// A conversion that always succeeds, or one that can fail.
+#[cfg(any(feature = "jiff", feature = "uuid", feature = "rust_decimal"))]
+macro_rules! convert {
+    (into, $value:expr) => {
+        Ok($value.into())
+    };
+    (try_into, $value:expr) => {
+        $value.try_into()
+    };
 }
 
-#[expect(
-    clippy::option_option,
-    reason = "the outer option says whether the value is of the type, the inner is the field"
-)]
-fn decode_optional<T: CarriedScalar>(value: Value) -> Option<Option<T>> {
-    match value {
-        Value::Null => Some(None),
-        value => T::carried(value).map(Some),
-    }
+/// Each community type, which `Value` carries as the Parallax value type it
+/// converts through, from it and into it.
+#[cfg(any(feature = "jiff", feature = "uuid", feature = "rust_decimal"))]
+macro_rules! converted_scalars {
+    ($($field_type:ty => $variant:ident, $from:ident, $into:ident);* $(;)?) => {
+        $(
+            impl CarriedScalar for $field_type {
+                fn carried(value: Value) -> Result<Self, Option<ConversionError>> {
+                    match value {
+                        Value::$variant(field) => convert!($from, field).map_err(Some),
+                        _ => Err(None),
+                    }
+                }
+
+                fn managed(&self) -> Result<Value, ConversionError> {
+                    convert!($into, *self).map(Value::$variant)
+                }
+            }
+        )*
+        comparable!($($field_type),*);
+    };
+}
+
+#[cfg(feature = "jiff")]
+converted_scalars! {
+    jiff::Timestamp => Timestamp, try_into, try_into;
+    jiff::civil::Date => Date, into, try_into;
+    jiff::civil::Time => Time, into, try_into;
+}
+
+#[cfg(feature = "uuid")]
+converted_scalars! {
+    uuid::Uuid => Uuid, into, into;
+}
+
+#[cfg(feature = "rust_decimal")]
+converted_scalars! {
+    rust_decimal::Decimal => Numeric, try_into, into;
 }
 
 #[expect(
     clippy::ref_option,
     reason = "a codec encodes every field type through a reference to the field"
 )]
-fn encode_optional<T: CarriedScalar>(field: &Option<T>) -> Value {
-    field.clone().map_or(Value::Null, Into::into)
+fn encode_optional<T: CarriedScalar>(field: &Option<T>) -> Result<Value, ConversionError> {
+    field
+        .as_ref()
+        .map_or(Ok(Value::Null), CarriedScalar::managed)
+}
+
+fn decode_optional<T: CarriedScalar>(value: Value) -> Result<Option<T>, Option<ConversionError>> {
+    match value {
+        Value::Null => Ok(None),
+        value => T::carried(value).map(Some),
+    }
 }
 
 const fn one<T: CarriedScalar>() -> Codec<T> {
     Codec {
         decode: T::carried,
-        encode: encode_one::<T>,
+        encode: T::managed,
     }
 }
 
@@ -182,10 +253,6 @@ enum Kind {
     /// A type whose Neutral Type the field type alone fixes.
     Fixed(NeutralType),
     /// A numeric type, whose precision and scale the field declares.
-    #[cfg_attr(
-        not(feature = "rust_decimal"),
-        expect(dead_code, reason = "every numeric field type is behind a feature")
-    )]
     Numeric,
 }
 
@@ -259,19 +326,23 @@ field_types! {
     f64 => Kind::Fixed(NeutralType::Float64) => one optional,
     String => Kind::Fixed(NeutralType::String) => one optional,
     // Bytes, which no list of `u8` stands for: core has no 8-bit integer.
-    Vec<u8> => Kind::Fixed(NeutralType::Bytes),
+    Vec<u8> => Kind::Fixed(NeutralType::Bytes) => one optional,
+    Timestamp => Kind::Fixed(NeutralType::Timestamp) => one optional,
+    Date => Kind::Fixed(NeutralType::Date) => one optional,
+    Time => Kind::Fixed(NeutralType::Time) => one optional,
+    Uuid => Kind::Fixed(NeutralType::Uuid) => one optional,
 }
 
 #[cfg(feature = "jiff")]
 field_types! {
-    jiff::Timestamp => Kind::Fixed(NeutralType::Timestamp),
-    jiff::civil::Date => Kind::Fixed(NeutralType::Date),
-    jiff::civil::Time => Kind::Fixed(NeutralType::Time),
+    jiff::Timestamp => Kind::Fixed(NeutralType::Timestamp) => one optional,
+    jiff::civil::Date => Kind::Fixed(NeutralType::Date) => one optional,
+    jiff::civil::Time => Kind::Fixed(NeutralType::Time) => one optional,
 }
 
 #[cfg(feature = "uuid")]
 field_types! {
-    uuid::Uuid => Kind::Fixed(NeutralType::Uuid),
+    uuid::Uuid => Kind::Fixed(NeutralType::Uuid) => one optional,
 }
 
 impl<T: ValueObject> sealed::Sealed for T {}
@@ -316,11 +387,10 @@ pub trait NumericFieldType: ScalarFieldType {
     const MAX_PRECISION: u32;
 }
 
-#[cfg(feature = "rust_decimal")]
 macro_rules! numeric_field_types {
     ($($field_type:ty => $max_precision:expr),* $(,)?) => {
         $(
-            field_types! { $field_type => Kind::Numeric }
+            field_types! { $field_type => Kind::Numeric => one optional }
 
             impl NumericFieldType for $field_type {
                 const MAX_PRECISION: u32 = $max_precision;
@@ -335,6 +405,10 @@ macro_rules! numeric_field_types {
             }
         )*
     };
+}
+
+numeric_field_types! {
+    Numeric => u32::MAX,
 }
 
 #[cfg(feature = "rust_decimal")]
@@ -354,7 +428,7 @@ impl LengthBounded for Option<String> {}
 
 /// A field type a primary key may have.
 #[diagnostic::on_unimplemented(
-    message = "a primary key is `i32`, `i64`, `String` or `uuid::Uuid`, and `{Self}` is none of them",
+    message = "a primary key is `i32`, `i64`, `String`, `parallax::Uuid` or `uuid::Uuid`, and `{Self}` is none of them",
     label = "not a primary-key type"
 )]
 pub trait KeyFieldType: ScalarFieldType {}
@@ -375,7 +449,7 @@ macro_rules! key_field_types {
     };
 }
 
-key_field_types!(i32, i64, String);
+key_field_types!(i32, i64, String, Uuid);
 
 #[cfg(feature = "uuid")]
 key_field_types!(uuid::Uuid);

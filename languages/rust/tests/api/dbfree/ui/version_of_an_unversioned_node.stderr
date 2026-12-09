@@ -1,0 +1,17 @@
+error[E0277]: `version()` reads an explicit version, and this entity's header declares none
+  --> ui/version_of_an_unversioned_node.rs:13:20
+   |
+13 |     let _ = wallet.version();
+   |                    ^^^^^^^ an entity without `optimistic_locking(..)`
+   |
+   = help: the trait `parallax::__private::Versioned` is not implemented for `parallax::__private::Unversioned`
+   = note: an entity declares its version in its header: `optimistic_locking(version: i64)`
+note: required by a bound in `Node::<T>::version`
+  --> $WORKSPACE/crates/parallax/src/snapshot.rs
+   |
+   | impl<T: Entity> Node<T> {
+...
+   |     pub fn version(&self) -> Version
+   |     where
+   |         T::FrameworkOwned: Versioned,
+   |                            ^^^^^^^^^ required by this bound in `Node::<T>::version`

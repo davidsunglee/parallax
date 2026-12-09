@@ -127,16 +127,28 @@ fn an_occurrence_member_carries_its_type_shape() {
 #[test]
 fn a_codec_decodes_only_values_of_its_own_type() {
     let int = one::<i64>();
-    assert_eq!(int.decode(Value::Int64(7)), Some(7));
-    assert_eq!(int.decode(Value::Boolean(true)), None);
-    assert_eq!(int.encode(&7), Value::Int64(7));
+    assert_eq!(int.decode(Value::Int64(7)), Ok(7));
+    assert_eq!(int.decode(Value::Boolean(true)), Err(None));
+    assert_eq!(int.encode(&7), Ok(Value::Int64(7)));
 
     let text = optional::<String>();
-    assert_eq!(text.decode(Value::Null), Some(None));
-    assert_eq!(text.decode(Value::Int32(1)), None);
-    assert_eq!(text.encode(&None), Value::Null);
+    assert_eq!(text.decode(Value::Null), Ok(None));
+    assert_eq!(text.decode(Value::Int32(1)), Err(None));
+    assert_eq!(text.encode(&None), Ok(Value::Null));
     assert_eq!(
         text.encode(&Some("a".to_owned())),
-        Value::String("a".to_owned())
+        Ok(Value::String("a".to_owned()))
     );
+}
+
+#[cfg(feature = "jiff")]
+#[test]
+fn a_community_codec_decodes_only_values_of_the_type_it_converts_through() {
+    let instant = one::<jiff::Timestamp>();
+    assert_eq!(instant.decode(Value::Int64(7)), Err(None));
+    let max = parallax_core::Timestamp::MAX;
+    assert!(matches!(
+        instant.decode(Value::Timestamp(max)),
+        Err(Some(_))
+    ));
 }

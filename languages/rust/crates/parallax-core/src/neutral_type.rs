@@ -7,7 +7,7 @@ pub enum NeutralType {
     Int64,
     Float32,
     Float64,
-    Numeric(Numeric),
+    Numeric(NumericParameters),
     String,
     Bytes,
     Date,
@@ -19,7 +19,7 @@ pub enum NeutralType {
 /// The parameters of a `Numeric` type, which hold `precision >= 1` and
 /// `scale <= precision`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct Numeric {
+pub struct NumericParameters {
     precision: u32,
     scale: u32,
 }
@@ -29,14 +29,14 @@ impl NeutralType {
     #[must_use]
     pub const fn numeric(precision: u32, scale: u32) -> Option<Self> {
         if precision >= 1 && scale <= precision {
-            Some(Self::Numeric(Numeric { precision, scale }))
+            Some(Self::Numeric(NumericParameters { precision, scale }))
         } else {
             None
         }
     }
 }
 
-impl Numeric {
+impl NumericParameters {
     #[must_use]
     pub const fn precision(self) -> u32 {
         self.precision

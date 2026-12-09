@@ -1,4 +1,4 @@
-error[E0277]: a primary key is `i32`, `i64`, `String` or `uuid::Uuid`, and `f64` is none of them
+error[E0277]: a primary key is `i32`, `i64`, `String`, `parallax::Uuid` or `uuid::Uuid`, and `f64` is none of them
  --> ui/primary_key_on_a_float.rs:7:16
   |
 7 |     pub value: f64,
@@ -14,8 +14,8 @@ help: the following other types implement trait `parallax::__private::KeyFieldTy
   |             `i32`
   |             `i64`
 ...
-  | key_field_types!(i32, i64, String);
-  | ---------------------------------- in this macro invocation
+  | key_field_types!(i32, i64, String, Uuid);
+  | ---------------------------------------- in this macro invocation
 note: required by a bound in `parallax::__private::key`
  --> $WORKSPACE/crates/parallax/src/field_type.rs
   |

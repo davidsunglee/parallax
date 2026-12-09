@@ -174,6 +174,7 @@ fn a_plain_entity_expands_to_its_declaration_and_field_tokens() {
             const IDENTITY: ::parallax::EntityIdentity =
                 ::parallax::EntityIdentity::new(::core::option::Option::Some("sales"), "Product");
             type Draft = ProductDraft;
+            type FrameworkOwned = ::parallax::__private::Unversioned;
 
             fn declaration() -> ::parallax::__private::EntityDeclaration {
                 ::parallax::__private::with_members(
@@ -674,6 +675,7 @@ fn a_concrete_subtype_expands_to_its_parent_and_inherited_field_tokens() {
             const IDENTITY: ::parallax::EntityIdentity =
                 ::parallax::EntityIdentity::new(::core::option::Option::None, "CardPayment");
             type Draft = CardPaymentDraft;
+            type FrameworkOwned = < <CardPayment as ::parallax::__private::Subtype>::Parent as ::parallax::Entity>::FrameworkOwned;
 
             fn declaration() -> ::parallax::__private::EntityDeclaration {
                 ::parallax::__private::with_members(
@@ -956,6 +958,7 @@ fn relationships_and_a_storage_policy_expand_to_tokens_and_declarations() {
             const IDENTITY: ::parallax::EntityIdentity =
                 ::parallax::EntityIdentity::new(::core::option::Option::None, "Order");
             type Draft = OrderDraft;
+            type FrameworkOwned = ::parallax::__private::Unversioned;
 
             fn declaration() -> ::parallax::__private::EntityDeclaration {
                 ::parallax::__private::with_members(

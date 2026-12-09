@@ -25,10 +25,10 @@ pub struct CardPayment {
 
 #[derive(Entity)]
 #[parallax(namespace = "billing", table = "fees")]
-#[parallax(optimistic_locking(version: i64))]
 pub struct Fee {
     #[parallax(primary_key)]
     pub id: i64,
+    pub codes: Vec<String>,
 }
 
 fn model() -> TypedModel {

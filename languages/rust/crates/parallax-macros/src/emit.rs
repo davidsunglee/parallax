@@ -47,6 +47,7 @@ pub(crate) fn entity(entity: &EntityInput) -> TokenStream {
     let inherited_tokens = inherited_tokens(entity, &fields_ident);
     let named_types = named_types(ident, authored_types(entity));
     let (decode, encode) = codec(entity);
+    let framework_owned = framework_owned(entity);
     let draft_ident = format_ident!("{entity_name}Draft");
     let Draft {
         items: draft,
@@ -76,6 +77,7 @@ pub(crate) fn entity(entity: &EntityInput) -> TokenStream {
             const IDENTITY: ::parallax::EntityIdentity =
                 ::parallax::EntityIdentity::new(#namespace, #entity_name);
             type Draft = #draft_ident;
+            type FrameworkOwned = #framework_owned;
 
             fn declaration() -> ::parallax::__private::EntityDeclaration {
                 ::parallax::__private::with_members(
@@ -226,6 +228,19 @@ fn draft(entity: &EntityInput, draft_ident: &Ident) -> Draft {
             #inherited
         },
         encode: quote!(#unread #parent_write #(#writes)*),
+    }
+}
+
+/// The framework-owned members a snapshot stores beside the struct: its own
+/// header's version, or what a subtype's parent stores.
+fn framework_owned(entity: &EntityInput) -> TokenStream {
+    match (&entity.parent, &entity.header.version) {
+        (Some(ParentInput { ty, .. }), _) => {
+            let parent = parent_type(entity, ty);
+            quote!(<#parent as ::parallax::Entity>::FrameworkOwned)
+        }
+        (None, Some(_)) => quote!(::parallax::__private::ExplicitVersion),
+        (None, None) => quote!(::parallax::__private::Unversioned),
     }
 }
 

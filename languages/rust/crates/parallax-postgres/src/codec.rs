@@ -11,6 +11,9 @@ use tokio_postgres::error::DbError;
 use tokio_postgres::types::{FromSql, IsNull, ToSql, Type, to_sql_checked};
 
 use crate::DIALECT;
+use binary::Cell;
+
+mod binary;
 
 /// `canonical` with each `?` placeholder outside a quoted literal or
 /// identifier numbered as the driver's `$n`.
@@ -66,7 +69,13 @@ impl ToSql for Parameter<'_> {
             Value::Int64(value) => value.to_sql_checked(ty, out),
             Value::Float32(value) => value.to_sql_checked(ty, out),
             Value::Float64(value) => value.to_sql_checked(ty, out),
+            Value::Numeric(value) => binary::put_numeric(value, ty, out),
             Value::String(value) => value.to_sql_checked(ty, out),
+            Value::Bytes(value) => value.to_sql_checked(ty, out),
+            Value::Date(value) => binary::put_date(*value, ty, out),
+            Value::Time(value) => binary::put_time(*value, ty, out),
+            Value::Timestamp(value) => binary::put_timestamp(*value, ty, out),
+            Value::Uuid(value) => binary::put_uuid(*value, ty, out),
         }
     }
 
@@ -119,19 +128,13 @@ impl ResultSetRow for Row {
             NeutralType::Int64 => self.cell(column, Value::Int64),
             NeutralType::Float32 => self.cell(column, Value::Float32),
             NeutralType::Float64 => self.cell(column, Value::Float64),
+            NeutralType::Numeric(_) => self.cell(column, |Cell(value)| Value::Numeric(value)),
             NeutralType::String => self.cell(column, Value::String),
-            NeutralType::Numeric(_)
-            | NeutralType::Bytes
-            | NeutralType::Date
-            | NeutralType::Time
-            | NeutralType::Timestamp
-            | NeutralType::Uuid => {
-                return Err(CellError::new(
-                    column,
-                    neutral_type,
-                    "no value carries this type yet",
-                ));
-            }
+            NeutralType::Bytes => self.cell(column, Value::Bytes),
+            NeutralType::Date => self.cell(column, |Cell(value)| Value::Date(value)),
+            NeutralType::Time => self.cell(column, |Cell(value)| Value::Time(value)),
+            NeutralType::Timestamp => self.cell(column, |Cell(value)| Value::Timestamp(value)),
+            NeutralType::Uuid => self.cell(column, |Cell(value)| Value::Uuid(value)),
         };
         decoded.map_err(|error| CellError::new(column, neutral_type, error.to_string()))
     }

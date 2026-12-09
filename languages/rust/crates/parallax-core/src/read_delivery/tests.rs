@@ -34,7 +34,7 @@ fn a_value_the_decoder_refuses_is_invalid_data_naming_its_member() {
         cells: &[0],
         next: 0,
     };
-    let error = cells.next_decoded(|_| None::<i64>).unwrap_err();
+    let error = cells.next_decoded(|_| Err::<i64, _>(None)).unwrap_err();
     assert_eq!(
         (error.kind(), error.code()),
         (ErrorKind::InvalidData, "stored-value-invalid")

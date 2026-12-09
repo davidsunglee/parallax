@@ -352,7 +352,7 @@ pub parallax_core::NeutralType::Float32
 pub parallax_core::NeutralType::Float64
 pub parallax_core::NeutralType::Int32
 pub parallax_core::NeutralType::Int64
-pub parallax_core::NeutralType::Numeric(parallax_core::Numeric)
+pub parallax_core::NeutralType::Numeric(parallax_core::NumericParameters)
 pub parallax_core::NeutralType::String
 pub parallax_core::NeutralType::Time
 pub parallax_core::NeutralType::Timestamp
@@ -752,22 +752,32 @@ impl core::panic::unwind_safe::RefUnwindSafe for parallax_core::TransactionEnd
 impl core::panic::unwind_safe::UnwindSafe for parallax_core::TransactionEnd
 pub enum parallax_core::Value
 pub parallax_core::Value::Boolean(bool)
+pub parallax_core::Value::Bytes(alloc::vec::Vec<u8>)
+pub parallax_core::Value::Date(parallax_core::Date)
 pub parallax_core::Value::Float32(f32)
 pub parallax_core::Value::Float64(f64)
 pub parallax_core::Value::Int32(i32)
 pub parallax_core::Value::Int64(i64)
 pub parallax_core::Value::Null
+pub parallax_core::Value::Numeric(parallax_core::Numeric)
 pub parallax_core::Value::String(alloc::string::String)
+pub parallax_core::Value::Time(parallax_core::Time)
+pub parallax_core::Value::Timestamp(parallax_core::Timestamp)
+pub parallax_core::Value::Uuid(parallax_core::Uuid)
 impl parallax_core::Value
-pub fn parallax_core::Value::canonical(self) -> Self
+pub fn parallax_core::Value::canonical(self, parallax_core::NeutralType) -> Self
 impl core::clone::Clone for parallax_core::Value
 pub fn parallax_core::Value::clone(&self) -> Self
 impl core::cmp::PartialEq for parallax_core::Value
 pub fn parallax_core::Value::eq(&self, &Self) -> bool
+impl core::convert::From<&[u8]> for parallax_core::Value
+pub fn parallax_core::Value::from(&[u8]) -> Self
 impl core::convert::From<&str> for parallax_core::Value
 pub fn parallax_core::Value::from(&str) -> Self
 impl core::convert::From<alloc::string::String> for parallax_core::Value
 pub fn parallax_core::Value::from(alloc::string::String) -> Self
+impl core::convert::From<alloc::vec::Vec<u8>> for parallax_core::Value
+pub fn parallax_core::Value::from(alloc::vec::Vec<u8>) -> Self
 impl core::convert::From<bool> for parallax_core::Value
 pub fn parallax_core::Value::from(bool) -> Self
 impl core::convert::From<f32> for parallax_core::Value
@@ -778,6 +788,16 @@ impl core::convert::From<i32> for parallax_core::Value
 pub fn parallax_core::Value::from(i32) -> Self
 impl core::convert::From<i64> for parallax_core::Value
 pub fn parallax_core::Value::from(i64) -> Self
+impl core::convert::From<parallax_core::Date> for parallax_core::Value
+pub fn parallax_core::Value::from(parallax_core::Date) -> Self
+impl core::convert::From<parallax_core::Numeric> for parallax_core::Value
+pub fn parallax_core::Value::from(parallax_core::Numeric) -> Self
+impl core::convert::From<parallax_core::Time> for parallax_core::Value
+pub fn parallax_core::Value::from(parallax_core::Time) -> Self
+impl core::convert::From<parallax_core::Timestamp> for parallax_core::Value
+pub fn parallax_core::Value::from(parallax_core::Timestamp) -> Self
+impl core::convert::From<parallax_core::Uuid> for parallax_core::Value
+pub fn parallax_core::Value::from(parallax_core::Uuid) -> Self
 impl core::fmt::Debug for parallax_core::Value
 pub fn parallax_core::Value::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::marker::StructuralPartialEq for parallax_core::Value
@@ -836,7 +856,7 @@ pub fn parallax_core::Attempt::amend(&self, &parallax_core::Runtime, parallax_co
 pub async fn parallax_core::Attempt::begin(&parallax_core::Runtime, parallax_core::AccessMode) -> core::result::Result<Self, parallax_core::Error>
 pub async fn parallax_core::Attempt::commit(self, &parallax_core::Runtime) -> core::result::Result<(), parallax_core::Error>
 pub fn parallax_core::Attempt::delete(&self, &parallax_core::Runtime, parallax_core::Source<'_>) -> core::result::Result<(), parallax_core::Error>
-pub fn parallax_core::Attempt::insert(&self, parallax_core::EntityMetadata<'_>, impl core::ops::function::FnOnce() -> parallax_core::Payload) -> core::result::Result<(parallax_core::EntityRow, parallax_core::Origin), parallax_core::Error>
+pub fn parallax_core::Attempt::insert(&self, parallax_core::EntityMetadata<'_>, impl core::ops::function::FnOnce() -> core::result::Result<parallax_core::Payload, parallax_core::Error>) -> core::result::Result<(parallax_core::EntityRow, parallax_core::Origin), parallax_core::Error>
 pub async fn parallax_core::Attempt::read(&self, &parallax_core::Runtime, &parallax_core::ReadPlan) -> core::result::Result<(parallax_core::Fetched, parallax_core::Origin), parallax_core::Error>
 pub async fn parallax_core::Attempt::rollback(self)
 impl core::ops::drop::Drop for parallax_core::Attempt
@@ -1045,6 +1065,27 @@ impl core::marker::Unpin for parallax_core::ConfigurationError
 impl core::marker::UnsafeUnpin for parallax_core::ConfigurationError
 impl core::panic::unwind_safe::RefUnwindSafe for parallax_core::ConfigurationError
 impl core::panic::unwind_safe::UnwindSafe for parallax_core::ConfigurationError
+pub struct parallax_core::ConversionError
+impl core::clone::Clone for parallax_core::ConversionError
+pub fn parallax_core::ConversionError::clone(&self) -> Self
+impl core::cmp::Eq for parallax_core::ConversionError
+impl core::cmp::PartialEq for parallax_core::ConversionError
+pub fn parallax_core::ConversionError::eq(&self, &Self) -> bool
+impl core::error::Error for parallax_core::ConversionError
+impl core::fmt::Debug for parallax_core::ConversionError
+pub fn parallax_core::ConversionError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for parallax_core::ConversionError
+pub fn parallax_core::ConversionError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for parallax_core::ConversionError
+impl core::marker::Forget for parallax_core::ConversionError
+impl core::marker::Freeze for parallax_core::ConversionError
+impl core::marker::Move for parallax_core::ConversionError
+impl core::marker::Send for parallax_core::ConversionError
+impl core::marker::Sync for parallax_core::ConversionError
+impl core::marker::Unpin for parallax_core::ConversionError
+impl core::marker::UnsafeUnpin for parallax_core::ConversionError
+impl core::panic::unwind_safe::RefUnwindSafe for parallax_core::ConversionError
+impl core::panic::unwind_safe::UnwindSafe for parallax_core::ConversionError
 pub struct parallax_core::CredentialError(_)
 impl core::clone::Clone for parallax_core::CredentialError
 pub fn parallax_core::CredentialError::clone(&self) -> Self
@@ -1114,6 +1155,56 @@ impl core::marker::Unpin for parallax_core::DatabaseError
 impl core::marker::UnsafeUnpin for parallax_core::DatabaseError
 impl core::panic::unwind_safe::RefUnwindSafe for parallax_core::DatabaseError
 impl core::panic::unwind_safe::UnwindSafe for parallax_core::DatabaseError
+pub struct parallax_core::Date(_)
+impl parallax_core::Date
+pub const parallax_core::Date::MAX: Self
+pub const parallax_core::Date::MIN: Self
+pub fn parallax_core::Date::day(self) -> u8
+pub const fn parallax_core::Date::from_unix_days(i32) -> core::option::Option<Self>
+pub fn parallax_core::Date::from_ymd(i32, u8, u8) -> core::option::Option<Self>
+pub fn parallax_core::Date::month(self) -> u8
+pub const fn parallax_core::Date::unix_days(self) -> i32
+pub fn parallax_core::Date::year(self) -> i32
+impl core::clone::Clone for parallax_core::Date
+pub fn parallax_core::Date::clone(&self) -> Self
+impl core::cmp::Eq for parallax_core::Date
+impl core::cmp::Ord for parallax_core::Date
+pub fn parallax_core::Date::cmp(&self, &Self) -> core::cmp::Ordering
+impl core::cmp::PartialEq for parallax_core::Date
+pub fn parallax_core::Date::eq(&self, &Self) -> bool
+impl core::cmp::PartialOrd for parallax_core::Date
+pub fn parallax_core::Date::partial_cmp(&self, &Self) -> core::option::Option<core::cmp::Ordering>
+impl core::convert::From<parallax_core::Date> for jiff::civil::date::Date
+pub fn jiff::civil::date::Date::from(parallax_core::Date) -> Self
+impl core::convert::From<parallax_core::Date> for parallax_core::Value
+pub fn parallax_core::Value::from(parallax_core::Date) -> Self
+impl core::convert::TryFrom<jiff::civil::date::Date> for parallax_core::Date
+pub type parallax_core::Date::Error = parallax_core::ConversionError
+pub fn parallax_core::Date::try_from(jiff::civil::date::Date) -> core::result::Result<Self, Self::Error>
+impl core::fmt::Debug for parallax_core::Date
+pub fn parallax_core::Date::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for parallax_core::Date
+pub fn parallax_core::Date::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for parallax_core::Date
+pub fn parallax_core::Date::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::Copy for parallax_core::Date
+impl core::marker::StructuralPartialEq for parallax_core::Date
+impl core::str::traits::FromStr for parallax_core::Date
+pub type parallax_core::Date::Err = parallax_core::ConversionError
+pub fn parallax_core::Date::from_str(&str) -> core::result::Result<Self, Self::Err>
+impl serde_core::ser::Serialize for parallax_core::Date
+pub fn parallax_core::Date::serialize<S: serde_core::ser::Serializer>(&self, S) -> core::result::Result<<S as serde_core::ser::Serializer>::Ok, <S as serde_core::ser::Serializer>::Error>
+impl<'de> serde_core::de::Deserialize<'de> for parallax_core::Date
+pub fn parallax_core::Date::deserialize<D: serde_core::de::Deserializer<'de>>(D) -> core::result::Result<Self, <D as serde_core::de::Deserializer>::Error>
+impl core::marker::Forget for parallax_core::Date
+impl core::marker::Freeze for parallax_core::Date
+impl core::marker::Move for parallax_core::Date
+impl core::marker::Send for parallax_core::Date
+impl core::marker::Sync for parallax_core::Date
+impl core::marker::Unpin for parallax_core::Date
+impl core::marker::UnsafeUnpin for parallax_core::Date
+impl core::panic::unwind_safe::RefUnwindSafe for parallax_core::Date
+impl core::panic::unwind_safe::UnwindSafe for parallax_core::Date
 pub struct parallax_core::Dialect
 impl parallax_core::Dialect
 pub const parallax_core::Dialect::POSTGRES: Self
@@ -1512,7 +1603,7 @@ impl<K, V> core::panic::unwind_safe::RefUnwindSafe for parallax_core::LruCache<K
 impl<K, V> core::panic::unwind_safe::UnwindSafe for parallax_core::LruCache<K, V>
 pub struct parallax_core::MemberCells<'f>
 impl parallax_core::MemberCells<'_>
-pub fn parallax_core::MemberCells<'_>::next_decoded<T>(&mut self, impl core::ops::function::FnOnce(parallax_core::Value) -> core::option::Option<T>) -> core::result::Result<T, parallax_core::Error>
+pub fn parallax_core::MemberCells<'_>::next_decoded<T>(&mut self, impl core::ops::function::FnOnce(parallax_core::Value) -> core::result::Result<T, core::option::Option<parallax_core::ConversionError>>) -> core::result::Result<T, parallax_core::Error>
 pub fn parallax_core::MemberCells<'_>::next_value(&mut self) -> core::result::Result<parallax_core::Value, parallax_core::Error>
 impl<'f> core::marker::Forget for parallax_core::MemberCells<'f>
 impl<'f> core::marker::Freeze for parallax_core::MemberCells<'f>
@@ -1650,19 +1741,47 @@ impl<'m> core::panic::unwind_safe::RefUnwindSafe for parallax_core::NestedValueO
 impl<'m> core::panic::unwind_safe::UnwindSafe for parallax_core::NestedValueObjectMetadata<'m>
 pub struct parallax_core::Numeric
 impl parallax_core::Numeric
-pub const fn parallax_core::Numeric::precision(self) -> u32
-pub const fn parallax_core::Numeric::scale(self) -> u32
+pub fn parallax_core::Numeric::coefficient_i128(&self) -> core::option::Option<i128>
+pub fn parallax_core::Numeric::digits(&self) -> alloc::borrow::Cow<'_, [u8]>
+pub fn parallax_core::Numeric::from_digits(bool, &[u8], u32) -> core::option::Option<Self>
+pub fn parallax_core::Numeric::from_i128(i128, u32) -> Self
+pub fn parallax_core::Numeric::is_negative(&self) -> bool
+pub fn parallax_core::Numeric::precision(&self) -> u32
+pub fn parallax_core::Numeric::rescaled(&self, u32) -> core::option::Option<Self>
+pub fn parallax_core::Numeric::scale(&self) -> u32
 impl core::clone::Clone for parallax_core::Numeric
 pub fn parallax_core::Numeric::clone(&self) -> Self
 impl core::cmp::Eq for parallax_core::Numeric
+impl core::cmp::Ord for parallax_core::Numeric
+pub fn parallax_core::Numeric::cmp(&self, &Self) -> core::cmp::Ordering
 impl core::cmp::PartialEq for parallax_core::Numeric
 pub fn parallax_core::Numeric::eq(&self, &Self) -> bool
+impl core::cmp::PartialOrd for parallax_core::Numeric
+pub fn parallax_core::Numeric::partial_cmp(&self, &Self) -> core::option::Option<core::cmp::Ordering>
+impl core::convert::From<i32> for parallax_core::Numeric
+pub fn parallax_core::Numeric::from(i32) -> Self
+impl core::convert::From<i64> for parallax_core::Numeric
+pub fn parallax_core::Numeric::from(i64) -> Self
+impl core::convert::From<parallax_core::Numeric> for parallax_core::Value
+pub fn parallax_core::Value::from(parallax_core::Numeric) -> Self
+impl core::convert::From<rust_decimal::decimal::Decimal> for parallax_core::Numeric
+pub fn parallax_core::Numeric::from(rust_decimal::decimal::Decimal) -> Self
+impl core::convert::TryFrom<parallax_core::Numeric> for rust_decimal::decimal::Decimal
+pub type rust_decimal::decimal::Decimal::Error = parallax_core::ConversionError
+pub fn rust_decimal::decimal::Decimal::try_from(parallax_core::Numeric) -> core::result::Result<Self, Self::Error>
 impl core::fmt::Debug for parallax_core::Numeric
 pub fn parallax_core::Numeric::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for parallax_core::Numeric
+pub fn parallax_core::Numeric::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::hash::Hash for parallax_core::Numeric
-pub fn parallax_core::Numeric::hash<__H: core::hash::Hasher>(&self, &mut __H)
-impl core::marker::Copy for parallax_core::Numeric
-impl core::marker::StructuralPartialEq for parallax_core::Numeric
+pub fn parallax_core::Numeric::hash<H: core::hash::Hasher>(&self, &mut H)
+impl core::str::traits::FromStr for parallax_core::Numeric
+pub type parallax_core::Numeric::Err = parallax_core::ConversionError
+pub fn parallax_core::Numeric::from_str(&str) -> core::result::Result<Self, Self::Err>
+impl serde_core::ser::Serialize for parallax_core::Numeric
+pub fn parallax_core::Numeric::serialize<S: serde_core::ser::Serializer>(&self, S) -> core::result::Result<<S as serde_core::ser::Serializer>::Ok, <S as serde_core::ser::Serializer>::Error>
+impl<'de> serde_core::de::Deserialize<'de> for parallax_core::Numeric
+pub fn parallax_core::Numeric::deserialize<D: serde_core::de::Deserializer<'de>>(D) -> core::result::Result<Self, <D as serde_core::de::Deserializer>::Error>
 impl core::marker::Forget for parallax_core::Numeric
 impl core::marker::Freeze for parallax_core::Numeric
 impl core::marker::Move for parallax_core::Numeric
@@ -1672,6 +1791,30 @@ impl core::marker::Unpin for parallax_core::Numeric
 impl core::marker::UnsafeUnpin for parallax_core::Numeric
 impl core::panic::unwind_safe::RefUnwindSafe for parallax_core::Numeric
 impl core::panic::unwind_safe::UnwindSafe for parallax_core::Numeric
+pub struct parallax_core::NumericParameters
+impl parallax_core::NumericParameters
+pub const fn parallax_core::NumericParameters::precision(self) -> u32
+pub const fn parallax_core::NumericParameters::scale(self) -> u32
+impl core::clone::Clone for parallax_core::NumericParameters
+pub fn parallax_core::NumericParameters::clone(&self) -> Self
+impl core::cmp::Eq for parallax_core::NumericParameters
+impl core::cmp::PartialEq for parallax_core::NumericParameters
+pub fn parallax_core::NumericParameters::eq(&self, &Self) -> bool
+impl core::fmt::Debug for parallax_core::NumericParameters
+pub fn parallax_core::NumericParameters::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for parallax_core::NumericParameters
+pub fn parallax_core::NumericParameters::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::Copy for parallax_core::NumericParameters
+impl core::marker::StructuralPartialEq for parallax_core::NumericParameters
+impl core::marker::Forget for parallax_core::NumericParameters
+impl core::marker::Freeze for parallax_core::NumericParameters
+impl core::marker::Move for parallax_core::NumericParameters
+impl core::marker::Send for parallax_core::NumericParameters
+impl core::marker::Sync for parallax_core::NumericParameters
+impl core::marker::Unpin for parallax_core::NumericParameters
+impl core::marker::UnsafeUnpin for parallax_core::NumericParameters
+impl core::panic::unwind_safe::RefUnwindSafe for parallax_core::NumericParameters
+impl core::panic::unwind_safe::UnwindSafe for parallax_core::NumericParameters
 pub struct parallax_core::Password(_)
 impl parallax_core::Password
 pub fn parallax_core::Password::expose(&self) -> &str
@@ -2005,6 +2148,144 @@ impl core::marker::Unpin for parallax_core::TaskId
 impl core::marker::UnsafeUnpin for parallax_core::TaskId
 impl core::panic::unwind_safe::RefUnwindSafe for parallax_core::TaskId
 impl core::panic::unwind_safe::UnwindSafe for parallax_core::TaskId
+pub struct parallax_core::Time(_)
+impl parallax_core::Time
+pub const parallax_core::Time::MAX: Self
+pub const parallax_core::Time::MIN: Self
+pub fn parallax_core::Time::from_hms_micro(u8, u8, u8, u32) -> core::option::Option<Self>
+pub const fn parallax_core::Time::from_microseconds_since_midnight(u64) -> core::option::Option<Self>
+pub const fn parallax_core::Time::microseconds_since_midnight(self) -> u64
+impl core::clone::Clone for parallax_core::Time
+pub fn parallax_core::Time::clone(&self) -> Self
+impl core::cmp::Eq for parallax_core::Time
+impl core::cmp::Ord for parallax_core::Time
+pub fn parallax_core::Time::cmp(&self, &Self) -> core::cmp::Ordering
+impl core::cmp::PartialEq for parallax_core::Time
+pub fn parallax_core::Time::eq(&self, &Self) -> bool
+impl core::cmp::PartialOrd for parallax_core::Time
+pub fn parallax_core::Time::partial_cmp(&self, &Self) -> core::option::Option<core::cmp::Ordering>
+impl core::convert::From<parallax_core::Time> for jiff::civil::time::Time
+pub fn jiff::civil::time::Time::from(parallax_core::Time) -> Self
+impl core::convert::From<parallax_core::Time> for parallax_core::Value
+pub fn parallax_core::Value::from(parallax_core::Time) -> Self
+impl core::convert::TryFrom<jiff::civil::time::Time> for parallax_core::Time
+pub type parallax_core::Time::Error = parallax_core::ConversionError
+pub fn parallax_core::Time::try_from(jiff::civil::time::Time) -> core::result::Result<Self, Self::Error>
+impl core::fmt::Debug for parallax_core::Time
+pub fn parallax_core::Time::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for parallax_core::Time
+pub fn parallax_core::Time::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for parallax_core::Time
+pub fn parallax_core::Time::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::Copy for parallax_core::Time
+impl core::marker::StructuralPartialEq for parallax_core::Time
+impl core::str::traits::FromStr for parallax_core::Time
+pub type parallax_core::Time::Err = parallax_core::ConversionError
+pub fn parallax_core::Time::from_str(&str) -> core::result::Result<Self, Self::Err>
+impl serde_core::ser::Serialize for parallax_core::Time
+pub fn parallax_core::Time::serialize<S: serde_core::ser::Serializer>(&self, S) -> core::result::Result<<S as serde_core::ser::Serializer>::Ok, <S as serde_core::ser::Serializer>::Error>
+impl<'de> serde_core::de::Deserialize<'de> for parallax_core::Time
+pub fn parallax_core::Time::deserialize<D: serde_core::de::Deserializer<'de>>(D) -> core::result::Result<Self, <D as serde_core::de::Deserializer>::Error>
+impl core::marker::Forget for parallax_core::Time
+impl core::marker::Freeze for parallax_core::Time
+impl core::marker::Move for parallax_core::Time
+impl core::marker::Send for parallax_core::Time
+impl core::marker::Sync for parallax_core::Time
+impl core::marker::Unpin for parallax_core::Time
+impl core::marker::UnsafeUnpin for parallax_core::Time
+impl core::panic::unwind_safe::RefUnwindSafe for parallax_core::Time
+impl core::panic::unwind_safe::UnwindSafe for parallax_core::Time
+pub struct parallax_core::Timestamp(_)
+impl parallax_core::Timestamp
+pub const parallax_core::Timestamp::MAX: Self
+pub const parallax_core::Timestamp::MIN: Self
+pub const fn parallax_core::Timestamp::from_unix_microseconds(i64) -> core::option::Option<Self>
+pub fn parallax_core::Timestamp::now() -> Self
+pub const fn parallax_core::Timestamp::unix_microseconds(self) -> i64
+impl core::clone::Clone for parallax_core::Timestamp
+pub fn parallax_core::Timestamp::clone(&self) -> Self
+impl core::cmp::Eq for parallax_core::Timestamp
+impl core::cmp::Ord for parallax_core::Timestamp
+pub fn parallax_core::Timestamp::cmp(&self, &Self) -> core::cmp::Ordering
+impl core::cmp::PartialEq for parallax_core::Timestamp
+pub fn parallax_core::Timestamp::eq(&self, &Self) -> bool
+impl core::cmp::PartialOrd for parallax_core::Timestamp
+pub fn parallax_core::Timestamp::partial_cmp(&self, &Self) -> core::option::Option<core::cmp::Ordering>
+impl core::convert::From<parallax_core::Timestamp> for parallax_core::Value
+pub fn parallax_core::Value::from(parallax_core::Timestamp) -> Self
+impl core::convert::TryFrom<jiff::timestamp::Timestamp> for parallax_core::Timestamp
+pub type parallax_core::Timestamp::Error = parallax_core::ConversionError
+pub fn parallax_core::Timestamp::try_from(jiff::timestamp::Timestamp) -> core::result::Result<Self, Self::Error>
+impl core::convert::TryFrom<parallax_core::Timestamp> for jiff::timestamp::Timestamp
+pub type jiff::timestamp::Timestamp::Error = parallax_core::ConversionError
+pub fn jiff::timestamp::Timestamp::try_from(parallax_core::Timestamp) -> core::result::Result<Self, Self::Error>
+impl core::fmt::Debug for parallax_core::Timestamp
+pub fn parallax_core::Timestamp::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for parallax_core::Timestamp
+pub fn parallax_core::Timestamp::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for parallax_core::Timestamp
+pub fn parallax_core::Timestamp::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::Copy for parallax_core::Timestamp
+impl core::marker::StructuralPartialEq for parallax_core::Timestamp
+impl core::str::traits::FromStr for parallax_core::Timestamp
+pub type parallax_core::Timestamp::Err = parallax_core::ConversionError
+pub fn parallax_core::Timestamp::from_str(&str) -> core::result::Result<Self, Self::Err>
+impl serde_core::ser::Serialize for parallax_core::Timestamp
+pub fn parallax_core::Timestamp::serialize<S: serde_core::ser::Serializer>(&self, S) -> core::result::Result<<S as serde_core::ser::Serializer>::Ok, <S as serde_core::ser::Serializer>::Error>
+impl<'de> serde_core::de::Deserialize<'de> for parallax_core::Timestamp
+pub fn parallax_core::Timestamp::deserialize<D: serde_core::de::Deserializer<'de>>(D) -> core::result::Result<Self, <D as serde_core::de::Deserializer>::Error>
+impl core::marker::Forget for parallax_core::Timestamp
+impl core::marker::Freeze for parallax_core::Timestamp
+impl core::marker::Move for parallax_core::Timestamp
+impl core::marker::Send for parallax_core::Timestamp
+impl core::marker::Sync for parallax_core::Timestamp
+impl core::marker::Unpin for parallax_core::Timestamp
+impl core::marker::UnsafeUnpin for parallax_core::Timestamp
+impl core::panic::unwind_safe::RefUnwindSafe for parallax_core::Timestamp
+impl core::panic::unwind_safe::UnwindSafe for parallax_core::Timestamp
+pub struct parallax_core::Uuid(_)
+impl parallax_core::Uuid
+pub const fn parallax_core::Uuid::as_bytes(&self) -> &[u8; 16]
+pub const fn parallax_core::Uuid::from_bytes([u8; 16]) -> Self
+impl core::clone::Clone for parallax_core::Uuid
+pub fn parallax_core::Uuid::clone(&self) -> Self
+impl core::cmp::Eq for parallax_core::Uuid
+impl core::cmp::Ord for parallax_core::Uuid
+pub fn parallax_core::Uuid::cmp(&self, &Self) -> core::cmp::Ordering
+impl core::cmp::PartialEq for parallax_core::Uuid
+pub fn parallax_core::Uuid::eq(&self, &Self) -> bool
+impl core::cmp::PartialOrd for parallax_core::Uuid
+pub fn parallax_core::Uuid::partial_cmp(&self, &Self) -> core::option::Option<core::cmp::Ordering>
+impl core::convert::From<parallax_core::Uuid> for parallax_core::Value
+pub fn parallax_core::Value::from(parallax_core::Uuid) -> Self
+impl core::convert::From<parallax_core::Uuid> for uuid::Uuid
+pub fn uuid::Uuid::from(parallax_core::Uuid) -> Self
+impl core::convert::From<uuid::Uuid> for parallax_core::Uuid
+pub fn parallax_core::Uuid::from(uuid::Uuid) -> Self
+impl core::fmt::Debug for parallax_core::Uuid
+pub fn parallax_core::Uuid::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for parallax_core::Uuid
+pub fn parallax_core::Uuid::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for parallax_core::Uuid
+pub fn parallax_core::Uuid::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::Copy for parallax_core::Uuid
+impl core::marker::StructuralPartialEq for parallax_core::Uuid
+impl core::str::traits::FromStr for parallax_core::Uuid
+pub type parallax_core::Uuid::Err = parallax_core::ConversionError
+pub fn parallax_core::Uuid::from_str(&str) -> core::result::Result<Self, Self::Err>
+impl serde_core::ser::Serialize for parallax_core::Uuid
+pub fn parallax_core::Uuid::serialize<S: serde_core::ser::Serializer>(&self, S) -> core::result::Result<<S as serde_core::ser::Serializer>::Ok, <S as serde_core::ser::Serializer>::Error>
+impl<'de> serde_core::de::Deserialize<'de> for parallax_core::Uuid
+pub fn parallax_core::Uuid::deserialize<D: serde_core::de::Deserializer<'de>>(D) -> core::result::Result<Self, <D as serde_core::de::Deserializer>::Error>
+impl core::marker::Forget for parallax_core::Uuid
+impl core::marker::Freeze for parallax_core::Uuid
+impl core::marker::Move for parallax_core::Uuid
+impl core::marker::Send for parallax_core::Uuid
+impl core::marker::Sync for parallax_core::Uuid
+impl core::marker::Unpin for parallax_core::Uuid
+impl core::marker::UnsafeUnpin for parallax_core::Uuid
+impl core::panic::unwind_safe::RefUnwindSafe for parallax_core::Uuid
+impl core::panic::unwind_safe::UnwindSafe for parallax_core::Uuid
 pub struct parallax_core::ValueObjectAttributeMetadata<'m>
 impl<'m> parallax_core::ValueObjectAttributeMetadata<'m>
 pub fn parallax_core::ValueObjectAttributeMetadata<'m>::entity(&self) -> &'m parallax_core::EntityIdentity
@@ -2052,6 +2333,42 @@ impl<'m> core::marker::Unpin for parallax_core::ValueObjectMetadata<'m>
 impl<'m> core::marker::UnsafeUnpin for parallax_core::ValueObjectMetadata<'m>
 impl<'m> core::panic::unwind_safe::RefUnwindSafe for parallax_core::ValueObjectMetadata<'m>
 impl<'m> core::panic::unwind_safe::UnwindSafe for parallax_core::ValueObjectMetadata<'m>
+pub struct parallax_core::Version(_)
+impl parallax_core::Version
+pub const fn parallax_core::Version::get(self) -> i64
+impl core::clone::Clone for parallax_core::Version
+pub fn parallax_core::Version::clone(&self) -> Self
+impl core::cmp::Eq for parallax_core::Version
+impl core::cmp::Ord for parallax_core::Version
+pub fn parallax_core::Version::cmp(&self, &Self) -> core::cmp::Ordering
+impl core::cmp::PartialEq for parallax_core::Version
+pub fn parallax_core::Version::eq(&self, &Self) -> bool
+impl core::cmp::PartialOrd for parallax_core::Version
+pub fn parallax_core::Version::partial_cmp(&self, &Self) -> core::option::Option<core::cmp::Ordering>
+impl core::fmt::Debug for parallax_core::Version
+pub fn parallax_core::Version::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for parallax_core::Version
+pub fn parallax_core::Version::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for parallax_core::Version
+pub fn parallax_core::Version::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::Copy for parallax_core::Version
+impl core::marker::StructuralPartialEq for parallax_core::Version
+impl core::str::traits::FromStr for parallax_core::Version
+pub type parallax_core::Version::Err = core::num::error::ParseIntError
+pub fn parallax_core::Version::from_str(&str) -> core::result::Result<Self, Self::Err>
+impl serde_core::ser::Serialize for parallax_core::Version
+pub fn parallax_core::Version::serialize<S: serde_core::ser::Serializer>(&self, S) -> core::result::Result<<S as serde_core::ser::Serializer>::Ok, <S as serde_core::ser::Serializer>::Error>
+impl<'de> serde_core::de::Deserialize<'de> for parallax_core::Version
+pub fn parallax_core::Version::deserialize<D: serde_core::de::Deserializer<'de>>(D) -> core::result::Result<Self, <D as serde_core::de::Deserializer>::Error>
+impl core::marker::Forget for parallax_core::Version
+impl core::marker::Freeze for parallax_core::Version
+impl core::marker::Move for parallax_core::Version
+impl core::marker::Send for parallax_core::Version
+impl core::marker::Sync for parallax_core::Version
+impl core::marker::Unpin for parallax_core::Version
+impl core::marker::UnsafeUnpin for parallax_core::Version
+impl core::panic::unwind_safe::RefUnwindSafe for parallax_core::Version
+impl core::panic::unwind_safe::UnwindSafe for parallax_core::Version
 pub trait parallax_core::CredentialSource: core::marker::Send + core::marker::Sync + 'static
 pub fn parallax_core::CredentialSource::password(&self) -> impl core::future::future::Future<Output = core::result::Result<parallax_core::Password, alloc::boxed::Box<(dyn core::error::Error + core::marker::Send + core::marker::Sync)>>> + core::marker::Send
 pub trait parallax_core::DatabaseAdapter: core::marker::Send + core::marker::Sync

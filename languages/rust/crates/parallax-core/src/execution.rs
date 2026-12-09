@@ -263,11 +263,12 @@ impl Attempt {
     /// # Errors
     ///
     /// A [`ErrorKind::Usage`] error for an insertion the attempt does not
-    /// admit, or why the attempt is doomed.
+    /// admit or whose payload holds a value Parallax cannot store, or why
+    /// the attempt is doomed.
     pub fn insert(
         &self,
         entity: EntityMetadata<'_>,
-        payload: impl FnOnce() -> Payload,
+        payload: impl FnOnce() -> Result<Payload, Error>,
     ) -> Result<(EntityRow, Origin), Error> {
         self.writable()?
             .insert(entity, payload)
@@ -336,7 +337,7 @@ impl Attempt {
             );
             let statement = Statement::new(
                 Arc::clone(template.sql()),
-                binds(step.row(), template.bound()),
+                binds(entity, step, template.bound()),
             );
             let affected = connection.execute_count(&statement).await?;
             enforce(entity, step, affected)?;

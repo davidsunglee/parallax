@@ -15,10 +15,10 @@ uuid = { workspace = true, optional = true }
 
 # Each supported type crate, behind a feature of its own name.
 [features]
-jiff = ["dep:jiff"]
-rust_decimal = ["dep:rust_decimal"]
-serde = ["dep:serde"]
-uuid = ["dep:uuid"]
+jiff = ["dep:jiff", "parallax-core/jiff"]
+rust_decimal = ["dep:rust_decimal", "parallax-core/rust_decimal"]
+serde = ["dep:serde", "parallax-core/serde"]
+uuid = ["dep:uuid", "parallax-core/uuid"]
 
 [lints]
 workspace = true

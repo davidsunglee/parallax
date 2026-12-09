@@ -5,17 +5,20 @@ mod preparation;
 
 use std::collections::HashMap;
 
+use crate::concurrency::VersionSource;
 use crate::error::{Error, ErrorKind};
 use crate::model::{EntityMetadata, MemberPosition, PersistenceMode};
-use crate::planned_step::{ObjectKey, PlannedStep};
+use crate::planned_step::{ObjectKey, ObjectStateKey, PlannedStep};
 use crate::provenance::{AttemptId, InsertionAuthority, Origin, RootId, Stamp};
 use crate::supported::plain;
 use crate::value::{EntityRow, Value};
+use crate::version::Version;
 
 use preparation::{assignments, opening};
 
 /// The value a source-backed write was handed: the root and read or
-/// insertion that published it, and a row holding at least its key.
+/// insertion that published it, and a row holding at least its key and the
+/// version a read of a versioned object observed.
 /// Its entity is the one the publishing root's model holds, so a value
 /// another root published is judged by its own model.
 #[derive(Debug, Clone, Copy)]
@@ -68,6 +71,9 @@ struct Pending {
     key: ObjectKey,
     row: EntityRow,
     change: Change,
+    /// The version a versioned object's existing-row write settles against,
+    /// which scopes its claim.
+    observed: Option<Version>,
 }
 
 /// The verb a source-backed write was handed to.
@@ -78,14 +84,15 @@ enum Verb {
 }
 
 /// One writable attempt's buffered writes, in the order their verbs admitted
-/// them, with the insertions still standing and the objects whose deletion
-/// completed.
+/// them, with the insertions still standing, the objects whose deletion
+/// completed, and the version each completed update left a state at.
 #[derive(Debug)]
 pub(crate) struct UnitOfWork {
     attempt: AttemptId,
     pending: Vec<Pending>,
     standing: HashMap<ObjectKey, InsertionAuthority>,
     deleted: HashMap<ObjectKey, Stamp>,
+    revised: HashMap<ObjectStateKey, Version>,
 }
 
 impl UnitOfWork {
@@ -95,6 +102,7 @@ impl UnitOfWork {
             pending: Vec::new(),
             standing: HashMap::new(),
             deleted: HashMap::new(),
+            revised: HashMap::new(),
         }
     }
 
@@ -107,10 +115,10 @@ impl UnitOfWork {
     pub(crate) fn insert(
         &mut self,
         entity: EntityMetadata<'_>,
-        payload: impl FnOnce() -> Payload,
+        payload: impl FnOnce() -> Result<Payload, Error>,
     ) -> Result<(EntityRow, InsertionAuthority), Error> {
         target(entity)?;
-        let row = opening(entity, payload())?;
+        let row = opening(entity, payload()?)?;
         let key = ObjectKey::of(entity, &row);
         if self.standing.contains_key(&key) {
             return Err(refusal(
@@ -126,6 +134,7 @@ impl UnitOfWork {
             key,
             row: row.clone(),
             change: Change::Insert(authority),
+            observed: None,
         });
         Ok((row, authority))
     }
@@ -140,27 +149,39 @@ impl UnitOfWork {
         payload: Payload,
     ) -> Result<(), Error> {
         let entity = source.entity;
-        let key = self.admit(root, source, Verb::Amend)?;
+        let (key, observed) = self.admit(root, source, Verb::Amend)?;
         let assigned = assignments(entity, payload)?;
         if assigned.present().next().is_none() {
             return Ok(());
         }
         let row = key_row(entity, source.row).overlaid(assigned);
-        self.claim(entity, source.origin, &key, row, Change::Assign)
+        self.claim(entity, source.origin, (&key, observed), row, Change::Assign)
     }
 
     /// Admits and buffers a deletion of `source`.
     pub(crate) fn delete(&mut self, root: RootId, source: Source<'_>) -> Result<(), Error> {
         let entity = source.entity;
-        let key = self.admit(root, source, Verb::Delete)?;
+        let (key, observed) = self.admit(root, source, Verb::Delete)?;
         let row = key_row(entity, source.row);
-        self.claim(entity, source.origin, &key, row, Change::Destroy)
+        self.claim(
+            entity,
+            source.origin,
+            (&key, observed),
+            row,
+            Change::Destroy,
+        )
     }
 
     /// Judges the source a write was handed: its provenance, then whether
     /// the current attempt's read or a standing insertion backs it, then
-    /// whether its entity admits writes.
-    fn admit(&self, root: RootId, source: Source<'_>, verb: Verb) -> Result<ObjectKey, Error> {
+    /// whether its entity admits writes. Answers the object's key and, for a
+    /// versioned object, the version the source's authority reaches.
+    fn admit(
+        &self,
+        root: RootId,
+        source: Source<'_>,
+        verb: Verb,
+    ) -> Result<(ObjectKey, Option<Version>), Error> {
         let entity = source.entity;
         let key = ObjectKey::of(entity, source.row);
         let unavailable = || {
@@ -214,30 +235,65 @@ impl UnitOfWork {
             Origin::Inserted(_) => Err(consumed()),
         }?;
         target(entity)?;
-        Ok(key)
+        let observed = match entity.version_source() {
+            VersionSource::Unversioned => None,
+            VersionSource::Explicit(version) => {
+                let observed = match source.origin {
+                    Origin::Inserted(_) => Some(Version::INITIAL),
+                    _ => source.row.get(version).and_then(Version::of),
+                };
+                Some(self.reached(&key, observed.ok_or_else(unavailable)?))
+            }
+        };
+        Ok((key, observed))
+    }
+
+    /// The version a source that observed `observed` reaches: the one this
+    /// attempt's completed updates carried that state to, through any number
+    /// of them.
+    fn reached(&self, key: &ObjectKey, observed: Version) -> Version {
+        std::iter::successors(Some(observed), |version| {
+            self.revised
+                .get(&ObjectStateKey::new(key.clone(), *version))
+                .copied()
+        })
+        .last()
+        .unwrap_or(observed)
     }
 
     /// Joins an admitted write to what the buffer holds for its object, or
     /// refuses it, leaving the buffer as it was.
+    /// A versioned object's write claims the state it settles against, and
+    /// an insertion's pending opening is claimed by its key alone.
     fn claim(
         &mut self,
         entity: EntityMetadata<'_>,
         origin: Origin,
-        key: &ObjectKey,
+        (key, observed): (&ObjectKey, Option<Version>),
         row: EntityRow,
         change: Change,
     ) -> Result<(), Error> {
         let authorized = matches!(origin, Origin::Inserted(_));
-        let held = self.pending.iter().rposition(|pending| pending.key == *key);
+        let held = self.pending.iter().rposition(|pending| {
+            pending.key == *key
+                && (matches!(pending.change, Change::Insert(_)) || pending.observed == observed)
+        });
         match (
             held.map(|index| (index, self.pending[index].change)),
             change,
         ) {
-            (None, _) => self.pending.push(Pending {
-                key: key.clone(),
-                row,
-                change,
-            }),
+            (None, _) => {
+                let row = match change {
+                    Change::Assign => advanced(entity, row, observed)?,
+                    _ => row,
+                };
+                self.pending.push(Pending {
+                    key: key.clone(),
+                    row,
+                    change,
+                    observed,
+                });
+            }
             (Some((index, Change::Insert(_))), Change::Destroy) if authorized => {
                 self.pending.remove(index);
             }
@@ -271,19 +327,40 @@ impl UnitOfWork {
     pub(crate) fn plan(&mut self) -> Vec<PlannedStep> {
         self.pending
             .drain(..)
-            .map(|Pending { key, row, change }| match change {
-                Change::Insert(_) => PlannedStep::Insert { key, row },
-                Change::Assign => PlannedStep::Update { key, row },
-                Change::Destroy => PlannedStep::Delete { key, row },
-            })
+            .map(
+                |Pending {
+                     key,
+                     row,
+                     change,
+                     observed,
+                 }| match change {
+                    Change::Insert(_) => PlannedStep::Insert { key, row },
+                    Change::Assign => PlannedStep::Update { key, row, observed },
+                    Change::Destroy => PlannedStep::Delete { key, row, observed },
+                },
+            )
             .collect()
     }
 
-    /// Records a step the flush completed: a completed deletion ends every
-    /// source of its object.
+    /// Records a step the flush completed: a completed update carries the
+    /// state it settled against to the version it wrote, and a completed
+    /// deletion ends every source of its object and every state it reached.
     pub(crate) fn completed(&mut self, step: &PlannedStep) {
-        if let PlannedStep::Delete { key, .. } = step {
-            self.deleted.insert(key.clone(), Stamp::now());
+        match step {
+            PlannedStep::Update {
+                key,
+                observed: Some(observed),
+                ..
+            } => {
+                let state = ObjectStateKey::new(key.clone(), *observed);
+                self.revised
+                    .extend(observed.next().map(|next| (state, next)));
+            }
+            PlannedStep::Delete { key, .. } => {
+                self.deleted.insert(key.clone(), Stamp::now());
+                self.revised.retain(|state, _| state.key() != key);
+            }
+            PlannedStep::Insert { .. } | PlannedStep::Update { .. } => {}
         }
     }
 }
@@ -302,6 +379,33 @@ fn target(entity: EntityMetadata<'_>) -> Result<(), Error> {
     Ok(())
 }
 
+/// `row` with a versioned object's version member advanced past the version
+/// its write settles against, which an update stores.
+fn advanced(
+    entity: EntityMetadata<'_>,
+    row: EntityRow,
+    observed: Option<Version>,
+) -> Result<EntityRow, Error> {
+    let VersionSource::Explicit(member) = entity.version_source() else {
+        return Ok(row);
+    };
+    observed
+        .and_then(Version::next)
+        .and_then(|next| next.value(entity.member(member).neutral_type()))
+        .map(|next| row.with(member, next))
+        .ok_or_else(|| {
+            Error::new(
+                ErrorKind::Usage,
+                "version-exhausted",
+                format!(
+                    "the {} observed at version {} has no greater version its member holds",
+                    entity.identity(),
+                    observed.map_or(0, Version::get)
+                ),
+            )
+        })
+}
+
 /// `row` with only its key members present.
 fn key_row(entity: EntityMetadata<'_>, row: &EntityRow) -> EntityRow {
     entity.key_members().fold(
@@ -318,7 +422,9 @@ fn refusal(code: &'static str, entity: EntityMetadata<'_>, key: &ObjectKey, why:
     )
 }
 
-/// Holds a step's affected-row count to what it expects.
+/// Holds a step's affected-row count to what it expects: a gated step's
+/// shortfall is a detected concurrent write, which a later attempt may not
+/// meet.
 pub(crate) fn enforce(
     entity: EntityMetadata<'_>,
     step: &PlannedStep,
@@ -328,7 +434,7 @@ pub(crate) fn enforce(
         return Ok(());
     };
     let classified = |kind, code: &'static str| {
-        Err(Error::new(
+        Error::new(
             kind,
             code,
             format!(
@@ -336,11 +442,16 @@ pub(crate) fn enforce(
                 entity.identity(),
                 step.key()
             ),
-        ))
+        )
     };
     match affected.cmp(&expected) {
         std::cmp::Ordering::Equal => Ok(()),
-        std::cmp::Ordering::Less => classified(ErrorKind::Conflict, "missing-target"),
-        std::cmp::Ordering::Greater => classified(ErrorKind::Internal, "cardinality-corruption"),
+        std::cmp::Ordering::Less if step.gate(entity).is_some() => {
+            Err(classified(ErrorKind::Conflict, "optimistic-lock-conflict").transient())
+        }
+        std::cmp::Ordering::Less => Err(classified(ErrorKind::Conflict, "missing-target")),
+        std::cmp::Ordering::Greater => {
+            Err(classified(ErrorKind::Internal, "cardinality-corruption"))
+        }
     }
 }

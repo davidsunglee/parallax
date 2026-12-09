@@ -55,11 +55,19 @@ error[E0277]: `numeric(precision, scale)` declares a numeric field, and `Vec<Add
    |                          ^^^^^^^^^^^^ not a numeric field
    |
    = help: the trait `parallax::__private::NumericFieldType` is not implemented for `Vec<Address>`
-help: the trait `parallax::__private::NumericFieldType` is implemented for `Vec<rust_decimal::decimal::Decimal>`
+help: the following other types implement trait `parallax::__private::NumericFieldType`
   --> $WORKSPACE/crates/parallax/src/field_type.rs
    |
    |               impl NumericFieldType for Vec<$field_type> {
    |               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |               |
+   |               `Vec<parallax::Numeric>`
+   |               `Vec<rust_decimal::decimal::Decimal>`
+...
+   | / numeric_field_types! {
+   | |     Numeric => u32::MAX,
+   | | }
+   | |_- in this macro invocation
 ...
    | / numeric_field_types! {
    | |     rust_decimal::Decimal => 28,
@@ -101,28 +109,18 @@ help: the trait `parallax::__private::NumericFieldType` is not implemented for `
    |
  4 | pub struct Address {
    | ^^^^^^^^^^^^^^^^^^
-help: the following other types implement trait `parallax::__private::NumericFieldType`
-  --> $WORKSPACE/crates/parallax/src/field_type.rs
-   |
-   |               impl NumericFieldType for $field_type {
-   |               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `rust_decimal::decimal::Decimal`
-...
-   |               impl NumericFieldType for Option<$field_type> {
-   |               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `Option<rust_decimal::decimal::Decimal>`
-...
-   |               impl NumericFieldType for Vec<$field_type> {
-   |               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `Vec<rust_decimal::decimal::Decimal>`
-...
-   | / numeric_field_types! {
-   | |     rust_decimal::Decimal => 28,
-   | | }
-   | |_- in this macro invocation
+   = help: the following other types implement trait `parallax::__private::NumericFieldType`:
+             Option<parallax::Numeric>
+             Option<rust_decimal::decimal::Decimal>
+             Vec<parallax::Numeric>
+             Vec<rust_decimal::decimal::Decimal>
+             parallax::Numeric
+             rust_decimal::decimal::Decimal
 note: required by a bound in `parallax::__private::numeric`
   --> $WORKSPACE/crates/parallax/src/field_type.rs
    |
    | pub const fn numeric<T: NumericFieldType>(precision: u32, scale: u32) -> ScalarAttribute {
    |                         ^^^^^^^^^^^^^^^^ required by this bound in `numeric`
-   = note: this error originates in the macro `numeric_field_types` (in Nightly builds, run with -Z macro-backtrace for more info)
 
 error[E0277]: this field key declares a scalar attribute, and `Address` is not a scalar field type
   --> ui/value_object_field_with_a_scalar_key.rs:32:18
@@ -151,7 +149,7 @@ note: required by a bound in `parallax::__private::scalar`
    | pub const fn scalar<T: ScalarFieldType>() -> ScalarAttribute {
    |                        ^^^^^^^^^^^^^^^ required by this bound in `scalar`
 
-error[E0277]: a primary key is `i32`, `i64`, `String` or `uuid::Uuid`, and `Address` is none of them
+error[E0277]: a primary key is `i32`, `i64`, `String`, `parallax::Uuid` or `uuid::Uuid`, and `Address` is none of them
   --> ui/value_object_field_with_a_scalar_key.rs:32:18
    |
 32 |     pub address: Address,
@@ -165,12 +163,13 @@ help: the trait `parallax::__private::KeyFieldType` is not implemented for `Addr
    = help: the following other types implement trait `parallax::__private::KeyFieldType`:
              Option<i32>
              Option<i64>
+             Option<parallax::Uuid>
              Option<std::string::String>
              Option<uuid::Uuid>
              i32
              i64
-             std::string::String
-             uuid::Uuid
+             parallax::Uuid
+           and $N others
 note: required by a bound in `parallax::__private::key`
   --> $WORKSPACE/crates/parallax/src/field_type.rs
    |

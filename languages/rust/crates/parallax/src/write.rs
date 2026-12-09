@@ -13,6 +13,7 @@ use parallax_core::{EntityMetadata, EntityRow, Error, Payload, Source, Value, en
 use crate::database::{Root, TxnContext};
 use crate::entity::Entity;
 use crate::field_type::CarriedScalar;
+use crate::framework_owned::FrameworkOwned;
 use crate::read::MemberWriter;
 use crate::read::sealed::ReadSource;
 use crate::snapshot::{Node, Representation, Wire, WireObject};
@@ -159,11 +160,15 @@ pub trait InsertPayload: sealed::InsertPayload + Send {
     fn entity<'r>(&self, root: &'r Root) -> Result<EntityMetadata<'r>, Error>;
 
     #[doc(hidden)]
-    fn payload(&self, entity: EntityMetadata<'_>) -> Payload;
+    fn payload(&self, entity: EntityMetadata<'_>) -> Result<Payload, Error>;
 
     /// What the inserted object holds, given the row the insertion opened.
     #[doc(hidden)]
-    fn inserted(self, opened: EntityRow) -> <Self::Target as Representation>::Row;
+    fn inserted(
+        self,
+        entity: EntityMetadata<'_>,
+        opened: EntityRow,
+    ) -> <Self::Target as Representation>::Stored;
 }
 
 impl<T: Entity> sealed::InsertPayload for T {}
@@ -175,14 +180,15 @@ impl<T: Entity> InsertPayload for T {
         root.entity_of(TypeId::of::<T>(), &T::IDENTITY)
     }
 
-    fn payload(&self, entity: EntityMetadata<'_>) -> Payload {
+    fn payload(&self, entity: EntityMetadata<'_>) -> Result<Payload, Error> {
         let mut writer = MemberWriter::all(entity);
         self.encode(&mut writer);
-        Payload::Positioned(writer.stated())
+        writer.stated(entity).map(Payload::Positioned)
     }
 
-    fn inserted(self, _: EntityRow) -> T {
-        self
+    fn inserted(self, entity: EntityMetadata<'_>, opened: EntityRow) -> (T, T::FrameworkOwned) {
+        let framework_owned = T::FrameworkOwned::opened(entity, &opened);
+        (self, framework_owned)
     }
 }
 
@@ -195,11 +201,11 @@ impl InsertPayload for WireRow {
         entity_named(root.model(), &self.entity)
     }
 
-    fn payload(&self, _: EntityMetadata<'_>) -> Payload {
-        Payload::Named(self.members.clone())
+    fn payload(&self, _: EntityMetadata<'_>) -> Result<Payload, Error> {
+        Ok(Payload::Named(self.members.clone()))
     }
 
-    fn inserted(self, opened: EntityRow) -> EntityRow {
+    fn inserted(self, _: EntityMetadata<'_>, opened: EntityRow) -> EntityRow {
         opened
     }
 }
@@ -338,9 +344,9 @@ impl TxnContext {
 }
 
 /// The source a write through `node` hands the unit of work, built from a
-/// row holding the node's key.
-fn source<'n, R: Representation>(node: &'n Node<R>, keys: &'n EntityRow) -> Source<'n> {
-    Source::new(node.root(), node.origin(), node.entity(), keys)
+/// row holding what the node carries.
+fn source<'n, R: Representation>(node: &'n Node<R>, carried: &'n EntityRow) -> Source<'n> {
+    Source::new(node.root(), node.origin(), node.entity(), carried)
 }
 
 impl<'t, P: InsertPayload + 't> IntoFuture for Insert<'t, P> {
@@ -355,13 +361,8 @@ impl<'t, P: InsertPayload + 't> IntoFuture for Insert<'t, P> {
             let (opened, origin) = context
                 .attempt()
                 .insert(entity, || payload.payload(entity))?;
-            let entity = entity.id();
-            Ok(Inserted(Node::alone(
-                root,
-                entity,
-                payload.inserted(opened),
-                origin,
-            )))
+            let stored = payload.inserted(entity, opened);
+            Ok(Inserted(Node::alone(root, entity.id(), stored, origin)))
         })
     }
 }
@@ -376,13 +377,12 @@ impl<'t, R: Representation> IntoFuture for Amend<'t, R> {
                 source: node,
                 draft,
             } = self.edit;
-            let entity = node.entity();
-            let keys = R::keys(&node, entity);
+            let carried = node.source();
             let context = self.context;
             context.attempt().amend(
                 context.root().runtime(),
-                source(&node, &keys),
-                R::assignments(draft, entity),
+                source(&node, &carried),
+                R::assignments(draft, node.entity())?,
             )
         })
     }
@@ -395,11 +395,11 @@ impl<'t, R: Representation> IntoFuture for Delete<'t, R> {
     fn into_future(self) -> Self::IntoFuture {
         Box::pin(async move {
             let node = self.source;
-            let keys = R::keys(&node, node.entity());
+            let carried = node.source();
             let context = self.context;
             context
                 .attempt()
-                .delete(context.root().runtime(), source(&node, &keys))
+                .delete(context.root().runtime(), source(&node, &carried))
         })
     }
 }
