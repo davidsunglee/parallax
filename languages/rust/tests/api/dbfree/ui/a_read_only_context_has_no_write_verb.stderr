@@ -1,0 +1,5 @@
+error[E0599]: no method named `insert` found for reference `&ReadOnlyTxnContext` in the current scope
+  --> ui/a_read_only_context_has_no_write_verb.rs:14:12
+   |
+14 |         tx.insert(Wallet { id: 1, balance: 0 }).await?;
+   |            ^^^^^^ method not found in `&ReadOnlyTxnContext`

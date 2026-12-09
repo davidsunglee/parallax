@@ -86,6 +86,8 @@ gives it, declared on its own struct or on an ancestor's.
 | `AsOf(Latest)`, and any range but `start..end` | The selection argument of `valid_time` and `tx_time`. |
 | `terminate` of a non-temporal object, or `delete` of a temporal one | `tx.terminate` and `tx.delete`. |
 | `next_key` for an entity whose key has no key sequence | `tx.next_key`, which takes only an entity whose key has one. |
+| An insert of a read or inserted object | `insert`, which takes a struct or a Wire row and no `Node` or `Inserted`. |
+| An assignment of a key or read-only field | The generated draft, which has no field for either. |
 | A version or a milestone read from an inserted object | `Inserted<T>`, which `insert` returns, has no `version()` and no milestone accessor. A call of such a name reaches only a method the application wrote on its struct. |
 | `if_version` on an entity that has no explicit version, or `if_tx_start` on one that is not temporal | The entity's associated functions. An unversioned non-temporal entity has neither, so it takes no stated target. |
 | A key and a version exchanged | The arguments of `if_version`, a key and then a `Version`: `Order::if_version(seen, id)` is a type error. |

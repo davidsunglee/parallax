@@ -2,12 +2,9 @@
 //! takes and the values it binds.
 
 use crate::error::{Error, ErrorKind};
-use crate::model::{
-    DomainModel, EntityIdentity, EntityMetadata, MemberPosition, Multiplicity, StorageLayout,
-    Temporality,
-};
-use crate::neutral_type::NeutralType;
+use crate::model::{DomainModel, EntityIdentity, EntityMetadata, MemberPosition};
 use crate::sql::Filter;
+use crate::supported::plain;
 use crate::value::Value;
 
 /// An object query over one entity, lowered.
@@ -36,7 +33,7 @@ impl ReadPlan {
     /// path can deliver yet, the query names a member it lacks, or it
     /// compares with a float that is not finite.
     pub fn new(entity: EntityMetadata<'_>, query: ObjectQuery) -> Result<Self, Error> {
-        readable(entity)?;
+        plain(entity)?;
         let (filter, operand) = match query {
             ObjectQuery::All => (Filter::All, None),
             ObjectQuery::Equals(name, value) => {
@@ -98,45 +95,6 @@ pub fn entity_named<'m>(model: &'m DomainModel, name: &str) -> Result<EntityMeta
             ErrorKind::Usage,
             "entity-not-in-model",
             format!("the model holds no entity {name}"),
-        )
-    })
-}
-
-/// Whether a read carries the member's values: one value of a scalar type
-/// the port's cells hold.
-fn carried(neutral_type: NeutralType, multiplicity: Multiplicity) -> bool {
-    multiplicity == Multiplicity::One
-        && matches!(
-            neutral_type,
-            NeutralType::Boolean
-                | NeutralType::Int32
-                | NeutralType::Int64
-                | NeutralType::Float32
-                | NeutralType::Float64
-                | NeutralType::String
-        )
-}
-
-/// Refuses an entity whose rows are more than one plain table's columns of
-/// carried values: a family member, a temporal or versioned entity, or one
-/// with value objects or a document storage policy.
-fn readable(entity: EntityMetadata<'_>) -> Result<(), Error> {
-    let plain = entity.inheritance().is_none()
-        && entity.temporality() == Temporality::Nontemporal
-        && entity.version().is_none()
-        && entity.value_objects().next().is_none()
-        && *entity.storage() == StorageLayout::Columns
-        && entity
-            .attributes()
-            .all(|attribute| carried(attribute.neutral_type(), attribute.multiplicity()));
-    plain.then_some(()).ok_or_else(|| {
-        Error::new(
-            ErrorKind::Usage,
-            "entity-shape-unsupported",
-            format!(
-                "{} is not a plain entity of scalar members, which is all a read delivers yet",
-                entity.identity()
-            ),
         )
     })
 }

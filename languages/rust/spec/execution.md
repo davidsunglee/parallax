@@ -195,7 +195,8 @@ write verbs.
 owns what it carries and which later writes it backs. It has no `version()` and
 no milestone accessor of its own
 ([Rust binding](rust.md#compile-time-refusals)). `Node<T>` stays the handle a
-read returns.
+read returns. A clone of an `Inserted<T>` carries the insertion's authority
+too; a struct copied out of it is a fresh value, which only `insert` takes.
 
 - A struct always holds its key, so a Typed `insert` is core's supplied-key
   insert.
@@ -217,6 +218,38 @@ An edit is a closure over a generated draft, `OrderDraft` for `Order`. Members
 are assigned with `.set`, which records which members were assigned, and the
 source is never changed. `order.edit(..)` is the input of `amend` and
 `replace`.
+
+- The draft has a field for each field that is neither a key nor read-only
+  ([Rust binding](rust.md#compile-time-refusals)).
+- `.set` takes the field's type or a value it is built from, as `&str` for a
+  `String`. An optional scalar field takes the value it holds as well, so
+  `note.set("gift")` assigns `Some("gift")` and `note.set(None)` assigns
+  null, while a field never set keeps its stored value.
+- `amend` and `delete` answer `()`. Values are judged when the write is
+  awaited: a draft accepts `f64::NAN`, and `amend` refuses it as
+  `member-value-invalid`.
+
+### Wire
+
+A Wire write uses the same verbs. A Wire insert takes a row built from the
+entity's name, and a Wire node's edit assigns members by name on a
+`WireDraft`:
+
+```rust
+let order = tx.insert(Wire::row("Order").set("id", 42_i64).set("status", "open")).await?; // Inserted<Wire>
+tx.amend(order.edit(|o| o.set("status", "approved"))).await?;
+tx.delete(&order).await?;
+```
+
+- A nullable member an inserted row omits is inserted null, and a member
+  stated twice keeps its last value.
+- A value is judged against its member's Neutral Type when the write is
+  awaited, and its carrier is never converted: `set("total", 5)` states an
+  `i32`, which an `Int64` member refuses as `member-value-invalid`.
+- A member the entity lacks is refused as `member-not-in-entity`, an
+  amendment of a key or read-only member as `member-not-assignable`, and a
+  required member omitted or set to `Value::Null` as
+  `write-required-attribute-missing`.
 
 ### Stated targets
 

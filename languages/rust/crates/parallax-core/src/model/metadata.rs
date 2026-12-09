@@ -704,6 +704,15 @@ impl<'m> EntityMetadata<'m, Accepted> {
             .expect("an accepted entity has a primary key");
         self.attribute_metadata(id)
     }
+
+    /// The positions of the members that form the entity's primary key, in
+    /// key order.
+    pub fn key_members(&self) -> impl Iterator<Item = MemberPosition> + use<'m> {
+        self.attributes()
+            .enumerate()
+            .filter(|(_, attribute)| attribute.is_primary_key())
+            .map(|(position, _)| MemberPosition::new(position))
+    }
 }
 
 impl<'m> AttributeMetadata<'m> {

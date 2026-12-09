@@ -3,42 +3,32 @@
 
 use std::future::Future;
 use std::num::{NonZeroU64, NonZeroUsize};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use crate::database_binding::{Binding, ResolvedBinding, resolve};
 use crate::error::{Error, ErrorKind};
-use crate::model::DomainModel;
+use crate::model::{DomainModel, EntityMetadata};
+use crate::planned_step::PlannedStep;
 use crate::port::{
-    AccessMode, DatabaseAdapter, DatabasePort, PortConnection, TaskId, TransactionEnd,
+    AccessMode, DatabaseAdapter, DatabasePort, PortConnection, Statement, TaskId, TransactionEnd,
 };
-use crate::sql::StatementCache;
+use crate::provenance::{AttemptId, Origin, ReadEvidence, RootId};
+use crate::read_delivery::Fetched;
+use crate::read_planning::ReadPlan;
+use crate::sql::{StatementCache, StatementShape};
+use crate::unit_work::{Payload, Source, UnitOfWork, enforce};
+use crate::value::EntityRow;
+use crate::write_payload::binds;
 
 /// The edition of the model a root serves, which every snapshot it delivers
 /// carries.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Edition(NonZeroU64);
 
-/// Which read produced a value, and so which writes it may back.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum Origin {
-    /// A read outside any transaction.
-    Standalone,
-    /// A read inside a read-only transaction.
-    ReadOnlyTxn,
-    /// A read inside this attempt of a writable transaction.
-    TxnAttempt(AttemptId),
-}
-
-/// One attempt of a writable transaction, unique within the process.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct AttemptId(u64);
-
-static ATTEMPTS: AtomicU64 = AtomicU64::new(1);
-
 /// What a database root owns: the open port, the model it serves, the
 /// binding placed over that model, and the statements rendered for it.
 pub struct Runtime {
+    id: RootId,
     port: Box<dyn DatabasePort>,
     model: DomainModel,
     binding: ResolvedBinding,
@@ -80,12 +70,20 @@ impl Runtime {
         let binding = resolve(binding, &model)?;
         let port = adapter.open(capacity).await?;
         Ok(Self {
+            id: RootId::next(),
             port,
             model,
             binding,
             statements: StatementCache::new(capacity),
             edition: Edition(NonZeroU64::MIN),
         })
+    }
+
+    /// The root this runtime serves: the managed source whose published
+    /// values its writes accept.
+    #[must_use]
+    pub fn id(&self) -> RootId {
+        self.id
     }
 
     #[must_use]
@@ -136,8 +134,15 @@ enum State {
 /// transaction back in the background.
 pub struct Attempt {
     connection: Option<Box<dyn PortConnection>>,
-    origin: Origin,
+    access: Access,
     state: Mutex<State>,
+}
+
+/// What an attempt's access mode gives it: a writable attempt's identity
+/// and unit of work, which a read-only attempt has none of.
+enum Access {
+    ReadOnly,
+    ReadWrite(AttemptId, Mutex<UnitOfWork>),
 }
 
 fn abandoned() -> Error {
@@ -161,19 +166,15 @@ impl Attempt {
         connection.begin(access).await?;
         Ok(Self {
             connection: Some(connection),
-            origin: match access {
-                AccessMode::ReadOnly => Origin::ReadOnlyTxn,
+            access: match access {
+                AccessMode::ReadOnly => Access::ReadOnly,
                 AccessMode::ReadWrite => {
-                    Origin::TxnAttempt(AttemptId(ATTEMPTS.fetch_add(1, Ordering::Relaxed)))
+                    let attempt = AttemptId::next();
+                    Access::ReadWrite(attempt, Mutex::new(UnitOfWork::new(attempt)))
                 }
             },
             state: Mutex::new(State::Healthy),
         })
-    }
-
-    #[must_use]
-    pub fn origin(&self) -> Origin {
-        self.origin
     }
 
     fn state(&self) -> std::sync::MutexGuard<'_, State> {
@@ -189,23 +190,16 @@ impl Attempt {
         }
     }
 
-    /// Runs one operation on the attempt's connection. A doomed attempt
-    /// refuses it; a statement failure dooms the attempt, and so does
+    /// Runs one operation on the attempt's connection, which its caller has
+    /// found healthy. A statement failure dooms the attempt, and so does
     /// dropping the operation before it completes.
-    ///
-    /// # Errors
-    ///
-    /// The operation's failure, or why the attempt is doomed.
-    pub async fn operate<'a, T, F>(
+    async fn operate<'a, T, F>(
         &'a self,
         operation: impl FnOnce(&'a dyn PortConnection) -> F,
     ) -> Result<T, Error>
     where
         F: Future<Output = Result<T, Error>>,
     {
-        if let Some(doomed) = self.doomed() {
-            return Err(doomed);
-        }
         let connection = self.connection();
         let mut running = Running(self, true);
         let outcome = operation(connection).await;
@@ -218,15 +212,150 @@ impl Attempt {
         outcome
     }
 
-    /// Commits the transaction unless the attempt is doomed, which rolls it
-    /// back instead. The commit runs to completion even if this future is
-    /// dropped.
+    /// The attempt's unit of work, which only a writable attempt has.
+    fn unit(&self) -> Option<MutexGuard<'_, UnitOfWork>> {
+        match &self.access {
+            Access::ReadOnly => None,
+            Access::ReadWrite(_, unit) => Some(unit.lock().unwrap_or_else(PoisonError::into_inner)),
+        }
+    }
+
+    /// The unit of work of a writable attempt, the only kind whose context
+    /// has a write verb or buffers a write to flush.
+    fn written(&self) -> MutexGuard<'_, UnitOfWork> {
+        self.unit().unwrap_or_else(|| unreachable!())
+    }
+
+    /// The unit of work of a writable attempt that may still commit.
+    fn writable(&self) -> Result<MutexGuard<'_, UnitOfWork>, Error> {
+        match self.doomed() {
+            Some(doomed) => Err(doomed),
+            None => Ok(self.written()),
+        }
+    }
+
+    /// Runs `plan` on the attempt's connection, once every write buffered
+    /// before it is flushed, and answers the origin its rows carry. A doomed
+    /// attempt refuses it.
     ///
     /// # Errors
     ///
-    /// Why the attempt was doomed, or the commit's failure.
-    pub async fn commit(mut self) -> Result<(), Error> {
-        let doomed = self.doomed();
+    /// The flush's or the read's failure, or why the attempt is doomed.
+    pub async fn read(
+        &self,
+        runtime: &Runtime,
+        plan: &ReadPlan,
+    ) -> Result<(Fetched, Origin), Error> {
+        self.flush(runtime).await?;
+        let origin = match &self.access {
+            Access::ReadOnly => Origin::ReadOnlyTxn,
+            Access::ReadWrite(attempt, _) => Origin::TxnAttempt(ReadEvidence::now(*attempt)),
+        };
+        let fetched = self
+            .operate(|connection| runtime.read(connection, plan, origin))
+            .await?;
+        Ok((fetched, origin))
+    }
+
+    /// Admits and buffers an insertion of `payload` into `entity`,
+    /// answering the row it opens and the origin of the value it answers.
+    ///
+    /// # Errors
+    ///
+    /// A [`ErrorKind::Usage`] error for an insertion the attempt does not
+    /// admit, or why the attempt is doomed.
+    pub fn insert(
+        &self,
+        entity: EntityMetadata<'_>,
+        payload: impl FnOnce() -> Payload,
+    ) -> Result<(EntityRow, Origin), Error> {
+        self.writable()?
+            .insert(entity, payload)
+            .map(|(row, authority)| (row, Origin::Inserted(authority)))
+    }
+
+    /// Admits and buffers an amendment of `source` by `payload`.
+    ///
+    /// # Errors
+    ///
+    /// A [`ErrorKind::Usage`] error for an amendment the attempt does not
+    /// admit, or why the attempt is doomed.
+    pub fn amend(
+        &self,
+        runtime: &Runtime,
+        source: Source<'_>,
+        payload: Payload,
+    ) -> Result<(), Error> {
+        self.writable()?.amend(runtime.id(), source, payload)
+    }
+
+    /// Admits and buffers a deletion of `source`.
+    ///
+    /// # Errors
+    ///
+    /// A [`ErrorKind::Usage`] error for a deletion the attempt does not
+    /// admit, or why the attempt is doomed.
+    pub fn delete(&self, runtime: &Runtime, source: Source<'_>) -> Result<(), Error> {
+        self.writable()?.delete(runtime.id(), source)
+    }
+
+    /// Runs every buffered write, in order, holding each to the rows it
+    /// must affect. Any failure dooms the attempt, and so does dropping the
+    /// flush before it completes.
+    async fn flush(&self, runtime: &Runtime) -> Result<(), Error> {
+        if let Some(doomed) = self.doomed() {
+            return Err(doomed);
+        }
+        let steps = match self.unit() {
+            Some(mut unit) if !unit.is_empty() => unit.plan(),
+            _ => return Ok(()),
+        };
+        let connection = self.connection();
+        let mut running = Running(self, true);
+        let flushed = self.run(runtime, connection, &steps).await;
+        running.1 = false;
+        if let Err(error) = &flushed {
+            *self.state() = State::Failed(error.clone());
+        }
+        flushed
+    }
+
+    async fn run(
+        &self,
+        runtime: &Runtime,
+        connection: &dyn PortConnection,
+        steps: &[PlannedStep],
+    ) -> Result<(), Error> {
+        let model = runtime.model();
+        for step in steps {
+            let entity = model.entity_by_id(step.key().entity());
+            let template = runtime.statements().template(
+                &StatementShape::of(step, entity),
+                model,
+                runtime.binding(),
+            );
+            let statement = Statement::new(
+                Arc::clone(template.sql()),
+                binds(step.row(), template.bound()),
+            );
+            let affected = connection.execute_count(&statement).await?;
+            enforce(entity, step, affected)?;
+            self.written().completed(step);
+        }
+        Ok(())
+    }
+
+    /// Flushes what the attempt buffered, then commits the transaction
+    /// unless the attempt is doomed, which rolls it back instead. The
+    /// commit runs to completion even if this future is dropped.
+    ///
+    /// # Errors
+    ///
+    /// The flush's failure, why the attempt was doomed, or the commit's
+    /// failure.
+    pub async fn commit(mut self, runtime: &Runtime) -> Result<(), Error> {
+        let flushed = self.flush(runtime).await;
+        let doomed = flushed.err().or_else(|| self.doomed());
         let end = if doomed.is_some() {
             TransactionEnd::Rollback
         } else {

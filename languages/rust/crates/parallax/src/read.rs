@@ -6,14 +6,15 @@ use std::marker::PhantomData;
 use std::pin::Pin;
 
 use parallax_core::{
-    EntityRow, Error, ErrorKind, Fetched, MemberCells, ObjectQuery, Origin, ReadPlan, Value,
-    entity_named,
+    EntityMetadata, EntityRow, Error, ErrorKind, Fetched, MemberCells, MemberPosition, ObjectQuery,
+    Origin, ReadPlan, Value, entity_named,
 };
 
 use crate::database::Root;
 use crate::entity::Entity;
 use crate::field_type::FieldType;
 use crate::snapshot::{Node, Representation, Snapshot, Wire};
+use crate::write::Assignment;
 
 /// One fetched row's members, which a derived struct reads in declaration
 /// order.
@@ -36,19 +37,67 @@ impl<'f> MemberReader<'f> {
     }
 }
 
-/// The managed values of a struct's fields, written in declaration order.
+/// The managed values of a struct's fields, or the members a draft assigns,
+/// written in declaration order into a row of every member of the entity.
+/// A writer that keeps only the key members passes over every other field.
 #[doc(hidden)]
-#[derive(Default)]
-pub struct MemberWriter(Vec<Option<Value>>);
+pub struct MemberWriter {
+    values: Vec<Option<Value>>,
+    members: usize,
+    /// The index of each key member, for a writer of the key alone.
+    keys: Option<Box<[usize]>>,
+}
 
 impl MemberWriter {
+    /// A writer of every member of `entity`.
+    pub(crate) fn all(entity: EntityMetadata<'_>) -> Self {
+        Self {
+            values: Vec::new(),
+            members: entity.attributes().count(),
+            keys: None,
+        }
+    }
+
+    /// A writer of `entity`'s key members alone.
+    pub(crate) fn keys(entity: EntityMetadata<'_>) -> Self {
+        Self {
+            keys: Some(entity.key_members().map(MemberPosition::index).collect()),
+            ..Self::all(entity)
+        }
+    }
+
     pub fn write<T: FieldType>(&mut self, field: &T) {
-        let codec = T::CODEC.unwrap_or_else(|| unreachable!());
-        self.0.push(Some(codec.encode(field)));
+        self.push(|| Some(field));
+    }
+
+    pub fn assign<T: FieldType>(&mut self, assignment: &Assignment<T>) {
+        self.push(|| assignment.value());
+    }
+
+    /// Passes over a member a draft does not hold.
+    pub fn skip(&mut self) {
+        self.values.push(None);
+    }
+
+    fn push<'v, T: FieldType + 'v>(&mut self, value: impl FnOnce() -> Option<&'v T>) {
+        let position = self.values.len();
+        let kept = self
+            .keys
+            .as_ref()
+            .is_none_or(|keys| keys.contains(&position));
+        let encoded = kept
+            .then(value)
+            .flatten()
+            .map(|value| T::CODEC.unwrap_or_else(|| unreachable!()).encode(value));
+        self.values.push(encoded);
     }
 
     pub(crate) fn row(self) -> EntityRow {
-        self.0.into_iter().collect()
+        self.values
+            .into_iter()
+            .chain(std::iter::repeat(None))
+            .take(self.members)
+            .collect()
     }
 }
 
@@ -118,17 +167,16 @@ pub(crate) mod sealed {
         fn plan(self, root: &Root) -> Result<ReadPlan, Error>;
     }
 
-    /// A reader's connection and origin.
+    /// The rows a read fetched, and the origin they carry.
+    pub type Fetching<'a> =
+        std::pin::Pin<Box<dyn Future<Output = Result<(Fetched, Origin), Error>> + Send + 'a>>;
+
+    /// A reader's connection.
     pub trait ReadSource: Sync {
         fn root(&self) -> &Root;
 
-        fn origin(&self) -> Origin;
-
         /// Runs `plan` on the reader's connection.
-        fn fetch<'a>(
-            &'a self,
-            plan: &'a ReadPlan,
-        ) -> std::pin::Pin<Box<dyn Future<Output = Result<Fetched, Error>> + Send + 'a>>;
+        fn fetch<'a>(&'a self, plan: &'a ReadPlan) -> Fetching<'a>;
     }
 }
 
@@ -208,8 +256,8 @@ impl<'r, S: sealed::ReadSource, Q: Query + 'r> Find<'r, S, Q> {
     async fn snapshot(self) -> Result<Snapshot<Q::Target>, Error> {
         let Self { reader, query } = self;
         let plan = query.plan(reader.root())?;
-        let fetched = reader.fetch(&plan).await?;
-        Snapshot::publish(reader.root(), &fetched, reader.origin())
+        let (fetched, origin) = reader.fetch(&plan).await?;
+        Snapshot::publish(reader.root(), &fetched, origin)
     }
 
     async fn at_most_one(self) -> Result<Option<Node<Q::Target>>, Error> {

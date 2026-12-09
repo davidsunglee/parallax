@@ -22,6 +22,9 @@ pub trait Entity: Sized + Send + Sync + 'static {
 
     const IDENTITY: EntityIdentity;
 
+    /// The struct's editable fields, which an edit assigns.
+    type Draft: Default + Send + Sync + 'static;
+
     #[doc(hidden)]
     fn declaration() -> EntityDeclaration;
 
@@ -32,6 +35,10 @@ pub trait Entity: Sized + Send + Sync + 'static {
     /// Writes each field, in declaration order.
     #[doc(hidden)]
     fn encode(&self, writer: &mut MemberWriter);
+
+    /// Writes each field the draft assigns, in declaration order.
+    #[doc(hidden)]
+    fn encode_draft(draft: &Self::Draft, writer: &mut MemberWriter);
 
     /// Every row of the entity.
     #[must_use]

@@ -1,0 +1,15 @@
+error[E0609]: no field `id` on type `&mut WalletDraft`
+  --> ui/an_edit_assigns_no_key_or_read_only_field.rs:15:31
+   |
+15 |     let _ = wallet.edit(|w| w.id.set(2));
+   |                               ^^ unknown field
+   |
+   = note: available field is: `balance`
+
+error[E0609]: no field `owner` on type `&mut WalletDraft`
+  --> ui/an_edit_assigns_no_key_or_read_only_field.rs:16:31
+   |
+16 |     let _ = wallet.edit(|w| w.owner.set("lin"));
+   |                               ^^^^^ unknown field
+   |
+   = note: available field is: `balance`

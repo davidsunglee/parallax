@@ -6,9 +6,10 @@ use std::sync::Arc;
 
 use crate::concurrency::read_lock;
 use crate::error::{Error, ErrorKind};
-use crate::execution::{Origin, Runtime};
+use crate::execution::Runtime;
 use crate::model::{DomainModel, EntityId, EntityMetadata, MemberPosition};
 use crate::port::{Bind, PortConnection, PortError, ResultSet, ResultSetRow, Statement};
+use crate::provenance::Origin;
 use crate::read_planning::ReadPlan;
 use crate::sql::{StatementShape, StatementTemplate};
 use crate::value::{EntityRow, Value};

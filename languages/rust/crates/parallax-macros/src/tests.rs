@@ -8,8 +8,119 @@ fn refusal(input: proc_macro2::TokenStream) -> String {
     output
 }
 
+/// The field tokens `Product` derives.
+fn product_fields() -> proc_macro2::TokenStream {
+    quote! {
+        #[doc = "The field tokens of [`Product`]."]
+        pub struct ProductFields {
+            #[doc = "The token of the `id` field, of type `i64`."]
+            pub id: ::parallax::Field<Product, <Product as __ProductTypes<0>>::Type>,
+            #[doc = "The token of the `sku` field, of type `String`."]
+            pub sku: ::parallax::Field<Product, <Product as __ProductTypes<1>>::Type>,
+            #[doc = "The token of the `type` field, of type `String`."]
+            pub r#type: ::parallax::Field<Product, <Product as __ProductTypes<2>>::Type>,
+        }
+    }
+}
+
+/// The field and relationship tokens `Order` derives.
+fn order_fields() -> proc_macro2::TokenStream {
+    quote! {
+        #[doc = "The field tokens of [`Order`]."]
+        pub struct OrderFields {
+            #[doc = "The token of the `id` field, of type `i64`."]
+            pub id: ::parallax::Field<Order, <Order as __OrderTypes<0>>::Type>,
+            #[doc = "The token of the `customer` relationship, targeting `Customer`."]
+            pub r#customer: ::parallax::Related<Order, <Order as __OrderTypes<1>>::Type>,
+            #[doc = "The token of the `order_lines` relationship, targeting `Line`."]
+            pub order_lines: ::parallax::Related<Order, <Order as __OrderTypes<2>>::Type>,
+        }
+    }
+}
+
+/// The draft `Product` derives, and its `encode_draft`: the key and the
+/// read-only field are passed over.
+fn product_draft() -> (proc_macro2::TokenStream, proc_macro2::TokenStream) {
+    (
+        quote! {
+            #[doc = "The editable fields of [`Product`], which an edit assigns."]
+            #[derive(::core::default::Default)]
+            pub struct ProductDraft {
+                #[doc = "The assignment of the `type` field, of type `String`."]
+                pub r#type: ::parallax::Assignment< <Product as __ProductTypes<2>>::Type>,
+            }
+        },
+        quote! {
+            fn encode_draft(draft: &Self::Draft, writer: &mut ::parallax::__private::MemberWriter,) {
+                writer.skip();
+                writer.skip();
+                writer.assign::< <Product as __ProductTypes<2>>::Type>(&draft.r#type);
+            }
+        },
+    )
+}
+
+/// The draft of an entity whose only field is its key, which reads no
+/// field of the draft.
+fn order_draft() -> (proc_macro2::TokenStream, proc_macro2::TokenStream) {
+    (
+        quote! {
+            #[doc = "The editable fields of [`Order`], which an edit assigns."]
+            #[derive(::core::default::Default)]
+            pub struct OrderDraft {}
+        },
+        quote! {
+            fn encode_draft(draft: &Self::Draft, writer: &mut ::parallax::__private::MemberWriter,) {
+                let _ = draft;
+                writer.skip();
+            }
+        },
+    )
+}
+
+/// The draft of a subtype, which holds and dereferences to its parent's.
+fn card_payment_draft() -> (proc_macro2::TokenStream, proc_macro2::TokenStream) {
+    (
+        quote! {
+        #[doc = "The editable fields of [`CardPayment`], which an edit assigns."]
+        #[derive(::core::default::Default)]
+        pub struct CardPaymentDraft {
+            #[doc = "The assignment of the `last_four` field, of type `String`."]
+            pub last_four: ::parallax::Assignment< <CardPayment as __CardPaymentTypes<0>>::Type>,
+            #[doc = "The draft of the parent field `payment`, of type `Payment`."]
+            pub payment: < <CardPayment as ::parallax::__private::Subtype>::Parent as ::parallax::Entity>::Draft,
+        }
+
+        #[automatically_derived]
+        impl ::core::ops::Deref for CardPaymentDraft {
+            type Target = < <CardPayment as ::parallax::__private::Subtype>::Parent as ::parallax::Entity>::Draft;
+
+            fn deref(&self) -> &Self::Target {
+                &self.payment
+            }
+        }
+
+        #[automatically_derived]
+        impl ::core::ops::DerefMut for CardPaymentDraft {
+            fn deref_mut(&mut self) -> &mut Self::Target {
+                &mut self.payment
+            }
+        }
+
+        },
+        quote! {
+            fn encode_draft(draft: &Self::Draft, writer: &mut ::parallax::__private::MemberWriter,) {
+                < <CardPayment as ::parallax::__private::Subtype>::Parent as ::parallax::Entity>::encode_draft(&draft.payment, writer);
+                writer.assign::< <CardPayment as __CardPaymentTypes<0>>::Type>(&draft.last_four);
+            }
+        },
+    )
+}
+
 #[test]
 fn a_plain_entity_expands_to_its_declaration_and_field_tokens() {
+    let fields = product_fields();
+    let (draft, encode_draft) = product_draft();
     let output = entity(quote! {
         #[parallax(namespace = "sales", table = "products", persistence = read_only)]
         #[parallax(index("products_sku", attributes(sku, r#type), unique))]
@@ -22,15 +133,9 @@ fn a_plain_entity_expands_to_its_declaration_and_field_tokens() {
         }
     });
     let expected = quote! {
-        #[doc = "The field tokens of [`Product`]."]
-        pub struct ProductFields {
-            #[doc = "The token of the `id` field, of type `i64`."]
-            pub id: ::parallax::Field<Product, <Product as __ProductTypes<0>>::Type>,
-            #[doc = "The token of the `sku` field, of type `String`."]
-            pub sku: ::parallax::Field<Product, <Product as __ProductTypes<1>>::Type>,
-            #[doc = "The token of the `type` field, of type `String`."]
-            pub r#type: ::parallax::Field<Product, <Product as __ProductTypes<2>>::Type>,
-        }
+        #fields
+
+        #draft
 
         #[doc(hidden)]
         trait __ProductTypes<const POSITION: ::core::primitive::usize> {
@@ -68,6 +173,7 @@ fn a_plain_entity_expands_to_its_declaration_and_field_tokens() {
             };
             const IDENTITY: ::parallax::EntityIdentity =
                 ::parallax::EntityIdentity::new(::core::option::Option::Some("sales"), "Product");
+            type Draft = ProductDraft;
 
             fn declaration() -> ::parallax::__private::EntityDeclaration {
                 ::parallax::__private::with_members(
@@ -113,6 +219,7 @@ fn a_plain_entity_expands_to_its_declaration_and_field_tokens() {
 
             fn decode(reader: &mut ::parallax::__private::MemberReader<'_>,) -> ::core::result::Result<Self, ::parallax::Error> { ::core::result::Result::Ok(Self { id: reader.read::< <Product as __ProductTypes<0>>::Type>()?, sku: reader.read::< <Product as __ProductTypes<1>>::Type>()?, r#type: reader.read::< <Product as __ProductTypes<2>>::Type>()?, }) }
             fn encode(&self, writer: &mut ::parallax::__private::MemberWriter) { writer.write::< <Product as __ProductTypes<0>>::Type>(&self.id); writer.write::< <Product as __ProductTypes<1>>::Type>(&self.sku); writer.write::< <Product as __ProductTypes<2>>::Type>(&self.r#type); }
+            #encode_draft
         }
     };
     assert_eq!(output.to_string(), expected.to_string());
@@ -508,6 +615,7 @@ fn a_max_length_beyond_the_largest_i32_is_a_compile_error() {
 
 #[test]
 fn a_concrete_subtype_expands_to_its_parent_and_inherited_field_tokens() {
+    let (draft, encode_draft) = card_payment_draft();
     let output = entity(quote! {
         #[parallax(tag_value = "card")]
         pub struct CardPayment {
@@ -539,6 +647,8 @@ fn a_concrete_subtype_expands_to_its_parent_and_inherited_field_tokens() {
             }
         }
 
+        #draft
+
         #[doc(hidden)]
         trait __CardPaymentTypes<const POSITION: ::core::primitive::usize> {
             type Type;
@@ -563,6 +673,7 @@ fn a_concrete_subtype_expands_to_its_parent_and_inherited_field_tokens() {
             };
             const IDENTITY: ::parallax::EntityIdentity =
                 ::parallax::EntityIdentity::new(::core::option::Option::None, "CardPayment");
+            type Draft = CardPaymentDraft;
 
             fn declaration() -> ::parallax::__private::EntityDeclaration {
                 ::parallax::__private::with_members(
@@ -593,6 +704,8 @@ fn a_concrete_subtype_expands_to_its_parent_and_inherited_field_tokens() {
                 ::parallax::Entity::encode(&self.payment, writer);
                 writer.write::< <CardPayment as __CardPaymentTypes<0>>::Type>(&self.last_four);
             }
+
+            #encode_draft
         }
     };
     assert_eq!(output.to_string(), expected.to_string());
@@ -792,6 +905,8 @@ fn the_family_grammar_refuses_what_it_cannot_read() {
 
 #[test]
 fn relationships_and_a_storage_policy_expand_to_tokens_and_declarations() {
+    let fields = order_fields();
+    let (draft, encode_draft) = order_draft();
     let output = entity(quote! {
         #[parallax(table = "orders", storage(document(column = "body")))]
         #[parallax(reverse_of(r#customer: Customer.orders, name = "buyer", order_by(id)))]
@@ -802,15 +917,9 @@ fn relationships_and_a_storage_policy_expand_to_tokens_and_declarations() {
         }
     });
     let expected = quote! {
-        #[doc = "The field tokens of [`Order`]."]
-        pub struct OrderFields {
-            #[doc = "The token of the `id` field, of type `i64`."]
-            pub id: ::parallax::Field<Order, <Order as __OrderTypes<0>>::Type>,
-            #[doc = "The token of the `customer` relationship, targeting `Customer`."]
-            pub r#customer: ::parallax::Related<Order, <Order as __OrderTypes<1>>::Type>,
-            #[doc = "The token of the `order_lines` relationship, targeting `Line`."]
-            pub order_lines: ::parallax::Related<Order, <Order as __OrderTypes<2>>::Type>,
-        }
+        #fields
+
+        #draft
 
         #[doc(hidden)]
         trait __OrderTypes<const POSITION: ::core::primitive::usize> {
@@ -846,6 +955,7 @@ fn relationships_and_a_storage_policy_expand_to_tokens_and_declarations() {
             };
             const IDENTITY: ::parallax::EntityIdentity =
                 ::parallax::EntityIdentity::new(::core::option::Option::None, "Order");
+            type Draft = OrderDraft;
 
             fn declaration() -> ::parallax::__private::EntityDeclaration {
                 ::parallax::__private::with_members(
@@ -897,6 +1007,7 @@ fn relationships_and_a_storage_policy_expand_to_tokens_and_declarations() {
 
             fn decode(reader: &mut ::parallax::__private::MemberReader<'_>,) -> ::core::result::Result<Self, ::parallax::Error> { ::core::result::Result::Ok(Self { id: reader.read::< <Order as __OrderTypes<0>>::Type>()?, }) }
             fn encode(&self, writer: &mut ::parallax::__private::MemberWriter) { writer.write::< <Order as __OrderTypes<0>>::Type>(&self.id); }
+            #encode_draft
         }
     };
     assert_eq!(output.to_string(), expected.to_string());

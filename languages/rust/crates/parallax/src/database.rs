@@ -6,29 +6,37 @@ use std::cell::Cell;
 use std::collections::HashMap;
 use std::fmt;
 use std::future::{Future, poll_fn};
-use std::pin::{Pin, pin};
+use std::pin::pin;
 use std::sync::Arc;
 
 use parallax_core::{
     AccessMode, Attempt, Binding, DatabaseAdapter, DomainModel, Edition, EntityId, EntityIdentity,
-    EntityMetadata, Error, ErrorKind, Fetched, Origin, ReadPlan, Runtime, TaskId,
+    EntityMetadata, Error, ErrorKind, Origin, ReadPlan, RootId, Runtime, TaskId,
 };
 
-use crate::read::sealed::ReadSource;
+use crate::read::sealed::{Fetching, ReadSource};
 use crate::typed_model::TypedModel;
 
 /// The statement cache's capacity when the builder sets none.
 const STATEMENT_CACHE_CAPACITY: usize = 1024;
 
 /// What a root owns: its runtime, and the entity each derived struct of a
-/// Typed model declares. Public only so that the sealed read traits can name
-/// it; the module is private.
+/// Typed model declares. Public only so that the read and write traits'
+/// hidden items can name it; the module is private.
 pub struct Root {
     runtime: Runtime,
     types: HashMap<TypeId, EntityId>,
 }
 
 impl Root {
+    pub(crate) fn runtime(&self) -> &Runtime {
+        &self.runtime
+    }
+
+    pub(crate) fn id(&self) -> RootId {
+        self.runtime.id()
+    }
+
     pub(crate) fn model(&self) -> &DomainModel {
         self.runtime.model()
     }
@@ -184,15 +192,9 @@ impl fmt::Debug for ScopedDatabase {
     }
 }
 
-type Fetching<'a> = Pin<Box<dyn Future<Output = Result<Fetched, Error>> + Send + 'a>>;
-
 impl ReadSource for ScopedDatabase {
     fn root(&self) -> &Root {
         &self.0
-    }
-
-    fn origin(&self) -> Origin {
-        Origin::Standalone
     }
 
     fn fetch<'a>(&'a self, plan: &'a ReadPlan) -> Fetching<'a> {
@@ -201,7 +203,7 @@ impl ReadSource for ScopedDatabase {
             let connection = runtime.acquire().await?;
             let fetched = runtime.read(&*connection, plan, Origin::Standalone).await;
             connection.release();
-            fetched
+            fetched.map(|fetched| (fetched, Origin::Standalone))
         })
     }
 }
@@ -253,11 +255,10 @@ impl Context for ReadOnlyTxnContext {
     }
 }
 
-/// Runs `plan` on the attempt's connection.
-fn fetch_in<'a>(root: &'a Root, attempt: &'a Attempt, plan: &'a ReadPlan) -> Fetching<'a> {
-    Box::pin(
-        attempt.operate(move |connection| root.runtime.read(connection, plan, attempt.origin())),
-    )
+impl TxnContext {
+    pub(crate) fn attempt(&self) -> &Attempt {
+        &self.attempt
+    }
 }
 
 impl ReadSource for TxnContext {
@@ -265,12 +266,8 @@ impl ReadSource for TxnContext {
         &self.root
     }
 
-    fn origin(&self) -> Origin {
-        self.attempt.origin()
-    }
-
     fn fetch<'a>(&'a self, plan: &'a ReadPlan) -> Fetching<'a> {
-        fetch_in(&self.root, &self.attempt, plan)
+        Box::pin(self.attempt.read(&self.root.runtime, plan))
     }
 }
 
@@ -279,12 +276,8 @@ impl ReadSource for ReadOnlyTxnContext {
         &self.root
     }
 
-    fn origin(&self) -> Origin {
-        self.attempt.origin()
-    }
-
     fn fetch<'a>(&'a self, plan: &'a ReadPlan) -> Fetching<'a> {
-        fetch_in(&self.root, &self.attempt, plan)
+        Box::pin(self.attempt.read(&self.root.runtime, plan))
     }
 }
 
@@ -390,7 +383,11 @@ impl ScopedDatabase {
         let outcome = work(&context).await;
         let attempt = context.into_attempt();
         match outcome {
-            Ok(value) => attempt.commit().await.map(|()| value).map_err(E::from),
+            Ok(value) => attempt
+                .commit(&self.0.runtime)
+                .await
+                .map(|()| value)
+                .map_err(E::from),
             Err(error) => {
                 attempt.rollback().await;
                 Err(error)

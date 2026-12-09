@@ -1,0 +1,133 @@
+//! Preparation: judging the members a write states into the managed row it
+//! carries, names before values.
+
+use crate::error::{Error, ErrorKind};
+use crate::model::{AttributeMetadata, EntityMetadata, MemberPosition};
+use crate::value::{EntityRow, Value};
+
+use super::Payload;
+
+/// The complete row an insertion opens: every member judged in declaration
+/// order, a nullable one Wire input omits stated empty.
+pub(super) fn opening(entity: EntityMetadata<'_>, payload: Payload) -> Result<EntityRow, Error> {
+    let row = match payload {
+        Payload::Row(row) => row,
+        Payload::Named(members) => named(entity, members, |_| Ok(()))?.into_iter().fold(
+            EntityRow::absent(entity.attributes().count()),
+            |row, (member, value)| row.with(member, value),
+        ),
+    };
+    entity
+        .attributes()
+        .enumerate()
+        .map(|(position, attribute)| {
+            let value = row.get(MemberPosition::new(position)).cloned();
+            judged(entity, attribute, value.unwrap_or(Value::Null)).map(Some)
+        })
+        .collect()
+}
+
+/// The members an amendment assigns, each judged in the order its author
+/// stated it, with every other member absent.
+pub(super) fn assignments(
+    entity: EntityMetadata<'_>,
+    payload: Payload,
+) -> Result<EntityRow, Error> {
+    let members = match payload {
+        Payload::Row(row) => row
+            .present()
+            .map(|(member, value)| (member, value.clone()))
+            .collect(),
+        Payload::Named(members) => named(entity, members, |attribute| {
+            if attribute.is_primary_key() || attribute.read_only() {
+                Err(Error::new(
+                    ErrorKind::Usage,
+                    "member-not-assignable",
+                    format!(
+                        "the member {} of {} is {}, so no amendment assigns it",
+                        attribute.name(),
+                        entity.identity(),
+                        if attribute.is_primary_key() {
+                            "its key"
+                        } else {
+                            "read-only"
+                        }
+                    ),
+                ))
+            } else {
+                Ok(())
+            }
+        })?,
+    };
+    members.into_iter().try_fold(
+        EntityRow::absent(entity.attributes().count()),
+        |row, (member, value)| {
+            judged(entity, entity.member(member), value).map(|value| row.with(member, value))
+        },
+    )
+}
+
+/// Resolves each authored name to its member, judging every name before
+/// any value: an undeclared member, then what `assignable` refuses.
+fn named(
+    entity: EntityMetadata<'_>,
+    members: Vec<(String, Value)>,
+    assignable: impl Fn(AttributeMetadata<'_>) -> Result<(), Error>,
+) -> Result<Vec<(MemberPosition, Value)>, Error> {
+    members
+        .into_iter()
+        .map(|(name, value)| {
+            let position = entity
+                .attributes()
+                .position(|attribute| attribute.name() == name)
+                .ok_or_else(|| {
+                    Error::new(
+                        ErrorKind::Usage,
+                        "member-not-in-entity",
+                        format!("{} has no member {name}", entity.identity()),
+                    )
+                })?;
+            let attribute = entity.member(MemberPosition::new(position));
+            assignable(attribute)?;
+            Ok((MemberPosition::new(position), value))
+        })
+        .collect()
+}
+
+/// The managed value a member stores for `value`: null only where the
+/// member is nullable, otherwise a member of its type's value space, a
+/// float's zero positive.
+fn judged(
+    entity: EntityMetadata<'_>,
+    attribute: AttributeMetadata<'_>,
+    value: Value,
+) -> Result<Value, Error> {
+    if value == Value::Null {
+        return attribute.nullable().then_some(Value::Null).ok_or_else(|| {
+            Error::new(
+                ErrorKind::Usage,
+                "write-required-attribute-missing",
+                format!(
+                    "the member {} of {} is required, so a write states a value for it",
+                    attribute.name(),
+                    entity.identity()
+                ),
+            )
+        });
+    }
+    let neutral_type = attribute.neutral_type();
+    value
+        .admitted()
+        .filter(|value| value.matches(neutral_type))
+        .ok_or_else(|| {
+            Error::new(
+                ErrorKind::Usage,
+                "member-value-invalid",
+                format!(
+                    "the member {} of {} holds {neutral_type:?} values, and the value stated for it is not one",
+                    attribute.name(),
+                    entity.identity()
+                ),
+            )
+        })
+}

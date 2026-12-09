@@ -16,14 +16,19 @@ mod inheritance;
 mod model;
 mod neutral_type;
 mod pk_gen;
+mod planned_step;
 mod port;
+mod provenance;
 mod read_delivery;
 mod read_planning;
 mod relationship;
 mod sql;
 mod storage_layout;
+mod supported;
+mod unit_work;
 mod value;
 mod value_object;
+mod write_payload;
 
 pub use cache::LruCache;
 pub use database_binding::{
@@ -31,10 +36,12 @@ pub use database_binding::{
     TableOverride, resolve,
 };
 pub use error::{Error, ErrorKind};
-pub use execution::{Attempt, AttemptId, Edition, Origin, Runtime};
+pub use execution::{Attempt, Edition, Runtime};
+pub use provenance::{AttemptId, InsertionAuthority, Origin, ReadEvidence, RootId};
 pub use read_delivery::{Fetched, MemberCells};
 pub use read_planning::{ObjectQuery, ReadPlan, entity_named};
 pub use storage_layout::{ColumnSlot, ColumnTier, EntityLayout, SlotContributor, SlotPosition};
+pub use unit_work::{Payload, Source};
 
 pub use credentials::{CredentialError, CredentialSource, Credentials, DriverManaged, Password};
 pub use db_error::{Category, DatabaseError, NativeFailure, PhysicalTable};
