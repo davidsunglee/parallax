@@ -49,6 +49,7 @@ impl core::marker::UnsafeUnpin for parallax_core::AcquisitionReason
 impl core::panic::unwind_safe::RefUnwindSafe for parallax_core::AcquisitionReason
 impl core::panic::unwind_safe::UnwindSafe for parallax_core::AcquisitionReason
 pub enum parallax_core::Bind
+pub parallax_core::Bind::Array(parallax_core::NeutralType, alloc::vec::Vec<parallax_core::Value>)
 pub parallax_core::Bind::Scalar(parallax_core::Value)
 impl core::clone::Clone for parallax_core::Bind
 pub fn parallax_core::Bind::clone(&self) -> Self
@@ -407,6 +408,7 @@ impl core::panic::unwind_safe::UnwindSafe for parallax_core::NullPlacement
 pub enum parallax_core::ObjectQuery
 pub parallax_core::ObjectQuery::All
 pub parallax_core::ObjectQuery::Equals(alloc::string::String, parallax_core::Value)
+pub parallax_core::ObjectQuery::In(alloc::string::String, alloc::vec::Vec<parallax_core::Value>)
 impl core::clone::Clone for parallax_core::ObjectQuery
 pub fn parallax_core::ObjectQuery::clone(&self) -> Self
 impl core::cmp::PartialEq for parallax_core::ObjectQuery
@@ -1208,6 +1210,7 @@ impl core::panic::unwind_safe::UnwindSafe for parallax_core::Date
 pub struct parallax_core::Dialect
 impl parallax_core::Dialect
 pub const parallax_core::Dialect::POSTGRES: Self
+pub fn parallax_core::Dialect::array_parameter(&self, parallax_core::NeutralType) -> alloc::string::String
 pub const fn parallax_core::Dialect::name(&self) -> &'static str
 pub const fn parallax_core::Dialect::native_error_code(&self) -> parallax_core::NativeErrorCode
 pub fn parallax_core::Dialect::quote<'i>(&self, &'i str) -> alloc::borrow::Cow<'i, str>

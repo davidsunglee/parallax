@@ -1,6 +1,7 @@
 //! SQL: the one renderer of every statement's text from its shape and the
 //! model, and the bounded cache that renders each shape once per root.
 
+use std::borrow::Cow;
 use std::fmt::Write as _;
 use std::num::NonZeroUsize;
 use std::sync::Arc;
@@ -8,6 +9,7 @@ use std::sync::Arc;
 use crate::cache::LruCache;
 use crate::concurrency::ReadLock;
 use crate::database_binding::ResolvedBinding;
+use crate::dialect::Dialect;
 use crate::model::{DomainModel, EntityId, EntityMetadata, MemberPosition};
 use crate::planned_step::PlannedStep;
 use crate::storage_layout::{SlotContributor, SlotPosition};
@@ -21,34 +23,57 @@ pub(crate) enum StatementShape {
         filter: Filter,
         lock: ReadLock,
     },
-    /// Opens a row holding these members.
+    /// Opens rows holding these members.
     Insert {
         entity: EntityId,
         present: Box<[MemberPosition]>,
+        rows: Rows,
     },
-    /// Assigns these members of the row a key addresses, where the version
-    /// member a gate names holds the version the write observed.
+    /// Assigns these members of the rows it addresses.
     Update {
         entity: EntityId,
         assigned: Box<[MemberPosition]>,
-        gate: Option<MemberPosition>,
+        address: Address,
     },
-    /// Removes the row a key addresses, gated as an update is.
-    Delete {
-        entity: EntityId,
-        gate: Option<MemberPosition>,
-    },
+    /// Removes the rows it addresses.
+    Delete { entity: EntityId, address: Address },
+}
+
+/// How many rows an insert opens.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum Rows {
+    /// One, from a value for each column.
+    One,
+    /// Any number, from an array of each column's values.
+    Many,
+}
+
+/// The rows an update or a delete addresses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum Address {
+    /// The row a key addresses, where the version member a gate names holds
+    /// the version the write observed.
+    Key { gate: Option<MemberPosition> },
+    /// The rows a set of keys addresses, bound as an array of the key
+    /// column's values: formation accepts an entity of one key member.
+    Keys,
 }
 
 impl StatementShape {
     /// The shape of the statement `step` runs as.
     pub(crate) fn of(step: &PlannedStep, entity: EntityMetadata<'_>) -> Self {
         let entity_id = entity.id();
-        let gate = step.gate(entity).map(|(version, _)| version);
+        let (rows, address) = if step.is_collapsed() {
+            (Rows::Many, Address::Keys)
+        } else {
+            let gate = step.gate(entity).map(|(version, _)| version);
+            (Rows::One, Address::Key { gate })
+        };
         match step {
             PlannedStep::Insert { .. } => Self::Insert {
                 entity: entity_id,
                 present: step.members(),
+                rows,
             },
             PlannedStep::Update { .. } => Self::Update {
                 entity: entity_id,
@@ -58,11 +83,11 @@ impl StatementShape {
                     .copied()
                     .filter(|member| !entity.member(*member).is_primary_key())
                     .collect(),
-                gate,
+                address,
             },
             PlannedStep::Delete { .. } => Self::Delete {
                 entity: entity_id,
-                gate,
+                address,
             },
         }
     }
@@ -74,13 +99,19 @@ pub(crate) enum Filter {
     All,
     /// The rows whose member equals one bound value.
     Equals(MemberPosition),
+    /// The rows whose member equals one of a bound array's values.
+    In(MemberPosition),
 }
 
 /// What one placeholder of a write binds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Bound {
-    /// The value the step's row holds for the member.
+    /// The value the step's rows hold for the member, which is the same in
+    /// each.
     Member(MemberPosition),
+    /// The value each of the step's rows holds for the member, in the step's
+    /// order, as one array.
+    Each(MemberPosition),
     /// The version the step's gate compares.
     Gate,
 }
@@ -148,21 +179,29 @@ fn render(
             filter,
             lock,
         } => render_read(model.entity_by_id(entity), filter, lock, binding),
-        StatementShape::Insert { entity, present } => {
-            render_write(Write::Insert(present), model.entity_by_id(*entity), binding)
-        }
-        StatementShape::Update {
+        StatementShape::Insert {
             entity,
-            assigned,
-            gate,
+            present,
+            rows,
         } => render_write(
-            Write::Update(assigned, *gate),
+            Write::Insert(present, *rows),
             model.entity_by_id(*entity),
             binding,
         ),
-        StatementShape::Delete { entity, gate } => {
-            render_write(Write::Delete(*gate), model.entity_by_id(*entity), binding)
-        }
+        StatementShape::Update {
+            entity,
+            assigned,
+            address,
+        } => render_write(
+            Write::Update(assigned, *address),
+            model.entity_by_id(*entity),
+            binding,
+        ),
+        StatementShape::Delete { entity, address } => render_write(
+            Write::Delete(*address),
+            model.entity_by_id(*entity),
+            binding,
+        ),
     }
 }
 
@@ -190,9 +229,24 @@ fn render_read(
             .table(entity)
             .map_or("", |table| table.sql_reference()),
     );
-    if let Filter::Equals(member) = filter {
-        let slot = layout.and_then(|layout| layout.slot_of(member));
-        let _ = write!(sql, " where {} = ?", slot.map_or_else(String::new, column));
+    let compared = |member| {
+        layout
+            .and_then(|layout| layout.slot_of(member))
+            .map_or_else(String::new, column)
+    };
+    match filter {
+        Filter::All => {}
+        Filter::Equals(member) => {
+            let _ = write!(sql, " where {} = ?", compared(member));
+        }
+        Filter::In(member) => {
+            let _ = write!(
+                sql,
+                " where {} = any({})",
+                compared(member),
+                dialect.array_parameter(entity.member(member).neutral_type())
+            );
+        }
     }
     if lock == ReadLock::Shared {
         let _ = write!(sql, " for share of {ALIAS}");
@@ -218,92 +272,135 @@ fn render_read(
     }
 }
 
-/// The kind of write a statement makes, the members it writes, and the
-/// version member its gate compares.
+/// The kind of write a statement makes, the members it writes, and the rows
+/// it opens or addresses.
 #[derive(Clone, Copy)]
 enum Write<'s> {
-    Insert(&'s [MemberPosition]),
-    Update(&'s [MemberPosition], Option<MemberPosition>),
-    Delete(Option<MemberPosition>),
+    Insert(&'s [MemberPosition], Rows),
+    Update(&'s [MemberPosition], Address),
+    Delete(Address),
+}
+
+/// Columns a write names, unqualified and in table order, each with the
+/// member it stores.
+struct Columns<'c>(Vec<(Cow<'c, str>, MemberPosition)>);
+
+impl Columns<'_> {
+    fn names(&self) -> String {
+        self.0
+            .iter()
+            .map(|(column, _)| column.as_ref())
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+
+    /// An array parameter for each column, cast to its member's type.
+    fn arrays(&self, entity: EntityMetadata<'_>, dialect: &Dialect) -> String {
+        self.0
+            .iter()
+            .map(|(_, member)| dialect.array_parameter(entity.member(*member).neutral_type()))
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+
+    /// Each column compared with, or assigned, one parameter.
+    fn pairs(&self, separator: &str) -> String {
+        self.0
+            .iter()
+            .map(|(column, _)| format!("{column} = ?"))
+            .collect::<Vec<_>>()
+            .join(separator)
+    }
+
+    fn bound(&self, bound: fn(MemberPosition) -> Bound) -> impl Iterator<Item = Bound> + '_ {
+        self.0.iter().map(move |(_, member)| bound(*member))
+    }
 }
 
 /// A write names its columns unqualified, in table order: an insert's
 /// present columns, an update's assigned ones, and the key columns that
-/// address a row, followed by a gated write's version column.
+/// address rows, followed by a gated write's version column.
 fn render_write(
     write: Write<'_>,
     entity: EntityMetadata<'_>,
     binding: &ResolvedBinding,
 ) -> StatementTemplate {
     let dialect = binding.dialect();
-    let columns = entity.layout().map_or(&[][..], |layout| layout.columns());
-    let in_table_order = |written: &dyn Fn(MemberPosition) -> bool| {
-        columns
-            .iter()
-            .filter_map(|slot| match *slot.contributor() {
-                SlotContributor::Attribute(member) if written(member) => {
-                    Some((dialect.quote(slot.column()), Bound::Member(member)))
-                }
-                _ => None,
-            })
-            .collect::<Vec<_>>()
+    let slots = entity.layout().map_or(&[][..], |layout| layout.columns());
+    let columns = |written: &dyn Fn(MemberPosition) -> bool| {
+        Columns(
+            slots
+                .iter()
+                .filter_map(|slot| match *slot.contributor() {
+                    SlotContributor::Attribute(member) if written(member) => {
+                        Some((dialect.quote(slot.column()), member))
+                    }
+                    _ => None,
+                })
+                .collect(),
+        )
     };
-    let keys = in_table_order(&|member| entity.member(member).is_primary_key());
-    let pairs = |columns: &[(std::borrow::Cow<'_, str>, Bound)], separator| {
-        columns
-            .iter()
-            .map(|(column, _)| format!("{column} = ?"))
-            .collect::<Vec<_>>()
-            .join(separator)
-    };
-    let address = |gate: Option<MemberPosition>| {
-        keys.iter()
-            .cloned()
-            .chain(gate.into_iter().flat_map(|version| {
-                in_table_order(&|member| member == version)
-                    .into_iter()
-                    .map(|(column, _)| (column, Bound::Gate))
-            }))
-            .collect::<Vec<_>>()
+    let keys = columns(&|member| entity.member(member).is_primary_key());
+    let address = |address: Address| -> (String, Vec<Bound>) {
+        match address {
+            Address::Key { gate } => {
+                let gate = gate.map_or(Columns(Vec::new()), |version| {
+                    columns(&|member| member == version)
+                });
+                let compared = Columns(keys.0.iter().chain(&gate.0).cloned().collect());
+                (
+                    compared.pairs(" and "),
+                    keys.bound(Bound::Member)
+                        .chain(gate.bound(|_| Bound::Gate))
+                        .collect(),
+                )
+            }
+            Address::Keys => (
+                format!("{} = any({})", keys.names(), keys.arrays(entity, dialect)),
+                keys.bound(Bound::Each).collect(),
+            ),
+        }
     };
     let table = binding
         .table(entity)
         .map_or("", |table| table.sql_reference());
     let (sql, bound) = match write {
-        Write::Insert(present) => {
-            let written = in_table_order(&|member| present.contains(&member));
-            let sql = format!(
-                "insert into {table}({}) values ({})",
-                written
-                    .iter()
-                    .map(|(column, _)| column.as_ref())
-                    .collect::<Vec<_>>()
-                    .join(", "),
-                vec!["?"; written.len()].join(", "),
-            );
-            (sql, written)
-        }
-        Write::Update(assigned, gate) => {
-            let written = in_table_order(&|member| assigned.contains(&member));
-            let address = address(gate);
-            let sql = format!(
-                "update {table} set {} where {}",
-                pairs(&written, ", "),
-                pairs(&address, " and ")
-            );
-            (sql, written.into_iter().chain(address).collect())
-        }
-        Write::Delete(gate) => {
-            let address = address(gate);
+        Write::Insert(present, rows) => {
+            let written = columns(&|member| present.contains(&member));
+            let (source, bound) = match rows {
+                Rows::One => (
+                    format!("values ({})", vec!["?"; written.0.len()].join(", ")),
+                    written.bound(Bound::Member).collect(),
+                ),
+                Rows::Many => (
+                    format!("select * from unnest({})", written.arrays(entity, dialect)),
+                    written.bound(Bound::Each).collect(),
+                ),
+            };
             (
-                format!("delete from {table} where {}", pairs(&address, " and ")),
-                address,
+                format!("insert into {table}({}) {source}", written.names()),
+                bound,
             )
+        }
+        Write::Update(assigned, target) => {
+            let written = columns(&|member| assigned.contains(&member));
+            let (addressed, by) = address(target);
+            (
+                format!(
+                    "update {table} set {} where {addressed}",
+                    written.pairs(", ")
+                ),
+                written.bound(Bound::Member).chain(by).collect(),
+            )
+        }
+        Write::Delete(target) => {
+            let (addressed, by) = address(target);
+            (format!("delete from {table} where {addressed}"), by)
         }
     };
     StatementTemplate {
         sql: sql.into(),
         member_cells: Box::default(),
-        bound: bound.into_iter().map(|(_, bound)| bound).collect(),
+        bound: bound.into(),
     }
 }

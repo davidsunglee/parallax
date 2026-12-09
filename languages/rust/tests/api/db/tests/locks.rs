@@ -79,3 +79,28 @@ async fn a_writable_find_locks_after_unlocked_finds_warmed_the_cache() {
         ["For Share", "For Share"]
     );
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_writable_key_set_find_locks_only_the_rows_it_lists() {
+    let database = locked_database().await;
+    database
+        .query("insert into px.wallet (id, owner, balance) values (3, 'lin', 5)")
+        .await;
+    let db = scope(&database).await;
+    let locked = db
+        .transact(async |tx| {
+            tx.find(Wire::query("Wallet").is_in("id", [3_i64, 1]))
+                .await?;
+            Ok::<_, AppError>(
+                database
+                    .query(
+                        "select w.id from pgrowlocks('px.wallet') l \
+                         join px.wallet w on w.ctid = l.locked_row order by w.id",
+                    )
+                    .await,
+            )
+        })
+        .await
+        .unwrap();
+    assert_eq!(locked, [[Some("1".to_owned())], [Some("3".to_owned())]]);
+}

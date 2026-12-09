@@ -1,4 +1,4 @@
-use parallax_core::{Category, DatabaseError, NativeErrorCode, NativeFailure};
+use parallax_core::{Category, DatabaseError, NativeErrorCode, NativeFailure, NeutralType};
 use parallax_postgres::DIALECT;
 
 #[test]
@@ -157,5 +157,43 @@ fn the_error_reads_as_its_code_and_message() {
     assert_eq!(
         DatabaseError::classify(&DIALECT, failure("23505")).to_string(),
         "database statement failed [23505]: refused"
+    );
+}
+
+#[test]
+fn an_array_parameter_casts_to_the_array_of_its_element_s_unmodified_type() {
+    let spelled: Vec<_> = [
+        NeutralType::Boolean,
+        NeutralType::Int32,
+        NeutralType::Int64,
+        NeutralType::Float32,
+        NeutralType::Float64,
+        NeutralType::numeric(18, 2).unwrap(),
+        NeutralType::String,
+        NeutralType::Bytes,
+        NeutralType::Date,
+        NeutralType::Time,
+        NeutralType::Timestamp,
+        NeutralType::Uuid,
+    ]
+    .into_iter()
+    .map(|element| DIALECT.array_parameter(element))
+    .collect();
+    assert_eq!(
+        spelled,
+        [
+            "cast(? as boolean[])",
+            "cast(? as int[])",
+            "cast(? as bigint[])",
+            "cast(? as real[])",
+            "cast(? as double precision[])",
+            "cast(? as decimal[])",
+            "cast(? as text[])",
+            "cast(? as bytea[])",
+            "cast(? as date[])",
+            "cast(? as time[])",
+            "cast(? as timestamptz[])",
+            "cast(? as uuid[])",
+        ]
     );
 }

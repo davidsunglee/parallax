@@ -163,6 +163,9 @@ impl Statement {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Bind {
     Scalar(Value),
+    /// Values of one Neutral Type in order, a null among them binding SQL
+    /// NULL, which the adapter binds as one array of that type's elements.
+    Array(NeutralType, Vec<Value>),
 }
 
 /// What releasing a connection established.

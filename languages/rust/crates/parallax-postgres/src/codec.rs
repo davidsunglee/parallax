@@ -46,12 +46,16 @@ pub(crate) fn driver_sql(canonical: &str) -> String {
 /// One bind as the driver encodes it, refusing a value whose variant does
 /// not fit the parameter's server type.
 #[derive(Debug)]
-pub(crate) struct Parameter<'v>(&'v Value);
+pub(crate) enum Parameter<'v> {
+    Scalar(&'v Value),
+    Array(NeutralType, &'v [Value]),
+}
 
 impl<'v> Parameter<'v> {
     pub(crate) fn of(bind: &'v Bind) -> Self {
         match bind {
-            Bind::Scalar(value) => Self(value),
+            Bind::Scalar(value) => Self::Scalar(value),
+            Bind::Array(element, values) => Self::Array(*element, values),
         }
     }
 }
@@ -62,20 +66,11 @@ impl ToSql for Parameter<'_> {
         ty: &Type,
         out: &mut BytesMut,
     ) -> Result<IsNull, Box<dyn Error + Sync + Send>> {
-        match self.0 {
-            Value::Null => Ok(IsNull::Yes),
-            Value::Boolean(value) => value.to_sql_checked(ty, out),
-            Value::Int32(value) => value.to_sql_checked(ty, out),
-            Value::Int64(value) => value.to_sql_checked(ty, out),
-            Value::Float32(value) => value.to_sql_checked(ty, out),
-            Value::Float64(value) => value.to_sql_checked(ty, out),
-            Value::Numeric(value) => binary::put_numeric(value, ty, out),
-            Value::String(value) => value.to_sql_checked(ty, out),
-            Value::Bytes(value) => value.to_sql_checked(ty, out),
-            Value::Date(value) => binary::put_date(*value, ty, out),
-            Value::Time(value) => binary::put_time(*value, ty, out),
-            Value::Timestamp(value) => binary::put_timestamp(*value, ty, out),
-            Value::Uuid(value) => binary::put_uuid(*value, ty, out),
+        match *self {
+            Self::Scalar(value) => scalar(value, ty, out),
+            Self::Array(element, values) => {
+                binary::put_array(&server_type(element), values, ty, out, scalar)
+            }
         }
     }
 
@@ -84,6 +79,47 @@ impl ToSql for Parameter<'_> {
     }
 
     to_sql_checked!();
+}
+
+fn scalar(
+    value: &Value,
+    ty: &Type,
+    out: &mut BytesMut,
+) -> Result<IsNull, Box<dyn Error + Sync + Send>> {
+    match value {
+        Value::Null => Ok(IsNull::Yes),
+        Value::Boolean(value) => value.to_sql_checked(ty, out),
+        Value::Int32(value) => value.to_sql_checked(ty, out),
+        Value::Int64(value) => value.to_sql_checked(ty, out),
+        Value::Float32(value) => value.to_sql_checked(ty, out),
+        Value::Float64(value) => value.to_sql_checked(ty, out),
+        Value::Numeric(value) => binary::put_numeric(value, ty, out),
+        Value::String(value) => value.to_sql_checked(ty, out),
+        Value::Bytes(value) => value.to_sql_checked(ty, out),
+        Value::Date(value) => binary::put_date(*value, ty, out),
+        Value::Time(value) => binary::put_time(*value, ty, out),
+        Value::Timestamp(value) => binary::put_timestamp(*value, ty, out),
+        Value::Uuid(value) => binary::put_uuid(*value, ty, out),
+    }
+}
+
+/// The server type an array parameter's elements of `element` take, which
+/// is the type its cast names.
+fn server_type(element: NeutralType) -> Type {
+    match element {
+        NeutralType::Boolean => Type::BOOL,
+        NeutralType::Int32 => Type::INT4,
+        NeutralType::Int64 => Type::INT8,
+        NeutralType::Float32 => Type::FLOAT4,
+        NeutralType::Float64 => Type::FLOAT8,
+        NeutralType::Numeric(_) => Type::NUMERIC,
+        NeutralType::String => Type::TEXT,
+        NeutralType::Bytes => Type::BYTEA,
+        NeutralType::Date => Type::DATE,
+        NeutralType::Time => Type::TIME,
+        NeutralType::Timestamp => Type::TIMESTAMPTZ,
+        NeutralType::Uuid => Type::UUID,
+    }
 }
 
 /// The rows the driver fetched.

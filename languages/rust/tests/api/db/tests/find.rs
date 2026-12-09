@@ -383,3 +383,54 @@ async fn a_snapshot_reports_its_entity_size_origin_and_edition() {
     assert!(format!("{root:?}").starts_with("Database"));
     assert!(format!("{:?}", root.using_database_login()).starts_with("ScopedDatabase"));
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_key_set_find_reads_each_listed_row_once_in_every_context() {
+    let database = database().await;
+    let db = scope(&database).await;
+    let query = || Wire::query("Wallet").is_in("id", [2_i64, 9, 1, 2]);
+    let ids = |found: parallax::Snapshot<Wire>| {
+        let mut ids: Vec<_> = found
+            .iter()
+            .map(|node| match node.to_wire().get("id") {
+                Some(Value::Int64(id)) => *id,
+                other => panic!("a wallet's key is an int64, not {other:?}"),
+            })
+            .collect();
+        ids.sort_unstable();
+        ids
+    };
+    let standalone = ids(db.find(query()).await.unwrap());
+    let read_only = db
+        .read_only(async |tx| Ok::<_, AppError>(ids(tx.find(query()).await?)))
+        .await
+        .unwrap();
+    let writable = db
+        .transact(async |tx| Ok::<_, AppError>(ids(tx.find(query()).await?)))
+        .await
+        .unwrap();
+    assert_eq!([standalone, read_only, writable], [[1, 2]; 3]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_key_set_find_refuses_an_empty_list_a_non_finite_float_and_an_unknown_member() {
+    let database = database().await;
+    let db = scope(&database).await;
+    let refused = [
+        Wire::query("Wallet").is_in("id", Vec::<i64>::new()),
+        Wire::query("Reading").is_in("measure", [1.0_f64, f64::NAN]),
+        Wire::query("Wallet").is_in("purse", [1_i64]),
+    ];
+    let mut codes = Vec::new();
+    for query in refused {
+        codes.push(failure(db.find(query).await));
+    }
+    assert_eq!(
+        codes,
+        [
+            (ErrorKind::Usage, "operand-invalid"),
+            (ErrorKind::Usage, "operand-invalid"),
+            (ErrorKind::Usage, "member-not-in-entity")
+        ]
+    );
+}

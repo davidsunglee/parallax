@@ -303,15 +303,15 @@ impl Attempt {
         self.writable()?.delete(runtime.id(), source)
     }
 
-    /// Runs every buffered write, in order, holding each to the rows it
-    /// must affect. Any failure dooms the attempt, and so does dropping the
+    /// Runs every buffered write, in order, one statement for each planned
+    /// step, holding each step to the rows it must affect. Any failure dooms the attempt, and so does dropping the
     /// flush before it completes.
     async fn flush(&self, runtime: &Runtime) -> Result<(), Error> {
         if let Some(doomed) = self.doomed() {
             return Err(doomed);
         }
         let steps = match self.unit() {
-            Some(mut unit) if !unit.is_empty() => unit.plan(),
+            Some(mut unit) if !unit.is_empty() => unit.plan(runtime.model()),
             _ => return Ok(()),
         };
         let connection = self.connection();
@@ -332,7 +332,7 @@ impl Attempt {
     ) -> Result<(), Error> {
         let model = runtime.model();
         for step in steps {
-            let entity = model.entity_by_id(step.key().entity());
+            let entity = model.entity_by_id(step.entity());
             let template = runtime.statements().template(
                 &StatementShape::of(step, entity),
                 model,

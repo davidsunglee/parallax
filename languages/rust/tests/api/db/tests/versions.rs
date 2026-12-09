@@ -341,3 +341,40 @@ async fn a_wire_insert_opens_the_version_its_node_then_carries() {
         ["1 ada 100.00 1", "2 grace 250.50 1", "3 lin w 5.20 2"]
     );
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn like_writes_of_versioned_objects_each_keep_their_own_gated_statement() {
+    let database = database().await;
+    common::log_writes(&database, "px.account").await;
+    let db = scope(&database).await;
+    db.transact(async |tx| {
+        tx.insert(lin()).await?;
+        tx.insert(Account { id: 4, ..lin() }).await?;
+        for account in &tx
+            .find(Wire::query("Account").is_in("id", [1_i64, 2]))
+            .await?
+        {
+            tx.amend(account.edit(|row| row.set("owner", "pooled")))
+                .await?;
+        }
+        Ok::<_, AppError>(())
+    })
+    .await
+    .unwrap();
+    let insert_rows = "insert into px.account(id, owner, balance, version) select * from \
+         unnest(cast($1 as bigint[]), cast($2 as text[]), cast($3 as decimal[]), cast($4 as int[]))";
+    let update = "update px.account set owner = $1, version = $2 where id = $3 and version = $4";
+    assert_eq!(
+        common::logged_writes(&database).await,
+        [insert_rows, update, update]
+    );
+    assert_eq!(
+        accounts(&database).await,
+        [
+            "1 pooled 100.00 2",
+            "2 pooled 250.50 2",
+            "3 lin 5.25 1",
+            "4 lin 5.25 1"
+        ]
+    );
+}

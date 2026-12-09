@@ -5,7 +5,7 @@ use std::error::Error;
 
 use bytes::{Buf, BufMut, BytesMut};
 use parallax_core::{Date, Numeric, Time, Timestamp, Uuid};
-use tokio_postgres::types::{FromSql, IsNull, Type};
+use tokio_postgres::types::{FromSql, IsNull, Kind, Type};
 
 type Failure = Box<dyn Error + Sync + Send>;
 
@@ -26,6 +26,43 @@ fn expect(ty: &Type, expected: &Type) -> Result<(), Failure> {
     } else {
         Err(format!("a {expected} value cannot bind a parameter of type {ty}").into())
     }
+}
+
+/// A one-dimensional array of `element` values, each written by `put`, or
+/// an empty array of no dimension, refusing a parameter that is not an
+/// array of `element`.
+pub(super) fn put_array<V>(
+    element: &Type,
+    values: &[V],
+    ty: &Type,
+    out: &mut BytesMut,
+    put: impl Fn(&V, &Type, &mut BytesMut) -> Result<IsNull, Failure>,
+) -> Result<IsNull, Failure> {
+    if !matches!(ty.kind(), Kind::Array(member) if member == element) {
+        return Err(format!("an array of {element} cannot bind a parameter of type {ty}").into());
+    }
+    let length = i32::try_from(values.len())?;
+    out.put_i32(i32::from(length > 0));
+    let flags = out.len();
+    out.put_i32(0);
+    out.put_u32(element.oid());
+    if length > 0 {
+        out.put_i32(length);
+        out.put_i32(1);
+    }
+    let mut has_nulls = false;
+    for value in values {
+        let start = out.len();
+        out.put_i32(0);
+        let written = match put(value, element, out)? {
+            IsNull::Yes => -1,
+            IsNull::No => i32::try_from(out.len() - start - 4)?,
+        };
+        out[start..start + 4].copy_from_slice(&written.to_be_bytes());
+        has_nulls |= written < 0;
+    }
+    out[flags..flags + 4].copy_from_slice(&i32::from(has_nulls).to_be_bytes());
+    Ok(IsNull::No)
 }
 
 pub(super) fn put_timestamp(

@@ -8,7 +8,7 @@ use crate::concurrency::read_lock;
 use crate::error::{Error, ErrorKind};
 use crate::execution::Runtime;
 use crate::model::{DomainModel, EntityId, EntityMetadata, MemberPosition};
-use crate::port::{Bind, PortConnection, PortError, ResultSet, ResultSetRow, Statement};
+use crate::port::{PortConnection, PortError, ResultSet, ResultSetRow, Statement};
 use crate::provenance::Origin;
 use crate::read_planning::ReadPlan;
 use crate::sql::{StatementShape, StatementTemplate};
@@ -164,12 +164,7 @@ impl Runtime {
             ),
         };
         let template = self.statements().template(&shape, model, self.binding());
-        let binds = plan
-            .operand()
-            .cloned()
-            .map(Bind::Scalar)
-            .into_iter()
-            .collect();
+        let binds = plan.operand().cloned().into_iter().collect();
         let statement = Statement::new(Arc::clone(template.sql()), binds);
         let rows = connection.execute_rows(&statement).await?;
         Ok(Fetched {
