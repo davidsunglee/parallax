@@ -1,5 +1,6 @@
 mod common;
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use common::{AppError, Reading, Wallet, ada, app_failure, database, scope};
@@ -7,6 +8,7 @@ use futures_util::StreamExt;
 use futures_util::stream::FuturesUnordered;
 use parallax::prelude::*;
 use parallax::{ErrorKind, ScopedDatabase, Wire};
+use tokio::sync::Notify;
 use tokio::task::LocalSet;
 use tokio::time::{sleep, timeout};
 
@@ -112,6 +114,35 @@ async fn a_transaction_nested_inside_a_combinator_on_the_same_task_is_refused() 
     );
     assert_eq!(
         app_failure(unordered),
+        (ErrorKind::Usage, "transaction-nested")
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_transaction_moved_to_another_task_refuses_one_nested_there() {
+    let database = database().await;
+    let db = scope(&database).await;
+    let started = Arc::new(Notify::new());
+    let resume = Arc::new(Notify::new());
+    let mut transaction = Box::pin({
+        let (started, resume, nested) = (Arc::clone(&started), Arc::clone(&resume), db.clone());
+        async move {
+            db.transact(async move |_| {
+                started.notify_one();
+                resume.notified().await;
+                nested.read_only(async |_| Ok::<_, AppError>(())).await
+            })
+            .await
+        }
+    });
+    tokio::select! {
+        _ = &mut transaction => unreachable!("the transaction waits to be resumed"),
+        () = started.notified() => {}
+    }
+    let moved = tokio::spawn(transaction);
+    resume.notify_one();
+    assert_eq!(
+        app_failure(moved.await.unwrap()),
         (ErrorKind::Usage, "transaction-nested")
     );
 }
