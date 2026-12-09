@@ -319,15 +319,18 @@ impl Drop for Polling {
 /// Runs `transaction`, refusing it when its task already runs one: a
 /// transaction nested on the same task is polled inside its parent's poll,
 /// while another task polled there, as by a `LocalSet`, has an identity of
-/// its own.
+/// its own. Each poll names its task afresh, since a `Send` transaction may
+/// move to another task between polls.
 async fn exclusive<T, E: From<Error>>(
     runtime: &Runtime,
     transaction: impl Future<Output = Result<T, E>>,
 ) -> Result<T, E> {
-    let poller = runtime
-        .current_task()
-        .map_or(Poller::Untasked, Poller::Task);
-    if POLLING.get() == Some(poller) {
+    let poller = || {
+        runtime
+            .current_task()
+            .map_or(Poller::Untasked, Poller::Task)
+    };
+    if POLLING.get() == Some(poller()) {
         return Err(Error::new(
             ErrorKind::Usage,
             "transaction-nested",
@@ -337,7 +340,7 @@ async fn exclusive<T, E: From<Error>>(
     }
     let mut transaction = pin!(transaction);
     poll_fn(|context| {
-        let _polling = Polling::enter(poller);
+        let _polling = Polling::enter(poller());
         transaction.as_mut().poll(context)
     })
     .await
