@@ -13,6 +13,7 @@ use crate::provenance::Origin;
 use crate::read_planning::ReadPlan;
 use crate::sql::{StatementShape, StatementTemplate};
 use crate::value::{EntityRow, Value};
+use crate::value_types::ConversionError;
 
 /// The rows a read fetched, and the template that says where each member's
 /// cell is.
@@ -77,7 +78,7 @@ impl MemberCells<'_> {
     ///
     /// An [`ErrorKind::InvalidData`] error when the stored value is not one
     /// the member admits, such as a null in a member that is not nullable,
-    /// or a float that is not finite.
+    /// a float that is not finite, or a numeric wider than its declaration.
     pub fn next_value(&mut self) -> Result<Value, Error> {
         let member = self.entity.member(MemberPosition::new(self.next));
         let cell = self.cells[self.next];
@@ -87,30 +88,51 @@ impl MemberCells<'_> {
             .value(cell, member.neutral_type())
             .map_err(|error| Error::from(PortError::Cell(error)))?;
         match value {
-            Value::Null if !member.nullable() => Err(self.invalid("a null")),
+            Value::Null if member.nullable() => Ok(Value::Null),
+            Value::Null => Err(self.invalid("a null")),
             value => value
-                .admitted()
-                .ok_or_else(|| self.invalid("a float that is not finite")),
+                .admitted_as(member.neutral_type())
+                .ok_or_else(|| self.invalid("a value outside its declared type")),
         }
     }
 
-    /// The next member's value, decoded by `decode`, which answers `None`
-    /// for a value it does not admit.
+    /// The next member's value, decoded by `decode`, which answers
+    /// `Err(None)` for a value of another type and the conversion's failure
+    /// for a value its type cannot hold.
     ///
     /// # Errors
     ///
     /// An [`ErrorKind::InvalidData`] error when the stored value is not one
-    /// the member or `decode` admits.
-    pub fn next_decoded<T>(&mut self, decode: impl FnOnce(Value) -> Option<T>) -> Result<T, Error> {
+    /// the member or `decode` admits, and an [`ErrorKind::Usage`] error when
+    /// `decode`'s type cannot hold the member's value.
+    pub fn next_decoded<T>(
+        &mut self,
+        decode: impl FnOnce(Value) -> Result<T, Option<ConversionError>>,
+    ) -> Result<T, Error> {
         let value = self.next_value()?;
-        decode(value).ok_or_else(|| self.invalid("a value of another type"))
+        decode(value).map_err(|failure| match failure {
+            None => self.invalid("a value of another type"),
+            Some(failure) => Error::new(
+                ErrorKind::Usage,
+                "field-value-out-of-range",
+                format!(
+                    "the member {} holds a value its field's type cannot hold: {failure}",
+                    self.last_name()
+                ),
+            ),
+        })
+    }
+
+    /// The name of the member last read.
+    fn last_name(&self) -> &str {
+        self.next.checked_sub(1).map_or("", |member| {
+            self.entity.member(MemberPosition::new(member)).name()
+        })
     }
 
     /// The refusal of the member last read, which held `stored`.
     fn invalid(&self, stored: &str) -> Error {
-        let name = self.next.checked_sub(1).map_or("", |member| {
-            self.entity.member(MemberPosition::new(member)).name()
-        });
+        let name = self.last_name();
         Error::new(
             ErrorKind::InvalidData,
             "stored-value-invalid",

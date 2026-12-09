@@ -22,7 +22,7 @@ help: the following other types implement trait `FieldType`
   | |     i32 => Kind::Fixed(NeutralType::Int32) => one optional,
   | |     i64 => Kind::Fixed(NeutralType::Int64) => one optional,
 ... |
-  | |     Vec<u8> => Kind::Fixed(NeutralType::Bytes),
+  | |     Uuid => Kind::Fixed(NeutralType::Uuid) => one optional,
   | | }
   | |_- in this macro invocation
   = note: required for `u8` to implement `FieldType`
@@ -60,7 +60,7 @@ help: the following other types implement trait `FieldType`
   | |     i32 => Kind::Fixed(NeutralType::Int32) => one optional,
   | |     i64 => Kind::Fixed(NeutralType::Int64) => one optional,
 ... |
-  | |     Vec<u8> => Kind::Fixed(NeutralType::Bytes),
+  | |     Uuid => Kind::Fixed(NeutralType::Uuid) => one optional,
   | | }
   | |_- in this macro invocation
   = note: required for `u8` to implement `FieldType`
@@ -100,7 +100,7 @@ help: the following other types implement trait `FieldType`
   | |     i32 => Kind::Fixed(NeutralType::Int32) => one optional,
   | |     i64 => Kind::Fixed(NeutralType::Int64) => one optional,
 ... |
-  | |     Vec<u8> => Kind::Fixed(NeutralType::Bytes),
+  | |     Uuid => Kind::Fixed(NeutralType::Uuid) => one optional,
   | | }
   | |_- in this macro invocation
   = note: required for `u8` to implement `FieldType`
@@ -140,7 +140,7 @@ help: the following other types implement trait `FieldType`
   | |     i32 => Kind::Fixed(NeutralType::Int32) => one optional,
   | |     i64 => Kind::Fixed(NeutralType::Int64) => one optional,
 ... |
-  | |     Vec<u8> => Kind::Fixed(NeutralType::Bytes),
+  | |     Uuid => Kind::Fixed(NeutralType::Uuid) => one optional,
   | | }
   | |_- in this macro invocation
   = note: required for `u8` to implement `FieldType`

@@ -132,14 +132,13 @@ async fn a_cell_that_does_not_decode_as_asked_names_its_column() {
         (refused.column(), refused.neutral_type()),
         (1, NeutralType::Int64)
     );
-    let unsupported = PortError::Cell(rows.row(0).value(0, NeutralType::Date).unwrap_err());
-    assert_eq!(
-        (unsupported.to_string(), unsupported.source().is_none()),
-        (
-            "column 0 cannot be read as Date: no value carries this type yet".to_owned(),
-            true
-        )
+    let wrong = PortError::Cell(rows.row(0).value(0, NeutralType::Date).unwrap_err());
+    assert!(
+        wrong
+            .to_string()
+            .starts_with("column 0 cannot be read as Date: ")
     );
+    assert!(wrong.source().is_none());
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -228,6 +228,9 @@ source is never changed. `order.edit(..)` is the input of `amend` and
 - `amend` and `delete` answer `()`. Values are judged when the write is
   awaited: a draft accepts `f64::NAN`, and `amend` refuses it as
   `member-value-invalid`.
+- An amendment of an explicitly versioned object whose version is already its
+  declared width's largest value cannot advance it, and is refused as
+  `version-exhausted` of kind `Usage`.
 
 ### Wire
 

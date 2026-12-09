@@ -1,0 +1,343 @@
+mod common;
+
+use common::{AppError, TestDatabase, adapter, app_failure, binding};
+use parallax::prelude::*;
+use parallax::{Database, ErrorKind, Numeric, ScopedDatabase, Value, Version, Wire};
+use parallax_fixture_db::{PINNED_POSTGRES, provisioner};
+
+/// An entity whose header declares an explicit version, which the struct
+/// does not hold.
+#[derive(Entity, Debug, Clone, PartialEq)]
+#[parallax(table = "account", optimistic_locking(version: i32))]
+pub struct Account {
+    #[parallax(primary_key)]
+    pub id: i64,
+    pub owner: String,
+    #[parallax(numeric(18, 2))]
+    pub balance: Numeric,
+}
+
+/// An entity whose explicit version is 64 bits wide and named for its
+/// column.
+#[derive(Entity, Debug, Clone, PartialEq)]
+#[parallax(table = "ledger", optimistic_locking(revision: i64, column = "rev"))]
+pub struct Ledger {
+    #[parallax(primary_key)]
+    pub id: i64,
+    pub entries: i32,
+}
+
+fn model() -> TypedModel {
+    TypedModel::builder()
+        .entity::<Account>()
+        .entity::<Ledger>()
+        .build()
+        .unwrap()
+}
+
+/// A database holding two accounts at version 1 and a ledger at revision 7.
+async fn database() -> TestDatabase {
+    let database = provisioner().provision(&PINNED_POSTGRES).await;
+    database
+        .create_tables(model().domain_model(), binding())
+        .await;
+    database
+        .query(
+            "insert into px.account (id, owner, balance, version) values \
+             (1, 'ada', 100.00, 1), (2, 'grace', 250.50, 1); \
+             insert into px.ledger (id, entries, rev) values (1, 3, 7)",
+        )
+        .await;
+    database
+}
+
+async fn connect(database: &TestDatabase) -> Database {
+    Database::connect(adapter(database), model(), binding())
+        .await
+        .unwrap()
+}
+
+async fn scope(database: &TestDatabase) -> ScopedDatabase {
+    connect(database).await.using_database_login()
+}
+
+fn money(text: &str) -> Numeric {
+    text.parse().unwrap()
+}
+
+/// Each stored account as `id owner balance version`, in key order.
+async fn accounts(database: &TestDatabase) -> Vec<String> {
+    database
+        .query("select id, owner, balance, version from px.account order by id")
+        .await
+        .into_iter()
+        .map(|row| {
+            row.into_iter()
+                .map(|cell| cell.unwrap_or_else(|| "null".to_owned()))
+                .collect::<Vec<_>>()
+                .join(" ")
+        })
+        .collect()
+}
+
+fn lin() -> Account {
+    Account {
+        id: 3,
+        owner: "lin".to_owned(),
+        balance: money("5.25"),
+    }
+}
+
+const USAGE: ErrorKind = ErrorKind::Usage;
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_versioned_lifecycle_opens_advances_and_gates_on_the_version() {
+    let database = database().await;
+    let db = scope(&database).await;
+    let seen = db
+        .transact(async |tx| {
+            tx.insert(lin()).await?;
+            let ada = tx.find(Account::filter(|a| a.id.eq(1))).one().await?;
+            let before = ada.version();
+            tx.amend(ada.edit(|a| a.balance.set(money("150.5"))))
+                .await?;
+            let grace = tx.find(Account::filter(|a| a.id.eq(2))).one().await?;
+            tx.delete(&grace).await?;
+            let after = tx.find(Account::filter(|a| a.id.eq(1))).one().await?;
+            Ok::<_, AppError>((before, after.version(), after.balance.clone()))
+        })
+        .await
+        .unwrap();
+    assert_eq!(seen.0.get(), 1);
+    assert_eq!((seen.1.get(), seen.2), (2, money("150.50")));
+    assert_eq!(
+        accounts(&database).await,
+        ["1 ada 150.50 2", "3 lin 5.25 1"]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_node_s_version_is_what_its_read_saw_and_its_wire_value_carries_it() {
+    let database = database().await;
+    let db = scope(&database).await;
+    let ledger = db
+        .transact(async |tx| {
+            let ledger = tx.find(Ledger::all()).one().await?;
+            Ok::<_, AppError>(ledger)
+        })
+        .await
+        .unwrap();
+    assert_eq!(ledger.version(), "7".parse::<Version>().unwrap());
+    assert_eq!(ledger.version().to_string(), "7");
+    assert_eq!(ledger.to_wire().get("revision"), Some(&Value::Int64(7)));
+    assert_eq!(*ledger, Ledger { id: 1, entries: 3 });
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_wide_version_advances_in_its_own_width() {
+    let database = database().await;
+    let db = scope(&database).await;
+    db.transact(async |tx| {
+        let ledger = tx.find(Ledger::all()).one().await?;
+        tx.amend(ledger.edit(|l| l.entries.set(4))).await?;
+        let wire = tx.find(Wire::query("Ledger").eq("id", 1_i64)).one().await?;
+        assert_eq!(wire.to_wire().get("revision"), Some(&Value::Int64(8)));
+        tx.amend(wire.edit(|l| l.set("entries", 5_i32))).await?;
+        Ok::<_, AppError>(())
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        database.query("select entries, rev from px.ledger").await,
+        [[Some("5".to_owned()), Some("9".to_owned())]]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn writes_of_one_versioned_object_coalesce_into_one_advance() {
+    let database = database().await;
+    let db = scope(&database).await;
+    db.transact(async |tx| {
+        let ada = tx.find(Account::filter(|a| a.id.eq(1))).one().await?;
+        tx.amend(ada.edit(|a| a.owner.set("ada l"))).await?;
+        tx.amend(ada.edit(|a| a.balance.set(money("1")))).await?;
+        let inserted = tx.insert(lin()).await?;
+        tx.amend(inserted.edit(|a| a.balance.set(money("6"))))
+            .await?;
+        Ok::<_, AppError>(())
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        accounts(&database).await,
+        ["1 ada l 1.00 2", "2 grace 250.50 1", "3 lin 6.00 1"]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_later_write_continues_from_the_version_this_attempt_wrote() {
+    let database = database().await;
+    let db = scope(&database).await;
+    db.transact(async |tx| {
+        let ada = tx.find(Account::filter(|a| a.id.eq(1))).one().await?;
+        tx.amend(ada.edit(|a| a.balance.set(money("1")))).await?;
+        assert_eq!(tx.find(Account::all()).await?.len(), 2);
+        tx.amend(ada.edit(|a| a.balance.set(money("2")))).await?;
+        assert_eq!(tx.find(Account::all()).await?.len(), 2);
+        tx.delete(&ada).await?;
+        let inserted = tx.insert(lin()).await?;
+        assert_eq!(tx.find(Account::all()).await?.len(), 2);
+        tx.amend(inserted.edit(|a| a.balance.set(money("7"))))
+            .await?;
+        assert_eq!(tx.find(Account::all()).await?.len(), 2);
+        tx.amend(inserted.edit(|a| a.balance.set(money("8"))))
+            .await?;
+        Ok::<_, AppError>(())
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        accounts(&database).await,
+        ["2 grace 250.50 1", "3 lin 8.00 3"]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_amendment_of_a_row_another_session_changed_is_an_optimistic_lock_conflict() {
+    let database = database().await;
+    let db = scope(&database).await;
+    let result = db
+        .transact(async |tx| {
+            let ada = tx.find(Account::filter(|a| a.id.eq(1))).one().await?;
+            database
+                .query("update px.account set version = 5 where id = 1")
+                .await;
+            tx.amend(ada.edit(|a| a.balance.set(money("1")))).await?;
+            Ok::<_, AppError>(())
+        })
+        .await;
+    let Err(AppError::Parallax(error)) = result else {
+        panic!("expected a Parallax failure, got {result:?}");
+    };
+    assert_eq!(
+        (error.kind(), error.code(), error.is_transient()),
+        (ErrorKind::Conflict, "optimistic-lock-conflict", true)
+    );
+    assert_eq!(
+        accounts(&database).await,
+        ["1 ada 100.00 5", "2 grace 250.50 1"]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_deletion_of_a_row_another_session_changed_is_an_optimistic_lock_conflict() {
+    let database = database().await;
+    let db = scope(&database).await;
+    let result = db
+        .transact(async |tx| {
+            let grace = tx
+                .find(Wire::query("Account").eq("id", 2_i64))
+                .one()
+                .await?;
+            database
+                .query("update px.account set version = 2 where id = 2")
+                .await;
+            tx.delete(&grace).await?;
+            tx.find(Account::all()).await?;
+            Ok::<_, AppError>(())
+        })
+        .await;
+    assert_eq!(
+        app_failure(result),
+        (ErrorKind::Conflict, "optimistic-lock-conflict")
+    );
+    assert_eq!(
+        accounts(&database).await,
+        ["1 ada 100.00 1", "2 grace 250.50 2"]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_version_at_its_width_s_maximum_cannot_advance() {
+    let database = database().await;
+    database
+        .query("update px.account set version = 2147483647 where id = 1")
+        .await;
+    let db = scope(&database).await;
+    let result = db
+        .transact(async |tx| {
+            let ada = tx.find(Account::filter(|a| a.id.eq(1))).one().await?;
+            tx.amend(ada.edit(|a| a.balance.set(money("1")))).await?;
+            Ok::<_, AppError>(())
+        })
+        .await;
+    assert_eq!(app_failure(result), (USAGE, "version-exhausted"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_wire_write_naming_the_version_is_refused_before_its_value_is_judged() {
+    let database = database().await;
+    let db = scope(&database).await;
+    let insert = db
+        .transact(async |tx| {
+            tx.insert(
+                Wire::row("Account")
+                    .set("id", 3_i64)
+                    .set("owner", "lin")
+                    .set("balance", Numeric::from(5))
+                    .set("version", "not a version"),
+            )
+            .await?;
+            Ok::<_, AppError>(())
+        })
+        .await;
+    assert_eq!(
+        app_failure(insert),
+        (USAGE, "framework-owned-member-assigned")
+    );
+    let amend = db
+        .transact(async |tx| {
+            let ada = tx
+                .find(Wire::query("Account").eq("id", 1_i64))
+                .one()
+                .await?;
+            assert_eq!(ada.to_wire().get("version"), Some(&Value::Int32(1)));
+            tx.amend(ada.edit(|a| a.set("version", 9_i32))).await?;
+            Ok::<_, AppError>(())
+        })
+        .await;
+    assert_eq!(
+        app_failure(amend),
+        (USAGE, "framework-owned-member-assigned")
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_wire_insert_opens_the_version_its_node_then_carries() {
+    let database = database().await;
+    let db = scope(&database).await;
+    db.transact(async |tx| {
+        let inserted = tx
+            .insert(
+                Wire::row("Account")
+                    .set("id", 3_i64)
+                    .set("owner", "lin")
+                    .set("balance", money("5.2")),
+            )
+            .await?;
+        assert_eq!(inserted.to_wire().get("version"), Some(&Value::Int32(1)));
+        assert_eq!(
+            inserted.to_wire().get("balance"),
+            Some(&Value::Numeric(money("5.20")))
+        );
+        assert_eq!(tx.find(Account::all()).await?.len(), 3);
+        tx.amend(inserted.edit(|a| a.set("owner", "lin w"))).await?;
+        Ok::<_, AppError>(())
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        accounts(&database).await,
+        ["1 ada 100.00 1", "2 grace 250.50 1", "3 lin w 5.20 2"]
+    );
+}

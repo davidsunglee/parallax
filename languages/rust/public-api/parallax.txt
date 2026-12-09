@@ -8,7 +8,9 @@ pub use parallax::BindingRefusal
 pub use parallax::Cardinality
 pub use parallax::ColumnSlot
 pub use parallax::ColumnTier
+pub use parallax::ConversionError
 pub use parallax::DatabaseError
+pub use parallax::Date
 pub use parallax::DomainModel
 pub use parallax::Edition
 pub use parallax::Entity
@@ -31,6 +33,7 @@ pub use parallax::NestedValueObjectMetadata
 pub use parallax::NeutralType
 pub use parallax::NullPlacement
 pub use parallax::Numeric
+pub use parallax::NumericParameters
 pub use parallax::PersistenceMode
 pub use parallax::PrimaryKeyGeneration
 pub use parallax::RelationshipKind
@@ -42,10 +45,14 @@ pub use parallax::SortDirection
 pub use parallax::StorageLayout
 pub use parallax::TemporalDimension
 pub use parallax::Temporality
+pub use parallax::Time
+pub use parallax::Timestamp
+pub use parallax::Uuid
 pub use parallax::Value
 pub use parallax::ValueObject
 pub use parallax::ValueObjectAttributeMetadata
 pub use parallax::ValueObjectMetadata
+pub use parallax::Version
 pub mod parallax::prelude
 pub use parallax::prelude::Entity
 pub use parallax::prelude::ValueObject
@@ -206,8 +213,8 @@ impl<R> core::marker::Send for parallax::Edit<R>
 impl<R> core::marker::Sync for parallax::Edit<R>
 impl<R> core::marker::Unpin for parallax::Edit<R> where <R as parallax::Representation>::Draft: core::marker::Unpin
 impl<R> core::marker::UnsafeUnpin for parallax::Edit<R> where <R as parallax::Representation>::Draft: core::marker::UnsafeUnpin
-impl<R> core::panic::unwind_safe::RefUnwindSafe for parallax::Edit<R> where <R as parallax::Representation>::Draft: core::panic::unwind_safe::RefUnwindSafe, <R as parallax::Representation>::Row: core::panic::unwind_safe::RefUnwindSafe
-impl<R> core::panic::unwind_safe::UnwindSafe for parallax::Edit<R> where <R as parallax::Representation>::Draft: core::panic::unwind_safe::UnwindSafe, <R as parallax::Representation>::Row: core::panic::unwind_safe::RefUnwindSafe
+impl<R> core::panic::unwind_safe::RefUnwindSafe for parallax::Edit<R> where <R as parallax::Representation>::Draft: core::panic::unwind_safe::RefUnwindSafe, <R as parallax::Representation>::Stored: core::panic::unwind_safe::RefUnwindSafe
+impl<R> core::panic::unwind_safe::UnwindSafe for parallax::Edit<R> where <R as parallax::Representation>::Draft: core::panic::unwind_safe::UnwindSafe, <R as parallax::Representation>::Stored: core::panic::unwind_safe::RefUnwindSafe
 pub struct parallax::EntityQuery<T>
 impl<T: parallax::Entity> parallax::Query for parallax::EntityQuery<T>
 pub type parallax::EntityQuery<T>::Target = T
@@ -311,12 +318,14 @@ impl<R> core::marker::Send for parallax::Inserted<R>
 impl<R> core::marker::Sync for parallax::Inserted<R>
 impl<R> core::marker::Unpin for parallax::Inserted<R>
 impl<R> core::marker::UnsafeUnpin for parallax::Inserted<R>
-impl<R> core::panic::unwind_safe::RefUnwindSafe for parallax::Inserted<R> where <R as parallax::Representation>::Row: core::panic::unwind_safe::RefUnwindSafe
-impl<R> core::panic::unwind_safe::UnwindSafe for parallax::Inserted<R> where <R as parallax::Representation>::Row: core::panic::unwind_safe::RefUnwindSafe
+impl<R> core::panic::unwind_safe::RefUnwindSafe for parallax::Inserted<R> where <R as parallax::Representation>::Stored: core::panic::unwind_safe::RefUnwindSafe
+impl<R> core::panic::unwind_safe::UnwindSafe for parallax::Inserted<R> where <R as parallax::Representation>::Stored: core::panic::unwind_safe::RefUnwindSafe
 pub struct parallax::Node<R: parallax::Representation>
 impl<R: parallax::Representation> parallax::Node<R>
 pub fn parallax::Node<R>::edit(&self, impl core::ops::function::FnOnce(&mut <R as parallax::Representation>::Draft)) -> parallax::Edit<R>
 pub fn parallax::Node<R>::to_wire(&self) -> parallax::WireObject
+impl<T: parallax::Entity> parallax::Node<T>
+pub fn parallax::Node<T>::version(&self) -> parallax_core::version::Version where <T as parallax::Entity>::FrameworkOwned: Versioned
 impl<R: parallax::Representation> core::clone::Clone for parallax::Node<R>
 pub fn parallax::Node<R>::clone(&self) -> Self
 impl<R: parallax::Representation> core::fmt::Debug for parallax::Node<R>
@@ -333,8 +342,8 @@ impl<R> core::marker::Send for parallax::Node<R>
 impl<R> core::marker::Sync for parallax::Node<R>
 impl<R> core::marker::Unpin for parallax::Node<R>
 impl<R> core::marker::UnsafeUnpin for parallax::Node<R>
-impl<R> core::panic::unwind_safe::RefUnwindSafe for parallax::Node<R> where <R as parallax::Representation>::Row: core::panic::unwind_safe::RefUnwindSafe
-impl<R> core::panic::unwind_safe::UnwindSafe for parallax::Node<R> where <R as parallax::Representation>::Row: core::panic::unwind_safe::RefUnwindSafe
+impl<R> core::panic::unwind_safe::RefUnwindSafe for parallax::Node<R> where <R as parallax::Representation>::Stored: core::panic::unwind_safe::RefUnwindSafe
+impl<R> core::panic::unwind_safe::UnwindSafe for parallax::Node<R> where <R as parallax::Representation>::Stored: core::panic::unwind_safe::RefUnwindSafe
 pub struct parallax::Predicate<E>
 impl<E> core::marker::Forget for parallax::Predicate<E>
 impl<E> core::marker::Freeze for parallax::Predicate<E>
@@ -404,8 +413,8 @@ impl<R> core::marker::Send for parallax::Snapshot<R>
 impl<R> core::marker::Sync for parallax::Snapshot<R>
 impl<R> core::marker::Unpin for parallax::Snapshot<R>
 impl<R> core::marker::UnsafeUnpin for parallax::Snapshot<R>
-impl<R> core::panic::unwind_safe::RefUnwindSafe for parallax::Snapshot<R> where <R as parallax::Representation>::Row: core::panic::unwind_safe::RefUnwindSafe
-impl<R> core::panic::unwind_safe::UnwindSafe for parallax::Snapshot<R> where <R as parallax::Representation>::Row: core::panic::unwind_safe::RefUnwindSafe
+impl<R> core::panic::unwind_safe::RefUnwindSafe for parallax::Snapshot<R> where <R as parallax::Representation>::Stored: core::panic::unwind_safe::RefUnwindSafe
+impl<R> core::panic::unwind_safe::UnwindSafe for parallax::Snapshot<R> where <R as parallax::Representation>::Stored: core::panic::unwind_safe::RefUnwindSafe
 pub struct parallax::TxnContext
 impl parallax::TxnContext
 pub fn parallax::TxnContext::amend<R: parallax::Representation>(&self, parallax::Edit<R>) -> parallax::Amend<'_, R>
@@ -552,6 +561,11 @@ impl parallax::FieldType for alloc::vec::Vec<i64>
 impl parallax::FieldType for alloc::vec::Vec<jiff::civil::date::Date>
 impl parallax::FieldType for alloc::vec::Vec<jiff::civil::time::Time>
 impl parallax::FieldType for alloc::vec::Vec<jiff::timestamp::Timestamp>
+impl parallax::FieldType for alloc::vec::Vec<parallax_core::value_types::date::Date>
+impl parallax::FieldType for alloc::vec::Vec<parallax_core::value_types::numeric::Numeric>
+impl parallax::FieldType for alloc::vec::Vec<parallax_core::value_types::time::Time>
+impl parallax::FieldType for alloc::vec::Vec<parallax_core::value_types::timestamp::Timestamp>
+impl parallax::FieldType for alloc::vec::Vec<parallax_core::value_types::uuid::Uuid>
 impl parallax::FieldType for alloc::vec::Vec<rust_decimal::decimal::Decimal>
 impl parallax::FieldType for alloc::vec::Vec<u8>
 impl parallax::FieldType for alloc::vec::Vec<uuid::Uuid>
@@ -566,6 +580,11 @@ impl parallax::FieldType for core::option::Option<i64>
 impl parallax::FieldType for core::option::Option<jiff::civil::date::Date>
 impl parallax::FieldType for core::option::Option<jiff::civil::time::Time>
 impl parallax::FieldType for core::option::Option<jiff::timestamp::Timestamp>
+impl parallax::FieldType for core::option::Option<parallax_core::value_types::date::Date>
+impl parallax::FieldType for core::option::Option<parallax_core::value_types::numeric::Numeric>
+impl parallax::FieldType for core::option::Option<parallax_core::value_types::time::Time>
+impl parallax::FieldType for core::option::Option<parallax_core::value_types::timestamp::Timestamp>
+impl parallax::FieldType for core::option::Option<parallax_core::value_types::uuid::Uuid>
 impl parallax::FieldType for core::option::Option<rust_decimal::decimal::Decimal>
 impl parallax::FieldType for core::option::Option<uuid::Uuid>
 impl parallax::FieldType for f32
@@ -575,6 +594,11 @@ impl parallax::FieldType for i64
 impl parallax::FieldType for jiff::civil::date::Date
 impl parallax::FieldType for jiff::civil::time::Time
 impl parallax::FieldType for jiff::timestamp::Timestamp
+impl parallax::FieldType for parallax_core::value_types::date::Date
+impl parallax::FieldType for parallax_core::value_types::numeric::Numeric
+impl parallax::FieldType for parallax_core::value_types::time::Time
+impl parallax::FieldType for parallax_core::value_types::timestamp::Timestamp
+impl parallax::FieldType for parallax_core::value_types::uuid::Uuid
 impl parallax::FieldType for rust_decimal::decimal::Decimal
 impl parallax::FieldType for uuid::Uuid
 impl<T: parallax::ValueObject> parallax::FieldType for T

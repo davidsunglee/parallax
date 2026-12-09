@@ -20,6 +20,7 @@ parallax-macros = { path = "crates/parallax-macros" }
 parallax-postgres = { path = "crates/parallax-postgres" }
 parallax-yaml-json = { path = "crates/parallax-yaml-json" }
 prettyplease = "0.3.0"
+proptest = { version = "1.12.0", default-features = false, features = ["std"] }
 proc-macro2 = { version = "1.0.107", default-features = false, features = ["span-locations"] }
 quote = { version = "1.0.47", default-features = false }
 regex = { version = "1.13.2", default-features = false, features = ["std", "unicode-perl"] }

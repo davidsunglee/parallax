@@ -81,6 +81,35 @@ impl EntityMetadata<'_, Accepted> {
     }
 }
 
+/// An entity's Effective Concurrency Strategy under the built-in optimistic
+/// preference.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Strategy {
+    /// Observed writes gate on the version member their source observed.
+    Optimistic(MemberPosition),
+    /// A writable attempt's reads take a shared row lock, and its writes
+    /// carry no gate.
+    Locking,
+}
+
+/// The strategy of `entity`: optimistic where its version source supplies a
+/// version, and the locking fallback where it does not.
+pub(crate) fn strategy(entity: EntityMetadata<'_, Accepted>) -> Strategy {
+    match entity.version_source() {
+        VersionSource::Explicit(version) => Strategy::Optimistic(version),
+        VersionSource::Unversioned => Strategy::Locking,
+    }
+}
+
+/// The version member an observed write of `entity` gates on, where its
+/// strategy gates.
+pub(crate) fn gate(entity: EntityMetadata<'_, Accepted>) -> Option<MemberPosition> {
+    match strategy(entity) {
+        Strategy::Optimistic(version) => Some(version),
+        Strategy::Locking => None,
+    }
+}
+
 /// The lock a read takes on the rows it selects.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum ReadLock {
@@ -89,12 +118,11 @@ pub(crate) enum ReadLock {
     Shared,
 }
 
-/// The lock a read of `entity` takes under the built-in optimistic
-/// preference: an unversioned entity falls back to locking when a writable
-/// attempt reads it, and every other read takes none.
+/// The lock a read of `entity` takes: a locking entity's read in a writable
+/// attempt takes a shared lock, and every other read takes none.
 pub(crate) fn read_lock(writable_attempt: bool, entity: EntityMetadata<'_, Accepted>) -> ReadLock {
-    match (writable_attempt, entity.version_source()) {
-        (true, VersionSource::Unversioned) => ReadLock::Shared,
-        (false, _) | (_, VersionSource::Explicit(_)) => ReadLock::None,
+    match (writable_attempt, strategy(entity)) {
+        (true, Strategy::Locking) => ReadLock::Shared,
+        (false, _) | (_, Strategy::Optimistic(_)) => ReadLock::None,
     }
 }

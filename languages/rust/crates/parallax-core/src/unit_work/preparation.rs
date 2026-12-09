@@ -4,11 +4,13 @@
 use crate::error::{Error, ErrorKind};
 use crate::model::{AttributeMetadata, EntityMetadata, MemberPosition};
 use crate::value::{EntityRow, Value};
+use crate::version::Version;
 
 use super::Payload;
 
 /// The complete row an insertion opens: every member judged in declaration
-/// order, a nullable one Wire input omits stated empty.
+/// order, a nullable one Wire input omits stated empty, and an explicit
+/// version opened at its initial version.
 pub(super) fn opening(entity: EntityMetadata<'_>, payload: Payload) -> Result<EntityRow, Error> {
     let row = stated(entity, payload, |_| Ok(()))?.into_iter().fold(
         EntityRow::absent(entity.attributes().count()),
@@ -18,7 +20,11 @@ pub(super) fn opening(entity: EntityMetadata<'_>, payload: Payload) -> Result<En
         .attributes()
         .enumerate()
         .map(|(position, attribute)| {
-            let value = row.get(MemberPosition::new(position)).cloned();
+            let value = if attribute.optimistic_locking() {
+                Version::INITIAL.value(attribute.neutral_type())
+            } else {
+                row.get(MemberPosition::new(position)).cloned()
+            };
             judged(entity, attribute, value.unwrap_or(Value::Null)).map(Some)
         })
         .collect()
@@ -73,7 +79,8 @@ fn stated(
 }
 
 /// Resolves each authored name to its member, judging every name before
-/// any value: an undeclared member, then what `assignable` refuses.
+/// any value: an undeclared member, then one the framework supplies, then
+/// what `assignable` refuses.
 fn named(
     entity: EntityMetadata<'_>,
     members: Vec<(String, Value)>,
@@ -93,6 +100,16 @@ fn named(
                     )
                 })?;
             let attribute = entity.member(MemberPosition::new(position));
+            if attribute.framework_owned() {
+                return Err(Error::new(
+                    ErrorKind::Usage,
+                    "framework-owned-member-assigned",
+                    format!(
+                        "the member {name} of {} is supplied by the framework, so no write states it",
+                        entity.identity()
+                    ),
+                ));
+            }
             assignable(attribute)?;
             Ok((MemberPosition::new(position), value))
         })
@@ -124,8 +141,7 @@ fn judged(
     }
     let neutral_type = attribute.neutral_type();
     value
-        .admitted()
-        .filter(|value| value.matches(neutral_type))
+        .admitted_as(neutral_type)
         .ok_or_else(|| {
             Error::new(
                 ErrorKind::Usage,

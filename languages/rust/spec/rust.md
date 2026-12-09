@@ -53,7 +53,7 @@ Python binding, and the shared descriptor is the contract between them
 | Futures | The future of an operation Parallax runs alone is `Send`. A transaction's future also runs the application's closure, and [Execution](execution.md#transactions) states when it is `Send`. Dropping a future is safe, and [Execution](execution.md#dropping-and-deadlines) states what dropping one before it completes does to a transaction and to a single operation. |
 | Errors | `parallax::Error` and `Unloaded` are standard errors (`std::error::Error + Send + Sync + 'static`), and `Unloaded` converts into `Error`. The driver's own error is not reachable; database detail comes through Parallax's accessors. `ErrorKind` may gain kinds without a breaking release. |
 | Small types | Parallax's own value types, such as `Timestamp`, `Numeric` and `Version`, compare, order, hash, print and parse, and serialize behind a `serde` feature. |
-| Conversions | A stored value converts into the type of the field that declares it, because the compiler refuses a field type too small for its declaration ([Declarations](declarations.md#scalar-types)). The other direction can fail only where the field holds a value finer or wider than Parallax stores, and that failure arrives at the awaited call. Outside a declaration, a conversion between a Parallax value type and a community type fails where the destination cannot represent the value. |
+| Conversions | A stored value converts into the type of the field that declares it, because the compiler refuses a field type too small for its declaration ([Declarations](declarations.md#scalar-types)), with one exception: `jiff::Timestamp` ends before Parallax's last instant, so a read into such a field of a stored instant past `jiff::Timestamp::MAX` fails as `field-value-out-of-range`, while a `parallax::Timestamp` field and a Wire node hold the same value. The other direction can fail only where the field holds a value finer or wider than Parallax stores, and that failure arrives at the awaited call as `member-value-invalid`, or `operand-invalid` for a query's operand. Outside a declaration, a conversion between a Parallax value type and a community type fails where the destination cannot represent the value. |
 | Community crate majors | A new major version of a supported type crate arrives as a second Cargo feature beside the first. |
 | Operands | Comparison and assignment accept what the member's type accepts through a Parallax trait: `qty.eq(5)` works for every integer width and `note.set("gift")` for an optional string, and a wrong type gets a message that names the member's type. |
 | Who may implement what | `CredentialSource` is open to applications. `Entity`, `IsA` and the write-target traits are implemented only by the derives, and `Readable` only by Parallax. |
@@ -88,6 +88,7 @@ gives it, declared on its own struct or on an ancestor's.
 | `next_key` for an entity whose key has no key sequence | `tx.next_key`, which takes only an entity whose key has one. |
 | An insert of a read or inserted object | `insert`, which takes a struct or a Wire row and no `Node` or `Inserted`. |
 | An assignment of a key or read-only field | The generated draft, which has no field for either. |
+| A version read from a node of an entity without an explicit version | `Node<T>::version()`, which only an entity whose header declares `optimistic_locking(..)` satisfies. A Wire node reads its version as a member, by the name its entity declares. |
 | A version or a milestone read from an inserted object | `Inserted<T>`, which `insert` returns, has no `version()` and no milestone accessor. A call of such a name reaches only a method the application wrote on its struct. |
 | `if_version` on an entity that has no explicit version, or `if_tx_start` on one that is not temporal | The entity's associated functions. An unversioned non-temporal entity has neither, so it takes no stated target. |
 | A key and a version exchanged | The arguments of `if_version`, a key and then a `Version`: `Order::if_version(seen, id)` is a type error. |
@@ -348,7 +349,7 @@ Test packages under the test root are workspace members and no artifact.
 
 | Artifact/package | Production or development-only | Included source scopes | External runtime dependencies | Depends on artifacts | Public exports/entry points |
 |---|---|---|---|---|---|
-| `parallax-core` (the common runtime) | production | `parallax_core` | (none) | (none) | `parallax_core`: the engine the other crates build on |
+| `parallax-core` (the common runtime) | production | `parallax_core` | `jiff`, `rust_decimal`, `serde`, `uuid` | (none) | `parallax_core`: the engine the other crates build on |
 | `parallax` (snapshot lifecycle extension) | production | `parallax` | `jiff`, `rust_decimal`, `serde`, `uuid` | `parallax-core`, `parallax-macros` | `parallax`: the API an application calls, and the derives it re-exports |
 | `parallax-macros` (derive macros) | production, compile-time only | `parallax_macros` | `prettyplease`, `proc-macro2`, `quote`, `syn` | (none) | the derive macros, which an application reaches through `parallax` |
 | `parallax-descriptor` (descriptor interchange) | production, optional | `parallax_descriptor` | `regex` | `parallax-core`, `parallax-yaml-json` | `parallax_descriptor`: descriptor ingestion and export |
@@ -360,8 +361,9 @@ Test packages under the test root are workspace members and no artifact.
 - **Common runtime manifest proof.** `parallax-core`'s manifest declares no
   first-party crate and no driver, which is all §7 allows it: its row is
   empty, no edge of its modules leaves the scope, and the restricted table
-  does not name it. Cargo builds a crate against only the packages its
-  manifest declares, so the manifest is the proof.
+  does not name it. Its external dependencies are the optional type and serde
+  crates the table lists for it. Cargo builds a crate against only the
+  packages its manifest declares, so the manifest is the proof.
 - **Lifecycle extension manifest proof.** `parallax` declares `parallax-core`
   and `parallax-macros` and nothing else first-party. No sibling lifecycle
   crate exists, and §7 grants it neither an adapter nor the driver.

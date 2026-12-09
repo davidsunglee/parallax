@@ -7,18 +7,22 @@ use parallax_core::{
 
 use crate::failed;
 
-fn column_type(neutral_type: NeutralType) -> &'static str {
+fn column_type(neutral_type: NeutralType) -> String {
     match neutral_type {
-        NeutralType::Boolean => "boolean",
-        NeutralType::Int32 => "integer",
-        NeutralType::Int64 => "bigint",
-        NeutralType::Float32 => "real",
-        NeutralType::Float64 => "double precision",
-        NeutralType::String => "text",
-        other => failed(
-            "the fixture generates no column of this type yet",
-            format!("{other:?}"),
-        ),
+        NeutralType::Boolean => "boolean".to_owned(),
+        NeutralType::Int32 => "integer".to_owned(),
+        NeutralType::Int64 => "bigint".to_owned(),
+        NeutralType::Float32 => "real".to_owned(),
+        NeutralType::Float64 => "double precision".to_owned(),
+        NeutralType::Numeric(numeric) => {
+            format!("numeric({}, {})", numeric.precision(), numeric.scale())
+        }
+        NeutralType::String => "text".to_owned(),
+        NeutralType::Bytes => "bytea".to_owned(),
+        NeutralType::Date => "date".to_owned(),
+        NeutralType::Time => "time".to_owned(),
+        NeutralType::Timestamp => "timestamptz".to_owned(),
+        NeutralType::Uuid => "uuid".to_owned(),
     }
 }
 

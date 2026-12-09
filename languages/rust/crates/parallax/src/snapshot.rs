@@ -8,11 +8,12 @@ use std::sync::Arc;
 
 use parallax_core::{
     DomainModel, Edition, EntityId, EntityMetadata, EntityRow, Error, Fetched, Origin, Payload,
-    RootId, Value,
+    RootId, Value, Version,
 };
 
 use crate::database::Root;
 use crate::entity::Entity;
+use crate::framework_owned::{FrameworkOwned, Versioned};
 use crate::read::{MemberReader, MemberWriter};
 use crate::write::{Edit, WireDraft};
 
@@ -36,70 +37,98 @@ pub trait Representation: sealed::Sealed + Send + Sync + 'static {
     /// [`WireDraft`].
     type Draft: Default + Send + Sync + 'static;
 
+    /// What a snapshot holds for one row: the row, and for a struct the
+    /// framework-owned values beside it.
     #[doc(hidden)]
-    fn decode(fetched: &Fetched, index: usize) -> Result<Self::Row, Error>;
+    type Stored: Send + Sync + 'static;
 
     #[doc(hidden)]
-    fn wire<'r>(row: &'r Self::Row, entity: EntityMetadata<'_>) -> Cow<'r, EntityRow>;
-
-    /// A row holding at least the key members of `row`.
-    #[doc(hidden)]
-    fn keys<'r>(row: &'r Self::Row, entity: EntityMetadata<'_>) -> Cow<'r, EntityRow>;
+    fn decode(fetched: &Fetched, index: usize) -> Result<Self::Stored, Error>;
 
     #[doc(hidden)]
-    fn assignments(draft: Self::Draft, entity: EntityMetadata<'_>) -> Payload;
+    fn row(stored: &Self::Stored) -> &Self::Row;
+
+    #[doc(hidden)]
+    fn wire<'r>(stored: &'r Self::Stored, entity: EntityMetadata<'_>) -> Cow<'r, EntityRow>;
+
+    /// A row holding at least what a write through `stored` carries: its key
+    /// members and its framework-owned ones.
+    #[doc(hidden)]
+    fn source<'r>(stored: &'r Self::Stored, entity: EntityMetadata<'_>) -> Cow<'r, EntityRow>;
+
+    #[doc(hidden)]
+    fn assignments(draft: Self::Draft, entity: EntityMetadata<'_>) -> Result<Payload, Error>;
 }
 
 impl<T: Entity> Representation for T {
     type Row = T;
     type Draft = T::Draft;
+    type Stored = (T, T::FrameworkOwned);
 
-    fn decode(fetched: &Fetched, index: usize) -> Result<T, Error> {
-        T::decode(&mut MemberReader::new(fetched.members(index)))
+    fn decode(fetched: &Fetched, index: usize) -> Result<Self::Stored, Error> {
+        let mut reader = MemberReader::new(fetched.members(index));
+        let fields = T::decode(&mut reader)?;
+        Ok((fields, T::FrameworkOwned::read(&mut reader)?))
     }
 
-    fn wire<'r>(row: &'r T, entity: EntityMetadata<'_>) -> Cow<'r, EntityRow> {
-        let mut writer = MemberWriter::all(entity);
-        row.encode(&mut writer);
-        Cow::Owned(writer.row())
+    fn row((fields, _): &Self::Stored) -> &T {
+        fields
     }
 
-    fn keys<'r>(row: &'r T, entity: EntityMetadata<'_>) -> Cow<'r, EntityRow> {
-        let mut writer = MemberWriter::keys(entity);
-        row.encode(&mut writer);
-        Cow::Owned(writer.row())
+    fn wire<'r>(stored: &'r Self::Stored, entity: EntityMetadata<'_>) -> Cow<'r, EntityRow> {
+        Cow::Owned(written(stored, MemberWriter::all(entity)))
     }
 
-    fn assignments(draft: T::Draft, entity: EntityMetadata<'_>) -> Payload {
+    fn source<'r>(stored: &'r Self::Stored, entity: EntityMetadata<'_>) -> Cow<'r, EntityRow> {
+        Cow::Owned(written(stored, MemberWriter::source(entity)))
+    }
+
+    fn assignments(draft: T::Draft, entity: EntityMetadata<'_>) -> Result<Payload, Error> {
         let mut writer = MemberWriter::all(entity);
         T::encode_draft(&draft, &mut writer);
-        Payload::Positioned(writer.stated())
+        writer.stated(entity).map(Payload::Positioned)
     }
+}
+
+/// The row `writer` keeps of a struct's fields and the framework-owned
+/// values beside it.
+fn written<T: Entity>(
+    (fields, framework_owned): &(T, T::FrameworkOwned),
+    mut writer: MemberWriter,
+) -> EntityRow {
+    fields.encode(&mut writer);
+    framework_owned.write(&mut writer);
+    writer.row()
 }
 
 impl Representation for Wire {
     type Row = EntityRow;
     type Draft = WireDraft;
+    type Stored = EntityRow;
 
     fn decode(fetched: &Fetched, index: usize) -> Result<EntityRow, Error> {
         fetched.entity_row(index)
+    }
+
+    fn row(stored: &EntityRow) -> &EntityRow {
+        stored
     }
 
     fn wire<'r>(row: &'r EntityRow, _: EntityMetadata<'_>) -> Cow<'r, EntityRow> {
         Cow::Borrowed(row)
     }
 
-    fn keys<'r>(row: &'r EntityRow, _: EntityMetadata<'_>) -> Cow<'r, EntityRow> {
+    fn source<'r>(row: &'r EntityRow, _: EntityMetadata<'_>) -> Cow<'r, EntityRow> {
         Cow::Borrowed(row)
     }
 
-    fn assignments(draft: WireDraft, _: EntityMetadata<'_>) -> Payload {
-        Payload::Named(draft.into_members())
+    fn assignments(draft: WireDraft, _: EntityMetadata<'_>) -> Result<Payload, Error> {
+        Ok(Payload::Named(draft.into_members()))
     }
 }
 
 struct Published<R: Representation> {
-    rows: Vec<R::Row>,
+    rows: Vec<R::Stored>,
     model: DomainModel,
     entity: EntityId,
     root: RootId,
@@ -194,7 +223,7 @@ pub struct Node<R: Representation> {
 
 impl<R: Representation> Node<R> {
     /// A node of its own, holding the one row `origin` published.
-    pub(crate) fn alone(root: &Root, entity: EntityId, row: R::Row, origin: Origin) -> Self {
+    pub(crate) fn alone(root: &Root, entity: EntityId, row: R::Stored, origin: Origin) -> Self {
         Self {
             snapshot: Arc::new(Published {
                 rows: vec![row],
@@ -222,6 +251,15 @@ impl<R: Representation> Node<R> {
         self.snapshot.origin
     }
 
+    fn stored(&self) -> &R::Stored {
+        &self.snapshot.rows[self.index]
+    }
+
+    /// A row holding what a write through the node carries.
+    pub(crate) fn source(&self) -> Cow<'_, EntityRow> {
+        R::source(self.stored(), self.entity())
+    }
+
     /// An edit of the row: what `assign` assigns to a draft, which amending
     /// writes. The row itself is never changed.
     pub fn edit(&self, assign: impl FnOnce(&mut R::Draft)) -> Edit<R> {
@@ -232,7 +270,7 @@ impl<R: Representation> Node<R> {
     #[must_use]
     pub fn to_wire(&self) -> WireObject {
         let entity = self.entity();
-        let row = R::wire(&self.snapshot.rows[self.index], entity);
+        let row = R::wire(self.stored(), entity);
         WireObject(
             entity
                 .attributes()
@@ -252,7 +290,19 @@ impl<R: Representation> Deref for Node<R> {
     type Target = R::Row;
 
     fn deref(&self) -> &R::Row {
-        &self.snapshot.rows[self.index]
+        R::row(self.stored())
+    }
+}
+
+impl<T: Entity> Node<T> {
+    /// The version the read observed, of an entity whose header declares an
+    /// explicit version.
+    #[must_use]
+    pub fn version(&self) -> Version
+    where
+        T::FrameworkOwned: Versioned,
+    {
+        self.stored().1.version()
     }
 }
 
@@ -314,7 +364,25 @@ impl serde::Serialize for WireObject {
             Value::Float32(value) => object.serialize_entry(name, value),
             Value::Float64(value) => object.serialize_entry(name, value),
             Value::String(value) => object.serialize_entry(name, value),
+            Value::Numeric(value) => object.serialize_entry(name, &value.to_string()),
+            Value::Bytes(value) => object.serialize_entry(name, &hex(value)),
+            Value::Date(value) => object.serialize_entry(name, &value.to_string()),
+            Value::Time(value) => object.serialize_entry(name, &value.to_string()),
+            Value::Timestamp(value) => object.serialize_entry(name, &value.to_string()),
+            Value::Uuid(value) => object.serialize_entry(name, &value.to_string()),
         })?;
         object.end()
     }
+}
+
+/// Bytes as m-wire spells them: two lowercase hexadecimal digits each.
+#[cfg(feature = "serde")]
+fn hex(bytes: &[u8]) -> String {
+    use std::fmt::Write as _;
+    bytes
+        .iter()
+        .fold(String::with_capacity(bytes.len() * 2), |mut text, byte| {
+            let _ = write!(text, "{byte:02x}");
+            text
+        })
 }

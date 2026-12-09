@@ -26,19 +26,25 @@ pub(crate) enum StatementShape {
         entity: EntityId,
         present: Box<[MemberPosition]>,
     },
-    /// Assigns these members of the row a key addresses.
+    /// Assigns these members of the row a key addresses, where the version
+    /// member a gate names holds the version the write observed.
     Update {
         entity: EntityId,
         assigned: Box<[MemberPosition]>,
+        gate: Option<MemberPosition>,
     },
-    /// Removes the row a key addresses.
-    Delete { entity: EntityId },
+    /// Removes the row a key addresses, gated as an update is.
+    Delete {
+        entity: EntityId,
+        gate: Option<MemberPosition>,
+    },
 }
 
 impl StatementShape {
     /// The shape of the statement `step` runs as.
     pub(crate) fn of(step: &PlannedStep, entity: EntityMetadata<'_>) -> Self {
         let entity_id = entity.id();
+        let gate = step.gate(entity).map(|(version, _)| version);
         match step {
             PlannedStep::Insert { .. } => Self::Insert {
                 entity: entity_id,
@@ -52,8 +58,12 @@ impl StatementShape {
                     .copied()
                     .filter(|member| !entity.member(*member).is_primary_key())
                     .collect(),
+                gate,
             },
-            PlannedStep::Delete { .. } => Self::Delete { entity: entity_id },
+            PlannedStep::Delete { .. } => Self::Delete {
+                entity: entity_id,
+                gate,
+            },
         }
     }
 }
@@ -66,21 +76,30 @@ pub(crate) enum Filter {
     Equals(MemberPosition),
 }
 
+/// What one placeholder of a write binds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Bound {
+    /// The value the step's row holds for the member.
+    Member(MemberPosition),
+    /// The version the step's gate compares.
+    Gate,
+}
+
 /// A shape's text, the cell of each member of the entity a read returns, and
-/// the slot each placeholder of a write takes its row's value from.
+/// what each placeholder of a write binds.
 #[derive(Debug)]
 pub(crate) struct StatementTemplate {
     sql: Arc<str>,
     /// Each member's cell, in member order: the member's slot taken through
     /// the inverse of the select list, which projects slots in its own order.
     member_cells: Box<[usize]>,
-    /// The member each of a write's placeholders binds, in order; a read
-    /// binds its plan's operand.
-    bound: Box<[MemberPosition]>,
+    /// What each of a write's placeholders binds, in order; a read binds its
+    /// plan's operand.
+    bound: Box<[Bound]>,
 }
 
 impl StatementTemplate {
-    pub(crate) fn bound(&self) -> &[MemberPosition] {
+    pub(crate) fn bound(&self) -> &[Bound] {
         &self.bound
     }
 
@@ -132,13 +151,17 @@ fn render(
         StatementShape::Insert { entity, present } => {
             render_write(Write::Insert(present), model.entity_by_id(*entity), binding)
         }
-        StatementShape::Update { entity, assigned } => render_write(
-            Write::Update(assigned),
+        StatementShape::Update {
+            entity,
+            assigned,
+            gate,
+        } => render_write(
+            Write::Update(assigned, *gate),
             model.entity_by_id(*entity),
             binding,
         ),
-        StatementShape::Delete { entity } => {
-            render_write(Write::Delete, model.entity_by_id(*entity), binding)
+        StatementShape::Delete { entity, gate } => {
+            render_write(Write::Delete(*gate), model.entity_by_id(*entity), binding)
         }
     }
 }
@@ -195,17 +218,18 @@ fn render_read(
     }
 }
 
-/// The kind of write a statement makes, and the members it writes.
+/// The kind of write a statement makes, the members it writes, and the
+/// version member its gate compares.
 #[derive(Clone, Copy)]
 enum Write<'s> {
     Insert(&'s [MemberPosition]),
-    Update(&'s [MemberPosition]),
-    Delete,
+    Update(&'s [MemberPosition], Option<MemberPosition>),
+    Delete(Option<MemberPosition>),
 }
 
 /// A write names its columns unqualified, in table order: an insert's
 /// present columns, an update's assigned ones, and the key columns that
-/// address a row.
+/// address a row, followed by a gated write's version column.
 fn render_write(
     write: Write<'_>,
     entity: EntityMetadata<'_>,
@@ -218,19 +242,29 @@ fn render_write(
             .iter()
             .filter_map(|slot| match *slot.contributor() {
                 SlotContributor::Attribute(member) if written(member) => {
-                    Some((dialect.quote(slot.column()), member))
+                    Some((dialect.quote(slot.column()), Bound::Member(member)))
                 }
                 _ => None,
             })
             .collect::<Vec<_>>()
     };
     let keys = in_table_order(&|member| entity.member(member).is_primary_key());
-    let pairs = |columns: &[(std::borrow::Cow<'_, str>, MemberPosition)], separator| {
+    let pairs = |columns: &[(std::borrow::Cow<'_, str>, Bound)], separator| {
         columns
             .iter()
             .map(|(column, _)| format!("{column} = ?"))
             .collect::<Vec<_>>()
             .join(separator)
+    };
+    let address = |gate: Option<MemberPosition>| {
+        keys.iter()
+            .cloned()
+            .chain(gate.into_iter().flat_map(|version| {
+                in_table_order(&|member| member == version)
+                    .into_iter()
+                    .map(|(column, _)| (column, Bound::Gate))
+            }))
+            .collect::<Vec<_>>()
     };
     let table = binding
         .table(entity)
@@ -249,23 +283,27 @@ fn render_write(
             );
             (sql, written)
         }
-        Write::Update(assigned) => {
+        Write::Update(assigned, gate) => {
             let written = in_table_order(&|member| assigned.contains(&member));
+            let address = address(gate);
             let sql = format!(
                 "update {table} set {} where {}",
                 pairs(&written, ", "),
-                pairs(&keys, " and ")
+                pairs(&address, " and ")
             );
-            (sql, written.into_iter().chain(keys).collect())
+            (sql, written.into_iter().chain(address).collect())
         }
-        Write::Delete => (
-            format!("delete from {table} where {}", pairs(&keys, " and ")),
-            keys,
-        ),
+        Write::Delete(gate) => {
+            let address = address(gate);
+            (
+                format!("delete from {table} where {}", pairs(&address, " and ")),
+                address,
+            )
+        }
     };
     StatementTemplate {
         sql: sql.into(),
         member_cells: Box::default(),
-        bound: bound.into_iter().map(|(_, member)| member).collect(),
+        bound: bound.into_iter().map(|(_, bound)| bound).collect(),
     }
 }

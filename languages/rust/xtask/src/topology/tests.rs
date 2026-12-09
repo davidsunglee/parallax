@@ -27,6 +27,9 @@ struct Fixture {
     sources: BTreeMap<PathBuf, String>,
 }
 
+/// The external packages the binding page lists for `parallax-core`.
+const CORE_EXTERNALS: [&str; 4] = ["jiff", "rust_decimal", "serde", "uuid"];
+
 fn replace_once(text: &mut String, old: &str, new: &str) {
     assert_eq!(text.matches(old).count(), 1, "`{old}` occurs exactly once");
     *text = text.replacen(old, new, 1);
@@ -346,15 +349,15 @@ fn a_build_dependency_is_no_external_runtime_dependency() {
 #[test]
 fn an_external_package_no_row_lists_fails() {
     let mut repository = Fixture::repository();
-    repository.depend("parallax-core", "serde", None);
+    repository.depend("parallax-core", "regex", None);
     repository.depend("parallax-core", "insta", Some("dev"));
 
     assert_eq!(
         repository.violations(),
         [Violation::ExternalDependencies {
             artifact: "parallax-core".to_owned(),
-            declared: names(&[]),
-            manifest: names(&["serde"]),
+            declared: names(&CORE_EXTERNALS),
+            manifest: names(&["jiff", "regex", "rust_decimal", "serde", "uuid"]),
         }]
     );
 }
@@ -376,7 +379,7 @@ fn a_dependency_is_a_workspace_crate_by_its_path_not_its_name() {
             },
             Violation::ExternalDependencies {
                 artifact: "parallax-core".to_owned(),
-                declared: names(&[]),
+                declared: names(&CORE_EXTERNALS),
                 manifest: names(&["parallax-postgres"]),
             },
         ]
@@ -461,8 +464,8 @@ fn a_restricted_package_outside_its_grantees_fails() {
             },
             Violation::ExternalDependencies {
                 artifact: "parallax-core".to_owned(),
-                declared: names(&[]),
-                manifest: names(&["tokio-postgres"]),
+                declared: names(&CORE_EXTERNALS),
+                manifest: names(&["jiff", "rust_decimal", "serde", "tokio-postgres", "uuid"]),
             },
         ]
     );
@@ -826,8 +829,8 @@ fn a_crate_depending_on_a_fixture_crate_without_a_grant_fails() {
     repository.depend("parallax-core", "parallax-fixture-db", None);
     replace_once(
         &mut repository.page,
-        "| `parallax_core` | (none) | (none) |",
-        "| `parallax_core` | (none) | `parallax-fixture-db` |",
+        "| `parallax_core` | `jiff`, `rust_decimal`, `serde`, `uuid` | (none) |",
+        "| `parallax_core` | `jiff`, `rust_decimal`, `serde`, `uuid` | `parallax-fixture-db` |",
     );
 
     assert_eq!(

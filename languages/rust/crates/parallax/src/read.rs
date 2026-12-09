@@ -6,8 +6,8 @@ use std::marker::PhantomData;
 use std::pin::Pin;
 
 use parallax_core::{
-    EntityMetadata, EntityRow, Error, ErrorKind, Fetched, MemberCells, MemberPosition, ObjectQuery,
-    Origin, ReadPlan, Value, entity_named,
+    ConversionError, EntityMetadata, EntityRow, Error, ErrorKind, Fetched, MemberCells,
+    MemberPosition, NeutralType, ObjectQuery, Origin, ReadPlan, Value, entity_named,
 };
 
 use crate::database::Root;
@@ -33,22 +33,32 @@ impl<'f> MemberReader<'f> {
     /// When the stored value is not one the member admits.
     pub fn read<T: FieldType>(&mut self) -> Result<T, Error> {
         self.0
-            .next_decoded(|value| T::CODEC.and_then(|codec| codec.decode(value)))
+            .next_decoded(|value| T::CODEC.map_or(Err(None), |codec| codec.decode(value)))
+    }
+
+    /// The next member's managed value.
+    pub(crate) fn value(&mut self) -> Result<Value, Error> {
+        self.0.next_value()
     }
 }
 
-/// The managed values of a struct's fields, or the members a draft assigns,
-/// written in declaration order into a row of every member of the entity.
-/// A writer that keeps only the key members passes over every other field.
+/// The managed values of a struct's fields and the framework-owned values
+/// beside it, or the members a draft assigns, written in member order into a
+/// row of every member of the entity. A writer of what a write source
+/// carries passes over every member but the key and the framework-owned
+/// ones.
 #[doc(hidden)]
 pub struct MemberWriter {
     /// Each member's value beside the place its author stated it: a draft's
     /// assignment where it was first made, and a struct's every field at
     /// once, so its fields keep declaration order.
     values: Vec<Option<(u64, Value)>>,
-    members: usize,
-    /// The index of each key member, for a writer of the key alone.
-    keys: Option<Box<[usize]>>,
+    /// Each member's declared type, in member order.
+    types: Box<[NeutralType]>,
+    /// The index of each member a writer of a write source keeps.
+    kept: Option<Box<[usize]>>,
+    /// The first member whose value Parallax cannot store, and why.
+    refused: Option<(MemberPosition, ConversionError)>,
 }
 
 impl MemberWriter {
@@ -56,15 +66,29 @@ impl MemberWriter {
     pub(crate) fn all(entity: EntityMetadata<'_>) -> Self {
         Self {
             values: Vec::new(),
-            members: entity.attributes().count(),
-            keys: None,
+            types: entity
+                .attributes()
+                .map(|attribute| attribute.neutral_type())
+                .collect(),
+            kept: None,
+            refused: None,
         }
     }
 
-    /// A writer of `entity`'s key members alone.
-    pub(crate) fn keys(entity: EntityMetadata<'_>) -> Self {
+    /// A writer of what a write source of `entity` carries: its key members
+    /// and its framework-owned ones, a versioned object's version among them.
+    pub(crate) fn source(entity: EntityMetadata<'_>) -> Self {
         Self {
-            keys: Some(entity.key_members().map(MemberPosition::index).collect()),
+            kept: Some(
+                entity
+                    .attributes()
+                    .enumerate()
+                    .filter(|(_, attribute)| {
+                        attribute.is_primary_key() || attribute.framework_owned()
+                    })
+                    .map(|(position, _)| position)
+                    .collect(),
+            ),
             ..Self::all(entity)
         }
     }
@@ -82,32 +106,87 @@ impl MemberWriter {
         self.values.push(None);
     }
 
-    fn push<'v, T: FieldType + 'v>(&mut self, value: impl FnOnce() -> Option<(u64, &'v T)>) {
+    /// Writes a framework-owned member's managed value.
+    pub(crate) fn put(&mut self, value: Value) {
+        let kept = self.kept();
+        self.values.push(kept.then_some((0, value)));
+    }
+
+    /// Whether the writer keeps the member it writes next.
+    fn kept(&self) -> bool {
         let position = self.values.len();
-        let kept = self
-            .keys
+        self.kept
             .as_ref()
-            .is_none_or(|keys| keys.contains(&position));
-        let encoded = kept.then(value).flatten().map(|(stated, value)| {
-            let codec = T::CODEC.unwrap_or_else(|| unreachable!());
-            (stated, codec.encode(value))
-        });
+            .is_none_or(|kept| kept.contains(&position))
+    }
+
+    fn push<'v, T: FieldType + 'v>(&mut self, value: impl FnOnce() -> Option<(u64, &'v T)>) {
+        let member = MemberPosition::new(self.values.len());
+        let encoded = self
+            .kept()
+            .then(value)
+            .flatten()
+            .and_then(|(stated, value)| {
+                let codec = T::CODEC.unwrap_or_else(|| unreachable!());
+                codec
+                    .encode(value)
+                    .map_err(|refused| {
+                        self.refused.get_or_insert((member, refused));
+                    })
+                    .ok()
+                    .map(|value| (stated, value))
+            });
         self.values.push(encoded);
     }
 
-    /// The row of every member, each value as core would admit it; a write
-    /// payload stays as stated, since core's admission normalizes it.
+    /// The refusal of a value written that Parallax cannot store.
+    fn refusal(
+        entity: EntityMetadata<'_>,
+        (member, refused): (MemberPosition, ConversionError),
+    ) -> Error {
+        Error::new(
+            ErrorKind::Usage,
+            "member-value-invalid",
+            format!(
+                "the member {} of {} is given a value Parallax cannot store: {refused}",
+                entity.member(member).name(),
+                entity.identity()
+            ),
+        )
+    }
+
+    /// The row of every member, each value as its declared type spells it;
+    /// a write payload stays as stated, since core's admission normalizes
+    /// it. A struct a snapshot holds was read or admitted, so each of its
+    /// values converts.
     pub(crate) fn row(self) -> EntityRow {
+        let types = self.types;
         self.values
             .into_iter()
-            .map(|value| value.map(|(_, value)| value.canonical()))
+            .map(Some)
             .chain(std::iter::repeat(None))
-            .take(self.members)
+            .zip(types.iter())
+            .map(|(value, neutral_type)| {
+                value
+                    .flatten()
+                    .map(|(_, value)| value.canonical(*neutral_type))
+            })
             .collect()
     }
 
     /// Each member written, in the order its author stated it.
-    pub(crate) fn stated(self) -> Vec<(MemberPosition, Value)> {
+    ///
+    /// # Errors
+    ///
+    /// A [`ErrorKind::Usage`] error naming the first member written a value
+    /// Parallax cannot store.
+    pub(crate) fn stated(
+        self,
+        entity: EntityMetadata<'_>,
+    ) -> Result<Vec<(MemberPosition, Value)>, Error> {
+        if let Some(refused) = self.refused {
+            return Err(Self::refusal(entity, refused));
+        }
         let mut stated: Vec<_> = self
             .values
             .into_iter()
@@ -117,22 +196,24 @@ impl MemberWriter {
             })
             .collect();
         stated.sort_by_key(|(stated, ..)| *stated);
-        stated
+        Ok(stated
             .into_iter()
             .map(|(_, member, value)| (member, value))
-            .collect()
+            .collect())
     }
 }
 
 /// A condition on one entity's rows.
 pub struct Predicate<E> {
     member: &'static str,
-    value: Value,
+    /// The operand's managed value, or why Parallax cannot compare with it,
+    /// which awaiting the read reports.
+    value: Result<Value, ConversionError>,
     entity: PhantomData<fn() -> E>,
 }
 
 impl<E> Predicate<E> {
-    pub(crate) fn equals(member: &'static str, value: Value) -> Self {
+    pub(crate) fn equals(member: &'static str, value: Result<Value, ConversionError>) -> Self {
         Self {
             member,
             value,
@@ -212,9 +293,21 @@ pub trait Query: sealed::Lowered + Send {
 impl<T: Entity> sealed::Lowered for EntityQuery<T> {
     fn plan(self, root: &Root) -> Result<ReadPlan, Error> {
         let entity = root.entity_of(TypeId::of::<T>(), &T::IDENTITY)?;
-        let query = self.predicate.map_or(ObjectQuery::All, |predicate| {
-            ObjectQuery::Equals(predicate.member.to_owned(), predicate.value)
-        });
+        let query = match self.predicate {
+            None => ObjectQuery::All,
+            Some(Predicate { member, value, .. }) => {
+                let value = value.map_err(|refused| {
+                    Error::new(
+                        ErrorKind::Usage,
+                        "operand-invalid",
+                        format!(
+                            "{member} is compared with a value Parallax cannot store: {refused}"
+                        ),
+                    )
+                })?;
+                ObjectQuery::Equals(member.to_owned(), value)
+            }
+        };
         ReadPlan::new(entity, query)
     }
 }

@@ -1,5 +1,6 @@
 use crate::model::MemberPosition;
 use crate::neutral_type::NeutralType;
+use crate::value_types::{Date, Numeric, Time, Timestamp, Uuid};
 
 /// A managed value: core's carrier for one cell or one bind at the database
 /// port.
@@ -14,14 +15,32 @@ pub enum Value {
     Int64(i64),
     Float32(f32),
     Float64(f64),
+    Numeric(Numeric),
     String(String),
+    Bytes(Vec<u8>),
+    Date(Date),
+    Time(Time),
+    Timestamp(Timestamp),
+    Uuid(Uuid),
 }
 
 impl Value {
+    /// The value as `neutral_type`'s value space spells it, where it is a
+    /// member: a float's zero positive, and a numeric at its declared scale.
+    #[must_use]
+    pub fn canonical(self, neutral_type: NeutralType) -> Self {
+        match (self, neutral_type) {
+            (Self::Numeric(numeric), NeutralType::Numeric(declared)) => {
+                let rescaled = numeric.rescaled(declared.scale());
+                Self::Numeric(rescaled.unwrap_or(numeric))
+            }
+            (value, _) => value.zero_positive(),
+        }
+    }
+
     /// The value with a float's zero positive: the one value its value
     /// space holds for both of the zeros a float can carry.
-    #[must_use]
-    pub fn canonical(self) -> Self {
+    fn zero_positive(self) -> Self {
         match self {
             Self::Float32(float) => Self::Float32(if float == 0.0 { 0.0 } else { float }),
             Self::Float64(float) => Self::Float64(if float == 0.0 { 0.0 } else { float }),
@@ -37,22 +56,40 @@ impl Value {
             Self::Float64(float) => float.is_finite(),
             _ => true,
         };
-        finite.then(|| self.canonical())
+        finite.then(|| self.zero_positive())
     }
 
-    /// Whether the value is a member of `neutral_type`'s value space: core's
-    /// managed membership, which no null and no float that is not finite
-    /// passes.
-    pub(crate) fn matches(&self, neutral_type: NeutralType) -> bool {
+    /// The value as a member of `neutral_type`'s value space holds it, or
+    /// `None` for a value outside that space: core's managed membership,
+    /// which no null passes. A float's zero is positive and a numeric takes
+    /// its declared scale.
+    pub(crate) fn admitted_as(self, neutral_type: NeutralType) -> Option<Self> {
         match (self, neutral_type) {
-            (Self::Boolean(_), NeutralType::Boolean)
-            | (Self::Int32(_), NeutralType::Int32)
-            | (Self::Int64(_), NeutralType::Int64)
-            | (Self::String(_), NeutralType::String) => true,
-            (Self::Float32(float), NeutralType::Float32) => float.is_finite(),
-            (Self::Float64(float), NeutralType::Float64) => float.is_finite(),
-            _ => false,
+            (Self::Numeric(numeric), NeutralType::Numeric(declared)) => numeric
+                .rescaled(declared.scale())
+                .filter(|numeric| numeric.precision() <= declared.precision())
+                .map(Self::Numeric),
+            (value, neutral_type) if value.is_of(neutral_type) => value.admitted(),
+            _ => None,
         }
+    }
+
+    /// Whether the value's variant carries `neutral_type`'s values.
+    fn is_of(&self, neutral_type: NeutralType) -> bool {
+        matches!(
+            (self, neutral_type),
+            (Self::Boolean(_), NeutralType::Boolean)
+                | (Self::Int32(_), NeutralType::Int32)
+                | (Self::Int64(_), NeutralType::Int64)
+                | (Self::Float32(_), NeutralType::Float32)
+                | (Self::Float64(_), NeutralType::Float64)
+                | (Self::String(_), NeutralType::String)
+                | (Self::Bytes(_), NeutralType::Bytes)
+                | (Self::Date(_), NeutralType::Date)
+                | (Self::Time(_), NeutralType::Time)
+                | (Self::Timestamp(_), NeutralType::Timestamp)
+                | (Self::Uuid(_), NeutralType::Uuid)
+        )
     }
 }
 
@@ -74,8 +111,15 @@ values_from! {
     i64 => Int64,
     f32 => Float32,
     f64 => Float64,
+    Numeric => Numeric,
     String => String,
     &str => String,
+    Vec<u8> => Bytes,
+    &[u8] => Bytes,
+    Date => Date,
+    Time => Time,
+    Timestamp => Timestamp,
+    Uuid => Uuid,
 }
 
 /// One entity's data in member order, each member present or absent: a read

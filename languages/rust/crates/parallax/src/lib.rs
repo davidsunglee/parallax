@@ -4,6 +4,7 @@
 mod database;
 mod entity;
 mod field_type;
+mod framework_owned;
 mod read;
 mod snapshot;
 mod typed_model;
@@ -17,13 +18,14 @@ pub use entity::{Entity, Field, Related};
 pub use field_type::FieldType;
 pub use parallax_core::{
     AsOfAxisMetadata, AttributeMetadata, Binding, BindingIssue, BindingPhase, BindingRefusal,
-    Cardinality, ColumnSlot, ColumnTier, DatabaseError, DomainModel, Edition, EntityIdentity,
-    EntityLayout, EntityMetadata, EntityRow, Error, ErrorKind, IndexMetadata, InheritanceMetadata,
-    InheritanceStrategy, JoinMetadata, KeySequence, ModelIssue, ModelIssues, ModelLocation,
-    Multiplicity, NestedValueObjectMetadata, NeutralType, NullPlacement, Numeric, PersistenceMode,
-    PrimaryKeyGeneration, RelationshipKind, RelationshipMetadata, RelationshipOrderMetadata,
-    SlotContributor, SlotPosition, SortDirection, StorageLayout, TemporalDimension, Temporality,
-    Value, ValueObjectAttributeMetadata, ValueObjectMetadata,
+    Cardinality, ColumnSlot, ColumnTier, ConversionError, DatabaseError, Date, DomainModel,
+    Edition, EntityIdentity, EntityLayout, EntityMetadata, EntityRow, Error, ErrorKind,
+    IndexMetadata, InheritanceMetadata, InheritanceStrategy, JoinMetadata, KeySequence, ModelIssue,
+    ModelIssues, ModelLocation, Multiplicity, NestedValueObjectMetadata, NeutralType,
+    NullPlacement, Numeric, NumericParameters, PersistenceMode, PrimaryKeyGeneration,
+    RelationshipKind, RelationshipMetadata, RelationshipOrderMetadata, SlotContributor,
+    SlotPosition, SortDirection, StorageLayout, TemporalDimension, Temporality, Time, Timestamp,
+    Uuid, Value, ValueObjectAttributeMetadata, ValueObjectMetadata, Version,
 };
 pub use parallax_macros::{Entity, ValueObject};
 pub use read::{EntityQuery, Find, FindOne, FindOptional, Predicate, Query, Readable, WireQuery};
@@ -54,6 +56,7 @@ pub mod __private {
         key_sequence, max_length, member, numeric, read_only, scalar, value_object,
         value_object_member, version, with_members,
     };
+    pub use crate::framework_owned::{ExplicitVersion, FrameworkOwned, Unversioned, Versioned};
     pub use crate::read::{MemberReader, MemberWriter};
     pub use parallax_core::{
         AttributeDeclaration, EntityDeclaration, IndexDeclaration, OrderDeclaration,
