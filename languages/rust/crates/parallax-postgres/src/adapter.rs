@@ -6,7 +6,7 @@ use parallax_core::{
     DatabasePort, Dialect, NeutralType, PortConnection, PortError, PortFuture, Release,
     StartupError, StartupPhase, Statement, Value,
 };
-use tokio::time::timeout_at;
+use tokio::time::{Instant, timeout_at};
 
 use crate::DIALECT;
 use crate::endpoint::PostgresEndpoint;
@@ -88,7 +88,8 @@ async fn probe(lease: &Lease) -> Result<(), PortError> {
 type Unready = (StartupPhase, PortError, Option<Release>);
 
 /// Acquires a connection, probes it and releases it, all within the budget
-/// of one acquisition.
+/// of one acquisition; a probe that answers after the budget is spent proves
+/// nothing.
 async fn readiness(pool: &Arc<Pool>) -> Result<(), Unready> {
     let deadline = pool.deadline();
     let lease = pool
@@ -98,6 +99,8 @@ async fn readiness(pool: &Arc<Pool>) -> Result<(), Unready> {
     let spent = PortError::Acquisition(AcquisitionError::new(AcquisitionReason::Timeout, None));
     let proved = timeout_at(deadline, probe(&lease))
         .await
+        .ok()
+        .filter(|_| Instant::now() < deadline)
         .unwrap_or(Err(spent));
     let release = Box::new(lease).release();
     proved.map_err(|cause| (StartupPhase::Probe, cause, Some(release)))

@@ -56,3 +56,24 @@ async fn a_dropped_lease_takes_the_release_path() {
     })
     .await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_lease_released_off_the_runtime_still_stops_its_abandoned_statement() {
+    let database = database().await;
+    let runtime = open(database.endpoint().max_size(1).min_size(0))
+        .await
+        .unwrap();
+    let lease = runtime.acquire().await.unwrap();
+    let abandoned = timeout(
+        Duration::from_millis(100),
+        lease.execute_rows(&statement("select pg_sleep(30)", [])),
+    )
+    .await;
+    assert!(abandoned.is_err());
+    let released = std::thread::spawn(move || lease.release()).join().unwrap();
+    assert_eq!(released, Release::Invalidated(Invalidation::Suspect));
+    eventually("the abandoned statement stopping", || async {
+        database.sessions().await == 0
+    })
+    .await;
+}

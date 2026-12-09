@@ -3,8 +3,9 @@
 //!
 //! Three rules, read from Rust tokens under the crates and the test root:
 //!
-//! - the `docker` command and the fixture's state, which holds the server's
-//!   address file, are spelled only inside the fixture crate;
+//! - the `docker` command, by name or by path, and the fixture's state, which
+//!   holds the server's address file, are spelled only inside the fixture
+//!   crate;
 //! - inside `parallax-conformance`, only its binary's root calls
 //!   `provisioner()`;
 //! - neither a test package nor `parallax-conformance` constructs a
@@ -121,6 +122,11 @@ fn string_value(literal: &Literal) -> Option<String> {
     }
 }
 
+/// Whether `value` is the `docker` command, bare or as a path to it.
+fn names_docker(value: &str) -> bool {
+    value.rsplit(['/', '\\']).next() == Some(DOCKER)
+}
+
 fn is_doc_attribute(group: &proc_macro2::Group) -> bool {
     group.delimiter() == Delimiter::Bracket
         && matches!(group.stream().into_iter().next(), Some(TokenTree::Ident(name)) if name == "doc")
@@ -159,7 +165,7 @@ fn spellings(stream: TokenStream) -> Vec<(Spelling, usize)> {
                     let line = literal.span().start().line;
                     string_value(literal).map_or_else(Vec::new, |value| {
                         [
-                            (value == DOCKER).then_some((Spelling::Docker, line)),
+                            names_docker(&value).then_some((Spelling::Docker, line)),
                             value
                                 .contains(FIXTURE_STATE)
                                 .then_some((Spelling::FixtureState, line)),
