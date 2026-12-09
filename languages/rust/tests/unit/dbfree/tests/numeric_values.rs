@@ -208,6 +208,8 @@ fn a_decimal_converts_exactly_or_not_at_all() {
     assert_eq!((decimal.mantissa(), decimal.scale()), (1050, 2));
     let one = Decimal::try_from(numeric("1").rescaled(40).unwrap()).unwrap();
     assert_eq!((one.mantissa(), one.scale()), (1, 0));
+    let zero = Decimal::try_from(Numeric::from_i128(0, 40)).unwrap();
+    assert_eq!((zero.mantissa(), zero.scale()), (0, 0));
     let ten = Decimal::try_from(Numeric::from_i128(10_i128.pow(29), 28)).unwrap();
     assert_eq!((ten.mantissa(), ten.scale()), (10, 0));
     assert_eq!(

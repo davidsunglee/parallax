@@ -856,7 +856,7 @@ pub fn parallax_core::Attempt::amend(&self, &parallax_core::Runtime, parallax_co
 pub async fn parallax_core::Attempt::begin(&parallax_core::Runtime, parallax_core::AccessMode) -> core::result::Result<Self, parallax_core::Error>
 pub async fn parallax_core::Attempt::commit(self, &parallax_core::Runtime) -> core::result::Result<(), parallax_core::Error>
 pub fn parallax_core::Attempt::delete(&self, &parallax_core::Runtime, parallax_core::Source<'_>) -> core::result::Result<(), parallax_core::Error>
-pub fn parallax_core::Attempt::insert(&self, parallax_core::EntityMetadata<'_>, parallax_core::Payload) -> core::result::Result<(parallax_core::EntityRow, parallax_core::Origin), parallax_core::Error>
+pub fn parallax_core::Attempt::insert(&self, parallax_core::EntityMetadata<'_>, impl core::ops::function::FnOnce() -> parallax_core::Payload) -> core::result::Result<(parallax_core::EntityRow, parallax_core::Origin), parallax_core::Error>
 pub async fn parallax_core::Attempt::read(&self, &parallax_core::Runtime, &parallax_core::ReadPlan) -> core::result::Result<(parallax_core::Fetched, parallax_core::Origin), parallax_core::Error>
 pub async fn parallax_core::Attempt::rollback(self)
 impl core::ops::drop::Drop for parallax_core::Attempt

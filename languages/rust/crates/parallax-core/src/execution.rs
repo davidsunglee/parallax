@@ -259,6 +259,8 @@ impl Attempt {
 
     /// Admits and buffers an insertion of `payload` into `entity`,
     /// answering the row it opens and the origin of the value it answers.
+    /// `payload` is built only once `entity` is admitted as a target, since
+    /// a shape Parallax does not support may have no encoding.
     ///
     /// # Errors
     ///
@@ -268,7 +270,7 @@ impl Attempt {
     pub fn insert(
         &self,
         entity: EntityMetadata<'_>,
-        payload: Payload,
+        payload: impl FnOnce() -> Payload,
     ) -> Result<(EntityRow, Origin), Error> {
         self.writable()?
             .insert(entity, payload)
