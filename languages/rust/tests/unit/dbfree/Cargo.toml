@@ -5,6 +5,9 @@ edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 
+[features]
+arbitrary-precision = ["serde_json/arbitrary_precision"]
+
 [dev-dependencies]
 jiff.workspace = true
 parallax-core = { workspace = true, features = ["jiff", "rust_decimal", "serde", "uuid"] }

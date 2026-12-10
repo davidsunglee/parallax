@@ -8,7 +8,6 @@ use parallax_core::{Literal, LiteralRefusal, NeutralType, Numeric, Value};
 use parallax_yaml_json::{
     Float, Integer, JsonValue, from_value, parse_json, parse_yaml, to_json, to_value,
 };
-use serde::de::value::{Error as ValueError, I128Deserializer, U128Deserializer};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -310,8 +309,11 @@ fn a_literal_number_in_a_tree_is_read_once_from_its_digits() {
     }
 }
 
+#[cfg(not(feature = "arbitrary-precision"))]
 #[test]
 fn a_literal_number_handed_over_as_a_binary64_refuses_an_integer_it_cannot_tell() {
+    use serde::de::value::{Error as ValueError, I128Deserializer, U128Deserializer};
+
     let decoded = |text: &str, declared| {
         serde_json::from_str::<Literal>(text)
             .unwrap()
@@ -385,6 +387,7 @@ fn a_literal_reads_a_number_by_its_digits_and_no_other_mapping() {
     }
 }
 
+#[cfg(not(feature = "arbitrary-precision"))]
 #[test]
 fn a_type_reading_any_value_reads_a_number_as_serde_json_hands_it_over() {
     #[derive(Debug, PartialEq, Deserialize)]
@@ -397,6 +400,77 @@ fn a_type_reading_any_value_reads_a_number_as_serde_json_hands_it_over() {
     assert_eq!(
         from_value::<serde_json::Value>(&parse_json(text).unwrap()).unwrap(),
         serde_json::from_str::<serde_json::Value>(text).unwrap()
+    );
+    assert_eq!(
+        from_value::<Vec<NumberOrText>>(&parse_json(r#"[0.1, "0.1"]"#).unwrap()).unwrap(),
+        [
+            NumberOrText::Number(0.1),
+            NumberOrText::Text("0.1".to_owned())
+        ]
+    );
+}
+
+#[cfg(feature = "arbitrary-precision")]
+#[test]
+fn a_literal_number_serde_json_hands_over_under_arbitrary_precision_is_read_once_from_its_digits() {
+    let from_text = |text: &str| serde_json::from_str::<Literal>(text).unwrap();
+    for (text, declared, decoded) in [
+        (
+            "9007199254740993.0",
+            NeutralType::Int64,
+            Ok(Value::Int64(9_007_199_254_740_993)),
+        ),
+        (
+            "-9223372036854775809",
+            NeutralType::Int64,
+            Err(LiteralRefusal::OutOfSpace),
+        ),
+        (
+            "1.0e19",
+            NeutralType::Int64,
+            Err(LiteralRefusal::OutOfSpace),
+        ),
+        (
+            "1.0000000596046448",
+            NeutralType::Float32,
+            Ok(Value::Float32(1.000_000_1)),
+        ),
+        ("1.5e1", NeutralType::Int32, Ok(Value::Int32(15))),
+        ("0.5", NeutralType::Int64, Err(LiteralRefusal::TypeMismatch)),
+    ] {
+        assert_eq!(from_text(text).decode(declared), decoded, "{text}");
+    }
+    let from_tree = |text: &str| {
+        serde_json::from_value::<Literal>(serde_json::from_str(text).unwrap())
+            .unwrap()
+            .decode(NeutralType::Int64)
+    };
+    assert_eq!(
+        from_tree("9007199254740993.0"),
+        Ok(Value::Int64(9_007_199_254_740_993))
+    );
+    assert_eq!(
+        from_tree("-9223372036854775809"),
+        Err(LiteralRefusal::OutOfSpace)
+    );
+}
+
+#[cfg(feature = "arbitrary-precision")]
+#[test]
+fn a_type_reading_any_value_reads_a_tree_number_as_serde_json_hands_it_over_without_arbitrary_precision()
+ {
+    #[derive(Debug, PartialEq, Deserialize)]
+    #[serde(untagged)]
+    enum NumberOrText {
+        Number(f64),
+        Text(String),
+    }
+    assert_eq!(
+        from_value::<serde_json::Value>(
+            &parse_json("[0.1, 9007199254740993.0, 18446744073709551615, -5]").unwrap()
+        )
+        .unwrap(),
+        serde_json::json!([0.1, 9_007_199_254_740_992.0, u64::MAX, -5])
     );
     assert_eq!(
         from_value::<Vec<NumberOrText>>(&parse_json(r#"[0.1, "0.1"]"#).unwrap()).unwrap(),

@@ -107,6 +107,13 @@ endpoint from that database rather than spelling one, as
 - `just rust-test-db` runs every test that reaches a database, in a target
   directory of its own so it can run beside the `dbfree` class, and leaves an
   lcov report named for the tree it measured.
+- `just rust-test-arbitrary-precision` runs the `dbfree` class again with
+  serde_json's `arbitrary_precision` feature on, as Cargo builds Parallax for
+  an application that enables it, through the `arbitrary-precision` feature of
+  the test packages that hold tests for that build. A test whose oracle is
+  serde_json without the feature carries
+  `#[cfg(not(feature = "arbitrary-precision"))]`. Like any focused selector it
+  is in no aggregate, so CI runs it in a job of its own.
 - `just rust-check-coverage` grades changed lines and the production line
   floor from both reports, so run it after both classes on the same tree.
   Stage every new source, ignored or not, before any of them: diff-cover's
