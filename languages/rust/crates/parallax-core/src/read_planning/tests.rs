@@ -108,6 +108,49 @@ fn a_read_of_at_most_one_root_keeps_a_tighter_authored_cap() {
 }
 
 #[test]
+fn a_page_reads_one_root_past_its_size_unless_the_cap_leaves_less() {
+    let model = model();
+    let page = |limit, size, offset| {
+        planned(
+            &model,
+            ObjectQuery {
+                limit,
+                ..ObjectQuery::filtered(Predicate::Constant(true))
+            },
+        )
+        .unwrap()
+        .paged(size, offset)
+    };
+    let window = |limit, size, offset| {
+        let plan = page(limit, size, offset).unwrap();
+        let binds = plan.binds();
+        let reads = plan.reads_roots();
+        (binds, reads, plan.kept(usize::MAX))
+    };
+    let counts = |counts: [i64; 2]| {
+        counts
+            .map(|count| Bind::Scalar(Value::Int64(count)))
+            .to_vec()
+    };
+    assert_eq!(window(None, 2, 0), (counts([3, 0]), true, 2));
+    assert_eq!(window(None, 2, 7), (counts([3, 7]), true, 2));
+    assert_eq!(window(Some(5), 2, 1), (counts([3, 1]), true, 2));
+    assert_eq!(window(Some(5), 2, 3), (counts([2, 3]), true, 2));
+    assert_eq!(window(Some(5), 2, 5), (counts([0, 5]), false, 2));
+    assert_eq!(window(Some(5), 2, 9), (counts([0, 9]), false, 2));
+    assert_eq!(
+        window(None, u64::MAX, u64::MAX),
+        (counts([i64::MAX, i64::MAX]), true, usize::MAX),
+        "a window past what a statement binds reads every root there is"
+    );
+    assert_eq!(
+        page(None, 0, 0).unwrap_err().code(),
+        "query-clause-invalid",
+        "a page holds at least one root"
+    );
+}
+
+#[test]
 fn a_sort_key_repeating_an_attribute_in_any_spelling_is_refused() {
     let model = model();
     let ordered = |keys: Vec<(Path, SortDirection, NullPlacement)>| {

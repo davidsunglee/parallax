@@ -29,14 +29,38 @@ pub struct ReadPlan {
     includes: Arc<IncludeTree>,
     limit: Option<u64>,
     operands: Vec<Bind>,
-    /// Whether the read asks for at most one root, which it refuses to
-    /// exceed before reading any level below the root.
-    single: bool,
+    delivery: Delivery,
+    /// The queried entity's primary key member, the Continuation Order's
+    /// last term.
+    key: MemberPosition,
+}
+
+/// Which of the roots its query selects a read delivers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Delivery {
+    /// Every one.
+    Whole,
+    /// The one root, which the read refuses to exceed before reading any
+    /// level below the root.
+    AtMostOne,
+    /// The `size` roots of the Continuation Order after its first
+    /// `offset`.
+    Page { size: u64, offset: u64 },
+}
+
+/// The window a page's root statement reads: `rows` roots after the first
+/// `offset`, of which it keeps at most `kept`. A lookahead root past `kept`
+/// says another root follows the page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct PageRequest {
+    rows: u64,
+    offset: u64,
+    kept: u64,
 }
 
 /// One statement of a read: the queried entity's, or an Include Path
 /// level's, which reads the rows its parent position's rows relate to.
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Level {
     pub(crate) entity: EntityId,
     pub(crate) select: Selection,
@@ -97,12 +121,14 @@ impl ReadPlan {
             parent: None,
         };
         let (levels, includes) = planned(entity, root, &paths);
+        let key = entity.key_members().next();
         Ok(Self {
             levels: levels.into(),
             includes: Arc::new(includes),
             limit,
             operands: resolution.binds,
-            single: false,
+            delivery: Delivery::Whole,
+            key: key.unwrap_or_else(|| unreachable!()),
         })
     }
 
@@ -114,9 +140,49 @@ impl ReadPlan {
         const TWO: NonZeroU64 = NonZeroU64::new(2).unwrap();
         Self {
             limit: Some(self.limit.map_or(TWO.get(), |limit| limit.min(TWO.get()))),
-            single: true,
+            delivery: Delivery::AtMostOne,
             ..self
         }
+    }
+
+    /// The plan reading one page: the `size` roots after the first `offset`
+    /// in the Continuation Order, which is the query's Sort Keys followed
+    /// by the primary key ascending, unless a Sort Key already orders by
+    /// it. The query's cap bounds the page's window, and only the roots
+    /// the page keeps reach any level below the root.
+    ///
+    /// # Errors
+    ///
+    /// A [`ErrorKind::Usage`] error for a page of no roots.
+    pub fn paged(self, size: u64, offset: u64) -> Result<Self, Error> {
+        if size == 0 {
+            return Err(Error::new(
+                ErrorKind::Usage,
+                "query-clause-invalid",
+                "a page holds at least one root, and this one holds none",
+            ));
+        }
+        let root = &self.levels[0];
+        let order = if root.order.iter().any(|term| term.member == self.key) {
+            Arc::clone(&root.order)
+        } else {
+            root.order
+                .iter()
+                .copied()
+                .chain([OrderTerm::ascending(self.key)])
+                .collect()
+        };
+        let levels = std::iter::once(Level {
+            order,
+            ..root.clone()
+        })
+        .chain(self.levels[1..].iter().cloned())
+        .collect();
+        Ok(Self {
+            levels,
+            delivery: Delivery::Page { size, offset },
+            ..self
+        })
     }
 
     /// The include positions the read publishes, of which the root's is the
@@ -135,22 +201,59 @@ impl ReadPlan {
         self.limit.is_some()
     }
 
+    /// Whether the read refuses more than one root.
     pub(crate) fn single(&self) -> bool {
-        self.single
+        self.delivery == Delivery::AtMostOne
+    }
+
+    /// Whether the read delivers one page.
+    pub(crate) fn paged_delivery(&self) -> bool {
+        matches!(self.delivery, Delivery::Page { .. })
+    }
+
+    /// Whether the read issues its root statement: a page starting at or
+    /// past the query's cap reads nothing.
+    pub(crate) fn reads_roots(&self) -> bool {
+        self.page_request().is_none_or(|request| request.rows > 0)
+    }
+
+    /// How many of the `fetched` roots the root statement returned the read
+    /// keeps: all but a page's lookahead root.
+    pub(crate) fn kept(&self, fetched: usize) -> usize {
+        self.page_request().map_or(fetched, |request| {
+            usize::try_from(request.kept).map_or(fetched, |kept| fetched.min(kept))
+        })
+    }
+
+    /// A page's window: its size and a lookahead root, or, where the cap
+    /// leaves no more than a page after its offset, exactly that remainder.
+    fn page_request(&self) -> Option<PageRequest> {
+        let Delivery::Page { size, offset } = self.delivery else {
+            return None;
+        };
+        let remainder = self.limit.map(|limit| limit.saturating_sub(offset));
+        let rows = match remainder {
+            Some(remainder) if remainder <= size => remainder,
+            _ => size.saturating_add(1),
+        };
+        Some(PageRequest {
+            rows,
+            offset,
+            kept: size,
+        })
     }
 
     /// The root statement's binds, in its shape's bind order: the
-    /// predicate's operands, then the cap.
+    /// predicate's operands, then the cap, or a page's row count and
+    /// offset.
     pub(crate) fn binds(&self) -> Vec<Bind> {
-        self.operands
-            .iter()
-            .cloned()
-            .chain(
-                self.limit.map(|limit| {
-                    Bind::Scalar(Value::Int64(i64::try_from(limit).unwrap_or(i64::MAX)))
-                }),
-            )
-            .collect()
+        let count =
+            |count: u64| Bind::Scalar(Value::Int64(i64::try_from(count).unwrap_or(i64::MAX)));
+        let window = match self.page_request() {
+            Some(request) => vec![count(request.rows), count(request.offset)],
+            None => self.limit.map(count).into_iter().collect(),
+        };
+        self.operands.iter().cloned().chain(window).collect()
     }
 }
 

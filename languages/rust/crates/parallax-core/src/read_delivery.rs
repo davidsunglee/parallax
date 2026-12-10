@@ -31,19 +31,37 @@ pub struct FetchedGraph {
     levels: Vec<FetchedLevel>,
     tables: Vec<TableRows>,
     positions: Vec<PositionRows>,
+    /// Whether a root follows the page the read delivered.
+    has_next: bool,
 }
 
 /// One level's rows and the template that says where each member's cell
-/// is; none where the level issued no statement.
-struct FetchedLevel(Option<(Arc<StatementTemplate>, Box<dyn ResultSet>)>);
+/// is, and how many of its rows the read keeps; none where the level issued
+/// no statement.
+struct FetchedLevel(Option<(Arc<StatementTemplate>, Box<dyn ResultSet>, usize)>);
 
 impl FetchedLevel {
+    fn answered(template: Arc<StatementTemplate>, rows: Box<dyn ResultSet>) -> Self {
+        let kept = rows.len();
+        Self(Some((template, rows, kept)))
+    }
+
+    /// The rows the read keeps.
     fn len(&self) -> usize {
-        self.0.as_ref().map_or(0, |(_, rows)| rows.len())
+        self.0.as_ref().map_or(0, |(_, _, kept)| *kept)
+    }
+
+    /// The level keeping only its first `kept` rows, so that no row past
+    /// them is decoded, published or followed below.
+    fn keep(self, kept: usize) -> Self {
+        Self(
+            self.0
+                .map(|(template, rows, held)| (template, rows, held.min(kept))),
+        )
     }
 
     fn members<'f>(&'f self, entity: EntityMetadata<'f>, row: usize) -> MemberCells<'f> {
-        let (template, rows) = self.0.as_ref().unwrap_or_else(|| unreachable!());
+        let (template, rows, _) = self.0.as_ref().unwrap_or_else(|| unreachable!());
         MemberCells {
             row: rows.row(row),
             entity,
@@ -59,7 +77,7 @@ impl FetchedLevel {
         row: usize,
         member: MemberPosition,
     ) -> Result<Value, Error> {
-        let (template, rows) = self.0.as_ref().unwrap_or_else(|| unreachable!());
+        let (template, rows, _) = self.0.as_ref().unwrap_or_else(|| unreachable!());
         cell(rows.row(row), entity, template.member_cells(), member)
     }
 }
@@ -142,6 +160,13 @@ impl FetchedGraph {
     #[must_use]
     pub fn includes(&self) -> &Arc<IncludeTree> {
         &self.includes
+    }
+
+    /// Whether another root follows the page the read delivered; never for
+    /// a read of every root.
+    #[must_use]
+    pub fn has_next(&self) -> bool {
+        self.has_next
     }
 
     /// The rows and edges of each include position, by position.
@@ -424,7 +449,7 @@ impl Reading<'_> {
                         "a read fetched more rows than a snapshot holds",
                     ));
                 }
-                Ok(FetchedLevel(Some((template, rows))))
+                Ok(FetchedLevel::answered(template, rows))
             })
             .collect()
     }
@@ -479,7 +504,9 @@ struct Held {
 /// entity's version source require: the root statement, then the include
 /// levels one depth at a time, those of one depth polled together. A level
 /// issues one statement over the distinct values its parent rows join on,
-/// and none where they join on none; a back reference issues none.
+/// and none where they join on none; a back reference issues none. A page
+/// drops its lookahead root before any level below the root, and a page
+/// the query's cap leaves empty issues no statement.
 pub(crate) async fn read(
     connection: &dyn PortConnection,
     plan: &ReadPlan,
@@ -494,24 +521,33 @@ pub(crate) async fn read(
         locked: matches!(origin, Origin::TxnAttempt(_)),
         fetched: 0,
     };
+    refuse_locking_page(plan, model, origin)?;
     let tree = plan.includes();
-    let root_shape = StatementShape::read(plan, reading.lock(plan.levels()[0].entity));
-    let fetched = reading.run(vec![(root_shape, plan.binds())]).await?;
-    if plan.single() && fetched[0].len() > 1 {
+    let root = if plan.reads_roots() {
+        let shape = StatementShape::read(plan, reading.lock(plan.levels()[0].entity));
+        let mut answers = reading.run(vec![(shape, plan.binds())]).await?;
+        answers.pop().unwrap_or_else(|| unreachable!())
+    } else {
+        FetchedLevel(None)
+    };
+    if plan.single() && root.len() > 1 {
         return Err(Error::new(
             ErrorKind::TooManyResults,
             "too-many-results-found",
             "the query selected more than one row where it asked for one",
         ));
     }
+    let returned = root.len();
+    let root = root.keep(plan.kept(returned));
+    let has_next = root.len() < returned;
     let mut fetch = Fetch {
         model,
         plan,
         held: vec![Held {
             level: Some(0),
-            rows: RowList::Whole(row_index(fetched[0].len())),
+            rows: RowList::Whole(row_index(root.len())),
         }],
-        fetched,
+        fetched: vec![root],
         edges: (0..tree.len())
             .map(|position| tree.included(position).map(|_| None).collect())
             .collect(),
@@ -519,7 +555,35 @@ pub(crate) async fn read(
     for depth in tree.depths() {
         fetch.depth(&mut reading, depth).await?;
     }
-    fetch.graph()
+    fetch.graph(has_next)
+}
+
+/// Refuses a page that a writable attempt would read under a shared lock,
+/// before the read issues anything: a locking page needs a statement form
+/// of its own, which Parallax does not build yet.
+///
+/// # Errors
+///
+/// A [`ErrorKind::Usage`] error for such a page.
+pub(crate) fn refuse_locking_page(
+    plan: &ReadPlan,
+    model: &DomainModel,
+    origin: Origin,
+) -> Result<(), Error> {
+    let entity = model.entity_by_id(plan.levels()[0].entity);
+    let locked = matches!(origin, Origin::TxnAttempt(_));
+    if plan.paged_delivery() && read_lock(locked, entity) == ReadLock::Shared {
+        return Err(Error::new(
+            ErrorKind::Usage,
+            "query-feature-unsupported",
+            format!(
+                "a page of {}, which a writable transaction reads under a shared lock, is not \
+                 built yet: read it in a read-only transaction or outside one",
+                entity.identity()
+            ),
+        ));
+    }
+    Ok(())
 }
 
 /// A read under way: each level's rows so far, what each position holds,
@@ -618,8 +682,8 @@ impl Fetch<'_> {
 
     /// The graph the read fetched, each position's rows placed in its
     /// entity's table, refused where one root reaches unequal observations
-    /// of one row.
-    fn graph(self) -> Result<FetchedGraph, Error> {
+    /// of one row; `has_next` says whether a root follows its page.
+    fn graph(self, has_next: bool) -> Result<FetchedGraph, Error> {
         let Tabled {
             tables,
             placed,
@@ -661,6 +725,7 @@ impl Fetch<'_> {
             levels: self.fetched,
             tables,
             positions,
+            has_next,
         };
         graph.refuse_conflicts(&conflicts)?;
         Ok(graph)

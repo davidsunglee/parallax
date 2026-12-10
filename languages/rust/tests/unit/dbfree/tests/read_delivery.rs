@@ -390,6 +390,49 @@ fn a_read_of_at_most_one_root_refuses_several_before_fetching_what_they_include(
 }
 
 #[test]
+fn a_page_drops_its_lookahead_root_before_fetching_what_its_roots_include() {
+    let model = sales();
+    let plan = including(&model, &ORDER, "items").paged(2, 0).unwrap();
+    let connection = Scripted::answering([ids(&[1, 2, 3]), items(&[(100, Some(2))])]);
+    let graph = fetched(&model, &plan, &connection).unwrap();
+    let presented = connection.presented();
+    assert_eq!(presented[1].binds(), int64s(&[1, 2]));
+    assert!(graph.has_next());
+    let positions = graph.into_positions();
+    assert_eq!((positions[0].len(), positions[1].len()), (2, 1));
+
+    let connection = Scripted::answering([ids(&[1, 2])]);
+    let graph = fetched(&model, &plan, &connection).unwrap();
+    assert!(
+        !graph.has_next(),
+        "a page the result ends within has none after it"
+    );
+}
+
+#[test]
+fn a_page_starting_at_its_query_s_cap_issues_no_statement() {
+    let model = sales();
+    let plan = ReadPlan::new(
+        model.entity(&ORDER).unwrap(),
+        ObjectQuery {
+            limit: Some(2),
+            includes: vec![IncludePath {
+                segments: vec![Path::member("items")],
+            }],
+            ..ObjectQuery::filtered(Predicate::Constant(true))
+        },
+    )
+    .unwrap()
+    .paged(2, 2)
+    .unwrap();
+    let connection = Scripted::answering([]);
+    let graph = fetched(&model, &plan, &connection).unwrap();
+    assert_eq!(connection.presented(), []);
+    assert!(!graph.has_next());
+    assert!(graph.into_positions().iter().all(PositionRows::is_empty));
+}
+
+#[test]
 fn a_read_fetching_more_rows_than_a_snapshot_indexes_is_refused() {
     let model = sales();
     let plan = including(&model, &ORDER, "items");

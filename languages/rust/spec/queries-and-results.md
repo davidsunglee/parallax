@@ -134,7 +134,14 @@ while let Some(order) = orders.try_next().await? { .. }
   ([Invalid stored data](../../../core/spec/m-read-delivery.md#invalid-stored-data)).
 - **`page(query, size)`** reads one page
   ([Paged delivery](../../../core/spec/m-read-delivery.md#paged-delivery));
-  `.offset(n)` counts results.
+  `.offset(n)` counts results, and a page starts at the first unless it is
+  set. A page follows the query's Sort Keys, then its primary key ascending
+  unless a Sort Key orders by it, and the query's `.limit(..)` caps every
+  page. A page of size zero is refused when awaited, as
+  `query-clause-invalid`. Inside `transact`, a page of an entity with no
+  version member, whose reads there lock, is refused as
+  `query-feature-unsupported` before any statement, the flush of buffered
+  writes included; a scope and `read_only` page any entity.
 - **`stream(query)`** delivers results page by page, `.page_size(n)` results
   to a page. The stream implements `futures_core::Stream` and has a
   `try_next()` of its own, so a loop needs no import, no further crate and no
@@ -150,7 +157,7 @@ while let Some(order) = orders.try_next().await? { .. }
 | `find(q)` | `Snapshot<T>` | Every result. Iterates as `Node<T>`; `len()`, `first()`, `get(i)`, `edition()` |
 | `find(q).one()` / `.optional()` | `Node<T>` / `Option<Node<T>>` | One result |
 | A to-many accessor | `NodeList<T>` | One node's targets. Iterates as `Node<T>`; `len()`, `first()`, `get(i)` |
-| `page(q, n)` | `SnapshotPage<T>` | One page, and `has_next()` |
+| `page(q, n)` | `SnapshotPage<T>` | One page. Iterates as `Node<T>`; `len()`, `first()`, `get(i)`, `edition()`, `has_next()` |
 | `stream(q)` | `SnapshotStream<T>` | Results, page by page |
 
 A `Snapshot<T>` and a `SnapshotPage<T>` are frozen values and no database
@@ -174,8 +181,8 @@ attributes, and none of the graph it reaches. `version()`, `edit(..)` and
 accessors come from the entity's generated trait
 ([Declarations](declarations.md#relationships)). Core's
 [Page](../../../core/spec/m-read-delivery.md#entity-state-and-the-page) is no
-public type, so the word appears only in `page(..)`, `page_size(..)` and
-`SnapshotPage<T>`.
+public type, so the word appears only in `page(..)`, the request `Page` it
+returns, `page_size(..)` and `SnapshotPage<T>`.
 
 ## One helper for every reader
 

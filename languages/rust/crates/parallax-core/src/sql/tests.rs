@@ -175,6 +175,64 @@ fn a_null_placement_orders_a_nullable_member_alone_and_the_cap_binds_last() {
     assert_eq!(first, last, "a member that is never null orders alike");
 }
 
+#[test]
+fn a_page_orders_by_its_continuation_order_and_binds_its_window_after_its_operands() {
+    let model = model();
+    let paged = |order_by: Vec<SortKey>, limit, (size, offset)| {
+        planned(
+            &model,
+            ObjectQuery {
+                order_by,
+                limit,
+                ..ObjectQuery::filtered(id_is(1))
+            },
+        )
+        .paged(size, offset)
+        .unwrap()
+    };
+    let note = SortKey {
+        attribute: Path::member("note"),
+        direction: SortDirection::Descending,
+        nulls: NullPlacement::NullsFirst,
+    };
+    let by_note = paged(vec![note.clone()], None, (2, 4));
+    assert_eq!(
+        sql(&model, &by_note),
+        "select t0.id, t0.note from px.wallet t0 where t0.id = ? \
+         order by t0.note desc, t0.id asc limit ? offset ?"
+    );
+    assert_eq!(
+        by_note.binds(),
+        [1, 3, 4].map(|value| Bind::Scalar(Value::Int64(value))),
+        "the window reads one root past the page"
+    );
+    let by_key = paged(
+        vec![SortKey {
+            attribute: Path::member("id"),
+            direction: SortDirection::Descending,
+            nulls: NullPlacement::NullsLast,
+        }],
+        Some(5),
+        (2, 4),
+    );
+    assert_eq!(
+        sql(&model, &by_key),
+        "select t0.id, t0.note from px.wallet t0 where t0.id = ? \
+         order by t0.id desc limit ? offset ?",
+        "a Sort Key over the primary key already makes the order total"
+    );
+    assert_eq!(
+        by_key.binds(),
+        [1, 1, 4].map(|value| Bind::Scalar(Value::Int64(value))),
+        "the cap leaves one root past the offset, and no lookahead"
+    );
+    assert_eq!(
+        sql(&model, &paged(vec![note], None, (2, 0))),
+        sql(&model, &by_note),
+        "every page of a query shares one statement text"
+    );
+}
+
 const CUSTOMER: EntityIdentity = EntityIdentity::new(Some("sales"), "Customer");
 const ORDER: EntityIdentity = EntityIdentity::new(Some("sales"), "Order");
 const ITEM: EntityIdentity = EntityIdentity::new(Some("sales"), "Item");

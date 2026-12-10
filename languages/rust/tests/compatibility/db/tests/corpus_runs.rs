@@ -459,6 +459,12 @@ fn disagreements(path: &Path, case: &JsonValue, envelope: &JsonValue) -> Vec<Str
             &format!("graph: observed {:?}", observed("graph")),
         );
     }
+    if let Some(page) = get(&then, "page") {
+        check(
+            observed("page") == Some(page),
+            &format!("page: observed {:?}", observed("page")),
+        );
+    }
     if let Some(state) = get(&then, "tableState") {
         check(
             same_table_state(observed("tableState"), state),
