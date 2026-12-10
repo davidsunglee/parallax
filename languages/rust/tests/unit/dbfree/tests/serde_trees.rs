@@ -386,6 +386,28 @@ fn a_literal_reads_a_number_by_its_digits_and_no_other_mapping() {
 }
 
 #[test]
+fn a_type_reading_any_value_reads_a_number_as_serde_json_hands_it_over() {
+    #[derive(Debug, PartialEq, Deserialize)]
+    #[serde(untagged)]
+    enum NumberOrText {
+        Number(f64),
+        Text(String),
+    }
+    let text = "[0.1, 9007199254740993.0, 18446744073709551615]";
+    assert_eq!(
+        from_value::<serde_json::Value>(&parse_json(text).unwrap()).unwrap(),
+        serde_json::from_str::<serde_json::Value>(text).unwrap()
+    );
+    assert_eq!(
+        from_value::<Vec<NumberOrText>>(&parse_json(r#"[0.1, "0.1"]"#).unwrap()).unwrap(),
+        [
+            NumberOrText::Number(0.1),
+            NumberOrText::Text("0.1".to_owned())
+        ]
+    );
+}
+
+#[test]
 fn a_literal_reads_from_a_tree_and_decodes_by_its_declared_type() {
     let literal = |text: &str| from_value::<Literal>(&parse_json(text).unwrap());
     assert!(literal("null").is_err());
