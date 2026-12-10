@@ -7,7 +7,7 @@
 # ordering expression evaluated, so it exists whether or not the value decoded,
 # and the delivery neither ends nor skips.
 model: models/stream-coordinates.yaml
-tags: [m-snapshot-read, m-object-query, stream, streamed-delivery, stored-data, corrupt, document-layout, graph, slice-snapshot-1]
+tags: [m-snapshot-read, m-object-query, m-storage-layout, stream, streamed-delivery, stored-data, corrupt, document-layout, graph, slice-snapshot-1]
 shape: read
 compileEligibility: { mode: run-only, reason: query-result-dependent }
 given:

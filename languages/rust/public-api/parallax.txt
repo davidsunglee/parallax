@@ -395,6 +395,9 @@ impl<R> core::marker::UnsafeUnpin for parallax::Inserted<R>
 impl<R> !core::panic::unwind_safe::RefUnwindSafe for parallax::Inserted<R>
 impl<R> !core::panic::unwind_safe::UnwindSafe for parallax::Inserted<R>
 pub struct parallax::Node<R: parallax::Representation>
+impl parallax::Node<parallax::Wire>
+pub fn parallax::Node<parallax::Wire>::many(&self, &str) -> core::result::Result<parallax::NodeList<parallax::Wire>, parallax::Unloaded>
+pub fn parallax::Node<parallax::Wire>::one(&self, &str) -> core::result::Result<core::option::Option<Self>, parallax::Unloaded>
 impl<R: parallax::Representation> parallax::Node<R>
 pub fn parallax::Node<R>::edit(&self, impl core::ops::function::FnOnce(&mut <R as parallax::Representation>::Draft)) -> parallax::Edit<R>
 pub fn parallax::Node<R>::to_wire(&self) -> parallax::WireObject
@@ -744,7 +747,6 @@ impl core::fmt::Debug for parallax::Unloaded
 pub fn parallax::Unloaded::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::fmt::Display for parallax::Unloaded
 pub fn parallax::Unloaded::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl core::marker::Copy for parallax::Unloaded
 impl core::marker::StructuralPartialEq for parallax::Unloaded
 impl core::marker::Forget for parallax::Unloaded
 impl core::marker::Freeze for parallax::Unloaded

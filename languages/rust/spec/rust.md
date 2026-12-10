@@ -14,17 +14,14 @@ unclaimed.
     "m-api-conformance", "m-auto-retry", "m-case-format", "m-concurrency",
     "m-conformance-adapter", "m-core", "m-document-codec",
     "m-execution-authority", "m-execution-lifecycle", "m-inheritance",
-    "m-model-evolution", "m-navigate", "m-object-query", "m-pk-gen",
-    "m-predicate", "m-predicate-write", "m-relationship", "m-schema-delta",
+    "m-model-evolution", "m-pk-gen", "m-predicate-write", "m-schema-delta",
     "m-storage-layout", "m-temporal-read", "m-temporal-write",
     "m-value-object", "m-wire",
-    "bitemporal", "binding-document-shape", "closed-world", "concurrency",
-    "database-options", "deadlock", "deep-fetch", "fk-ordering", "graph",
-    "greaterThan", "grouped-effect", "inheritance", "isolation", "lessThan",
-    "locking-mode", "lockWaitTimeout", "materialization", "paged-delivery",
-    "read-committed", "relationship", "repeatable-read", "sequence",
-    "serialization", "sharing-scope", "stream", "streamed-delivery",
-    "target-write", "temporal", "to-many", "to-one", "write-group"
+    "bitemporal", "binding-document-shape", "concurrency",
+    "database-options", "deadlock", "fk-ordering", "grouped-effect",
+    "inheritance", "isolation", "locking-mode", "lockWaitTimeout",
+    "read-committed", "repeatable-read", "sequence", "serialization",
+    "target-write", "temporal", "write-group"
   ]
 }
 ```
@@ -66,7 +63,7 @@ Python binding, and the shared descriptor is the contract between them
 | Third-party types | The third-party items in the public API are the scalar types an application chose for its fields, `futures_core::Stream` and `futures_core::FusedStream`, which a stream implements, and serde's traits behind the `serde` feature. No driver or TLS type appears. |
 | Imports | `parallax::prelude` brings in what a call site needs, less every name that the standard library, tokio, axum, serde or a supported type crate also exports. Those are written with their path: `parallax::Error`, `parallax::Query`, `parallax::Timestamp`, `parallax::Date`, `parallax::Time`, `parallax::Uuid` and `parallax::Version`. The prelude defines no `Result` alias. |
 | Generated names | A derive generates two tiers of item. An item an application writes is public API and stands beside the struct, named for the entity and one word for what it holds: `OrderFields`, `OrderPaths`, `OrderDraft`, `OrderRelationships`, `PaymentVariant`. `OrderRelationships` is a trait, so a module that calls a relationship accessor imports it beside the struct ([Declarations](declarations.md#relationships)). A helper an application never writes goes inside `const _: () = { .. };` when no item outside it names it, and otherwise stands beside the struct, `#[doc(hidden)]` and named `__<Entity><Word>`. `__OrderTypes` is the one such name a derived struct has, and a derive adds no associated item to the struct itself. Both tiers' names are reserved beside each derived struct. Generated paths are absolute and start at `::parallax::`, so an application imports the crate under that name. Generated names and documentation pass the lints an application may deny or forbid, such as `missing_docs` and `non_camel_case_types`, and generated items carry no `#[allow]` or `#[expect]`, which a crate-level `forbid` refuses. |
-| Reserved names | `Node<T>` reserves the method names `version`, `edit`, `to_wire`, `variant`, `valid_start` and `valid_end`. A method added to `Node<T>` before 1.0 joins the list, and `Inserted<T>` has no method outside it. A relationship's token has the methods `exists`, `not_exists`, `exists_where`, `not_exists_where`, `any`, `all`, `none`, `is_empty` and `not_empty`, which would hide a relationship of the entity it reaches, so those names are reserved too. A derive refuses a relationship of a reserved name. The version's accessor is `version()` whatever name its header declares ([Declarations](declarations.md#keys-and-versions)), so that name is not checked against this list. A method on the application's struct is hidden when called through a handle that has a method of the same name, and stays reachable on the struct. An operation added to `Node<T>` after 1.0 is an associated function, `Node::op(&node)`, so it hides no application method. |
+| Reserved names | `Node<T>` reserves the method names `version`, `edit`, `to_wire`, `variant`, `valid_start` and `valid_end`. A method added to `Node<T>` before 1.0 joins the list, and `Inserted<T>` has no method outside it. `Node<Wire>`'s own `one` and `many` reserve no name, since a Wire row has no application method to hide. A relationship's token has the methods `exists`, `not_exists`, `exists_where`, `not_exists_where`, `any`, `all`, `none`, `is_empty` and `not_empty`, which would hide a relationship of the entity it reaches, so those names are reserved too. A derive refuses a relationship of a reserved name. The version's accessor is `version()` whatever name its header declares ([Declarations](declarations.md#keys-and-versions)), so that name is not checked against this list. A method on the application's struct is hidden when called through a handle that has a method of the same name, and stays reachable on the struct. An operation added to `Node<T>` after 1.0 is an associated function, `Node::op(&node)`, so it hides no application method. |
 
 ## Compile-time refusals
 

@@ -356,5 +356,6 @@ detail accessors. A kind exists only where handling differs: `Usage`,
   [Target writes](../../../core/spec/m-unit-work.md#target-writes) fails a
   stated target whose row is missing, the kind is `Precondition`.
 - `Unloaded` is a type of its own, returned by a relationship accessor
-  ([Declarations](declarations.md#relationships)), and it converts into
-  `parallax::Error`.
+  ([Declarations](declarations.md#relationships)) and by a `Node<Wire>`'s
+  `one` and `many` ([Queries and results](queries-and-results.md#wire)), and
+  it converts into `parallax::Error`.

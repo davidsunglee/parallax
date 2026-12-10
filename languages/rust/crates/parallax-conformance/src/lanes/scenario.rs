@@ -7,15 +7,15 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use parallax::{
-    Cardinality, Inserted, Node, Readable, RelationshipKind, RelationshipMetadata, ScopedDatabase,
-    Snapshot, TxnContext, Value, Wire, WireDraft, WireQuery,
+    Cardinality, DomainModel, EntityMetadata, Inserted, Node, Readable, RelationshipKind,
+    RelationshipMetadata, ScopedDatabase, Snapshot, TxnContext, Value, Wire, WireDraft, WireQuery,
 };
 use parallax_yaml_json::{JsonValue, to_value};
 use tokio::sync::{Mutex, mpsc, oneshot};
 
 use super::writes::{self, Mutation};
 use super::{Context, Emission, Failure, Ran, count, object};
-use crate::corpus::Unassembled;
+use crate::corpus::{self, Unassembled};
 
 /// One submission a write step makes, owned so a group's task can carry it.
 #[derive(Clone)]
@@ -121,9 +121,13 @@ pub(super) async fn run(context: &Context<'_>) -> Result<Ran, Failure> {
                 let last = labels[index + 1..]
                     .iter()
                     .all(|later| later.as_deref() != Some(label));
-                let group = groups
-                    .entry(label.clone())
-                    .or_insert_with(|| held(context.scoped.clone(), rolled_back(context, label)));
+                let group = groups.entry(label.clone()).or_insert_with(|| {
+                    held(
+                        context.scoped.clone(),
+                        context.model.clone(),
+                        rolled_back(context, label),
+                    )
+                });
                 let (reply, answer) = oneshot::channel();
                 group
                     .requests
@@ -416,13 +420,13 @@ async fn resolving_reads(
                 owed
             },
         );
-    let mut evidence = Evidence::default();
+    let mut evidence = Evidence::new(context.model.clone());
     for (write, keys) in owed {
         context.expect_read(context.entity(&write.entity)?, &write.key, &keys);
         let found = tx
             .find(Wire::query(write.entity.clone()).is_in(write.key.clone(), keys))
             .await?;
-        evidence.read(step, &write.entity, &found);
+        evidence.read(step, &write.entity, &found)?;
     }
     Ok(evidence)
 }
@@ -436,11 +440,11 @@ const ROLLED_BACK: &str = "the step rolls its attempt back";
 /// against what the group's finds and inserts have answered, and ends the
 /// transaction after the last, rolling back when the case states the group
 /// rolled back.
-fn held(scoped: ScopedDatabase, rolls_back: bool) -> Group {
+fn held(scoped: ScopedDatabase, model: DomainModel, rolls_back: bool) -> Group {
     let (requests, receiver) = mpsc::unbounded_channel::<Request>();
     let receiver = Arc::new(Mutex::new(receiver));
     let fate = tokio::task::spawn_local(async move {
-        let evidence: Mutex<Evidence> = Mutex::new(Evidence::default());
+        let evidence: Mutex<Evidence> = Mutex::new(Evidence::new(model));
         let ended = scoped
             .transact(async |tx| -> Result<_, Unfinished> {
                 loop {
@@ -489,7 +493,7 @@ async fn perform(
                 .find(*query)
                 .await
                 .map_err(|error| format!("{error} ({})", error.code()))?;
-            evidence.lock().await.read(step, &target, &snapshot);
+            evidence.lock().await.read(step, &target, &snapshot)?;
             Ok(Some(snapshot))
         }
         Command::Write(writes) => {
@@ -510,13 +514,17 @@ fn pointer(step: usize, submission: usize) -> String {
 }
 
 /// What a unit of work holds to write against, in the order it met them:
-/// each find's rows under its step and target, and each object an insert
-/// answered under the insert's pointer and entity.
-#[derive(Default)]
+/// each object a find's graph reaches, under the find's step and the
+/// object's entity, and each object an insert answered under the insert's
+/// pointer and entity.
 struct Evidence {
-    readings: Vec<(usize, String, Vec<Node<Wire>>)>,
+    model: DomainModel,
+    readings: Vec<(usize, Vec<Reached>)>,
     inserted: Vec<(String, String, Inserted<Wire>)>,
 }
+
+/// An object a find's graph reaches, under its entity's name.
+type Reached = (String, Node<Wire>);
 
 /// An object a write settles against.
 enum Source {
@@ -525,9 +533,29 @@ enum Source {
 }
 
 impl Evidence {
-    fn read(&mut self, step: usize, target: &str, snapshot: &Snapshot<Wire>) {
-        self.readings
-            .push((step, target.to_owned(), snapshot.iter().collect()));
+    fn new(model: DomainModel) -> Self {
+        Self {
+            model,
+            readings: Vec::new(),
+            inserted: Vec::new(),
+        }
+    }
+
+    /// Holds every object `snapshot`, a find of `target` at step `step`,
+    /// reaches: each root, then what its included relationships reach.
+    fn read(
+        &mut self,
+        step: usize,
+        target: &str,
+        snapshot: &Snapshot<Wire>,
+    ) -> Result<(), Unassembled> {
+        let entity = corpus::entity(&self.model, target)?;
+        let mut reached = Vec::new();
+        for node in snapshot {
+            reach(entity, &node, &mut reached);
+        }
+        self.readings.push((step, reached));
+        Ok(())
     }
 
     /// The object `write` settles against: the one its `on` names, else its
@@ -539,11 +567,13 @@ impl Evidence {
             self.readings
                 .iter()
                 .rev()
-                .filter(|(read, target, _)| {
-                    *target == write.entity && step.is_none_or(|step| *read == step)
+                .filter(|(read, _)| step.is_none_or(|step| *read == step))
+                .find_map(|(_, nodes)| {
+                    nodes
+                        .iter()
+                        .find(|(entity, node)| *entity == write.entity && names(node.to_wire()))
                 })
-                .find_map(|(_, _, nodes)| nodes.iter().find(|node| names(node.to_wire())))
-                .map(|node| Source::Read(node.clone()))
+                .map(|(_, node)| Source::Read(node.clone()))
         };
         let inserted = |pointer: Option<&str>| {
             self.inserted
@@ -562,6 +592,23 @@ impl Evidence {
             None => inserted(None).or_else(|| read(None)),
         }
         .ok_or_else(|| format!("no evidence holds the {} row {key:?}", write.entity))
+    }
+}
+
+/// Pushes `node`, an object of `entity`, onto `reached` under its entity's
+/// name, then each object a relationship its read included at its path
+/// reaches.
+fn reach(entity: EntityMetadata<'_>, node: &Node<Wire>, reached: &mut Vec<Reached>) {
+    reached.push((entity.identity().to_string(), node.clone()));
+    for relationship in entity.relationships() {
+        let target = relationship.target();
+        if reaches_many(relationship) {
+            for related in node.many(relationship.name()).into_iter().flatten() {
+                reach(target, &related, reached);
+            }
+        } else if let Ok(Some(related)) = node.one(relationship.name()) {
+            reach(target, &related, reached);
+        }
     }
 }
 

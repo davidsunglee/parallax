@@ -4,7 +4,7 @@
 # JSON null are both refused before a case runs. `given.corrupt` states them as
 # storage instead.
 model: models/stream-coordinates.yaml
-tags: [m-snapshot-read, m-object-query, stored-data, corrupt, document-layout, graph, slice-snapshot-1]
+tags: [m-snapshot-read, m-object-query, m-storage-layout, stored-data, corrupt, document-layout, graph, slice-snapshot-1]
 shape: read
 given:
   corrupt:

@@ -6,7 +6,7 @@
 # one page delivers one of them — is what would expose a host-float rendering or a
 # lost fixed scale.
 model: models/stream-coordinates.yaml
-tags: [m-snapshot-read, m-object-query, stream, streamed-delivery, decimal, document-layout, cast, graph, slice-snapshot-1]
+tags: [m-snapshot-read, m-object-query, m-storage-layout, stream, streamed-delivery, decimal, document-layout, cast, graph, slice-snapshot-1]
 shape: read
 compileEligibility: { mode: run-only, reason: query-result-dependent }
 when:

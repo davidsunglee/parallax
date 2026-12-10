@@ -31,10 +31,15 @@ impl Ingress {
     }
 }
 
-/// The complete row an insertion opens: every member judged in declaration
-/// order, a nullable one Wire input omits stated empty, and an explicit
-/// version opened at its initial version.
-pub(super) fn opening(entity: EntityMetadata<'_>, payload: Payload) -> Result<EntityRow, Error> {
+/// The complete row an insertion opens, and the members its statement
+/// writes. Every member is judged in declaration order, a nullable one Wire
+/// input omits stated empty, and an explicit version opened at its initial
+/// version; the statement writes every member but one the input omits and
+/// the framework does not supply.
+pub(super) fn opening(
+    entity: EntityMetadata<'_>,
+    payload: Payload,
+) -> Result<(EntityRow, EntityRow), Error> {
     let members = entity.attributes().count();
     let ingress = Ingress::of(&payload);
     let stated = stated(entity, payload, |_| Ok(()))?.into_iter().fold(
@@ -44,18 +49,25 @@ pub(super) fn opening(entity: EntityMetadata<'_>, payload: Payload) -> Result<En
             row
         },
     );
-    entity
-        .attributes()
-        .zip(stated)
-        .map(|(attribute, value)| {
+    entity.attributes().zip(stated).enumerate().try_fold(
+        (EntityRow::absent(members), EntityRow::absent(members)),
+        |(opened, written), (position, (attribute, value))| {
+            let member = MemberPosition::new(position);
             let value = if attribute.optimistic_locking() {
                 Version::INITIAL.value(attribute.neutral_type()).map(Ok)
             } else {
                 value
             };
-            judged(entity, ingress, attribute, value.unwrap_or(Ok(Value::Null))).map(Some)
-        })
-        .collect()
+            let writes = value.is_some() || attribute.framework_owned();
+            let value = judged(entity, ingress, attribute, value.unwrap_or(Ok(Value::Null)))?;
+            let written = if writes {
+                written.with(member, value.clone())
+            } else {
+                written
+            };
+            Ok((opened.with(member, value), written))
+        },
+    )
 }
 
 /// The members an amendment assigns, each judged in the order its author

@@ -698,16 +698,11 @@ impl<R: Representation> Node<R> {
         node: &Self,
         relationship: &'static str,
     ) -> Result<Option<Node<T>>, Unloaded> {
-        let (index, position) = node.included::<T>(relationship, false)?;
-        let target = node.snapshot.positions[node.position as usize]
-            .edges(index)
-            .one(node.row);
-        Ok(target.map(|row| Node {
-            snapshot: Arc::clone(&node.snapshot),
-            position,
-            row,
-            representation: PhantomData,
-        }))
+        node.included::<T>(relationship, false)
+            .map(|reached| node.one_at(reached))
+            .ok_or(Unloaded {
+                relationship: Cow::Borrowed(relationship),
+            })
     }
 
     /// What the to-many relationship `relationship` of `node` reaches,
@@ -722,26 +717,50 @@ impl<R: Representation> Node<R> {
         node: &Self,
         relationship: &'static str,
     ) -> Result<NodeList<T>, Unloaded> {
-        let (index, position) = node.included::<T>(relationship, true)?;
-        let rows = node.snapshot.positions[node.position as usize]
+        node.included::<T>(relationship, true)
+            .map(|reached| node.many_at(reached))
+            .ok_or(Unloaded {
+                relationship: Cow::Borrowed(relationship),
+            })
+    }
+
+    /// The target the included relationship at `index` of the node's
+    /// position reaches at `position`, a row of `T`.
+    fn one_at<T: Representation>(&self, (index, position): (usize, u32)) -> Option<Node<T>> {
+        let target = self.snapshot.positions[self.position as usize]
             .edges(index)
-            .many(node.row);
-        Ok(NodeList::new(Span {
-            snapshot: Arc::clone(&node.snapshot),
+            .one(self.row);
+        target.map(|row| Node {
+            snapshot: Arc::clone(&self.snapshot),
+            position,
+            row,
+            representation: PhantomData,
+        })
+    }
+
+    /// The targets the included relationship at `index` of the node's
+    /// position reaches at `position`, rows of `T` in the relationship's
+    /// declared order.
+    fn many_at<T: Representation>(&self, (index, position): (usize, u32)) -> NodeList<T> {
+        let rows = self.snapshot.positions[self.position as usize]
+            .edges(index)
+            .many(self.row);
+        NodeList::new(Span {
+            snapshot: Arc::clone(&self.snapshot),
             position,
             start: rows.start,
             end: rows.end,
-        }))
+        })
     }
 
     /// The index among the node's position's included relationships of the
     /// one named `relationship`, and the position it reaches, which holds
-    /// structs of `T`.
-    fn included<T: Entity>(
+    /// rows of `T`.
+    fn included<T: Representation>(
         &self,
-        relationship: &'static str,
+        relationship: &str,
         to_many: bool,
-    ) -> Result<(usize, u32), Unloaded> {
+    ) -> Option<(usize, u32)> {
         let snapshot = &self.snapshot;
         snapshot
             .includes
@@ -751,7 +770,34 @@ impl<R: Representation> Node<R> {
                     && snapshot.table(included.position).stored::<T>().is_some()
             })
             .map(|(index, included)| (index, included.position))
-            .ok_or(Unloaded { relationship })
+    }
+}
+
+impl Node<Wire> {
+    /// What the to-one relationship named `relationship` reaches: `None`
+    /// for a loaded relationship with no target.
+    ///
+    /// # Errors
+    ///
+    /// [`Unloaded`] when the read did not include a to-one relationship of
+    /// that name at the node's path.
+    pub fn one(&self, relationship: &str) -> Result<Option<Self>, Unloaded> {
+        self.included::<Wire>(relationship, false)
+            .map(|reached| self.one_at(reached))
+            .ok_or_else(|| Unloaded::named(relationship))
+    }
+
+    /// What the to-many relationship named `relationship` reaches, in the
+    /// relationship's declared order.
+    ///
+    /// # Errors
+    ///
+    /// [`Unloaded`] when the read did not include a to-many relationship of
+    /// that name at the node's path.
+    pub fn many(&self, relationship: &str) -> Result<NodeList<Wire>, Unloaded> {
+        self.included::<Wire>(relationship, true)
+            .map(|reached| self.many_at(reached))
+            .ok_or_else(|| Unloaded::named(relationship))
     }
 }
 
@@ -804,9 +850,17 @@ impl<R: Representation> fmt::Debug for Node<R> {
 
 /// A relationship accessor's answer for a relationship its node's read did
 /// not include at the path that reached the node.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Unloaded {
-    relationship: &'static str,
+    relationship: Cow<'static, str>,
+}
+
+impl Unloaded {
+    fn named(relationship: &str) -> Self {
+        Self {
+            relationship: Cow::Owned(relationship.to_owned()),
+        }
+    }
 }
 
 impl fmt::Display for Unloaded {
