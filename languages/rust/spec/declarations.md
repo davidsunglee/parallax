@@ -434,9 +434,11 @@ fails as `parallax::Error` with core's code when the query is read.
 
 An integer literal within 64 bits reads exactly through any format. Any other
 number reads as precisely as the format hands it over. `serde_json` with its
-`arbitrary_precision` feature hands over the written digits, and the literal
-decodes once from them. A format that hands over a binary64 alone, such as
-`serde_json` without that feature, gives the binary64 nearest the number: at
+`arbitrary_precision` feature hands over the written digits when it reads
+text, as `from_str` and axum's `Json` do, and the literal decodes once from
+them. Through a `serde_json::Value` it hands over a binary64 wherever that
+binary64 spells the written number. A format that hands over a binary64
+alone, such as `serde_json` without that feature, gives the binary64 nearest the number: at
 an integer member an integral binary64 of 2^53 or more is refused, since it
 stands for several integers, and a `float32` member may round twice, once to
 the binary64 and again from it.
