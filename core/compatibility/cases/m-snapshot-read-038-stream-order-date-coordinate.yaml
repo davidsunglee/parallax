@@ -8,7 +8,7 @@
 # carrier back; a page re-encoding the coordinate from a managed value would agree
 # here only by coincidence and would have nothing to encode for a corrupt one.
 model: models/stream-coordinates.yaml
-tags: [m-snapshot-read, m-object-query, stream, streamed-delivery, date, document-layout, graph, slice-snapshot-1]
+tags: [m-snapshot-read, m-object-query, m-storage-layout, stream, streamed-delivery, date, document-layout, graph, slice-snapshot-1]
 shape: read
 compileEligibility: { mode: run-only, reason: query-result-dependent }
 when:

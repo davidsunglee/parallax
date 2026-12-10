@@ -141,7 +141,7 @@ impl UnitOfWork {
         payload: impl FnOnce() -> Payload,
     ) -> Result<(EntityRow, InsertionAuthority), Error> {
         target(entity)?;
-        let row = opening(entity, payload())?;
+        let (row, written) = opening(entity, payload())?;
         let key = ObjectKey::of(entity, &row);
         if self.standing.contains_key(&key) {
             return Err(refusal(
@@ -159,7 +159,7 @@ impl UnitOfWork {
             .any(|pending| pending.key == key && pending.change == Change::Destroy);
         self.pending.push(Pending {
             key,
-            row: row.clone(),
+            row: written,
             change: Change::Insert(authority),
             observed: None,
             barrier,

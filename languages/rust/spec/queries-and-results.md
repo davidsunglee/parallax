@@ -171,7 +171,7 @@ while let Some(order) = orders.try_next().await? { .. }
 |---|---|---|
 | `find(q)` | `Snapshot<T>` | Every result. Iterates as `Node<T>`; `len()`, `first()`, `get(i)`, `edition()` |
 | `find(q).one()` / `.optional()` | `Node<T>` / `Option<Node<T>>` | One result |
-| A to-many accessor | `NodeList<T>` | One node's targets. Iterates as `Node<T>`; `len()`, `first()`, `get(i)` |
+| A to-many accessor, or `many(name)` of a `Node<Wire>` | `NodeList<T>` | One node's targets. Iterates as `Node<T>`; `len()`, `first()`, `get(i)` |
 | `page(q, n)` | `SnapshotPage<T>` | One page. Iterates as `Node<T>`; `len()`, `first()`, `get(i)`, `edition()`, `has_next()` |
 | `stream(q)` | `SnapshotStream<T>` | Results, page by page |
 
@@ -278,3 +278,9 @@ plans. A Typed node projects to its Wire value with `to_wire()`
 ([Declarations](declarations.md#json)), which a `WireObject` holds: `get`
 reads an attribute, and `member` and `iter` also reach the included
 relationships, as `WireMember::Value`, `Object` or `List`.
+A `Node<Wire>` reaches an included relationship by its name, as a Typed
+node's generated accessor does: `node.one("customer")` answers an
+`Option<Node<Wire>>` and `node.many("items")` a `NodeList<Wire>`. Each
+answers for what the node's read included at the path that reached the node,
+and returns `Err(Unloaded)` naming the relationship where the read included
+no relationship of that name and cardinality there.

@@ -7,7 +7,7 @@
 # rows carry that token, so one is delivered and the other sought — would show
 # it.
 model: models/stream-coordinates.yaml
-tags: [m-snapshot-read, m-object-query, stream, streamed-delivery, uuid, document-layout, graph, slice-snapshot-1]
+tags: [m-snapshot-read, m-object-query, m-storage-layout, stream, streamed-delivery, uuid, document-layout, graph, slice-snapshot-1]
 shape: read
 compileEligibility: { mode: run-only, reason: query-result-dependent }
 when:

@@ -4,7 +4,7 @@
 # whose required `address.street` is corrupted. That root stays hydratable and publishes
 # its own diagnostic graph at its result position, and the finding costs no other root.
 model: models/customer.yaml
-tags: [m-snapshot-read, sharing-scope, stored-data, relationship, to-one, graph, slice-snapshot-1]
+tags: [m-snapshot-read, m-storage-layout, sharing-scope, stored-data, relationship, to-one, graph, slice-snapshot-1]
 shape: read
 given:
   corrupt:

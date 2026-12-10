@@ -5,7 +5,7 @@
 # widths share one host carrier, and only the declaration decides which cast the
 # continuing page — two rows carry that value — is measured under.
 model: models/stream-coordinates.yaml
-tags: [m-snapshot-read, m-object-query, stream, streamed-delivery, float64, document-layout, cast, graph, slice-snapshot-1]
+tags: [m-snapshot-read, m-object-query, m-storage-layout, stream, streamed-delivery, float64, document-layout, cast, graph, slice-snapshot-1]
 shape: read
 compileEligibility: { mode: run-only, reason: query-result-dependent }
 when:

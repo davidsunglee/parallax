@@ -6,7 +6,7 @@
 # sought — is what proves the width is the declaration's rather than the host's,
 # Python carrying both widths as `float`.
 model: models/stream-coordinates.yaml
-tags: [m-snapshot-read, m-object-query, stream, streamed-delivery, float32, document-layout, cast, graph, slice-snapshot-1]
+tags: [m-snapshot-read, m-object-query, m-storage-layout, stream, streamed-delivery, float32, document-layout, cast, graph, slice-snapshot-1]
 shape: read
 compileEligibility: { mode: run-only, reason: query-result-dependent }
 when:

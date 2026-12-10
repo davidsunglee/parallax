@@ -7,7 +7,7 @@
 # a dialect cast, and the cast of `1.500` is `1.50`, an ordinary member of the
 # declared value space that the database ranks smallest of the three.
 model: models/stream-coordinates.yaml
-tags: [m-snapshot-read, m-object-query, m-sql, stream, streamed-delivery, stored-data, corrupt, decimal, document-layout, graph, slice-snapshot-1]
+tags: [m-snapshot-read, m-object-query, m-sql, m-storage-layout, stream, streamed-delivery, stored-data, corrupt, decimal, document-layout, graph, slice-snapshot-1]
 shape: read
 compileEligibility: { mode: run-only, reason: query-result-dependent }
 given:

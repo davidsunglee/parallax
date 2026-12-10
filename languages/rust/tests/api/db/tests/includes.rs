@@ -7,8 +7,8 @@ mod common;
 use common::{AppError, failure};
 use parallax::prelude::*;
 use parallax::{
-    Database, ErrorKind, Node, NodeList, ScopedDatabase, Snapshot, Value, WireMember, WireObject,
-    WireQuery,
+    Database, ErrorKind, Node, NodeList, ScopedDatabase, Snapshot, Value, Wire, WireMember,
+    WireObject, WireQuery,
 };
 use parallax_fixture_db::{PINNED_POSTGRES, TestDatabase, provisioner};
 use parallax_postgres::PostgresBinding;
@@ -363,6 +363,110 @@ async fn a_nested_include_answers_each_level_and_a_back_reference_the_row_it_arr
         let item = order.items().unwrap().first().unwrap();
         assert!(item.order().is_err(), "the path ends at the items");
     }
+}
+
+/// Wire navigation from a module that imports no generated trait and no
+/// prelude.
+mod by_name {
+    use parallax::{Node, NodeList, Unloaded, Value, Wire};
+
+    pub fn orders(customer: &Node<Wire>) -> Result<NodeList<Wire>, Unloaded> {
+        customer.many("orders")
+    }
+
+    pub fn customer(order: &Node<Wire>) -> Result<Option<Node<Wire>>, Unloaded> {
+        order.one("customer")
+    }
+
+    pub fn key(node: &Node<Wire>) -> i64 {
+        match node.to_wire().get("id") {
+            Some(Value::Int64(id)) => *id,
+            other => panic!("a key is an int64, not {other:?}"),
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_wire_node_reaches_an_included_relationship_by_name_as_a_typed_accessor_does() {
+    let (_database, db) = orders().await;
+    let query: WireQuery = serde_json::from_value(json!({
+        "target": "Customer",
+        "predicate": { "true": {} },
+        "includes": [
+            { "segments": [{ "rel": "Customer.orders" }, { "rel": "Order.items" }] },
+            { "segments": [{ "rel": "Customer.orders" }, { "rel": "Order.customer" }] },
+        ],
+    }))
+    .unwrap();
+    let customer = db.find(query).one().await.unwrap();
+    let typed = db
+        .find(
+            Customer::all()
+                .include(|c| c.orders().items())
+                .include(|c| c.orders().customer()),
+        )
+        .one()
+        .await
+        .unwrap();
+
+    let orders = by_name::orders(&customer).unwrap();
+    let typed_orders = typed.orders().unwrap();
+    assert_eq!(
+        orders
+            .iter()
+            .map(|order| order.to_wire())
+            .collect::<Vec<_>>(),
+        typed_orders
+            .iter()
+            .map(|order| order.to_wire())
+            .collect::<Vec<_>>()
+    );
+    let mut orders: Vec<Node<Wire>> = orders.iter().collect();
+    orders.sort_by_key(by_name::key);
+    let items = orders[0].many("items").unwrap();
+    assert_eq!(
+        items
+            .iter()
+            .map(|item| by_name::key(&item))
+            .collect::<Vec<_>>(),
+        [101, 102, 100]
+    );
+    let back = by_name::customer(&orders[0]).unwrap().unwrap();
+    assert_eq!(by_name::key(&back), 1);
+    assert!(
+        back.many("orders").is_err(),
+        "the path ends at the customer"
+    );
+    assert!(items.first().unwrap().one("order").is_err());
+
+    for (unloaded, name) in [
+        (customer.one("orders").map(drop).unwrap_err(), "orders"),
+        (
+            orders[0].many("customer").map(drop).unwrap_err(),
+            "customer",
+        ),
+        (customer.many("invoices").map(drop).unwrap_err(), "invoices"),
+    ] {
+        let error = parallax::Error::from(unloaded);
+        assert_eq!(
+            (error.kind(), error.code()),
+            (ErrorKind::Usage, "relationship-unloaded")
+        );
+        assert!(error.to_string().contains(name), "{error}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_wire_node_answers_none_for_a_loaded_to_one_without_a_target() {
+    let (_database, db) = orders().await;
+    let query: WireQuery = serde_json::from_value(json!({
+        "target": "Order",
+        "predicate": { "eq": { "path": "Order.id", "value": 12 } },
+        "includes": [{ "segments": [{ "rel": "Order.customer" }] }],
+    }))
+    .unwrap();
+    let order = db.find(query).one().await.unwrap();
+    assert!(by_name::customer(&order).unwrap().is_none());
 }
 
 #[tokio::test(flavor = "multi_thread")]

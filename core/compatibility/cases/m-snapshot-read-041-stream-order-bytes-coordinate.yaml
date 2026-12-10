@@ -6,7 +6,7 @@
 # database evaluated from anything derived off the root's own decoded value, while
 # retaining the extraction path and the key tie.
 model: models/stream-coordinates.yaml
-tags: [m-snapshot-read, m-object-query, stream, streamed-delivery, bytes, document-layout, graph, slice-snapshot-1]
+tags: [m-snapshot-read, m-object-query, m-storage-layout, stream, streamed-delivery, bytes, document-layout, graph, slice-snapshot-1]
 shape: read
 compileEligibility: { mode: run-only, reason: query-result-dependent }
 when:

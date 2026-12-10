@@ -4,7 +4,7 @@ use common::{
     AppError, Reading, TestDatabase, Wallet, database, grace, log_writes, logged_writes, scope,
 };
 use parallax::prelude::*;
-use parallax::{ErrorKind, Wire};
+use parallax::{ErrorKind, Value, Wire};
 
 const INSERT_ROWS: &str = "insert into px.wallet(id, owner, balance, note) select * from \
      unnest(cast($1 as bigint[]), cast($2 as text[]), cast($3 as bigint[]), cast($4 as text[]))";
@@ -60,7 +60,13 @@ async fn like_wire_inserts_open_their_rows_in_one_statement_in_admission_order()
     })
     .await
     .unwrap();
-    assert_eq!(logged_writes(&database).await, [INSERT_ROWS]);
+    assert_eq!(
+        logged_writes(&database).await,
+        [
+            "insert into px.wallet(id, owner, balance) select * from unnest(cast($1 as bigint[]), \
+             cast($2 as text[]), cast($3 as bigint[]))"
+        ]
+    );
     assert_eq!(
         wallets(&database).await,
         [
@@ -69,6 +75,45 @@ async fn like_wire_inserts_open_their_rows_in_one_statement_in_admission_order()
             "10 mira 100 null",
             "11 omar 20 null",
             "12 nell 30 null"
+        ]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_wire_insert_lists_only_the_members_it_states() {
+    let database = logged_database().await;
+    let db = scope(&database).await;
+    db.transact(async |tx| {
+        let row = |id: i64| {
+            Wire::row("Wallet")
+                .set("id", id)
+                .set("owner", "lin")
+                .set("balance", 5_i64)
+        };
+        tx.insert(row(3)).await?;
+        tx.insert(row(4).set("note", Value::Null)).await?;
+        let inserted = tx.insert(row(5)).await?;
+        tx.amend(inserted.edit(|row| row.set("note", "gift")))
+            .await?;
+        Ok::<_, AppError>(())
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        logged_writes(&database).await,
+        [
+            "insert into px.wallet(id, owner, balance) values ($1, $2, $3)",
+            INSERT_ROWS
+        ]
+    );
+    assert_eq!(
+        wallets(&database).await,
+        [
+            "1 ada 100 null",
+            "2 grace 250 savings",
+            "3 lin 5 null",
+            "4 lin 5 null",
+            "5 lin 5 gift"
         ]
     );
 }
