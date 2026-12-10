@@ -203,6 +203,31 @@ async fn each_string_operator_selects_the_same_rows_typed_and_documented() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_match_ignoring_case_folds_its_pattern_as_the_database_folds_the_text() {
+    let (database, db) = wallets().await;
+    database
+        .query("insert into px.wallet (id, owner, balance, note) values (5, 'kim', 10, 'ΟΣ')")
+        .await;
+    let typed = db
+        .find(Wallet::filter(|w| w.note.ignoring_case().contains("ΟΣ")))
+        .await
+        .unwrap();
+    assert_eq!(
+        typed_ids(&typed),
+        [5],
+        "a final sigma folds as its text does"
+    );
+    let documented = node(
+        "contains",
+        &json!({ "path": "Wallet.note", "value": "ΟΣ", "caseInsensitive": true }),
+    );
+    assert_eq!(
+        wire_ids(&db.find(document(&documented)).await.unwrap()),
+        [5]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_method_chain_groups_a_disjunction_it_conjoins_in_the_order_it_was_written() {
     let (_database, db) = wallets().await;
     let read = async |predicate: fn(&<Wallet as Entity>::Fields) -> Predicate<Wallet>| {
@@ -338,6 +363,10 @@ async fn a_query_the_model_refuses_fails_before_any_statement() {
             "operand-invalid",
         ),
         (Wallet::all().limit(0), "query-clause-invalid"),
+        (
+            Wallet::all().order_by(|w| (w.id.asc(), w.balance.desc(), w.id.desc())),
+            "sort-key-duplicate-attribute",
+        ),
     ];
     for (query, code) in typed {
         assert_eq!(failure(db.find(query).await), usage(code), "{code}");
@@ -382,6 +411,17 @@ async fn a_query_the_model_refuses_fails_before_any_statement() {
                 "orderBy": [{ "attr": "Reading.id" }],
             }),
             "attribute-outside-active-position",
+        ),
+        (
+            json!({
+                "target": "Wallet",
+                "predicate": { "true": {} },
+                "orderBy": [
+                    { "attr": "Wallet.note", "direction": "desc" },
+                    { "attr": "Wallet.note", "nulls": "first" },
+                ],
+            }),
+            "sort-key-duplicate-attribute",
         ),
     ];
     for (spelled, code) in refused {

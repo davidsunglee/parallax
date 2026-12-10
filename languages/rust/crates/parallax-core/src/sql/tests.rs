@@ -119,25 +119,42 @@ fn a_null_placement_orders_a_nullable_member_alone_and_the_cap_binds_last() {
             },
         )
     };
-    let plan = ordered(
-        vec![
-            key("note", SortDirection::Ascending, NullPlacement::NullsFirst),
-            key("note", SortDirection::Descending, NullPlacement::NullsLast),
-            key("note", SortDirection::Descending, NullPlacement::NullsFirst),
-            key("id", SortDirection::Descending, NullPlacement::NullsLast),
-        ],
-        Some(5),
-    );
-    assert_eq!(
-        sql(&model, &plan),
-        "select t0.id, t0.note from px.wallet t0 where t0.id = ? \
-         order by t0.note asc nulls first, t0.note desc nulls last, t0.note desc, t0.id desc \
-         limit ?"
-    );
-    assert_eq!(
-        plan.binds(),
-        [Bind::Scalar(Value::Int64(1)), Bind::Scalar(Value::Int64(5))]
-    );
+    for (direction, nulls, term) in [
+        (
+            SortDirection::Ascending,
+            NullPlacement::NullsFirst,
+            "t0.note asc nulls first",
+        ),
+        (
+            SortDirection::Descending,
+            NullPlacement::NullsLast,
+            "t0.note desc nulls last",
+        ),
+        (
+            SortDirection::Descending,
+            NullPlacement::NullsFirst,
+            "t0.note desc",
+        ),
+    ] {
+        let plan = ordered(
+            vec![
+                key("note", direction, nulls),
+                key("id", SortDirection::Descending, NullPlacement::NullsLast),
+            ],
+            Some(5),
+        );
+        assert_eq!(
+            sql(&model, &plan),
+            format!(
+                "select t0.id, t0.note from px.wallet t0 where t0.id = ? \
+                 order by {term}, t0.id desc limit ?"
+            )
+        );
+        assert_eq!(
+            plan.binds(),
+            [Bind::Scalar(Value::Int64(1)), Bind::Scalar(Value::Int64(5))]
+        );
+    }
     let first = ordered(
         vec![key(
             "id",

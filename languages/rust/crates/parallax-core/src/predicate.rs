@@ -547,7 +547,7 @@ impl Predicate {
                 case_insensitive,
             } => {
                 let member = subject.field(entity, Reading::Text)?;
-                let (pattern, escaped) = bound_pattern(operator, &pattern, case_insensitive);
+                let (pattern, escaped) = bound_pattern(operator, &pattern);
                 binds.push(Bind::Scalar(Value::String(pattern)));
                 if escaped {
                     binds.push(Bind::Scalar(Value::String(ESCAPE.to_owned())));
@@ -602,29 +602,26 @@ fn resolve_each(
 
 /// The pattern a string operator binds, and whether it escapes a wildcard:
 /// `like` and `notLike` bind their pattern as written, and an affix
-/// operator escapes its text's wildcards and the escape character, folds it
-/// to lower case where the match ignores case, and wraps it in wildcards.
-fn bound_pattern(operator: StringMatch, text: &str, case_insensitive: bool) -> (String, bool) {
-    let affixed = |text: &str| {
-        let escaped: String = text
-            .chars()
-            .flat_map(|character| {
-                let wildcard = matches!(character, '\\' | '%' | '_');
-                wildcard.then_some('\\').into_iter().chain([character])
-            })
-            .collect();
-        let pattern = match operator {
-            StringMatch::StartsWith => format!("{escaped}%"),
-            StringMatch::EndsWith => format!("%{escaped}"),
-            _ => format!("%{escaped}%"),
-        };
-        (pattern, escaped.len() != text.len())
-    };
-    match operator {
-        StringMatch::Like | StringMatch::NotLike => (text.to_owned(), false),
-        _ if case_insensitive => affixed(&text.to_lowercase()),
-        _ => affixed(text),
+/// operator escapes its text's wildcards and the escape character and wraps
+/// it in wildcards. Neither is folded here where the match ignores case:
+/// SQL `lower(?)` is the only fold, the one the subject receives too.
+fn bound_pattern(operator: StringMatch, text: &str) -> (String, bool) {
+    if matches!(operator, StringMatch::Like | StringMatch::NotLike) {
+        return (text.to_owned(), false);
     }
+    let escaped: String = text
+        .chars()
+        .flat_map(|character| {
+            let wildcard = matches!(character, '\\' | '%' | '_');
+            wildcard.then_some('\\').into_iter().chain([character])
+        })
+        .collect();
+    let pattern = match operator {
+        StringMatch::StartsWith => format!("{escaped}%"),
+        StringMatch::EndsWith => format!("%{escaped}"),
+        _ => format!("%{escaped}%"),
+    };
+    (pattern, escaped.len() != text.len())
 }
 
 #[cfg(test)]

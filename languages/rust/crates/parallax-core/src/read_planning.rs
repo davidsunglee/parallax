@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use crate::error::{Error, ErrorKind};
 use crate::model::{DomainModel, EntityId, EntityMetadata, Spelled};
-use crate::object_query::{ObjectQuery, OrderTerm, cap};
+use crate::object_query::{ObjectQuery, OrderTerm, cap, ordering};
 use crate::port::Bind;
 use crate::predicate::PredicateShape;
 use crate::supported::plain;
@@ -37,11 +37,7 @@ impl ReadPlan {
     pub fn new(entity: EntityMetadata<'_>, query: ObjectQuery) -> Result<Self, Error> {
         let mut operands = Vec::new();
         let select = query.predicate.resolve(entity, &mut operands)?;
-        let order = query
-            .order_by
-            .into_iter()
-            .map(|key| key.resolve(entity))
-            .collect::<Result<_, _>>()?;
+        let order = ordering(query.order_by, entity)?.into();
         let limit = cap(query.limit)?;
         plain(entity)?;
         Ok(Self {

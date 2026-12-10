@@ -110,6 +110,60 @@ fn a_cap_for_strict_cardinality_keeps_a_tighter_authored_cap() {
 }
 
 #[test]
+fn a_sort_key_repeating_an_attribute_in_any_spelling_is_refused() {
+    let model = model();
+    let ordered = |keys: Vec<(Path, SortDirection, NullPlacement)>| {
+        planned(
+            &model,
+            ObjectQuery {
+                order_by: keys
+                    .into_iter()
+                    .map(|(attribute, direction, nulls)| SortKey {
+                        attribute,
+                        direction,
+                        nulls,
+                    })
+                    .collect(),
+                ..ObjectQuery::filtered(Predicate::Constant(true))
+            },
+        )
+    };
+    let refused = ordered(vec![
+        (
+            Path::parse("sales.Wallet.id").unwrap(),
+            SortDirection::Descending,
+            NullPlacement::NullsLast,
+        ),
+        (
+            Path::member("note"),
+            SortDirection::Ascending,
+            NullPlacement::NullsLast,
+        ),
+        (
+            Path::parse("Wallet.id").unwrap(),
+            SortDirection::Ascending,
+            NullPlacement::NullsFirst,
+        ),
+    ]);
+    assert_eq!(refused.unwrap_err().code(), "sort-key-duplicate-attribute");
+    assert!(
+        ordered(vec![
+            (
+                Path::member("id"),
+                SortDirection::Ascending,
+                NullPlacement::NullsLast
+            ),
+            (
+                Path::member("note"),
+                SortDirection::Ascending,
+                NullPlacement::NullsLast
+            ),
+        ])
+        .is_ok()
+    );
+}
+
+#[test]
 fn a_query_is_diagnosed_before_its_entity_shape_is_judged() {
     let model = model();
     let tagged = model.entity(&TAGGED).unwrap();

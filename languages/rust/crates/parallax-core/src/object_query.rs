@@ -64,6 +64,29 @@ impl SortKey {
     }
 }
 
+/// The Sort Keys `keys` resolved against `entity`, each attribute once:
+/// rows a key leaves tied agree on its attribute, so a later key over it
+/// could never change the order.
+pub(crate) fn ordering(
+    keys: Vec<SortKey>,
+    entity: EntityMetadata<'_>,
+) -> Result<Vec<OrderTerm>, Error> {
+    let mut terms: Vec<OrderTerm> = Vec::with_capacity(keys.len());
+    for key in keys {
+        let attribute = key.attribute.to_string();
+        let term = key.resolve(entity)?;
+        if terms.iter().any(|earlier| earlier.member == term.member) {
+            return Err(Error::new(
+                ErrorKind::Usage,
+                "sort-key-duplicate-attribute",
+                format!("{attribute} repeats an attribute an earlier Sort Key already orders by"),
+            ));
+        }
+        terms.push(term);
+    }
+    Ok(terms)
+}
+
 /// The cap `limit` states, which is positive.
 pub(crate) fn cap(limit: Option<u64>) -> Result<Option<u64>, Error> {
     match limit {
