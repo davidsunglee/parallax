@@ -549,13 +549,13 @@ async fn read(context: &Context<'_>) -> Result<Ran, Failure> {
 }
 
 /// The size and offset of the page `page` states.
-fn window(page: &JsonValue) -> Result<(usize, usize), Unassembled> {
+pub(crate) fn window(page: &JsonValue) -> Result<(usize, usize), Unassembled> {
     let field = |name| match page {
         JsonValue::Mapping(fields) => match fields.get(name) {
             Some(JsonValue::Integer(integer)) => integer
-                .as_i64()
-                .and_then(|integer| usize::try_from(integer).ok())
-                .ok_or_else(|| format!("the page's {name} is no count")),
+                .to_string()
+                .parse()
+                .map_err(|_| format!("the page's {name} is no count")),
             _ => Err(format!("the page states no integer {name}")),
         },
         _ => Err("the page is not a mapping".to_owned()),
