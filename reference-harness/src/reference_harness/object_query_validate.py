@@ -14,8 +14,8 @@ violated rule:
   value object — a value object is not a queryable root entity (m-value-object
   contract 5);
 * a **Sort Key** over a scalar collection, which is not one scalar value;
-* a **Sort Key** repeating an attribute an earlier key already orders by
-  (m-object-query).
+* a **Sort Key** repeating an attribute an earlier key already orders by,
+  compared by the Entity declaring it (m-object-query).
 
 The reference harness (a non-normative oracle) runs this so the reference
 implementation actually rejects what the `rejected` cases pin — the same refusal
@@ -27,6 +27,7 @@ from __future__ import annotations
 from typing import Any
 
 from .case import Entity
+from .inheritance import Family
 from .value_object_resolve import (
     DEEP_FETCH_VALUE_OBJECT_SEGMENT,
     FIND_ROOT_VALUE_OBJECT,
@@ -37,7 +38,7 @@ from .value_object_resolve import (
 )
 
 
-def validate_object_query(entity: Entity, query: Any) -> None:
+def validate_object_query(entity_defs: list[dict[str, Any]], entity: Entity, query: Any) -> None:
     """Reject *query*'s non-predicate clauses pre-SQL if they misuse a value
     object; else return. Used ONLY for ``rejected`` cases, so it rejects the
     specific negative inputs the corpus pins rather than validating every query.
@@ -45,22 +46,34 @@ def validate_object_query(entity: Entity, query: Any) -> None:
     if not isinstance(query, dict):
         return
     _check_source_guard(entity, query.get("narrowTo"))
+    family = Family(entity_defs)
     ordered: set[str] = set()
     for key in query.get("orderBy", []) or []:
         if isinstance(key, dict):
             _check_find_root(entity, key.get("attr"))
             _check_order_key_scalar(entity, key.get("attr"))
-            _check_order_key_once(entity, key.get("attr"), ordered)
+            _check_order_key_once(family, key.get("attr"), ordered)
     _check_includes(entity, query.get("includes", []) or [])
 
 
-def _check_order_key_once(entity: Entity, subject: Any, ordered: set[str]) -> None:
-    """One attribute occurs once in ``orderBy``, compared with the queried
-    Entity's bare and canonical spellings read as one."""
+def _check_order_key_once(family: Family, subject: Any, ordered: set[str]) -> None:
+    """One attribute occurs once in ``orderBy``, identified by the Entity that
+    declares it, so any spelling of its owner or a descendant reads as one."""
     if not isinstance(subject, str):
         return
     cls, _, member = subject.rpartition(".")
-    resolved = f"{entity.canonical_name if _names(entity, cls) else cls}.{member}"
+    declaring = next(
+        (
+            name
+            for name in family.ancestry(cls)
+            if any(
+                isinstance(attribute, dict) and attribute.get("name") == member
+                for attribute in family.defs[name].get("attributes", []) or []
+            )
+        ),
+        cls,
+    )
+    resolved = f"{declaring}.{member}"
     if resolved in ordered:
         raise RejectionError(
             SORT_KEY_DUPLICATE_ATTRIBUTE,

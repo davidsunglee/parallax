@@ -785,7 +785,7 @@ def _assert_rejected(case: Case) -> None:
             # m-inheritance) decides the resolved position before typed literals.
             validate_query_inheritance(case.model.entity_defs, query)
             validate_query_predicate(case.model.entity_defs, query)
-            validate_object_query(case.model.entity(query["target"]), query)
+            validate_object_query(case.model.entity_defs, case.model.entity(query["target"]), query)
             refuse_path_past_back_reference(case.model, query)
         elif "write" in case.when:
             form, write = _rejected_write_input(case)

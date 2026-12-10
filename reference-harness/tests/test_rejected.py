@@ -143,6 +143,11 @@ def _order_entity():
     return load_model(_COMPATIBILITY_ROOT, "models/orders.yaml").root_entity
 
 
+def _validate_query(model: str, query: dict[str, Any]) -> None:
+    loaded = load_model(_COMPATIBILITY_ROOT, f"models/{model}.yaml")
+    validate_object_query(loaded.entity_defs, loaded.entity(query["target"]), query)
+
+
 # --- the authored corpus runs DB-free and rejects with the named rule -------
 
 
@@ -2110,8 +2115,8 @@ def test_deep_fetch_path_root_narrow_naming_a_value_object_rejected() -> None:
     # subtypes, so naming one there is the same refusal a value-object-rooted
     # reference gets — reported against the guard, not against a segment.
     with pytest.raises(RejectionError) as exc:
-        validate_object_query(
-            _customer_entity(),
+        _validate_query(
+            "customer",
             {
                 "target": "Customer",
                 "predicate": {"true": {}},
@@ -2126,8 +2131,8 @@ def test_deep_fetch_path_root_narrow_naming_a_value_object_rejected() -> None:
 def test_deep_fetch_path_root_narrow_over_entities_is_accepted() -> None:
     # The subtype-position rules themselves belong to the inheritance walk, so a
     # guard naming Entities passes this validator untouched.
-    validate_object_query(
-        _customer_entity(),
+    _validate_query(
+        "customer",
         {
             "target": "Customer",
             "predicate": {"true": {}},
@@ -2136,20 +2141,33 @@ def test_deep_fetch_path_root_narrow_over_entities_is_accepted() -> None:
     )
 
 
-def test_a_sort_key_repeating_an_attribute_in_another_spelling_is_rejected() -> None:
+@pytest.mark.parametrize(
+    ("model", "target", "first", "repeat"),
+    [
+        ("orders", "Order", "parallax.compatibility.Order.qty", "Order.qty"),
+        ("payment", "CardPayment", "Payment.amount", "CardPayment.amount"),
+        (
+            "payment",
+            "parallax.compatibility.CardPayment",
+            "parallax.compatibility.Payment.amount",
+            "CardPayment.amount",
+        ),
+    ],
+)
+def test_a_sort_key_repeating_an_attribute_in_another_spelling_is_rejected(
+    model: str, target: str, first: str, repeat: str
+) -> None:
     def ordered(*attrs: str) -> dict[str, Any]:
         return {
-            "target": "Order",
+            "target": target,
             "predicate": {"true": {}},
             "orderBy": [{"attr": attr} for attr in attrs],
         }
 
     with pytest.raises(RejectionError) as exc:
-        validate_object_query(
-            _order_entity(), ordered("parallax.compatibility.Order.qty", "Order.qty")
-        )
+        _validate_query(model, ordered(first, repeat))
     assert exc.value.rule == SORT_KEY_DUPLICATE_ATTRIBUTE
-    validate_object_query(_order_entity(), ordered("Order.qty", "Order.name"))
+    _validate_query(model, ordered(first, f"{repeat.rpartition('.')[0]}.id"))
 
 
 def test_an_element_scoped_undeclared_member_rejected() -> None:
