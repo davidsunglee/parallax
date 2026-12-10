@@ -2,7 +2,7 @@
 //! model, and the bounded cache that renders each shape once per root.
 
 use std::borrow::Cow;
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::fmt::Write as _;
 use std::num::NonZeroUsize;
 use std::sync::Arc;
@@ -247,6 +247,7 @@ fn render_read<'m>(
         model,
         binding,
         aliases: Cell::new(0),
+        identifiers: RefCell::default(),
     };
     let root = text.row(entity);
     let layout = entity.layout();
@@ -309,7 +310,7 @@ fn render_read<'m>(
         })
         .collect();
     StatementTemplate {
-        sql: numbered(&sql).into(),
+        sql: numbered(&sql, &text.identifiers.borrow()).into(),
         member_cells,
         bound: Box::default(),
     }
@@ -319,27 +320,10 @@ fn render_read<'m>(
 const SOURCE: char = '\u{1}';
 /// The marker opening a table alias where a column or a lock names it.
 const REFERENCE: char = '\u{2}';
-/// The marker closing either.
+/// The marker opening the place of an identifier the binding supplies.
+const IDENTIFIER: char = '\u{4}';
+/// The marker closing any of them.
 const CLOSE: char = '\u{3}';
-/// The marker before a marker character an identifier holds as its own.
-const ESCAPE: char = '\u{4}';
-
-/// `identifier` with each marker character it holds escaped, so a binding's
-/// raw identifier never reads as an alias.
-fn escaped(identifier: &str) -> Cow<'_, str> {
-    let marker = |character| matches!(character, SOURCE | REFERENCE | CLOSE | ESCAPE);
-    if !identifier.contains(marker) {
-        return Cow::Borrowed(identifier);
-    }
-    let mut escaped = String::with_capacity(identifier.len() + 1);
-    for character in identifier.chars() {
-        if marker(character) {
-            escaped.push(ESCAPE);
-        }
-        escaped.push(character);
-    }
-    Cow::Owned(escaped)
-}
 
 /// A table alias while its statement is written. A scalar subquery's
 /// select list precedes its own table source, so an alias takes its number
@@ -354,6 +338,18 @@ impl std::fmt::Display for Alias {
     }
 }
 
+/// The place of the binding's identifier at this index while its statement
+/// is written: a raw identifier may hold any marker character, so it joins
+/// the text only as its aliases are numbered.
+#[derive(Clone, Copy)]
+struct Identifier(usize);
+
+impl std::fmt::Display for Identifier {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "{IDENTIFIER}{}{CLOSE}", self.0)
+    }
+}
+
 /// A piece of a statement's text while its aliases are numbered.
 enum Piece<'s> {
     Text(&'s str),
@@ -362,26 +358,26 @@ enum Piece<'s> {
 }
 
 /// `sql` with each alias marker replaced by its number in source order, and
-/// each escaped character restored.
-fn numbered(sql: &str) -> String {
+/// each identifier's place by the identifier.
+fn numbered(sql: &str, identifiers: &[Cow<'_, str>]) -> String {
     let mut pieces = Vec::new();
     let mut rest = sql;
-    while let Some(start) = rest.find([SOURCE, REFERENCE, ESCAPE]) {
+    while let Some(start) = rest.find([SOURCE, REFERENCE, IDENTIFIER]) {
         pieces.push(Piece::Text(&rest[..start]));
         let (marker, after) = rest[start..].split_at(1);
-        if marker.starts_with(ESCAPE) {
-            let (character, tail) = after.split_at(1);
-            pieces.push(Piece::Text(character));
-            rest = tail;
-        } else {
-            let (alias, tail) = after.split_once(CLOSE).unwrap_or_else(|| unreachable!());
-            pieces.push(if marker.starts_with(SOURCE) {
-                Piece::Source(alias)
-            } else {
-                Piece::Reference(alias)
-            });
-            rest = tail;
-        }
+        let (held, tail) = after.split_once(CLOSE).unwrap_or_else(|| unreachable!());
+        pieces.push(match marker.chars().next() {
+            Some(SOURCE) => Piece::Source(held),
+            Some(REFERENCE) => Piece::Reference(held),
+            _ => {
+                let identifier = held
+                    .parse()
+                    .ok()
+                    .and_then(|index: usize| identifiers.get(index));
+                Piece::Text(identifier.unwrap_or_else(|| unreachable!()))
+            }
+        });
+        rest = tail;
     }
     pieces.push(Piece::Text(rest));
     let order: Vec<&str> = pieces
@@ -424,12 +420,13 @@ impl<'m> ScopeRows<'m> {
     }
 }
 
-/// What a read's text is written from: the model, its binding, and the
-/// aliases handed out so far.
+/// What a read's text is written from: the model, its binding, the aliases
+/// handed out so far, and the binding's identifiers the text names.
 struct Text<'t> {
     model: &'t DomainModel,
     binding: &'t ResolvedBinding,
     aliases: Cell<usize>,
+    identifiers: RefCell<Vec<Cow<'t, str>>>,
 }
 
 impl<'t> Text<'t> {
@@ -446,28 +443,32 @@ impl<'t> Text<'t> {
         self.row(self.model.entity_by_id(hop.target()))
     }
 
+    fn identifier(&self, identifier: Cow<'t, str>) -> Identifier {
+        let mut identifiers = self.identifiers.borrow_mut();
+        identifiers.push(identifier);
+        Identifier(identifiers.len() - 1)
+    }
+
     /// The table source introducing `row`.
     fn source(&self, row: Row<'_>) -> String {
         let table = self
             .binding
             .table(row.entity)
             .map_or("", |table| table.sql_reference());
-        format!("{} {SOURCE}{}{CLOSE}", escaped(table), row.alias.0)
+        let table = self.identifier(Cow::Borrowed(table));
+        format!("{table} {SOURCE}{}{CLOSE}", row.alias.0)
     }
 
-    fn slot(&self, row: Row<'_>, slot: SlotPosition) -> String {
+    fn slot(&self, row: Row<'t>, slot: SlotPosition) -> String {
         let columns = row
             .entity
             .layout()
             .map_or(&[][..], |layout| layout.columns());
-        format!(
-            "{}.{}",
-            row.alias,
-            escaped(&self.binding.dialect().quote(columns[slot.index()].column()))
-        )
+        let column = self.binding.dialect().quote(columns[slot.index()].column());
+        format!("{}.{}", row.alias, self.identifier(column))
     }
 
-    fn column(&self, row: Row<'_>, member: MemberPosition) -> String {
+    fn column(&self, row: Row<'t>, member: MemberPosition) -> String {
         row.entity
             .layout()
             .and_then(|layout| layout.slot_of(member))
@@ -476,7 +477,7 @@ impl<'t> Text<'t> {
 
     /// The correlation of the row `hop` reaches, `target`, with the row it
     /// starts from.
-    fn correlation(&self, hop: Direction, target: Row<'_>, from: Row<'_>) -> String {
+    fn correlation(&self, hop: Direction, target: Row<'t>, from: Row<'t>) -> String {
         format!(
             "{} = {}",
             self.column(target, hop.target_member()),
@@ -511,7 +512,7 @@ impl<'t> Text<'t> {
 
     /// The `on` terms of the join `join` and every join it continues from,
     /// in join order.
-    fn joined_through(&self, scoped: &Scoped<'_, '_>, join: usize) -> String {
+    fn joined_through(&self, scoped: &Scoped<'_, 't>, join: usize) -> String {
         let mut chain = Vec::new();
         let mut next = Some(join);
         while let Some(index) = next {
