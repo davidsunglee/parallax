@@ -425,17 +425,18 @@ application's structs serialize as the application derives, and Parallax's
 value types behind the `serde` feature.
 
 A query document, the canonical Object Query a serving request carries,
-deserializes into a `WireQuery` behind the `serde` feature, from text in any
-serde format or from a tree. A document that is no well-formed Object Query
-fails as the deserializer's own error, with no Parallax code. What the model
-refuses, an entity, a path or a literal, fails as `parallax::Error` with core's
-code when the query is read.
+deserializes into a `WireQuery` behind the `serde` feature, from any serde
+format: an axum handler takes `axum::Json<WireQuery>`, and
+`serde_json::from_str::<WireQuery>(text)` reads one from text. A document
+that is no well-formed Object Query fails as the deserializer's own error,
+with no Parallax code. What the model refuses, an entity, a path or a literal,
+fails as `parallax::Error` with core's code when the query is read.
 
-A literal number decodes once from its written digits when its reader keeps
-them: `parallax_yaml_json::parse_json` or `parse_yaml` read into a tree, then
-`from_value`, or `serde_json` with its `arbitrary_precision` feature. A reader
-that hands over a fraction or an exponent as a binary64 alone, such as
-`serde_json` without that feature, gives only the binary64 nearest it. An
-integral binary64 of 2^53 or more at an integer member is then refused, since
-it stands for several integers, and a `float32` member rounds the binary64
-again rather than the digits.
+An integer literal within 64 bits reads exactly through any format. Any other
+number reads as precisely as the format hands it over. `serde_json` with its
+`arbitrary_precision` feature hands over the written digits, and the literal
+decodes once from them. A format that hands over a binary64 alone, such as
+`serde_json` without that feature, gives the binary64 nearest the number: at
+an integer member an integral binary64 of 2^53 or more is refused, since it
+stands for several integers, and a `float32` member may round twice, once to
+the binary64 and again from it.
