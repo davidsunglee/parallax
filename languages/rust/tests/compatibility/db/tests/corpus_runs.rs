@@ -164,15 +164,159 @@ fn same_table_state(observed: Option<&JsonValue>, stated: &JsonValue) -> bool {
     })
 }
 
-/// Whether each step's published rows are the ones it states, steps in
-/// order and each step's rows in any.
+/// Whether each step stating rows published the ones it states, steps in
+/// order and each step's rows in any. A run reports the rows of every read
+/// step, which a step stating none leaves ungraded.
 fn same_step_rows(observed: Option<&JsonValue>, stated: &[JsonValue]) -> bool {
-    let observed = sequence(observed);
+    let observed: Vec<&JsonValue> = sequence(observed)
+        .iter()
+        .filter(|observed| {
+            stated
+                .iter()
+                .any(|stated| get(stated, "at") == get(observed, "at"))
+        })
+        .collect();
     observed.len() == stated.len()
         && observed.iter().zip(stated).all(|(observed, stated)| {
             get(observed, "at") == get(stated, "at")
                 && rows(get(observed, "rows")) == rows(get(stated, "rows"))
         })
+}
+
+/// The statements `statements` lists, each child level's binds in a fixed
+/// order: a read step's statements after its first are levels over keys
+/// gathered from their parents, a set compared in any order
+/// (`m-case-format`).
+fn unordered(statements: Vec<(String, String, JsonValue)>) -> Vec<(String, String, JsonValue)> {
+    let mut previous: Option<String> = None;
+    statements
+        .into_iter()
+        .map(|(pointer, sql, binds)| {
+            let child = pointer.ends_with("objectQuery") && previous.as_ref() == Some(&pointer);
+            previous = Some(pointer.clone());
+            let binds = match binds {
+                JsonValue::Sequence(binds) if child => JsonValue::Sequence(
+                    binds
+                        .into_iter()
+                        .map(|bind| match bind {
+                            JsonValue::Sequence(mut keys) => {
+                                keys.sort_by_cached_key(|key| format!("{key:?}"));
+                                JsonValue::Sequence(keys)
+                            }
+                            bind => bind,
+                        })
+                        .collect(),
+                ),
+                binds => binds,
+            };
+            (pointer, sql, binds)
+        })
+        .collect()
+}
+
+/// The read step whose roots scenario step `index` denotes: its own for a
+/// read, and the one its `on` names for an action, through any action that
+/// names in turn.
+fn read_step(steps: &[JsonValue], index: usize) -> usize {
+    match (get(&steps[index], "action"), get(&steps[index], "on")) {
+        (Some(_), Some(JsonValue::Integer(on))) => {
+            read_step(steps, usize::try_from(on.as_i64().unwrap()).unwrap())
+        }
+        _ => index,
+    }
+}
+
+/// The entity whose nodes the graph step `index` observes keys: a read
+/// step's target, and for an access the entity its path ends at.
+fn graphed<'m>(model: &'m DomainModel, steps: &[JsonValue], index: usize) -> EntityMetadata<'m> {
+    let read = &steps[read_step(steps, index)];
+    let target = text(get(read, "objectQuery").and_then(|query| get(query, "target")));
+    let mut entity = entity_named(model, target).unwrap();
+    for hop in text(get(&steps[index], "path"))
+        .split('.')
+        .filter(|hop| !hop.is_empty())
+    {
+        entity = entity.relationship(hop).unwrap().target();
+    }
+    entity
+}
+
+/// Whether each step stating a graph observed the one it states, steps in
+/// order and each graph read as a whole-read graph is.
+fn same_step_graphs(
+    model: &DomainModel,
+    steps: &[JsonValue],
+    observed: Option<&JsonValue>,
+) -> bool {
+    let stated: Vec<(usize, &JsonValue)> = steps
+        .iter()
+        .enumerate()
+        .filter_map(|(index, step)| get(step, "expectGraph").map(|graph| (index, graph)))
+        .collect();
+    let observed = sequence(observed);
+    observed.len() == stated.len()
+        && observed
+            .iter()
+            .zip(&stated)
+            .all(|(observed, (index, stated))| {
+                let entity = graphed(model, steps, *index);
+                let expected = graph(entity, Some(stated));
+                text(get(observed, "at")) == format!("/scenario/{index}")
+                    && expected.is_some()
+                    && graph(entity, get(observed, "graph")) == expected
+            })
+}
+
+/// The primary-key identities of the rows the read step `index` published,
+/// in a fixed order: the values of `column`, or of its target's key columns
+/// where the step names none.
+fn identities(
+    model: &DomainModel,
+    steps: &[JsonValue],
+    index: usize,
+    column: Option<&str>,
+    observed: Option<&JsonValue>,
+) -> Option<Vec<String>> {
+    let read = &steps[index];
+    let target = text(get(read, "objectQuery").and_then(|query| get(query, "target")));
+    let entity = entity_named(model, target).ok()?;
+    let columns: Vec<String> = match column {
+        Some(column) => vec![column.to_owned()],
+        None => entity
+            .key_members()
+            .map(|member| entity.member(member).column().to_owned())
+            .collect(),
+    };
+    let at = JsonValue::String(format!("/scenario/{index}"));
+    let rows = sequence(observed)
+        .iter()
+        .find(|entry| get(entry, "at") == Some(&at))
+        .map(|entry| sequence(get(entry, "rows")))?;
+    let mut keys: Vec<String> = rows
+        .iter()
+        .map(|row| {
+            let key: Vec<Option<&JsonValue>> =
+                columns.iter().map(|column| get(row, column)).collect();
+            format!("{key:?}")
+        })
+        .collect();
+    keys.sort();
+    Some(keys)
+}
+
+/// Whether each access stating `sameObjectAs` still denotes the objects the
+/// step it names published, compared by primary key as the harness does
+/// (`m-case-format` *Per-step lifecycle observables*).
+fn same_objects(model: &DomainModel, steps: &[JsonValue], observed: Option<&JsonValue>) -> bool {
+    steps.iter().enumerate().all(|(index, step)| {
+        let Some(JsonValue::Integer(other)) = get(step, "sameObjectAs") else {
+            return true;
+        };
+        let column = get(step, "identityAttr").map(|column| text(Some(column)));
+        let other = read_step(steps, usize::try_from(other.as_i64().unwrap()).unwrap());
+        let these = identities(model, steps, read_step(steps, index), column, observed);
+        these.is_some() && these == identities(model, steps, other, column, observed)
+    })
 }
 
 /// The fate of each `uow` group the scenario labels: the one `then.units`
@@ -205,6 +349,46 @@ fn stated_units(case: &JsonValue, then: &JsonValue) -> Option<JsonValue> {
     (!entries.is_empty()).then(|| JsonValue::Mapping(Mapping::from_entries(entries).unwrap()))
 }
 
+/// Each per-step observation of a scenario, whether it agrees with what
+/// the case states, and what it reports.
+fn scenario_checks(
+    path: &Path,
+    case: &JsonValue,
+    then: &JsonValue,
+    observations: Option<&JsonValue>,
+) -> Vec<(bool, String)> {
+    let observed = |key| observations.and_then(|observations| get(observations, key));
+    let (calls, step_rows) = stated_steps(case);
+    let model = model(path, case);
+    let steps = sequence(get(case, "when").and_then(|when| get(when, "scenario")));
+    vec![
+        (
+            observed("stepDatabaseCalls").map(canonical)
+                == Some(canonical(&JsonValue::Sequence(calls))),
+            format!(
+                "stepDatabaseCalls: observed {:?}",
+                observed("stepDatabaseCalls")
+            ),
+        ),
+        (
+            same_step_rows(observed("stepRows"), &step_rows),
+            format!("stepRows: observed {:?}", observed("stepRows")),
+        ),
+        (
+            same_step_graphs(&model, steps, observed("stepGraphs")),
+            format!("stepGraphs: observed {:?}", observed("stepGraphs")),
+        ),
+        (
+            same_objects(&model, steps, observed("stepRows")),
+            "sameObjectAs".to_owned(),
+        ),
+        (
+            observed("units").map(canonical) == stated_units(case, then).as_ref().map(canonical),
+            format!("units: observed {:?}", observed("units")),
+        ),
+    ]
+}
+
 /// Every disagreement between a claimed case and its run envelope.
 fn disagreements(path: &Path, case: &JsonValue, envelope: &JsonValue) -> Vec<String> {
     let then = get(case, "then")
@@ -226,8 +410,8 @@ fn disagreements(path: &Path, case: &JsonValue, envelope: &JsonValue) -> Vec<Str
         );
         return found;
     }
-    let emitted = emitted(envelope);
-    let stated = stated(case, &then);
+    let emitted = unordered(emitted(envelope));
+    let stated = unordered(stated(case, &then));
     check(
         emitted == stated,
         &format!("statements: emitted {emitted:?}, stated {stated:?}"),
@@ -274,23 +458,9 @@ fn disagreements(path: &Path, case: &JsonValue, envelope: &JsonValue) -> Vec<Str
         );
     }
     if shape == "scenario" {
-        let (calls, step_rows) = stated_steps(case);
-        check(
-            observed("stepDatabaseCalls").map(canonical)
-                == Some(canonical(&JsonValue::Sequence(calls))),
-            &format!(
-                "stepDatabaseCalls: observed {:?}",
-                observed("stepDatabaseCalls")
-            ),
-        );
-        check(
-            same_step_rows(observed("stepRows"), &step_rows),
-            &format!("stepRows: observed {:?}", observed("stepRows")),
-        );
-        check(
-            observed("units").map(canonical) == stated_units(case, &then).as_ref().map(canonical),
-            &format!("units: observed {:?}", observed("units")),
-        );
+        for (agrees, what) in scenario_checks(path, case, &then, observations) {
+            check(agrees, &what);
+        }
     }
     if let Some(class) = get(&then, "errorClass") {
         check(observed("errorClass") == Some(class), "errorClass");

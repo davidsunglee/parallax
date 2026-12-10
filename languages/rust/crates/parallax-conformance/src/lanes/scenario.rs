@@ -1,14 +1,16 @@
 //! A scenario: its steps in authored order, each `uow` group one held
 //! transaction on a task of its own, and every other step its own boundary.
+//! An action reaches no database: a `mutate` edits the row its source read
+//! published, and an `access` walks the Wire graph that read retained.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use parallax::{
-    Inserted, Node, Readable, ScopedDatabase, Snapshot, TxnContext, Value, Wire, WireDraft,
-    WireQuery,
+    Cardinality, Inserted, Node, Readable, RelationshipKind, RelationshipMetadata, ScopedDatabase,
+    Snapshot, TxnContext, Value, Wire, WireDraft, WireQuery,
 };
-use parallax_yaml_json::JsonValue;
+use parallax_yaml_json::{JsonValue, to_value};
 use tokio::sync::{Mutex, mpsc, oneshot};
 
 use super::writes::{self, Mutation};
@@ -91,13 +93,24 @@ pub(super) async fn run(context: &Context<'_>) -> Result<Ran, Failure> {
     let mut emissions = Vec::new();
     let mut step_rows = Vec::new();
     let mut step_calls = Vec::new();
+    let mut step_graphs = Vec::new();
     let mut published: Vec<Published> = Vec::new();
+    // The read step whose roots each step's value is: a read's own, and the
+    // one an action's `on` names, through any action it names in turn.
+    let mut denotes: Vec<Option<usize>> = Vec::new();
     for (index, step) in steps.iter().enumerate() {
         let JsonValue::Mapping(fields) = step else {
             return Err(Failure::Case(format!("step {index} is not a mapping")));
         };
         let mark = context.ledger.mark();
-        let command = command(context, index, fields, &published)?;
+        let source = on(fields).and_then(|on| denotes.get(on).copied().flatten());
+        let (command, accessed) = match fields.get("action") {
+            None => (command(context, index, fields)?, None),
+            Some(action) => (
+                None,
+                act(context, (index, action), steps, source, &published)?,
+            ),
+        };
         let outcome: Published = match (command, &labels[index]) {
             (None, _) => None,
             (Some(command), None) => {
@@ -132,18 +145,14 @@ pub(super) async fn run(context: &Context<'_>) -> Result<Ran, Failure> {
             ("at", JsonValue::String(format!("/scenario/{index}"))),
             ("databaseCalls", count(calls.len())),
         ]));
-        if let (Some(snapshot), Some(JsonValue::Mapping(query))) =
-            (&outcome, fields.get("objectQuery"))
-        {
-            let target = match query.get("target") {
-                Some(JsonValue::String(target)) => target.as_str(),
-                _ => "",
-            };
-            step_rows.push(object([
-                ("at", JsonValue::String(format!("/scenario/{index}"))),
-                ("rows", context.rows(target, snapshot)?),
-            ]));
-        }
+        let (rows, graph) = observed(context, fields, outcome.as_ref(), accessed)?;
+        let at = || JsonValue::String(format!("/scenario/{index}"));
+        step_rows.extend(rows.map(|rows| object([("at", at()), ("rows", rows)])));
+        step_graphs.extend(graph.map(|graph| object([("at", at()), ("graph", graph)])));
+        denotes.push(match fields.get("action") {
+            Some(_) => source,
+            None => outcome.is_some().then_some(index),
+        });
         published.push(outcome);
     }
     let mut units = Vec::new();
@@ -165,12 +174,69 @@ pub(super) async fn run(context: &Context<'_>) -> Result<Ran, Failure> {
         ("stepRows", JsonValue::Sequence(step_rows)),
     ]
     .into_iter()
+    .chain((!step_graphs.is_empty()).then_some(("stepGraphs", JsonValue::Sequence(step_graphs))))
     .chain((!units.is_empty()).then(|| ("units", object(units))))
     .collect();
     Ok(Ran {
         emissions,
         observations,
     })
+}
+
+/// Runs the action `action` of step `index`, which names the read step
+/// `source` through its `on`: the contents an `access` reaches, and none
+/// for a `mutate`.
+fn act(
+    context: &Context<'_>,
+    (index, action): (usize, &JsonValue),
+    steps: &[JsonValue],
+    source: Option<usize>,
+    published: &[Published],
+) -> Result<Option<JsonValue>, Failure> {
+    let JsonValue::Mapping(fields) = &steps[index] else {
+        return Err(Failure::Case(format!("step {index} is not a mapping")));
+    };
+    match action {
+        JsonValue::String(action) if action == "mutate" => {
+            mutate(fields, read(source, published), context.offline())?;
+            Ok(None)
+        }
+        JsonValue::String(action) if action == "access" => {
+            let source = source.ok_or_else(|| format!("step {index} accesses no read"))?;
+            let reached = access(
+                context,
+                fields,
+                &steps[source],
+                read(Some(source), published),
+            )?;
+            Ok(Some(reached))
+        }
+        _ => Err(Failure::Case(format!(
+            "Rust runs no step like step {index}"
+        ))),
+    }
+}
+
+/// What a step observed: the rows a read step published, and the graph a
+/// step declaring `expectGraph` observed, a read step's own or the
+/// contents `accessed` an access reached.
+fn observed(
+    context: &Context<'_>,
+    fields: &parallax_yaml_json::Mapping,
+    outcome: Option<&Snapshot<Wire>>,
+    accessed: Option<JsonValue>,
+) -> Result<(Option<JsonValue>, Option<JsonValue>), Unassembled> {
+    let graphed = fields.get("expectGraph").is_some();
+    match (outcome, fields.get("objectQuery")) {
+        (Some(snapshot), Some(query)) => {
+            let target = target(query);
+            let graph = graphed
+                .then(|| context.graph(target, snapshot))
+                .transpose()?;
+            Ok((Some(context.rows(target, snapshot)?), graph))
+        }
+        _ => Ok((None, accessed.filter(|_| graphed))),
+    }
 }
 
 /// A step's `uow` label, where it names one.
@@ -199,37 +265,53 @@ fn rolled_back(context: &Context<'_>, label: &str) -> bool {
     )
 }
 
-/// What step `index` asks of its transaction: none for an action, which
-/// runs here.
+/// What the read or write step `index` asks of its transaction.
 fn command(
     context: &Context<'_>,
     index: usize,
     fields: &parallax_yaml_json::Mapping,
-    published: &[Published],
 ) -> Result<Option<Command>, Failure> {
-    match (
-        fields.get("objectQuery"),
-        fields.get("write"),
-        fields.get("action"),
-    ) {
-        (Some(query), None, None) => {
+    match (fields.get("objectQuery"), fields.get("write")) {
+        (Some(query), None) => {
             let (target, query) = super::query(query)?;
             Ok(Some(Command::Find(target, Box::new(query))))
         }
-        (None, Some(JsonValue::Sequence(entries)), None) => Ok(Some(Command::Write(
+        (None, Some(JsonValue::Sequence(entries))) => Ok(Some(Command::Write(
             entries
                 .iter()
                 .map(|entry| write(context, entry))
                 .collect::<Result<_, _>>()?,
         ))),
-        (None, None, Some(JsonValue::String(action))) if action == "mutate" => {
-            mutate(fields, published, context.offline())?;
-            Ok(None)
-        }
         _ => Err(Failure::Case(format!(
             "Rust runs no step like step {index}"
         ))),
     }
+}
+
+/// The target an Object Query document names.
+fn target(query: &JsonValue) -> &str {
+    match query {
+        JsonValue::Mapping(query) => match query.get("target") {
+            Some(JsonValue::String(target)) => target,
+            _ => "",
+        },
+        _ => "",
+    }
+}
+
+/// The step an action's `on` names.
+fn on(fields: &parallax_yaml_json::Mapping) -> Option<usize> {
+    match fields.get("on") {
+        Some(JsonValue::Integer(on)) => on.as_i64().and_then(|on| usize::try_from(on).ok()),
+        _ => None,
+    }
+}
+
+/// What the read step `source` published, where it names one that did.
+fn read(source: Option<usize>, published: &[Published]) -> Option<&Snapshot<Wire>> {
+    source
+        .and_then(|source| published.get(source))
+        .and_then(Option::as_ref)
 }
 
 /// The statements step `index` presented, under the pointer each golden is
@@ -564,22 +646,17 @@ fn write(context: &Context<'_>, entry: &JsonValue) -> Result<Write, Unassembled>
     })
 }
 
-/// A `mutate` action: an edit of a row an earlier step published, which
-/// changes no published value and reaches no database.
+/// A `mutate` action: an edit of the row `source` published, which changes
+/// no published value and reaches no database. A `mutate` naming an
+/// earlier one edits that one's source, since an edit holds its source
+/// rather than being a row to edit again; one setting nothing is an edit
+/// with no assignment.
 fn mutate(
     fields: &parallax_yaml_json::Mapping,
-    published: &[Published],
+    source: Option<&Snapshot<Wire>>,
     offline: bool,
 ) -> Result<(), Unassembled> {
-    let on = match fields.get("on") {
-        Some(JsonValue::Integer(on)) => on.as_i64().and_then(|on| usize::try_from(on).ok()),
-        _ => None,
-    };
-    let Some(node) = on
-        .and_then(|on| published.get(on))
-        .and_then(Option::as_ref)
-        .and_then(Snapshot::first)
-    else {
+    let Some(node) = source.and_then(Snapshot::first) else {
         // The stand-in answers a find with no rows, so a compile has no row
         // to edit, and an edit emits nothing either way.
         return if offline {
@@ -588,12 +665,15 @@ fn mutate(
             Err("a mutate names no published row".to_owned())
         };
     };
-    let JsonValue::Mapping(set) = fields.get("set").unwrap_or(&JsonValue::Null) else {
-        return Err("a mutate sets nothing".to_owned());
+    let set = match fields.get("set") {
+        None => None,
+        Some(JsonValue::Mapping(set)) => Some(set),
+        Some(_) => return Err("a mutate's set is not a mapping".to_owned()),
     };
     let before = node.to_wire();
     let _edit = node.edit(|draft| {
-        set.iter()
+        set.into_iter()
+            .flat_map(parallax_yaml_json::Mapping::iter)
             .filter_map(|(name, literal)| match literal {
                 JsonValue::String(text) => Some((name, Value::String(text.clone()))),
                 _ => None,
@@ -603,4 +683,92 @@ fn mutate(
     (node.to_wire() == before)
         .then_some(())
         .ok_or_else(|| "an edit changed the row it edits".to_owned())
+}
+
+/// An `access` action: the contents its `path` reaches from the roots
+/// `source` published, the read step `read` authors, walked over each
+/// root's Wire value, keyed by the local name of the entity the path ends
+/// at. A path through any to-many relationship reaches its non-null
+/// terminals, and one of to-one relationships alone one terminal per root,
+/// null where its branch reached none (`m-case-format` *Relationship
+/// contents at a step*).
+fn access(
+    context: &Context<'_>,
+    fields: &parallax_yaml_json::Mapping,
+    read: &JsonValue,
+    source: Option<&Snapshot<Wire>>,
+) -> Result<JsonValue, Unassembled> {
+    let Some(JsonValue::String(path)) = fields.get("path") else {
+        return Err("an access names no path".to_owned());
+    };
+    let query = match read {
+        JsonValue::Mapping(read) => read.get("objectQuery").map(target),
+        _ => None,
+    };
+    let mut entity = context.entity(query.unwrap_or_default())?;
+    let mut reached: Vec<Option<JsonValue>> = source
+        .into_iter()
+        .flat_map(Snapshot::iter)
+        .map(|node| {
+            to_value(&node.to_wire())
+                .map(Some)
+                .map_err(|error| error.to_string())
+        })
+        .collect::<Result<_, _>>()?;
+    let mut fanned = false;
+    for hop in path.split('.') {
+        let relationship = entity
+            .relationship(hop)
+            .ok_or_else(|| format!("{} has no relationship {hop}", entity.identity()))?;
+        let many = reaches_many(relationship);
+        fanned |= many;
+        let mut next = Vec::new();
+        for node in reached {
+            let Some(JsonValue::Mapping(members)) = node else {
+                if !many {
+                    next.push(None);
+                }
+                continue;
+            };
+            match members.get(hop) {
+                None => {
+                    return Err(format!(
+                        "the read retained no {path}: it did not include {hop}"
+                    ));
+                }
+                Some(JsonValue::Sequence(targets)) => {
+                    next.extend(targets.iter().cloned().map(Some));
+                }
+                Some(JsonValue::Null) => next.push(None),
+                Some(target) => next.push(Some(target.clone())),
+            }
+        }
+        reached = next;
+        entity = relationship.target();
+    }
+    let terminals = reached
+        .into_iter()
+        .filter_map(|terminal| match terminal {
+            Some(terminal) => Some(terminal),
+            None => (!fanned).then_some(JsonValue::Null),
+        })
+        .collect();
+    Ok(object([(
+        entity.identity().name().to_owned(),
+        JsonValue::Sequence(terminals),
+    )]))
+}
+
+/// Whether `relationship` reaches many entities from one.
+fn reaches_many(relationship: RelationshipMetadata<'_>) -> bool {
+    match relationship.kind() {
+        RelationshipKind::Defining { cardinality, .. } => cardinality == Cardinality::OneToMany,
+        RelationshipKind::Reverse { reverse_of } => matches!(
+            reverse_of.kind(),
+            RelationshipKind::Defining {
+                cardinality: Cardinality::ManyToOne,
+                ..
+            }
+        ),
+    }
 }

@@ -405,6 +405,22 @@ impl Direction {
     pub(crate) fn to_many(self) -> bool {
         self.to_many
     }
+
+    /// Whether the direction, taken from the entity `arrival` reached,
+    /// leads back to the object `arrival` started from: it reaches one
+    /// entity, and it and `arrival` are the two directions of one
+    /// association, so the arrived-at row's join member holds the arrival's
+    /// own source value.
+    pub(crate) fn returns_along(
+        self,
+        relationship: RelationshipMetadata<'_>,
+        arrival: RelationshipMetadata<'_>,
+    ) -> bool {
+        let reverses = |reverse: RelationshipMetadata<'_>, defining: RelationshipMetadata<'_>| {
+            declared(reverse).is_err_and(|peer| peer.id() == defining.id())
+        };
+        !self.to_many && (reverses(relationship, arrival) || reverses(arrival, relationship))
+    }
 }
 
 /// A defining relationship's cardinality and join, or the defining

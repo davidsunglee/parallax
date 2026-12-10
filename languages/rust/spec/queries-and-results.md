@@ -164,9 +164,11 @@ owns what a delivery promises.
 entity's struct is `Send + Sync`. It dereferences to the application's
 struct, and it carries what the struct does not hold: the relationships its
 read loaded at the node's path, the version and the milestone's bounds. A
-read publishes one store per snapshot, holding each fetched row once, which
-every node and list of the snapshot reaches, so a node, a list and an
-iterator outlive the `Snapshot<T>` value. `Debug` prints a node's entity and
+read publishes one store per snapshot, which every node and list of the
+snapshot reaches, so a node, a list and an iterator outlive the
+`Snapshot<T>` value. The store holds each fetched row once, except where
+separate roots reached unequal observations of it, which core's
+[Root View](../../../core/spec/m-snapshot-read.md#root-view) keeps apart. `Debug` prints a node's entity and
 attributes, and none of the graph it reaches. `version()`, `edit(..)` and
 `to_wire()` are methods of the handle, and relationship
 accessors come from the entity's generated trait

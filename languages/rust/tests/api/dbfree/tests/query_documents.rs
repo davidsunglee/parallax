@@ -206,7 +206,7 @@ fn a_node_or_clause_outside_its_shape_fails_as_the_deserializers_error() {
         ),
         (
             r#"{ "target": "Order", "predicate": { "true": {} }, "includes": [{ "segments": [{ "rel": "Order.items", "narrowTo": [] }] }] }"#,
-            "unknown field `narrowTo`",
+            "a Subtype Selection names no entity",
         ),
         (
             r#"{ "target": "Order", "predicate": { "true": {} }, "includes": [{ "path": "Order.items" }] }"#,
@@ -215,6 +215,100 @@ fn a_node_or_clause_outside_its_shape_fails_as_the_deserializers_error() {
     ] {
         refused(document, message);
     }
+}
+
+#[test]
+fn a_clause_parallax_does_not_execute_yet_fails_as_the_deserializers_error_when_malformed() {
+    for (document, message) in [
+        (
+            r#"{ "target": "Order", "predicate": { "true": {} }, "includes": [{ "appliesTo": ["Order", "Order"], "segments": [{ "rel": "Order.items" }] }] }"#,
+            "names `Order` twice",
+        ),
+        (
+            r#"{ "target": "Animal", "predicate": { "true": {} }, "narrowTo": ["dog"] }"#,
+            "`dog` is no entity name",
+        ),
+        (
+            r#"{ "target": "Animal", "predicate": { "narrow": { "to": ["Dog"] } } }"#,
+            "missing field `operand`",
+        ),
+        (
+            r#"{ "target": "Price", "predicate": { "true": {} }, "temporal": {} }"#,
+            "selects in no dimension",
+        ),
+        (
+            r#"{ "target": "Price", "predicate": { "true": {} }, "temporal": { "valid-time": "latest" } }"#,
+            "a Temporal Selection: a mapping of one key",
+        ),
+        (
+            r#"{ "target": "Price", "predicate": { "true": {} }, "temporal": { "valid-time": {} } }"#,
+            "a Temporal Selection names no kind",
+        ),
+        (
+            r#"{ "target": "Price", "predicate": { "true": {} }, "temporal": { "valid-time": { "asOf": "now" } } }"#,
+            "`now` is no temporal coordinate",
+        ),
+        (
+            r#"{ "target": "Price", "predicate": { "true": {} }, "temporal": { "valid-time": { "asOfRange": { "start": "2024-01-01T00:00:00Z", "end": "latest" } } } }"#,
+            "`latest` is no finite instant",
+        ),
+        (
+            r#"{ "target": "Price", "predicate": { "true": {} }, "temporal": { "valid-time": { "history": {}, "asOf": "latest" } } }"#,
+            "a Temporal Selection has one key",
+        ),
+        (
+            r#"{ "target": "Price", "predicate": { "true": {} }, "temporal": { "valid-time": { "since": "latest" } } }"#,
+            "unknown variant `since`",
+        ),
+        (
+            r#"{ "target": "Price", "predicate": { "true": {} }, "temporal": { "event-time": { "history": {} } } }"#,
+            "unknown field `event-time`",
+        ),
+    ] {
+        refused(document, message);
+    }
+}
+
+#[test]
+fn a_clause_parallax_does_not_execute_yet_reads_and_is_recorded_first_in_clause_order() {
+    for (document, clause) in [
+        (
+            r#"{ "target": "Animal", "predicate": { "true": {} }, "narrowTo": ["zoo.Dog", "Cat"] }"#,
+            "ResultNarrowing",
+        ),
+        (
+            r#"{ "target": "Price", "predicate": { "true": {} }, "temporal": { "valid-time": { "asOf": "latest" }, "transaction-time": { "history": {} } }, "narrowTo": ["Price"] }"#,
+            "ResultNarrowing",
+        ),
+        (
+            r#"{ "target": "Price", "predicate": { "true": {} }, "temporal": { "valid-time": { "asOfRange": { "start": "2024-01-01T00:00:00Z", "end": "2025-01-01T00:00:00Z" } } } }"#,
+            "TemporalSelection",
+        ),
+        (
+            r#"{ "target": "Animal", "predicate": { "and": { "operands": [{ "true": {} }, { "not": { "operand": { "narrow": { "to": ["Dog"], "operand": { "true": {} } } } } }] } } }"#,
+            "PredicateNarrowing",
+        ),
+        (
+            r#"{ "target": "Person", "predicate": { "any": { "path": "Person.pets", "where": { "narrow": { "path": "owner", "to": ["Person"], "operand": { "true": {} } } } } } }"#,
+            "PredicateNarrowing",
+        ),
+        (
+            r#"{ "target": "Animal", "predicate": { "true": {} }, "includes": [{ "segments": [{ "rel": "Animal.owner" }] }, { "appliesTo": ["Dog"], "segments": [{ "rel": "Animal.owner", "narrowTo": ["Staff"] }] }] }"#,
+            "SourceGuard",
+        ),
+        (
+            r#"{ "target": "Person", "predicate": { "true": {} }, "includes": [{ "segments": [{ "rel": "Person.pets", "narrowTo": ["Dog"] }] }] }"#,
+            "SegmentNarrowing",
+        ),
+    ] {
+        let query = read(document).unwrap_or_else(|error| panic!("{document}: {error}"));
+        assert!(
+            format!("{query:?}").contains(&format!("unbuilt: Some({clause})")),
+            "{document}: {query:?}"
+        );
+    }
+    let built = read(r#"{ "target": "Wallet", "predicate": { "true": {} } }"#).unwrap();
+    assert!(format!("{built:?}").contains("unbuilt: None"), "{built:?}");
 }
 
 #[test]

@@ -44,7 +44,7 @@ pub use database_binding::{
 };
 pub use error::{Error, ErrorKind};
 pub use execution::{Attempt, Edition, Runtime};
-pub use object_query::{IncludePath, ObjectQuery, SortKey};
+pub use object_query::{IncludePath, ObjectQuery, SortKey, UnbuiltClause};
 pub use predicate::{
     Comparison, NodeKind, Operand, Path, Predicate, Quantifier, StringMatch, is_entity_spelling,
 };

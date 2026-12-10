@@ -465,6 +465,7 @@ pub parallax_core::NodeKind::Group
 pub parallax_core::NodeKind::Match(parallax_core::StringMatch)
 pub parallax_core::NodeKind::Membership
 pub parallax_core::NodeKind::Membership::negated: bool
+pub parallax_core::NodeKind::Narrow
 pub parallax_core::NodeKind::Not
 pub parallax_core::NodeKind::NullCheck
 pub parallax_core::NodeKind::NullCheck::is_null: bool
@@ -964,6 +965,30 @@ impl core::marker::Unpin for parallax_core::TransactionEnd
 impl core::marker::UnsafeUnpin for parallax_core::TransactionEnd
 impl core::panic::unwind_safe::RefUnwindSafe for parallax_core::TransactionEnd
 impl core::panic::unwind_safe::UnwindSafe for parallax_core::TransactionEnd
+pub enum parallax_core::UnbuiltClause
+pub parallax_core::UnbuiltClause::PredicateNarrowing
+pub parallax_core::UnbuiltClause::ResultNarrowing
+pub parallax_core::UnbuiltClause::SegmentNarrowing
+pub parallax_core::UnbuiltClause::SourceGuard
+pub parallax_core::UnbuiltClause::TemporalSelection
+impl core::clone::Clone for parallax_core::UnbuiltClause
+pub fn parallax_core::UnbuiltClause::clone(&self) -> Self
+impl core::cmp::Eq for parallax_core::UnbuiltClause
+impl core::cmp::PartialEq for parallax_core::UnbuiltClause
+pub fn parallax_core::UnbuiltClause::eq(&self, &Self) -> bool
+impl core::fmt::Debug for parallax_core::UnbuiltClause
+pub fn parallax_core::UnbuiltClause::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for parallax_core::UnbuiltClause
+impl core::marker::StructuralPartialEq for parallax_core::UnbuiltClause
+impl core::marker::Forget for parallax_core::UnbuiltClause
+impl core::marker::Freeze for parallax_core::UnbuiltClause
+impl core::marker::Move for parallax_core::UnbuiltClause
+impl core::marker::Send for parallax_core::UnbuiltClause
+impl core::marker::Sync for parallax_core::UnbuiltClause
+impl core::marker::Unpin for parallax_core::UnbuiltClause
+impl core::marker::UnsafeUnpin for parallax_core::UnbuiltClause
+impl core::panic::unwind_safe::RefUnwindSafe for parallax_core::UnbuiltClause
+impl core::panic::unwind_safe::UnwindSafe for parallax_core::UnbuiltClause
 pub enum parallax_core::Value
 pub parallax_core::Value::Boolean(bool)
 pub parallax_core::Value::Bytes(alloc::vec::Vec<u8>)
@@ -2144,6 +2169,7 @@ pub parallax_core::ObjectQuery::includes: alloc::vec::Vec<parallax_core::Include
 pub parallax_core::ObjectQuery::limit: core::option::Option<u64>
 pub parallax_core::ObjectQuery::order_by: alloc::vec::Vec<parallax_core::SortKey>
 pub parallax_core::ObjectQuery::predicate: parallax_core::Predicate
+pub parallax_core::ObjectQuery::unbuilt: core::option::Option<parallax_core::UnbuiltClause>
 impl parallax_core::ObjectQuery
 pub fn parallax_core::ObjectQuery::filtered(parallax_core::Predicate) -> Self
 impl core::clone::Clone for parallax_core::ObjectQuery

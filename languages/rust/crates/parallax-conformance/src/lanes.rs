@@ -150,16 +150,23 @@ impl Context<'_> {
         if self.case.then().get("graph").is_none() {
             return Ok(("rows", self.rows(target, snapshot)?));
         }
+        Ok(("graph", self.graph(target, snapshot)?))
+    }
+
+    /// The graph `snapshot` published: each root's Wire value, under the
+    /// local name of the queried entity.
+    fn graph(&self, target: &str, snapshot: &Snapshot<Wire>) -> Result<JsonValue, Unassembled> {
         let roots = snapshot
             .iter()
             .map(|node| to_value(&node.to_wire()).map_err(|error| error.to_string()))
             .collect::<Result<_, _>>()?;
         let name = self.entity(target)?.identity().name().to_owned();
-        Ok(("graph", object(vec![(name, JsonValue::Sequence(roots))])))
+        Ok(object(vec![(name, JsonValue::Sequence(roots))]))
     }
 
     /// The rows `snapshot` published, each node's Wire value keyed by its
-    /// members' columns, the shape a case states rows in.
+    /// attributes' columns, the shape a case states rows in; what a root's
+    /// included relationships reach is no part of its row.
     fn rows(&self, target: &str, snapshot: &Snapshot<Wire>) -> Result<JsonValue, Unassembled> {
         let entity = self.entity(target)?;
         let rows = snapshot
@@ -172,6 +179,7 @@ impl Context<'_> {
                 };
                 members
                     .iter()
+                    .filter(|(name, _)| entity.relationship(name).is_none())
                     .map(|(name, literal)| {
                         entity
                             .attribute(name)
@@ -482,7 +490,9 @@ async fn lane(context: &Context<'_>) -> Result<Ran, Failure> {
 
 /// A read case: one standalone find, and the same find of each equivalent
 /// encoding the case states, which must present the same statements and
-/// publish the same rows or graph.
+/// publish the same rows or graph. A child level's binds are the keys it
+/// gathered, a set whose order is no part of the statement
+/// (`m-case-format`), so they compare in any order.
 async fn read(context: &Context<'_>) -> Result<Ran, Failure> {
     let when = context.case.when();
     let (target, read) = query(
@@ -500,9 +510,31 @@ async fn read(context: &Context<'_>) -> Result<Ran, Failure> {
             ));
         }
     };
+    let unordered = |emissions: &[Emission]| -> Vec<Emission> {
+        emissions
+            .iter()
+            .enumerate()
+            .map(|(index, emission)| Emission {
+                binds: emission
+                    .binds
+                    .iter()
+                    .map(|bind| match bind {
+                        JsonValue::Sequence(keys) if index > 0 => {
+                            let mut keys = keys.clone();
+                            keys.sort_by_cached_key(|key| format!("{key:?}"));
+                            JsonValue::Sequence(keys)
+                        }
+                        bind => bind.clone(),
+                    })
+                    .collect(),
+                ..emission.clone()
+            })
+            .collect()
+    };
     for (index, encoding) in encodings.iter().enumerate() {
         let (target, read) = query(encoding)?;
-        if find(context, &target, read).await? != (emissions.clone(), published.clone()) {
+        let (presented, publishing) = find(context, &target, read).await?;
+        if (unordered(&presented), publishing) != (unordered(&emissions), published.clone()) {
             return Err(Failure::Case(format!(
                 "equivalentEncodings/{index} reads otherwise than the objectQuery"
             )));
