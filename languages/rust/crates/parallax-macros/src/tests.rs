@@ -130,12 +130,12 @@ fn order_fields() -> proc_macro2::TokenStream {
         impl<S> OrderFields<S> {
             #[doc = "The token of the `customer` relationship, reaching `Customer`."]
             #[must_use]
-            pub fn r#customer(&self) -> < <Order as __OrderTypes<1>>::Type as ::parallax::__private::Peer<{ ::parallax::__private::peer_key("orders") }>>::Reverse<S> {
+            pub fn r#customer(&self) -> <Customer as ::parallax::__private::Peer<{ ::parallax::__private::peer_key("orders") }>>::Reverse<S> {
                 self.r#customer.traverse()
             }
             #[doc = "The token of the `order_lines` relationship, reaching `Line`."]
             #[must_use]
-            pub fn order_lines(&self) -> ::parallax::ToMany<S, <Order as __OrderTypes<2>>::Type> {
+            pub fn order_lines(&self) -> ::parallax::ToMany<S, Line> {
                 self.order_lines.traverse()
             }
         }
@@ -144,12 +144,12 @@ fn order_fields() -> proc_macro2::TokenStream {
         impl<S> OrderPaths<S> {
             #[doc = "The token of the `customer` relationship, reaching `Customer`."]
             #[must_use]
-            pub fn r#customer(&self) -> < <Order as __OrderTypes<1>>::Type as ::parallax::__private::Peer<{ ::parallax::__private::peer_key("orders") }>>::Reverse<S> {
+            pub fn r#customer(&self) -> <Customer as ::parallax::__private::Peer<{ ::parallax::__private::peer_key("orders") }>>::Reverse<S> {
                 ::parallax::__private::Traversal::new(self.path.then("buyer"))
             }
             #[doc = "The token of the `order_lines` relationship, reaching `Line`."]
             #[must_use]
-            pub fn order_lines(&self) -> ::parallax::ToMany<S, <Order as __OrderTypes<2>>::Type> {
+            pub fn order_lines(&self) -> ::parallax::ToMany<S, Line> {
                 ::parallax::__private::Traversal::new(self.path.then("orderLines"))
             }
         }
