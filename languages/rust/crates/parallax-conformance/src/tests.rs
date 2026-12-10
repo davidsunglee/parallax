@@ -529,3 +529,17 @@ fn a_rejected_query_is_answered_by_the_rule_refusing_it_before_any_statement() {
     );
     assert!(run.to_json().contains("presented 1 statement(s)"));
 }
+
+#[test]
+fn a_page_window_reads_any_count_the_page_api_accepts() {
+    let window = |size: &str, offset: &str| {
+        lanes::window(&parse_json(&format!(r#"{{"size": {size}, "offset": {offset}}}"#)).unwrap())
+    };
+    let most = usize::MAX.to_string();
+    let beyond = (u128::from(u64::MAX) + 1).to_string();
+
+    assert_eq!(window(&most, &most), Ok((usize::MAX, usize::MAX)));
+    assert_eq!(window("3", "0"), Ok((3, 0)));
+    assert!(window(&beyond, "0").is_err());
+    assert!(window("3", "-1").is_err());
+}
