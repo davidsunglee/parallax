@@ -1,12 +1,9 @@
-//! Planned steps: what finalized writes do to stored rows, and the keys
-//! that identify the objects they address.
-
-use std::fmt;
-use std::hash::{Hash, Hasher};
+//! Planned steps: what finalized writes do to stored rows, and the
+//! observed states of the objects they address.
 
 use crate::concurrency::gate;
 use crate::model::{EntityId, EntityMetadata, MemberPosition};
-use crate::value::{EntityRow, Value, hash_key};
+use crate::value::{EntityRow, ObjectKey};
 use crate::version::Version;
 
 /// What one placeholder of a write binds.
@@ -20,50 +17,6 @@ pub(crate) enum Bound {
     Each(MemberPosition),
     /// The version the step's gate compares.
     Gate,
-}
-
-/// An object's identity: its entity and its primary-key values, in key
-/// order.
-#[derive(Debug, Clone, PartialEq)]
-pub(crate) struct ObjectKey {
-    entity: EntityId,
-    values: Box<[Value]>,
-}
-
-impl ObjectKey {
-    /// The key of the object `row` states, read from the entity's key
-    /// members.
-    pub(crate) fn of(entity: EntityMetadata<'_>, row: &EntityRow) -> Self {
-        Self {
-            entity: entity.id(),
-            values: entity
-                .key_members()
-                .map(|member| row.get(member).cloned().unwrap_or(Value::Null))
-                .collect(),
-        }
-    }
-
-    pub(crate) fn entity(&self) -> EntityId {
-        self.entity
-    }
-}
-
-/// Key values are admitted values, and a key holds no float, so equality is
-/// reflexive.
-impl Eq for ObjectKey {}
-
-/// A key hashes each of its values as a join's value is hashed.
-impl Hash for ObjectKey {
-    fn hash<H: Hasher>(&self, state: &mut H) {
-        self.entity.hash(state);
-        self.values.iter().for_each(|value| hash_key(value, state));
-    }
-}
-
-impl fmt::Display for ObjectKey {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.debug_list().entries(self.values.iter()).finish()
-    }
 }
 
 /// One observed state of an object: its key and the version a read of it

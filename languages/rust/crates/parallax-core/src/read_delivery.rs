@@ -19,7 +19,7 @@ use crate::port::{
 use crate::provenance::Origin;
 use crate::read_planning::{IncludeTree, Level, ReadPlan, Source};
 use crate::sql::{StatementCache, StatementShape, StatementTemplate, Window};
-use crate::value::{EntityRow, KeyValue, Value};
+use crate::value::{EntityRow, KeyValue, ObjectKey, Value};
 use crate::value_types::ConversionError;
 
 /// What a read fetched: each level's rows, the table of each entity they
@@ -744,7 +744,7 @@ struct Placed {
 /// values: its key, and the table row of each unequal observation.
 struct Conflict {
     table: u32,
-    key: Box<[KeyValue]>,
+    key: ObjectKey,
     rows: Vec<u32>,
 }
 
@@ -821,7 +821,7 @@ fn tabled(model: &DomainModel, plan: &ReadPlan, fetched: &[FetchedLevel]) -> Res
 type Deduplicated = (
     Box<[Observation]>,
     Vec<Box<[u32]>>,
-    Vec<(Box<[KeyValue]>, Vec<u32>)>,
+    Vec<(ObjectKey, Vec<u32>)>,
 );
 
 fn deduplicated(
@@ -830,16 +830,13 @@ fn deduplicated(
     levels: &[usize],
 ) -> Result<Deduplicated, Error> {
     let mut observations: Vec<Observation> = Vec::new();
-    let mut keyed: HashMap<Box<[KeyValue]>, Vec<u32>> = HashMap::new();
+    let mut keyed: HashMap<ObjectKey, Vec<u32>> = HashMap::new();
     let mut maps = Vec::with_capacity(levels.len());
     for &level in levels {
         let rows = &fetched[level];
         let mut map = Vec::with_capacity(rows.len());
         for row in 0..rows.len() {
-            let key = entity
-                .key_members()
-                .map(|member| rows.value(entity, row, member).map(KeyValue))
-                .collect::<Result<Box<[_]>, _>>()?;
+            let key = ObjectKey::read(entity, |member| rows.value(entity, row, member))?;
             let observation = Observation {
                 level: row_index(level),
                 row: row_index(row),
@@ -987,7 +984,6 @@ impl FetchedGraph {
             .map(|member| entity.member(member).name())
             .collect::<Vec<_>>()
             .join(", ");
-        let key: Vec<&Value> = conflict.key.iter().map(|key| &key.0).collect();
         let mut fetched = [(left.level, left.row), (right.level, right.row)];
         fetched.sort_unstable();
         let [(left_level, left_row), (right_level, right_row)] = fetched;
@@ -995,9 +991,10 @@ impl FetchedGraph {
             ErrorKind::InvalidData,
             "snapshot-fetched-row-conflict",
             format!(
-                "{} {key:?}: the rows fetched at ({}, {}) and ({}, {}), each a level and its \
+                "{} {}: the rows fetched at ({}, {}) and ({}, {}), each a level and its \
                  ordinal, hold unequal stored values for {members}",
                 entity.identity(),
+                conflict.key,
                 left_level,
                 left_row,
                 right_level,

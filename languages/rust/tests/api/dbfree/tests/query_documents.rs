@@ -264,6 +264,26 @@ fn a_clause_parallax_does_not_execute_yet_fails_as_the_deserializers_error_when_
             r#"{ "target": "Price", "predicate": { "true": {} }, "temporal": { "event-time": { "history": {} } } }"#,
             "unknown field `event-time`",
         ),
+        (
+            r#"{ "target": "Order", "predicate": { "true": {} }, "narrowTo": null }"#,
+            "invalid type: null",
+        ),
+        (
+            r#"{ "target": "Price", "predicate": { "true": {} }, "temporal": null }"#,
+            "invalid type: null",
+        ),
+        (
+            r#"{ "target": "Price", "predicate": { "true": {} }, "temporal": { "valid-time": { "asOf": "latest" }, "transaction-time": null } }"#,
+            "invalid type: null",
+        ),
+        (
+            r#"{ "target": "Order", "predicate": { "true": {} }, "includes": [{ "appliesTo": null, "segments": [{ "rel": "Order.items" }] }] }"#,
+            "invalid type: null",
+        ),
+        (
+            r#"{ "target": "Order", "predicate": { "true": {} }, "includes": [{ "segments": [{ "rel": "Order.items", "narrowTo": null }] }] }"#,
+            "invalid type: null",
+        ),
     ] {
         refused(document, message);
     }
