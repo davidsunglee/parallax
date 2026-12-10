@@ -970,6 +970,32 @@ fn a_raw_named_entity_reaches_itself() {
     let _: ToOneAccessor<Match> = Node::<Match>::previous;
 }
 
+mod staff {
+    use parallax::Entity;
+
+    pub type S = Staffer;
+
+    #[derive(Entity)]
+    #[parallax(table = "staffers")]
+    #[parallax(many_to_one(manager: S, join(manager_id = id)))]
+    #[parallax(reverse_of(reports: S.manager))]
+    pub struct Staffer {
+        #[parallax(primary_key)]
+        pub id: i64,
+        pub manager_id: i64,
+    }
+}
+
+#[test]
+fn a_target_named_like_the_tokens_scope_parameter_reaches_its_own_type() {
+    use parallax::NodeList;
+    use staff::{Staffer, StafferRelationships};
+    let _: parallax::ToOne<Staffer, Staffer> = Staffer::FIELDS.manager();
+    let _: parallax::ToMany<Staffer, Staffer> = Staffer::FIELDS.reports();
+    let _: ToOneAccessor<Staffer> = Node::<Staffer>::manager;
+    let _: fn(&Node<Staffer>) -> Result<NodeList<Staffer>, Unloaded> = Node::<Staffer>::reports;
+}
+
 #[derive(Entity)]
 #[parallax(table = "branches")]
 #[parallax(one_to_many(tellers: Teller, join(id = branch_id)))]

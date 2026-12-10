@@ -1,5 +1,6 @@
 //! The items `#[derive(Entity)]` generates beside the struct.
 
+use std::collections::BTreeSet;
 use std::iter;
 
 use proc_macro2::{Group, Ident, Literal, TokenStream, TokenTree};
@@ -454,35 +455,60 @@ fn inherited_tokens(
 }
 
 /// Each relationship's method on both token structs, naming its target as
-/// authored, as every generated signature does (see `named_types`).
+/// authored, as every generated signature does (see `named_types`). The
+/// scope parameter takes a name no target spells, so it captures none.
 fn relationship_methods(
     entity: &EntityInput,
     fields_ident: &Ident,
     paths_ident: &Ident,
 ) -> Option<TokenStream> {
     let ident = &entity.ident;
+    let targets: Vec<TokenStream> = entity
+        .header
+        .relationships
+        .iter()
+        .map(|relationship| unselfed(relationship.target.to_token_stream(), ident))
+        .collect();
+    let mut spelled = BTreeSet::new();
+    for target in &targets {
+        collect_idents(target, &mut spelled);
+    }
+    let scope = iter::once("S".to_owned())
+        .chain((1..=spelled.len()).map(|suffix| format!("S{suffix}")))
+        .find(|scope| !spelled.contains(scope))
+        .map(|scope| format_ident!("{scope}"))?;
     let (methods, delegations): (Vec<_>, Vec<_>) = entity
         .header
         .relationships
         .iter()
-        .map(|relationship| {
-            let target = unselfed(relationship.target.to_token_stream(), ident);
-            relationship_method(relationship, &target)
-        })
+        .zip(&targets)
+        .map(|(relationship, target)| relationship_method(relationship, target, &scope))
         .unzip();
     (!methods.is_empty()).then(|| {
         quote! {
             #[automatically_derived]
-            impl<S> #fields_ident<S> {
+            impl<#scope> #fields_ident<#scope> {
                 #(#delegations)*
             }
 
             #[automatically_derived]
-            impl<S> #paths_ident<S> {
+            impl<#scope> #paths_ident<#scope> {
                 #(#methods)*
             }
         }
     })
+}
+
+fn collect_idents(tokens: &TokenStream, idents: &mut BTreeSet<String>) {
+    for token in tokens.clone() {
+        match token {
+            TokenTree::Ident(ident) => {
+                idents.insert(ident.unraw().to_string());
+            }
+            TokenTree::Group(group) => collect_idents(&group.stream(), idents),
+            TokenTree::Punct(_) | TokenTree::Literal(_) => {}
+        }
+    }
 }
 
 /// The type of a relationship's token in the scope `scope`: a defining
@@ -521,6 +547,7 @@ struct Token {
 fn relationship_method(
     relationship: &RelationshipInput,
     target: &TokenStream,
+    scope: &Ident,
 ) -> (TokenStream, TokenStream) {
     let RelationshipInput { ident, name, .. } = relationship;
     let doc = format!(
@@ -528,7 +555,7 @@ fn relationship_method(
         ident.unraw(),
         code_span(&relationship.target)
     );
-    let token = token_type(relationship, target, &quote!(S));
+    let token = token_type(relationship, target, &scope.to_token_stream());
     (
         quote! {
             #[doc = #doc]
