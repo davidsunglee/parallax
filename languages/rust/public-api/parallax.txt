@@ -79,8 +79,8 @@ pub type parallax::prelude::Entity::Draft: core::default::Default + core::marker
 pub type parallax::prelude::Entity::Fields
 pub const parallax::prelude::Entity::FIELDS: Self::Fields
 pub const parallax::prelude::Entity::IDENTITY: parallax_core::model::identity::EntityIdentity
-pub fn parallax::prelude::Entity::all() -> parallax::EntityQuery<Self>
-pub fn parallax::prelude::Entity::filter(impl core::ops::function::FnOnce(&Self::Fields) -> parallax::Predicate<Self>) -> parallax::EntityQuery<Self>
+pub fn parallax::prelude::Entity::all() -> parallax::TypedQuery<Self>
+pub fn parallax::prelude::Entity::filter(impl core::ops::function::FnOnce(&Self::Fields) -> parallax::Predicate<Self>) -> parallax::TypedQuery<Self>
 pub trait parallax::prelude::Readable: parallax::read::sealed::ReadSource
 pub fn parallax::prelude::Readable::find<Q: parallax::Query>(&self, Q) -> parallax::Find<'_, Self, Q> where Self: core::marker::Sized
 impl<S: parallax::read::sealed::ReadSource> parallax::Readable for S
@@ -215,18 +215,6 @@ impl<R> core::marker::Unpin for parallax::Edit<R> where <R as parallax::Represen
 impl<R> core::marker::UnsafeUnpin for parallax::Edit<R> where <R as parallax::Representation>::Draft: core::marker::UnsafeUnpin
 impl<R> core::panic::unwind_safe::RefUnwindSafe for parallax::Edit<R> where <R as parallax::Representation>::Draft: core::panic::unwind_safe::RefUnwindSafe, <R as parallax::Representation>::Stored: core::panic::unwind_safe::RefUnwindSafe
 impl<R> core::panic::unwind_safe::UnwindSafe for parallax::Edit<R> where <R as parallax::Representation>::Draft: core::panic::unwind_safe::UnwindSafe, <R as parallax::Representation>::Stored: core::panic::unwind_safe::RefUnwindSafe
-pub struct parallax::EntityQuery<T>
-impl<T: parallax::Entity> parallax::Query for parallax::EntityQuery<T>
-pub type parallax::EntityQuery<T>::Target = T
-impl<T> core::marker::Forget for parallax::EntityQuery<T>
-impl<T> core::marker::Freeze for parallax::EntityQuery<T>
-impl<T> core::marker::Move for parallax::EntityQuery<T>
-impl<T> core::marker::Send for parallax::EntityQuery<T>
-impl<T> core::marker::Sync for parallax::EntityQuery<T>
-impl<T> core::marker::Unpin for parallax::EntityQuery<T>
-impl<T> core::marker::UnsafeUnpin for parallax::EntityQuery<T>
-impl<T> core::panic::unwind_safe::RefUnwindSafe for parallax::EntityQuery<T>
-impl<T> core::panic::unwind_safe::UnwindSafe for parallax::EntityQuery<T>
 pub struct parallax::Field<E, T>
 impl<E, T> parallax::Field<E, T>
 pub fn parallax::Field<E, T>::eq(&self, impl core::convert::Into<<T as >::Operand>) -> parallax::Predicate<E> where T: Comparable
@@ -463,6 +451,18 @@ impl<State> core::marker::Unpin for parallax::TypedModelBuilder<State> where Sta
 impl<State> core::marker::UnsafeUnpin for parallax::TypedModelBuilder<State>
 impl<State> core::panic::unwind_safe::RefUnwindSafe for parallax::TypedModelBuilder<State> where State: core::panic::unwind_safe::RefUnwindSafe
 impl<State> core::panic::unwind_safe::UnwindSafe for parallax::TypedModelBuilder<State> where State: core::panic::unwind_safe::UnwindSafe
+pub struct parallax::TypedQuery<T>
+impl<T: parallax::Entity> parallax::Query for parallax::TypedQuery<T>
+pub type parallax::TypedQuery<T>::Target = T
+impl<T> core::marker::Forget for parallax::TypedQuery<T>
+impl<T> core::marker::Freeze for parallax::TypedQuery<T>
+impl<T> core::marker::Move for parallax::TypedQuery<T>
+impl<T> core::marker::Send for parallax::TypedQuery<T>
+impl<T> core::marker::Sync for parallax::TypedQuery<T>
+impl<T> core::marker::Unpin for parallax::TypedQuery<T>
+impl<T> core::marker::UnsafeUnpin for parallax::TypedQuery<T>
+impl<T> core::panic::unwind_safe::RefUnwindSafe for parallax::TypedQuery<T>
+impl<T> core::panic::unwind_safe::UnwindSafe for parallax::TypedQuery<T>
 pub struct parallax::WireDraft(_)
 impl parallax::WireDraft
 pub fn parallax::WireDraft::set(&mut self, impl core::convert::Into<alloc::string::String>, impl core::convert::Into<parallax_core::value::Value>)
@@ -511,6 +511,8 @@ impl core::fmt::Debug for parallax::WireQuery
 pub fn parallax::WireQuery::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl parallax::Query for parallax::WireQuery
 pub type parallax::WireQuery::Target = parallax::Wire
+impl<'de> serde_core::de::Deserialize<'de> for parallax::WireQuery
+pub fn parallax::WireQuery::deserialize<D: serde_core::de::Deserializer<'de>>(D) -> core::result::Result<Self, <D as serde_core::de::Deserializer>::Error>
 impl core::marker::Forget for parallax::WireQuery
 impl core::marker::Freeze for parallax::WireQuery
 impl core::marker::Move for parallax::WireQuery
@@ -548,8 +550,8 @@ pub type parallax::Entity::Draft: core::default::Default + core::marker::Send + 
 pub type parallax::Entity::Fields
 pub const parallax::Entity::FIELDS: Self::Fields
 pub const parallax::Entity::IDENTITY: parallax_core::model::identity::EntityIdentity
-pub fn parallax::Entity::all() -> parallax::EntityQuery<Self>
-pub fn parallax::Entity::filter(impl core::ops::function::FnOnce(&Self::Fields) -> parallax::Predicate<Self>) -> parallax::EntityQuery<Self>
+pub fn parallax::Entity::all() -> parallax::TypedQuery<Self>
+pub fn parallax::Entity::filter(impl core::ops::function::FnOnce(&Self::Fields) -> parallax::Predicate<Self>) -> parallax::TypedQuery<Self>
 pub trait parallax::FieldType: parallax::field_type::sealed::Sealed + core::marker::Sized
 impl parallax::FieldType for alloc::string::String
 impl parallax::FieldType for alloc::vec::Vec<alloc::string::String>
@@ -611,12 +613,12 @@ impl parallax::InsertPayload for parallax::WireRow
 pub type parallax::WireRow::Target = parallax::Wire
 impl<T: parallax::Entity> parallax::InsertPayload for T
 pub type T::Target = T
-pub trait parallax::Query: parallax::read::sealed::Lowered + core::marker::Send
+pub trait parallax::Query: parallax::read::sealed::IntoReadPlan + core::marker::Send
 pub type parallax::Query::Target: parallax::Representation
 impl parallax::Query for parallax::WireQuery
 pub type parallax::WireQuery::Target = parallax::Wire
-impl<T: parallax::Entity> parallax::Query for parallax::EntityQuery<T>
-pub type parallax::EntityQuery<T>::Target = T
+impl<T: parallax::Entity> parallax::Query for parallax::TypedQuery<T>
+pub type parallax::TypedQuery<T>::Target = T
 pub trait parallax::Readable: parallax::read::sealed::ReadSource
 pub fn parallax::Readable::find<Q: parallax::Query>(&self, Q) -> parallax::Find<'_, Self, Q> where Self: core::marker::Sized
 impl<S: parallax::read::sealed::ReadSource> parallax::Readable for S

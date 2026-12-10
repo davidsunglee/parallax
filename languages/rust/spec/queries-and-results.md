@@ -42,7 +42,7 @@ names:
 | `Predicate<T>` | What a `filter` or quantifier closure returns | Predicate |
 | `IncludePath<T>` | What an `include` closure returns | Include Path |
 | `SortKey<T>` | What an `order_by` closure returns | Sort Key |
-| `parallax::Query<T>` | What `Order::filter(..)` and `Order::all()` return | Object Query |
+| `TypedQuery<T>` | What `Order::filter(..)` and `Order::all()` return | Object Query |
 
 - Operators are methods on a field token: `eq`, `ne`, `lt`, `le`, `gt`, `ge`,
   `is_in`, the string operators such as `ends_with`, and `is_null` and
@@ -196,5 +196,7 @@ passed to `find`, `page` or `stream` returns `Snapshot<Wire>`,
 `SnapshotPage<Wire>` or `SnapshotStream<Wire>`, whose elements are
 `Node<Wire>`. A Wire query has no generated type to start from, so it starts
 from the entity's name, `Wire::query("Order")`, and names a member as a
-string, `Wire::query("Order").eq("id", 42_i64)`. A Typed node projects to its
-Wire value with `to_wire()` ([Declarations](declarations.md#json)).
+string, `Wire::query("Order").eq("id", 42_i64)`. `TypedQuery<T>` and
+`WireQuery` are the two forms of the trait `parallax::Query`, which every read
+takes. A Typed node projects to its Wire value with `to_wire()`
+([Declarations](declarations.md#json)).

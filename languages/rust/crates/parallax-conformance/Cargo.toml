@@ -6,7 +6,7 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
-parallax.workspace = true
+parallax = { workspace = true, features = ["serde"] }
 parallax-core.workspace = true
 parallax-descriptor.workspace = true
 parallax-fixture-db.workspace = true

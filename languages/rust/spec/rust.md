@@ -87,7 +87,7 @@ gives it, declared on its own struct or on an ancestor's.
 | `is_null` or `is_not_null` on a member that is not optional | The field token of a member whose field is no `Option`. |
 | A predicate that crosses a to-many relationship without a quantifier | The relationship method of a to-many relationship, which offers the target's attributes only inside a quantifier's closure. |
 | A read of a bitemporal entity that selects no Valid Time | `find`, `page` and `stream`, which take such an entity's query only after `valid_time(..)`. |
-| `valid_time(..)` on an entity that is not bitemporal, or `tx_time(..)` on one that is not temporal | The entity's `Query<T>`. |
+| `valid_time(..)` on an entity that is not bitemporal, or `tx_time(..)` on one that is not temporal | The entity's `TypedQuery<T>`. |
 | `AsOf(Latest)`, and any range but `start..end` | The selection argument of `valid_time` and `tx_time`. |
 | `terminate` of a non-temporal object, or `delete` of a temporal one | `tx.terminate` and `tx.delete`. |
 | `next_key` for an entity whose key has no key sequence | `tx.next_key`, which takes only an entity whose key has one. |
@@ -190,10 +190,10 @@ crate, test package or child module the workspace does not hold yet.
 | `m-model-evolution` | `parallax_evolution` |
 | `m-model-formation` | `parallax_core::formation` |
 | `m-navigate` | `parallax_core` |
-| `m-object-query` | `parallax_core` |
+| `m-object-query` | `parallax_core::object_query` |
 | `m-pk-gen` | `parallax_core` |
 | `m-planned-step` | `parallax_core::planned_step` |
-| `m-predicate` | `parallax_core` |
+| `m-predicate` | `parallax_core::predicate` |
 | `m-predicate-write` | `parallax_core` |
 | `m-read-delivery` | `parallax_core::read_delivery` |
 | `m-read-planning` | `parallax_core::read_planning` |
@@ -235,7 +235,9 @@ declares.
 | `parallax_core::formation` | (none) |
 | `parallax_core::formation_profile` | `parallax_core`, `parallax_core::formation`, `parallax_core::model`, `parallax_core::storage_layout` |
 | `parallax_core::model` | (none) |
+| `parallax_core::object_query` | (none) |
 | `parallax_core::planned_step` | (none) |
+| `parallax_core::predicate` | (none) |
 | `parallax_core::read_delivery` | `parallax_core::database_binding`, `parallax_core::model` |
 | `parallax_core::read_planning` | `parallax_core::model` |
 | `parallax_core::sql` | (none) |
@@ -294,7 +296,9 @@ crate of its own.
 | `parallax_core::formation` | `parallax_core` | ordinary |
 | `parallax_core::formation_profile` | `parallax_core` | ordinary |
 | `parallax_core::model` | `parallax_core` | ordinary |
+| `parallax_core::object_query` | `parallax_core` | ordinary |
 | `parallax_core::planned_step` | `parallax_core` | ordinary |
+| `parallax_core::predicate` | `parallax_core` | ordinary |
 | `parallax_core::read_delivery` | `parallax_core` | ordinary |
 | `parallax_core::read_planning` | `parallax_core` | ordinary |
 | `parallax_core::sql` | `parallax_core` | ordinary |

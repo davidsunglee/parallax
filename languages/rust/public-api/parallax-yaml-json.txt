@@ -41,6 +41,8 @@ pub fn parallax_yaml_json::JsonValue::eq(&self, &Self) -> bool
 impl core::fmt::Debug for parallax_yaml_json::JsonValue
 pub fn parallax_yaml_json::JsonValue::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::marker::StructuralPartialEq for parallax_yaml_json::JsonValue
+impl serde_core::ser::Serialize for parallax_yaml_json::JsonValue
+pub fn parallax_yaml_json::JsonValue::serialize<S: serde_core::ser::Serializer>(&self, S) -> core::result::Result<<S as serde_core::ser::Serializer>::Ok, <S as serde_core::ser::Serializer>::Error>
 impl core::marker::Forget for parallax_yaml_json::JsonValue
 impl core::marker::Freeze for parallax_yaml_json::JsonValue
 impl core::marker::Move for parallax_yaml_json::JsonValue
@@ -50,6 +52,29 @@ impl core::marker::Unpin for parallax_yaml_json::JsonValue
 impl core::marker::UnsafeUnpin for parallax_yaml_json::JsonValue
 impl core::panic::unwind_safe::RefUnwindSafe for parallax_yaml_json::JsonValue
 impl core::panic::unwind_safe::UnwindSafe for parallax_yaml_json::JsonValue
+pub struct parallax_yaml_json::FromValueError
+impl core::clone::Clone for parallax_yaml_json::FromValueError
+pub fn parallax_yaml_json::FromValueError::clone(&self) -> Self
+impl core::cmp::Eq for parallax_yaml_json::FromValueError
+impl core::cmp::PartialEq for parallax_yaml_json::FromValueError
+pub fn parallax_yaml_json::FromValueError::eq(&self, &Self) -> bool
+impl core::error::Error for parallax_yaml_json::FromValueError
+impl core::fmt::Debug for parallax_yaml_json::FromValueError
+pub fn parallax_yaml_json::FromValueError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for parallax_yaml_json::FromValueError
+pub fn parallax_yaml_json::FromValueError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for parallax_yaml_json::FromValueError
+impl serde_core::de::Error for parallax_yaml_json::FromValueError
+pub fn parallax_yaml_json::FromValueError::custom<T: core::fmt::Display>(T) -> Self
+impl core::marker::Forget for parallax_yaml_json::FromValueError
+impl core::marker::Freeze for parallax_yaml_json::FromValueError
+impl core::marker::Move for parallax_yaml_json::FromValueError
+impl core::marker::Send for parallax_yaml_json::FromValueError
+impl core::marker::Sync for parallax_yaml_json::FromValueError
+impl core::marker::Unpin for parallax_yaml_json::FromValueError
+impl core::marker::UnsafeUnpin for parallax_yaml_json::FromValueError
+impl core::panic::unwind_safe::RefUnwindSafe for parallax_yaml_json::FromValueError
+impl core::panic::unwind_safe::UnwindSafe for parallax_yaml_json::FromValueError
 pub struct parallax_yaml_json::Integer(_)
 impl parallax_yaml_json::Integer
 pub fn parallax_yaml_json::Integer::as_i64(&self) -> core::option::Option<i64>
@@ -166,7 +191,30 @@ impl core::marker::Unpin for parallax_yaml_json::SyntaxError
 impl core::marker::UnsafeUnpin for parallax_yaml_json::SyntaxError
 impl !core::panic::unwind_safe::RefUnwindSafe for parallax_yaml_json::SyntaxError
 impl !core::panic::unwind_safe::UnwindSafe for parallax_yaml_json::SyntaxError
+pub struct parallax_yaml_json::ToValueError
+impl core::clone::Clone for parallax_yaml_json::ToValueError
+pub fn parallax_yaml_json::ToValueError::clone(&self) -> Self
+impl core::cmp::Eq for parallax_yaml_json::ToValueError
+impl core::cmp::PartialEq for parallax_yaml_json::ToValueError
+pub fn parallax_yaml_json::ToValueError::eq(&self, &Self) -> bool
+impl core::error::Error for parallax_yaml_json::ToValueError
+impl core::fmt::Debug for parallax_yaml_json::ToValueError
+pub fn parallax_yaml_json::ToValueError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for parallax_yaml_json::ToValueError
+pub fn parallax_yaml_json::ToValueError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for parallax_yaml_json::ToValueError
+impl core::marker::Forget for parallax_yaml_json::ToValueError
+impl core::marker::Freeze for parallax_yaml_json::ToValueError
+impl core::marker::Move for parallax_yaml_json::ToValueError
+impl core::marker::Send for parallax_yaml_json::ToValueError
+impl core::marker::Sync for parallax_yaml_json::ToValueError
+impl core::marker::Unpin for parallax_yaml_json::ToValueError
+impl core::marker::UnsafeUnpin for parallax_yaml_json::ToValueError
+impl core::panic::unwind_safe::RefUnwindSafe for parallax_yaml_json::ToValueError
+impl core::panic::unwind_safe::UnwindSafe for parallax_yaml_json::ToValueError
+pub fn parallax_yaml_json::from_value<'de, T: serde_core::de::Deserialize<'de>>(&'de parallax_yaml_json::JsonValue) -> core::result::Result<T, parallax_yaml_json::FromValueError>
 pub fn parallax_yaml_json::parse_json(&str) -> core::result::Result<parallax_yaml_json::JsonValue, parallax_yaml_json::SyntaxError>
 pub fn parallax_yaml_json::parse_yaml(&str) -> core::result::Result<parallax_yaml_json::JsonValue, parallax_yaml_json::SyntaxError>
 pub fn parallax_yaml_json::to_json(&parallax_yaml_json::JsonValue) -> core::result::Result<alloc::string::String, parallax_yaml_json::JsonWriteError>
+pub fn parallax_yaml_json::to_value<T: serde_core::ser::Serialize + ?core::marker::Sized>(&T) -> core::result::Result<parallax_yaml_json::JsonValue, parallax_yaml_json::ToValueError>
 pub fn parallax_yaml_json::to_yaml(&parallax_yaml_json::JsonValue) -> alloc::string::String

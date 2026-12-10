@@ -152,14 +152,14 @@ pub(crate) async fn read(
 ) -> Result<Fetched, Error> {
     let shape = StatementShape::Read {
         entity: plan.entity(),
-        filter: plan.filter(),
+        select: plan.select(),
         lock: read_lock(
             matches!(origin, Origin::TxnAttempt(_)),
             model.entity_by_id(plan.entity()),
         ),
     };
     let template = statements.template(&shape, model, binding);
-    let binds = plan.operand().cloned().into_iter().collect();
+    let binds = plan.operands().to_vec();
     let statement = Statement::new(Arc::clone(template.sql()), binds);
     let rows = connection.execute_rows(&statement).await?;
     Ok(Fetched {

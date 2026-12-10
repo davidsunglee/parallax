@@ -213,7 +213,7 @@ fn command(
         fields.get("action"),
     ) {
         (Some(query), None, None) => {
-            let (target, query) = context.query(query)?;
+            let (target, query) = super::query(query)?;
             Ok(Some(Command::Find(target, query)))
         }
         (None, Some(JsonValue::Sequence(entries)), None) => Ok(Some(Command::Write(
