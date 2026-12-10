@@ -1867,12 +1867,12 @@ _RENDERED_OPERANDS: tuple[
         [(str, "%c\\%d%"), (str, "\\")],
     ),
     (
-        "folded-affix",
+        "case-insensitive-affix",
         _ORDERS,
         "Order",
         {"endsWith": {"path": "Order.name", "value": "AB", "caseInsensitive": True}},
         {"endsWith": {"path": "Order.name", "value": "Cd", "caseInsensitive": True}},
-        [(str, "%cd")],
+        [(str, "%Cd")],
     ),
     (
         "verbatim-pattern",

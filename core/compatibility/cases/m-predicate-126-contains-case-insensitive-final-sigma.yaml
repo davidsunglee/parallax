@@ -1,0 +1,36 @@
+# contains (case-insensitive) over text whose folding depends on context: a
+# capital sigma ending a word. Unicode's contextual lowercasing would fold the
+# authored `ΟΣ` to `ος` with a final sigma, while the database's `lower` folds the
+# stored `ΟΣ` to `οσ`. Because the pattern binds as authored and SQL `lower(...)`
+# folds both sides, the identical text matches.
+model: models/orders.yaml
+tags: [m-predicate, contains, string, caseInsensitive, insert, scenario, slice-snapshot-1]
+shape: scenario
+when:
+  scenario:
+    - write:
+        - mutation: insert
+          entity: parallax.compatibility.Order
+          row: { id: 6, name: ΟΣ, sku: G-600, qty: 2, price: "60.00", active: true, orderedOn: 2024-07-07 }
+      databaseCalls: 1
+      note: store the name the read folds - one insert opening its own key, so it owes no resolving read
+      statements:
+        - sql:
+            postgres: insert into px.orders(id, name, sku, qty, price, active, ordered_on) values (?, ?, ?, ?, ?, ?, ?)
+          binds: [6, ΟΣ, G-600, 2, "60.00", true, 2024-07-07]
+    - objectQuery:
+        target: parallax.compatibility.Order
+        predicate:
+          contains:
+            path: parallax.compatibility.Order.name
+            value: ΟΣ
+            caseInsensitive: true
+      databaseCalls: 1
+      statements:
+        - sql:
+            postgres: select t0.id, t0.name, t0.sku, t0.qty, t0.price, t0.active, t0.ordered_on from px.orders t0 where lower(t0.name) like lower(?)
+          binds: ["%ΟΣ%"]
+      expectRows:
+        - { id: 6, name: ΟΣ, sku: G-600, qty: 2, price: "60.00", active: true, ordered_on: 2024-07-07 }
+then:
+  databaseCalls: 2
