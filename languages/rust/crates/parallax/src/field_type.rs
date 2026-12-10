@@ -66,16 +66,41 @@ pub trait CarriedScalar: ScalarFieldType + Clone {
     fn managed(&self) -> Result<Value, ConversionError>;
 }
 
-/// A field type an equality compares, and the non-null value it compares
-/// with: the type itself, or the type its `Option` holds.
+/// A field type a comparison, range, membership or Sort Key reads, and the
+/// non-null value it compares with: the type itself, or the type its
+/// `Option` holds.
 #[doc(hidden)]
 #[diagnostic::on_unimplemented(
-    message = "`{Self}` is not a field type an equality compares",
-    label = "not comparable"
+    message = "`{Self}` is not a field type a comparison or ordering reads",
+    label = "not comparable",
+    note = "a scalar collection is compared through a quantifier, not directly"
 )]
 pub trait Comparable: ScalarFieldType {
     type Operand: CarriedScalar;
 }
+
+/// A field type a string operator matches: `String`, or `Option<String>`.
+#[doc(hidden)]
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` is not a string field type",
+    label = "not a string",
+    note = "a string operator matches the text of a `String` or `Option<String>` field"
+)]
+pub trait Textual: Comparable {}
+
+impl Textual for String {}
+impl Textual for Option<String> {}
+
+/// A field type whose member may be null: `Option` of a scalar type.
+#[doc(hidden)]
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` is never null",
+    label = "not optional",
+    note = "a null check reads an optional field, whose type is `Option<..>`"
+)]
+pub trait Nullable: Comparable {}
+
+impl<T> Nullable for Option<T> where Self: Comparable {}
 
 /// Each type that `Value` carries as it is, with the variant carrying it.
 macro_rules! carried_scalars {

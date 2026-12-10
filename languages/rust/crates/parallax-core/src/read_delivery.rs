@@ -150,17 +150,10 @@ pub(crate) async fn read(
     origin: Origin,
     (model, statements, binding): (&DomainModel, &StatementCache, &ResolvedBinding),
 ) -> Result<Fetched, Error> {
-    let shape = StatementShape::Read {
-        entity: plan.entity(),
-        select: plan.select(),
-        lock: read_lock(
-            matches!(origin, Origin::TxnAttempt(_)),
-            model.entity_by_id(plan.entity()),
-        ),
-    };
+    let locked = matches!(origin, Origin::TxnAttempt(_));
+    let shape = StatementShape::read(plan, read_lock(locked, model.entity_by_id(plan.entity())));
     let template = statements.template(&shape, model, binding);
-    let binds = plan.operands().to_vec();
-    let statement = Statement::new(Arc::clone(template.sql()), binds);
+    let statement = Statement::new(Arc::clone(template.sql()), plan.binds());
     let rows = connection.execute_rows(&statement).await?;
     Ok(Fetched {
         model: model.clone(),

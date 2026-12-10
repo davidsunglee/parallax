@@ -14,6 +14,15 @@ pub struct Dialect {
     quote: char,
     native_error_code: NativeErrorCode,
     array_cast: ArrayCast,
+    null_order: NullOrder,
+}
+
+/// Where a dialect's `order by` sorts a null when a term states no
+/// placement.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum NullOrder {
+    /// As the largest value: last ascending and first descending.
+    Largest,
 }
 
 /// How a dialect spells the cast of an array parameter to the array of its
@@ -51,6 +60,7 @@ impl Dialect {
         quote: '"',
         native_error_code: NativeErrorCode::Sqlstate,
         array_cast: ArrayCast::Postgres,
+        null_order: NullOrder::Largest,
     };
 
     /// The stable identifier a case keys its per-dialect statements by.
@@ -85,6 +95,13 @@ impl Dialect {
             },
         };
         format!("cast(? as {element}[])")
+    }
+
+    /// Where the dialect's `order by` sorts a null when a term states no
+    /// placement.
+    #[must_use]
+    pub(crate) fn null_order(&self) -> NullOrder {
+        self.null_order
     }
 
     /// `identifier` as SQL: bare when it is a simple lowercase name outside

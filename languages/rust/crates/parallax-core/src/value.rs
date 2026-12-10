@@ -1,3 +1,5 @@
+use std::cmp::Ordering;
+
 use crate::model::MemberPosition;
 use crate::neutral_type::NeutralType;
 use crate::value_types::{Date, Numeric, Time, Timestamp, Uuid};
@@ -73,6 +75,27 @@ impl Value {
                 value.admitted().ok_or(Inadmissible::OutOfSpace)
             }
             _ => Err(Inadmissible::TypeMismatch),
+        }
+    }
+
+    /// How the value orders against `other`, where both carry one type's
+    /// values and that type orders them: `None` for values of two types, a
+    /// null, or a float that is not a number.
+    pub(crate) fn ordering(&self, other: &Self) -> Option<Ordering> {
+        match (self, other) {
+            (Self::Boolean(left), Self::Boolean(right)) => Some(left.cmp(right)),
+            (Self::Int32(left), Self::Int32(right)) => Some(left.cmp(right)),
+            (Self::Int64(left), Self::Int64(right)) => Some(left.cmp(right)),
+            (Self::Float32(left), Self::Float32(right)) => left.partial_cmp(right),
+            (Self::Float64(left), Self::Float64(right)) => left.partial_cmp(right),
+            (Self::Numeric(left), Self::Numeric(right)) => Some(left.cmp(right)),
+            (Self::String(left), Self::String(right)) => Some(left.cmp(right)),
+            (Self::Bytes(left), Self::Bytes(right)) => Some(left.cmp(right)),
+            (Self::Date(left), Self::Date(right)) => Some(left.cmp(right)),
+            (Self::Time(left), Self::Time(right)) => Some(left.cmp(right)),
+            (Self::Timestamp(left), Self::Timestamp(right)) => Some(left.cmp(right)),
+            (Self::Uuid(left), Self::Uuid(right)) => Some(left.cmp(right)),
+            _ => None,
         }
     }
 
@@ -193,3 +216,6 @@ impl FromIterator<Option<Value>> for EntityRow {
         Self(values.into_iter().collect())
     }
 }
+
+#[cfg(test)]
+mod tests;

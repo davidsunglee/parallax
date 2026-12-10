@@ -46,7 +46,7 @@ enum On {
 
 /// What a step asks of its transaction.
 enum Command {
-    Find(String, WireQuery),
+    Find(String, Box<WireQuery>),
     Write(Vec<Write>),
 }
 
@@ -214,7 +214,7 @@ fn command(
     ) {
         (Some(query), None, None) => {
             let (target, query) = super::query(query)?;
-            Ok(Some(Command::Find(target, query)))
+            Ok(Some(Command::Find(target, Box::new(query))))
         }
         (None, Some(JsonValue::Sequence(entries)), None) => Ok(Some(Command::Write(
             entries
@@ -265,7 +265,7 @@ async fn alone(
     rollback: bool,
 ) -> Result<Published, Failure> {
     let writes = match command {
-        Command::Find(_, query) => return Ok(Some(context.scoped.find(query).await?)),
+        Command::Find(_, query) => return Ok(Some(context.scoped.find(*query).await?)),
         Command::Write(writes) => writes,
     };
     let outcome = context
@@ -404,7 +404,7 @@ async fn perform(
     match command {
         Command::Find(target, query) => {
             let snapshot = tx
-                .find(query)
+                .find(*query)
                 .await
                 .map_err(|error| format!("{error} ({})", error.code()))?;
             evidence.lock().await.read(step, &target, &snapshot);

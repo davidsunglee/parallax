@@ -1,5 +1,6 @@
 //! A stand-in for the database behind the public port, for the commands
-//! that execute nothing: `compile`, and the run of a rejected write. The
+//! that execute nothing: `compile`, and the run of a rejected write or
+//! query. The
 //! shipped `Database` API plans and renders through it exactly as it does
 //! through a real adapter.
 //!
@@ -14,7 +15,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use parallax::{EntityMetadata, NeutralType, Value};
 use parallax_core::{
-    AccessMode, Bind, CellError, DatabaseAdapter, DatabasePort, Dialect, PortConnection,
+    AccessMode, Bind, CellError, DatabaseAdapter, DatabasePort, Dialect, PortConnection, PortError,
     PortFuture, Release, ResultSet, ResultSetRow, Statement, TaskId, TransactionEnd,
 };
 
@@ -205,5 +206,71 @@ impl ResultSetRow for AnsweredRow {
         self.0.get(column).cloned().ok_or_else(|| {
             CellError::new(column, neutral_type, "the stand-in answered no such column")
         })
+    }
+}
+
+/// An adapter whose connections fail every statement, for a run that must
+/// end before any SQL.
+pub(crate) struct Refusing;
+
+impl DatabaseAdapter for Refusing {
+    fn dialect(&self) -> &'static Dialect {
+        &Dialect::POSTGRES
+    }
+
+    fn open(&self, _: NonZeroUsize) -> PortFuture<'_, Box<dyn DatabasePort>> {
+        Box::pin(async { Ok(Box::new(RefusingPort) as Box<dyn DatabasePort>) })
+    }
+}
+
+struct RefusingPort;
+
+impl DatabasePort for RefusingPort {
+    fn dialect(&self) -> &'static Dialect {
+        &Dialect::POSTGRES
+    }
+
+    fn acquire(&self) -> PortFuture<'_, Box<dyn PortConnection>> {
+        Box::pin(async { Ok(Box::new(RefusingConnection) as Box<dyn PortConnection>) })
+    }
+
+    fn current_task(&self) -> Option<TaskId> {
+        None
+    }
+
+    fn close(&self) {}
+}
+
+struct RefusingConnection;
+
+impl RefusingConnection {
+    fn refused() -> PortError {
+        PortError::Cell(CellError::new(
+            0,
+            NeutralType::Boolean,
+            "a run that ends before any SQL presented a statement",
+        ))
+    }
+}
+
+impl PortConnection for RefusingConnection {
+    fn begin(&self, _: AccessMode) -> PortFuture<'_, ()> {
+        Box::pin(async { Err(Self::refused()) })
+    }
+
+    fn execute_rows<'a>(&'a self, _: &'a Statement) -> PortFuture<'a, Box<dyn ResultSet>> {
+        Box::pin(async { Err(Self::refused()) })
+    }
+
+    fn execute_count<'a>(&'a self, _: &'a Statement) -> PortFuture<'a, u64> {
+        Box::pin(async { Err(Self::refused()) })
+    }
+
+    fn release(self: Box<Self>) -> Release {
+        Release::Returned
+    }
+
+    fn finish(self: Box<Self>, _: TransactionEnd) -> PortFuture<'static, Release> {
+        Box::pin(async { Ok(Release::Returned) })
     }
 }

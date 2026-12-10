@@ -15,14 +15,18 @@ pub(crate) fn plain(entity: EntityMetadata<'_>) -> Result<(), Error> {
         && entity
             .attributes()
             .all(|attribute| attribute.multiplicity() == Multiplicity::One);
-    plain.then_some(()).ok_or_else(|| {
-        Error::new(
-            ErrorKind::Usage,
-            "entity-shape-unsupported",
-            format!(
-                "{} is not a plain entity of scalar members, which is all this build reads and writes",
-                entity.identity()
-            ),
-        )
-    })
+    plain.then_some(()).ok_or_else(|| unsupported(entity))
+}
+
+/// The refusal of `entity`, whose rows are not one plain table's columns of
+/// scalar values.
+pub(crate) fn unsupported(entity: EntityMetadata<'_>) -> Error {
+    Error::new(
+        ErrorKind::Usage,
+        "entity-shape-unsupported",
+        format!(
+            "{} is not a plain entity of scalar members, which is all this build reads and writes",
+            entity.identity()
+        ),
+    )
 }

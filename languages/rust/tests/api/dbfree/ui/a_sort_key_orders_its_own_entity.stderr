@@ -1,0 +1,20 @@
+error[E0277]: the trait bound `SortKey<Reading>: IntoSortKeys<Wallet>` is not satisfied
+  --> ui/a_sort_key_orders_its_own_entity.rs:18:27
+   |
+18 |     let _ = Wallet::all().order_by(|_| Reading::FIELDS.id.asc());
+   |                           ^^^^^^^^ the trait `IntoSortKeys<Wallet>` is not implemented for `SortKey<Reading>`
+   |
+help: the trait `IntoSortKeys<Wallet>` is not implemented for `SortKey<Reading>`
+      but trait `IntoSortKeys<Reading>` is implemented for it
+  --> $WORKSPACE/crates/parallax/src/entity.rs
+   |
+   | impl<E> IntoSortKeys<E> for SortKey<E> {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = help: for that trait implementation, expected `Reading`, found `Wallet`
+note: required by a bound in `TypedQuery::<T>::order_by`
+  --> $WORKSPACE/crates/parallax/src/read.rs
+   |
+   | impl<T: Entity> TypedQuery<T> {
+...
+   |     pub fn order_by<K: IntoSortKeys<T>>(self, keys: impl FnOnce(&T::Fields) -> K) -> Self {
+   |                        ^^^^^^^^^^^^^^^ required by this bound in `TypedQuery::<T>::order_by`
