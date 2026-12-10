@@ -28,6 +28,7 @@ fn a_well_formed_object_query_reads_whatever_model_it_names() {
         r#"{ "target": "Wallet", "predicate": { "notIn": { "values": [1] } } }"#,
         r#"{ "target": "Wallet", "predicate": { "or": { "operands": [{ "true": {} }, { "not": { "operand": { "group": { "operand": { "false": {} } } } } }] } } }"#,
         r#"{ "target": "Wallet", "predicate": { "true": {} }, "orderBy": [{ "attr": "Wallet.balance", "direction": "desc", "nulls": "first" }, { "attr": "sales.Wallet.id" }], "limit": 1 }"#,
+        r#"{ "target": "Wallet", "predicate": { "true": {} }, "orderBy": [{ "attr": "Wallet.id", "direction": "asc", "nulls": "last" }] }"#,
     ] {
         assert!(
             read(document).is_ok(),
@@ -147,6 +148,18 @@ fn a_node_or_clause_outside_its_shape_fails_as_the_deserializers_error() {
             "names no Sort Key",
         ),
         (
+            r#"{ "target": "Wallet", "predicate": { "true": {} }, "orderBy": null }"#,
+            "expected a sequence",
+        ),
+        (
+            r#"{ "target": "Wallet", "predicate": { "true": {} }, "orderBy": [{ "attr": "Wallet.id", "direction": { "desc": null } }] }"#,
+            "expected a string",
+        ),
+        (
+            r#"{ "target": "Wallet", "predicate": { "true": {} }, "orderBy": [{ "attr": "Wallet.id", "nulls": { "first": null } }] }"#,
+            "expected a string",
+        ),
+        (
             r#"{ "target": "Wallet", "predicate": { "true": {} }, "orderBy": [{ "attr": "balance" }] }"#,
             "`balance` is no attribute reference",
         ),
@@ -164,14 +177,37 @@ fn a_node_or_clause_outside_its_shape_fails_as_the_deserializers_error() {
         ),
         (
             r#"{ "target": "Wallet", "predicate": { "true": {} }, "limit": 0 }"#,
-            "caps the roots at a positive count",
+            "caps the roots at a positive integral count",
         ),
         (
             r#"{ "target": "Wallet", "predicate": { "true": {} }, "limit": -1 }"#,
-            "invalid value",
+            "caps the roots at a positive integral count",
+        ),
+        (
+            r#"{ "target": "Wallet", "predicate": { "true": {} }, "limit": 1.5 }"#,
+            "caps the roots at a positive integral count",
+        ),
+        (
+            r#"{ "target": "Wallet", "predicate": { "true": {} }, "limit": "1" }"#,
+            "caps the roots at a positive integral count",
+        ),
+        (
+            r#"{ "target": "Wallet", "predicate": { "true": {} }, "limit": null }"#,
+            "invalid type: null",
         ),
     ] {
         refused(document, message);
+    }
+}
+
+#[test]
+fn a_limit_reads_its_integral_value_however_the_number_is_written() {
+    for limit in ["2", "2.0", "2e0", "0.2e1"] {
+        let document = format!(
+            r#"{{ "target": "Wallet", "predicate": {{ "true": {{}} }}, "limit": {limit} }}"#
+        );
+        let query = read(&document).unwrap_or_else(|error| panic!("{document}: {error}"));
+        assert!(format!("{query:?}").contains("limit: Some(2)"), "{query:?}");
     }
 }
 
