@@ -19,6 +19,7 @@ from parallax.core.internal.metamodel import EntityIdentity
 from parallax.core.internal.object_query._nodes import IncludePathNode
 from parallax.core.internal.object_query.serde import serialize
 from parallax.core.internal.predicate import TrueNode
+from parallax.core.internal.wire import loads
 from tests._support.case_corpus import cases as corpus_cases
 from tests._support.corpus import case_document
 from tests._support.errors import raises_code
@@ -246,6 +247,11 @@ _MALFORMED: list[tuple[Any, str]] = [
     ({"target": _ORDER, "predicate": {"true": {}}, "x": 1}, r"unexpected key\(s\) \['x'\]"),
     ({"target": "bad name", "predicate": {"true": {}}}, "is not a valid entity name"),
     ({"target": _ORDER, "predicate": {"true": {}}, "limit": 0}, "positive integer"),
+    ({"target": _ORDER, "predicate": {"true": {}}, "limit": -1}, "positive integer"),
+    ({"target": _ORDER, "predicate": {"true": {}}, "limit": 1.5}, "positive integer"),
+    ({"target": _ORDER, "predicate": {"true": {}}, "limit": True}, "positive integer"),
+    ({"target": _ORDER, "predicate": {"true": {}}, "limit": "1"}, "positive integer"),
+    ({"target": _ORDER, "predicate": {"true": {}}, "limit": None}, "positive integer"),
     ({"target": _ORDER, "predicate": {"true": {}}, "narrowTo": []}, "non-empty list"),
     ({"target": _ORDER, "predicate": {"true": {}}, "orderBy": []}, "non-empty list"),
     (
@@ -358,6 +364,14 @@ _MALFORMED: list[tuple[Any, str]] = [
 def test_deserialize_rejects_a_malformed_query(doc: object, message: str) -> None:
     with raises_code(UsageError, "object-query-document-invalid", match=message):
         oq.deserialize(doc)
+
+
+@pytest.mark.parametrize("spelling", ["2", "2.0", "2e0", "0.2e1"])
+def test_a_limit_reads_its_integral_value_however_the_number_is_written(spelling: str) -> None:
+    document = loads(
+        f'{{"target": "{_ORDER}", "predicate": {{"true": {{}}}}, "limit": {spelling}}}'
+    )
+    assert oq.deserialize(document).limit == 2
 
 
 def test_a_malformed_predicate_reports_through_the_shared_error_family() -> None:

@@ -4,7 +4,7 @@ import re
 from collections.abc import Mapping
 from typing import Final, Literal, cast
 
-from parallax.core.internal.base import UsageError
+from parallax.core.internal.base import INT64, UsageError
 from parallax.core.internal.metamodel import EntityIdentity
 from parallax.core.internal.object_query._canonical import object_query
 from parallax.core.internal.object_query._nodes import (
@@ -21,6 +21,7 @@ from parallax.core.internal.object_query._nodes import (
 from parallax.core.internal.predicate import canonical_subtype_selection
 from parallax.core.internal.predicate import deserialize as deserialize_predicate
 from parallax.core.internal.predicate import serialize as serialize_predicate
+from parallax.core.internal.wire import WireValue, decode_wire
 
 __all__ = ["OBJECT_QUERY_DOCUMENT_INVALID", "deserialize", "serialize"]
 
@@ -223,18 +224,27 @@ def deserialize(doc: object) -> ObjectQueryNode:
             raise UsageError(
                 OBJECT_QUERY_DOCUMENT_INVALID, f"objectQuery: missing required clause `{required}`"
             )
-    limit = node.get("limit")
-    if limit is not None and (not isinstance(limit, int) or isinstance(limit, bool) or limit < 1):
-        raise UsageError(OBJECT_QUERY_DOCUMENT_INVALID, "limit must be a positive integer")
     return object_query(
         _target(node["target"]),
         deserialize_predicate(node["predicate"]),
         narrow_to=_selection(node["narrowTo"], "narrowTo") if "narrowTo" in node else None,
         temporal=_temporal(node["temporal"]) if "temporal" in node else None,
         order_by=_order_by(node["orderBy"]) if "orderBy" in node else (),
-        limit=limit,
+        limit=_limit(node["limit"]) if "limit" in node else None,
         includes=_includes(node["includes"]) if "includes" in node else (),
     )
+
+
+def _limit(value: object) -> int:
+    """A positive integral number, judged by its value rather than its
+    spelling, so `1.0` and `1e0` cap at one as `1` does (m-wire)."""
+    try:
+        count = decode_wire(INT64, cast("WireValue", value))
+    except UsageError:
+        count = None
+    if not isinstance(count, int) or count < 1:
+        raise UsageError(OBJECT_QUERY_DOCUMENT_INVALID, "limit must be a positive integer")
+    return count
 
 
 def _order_key(key: OrderKey) -> dict[str, object]:
