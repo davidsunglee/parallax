@@ -172,6 +172,13 @@ A Sort Key orders by one scalar value, so a key naming a scalar collection is
 refused before SQL with the `m-predicate` rule `scalar-collection-unquantified`;
 a collection has no whole-collection ordering.
 
+One resolved attribute occurs **at most once** in `orderBy`, whatever direction
+or Null Placement each occurrence carries: rows a key leaves tied agree on its
+attribute, so a later key over the same attribute can never change the order. A
+repeated attribute is refused before SQL with `sort-key-duplicate-attribute`,
+compared after resolution, so a bare and a canonical spelling of one attribute
+repeat it.
+
 ## `limit` — the row cap
 
 `limit` is an optional positive integer capping the number of **root objects**

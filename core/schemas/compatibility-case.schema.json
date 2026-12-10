@@ -1726,6 +1726,7 @@
             "neutral-literal-noncanonical",
             "neutral-literal-out-of-space",
             "string-predicate-non-string-member",
+            "sort-key-duplicate-attribute",
             "deep-fetch-value-object-segment",
             "deep-fetch-past-back-reference",
             "find-root-value-object",

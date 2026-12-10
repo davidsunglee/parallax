@@ -57,6 +57,7 @@ from parallax.core.internal.wire import WireValue, decode_wire, located_refusal
 __all__ = [
     "DEEP_FETCH_PAST_BACK_REFERENCE",
     "DEEP_FETCH_VALUE_OBJECT_SEGMENT",
+    "SORT_KEY_DUPLICATE_ATTRIBUTE",
     "TEMPORAL_READ_DIMENSION_SELECTION_CARDINALITY",
     "ObjectQueryRejectionCode",
     "validate_include_path",
@@ -66,6 +67,7 @@ __all__ = [
 type ObjectQueryRejectionCode = Literal[
     "deep-fetch-past-back-reference",
     "deep-fetch-value-object-segment",
+    "sort-key-duplicate-attribute",
     "temporal-read-dimension-selection-cardinality",
 ]
 """The model-aware rules an Object Query's own clauses break, beside the
@@ -75,6 +77,7 @@ others are core ``rejectedRule`` spellings."""
 
 DEEP_FETCH_PAST_BACK_REFERENCE: Final = "deep-fetch-past-back-reference"
 DEEP_FETCH_VALUE_OBJECT_SEGMENT: Final = "deep-fetch-value-object-segment"
+SORT_KEY_DUPLICATE_ATTRIBUTE: Final = "sort-key-duplicate-attribute"
 TEMPORAL_READ_DIMENSION_SELECTION_CARDINALITY: Final = (
     "temporal-read-dimension-selection-cardinality"
 )
@@ -109,6 +112,12 @@ def validate_object_query(
         if member is None:
             raise ValueError(f"{key.attr!r} names no declared ordering attribute")
         require_single_scalar(key.attr, member)
+        if any(term.member.identity == member.identity for term in order_terms):
+            raise UsageError(
+                SORT_KEY_DUPLICATE_ATTRIBUTE,
+                f"{key.attr} repeats an attribute an earlier Sort Key already orders by; "
+                "a later key over it can never change the order",
+            )
         order_terms.append(ResolvedOrderTerm(member, key.direction or "asc", key.nulls or "last"))
     paths = query.includes() if isinstance(query, InterpretedQuery) else query.includes
     includes = tuple(validate_include_path(path, model, queried) for path in paths)

@@ -51,6 +51,7 @@ DEEP_FETCH_VALUE_OBJECT_SEGMENT = "deep-fetch-value-object-segment"
 DEEP_FETCH_PAST_BACK_REFERENCE = "deep-fetch-past-back-reference"
 FIND_ROOT_VALUE_OBJECT = "find-root-value-object"
 SCALAR_COLLECTION_UNQUANTIFIED = "scalar-collection-unquantified"
+SORT_KEY_DUPLICATE_ATTRIBUTE = "sort-key-duplicate-attribute"
 
 # Write rules (m-value-object write validation).
 WRITE_REQUIRED_ATTRIBUTE_MISSING = "write-required-attribute-missing"
@@ -77,6 +78,7 @@ REJECTED_RULES: frozenset[str] = frozenset(
         DEEP_FETCH_PAST_BACK_REFERENCE,
         FIND_ROOT_VALUE_OBJECT,
         SCALAR_COLLECTION_UNQUANTIFIED,
+        SORT_KEY_DUPLICATE_ATTRIBUTE,
         WRITE_REQUIRED_ATTRIBUTE_MISSING,
         WRITE_REQUIRED_VALUE_OBJECT_MISSING,
         WRITE_VALUE_TYPE_MISMATCH,

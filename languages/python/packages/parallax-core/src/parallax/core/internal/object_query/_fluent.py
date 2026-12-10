@@ -21,6 +21,7 @@ from parallax.core.internal.object_query._nodes import (
     TemporalDimensionConstant,
     TemporalSelection,
 )
+from parallax.core.internal.object_query.validate import SORT_KEY_DUPLICATE_ATTRIBUTE
 from parallax.core.internal.predicate import (
     QUERY_CLAUSE_INVALID,
     QUERY_NOT_MUTATION_COMPATIBLE,
@@ -159,9 +160,9 @@ class ObjectQuery[E, S]:
         the moment the call is written.
 
         One resolved Attribute Identity may occur only once across the whole
-        accumulated ordering, whichever direction each occurrence carries: a
-        second ordering term over one attribute states nothing the first did not
-        and is refused rather than silently dropped.
+        accumulated ordering, whichever direction each occurrence carries
+        (``m-object-query``'s ``sort-key-duplicate-attribute``), refused here as
+        each call is written.
         """
         if not keys:
             raise UsageError(QUERY_CLAUSE_INVALID, "order_by requires at least one key")
@@ -170,7 +171,7 @@ class ObjectQuery[E, S]:
         for key in accumulated:
             if key.attr in seen:
                 raise UsageError(
-                    QUERY_CLAUSE_INVALID,
+                    SORT_KEY_DUPLICATE_ATTRIBUTE,
                     f"{key.attr} already orders this query; one attribute occurs once "
                     "across the whole accumulated ordering, whatever direction each "
                     "occurrence carries",

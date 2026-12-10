@@ -6,10 +6,12 @@ from typing import Any, cast
 
 import pytest
 
-from parallax.core.internal.object_query import IncludeSegment
+from parallax.core.internal.base import UsageError
+from parallax.core.internal.object_query import IncludeSegment, deserialize
 from parallax.core.internal.object_query import validate as query_validation
 from parallax.core.internal.object_query._nodes import IncludePathNode
 from parallax.core.internal.predicate import root_position
+from tests._support.errors import raises_code
 from tests.unit._corpus_model_support import formed, records
 
 
@@ -59,3 +61,20 @@ def test_include_validation_rejects_a_segment_disconnected_from_the_previous_tar
             model,
             root_position(model, root),
         )
+
+
+def test_a_sort_key_repeating_an_attribute_in_another_spelling_is_refused() -> None:
+    model = _orders_model()
+    root = _root(model, "Order")
+
+    def validated(*attrs: str) -> object:
+        document: dict[str, object] = {
+            "target": "Order",
+            "predicate": {"true": {}},
+            "orderBy": [{"attr": attr} for attr in attrs],
+        }
+        return query_validation.validate_object_query(root, deserialize(document), model)
+
+    with raises_code(UsageError, "sort-key-duplicate-attribute", match="Order.qty"):
+        validated("parallax.compatibility.Order.qty", "Order.name", "Order.qty")
+    validated("Order.qty", "Order.name")

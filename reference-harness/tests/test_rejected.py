@@ -103,6 +103,7 @@ from reference_harness.value_object_resolve import (
     PATH_UNKNOWN_MEMBER,
     PREDICATE_SUBJECT_OUTSIDE_SCOPE,
     SCALAR_COLLECTION_UNQUANTIFIED,
+    SORT_KEY_DUPLICATE_ATTRIBUTE,
     STRING_PREDICATE_NON_STRING_MEMBER,
     WRITE_REQUIRED_ATTRIBUTE_MISSING,
     WRITE_REQUIRED_VALUE_OBJECT_MISSING,
@@ -2133,6 +2134,22 @@ def test_deep_fetch_path_root_narrow_over_entities_is_accepted() -> None:
             "includes": [{"appliesTo": ["Customer"], "segments": [{"rel": "Customer.locations"}]}],
         },
     )
+
+
+def test_a_sort_key_repeating_an_attribute_in_another_spelling_is_rejected() -> None:
+    def ordered(*attrs: str) -> dict[str, Any]:
+        return {
+            "target": "Order",
+            "predicate": {"true": {}},
+            "orderBy": [{"attr": attr} for attr in attrs],
+        }
+
+    with pytest.raises(RejectionError) as exc:
+        validate_object_query(
+            _order_entity(), ordered("parallax.compatibility.Order.qty", "Order.qty")
+        )
+    assert exc.value.rule == SORT_KEY_DUPLICATE_ATTRIBUTE
+    validate_object_query(_order_entity(), ordered("Order.qty", "Order.name"))
 
 
 def test_an_element_scoped_undeclared_member_rejected() -> None:

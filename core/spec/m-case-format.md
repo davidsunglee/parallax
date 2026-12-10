@@ -2729,6 +2729,9 @@ rules:
   `date` / `time` / `timestamp` / `uuid` / `bytes` member — which carries the
   portable `string` literal and so satisfies the typed-literal check — is named
   here rather than silently accepted.
+- `sort-key-duplicate-attribute` — an Object Query's `orderBy` names one
+  resolved attribute in more than one Sort Key, whatever direction or Null
+  Placement each carries (`m-object-query`).
 - `deep-fetch-value-object-segment` — an Include Path segment names a value
   object (`m-value-object` contract 4, `m-read-planning`).
 - `deep-fetch-past-back-reference` — an Include Path continues past a
