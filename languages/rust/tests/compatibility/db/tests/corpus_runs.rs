@@ -14,7 +14,7 @@ use std::path::Path;
 
 use goldens::{cases, emitted, get, root, sequence, stated, text};
 use parallax_conformance::Adapter;
-use parallax_core::{DomainModel, EntityMetadata};
+use parallax_core::{DomainModel, EntityMetadata, entity_named};
 use parallax_fixture_db::provisioner;
 use parallax_yaml_json::{Integer, JsonValue, Mapping, parse_json, parse_yaml};
 
@@ -86,22 +86,19 @@ fn rows(rows: Option<&JsonValue>) -> Option<Vec<String>> {
     Some(rows)
 }
 
-/// A graph as its comparison reads it, where `graph` keys each root list
-/// by its entity's local name in `model`: root lists and relationship
-/// collections as multisets, every other list in order, and each mapping's
-/// keys in any order.
-fn graph(model: &DomainModel, graph: Option<&JsonValue>) -> Option<JsonValue> {
+/// A graph as its comparison reads it, where `graph` keys its one root list
+/// by the local name of `target`, the entity its query resolves: root lists
+/// and relationship collections as multisets, every other list in order,
+/// and each mapping's keys in any order. None where `graph` keys any other
+/// root.
+fn graph(target: EntityMetadata<'_>, graph: Option<&JsonValue>) -> Option<JsonValue> {
     let Some(JsonValue::Mapping(roots)) = graph else {
         return None;
     };
     let entries = roots
         .iter()
         .map(|(name, nodes)| {
-            let mut named = model
-                .entities()
-                .filter(|entity| entity.identity().name() == name);
-            let entity = named.next().filter(|_| named.next().is_none())?;
-            Some((name.to_owned(), multiset(entity, nodes)))
+            (name == target.identity().name()).then(|| (name.to_owned(), multiset(target, nodes)))
         })
         .collect::<Option<Vec<_>>>()?;
     Some(canonical(&JsonValue::Mapping(
@@ -257,8 +254,16 @@ fn disagreements(path: &Path, case: &JsonValue, envelope: &JsonValue) -> Vec<Str
     }
     if let Some(stated_graph) = get(&then, "graph") {
         let model = model(path, case);
+        let target = text(
+            get(case, "when")
+                .and_then(|when| get(when, "objectQuery"))
+                .and_then(|query| get(query, "target")),
+        );
+        let target = entity_named(&model, target)
+            .unwrap_or_else(|error| panic!("{}: its target is refused: {error}", path.display()));
+        let stated = graph(target, Some(stated_graph));
         check(
-            graph(&model, observed("graph")) == graph(&model, Some(stated_graph)),
+            stated.is_some() && graph(target, observed("graph")) == stated,
             &format!("graph: observed {:?}", observed("graph")),
         );
     }

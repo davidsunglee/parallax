@@ -1,7 +1,7 @@
 //! Derived entities compile in a crate that holds generated code to the
 //! strictest lint levels an application may choose.
 #![forbid(non_camel_case_types)]
-#![deny(missing_docs, unreachable_pub)]
+#![deny(missing_docs, private_bounds, private_interfaces, unreachable_pub)]
 #![deny(clippy::pedantic)]
 
 use parallax::prelude::*;
@@ -71,6 +71,26 @@ pub struct BranchTypes {
     pub code: String,
     /// The mailing address, resident in the document.
     pub mailing: Option<Address>,
+}
+
+/// A teller, reaching a counter less visible than itself.
+#[derive(Entity)]
+#[parallax(namespace = "bank", table = "tellers")]
+#[parallax(reverse_of(counter: Counter.tellers))]
+pub struct Teller {
+    /// The key.
+    #[parallax(primary_key)]
+    pub id: i64,
+    /// The counter.
+    pub counter_id: i64,
+}
+
+#[derive(Entity)]
+#[parallax(namespace = "bank", table = "counters")]
+#[parallax(one_to_many(tellers: Teller, join(id = counter_id)))]
+pub(crate) struct Counter {
+    #[parallax(primary_key)]
+    pub(crate) id: i64,
 }
 
 /// An account at the root of a hierarchy table.
@@ -144,9 +164,12 @@ fn every_construct_the_derive_supports_forms_a_model_under_strict_lints() {
     let _: parallax::ToMany<Branch, BranchTypes> = Branch::FIELDS.targets();
     let _: parallax::ToOne<Branch, Branch> = Branch::FIELDS.parent_branch();
     let _: parallax::ToOne<BranchTypes, Branch> = BranchTypes::FIELDS.branch();
+    let _: parallax::ToOne<Teller, Counter> = Teller::FIELDS.counter();
     let model = TypedModel::builder()
         .entity::<Branch>()
         .entity::<BranchTypes>()
+        .entity::<Teller>()
+        .entity::<Counter>()
         .entity::<Account>()
         .entity::<OnlineAccount>()
         .entity::<SavingsAccount>()

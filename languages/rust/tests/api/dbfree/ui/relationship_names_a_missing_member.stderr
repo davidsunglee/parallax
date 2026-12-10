@@ -1,4 +1,25 @@
 error[E0277]: `Customer` has no member that `reverse_of` names
+  --> ui/relationship_names_a_missing_member.rs:43:10
+   |
+43 | #[derive(Entity)]
+   |          ^^^^^^ the reverse names a member `Customer` does not declare
+   |
+help: the trait `parallax::__private::Peer<7563049205269331139>` is not implemented for `Customer`
+  --> ui/relationship_names_a_missing_member.rs:6:1
+   |
+ 6 | pub struct Customer {
+   | ^^^^^^^^^^^^^^^^^^^
+help: `Customer` implements trait `parallax::__private::Peer<KEY>`
+  --> ui/relationship_names_a_missing_member.rs:3:10
+   |
+ 3 | #[derive(Entity)]
+   |          ^^^^^^
+   |          |
+   |          `parallax::__private::Peer<5169432582064972>`
+   |          `parallax::__private::Peer<628021283683842752>`
+   = note: this error originates in the derive macro `Entity` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: `Customer` has no member that `reverse_of` names
   --> ui/relationship_names_a_missing_member.rs:45:42
    |
 45 | #[parallax(reverse_of(customer: Customer.purchases))]
