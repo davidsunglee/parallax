@@ -119,17 +119,14 @@ fn named(
     members
         .into_iter()
         .map(|(name, value)| {
-            let position = entity
-                .attributes()
-                .position(|attribute| attribute.name() == name)
-                .ok_or_else(|| {
-                    Error::new(
-                        ErrorKind::Usage,
-                        "write-name-undeclared",
-                        format!("{} has no member {name}", entity.identity()),
-                    )
-                })?;
-            let attribute = entity.member(MemberPosition::new(position));
+            let position = entity.member_named(&name).ok_or_else(|| {
+                Error::new(
+                    ErrorKind::Usage,
+                    "write-name-undeclared",
+                    format!("{} has no member {name}", entity.identity()),
+                )
+            })?;
+            let attribute = entity.member(position);
             if attribute.framework_owned() {
                 return Err(Error::new(
                     ErrorKind::Usage,
@@ -141,7 +138,7 @@ fn named(
                 ));
             }
             assignable(attribute)?;
-            Ok((MemberPosition::new(position), Ok(value)))
+            Ok((position, Ok(value)))
         })
         .collect()
 }

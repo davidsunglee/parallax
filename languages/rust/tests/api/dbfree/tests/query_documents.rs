@@ -3,8 +3,14 @@
 
 use parallax::WireQuery;
 
+/// The query `document` reads into from its text, which its parsed tree
+/// reads into alike.
 fn read(document: &str) -> Result<WireQuery, String> {
-    serde_json::from_str(document).map_err(|error| error.to_string())
+    let text = serde_json::from_str::<WireQuery>(document).map_err(|error| error.to_string());
+    let tree = serde_json::from_str::<serde_json::Value>(document)
+        .and_then(serde_json::from_value::<WireQuery>);
+    assert_eq!(text.is_ok(), tree.is_ok(), "{document}: {tree:?}");
+    text
 }
 
 #[test]
@@ -36,6 +42,31 @@ fn a_document_that_is_no_object_query_fails_as_the_deserializers_error() {
         (
             r#"{ "target": "Wallet", "predicate": { "true": {} }, "page": 1 }"#,
             "unknown field `page`",
+        ),
+        (r#"["Wallet", { "true": {} }]"#, "expected an object"),
+        (
+            r#"{ "target": "Wallet", "predicate": { "true": [] } }"#,
+            "expected an object",
+        ),
+        (
+            r#"{ "target": "Wallet", "predicate": { "eq": ["Wallet.id", 1] } }"#,
+            "expected an object",
+        ),
+        (
+            r#"{ "target": "Wallet", "predicate": { "in": ["Wallet.id", [1]] } }"#,
+            "expected an object",
+        ),
+        (
+            r#"{ "target": "", "predicate": { "true": {} } }"#,
+            "`` is no entity name",
+        ),
+        (
+            r#"{ "target": "wallet", "predicate": { "true": {} } }"#,
+            "`wallet` is no entity name",
+        ),
+        (
+            r#"{ "target": "sales_dept.Wallet", "predicate": { "true": {} } }"#,
+            "`sales_dept.Wallet` is no entity name",
         ),
         (
             r#"{ "target": "Wallet", "predicate": "true" }"#,

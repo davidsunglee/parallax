@@ -55,7 +55,7 @@ impl Date {
     }
 
     /// The date `YYYY-MM-DD` spells.
-    pub(super) fn parse(text: &[u8]) -> Result<Self, Refusal> {
+    pub(crate) fn parse(text: &[u8]) -> Result<Self, Refusal> {
         let &[y1, y2, y3, y4, b'-', m1, m2, b'-', d1, d2] = text else {
             return Err(Refusal::Malformed);
         };

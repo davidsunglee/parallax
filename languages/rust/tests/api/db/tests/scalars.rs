@@ -1,6 +1,6 @@
 mod common;
 
-use common::{AppError, TestDatabase, adapter, app_failure, binding};
+use common::{AppError, TestDatabase, adapter, app_failure, binding, failure};
 use parallax::prelude::*;
 use parallax::{
     Database, Date, ErrorKind, Numeric, ScopedDatabase, Time, Timestamp, Uuid, Value, Wire,
@@ -190,6 +190,33 @@ async fn every_parallax_value_type_round_trips_through_a_typed_entity() {
             Some("23:59:59.999999".to_owned()),
             Some("9999-12-31 23:59:59.999999".to_owned()),
         ]]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_numeric_compares_only_with_a_value_its_declared_precision_holds() {
+    let database = database().await;
+    let db = scope(&database).await;
+    let invalid = (ErrorKind::Usage, "operand-invalid");
+    assert_eq!(
+        failure(db.find(Wire::query("Sample").eq("rate", 1_i64)).await),
+        invalid
+    );
+    assert_eq!(
+        failure(
+            db.find(Wire::query("Sample").eq("rate", numeric("1234567.000")))
+                .await
+        ),
+        invalid
+    );
+    let document = serde_json::json!({
+        "target": "Sample",
+        "predicate": { "eq": { "path": "Sample.rate", "value": "1234567.000" } }
+    });
+    let document: parallax::WireQuery = serde_json::from_value(document).unwrap();
+    assert_eq!(
+        failure(db.find(document).await),
+        (ErrorKind::Usage, "neutral-literal-out-of-space")
     );
 }
 

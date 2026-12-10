@@ -43,7 +43,7 @@ impl Time {
 
     /// The time `hh:mm:ss` spells, with no fraction or a fraction of three or
     /// six digits.
-    pub(super) fn parse(text: &[u8]) -> Result<Self, Refusal> {
+    pub(crate) fn parse(text: &[u8]) -> Result<Self, Refusal> {
         let &[h1, h2, b':', m1, m2, b':', s1, s2, ref fraction @ ..] = text else {
             return Err(Refusal::Malformed);
         };

@@ -6,8 +6,10 @@
 //! and literals, is resolved when the query is read.
 
 use std::fmt;
+use std::marker::PhantomData;
 
-use parallax_core::{Literal, NodeKind, ObjectQuery, Operand, Path, Predicate};
+use parallax_core::{Literal, NodeKind, ObjectQuery, Operand, Path, Predicate, is_entity_spelling};
+use serde::de::value::MapAccessDeserializer;
 use serde::de::{self, IgnoredAny, MapAccess, Visitor};
 use serde::{Deserialize, Deserializer};
 
@@ -15,7 +17,7 @@ use crate::read::WireQuery;
 
 impl<'de> Deserialize<'de> for WireQuery {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let Document { target, predicate } = Document::deserialize(deserializer)?;
+        let Object(Document { target, predicate }) = Object::deserialize(deserializer)?;
         Ok(Self::of(
             target,
             ObjectQuery {
@@ -25,9 +27,34 @@ impl<'de> Deserialize<'de> for WireQuery {
     }
 }
 
+/// A structure a document spells as an object alone, never as the sequence
+/// serde's derive also reads a struct from.
+struct Object<T>(T);
+
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for Object<T> {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserializer.deserialize_map(ObjectVisitor(PhantomData))
+    }
+}
+
+struct ObjectVisitor<T>(PhantomData<T>);
+
+impl<'de, T: Deserialize<'de>> Visitor<'de> for ObjectVisitor<T> {
+    type Value = Object<T>;
+
+    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("an object")
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Object<T>, A::Error> {
+        T::deserialize(MapAccessDeserializer::new(map)).map(Object)
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Document {
+    #[serde(deserialize_with = "target")]
     target: String,
     predicate: Node,
 }
@@ -63,11 +90,11 @@ impl<'de> Visitor<'de> for NodeVisitor {
         })?;
         let predicate = match kind {
             NodeKind::Constant(constant) => {
-                node.next_value::<Empty>()?;
+                node.next_value::<Object<Empty>>()?;
                 Predicate::Constant(constant)
             }
             NodeKind::Compare(operator) => {
-                let Comparison { path, value } = node.next_value()?;
+                let Object(Comparison { path, value }) = node.next_value()?;
                 Predicate::Compare {
                     operator,
                     subject: path,
@@ -75,7 +102,7 @@ impl<'de> Visitor<'de> for NodeVisitor {
                 }
             }
             NodeKind::Membership => {
-                let Membership { path, values } = node.next_value()?;
+                let Object(Membership { path, values }) = node.next_value()?;
                 if values.is_empty() {
                     return Err(de::Error::custom(format_args!(
                         "`{key}` compares {path} with no values"
@@ -115,6 +142,18 @@ struct Membership {
     #[serde(deserialize_with = "path")]
     path: Path,
     values: Vec<Literal>,
+}
+
+/// The queried Entity as a document spells it, bare or canonical.
+fn target<'de, D: Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
+    let text = String::deserialize(deserializer)?;
+    if is_entity_spelling(&text) {
+        Ok(text)
+    } else {
+        Err(de::Error::custom(format_args!(
+            "`{text}` is no entity name"
+        )))
+    }
 }
 
 /// A path as a document spells it, Entity-qualified or relative.

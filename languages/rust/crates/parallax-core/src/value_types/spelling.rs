@@ -1,6 +1,6 @@
 /// Why text spells no value of a type.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Refusal {
+pub(crate) enum Refusal {
     /// The text is not in the type's grammar.
     Malformed,
     /// The text is in the grammar but names no value, as `2026-02-30` does.
