@@ -6,8 +6,9 @@ use std::collections::BTreeMap;
 
 use parallax_core::{Literal, LiteralRefusal, NeutralType, Numeric, Value};
 use parallax_yaml_json::{
-    Integer, JsonValue, from_value, parse_json, parse_yaml, to_json, to_value,
+    Float, Integer, JsonValue, from_value, parse_json, parse_yaml, to_json, to_value,
 };
+use serde::de::value::{Error as ValueError, I128Deserializer, U128Deserializer};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -71,7 +72,10 @@ fn a_tree_spells_values_as_json_does() {
         panic!("a struct is a mapping, not {tree:?}");
     };
     let json = |text: &str| parse_json(text).unwrap();
-    assert_eq!(fields.get("narrow"), Some(&JsonValue::Float(0.1)));
+    assert_eq!(
+        fields.get("narrow"),
+        Some(&JsonValue::Float(Float::from(0.1)))
+    );
     assert_eq!(fields.get("maybe"), Some(&JsonValue::Null));
     assert_eq!(fields.get("unit"), Some(&JsonValue::Null));
     assert_eq!(
@@ -100,6 +104,15 @@ fn a_tree_of_any_integer_serializes_and_reads_back() {
         panic!("a sequence");
     };
     assert_eq!(from_value::<u128>(&items[1]).unwrap(), 1 << 64);
+    assert_eq!(from_value::<i128>(&items[1]).unwrap(), 1 << 64);
+    assert_eq!(from_value::<i128>(&parse_json("-5").unwrap()).unwrap(), -5);
+    assert_eq!(from_value::<u128>(&parse_json("5").unwrap()).unwrap(), 5);
+    assert!(
+        from_value::<u128>(&items[0])
+            .unwrap_err()
+            .to_string()
+            .contains("beyond 128 bits")
+    );
     assert!(
         from_value::<i128>(&items[0])
             .unwrap_err()
@@ -188,8 +201,8 @@ fn a_managed_value_serializes_as_its_canonical_wire_literal() {
         (Value::Null, JsonValue::Null),
         (Value::Boolean(true), JsonValue::Bool(true)),
         (Value::Int32(-4), JsonValue::Integer(Integer::from(-4))),
-        (Value::Float32(1.1), JsonValue::Float(1.1)),
-        (Value::Float64(0.1), JsonValue::Float(0.1)),
+        (Value::Float32(1.1), JsonValue::Float(Float::from(1.1))),
+        (Value::Float64(0.1), JsonValue::Float(Float::from(0.1))),
         (
             Value::Numeric(numeric),
             JsonValue::String("10.50".to_owned()),
@@ -208,6 +221,166 @@ fn a_managed_value_serializes_as_its_canonical_wire_literal() {
                 .to_string()
                 .contains("has no Wire spelling"),
             "{unspelled:?}"
+        );
+    }
+}
+
+#[test]
+fn a_literal_number_in_a_tree_is_read_once_from_its_digits() {
+    let decoded = |text: &str, declared| {
+        from_value::<Literal>(&parse_json(text).unwrap())
+            .unwrap()
+            .decode(declared)
+    };
+    for (text, declared, value) in [
+        (
+            "9007199254740993.0",
+            NeutralType::Int64,
+            Value::Int64(9_007_199_254_740_993),
+        ),
+        ("1e2", NeutralType::Int32, Value::Int32(100)),
+        (
+            "0.000000000000000000000e5",
+            NeutralType::Int32,
+            Value::Int32(0),
+        ),
+        (
+            "1e17",
+            NeutralType::Int64,
+            Value::Int64(100_000_000_000_000_000),
+        ),
+        ("1.5e1", NeutralType::Int64, Value::Int64(15)),
+        ("-0.0e5", NeutralType::Int32, Value::Int32(0)),
+        (
+            "-9223372036854775808",
+            NeutralType::Int64,
+            Value::Int64(i64::MIN),
+        ),
+        (
+            "1.0000000596046448",
+            NeutralType::Float32,
+            Value::Float32(1.000_000_1),
+        ),
+        (
+            "1000000000000000000000000000000000000000",
+            NeutralType::Float64,
+            Value::Float64(1e39),
+        ),
+        (
+            "0.10000000000000001",
+            NeutralType::Float64,
+            Value::Float64(0.1),
+        ),
+    ] {
+        assert_eq!(decoded(text, declared), Ok(value), "{text}");
+    }
+    for (text, declared, refusal) in [
+        (
+            "-9223372036854775809",
+            NeutralType::Int64,
+            LiteralRefusal::OutOfSpace,
+        ),
+        (
+            "2147483648.0",
+            NeutralType::Int32,
+            LiteralRefusal::OutOfSpace,
+        ),
+        ("1e19", NeutralType::Int64, LiteralRefusal::OutOfSpace),
+        (
+            "1e99999999999999999999",
+            NeutralType::Int64,
+            LiteralRefusal::OutOfSpace,
+        ),
+        ("1e-1", NeutralType::Int64, LiteralRefusal::TypeMismatch),
+        (
+            "1e-99999999999999999999",
+            NeutralType::Int64,
+            LiteralRefusal::TypeMismatch,
+        ),
+        (
+            "1000000000000000000000000000000000000000",
+            NeutralType::Float32,
+            LiteralRefusal::OutOfSpace,
+        ),
+        ("1e309", NeutralType::Float64, LiteralRefusal::OutOfSpace),
+        ("1e400", NeutralType::Float32, LiteralRefusal::OutOfSpace),
+        ("0.1", NeutralType::String, LiteralRefusal::TypeMismatch),
+    ] {
+        assert_eq!(decoded(text, declared), Err(refusal), "{text}");
+    }
+}
+
+#[test]
+fn a_literal_number_handed_over_as_a_binary64_refuses_an_integer_it_cannot_tell() {
+    let decoded = |text: &str, declared| {
+        serde_json::from_str::<Literal>(text)
+            .unwrap()
+            .decode(declared)
+    };
+    assert_eq!(decoded("4.0", NeutralType::Int32), Ok(Value::Int32(4)));
+    assert_eq!(
+        decoded("9007199254740991.0", NeutralType::Int64),
+        Ok(Value::Int64(9_007_199_254_740_991))
+    );
+    for (text, declared, refusal) in [
+        (
+            "9007199254740993.0",
+            NeutralType::Int64,
+            LiteralRefusal::TypeMismatch,
+        ),
+        (
+            "-9223372036854775809",
+            NeutralType::Int64,
+            LiteralRefusal::TypeMismatch,
+        ),
+        ("1.0e19", NeutralType::Int64, LiteralRefusal::OutOfSpace),
+        ("1.0e10", NeutralType::Int32, LiteralRefusal::OutOfSpace),
+        ("0.5", NeutralType::Int64, LiteralRefusal::TypeMismatch),
+        ("1e39", NeutralType::Float32, LiteralRefusal::OutOfSpace),
+    ] {
+        assert_eq!(decoded(text, declared), Err(refusal), "{text}");
+    }
+    let handed = |value: Literal| value.decode(NeutralType::Float64);
+    assert_eq!(
+        handed(Literal::deserialize(I128Deserializer::<ValueError>::new(-7)).unwrap()),
+        Ok(Value::Float64(-7.0))
+    );
+    assert_eq!(
+        handed(Literal::deserialize(U128Deserializer::<ValueError>::new(u128::MAX)).unwrap()),
+        Ok(Value::Float64(3.402_823_669_209_385e38))
+    );
+    assert_eq!(
+        Literal::deserialize(I128Deserializer::<ValueError>::new(i128::MIN))
+            .unwrap()
+            .decode(NeutralType::Int64),
+        Err(LiteralRefusal::OutOfSpace)
+    );
+    assert_eq!(
+        decoded("18446744073709551615", NeutralType::Float64),
+        Ok(Value::Float64(18_446_744_073_709_551_615_f64))
+    );
+}
+
+#[test]
+fn a_literal_reads_a_number_by_its_digits_and_no_other_mapping() {
+    let literal = |text: &str| from_value::<Literal>(&parse_json(text).unwrap());
+    let spelled = |digits: &str| format!(r#"{{"$serde_json::private::Number": "{digits}"}}"#);
+    assert_eq!(
+        literal(&spelled("12.50"))
+            .unwrap()
+            .decode(NeutralType::Float64),
+        Ok(Value::Float64(12.5))
+    );
+    for refused in [
+        spelled("twelve"),
+        spelled("012"),
+        r#"{"$serde_json::private::Number": "1", "other": 1}"#.to_owned(),
+        r#"{"number": "1"}"#.to_owned(),
+    ] {
+        let error = literal(&refused).unwrap_err().to_string();
+        assert!(
+            error.contains("expected a non-null string"),
+            "{refused}: {error}"
         );
     }
 }

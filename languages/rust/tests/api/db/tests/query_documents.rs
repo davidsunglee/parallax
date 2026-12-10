@@ -115,6 +115,32 @@ async fn what_the_model_refuses_in_a_well_formed_document_fails_the_read() {
     }
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_document_number_a_reader_hands_over_as_a_binary64_binds_only_an_integer_it_names_alone()
+{
+    let database = database().await;
+    database
+        .query("insert into px.wallet (id, owner, balance) values (9007199254740993, 'lin', 0)")
+        .await;
+    let db = scope(&database).await;
+    let eq = |value: &str| {
+        serde_json::from_str::<WireQuery>(&format!(
+            r#"{{ "target": "Wallet", "predicate": {{ "eq": {{ "path": "Wallet.id", "value": {value} }} }} }}"#
+        ))
+        .unwrap()
+    };
+    let exact = db.find(eq("9007199254740993")).await.unwrap();
+    assert_eq!(ids(&exact), [Value::Int64(9_007_199_254_740_993)]);
+    assert_eq!(
+        failure(db.find(eq("9007199254740993.0")).await),
+        (ErrorKind::Usage, "neutral-literal-type-mismatch")
+    );
+    assert_eq!(
+        failure(db.find(eq("-9223372036854775809")).await),
+        (ErrorKind::Usage, "neutral-literal-type-mismatch")
+    );
+}
+
 mod sales {
     use parallax::prelude::*;
 

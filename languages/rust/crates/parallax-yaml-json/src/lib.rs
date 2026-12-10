@@ -3,6 +3,7 @@
 
 mod core_schema;
 mod error;
+mod float;
 mod from_value;
 mod integer;
 mod json_value;
@@ -13,6 +14,7 @@ mod write_json;
 mod write_yaml;
 
 pub use error::{Format, SyntaxError};
+pub use float::Float;
 pub use from_value::{FromValueError, from_value};
 pub use integer::Integer;
 pub use json_value::{JsonValue, Mapping, RepeatedKey};

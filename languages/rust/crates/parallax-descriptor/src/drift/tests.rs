@@ -1,6 +1,6 @@
 use std::error::Error;
 
-use parallax_yaml_json::JsonValue;
+use parallax_yaml_json::{Float, JsonValue};
 
 use super::{DriftError, summary};
 use crate::export::Entries;
@@ -23,7 +23,7 @@ fn a_value_summary_is_one_line() {
     let mapping = Entries::default()
         .with("flag", JsonValue::Bool(true))
         .with("none", JsonValue::Null)
-        .with("ratio", JsonValue::Float(0.5))
+        .with("ratio", JsonValue::Float(Float::from(0.5)))
         .with(
             "items",
             JsonValue::Sequence(vec![

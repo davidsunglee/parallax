@@ -26,7 +26,7 @@ impl core::panic::unwind_safe::RefUnwindSafe for parallax_yaml_json::Format
 impl core::panic::unwind_safe::UnwindSafe for parallax_yaml_json::Format
 pub enum parallax_yaml_json::JsonValue
 pub parallax_yaml_json::JsonValue::Bool(bool)
-pub parallax_yaml_json::JsonValue::Float(f64)
+pub parallax_yaml_json::JsonValue::Float(parallax_yaml_json::Float)
 pub parallax_yaml_json::JsonValue::Integer(parallax_yaml_json::Integer)
 pub parallax_yaml_json::JsonValue::Mapping(parallax_yaml_json::Mapping)
 pub parallax_yaml_json::JsonValue::Null
@@ -52,6 +52,28 @@ impl core::marker::Unpin for parallax_yaml_json::JsonValue
 impl core::marker::UnsafeUnpin for parallax_yaml_json::JsonValue
 impl core::panic::unwind_safe::RefUnwindSafe for parallax_yaml_json::JsonValue
 impl core::panic::unwind_safe::UnwindSafe for parallax_yaml_json::JsonValue
+pub struct parallax_yaml_json::Float(_)
+impl parallax_yaml_json::Float
+pub fn parallax_yaml_json::Float::to_f64(&self) -> f64
+impl core::clone::Clone for parallax_yaml_json::Float
+pub fn parallax_yaml_json::Float::clone(&self) -> Self
+impl core::cmp::PartialEq for parallax_yaml_json::Float
+pub fn parallax_yaml_json::Float::eq(&self, &Self) -> bool
+impl core::convert::From<f64> for parallax_yaml_json::Float
+pub fn parallax_yaml_json::Float::from(f64) -> Self
+impl core::fmt::Debug for parallax_yaml_json::Float
+pub fn parallax_yaml_json::Float::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for parallax_yaml_json::Float
+pub fn parallax_yaml_json::Float::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Forget for parallax_yaml_json::Float
+impl core::marker::Freeze for parallax_yaml_json::Float
+impl core::marker::Move for parallax_yaml_json::Float
+impl core::marker::Send for parallax_yaml_json::Float
+impl core::marker::Sync for parallax_yaml_json::Float
+impl core::marker::Unpin for parallax_yaml_json::Float
+impl core::marker::UnsafeUnpin for parallax_yaml_json::Float
+impl core::panic::unwind_safe::RefUnwindSafe for parallax_yaml_json::Float
+impl core::panic::unwind_safe::UnwindSafe for parallax_yaml_json::Float
 pub struct parallax_yaml_json::FromValueError
 impl core::clone::Clone for parallax_yaml_json::FromValueError
 pub fn parallax_yaml_json::FromValueError::clone(&self) -> Self

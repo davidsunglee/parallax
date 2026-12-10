@@ -76,4 +76,4 @@ pub use port::{
 pub use value::{EntityRow, Value};
 pub use value_types::{ConversionError, Date, Numeric, Time, Timestamp, Uuid};
 pub use version::Version;
-pub use wire::{Literal, LiteralRefusal};
+pub use wire::{Literal, LiteralNumber, LiteralRefusal};

@@ -2,7 +2,7 @@
 
 use std::error::Error;
 
-use parallax_yaml_json::{Format, JsonValue, Mapping, SyntaxError, parse_json};
+use parallax_yaml_json::{Float, Format, JsonValue, Mapping, SyntaxError, parse_json};
 
 fn refused(text: &str) -> SyntaxError {
     parse_json(text).unwrap_err()
@@ -23,8 +23,8 @@ fn values_decode_to_the_shared_tree_in_the_order_written() {
                     JsonValue::Integer((-3).into()),
                     JsonValue::Integer(7.into()),
                     JsonValue::Integer(0.into()),
-                    JsonValue::Float(1.0),
-                    JsonValue::Float(2000.0),
+                    JsonValue::Float(Float::from(1.0)),
+                    JsonValue::Float(Float::from(2000.0)),
                     JsonValue::String("ü".to_owned()),
                     JsonValue::String("x\"7".to_owned()),
                 ]),

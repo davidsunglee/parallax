@@ -1,6 +1,6 @@
 //! The YAML writer, through `to_yaml`, read back by `parse_yaml`.
 
-use parallax_yaml_json::{JsonValue, Mapping, parse_yaml, to_yaml};
+use parallax_yaml_json::{Float, JsonValue, Mapping, parse_yaml, to_yaml};
 
 fn mapping(entries: Vec<(&str, JsonValue)>) -> JsonValue {
     JsonValue::Mapping(
@@ -258,10 +258,10 @@ fn floats_are_written_so_both_readers_read_a_float() {
         (f64::NEG_INFINITY, "-.inf"),
         (f64::NAN, ".nan"),
     ] {
-        assert_eq!(written(&JsonValue::Float(value)), spelling);
+        assert_eq!(written(&JsonValue::Float(Float::from(value))), spelling);
         let read = parse_yaml(spelling).unwrap();
         assert!(
-            matches!(read, JsonValue::Float(back) if back.to_bits() == value.to_bits() || back.is_nan() && value.is_nan())
+            matches!(read, JsonValue::Float(back) if back.to_f64().to_bits() == value.to_bits() || back.to_f64().is_nan() && value.is_nan())
         );
     }
 }

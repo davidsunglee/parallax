@@ -4,15 +4,15 @@ use std::fmt;
 use serde::ser::{self, Serialize, SerializeMap, SerializeSeq, Serializer};
 use serde_json::value::RawValue;
 
-use crate::{Integer, JsonValue};
+use crate::{Float, Integer, JsonValue};
 
 /// Writes a value as JSON, two spaces to a level, in the order given, with
 /// non-ASCII characters written as themselves.
 ///
 /// # Errors
 ///
-/// [`JsonWriteError`] when the value holds an infinite or NaN float, which
-/// JSON cannot represent.
+/// [`JsonWriteError`] when the value holds an infinite or NaN float, or one
+/// written beyond `f64`, which JSON cannot represent.
 pub fn to_json(value: &JsonValue) -> Result<String, JsonWriteError> {
     serde_json::to_string_pretty(value)
         .map(|text| text + "\n")
@@ -42,17 +42,15 @@ impl Error for JsonWriteError {
 }
 
 /// Writes the tree in any serde format, refusing a float that is not finite,
-/// which JSON cannot represent and `serde_json` would write as `null`.
+/// which JSON cannot represent and `serde_json` would write as `null`, and
+/// one whose written digits name a number beyond `f64`.
 impl Serialize for JsonValue {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         match self {
             Self::Null => serializer.serialize_unit(),
             Self::Bool(value) => serializer.serialize_bool(*value),
             Self::Integer(value) => integer(value, serializer),
-            Self::Float(value) if value.is_finite() => serializer.serialize_f64(*value),
-            Self::Float(value) => Err(ser::Error::custom(format_args!(
-                "the float {value} has no JSON spelling"
-            ))),
+            Self::Float(value) => float(value, serializer),
             Self::String(value) => serializer.serialize_str(value),
             Self::Sequence(items) => {
                 let mut sequence = serializer.serialize_seq(Some(items.len()))?;
@@ -69,6 +67,19 @@ impl Serialize for JsonValue {
                 map.end()
             }
         }
+    }
+}
+
+/// A float as its binary64, or as the JSON digits it keeps; one that is not
+/// finite, or whose digits name a number beyond `f64`, has no JSON spelling.
+fn float<S: Serializer>(value: &Float, serializer: S) -> Result<S::Ok, S::Error> {
+    let unspelled = || ser::Error::custom(format_args!("the float {value} has no JSON spelling"));
+    match value.token() {
+        _ if !value.to_f64().is_finite() => Err(unspelled()),
+        None => serializer.serialize_f64(value.to_f64()),
+        Some(token) => RawValue::from_string(token.to_owned())
+            .map_err(ser::Error::custom)?
+            .serialize(serializer),
     }
 }
 

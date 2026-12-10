@@ -1,7 +1,7 @@
 use std::borrow::Cow;
 
 use crate::core_schema::{FALSE_WORDS, NULL_WORDS, TRUE_WORDS};
-use crate::{JsonValue, Mapping};
+use crate::{Float, JsonValue, Mapping};
 
 /// The words a YAML 1.1 reader resolves to a boolean, `<<` (its merge key)
 /// and `=` (its value key), beyond the core schema's own null and boolean
@@ -76,32 +76,42 @@ fn inline(value: &JsonValue) -> String {
         JsonValue::Null => "null".to_owned(),
         JsonValue::Bool(value) => value.to_string(),
         JsonValue::Integer(value) => value.to_string(),
-        JsonValue::Float(value) => float(*value),
+        JsonValue::Float(value) => float(value),
         JsonValue::String(value) => string(value),
         JsonValue::Sequence(_) => "[]".to_owned(),
         JsonValue::Mapping(_) => "{}".to_owned(),
     }
 }
 
-fn float(value: f64) -> String {
-    if value.is_nan() {
+/// A float as its written digits or its shortest binary64 spelling, a point
+/// in every mantissa so that no YAML 1.1 reader takes it for a string.
+fn float(value: &Float) -> String {
+    let binary = value.to_f64();
+    if binary.is_nan() {
         return ".nan".to_owned();
     }
-    if value.is_infinite() {
-        return if value < 0.0 { "-.inf" } else { ".inf" }.to_owned();
-    }
-    let shortest = format!("{value:?}");
-    match shortest.split_once('e') {
+    let spelled = match value.token() {
+        Some(token) => token.to_owned(),
+        None if binary.is_infinite() => {
+            return if binary < 0.0 { "-.inf" } else { ".inf" }.to_owned();
+        }
+        None => format!("{binary:?}"),
+    };
+    match spelled.split_once(['e', 'E']) {
         Some((mantissa, exponent)) => {
             let mantissa = if mantissa.contains('.') {
                 mantissa.to_owned()
             } else {
                 format!("{mantissa}.0")
             };
-            let sign = if exponent.starts_with('-') { "" } else { "+" };
+            let sign = if exponent.starts_with(['-', '+']) {
+                ""
+            } else {
+                "+"
+            };
             format!("{mantissa}e{sign}{exponent}")
         }
-        None => shortest,
+        None => spelled,
     }
 }
 

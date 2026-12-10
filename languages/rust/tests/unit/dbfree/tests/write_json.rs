@@ -2,7 +2,7 @@
 
 use std::error::Error;
 
-use parallax_yaml_json::{JsonValue, Mapping, to_json};
+use parallax_yaml_json::{Float, JsonValue, Mapping, to_json};
 
 #[test]
 fn json_is_indented_two_spaces_with_raw_non_ascii_and_a_final_newline() {
@@ -15,8 +15,8 @@ fn json_is_indented_two_spaces_with_raw_non_ascii_and_a_final_newline() {
                     JsonValue::Null,
                     JsonValue::Bool(true),
                     JsonValue::Integer((-1).into()),
-                    JsonValue::Float(1.0),
-                    JsonValue::Float(1e300),
+                    JsonValue::Float(Float::from(1.0)),
+                    JsonValue::Float(Float::from(1e300)),
                 ]),
             ),
             ("empty".to_owned(), JsonValue::Mapping(Mapping::default())),
@@ -32,7 +32,10 @@ fn json_is_indented_two_spaces_with_raw_non_ascii_and_a_final_newline() {
 
 #[test]
 fn a_non_finite_float_is_a_write_error() {
-    let error = to_json(&JsonValue::Sequence(vec![JsonValue::Float(f64::NAN)])).unwrap_err();
+    let error = to_json(&JsonValue::Sequence(vec![JsonValue::Float(Float::from(
+        f64::NAN,
+    ))]))
+    .unwrap_err();
     assert_eq!(
         error.to_string(),
         "the value cannot be written as JSON: the float NaN has no JSON spelling"

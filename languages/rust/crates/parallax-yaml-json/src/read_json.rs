@@ -6,21 +6,22 @@ use serde::de::{self, DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visit
 
 use crate::error::Position;
 use crate::json_value::MappingBuilder;
-use crate::{Format, Integer, JsonValue, SyntaxError};
+use crate::{Float, Format, Integer, JsonValue, SyntaxError};
 
 /// Reads one JSON document.
 ///
-/// A number written with a fraction or an exponent is a float, and any other
-/// is an integer of any size.
+/// A number written with a fraction or an exponent is a [`Float`], which
+/// keeps its written digits where its binary64 could misread them, and any
+/// other is an integer of any size.
 ///
 /// # Errors
 ///
-/// [`SyntaxError`] for text that is not one JSON value, a repeated key, a
-/// float beyond `f64`, or nesting deeper than 128.
+/// [`SyntaxError`] for text that is not one JSON value, a repeated key, or
+/// nesting deeper than 128.
 pub fn parse_json(text: &str) -> Result<JsonValue, SyntaxError> {
-    let literals = integer_literals(text);
+    let literals = number_literals(text);
     let masked = mask(text, &literals);
-    let integers = RefCell::new(
+    let numbers = RefCell::new(
         literals
             .into_iter()
             .map(|range| &text[range])
@@ -28,22 +29,21 @@ pub fn parse_json(text: &str) -> Result<JsonValue, SyntaxError> {
             .into_iter(),
     );
     let mut deserializer = serde_json::Deserializer::from_str(&masked);
-    ValueSeed {
-        integers: &integers,
-    }
-    .deserialize(&mut deserializer)
-    .and_then(|value| deserializer.end().map(|()| value))
-    .map_err(|error| json_failure(text, error))
+    ValueSeed { numbers: &numbers }
+        .deserialize(&mut deserializer)
+        .and_then(|value| deserializer.end().map(|()| value))
+        .map_err(|error| json_failure(text, error))
 }
 
-/// Where each integer literal of `text` stands, in order.
+/// Where each number literal of `text` stands, in order.
 ///
-/// `serde_json` reads an integer beyond `u64` as a float and refuses one
-/// beyond `f64`, so each literal reaches it masked as a zero padded to the
-/// literal's length, which leaves every position it reports unchanged, and
-/// the literal's own text becomes the integer. A run that is no literal of
-/// JSON's grammar stays as written for `serde_json` to refuse.
-fn integer_literals(text: &str) -> Vec<Range<usize>> {
+/// `serde_json` reads an integer beyond `u64` as a float, rounds every float
+/// to a binary64 and refuses one beyond `f64`, so each literal reaches it
+/// masked as a zero padded to the literal's length, which leaves every
+/// position it reports unchanged, and the literal's own text becomes the
+/// number. A run that is no literal of JSON's grammar stays as written for
+/// `serde_json` to refuse.
+fn number_literals(text: &str) -> Vec<Range<usize>> {
     let bytes = text.as_bytes();
     let mut literals = Vec::new();
     let mut index = 0;
@@ -57,7 +57,7 @@ fn integer_literals(text: &str) -> Vec<Range<usize>> {
                         matches!(byte, b'0'..=b'9' | b'-' | b'+' | b'.' | b'e' | b'E')
                     })
                     .count();
-                if is_integer_literal(&text[index..index + length]) {
+                if is_number_literal(&text[index..index + length]) {
                     literals.push(index..index + length);
                 }
                 length
@@ -88,6 +88,26 @@ fn is_integer_literal(text: &str) -> bool {
     digits == "0"
         || digits.starts_with(|first: char| matches!(first, '1'..='9'))
             && digits.chars().all(|digit| digit.is_ascii_digit())
+}
+
+/// `-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][-+]?[0-9]+)?`
+fn is_number_literal(text: &str) -> bool {
+    let all_digits = |part: &str| !part.is_empty() && part.chars().all(|c| c.is_ascii_digit());
+    let (mantissa, exponent) = text
+        .split_once(['e', 'E'])
+        .map_or((text, None), |(mantissa, exponent)| {
+            (mantissa, Some(exponent))
+        });
+    let (whole, fraction) = mantissa
+        .split_once('.')
+        .map_or((mantissa, None), |(whole, fraction)| {
+            (whole, Some(fraction))
+        });
+    is_integer_literal(whole)
+        && fraction.is_none_or(all_digits)
+        && exponent.is_none_or(|exponent| {
+            all_digits(exponent.strip_prefix(['-', '+']).unwrap_or(exponent))
+        })
 }
 
 fn mask(text: &str, literals: &[Range<usize>]) -> String {
@@ -136,25 +156,28 @@ fn position(text: &str, line: usize, byte_column: usize) -> Option<Position> {
 
 #[derive(Clone, Copy)]
 struct ValueSeed<'s, 't> {
-    /// The integer literals not yet read, in order.
-    integers: &'s RefCell<std::vec::IntoIter<&'t str>>,
+    /// The number literals not yet read, in order.
+    numbers: &'s RefCell<std::vec::IntoIter<&'t str>>,
 }
 
 impl ValueSeed<'_, '_> {
-    /// The next integer literal, which the masked zero `serde_json` just read
+    /// The next number literal, which the masked zero `serde_json` just read
     /// stands for.
-    fn integer<E: de::Error>(self) -> Result<JsonValue, E> {
-        self.integers
+    fn number<E: de::Error>(self) -> Result<JsonValue, E> {
+        self.numbers
             .borrow_mut()
             .next()
             .and_then(|literal| {
-                let (negative, digits) = literal
-                    .strip_prefix('-')
-                    .map_or((false, literal), |digits| (true, digits));
-                Integer::from_digits(negative, digits, 10)
+                if is_integer_literal(literal) {
+                    let (negative, digits) = literal
+                        .strip_prefix('-')
+                        .map_or((false, literal), |digits| (true, digits));
+                    Integer::from_digits(negative, digits, 10).map(JsonValue::Integer)
+                } else {
+                    Some(JsonValue::Float(Float::written(literal)))
+                }
             })
-            .map(JsonValue::Integer)
-            .ok_or_else(|| E::custom("an integer was read where no literal stands"))
+            .ok_or_else(|| E::custom("a number was read where no literal stands"))
     }
 }
 
@@ -181,13 +204,9 @@ impl<'de> Visitor<'de> for ValueSeed<'_, '_> {
         Ok(JsonValue::Bool(value))
     }
 
-    /// Every integer reaches `serde_json` masked as an unsigned zero.
+    /// Every number reaches `serde_json` masked as an unsigned zero.
     fn visit_u64<E: de::Error>(self, _masked: u64) -> Result<JsonValue, E> {
-        self.integer()
-    }
-
-    fn visit_f64<E: de::Error>(self, value: f64) -> Result<JsonValue, E> {
-        Ok(JsonValue::Float(value))
+        self.number()
     }
 
     fn visit_str<E: de::Error>(self, value: &str) -> Result<JsonValue, E> {

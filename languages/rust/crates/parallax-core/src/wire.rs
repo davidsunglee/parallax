@@ -7,14 +7,16 @@ use crate::neutral_type::NeutralType;
 use crate::value::Value;
 use crate::value_types::{Date, Refusal, Time, Timestamp};
 
+mod number;
+
+pub use number::LiteralNumber;
+
 /// A document's serialized literal: a non-null string, number or boolean,
 /// not yet typed by the member it is compared with.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Literal {
     Boolean(bool),
-    Integer(i64),
-    /// A number with a fraction or an exponent, or an integer beyond `i64`.
-    Float(f64),
+    Number(LiteralNumber),
     String(String),
 }
 
@@ -55,7 +57,7 @@ impl Literal {
     ///
     /// The [`LiteralRefusal`] that says why it denotes none.
     pub fn decode(self, declared: NeutralType) -> Result<Value, LiteralRefusal> {
-        use LiteralRefusal::{OutOfSpace, TypeMismatch};
+        use LiteralRefusal::TypeMismatch;
         let text = |parse: fn(&str) -> Option<Value>, literal: Self| match literal {
             Self::String(text) => parse(&text).ok_or(TypeMismatch),
             _ => Err(TypeMismatch),
@@ -65,33 +67,10 @@ impl Literal {
                 Self::Boolean(boolean) => Ok(Value::Boolean(boolean)),
                 _ => Err(TypeMismatch),
             },
-            NeutralType::Int32 => self
-                .integral()
-                .and_then(|integer| i32::try_from(integer).map_err(|_| OutOfSpace))
-                .map(Value::Int32),
-            NeutralType::Int64 => self.integral().map(Value::Int64),
-            #[expect(
-                clippy::cast_possible_truncation,
-                clippy::cast_precision_loss,
-                reason = "a number at a float32 names the binary32 nearest it"
-            )]
-            NeutralType::Float32 => match self {
-                Self::Integer(integer) => Ok(integer as f32),
-                Self::Float(float) => Some(float as f32)
-                    .filter(|narrowed| narrowed.is_finite())
-                    .ok_or(OutOfSpace),
-                _ => Err(TypeMismatch),
-            }
-            .map(Value::Float32),
-            #[expect(
-                clippy::cast_precision_loss,
-                reason = "a number at a float64 names the binary64 nearest it"
-            )]
-            NeutralType::Float64 => match self {
-                Self::Integer(integer) => Ok(Value::Float64(integer as f64)),
-                Self::Float(float) => Ok(Value::Float64(float)),
-                _ => Err(TypeMismatch),
-            },
+            NeutralType::Int32 => self.number()?.exact_integer().map(Value::Int32),
+            NeutralType::Int64 => self.number()?.exact_integer().map(Value::Int64),
+            NeutralType::Float32 => self.number()?.nearest_f32().map(Value::Float32),
+            NeutralType::Float64 => self.number()?.nearest_f64().map(Value::Float64),
             NeutralType::String => match self {
                 Self::String(text) => Ok(Value::String(text)),
                 _ => Err(TypeMismatch),
@@ -117,15 +96,9 @@ impl Literal {
         }
     }
 
-    /// The integer a number with an exact integral value names.
-    fn integral(self) -> Result<i64, LiteralRefusal> {
+    fn number(self) -> Result<LiteralNumber, LiteralRefusal> {
         match self {
-            Self::Integer(integer) => Ok(integer),
-            Self::Float(float) if float.is_finite() && float.fract() == 0.0 => {
-                format!("{float:.0}")
-                    .parse()
-                    .map_err(|_| LiteralRefusal::OutOfSpace)
-            }
+            Self::Number(number) => Ok(number),
             _ => Err(LiteralRefusal::TypeMismatch),
         }
     }
@@ -149,11 +122,11 @@ mod serde_impls {
     use std::fmt;
     use std::fmt::Write as _;
 
-    use serde::de::{self, Visitor};
+    use serde::de::{self, IgnoredAny, MapAccess, Visitor};
     use serde::ser;
     use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-    use super::Literal;
+    use super::{Literal, LiteralNumber};
     use crate::value::Value;
 
     /// A managed value in its canonical Wire spelling: a number for the
@@ -194,16 +167,23 @@ mod serde_impls {
     }
 
     /// Reads a string, a number or a boolean, and refuses a null and every
-    /// container.
+    /// container. A number arrives as precisely as the deserializer holds it:
+    /// as an integer, as the digits `serde_json` hands over under its
+    /// `arbitrary_precision` feature and `parallax_yaml_json::from_value`
+    /// hands over alike, or as a binary64 alone.
     impl<'de> Deserialize<'de> for Literal {
         fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
             deserializer.deserialize_any(LiteralVisitor)
         }
     }
 
+    /// The key `serde_json` names a number by under `arbitrary_precision`: a
+    /// mapping of this one key to the number's digits.
+    const NUMBER_TOKEN: &str = "$serde_json::private::Number";
+
     struct LiteralVisitor;
 
-    impl Visitor<'_> for LiteralVisitor {
+    impl<'de> Visitor<'de> for LiteralVisitor {
         type Value = Literal;
 
         fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -215,35 +195,23 @@ mod serde_impls {
         }
 
         fn visit_i64<E: de::Error>(self, value: i64) -> Result<Literal, E> {
-            Ok(Literal::Integer(value))
+            Ok(Literal::Number(LiteralNumber::integer(value)))
         }
 
-        #[expect(
-            clippy::cast_precision_loss,
-            reason = "an integer beyond i64 fits no integer member, and names the float nearest it"
-        )]
         fn visit_u64<E: de::Error>(self, value: u64) -> Result<Literal, E> {
-            Ok(i64::try_from(value).map_or(Literal::Float(value as f64), Literal::Integer))
+            Ok(Literal::Number(LiteralNumber::whole(value)))
         }
 
-        #[expect(
-            clippy::cast_precision_loss,
-            reason = "an integer beyond i64 fits no integer member, and names the float nearest it"
-        )]
         fn visit_i128<E: de::Error>(self, value: i128) -> Result<Literal, E> {
-            Ok(i64::try_from(value).map_or(Literal::Float(value as f64), Literal::Integer))
+            Ok(Literal::Number(LiteralNumber::whole(value)))
         }
 
-        #[expect(
-            clippy::cast_precision_loss,
-            reason = "an integer beyond i64 fits no integer member, and names the float nearest it"
-        )]
         fn visit_u128<E: de::Error>(self, value: u128) -> Result<Literal, E> {
-            Ok(i64::try_from(value).map_or(Literal::Float(value as f64), Literal::Integer))
+            Ok(Literal::Number(LiteralNumber::whole(value)))
         }
 
         fn visit_f64<E: de::Error>(self, value: f64) -> Result<Literal, E> {
-            Ok(Literal::Float(value))
+            Ok(Literal::Number(LiteralNumber::binary64(value)))
         }
 
         fn visit_str<E: de::Error>(self, value: &str) -> Result<Literal, E> {
@@ -252,6 +220,18 @@ mod serde_impls {
 
         fn visit_string<E: de::Error>(self, value: String) -> Result<Literal, E> {
             Ok(Literal::String(value))
+        }
+
+        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Literal, A::Error> {
+            let refused = || de::Error::invalid_type(de::Unexpected::Map, &self);
+            if map.next_key::<String>()?.as_deref() != Some(NUMBER_TOKEN) {
+                return Err(refused());
+            }
+            let digits = map.next_value::<String>()?;
+            match (LiteralNumber::digits(digits), map.next_key::<IgnoredAny>()?) {
+                (Some(number), None) => Ok(Literal::Number(number)),
+                _ => Err(refused()),
+            }
         }
     }
 }

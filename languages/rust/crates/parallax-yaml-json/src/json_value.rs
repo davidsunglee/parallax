@@ -2,7 +2,7 @@ use std::cmp::Ordering;
 use std::collections::HashSet;
 use std::fmt;
 
-use crate::Integer;
+use crate::{Float, Integer};
 
 /// A value of JSON's data model, which a YAML or JSON document decodes to.
 ///
@@ -13,7 +13,7 @@ pub enum JsonValue {
     Null,
     Bool(bool),
     Integer(Integer),
-    Float(f64),
+    Float(Float),
     String(String),
     Sequence(Vec<JsonValue>),
     Mapping(Mapping),
@@ -26,11 +26,11 @@ impl JsonValue {
     pub fn numeric_cmp(&self, other: &Self) -> Option<Ordering> {
         match (self, other) {
             (Self::Integer(left), Self::Integer(right)) => Some(left.cmp(right)),
-            (Self::Integer(integer), Self::Float(float)) => integer.cmp_float(*float),
+            (Self::Integer(integer), Self::Float(float)) => integer.cmp_float(float.to_f64()),
             (Self::Float(float), Self::Integer(integer)) => {
-                integer.cmp_float(*float).map(Ordering::reverse)
+                integer.cmp_float(float.to_f64()).map(Ordering::reverse)
             }
-            (Self::Float(left), Self::Float(right)) => left.partial_cmp(right),
+            (Self::Float(left), Self::Float(right)) => left.to_f64().partial_cmp(&right.to_f64()),
             _ => None,
         }
     }

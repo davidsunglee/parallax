@@ -4,7 +4,7 @@ use crate::object_query::ObjectQuery;
 use crate::port::Bind;
 use crate::predicate::{Comparison, Operand, Path, Predicate};
 use crate::value::Value;
-use crate::wire::Literal;
+use crate::wire::{Literal, LiteralNumber};
 use crate::{
     AttributeDeclaration, DomainModel, EntityDeclaration, EntityIdentity, PrimaryKeyGeneration,
     form_model,
@@ -43,12 +43,12 @@ fn every_surface_reaches_one_shape_and_binds_its_operand_apart_from_it() {
     let documented = plan(
         &model,
         Path::parse("Wallet.id").unwrap(),
-        Operand::Serialized(Literal::Integer(2)),
+        Operand::Serialized(Literal::Number(LiteralNumber::integer(2))),
     );
     let canonical = plan(
         &model,
         Path::parse("sales.Wallet.id").unwrap(),
-        Operand::Serialized(Literal::Float(2.0)),
+        Operand::Serialized(Literal::Number(LiteralNumber::binary64(2.0))),
     );
     assert_eq!(typed.select(), built.select());
     assert_eq!(
