@@ -1720,6 +1720,7 @@ impl !core::panic::unwind_safe::RefUnwindSafe for parallax_core::Error
 impl !core::panic::unwind_safe::UnwindSafe for parallax_core::Error
 pub struct parallax_core::FetchedGraph
 impl parallax_core::FetchedGraph
+pub fn parallax_core::FetchedGraph::has_next(&self) -> bool
 pub fn parallax_core::FetchedGraph::includes(&self) -> &alloc::rcs::arc::Arc<parallax_core::IncludeTree>
 pub fn parallax_core::FetchedGraph::into_positions(self) -> alloc::boxed::Box<[parallax_core::PositionRows]>
 pub fn parallax_core::FetchedGraph::tables(&self) -> impl core::iter::traits::exact_size::ExactSizeIterator<Item = parallax_core::FetchedTable<'_>>
@@ -2306,6 +2307,7 @@ impl parallax_core::ReadPlan
 pub fn parallax_core::ReadPlan::at_most_one(self) -> Self
 pub fn parallax_core::ReadPlan::includes(&self) -> &alloc::rcs::arc::Arc<parallax_core::IncludeTree>
 pub fn parallax_core::ReadPlan::new(parallax_core::EntityMetadata<'_>, parallax_core::ObjectQuery) -> core::result::Result<Self, parallax_core::Error>
+pub fn parallax_core::ReadPlan::paged(self, u64, u64) -> core::result::Result<Self, parallax_core::Error>
 impl core::clone::Clone for parallax_core::ReadPlan
 pub fn parallax_core::ReadPlan::clone(&self) -> Self
 impl core::cmp::PartialEq for parallax_core::ReadPlan

@@ -15,7 +15,7 @@ use crate::database::Root;
 use crate::entity::IncludePath as TypedIncludePath;
 use crate::entity::{Entity, IntoSortKeys};
 use crate::field_type::FieldType;
-use crate::snapshot::{Node, Representation, Snapshot, Wire};
+use crate::snapshot::{Node, Representation, Snapshot, SnapshotPage, Wire};
 use crate::write::Assignment;
 
 /// One fetched row's members, which a derived struct reads in declaration
@@ -511,9 +511,39 @@ pub trait Readable: sealed::ReadSource {
             query,
         }
     }
+
+    /// The page of at most `size` roots of `query`, from its first root
+    /// unless [`offset`](Page::offset) says otherwise, read when the request
+    /// is awaited. The roots follow the query's Sort Keys, then its primary
+    /// key ascending, which counts positions totally; a page of no roots is
+    /// refused when the request is awaited.
+    fn page<Q: Query>(&self, query: Q, size: usize) -> Page<'_, Self, Q>
+    where
+        Self: Sized,
+    {
+        Page {
+            reader: self,
+            query,
+            size,
+            offset: 0,
+        }
+    }
 }
 
 impl<S: sealed::ReadSource> Readable for S {}
+
+/// Runs `query` on `reader`'s connection, its plan delivered as `delivery`
+/// says, and publishes what it fetched as `published` does.
+async fn read<S: sealed::ReadSource, Q: Query, T>(
+    reader: &S,
+    query: Q,
+    delivery: impl FnOnce(ReadPlan) -> Result<ReadPlan, Error>,
+    published: impl FnOnce(&Root, FetchedGraph, Origin) -> Result<T, Error>,
+) -> Result<T, Error> {
+    let plan = delivery(query.into_read_plan(reader.root())?)?;
+    let (fetched, origin) = reader.fetch(&plan).await?;
+    published(reader.root(), fetched, origin)
+}
 
 type Pending<'r, T> = Pin<Box<dyn Future<Output = Result<T, Error>> + Send + 'r>>;
 
@@ -542,27 +572,15 @@ impl<'r, S: sealed::ReadSource, Q: Query + 'r> Find<'r, S, Q> {
     }
 
     async fn snapshot(self) -> Result<Snapshot<Q::Target>, Error> {
-        self.read(false).await
-    }
-
-    /// Every root the query selects, or, `at_most_one`, the root it selects
-    /// if it selects one.
-    async fn read(self, at_most_one: bool) -> Result<Snapshot<Q::Target>, Error> {
-        let Self { reader, query } = self;
-        let plan = query.into_read_plan(reader.root())?;
-        let plan = if at_most_one {
-            plan.at_most_one()
-        } else {
-            plan
-        };
-        let (fetched, origin) = reader.fetch(&plan).await?;
-        Snapshot::publish(reader.root(), fetched, origin)
+        read(self.reader, self.query, Ok, Snapshot::publish).await
     }
 
     /// The one root the query selects, if any: the read refuses several
     /// before it fetches anything the roots include.
     async fn at_most_one(self) -> Result<Option<Node<Q::Target>>, Error> {
-        Ok(self.read(true).await?.first())
+        let delivery = |plan: ReadPlan| Ok(plan.at_most_one());
+        let snapshot = read(self.reader, self.query, delivery, Snapshot::publish).await?;
+        Ok(snapshot.first())
     }
 }
 
@@ -606,5 +624,42 @@ impl<'r, S: sealed::ReadSource, Q: Query + 'r> IntoFuture for FindOptional<'r, S
 
     fn into_future(self) -> Self::IntoFuture {
         Box::pin(self.0.at_most_one())
+    }
+}
+
+/// A page not yet read, which awaiting runs.
+#[must_use = "a read runs only when it is awaited"]
+pub struct Page<'r, S, Q> {
+    reader: &'r S,
+    query: Q,
+    size: usize,
+    offset: usize,
+}
+
+impl<S, Q> Page<'_, S, Q> {
+    /// The page starting after the first `count` roots, in place of any
+    /// offset it held.
+    pub fn offset(self, count: usize) -> Self {
+        Self {
+            offset: count,
+            ..self
+        }
+    }
+}
+
+impl<'r, S: sealed::ReadSource, Q: Query + 'r> IntoFuture for Page<'r, S, Q> {
+    type Output = Result<SnapshotPage<Q::Target>, Error>;
+    type IntoFuture = Pending<'r, SnapshotPage<Q::Target>>;
+
+    fn into_future(self) -> Self::IntoFuture {
+        let Self {
+            reader,
+            query,
+            size,
+            offset,
+        } = self;
+        let count = |count: usize| u64::try_from(count).unwrap_or(u64::MAX);
+        let delivery = move |plan: ReadPlan| plan.paged(count(size), count(offset));
+        Box::pin(read(reader, query, delivery, SnapshotPage::publish))
     }
 }

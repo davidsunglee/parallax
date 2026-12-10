@@ -12,7 +12,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use parallax::{
-    Database, DomainModel, EntityMetadata, Readable, ScopedDatabase, Snapshot, Wire, WireQuery,
+    Database, DomainModel, EntityMetadata, NodeIter, Readable, ScopedDatabase, Wire, WireQuery,
 };
 use parallax_core::{
     Bind, Binding, Category, DatabaseAdapter, PortError, ResolvedBinding, Statement,
@@ -139,38 +139,36 @@ impl Context<'_> {
         corpus::entity(&self.model, name)
     }
 
-    /// What `snapshot` published, in the shape the case states it: the
-    /// graph of each root's Wire value under the queried entity's local name
-    /// where the case states a graph, else its rows.
+    /// What a read published of the roots `roots`, in the shape the case
+    /// states it: the graph of each root's Wire value under the queried
+    /// entity's local name where the case states a graph, else its rows.
     fn published(
         &self,
         target: &str,
-        snapshot: &Snapshot<Wire>,
+        roots: NodeIter<Wire>,
     ) -> Result<(&'static str, JsonValue), Unassembled> {
         if self.case.then().get("graph").is_none() {
-            return Ok(("rows", self.rows(target, snapshot)?));
+            return Ok(("rows", self.rows(target, roots)?));
         }
-        Ok(("graph", self.graph(target, snapshot)?))
+        Ok(("graph", self.graph(target, roots)?))
     }
 
-    /// The graph `snapshot` published: each root's Wire value, under the
+    /// The graph of the roots `roots`: each root's Wire value, under the
     /// local name of the queried entity.
-    fn graph(&self, target: &str, snapshot: &Snapshot<Wire>) -> Result<JsonValue, Unassembled> {
-        let roots = snapshot
-            .iter()
+    fn graph(&self, target: &str, roots: NodeIter<Wire>) -> Result<JsonValue, Unassembled> {
+        let roots = roots
             .map(|node| to_value(&node.to_wire()).map_err(|error| error.to_string()))
             .collect::<Result<_, _>>()?;
         let name = self.entity(target)?.identity().name().to_owned();
         Ok(object(vec![(name, JsonValue::Sequence(roots))]))
     }
 
-    /// The rows `snapshot` published, each node's Wire value keyed by its
+    /// The rows of the roots `roots`, each node's Wire value keyed by its
     /// attributes' columns, the shape a case states rows in; what a root's
     /// included relationships reach is no part of its row.
-    fn rows(&self, target: &str, snapshot: &Snapshot<Wire>) -> Result<JsonValue, Unassembled> {
+    fn rows(&self, target: &str, roots: NodeIter<Wire>) -> Result<JsonValue, Unassembled> {
         let entity = self.entity(target)?;
-        let rows = snapshot
-            .iter()
+        let rows = roots
             .map(|node| {
                 let JsonValue::Mapping(members) =
                     to_value(&node.to_wire()).map_err(|error| error.to_string())?
@@ -488,18 +486,19 @@ async fn lane(context: &Context<'_>) -> Result<Ran, Failure> {
     }
 }
 
-/// A read case: one standalone find, and the same find of each equivalent
-/// encoding the case states, which must present the same statements and
-/// publish the same rows or graph. A child level's binds are the keys it
-/// gathered, a set whose order is no part of the statement
-/// (`m-case-format`), so they compare in any order.
+/// A read case: one standalone find, or the page `when.page` states, and
+/// the same read of each equivalent encoding the case states, which must
+/// present the same statements and publish the same rows or graph. A child
+/// level's binds are the keys it gathered, a set whose order is no part of
+/// the statement (`m-case-format`), so they compare in any order.
 async fn read(context: &Context<'_>) -> Result<Ran, Failure> {
     let when = context.case.when();
-    let (target, read) = query(
+    let page = when.get("page").map(window).transpose()?;
+    let (target, query) = query(
         when.get("objectQuery")
             .ok_or_else(|| "the read names no objectQuery".to_owned())?,
     )?;
-    let (emissions, published) = find(context, &target, read).await?;
+    let (emissions, published) = deliver(context, &target, query, page).await?;
     let calls = emissions.len();
     let encodings = match when.get("equivalentEncodings") {
         None => &[][..],
@@ -532,9 +531,9 @@ async fn read(context: &Context<'_>) -> Result<Ran, Failure> {
             .collect()
     };
     for (index, encoding) in encodings.iter().enumerate() {
-        let (target, read) = query(encoding)?;
-        let (presented, publishing) = find(context, &target, read).await?;
-        if (unordered(&presented), publishing) != (unordered(&emissions), published.clone()) {
+        let (target, query) = self::query(encoding)?;
+        let (presented, publishing) = deliver(context, &target, query, page).await?;
+        if (unordered(&presented), &publishing) != (unordered(&emissions), &published) {
             return Err(Failure::Case(format!(
                 "equivalentEncodings/{index} reads otherwise than the objectQuery"
             )));
@@ -542,26 +541,56 @@ async fn read(context: &Context<'_>) -> Result<Ran, Failure> {
     }
     Ok(Ran {
         emissions,
-        observations: vec![published, ("databaseCalls", count(calls))],
+        observations: published
+            .into_iter()
+            .chain([("databaseCalls", count(calls))])
+            .collect(),
     })
 }
 
-/// What one standalone find of `query`, over `target`, presents and
-/// publishes.
-async fn find(
+/// The size and offset of the page `page` states.
+fn window(page: &JsonValue) -> Result<(usize, usize), Unassembled> {
+    let field = |name| match page {
+        JsonValue::Mapping(fields) => match fields.get(name) {
+            Some(JsonValue::Integer(integer)) => integer
+                .as_i64()
+                .and_then(|integer| usize::try_from(integer).ok())
+                .ok_or_else(|| format!("the page's {name} is no count")),
+            _ => Err(format!("the page states no integer {name}")),
+        },
+        _ => Err("the page is not a mapping".to_owned()),
+    };
+    Ok((field("size")?, field("offset")?))
+}
+
+/// What one standalone read of `query`, over `target`, presents and
+/// publishes: every root it selects, or the page `page` sizes and offsets,
+/// beside whether another root follows that page.
+async fn deliver(
     context: &Context<'_>,
     target: &str,
     query: WireQuery,
-) -> Result<(Vec<Emission>, (&'static str, JsonValue)), Failure> {
+    page: Option<(usize, usize)>,
+) -> Result<(Vec<Emission>, Vec<(&'static str, JsonValue)>), Failure> {
     let mark = context.ledger.mark();
-    let snapshot = context.scoped.find(query).await?;
+    let published = match page {
+        None => {
+            let snapshot = context.scoped.find(query).await?;
+            vec![context.published(target, snapshot.iter())?]
+        }
+        Some((size, offset)) => {
+            let page = context.scoped.page(query, size).offset(offset).await?;
+            let has_next = object([("hasNext", JsonValue::Bool(page.has_next()))]);
+            vec![context.published(target, page.iter())?, ("page", has_next)]
+        }
+    };
     let emissions = context
         .ledger
         .since(mark)
         .iter()
         .map(|statement| Emission::of("/objectQuery", statement))
         .collect();
-    Ok((emissions, context.published(target, &snapshot)?))
+    Ok((emissions, published))
 }
 
 /// A single-connection error case: its authored trigger run at the shipped

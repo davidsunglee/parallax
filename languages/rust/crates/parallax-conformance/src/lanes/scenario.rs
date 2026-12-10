@@ -231,9 +231,9 @@ fn observed(
         (Some(snapshot), Some(query)) => {
             let target = target(query);
             let graph = graphed
-                .then(|| context.graph(target, snapshot))
+                .then(|| context.graph(target, snapshot.iter()))
                 .transpose()?;
-            Ok((Some(context.rows(target, snapshot)?), graph))
+            Ok((Some(context.rows(target, snapshot.iter())?), graph))
         }
         _ => Ok((None, accessed.filter(|_| graphed))),
     }

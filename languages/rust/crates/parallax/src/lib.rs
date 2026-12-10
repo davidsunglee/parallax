@@ -32,9 +32,12 @@ pub use parallax_core::{
     Uuid, Value, ValueObjectAttributeMetadata, ValueObjectMetadata, Version,
 };
 pub use parallax_macros::{Entity, ValueObject};
-pub use read::{Find, FindOne, FindOptional, Predicate, Query, Readable, TypedQuery, WireQuery};
+pub use read::{
+    Find, FindOne, FindOptional, Page, Predicate, Query, Readable, TypedQuery, WireQuery,
+};
 pub use snapshot::{
-    Node, NodeIter, NodeList, Representation, Snapshot, Unloaded, Wire, WireMember, WireObject,
+    Node, NodeIter, NodeList, Representation, Snapshot, SnapshotPage, Unloaded, Wire, WireMember,
+    WireObject,
 };
 pub use typed_model::{Composed, Empty, TypedModel, TypedModelBuilder};
 pub use value_object::ValueObject;

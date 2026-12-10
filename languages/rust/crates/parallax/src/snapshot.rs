@@ -377,6 +377,97 @@ impl<R: Representation> IntoIterator for &Snapshot<R> {
     }
 }
 
+/// One page of the roots one read selected, and whether another root
+/// follows it: a frozen value, as a [`Snapshot`] is.
+pub struct SnapshotPage<R: Representation> {
+    roots: Snapshot<R>,
+    has_next: bool,
+}
+
+impl<R: Representation> SnapshotPage<R> {
+    pub(crate) fn publish(
+        root: &Root,
+        fetched: FetchedGraph,
+        origin: Origin,
+    ) -> Result<Self, Error> {
+        let has_next = fetched.has_next();
+        Ok(Self {
+            roots: Snapshot::publish(root, fetched, origin)?,
+            has_next,
+        })
+    }
+
+    /// Whether a root follows the page in the order it was read in.
+    #[must_use]
+    pub fn has_next(&self) -> bool {
+        self.has_next
+    }
+
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.roots.len()
+    }
+
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.roots.is_empty()
+    }
+
+    /// The edition of the model the page was served under.
+    #[must_use]
+    pub fn edition(&self) -> Edition {
+        self.roots.edition()
+    }
+
+    #[must_use]
+    pub fn first(&self) -> Option<Node<R>> {
+        self.roots.first()
+    }
+
+    /// The node of the page's root at `index`.
+    #[must_use]
+    pub fn get(&self, index: usize) -> Option<Node<R>> {
+        self.roots.get(index)
+    }
+
+    #[must_use]
+    pub fn iter(&self) -> NodeIter<R> {
+        self.roots.iter()
+    }
+}
+
+impl<R: Representation> Clone for SnapshotPage<R> {
+    fn clone(&self) -> Self {
+        Self {
+            roots: self.roots.clone(),
+            has_next: self.has_next,
+        }
+    }
+}
+
+impl<R: Representation> fmt::Debug for SnapshotPage<R> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let snapshot = &self.roots.0.span.snapshot;
+        formatter
+            .debug_struct("SnapshotPage")
+            .field("entity", snapshot.entity(0).identity())
+            .field("len", &self.len())
+            .field("has_next", &self.has_next)
+            .field("origin", &snapshot.origin)
+            .field("edition", &snapshot.edition)
+            .finish()
+    }
+}
+
+impl<R: Representation> IntoIterator for &SnapshotPage<R> {
+    type Item = Node<R>;
+    type IntoIter = NodeIter<R>;
+
+    fn into_iter(self) -> NodeIter<R> {
+        self.iter()
+    }
+}
+
 /// The nodes a to-many relationship reaches from one node, in the
 /// relationship's declared order. It holds its snapshot, so it outlives the
 /// node it came from.

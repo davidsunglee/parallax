@@ -141,6 +141,15 @@ impl OrderTerm {
             },
         }
     }
+
+    /// The ascending term over `member`, which is never null.
+    pub(crate) fn ascending(member: MemberPosition) -> Self {
+        Self {
+            member,
+            direction: SortDirection::Ascending,
+            nulls: NullPlacement::default(),
+        }
+    }
 }
 
 /// The Sort Keys `keys` resolved against `entity`, each attribute once:

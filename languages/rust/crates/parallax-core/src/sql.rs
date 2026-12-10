@@ -55,6 +55,9 @@ pub(crate) enum Window {
     Whole,
     /// The first ones, up to a cap it binds.
     Limit,
+    /// Those past an offset, up to a count, binding the count and then the
+    /// offset.
+    LimitOffset,
 }
 
 /// How many rows an insert opens.
@@ -80,7 +83,9 @@ pub(crate) enum Address {
 impl StatementShape {
     /// The shape of `plan`'s root statement, taking the lock `lock`.
     pub(crate) fn read(plan: &ReadPlan, lock: ReadLock) -> Self {
-        let window = if plan.limited() {
+        let window = if plan.paged_delivery() {
+            Window::LimitOffset
+        } else if plan.limited() {
             Window::Limit
         } else {
             Window::Whole
@@ -243,7 +248,7 @@ struct Clauses<'s> {
 
 /// A read selects every column of the entity's layout, in table order, and
 /// adds its clauses in their fixed order: the joins its condition shares,
-/// `where`, `order by`, `limit` and the lock.
+/// `where`, `order by`, `limit`, `offset` and the lock.
 fn render_read<'m>(
     model: &'m DomainModel,
     entity: EntityMetadata<'m>,
@@ -296,8 +301,10 @@ fn render_read<'m>(
             .collect();
         let _ = write!(sql, " order by {}", terms.join(", "));
     }
-    if clauses.window == Window::Limit {
-        sql.push_str(" limit ?");
+    match clauses.window {
+        Window::Whole => {}
+        Window::Limit => sql.push_str(" limit ?"),
+        Window::LimitOffset => sql.push_str(" limit ? offset ?"),
     }
     if clauses.lock == ReadLock::Shared {
         let _ = write!(sql, " for share of {}", root.alias);

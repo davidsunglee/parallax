@@ -257,7 +257,8 @@ impl Attempt {
 
     /// Runs `plan` on the attempt's connection, once every write buffered
     /// before it is flushed, and answers the origin its rows carry. A doomed
-    /// attempt refuses it.
+    /// attempt refuses it, and a page it would lock is refused before the
+    /// flush.
     ///
     /// # Errors
     ///
@@ -267,11 +268,12 @@ impl Attempt {
         runtime: &Runtime,
         plan: &ReadPlan,
     ) -> Result<(FetchedGraph, Origin), Error> {
-        self.flush(runtime).await?;
         let origin = match &self.access {
             Access::ReadOnly => Origin::ReadOnlyTxn,
             Access::ReadWrite(attempt, _) => Origin::TxnAttempt(ReadEvidence::now(*attempt)),
         };
+        read_delivery::refuse_locking_page(plan, runtime.model(), origin)?;
+        self.flush(runtime).await?;
         let fetched = self
             .operate(|connection| runtime.read(connection, plan, origin))
             .await?;
