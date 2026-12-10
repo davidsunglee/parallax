@@ -65,8 +65,8 @@ Python binding, and the shared descriptor is the contract between them
 | Secrets | `Password` never prints its content. |
 | Third-party types | The third-party items in the public API are the scalar types an application chose for its fields, `futures_core::Stream`, which a stream implements, and serde's traits behind the `serde` feature. No driver or TLS type appears. |
 | Imports | `parallax::prelude` brings in what a call site needs, less every name that the standard library, tokio, axum, serde or a supported type crate also exports. Those are written with their path: `parallax::Error`, `parallax::Query`, `parallax::Timestamp`, `parallax::Date`, `parallax::Time`, `parallax::Uuid` and `parallax::Version`. The prelude defines no `Result` alias. |
-| Generated names | A derive generates two tiers of item. An item an application writes is public API and stands beside the struct, named for the entity and one word for what it holds: `OrderFields`, `OrderDraft`, `OrderRelationships`, `PaymentVariant`. `OrderRelationships` is a trait, so a module that calls a relationship accessor imports it beside the struct ([Declarations](declarations.md#relationships)). A helper an application never writes goes inside `const _: () = { .. };` when no item outside it names it, and otherwise stands beside the struct, `#[doc(hidden)]` and named `__<Entity><Word>`. `__OrderTypes` is the one such name a derived struct has, and a derive adds no associated item to the struct itself. Both tiers' names are reserved beside each derived struct. Generated paths are absolute and start at `::parallax::`, so an application imports the crate under that name. Generated names and documentation pass the lints an application may deny or forbid, such as `missing_docs` and `non_camel_case_types`, and generated items carry no `#[allow]` or `#[expect]`, which a crate-level `forbid` refuses. |
-| Reserved names | `Node<T>` reserves the method names `version`, `edit`, `to_wire`, `variant`, `valid_start` and `valid_end`. A method added to `Node<T>` before 1.0 joins the list, and `Inserted<T>` has no method outside it. A derive refuses a relationship of a reserved name. The version's accessor is `version()` whatever name its header declares ([Declarations](declarations.md#keys-and-versions)), so that name is not checked against this list. A method on the application's struct is hidden when called through a handle that has a method of the same name, and stays reachable on the struct. An operation added to `Node<T>` after 1.0 is an associated function, `Node::op(&node)`, so it hides no application method. |
+| Generated names | A derive generates two tiers of item. An item an application writes is public API and stands beside the struct, named for the entity and one word for what it holds: `OrderFields`, `OrderPaths`, `OrderDraft`, `OrderRelationships`, `PaymentVariant`. `OrderRelationships` is a trait, so a module that calls a relationship accessor imports it beside the struct ([Declarations](declarations.md#relationships)). A helper an application never writes goes inside `const _: () = { .. };` when no item outside it names it, and otherwise stands beside the struct, `#[doc(hidden)]` and named `__<Entity><Word>`. `__OrderTypes` is the one such name a derived struct has, and a derive adds no associated item to the struct itself. Both tiers' names are reserved beside each derived struct. Generated paths are absolute and start at `::parallax::`, so an application imports the crate under that name. Generated names and documentation pass the lints an application may deny or forbid, such as `missing_docs` and `non_camel_case_types`, and generated items carry no `#[allow]` or `#[expect]`, which a crate-level `forbid` refuses. |
+| Reserved names | `Node<T>` reserves the method names `version`, `edit`, `to_wire`, `variant`, `valid_start` and `valid_end`. A method added to `Node<T>` before 1.0 joins the list, and `Inserted<T>` has no method outside it. A relationship's token has the methods `exists`, `not_exists`, `exists_where`, `not_exists_where`, `any`, `all`, `none`, `is_empty` and `not_empty`, which would hide a relationship of the entity it reaches, so those names are reserved too. A derive refuses a relationship of a reserved name. The version's accessor is `version()` whatever name its header declares ([Declarations](declarations.md#keys-and-versions)), so that name is not checked against this list. A method on the application's struct is hidden when called through a handle that has a method of the same name, and stays reachable on the struct. An operation added to `Node<T>` after 1.0 is an associated function, `Node::op(&node)`, so it hides no application method. |
 
 ## Compile-time refusals
 
@@ -101,7 +101,7 @@ gives it, declared on its own struct or on an ancestor's.
 | `valid_from` on a write that a read or inserted object backs | The write request, which offers `valid_from` only for an insert or a stated target. |
 | A bitemporal insert or stated-target write without `valid_from` | The request the verb returns, which can be awaited only once `.valid_from(..)` is given. The compiler's message names the missing Valid Time start. |
 | An endpoint that does not say how it authenticates | `PostgresEndpoint::new`, whose second argument is required. |
-| A relationship named like a reserved `Node<T>` method | The derive, against the [reserved names](#what-every-public-type-promises). |
+| A relationship named like a reserved `Node<T>` method or a relationship token's method | The derive, against the [reserved names](#what-every-public-type-promises). |
 | A field type Parallax does not support, `Option<Vec<T>>` of a value object among them | The derive, whose generated declaration needs the field's type to implement `FieldType`. |
 | A numeric field without `numeric(precision, scale)`, a `numeric(..)` outside core's bounds or wider than the field's type holds, or `numeric(..)` on a field that is not numeric | The derive, which computes the field's Neutral Type in a constant by core's one constructor. |
 | A primary key, key sequence or version of a type core does not admit for it | The derive, whose generated declaration bounds the field's or the version's type by the role. |
@@ -189,7 +189,7 @@ crate, test package or child module the workspace does not hold yet.
 | `m-metamodel` | `parallax_core::model` |
 | `m-model-evolution` | `parallax_evolution` |
 | `m-model-formation` | `parallax_core::formation` |
-| `m-navigate` | `parallax_core` |
+| `m-navigate` | `parallax_core::navigate` |
 | `m-object-query` | `parallax_core::object_query` |
 | `m-pk-gen` | `parallax_core` |
 | `m-planned-step` | `parallax_core::planned_step` |
@@ -197,7 +197,7 @@ crate, test package or child module the workspace does not hold yet.
 | `m-predicate-write` | `parallax_core` |
 | `m-read-delivery` | `parallax_core::read_delivery` |
 | `m-read-planning` | `parallax_core::read_planning` |
-| `m-relationship` | `parallax_core` |
+| `m-relationship` | `parallax_core::relationship` |
 | `m-schema-delta` | `parallax_evolution` |
 | `m-snapshot-read` | `parallax` |
 | `m-sql` | `parallax_core::sql` |
@@ -233,13 +233,15 @@ declares.
 | `parallax_core::edit` | `parallax_core` |
 | `parallax_core::execution` | `parallax_core::model` |
 | `parallax_core::formation` | (none) |
-| `parallax_core::formation_profile` | `parallax_core`, `parallax_core::formation`, `parallax_core::model`, `parallax_core::storage_layout` |
+| `parallax_core::formation_profile` | `parallax_core`, `parallax_core::formation`, `parallax_core::model`, `parallax_core::relationship`, `parallax_core::storage_layout` |
 | `parallax_core::model` | (none) |
+| `parallax_core::navigate` | `parallax_core::model` |
 | `parallax_core::object_query` | (none) |
 | `parallax_core::planned_step` | (none) |
 | `parallax_core::predicate` | (none) |
 | `parallax_core::read_delivery` | `parallax_core::database_binding`, `parallax_core::model` |
 | `parallax_core::read_planning` | `parallax_core::model` |
+| `parallax_core::relationship` | (none) |
 | `parallax_core::sql` | (none) |
 | `parallax_core::storage_layout` | (none) |
 | `parallax_core::unit_work` | `parallax_core::model` |
@@ -296,11 +298,13 @@ crate of its own.
 | `parallax_core::formation` | `parallax_core` | ordinary |
 | `parallax_core::formation_profile` | `parallax_core` | ordinary |
 | `parallax_core::model` | `parallax_core` | ordinary |
+| `parallax_core::navigate` | `parallax_core` | ordinary |
 | `parallax_core::object_query` | `parallax_core` | ordinary |
 | `parallax_core::planned_step` | `parallax_core` | ordinary |
 | `parallax_core::predicate` | `parallax_core` | ordinary |
 | `parallax_core::read_delivery` | `parallax_core` | ordinary |
 | `parallax_core::read_planning` | `parallax_core` | ordinary |
+| `parallax_core::relationship` | `parallax_core` | ordinary |
 | `parallax_core::sql` | `parallax_core` | ordinary |
 | `parallax_core::storage_layout` | `parallax_core` | ordinary |
 | `parallax_core::unit_work` | `parallax_core` | ordinary |

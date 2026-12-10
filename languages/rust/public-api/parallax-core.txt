@@ -469,6 +469,9 @@ pub parallax_core::NodeKind::Not
 pub parallax_core::NodeKind::NullCheck
 pub parallax_core::NodeKind::NullCheck::is_null: bool
 pub parallax_core::NodeKind::Or
+pub parallax_core::NodeKind::Presence
+pub parallax_core::NodeKind::Presence::negated: bool
+pub parallax_core::NodeKind::Quantified(parallax_core::Quantifier)
 impl parallax_core::NodeKind
 pub fn parallax_core::NodeKind::from_key(&str) -> core::option::Option<Self>
 pub fn parallax_core::NodeKind::keys() -> impl core::iter::traits::exact_size::ExactSizeIterator<Item = &'static str>
@@ -651,6 +654,14 @@ pub parallax_core::Predicate::NullCheck
 pub parallax_core::Predicate::NullCheck::is_null: bool
 pub parallax_core::Predicate::NullCheck::subject: parallax_core::Path
 pub parallax_core::Predicate::Or(alloc::vec::Vec<parallax_core::Predicate>)
+pub parallax_core::Predicate::Presence
+pub parallax_core::Predicate::Presence::condition: core::option::Option<alloc::boxed::Box<parallax_core::Predicate>>
+pub parallax_core::Predicate::Presence::negated: bool
+pub parallax_core::Predicate::Presence::relationship: parallax_core::Path
+pub parallax_core::Predicate::Quantified
+pub parallax_core::Predicate::Quantified::condition: core::option::Option<alloc::boxed::Box<parallax_core::Predicate>>
+pub parallax_core::Predicate::Quantified::quantifier: parallax_core::Quantifier
+pub parallax_core::Predicate::Quantified::relationship: parallax_core::Path
 impl core::clone::Clone for parallax_core::Predicate
 pub fn parallax_core::Predicate::clone(&self) -> Self
 impl core::cmp::PartialEq for parallax_core::Predicate
@@ -691,6 +702,30 @@ impl core::marker::Unpin for parallax_core::PrimaryKeyGeneration
 impl core::marker::UnsafeUnpin for parallax_core::PrimaryKeyGeneration
 impl core::panic::unwind_safe::RefUnwindSafe for parallax_core::PrimaryKeyGeneration
 impl core::panic::unwind_safe::UnwindSafe for parallax_core::PrimaryKeyGeneration
+pub enum parallax_core::Quantifier
+pub parallax_core::Quantifier::All
+pub parallax_core::Quantifier::Any
+pub parallax_core::Quantifier::None
+impl core::clone::Clone for parallax_core::Quantifier
+pub fn parallax_core::Quantifier::clone(&self) -> Self
+impl core::cmp::Eq for parallax_core::Quantifier
+impl core::cmp::PartialEq for parallax_core::Quantifier
+pub fn parallax_core::Quantifier::eq(&self, &Self) -> bool
+impl core::fmt::Debug for parallax_core::Quantifier
+pub fn parallax_core::Quantifier::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for parallax_core::Quantifier
+pub fn parallax_core::Quantifier::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::Copy for parallax_core::Quantifier
+impl core::marker::StructuralPartialEq for parallax_core::Quantifier
+impl core::marker::Forget for parallax_core::Quantifier
+impl core::marker::Freeze for parallax_core::Quantifier
+impl core::marker::Move for parallax_core::Quantifier
+impl core::marker::Send for parallax_core::Quantifier
+impl core::marker::Sync for parallax_core::Quantifier
+impl core::marker::Unpin for parallax_core::Quantifier
+impl core::marker::UnsafeUnpin for parallax_core::Quantifier
+impl core::panic::unwind_safe::RefUnwindSafe for parallax_core::Quantifier
+impl core::panic::unwind_safe::UnwindSafe for parallax_core::Quantifier
 pub enum parallax_core::RelationshipKind<'m, S: parallax_core::model::metadata::stage::Stage>
 pub parallax_core::RelationshipKind::Defining
 pub parallax_core::RelationshipKind::Defining::cardinality: parallax_core::Cardinality
@@ -2068,6 +2103,7 @@ pub fn parallax_core::Path::member(&'static str) -> Self
 pub fn parallax_core::Path::named(impl core::convert::Into<alloc::string::String>) -> Self
 pub fn parallax_core::Path::parse(&str) -> core::option::Option<Self>
 pub fn parallax_core::Path::parse_attribute(&str) -> core::option::Option<Self>
+pub fn parallax_core::Path::through(impl core::iter::traits::collect::IntoIterator<Item = &'static str>) -> Self
 impl core::clone::Clone for parallax_core::Path
 pub fn parallax_core::Path::clone(&self) -> Self
 impl core::cmp::Eq for parallax_core::Path

@@ -16,5 +16,5 @@ note: required by a bound in `TypedQuery::<T>::order_by`
    |
    | impl<T: Entity> TypedQuery<T> {
 ...
-   |     pub fn order_by<K: IntoSortKeys<T>>(self, keys: impl FnOnce(&T::Fields) -> K) -> Self {
+   |     pub fn order_by<K: IntoSortKeys<T>>(self, keys: impl FnOnce(&T::Fields<T>) -> K) -> Self {
    |                        ^^^^^^^^^^^^^^^ required by this bound in `TypedQuery::<T>::order_by`

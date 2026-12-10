@@ -6,9 +6,10 @@ use std::sync::Arc;
 
 use crate::error::{Error, ErrorKind};
 use crate::model::{DomainModel, EntityId, EntityMetadata, Spelled};
+use crate::navigate::navigated;
 use crate::object_query::{ObjectQuery, OrderTerm, cap, ordering};
 use crate::port::Bind;
-use crate::predicate::PredicateShape;
+use crate::predicate::{Position, Resolution, Selection};
 use crate::supported::plain;
 use crate::value::Value;
 
@@ -17,7 +18,7 @@ use crate::value::Value;
 #[derive(Debug, Clone, PartialEq)]
 pub struct ReadPlan {
     entity: EntityId,
-    select: PredicateShape,
+    select: Selection,
     order: Arc<[OrderTerm]>,
     limit: Option<u64>,
     operands: Vec<Bind>,
@@ -26,26 +27,33 @@ pub struct ReadPlan {
 impl ReadPlan {
     /// The plan of `query` over `entity`.
     ///
-    /// The query is diagnosed before the entity's shape is judged, so a
-    /// query the model refuses names its own rule whatever entity it reads.
+    /// The query is diagnosed before the shape of any entity it reaches is
+    /// judged, so a query the model refuses names its own rule whatever
+    /// entities it reads.
     ///
     /// # Errors
     ///
     /// A [`ErrorKind::Usage`] error when the query's paths, operands or
-    /// clauses are not ones the entity's members admit, or the entity is not
-    /// one this read path can deliver yet.
+    /// clauses are not ones the entity's members admit, or an entity it
+    /// reaches is not one this read path can deliver yet.
     pub fn new(entity: EntityMetadata<'_>, query: ObjectQuery) -> Result<Self, Error> {
-        let mut operands = Vec::new();
-        let select = query.predicate.resolve(entity, &mut operands)?;
+        let mut resolution = Resolution::default();
+        let condition = query
+            .predicate
+            .resolve(Position::queried(entity), &mut resolution)?;
         let order = ordering(query.order_by, entity)?.into();
         let limit = cap(query.limit)?;
         plain(entity)?;
+        resolution
+            .reached
+            .iter()
+            .try_for_each(|&reached| plain(entity.entity_by_id(reached)))?;
         Ok(Self {
             entity: entity.id(),
-            select,
+            select: navigated(condition, entity),
             order,
             limit,
-            operands,
+            operands: resolution.binds,
         })
     }
 
@@ -64,7 +72,7 @@ impl ReadPlan {
         self.entity
     }
 
-    pub(crate) fn select(&self) -> &PredicateShape {
+    pub(crate) fn select(&self) -> &Selection {
         &self.select
     }
 

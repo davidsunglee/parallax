@@ -541,6 +541,11 @@ impl<'m, S: Stage> EntityMetadata<'m, S> {
         self.attribute_metadata(self.data().attributes[member.index()])
     }
 
+    /// The entity of `id` in this entity's model.
+    pub(crate) fn entity_by_id(&self, id: EntityId) -> Self {
+        cursor(self.model, id, self.facets)
+    }
+
     pub(crate) fn is(&self, other: &EntityMetadata<'m, S>) -> bool {
         self.id == other.id
     }

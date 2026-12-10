@@ -16,7 +16,7 @@ mod write;
 pub use database::{
     Database, DatabaseBuilder, ReadOnlyTxnContext, RootModel, ScopedDatabase, TxnContext,
 };
-pub use entity::{Entity, Field, IgnoringCase, IntoSortKeys, Related, SortKey};
+pub use entity::{Entity, Field, IgnoringCase, IntoSortKeys, SortKey, ToMany, ToOne};
 pub use field_type::FieldType;
 pub use parallax_core::{
     AsOfAxisMetadata, AttributeMetadata, Binding, BindingIssue, BindingPhase, BindingRefusal,
@@ -48,7 +48,8 @@ pub mod prelude {
 #[doc(hidden)]
 pub mod __private {
     pub use crate::entity::{
-        Subtype, abstract_subtype, concrete_subtype, defining, document_storage, reverse,
+        Peer, RelationshipToken, Subtype, TokenPath, Tokens, Traversal, abstract_subtype,
+        concrete_subtype, defining, document_storage, peer_key, reverse,
         table_per_concrete_subtype, table_per_hierarchy,
     };
     pub use crate::field_type::{

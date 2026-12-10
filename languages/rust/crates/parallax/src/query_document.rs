@@ -10,7 +10,7 @@ use std::marker::PhantomData;
 
 use parallax_core::{
     Literal, NeutralType, NodeKind, NullPlacement, ObjectQuery, Operand, Path, Predicate,
-    SortDirection, SortKey, Value, is_entity_spelling,
+    Quantifier, SortDirection, SortKey, Value, is_entity_spelling,
 };
 use serde::de::value::MapAccessDeserializer;
 use serde::de::{self, IgnoredAny, MapAccess, Visitor};
@@ -205,20 +205,7 @@ impl<'de> Visitor<'de> for NodeVisitor {
                     case_insensitive,
                 }
             }
-            NodeKind::Membership { negated } => {
-                let Object(Membership { path, values }) = node.next_value()?;
-                if values.is_empty() {
-                    return Err(de::Error::custom(format_args!(
-                        "`{key}` compares {} with no values",
-                        subject(path)
-                    )));
-                }
-                Predicate::Membership {
-                    subject: subject(path),
-                    operands: values.into_iter().map(Operand::Serialized).collect(),
-                    negated,
-                }
-            }
+            NodeKind::Membership { negated } => membership(&key, negated, node.next_value()?)?,
             NodeKind::And | NodeKind::Or => {
                 let Object(Junction { operands }) = node.next_value()?;
                 if operands.len() < 2 {
@@ -244,6 +231,15 @@ impl<'de> Visitor<'de> for NodeVisitor {
                     Predicate::Group(Box::new(operand))
                 }
             }
+            NodeKind::Quantified(quantifier) => quantified(quantifier, node.next_value()?)?,
+            NodeKind::Presence { negated } => {
+                let Object(Related { path, condition }) = node.next_value()?;
+                Predicate::Presence {
+                    relationship: path,
+                    condition,
+                    negated,
+                }
+            }
         };
         match node.next_key::<IgnoredAny>()? {
             Some(_) => Err(de::Error::custom(format_args!(
@@ -252,6 +248,43 @@ impl<'de> Visitor<'de> for NodeVisitor {
             None => Ok(Node(predicate)),
         }
     }
+}
+
+/// A membership of the body `membership` holds, which lists a value.
+fn membership<E: de::Error>(
+    key: &str,
+    negated: bool,
+    Object(Membership { path, values }): Object<Membership>,
+) -> Result<Predicate, E> {
+    if values.is_empty() {
+        return Err(E::custom(format_args!(
+            "`{key}` compares {} with no values",
+            subject(path)
+        )));
+    }
+    Ok(Predicate::Membership {
+        subject: subject(path),
+        operands: values.into_iter().map(Operand::Serialized).collect(),
+        negated,
+    })
+}
+
+/// A quantifier over the body `related`, where `all` always states its
+/// condition.
+fn quantified<E: de::Error>(
+    quantifier: Quantifier,
+    Object(Related { path, condition }): Object<Related>,
+) -> Result<Predicate, E> {
+    if quantifier == Quantifier::All && condition.is_none() {
+        return Err(E::custom(format_args!(
+            "`all` over {path} states no `where`, which it always takes"
+        )));
+    }
+    Ok(Predicate::Quantified {
+        quantifier,
+        relationship: path,
+        condition,
+    })
 }
 
 /// A constant's body, which holds nothing.
@@ -314,6 +347,23 @@ struct Junction {
 #[serde(deny_unknown_fields)]
 struct Unary {
     operand: Node,
+}
+
+/// The body of a quantifier or a presence test: the path it reaches, and
+/// the predicate the scope it binds reads, where it states one.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Related {
+    #[serde(deserialize_with = "path")]
+    path: Path,
+    #[serde(rename = "where", default, deserialize_with = "condition")]
+    condition: Option<Box<Predicate>>,
+}
+
+fn condition<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Box<Predicate>>, D::Error> {
+    Node::deserialize(deserializer).map(|Node(condition)| Some(Box::new(condition)))
 }
 
 /// An operation's subject: the field its path names, or the bound scalar

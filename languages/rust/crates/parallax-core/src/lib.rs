@@ -15,6 +15,7 @@ mod formation;
 mod formation_profile;
 mod inheritance;
 mod model;
+mod navigate;
 mod neutral_type;
 mod object_query;
 mod pk_gen;
@@ -45,7 +46,7 @@ pub use error::{Error, ErrorKind};
 pub use execution::{Attempt, Edition, Runtime};
 pub use object_query::{ObjectQuery, SortKey};
 pub use predicate::{
-    Comparison, NodeKind, Operand, Path, Predicate, StringMatch, is_entity_spelling,
+    Comparison, NodeKind, Operand, Path, Predicate, Quantifier, StringMatch, is_entity_spelling,
 };
 pub use provenance::{AttemptId, InsertionAuthority, Origin, ReadEvidence, RootId};
 pub use read_delivery::{Fetched, MemberCells};

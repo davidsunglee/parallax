@@ -22,6 +22,20 @@ const RESERVED: [&str; 6] = [
     "valid_end",
 ];
 
+/// The method names a relationship's token has, which would hide a
+/// relationship of the entity it reaches.
+const TOKEN_METHODS: [&str; 9] = [
+    "exists",
+    "not_exists",
+    "exists_where",
+    "not_exists_where",
+    "any",
+    "all",
+    "none",
+    "is_empty",
+    "not_empty",
+];
+
 pub(crate) struct RelationshipInput {
     pub(crate) ident: Ident,
     /// The entity the relationship reaches: a defining one's target, or the
@@ -120,10 +134,16 @@ pub(crate) fn relationship(meta: &ParseNestedMeta<'_>) -> Result<RelationshipInp
             dependent: keys.dependent,
         }
     };
-    if RESERVED.contains(&ident.unraw().to_string().as_str()) {
+    let unraw = ident.unraw().to_string();
+    if RESERVED.contains(&unraw.as_str()) {
         let message = format!(
-            "`{}` is a method every node handle has, so no relationship takes the name",
-            ident.unraw()
+            "`{unraw}` is a method every node handle has, so no relationship takes the name"
+        );
+        return Err(Error::new_spanned(ident, message));
+    }
+    if TOKEN_METHODS.contains(&unraw.as_str()) {
+        let message = format!(
+            "`{unraw}` is a method of a relationship's token, so no relationship takes the name"
         );
         return Err(Error::new_spanned(ident, message));
     }

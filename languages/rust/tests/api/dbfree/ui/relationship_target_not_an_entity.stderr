@@ -1,4 +1,87 @@
 error[E0277]: the trait bound `Ledger: parallax::Entity` is not satisfied
+ --> ui/relationship_target_not_an_entity.rs:7:10
+  |
+7 | #[derive(Entity)]
+  |          ^^^^^^ unsatisfied trait bound
+  |
+help: the trait `parallax::Entity` is not implemented for `Ledger`
+ --> ui/relationship_target_not_an_entity.rs:3:1
+  |
+3 | pub struct Ledger {
+  | ^^^^^^^^^^^^^^^^^
+help: the trait `parallax::Entity` is implemented for `Entry`
+ --> ui/relationship_target_not_an_entity.rs:7:10
+  |
+7 | #[derive(Entity)]
+  |          ^^^^^^
+note: required by a bound in `ToOne`
+ --> $WORKSPACE/crates/parallax/src/entity.rs
+  |
+  | pub struct ToOne<S, T: Entity> {
+  |                        ^^^^^^ required by this bound in `ToOne`
+  = note: this error originates in the derive macro `Entity` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: the trait bound `Ledger: parallax::Entity` is not satisfied in `ToOne<S, Ledger>`
+ --> ui/relationship_target_not_an_entity.rs:7:10
+  |
+7 | #[derive(Entity)]
+  |          ^^^^^^ unsatisfied trait bound
+  |
+help: within `ToOne<S, Ledger>`, the trait `parallax::Entity` is not implemented for `Ledger`
+ --> ui/relationship_target_not_an_entity.rs:3:1
+  |
+3 | pub struct Ledger {
+  | ^^^^^^^^^^^^^^^^^
+help: the trait `parallax::Entity` is implemented for `Entry`
+ --> ui/relationship_target_not_an_entity.rs:7:10
+  |
+7 | #[derive(Entity)]
+  |          ^^^^^^
+note: required because it appears within the type `ToOne<S, Ledger>`
+ --> $WORKSPACE/crates/parallax/src/entity.rs
+  |
+  | pub struct ToOne<S, T: Entity> {
+  |            ^^^^^
+note: required by an implicit `Sized` bound in `parallax::__private::RelationshipToken::traverse`
+ --> $WORKSPACE/crates/parallax/src/entity.rs
+  |
+  | impl RelationshipToken {
+...
+  |     pub fn traverse<R: Traversal>(&self) -> R {
+  |                     ^ required by the implicit `Sized` requirement on this type parameter in `RelationshipToken::traverse`
+  = note: this error originates in the derive macro `Entity` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: the trait bound `Ledger: parallax::Entity` is not satisfied in `ToOne<S, Ledger>`
+ --> ui/relationship_target_not_an_entity.rs:7:10
+  |
+7 | #[derive(Entity)]
+  |          ^^^^^^ unsatisfied trait bound
+  |
+help: within `ToOne<S, Ledger>`, the trait `parallax::Entity` is not implemented for `Ledger`
+ --> ui/relationship_target_not_an_entity.rs:3:1
+  |
+3 | pub struct Ledger {
+  | ^^^^^^^^^^^^^^^^^
+help: the trait `parallax::Entity` is implemented for `Entry`
+ --> ui/relationship_target_not_an_entity.rs:7:10
+  |
+7 | #[derive(Entity)]
+  |          ^^^^^^
+note: required because it appears within the type `ToOne<S, Ledger>`
+ --> $WORKSPACE/crates/parallax/src/entity.rs
+  |
+  | pub struct ToOne<S, T: Entity> {
+  |            ^^^^^
+note: required by a bound in `parallax::__private::Traversal::new`
+ --> $WORKSPACE/crates/parallax/src/entity.rs
+  |
+  | / pub trait Traversal {
+  | |     fn new(path: TokenPath) -> Self;
+  | | }
+  | |_^ required by this bound in `Traversal::new`
+  = note: this error originates in the derive macro `Entity` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: the trait bound `Ledger: parallax::Entity` is not satisfied
  --> ui/relationship_target_not_an_entity.rs:9:32
   |
 9 | #[parallax(many_to_one(ledger: Ledger, join(ledger_id = id)))]
@@ -17,23 +100,6 @@ help: the trait `parallax::Entity` is implemented for `Entry`
 note: required by a bound in `parallax::__private::defining`
  --> $WORKSPACE/crates/parallax/src/entity.rs
   |
-  | pub fn defining<E, T: Entity>(
-  |                       ^^^^^^ required by this bound in `defining`
+  | pub fn defining<T: Entity>(
+  |                    ^^^^^^ required by this bound in `defining`
   = note: this error originates in the derive macro `Entity` (in Nightly builds, run with -Z macro-backtrace for more info)
-
-error[E0599]: the method `target_fields` exists for struct `Related<Entry, Ledger>`, but its trait bounds were not satisfied
- --> ui/relationship_target_not_an_entity.rs:9:32
-  |
-3 | pub struct Ledger {
-  | ----------------- doesn't satisfy `Ledger: parallax::Entity`
-...
-9 | #[parallax(many_to_one(ledger: Ledger, join(ledger_id = id)))]
-  |                                ^^^^^^ method cannot be called on `Related<Entry, Ledger>` due to unsatisfied trait bounds
-  |
-  = note: the following trait bounds were not satisfied:
-          `Ledger: parallax::Entity`
-note: the trait `parallax::Entity` must be implemented
- --> $WORKSPACE/crates/parallax/src/entity.rs
-  |
-  | pub trait Entity: Sized + Send + Sync + 'static {
-  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

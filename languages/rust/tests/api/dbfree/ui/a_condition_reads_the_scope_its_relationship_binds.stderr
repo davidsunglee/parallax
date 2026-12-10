@@ -1,0 +1,17 @@
+error[E0308]: mismatched types
+  --> ui/a_condition_reads_the_scope_its_relationship_binds.rs:22:53
+   |
+22 |     let _ = Customer::filter(|c| c.orders().any(|_| c.name.eq("Ada")));
+   |                                                     ^^^^^^^^^^^^^^^^ expected `Predicate<Order>`, found `Predicate<Customer>`
+   |
+   = note: expected struct `Predicate<Order>`
+              found struct `Predicate<Customer>`
+
+error[E0308]: mismatched types
+  --> ui/a_condition_reads_the_scope_its_relationship_binds.rs:23:61
+   |
+23 |     let _ = Order::filter(|o| o.customer().exists_where(|_| o.id.eq(1)));
+   |                                                             ^^^^^^^^^^ expected `Predicate<Customer>`, found `Predicate<Order>`
+   |
+   = note: expected struct `Predicate<Customer>`
+              found struct `Predicate<Order>`

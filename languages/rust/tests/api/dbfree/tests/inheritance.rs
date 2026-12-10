@@ -321,7 +321,7 @@ impl Lineage for Glider {
 
 #[test]
 fn a_parent_type_spelled_through_self_reads_self_as_its_entity() {
-    let _: &CraftFields = &Glider::FIELDS.craft;
+    let _: &CraftFields<Glider> = &Glider::FIELDS.craft;
     assert_eq!(Glider::FIELDS.id.name(), "id");
     let model = TypedModel::builder()
         .entity::<Craft>()

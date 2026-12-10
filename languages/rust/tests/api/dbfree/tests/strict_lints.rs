@@ -141,9 +141,9 @@ mod ledger {
 
 #[test]
 fn every_construct_the_derive_supports_forms_a_model_under_strict_lints() {
-    let _: &parallax::Related<Branch, BranchTypes> = &Branch::FIELDS.targets;
-    let _: &parallax::Related<Branch, Branch> = &Branch::FIELDS.parent_branch;
-    let _: &parallax::Related<BranchTypes, Branch> = &BranchTypes::FIELDS.branch;
+    let _: parallax::ToMany<Branch, BranchTypes> = Branch::FIELDS.targets();
+    let _: parallax::ToOne<Branch, Branch> = Branch::FIELDS.parent_branch();
+    let _: parallax::ToOne<BranchTypes, Branch> = BranchTypes::FIELDS.branch();
     let model = TypedModel::builder()
         .entity::<Branch>()
         .entity::<BranchTypes>()

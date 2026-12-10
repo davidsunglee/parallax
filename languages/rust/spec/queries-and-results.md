@@ -33,12 +33,14 @@ let everything = Order::all();                             // the unfiltered que
 // o.total.is_null()                does not compile: `total` is not optional
 ```
 
-One type is generated per entity, and the others are generic and take core's
-names:
+Two types are generated per entity, and the others are generic and take
+core's names:
 
 | Type | What it is | Core's term |
 |---|---|---|
-| `OrderFields` | Generated. What every query closure receives: attributes as fields, relationships as methods | The entity's members |
+| `OrderFields<S = Order>` | Generated. What every query closure receives: attributes as fields, relationships as methods | The entity's members |
+| `OrderPaths<S = Order>` | Generated. The relationships alone, which a to-many token offers | The entity's relationships |
+| `ToOne<S, T>`, `ToMany<S, T>` | What a relationship method returns, by its cardinality | Relationship |
 | `Predicate<T>` | What a `filter` or quantifier closure returns | Predicate |
 | `IncludePath<T>` | What an `include` closure returns | Include Path |
 | `SortKey<T>` | What an `order_by` closure returns | Sort Key |
@@ -60,9 +62,22 @@ names:
   first: `.order_by(|o| (o.placed_at.desc(), o.id.asc()))`. A key sorts its
   nulls last unless `.nulls_first()` says otherwise. `.limit(n)` caps the
   roots. Each replaces what an earlier call set.
-- A to-many relationship method answers core's quantifiers, each taking a
-  closure over the target's fields, as `c.orders().any(|o| ..)`, and offers
-  none of the target's attributes outside one. An Include Path chains
+- Tokens are generic over the scope whose predicate they build, which
+  defaults to their own entity, so `&OrderFields` names the queried scope's.
+  A token reached through a relationship builds the scope's predicate along
+  that path, and a token of another scope does not compile in its place.
+- A to-one relationship method dereferences to the target's fields, so a
+  dotted path reads them: `o.customer().name.eq("Ada")`. It tests presence
+  with `exists()` and `not_exists()`, and with a closure over the target's
+  fields with `exists_where(..)` and `not_exists_where(..)`: Rust has no
+  overloading, so each form has a name. A dotted path is a filter's, and a
+  Sort Key through a relationship is refused when the read is awaited, as
+  `query-clause-invalid`.
+- A to-many relationship method answers core's quantifiers `any`, `all` and
+  `none`, each taking a closure over the target's fields, as
+  `c.orders().any(|o| ..)`, and `is_empty()` and `not_empty()` test
+  occupancy. It offers none of the target's attributes outside a quantifier,
+  and dereferences to the target's relationships alone. An Include Path chains
   relationships and takes no quantifier. The quantifier `.all(..)` sits on a
   to-many path and takes a predicate; `Order::all()` is an associated function
   that takes none and starts the unfiltered query.

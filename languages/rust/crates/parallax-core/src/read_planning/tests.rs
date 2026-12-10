@@ -5,7 +5,7 @@ use crate::error::Error;
 use crate::neutral_type::NeutralType;
 use crate::object_query::{ObjectQuery, SortKey};
 use crate::port::Bind;
-use crate::predicate::{Comparison, Operand, Path, Predicate};
+use crate::predicate::{Comparison, Operand, Path, Predicate, Quantifier};
 use crate::value::Value;
 use crate::wire::{Literal, LiteralNumber};
 use crate::{
@@ -227,18 +227,24 @@ fn a_range_is_refused_when_its_lower_bound_exceeds_its_upper() {
     assert!(between(4, 4).is_ok(), "equal bounds name one value");
 }
 
-#[test]
-fn a_path_through_a_relationship_or_a_value_object_is_refused_before_any_statement() {
+/// An order of a customer, which holds a scalar collection and a value
+/// object, so this build reads no customer.
+fn ordered() -> DomainModel {
     let customer = EntityIdentity::new(None, "Customer");
     let order = EntityIdentity::new(None, "Order");
     let key = || {
         AttributeDeclaration::new("id", NeutralType::Int64, None)
             .primary_key(Some(PrimaryKeyGeneration::ApplicationAssigned))
     };
-    let model = form_model(vec![
+    form_model(vec![
         EntityDeclaration::new(customer.clone())
             .table(Some("customers"))
-            .attributes([key()])
+            .attributes([
+                key(),
+                AttributeDeclaration::new("name", NeutralType::String, None),
+                AttributeDeclaration::new("tags", NeutralType::String, None)
+                    .multiplicity(Multiplicity::Many),
+            ])
             .relationships([RelationshipDeclaration::defining(
                 "orders",
                 Cardinality::OneToMany,
@@ -266,19 +272,155 @@ fn a_path_through_a_relationship_or_a_value_object_is_refused_before_any_stateme
             .table(Some("orders"))
             .attributes([
                 key(),
-                AttributeDeclaration::new("customerId", NeutralType::Int64, None),
-            ]),
+                AttributeDeclaration::new("customerId", NeutralType::Int64, None).nullable(true),
+                AttributeDeclaration::new("note", NeutralType::String, None).nullable(true),
+            ])
+            .relationships([RelationshipDeclaration::reverse(
+                "customer",
+                EntityReference::Exact(customer),
+                "orders",
+            )]),
     ])
-    .unwrap();
-    let code = |path: &str| {
-        let query = ObjectQuery::filtered(Predicate::NullCheck {
-            subject: Path::parse(path).unwrap(),
-            is_null: true,
-        });
-        ReadPlan::new(model.entity(&customer).unwrap(), query)
-            .unwrap_err()
-            .code()
+    .unwrap()
+}
+
+/// The code refusing `predicate` over an order.
+fn refused(model: &DomainModel, predicate: Predicate) -> &'static str {
+    let order = model.entity(&EntityIdentity::new(None, "Order")).unwrap();
+    ReadPlan::new(order, ObjectQuery::filtered(predicate))
+        .unwrap_err()
+        .code()
+}
+
+fn null_check(path: &str) -> Predicate {
+    Predicate::NullCheck {
+        subject: Path::parse(path).unwrap(),
+        is_null: true,
+    }
+}
+
+fn quantified(relationship: &str, condition: Option<Predicate>) -> Predicate {
+    Predicate::Quantified {
+        quantifier: Quantifier::Any,
+        relationship: Path::parse(relationship).unwrap(),
+        condition: condition.map(Box::new),
+    }
+}
+
+fn presence(relationship: &str) -> Predicate {
+    Predicate::Presence {
+        relationship: Path::parse(relationship).unwrap(),
+        condition: None,
+        negated: false,
+    }
+}
+
+#[test]
+fn a_path_continues_only_through_to_one_relationships_and_ends_on_what_its_operation_reads() {
+    let model = ordered();
+    for (predicate, code) in [
+        (
+            null_check("Order.customer.orders.note"),
+            "path-crosses-many",
+        ),
+        (
+            null_check("Order.customer.address.city"),
+            "entity-shape-unsupported",
+        ),
+        (
+            null_check("Order.customer.address"),
+            "entity-shape-unsupported",
+        ),
+        (null_check("Order.customer"), "path-target-kind-mismatch"),
+        (null_check("Order.missing.note"), "path-unknown-member"),
+        (null_check("Order.note.length"), "path-unknown-member"),
+        (null_check("Order.customer.missing"), "path-unknown-member"),
+        (
+            quantified("Order.customer", None),
+            "path-target-kind-mismatch",
+        ),
+        (quantified("Order.note", None), "path-target-kind-mismatch"),
+        (
+            quantified("Order.customer.tags", None),
+            "entity-shape-unsupported",
+        ),
+        (
+            quantified("Order.customer.address", None),
+            "entity-shape-unsupported",
+        ),
+        (
+            quantified("Order.customer.missing", None),
+            "path-unknown-member",
+        ),
+        (
+            presence("Order.customer.orders"),
+            "path-target-kind-mismatch",
+        ),
+        (presence("Order.customer.tags"), "path-target-kind-mismatch"),
+        (
+            presence("Order.customer.address"),
+            "entity-shape-unsupported",
+        ),
+    ] {
+        assert_eq!(refused(&model, predicate.clone()), code, "{predicate:?}");
+    }
+}
+
+#[test]
+fn a_bound_scope_reads_relative_paths_and_the_queried_position_qualified_ones() {
+    let model = ordered();
+    for (predicate, code) in [
+        (
+            quantified("Order.customer.orders", Some(null_check("Order.note"))),
+            "predicate-subject-outside-scope",
+        ),
+        (null_check("note"), "predicate-subject-outside-scope"),
+        (
+            null_check("Customer.name"),
+            "attribute-outside-active-position",
+        ),
+        (null_check("Missing.name"), "entity-not-in-model"),
+    ] {
+        assert_eq!(refused(&model, predicate.clone()), code, "{predicate:?}");
+    }
+}
+
+#[test]
+fn every_entity_a_query_reaches_is_judged_after_the_query_is_diagnosed() {
+    let model = ordered();
+    let name_is = |operand| {
+        compare(
+            Comparison::Eq,
+            Path::parse("Order.customer.name").unwrap(),
+            operand,
+        )
     };
-    assert_eq!(code("Customer.orders.id"), "query-feature-unsupported");
-    assert_eq!(code("Customer.address.city"), "entity-shape-unsupported");
+    assert_eq!(
+        refused(&model, name_is(Operand::Serialized(Literal::Boolean(true)))),
+        "neutral-literal-type-mismatch"
+    );
+    assert_eq!(
+        refused(
+            &model,
+            name_is(Operand::Managed(Value::String("Ada".to_owned())))
+        ),
+        "entity-shape-unsupported"
+    );
+    assert_eq!(
+        refused(&model, presence("Order.customer")),
+        "entity-shape-unsupported"
+    );
+    let order = model.entity(&EntityIdentity::new(None, "Order")).unwrap();
+    let sorted = ReadPlan::new(
+        order,
+        ObjectQuery {
+            order_by: vec![SortKey {
+                attribute: Path::parse("Order.customer.name").unwrap(),
+                direction: SortDirection::Ascending,
+                nulls: NullPlacement::NullsLast,
+            }],
+            ..ObjectQuery::filtered(Predicate::Constant(true))
+        },
+    );
+    assert_eq!(sorted.unwrap_err().code(), "query-clause-invalid");
 }

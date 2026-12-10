@@ -13,10 +13,10 @@ use crate::grammar::{
 
 pub(crate) fn entity(entity: &EntityInput) -> TokenStream {
     let ident = &entity.ident;
-    let vis = &entity.vis;
     let entity_name = ident.unraw().to_string();
     let fields_ident = format_ident!("{entity_name}Fields");
-    let (token_types, token_values): (Vec<_>, Vec<_>) = tokens(entity).unzip();
+    let paths_ident = format_ident!("{entity_name}Paths");
+    let tokens = tokens(entity, &fields_ident, &paths_ident);
     let namespace = optional_text(entity.header.namespace.as_ref());
     let policies = policies(entity);
     let (facts, members): (Vec<_>, Vec<_>) = entity
@@ -36,7 +36,17 @@ pub(crate) fn entity(entity: &EntityInput) -> TokenStream {
         quote!(.attributes([#version]))
     });
     let relationships = (!entity.header.relationships.is_empty()).then(|| {
-        let relationships = entity.header.relationships.iter().map(relationship);
+        let relationships =
+            entity
+                .header
+                .relationships
+                .iter()
+                .enumerate()
+                .map(|(position, relationship)| {
+                    let target =
+                        named_type(ident, entity.fields.len() + position, &relationship.target);
+                    self::relationship(relationship, &target)
+                });
         quote!(.relationships([#(#relationships),*]))
     });
     let indices = (!entity.header.indices.is_empty()).then(|| {
@@ -44,7 +54,7 @@ pub(crate) fn entity(entity: &EntityInput) -> TokenStream {
         quote!(.indices([#(#indices),*]))
     });
     let inheritance = inheritance(entity);
-    let inherited_tokens = inherited_tokens(entity, &fields_ident);
+    let peers = peers(entity);
     let named_types = named_types(ident, authored_types(entity));
     let (decode, encode) = codec(entity);
     let framework_owned = framework_owned(entity);
@@ -53,14 +63,10 @@ pub(crate) fn entity(entity: &EntityInput) -> TokenStream {
         items: draft,
         encode: encode_draft,
     } = draft(entity, &draft_ident);
-    let fields_doc = format!("The field tokens of [`{entity_name}`].");
     quote! {
-        #[doc = #fields_doc]
-        #vis struct #fields_ident {
-            #(#token_types)*
-        }
+        #tokens
 
-        #inherited_tokens
+        #peers
 
         #draft
 
@@ -70,10 +76,10 @@ pub(crate) fn entity(entity: &EntityInput) -> TokenStream {
 
         #[automatically_derived]
         impl ::parallax::Entity for #ident {
-            type Fields = #fields_ident;
-            const FIELDS: #fields_ident = #fields_ident {
-                #(#token_values)*
-            };
+            type Fields<S> = #fields_ident<S>;
+            type Paths<S> = #paths_ident<S>;
+            const FIELDS: Self::Fields<Self> =
+                <Self::Fields<Self> as ::parallax::__private::Tokens>::SCOPE;
             const IDENTITY: ::parallax::EntityIdentity =
                 ::parallax::EntityIdentity::new(#namespace, #entity_name);
             type Draft = #draft_ident;
@@ -109,33 +115,6 @@ pub(crate) fn entity(entity: &EntityInput) -> TokenStream {
             }
         }
     }
-}
-
-/// A subtype's parent, and the tokens of its parent's fields, which its own
-/// tokens dereference to.
-fn inherited_tokens(entity: &EntityInput, fields_ident: &Ident) -> Option<TokenStream> {
-    let ident = &entity.ident;
-    entity
-        .parent
-        .as_ref()
-        .map(|ParentInput { ident: field, ty }| {
-            let parent = parent_type(entity, ty);
-            quote! {
-                #[automatically_derived]
-                impl ::parallax::__private::Subtype for #ident {
-                    type Parent = #ty;
-                }
-
-                #[automatically_derived]
-                impl ::core::ops::Deref for #fields_ident {
-                    type Target = <#parent as ::parallax::Entity>::Fields;
-
-                    fn deref(&self) -> &Self::Target {
-                        &self.#field
-                    }
-                }
-            }
-        })
 }
 
 /// The draft struct with what it inherits, and the body of `encode_draft`.
@@ -284,12 +263,103 @@ fn codec(entity: &EntityInput) -> (TokenStream, TokenStream) {
     )
 }
 
-/// Each token's field in the tokens struct and its value: the fields', then
-/// the relationships', then the parent's.
-fn tokens(entity: &EntityInput) -> impl Iterator<Item = (TokenStream, TokenStream)> + '_ {
+/// The two token structs and their `Tokens` impls: the member tokens, whose
+/// fields are the attributes' tokens, each relationship's, which a
+/// declaration reads among the members, and the parent's member tokens; and
+/// the relationship tokens. Both offer each relationship as a method, and a
+/// subtype's dereference to its parent's.
+fn tokens(entity: &EntityInput, fields_ident: &Ident, paths_ident: &Ident) -> TokenStream {
     let ident = &entity.ident;
-    let fields = entity.fields.iter().enumerate().map(
-        move |(
+    let vis = &entity.vis;
+    let entity_name = ident.unraw().to_string();
+    let members = member_tokens(entity);
+    let (declared, scope, under) = (
+        members.iter().map(|token| &token.declared),
+        members.iter().map(|token| &token.scope),
+        members.iter().map(|token| &token.under),
+    );
+    let parent_paths = entity.parent.as_ref().map(|ParentInput { ty, .. }| {
+        let parent = parent_type(entity, ty);
+        quote!(<#parent as ::parallax::Entity>::Paths<S>)
+    });
+    let (paths_field, paths_scope, paths_under) = parent_paths.as_ref().map_or_else(
+        || {
+            (
+                quote!(scope: ::core::marker::PhantomData<fn() -> S>,),
+                quote!(scope: ::core::marker::PhantomData,),
+                quote!(scope: ::core::marker::PhantomData,),
+            )
+        },
+        |parent| {
+            (
+                quote!(parent: #parent,),
+                quote!(parent: ::parallax::__private::Tokens::SCOPE,),
+                quote!(parent: ::parallax::__private::Tokens::under(path),),
+            )
+        },
+    );
+    let inherited = inherited_tokens(entity, fields_ident, paths_ident);
+    let relationships = relationship_methods(entity, fields_ident, paths_ident);
+    let fields_doc = format!(
+        "The member tokens of [`{entity_name}`], building predicates of the scope `S`: its \
+         attributes as fields and its relationships as methods."
+    );
+    let paths_doc = format!(
+        "The relationship tokens of [`{entity_name}`], building predicates of the scope `S`."
+    );
+    quote! {
+        #[doc = #fields_doc]
+        #vis struct #fields_ident<S = #ident> {
+            #(#declared)*
+        }
+
+        #[doc = #paths_doc]
+        #vis struct #paths_ident<S = #ident> {
+            path: ::parallax::__private::TokenPath,
+            #paths_field
+        }
+
+        #[automatically_derived]
+        impl<S> ::parallax::__private::Tokens for #fields_ident<S> {
+            const SCOPE: Self = Self {
+                #(#scope)*
+            };
+
+            fn under(path: &::parallax::__private::TokenPath) -> Self {
+                Self {
+                    #(#under)*
+                }
+            }
+        }
+
+        #[automatically_derived]
+        impl<S> ::parallax::__private::Tokens for #paths_ident<S> {
+            const SCOPE: Self = Self {
+                path: ::parallax::__private::TokenPath::SCOPE,
+                #paths_scope
+            };
+
+            fn under(path: &::parallax::__private::TokenPath) -> Self {
+                Self {
+                    path: ::core::clone::Clone::clone(path),
+                    #paths_under
+                }
+            }
+        }
+
+        #inherited
+
+        #relationships
+    }
+}
+
+/// The member tokens struct's fields: the attributes' tokens, each
+/// relationship's, which its method traverses, and the parent's member
+/// tokens.
+fn member_tokens(entity: &EntityInput) -> Vec<Token> {
+    let ident = &entity.ident;
+    let attributes = entity.fields.iter().enumerate().map(
+        |(
             position,
             FieldInput {
                 ident: field,
@@ -304,47 +374,200 @@ fn tokens(entity: &EntityInput) -> impl Iterator<Item = (TokenStream, TokenStrea
                 code_span(ty)
             );
             let ty = named_type(ident, position, ty);
-            (
-                quote!(#[doc = #doc] pub #field: ::parallax::Field<#ident, #ty>,),
-                quote!(#field: ::parallax::Field::new(#name),),
-            )
+            Token {
+                declared: quote!(#[doc = #doc] pub #field: ::parallax::Field<S, #ty>,),
+                scope: quote!(#field: ::parallax::Field::new(#name),),
+                under: quote!(#field: ::parallax::Field::under(path, #name),),
+            }
         },
     );
-    let relationships = entity.header.relationships.iter().enumerate().map(
-        move |(
-            position,
-            RelationshipInput {
-                ident: relationship,
-                target,
-                name,
-                ..
-            },
-        )| {
-            let doc = format!(
-                "The token of the `{}` relationship, targeting {}.",
-                relationship.unraw(),
-                code_span(target)
-            );
-            let target = named_type(ident, entity.fields.len() + position, target);
-            (
-                quote!(#[doc = #doc] pub #relationship: ::parallax::Related<#ident, #target>,),
-                quote!(#relationship: ::parallax::Related::new(#name),),
-            )
+    let relationships = entity.header.relationships.iter().map(
+        |RelationshipInput {
+             ident: relationship,
+             name,
+             ..
+         }| Token {
+            declared: quote!(#[doc(hidden)] pub #relationship: ::parallax::__private::RelationshipToken,),
+            scope: quote!(#relationship: ::parallax::__private::RelationshipToken::new(#name),),
+            under: quote!(#relationship: ::parallax::__private::RelationshipToken::under(path, #name),),
         },
     );
-    let parent = entity.parent.iter().map(move |ParentInput { ident, ty }| {
+    let parent = entity.parent.as_ref().map(|ParentInput { ident: field, ty }| {
         let doc = format!(
-            "The field tokens of the parent field `{}`, of type {}.",
-            ident.unraw(),
+            "The member tokens of the parent field `{}`, of type {}.",
+            field.unraw(),
             code_span(ty)
         );
-        let ty = parent_type(entity, ty);
-        (
-            quote!(#[doc = #doc] pub #ident: <#ty as ::parallax::Entity>::Fields,),
-            quote!(#ident: <#ty as ::parallax::Entity>::FIELDS,),
-        )
+        let parent = parent_type(entity, ty);
+        Token {
+            declared: quote!(#[doc = #doc] pub #field: <#parent as ::parallax::Entity>::Fields<S>,),
+            scope: quote!(#field: ::parallax::__private::Tokens::SCOPE,),
+            under: quote!(#field: ::parallax::__private::Tokens::under(path),),
+        }
     });
-    fields.chain(relationships).chain(parent)
+    attributes.chain(relationships).chain(parent).collect()
+}
+
+/// A subtype's parent, and the dereference of each of its token structs to
+/// its parent's.
+fn inherited_tokens(
+    entity: &EntityInput,
+    fields_ident: &Ident,
+    paths_ident: &Ident,
+) -> Option<TokenStream> {
+    let ident = &entity.ident;
+    entity
+        .parent
+        .as_ref()
+        .map(|ParentInput { ident: field, ty }| {
+            let parent = parent_type(entity, ty);
+            quote! {
+                #[automatically_derived]
+                impl ::parallax::__private::Subtype for #ident {
+                    type Parent = #ty;
+                }
+
+                #[automatically_derived]
+                impl<S> ::core::ops::Deref for #fields_ident<S> {
+                    type Target = <#parent as ::parallax::Entity>::Fields<S>;
+
+                    fn deref(&self) -> &Self::Target {
+                        &self.#field
+                    }
+                }
+
+                #[automatically_derived]
+                impl<S> ::core::ops::Deref for #paths_ident<S> {
+                    type Target = <#parent as ::parallax::Entity>::Paths<S>;
+
+                    fn deref(&self) -> &Self::Target {
+                        &self.parent
+                    }
+                }
+            }
+        })
+}
+
+/// Each relationship's method on both token structs.
+fn relationship_methods(
+    entity: &EntityInput,
+    fields_ident: &Ident,
+    paths_ident: &Ident,
+) -> Option<TokenStream> {
+    let ident = &entity.ident;
+    let (methods, delegations): (Vec<_>, Vec<_>) = entity
+        .header
+        .relationships
+        .iter()
+        .enumerate()
+        .map(|(position, relationship)| {
+            let target = named_type(ident, entity.fields.len() + position, &relationship.target);
+            relationship_method(relationship, &target)
+        })
+        .unzip();
+    (!methods.is_empty()).then(|| {
+        quote! {
+            #[automatically_derived]
+            impl<S> #fields_ident<S> {
+                #(#delegations)*
+            }
+
+            #[automatically_derived]
+            impl<S> #paths_ident<S> {
+                #(#methods)*
+            }
+        }
+    })
+}
+
+/// One member token: its field in the member tokens struct, and its value
+/// in the scope's tokens and under a path.
+struct Token {
+    declared: TokenStream,
+    scope: TokenStream,
+    under: TokenStream,
+}
+
+/// A relationship's method on the relationship tokens, and on the member
+/// tokens, which traverses the relationship's member token. A defining relationship's token takes
+/// its cardinality; a reverse one's takes its peer's reverse, which the
+/// target's derive states.
+fn relationship_method(
+    relationship: &RelationshipInput,
+    target: &TokenStream,
+) -> (TokenStream, TokenStream) {
+    let RelationshipInput {
+        ident, name, form, ..
+    } = relationship;
+    let doc = format!(
+        "The token of the `{}` relationship, reaching {}.",
+        ident.unraw(),
+        code_span(&relationship.target)
+    );
+    let token = match form {
+        FormInput::Defining { cardinality, .. } if cardinality == "one_to_many" => {
+            quote!(::parallax::ToMany<S, #target>)
+        }
+        FormInput::Defining { .. } => quote!(::parallax::ToOne<S, #target>),
+        // Spanned at the peer, so a peer the target lacks is reported there.
+        FormInput::Reverse { relationship: peer } => {
+            let key = peer.unraw().to_string();
+            quote_spanned! {peer.span()=>
+                <#target as ::parallax::__private::Peer<{ ::parallax::__private::peer_key(#key) }>>::Reverse<S>
+            }
+        }
+    };
+    (
+        quote! {
+            #[doc = #doc]
+            #[must_use]
+            pub fn #ident(&self) -> #token {
+                ::parallax::__private::Traversal::new(self.path.then(#name))
+            }
+        },
+        quote! {
+            #[doc = #doc]
+            #[must_use]
+            pub fn #ident(&self) -> #token {
+                self.#ident.traverse()
+            }
+        },
+    )
+}
+
+/// The token of the reverse of each member, by the key of its Rust name: a
+/// defining relationship that reaches one entity from many is reversed by a
+/// to-many token, and every other member by a to-one token, which formation
+/// refuses for a member that is not a defining relationship.
+fn peers(entity: &EntityInput) -> TokenStream {
+    let ident = &entity.ident;
+    let fields = entity.fields.iter().map(|field| (&field.ident, false));
+    let relationships = entity.header.relationships.iter().map(|relationship| {
+        let many = matches!(
+            &relationship.form,
+            FormInput::Defining { cardinality, .. } if cardinality == "many_to_one"
+        );
+        (&relationship.ident, many)
+    });
+    let impls = fields.chain(relationships).map(|(member, many)| {
+        let key = member.unraw().to_string();
+        let token = if many {
+            quote!(::parallax::ToMany<S, Self>)
+        } else {
+            quote!(::parallax::ToOne<S, Self>)
+        };
+        quote! {
+            #[automatically_derived]
+            impl ::parallax::__private::Peer<{ ::parallax::__private::peer_key(#key) }> for #ident {
+                type Reverse<S> = #token;
+            }
+        }
+    });
+    quote! {
+        const _: () = {
+            #(#impls)*
+        };
+    }
 }
 
 /// The authored types the tokens struct names beside the parent's, in token
@@ -664,24 +887,21 @@ fn index(index: &IndexInput) -> TokenStream {
     }
 }
 
-/// The relationship's declaration. It reaches the target through the
-/// relationship's own token, so the two cannot name different entities, and
-/// reads every member it names through a struct's tokens, so a missing one
-/// fails to compile and one of the wrong kind reaches formation.
-fn relationship(relationship: &RelationshipInput) -> TokenStream {
+/// The relationship's declaration. It names the target by the type the
+/// relationship's token reaches, and reads every member it names through a
+/// struct's tokens, so a missing one fails to compile and one of the wrong
+/// kind reaches formation.
+fn relationship(relationship: &RelationshipInput, target: &TokenStream) -> TokenStream {
     let RelationshipInput {
-        ident,
-        target,
+        target: authored,
+        name,
         form,
         order_by,
         ..
     } = relationship;
     // Spanned at the target, so a target that is no entity is reported there.
-    let span = target.span();
-    let mut ident = ident.clone();
-    ident.set_span(span);
-    let token = quote_spanned!(span=> <Self as ::parallax::Entity>::FIELDS.#ident);
-    let target_fields = quote_spanned!(span=> #token.target_fields());
+    let span = authored.span();
+    let target_fields = quote_spanned!(span=> <#target as ::parallax::Entity>::FIELDS);
     let declaration = match form {
         FormInput::Defining {
             cardinality,
@@ -695,8 +915,8 @@ fn relationship(relationship: &RelationshipInput) -> TokenStream {
                 span = cardinality.span()
             );
             quote_spanned! {span=>
-                ::parallax::__private::defining(
-                    &#token,
+                ::parallax::__private::defining::<#target>(
+                    #name,
                     ::parallax::Cardinality::#cardinality,
                     <Self as ::parallax::Entity>::FIELDS.#source.name(),
                     #target_fields.#target_member.name(),
@@ -705,8 +925,8 @@ fn relationship(relationship: &RelationshipInput) -> TokenStream {
             }
         }
         FormInput::Reverse { relationship } => quote_spanned! {span=>
-            ::parallax::__private::reverse(
-                &#token,
+            ::parallax::__private::reverse::<#target>(
+                #name,
                 #target_fields.#relationship.name(),
             )
         },
