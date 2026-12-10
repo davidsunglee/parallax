@@ -1243,6 +1243,31 @@ fn relationships_and_a_storage_policy_expand_to_tokens_accessors_and_declaration
 }
 
 #[test]
+fn an_accessor_names_the_entity_for_self_outside_a_macro_s_arguments() {
+    let output = entity(quote! {
+        #[parallax(table = "desks")]
+        #[parallax(many_to_one(neighbour: (Self), join(neighbour_id = id)))]
+        #[parallax(many_to_one(occupant: seated!(Self), join(occupant_id = id)))]
+        pub struct Desk {
+            #[parallax(primary_key)]
+            pub id: i64,
+            pub neighbour_id: i64,
+            pub occupant_id: i64,
+        }
+    })
+    .to_string();
+    let accessed = |target: proc_macro2::TokenStream| {
+        quote!(<::parallax::ToOne<Desk, #target> as ::parallax::__private::Accessed>::load)
+            .to_string()
+    };
+    assert!(output.contains(&accessed(quote!((Desk)))), "{output}");
+    assert!(
+        output.contains(&accessed(quote!(seated!(Self)))),
+        "{output}"
+    );
+}
+
+#[test]
 fn a_token_s_documentation_spells_its_authored_type() {
     let order = entity(quote! {
         #[parallax(table = "orders")]

@@ -1,6 +1,8 @@
 //! The items `#[derive(Entity)]` generates beside the struct.
 
-use proc_macro2::{Group, Ident, Literal, Span, TokenStream, TokenTree};
+use std::iter;
+
+use proc_macro2::{Group, Ident, Literal, TokenStream, TokenTree};
 use quote::{ToTokens, format_ident, quote, quote_spanned};
 use syn::ext::IdentExt;
 use syn::spanned::Spanned;
@@ -588,33 +590,40 @@ fn accessors(entity: &EntityInput) -> Option<TokenStream> {
     })
 }
 
-/// `tokens` with each `Self` in it naming `entity`.
+/// `tokens` with each `Self` outside a macro's arguments naming `entity`. A
+/// type macro receives its arguments as authored, as it does where the
+/// struct names its types.
 fn unselfed(tokens: TokenStream, entity: &Ident) -> TokenStream {
-    tokens
-        .into_iter()
-        .map(|token| match token {
+    let tokens: Vec<TokenTree> = tokens.into_iter().collect();
+    let previous = iter::once(None).chain(tokens.iter().map(Some));
+    previous
+        .zip(&tokens)
+        .map(|(previous, token)| match token {
             TokenTree::Ident(ident) if ident == "Self" => {
-                TokenTree::Ident(Ident::new(&entity.to_string(), ident.span()))
+                let mut named = entity.clone();
+                named.set_span(ident.span());
+                TokenTree::Ident(named)
             }
-            TokenTree::Group(group) => {
+            TokenTree::Group(group)
+                if !matches!(previous, Some(TokenTree::Punct(bang)) if bang.as_char() == '!') =>
+            {
                 let mut unselfed = Group::new(group.delimiter(), unselfed(group.stream(), entity));
                 unselfed.set_span(group.span());
                 TokenTree::Group(unselfed)
             }
-            other => other,
+            other => other.clone(),
         })
         .collect()
 }
 
 /// One accessor's declaration in the trait and its definition for the
 /// entity's node, answering as `token`, the relationship's token type,
-/// loads. A reverse relationship's is spanned at its peer, where a peer
-/// the target lacks is reported.
+/// loads. Both stay at the derive's span: at an authored span, a target
+/// less visible than the trait would trip `private_interfaces`.
 fn accessor(relationship: &RelationshipInput, token: &TokenStream) -> (TokenStream, TokenStream) {
     let RelationshipInput {
         ident: method,
         name,
-        form,
         ..
     } = relationship;
     let doc = format!(
@@ -624,22 +633,18 @@ fn accessor(relationship: &RelationshipInput, token: &TokenStream) -> (TokenStre
         method.unraw(),
         code_span(&relationship.target)
     );
-    let span = match form {
-        FormInput::Reverse { relationship: peer } => peer.span(),
-        FormInput::Defining { .. } => Span::call_site(),
-    };
-    let returned = quote_spanned! {span=>
+    let returned = quote! {
         ::core::result::Result<
             <#token as ::parallax::__private::Accessed>::Loaded,
             ::parallax::Unloaded,
         >
     };
     (
-        quote_spanned! {span=>
+        quote! {
             #[doc = #doc]
             fn #method(&self) -> #returned;
         },
-        quote_spanned! {span=>
+        quote! {
             fn #method(&self) -> #returned {
                 <#token as ::parallax::__private::Accessed>::load(self, #name)
             }

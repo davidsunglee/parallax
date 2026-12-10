@@ -1,7 +1,7 @@
 use parallax::prelude::*;
 use parallax::{
-    Cardinality, DomainModel, EntityIdentity, EntityMetadata, ModelIssues, NullPlacement,
-    RelationshipKind, SortDirection, StorageLayout,
+    Cardinality, DomainModel, EntityIdentity, EntityMetadata, ModelIssues, Node, NullPlacement,
+    RelationshipKind, SortDirection, StorageLayout, Unloaded,
 };
 use parallax_descriptor::{
     DriftError, LoadError, check_drift, from_json, from_yaml, to_json, to_yaml,
@@ -918,6 +918,8 @@ fn a_relationship_to_its_own_entity_is_a_token_reaching_that_entity() {
     }));
 }
 
+type ToOneAccessor<T> = fn(&Node<T>) -> Result<Option<Node<T>>, Unloaded>;
+
 macro_rules! seated {
     (Self) => {
         Desk
@@ -939,6 +941,7 @@ pub struct Desk {
 #[test]
 fn a_type_macro_in_a_target_reads_self_as_its_entity() {
     let _: parallax::ToOne<Desk, Desk> = Desk::FIELDS.occupant();
+    let _: ToOneAccessor<Desk> = Node::<Desk>::occupant;
     let model = TypedModel::builder().entity::<Desk>().build().unwrap();
     let occupant = model
         .domain_model()
@@ -950,6 +953,21 @@ fn a_type_macro_in_a_target_reads_self_as_its_entity() {
         occupant.target().identity(),
         &EntityIdentity::new(None, "Desk")
     );
+}
+
+#[derive(Entity)]
+#[parallax(table = "matches")]
+#[parallax(many_to_one(previous: Self, join(previous_id = id)))]
+pub struct r#Match {
+    #[parallax(primary_key)]
+    pub id: i64,
+    pub previous_id: i64,
+}
+
+#[test]
+fn a_raw_named_entity_reaches_itself() {
+    let _: parallax::ToOne<Match, Match> = Match::FIELDS.previous();
+    let _: ToOneAccessor<Match> = Node::<Match>::previous;
 }
 
 #[derive(Entity)]
