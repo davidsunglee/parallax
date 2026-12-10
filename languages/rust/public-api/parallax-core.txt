@@ -174,6 +174,11 @@ impl core::panic::unwind_safe::RefUnwindSafe for parallax_core::ColumnTier
 impl core::panic::unwind_safe::UnwindSafe for parallax_core::ColumnTier
 pub enum parallax_core::Comparison
 pub parallax_core::Comparison::Eq
+pub parallax_core::Comparison::GreaterThan
+pub parallax_core::Comparison::GreaterThanEquals
+pub parallax_core::Comparison::LessThan
+pub parallax_core::Comparison::LessThanEquals
+pub parallax_core::Comparison::NotEq
 impl core::clone::Clone for parallax_core::Comparison
 pub fn parallax_core::Comparison::clone(&self) -> Self
 impl core::cmp::Eq for parallax_core::Comparison
@@ -452,9 +457,18 @@ impl core::marker::UnsafeUnpin for parallax_core::NeutralType
 impl core::panic::unwind_safe::RefUnwindSafe for parallax_core::NeutralType
 impl core::panic::unwind_safe::UnwindSafe for parallax_core::NeutralType
 pub enum parallax_core::NodeKind
+pub parallax_core::NodeKind::And
+pub parallax_core::NodeKind::Between
 pub parallax_core::NodeKind::Compare(parallax_core::Comparison)
 pub parallax_core::NodeKind::Constant(bool)
+pub parallax_core::NodeKind::Group
+pub parallax_core::NodeKind::Match(parallax_core::StringMatch)
 pub parallax_core::NodeKind::Membership
+pub parallax_core::NodeKind::Membership::negated: bool
+pub parallax_core::NodeKind::Not
+pub parallax_core::NodeKind::NullCheck
+pub parallax_core::NodeKind::NullCheck::is_null: bool
+pub parallax_core::NodeKind::Or
 impl parallax_core::NodeKind
 pub fn parallax_core::NodeKind::from_key(&str) -> core::option::Option<Self>
 pub fn parallax_core::NodeKind::keys() -> impl core::iter::traits::exact_size::ExactSizeIterator<Item = &'static str>
@@ -612,14 +626,31 @@ impl core::marker::UnsafeUnpin for parallax_core::PortError
 impl !core::panic::unwind_safe::RefUnwindSafe for parallax_core::PortError
 impl !core::panic::unwind_safe::UnwindSafe for parallax_core::PortError
 pub enum parallax_core::Predicate
+pub parallax_core::Predicate::And(alloc::vec::Vec<parallax_core::Predicate>)
+pub parallax_core::Predicate::Between
+pub parallax_core::Predicate::Between::lower: parallax_core::Operand
+pub parallax_core::Predicate::Between::subject: parallax_core::Path
+pub parallax_core::Predicate::Between::upper: parallax_core::Operand
 pub parallax_core::Predicate::Compare
 pub parallax_core::Predicate::Compare::operand: parallax_core::Operand
 pub parallax_core::Predicate::Compare::operator: parallax_core::Comparison
 pub parallax_core::Predicate::Compare::subject: parallax_core::Path
 pub parallax_core::Predicate::Constant(bool)
+pub parallax_core::Predicate::Group(alloc::boxed::Box<parallax_core::Predicate>)
+pub parallax_core::Predicate::Match
+pub parallax_core::Predicate::Match::case_insensitive: bool
+pub parallax_core::Predicate::Match::operator: parallax_core::StringMatch
+pub parallax_core::Predicate::Match::pattern: alloc::string::String
+pub parallax_core::Predicate::Match::subject: parallax_core::Path
 pub parallax_core::Predicate::Membership
+pub parallax_core::Predicate::Membership::negated: bool
 pub parallax_core::Predicate::Membership::operands: alloc::vec::Vec<parallax_core::Operand>
 pub parallax_core::Predicate::Membership::subject: parallax_core::Path
+pub parallax_core::Predicate::Not(alloc::boxed::Box<parallax_core::Predicate>)
+pub parallax_core::Predicate::NullCheck
+pub parallax_core::Predicate::NullCheck::is_null: bool
+pub parallax_core::Predicate::NullCheck::subject: parallax_core::Path
+pub parallax_core::Predicate::Or(alloc::vec::Vec<parallax_core::Predicate>)
 impl core::clone::Clone for parallax_core::Predicate
 pub fn parallax_core::Predicate::clone(&self) -> Self
 impl core::cmp::PartialEq for parallax_core::Predicate
@@ -795,6 +826,32 @@ impl core::marker::Unpin for parallax_core::StorageLayout
 impl core::marker::UnsafeUnpin for parallax_core::StorageLayout
 impl core::panic::unwind_safe::RefUnwindSafe for parallax_core::StorageLayout
 impl core::panic::unwind_safe::UnwindSafe for parallax_core::StorageLayout
+pub enum parallax_core::StringMatch
+pub parallax_core::StringMatch::Contains
+pub parallax_core::StringMatch::EndsWith
+pub parallax_core::StringMatch::Like
+pub parallax_core::StringMatch::NotLike
+pub parallax_core::StringMatch::StartsWith
+impl core::clone::Clone for parallax_core::StringMatch
+pub fn parallax_core::StringMatch::clone(&self) -> Self
+impl core::cmp::Eq for parallax_core::StringMatch
+impl core::cmp::PartialEq for parallax_core::StringMatch
+pub fn parallax_core::StringMatch::eq(&self, &Self) -> bool
+impl core::fmt::Debug for parallax_core::StringMatch
+pub fn parallax_core::StringMatch::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for parallax_core::StringMatch
+pub fn parallax_core::StringMatch::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::Copy for parallax_core::StringMatch
+impl core::marker::StructuralPartialEq for parallax_core::StringMatch
+impl core::marker::Forget for parallax_core::StringMatch
+impl core::marker::Freeze for parallax_core::StringMatch
+impl core::marker::Move for parallax_core::StringMatch
+impl core::marker::Send for parallax_core::StringMatch
+impl core::marker::Sync for parallax_core::StringMatch
+impl core::marker::Unpin for parallax_core::StringMatch
+impl core::marker::UnsafeUnpin for parallax_core::StringMatch
+impl core::panic::unwind_safe::RefUnwindSafe for parallax_core::StringMatch
+impl core::panic::unwind_safe::UnwindSafe for parallax_core::StringMatch
 pub enum parallax_core::TemporalDimension
 pub parallax_core::TemporalDimension::TransactionTime
 pub parallax_core::TemporalDimension::ValidTime
@@ -1960,7 +2017,11 @@ impl core::marker::UnsafeUnpin for parallax_core::NumericParameters
 impl core::panic::unwind_safe::RefUnwindSafe for parallax_core::NumericParameters
 impl core::panic::unwind_safe::UnwindSafe for parallax_core::NumericParameters
 pub struct parallax_core::ObjectQuery
+pub parallax_core::ObjectQuery::limit: core::option::Option<u64>
+pub parallax_core::ObjectQuery::order_by: alloc::vec::Vec<parallax_core::SortKey>
 pub parallax_core::ObjectQuery::predicate: parallax_core::Predicate
+impl parallax_core::ObjectQuery
+pub fn parallax_core::ObjectQuery::filtered(parallax_core::Predicate) -> Self
 impl core::clone::Clone for parallax_core::ObjectQuery
 pub fn parallax_core::ObjectQuery::clone(&self) -> Self
 impl core::cmp::PartialEq for parallax_core::ObjectQuery
@@ -2002,9 +2063,11 @@ impl core::panic::unwind_safe::RefUnwindSafe for parallax_core::Password
 impl core::panic::unwind_safe::UnwindSafe for parallax_core::Password
 pub struct parallax_core::Path
 impl parallax_core::Path
+pub fn parallax_core::Path::element() -> Self
 pub fn parallax_core::Path::member(&'static str) -> Self
 pub fn parallax_core::Path::named(impl core::convert::Into<alloc::string::String>) -> Self
 pub fn parallax_core::Path::parse(&str) -> core::option::Option<Self>
+pub fn parallax_core::Path::parse_attribute(&str) -> core::option::Option<Self>
 impl core::clone::Clone for parallax_core::Path
 pub fn parallax_core::Path::clone(&self) -> Self
 impl core::cmp::Eq for parallax_core::Path
@@ -2070,6 +2133,7 @@ impl core::panic::unwind_safe::RefUnwindSafe for parallax_core::ReadEvidence
 impl core::panic::unwind_safe::UnwindSafe for parallax_core::ReadEvidence
 pub struct parallax_core::ReadPlan
 impl parallax_core::ReadPlan
+pub fn parallax_core::ReadPlan::capped(self, core::num::nonzero::NonZeroU64) -> Self
 pub fn parallax_core::ReadPlan::new(parallax_core::EntityMetadata<'_>, parallax_core::ObjectQuery) -> core::result::Result<Self, parallax_core::Error>
 impl core::clone::Clone for parallax_core::ReadPlan
 pub fn parallax_core::ReadPlan::clone(&self) -> Self
@@ -2252,6 +2316,26 @@ impl core::marker::Unpin for parallax_core::SlotPosition
 impl core::marker::UnsafeUnpin for parallax_core::SlotPosition
 impl core::panic::unwind_safe::RefUnwindSafe for parallax_core::SlotPosition
 impl core::panic::unwind_safe::UnwindSafe for parallax_core::SlotPosition
+pub struct parallax_core::SortKey
+pub parallax_core::SortKey::attribute: parallax_core::Path
+pub parallax_core::SortKey::direction: parallax_core::SortDirection
+pub parallax_core::SortKey::nulls: parallax_core::NullPlacement
+impl core::clone::Clone for parallax_core::SortKey
+pub fn parallax_core::SortKey::clone(&self) -> Self
+impl core::cmp::PartialEq for parallax_core::SortKey
+pub fn parallax_core::SortKey::eq(&self, &Self) -> bool
+impl core::fmt::Debug for parallax_core::SortKey
+pub fn parallax_core::SortKey::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for parallax_core::SortKey
+impl core::marker::Forget for parallax_core::SortKey
+impl core::marker::Freeze for parallax_core::SortKey
+impl core::marker::Move for parallax_core::SortKey
+impl core::marker::Send for parallax_core::SortKey
+impl core::marker::Sync for parallax_core::SortKey
+impl core::marker::Unpin for parallax_core::SortKey
+impl core::marker::UnsafeUnpin for parallax_core::SortKey
+impl core::panic::unwind_safe::RefUnwindSafe for parallax_core::SortKey
+impl core::panic::unwind_safe::UnwindSafe for parallax_core::SortKey
 pub struct parallax_core::Source<'s>
 impl<'s> parallax_core::Source<'s>
 pub fn parallax_core::Source<'s>::new(parallax_core::RootId, parallax_core::Origin, parallax_core::EntityMetadata<'s>, &'s parallax_core::EntityRow) -> Self

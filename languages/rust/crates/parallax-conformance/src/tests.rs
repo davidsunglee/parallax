@@ -483,3 +483,49 @@ fn a_stored_cell_reads_back_as_its_canonical_literal() {
         assert_eq!(wire::stored(declared, Some(text)), Some(literal), "{text}");
     }
 }
+
+#[test]
+fn a_rejected_query_is_answered_by_the_rule_refusing_it_before_any_statement() {
+    let root = scratch("queries");
+    let adapter = adapter(&root, "");
+    fs::create_dir_all(root.join("core/compatibility/models")).unwrap();
+    fs::create_dir_all(root.join("core/compatibility/bindings")).unwrap();
+    fs::write(
+        root.join("core/compatibility/models/tags.yaml"),
+        "entities:\n  - name: Tag\n    table: tags\n    attributes:\n      - { name: id, type: int64, primaryKey: true }\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("core/compatibility/bindings/default.yaml"),
+        "postgres: { format_version: 1, backend: postgres, default: { schema: px } }\n",
+    )
+    .unwrap();
+    let rejected = |name: &str, predicate: &str| {
+        case(
+            &root,
+            name,
+            &format!(
+                "shape: rejected\ntags: [slice-s-1, m-a]\nmodel: models/tags.yaml\nwhen:\n  objectQuery:\n    target: Tag\n    predicate: {predicate}\n"
+            ),
+        )
+    };
+    let inverted = rejected(
+        "inverted.yaml",
+        "{ between: { path: Tag.id, lower: 5, upper: 4 } }",
+    );
+    let admitted = rejected("admitted.yaml", "{ eq: { path: Tag.id, value: 5 } }");
+
+    let refused = adapter.run(&inverted, "pg-full").unwrap();
+    assert_eq!(refused.exit_code(), 0);
+    assert!(
+        refused.to_json().contains("between-bounds-inverted"),
+        "{}",
+        refused.to_json()
+    );
+    let run = adapter.run(&admitted, "pg-full").unwrap();
+    assert_eq!(
+        (run.exit_code(), diagnostic_code(&run)),
+        (1, "run-failed".to_owned())
+    );
+    assert!(run.to_json().contains("presented 1 statement(s)"));
+}

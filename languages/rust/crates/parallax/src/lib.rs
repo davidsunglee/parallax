@@ -16,7 +16,7 @@ mod write;
 pub use database::{
     Database, DatabaseBuilder, ReadOnlyTxnContext, RootModel, ScopedDatabase, TxnContext,
 };
-pub use entity::{Entity, Field, Related};
+pub use entity::{Entity, Field, IgnoringCase, IntoSortKeys, Related, SortKey};
 pub use field_type::FieldType;
 pub use parallax_core::{
     AsOfAxisMetadata, AttributeMetadata, Binding, BindingIssue, BindingPhase, BindingRefusal,
@@ -53,8 +53,8 @@ pub mod __private {
     };
     pub use crate::field_type::{
         CarriedScalar, Codec, Comparable, Declared, DeclaredMember, KeyFieldType, LengthBounded,
-        Member, NumericFieldType, Occurrence, Scalar, ScalarAttribute, ScalarFieldType,
-        SequenceKeyFieldType, ValueObjectMember, VersionWidth, attribute, declared, key,
+        Member, Nullable, NumericFieldType, Occurrence, Scalar, ScalarAttribute, ScalarFieldType,
+        SequenceKeyFieldType, Textual, ValueObjectMember, VersionWidth, attribute, declared, key,
         key_sequence, max_length, member, numeric, read_only, scalar, value_object,
         value_object_member, version, with_members,
     };

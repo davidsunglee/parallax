@@ -1,0 +1,22 @@
+error[E0277]: `std::string::String` is never null
+  --> ui/a_null_check_reads_an_optional_field.rs:12:40
+   |
+12 |     let _ = Wallet::filter(|w| w.owner.is_null());
+   |                                        ^^^^^^^ not optional
+   |
+   = help: the trait `parallax::__private::Nullable` is not implemented for `std::string::String`
+   = note: a null check reads an optional field, whose type is `Option<..>`
+help: the trait `parallax::__private::Nullable` is implemented for `Option<T>`
+  --> $WORKSPACE/crates/parallax/src/field_type.rs
+   |
+   | impl<T> Nullable for Option<T> where Self: Comparable {}
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+note: required by a bound in `parallax::Field::<E, T>::is_null`
+  --> $WORKSPACE/crates/parallax/src/entity.rs
+   |
+   | impl<E, T> Field<E, T> {
+...
+   |     pub fn is_null(&self) -> Predicate<E>
+   |     where
+   |         T: Nullable,
+   |            ^^^^^^^^ required by this bound in `Field::<E, T>::is_null`

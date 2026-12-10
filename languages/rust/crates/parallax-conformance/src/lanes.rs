@@ -25,7 +25,7 @@ use crate::case::Case;
 use crate::corpus::{self, Unassembled};
 use crate::wire;
 use recording::{Ledger, Recording};
-use standin::{Row, Standin, StandinAdapter};
+use standin::{Refusing, Row, Standin, StandinAdapter};
 
 /// One statement the run presented to the database, under the case pointer
 /// of the step that presented it.
@@ -313,6 +313,36 @@ pub(crate) fn rejected_write(
     })
 }
 
+/// The code of the refusal the shipped API answers the rejected query
+/// `document` with, through a port that fails every statement: a refusal
+/// counts only when it comes before any SQL.
+pub(crate) fn rejected_query(
+    root: &Path,
+    case: &Case,
+    document: &JsonValue,
+) -> Result<&'static str, Failure> {
+    drive(async {
+        let (_, query) = query(document)?;
+        let (model, binding, resolved) = placed(root, case)?;
+        let context = connect(
+            case,
+            model,
+            binding,
+            resolved,
+            Store::Offline(Arc::default()),
+            Refusing,
+        )
+        .await?;
+        let found = context.scoped.find(query).await;
+        match (found, context.ledger.mark()) {
+            (Err(error), 0) => Ok(error.code()),
+            (_, calls) => Err(Failure::Case(format!(
+                "the query was admitted and presented {calls} statement(s)"
+            ))),
+        }
+    })
+}
+
 /// Runs `work` to completion on a runtime of its own, whose tasks may hold
 /// a transaction future that is not `Send`.
 fn drive<T>(work: impl Future<Output = Result<T, Failure>>) -> Result<T, Failure> {
@@ -431,27 +461,56 @@ async fn lane(context: &Context<'_>) -> Result<Ran, Failure> {
     }
 }
 
-/// A read case: one standalone find.
+/// A read case: one standalone find, and the same find of each equivalent
+/// encoding the case states, which must present the same statements and
+/// publish the same rows.
 async fn read(context: &Context<'_>) -> Result<Ran, Failure> {
-    let (target, query) = query(
-        context
-            .case
-            .when()
-            .get("objectQuery")
+    let when = context.case.when();
+    let (target, read) = query(
+        when.get("objectQuery")
             .ok_or_else(|| "the read names no objectQuery".to_owned())?,
     )?;
-    let snapshot = context.scoped.find(query).await?;
-    let calls = context.ledger.since(0);
+    let (emissions, rows) = find(context, &target, read).await?;
+    let calls = emissions.len();
+    let encodings = match when.get("equivalentEncodings") {
+        None => &[][..],
+        Some(JsonValue::Sequence(encodings)) => encodings,
+        Some(_) => {
+            return Err(Failure::Case(
+                "equivalentEncodings is not a list".to_owned(),
+            ));
+        }
+    };
+    for (index, encoding) in encodings.iter().enumerate() {
+        let (target, read) = query(encoding)?;
+        if find(context, &target, read).await? != (emissions.clone(), rows.clone()) {
+            return Err(Failure::Case(format!(
+                "equivalentEncodings/{index} reads otherwise than the objectQuery"
+            )));
+        }
+    }
     Ok(Ran {
-        emissions: calls
-            .iter()
-            .map(|statement| Emission::of("/objectQuery", statement))
-            .collect(),
-        observations: vec![
-            ("rows", context.rows(&target, &snapshot)?),
-            ("databaseCalls", count(calls.len())),
-        ],
+        emissions,
+        observations: vec![("rows", rows), ("databaseCalls", count(calls))],
     })
+}
+
+/// What one standalone find of `query`, over `target`, presents and
+/// publishes.
+async fn find(
+    context: &Context<'_>,
+    target: &str,
+    query: WireQuery,
+) -> Result<(Vec<Emission>, JsonValue), Failure> {
+    let mark = context.ledger.mark();
+    let snapshot = context.scoped.find(query).await?;
+    let emissions = context
+        .ledger
+        .since(mark)
+        .iter()
+        .map(|statement| Emission::of("/objectQuery", statement))
+        .collect();
+    Ok((emissions, context.rows(target, &snapshot)?))
 }
 
 /// A single-connection error case: its authored trigger run at the shipped

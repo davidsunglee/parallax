@@ -2,11 +2,15 @@
 //! resolution against the scope it selects in.
 
 use std::borrow::Cow;
+use std::cmp::Ordering;
 use std::fmt;
+use std::sync::Arc;
 
 use crate::error::{Error, ErrorKind};
-use crate::model::{EntityMetadata, MemberPosition, Spelled};
+use crate::model::{EntityMetadata, MemberPosition, Multiplicity, Spelled};
+use crate::neutral_type::NeutralType;
 use crate::port::Bind;
+use crate::supported::unsupported;
 use crate::value::{Inadmissible, Value};
 use crate::wire::Literal;
 
@@ -20,17 +24,58 @@ pub enum Predicate {
         subject: Path,
         operand: Operand,
     },
-    /// `in`: the subject equals one of the operands.
+    /// `between`: the subject lies in the inclusive range.
+    Between {
+        subject: Path,
+        lower: Operand,
+        upper: Operand,
+    },
+    /// `isNull`, or `isNotNull` where `is_null` is false.
+    NullCheck {
+        subject: Path,
+        is_null: bool,
+    },
+    /// A string operator: `pattern` is the pattern itself for `like` and
+    /// `notLike`, and literal text for the affix operators.
+    Match {
+        operator: StringMatch,
+        subject: Path,
+        pattern: String,
+        case_insensitive: bool,
+    },
+    /// `in`, or `notIn` where `negated`: the subject equals one of the
+    /// operands.
     Membership {
         subject: Path,
         operands: Vec<Operand>,
+        negated: bool,
     },
+    And(Vec<Predicate>),
+    Or(Vec<Predicate>),
+    Not(Box<Predicate>),
+    /// An explicit nesting, which keeps its operand one term.
+    Group(Box<Predicate>),
 }
 
 /// A comparison of a subject with one operand.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Comparison {
     Eq,
+    NotEq,
+    GreaterThan,
+    GreaterThanEquals,
+    LessThan,
+    LessThanEquals,
+}
+
+/// A string operator.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum StringMatch {
+    Like,
+    NotLike,
+    StartsWith,
+    EndsWith,
+    Contains,
 }
 
 /// A predicate node's kind, named by its document's one key.
@@ -38,16 +83,47 @@ pub enum Comparison {
 pub enum NodeKind {
     Constant(bool),
     Compare(Comparison),
-    Membership,
+    Between,
+    NullCheck { is_null: bool },
+    Match(StringMatch),
+    Membership { negated: bool },
+    And,
+    Or,
+    Not,
+    Group,
 }
 
 /// Each node kind's document key: the one table a document reader and a
 /// message spell node kinds from.
-const NODE_KEYS: [(&str, NodeKind); 4] = [
+const NODE_KEYS: [(&str, NodeKind); 22] = [
     ("true", NodeKind::Constant(true)),
     ("false", NodeKind::Constant(false)),
     ("eq", NodeKind::Compare(Comparison::Eq)),
-    ("in", NodeKind::Membership),
+    ("notEq", NodeKind::Compare(Comparison::NotEq)),
+    ("greaterThan", NodeKind::Compare(Comparison::GreaterThan)),
+    (
+        "greaterThanEquals",
+        NodeKind::Compare(Comparison::GreaterThanEquals),
+    ),
+    ("lessThan", NodeKind::Compare(Comparison::LessThan)),
+    (
+        "lessThanEquals",
+        NodeKind::Compare(Comparison::LessThanEquals),
+    ),
+    ("between", NodeKind::Between),
+    ("isNull", NodeKind::NullCheck { is_null: true }),
+    ("isNotNull", NodeKind::NullCheck { is_null: false }),
+    ("like", NodeKind::Match(StringMatch::Like)),
+    ("notLike", NodeKind::Match(StringMatch::NotLike)),
+    ("startsWith", NodeKind::Match(StringMatch::StartsWith)),
+    ("endsWith", NodeKind::Match(StringMatch::EndsWith)),
+    ("contains", NodeKind::Match(StringMatch::Contains)),
+    ("in", NodeKind::Membership { negated: false }),
+    ("notIn", NodeKind::Membership { negated: true }),
+    ("and", NodeKind::And),
+    ("or", NodeKind::Or),
+    ("not", NodeKind::Not),
+    ("group", NodeKind::Group),
 ];
 
 impl NodeKind {
@@ -81,6 +157,9 @@ enum Anchor {
     /// A document's relative path, legal only inside a scope a quantifier
     /// or a presence test binds.
     BoundObject,
+    /// A document's omitted path, which reads the scalar element a
+    /// scalar-collection quantifier binds and follows no member.
+    BoundElement,
     /// A Typed token or a Wire builder's member name, which reads from
     /// whichever scope encloses it.
     EnclosingScope,
@@ -102,6 +181,16 @@ impl Path {
         Self {
             anchor: Anchor::EnclosingScope,
             members: vec![Cow::Owned(name.into())],
+        }
+    }
+
+    /// The subject of a document's operation that omits its path: the
+    /// scalar element a scalar-collection quantifier binds.
+    #[must_use]
+    pub fn element() -> Self {
+        Self {
+            anchor: Anchor::BoundElement,
+            members: Vec::new(),
         }
     }
 
@@ -134,17 +223,31 @@ impl Path {
             })
     }
 
+    /// An attribute reference as a document spells one: an Entity, bare or
+    /// canonical, and one member of it. `None` for any other text.
+    #[must_use]
+    pub fn parse_attribute(text: &str) -> Option<Self> {
+        Self::parse(text).filter(|path| {
+            matches!(path.anchor, Anchor::QueriedEntity(_)) && path.members.len() == 1
+        })
+    }
+
     /// The member of `entity` the path names at the queried position.
     fn resolve(&self, entity: EntityMetadata<'_>) -> Result<MemberPosition, Error> {
+        let outside =
+            |why: String| Error::new(ErrorKind::Usage, "predicate-subject-outside-scope", why);
         match &self.anchor {
             Anchor::EnclosingScope => {}
             Anchor::BoundObject => {
-                return Err(Error::new(
-                    ErrorKind::Usage,
-                    "predicate-subject-outside-scope",
-                    format!(
-                        "{self} is a relative path, which no scope binds at the queried position"
-                    ),
+                return Err(outside(format!(
+                    "{self} is a relative path, which no scope binds at the queried position"
+                )));
+            }
+            Anchor::BoundElement => {
+                return Err(outside(
+                    "an operation without a path reads the scalar element a quantifier binds, \
+                     and none encloses it"
+                        .to_owned(),
                 ));
             }
             Anchor::QueriedEntity(spelling) => match entity.spelled(spelling) {
@@ -187,18 +290,75 @@ impl Path {
         };
         let mut members = self.members.iter();
         let name = members.next().map_or("", |name| name.as_ref());
-        let member = entity.member_named(name).ok_or_else(|| unknown(name))?;
+        let Some(member) = entity.member_named(name) else {
+            return Err(if entity.value_object(name).is_some() {
+                unsupported(entity)
+            } else if entity.relationship(name).is_some() {
+                Error::new(
+                    ErrorKind::Usage,
+                    "query-feature-unsupported",
+                    format!(
+                        "{self} navigates the relationship {name}, which this build does not read through"
+                    ),
+                )
+            } else {
+                unknown(name)
+            });
+        };
         match members.next() {
             None => Ok(member),
             Some(beyond) => Err(unknown(&format!("{name}.{beyond}"))),
         }
     }
+
+    /// The member of `entity` the path names at the queried position, which
+    /// an operation reading `reading` of it addresses.
+    pub(crate) fn field(
+        &self,
+        entity: EntityMetadata<'_>,
+        reading: Reading,
+    ) -> Result<MemberPosition, Error> {
+        let member = self.resolve(entity)?;
+        let attribute = entity.member(member);
+        let refused =
+            |code, why: &str| Err(Error::new(ErrorKind::Usage, code, format!("{self} {why}")));
+        match reading {
+            Reading::Nullness if attribute.nullable() => Ok(member),
+            Reading::Nullness => refused(
+                "null-check-non-nullable-member",
+                "is never null, so a null check of it is fixed by the model",
+            ),
+            _ if attribute.multiplicity() == Multiplicity::Many => refused(
+                "scalar-collection-unquantified",
+                "is a scalar collection, whose elements only a quantifier reaches",
+            ),
+            Reading::Text if attribute.neutral_type() != NeutralType::String => refused(
+                "string-predicate-non-string-member",
+                "is not a string, which a string operator reads",
+            ),
+            Reading::Value | Reading::Text => Ok(member),
+        }
+    }
+}
+
+/// What an operation reads of the field its subject names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Reading {
+    /// One scalar value, which a comparison, a range, a membership or a
+    /// Sort Key reads.
+    Value,
+    /// One string, which a string operator reads.
+    Text,
+    /// Whether the field holds a value, which a null check reads.
+    Nullness,
 }
 
 impl fmt::Display for Path {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if let Anchor::QueriedEntity(entity) = &self.anchor {
-            write!(formatter, "{entity}.")?;
+        match &self.anchor {
+            Anchor::BoundElement => return formatter.write_str("the bound scalar element"),
+            Anchor::QueriedEntity(entity) => write!(formatter, "{entity}.")?,
+            Anchor::BoundObject | Anchor::EnclosingScope => {}
         }
         formatter.write_str(&self.members.join("."))
     }
@@ -306,42 +466,105 @@ impl Operand {
 
 /// What a resolved predicate's SQL depends on: its nodes and the members
 /// they read, and no operand value.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) enum PredicateShape {
     Constant(bool),
     Compare(Comparison, MemberPosition),
+    /// Two binds: the lower bound, then the upper.
+    Between(MemberPosition),
+    NullCheck {
+        member: MemberPosition,
+        is_null: bool,
+    },
+    /// One pattern bind, then the escape character's where `escaped`.
+    Match {
+        member: MemberPosition,
+        negated: bool,
+        case_insensitive: bool,
+        escaped: bool,
+    },
     /// One array bind of the operands.
-    Membership(MemberPosition),
+    Membership {
+        member: MemberPosition,
+        negated: bool,
+    },
+    And(Arc<[PredicateShape]>),
+    Or(Arc<[PredicateShape]>),
+    Not(Arc<PredicateShape>),
+    Group(Arc<PredicateShape>),
 }
 
-/// A predicate resolved against the queried entity: its shape, and the
-/// values it binds, in the shape's bind order.
-pub(crate) struct Resolved {
-    pub(crate) shape: PredicateShape,
-    pub(crate) binds: Vec<Bind>,
-}
+/// The character an affix pattern escapes its literal text's wildcards
+/// with, which the statement binds beside it.
+pub(crate) const ESCAPE: &str = "\\";
 
 impl Predicate {
-    /// The predicate resolved at the queried position of `entity`.
-    pub(crate) fn resolve(self, entity: EntityMetadata<'_>) -> Result<Resolved, Error> {
+    /// The predicate resolved at the queried position of `entity`: its
+    /// shape, with each value it binds pushed onto `binds` in the shape's
+    /// bind order.
+    pub(crate) fn resolve(
+        self,
+        entity: EntityMetadata<'_>,
+        binds: &mut Vec<Bind>,
+    ) -> Result<PredicateShape, Error> {
         Ok(match self {
-            Self::Constant(constant) => Resolved {
-                shape: PredicateShape::Constant(constant),
-                binds: Vec::new(),
-            },
+            Self::Constant(constant) => PredicateShape::Constant(constant),
             Self::Compare {
                 operator,
                 subject,
                 operand,
             } => {
-                let member = subject.resolve(entity)?;
-                Resolved {
-                    shape: PredicateShape::Compare(operator, member),
-                    binds: vec![Bind::Scalar(operand.value(entity, member, &subject)?)],
+                let member = subject.field(entity, Reading::Value)?;
+                binds.push(Bind::Scalar(operand.value(entity, member, &subject)?));
+                PredicateShape::Compare(operator, member)
+            }
+            Self::Between {
+                subject,
+                lower,
+                upper,
+            } => {
+                let member = subject.field(entity, Reading::Value)?;
+                let lower = lower.value(entity, member, &subject)?;
+                let upper = upper.value(entity, member, &subject)?;
+                if lower.ordering(&upper) == Some(Ordering::Greater) {
+                    return Err(Error::new(
+                        ErrorKind::Usage,
+                        "between-bounds-inverted",
+                        format!("{subject} is ranged from a lower bound above its upper bound"),
+                    ));
+                }
+                binds.extend([Bind::Scalar(lower), Bind::Scalar(upper)]);
+                PredicateShape::Between(member)
+            }
+            Self::NullCheck { subject, is_null } => PredicateShape::NullCheck {
+                member: subject.field(entity, Reading::Nullness)?,
+                is_null,
+            },
+            Self::Match {
+                operator,
+                subject,
+                pattern,
+                case_insensitive,
+            } => {
+                let member = subject.field(entity, Reading::Text)?;
+                let (pattern, escaped) = bound_pattern(operator, &pattern, case_insensitive);
+                binds.push(Bind::Scalar(Value::String(pattern)));
+                if escaped {
+                    binds.push(Bind::Scalar(Value::String(ESCAPE.to_owned())));
+                }
+                PredicateShape::Match {
+                    member,
+                    negated: operator == StringMatch::NotLike,
+                    case_insensitive,
+                    escaped,
                 }
             }
-            Self::Membership { subject, operands } => {
-                let member = subject.resolve(entity)?;
+            Self::Membership {
+                subject,
+                operands,
+                negated,
+            } => {
+                let member = subject.field(entity, Reading::Value)?;
                 if operands.is_empty() {
                     return Err(Error::new(
                         ErrorKind::Usage,
@@ -353,11 +576,56 @@ impl Predicate {
                     .into_iter()
                     .map(|operand| operand.value(entity, member, &subject))
                     .collect::<Result<_, _>>()?;
-                Resolved {
-                    shape: PredicateShape::Membership(member),
-                    binds: vec![Bind::Array(entity.member(member).neutral_type(), values)],
-                }
+                binds.push(Bind::Array(entity.member(member).neutral_type(), values));
+                PredicateShape::Membership { member, negated }
+            }
+            Self::And(operands) => PredicateShape::And(resolve_each(operands, entity, binds)?),
+            Self::Or(operands) => PredicateShape::Or(resolve_each(operands, entity, binds)?),
+            Self::Not(operand) => PredicateShape::Not(Arc::new(operand.resolve(entity, binds)?)),
+            Self::Group(operand) => {
+                PredicateShape::Group(Arc::new(operand.resolve(entity, binds)?))
             }
         })
     }
 }
+
+fn resolve_each(
+    operands: Vec<Predicate>,
+    entity: EntityMetadata<'_>,
+    binds: &mut Vec<Bind>,
+) -> Result<Arc<[PredicateShape]>, Error> {
+    operands
+        .into_iter()
+        .map(|operand| operand.resolve(entity, binds))
+        .collect()
+}
+
+/// The pattern a string operator binds, and whether it escapes a wildcard:
+/// `like` and `notLike` bind their pattern as written, and an affix
+/// operator escapes its text's wildcards and the escape character, folds it
+/// to lower case where the match ignores case, and wraps it in wildcards.
+fn bound_pattern(operator: StringMatch, text: &str, case_insensitive: bool) -> (String, bool) {
+    let affixed = |text: &str| {
+        let escaped: String = text
+            .chars()
+            .flat_map(|character| {
+                let wildcard = matches!(character, '\\' | '%' | '_');
+                wildcard.then_some('\\').into_iter().chain([character])
+            })
+            .collect();
+        let pattern = match operator {
+            StringMatch::StartsWith => format!("{escaped}%"),
+            StringMatch::EndsWith => format!("%{escaped}"),
+            _ => format!("%{escaped}%"),
+        };
+        (pattern, escaped.len() != text.len())
+    };
+    match operator {
+        StringMatch::Like | StringMatch::NotLike => (text.to_owned(), false),
+        _ if case_insensitive => affixed(&text.to_lowercase()),
+        _ => affixed(text),
+    }
+}
+
+#[cfg(test)]
+mod tests;

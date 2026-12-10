@@ -9,10 +9,14 @@ use std::sync::Arc;
 use crate::cache::LruCache;
 use crate::concurrency::ReadLock;
 use crate::database_binding::ResolvedBinding;
-use crate::dialect::Dialect;
-use crate::model::{DomainModel, EntityId, EntityMetadata, MemberPosition};
+use crate::dialect::{Dialect, NullOrder};
+use crate::model::{
+    DomainModel, EntityId, EntityMetadata, MemberPosition, NullPlacement, SortDirection,
+};
+use crate::object_query::OrderTerm;
 use crate::planned_step::{Bound, PlannedStep};
 use crate::predicate::{Comparison, PredicateShape};
+use crate::read_planning::ReadPlan;
 use crate::storage_layout::{SlotContributor, SlotPosition};
 
 /// Everything a statement's text depends on, and nothing else: a read's
@@ -22,6 +26,8 @@ pub(crate) enum StatementShape {
     Read {
         entity: EntityId,
         select: PredicateShape,
+        order: Arc<[OrderTerm]>,
+        window: Window,
         lock: ReadLock,
     },
     /// Opens rows holding these members.
@@ -38,6 +44,15 @@ pub(crate) enum StatementShape {
     },
     /// Removes the rows it addresses.
     Delete { entity: EntityId, address: Address },
+}
+
+/// Which of the rows a read selects its statement returns.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum Window {
+    /// Every one.
+    Whole,
+    /// The first ones, up to a cap it binds.
+    Limit,
 }
 
 /// How many rows an insert opens.
@@ -61,6 +76,21 @@ pub(crate) enum Address {
 }
 
 impl StatementShape {
+    /// The shape of `plan`'s statement, taking the lock `lock`.
+    pub(crate) fn read(plan: &ReadPlan, lock: ReadLock) -> Self {
+        Self::Read {
+            entity: plan.entity(),
+            select: plan.select().clone(),
+            order: Arc::clone(plan.order()),
+            window: if plan.limited() {
+                Window::Limit
+            } else {
+                Window::Whole
+            },
+            lock,
+        }
+    }
+
     /// The shape of the statement `step` runs as.
     pub(crate) fn of(step: &PlannedStep, entity: EntityMetadata<'_>) -> Self {
         let entity_id = entity.id();
@@ -152,11 +182,22 @@ fn render(
     binding: &ResolvedBinding,
 ) -> StatementTemplate {
     match shape {
-        &StatementShape::Read {
+        StatementShape::Read {
             entity,
             select,
+            order,
+            window,
             lock,
-        } => render_read(model.entity_by_id(entity), select, lock, binding),
+        } => render_read(
+            model.entity_by_id(*entity),
+            Clauses {
+                select,
+                order,
+                window: *window,
+                lock: *lock,
+            },
+            binding,
+        ),
         StatementShape::Insert {
             entity,
             present,
@@ -183,11 +224,21 @@ fn render(
     }
 }
 
-/// A read selects every column of the entity's layout, in table order.
+/// What a read's statement says past its select list.
+#[derive(Clone, Copy)]
+struct Clauses<'s> {
+    select: &'s PredicateShape,
+    order: &'s [OrderTerm],
+    window: Window,
+    lock: ReadLock,
+}
+
+/// A read selects every column of the entity's layout, in table order, and
+/// adds its clauses in their fixed order: `where`, `order by`, `limit` and
+/// the lock.
 fn render_read(
     entity: EntityMetadata<'_>,
-    select: PredicateShape,
-    lock: ReadLock,
+    clauses: Clauses<'_>,
     binding: &ResolvedBinding,
 ) -> StatementTemplate {
     let dialect = binding.dialect();
@@ -212,22 +263,33 @@ fn render_read(
             .and_then(|layout| layout.slot_of(member))
             .map_or_else(String::new, column)
     };
-    match select {
-        PredicateShape::Constant(true) => {}
-        PredicateShape::Constant(false) => sql.push_str(" where 1 = 0"),
-        PredicateShape::Compare(Comparison::Eq, member) => {
-            let _ = write!(sql, " where {} = ?", compared(member));
-        }
-        PredicateShape::Membership(member) => {
-            let _ = write!(
-                sql,
-                " where {} = any({})",
-                compared(member),
-                dialect.array_parameter(entity.member(member).neutral_type())
-            );
-        }
+    let condition = Condition {
+        entity,
+        dialect,
+        compared: &compared,
+    };
+    if *clauses.select != PredicateShape::Constant(true) {
+        let _ = write!(sql, " where {}", condition.term(clauses.select));
     }
-    if lock == ReadLock::Shared {
+    if !clauses.order.is_empty() {
+        let terms: Vec<String> = clauses
+            .order
+            .iter()
+            .map(|term| {
+                ordering(
+                    &compared(term.member),
+                    term,
+                    entity.member(term.member).nullable(),
+                    dialect,
+                )
+            })
+            .collect();
+        let _ = write!(sql, " order by {}", terms.join(", "));
+    }
+    if clauses.window == Window::Limit {
+        sql.push_str(" limit ?");
+    }
+    if clauses.lock == ReadLock::Shared {
         let _ = write!(sql, " for share of {ALIAS}");
     }
     let mut cells = vec![None; columns.len()];
@@ -248,6 +310,101 @@ fn render_read(
         sql: sql.into(),
         member_cells,
         bound: Box::default(),
+    }
+}
+
+/// What a predicate's text reads: the entity's members, each through the
+/// column it is compared in.
+struct Condition<'c, 'm> {
+    entity: EntityMetadata<'m>,
+    dialect: &'c Dialect,
+    compared: &'c dyn Fn(MemberPosition) -> String,
+}
+
+impl Condition<'_, '_> {
+    /// `shape` as one term of a junction, where a constant reads as a
+    /// comparison that is always or never true.
+    fn term(&self, shape: &PredicateShape) -> String {
+        let column = |member| (self.compared)(member);
+        match shape {
+            PredicateShape::Constant(true) => "1 = 1".to_owned(),
+            PredicateShape::Constant(false) => "1 = 0".to_owned(),
+            PredicateShape::Compare(operator, member) => {
+                format!("{} {} ?", column(*member), comparator(*operator))
+            }
+            PredicateShape::Between(member) => format!("{} between ? and ?", column(*member)),
+            PredicateShape::NullCheck { member, is_null } => {
+                let check = format!("{} is null", column(*member));
+                if *is_null {
+                    check
+                } else {
+                    format!("not {check}")
+                }
+            }
+            PredicateShape::Match {
+                member,
+                negated,
+                case_insensitive,
+                escaped,
+            } => {
+                let (subject, pattern) = if *case_insensitive {
+                    (format!("lower({})", column(*member)), "lower(?)")
+                } else {
+                    (column(*member), "?")
+                };
+                let operator = if *negated { "not like" } else { "like" };
+                let escape = if *escaped { " escape ?" } else { "" };
+                format!("{subject} {operator} {pattern}{escape}")
+            }
+            PredicateShape::Membership { member, negated } => {
+                let neutral_type = self.entity.member(*member).neutral_type();
+                let membership = format!(
+                    "{} = any({})",
+                    column(*member),
+                    self.dialect.array_parameter(neutral_type)
+                );
+                if *negated {
+                    format!("not {membership}")
+                } else {
+                    membership
+                }
+            }
+            PredicateShape::And(operands) => operands
+                .iter()
+                .map(|operand| match operand {
+                    PredicateShape::Or(_) => self.whole(operand),
+                    operand => self.term(operand),
+                })
+                .collect::<Vec<_>>()
+                .join(" and "),
+            PredicateShape::Or(operands) => operands
+                .iter()
+                .map(|operand| self.term(operand))
+                .collect::<Vec<_>>()
+                .join(" or "),
+            PredicateShape::Not(operand) => format!("not {}", self.whole(operand)),
+            PredicateShape::Group(operand) => format!("({})", self.term(operand)),
+        }
+    }
+
+    /// `shape` as one term that no neighbouring operator re-associates: a
+    /// junction in parentheses.
+    fn whole(&self, shape: &PredicateShape) -> String {
+        match shape {
+            PredicateShape::And(_) | PredicateShape::Or(_) => format!("({})", self.term(shape)),
+            shape => self.term(shape),
+        }
+    }
+}
+
+fn comparator(operator: Comparison) -> &'static str {
+    match operator {
+        Comparison::Eq => "=",
+        Comparison::NotEq => "<>",
+        Comparison::GreaterThan => ">",
+        Comparison::GreaterThanEquals => ">=",
+        Comparison::LessThan => "<",
+        Comparison::LessThanEquals => "<=",
     }
 }
 
@@ -383,3 +540,28 @@ fn render_write(
         bound: bound.into(),
     }
 }
+
+/// The `order by` term sorting `column` as `term` says. It states a Null
+/// Placement only for a `nullable` member, and only where the dialect's own
+/// placement differs.
+fn ordering(column: &str, term: &OrderTerm, nullable: bool, dialect: &Dialect) -> String {
+    let direction = match term.direction {
+        SortDirection::Ascending => "asc",
+        SortDirection::Descending => "desc",
+    };
+    let placement = match (nullable, dialect.null_order(), term.direction, term.nulls) {
+        (true, NullOrder::Largest, SortDirection::Ascending, NullPlacement::NullsFirst) => {
+            " nulls first"
+        }
+        (true, NullOrder::Largest, SortDirection::Descending, NullPlacement::NullsLast) => {
+            " nulls last"
+        }
+        (false, ..)
+        | (true, NullOrder::Largest, SortDirection::Ascending, NullPlacement::NullsLast)
+        | (true, NullOrder::Largest, SortDirection::Descending, NullPlacement::NullsFirst) => "",
+    };
+    format!("{column} {direction}{placement}")
+}
+
+#[cfg(test)]
+mod tests;

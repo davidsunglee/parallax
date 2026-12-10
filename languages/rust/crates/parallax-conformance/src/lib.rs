@@ -157,7 +157,8 @@ impl Adapter {
     /// The `run` envelope of the case at `case` under the profile named
     /// `profile`. A claimed rejected case is answered with its rule, with no
     /// emission and no database call: a model by [`rejected_rule`], a binding
-    /// by resolving it, and a write by the shipped API over a stand-in.
+    /// by resolving it, a write by the shipped API over a stand-in, and a
+    /// query by the shipped API over a port that fails every statement.
     ///
     /// # Errors
     ///
@@ -194,6 +195,12 @@ impl Adapter {
                 match lanes::rejected_write(&self.root, &case, write) {
                     Ok(rule) => rejected(rule),
                     Err(failure) => failed(format!("no rule refuses the write: {failure}")),
+                }
+            }
+            ("rejected", Some(("objectQuery", document))) => {
+                match lanes::rejected_query(&self.root, &case, document) {
+                    Ok(rule) => rejected(rule),
+                    Err(failure) => failed(format!("no rule refuses the query: {failure}")),
                 }
             }
             ("rejected", Some(("binding", document))) => match self.binding_rule(&case, document) {

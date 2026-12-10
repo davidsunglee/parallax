@@ -124,15 +124,20 @@ pub fn normalized(sql: &str) -> String {
 }
 
 /// A statement as the comparison reads it: its normalized Postgres text and
-/// its binds.
+/// its Postgres binds, each written once for every dialect or keyed by
+/// dialect.
 pub fn statement(entry: &JsonValue) -> (String, JsonValue) {
     let sql = match get(entry, "sql") {
         Some(JsonValue::String(sql)) => sql.as_str(),
         dialects => text(dialects.and_then(|dialects| get(dialects, "postgres"))),
     };
+    let binds = match get(entry, "binds") {
+        Some(JsonValue::Mapping(dialects)) => dialects.get("postgres"),
+        binds => binds,
+    };
     (
         normalized(sql),
-        JsonValue::Sequence(sequence(get(entry, "binds")).to_vec()),
+        JsonValue::Sequence(sequence(binds).to_vec()),
     )
 }
 

@@ -3,6 +3,7 @@
 use std::any::TypeId;
 use std::future::{Future, IntoFuture};
 use std::marker::PhantomData;
+use std::num::NonZeroU64;
 use std::pin::Pin;
 
 use parallax_core::{
@@ -11,7 +12,7 @@ use parallax_core::{
 };
 
 use crate::database::Root;
-use crate::entity::Entity;
+use crate::entity::{Entity, IntoSortKeys};
 use crate::field_type::FieldType;
 use crate::snapshot::{Node, Representation, Snapshot, Wire};
 use crate::write::Assignment;
@@ -185,25 +186,60 @@ impl<E> Predicate<E> {
     }
 
     /// The predicate selecting every row.
-    pub(crate) fn always() -> Self {
+    #[must_use]
+    pub fn always() -> Self {
         Self::new(Ok(parallax_core::Predicate::Constant(true)))
     }
 
-    /// The comparison of the member `member` with an operand's managed
-    /// value.
-    pub(crate) fn compare(
-        operator: Comparison,
+    /// The predicate selecting no row.
+    #[must_use]
+    pub fn never() -> Self {
+        Self::new(Ok(parallax_core::Predicate::Constant(false)))
+    }
+
+    /// The operation on the member `member` that `tree` states, or the
+    /// refusal of the operand a field's type could not give a managed value.
+    pub(crate) fn operation(
         member: &'static str,
-        value: Result<Value, ConversionError>,
+        tree: Result<parallax_core::Predicate, ConversionError>,
+    ) -> Self {
+        Self::new(tree.map_err(|refused| OperandRefused { member, refused }))
+    }
+
+    /// The rows both this predicate and `other` select.
+    #[must_use]
+    pub fn and(self, other: Self) -> Self {
+        self.joined(other, conjunction)
+    }
+
+    /// The rows this predicate or `other` selects.
+    #[must_use]
+    pub fn or(self, other: Self) -> Self {
+        self.joined(other, disjunction)
+    }
+
+    /// The rows this predicate does not select; a row it finds unknown, as
+    /// a comparison with a null member is, stays unselected.
+    #[must_use]
+    #[expect(
+        clippy::should_implement_trait,
+        reason = "the binding spells negation as a trailing `.not()` and offers no `!`"
+    )]
+    pub fn not(self) -> Self {
+        Self::new(
+            self.tree
+                .map(|tree| parallax_core::Predicate::Not(Box::new(tree))),
+        )
+    }
+
+    fn joined(
+        self,
+        other: Self,
+        join: fn(parallax_core::Predicate, parallax_core::Predicate) -> parallax_core::Predicate,
     ) -> Self {
         Self::new(
-            value
-                .map(|value| parallax_core::Predicate::Compare {
-                    operator,
-                    subject: Path::member(member),
-                    operand: Operand::Managed(value),
-                })
-                .map_err(|refused| OperandRefused { member, refused }),
+            self.tree
+                .and_then(|left| other.tree.map(|right| join(left, right))),
         )
     }
 
@@ -219,14 +255,77 @@ impl<E> Predicate<E> {
     }
 }
 
+/// The conjunction of `left` and `right`, one `and` over both operands'
+/// conjuncts. A disjunction among them is grouped, so the method chain's
+/// order is the order the statement evaluates in.
+fn conjunction(
+    left: parallax_core::Predicate,
+    right: parallax_core::Predicate,
+) -> parallax_core::Predicate {
+    use parallax_core::Predicate::{And, Group, Or};
+    And([left, right]
+        .into_iter()
+        .flat_map(|operand| match operand {
+            And(operands) => operands,
+            Or(operands) => vec![Group(Box::new(Or(operands)))],
+            operand => vec![operand],
+        })
+        .collect())
+}
+
+/// The disjunction of `left` and `right`, one `or` over both operands'
+/// disjuncts.
+fn disjunction(
+    left: parallax_core::Predicate,
+    right: parallax_core::Predicate,
+) -> parallax_core::Predicate {
+    use parallax_core::Predicate::Or;
+    Or([left, right]
+        .into_iter()
+        .flat_map(|operand| match operand {
+            Or(operands) => operands,
+            operand => vec![operand],
+        })
+        .collect())
+}
+
 /// A Typed query over the entity `T`, which reads its structs.
 pub struct TypedQuery<T> {
     predicate: Predicate<T>,
+    order_by: Vec<parallax_core::SortKey>,
+    limit: Option<u64>,
 }
 
 impl<T> TypedQuery<T> {
     pub(crate) fn new(predicate: Predicate<T>) -> Self {
-        Self { predicate }
+        Self {
+            predicate,
+            order_by: Vec::new(),
+            limit: None,
+        }
+    }
+}
+
+impl<T: Entity> TypedQuery<T> {
+    /// The query ordered by the Sort Keys `keys` builds from the field
+    /// tokens, most significant first, in place of any ordering it held.
+    /// No key is added to break a tie.
+    #[must_use]
+    pub fn order_by<K: IntoSortKeys<T>>(self, keys: impl FnOnce(&T::Fields) -> K) -> Self {
+        Self {
+            order_by: keys(&T::FIELDS).into_sort_keys(),
+            ..self
+        }
+    }
+
+    /// The query returning at most `count` rows, in place of any cap it
+    /// held. A cap of zero is refused when the read is awaited.
+    #[must_use]
+    pub fn limit(self, count: u64) -> Self {
+        Self {
+            limit: Some(count),
+            ..self
+        }
     }
 }
 
@@ -247,7 +346,10 @@ impl WireQuery {
 
     fn filtered(self, predicate: parallax_core::Predicate) -> Self {
         Self {
-            query: ObjectQuery { predicate },
+            query: ObjectQuery {
+                predicate,
+                ..self.query
+            },
             ..self
         }
     }
@@ -260,9 +362,7 @@ impl Wire {
     pub fn query(entity: impl Into<String>) -> WireQuery {
         WireQuery::of(
             entity.into(),
-            ObjectQuery {
-                predicate: parallax_core::Predicate::Constant(true),
-            },
+            ObjectQuery::filtered(parallax_core::Predicate::Constant(true)),
         )
     }
 }
@@ -293,6 +393,7 @@ impl WireQuery {
                 .into_iter()
                 .map(|value| Operand::Managed(value.into()))
                 .collect(),
+            negated: false,
         })
     }
 }
@@ -332,8 +433,12 @@ pub trait Query: sealed::IntoReadPlan + Send {
 impl<T: Entity> sealed::IntoReadPlan for TypedQuery<T> {
     fn into_read_plan(self, root: &Root) -> Result<ReadPlan, Error> {
         let entity = root.entity_of(TypeId::of::<T>(), &T::IDENTITY)?;
-        let predicate = self.predicate.into_tree()?;
-        ReadPlan::new(entity, ObjectQuery { predicate })
+        let query = ObjectQuery {
+            predicate: self.predicate.into_tree()?,
+            order_by: self.order_by,
+            limit: self.limit,
+        };
+        ReadPlan::new(entity, query)
     }
 }
 
@@ -395,22 +500,30 @@ impl<'r, S: sealed::ReadSource, Q: Query + 'r> Find<'r, S, Q> {
     }
 
     async fn snapshot(self) -> Result<Snapshot<Q::Target>, Error> {
+        self.read(None).await
+    }
+
+    /// Every row the query selects, or the first `cap` of them.
+    async fn read(self, cap: Option<NonZeroU64>) -> Result<Snapshot<Q::Target>, Error> {
         let Self { reader, query } = self;
         let plan = query.into_read_plan(reader.root())?;
+        let plan = match cap {
+            Some(cap) => plan.capped(cap),
+            None => plan,
+        };
         let (fetched, origin) = reader.fetch(&plan).await?;
         Snapshot::publish(reader.root(), &fetched, origin)
     }
 
+    /// The one row the query selects, if any: it reads two rows at most,
+    /// which is enough to tell one from several.
     async fn at_most_one(self) -> Result<Option<Node<Q::Target>>, Error> {
-        let snapshot = self.snapshot().await?;
+        let snapshot = self.read(NonZeroU64::new(2)).await?;
         if snapshot.len() > 1 {
             return Err(Error::new(
                 ErrorKind::TooManyResults,
                 "too-many-results-found",
-                format!(
-                    "the query selected {} rows where it asked for one",
-                    snapshot.len()
-                ),
+                "the query selected more than one row where it asked for one",
             ));
         }
         Ok(snapshot.first())

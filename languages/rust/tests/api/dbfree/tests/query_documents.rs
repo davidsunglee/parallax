@@ -22,6 +22,12 @@ fn a_well_formed_object_query_reads_whatever_model_it_names() {
         r#"{ "target": "Wallet", "predicate": { "eq": { "path": "sales.Wallet.owner", "value": "ada" } } }"#,
         r#"{ "target": "Wallet", "predicate": { "eq": { "path": "owner", "value": true } } }"#,
         r#"{ "target": "Wallet", "predicate": { "in": { "path": "Wallet.id", "values": [1, 2.5, "3"] } } }"#,
+        r#"{ "target": "Wallet", "predicate": { "between": { "path": "Wallet.id", "lower": 1, "upper": 2 } } }"#,
+        r#"{ "target": "Wallet", "predicate": { "isNull": { "path": "Wallet.note" } } }"#,
+        r#"{ "target": "Wallet", "predicate": { "contains": { "path": "Wallet.owner", "value": "a", "caseInsensitive": true } } }"#,
+        r#"{ "target": "Wallet", "predicate": { "notIn": { "values": [1] } } }"#,
+        r#"{ "target": "Wallet", "predicate": { "or": { "operands": [{ "true": {} }, { "not": { "operand": { "group": { "operand": { "false": {} } } } } }] } } }"#,
+        r#"{ "target": "Wallet", "predicate": { "true": {} }, "orderBy": [{ "attr": "Wallet.balance", "direction": "desc", "nulls": "first" }, { "attr": "sales.Wallet.id" }], "limit": 1 }"#,
     ] {
         assert!(
             read(document).is_ok(),
@@ -109,9 +115,70 @@ fn a_document_that_is_no_object_query_fails_as_the_deserializers_error() {
             "compares Wallet.id with no values",
         ),
     ] {
-        let error = read(document).expect_err(document);
-        assert!(error.contains(message), "{document}: {error}");
+        refused(document, message);
     }
+}
+
+#[test]
+fn a_node_or_clause_outside_its_shape_fails_as_the_deserializers_error() {
+    for (document, message) in [
+        (
+            r#"{ "target": "Wallet", "predicate": { "notIn": { "values": [] } } }"#,
+            "compares the bound scalar element with no values",
+        ),
+        (
+            r#"{ "target": "Wallet", "predicate": { "isNull": {} } }"#,
+            "missing field `path`",
+        ),
+        (
+            r#"{ "target": "Wallet", "predicate": { "like": { "path": "Wallet.owner", "value": 1 } } }"#,
+            "expected a string",
+        ),
+        (
+            r#"{ "target": "Wallet", "predicate": { "and": { "operands": [{ "true": {} }] } } }"#,
+            "joins 1 operand(s)",
+        ),
+        (
+            r#"{ "target": "Wallet", "predicate": { "not": { "operands": [] } } }"#,
+            "unknown field `operands`",
+        ),
+        (
+            r#"{ "target": "Wallet", "predicate": { "true": {} }, "orderBy": [] }"#,
+            "names no Sort Key",
+        ),
+        (
+            r#"{ "target": "Wallet", "predicate": { "true": {} }, "orderBy": [{ "attr": "balance" }] }"#,
+            "`balance` is no attribute reference",
+        ),
+        (
+            r#"{ "target": "Wallet", "predicate": { "true": {} }, "orderBy": [{ "attr": "Wallet.id", "direction": "up" }] }"#,
+            "unknown variant `up`",
+        ),
+        (
+            r#"{ "target": "Wallet", "predicate": { "true": {} }, "orderBy": [{ "attr": "Wallet.id", "nulls": "never" }] }"#,
+            "unknown variant `never`",
+        ),
+        (
+            r#"{ "target": "Wallet", "predicate": { "true": {} }, "orderBy": [{ "attr": "Wallet.id", "rank": 1 }] }"#,
+            "unknown field `rank`",
+        ),
+        (
+            r#"{ "target": "Wallet", "predicate": { "true": {} }, "limit": 0 }"#,
+            "caps the roots at a positive count",
+        ),
+        (
+            r#"{ "target": "Wallet", "predicate": { "true": {} }, "limit": -1 }"#,
+            "invalid value",
+        ),
+    ] {
+        refused(document, message);
+    }
+}
+
+/// Asserts that `document` fails to read with an error naming `message`.
+fn refused(document: &str, message: &str) {
+    let error = read(document).expect_err(document);
+    assert!(error.contains(message), "{document}: {error}");
 }
 
 #[cfg(feature = "arbitrary-precision")]

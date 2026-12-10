@@ -45,18 +45,28 @@ names:
 | `TypedQuery<T>` | What `Order::filter(..)` and `Order::all()` return | Object Query |
 
 - Operators are methods on a field token: `eq`, `ne`, `lt`, `le`, `gt`, `ge`,
-  `is_in`, the string operators such as `ends_with`, and `is_null` and
-  `is_not_null` on optional members only. An operand is whatever the member's
-  type accepts ([Rust binding](rust.md#what-every-public-type-promises)).
+  `between(low, high)`, `is_in` and `not_in`, and `is_null` and `is_not_null`
+  on optional members only. An operand is whatever the member's type accepts
+  ([Rust binding](rust.md#what-every-public-type-promises)).
+- A string member, optional or not, adds `like` and `not_like`, which take an
+  SQL pattern, and `starts_with`, `ends_with` and `contains`, which take plain
+  text. `.ignoring_case()` offers the same five, matching without regard to
+  case: `c.email.ignoring_case().ends_with(domain)`.
 - Predicates combine with `.and(..)` and `.or(..)` and negate with a trailing
-  `.not()`. The operators `!`, `&` and `|` are not offered.
+  `.not()`. The operators `!`, `&` and `|` are not offered. A chain evaluates
+  in the order it was written: `a.or(b).and(c)` requires `c` of either side.
+  `Predicate::always()` and `Predicate::never()` are the constants.
+- `.order_by(..)` returns one Sort Key or a tuple of them, most significant
+  first: `.order_by(|o| (o.placed_at.desc(), o.id.asc()))`. A key sorts its
+  nulls last unless `.nulls_first()` says otherwise. `.limit(n)` caps the
+  roots. Each replaces what an earlier call set.
 - A to-many relationship method answers core's quantifiers, each taking a
   closure over the target's fields, as `c.orders().any(|o| ..)`, and offers
   none of the target's attributes outside one. An Include Path chains
   relationships and takes no quantifier. The quantifier `.all(..)` sits on a
   to-many path and takes a predicate; `Order::all()` is an associated function
   that takes none and starts the unfiltered query.
-- `.include(..)` and `.order_by(..)` take a closure over the same fields, and
+- `.include(..)` takes a closure over the same fields, and
   `.narrow::<Subtype>()` restricts a query over an inheritance position
   ([Declarations](declarations.md#inheritance)).
 

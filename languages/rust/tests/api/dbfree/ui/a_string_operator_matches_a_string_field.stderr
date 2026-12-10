@@ -1,0 +1,49 @@
+error[E0277]: `i64` is not a string field type
+  --> ui/a_string_operator_matches_a_string_field.rs:12:42
+   |
+12 |     let _ = Wallet::filter(|w| w.balance.starts_with("1"));
+   |                                          ^^^^^^^^^^^ not a string
+   |
+   = help: the trait `parallax::__private::Textual` is not implemented for `i64`
+   = note: a string operator matches the text of a `String` or `Option<String>` field
+help: the following other types implement trait `parallax::__private::Textual`
+  --> $WORKSPACE/crates/parallax/src/field_type.rs
+   |
+   | impl Textual for String {}
+   | ^^^^^^^^^^^^^^^^^^^^^^^ `std::string::String`
+   | impl Textual for Option<String> {}
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `Option<std::string::String>`
+note: required by a bound in `parallax::Field::<E, T>::starts_with`
+  --> $WORKSPACE/crates/parallax/src/entity.rs
+   |
+   | impl<E, T> Field<E, T> {
+...
+   |     pub fn starts_with(&self, prefix: impl Into<String>) -> Predicate<E>
+   |     where
+   |         T: Textual,
+   |            ^^^^^^^ required by this bound in `Field::<E, T>::starts_with`
+
+error[E0277]: `i64` is not a string field type
+  --> ui/a_string_operator_matches_a_string_field.rs:13:42
+   |
+13 |     let _ = Wallet::filter(|w| w.balance.ignoring_case().contains("1"));
+   |                                          ^^^^^^^^^^^^^ not a string
+   |
+   = help: the trait `parallax::__private::Textual` is not implemented for `i64`
+   = note: a string operator matches the text of a `String` or `Option<String>` field
+help: the following other types implement trait `parallax::__private::Textual`
+  --> $WORKSPACE/crates/parallax/src/field_type.rs
+   |
+   | impl Textual for String {}
+   | ^^^^^^^^^^^^^^^^^^^^^^^ `std::string::String`
+   | impl Textual for Option<String> {}
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `Option<std::string::String>`
+note: required by a bound in `parallax::Field::<E, T>::ignoring_case`
+  --> $WORKSPACE/crates/parallax/src/entity.rs
+   |
+   | impl<E, T> Field<E, T> {
+...
+   |     pub fn ignoring_case(&self) -> IgnoringCase<E>
+   |     where
+   |         T: Textual,
+   |            ^^^^^^^ required by this bound in `Field::<E, T>::ignoring_case`
