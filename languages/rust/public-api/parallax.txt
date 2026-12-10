@@ -23,6 +23,7 @@ pub use parallax::ErrorKind
 pub use parallax::IndexMetadata
 pub use parallax::InheritanceMetadata
 pub use parallax::InheritanceStrategy
+pub use parallax::IsolationLevel
 pub use parallax::JoinMetadata
 pub use parallax::KeySequence
 pub use parallax::ModelIssue
@@ -47,6 +48,7 @@ pub use parallax::TemporalDimension
 pub use parallax::Temporality
 pub use parallax::Time
 pub use parallax::Timestamp
+pub use parallax::TxnOptions
 pub use parallax::Uuid
 pub use parallax::Value
 pub use parallax::ValueObject
@@ -203,6 +205,7 @@ impl parallax::Database
 pub fn parallax::Database::builder<A: parallax_core::port::DatabaseAdapter, M: parallax::RootModel>(A, M, impl core::convert::Into<parallax_core::database_binding::Binding>) -> parallax::DatabaseBuilder<A, M>
 pub async fn parallax::Database::connect<A: parallax_core::port::DatabaseAdapter, M: parallax::RootModel>(A, M, impl core::convert::Into<parallax_core::database_binding::Binding>) -> core::result::Result<Self, parallax_core::error::Error>
 pub fn parallax::Database::using_database_login(&self) -> parallax::ScopedDatabase
+pub fn parallax::Database::with_isolation(&self, parallax_core::port::IsolationLevel) -> Self
 impl core::clone::Clone for parallax::Database
 pub fn parallax::Database::clone(&self) -> Self
 impl core::fmt::Debug for parallax::Database
@@ -503,7 +506,9 @@ impl<E> core::marker::Unpin for parallax::Predicate<E>
 impl<E> core::marker::UnsafeUnpin for parallax::Predicate<E>
 impl<E> core::panic::unwind_safe::RefUnwindSafe for parallax::Predicate<E>
 impl<E> core::panic::unwind_safe::UnwindSafe for parallax::Predicate<E>
-pub struct parallax::ReadOnlyTxnContext
+pub struct parallax::ReadOnlyTxnContext(_)
+impl parallax::ReadOnlyTxnContext
+pub fn parallax::ReadOnlyTxnContext::options(&self) -> parallax::ReadOnlyTxnOptions<'_>
 impl core::marker::Forget for parallax::ReadOnlyTxnContext
 impl !core::marker::Freeze for parallax::ReadOnlyTxnContext
 impl core::marker::Move for parallax::ReadOnlyTxnContext
@@ -513,6 +518,23 @@ impl core::marker::Unpin for parallax::ReadOnlyTxnContext
 impl core::marker::UnsafeUnpin for parallax::ReadOnlyTxnContext
 impl !core::panic::unwind_safe::RefUnwindSafe for parallax::ReadOnlyTxnContext
 impl !core::panic::unwind_safe::UnwindSafe for parallax::ReadOnlyTxnContext
+pub struct parallax::ReadOnlyTxnOptions<'t>(_)
+impl parallax::ReadOnlyTxnOptions<'_>
+pub fn parallax::ReadOnlyTxnOptions<'_>::isolation(&self) -> parallax_core::port::IsolationLevel
+impl<'t> core::clone::Clone for parallax::ReadOnlyTxnOptions<'t>
+pub fn parallax::ReadOnlyTxnOptions<'t>::clone(&self) -> Self
+impl<'t> core::fmt::Debug for parallax::ReadOnlyTxnOptions<'t>
+pub fn parallax::ReadOnlyTxnOptions<'t>::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl<'t> core::marker::Copy for parallax::ReadOnlyTxnOptions<'t>
+impl<'t> core::marker::Forget for parallax::ReadOnlyTxnOptions<'t>
+impl<'t> core::marker::Freeze for parallax::ReadOnlyTxnOptions<'t>
+impl<'t> core::marker::Move for parallax::ReadOnlyTxnOptions<'t>
+impl<'t> core::marker::Send for parallax::ReadOnlyTxnOptions<'t>
+impl<'t> core::marker::Sync for parallax::ReadOnlyTxnOptions<'t>
+impl<'t> core::marker::Unpin for parallax::ReadOnlyTxnOptions<'t>
+impl<'t> core::marker::UnsafeUnpin for parallax::ReadOnlyTxnOptions<'t>
+impl<'t> core::panic::unwind_safe::RefUnwindSafe for parallax::ReadOnlyTxnOptions<'t>
+impl<'t> core::panic::unwind_safe::UnwindSafe for parallax::ReadOnlyTxnOptions<'t>
 pub struct parallax::Scope<'s, T: parallax::Entity>
 impl<'s, T: parallax::Entity> core::ops::deref::Deref for parallax::Scope<'s, T>
 pub type parallax::Scope<'s, T>::Target = <T as parallax::Entity>::Fields
@@ -531,6 +553,7 @@ impl parallax::ScopedDatabase
 pub async fn parallax::ScopedDatabase::read_only<E, T>(&self, impl core::ops::async_function::AsyncFn(&parallax::ReadOnlyTxnContext) -> core::result::Result<T, E>) -> core::result::Result<T, E> where E: core::convert::From<parallax_core::error::Error>
 pub fn parallax::ScopedDatabase::stream<Q: parallax::Query + 'static>(&self, Q) -> parallax::SnapshotStream<'static, <Q as parallax::Query>::Target>
 pub async fn parallax::ScopedDatabase::transact<E, T>(&self, impl core::ops::async_function::AsyncFn(&parallax::TxnContext) -> core::result::Result<T, E>) -> core::result::Result<T, E> where E: core::convert::From<parallax_core::error::Error>
+pub fn parallax::ScopedDatabase::with_isolation(&self, parallax_core::port::IsolationLevel) -> Self
 impl core::clone::Clone for parallax::ScopedDatabase
 pub fn parallax::ScopedDatabase::clone(&self) -> Self
 impl core::fmt::Debug for parallax::ScopedDatabase
@@ -670,11 +693,13 @@ impl<S, T> core::marker::Unpin for parallax::ToOne<S, T> where <T as parallax::E
 impl<S, T> core::marker::UnsafeUnpin for parallax::ToOne<S, T> where <T as parallax::Entity>::Fields: core::marker::UnsafeUnpin
 impl<S, T> core::panic::unwind_safe::RefUnwindSafe for parallax::ToOne<S, T> where <T as parallax::Entity>::Fields: core::panic::unwind_safe::RefUnwindSafe
 impl<S, T> core::panic::unwind_safe::UnwindSafe for parallax::ToOne<S, T> where <T as parallax::Entity>::Fields: core::panic::unwind_safe::UnwindSafe
-pub struct parallax::TxnContext
+pub struct parallax::TxnContext(_)
 impl parallax::TxnContext
 pub fn parallax::TxnContext::amend<R: parallax::Representation>(&self, parallax::Edit<R>) -> parallax::Amend<'_, R>
 pub fn parallax::TxnContext::delete<S: parallax::WriteSource>(&self, &S) -> parallax::Delete<'_, <S as parallax::WriteSource>::Target>
 pub fn parallax::TxnContext::insert<P: parallax::InsertPayload>(&self, P) -> parallax::Insert<'_, P>
+impl parallax::TxnContext
+pub fn parallax::TxnContext::options(&self) -> &parallax_core::execution::TxnOptions
 impl core::marker::Forget for parallax::TxnContext
 impl !core::marker::Freeze for parallax::TxnContext
 impl core::marker::Move for parallax::TxnContext

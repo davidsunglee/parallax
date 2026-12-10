@@ -10,7 +10,8 @@ use crate::error::{Error, ErrorKind};
 use crate::model::{DomainModel, EntityMetadata};
 use crate::planned_step::PlannedStep;
 use crate::port::{
-    AccessMode, DatabaseAdapter, DatabasePort, PortConnection, Statement, TaskId, TransactionEnd,
+    AccessMode, DatabaseAdapter, DatabasePort, IsolationLevel, PortConnection, Statement, TaskId,
+    TransactionEnd, TxnMode,
 };
 use crate::provenance::{AttemptId, Origin, ReadEvidence, RootId};
 use crate::read_delivery::{self, FetchedGraph};
@@ -141,6 +142,35 @@ impl Runtime {
     }
 }
 
+/// The transaction options a root or a scope carries: the record a
+/// transaction resolves once and every attempt of it observes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TxnOptions {
+    isolation: IsolationLevel,
+}
+
+impl Default for TxnOptions {
+    /// Core's built-in record.
+    fn default() -> Self {
+        Self {
+            isolation: IsolationLevel::ReadCommitted,
+        }
+    }
+}
+
+impl TxnOptions {
+    #[must_use]
+    pub fn isolation(&self) -> IsolationLevel {
+        self.isolation
+    }
+
+    #[doc(hidden)]
+    #[must_use]
+    pub fn with_isolation(self, isolation: IsolationLevel) -> Self {
+        Self { isolation }
+    }
+}
+
 /// Whether an attempt may still commit.
 enum State {
     Healthy,
@@ -150,12 +180,13 @@ enum State {
     Abandoned,
 }
 
-/// One attempt: a connection inside a transaction it began, and whether the
-/// attempt may still commit. Dropping it before it ends rolls the
-/// transaction back in the background.
-pub struct Attempt {
+/// One attempt: a connection inside a transaction it began, the options it
+/// began with, and whether the attempt may still commit. Dropping it before
+/// it ends rolls the transaction back in the background.
+pub struct TxnAttempt {
     connection: Option<Box<dyn PortConnection>>,
     access: Access,
+    options: TxnOptions,
     state: Mutex<State>,
 }
 
@@ -174,17 +205,26 @@ fn abandoned() -> Error {
     )
 }
 
-impl Attempt {
+impl TxnAttempt {
     /// Acquires a connection and begins a transaction on it in `access`
-    /// mode.
+    /// mode, at the isolation level of `options`.
     ///
     /// # Errors
     ///
     /// When no connection could be acquired or the transaction could not
     /// begin; the connection is released.
-    pub async fn begin(runtime: &Runtime, access: AccessMode) -> Result<Self, Error> {
+    pub async fn begin(
+        runtime: &Runtime,
+        access: AccessMode,
+        options: &TxnOptions,
+    ) -> Result<Self, Error> {
         let connection = runtime.acquire().await?;
-        connection.begin(access).await?;
+        connection
+            .begin(TxnMode {
+                access,
+                isolation: options.isolation(),
+            })
+            .await?;
         Ok(Self {
             connection: Some(connection),
             access: match access {
@@ -194,8 +234,15 @@ impl Attempt {
                     Access::ReadWrite(attempt, Mutex::new(UnitOfWork::new(attempt)))
                 }
             },
+            options: options.clone(),
             state: Mutex::new(State::Healthy),
         })
+    }
+
+    /// The options the attempt's transaction resolved.
+    #[must_use]
+    pub fn options(&self) -> &TxnOptions {
+        &self.options
     }
 
     fn state(&self) -> std::sync::MutexGuard<'_, State> {
@@ -408,7 +455,7 @@ impl Attempt {
     }
 }
 
-impl Drop for Attempt {
+impl Drop for TxnAttempt {
     fn drop(&mut self) {
         if let Some(connection) = self.connection.take() {
             drop(connection.finish(TransactionEnd::Rollback));
@@ -418,7 +465,7 @@ impl Drop for Attempt {
 
 /// An operation in flight, which dooms its attempt if dropped before it
 /// completes.
-struct Running<'a>(&'a Attempt, bool);
+struct Running<'a>(&'a TxnAttempt, bool);
 
 impl Drop for Running<'_> {
     fn drop(&mut self) {

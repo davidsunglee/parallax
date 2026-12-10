@@ -9,8 +9,9 @@ use std::pin::pin;
 use std::sync::Arc;
 
 use parallax_core::{
-    AccessMode, Attempt, Binding, DatabaseAdapter, DomainModel, Edition, EntityId, EntityIdentity,
-    EntityMetadata, Error, ErrorKind, Origin, ReadPlan, RootId, Runtime, TaskId,
+    AccessMode, Binding, DatabaseAdapter, DomainModel, Edition, EntityId, EntityIdentity,
+    EntityMetadata, Error, ErrorKind, IsolationLevel, Origin, ReadPlan, RootId, Runtime, TaskId,
+    TxnAttempt, TxnOptions,
 };
 
 use crate::read::Query;
@@ -100,10 +101,35 @@ impl RootModel for DomainModel {
     }
 }
 
+/// What the root and each scope hold: the root, and the options their
+/// transactions resolve.
+#[derive(Clone)]
+struct Handle {
+    root: Arc<Root>,
+    options: TxnOptions,
+}
+
+impl Handle {
+    fn with(&self, change: impl FnOnce(TxnOptions) -> TxnOptions) -> Self {
+        Self {
+            root: Arc::clone(&self.root),
+            options: change(self.options.clone()),
+        }
+    }
+
+    fn debug(&self, name: &str, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct(name)
+            .field("runtime", &self.root.runtime)
+            .field("options", &self.options)
+            .finish()
+    }
+}
+
 /// The database root: one open adapter serving one model edition through
 /// one binding. It cannot read or write until work is given an identity.
 #[derive(Clone)]
-pub struct Database(Arc<Root>);
+pub struct Database(Handle);
 
 /// Connects a [`Database`] with options beyond the defaults.
 #[must_use = "a builder connects nothing until `connect` is awaited"]
@@ -143,10 +169,17 @@ impl Database {
         }
     }
 
-    /// A scope whose work runs as the endpoint's own login.
+    /// A scope whose work runs as the endpoint's own login, starting from
+    /// this root's options.
     #[must_use]
     pub fn using_database_login(&self) -> ScopedDatabase {
-        ScopedDatabase(Arc::clone(&self.0))
+        ScopedDatabase(self.0.clone())
+    }
+
+    /// This root with the isolation level its scopes' transactions begin at.
+    #[must_use]
+    pub fn with_isolation(&self, isolation: IsolationLevel) -> Self {
+        Self(self.0.with(|options| options.with_isolation(isolation)))
     }
 }
 
@@ -175,40 +208,37 @@ impl<A: DatabaseAdapter, M: RootModel> DatabaseBuilder<A, M> {
             self.statement_cache_capacity,
         )
         .await?;
-        Ok(Database(Arc::new(Root { runtime, types })))
+        Ok(Database(Handle {
+            root: Arc::new(Root { runtime, types }),
+            options: TxnOptions::default(),
+        }))
     }
 }
 
 impl fmt::Debug for Database {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_tuple("Database")
-            .field(&self.0.runtime)
-            .finish()
+        self.0.debug("Database", formatter)
     }
 }
 
 /// A root's work under one identity: it reads, and runs transactions.
 #[derive(Clone)]
-pub struct ScopedDatabase(Arc<Root>);
+pub struct ScopedDatabase(Handle);
 
 impl fmt::Debug for ScopedDatabase {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_tuple("ScopedDatabase")
-            .field(&self.0.runtime)
-            .finish()
+        self.0.debug("ScopedDatabase", formatter)
     }
 }
 
 impl ReadSource for ScopedDatabase {
     fn root(&self) -> &Root {
-        &self.0
+        &self.0.root
     }
 
     fn fetch<'a>(&'a self, plan: &'a ReadPlan) -> Fetching<'a> {
         Box::pin(async move {
-            let runtime = &self.0.runtime;
+            let runtime = &self.0.root.runtime;
             let connection = runtime.acquire().await?;
             let fetched = runtime.read(&*connection, plan, Origin::Standalone).await;
             connection.release();
@@ -221,76 +251,110 @@ impl ReadSource for ScopedDatabase {
     }
 }
 
+/// What each transaction context holds: its root, and the attempt it is.
+struct Txn {
+    root: Arc<Root>,
+    attempt: TxnAttempt,
+}
+
+impl Txn {
+    fn fetch<'a>(&'a self, plan: &'a ReadPlan) -> Fetching<'a> {
+        Box::pin(self.attempt.read(&self.root.runtime, plan))
+    }
+}
+
 /// One attempt of a writable transaction, which the closure `transact` runs
 /// is handed.
-pub struct TxnContext {
-    root: Arc<Root>,
-    attempt: Attempt,
-}
+pub struct TxnContext(Txn);
 
 /// One attempt of a read-only transaction, which the closure `read_only`
 /// runs is handed. It has no write verb.
-pub struct ReadOnlyTxnContext {
-    root: Arc<Root>,
-    attempt: Attempt,
+pub struct ReadOnlyTxnContext(Txn);
+
+/// The options a read-only transaction resolved, which hold no concurrency
+/// preference.
+#[derive(Debug, Clone, Copy)]
+pub struct ReadOnlyTxnOptions<'t>(&'t TxnOptions);
+
+impl ReadOnlyTxnOptions<'_> {
+    #[must_use]
+    pub fn isolation(&self) -> IsolationLevel {
+        self.0.isolation()
+    }
 }
 
 /// A context the attempt runner hands a closure.
 trait Context: Sync {
     const ACCESS: AccessMode;
 
-    fn new(root: Arc<Root>, attempt: Attempt) -> Self;
+    fn new(txn: Txn) -> Self;
 
-    fn into_attempt(self) -> Attempt;
+    fn into_txn(self) -> Txn;
 }
 
 impl Context for TxnContext {
     const ACCESS: AccessMode = AccessMode::ReadWrite;
 
-    fn new(root: Arc<Root>, attempt: Attempt) -> Self {
-        Self { root, attempt }
+    fn new(txn: Txn) -> Self {
+        Self(txn)
     }
 
-    fn into_attempt(self) -> Attempt {
-        self.attempt
+    fn into_txn(self) -> Txn {
+        self.0
     }
 }
 
 impl Context for ReadOnlyTxnContext {
     const ACCESS: AccessMode = AccessMode::ReadOnly;
 
-    fn new(root: Arc<Root>, attempt: Attempt) -> Self {
-        Self { root, attempt }
+    fn new(txn: Txn) -> Self {
+        Self(txn)
     }
 
-    fn into_attempt(self) -> Attempt {
-        self.attempt
+    fn into_txn(self) -> Txn {
+        self.0
     }
 }
 
 impl TxnContext {
-    pub(crate) fn attempt(&self) -> &Attempt {
-        &self.attempt
+    /// The options this transaction resolved, which each of its attempts
+    /// observes.
+    #[must_use]
+    pub fn options(&self) -> &TxnOptions {
+        self.0.attempt.options()
+    }
+
+    pub(crate) fn attempt(&self) -> &TxnAttempt {
+        &self.0.attempt
+    }
+}
+
+impl ReadOnlyTxnContext {
+    /// The options this transaction resolved, which each of its attempts
+    /// observes.
+    #[must_use]
+    pub fn options(&self) -> ReadOnlyTxnOptions<'_> {
+        ReadOnlyTxnOptions(self.0.attempt.options())
     }
 }
 
 impl ReadSource for TxnContext {
     fn root(&self) -> &Root {
-        &self.root
+        &self.0.root
     }
 
     fn fetch<'a>(&'a self, plan: &'a ReadPlan) -> Fetching<'a> {
-        Box::pin(self.attempt.read(&self.root.runtime, plan))
+        self.0.fetch(plan)
     }
 }
 
 impl ReadSource for ReadOnlyTxnContext {
     fn root(&self) -> &Root {
-        &self.root
+        &self.0.root
     }
 
     fn fetch<'a>(&'a self, plan: &'a ReadPlan) -> Fetching<'a> {
-        Box::pin(self.attempt.read(&self.root.runtime, plan))
+        self.0.fetch(plan)
     }
 }
 
@@ -353,6 +417,12 @@ async fn exclusive<T, E: From<Error>>(
 }
 
 impl ScopedDatabase {
+    /// This scope with the isolation level its transactions begin at.
+    #[must_use]
+    pub fn with_isolation(&self, isolation: IsolationLevel) -> Self {
+        Self(self.0.with(|options| options.with_isolation(isolation)))
+    }
+
     /// The roots `query` selects, delivered page by page as
     /// [`Readable::stream`](crate::Readable::stream) delivers them, by a
     /// stream that owns a clone of this scope: it can be returned, stored
@@ -377,7 +447,7 @@ impl ScopedDatabase {
     where
         E: From<Error>,
     {
-        exclusive(&self.0.runtime, self.attempt(work)).await
+        exclusive(&self.0.root.runtime, self.attempt(work)).await
     }
 
     /// Runs `work` in a read-only transaction.
@@ -392,22 +462,27 @@ impl ScopedDatabase {
     where
         E: From<Error>,
     {
-        exclusive(&self.0.runtime, self.attempt(work)).await
+        exclusive(&self.0.root.runtime, self.attempt(work)).await
     }
 
-    /// The one attempt runner: begin in the context's access mode, run the
-    /// closure, then end the transaction as the closure's result asks.
+    /// The one attempt runner: begin in the context's access mode at the
+    /// scope's options, run the closure, then end the transaction as the
+    /// closure's result asks.
     async fn attempt<C: Context, T, E: From<Error>>(
         &self,
         work: impl AsyncFn(&C) -> Result<T, E>,
     ) -> Result<T, E> {
-        let attempt = Attempt::begin(&self.0.runtime, C::ACCESS).await?;
-        let context = C::new(Arc::clone(&self.0), attempt);
+        let root = &self.0.root;
+        let attempt = TxnAttempt::begin(&root.runtime, C::ACCESS, &self.0.options).await?;
+        let context = C::new(Txn {
+            root: Arc::clone(root),
+            attempt,
+        });
         let outcome = work(&context).await;
-        let attempt = context.into_attempt();
+        let Txn { attempt, .. } = context.into_txn();
         match outcome {
             Ok(value) => attempt
-                .commit(&self.0.runtime)
+                .commit(&root.runtime)
                 .await
                 .map(|()| value)
                 .map_err(E::from),

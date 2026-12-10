@@ -15,8 +15,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use parallax::{EntityMetadata, NeutralType, Value};
 use parallax_core::{
-    AccessMode, Bind, CellError, DatabaseAdapter, DatabasePort, Dialect, PortConnection, PortError,
-    PortFuture, Release, ResultSet, ResultSetRow, Statement, TaskId, TransactionEnd,
+    Bind, CellError, DatabaseAdapter, DatabasePort, Dialect, PortConnection, PortError, PortFuture,
+    Release, ResultSet, ResultSetRow, Statement, TaskId, TransactionEnd, TxnMode,
 };
 
 /// One row a case states: each attribute's value by its name.
@@ -154,7 +154,7 @@ impl DatabasePort for StandinPort {
 struct StandinConnection(Arc<Standin>);
 
 impl PortConnection for StandinConnection {
-    fn begin(&self, _: AccessMode) -> PortFuture<'_, ()> {
+    fn begin(&self, _: TxnMode) -> PortFuture<'_, ()> {
         Box::pin(async { Ok(()) })
     }
 
@@ -254,7 +254,7 @@ impl RefusingConnection {
 }
 
 impl PortConnection for RefusingConnection {
-    fn begin(&self, _: AccessMode) -> PortFuture<'_, ()> {
+    fn begin(&self, _: TxnMode) -> PortFuture<'_, ()> {
         Box::pin(async { Err(Self::refused()) })
     }
 

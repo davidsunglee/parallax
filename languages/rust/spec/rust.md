@@ -123,15 +123,13 @@ transaction, and a write backed by a value another attempt read or inserted.
 
 - **Rust names the whole slice and lists what it has not built**, in the
   manifest above. Python claims the slice whole.
-- **There is no ambient transaction.** Core describes a call made inside a
-  transaction joining it
-  ([Join authority](../../../core/spec/m-execution-authority.md#join-authority)).
-  A Rust function joins a transaction by taking its context, and a nested
-  `transact` or `read_only` on the same task is refused at run time
-  ([Execution](execution.md#transactions)). That section's three comparisons,
-  of actor, access mode and options, cannot be written in Typed Rust: the
-  context a function is handed carries the transaction's own. Its other
-  refusals stand.
+- **There is no ambient transaction.** A Rust function joins a transaction
+  by taking its context, the explicit value core's
+  [Join authority](../../../core/spec/m-execution-authority.md#join-authority)
+  admits: the context carries the transaction's own actor, access mode and
+  options, so no join compares them, and its rollback-only refusal stands. A
+  nested `transact` or `read_only` on the same task is refused at run time
+  ([Execution](execution.md#transactions)).
 - **A struct always holds its key, and a sequence key is allocated by its own
   call.** The Typed API has no keyless draft
   ([Keyless drafts](../../../core/spec/m-unit-work.md#keyless-drafts)): a

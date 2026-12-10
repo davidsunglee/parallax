@@ -10,12 +10,12 @@ use std::sync::Mutex;
 use std::task::{Context, Poll, Waker};
 
 use parallax_core::{
-    AccessMode, AttributeDeclaration, Bind, Binding, Cardinality, CellError, DatabaseAdapter,
-    DatabasePort, Dialect, DomainModel, EntityDeclaration, EntityIdentity, EntityReference, Error,
-    ErrorKind, FetchedGraph, IncludePath, Location, NeutralType, ObjectQuery, Origin, Path,
-    PortConnection, PortFuture, PositionRows, Predicate, PrimaryKeyGeneration, ReadPlan,
-    RelationshipDeclaration, Release, ResultSet, ResultSetRow, Runtime, Statement, TaskId,
-    TransactionEnd, Value, form_model,
+    AttributeDeclaration, Bind, Binding, Cardinality, CellError, DatabaseAdapter, DatabasePort,
+    Dialect, DomainModel, EntityDeclaration, EntityIdentity, EntityReference, Error, ErrorKind,
+    FetchedGraph, IncludePath, Location, NeutralType, ObjectQuery, Origin, Path, PortConnection,
+    PortFuture, PositionRows, Predicate, PrimaryKeyGeneration, ReadPlan, RelationshipDeclaration,
+    Release, ResultSet, ResultSetRow, Runtime, Statement, TaskId, TransactionEnd, TxnMode, Value,
+    form_model,
 };
 
 const ORDER: EntityIdentity = EntityIdentity::new(Some("sales"), "Order");
@@ -140,7 +140,7 @@ impl Scripted {
 }
 
 impl PortConnection for Scripted {
-    fn begin(&self, _: AccessMode) -> PortFuture<'_, ()> {
+    fn begin(&self, _: TxnMode) -> PortFuture<'_, ()> {
         unreachable!("a read begins no transaction")
     }
 

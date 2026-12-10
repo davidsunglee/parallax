@@ -15,7 +15,8 @@ mod value_object;
 mod write;
 
 pub use database::{
-    Database, DatabaseBuilder, ReadOnlyTxnContext, RootModel, ScopedDatabase, TxnContext,
+    Database, DatabaseBuilder, ReadOnlyTxnContext, ReadOnlyTxnOptions, RootModel, ScopedDatabase,
+    TxnContext,
 };
 pub use entity::{
     Bound, Entity, Field, IgnoringCase, IncludePath, IntoSortKeys, Scope, SortKey, ToMany, ToOne,
@@ -25,12 +26,12 @@ pub use parallax_core::{
     AsOfAxisMetadata, AttributeMetadata, Binding, BindingIssue, BindingPhase, BindingRefusal,
     Cardinality, ColumnSlot, ColumnTier, ConversionError, DatabaseError, Date, DomainModel,
     Edition, EntityIdentity, EntityLayout, EntityMetadata, EntityRow, Error, ErrorKind,
-    IndexMetadata, InheritanceMetadata, InheritanceStrategy, JoinMetadata, KeySequence, ModelIssue,
-    ModelIssues, ModelLocation, Multiplicity, NestedValueObjectMetadata, NeutralType,
-    NullPlacement, Numeric, NumericParameters, PersistenceMode, PrimaryKeyGeneration,
+    IndexMetadata, InheritanceMetadata, InheritanceStrategy, IsolationLevel, JoinMetadata,
+    KeySequence, ModelIssue, ModelIssues, ModelLocation, Multiplicity, NestedValueObjectMetadata,
+    NeutralType, NullPlacement, Numeric, NumericParameters, PersistenceMode, PrimaryKeyGeneration,
     RelationshipKind, RelationshipMetadata, RelationshipOrderMetadata, SlotContributor,
     SlotPosition, SortDirection, StorageLayout, TemporalDimension, Temporality, Time, Timestamp,
-    Uuid, Value, ValueObjectAttributeMetadata, ValueObjectMetadata, Version,
+    TxnOptions, Uuid, Value, ValueObjectAttributeMetadata, ValueObjectMetadata, Version,
 };
 pub use parallax_macros::{Entity, ValueObject};
 pub use read::{
