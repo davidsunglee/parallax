@@ -164,22 +164,30 @@ fn same_table_state(observed: Option<&JsonValue>, stated: &JsonValue) -> bool {
     })
 }
 
-/// Whether each step stating rows published the ones it states, steps in
-/// order and each step's rows in any. A run reports the rows of every read
-/// step, which a step stating none leaves ungraded.
-fn same_step_rows(observed: Option<&JsonValue>, stated: &[JsonValue]) -> bool {
-    let observed: Vec<&JsonValue> = sequence(observed)
+/// Whether `stepRows` holds an entry for each step owning one and for no
+/// other, in step order, and each step stating rows published the ones it
+/// states, in any order. A read step owns an entry, as does a `mutate`
+/// stating rows.
+fn same_step_rows(steps: &[JsonValue], observed: Option<&JsonValue>, stated: &[JsonValue]) -> bool {
+    let owners: Vec<JsonValue> = steps
         .iter()
-        .filter(|observed| {
-            stated
-                .iter()
-                .any(|stated| get(stated, "at") == get(observed, "at"))
+        .enumerate()
+        .filter(|(_, step)| match get(step, "action") {
+            None => get(step, "objectQuery").is_some(),
+            Some(action) => text(Some(action)) == "mutate" && get(step, "expectRows").is_some(),
         })
+        .map(|(index, _)| JsonValue::String(format!("/scenario/{index}")))
         .collect();
-    observed.len() == stated.len()
-        && observed.iter().zip(stated).all(|(observed, stated)| {
-            get(observed, "at") == get(stated, "at")
-                && rows(get(observed, "rows")) == rows(get(stated, "rows"))
+    let observed = sequence(observed);
+    observed
+        .iter()
+        .map(|observed| get(observed, "at"))
+        .eq(owners.iter().map(Some))
+        && stated.iter().all(|stated| {
+            observed
+                .iter()
+                .find(|observed| get(observed, "at") == get(stated, "at"))
+                .is_some_and(|observed| rows(get(observed, "rows")) == rows(get(stated, "rows")))
         })
 }
 
@@ -371,7 +379,7 @@ fn scenario_checks(
             ),
         ),
         (
-            same_step_rows(observed("stepRows"), &step_rows),
+            same_step_rows(steps, observed("stepRows"), &step_rows),
             format!("stepRows: observed {:?}", observed("stepRows")),
         ),
         (

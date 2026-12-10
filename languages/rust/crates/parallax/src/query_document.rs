@@ -85,9 +85,9 @@ struct Document {
     #[serde(deserialize_with = "target")]
     target: String,
     predicate: Node,
-    #[serde(rename = "narrowTo", default)]
+    #[serde(rename = "narrowTo", default, deserialize_with = "present")]
     narrow_to: Option<Selection>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "present")]
     temporal: Option<Temporal>,
     #[serde(rename = "orderBy", default)]
     order_by: Keys,
@@ -134,7 +134,7 @@ impl<'de> Deserialize<'de> for Included {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Segments {
-    #[serde(rename = "appliesTo", default)]
+    #[serde(rename = "appliesTo", default, deserialize_with = "present")]
     applies_to: Option<Selection>,
     segments: Vec<Object<Segment>>,
 }
@@ -147,7 +147,7 @@ struct Segments {
 struct Segment {
     #[serde(deserialize_with = "relationship")]
     rel: Path,
-    #[serde(rename = "narrowTo", default)]
+    #[serde(rename = "narrowTo", default, deserialize_with = "present")]
     narrow_to: Option<Selection>,
 }
 
@@ -201,9 +201,9 @@ impl<'de> Deserialize<'de> for Temporal {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Dimensions {
-    #[serde(rename = "valid-time", default)]
+    #[serde(rename = "valid-time", default, deserialize_with = "present")]
     valid_time: Option<TemporalSelection>,
-    #[serde(rename = "transaction-time", default)]
+    #[serde(rename = "transaction-time", default, deserialize_with = "present")]
     transaction_time: Option<TemporalSelection>,
 }
 
@@ -616,12 +616,16 @@ struct Unary {
 struct Related {
     #[serde(deserialize_with = "path")]
     path: Path,
-    #[serde(rename = "where", default, deserialize_with = "condition")]
+    #[serde(rename = "where", default, deserialize_with = "present")]
     condition: Option<Node>,
 }
 
-fn condition<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Node>, D::Error> {
-    Node::deserialize(deserializer).map(Some)
+/// An optional clause a document states, which it omits rather than
+/// spelling as null.
+fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
+    deserializer: D,
+) -> Result<Option<T>, D::Error> {
+    T::deserialize(deserializer).map(Some)
 }
 
 /// The body of a `narrow` node: the Subtype Selection, the predicate read

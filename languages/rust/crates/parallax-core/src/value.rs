@@ -1,7 +1,9 @@
 use std::cmp::Ordering;
+use std::convert::Infallible;
+use std::fmt;
 use std::hash::{Hash, Hasher};
 
-use crate::model::MemberPosition;
+use crate::model::{EntityId, EntityMetadata, MemberPosition};
 use crate::neutral_type::NeutralType;
 use crate::value_types::{Date, Numeric, Time, Timestamp, Uuid};
 
@@ -173,8 +175,59 @@ impl Hash for KeyValue {
     }
 }
 
-/// Hashes `value` as [`KeyValue`] does.
-pub(crate) fn hash_key<H: Hasher>(value: &Value, state: &mut H) {
+/// An object's identity: its entity and its primary-key values, in key
+/// order.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ObjectKey {
+    entity: EntityId,
+    values: Box<[Value]>,
+}
+
+impl ObjectKey {
+    /// The key of the object `row` states, read from the entity's key
+    /// members.
+    pub(crate) fn of(entity: EntityMetadata<'_>, row: &EntityRow) -> Self {
+        Self::read(entity, |member| {
+            Ok::<_, Infallible>(row.get(member).cloned().unwrap_or(Value::Null))
+        })
+        .unwrap_or_else(|never| match never {})
+    }
+
+    /// The key of the object whose key members hold what `value` reads.
+    pub(crate) fn read<E>(
+        entity: EntityMetadata<'_>,
+        value: impl FnMut(MemberPosition) -> Result<Value, E>,
+    ) -> Result<Self, E> {
+        Ok(Self {
+            entity: entity.id(),
+            values: entity.key_members().map(value).collect::<Result<_, _>>()?,
+        })
+    }
+
+    pub(crate) fn entity(&self) -> EntityId {
+        self.entity
+    }
+}
+
+/// Key values are admitted values, and a key holds no float, so equality is
+/// reflexive.
+impl Eq for ObjectKey {}
+
+/// A key hashes each of its values as a [`KeyValue`] is hashed.
+impl Hash for ObjectKey {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.entity.hash(state);
+        self.values.iter().for_each(|value| hash_key(value, state));
+    }
+}
+
+impl fmt::Display for ObjectKey {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.debug_list().entries(self.values.iter()).finish()
+    }
+}
+
+fn hash_key<H: Hasher>(value: &Value, state: &mut H) {
     let integer = match value {
         Value::Int32(key) => Some(i64::from(*key)),
         Value::Int64(key) => Some(*key),

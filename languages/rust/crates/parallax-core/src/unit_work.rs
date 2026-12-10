@@ -8,10 +8,10 @@ use std::collections::{HashMap, HashSet};
 use crate::edit::{edited, keyed};
 use crate::error::{Error, ErrorKind};
 use crate::model::{DomainModel, EntityMetadata, MemberPosition, PersistenceMode};
-use crate::planned_step::{ObjectKey, ObjectStateKey, Objects, PlannedStep};
+use crate::planned_step::{ObjectStateKey, Objects, PlannedStep};
 use crate::provenance::{AttemptId, InsertionAuthority, Origin, RootId, Stamp};
 use crate::supported::plain;
-use crate::value::{EntityRow, Value};
+use crate::value::{EntityRow, ObjectKey, Value};
 use crate::value_types::ConversionError;
 use crate::version::Version;
 
