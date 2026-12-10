@@ -14,7 +14,7 @@ use crate::neutral_type::NeutralType;
 use crate::object_query::{ObjectQuery, SortKey};
 use crate::port::Bind;
 use crate::predicate::{Comparison, Operand, Path, Predicate, Quantifier};
-use crate::read_planning::ReadPlan;
+use crate::read_planning::{Continuation, ReadPlan};
 use crate::value::Value;
 
 const SALES: EntityIdentity = EntityIdentity::new(Some("sales"), "Wallet");
@@ -46,6 +46,16 @@ fn id_is(value: i64) -> Predicate {
 
 /// The statement text `plan` renders, unlocked.
 fn sql(model: &DomainModel, plan: &ReadPlan) -> String {
+    rendered(model, plan).0
+}
+
+/// The values `plan`'s root statement binds, in its text's order.
+fn binds(model: &DomainModel, plan: &ReadPlan) -> Vec<Bind> {
+    rendered(model, plan).1
+}
+
+/// The statement text `plan` renders, unlocked, and what it binds.
+fn rendered(model: &DomainModel, plan: &ReadPlan) -> (String, Vec<Bind>) {
     let binding = Binding::new(
         &Dialect::POSTGRES,
         "schema",
@@ -55,14 +65,15 @@ fn sql(model: &DomainModel, plan: &ReadPlan) -> String {
         [],
     );
     let resolved = resolve(&binding, model).unwrap();
-    StatementCache::new(NonZeroUsize::MIN)
-        .template(
-            &StatementShape::read(plan, ReadLock::None),
-            model,
-            &resolved,
-        )
-        .sql()
-        .to_string()
+    let template = StatementCache::new(NonZeroUsize::MIN).template(
+        &StatementShape::read(plan, ReadLock::None),
+        model,
+        &resolved,
+    );
+    (
+        template.sql().to_string(),
+        plan.binds(template.read_binds()),
+    )
 }
 
 #[test]
@@ -86,7 +97,7 @@ fn a_junction_joins_its_operands_as_authored_and_only_a_group_or_a_negation_pare
          where t0.id = ? or t0.id = ? and not (t0.id = ? and 1 = 1) and (t0.id = ? or 1 = 0)"
     );
     assert_eq!(
-        plan.binds(),
+        binds(&model, &plan),
         [1, 2, 3, 4].map(|id| Bind::Scalar(Value::Int64(id)))
     );
     let or = planned(
@@ -152,7 +163,7 @@ fn a_null_placement_orders_a_nullable_member_alone_and_the_cap_binds_last() {
             )
         );
         assert_eq!(
-            plan.binds(),
+            binds(&model, &plan),
             [Bind::Scalar(Value::Int64(1)), Bind::Scalar(Value::Int64(5))]
         );
     }
@@ -202,7 +213,7 @@ fn a_page_orders_by_its_continuation_order_and_binds_its_window_after_its_operan
          order by t0.note desc, t0.id asc limit ? offset ?"
     );
     assert_eq!(
-        by_note.binds(),
+        binds(&model, &by_note),
         [1, 3, 4].map(|value| Bind::Scalar(Value::Int64(value))),
         "the window reads one root past the page"
     );
@@ -222,7 +233,7 @@ fn a_page_orders_by_its_continuation_order_and_binds_its_window_after_its_operan
         "a Sort Key over the primary key already makes the order total"
     );
     assert_eq!(
-        by_key.binds(),
+        binds(&model, &by_key),
         [1, 1, 4].map(|value| Bind::Scalar(Value::Int64(value))),
         "the cap leaves one root past the offset, and no lookahead"
     );
@@ -230,6 +241,199 @@ fn a_page_orders_by_its_continuation_order_and_binds_its_window_after_its_operan
         sql(&model, &paged(vec![note], None, (2, 0))),
         sql(&model, &by_note),
         "every page of a query shares one statement text"
+    );
+}
+
+/// The stream page of `query` after the root whose coordinate is
+/// `coordinate`, or its first page.
+fn streamed(model: &DomainModel, query: ObjectQuery, coordinate: Option<Vec<Value>>) -> ReadPlan {
+    let first = planned(model, query).streamed(2).unwrap();
+    match coordinate {
+        None => first,
+        Some(coordinate) => first.continued(Continuation {
+            delivered: 2,
+            coordinate: coordinate.into(),
+        }),
+    }
+}
+
+fn sort(member: &'static str, direction: SortDirection, nulls: NullPlacement) -> SortKey {
+    SortKey {
+        attribute: Path::member(member),
+        direction,
+        nulls,
+    }
+}
+
+#[test]
+fn a_stream_page_captures_each_coordinate_and_seeks_after_the_last_root_kept() {
+    let model = model();
+    let by_note = |coordinate| {
+        streamed(
+            &model,
+            ObjectQuery {
+                order_by: vec![sort(
+                    "note",
+                    SortDirection::Descending,
+                    NullPlacement::NullsFirst,
+                )],
+                ..ObjectQuery::filtered(Predicate::Constant(true))
+            },
+            coordinate,
+        )
+    };
+    let first = by_note(None);
+    assert_eq!(
+        sql(&model, &first),
+        "select t0.id, t0.note, t0.note parallax_seek_0, t0.id parallax_seek_1 \
+         from px.wallet t0 order by t0.note desc, t0.id asc limit ?"
+    );
+    assert_eq!(binds(&model, &first), [Bind::Scalar(Value::Int64(3))]);
+    let after = by_note(Some(vec![Value::String("b".into()), Value::Int64(4)]));
+    assert_eq!(
+        sql(&model, &after),
+        "select t0.id, t0.note, t0.note parallax_seek_0, t0.id parallax_seek_1 \
+         from px.wallet t0 where t0.note <= ? and (t0.note < ? or (t0.note = ? and \
+         (t0.id > ? or t0.id is null))) order by t0.note desc, t0.id asc limit ?",
+        "a descending term whose nulls come first leaves them behind the coordinate"
+    );
+    let note = || Bind::Scalar(Value::String("b".into()));
+    assert_eq!(
+        binds(&model, &after),
+        [
+            note(),
+            note(),
+            note(),
+            Bind::Scalar(Value::Int64(4)),
+            Bind::Scalar(Value::Int64(3))
+        ]
+    );
+    let null = by_note(Some(vec![Value::Null, Value::Int64(4)]));
+    assert_eq!(
+        sql(&model, &null),
+        "select t0.id, t0.note, t0.note parallax_seek_0, t0.id parallax_seek_1 \
+         from px.wallet t0 where (t0.note is not null or (t0.note is null and \
+         (t0.id > ? or t0.id is null))) order by t0.note desc, t0.id asc limit ?",
+        "a null carrier ties as a null test and binds nothing"
+    );
+    assert_eq!(
+        binds(&model, &null),
+        [4, 3].map(|value| Bind::Scalar(Value::Int64(value)))
+    );
+    assert_eq!(
+        sql(
+            &model,
+            &by_note(Some(vec![Value::String("z".into()), Value::Int64(9)]))
+        ),
+        sql(&model, &after),
+        "every page of one null pattern shares one statement text"
+    );
+}
+
+#[test]
+fn a_seek_whose_leading_nulls_come_last_reads_them_in_an_arm_of_their_own() {
+    let model = model();
+    let after = |predicate, coordinate| {
+        streamed(
+            &model,
+            ObjectQuery {
+                order_by: vec![sort(
+                    "note",
+                    SortDirection::Ascending,
+                    NullPlacement::NullsLast,
+                )],
+                limit: Some(3),
+                ..ObjectQuery::filtered(predicate)
+            },
+            Some(coordinate),
+        )
+    };
+    let either = Predicate::Or(vec![id_is(1), id_is(2)]);
+    let page = after(either, vec![Value::String("b".into()), Value::Int64(4)]);
+    let arm = |condition: &str| {
+        format!(
+            "select t0.id, t0.note, t0.note parallax_seek_0, t0.id parallax_seek_1 \
+             from px.wallet t0 where (t0.id = ? or t0.id = ?) and {condition} \
+             order by t0.note asc, t0.id asc limit ?"
+        )
+    };
+    assert_eq!(
+        sql(&model, &page),
+        format!(
+            "select u.id, u.note, u.parallax_seek_0, u.parallax_seek_1 from (({}) union all \
+             ({})) u order by u.parallax_seek_0 asc, u.parallax_seek_1 asc limit ?",
+            arm(
+                "t0.note >= ? and (t0.note > ? or t0.note is null or (t0.note = ? and \
+                 (t0.id > ? or t0.id is null)))"
+            ),
+            arm("t0.note is null"),
+        ),
+        "the query's disjunction is grouped beside the seek"
+    );
+    let int = |value| Bind::Scalar(Value::Int64(value));
+    let note = || Bind::Scalar(Value::String("b".into()));
+    assert_eq!(
+        binds(&model, &page),
+        [
+            int(1),
+            int(2),
+            note(),
+            note(),
+            note(),
+            int(4),
+            int(1),
+            int(1),
+            int(2),
+            int(1),
+            int(1)
+        ],
+        "each arm binds the query's operands, the second arm after the first, and \
+         every cap reads what the limit leaves after the two roots delivered"
+    );
+    let nested = after(
+        Predicate::And(vec![Predicate::Or(vec![id_is(1), id_is(2)]), id_is(3)]),
+        vec![Value::Null, Value::Int64(4)],
+    );
+    assert!(
+        sql(&model, &nested).contains(" where (t0.id = ? or t0.id = ? and t0.id = ?) and "),
+        "a conjunction holding an ungrouped disjunction is grouped whole: {}",
+        sql(&model, &nested)
+    );
+    let single = after(id_is(1), vec![Value::Null, Value::Int64(4)]);
+    assert!(
+        sql(&model, &single).contains(" where t0.id = ? and (t0.note is null and "),
+        "a single comparison needs no group: {}",
+        sql(&model, &single)
+    );
+    let spent = after(Predicate::Constant(true), vec![Value::Null, Value::Null]);
+    assert!(
+        sql(&model, &spent).contains(" where 1 = 0 order by "),
+        "a coordinate the ordering placed last is followed by nothing"
+    );
+}
+
+#[test]
+fn a_captured_coordinate_takes_an_alias_no_column_of_the_model_spells() {
+    let model = form_model(vec![
+        EntityDeclaration::new(SALES)
+            .table(Some("wallet"))
+            .attributes([AttributeDeclaration::new(
+                "id",
+                NeutralType::Int64,
+                Some("parallax_seek_0".into()),
+            )
+            .primary_key(Some(PrimaryKeyGeneration::ApplicationAssigned))]),
+    ])
+    .unwrap();
+    let plan = streamed(
+        &model,
+        ObjectQuery::filtered(Predicate::Constant(true)),
+        None,
+    );
+    assert_eq!(
+        sql(&model, &plan),
+        "select t0.parallax_seek_0, t0.parallax_seek_0 parallax_seek_1 from px.wallet t0 \
+         order by t0.parallax_seek_0 asc limit ?"
     );
 }
 
@@ -377,7 +581,7 @@ fn navigated(entity: &EntityIdentity, predicate: Predicate) -> (String, Vec<Bind
     .unwrap();
     let sql = sql(&model, &plan);
     let (_, from) = sql.split_once(" from ").unwrap();
-    (from.to_owned(), plan.binds().clone())
+    (from.to_owned(), binds(&model, &plan))
 }
 
 fn text(value: &str) -> Bind {

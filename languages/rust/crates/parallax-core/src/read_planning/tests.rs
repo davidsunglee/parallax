@@ -1,4 +1,4 @@
-use super::{ReadPlan, Source};
+use super::{Continuation, ReadPlan, RootBind, Source};
 use crate::error::Error;
 use crate::neutral_type::NeutralType;
 use crate::object_query::{IncludePath, ObjectQuery, SortKey, UnbuiltClause};
@@ -71,7 +71,7 @@ fn every_surface_reaches_one_shape_and_binds_its_operand_apart_from_it() {
     );
     assert_eq!(typed.levels(), built.levels());
     assert_eq!(
-        typed.binds(),
+        typed.binds(&[RootBind::Operands]),
         [Bind::Scalar(Value::Int64(1))],
         "the shape holds no operand"
     );
@@ -92,7 +92,7 @@ fn a_read_of_at_most_one_root_keeps_a_tighter_authored_cap() {
         )
         .unwrap()
         .at_most_one()
-        .binds()
+        .binds(&[RootBind::Rows])
     };
     assert_eq!(capped(None), [Bind::Scalar(Value::Int64(2))]);
     assert_eq!(capped(Some(1)), [Bind::Scalar(Value::Int64(1))]);
@@ -123,7 +123,7 @@ fn a_page_reads_one_root_past_its_size_unless_the_cap_leaves_less() {
     };
     let window = |limit, size, offset| {
         let plan = page(limit, size, offset).unwrap();
-        let binds = plan.binds();
+        let binds = plan.binds(&[RootBind::Operands, RootBind::Rows, RootBind::Offset]);
         let reads = plan.reads_roots();
         (binds, reads, plan.kept(usize::MAX))
     };
@@ -147,6 +147,73 @@ fn a_page_reads_one_root_past_its_size_unless_the_cap_leaves_less() {
         page(None, 0, 0).unwrap_err().code(),
         "query-clause-invalid",
         "a page holds at least one root"
+    );
+}
+
+#[test]
+fn a_stream_page_reads_one_root_past_its_size_unless_the_cap_leaves_less() {
+    let model = model();
+    let stream = |limit, size| {
+        planned(
+            &model,
+            ObjectQuery {
+                limit,
+                ..ObjectQuery::filtered(Predicate::Constant(true))
+            },
+        )
+        .unwrap()
+        .streamed(size)
+    };
+    let window = |limit, size, delivered| {
+        let first = stream(limit, size).unwrap();
+        let plan = match delivered {
+            0 => first,
+            delivered => first.continued(Continuation {
+                delivered,
+                coordinate: Box::new([Value::Int64(9)]),
+            }),
+        };
+        let rows = plan.binds(&[RootBind::Rows]);
+        (rows, plan.reads_roots(), plan.kept(usize::MAX))
+    };
+    let rows = |rows: i64| vec![Bind::Scalar(Value::Int64(rows))];
+    assert_eq!(window(None, 2, 0), (rows(3), true, 2));
+    assert_eq!(window(None, 2, 6), (rows(3), true, 2));
+    assert_eq!(window(Some(5), 2, 2), (rows(3), true, 2));
+    assert_eq!(window(Some(5), 2, 4), (rows(1), true, 2));
+    assert_eq!(window(Some(4), 2, 4), (rows(0), false, 2));
+    assert_eq!(
+        stream(None, 2)
+            .unwrap()
+            .continued(Continuation {
+                delivered: 2,
+                coordinate: Box::new([Value::Int64(9)]),
+            })
+            .binds(&[RootBind::Carrier(0)]),
+        [Bind::Scalar(Value::Int64(9))],
+        "a carrier binds back as it was read"
+    );
+    assert_eq!(
+        stream(None, 0).unwrap_err().code(),
+        "query-clause-invalid",
+        "a stream's page holds at least one root"
+    );
+    let paged = planned(&model, ObjectQuery::filtered(Predicate::Constant(true)))
+        .unwrap()
+        .paged(2, 0)
+        .unwrap();
+    assert_eq!(
+        paged.continuation(),
+        None,
+        "a page resumes from no coordinate"
+    );
+    assert_eq!(
+        paged.clone().continued(Continuation {
+            delivered: 2,
+            coordinate: Box::new([Value::Int64(9)]),
+        }),
+        paged,
+        "a continuation leaves a page the page it was"
     );
 }
 

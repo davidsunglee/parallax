@@ -1,0 +1,8 @@
+error: lifetime may not live long enough
+  --> ui/a_transaction_stream_cannot_escape_its_closure.rs:13:30
+   |
+13 |         .transact(async |tx| Ok::<_, parallax::Error>(tx.stream(Wallet::all())))
+   |                          --- ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ returning this value requires that `'1` must outlive `'2`
+   |                          | |
+   |                          | return type of async closure is Result<SnapshotStream<'2, Wallet>, parallax::Error>
+   |                          has type `&'1 TxnContext`

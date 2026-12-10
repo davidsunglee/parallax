@@ -36,7 +36,7 @@ pub struct ReadPlan {
 }
 
 /// Which of the roots its query selects a read delivers.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 enum Delivery {
     /// Every one.
     Whole,
@@ -46,11 +46,42 @@ enum Delivery {
     /// The `size` roots of the Continuation Order after its first
     /// `offset`.
     Page { size: u64, offset: u64 },
+    /// One page of a stream: the `size` roots of the Continuation Order
+    /// after the root a continuation names, or from the first.
+    Stream {
+        size: u64,
+        after: Option<Continuation>,
+    },
+}
+
+/// Where a stream resumes: how many roots it delivered, and the coordinate
+/// the database evaluated for the last of them, one carrier for each
+/// Continuation Order term. A carrier is never decoded or admitted; it is
+/// compared only by its own equality and bound back as it was read.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Continuation {
+    pub(crate) delivered: u64,
+    pub(crate) coordinate: Box<[Value]>,
+}
+
+/// What one placeholder run of a root statement binds from its plan, in
+/// the order the statement's text places them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum RootBind {
+    /// The predicate's operands.
+    Operands,
+    /// How many roots the statement reads: the cap, or a page's window.
+    Rows,
+    /// How many roots an offset page passes over.
+    Offset,
+    /// The carrier of a continuation's coordinate for the term at this
+    /// index.
+    Carrier(usize),
 }
 
 /// The window a page's root statement reads: `rows` roots after the first
-/// `offset`, of which it keeps at most `kept`. A lookahead root past `kept`
-/// says another root follows the page.
+/// `offset`, or for a stream page after its seek, of which it keeps at most
+/// `kept`. A lookahead root past `kept` says another root follows the page.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct PageRequest {
     rows: u64,
@@ -162,6 +193,46 @@ impl ReadPlan {
                 "a page holds at least one root, and this one holds none",
             ));
         }
+        Ok(Self {
+            delivery: Delivery::Page { size, offset },
+            ..self.continuation_ordered()
+        })
+    }
+
+    /// The plan reading a stream's first page: `size` roots in the
+    /// Continuation Order, each captured with the coordinate the database
+    /// evaluated for it, and one lookahead root past them that only the
+    /// next page delivers. The query's cap bounds every page.
+    ///
+    /// # Errors
+    ///
+    /// A [`ErrorKind::Usage`] error for pages of no roots.
+    pub fn streamed(self, size: u64) -> Result<Self, Error> {
+        if size == 0 {
+            return Err(Error::new(
+                ErrorKind::Usage,
+                "query-clause-invalid",
+                "a stream's page holds at least one root, and this one holds none",
+            ));
+        }
+        Ok(Self {
+            delivery: Delivery::Stream { size, after: None },
+            ..self.continuation_ordered()
+        })
+    }
+
+    /// The plan of the stream page after the root `continuation` names.
+    pub(crate) fn continued(mut self, continuation: Continuation) -> Self {
+        if let Delivery::Stream { after, .. } = &mut self.delivery {
+            *after = Some(continuation);
+        }
+        self
+    }
+
+    /// The plan whose root statement orders by the Continuation Order: the
+    /// query's Sort Keys, then the primary key ascending unless a Sort Key
+    /// already orders by it.
+    fn continuation_ordered(self) -> Self {
         let root = &self.levels[0];
         let order = if root.order.iter().any(|term| term.member == self.key) {
             Arc::clone(&root.order)
@@ -178,11 +249,7 @@ impl ReadPlan {
         })
         .chain(self.levels[1..].iter().cloned())
         .collect();
-        Ok(Self {
-            levels,
-            delivery: Delivery::Page { size, offset },
-            ..self
-        })
+        Self { levels, ..self }
     }
 
     /// The include positions the read publishes, of which the root's is the
@@ -206,9 +273,23 @@ impl ReadPlan {
         self.delivery == Delivery::AtMostOne
     }
 
-    /// Whether the read delivers one page.
+    /// Whether the read delivers one offset page.
     pub(crate) fn paged_delivery(&self) -> bool {
         matches!(self.delivery, Delivery::Page { .. })
+    }
+
+    /// Whether the read delivers one page of a stream.
+    pub(crate) fn streamed_delivery(&self) -> bool {
+        matches!(self.delivery, Delivery::Stream { .. })
+    }
+
+    /// Where a stream page resumes; none for a stream's first page and for
+    /// a read that is no stream page.
+    pub(crate) fn continuation(&self) -> Option<&Continuation> {
+        match &self.delivery {
+            Delivery::Stream { after, .. } => after.as_ref(),
+            _ => None,
+        }
     }
 
     /// Whether the read issues its root statement: a page starting at or
@@ -226,12 +307,17 @@ impl ReadPlan {
     }
 
     /// A page's window: its size and a lookahead root, or, where the cap
-    /// leaves no more than a page after its offset, exactly that remainder.
+    /// leaves no more than a page after the roots before it, exactly that
+    /// remainder.
     fn page_request(&self) -> Option<PageRequest> {
-        let Delivery::Page { size, offset } = self.delivery else {
-            return None;
+        let (size, preceding, offset) = match &self.delivery {
+            Delivery::Page { size, offset } => (*size, *offset, *offset),
+            Delivery::Stream { size, after } => {
+                (*size, after.as_ref().map_or(0, |after| after.delivered), 0)
+            }
+            Delivery::Whole | Delivery::AtMostOne => return None,
         };
-        let remainder = self.limit.map(|limit| limit.saturating_sub(offset));
+        let remainder = self.limit.map(|limit| limit.saturating_sub(preceding));
         let rows = match remainder {
             Some(remainder) if remainder <= size => remainder,
             _ => size.saturating_add(1),
@@ -243,17 +329,29 @@ impl ReadPlan {
         })
     }
 
-    /// The root statement's binds, in its shape's bind order: the
-    /// predicate's operands, then the cap, or a page's row count and
-    /// offset.
-    pub(crate) fn binds(&self) -> Vec<Bind> {
+    /// The root statement's binds, as its text places them: `runs` names
+    /// what each run of its placeholders binds.
+    pub(crate) fn binds(&self, runs: &[RootBind]) -> Vec<Bind> {
         let count =
             |count: u64| Bind::Scalar(Value::Int64(i64::try_from(count).unwrap_or(i64::MAX)));
-        let window = match self.page_request() {
-            Some(request) => vec![count(request.rows), count(request.offset)],
-            None => self.limit.map(count).into_iter().collect(),
-        };
-        self.operands.iter().cloned().chain(window).collect()
+        let request = self.page_request();
+        let mut binds = Vec::with_capacity(self.operands.len() + runs.len());
+        for run in runs {
+            match *run {
+                RootBind::Operands => binds.extend(self.operands.iter().cloned()),
+                RootBind::Rows => binds.push(count(
+                    request.map_or(self.limit.unwrap_or(u64::MAX), |request| request.rows),
+                )),
+                RootBind::Offset => binds.push(count(request.map_or(0, |request| request.offset))),
+                RootBind::Carrier(term) => {
+                    let carrier = self
+                        .continuation()
+                        .map(|after| after.coordinate[term].clone());
+                    binds.push(Bind::Scalar(carrier.unwrap_or_else(|| unreachable!())));
+                }
+            }
+        }
+        binds
     }
 }
 

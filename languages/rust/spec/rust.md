@@ -376,7 +376,7 @@ Test packages under the test root are workspace members and no artifact.
 | Artifact/package | Production or development-only | Included source scopes | External runtime dependencies | Depends on artifacts | Public exports/entry points |
 |---|---|---|---|---|---|
 | `parallax-core` (the common runtime) | production | `parallax_core` | `jiff`, `rust_decimal`, `serde`, `uuid` | (none) | `parallax_core`: the engine the other crates build on |
-| `parallax` (snapshot lifecycle extension) | production | `parallax` | `jiff`, `rust_decimal`, `serde`, `uuid` | `parallax-core`, `parallax-macros` | `parallax`: the API an application calls, and the derives it re-exports |
+| `parallax` (snapshot lifecycle extension) | production | `parallax` | `futures-core`, `jiff`, `rust_decimal`, `serde`, `uuid` | `parallax-core`, `parallax-macros` | `parallax`: the API an application calls, and the derives it re-exports |
 | `parallax-macros` (derive macros) | production, compile-time only | `parallax_macros` | `prettyplease`, `proc-macro2`, `quote`, `syn` | (none) | the derive macros, which an application reaches through `parallax` |
 | `parallax-descriptor` (descriptor interchange) | production, optional | `parallax_descriptor` | `regex` | `parallax-core`, `parallax-yaml-json` | `parallax_descriptor`: descriptor ingestion and export |
 | `parallax-yaml-json` (document reading and writing) | production, optional | `parallax_yaml_json` | `saphyr-parser`, `serde`, `serde_json` | (none) | `parallax_yaml_json`: the YAML and JSON reader and writer of the crates that read documents |

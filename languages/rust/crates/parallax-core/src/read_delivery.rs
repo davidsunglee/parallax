@@ -17,7 +17,7 @@ use crate::port::{
     Bind, PortConnection, PortError, PortFuture, ResultSet, ResultSetRow, Statement,
 };
 use crate::provenance::Origin;
-use crate::read_planning::{IncludeTree, Level, ReadPlan, Source};
+use crate::read_planning::{Continuation, IncludeTree, Level, ReadPlan, Source};
 use crate::sql::{StatementCache, StatementShape, StatementTemplate, Window};
 use crate::value::{EntityRow, KeyValue, ObjectKey, Value};
 use crate::value_types::ConversionError;
@@ -33,6 +33,30 @@ pub struct FetchedGraph {
     positions: Vec<PositionRows>,
     /// Whether a root follows the page the read delivered.
     has_next: bool,
+    /// Where a stream continues after the page the read delivered.
+    next: StreamNext,
+}
+
+/// What follows a stream page's roots.
+enum StreamNext {
+    /// Nothing: the stream is exhausted, or the read is no stream page.
+    End,
+    /// The page after the root this continuation names.
+    After(Continuation),
+    /// The refusal of two roots tied in the Continuation Order, which the
+    /// stream reports once it has delivered the roots before them.
+    Refused(Error),
+}
+
+/// What a stream delivers after one page's roots.
+#[derive(Debug)]
+pub enum Following {
+    /// The page this plan reads.
+    Page(ReadPlan),
+    /// Nothing more.
+    End,
+    /// This refusal, once.
+    Refused(Error),
 }
 
 /// One level's rows and the template that says where each member's cell
@@ -68,6 +92,27 @@ impl FetchedLevel {
             cells: template.member_cells(),
             next: 0,
         }
+    }
+
+    /// The coordinate the database evaluated for the row at `row`, one
+    /// carrier for each member `ordered` names, read from the cells
+    /// capturing them as each member's type reads and never admitted.
+    fn coordinate(
+        &self,
+        entity: EntityMetadata<'_>,
+        ordered: &[MemberPosition],
+        row: usize,
+    ) -> Result<Box<[Value]>, Error> {
+        let (template, rows, _) = self.0.as_ref().unwrap_or_else(|| unreachable!());
+        let row = rows.row(row);
+        ordered
+            .iter()
+            .zip(template.coordinate_cells())
+            .map(|(&member, &cell)| {
+                row.value(cell, entity.member(member).neutral_type())
+                    .map_err(|error| Error::from(PortError::Cell(error)))
+            })
+            .collect()
     }
 
     /// The value of `member` in the row at `row`, read as its declared type.
@@ -167,6 +212,20 @@ impl FetchedGraph {
     #[must_use]
     pub fn has_next(&self) -> bool {
         self.has_next
+    }
+
+    /// What a stream delivers after the page this read fetched, whose plan
+    /// was `plan`: the page after its last root, nothing, or the refusal of
+    /// a tie it found. A read that is no stream page is followed by nothing.
+    #[must_use]
+    pub fn following(&self, plan: ReadPlan) -> Following {
+        match &self.next {
+            StreamNext::End => Following::End,
+            StreamNext::After(continuation) => {
+                Following::Page(plan.continued(continuation.clone()))
+            }
+            StreamNext::Refused(refusal) => Following::Refused(refusal.clone()),
+        }
     }
 
     /// The rows and edges of each include position, by position.
@@ -411,19 +470,22 @@ struct Reading<'r> {
 }
 
 impl Reading<'_> {
-    /// Runs the statement of each shape with its binds, all of them polled
+    fn template(&self, shape: &StatementShape) -> Arc<StatementTemplate> {
+        self.statements.template(shape, self.model, self.binding)
+    }
+
+    /// Runs the statement of each template with its binds, all of them polled
     /// together on the one connection and presented in the order given,
     /// refusing rows past what a snapshot indexes, so that no table of the
     /// read outgrows a `u32`. Each statement runs to its answer before the
     /// first failure among them is reported.
     async fn run(
         &mut self,
-        requests: Vec<(StatementShape, Vec<Bind>)>,
+        requests: Vec<(Arc<StatementTemplate>, Vec<Bind>)>,
     ) -> Result<Vec<FetchedLevel>, Error> {
         let (templates, statements): (Vec<_>, Vec<_>) = requests
             .into_iter()
-            .map(|(shape, binds)| {
-                let template = self.statements.template(&shape, self.model, self.binding);
+            .map(|(template, binds)| {
                 let statement = Statement::new(Arc::clone(template.sql()), binds);
                 (template, statement)
             })
@@ -506,7 +568,9 @@ struct Held {
 /// issues one statement over the distinct values its parent rows join on,
 /// and none where they join on none; a back reference issues none. A page
 /// drops its lookahead root before any level below the root, and a page
-/// the query's cap leaves empty issues no statement.
+/// the query's cap leaves empty issues no statement. A stream page also
+/// drops every root from the first two its coordinates tie, and keeps
+/// where the next page resumes.
 pub(crate) async fn read(
     connection: &dyn PortConnection,
     plan: &ReadPlan,
@@ -521,11 +585,13 @@ pub(crate) async fn read(
         locked: matches!(origin, Origin::TxnAttempt(_)),
         fetched: 0,
     };
-    refuse_locking_page(plan, model, origin)?;
+    refuse_locking_delivery(plan, model, origin)?;
     let tree = plan.includes();
     let root = if plan.reads_roots() {
         let shape = StatementShape::read(plan, reading.lock(plan.levels()[0].entity));
-        let mut answers = reading.run(vec![(shape, plan.binds())]).await?;
+        let template = reading.template(&shape);
+        let binds = plan.binds(template.read_binds());
+        let mut answers = reading.run(vec![(template, binds)]).await?;
         answers.pop().unwrap_or_else(|| unreachable!())
     } else {
         FetchedLevel(None)
@@ -538,7 +604,13 @@ pub(crate) async fn read(
         ));
     }
     let returned = root.len();
-    let root = root.keep(plan.kept(returned));
+    let (kept, next) = if plan.streamed_delivery() {
+        let preceding = plan.continuation().map_or(0, |after| after.delivered);
+        streamed(model, plan, &root, preceding)?
+    } else {
+        (plan.kept(returned), StreamNext::End)
+    };
+    let root = root.keep(kept);
     let has_next = root.len() < returned;
     let mut fetch = Fetch {
         model,
@@ -555,30 +627,89 @@ pub(crate) async fn read(
     for depth in tree.depths() {
         fetch.depth(&mut reading, depth).await?;
     }
-    fetch.graph(has_next)
+    fetch.graph(has_next, next)
 }
 
-/// Refuses a page that a writable attempt would read under a shared lock,
-/// before the read issues anything: a locking page needs a statement form
-/// of its own, which Parallax does not build yet.
+/// How many of the roots a stream page's statement returned, `root`, the
+/// page keeps, and what follows them, `preceding` roots having been
+/// delivered before it. Two adjacent roots at one coordinate end the
+/// stream: the page keeps the roots before the first of them, and the
+/// stream is then refused. The scan reaches the lookahead root, so a tie
+/// across a page boundary is found before a seek could pass over it.
+fn streamed(
+    model: &DomainModel,
+    plan: &ReadPlan,
+    root: &FetchedLevel,
+    preceding: u64,
+) -> Result<(usize, StreamNext), Error> {
+    let level = &plan.levels()[0];
+    let entity = model.entity_by_id(level.entity);
+    let ordered: Vec<MemberPosition> = level.order.iter().map(|term| term.member).collect();
+    let coordinates = (0..root.len())
+        .map(|row| root.coordinate(entity, &ordered, row))
+        .collect::<Result<Vec<_>, _>>()?;
+    let delivered = |kept: usize| preceding.saturating_add(u64::try_from(kept).unwrap_or(u64::MAX));
+    if let Some(tied) = (1..coordinates.len()).find(|&row| coordinates[row] == coordinates[row - 1])
+    {
+        let kept = tied - 1;
+        let order = ordered
+            .iter()
+            .map(|&member| format!("{}.{}", entity.identity(), entity.member(member).name()))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let refusal = Error::new(
+            ErrorKind::InvalidData,
+            "snapshot-stream-continuation-order-not-total",
+            format!(
+                "the stream cannot deliver past its first {} roots: the next two stand at one \
+                 Continuation Order coordinate, {:?}, so ({order}) is not total over the stored \
+                 data",
+                delivered(kept),
+                coordinates[kept],
+            ),
+        );
+        return Ok((kept, StreamNext::Refused(refusal)));
+    }
+    let kept = plan.kept(coordinates.len());
+    let next = if kept < coordinates.len() {
+        StreamNext::After(Continuation {
+            delivered: delivered(kept),
+            coordinate: coordinates[kept - 1].clone(),
+        })
+    } else {
+        StreamNext::End
+    };
+    Ok((kept, next))
+}
+
+/// Refuses a page or a stream that a writable attempt would read under a
+/// shared lock, before the read issues anything: a locking page needs a
+/// statement form of its own, which Parallax does not build yet.
 ///
 /// # Errors
 ///
-/// A [`ErrorKind::Usage`] error for such a page.
-pub(crate) fn refuse_locking_page(
+/// A [`ErrorKind::Usage`] error for such a delivery.
+pub(crate) fn refuse_locking_delivery(
     plan: &ReadPlan,
     model: &DomainModel,
     origin: Origin,
 ) -> Result<(), Error> {
     let entity = model.entity_by_id(plan.levels()[0].entity);
     let locked = matches!(origin, Origin::TxnAttempt(_));
-    if plan.paged_delivery() && read_lock(locked, entity) == ReadLock::Shared {
+    let delivery = if plan.paged_delivery() {
+        "a page"
+    } else if plan.streamed_delivery() {
+        "a stream"
+    } else {
+        return Ok(());
+    };
+    if read_lock(locked, entity) == ReadLock::Shared {
         return Err(Error::new(
             ErrorKind::Usage,
             "query-feature-unsupported",
             format!(
-                "a page of {}, which a writable transaction reads under a shared lock, is not \
-                 built yet: read it in a read-only transaction or outside one",
+                "{delivery} of {}, which a writable transaction reads under a shared lock, is \
+                 not built yet: read it in a read-only transaction or outside one",
                 entity.identity()
             ),
         ));
@@ -620,8 +751,9 @@ impl Fetch<'_> {
             .filter(|(_, (_, keys))| !keys.is_empty())
             .map(|(level, (_, keys))| {
                 let parent = level.parent.unwrap_or_else(|| unreachable!());
+                let shape = StatementShape::level(level, Window::Whole, reading.lock(level.entity));
                 (
-                    StatementShape::level(level, Window::Whole, reading.lock(level.entity)),
+                    reading.template(&shape),
                     vec![Bind::Array(parent.key_type, keys.clone())],
                 )
             })
@@ -682,8 +814,9 @@ impl Fetch<'_> {
 
     /// The graph the read fetched, each position's rows placed in its
     /// entity's table, refused where one root reaches unequal observations
-    /// of one row; `has_next` says whether a root follows its page.
-    fn graph(self, has_next: bool) -> Result<FetchedGraph, Error> {
+    /// of one row; `has_next` says whether a root follows its page, and
+    /// `next` what a stream delivers after it.
+    fn graph(self, has_next: bool, next: StreamNext) -> Result<FetchedGraph, Error> {
         let Tabled {
             tables,
             placed,
@@ -726,6 +859,7 @@ impl Fetch<'_> {
             tables,
             positions,
             has_next,
+            next,
         };
         graph.refuse_conflicts(&conflicts)?;
         Ok(graph)

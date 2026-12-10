@@ -3,6 +3,7 @@
 
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
+use std::collections::HashSet;
 use std::fmt::Write as _;
 use std::num::NonZeroUsize;
 use std::sync::Arc;
@@ -17,9 +18,10 @@ use crate::model::{
 use crate::object_query::OrderTerm;
 use crate::planned_step::{Bound, PlannedStep};
 use crate::predicate::{Comparison, Field, PredicateShape, Quantifier, Reach, Selection};
-use crate::read_planning::{Level, ReadPlan};
+use crate::read_planning::{Level, ReadPlan, RootBind};
 use crate::relationship::Direction;
-use crate::storage_layout::{SlotContributor, SlotPosition};
+use crate::storage_layout::{ColumnSlot, SlotContributor, SlotPosition};
+use crate::value::Value;
 
 /// Everything a statement's text depends on, and nothing else: a read's
 /// lock is resolved before its shape exists.
@@ -49,7 +51,7 @@ pub(crate) enum StatementShape {
 }
 
 /// Which of the rows a read selects its statement returns.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) enum Window {
     /// Every one.
     Whole,
@@ -58,6 +60,10 @@ pub(crate) enum Window {
     /// Those past an offset, up to a count, binding the count and then the
     /// offset.
     LimitOffset,
+    /// A stream page: up to a count, each row with the coordinate its
+    /// ordering evaluated, and after the first page only those past a
+    /// coordinate whose carriers are null where `seek` says.
+    Stream { seek: Option<Box<[bool]>> },
 }
 
 /// How many rows an insert opens.
@@ -83,7 +89,17 @@ pub(crate) enum Address {
 impl StatementShape {
     /// The shape of `plan`'s root statement, taking the lock `lock`.
     pub(crate) fn read(plan: &ReadPlan, lock: ReadLock) -> Self {
-        let window = if plan.paged_delivery() {
+        let window = if plan.streamed_delivery() {
+            Window::Stream {
+                seek: plan.continuation().map(|after| {
+                    after
+                        .coordinate
+                        .iter()
+                        .map(|carrier| *carrier == Value::Null)
+                        .collect()
+                }),
+            }
+        } else if plan.paged_delivery() {
             Window::LimitOffset
         } else if plan.limited() {
             Window::Limit
@@ -138,22 +154,36 @@ impl StatementShape {
     }
 }
 
-/// A shape's text, the cell of each member of the entity a read returns, and
-/// what each placeholder of a write binds.
+/// A shape's text, the cell of each member of the entity a read returns and
+/// of each coordinate a stream page captures, and what each placeholder
+/// binds.
 #[derive(Debug)]
 pub(crate) struct StatementTemplate {
     sql: Arc<str>,
     /// Each member's cell, in member order: the member's slot taken through
     /// the inverse of the select list, which projects slots in its own order.
     member_cells: Box<[usize]>,
-    /// What each of a write's placeholders binds, in order; a read binds its
-    /// plan's operands.
+    /// The cell capturing each Continuation Order term's coordinate, in
+    /// term order; none but a stream page's.
+    coordinate_cells: Box<[usize]>,
+    /// What each of a write's placeholders binds, in order.
     bound: Box<[Bound]>,
+    /// What each run of a root read's placeholders binds from its plan, in
+    /// order.
+    read_binds: Box<[RootBind]>,
 }
 
 impl StatementTemplate {
     pub(crate) fn bound(&self) -> &[Bound] {
         &self.bound
+    }
+
+    pub(crate) fn read_binds(&self) -> &[RootBind] {
+        &self.read_binds
+    }
+
+    pub(crate) fn coordinate_cells(&self) -> &[usize] {
+        &self.coordinate_cells
     }
 
     pub(crate) fn sql(&self) -> &Arc<str> {
@@ -206,7 +236,7 @@ fn render(
             Clauses {
                 select,
                 order,
-                window: *window,
+                window,
                 lock: *lock,
             },
             binding,
@@ -242,19 +272,106 @@ fn render(
 struct Clauses<'s> {
     select: &'s Selection,
     order: &'s [OrderTerm],
-    window: Window,
+    window: &'s Window,
     lock: ReadLock,
 }
 
+/// What a stream page's statement adds after the query's own condition.
+#[derive(Clone, Copy)]
+enum Continued<'s> {
+    /// Nothing: a read from the first root.
+    Start,
+    /// The seek after a coordinate whose carriers are null where it says.
+    After(&'s [bool]),
+    /// The leading term's nulls alone, which a seek's range leaves out.
+    NullTail,
+}
+
+/// The prefix of the result alias each captured coordinate takes.
+const CAPTURE: &str = "parallax_seek_";
+
 /// A read selects every column of the entity's layout, in table order, and
 /// adds its clauses in their fixed order: the joins its condition shares,
-/// `where`, `order by`, `limit`, `offset` and the lock.
+/// `where`, `order by`, `limit`, `offset` and the lock. A stream page also
+/// selects the coordinate of each Continuation Order term, and a page after
+/// the first conjoins its seek with the query's condition. Where that seek
+/// starts at a non-null leading carrier whose nulls the ordering places
+/// last, its range leaves them out, so a second arm reads them and the two
+/// arms are ordered and capped as one.
 fn render_read<'m>(
     model: &'m DomainModel,
     entity: EntityMetadata<'m>,
     clauses: Clauses<'_>,
     binding: &'m ResolvedBinding,
 ) -> StatementTemplate {
+    let layout = entity.layout();
+    let columns = layout.map_or(&[][..], |layout| layout.columns());
+    let captures = match clauses.window {
+        Window::Stream { .. } => capture_aliases(model, clauses.order.len()),
+        Window::Whole | Window::Limit | Window::LimitOffset => Vec::new(),
+    };
+    let arm = |continued| render_arm(model, entity, clauses, binding, (&captures, continued));
+    let (sql, read_binds) = match clauses.window {
+        Window::Stream { seek: Some(nulls) }
+            if !nulls[0] && nulls_last(entity, &clauses.order[0], binding.dialect()) =>
+        {
+            let (ordinary, mut binds) = arm(Continued::After(nulls));
+            let (tail, tail_binds) = arm(Continued::NullTail);
+            binds.extend(tail_binds);
+            binds.push(RootBind::Rows);
+            let dialect = binding.dialect();
+            let cells = columns
+                .iter()
+                .map(|slot| dialect.quote(slot.column()).into_owned())
+                .chain(captures.iter().cloned())
+                .map(|cell| format!("u.{cell}"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let order = clauses
+                .order
+                .iter()
+                .zip(&captures)
+                .map(|(term, alias)| {
+                    let nullable = entity.member(term.member).nullable();
+                    ordering(&format!("u.{alias}"), term, nullable, dialect)
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
+            let sql = format!(
+                "select {cells} from (({ordinary}) union all ({tail})) u order by {order} limit ?"
+            );
+            (sql, binds)
+        }
+        Window::Stream { seek: Some(nulls) } => arm(Continued::After(nulls)),
+        _ => arm(Continued::Start),
+    };
+    let member_cells = entity
+        .attributes()
+        .enumerate()
+        .map(|(position, _)| {
+            let slot = layout.and_then(|layout| layout.slot_of(MemberPosition::new(position)));
+            slot.map_or_else(|| unreachable!(), SlotPosition::index)
+        })
+        .collect();
+    StatementTemplate {
+        sql: sql.into(),
+        member_cells,
+        coordinate_cells: (columns.len()..columns.len() + captures.len()).collect(),
+        bound: Box::default(),
+        read_binds: read_binds.into(),
+    }
+}
+
+/// One `select` of a read, which projects every column of the entity's
+/// layout in table order, then each coordinate `captures` names, and what
+/// each run of its placeholders binds.
+fn render_arm<'m>(
+    model: &'m DomainModel,
+    entity: EntityMetadata<'m>,
+    clauses: Clauses<'_>,
+    binding: &'m ResolvedBinding,
+    (captures, continued): (&[String], Continued<'_>),
+) -> (String, Vec<RootBind>) {
     let text = Text {
         model,
         binding,
@@ -262,29 +379,44 @@ fn render_read<'m>(
         identifiers: RefCell::default(),
     };
     let root = text.row(entity);
-    let layout = entity.layout();
-    let columns = layout.map_or(&[][..], |layout| layout.columns());
-    let projection: Box<[SlotPosition]> = (0..columns.len()).map(SlotPosition::new).collect();
+    let columns = entity.layout().map_or(&[][..], |layout| layout.columns());
     let (joins, rows) = text.joins(clauses.select, root);
-    let mut sql = format!(
-        "select {} from {}{joins}",
-        projection
-            .iter()
-            .map(|&slot| text.slot(root, slot))
-            .collect::<Vec<_>>()
-            .join(", "),
-        text.source(root),
-    );
-    if clauses.select.condition != PredicateShape::Constant(true) {
+    let cells = (0..columns.len())
+        .map(|slot| text.slot(root, SlotPosition::new(slot)))
+        .chain(
+            clauses
+                .order
+                .iter()
+                .zip(captures)
+                .map(|(term, alias)| format!("{} {alias}", text.column(root, term.member))),
+        )
+        .collect::<Vec<_>>()
+        .join(", ");
+    let mut sql = format!("select {cells} from {}{joins}", text.source(root));
+    let mut binds = vec![RootBind::Operands];
+    let seek = match continued {
+        Continued::Start => None,
+        Continued::After(nulls) => Some(text.seek(root, clauses.order, nulls, &mut binds)),
+        Continued::NullTail => Some(format!(
+            "{} is null",
+            text.column(root, clauses.order[0].member)
+        )),
+    };
+    let condition = (clauses.select.condition != PredicateShape::Constant(true)).then(|| {
         let scoped = Scoped {
             rows: &rows,
             selection: clauses.select,
         };
-        let _ = write!(
-            sql,
-            " where {}",
-            text.term(&clauses.select.condition, &scoped)
-        );
+        let condition = text.term(&clauses.select.condition, &scoped);
+        if seek.is_some() && disjunctive(&clauses.select.condition) {
+            format!("({condition})")
+        } else {
+            condition
+        }
+    });
+    let conditions: Vec<String> = condition.into_iter().chain(seek).collect();
+    if !conditions.is_empty() {
+        let _ = write!(sql, " where {}", conditions.join(" and "));
     }
     if !clauses.order.is_empty() {
         let terms: Vec<String> = clauses
@@ -303,30 +435,57 @@ fn render_read<'m>(
     }
     match clauses.window {
         Window::Whole => {}
-        Window::Limit => sql.push_str(" limit ?"),
-        Window::LimitOffset => sql.push_str(" limit ? offset ?"),
+        Window::Limit | Window::Stream { .. } => {
+            sql.push_str(" limit ?");
+            binds.push(RootBind::Rows);
+        }
+        Window::LimitOffset => {
+            sql.push_str(" limit ? offset ?");
+            binds.extend([RootBind::Rows, RootBind::Offset]);
+        }
     }
     if clauses.lock == ReadLock::Shared {
         let _ = write!(sql, " for share of {}", root.alias);
     }
-    let mut cells = vec![None; columns.len()];
-    projection
-        .iter()
-        .enumerate()
-        .for_each(|(cell, slot)| cells[slot.index()] = Some(cell));
-    let member_cells = entity
-        .attributes()
-        .enumerate()
-        .map(|(position, _)| {
-            let slot = layout.and_then(|layout| layout.slot_of(MemberPosition::new(position)));
-            let cell = slot.and_then(|slot| cells[slot.index()]);
-            cell.unwrap_or_else(|| unreachable!())
-        })
+    (numbered(&sql, &text.identifiers.borrow()), binds)
+}
+
+/// The result alias of each of `count` captured coordinates: the first
+/// `parallax_seek_N` names from `N = 0` that no column of the model spells,
+/// so a coordinate never shares a result key with a column a read returns.
+fn capture_aliases(model: &DomainModel, count: usize) -> Vec<String> {
+    let reserved: HashSet<&str> = model
+        .entities()
+        .filter_map(|entity| entity.layout())
+        .flat_map(|layout| layout.columns().iter().map(ColumnSlot::column))
         .collect();
-    StatementTemplate {
-        sql: numbered(&sql, &text.identifiers.borrow()).into(),
-        member_cells,
-        bound: Box::default(),
+    (0..)
+        .map(|index| format!("{CAPTURE}{index}"))
+        .filter(|alias| !reserved.contains(alias.as_str()))
+        .take(count)
+        .collect()
+}
+
+/// Whether the ordering a read emits places the nulls of `term` last: its
+/// authored placement for a nullable member, whose term states it where it
+/// differs from the dialect's, and the dialect's own for any other member,
+/// whose term states none whatever the storage holds.
+fn nulls_last(entity: EntityMetadata<'_>, term: &OrderTerm, dialect: &Dialect) -> bool {
+    if entity.member(term.member).nullable() {
+        return term.nulls == NullPlacement::NullsLast;
+    }
+    match dialect.null_order() {
+        NullOrder::Largest => term.direction == SortDirection::Ascending,
+    }
+}
+
+/// Whether `shape` renders with an `or` outside any parentheses, which an
+/// `and` beside it would re-associate.
+fn disjunctive(shape: &PredicateShape) -> bool {
+    match shape {
+        PredicateShape::Or(_) => true,
+        PredicateShape::And(operands) => operands.iter().any(disjunctive),
+        _ => false,
     }
 }
 
@@ -487,6 +646,85 @@ impl<'t> Text<'t> {
             .layout()
             .and_then(|layout| layout.slot_of(member))
             .map_or_else(String::new, |slot| self.slot(row, slot))
+    }
+
+    /// The seek admitting the rows `order` places after a coordinate whose
+    /// carriers are null where `nulls` says, as `m-sql` expands it: a range
+    /// over a non-null leading carrier, then one branch per term, tying
+    /// with every term before it and passing its own, each measured against
+    /// where the emitted ordering placed nulls. A branch admitting nothing
+    /// is left out, and a seek left with none admits no row. Each carrier
+    /// it compares is pushed onto `binds` in text order.
+    fn seek(
+        &self,
+        row: Row<'t>,
+        order: &[OrderTerm],
+        nulls: &[bool],
+        binds: &mut Vec<RootBind>,
+    ) -> String {
+        let dialect = self.binding.dialect();
+        let column = |term: &OrderTerm| self.column(row, term.member);
+        let strict = |term: &OrderTerm, ranged: bool| match (term.direction, ranged) {
+            (SortDirection::Ascending, false) => ">",
+            (SortDirection::Ascending, true) => ">=",
+            (SortDirection::Descending, false) => "<",
+            (SortDirection::Descending, true) => "<=",
+        };
+        let mut parts = Vec::with_capacity(2);
+        if !nulls[0] {
+            parts.push(format!(
+                "{} {} ?",
+                column(&order[0]),
+                strict(&order[0], true)
+            ));
+            binds.push(RootBind::Carrier(0));
+        }
+        let mut branches = Vec::with_capacity(order.len());
+        let mut loose = false;
+        for (depth, term) in order.iter().enumerate() {
+            let last = nulls_last(row.entity, term, dialect);
+            if nulls[depth] && last {
+                continue;
+            }
+            let mut conjuncts = Vec::with_capacity(depth + 1);
+            for (at, tied) in order[..depth].iter().enumerate() {
+                if nulls[at] {
+                    conjuncts.push(format!("{} is null", column(tied)));
+                } else {
+                    conjuncts.push(format!("{} = ?", column(tied)));
+                    binds.push(RootBind::Carrier(at));
+                }
+            }
+            let spans = !nulls[depth] && last;
+            let after = if nulls[depth] {
+                format!("{} is not null", column(term))
+            } else {
+                binds.push(RootBind::Carrier(depth));
+                let passed = format!("{} {} ?", column(term), strict(term, false));
+                if spans {
+                    format!("{passed} or {} is null", column(term))
+                } else {
+                    passed
+                }
+            };
+            if depth == 0 {
+                loose = spans;
+                branches.push(after);
+            } else {
+                conjuncts.push(if spans { format!("({after})") } else { after });
+                branches.push(format!("({})", conjuncts.join(" and ")));
+            }
+        }
+        if branches.is_empty() {
+            return "1 = 0".to_owned();
+        }
+        let disjunction = branches.join(" or ");
+        parts.push(if branches.len() > 1 || loose {
+            format!("({disjunction})")
+        } else {
+            disjunction
+        });
+        parts.join(" and ")
     }
 
     /// The correlation of the row `hop` reaches, `target`, with the row it
@@ -975,7 +1213,9 @@ fn render_write(
     StatementTemplate {
         sql: sql.into(),
         member_cells: Box::default(),
+        coordinate_cells: Box::default(),
         bound: bound.into(),
+        read_binds: Box::default(),
     }
 }
 
