@@ -258,10 +258,9 @@ class ComparisonTextForm:
 @dataclass(frozen=True, slots=True)
 class AffixForm:
     """A string match's authored pattern, bound as the pattern its operator
-    and case folding make of it."""
+    makes of it."""
 
     op: StringOp
-    case_insensitive: bool
     typed_slot: ClassVar[tuple[NeutralType, _BindForm]] = (STRING, "COMPARISON_TEXT")
     expands: ClassVar[bool] = False
 
@@ -334,7 +333,7 @@ class MembershipForm:
 # form per distinct classification rather than one per bound operand.
 managed_operand_form: Final[Callable[[NeutralType], ManagedOperandForm]] = cache(ManagedOperandForm)
 comparison_text_form: Final[Callable[[NeutralType], ComparisonTextForm]] = cache(ComparisonTextForm)
-affix_form: Final[Callable[[StringOp, bool], AffixForm]] = cache(AffixForm)
+affix_form: Final[Callable[[StringOp], AffixForm]] = cache(AffixForm)
 continuation_carrier_form: Final[Callable[[NeutralType, _BindForm], ContinuationCarrierForm]] = (
     cache(ContinuationCarrierForm)
 )

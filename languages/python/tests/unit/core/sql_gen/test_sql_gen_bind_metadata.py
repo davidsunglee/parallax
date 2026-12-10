@@ -487,14 +487,14 @@ def test_discovery_keeps_two_forms_of_one_authored_operand_adjacent_in_source_or
     managed = ManagedOperandForm(DATE)
     text = ComparisonTextForm(DATE)
     builder.bind_deferred(("predicate", 1), managed)
-    builder.bind_deferred(("predicate", 0), AffixForm("startsWith", True))
+    builder.bind_deferred(("predicate", 0), AffixForm("startsWith"))
     builder.bind_deferred(("predicate", 1), text)
     builder.bind_deferred(("predicate", 1), managed)
 
     positions = builder.finish("select ?, ?, ?, ?").execution_value_positions()
 
     assert [(group.source, group.form, group.indices) for group in positions] == [
-        (("predicate", 0), AffixForm("startsWith", True), (1,)),
+        (("predicate", 0), AffixForm("startsWith"), (1,)),
         (("predicate", 1), managed, (0, 3)),
         (("predicate", 1), text, (2,)),
     ]

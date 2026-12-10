@@ -884,15 +884,15 @@ def _render_like(
     the affix forms bind an escaped pattern and append `escape ?` plus its bind ONLY
     when escaping actually changed the literal, `notLike` negates INFIX (the
     normalizer's fixed point for this operator, unlike membership's leading `not`),
-    and case-insensitive matching folds both sides. A deferred pattern's escape
+    and case-insensitive matching folds both sides in SQL alone. A deferred pattern's escape
     clause follows the authored pattern it was compiled from, which every pattern
     rendered into it shares.
     """
     needs_escape = kind not in ("like", "notLike") and affix_needs_escape(value)
     if source is not None:
-        scope.ctx.bind_deferred(source, affix_form(kind, case_insensitive))
+        scope.ctx.bind_deferred(source, affix_form(kind))
     else:
-        scope.ctx.bind_comparison_text(_pattern(kind, value, case_insensitive), STRING)
+        scope.ctx.bind_comparison_text(_pattern(kind, value), STRING)
     subject_expr = f"lower({subject_sql})" if case_insensitive else subject_sql
     rhs = "lower(?)" if case_insensitive else "?"
     operator = "not like" if kind == "notLike" else "like"
@@ -914,11 +914,7 @@ _AFFIX_ESCAPED: Final = ("\\", "%", "_")
 
 
 def affix_needs_escape(value: str) -> bool:
-    """Whether an affix match over literal ``value`` carries an `escape` clause.
-
-    Case folding changes none of the escaped characters, so a folded and an
-    unfolded literal agree.
-    """
+    """Whether an affix match over literal ``value`` carries an `escape` clause."""
     return any(character in value for character in _AFFIX_ESCAPED)
 
 
@@ -927,8 +923,8 @@ def prepared_operand(form: ExecutionValueForm, value: object) -> object:
     match form:
         case ComparisonTextForm(neutral_type=neutral_type):
             return comparison_text(neutral_type, value)
-        case AffixForm(op=op, case_insensitive=folded):
-            return _pattern(op, cast("str", value), folded)
+        case AffixForm(op=op):
+            return _pattern(op, cast("str", value))
         case MembershipForm(neutral_type=neutral_type, comparison_text=True, array=array):
             texts: list[object] = [
                 comparison_text(neutral_type, element)
@@ -943,13 +939,15 @@ def prepared_operand(form: ExecutionValueForm, value: object) -> object:
             return value
 
 
-def _pattern(kind: StringOp, value: str, case_insensitive: bool) -> str:
+def _pattern(kind: StringOp, value: str) -> str:
     """The pattern a string match binds: ``value`` itself for `like` and
-    `notLike`, else its escaped affix, folded to lower case under
-    case-insensitive matching (the corpus's affix convention)."""
+    `notLike`, else its escaped affix. Neither is folded here, even under
+    case-insensitive matching: SQL `lower(?)` is the only fold, the same one
+    the subject receives, so client-side lowercasing could never disagree with
+    the database's."""
     if kind == "like" or kind == "notLike":
         return value
-    return _affix_pattern(kind, value.lower() if case_insensitive else value)
+    return _affix_pattern(kind, value)
 
 
 def _affix_pattern(kind: _AffixOp, value: str) -> str:

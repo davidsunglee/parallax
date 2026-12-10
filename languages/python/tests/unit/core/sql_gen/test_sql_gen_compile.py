@@ -1015,7 +1015,7 @@ def test_a_deferred_root_binds_each_authored_operand_under_the_form_its_subject_
     assert [(group.source, group.form) for group in positions] == [
         (("predicate", 0), ComparisonTextForm(STRING)),
         (("predicate", 1), ManagedOperandForm(INT64)),
-        (("predicate", 2), AffixForm("startsWith", True)),
+        (("predicate", 2), AffixForm("startsWith")),
     ]
     assert template.compiled.statement.sql.endswith("like lower(?) escape ?")
     assert template.compiled.statement.binds[-1] == "\\"
@@ -1069,7 +1069,7 @@ def test_a_deferred_root_renders_the_current_operands_as_direct_compilation_bind
     assert [type(bind) for bind in rendered.statement.binds] == [
         type(bind) for bind in concrete.statement.binds
     ]
-    assert rendered.statement.binds == ("displayName", "Bo", "score", 7, "note", "p\\%q%", "\\")
+    assert rendered.statement.binds == ("displayName", "Bo", "score", 7, "note", "P\\%q%", "\\")
     assert rendered.statement.typed_bind_spans is template.compiled.statement.typed_bind_spans
 
 
@@ -1099,7 +1099,6 @@ def test_an_affix_carries_its_escape_clause_exactly_when_its_literal_escapes_a_c
     literal: str, escaped: bool
 ) -> None:
     assert affix_needs_escape(literal) is escaped
-    assert affix_needs_escape(literal.upper()) is escaped
 
 
 @pytest.mark.parametrize(
@@ -1107,11 +1106,11 @@ def test_an_affix_carries_its_escape_clause_exactly_when_its_literal_escapes_a_c
     [
         (ManagedOperandForm(INT64), 7, 7),
         (ComparisonTextForm(DATE_TYPE), dt.date(2024, 1, 2), "2024-01-02"),
-        (AffixForm("contains", True), "A_b", "%a\\_b%"),
-        (AffixForm("endsWith", False), "A\\b", "%A\\\\b"),
-        (AffixForm("like", True), "A_%", "A_%"),
+        (AffixForm("contains"), "Ab_c", "%Ab\\_c%"),
+        (AffixForm("endsWith"), "A\\b", "%A\\\\b"),
+        (AffixForm("like"), "A_%", "A_%"),
     ],
-    ids=["managed", "comparison-text", "folded-affix", "escaped-affix", "verbatim"],
+    ids=["managed", "comparison-text", "affix-as-authored", "escaped-affix", "verbatim"],
 )
 def test_an_authored_operand_is_prepared_as_its_form_selects(
     form: ExecutionValueForm, value: object, prepared: object
