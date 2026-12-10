@@ -16,7 +16,7 @@ note: required by a bound in `parallax::Field::<S, T>::is_null`
    |
    | impl<S, T> Field<S, T> {
 ...
-   |     pub fn is_null(&self) -> Predicate<S>
+   |     pub fn is_null<O>(&self) -> Predicate<O>
    |     where
    |         T: Nullable,
    |            ^^^^^^^^ required by this bound in `Field::<S, T>::is_null`

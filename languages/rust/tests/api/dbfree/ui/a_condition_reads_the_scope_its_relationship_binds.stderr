@@ -1,17 +1,43 @@
-error[E0308]: mismatched types
-  --> ui/a_condition_reads_the_scope_its_relationship_binds.rs:22:53
+error[E0277]: this predicate reads a token from another scope
+  --> ui/a_condition_reads_the_scope_its_relationship_binds.rs:22:60
    |
 22 |     let _ = Customer::filter(|c| c.orders().any(|_| c.name.eq("Ada")));
-   |                                                     ^^^^^^^^^^^^^^^^ expected `Predicate<Order>`, found `Predicate<Customer>`
+   |                                                            ^^ this token does not belong to the closure's scope
    |
-   = note: expected struct `Predicate<Order>`
-              found struct `Predicate<Customer>`
+help: the trait `parallax::__private::Within<parallax::Bound<'_, Order>>` is not implemented for `Customer`
+  --> ui/a_condition_reads_the_scope_its_relationship_binds.rs:6:1
+   |
+ 6 | pub struct Customer {
+   | ^^^^^^^^^^^^^^^^^^^
+   = note: use the closure's own scope parameter
+note: required by a bound in `parallax::Field::<S, T>::eq`
+  --> $WORKSPACE/crates/parallax/src/entity.rs
+   |
+   | impl<S, T> Field<S, T> {
+...
+   |     pub fn eq<O>(&self, value: impl Into<T::Operand>) -> Predicate<O>
+...
+   |         S: Within<O>,
+   |            ^^^^^^^^^ required by this bound in `Field::<S, T>::eq`
 
-error[E0308]: mismatched types
-  --> ui/a_condition_reads_the_scope_its_relationship_binds.rs:23:61
+error[E0277]: this predicate reads a token from another scope
+  --> ui/a_condition_reads_the_scope_its_relationship_binds.rs:23:66
    |
 23 |     let _ = Order::filter(|o| o.customer().exists_where(|_| o.id.eq(1)));
-   |                                                             ^^^^^^^^^^ expected `Predicate<Customer>`, found `Predicate<Order>`
+   |                                                                  ^^ this token does not belong to the closure's scope
    |
-   = note: expected struct `Predicate<Customer>`
-              found struct `Predicate<Order>`
+help: the trait `parallax::__private::Within<parallax::Bound<'_, Customer>>` is not implemented for `Order`
+  --> ui/a_condition_reads_the_scope_its_relationship_binds.rs:15:1
+   |
+15 | pub struct Order {
+   | ^^^^^^^^^^^^^^^^
+   = note: use the closure's own scope parameter
+note: required by a bound in `parallax::Field::<S, T>::eq`
+  --> $WORKSPACE/crates/parallax/src/entity.rs
+   |
+   | impl<S, T> Field<S, T> {
+...
+   |     pub fn eq<O>(&self, value: impl Into<T::Operand>) -> Predicate<O>
+...
+   |         S: Within<O>,
+   |            ^^^^^^^^^ required by this bound in `Field::<S, T>::eq`

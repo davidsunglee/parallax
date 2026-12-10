@@ -251,6 +251,37 @@ async fn a_quantifier_nests_and_a_path_continues_past_a_to_one_relationship() {
     );
 }
 
+/// The open orders, in whichever scope reads them.
+fn is_open<S>(o: &OrderFields<S>) -> Predicate<S> {
+    o.status.eq("open")
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_helper_generic_over_its_scope_reads_the_queried_scope_and_each_bound_one() {
+    let (_database, db) = orders().await;
+    let open = db.find(Order::filter(is_open)).await.unwrap();
+    assert_eq!(
+        sorted(open.iter().map(|order| order.id).collect()),
+        [10, 12, 13]
+    );
+    let customers = db
+        .find(Customer::filter(|c| c.orders().any(|o| is_open(o))))
+        .await
+        .unwrap();
+    assert_eq!(
+        sorted(customers.iter().map(|customer| customer.id).collect()),
+        [1, 2]
+    );
+    let items = db
+        .find(Item::filter(|i| i.order().exists_where(|o| is_open(o))))
+        .await
+        .unwrap();
+    assert_eq!(
+        sorted(items.iter().map(|item| item.id).collect()),
+        [100, 101, 103]
+    );
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_raw_identifier_holds_any_character_a_navigated_read_writes() {
     let (_database, db) = orders_in("nav\u{1}0\u{3}\u{2}0\u{3}\u{4}").await;
