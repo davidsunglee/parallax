@@ -293,8 +293,7 @@ impl core::panic::unwind_safe::RefUnwindSafe for parallax_core::Invalidation
 impl core::panic::unwind_safe::UnwindSafe for parallax_core::Invalidation
 pub enum parallax_core::Literal
 pub parallax_core::Literal::Boolean(bool)
-pub parallax_core::Literal::Float(f64)
-pub parallax_core::Literal::Integer(i64)
+pub parallax_core::Literal::Number(parallax_core::LiteralNumber)
 pub parallax_core::Literal::String(alloc::string::String)
 impl parallax_core::Literal
 pub fn parallax_core::Literal::decode(self, parallax_core::NeutralType) -> core::result::Result<parallax_core::Value, parallax_core::LiteralRefusal>
@@ -1690,6 +1689,23 @@ impl core::marker::Unpin for parallax_core::KeySequence
 impl core::marker::UnsafeUnpin for parallax_core::KeySequence
 impl core::panic::unwind_safe::RefUnwindSafe for parallax_core::KeySequence
 impl core::panic::unwind_safe::UnwindSafe for parallax_core::KeySequence
+pub struct parallax_core::LiteralNumber(_)
+impl core::clone::Clone for parallax_core::LiteralNumber
+pub fn parallax_core::LiteralNumber::clone(&self) -> Self
+impl core::cmp::PartialEq for parallax_core::LiteralNumber
+pub fn parallax_core::LiteralNumber::eq(&self, &Self) -> bool
+impl core::fmt::Debug for parallax_core::LiteralNumber
+pub fn parallax_core::LiteralNumber::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for parallax_core::LiteralNumber
+impl core::marker::Forget for parallax_core::LiteralNumber
+impl core::marker::Freeze for parallax_core::LiteralNumber
+impl core::marker::Move for parallax_core::LiteralNumber
+impl core::marker::Send for parallax_core::LiteralNumber
+impl core::marker::Sync for parallax_core::LiteralNumber
+impl core::marker::Unpin for parallax_core::LiteralNumber
+impl core::marker::UnsafeUnpin for parallax_core::LiteralNumber
+impl core::panic::unwind_safe::RefUnwindSafe for parallax_core::LiteralNumber
+impl core::panic::unwind_safe::UnwindSafe for parallax_core::LiteralNumber
 pub struct parallax_core::Location(_)
 impl parallax_core::Location
 pub fn parallax_core::Location::new(alloc::vec::Vec<alloc::string::String>) -> Self

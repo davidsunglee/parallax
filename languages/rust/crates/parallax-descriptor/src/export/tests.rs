@@ -1,6 +1,6 @@
 use std::error::Error;
 
-use parallax_yaml_json::JsonValue;
+use parallax_yaml_json::{Float, JsonValue};
 
 use super::{Entries, ExportError, ExportTarget};
 
@@ -22,8 +22,9 @@ fn a_defect_reports_its_target_and_preserves_its_cause() {
     );
     assert!(json_value.source().is_some());
 
-    let json =
-        ExportError::json(parallax_yaml_json::to_json(&JsonValue::Float(f64::NAN)).unwrap_err());
+    let json = ExportError::json(
+        parallax_yaml_json::to_json(&JsonValue::Float(Float::from(f64::NAN))).unwrap_err(),
+    );
     assert_eq!(json.target(), ExportTarget::Json);
     assert!(json.source().is_some());
 }

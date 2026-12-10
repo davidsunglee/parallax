@@ -116,7 +116,9 @@ impl<'d> Element<'d> {
             .map(|element| {
                 match element.value {
                     JsonValue::Integer(value) => value.as_i64(),
-                    JsonValue::Float(value) if value.fract() == 0.0 => float_integer(*value),
+                    JsonValue::Float(value) if value.to_f64().fract() == 0.0 => {
+                        float_integer(value.to_f64())
+                    }
                     _ => None,
                 }
                 .filter(|value| (minimum..=maximum).contains(value))

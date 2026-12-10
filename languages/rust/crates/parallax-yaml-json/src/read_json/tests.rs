@@ -4,12 +4,10 @@ use super::*;
 
 #[test]
 fn the_visitor_names_what_it_expects() {
-    let integers = RefCell::new(Vec::new().into_iter());
+    let numbers = RefCell::new(Vec::new().into_iter());
     let error = serde_json::Error::invalid_type(
         de::Unexpected::Bool(true),
-        &ValueSeed {
-            integers: &integers,
-        },
+        &ValueSeed { numbers: &numbers },
     );
     assert_eq!(
         error.to_string(),
@@ -18,14 +16,12 @@ fn the_visitor_names_what_it_expects() {
 }
 
 #[test]
-fn an_integer_with_no_literal_left_is_refused() {
-    let integers = RefCell::new(Vec::new().into_iter());
-    let seed = ValueSeed {
-        integers: &integers,
-    };
-    let error = seed.integer::<serde_json::Error>().unwrap_err();
+fn a_number_with_no_literal_left_is_refused() {
+    let numbers = RefCell::new(Vec::new().into_iter());
+    let seed = ValueSeed { numbers: &numbers };
+    let error = seed.number::<serde_json::Error>().unwrap_err();
     assert_eq!(
         error.to_string(),
-        "an integer was read where no literal stands"
+        "a number was read where no literal stands"
     );
 }

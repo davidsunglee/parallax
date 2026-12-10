@@ -3,7 +3,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use parallax_descriptor::DescriptorError;
-use parallax_yaml_json::{parse_json, parse_yaml};
+use parallax_yaml_json::{Float, parse_json, parse_yaml};
 
 use super::*;
 
@@ -453,9 +453,21 @@ fn a_stored_cell_reads_back_as_its_canonical_literal() {
 
     let string = |text: &str| JsonValue::String(text.to_owned());
     for (declared, text, literal) in [
-        (NeutralType::Float32, "1.5", JsonValue::Float(1.5)),
-        (NeutralType::Float32, "1.1", JsonValue::Float(1.1)),
-        (NeutralType::Float64, "0.1", JsonValue::Float(0.1)),
+        (
+            NeutralType::Float32,
+            "1.5",
+            JsonValue::Float(Float::from(1.5)),
+        ),
+        (
+            NeutralType::Float32,
+            "1.1",
+            JsonValue::Float(Float::from(1.1)),
+        ),
+        (
+            NeutralType::Float64,
+            "0.1",
+            JsonValue::Float(Float::from(0.1)),
+        ),
         (
             NeutralType::Timestamp,
             "2024-01-05T12:34:56.100000Z",

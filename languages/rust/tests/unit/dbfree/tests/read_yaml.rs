@@ -2,7 +2,7 @@
 
 use std::error::Error;
 
-use parallax_yaml_json::{Format, JsonValue, Mapping, SyntaxError, parse_yaml};
+use parallax_yaml_json::{Float, Format, JsonValue, Mapping, SyntaxError, parse_yaml};
 
 const MAX_DEPTH: usize = 128;
 
@@ -54,8 +54,8 @@ empty:
                 JsonValue::Integer(15.into()),
                 JsonValue::Integer(31.into()),
                 JsonValue::Integer(17.into()),
-                JsonValue::Float(1.5),
-                JsonValue::Float(f64::INFINITY),
+                JsonValue::Float(Float::from(1.5)),
+                JsonValue::Float(Float::from(f64::INFINITY)),
                 string("yes"),
                 string("2024-01-01"),
                 string(""),
@@ -128,11 +128,11 @@ fn plain_floats_take_the_core_spellings() {
         ("-.Inf", f64::NEG_INFINITY),
         ("+.INF", f64::INFINITY),
     ] {
-        assert_eq!(plain(text), JsonValue::Float(value), "{text}");
+        assert_eq!(plain(text), JsonValue::Float(Float::from(value)), "{text}");
     }
     for text in [".nan", ".NaN", ".NAN"] {
         assert!(
-            matches!(plain(text), JsonValue::Float(value) if value.is_nan()),
+            matches!(plain(text), JsonValue::Float(value) if value.to_f64().is_nan()),
             "{text}"
         );
     }
@@ -354,7 +354,7 @@ fn core_tags_set_the_type_and_the_non_specific_tag_makes_a_string() {
         JsonValue::Sequence(vec![
             string("1"),
             JsonValue::Integer(5.into()),
-            JsonValue::Float(1.0),
+            JsonValue::Float(Float::from(1.0)),
             JsonValue::Bool(true),
             JsonValue::Null,
             string("12"),

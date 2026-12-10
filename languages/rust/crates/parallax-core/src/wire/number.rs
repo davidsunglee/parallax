@@ -1,0 +1,161 @@
+use super::LiteralRefusal::{self, OutOfSpace, TypeMismatch};
+
+/// A literal's number, as precisely as its deserializer handed it over.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LiteralNumber(Carrier);
+
+#[cfg_attr(
+    not(feature = "serde"),
+    allow(dead_code, reason = "only a deserializer builds a literal's number")
+)]
+#[derive(Debug, Clone, PartialEq)]
+enum Carrier {
+    Integer(i64),
+    /// JSON number text, which each declared type reads once, from the
+    /// digits.
+    Digits(Box<str>),
+    /// A float handed over as a binary64 alone, its written digits lost.
+    Binary64(f64),
+}
+
+/// The smallest magnitude at which a binary64 stands for several integers.
+const INEXACT_INTEGERS: f64 = 9_007_199_254_740_992.0;
+
+#[cfg_attr(
+    not(feature = "serde"),
+    allow(dead_code, reason = "only a deserializer builds a literal's number")
+)]
+impl LiteralNumber {
+    pub(crate) fn integer(value: i64) -> Self {
+        Self(Carrier::Integer(value))
+    }
+
+    /// An integer of any width serde holds, by its digits beyond `i64`.
+    pub(crate) fn whole<T: TryInto<i64> + ToString>(value: T) -> Self {
+        let digits = value.to_string();
+        value
+            .try_into()
+            .map_or_else(|_| Self(Carrier::Digits(digits.into())), Self::integer)
+    }
+
+    /// The number JSON number text `digits` writes; `None` when `digits` is
+    /// no JSON number.
+    pub(crate) fn digits(digits: String) -> Option<Self> {
+        is_json_number(&digits).then(|| Self(Carrier::Digits(digits.into())))
+    }
+
+    pub(crate) fn binary64(value: f64) -> Self {
+        Self(Carrier::Binary64(value))
+    }
+}
+
+impl LiteralNumber {
+    /// The integer of type `T` the number is exactly. A binary64 of 2^53 or
+    /// more stands for several integers, so it is out of space when it is
+    /// beyond `T` and otherwise names no integer at all.
+    pub(super) fn exact_integer<T: TryFrom<i128>>(self) -> Result<T, LiteralRefusal> {
+        let within = |integer: i128| T::try_from(integer).map_err(|_| OutOfSpace);
+        match self.0 {
+            Carrier::Integer(integer) => within(integer.into()),
+            Carrier::Digits(digits) => integral(&digits).and_then(within),
+            Carrier::Binary64(float) if !float.is_finite() || float.fract() != 0.0 => {
+                Err(TypeMismatch)
+            }
+            #[expect(
+                clippy::cast_possible_truncation,
+                reason = "an integral binary64 converts exactly, or saturates beyond every integer type"
+            )]
+            Carrier::Binary64(float) => within(float as i128).and_then(|integer| {
+                if float.abs() < INEXACT_INTEGERS {
+                    Ok(integer)
+                } else {
+                    Err(TypeMismatch)
+                }
+            }),
+        }
+    }
+
+    /// The binary32 nearest the number.
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_precision_loss,
+        reason = "a number at a float32 names the binary32 nearest it"
+    )]
+    pub(super) fn nearest_f32(self) -> Result<f32, LiteralRefusal> {
+        Some(match self.0 {
+            Carrier::Integer(integer) => integer as f32,
+            Carrier::Digits(digits) => digits.parse().unwrap_or(f32::NAN),
+            Carrier::Binary64(float) => float as f32,
+        })
+        .filter(|float| float.is_finite())
+        .ok_or(OutOfSpace)
+    }
+
+    /// The binary64 nearest the number.
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "a number at a float64 names the binary64 nearest it"
+    )]
+    pub(super) fn nearest_f64(self) -> Result<f64, LiteralRefusal> {
+        Some(match self.0 {
+            Carrier::Integer(integer) => integer as f64,
+            Carrier::Digits(digits) => digits.parse().unwrap_or(f64::NAN),
+            Carrier::Binary64(float) => float,
+        })
+        .filter(|float| float.is_finite())
+        .ok_or(OutOfSpace)
+    }
+}
+
+/// The integer JSON number text names exactly: a type mismatch when it
+/// names a fraction, and out of space beyond 19 digits.
+fn integral(digits: &str) -> Result<i128, LiteralRefusal> {
+    let (negative, unsigned) = digits
+        .strip_prefix('-')
+        .map_or((false, digits), |unsigned| (true, unsigned));
+    let (mantissa, exponent) = unsigned.split_once(['e', 'E']).unwrap_or((unsigned, "0"));
+    let (whole, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));
+    let written = format!("{whole}{fraction}");
+    let leading = written.trim_start_matches('0');
+    let significant = leading.trim_end_matches('0');
+    if significant.is_empty() {
+        return Ok(0);
+    }
+    let exponent = exponent.parse::<i64>().map_err(|_| {
+        if exponent.starts_with('-') {
+            TypeMismatch
+        } else {
+            OutOfSpace
+        }
+    })?;
+    let count = |text: &str| i64::try_from(text.len()).unwrap_or(i64::MAX);
+    let scale = exponent
+        .saturating_sub(count(fraction))
+        .saturating_add(count(leading) - count(significant));
+    let power = u32::try_from(scale).map_err(|_| TypeMismatch)?;
+    if count(significant).saturating_add(scale) > 19 {
+        return Err(OutOfSpace);
+    }
+    let magnitude = significant.parse::<i128>().unwrap_or(0) * 10_i128.pow(power);
+    Ok(if negative { -magnitude } else { magnitude })
+}
+
+/// `-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][-+]?[0-9]+)?`
+fn is_json_number(text: &str) -> bool {
+    let digits = |part: &str| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit());
+    let (mantissa, exponent) = text
+        .split_once(['e', 'E'])
+        .map_or((text, None), |(mantissa, exponent)| {
+            (mantissa, Some(exponent))
+        });
+    let (whole, fraction) = mantissa
+        .split_once('.')
+        .map_or((mantissa, None), |(whole, fraction)| {
+            (whole, Some(fraction))
+        });
+    let whole = whole.strip_prefix('-').unwrap_or(whole);
+    (whole == "0" || digits(whole) && !whole.starts_with('0'))
+        && fraction.is_none_or(digits)
+        && exponent
+            .is_none_or(|exponent| digits(exponent.strip_prefix(['-', '+']).unwrap_or(exponent)))
+}

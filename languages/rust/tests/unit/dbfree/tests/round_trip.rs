@@ -1,6 +1,6 @@
 //! Each writer's output read back by its own reader.
 
-use parallax_yaml_json::{JsonValue, Mapping, parse_json, parse_yaml, to_json, to_yaml};
+use parallax_yaml_json::{Float, JsonValue, Mapping, parse_json, parse_yaml, to_json, to_yaml};
 
 const TRICKY: [&str; 24] = [
     "",
@@ -76,7 +76,7 @@ impl Generator {
             0 => JsonValue::Null,
             1 => JsonValue::Bool(self.below(2) == 0),
             2 => self.integer(),
-            3 => JsonValue::Float(self.float()),
+            3 => JsonValue::Float(Float::from(self.float())),
             4 => JsonValue::String(self.text()),
             5 => JsonValue::Sequence((0..self.below(4)).map(|_| self.value(depth - 1)).collect()),
             _ => {

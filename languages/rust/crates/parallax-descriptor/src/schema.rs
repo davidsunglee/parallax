@@ -526,7 +526,7 @@ impl JsonType {
             | (Self::String, JsonValue::String(_))
             | (Self::Number | Self::Integer, JsonValue::Integer(_))
             | (Self::Number, JsonValue::Float(_)) => true,
-            (Self::Integer, JsonValue::Float(value)) => value.fract() == 0.0,
+            (Self::Integer, JsonValue::Float(value)) => value.to_f64().fract() == 0.0,
             _ => false,
         }
     }

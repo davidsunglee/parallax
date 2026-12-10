@@ -1,7 +1,7 @@
 //! The YAML 1.2 core schema's four implicit types, written as character tests
 //! so the crate needs no pattern engine.
 
-use crate::{Integer, JsonValue};
+use crate::{Float, Integer, JsonValue};
 
 pub(crate) const NULL_WORDS: [&str; 5] = ["", "~", "null", "Null", "NULL"];
 pub(crate) const TRUE_WORDS: [&str; 3] = ["true", "True", "TRUE"];
@@ -43,19 +43,20 @@ pub(crate) fn integer(text: &str) -> Option<JsonValue> {
         .map(JsonValue::Integer)
 }
 
-/// `[-+]?(\.[0-9]+|[0-9]+(\.[0-9]*)?)([eE][-+]?[0-9]+)? | [-+]?\.(inf|Inf|INF) | \.(nan|NaN|NAN)`
+/// `[-+]?(\.[0-9]+|[0-9]+(\.[0-9]*)?)([eE][-+]?[0-9]+)? | [-+]?\.(inf|Inf|INF) | \.(nan|NaN|NAN)`,
+/// a written number keeping its digits as [`Float`] says.
 pub(crate) fn float(text: &str) -> Option<JsonValue> {
     let magnitude = unsigned(text);
     let negative = text.starts_with('-');
     if [".inf", ".Inf", ".INF"].contains(&magnitude) {
-        return Some(JsonValue::Float(if negative {
+        return Some(JsonValue::Float(Float::from(if negative {
             f64::NEG_INFINITY
         } else {
             f64::INFINITY
-        }));
+        })));
     }
     if [".nan", ".NaN", ".NAN"].contains(&text) {
-        return Some(JsonValue::Float(f64::NAN));
+        return Some(JsonValue::Float(Float::from(f64::NAN)));
     }
     let (mantissa, exponent) = magnitude
         .split_once(['e', 'E'])
@@ -70,10 +71,7 @@ pub(crate) fn float(text: &str) -> Option<JsonValue> {
         None => all_digits(mantissa, 10),
     };
     let exponent_valid = exponent.is_none_or(|exponent| all_digits(unsigned(exponent), 10));
-    (mantissa_valid && exponent_valid)
-        .then(|| text.parse::<f64>().ok())
-        .flatten()
-        .map(JsonValue::Float)
+    (mantissa_valid && exponent_valid).then(|| JsonValue::Float(Float::written(text)))
 }
 
 fn unsigned(text: &str) -> &str {
