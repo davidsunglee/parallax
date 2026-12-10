@@ -371,10 +371,7 @@ impl Condition<'_, '_> {
             }
             PredicateShape::And(operands) => operands
                 .iter()
-                .map(|operand| match operand {
-                    PredicateShape::Or(_) => self.whole(operand),
-                    operand => self.term(operand),
-                })
+                .map(|operand| self.term(operand))
                 .collect::<Vec<_>>()
                 .join(" and "),
             PredicateShape::Or(operands) => operands

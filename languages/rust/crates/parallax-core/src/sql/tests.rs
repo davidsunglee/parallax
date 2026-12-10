@@ -65,26 +65,28 @@ fn sql(model: &DomainModel, plan: &ReadPlan) -> String {
 }
 
 #[test]
-fn a_junction_keeps_each_operand_whole_where_a_neighbour_could_reassociate_it() {
+fn a_junction_joins_its_operands_as_authored_and_only_a_group_or_a_negation_parenthesizes() {
     let model = model();
-    let ungrouped_or = Predicate::Or(vec![id_is(1), id_is(2)]);
     let query = Predicate::And(vec![
-        ungrouped_or.clone(),
+        Predicate::Or(vec![id_is(1), id_is(2)]),
         Predicate::Not(Box::new(Predicate::And(vec![
             id_is(3),
             Predicate::Constant(true),
         ]))),
-        Predicate::Group(Box::new(Predicate::Constant(false))),
+        Predicate::Group(Box::new(Predicate::Or(vec![
+            id_is(4),
+            Predicate::Constant(false),
+        ]))),
     ]);
     let plan = planned(&model, ObjectQuery::filtered(query));
     assert_eq!(
         sql(&model, &plan),
         "select t0.id, t0.note from px.wallet t0 \
-         where (t0.id = ? or t0.id = ?) and not (t0.id = ? and 1 = 1) and (1 = 0)"
+         where t0.id = ? or t0.id = ? and not (t0.id = ? and 1 = 1) and (t0.id = ? or 1 = 0)"
     );
     assert_eq!(
         plan.binds(),
-        [1, 2, 3].map(|id| Bind::Scalar(Value::Int64(id)))
+        [1, 2, 3, 4].map(|id| Bind::Scalar(Value::Int64(id)))
     );
     let or = planned(
         &model,

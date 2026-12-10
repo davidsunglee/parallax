@@ -9,8 +9,8 @@ use std::fmt;
 use std::marker::PhantomData;
 
 use parallax_core::{
-    Literal, NodeKind, NullPlacement, ObjectQuery, Operand, Path, Predicate, SortDirection,
-    SortKey, is_entity_spelling,
+    Literal, NeutralType, NodeKind, NullPlacement, ObjectQuery, Operand, Path, Predicate,
+    SortDirection, SortKey, Value, is_entity_spelling,
 };
 use serde::de::value::MapAccessDeserializer;
 use serde::de::{self, IgnoredAny, MapAccess, Visitor};
@@ -30,7 +30,7 @@ impl<'de> Deserialize<'de> for WireQuery {
             target,
             ObjectQuery {
                 predicate: predicate.0,
-                order_by: order_by.into_iter().flat_map(|Keys(keys)| keys).collect(),
+                order_by: order_by.0,
                 limit,
             },
         ))
@@ -68,12 +68,14 @@ struct Document {
     target: String,
     predicate: Node,
     #[serde(rename = "orderBy", default)]
-    order_by: Option<Keys>,
+    order_by: Keys,
     #[serde(default, deserialize_with = "limit")]
     limit: Option<u64>,
 }
 
-/// An `orderBy` clause: Sort Keys, of which it holds at least one.
+/// An `orderBy` clause: Sort Keys, of which an authored clause holds at
+/// least one.
+#[derive(Default)]
 struct Keys(Vec<SortKey>);
 
 impl<'de> Deserialize<'de> for Keys {
@@ -98,14 +100,8 @@ impl<'de> Deserialize<'de> for Key {
         } = Spelled::deserialize(deserializer)?;
         Ok(Self(SortKey {
             attribute: attr,
-            direction: match direction {
-                Direction::Asc => SortDirection::Ascending,
-                Direction::Desc => SortDirection::Descending,
-            },
-            nulls: match nulls {
-                Nulls::First => NullPlacement::NullsFirst,
-                Nulls::Last => NullPlacement::NullsLast,
-            },
+            direction: direction.unwrap_or(SortDirection::Ascending),
+            nulls: nulls.unwrap_or(NullPlacement::NullsLast),
         }))
     }
 }
@@ -115,26 +111,28 @@ impl<'de> Deserialize<'de> for Key {
 struct Spelled {
     #[serde(deserialize_with = "attribute")]
     attr: Path,
-    #[serde(default)]
-    direction: Direction,
-    #[serde(default)]
-    nulls: Nulls,
+    #[serde(default, deserialize_with = "direction")]
+    direction: Option<SortDirection>,
+    #[serde(default, deserialize_with = "nulls")]
+    nulls: Option<NullPlacement>,
 }
 
-#[derive(Deserialize, Default)]
-#[serde(rename_all = "lowercase")]
-enum Direction {
-    #[default]
-    Asc,
-    Desc,
+fn direction<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<SortDirection>, D::Error> {
+    match String::deserialize(deserializer)?.as_str() {
+        "asc" => Ok(Some(SortDirection::Ascending)),
+        "desc" => Ok(Some(SortDirection::Descending)),
+        other => Err(de::Error::unknown_variant(other, &["asc", "desc"])),
+    }
 }
 
-#[derive(Deserialize, Default)]
-#[serde(rename_all = "lowercase")]
-enum Nulls {
-    First,
-    #[default]
-    Last,
+fn nulls<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<NullPlacement>, D::Error> {
+    match String::deserialize(deserializer)?.as_str() {
+        "first" => Ok(Some(NullPlacement::NullsFirst)),
+        "last" => Ok(Some(NullPlacement::NullsLast)),
+        other => Err(de::Error::unknown_variant(other, &["first", "last"])),
+    }
 }
 
 /// One predicate node: a mapping of one key, which names the node's kind,
@@ -336,13 +334,15 @@ fn target<'de, D: Deserializer<'de>>(deserializer: D) -> Result<String, D::Error
     }
 }
 
-/// A cap on the roots a query returns, which is positive.
+/// A cap on the roots a query returns: a positive integral number, however
+/// it is written, as `1`, `1.0` and `1e0` all are.
 fn limit<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<u64>, D::Error> {
-    match u64::deserialize(deserializer)? {
-        0 => Err(de::Error::custom(
-            "a `limit` caps the roots at a positive count",
-        )),
-        limit => Ok(Some(limit)),
+    match Literal::deserialize(deserializer)?.decode(NeutralType::Int64) {
+        Ok(Value::Int64(limit)) if limit > 0 => Ok(Some(limit.cast_unsigned())),
+        _ => Err(de::Error::custom(format_args!(
+            "a `limit` caps the roots at a positive integral count, at most {}",
+            i64::MAX
+        ))),
     }
 }
 
