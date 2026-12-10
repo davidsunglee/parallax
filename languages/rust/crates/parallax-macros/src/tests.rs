@@ -8,33 +8,252 @@ fn refusal(input: proc_macro2::TokenStream) -> String {
     output
 }
 
-/// The field tokens `Product` derives.
+/// The member tokens `Product` derives, and the reverse of each member.
 fn product_fields() -> proc_macro2::TokenStream {
     quote! {
-        #[doc = "The field tokens of [`Product`]."]
-        pub struct ProductFields {
+        #[doc = "The member tokens of [`Product`], building predicates of the scope `S`: its attributes as fields and its relationships as methods."]
+        pub struct ProductFields<S = Product> {
             #[doc = "The token of the `id` field, of type `i64`."]
-            pub id: ::parallax::Field<Product, <Product as __ProductTypes<0>>::Type>,
+            pub id: ::parallax::Field<S, <Product as __ProductTypes<0>>::Type>,
             #[doc = "The token of the `sku` field, of type `String`."]
-            pub sku: ::parallax::Field<Product, <Product as __ProductTypes<1>>::Type>,
+            pub sku: ::parallax::Field<S, <Product as __ProductTypes<1>>::Type>,
             #[doc = "The token of the `type` field, of type `String`."]
-            pub r#type: ::parallax::Field<Product, <Product as __ProductTypes<2>>::Type>,
+            pub r#type: ::parallax::Field<S, <Product as __ProductTypes<2>>::Type>,
         }
+
+        #[doc = "The relationship tokens of [`Product`], building predicates of the scope `S`."]
+        pub struct ProductPaths<S = Product> {
+            path: ::parallax::__private::TokenPath,
+            scope: ::core::marker::PhantomData<fn() -> S>,
+        }
+
+        #[automatically_derived]
+        impl<S> ::parallax::__private::Tokens for ProductFields<S> {
+            const SCOPE: Self = Self {
+                id: ::parallax::Field::new("id"), sku: ::parallax::Field::new("stockCode"), r#type: ::parallax::Field::new("type"),
+            };
+
+            fn under(path: &::parallax::__private::TokenPath) -> Self {
+                Self {
+                    id: ::parallax::Field::under(path, "id"), sku: ::parallax::Field::under(path, "stockCode"), r#type: ::parallax::Field::under(path, "type"),
+                }
+            }
+        }
+
+        #[automatically_derived]
+        impl<S> ::parallax::__private::Tokens for ProductPaths<S> {
+            const SCOPE: Self = Self {
+                path: ::parallax::__private::TokenPath::SCOPE,
+                scope: ::core::marker::PhantomData,
+            };
+
+            fn under(path: &::parallax::__private::TokenPath) -> Self {
+                Self {
+                    path: ::core::clone::Clone::clone(path),
+                    scope: ::core::marker::PhantomData,
+                }
+            }
+        }
+
+
+        const _: () = {
+
+            #[automatically_derived]
+            impl ::parallax::__private::Peer<{ ::parallax::__private::peer_key("id") }> for Product {
+                type Reverse<S> = ::parallax::ToOne<S, Self>;
+            }
+
+            #[automatically_derived]
+            impl ::parallax::__private::Peer<{ ::parallax::__private::peer_key("sku") }> for Product {
+                type Reverse<S> = ::parallax::ToOne<S, Self>;
+            }
+
+            #[automatically_derived]
+            impl ::parallax::__private::Peer<{ ::parallax::__private::peer_key("type") }> for Product {
+                type Reverse<S> = ::parallax::ToOne<S, Self>;
+            }
+
+        };
+
     }
 }
 
-/// The field and relationship tokens `Order` derives.
+/// The member and relationship tokens `Order` derives, and the reverse of
+/// each member.
 fn order_fields() -> proc_macro2::TokenStream {
     quote! {
-        #[doc = "The field tokens of [`Order`]."]
-        pub struct OrderFields {
+        #[doc = "The member tokens of [`Order`], building predicates of the scope `S`: its attributes as fields and its relationships as methods."]
+        pub struct OrderFields<S = Order> {
             #[doc = "The token of the `id` field, of type `i64`."]
-            pub id: ::parallax::Field<Order, <Order as __OrderTypes<0>>::Type>,
-            #[doc = "The token of the `customer` relationship, targeting `Customer`."]
-            pub r#customer: ::parallax::Related<Order, <Order as __OrderTypes<1>>::Type>,
-            #[doc = "The token of the `order_lines` relationship, targeting `Line`."]
-            pub order_lines: ::parallax::Related<Order, <Order as __OrderTypes<2>>::Type>,
+            pub id: ::parallax::Field<S, <Order as __OrderTypes<0>>::Type>,
+            #[doc(hidden)]
+            pub r#customer: ::parallax::__private::RelationshipToken,
+            #[doc(hidden)]
+            pub order_lines: ::parallax::__private::RelationshipToken,
         }
+
+        #[doc = "The relationship tokens of [`Order`], building predicates of the scope `S`."]
+        pub struct OrderPaths<S = Order> {
+            path: ::parallax::__private::TokenPath,
+            scope: ::core::marker::PhantomData<fn() -> S>,
+        }
+
+        #[automatically_derived]
+        impl<S> ::parallax::__private::Tokens for OrderFields<S> {
+            const SCOPE: Self = Self {
+                id: ::parallax::Field::new("id"), r#customer: ::parallax::__private::RelationshipToken::new("buyer"), order_lines: ::parallax::__private::RelationshipToken::new("orderLines"),
+            };
+
+            fn under(path: &::parallax::__private::TokenPath) -> Self {
+                Self {
+                    id: ::parallax::Field::under(path, "id"), r#customer: ::parallax::__private::RelationshipToken::under(path, "buyer"), order_lines: ::parallax::__private::RelationshipToken::under(path, "orderLines"),
+                }
+            }
+        }
+
+        #[automatically_derived]
+        impl<S> ::parallax::__private::Tokens for OrderPaths<S> {
+            const SCOPE: Self = Self {
+                path: ::parallax::__private::TokenPath::SCOPE,
+                scope: ::core::marker::PhantomData,
+            };
+
+            fn under(path: &::parallax::__private::TokenPath) -> Self {
+                Self {
+                    path: ::core::clone::Clone::clone(path),
+                    scope: ::core::marker::PhantomData,
+                }
+            }
+        }
+
+        #[automatically_derived]
+        impl<S> OrderFields<S> {
+            #[doc = "The token of the `customer` relationship, reaching `Customer`."]
+            #[must_use]
+            pub fn r#customer(&self) -> < <Order as __OrderTypes<1>>::Type as ::parallax::__private::Peer<{ ::parallax::__private::peer_key("orders") }>>::Reverse<S> {
+                self.r#customer.traverse()
+            }
+            #[doc = "The token of the `order_lines` relationship, reaching `Line`."]
+            #[must_use]
+            pub fn order_lines(&self) -> ::parallax::ToMany<S, <Order as __OrderTypes<2>>::Type> {
+                self.order_lines.traverse()
+            }
+        }
+
+        #[automatically_derived]
+        impl<S> OrderPaths<S> {
+            #[doc = "The token of the `customer` relationship, reaching `Customer`."]
+            #[must_use]
+            pub fn r#customer(&self) -> < <Order as __OrderTypes<1>>::Type as ::parallax::__private::Peer<{ ::parallax::__private::peer_key("orders") }>>::Reverse<S> {
+                ::parallax::__private::Traversal::new(self.path.then("buyer"))
+            }
+            #[doc = "The token of the `order_lines` relationship, reaching `Line`."]
+            #[must_use]
+            pub fn order_lines(&self) -> ::parallax::ToMany<S, <Order as __OrderTypes<2>>::Type> {
+                ::parallax::__private::Traversal::new(self.path.then("orderLines"))
+            }
+        }
+
+        const _: () = {
+
+            #[automatically_derived]
+            impl ::parallax::__private::Peer<{ ::parallax::__private::peer_key("id") }> for Order {
+                type Reverse<S> = ::parallax::ToOne<S, Self>;
+            }
+
+            #[automatically_derived]
+            impl ::parallax::__private::Peer<{ ::parallax::__private::peer_key("customer") }> for Order {
+                type Reverse<S> = ::parallax::ToOne<S, Self>;
+            }
+
+            #[automatically_derived]
+            impl ::parallax::__private::Peer<{ ::parallax::__private::peer_key("order_lines") }> for Order {
+                type Reverse<S> = ::parallax::ToOne<S, Self>;
+            }
+
+        };
+
+    }
+}
+
+/// The member and relationship tokens of a subtype, which dereference to
+/// its parent's, and the reverse of each of its own members.
+fn card_payment_fields() -> proc_macro2::TokenStream {
+    quote! {
+        #[doc = "The member tokens of [`CardPayment`], building predicates of the scope `S`: its attributes as fields and its relationships as methods."]
+        pub struct CardPaymentFields<S = CardPayment> {
+            #[doc = "The token of the `last_four` field, of type `String`."]
+            pub last_four: ::parallax::Field<S, <CardPayment as __CardPaymentTypes<0>>::Type>,
+            #[doc = "The member tokens of the parent field `payment`, of type `Payment`."]
+            pub payment: < <CardPayment as ::parallax::__private::Subtype>::Parent as ::parallax::Entity>::Fields<S>,
+        }
+
+        #[doc = "The relationship tokens of [`CardPayment`], building predicates of the scope `S`."]
+        pub struct CardPaymentPaths<S = CardPayment> {
+            path: ::parallax::__private::TokenPath,
+            parent: < <CardPayment as ::parallax::__private::Subtype>::Parent as ::parallax::Entity>::Paths<S>,
+        }
+
+        #[automatically_derived]
+        impl<S> ::parallax::__private::Tokens for CardPaymentFields<S> {
+            const SCOPE: Self = Self {
+                last_four: ::parallax::Field::new("lastFour"), payment: ::parallax::__private::Tokens::SCOPE,
+            };
+
+            fn under(path: &::parallax::__private::TokenPath) -> Self {
+                Self {
+                    last_four: ::parallax::Field::under(path, "lastFour"), payment: ::parallax::__private::Tokens::under(path),
+                }
+            }
+        }
+
+        #[automatically_derived]
+        impl<S> ::parallax::__private::Tokens for CardPaymentPaths<S> {
+            const SCOPE: Self = Self {
+                path: ::parallax::__private::TokenPath::SCOPE,
+                parent: ::parallax::__private::Tokens::SCOPE,
+            };
+
+            fn under(path: &::parallax::__private::TokenPath) -> Self {
+                Self {
+                    path: ::core::clone::Clone::clone(path),
+                    parent: ::parallax::__private::Tokens::under(path),
+                }
+            }
+        }
+
+        #[automatically_derived]
+        impl ::parallax::__private::Subtype for CardPayment {
+            type Parent = Payment;
+        }
+
+        #[automatically_derived]
+        impl<S> ::core::ops::Deref for CardPaymentFields<S> {
+            type Target = < <CardPayment as ::parallax::__private::Subtype>::Parent as ::parallax::Entity>::Fields<S>;
+
+            fn deref(&self) -> &Self::Target {
+                &self.payment
+            }
+        }
+
+        #[automatically_derived]
+        impl<S> ::core::ops::Deref for CardPaymentPaths<S> {
+            type Target = < <CardPayment as ::parallax::__private::Subtype>::Parent as ::parallax::Entity>::Paths<S>;
+
+            fn deref(&self) -> &Self::Target {
+                &self.parent
+            }
+        }
+
+        const _: () = {
+
+            #[automatically_derived]
+            impl ::parallax::__private::Peer<{ ::parallax::__private::peer_key("last_four") }> for CardPayment {
+                type Reverse<S> = ::parallax::ToOne<S, Self>;
+            }
+
+        };
+
     }
 }
 
@@ -165,12 +384,10 @@ fn a_plain_entity_expands_to_its_declaration_and_field_tokens() {
 
         #[automatically_derived]
         impl ::parallax::Entity for Product {
-            type Fields = ProductFields;
-            const FIELDS: ProductFields = ProductFields {
-                id: ::parallax::Field::new("id"),
-                sku: ::parallax::Field::new("stockCode"),
-                r#type: ::parallax::Field::new("type"),
-            };
+            type Fields<S> = ProductFields<S>;
+            type Paths<S> = ProductPaths<S>;
+            const FIELDS: Self::Fields<Self> =
+                <Self::Fields<Self> as ::parallax::__private::Tokens>::SCOPE;
             const IDENTITY: ::parallax::EntityIdentity =
                 ::parallax::EntityIdentity::new(::core::option::Option::Some("sales"), "Product");
             type Draft = ProductDraft;
@@ -616,6 +833,7 @@ fn a_max_length_beyond_the_largest_i32_is_a_compile_error() {
 
 #[test]
 fn a_concrete_subtype_expands_to_its_parent_and_inherited_field_tokens() {
+    let fields = card_payment_fields();
     let (draft, encode_draft) = card_payment_draft();
     let output = entity(quote! {
         #[parallax(tag_value = "card")]
@@ -626,27 +844,7 @@ fn a_concrete_subtype_expands_to_its_parent_and_inherited_field_tokens() {
         }
     });
     let expected = quote! {
-        #[doc = "The field tokens of [`CardPayment`]."]
-        pub struct CardPaymentFields {
-            #[doc = "The token of the `last_four` field, of type `String`."]
-            pub last_four: ::parallax::Field<CardPayment, <CardPayment as __CardPaymentTypes<0>>::Type>,
-            #[doc = "The field tokens of the parent field `payment`, of type `Payment`."]
-            pub payment: < <CardPayment as ::parallax::__private::Subtype>::Parent as ::parallax::Entity>::Fields,
-        }
-
-        #[automatically_derived]
-        impl ::parallax::__private::Subtype for CardPayment {
-            type Parent = Payment;
-        }
-
-        #[automatically_derived]
-        impl ::core::ops::Deref for CardPaymentFields {
-            type Target = < <CardPayment as ::parallax::__private::Subtype>::Parent as ::parallax::Entity>::Fields;
-
-            fn deref(&self) -> &Self::Target {
-                &self.payment
-            }
-        }
+        #fields
 
         #draft
 
@@ -667,11 +865,10 @@ fn a_concrete_subtype_expands_to_its_parent_and_inherited_field_tokens() {
 
         #[automatically_derived]
         impl ::parallax::Entity for CardPayment {
-            type Fields = CardPaymentFields;
-            const FIELDS: CardPaymentFields = CardPaymentFields {
-                last_four: ::parallax::Field::new("lastFour"),
-                payment: < <CardPayment as ::parallax::__private::Subtype>::Parent as ::parallax::Entity>::FIELDS,
-            };
+            type Fields<S> = CardPaymentFields<S>;
+            type Paths<S> = CardPaymentPaths<S>;
+            const FIELDS: Self::Fields<Self> =
+                <Self::Fields<Self> as ::parallax::__private::Tokens>::SCOPE;
             const IDENTITY: ::parallax::EntityIdentity =
                 ::parallax::EntityIdentity::new(::core::option::Option::None, "CardPayment");
             type Draft = CardPaymentDraft;
@@ -949,12 +1146,10 @@ fn relationships_and_a_storage_policy_expand_to_tokens_and_declarations() {
 
         #[automatically_derived]
         impl ::parallax::Entity for Order {
-            type Fields = OrderFields;
-            const FIELDS: OrderFields = OrderFields {
-                id: ::parallax::Field::new("id"),
-                r#customer: ::parallax::Related::new("buyer"),
-                order_lines: ::parallax::Related::new("orderLines"),
-            };
+            type Fields<S> = OrderFields<S>;
+            type Paths<S> = OrderPaths<S>;
+            const FIELDS: Self::Fields<Self> =
+                <Self::Fields<Self> as ::parallax::__private::Tokens>::SCOPE;
             const IDENTITY: ::parallax::EntityIdentity =
                 ::parallax::EntityIdentity::new(::core::option::Option::None, "Order");
             type Draft = OrderDraft;
@@ -977,30 +1172,30 @@ fn relationships_and_a_storage_policy_expand_to_tokens_and_declarations() {
                     )],
                 )
                     .relationships([
-                        ::parallax::__private::reverse(
-                            &<Self as ::parallax::Entity>::FIELDS.r#customer,
-                            <Self as ::parallax::Entity>::FIELDS.r#customer.target_fields().orders.name(),
+                        ::parallax::__private::reverse::< <Order as __OrderTypes<1>>::Type>(
+                            "buyer",
+                            < <Order as __OrderTypes<1>>::Type as ::parallax::Entity>::FIELDS.orders.name(),
                         )
                         .order_by([::parallax::__private::OrderDeclaration::new(
-                            <Self as ::parallax::Entity>::FIELDS.r#customer.target_fields().id.name(),
+                            < <Order as __OrderTypes<1>>::Type as ::parallax::Entity>::FIELDS.id.name(),
                             ::core::default::Default::default(),
                             ::core::default::Default::default(),
                         )]),
-                        ::parallax::__private::defining(
-                            &<Self as ::parallax::Entity>::FIELDS.order_lines,
+                        ::parallax::__private::defining::< <Order as __OrderTypes<2>>::Type>(
+                            "orderLines",
                             ::parallax::Cardinality::OneToMany,
                             <Self as ::parallax::Entity>::FIELDS.id.name(),
-                            <Self as ::parallax::Entity>::FIELDS.order_lines.target_fields().order_id.name(),
+                            < <Order as __OrderTypes<2>>::Type as ::parallax::Entity>::FIELDS.order_id.name(),
                             true,
                         )
                         .order_by([
                             ::parallax::__private::OrderDeclaration::new(
-                                <Self as ::parallax::Entity>::FIELDS.order_lines.target_fields().line_no.name(),
+                                < <Order as __OrderTypes<2>>::Type as ::parallax::Entity>::FIELDS.line_no.name(),
                                 ::parallax::SortDirection::Descending,
                                 ::parallax::NullPlacement::NullsFirst,
                             ),
                             ::parallax::__private::OrderDeclaration::new(
-                                <Self as ::parallax::Entity>::FIELDS.order_lines.target_fields().id.name(),
+                                < <Order as __OrderTypes<2>>::Type as ::parallax::Entity>::FIELDS.id.name(),
                                 ::parallax::SortDirection::Ascending,
                                 ::parallax::NullPlacement::NullsLast,
                             )
@@ -1063,11 +1258,11 @@ fn a_token_s_documentation_spells_its_authored_type() {
         ),
         (
             &order,
-            "The token of the `lines` relationship, targeting `crate::sales::Line`.",
+            "The token of the `lines` relationship, reaching `crate::sales::Line`.",
         ),
         (
             &card_payment,
-            "The field tokens of the parent field `payment`, of type `super::Payment`.",
+            "The member tokens of the parent field `payment`, of type `super::Payment`.",
         ),
     ] {
         let doc = quote!(#[doc = #expected]).to_string();
@@ -1087,17 +1282,12 @@ fn a_member_path_expands_through_the_tokens_it_names() {
     })
     .to_string();
     for expected in [
-        quote!(
-            <Self as ::parallax::Entity>::FIELDS
-                .reports
-                .target_fields()
-                .staff
-                .manager_id
-                .name()
-        ),
+        quote! {
+            < <Employee as __EmployeeTypes<1>>::Type as ::parallax::Entity>::FIELDS.staff.manager_id.name()
+        },
         quote! {
             ::parallax::__private::OrderDeclaration::new(
-                <Self as ::parallax::Entity>::FIELDS.reports.target_fields().staff.rank.name(),
+                < <Employee as __EmployeeTypes<1>>::Type as ::parallax::Entity>::FIELDS.staff.rank.name(),
                 ::parallax::SortDirection::Descending,
                 ::core::default::Default::default(),
             )
@@ -1191,6 +1381,13 @@ fn a_reserved_or_colliding_relationship_name_is_a_compile_error() {
                 struct Customer { id: i64 }
             },
             "`version` is a method every node handle has",
+        ),
+        (
+            quote! {
+                #[parallax(table = "t", many_to_one(r#any: Order, join(id = a)))]
+                struct Customer { id: i64 }
+            },
+            "`any` is a method of a relationship's token",
         ),
         (
             quote! {

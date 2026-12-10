@@ -20,15 +20,15 @@ help: the trait `parallax::__private::Comparable` is implemented for `Vec<u8>`
    | |     Uuid => Uuid,
    | | }
    | |_- in this macro invocation
-note: required by a bound in `parallax::Field::<E, T>::asc`
+note: required by a bound in `parallax::Field::<S, T>::asc`
   --> $WORKSPACE/crates/parallax/src/entity.rs
    |
-   | impl<E, T> Field<E, T> {
+   | impl<S, T> Field<S, T> {
 ...
-   |     pub fn asc(&self) -> SortKey<E>
+   |     pub fn asc(&self) -> SortKey<S>
    |     where
    |         T: Comparable,
-   |            ^^^^^^^^^^ required by this bound in `Field::<E, T>::asc`
+   |            ^^^^^^^^^^ required by this bound in `Field::<S, T>::asc`
    = note: this error originates in the macro `comparable` which comes from the expansion of the macro `carried_scalars` (in Nightly builds, run with -Z macro-backtrace for more info)
 
 error[E0277]: `Vec<std::string::String>` is not a field type a comparison or ordering reads
@@ -53,13 +53,13 @@ help: the trait `parallax::__private::Comparable` is implemented for `Vec<u8>`
    | |     Uuid => Uuid,
    | | }
    | |_- in this macro invocation
-note: required by a bound in `parallax::Field::<E, T>::gt`
+note: required by a bound in `parallax::Field::<S, T>::gt`
   --> $WORKSPACE/crates/parallax/src/entity.rs
    |
-   | impl<E, T> Field<E, T> {
+   | impl<S, T> Field<S, T> {
 ...
-   |     pub fn gt(&self, value: impl Into<T::Operand>) -> Predicate<E>
+   |     pub fn gt(&self, value: impl Into<T::Operand>) -> Predicate<S>
    |     where
    |         T: Comparable,
-   |            ^^^^^^^^^^ required by this bound in `Field::<E, T>::gt`
+   |            ^^^^^^^^^^ required by this bound in `Field::<S, T>::gt`
    = note: this error originates in the macro `comparable` which comes from the expansion of the macro `carried_scalars` (in Nightly builds, run with -Z macro-backtrace for more info)

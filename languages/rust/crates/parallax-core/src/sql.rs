@@ -2,6 +2,7 @@
 //! model, and the bounded cache that renders each shape once per root.
 
 use std::borrow::Cow;
+use std::cell::Cell;
 use std::fmt::Write as _;
 use std::num::NonZeroUsize;
 use std::sync::Arc;
@@ -15,8 +16,9 @@ use crate::model::{
 };
 use crate::object_query::OrderTerm;
 use crate::planned_step::{Bound, PlannedStep};
-use crate::predicate::{Comparison, PredicateShape};
+use crate::predicate::{Comparison, Field, PredicateShape, Quantifier, Reach, Selection};
 use crate::read_planning::ReadPlan;
+use crate::relationship::Direction;
 use crate::storage_layout::{SlotContributor, SlotPosition};
 
 /// Everything a statement's text depends on, and nothing else: a read's
@@ -25,7 +27,7 @@ use crate::storage_layout::{SlotContributor, SlotPosition};
 pub(crate) enum StatementShape {
     Read {
         entity: EntityId,
-        select: PredicateShape,
+        select: Selection,
         order: Arc<[OrderTerm]>,
         window: Window,
         lock: ReadLock,
@@ -173,8 +175,6 @@ impl StatementCache {
     }
 }
 
-const ALIAS: &str = "t0";
-
 /// The statement of `shape`, against its entity's resolved table.
 fn render(
     shape: &StatementShape,
@@ -189,6 +189,7 @@ fn render(
             window,
             lock,
         } => render_read(
+            model,
             model.entity_by_id(*entity),
             Clauses {
                 select,
@@ -227,49 +228,50 @@ fn render(
 /// What a read's statement says past its select list.
 #[derive(Clone, Copy)]
 struct Clauses<'s> {
-    select: &'s PredicateShape,
+    select: &'s Selection,
     order: &'s [OrderTerm],
     window: Window,
     lock: ReadLock,
 }
 
 /// A read selects every column of the entity's layout, in table order, and
-/// adds its clauses in their fixed order: `where`, `order by`, `limit` and
-/// the lock.
-fn render_read(
-    entity: EntityMetadata<'_>,
+/// adds its clauses in their fixed order: the joins its condition shares,
+/// `where`, `order by`, `limit` and the lock.
+fn render_read<'m>(
+    model: &'m DomainModel,
+    entity: EntityMetadata<'m>,
     clauses: Clauses<'_>,
-    binding: &ResolvedBinding,
+    binding: &'m ResolvedBinding,
 ) -> StatementTemplate {
-    let dialect = binding.dialect();
+    let text = Text {
+        model,
+        binding,
+        aliases: Cell::new(0),
+    };
+    let root = text.row(entity);
     let layout = entity.layout();
     let columns = layout.map_or(&[][..], |layout| layout.columns());
-    let column =
-        |slot: SlotPosition| format!("{ALIAS}.{}", dialect.quote(columns[slot.index()].column()));
     let projection: Box<[SlotPosition]> = (0..columns.len()).map(SlotPosition::new).collect();
+    let (joins, rows) = text.joins(clauses.select, root);
     let mut sql = format!(
-        "select {} from {} {ALIAS}",
+        "select {} from {}{joins}",
         projection
             .iter()
-            .map(|&slot| column(slot))
+            .map(|&slot| text.slot(root, slot))
             .collect::<Vec<_>>()
             .join(", "),
-        binding
-            .table(entity)
-            .map_or("", |table| table.sql_reference()),
+        text.source(root),
     );
-    let compared = |member| {
-        layout
-            .and_then(|layout| layout.slot_of(member))
-            .map_or_else(String::new, column)
-    };
-    let condition = Condition {
-        entity,
-        dialect,
-        compared: &compared,
-    };
-    if *clauses.select != PredicateShape::Constant(true) {
-        let _ = write!(sql, " where {}", condition.term(clauses.select));
+    if clauses.select.condition != PredicateShape::Constant(true) {
+        let scoped = Scoped {
+            rows: &rows,
+            selection: clauses.select,
+        };
+        let _ = write!(
+            sql,
+            " where {}",
+            text.term(&clauses.select.condition, &scoped)
+        );
     }
     if !clauses.order.is_empty() {
         let terms: Vec<String> = clauses
@@ -277,10 +279,10 @@ fn render_read(
             .iter()
             .map(|term| {
                 ordering(
-                    &compared(term.member),
+                    &text.column(root, term.member),
                     term,
                     entity.member(term.member).nullable(),
-                    dialect,
+                    binding.dialect(),
                 )
             })
             .collect();
@@ -290,7 +292,7 @@ fn render_read(
         sql.push_str(" limit ?");
     }
     if clauses.lock == ReadLock::Shared {
-        let _ = write!(sql, " for share of {ALIAS}");
+        let _ = write!(sql, " for share of {}", root.alias);
     }
     let mut cells = vec![None; columns.len()];
     projection
@@ -307,34 +309,190 @@ fn render_read(
         })
         .collect();
     StatementTemplate {
-        sql: sql.into(),
+        sql: numbered(&sql).into(),
         member_cells,
         bound: Box::default(),
     }
 }
 
-/// What a predicate's text reads: the entity's members, each through the
-/// column it is compared in.
-struct Condition<'c, 'm> {
-    entity: EntityMetadata<'m>,
-    dialect: &'c Dialect,
-    compared: &'c dyn Fn(MemberPosition) -> String,
+/// The marker opening a table alias where its table source introduces it.
+const SOURCE: char = '\u{1}';
+/// The marker opening a table alias where a column or a lock names it.
+const REFERENCE: char = '\u{2}';
+/// The marker closing either.
+const CLOSE: char = '\u{3}';
+
+/// A table alias while its statement is written. A scalar subquery's
+/// select list precedes its own table source, so an alias takes its number
+/// only once the whole text exists: `t0`, `t1`, .. in the order the table
+/// sources appear.
+#[derive(Clone, Copy)]
+struct Alias(usize);
+
+impl std::fmt::Display for Alias {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "{REFERENCE}{}{CLOSE}", self.0)
+    }
 }
 
-impl Condition<'_, '_> {
+/// `sql` with each alias marker replaced by its number in source order.
+fn numbered(sql: &str) -> String {
+    let order: Vec<&str> = sql
+        .split(SOURCE)
+        .skip(1)
+        .filter_map(|after| after.split_once(CLOSE).map(|(alias, _)| alias))
+        .collect();
+    let mut numbered = String::with_capacity(sql.len());
+    let mut rest = sql;
+    while let Some(start) = rest.find([SOURCE, REFERENCE]) {
+        numbered.push_str(&rest[..start]);
+        let after = &rest[start + 1..];
+        let (alias, tail) = after.split_once(CLOSE).unwrap_or_else(|| unreachable!());
+        let number = order.iter().position(|source| *source == alias);
+        let _ = write!(numbered, "t{}", number.unwrap_or_else(|| unreachable!()));
+        rest = tail;
+    }
+    numbered.push_str(rest);
+    numbered
+}
+
+/// A row a statement reads: the alias of its table source, and its entity.
+#[derive(Clone, Copy)]
+struct Row<'m> {
+    alias: Alias,
+    entity: EntityMetadata<'m>,
+}
+
+/// The rows one lexical scope's operations read: its own, and those its
+/// joins reach.
+struct ScopeRows<'m> {
+    row: Row<'m>,
+    joins: Vec<Row<'m>>,
+}
+
+impl<'m> ScopeRows<'m> {
+    fn reached(&self, from: Option<usize>) -> Row<'m> {
+        from.map_or(self.row, |join| self.joins[join])
+    }
+}
+
+/// What a read's text is written from: the model, its binding, and the
+/// aliases handed out so far.
+struct Text<'t> {
+    model: &'t DomainModel,
+    binding: &'t ResolvedBinding,
+    aliases: Cell<usize>,
+}
+
+impl<'t> Text<'t> {
+    fn row(&self, entity: EntityMetadata<'t>) -> Row<'t> {
+        let alias = self.aliases.get();
+        self.aliases.set(alias + 1);
+        Row {
+            alias: Alias(alias),
+            entity,
+        }
+    }
+
+    fn target(&self, hop: Direction) -> Row<'t> {
+        self.row(self.model.entity_by_id(hop.target()))
+    }
+
+    /// The table source introducing `row`.
+    fn source(&self, row: Row<'_>) -> String {
+        let table = self
+            .binding
+            .table(row.entity)
+            .map_or("", |table| table.sql_reference());
+        format!("{table} {SOURCE}{}{CLOSE}", row.alias.0)
+    }
+
+    fn slot(&self, row: Row<'_>, slot: SlotPosition) -> String {
+        let columns = row
+            .entity
+            .layout()
+            .map_or(&[][..], |layout| layout.columns());
+        format!(
+            "{}.{}",
+            row.alias,
+            self.binding.dialect().quote(columns[slot.index()].column())
+        )
+    }
+
+    fn column(&self, row: Row<'_>, member: MemberPosition) -> String {
+        row.entity
+            .layout()
+            .and_then(|layout| layout.slot_of(member))
+            .map_or_else(String::new, |slot| self.slot(row, slot))
+    }
+
+    /// The correlation of the row `hop` reaches, `target`, with the row it
+    /// starts from.
+    fn correlation(&self, hop: Direction, target: Row<'_>, from: Row<'_>) -> String {
+        format!(
+            "{} = {}",
+            self.column(target, hop.target_member()),
+            self.column(from, hop.source())
+        )
+    }
+
+    /// The `left join`s of `selection` from its scope's row `row`, and the
+    /// rows of the scope.
+    fn joins(&self, selection: &Selection, row: Row<'t>) -> (String, ScopeRows<'t>) {
+        let mut rows = ScopeRows {
+            row,
+            joins: Vec::with_capacity(selection.joins.len()),
+        };
+        let text = selection
+            .joins
+            .iter()
+            .fold(String::new(), |mut text, join| {
+                let from = rows.reached(join.from);
+                let target = self.target(join.hop);
+                rows.joins.push(target);
+                let _ = write!(
+                    text,
+                    " left join {} on {}",
+                    self.source(target),
+                    self.correlation(join.hop, target, from)
+                );
+                text
+            });
+        (text, rows)
+    }
+
+    /// The `on` terms of the join `join` and every join it continues from,
+    /// in join order.
+    fn joined_through(&self, scoped: &Scoped<'_, '_>, join: usize) -> String {
+        let mut chain = Vec::new();
+        let mut next = Some(join);
+        while let Some(index) = next {
+            let join = scoped.selection.joins[index];
+            chain.push(self.correlation(
+                join.hop,
+                scoped.rows.joins[index],
+                scoped.rows.reached(join.from),
+            ));
+            next = join.from;
+        }
+        chain.reverse();
+        chain.join(" and ")
+    }
+
     /// `shape` as one term of a junction, where a constant reads as a
     /// comparison that is always or never true.
-    fn term(&self, shape: &PredicateShape) -> String {
-        let column = |member| (self.compared)(member);
+    fn term(&self, shape: &PredicateShape, rows: &Scoped<'_, 't>) -> String {
         match shape {
             PredicateShape::Constant(true) => "1 = 1".to_owned(),
             PredicateShape::Constant(false) => "1 = 0".to_owned(),
-            PredicateShape::Compare(operator, member) => {
-                format!("{} {} ?", column(*member), comparator(*operator))
+            PredicateShape::Compare(operator, field) => {
+                format!("{} {} ?", self.subject(field, rows), comparator(*operator))
             }
-            PredicateShape::Between(member) => format!("{} between ? and ?", column(*member)),
-            PredicateShape::NullCheck { member, is_null } => {
-                let check = format!("{} is null", column(*member));
+            PredicateShape::Between(field) => {
+                format!("{} between ? and ?", self.subject(field, rows))
+            }
+            PredicateShape::NullCheck { field, is_null } => {
+                let check = format!("{} is null", self.subject(field, rows));
                 if *is_null {
                     check
                 } else {
@@ -342,26 +500,30 @@ impl Condition<'_, '_> {
                 }
             }
             PredicateShape::Match {
-                member,
+                field,
                 negated,
                 case_insensitive,
                 escaped,
             } => {
+                let subject = self.subject(field, rows);
                 let (subject, pattern) = if *case_insensitive {
-                    (format!("lower({})", column(*member)), "lower(?)")
+                    (format!("lower({subject})"), "lower(?)")
                 } else {
-                    (column(*member), "?")
+                    (subject, "?")
                 };
                 let operator = if *negated { "not like" } else { "like" };
                 let escape = if *escaped { " escape ?" } else { "" };
                 format!("{subject} {operator} {pattern}{escape}")
             }
-            PredicateShape::Membership { member, negated } => {
-                let neutral_type = self.entity.member(*member).neutral_type();
+            PredicateShape::Membership { field, negated } => {
+                let neutral_type = self
+                    .reached(field, rows)
+                    .member(field.member)
+                    .neutral_type();
                 let membership = format!(
                     "{} = any({})",
-                    column(*member),
-                    self.dialect.array_parameter(neutral_type)
+                    self.subject(field, rows),
+                    self.binding.dialect().array_parameter(neutral_type)
                 );
                 if *negated {
                     format!("not {membership}")
@@ -371,27 +533,243 @@ impl Condition<'_, '_> {
             }
             PredicateShape::And(operands) => operands
                 .iter()
-                .map(|operand| self.term(operand))
+                .map(|operand| self.term(operand, rows))
                 .collect::<Vec<_>>()
                 .join(" and "),
             PredicateShape::Or(operands) => operands
                 .iter()
-                .map(|operand| self.term(operand))
+                .map(|operand| self.term(operand, rows))
                 .collect::<Vec<_>>()
                 .join(" or "),
-            PredicateShape::Not(operand) => format!("not {}", self.whole(operand)),
-            PredicateShape::Group(operand) => format!("({})", self.term(operand)),
+            PredicateShape::Not(operand) => format!("not {}", self.whole(operand, rows)),
+            PredicateShape::Group(operand) => format!("({})", self.term(operand, rows)),
+            PredicateShape::Quantified {
+                quantifier,
+                reach,
+                hop,
+                condition,
+            } => self.quantified(*quantifier, reach, *hop, condition.as_deref(), rows),
+            PredicateShape::Presence {
+                reach,
+                hop,
+                condition,
+                negated,
+                joined,
+            } => {
+                if let Some(join) = joined {
+                    return self.joined_presence(
+                        rows.rows.joins[*join],
+                        condition.as_deref(),
+                        *negated,
+                    );
+                }
+                let present = |row: Row<'t>| self.exists(*hop, row, condition.as_deref(), false);
+                let present = self.reaching(reach, rows, &present, Some("false"));
+                if *negated {
+                    format!("not {present}")
+                } else {
+                    present
+                }
+            }
         }
+    }
+
+    /// A quantifier: `any` asks for a related row making its condition
+    /// true, `none` for none, and `all` for none leaving it false or
+    /// unknown. Through a hop reaching no row, no related row exists.
+    fn quantified(
+        &self,
+        quantifier: Quantifier,
+        reach: &Reach,
+        hop: Direction,
+        condition: Option<&Selection>,
+        rows: &Scoped<'_, 't>,
+    ) -> String {
+        let quantify = |row: Row<'t>| {
+            let exists = self.exists(hop, row, condition, quantifier == Quantifier::All);
+            if quantifier == Quantifier::Any {
+                exists
+            } else {
+                format!("not {exists}")
+            }
+        };
+        let empty = if quantifier == Quantifier::Any {
+            "false"
+        } else {
+            "true"
+        };
+        self.reaching(reach, rows, &quantify, Some(empty))
     }
 
     /// `shape` as one term that no neighbouring operator re-associates: a
     /// junction in parentheses.
-    fn whole(&self, shape: &PredicateShape) -> String {
+    fn whole(&self, shape: &PredicateShape, rows: &Scoped<'_, 't>) -> String {
         match shape {
-            PredicateShape::And(_) | PredicateShape::Or(_) => format!("({})", self.term(shape)),
-            shape => self.term(shape),
+            PredicateShape::And(_) | PredicateShape::Or(_) => {
+                format!("({})", self.term(shape, rows))
+            }
+            shape => self.term(shape, rows),
         }
     }
+
+    /// `shape` conjoined beside another term: a disjunction in parentheses,
+    /// so the conjunction cannot re-associate into its last branch.
+    fn conjunct(&self, shape: &PredicateShape, rows: &Scoped<'_, 't>) -> String {
+        match shape {
+            PredicateShape::Or(_) => format!("({})", self.term(shape, rows)),
+            shape => self.term(shape, rows),
+        }
+    }
+
+    fn reached(&self, field: &Field, rows: &Scoped<'_, 't>) -> EntityMetadata<'t> {
+        match &field.reach {
+            Reach::Row => rows.rows.row.entity,
+            Reach::Joined(join) => rows.rows.joins[*join].entity,
+            Reach::Hops { hops, .. } => self.model.entity_by_id(
+                hops.last()
+                    .map_or_else(|| unreachable!(), |hop| hop.target()),
+            ),
+        }
+    }
+
+    /// The value an operation compares: its member of the row it reaches.
+    fn subject(&self, field: &Field, rows: &Scoped<'_, 't>) -> String {
+        self.reaching(
+            &field.reach,
+            rows,
+            &|row| self.column(row, field.member),
+            None,
+        )
+    }
+
+    /// What `at` answers at the row `reach` reaches. Through hops each is a
+    /// correlated scalar subquery selecting the next, so it asserts its own
+    /// cardinality where it is evaluated, and a Boolean answer takes
+    /// `absent` where a hop reaches no row.
+    fn reaching(
+        &self,
+        reach: &Reach,
+        rows: &Scoped<'_, 't>,
+        at: &dyn Fn(Row<'t>) -> String,
+        absent: Option<&str>,
+    ) -> String {
+        match reach {
+            Reach::Row => at(rows.rows.row),
+            Reach::Joined(join) => at(rows.rows.joins[*join]),
+            Reach::Hops { from, hops } => {
+                let confined = from.map(|join| self.joined_through(rows, join));
+                self.scalar(rows.rows.reached(*from), hops, confined, at, absent)
+            }
+        }
+    }
+
+    /// The correlated scalar subquery of the first of `hops` from `from`,
+    /// selecting what the rest answer at the row the last reaches. A
+    /// subquery confined to a join repeats the join's terms after its own.
+    fn scalar(
+        &self,
+        from: Row<'t>,
+        hops: &[Direction],
+        confined: Option<String>,
+        at: &dyn Fn(Row<'t>) -> String,
+        absent: Option<&str>,
+    ) -> String {
+        let (hop, rest) = hops.split_first().unwrap_or_else(|| unreachable!());
+        let target = self.target(*hop);
+        let value = if rest.is_empty() {
+            at(target)
+        } else {
+            self.scalar(target, rest, None, at, absent)
+        };
+        let correlation = self.correlation(*hop, target, from);
+        let terms = confined.map_or(correlation.clone(), |confined| {
+            format!("{correlation} and {confined}")
+        });
+        let subquery = format!(
+            "(select {value} from {} where {terms})",
+            self.source(target)
+        );
+        absent.map_or(subquery.clone(), |absent| {
+            format!("coalesce({subquery}, {absent})")
+        })
+    }
+
+    /// A correlated `exists` of a related row of `hop` from `from` making
+    /// `condition` true, or, `counterexample`, not true.
+    fn exists(
+        &self,
+        hop: Direction,
+        from: Row<'t>,
+        condition: Option<&Selection>,
+        counterexample: bool,
+    ) -> String {
+        let target = self.target(hop);
+        let correlation = self.correlation(hop, target, from);
+        let (joins, interior) = condition.map_or((String::new(), None), |condition| {
+            let (joins, rows) = self.joins(condition, target);
+            let scoped = Scoped {
+                rows: &rows,
+                selection: condition,
+            };
+            let interior = if counterexample {
+                format!("not ({}) is true", self.term(&condition.condition, &scoped))
+            } else {
+                self.conjunct(&condition.condition, &scoped)
+            };
+            (joins, Some(interior))
+        });
+        let terms = interior.map_or(correlation.clone(), |interior| {
+            format!("{correlation} and {interior}")
+        });
+        format!(
+            "exists (select 1 from {}{joins} where {terms})",
+            self.source(target)
+        )
+    }
+
+    /// Presence, or a match, read from its target's joined row: the target
+    /// is there exactly where its first key column, which no row holds null,
+    /// is not null, and a match is tested for truth beneath that presence.
+    fn joined_presence(
+        &self,
+        target: Row<'t>,
+        condition: Option<&Selection>,
+        negated: bool,
+    ) -> String {
+        let key = target.entity.key_members().next();
+        let key = key.unwrap_or_else(|| unreachable!());
+        let absent = format!("{} is null", self.column(target, key));
+        let Some(condition) = condition else {
+            return if negated {
+                absent
+            } else {
+                format!("not {absent}")
+            };
+        };
+        let rows = ScopeRows {
+            row: target,
+            joins: Vec::new(),
+        };
+        let scoped = Scoped {
+            rows: &rows,
+            selection: condition,
+        };
+        let present = format!(
+            "case when {absent} then false else ({}) is true end",
+            self.term(&condition.condition, &scoped)
+        );
+        if negated {
+            format!("not {present}")
+        } else {
+            present
+        }
+    }
+}
+
+/// A scope's rows beside the selection whose joins reach them.
+struct Scoped<'r, 'm> {
+    rows: &'r ScopeRows<'m>,
+    selection: &'r Selection,
 }
 
 fn comparator(operator: Comparison) -> &'static str {

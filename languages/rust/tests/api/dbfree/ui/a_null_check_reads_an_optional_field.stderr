@@ -11,12 +11,12 @@ help: the trait `parallax::__private::Nullable` is implemented for `Option<T>`
    |
    | impl<T> Nullable for Option<T> where Self: Comparable {}
    | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-note: required by a bound in `parallax::Field::<E, T>::is_null`
+note: required by a bound in `parallax::Field::<S, T>::is_null`
   --> $WORKSPACE/crates/parallax/src/entity.rs
    |
-   | impl<E, T> Field<E, T> {
+   | impl<S, T> Field<S, T> {
 ...
-   |     pub fn is_null(&self) -> Predicate<E>
+   |     pub fn is_null(&self) -> Predicate<S>
    |     where
    |         T: Nullable,
-   |            ^^^^^^^^ required by this bound in `Field::<E, T>::is_null`
+   |            ^^^^^^^^ required by this bound in `Field::<S, T>::is_null`

@@ -1,13 +1,13 @@
-//! Relationship formation: the join endpoints of the defining relationships,
-//! and the Rule Set that judges every relationship's join, pairing and
-//! ordering.
+//! Relationship: the join endpoints of the defining relationships, the Rule
+//! Set that judges every relationship's join, pairing and ordering, and the
+//! facet's directional value of each relationship an accepted model has.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::model::{
-    AttributeId, AttributeMetadata, Candidate, CandidateDomainModel, Cardinality, EntityIdentity,
-    Issue, JoinMetadata, ModelLocation, Multiplicity, RelationshipId, RelationshipKind,
-    RelationshipMetadata, issue_codes,
+    AttributeId, AttributeMetadata, Candidate, CandidateDomainModel, Cardinality, EntityId,
+    EntityIdentity, EntityMetadata, Issue, JoinMetadata, MemberPosition, ModelLocation,
+    Multiplicity, RelationshipId, RelationshipKind, RelationshipMetadata, issue_codes,
 };
 
 issue_codes! {
@@ -339,4 +339,83 @@ fn duplicate_claims(candidate: &CandidateDomainModel) -> Vec<RelationshipIssue> 
                 .collect::<Vec<_>>()
         })
         .collect()
+}
+
+/// One direction of a relationship of an accepted model, as the facet
+/// answers it: its identity, the members its join correlates, and whether it
+/// reaches many entities. A reverse direction has its defining join's sides
+/// swapped and its cardinality inverted, so either direction is read alike.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct Direction {
+    relationship: RelationshipId,
+    source: MemberPosition,
+    target: EntityId,
+    target_member: MemberPosition,
+    to_many: bool,
+}
+
+impl Direction {
+    /// The direction `relationship` of `entity` takes, which `entity` has.
+    pub(crate) fn of(entity: EntityMetadata<'_>, relationship: RelationshipMetadata<'_>) -> Self {
+        let (to_many, source, target_member) = match declared(relationship) {
+            Ok((cardinality, join)) => (
+                cardinality.target() == Multiplicity::Many,
+                join.source(),
+                join.target(),
+            ),
+            Err(peer) => {
+                let (cardinality, join) = declared(peer).ok().unwrap_or_else(|| unreachable!());
+                (
+                    cardinality.source() == Multiplicity::Many,
+                    join.target(),
+                    join.source(),
+                )
+            }
+        };
+        let target = relationship.target();
+        let position = |entity: EntityMetadata<'_>, attribute: AttributeMetadata<'_>| {
+            let member = entity.member_named(attribute.name());
+            member.unwrap_or_else(|| unreachable!())
+        };
+        Self {
+            relationship: relationship.id(),
+            source: position(entity, source),
+            target: target.id(),
+            target_member: position(target, target_member),
+            to_many,
+        }
+    }
+
+    /// The member of the entity the direction starts from that the join
+    /// correlates.
+    pub(crate) fn source(self) -> MemberPosition {
+        self.source
+    }
+
+    /// The entity the direction reaches.
+    pub(crate) fn target(self) -> EntityId {
+        self.target
+    }
+
+    /// The member of the target the join correlates.
+    pub(crate) fn target_member(self) -> MemberPosition {
+        self.target_member
+    }
+
+    pub(crate) fn to_many(self) -> bool {
+        self.to_many
+    }
+}
+
+/// A defining relationship's cardinality and join, or the defining
+/// relationship a reverse one names.
+fn declared(
+    relationship: RelationshipMetadata<'_>,
+) -> Result<(Cardinality, JoinMetadata<'_>), RelationshipMetadata<'_>> {
+    match relationship.kind() {
+        RelationshipKind::Defining {
+            cardinality, join, ..
+        } => Ok((cardinality, join)),
+        RelationshipKind::Reverse { reverse_of } => Err(reverse_of),
+    }
 }

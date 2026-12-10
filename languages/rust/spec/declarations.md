@@ -150,9 +150,10 @@ in four ways:
   `order_by` name an inherited field whose flat name another token hides
   through the parent's token, as `join(account.owner_id = id)`.
   `reverse_of` names a relationship by the name its own group declares, as
-  `Customer.orders`. A relationship's token sits among the fields' tokens, so
-  a group that names a relationship where it needs a field, or a field where
-  it needs a relationship, compiles, and formation refuses it.
+  `Customer.orders`. A relationship is a member of its struct's field tokens
+  beside the fields, as well as a method of them, so a group that names a
+  relationship where it needs a field, or a field where it needs a
+  relationship, compiles, and formation refuses it.
 - A defining group is `one_to_many`, `many_to_one` or `one_to_one`, and states
   its `join(a = b)`; `dependent` marks an owned target. A reverse group
   states neither, because its peer owns them. An ordering term is a field of

@@ -3,7 +3,7 @@
 
 use crate::error::{Error, ErrorKind};
 use crate::model::{EntityMetadata, MemberPosition, NullPlacement, SortDirection};
-use crate::predicate::{Path, Predicate, Reading};
+use crate::predicate::{Path, Position, Predicate, Reading};
 
 /// The query a reader states, clause by clause, before it is resolved
 /// against a model.
@@ -51,7 +51,21 @@ pub(crate) struct OrderTerm {
 
 impl SortKey {
     pub(crate) fn resolve(self, entity: EntityMetadata<'_>) -> Result<OrderTerm, Error> {
-        let member = self.attribute.field(entity, Reading::Value)?;
+        let subject = self
+            .attribute
+            .field(Position::queried(entity), Reading::Value)?;
+        if !subject.hops.is_empty() {
+            return Err(Error::new(
+                ErrorKind::Usage,
+                "query-clause-invalid",
+                format!(
+                    "{} reaches through a relationship, and a Sort Key orders by an attribute of \
+                     the queried entity",
+                    self.attribute
+                ),
+            ));
+        }
+        let member = subject.member;
         Ok(OrderTerm {
             member,
             direction: self.direction,

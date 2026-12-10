@@ -3,7 +3,7 @@
 
 mod common;
 
-use common::{Wallet, database, failure, scope};
+use common::{Wallet, WalletFields, database, failure, scope};
 use parallax::prelude::*;
 use parallax::{
     ErrorKind, Predicate, ScopedDatabase, Snapshot, TypedQuery, Value, Wire, WireQuery,
@@ -230,7 +230,7 @@ async fn a_match_ignoring_case_folds_its_pattern_as_the_database_folds_the_text(
 #[tokio::test(flavor = "multi_thread")]
 async fn a_method_chain_groups_a_disjunction_it_conjoins_in_the_order_it_was_written() {
     let (_database, db) = wallets().await;
-    let read = async |predicate: fn(&<Wallet as Entity>::Fields) -> Predicate<Wallet>| {
+    let read = async |predicate: fn(&WalletFields) -> Predicate<Wallet>| {
         sorted(typed_ids(
             &db.find(Wallet::filter(predicate)).await.unwrap(),
         ))

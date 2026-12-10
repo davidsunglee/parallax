@@ -173,7 +173,7 @@ pub struct Predicate<E> {
 
 /// An operand a field's type could not give a managed value.
 struct OperandRefused {
-    member: &'static str,
+    subject: Path,
     refused: ConversionError,
 }
 
@@ -197,13 +197,27 @@ impl<E> Predicate<E> {
         Self::new(Ok(parallax_core::Predicate::Constant(false)))
     }
 
-    /// The operation on the member `member` that `tree` states, or the
+    /// The operation on the member at `subject` that `tree` states, or the
     /// refusal of the operand a field's type could not give a managed value.
     pub(crate) fn operation(
-        member: &'static str,
+        subject: Path,
         tree: Result<parallax_core::Predicate, ConversionError>,
     ) -> Self {
-        Self::new(tree.map_err(|refused| OperandRefused { member, refused }))
+        Self::new(tree.map_err(|refused| OperandRefused { subject, refused }))
+    }
+
+    /// The node `node` builds over the predicate `condition` of the scope a
+    /// relationship binds, or the refusal of an operand it holds.
+    pub(crate) fn related<T>(
+        condition: Option<Predicate<T>>,
+        node: impl FnOnce(Option<Box<parallax_core::Predicate>>) -> parallax_core::Predicate,
+    ) -> Self {
+        Self::new(
+            condition
+                .map(|condition| condition.tree.map(Box::new))
+                .transpose()
+                .map(node),
+        )
     }
 
     /// The rows both this predicate and `other` select.
@@ -245,11 +259,11 @@ impl<E> Predicate<E> {
 
     /// The canonical tree, or the refusal of the operand it could not hold.
     fn into_tree(self) -> Result<parallax_core::Predicate, Error> {
-        self.tree.map_err(|OperandRefused { member, refused }| {
+        self.tree.map_err(|OperandRefused { subject, refused }| {
             Error::new(
                 ErrorKind::Usage,
                 "operand-invalid",
-                format!("{member} is compared with a value Parallax cannot store: {refused}"),
+                format!("{subject} is compared with a value Parallax cannot store: {refused}"),
             )
         })
     }
@@ -311,7 +325,7 @@ impl<T: Entity> TypedQuery<T> {
     /// tokens, most significant first, in place of any ordering it held.
     /// No key is added to break a tie.
     #[must_use]
-    pub fn order_by<K: IntoSortKeys<T>>(self, keys: impl FnOnce(&T::Fields) -> K) -> Self {
+    pub fn order_by<K: IntoSortKeys<T>>(self, keys: impl FnOnce(&T::Fields<T>) -> K) -> Self {
         Self {
             order_by: keys(&T::FIELDS).into_sort_keys(),
             ..self

@@ -906,8 +906,8 @@ impl Reporting for Team {
 
 #[test]
 fn a_relationship_to_its_own_entity_is_a_token_reaching_that_entity() {
-    let _: &parallax::Related<Employee, Employee> = &Employee::FIELDS.manager;
-    let _: &parallax::Related<Employee, Employee> = &Employee::FIELDS.reports;
+    let _: parallax::ToOne<Employee, Employee> = Employee::FIELDS.manager();
+    let _: parallax::ToMany<Employee, Employee> = Employee::FIELDS.reports();
     let model = TypedModel::builder().entity::<Employee>().build().unwrap();
     let employee = model
         .domain_model()
@@ -938,7 +938,7 @@ pub struct Desk {
 
 #[test]
 fn a_type_macro_in_a_target_reads_self_as_its_entity() {
-    let _: &parallax::Related<Desk, Desk> = &Desk::FIELDS.occupant;
+    let _: parallax::ToOne<Desk, Desk> = Desk::FIELDS.occupant();
     let model = TypedModel::builder().entity::<Desk>().build().unwrap();
     let occupant = model
         .domain_model()
@@ -971,8 +971,8 @@ pub(crate) struct Teller {
 
 #[test]
 fn a_public_entity_reaches_a_less_visible_one() {
-    let _: &parallax::Related<Branch, Teller> = &Branch::FIELDS.tellers;
-    let _: &parallax::Related<Teller, Branch> = &Teller::FIELDS.branch;
+    let _: parallax::ToMany<Branch, Teller> = Branch::FIELDS.tellers();
+    let _: parallax::ToOne<Teller, Branch> = Teller::FIELDS.branch();
     let model = TypedModel::builder()
         .entity::<Branch>()
         .entity::<Teller>()
@@ -992,7 +992,7 @@ fn a_public_entity_reaches_a_less_visible_one() {
 
 #[test]
 fn a_target_selected_through_a_private_trait_is_its_entity() {
-    let _: &parallax::Related<Team, Employee> = &Team::FIELDS.lead;
+    let _: parallax::ToOne<Team, Employee> = Team::FIELDS.lead();
     let model = TypedModel::builder()
         .entity::<Team>()
         .entity::<Employee>()
