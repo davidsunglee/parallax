@@ -13,7 +13,9 @@ violated rule:
 * a **Sort Key** or a **Subtype Selection** at the queried position rooted at a
   value object — a value object is not a queryable root entity (m-value-object
   contract 5);
-* a **Sort Key** over a scalar collection, which is not one scalar value.
+* a **Sort Key** over a scalar collection, which is not one scalar value;
+* a **Sort Key** repeating an attribute an earlier key already orders by
+  (m-object-query).
 
 The reference harness (a non-normative oracle) runs this so the reference
 implementation actually rejects what the `rejected` cases pin — the same refusal
@@ -29,6 +31,7 @@ from .value_object_resolve import (
     DEEP_FETCH_VALUE_OBJECT_SEGMENT,
     FIND_ROOT_VALUE_OBJECT,
     SCALAR_COLLECTION_UNQUANTIFIED,
+    SORT_KEY_DUPLICATE_ATTRIBUTE,
     RejectionError,
     find_top_value_object,
 )
@@ -42,11 +45,28 @@ def validate_object_query(entity: Entity, query: Any) -> None:
     if not isinstance(query, dict):
         return
     _check_source_guard(entity, query.get("narrowTo"))
+    ordered: set[str] = set()
     for key in query.get("orderBy", []) or []:
         if isinstance(key, dict):
             _check_find_root(entity, key.get("attr"))
             _check_order_key_scalar(entity, key.get("attr"))
+            _check_order_key_once(entity, key.get("attr"), ordered)
     _check_includes(entity, query.get("includes", []) or [])
+
+
+def _check_order_key_once(entity: Entity, subject: Any, ordered: set[str]) -> None:
+    """One attribute occurs once in ``orderBy``, compared with the queried
+    Entity's bare and canonical spellings read as one."""
+    if not isinstance(subject, str):
+        return
+    cls, _, member = subject.rpartition(".")
+    resolved = f"{entity.canonical_name if _names(entity, cls) else cls}.{member}"
+    if resolved in ordered:
+        raise RejectionError(
+            SORT_KEY_DUPLICATE_ATTRIBUTE,
+            f"{subject!r} repeats an attribute an earlier Sort Key already orders by",
+        )
+    ordered.add(resolved)
 
 
 def _check_single_scalar(attribute: dict[str, Any], subject: str) -> None:

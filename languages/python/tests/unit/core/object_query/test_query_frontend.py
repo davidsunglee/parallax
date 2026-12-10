@@ -273,9 +273,9 @@ def test_a_limit_is_single_shot_and_takes_a_positive_builtin_int() -> None:
 def test_one_attribute_orders_a_query_once() -> None:
     # Across one call and across successive calls alike, and whatever direction
     # each occurrence carries.
-    with raises_code(UsageError, "query-clause-invalid", match="already orders"):
+    with raises_code(UsageError, "sort-key-duplicate-attribute", match="already orders"):
         Widget.where(Widget.all).order_by(Widget.qty.asc(), Widget.qty.desc())
-    with raises_code(UsageError, "query-clause-invalid", match="already orders"):
+    with raises_code(UsageError, "sort-key-duplicate-attribute", match="already orders"):
         Widget.where(Widget.all).order_by(Widget.qty.asc()).order_by(Widget.qty.desc())
 
 

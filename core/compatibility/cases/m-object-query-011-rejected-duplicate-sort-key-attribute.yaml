@@ -1,0 +1,21 @@
+# Negative (m-object-query Sort Key rule): rows the first key leaves tied agree on
+# `Order.qty`, so a second key over it can never change the order. One resolved
+# attribute occurs once in `orderBy`, whatever direction or Null Placement each
+# occurrence carries, so the repeat is refused before SQL.
+model: models/orders.yaml
+tags: [m-object-query, rejected, negative, order-by, slice-snapshot-1]
+shape: rejected
+when:
+  objectQuery:
+    target: parallax.compatibility.Order
+    predicate:
+      "true": {}
+    orderBy:
+      - attr: parallax.compatibility.Order.qty
+        direction: desc
+      - attr: parallax.compatibility.Order.name
+      - attr: parallax.compatibility.Order.qty
+        direction: asc
+        nulls: first
+then:
+  rejectedRule: sort-key-duplicate-attribute
