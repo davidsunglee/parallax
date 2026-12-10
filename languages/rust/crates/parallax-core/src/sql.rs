@@ -321,6 +321,25 @@ const SOURCE: char = '\u{1}';
 const REFERENCE: char = '\u{2}';
 /// The marker closing either.
 const CLOSE: char = '\u{3}';
+/// The marker before a marker character an identifier holds as its own.
+const ESCAPE: char = '\u{4}';
+
+/// `identifier` with each marker character it holds escaped, so a binding's
+/// raw identifier never reads as an alias.
+fn escaped(identifier: &str) -> Cow<'_, str> {
+    let marker = |character| matches!(character, SOURCE | REFERENCE | CLOSE | ESCAPE);
+    if !identifier.contains(marker) {
+        return Cow::Borrowed(identifier);
+    }
+    let mut escaped = String::with_capacity(identifier.len() + 1);
+    for character in identifier.chars() {
+        if marker(character) {
+            escaped.push(ESCAPE);
+        }
+        escaped.push(character);
+    }
+    Cow::Owned(escaped)
+}
 
 /// A table alias while its statement is written. A scalar subquery's
 /// select list precedes its own table source, so an alias takes its number
@@ -335,24 +354,53 @@ impl std::fmt::Display for Alias {
     }
 }
 
-/// `sql` with each alias marker replaced by its number in source order.
+/// A piece of a statement's text while its aliases are numbered.
+enum Piece<'s> {
+    Text(&'s str),
+    Source(&'s str),
+    Reference(&'s str),
+}
+
+/// `sql` with each alias marker replaced by its number in source order, and
+/// each escaped character restored.
 fn numbered(sql: &str) -> String {
-    let order: Vec<&str> = sql
-        .split(SOURCE)
-        .skip(1)
-        .filter_map(|after| after.split_once(CLOSE).map(|(alias, _)| alias))
+    let mut pieces = Vec::new();
+    let mut rest = sql;
+    while let Some(start) = rest.find([SOURCE, REFERENCE, ESCAPE]) {
+        pieces.push(Piece::Text(&rest[..start]));
+        let (marker, after) = rest[start..].split_at(1);
+        if marker.starts_with(ESCAPE) {
+            let (character, tail) = after.split_at(1);
+            pieces.push(Piece::Text(character));
+            rest = tail;
+        } else {
+            let (alias, tail) = after.split_once(CLOSE).unwrap_or_else(|| unreachable!());
+            pieces.push(if marker.starts_with(SOURCE) {
+                Piece::Source(alias)
+            } else {
+                Piece::Reference(alias)
+            });
+            rest = tail;
+        }
+    }
+    pieces.push(Piece::Text(rest));
+    let order: Vec<&str> = pieces
+        .iter()
+        .filter_map(|piece| match piece {
+            Piece::Source(alias) => Some(*alias),
+            Piece::Text(_) | Piece::Reference(_) => None,
+        })
         .collect();
     let mut numbered = String::with_capacity(sql.len());
-    let mut rest = sql;
-    while let Some(start) = rest.find([SOURCE, REFERENCE]) {
-        numbered.push_str(&rest[..start]);
-        let after = &rest[start + 1..];
-        let (alias, tail) = after.split_once(CLOSE).unwrap_or_else(|| unreachable!());
-        let number = order.iter().position(|source| *source == alias);
-        let _ = write!(numbered, "t{}", number.unwrap_or_else(|| unreachable!()));
-        rest = tail;
+    for piece in pieces {
+        match piece {
+            Piece::Text(text) => numbered.push_str(text),
+            Piece::Source(alias) | Piece::Reference(alias) => {
+                let number = order.iter().position(|source| *source == alias);
+                let _ = write!(numbered, "t{}", number.unwrap_or_else(|| unreachable!()));
+            }
+        }
     }
-    numbered.push_str(rest);
     numbered
 }
 
@@ -404,7 +452,7 @@ impl<'t> Text<'t> {
             .binding
             .table(row.entity)
             .map_or("", |table| table.sql_reference());
-        format!("{table} {SOURCE}{}{CLOSE}", row.alias.0)
+        format!("{} {SOURCE}{}{CLOSE}", escaped(table), row.alias.0)
     }
 
     fn slot(&self, row: Row<'_>, slot: SlotPosition) -> String {
@@ -415,7 +463,7 @@ impl<'t> Text<'t> {
         format!(
             "{}.{}",
             row.alias,
-            self.binding.dialect().quote(columns[slot.index()].column())
+            escaped(&self.binding.dialect().quote(columns[slot.index()].column()))
         )
     }
 

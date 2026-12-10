@@ -7,6 +7,7 @@ use common::{binding, failure};
 use parallax::prelude::*;
 use parallax::{Database, ErrorKind, Predicate, ScopedDatabase, Snapshot, Value, Wire, WireQuery};
 use parallax_fixture_db::{PINNED_POSTGRES, TestDatabase, provisioner};
+use parallax_postgres::PostgresBinding;
 use serde_json::{Value as Json, json};
 
 #[derive(Entity, Debug)]
@@ -41,6 +42,32 @@ pub struct Item {
     pub quantity: Option<i32>,
 }
 
+#[derive(ValueObject, Debug)]
+pub struct Address {
+    pub city: String,
+}
+
+#[derive(Entity, Debug)]
+#[parallax(table = "nav_patron")]
+#[parallax(one_to_many(purchases: Purchase, join(id = patron_id)))]
+pub struct Patron {
+    #[parallax(primary_key)]
+    pub id: i64,
+    pub name: String,
+    pub tags: Vec<String>,
+    pub address: Option<Address>,
+}
+
+#[derive(Entity, Debug)]
+#[parallax(table = "nav_purchase")]
+#[parallax(reverse_of(patron: Patron.purchases))]
+pub struct Purchase {
+    #[parallax(primary_key)]
+    pub id: i64,
+    pub patron_id: Option<i64>,
+    pub note: Option<String>,
+}
+
 fn model() -> TypedModel {
     TypedModel::builder()
         .entity::<Customer>()
@@ -54,21 +81,27 @@ fn model() -> TypedModel {
 /// 12; Lin has none; and order 13 has no customer. Order 10 holds an item
 /// of unknown quantity, and order 13 holds none.
 async fn orders() -> (TestDatabase, ScopedDatabase) {
+    orders_in("px").await
+}
+
+/// The orders of [`orders`], with every table in `schema`.
+async fn orders_in(schema: &str) -> (TestDatabase, ScopedDatabase) {
     let database = provisioner().provision(&PINNED_POSTGRES).await;
+    let binding = PostgresBinding::default().default_schema(schema);
     database
-        .create_tables(model().domain_model(), binding())
+        .create_tables(model().domain_model(), binding.clone())
         .await;
     database
-        .query(
-            "insert into px.nav_customer (id, name, tier) values \
+        .query(&format!(
+            "insert into \"{schema}\".nav_customer (id, name, tier) values \
              (1, 'Ada', 'gold'), (2, 'Grace', null), (3, 'Lin', 'silver'); \
-             insert into px.nav_order (id, customer_id, status) values \
+             insert into \"{schema}\".nav_order (id, customer_id, status) values \
              (10, 1, 'open'), (11, 1, 'shipped'), (12, 2, 'open'), (13, null, 'open'); \
-             insert into px.nav_item (id, order_id, sku, quantity) values \
+             insert into \"{schema}\".nav_item (id, order_id, sku, quantity) values \
              (100, 10, 'a', 2), (101, 10, 'b', null), (102, 11, 'a', 5), (103, 12, 'c', 1)",
-        )
+        ))
         .await;
-    let db = Database::connect(common::adapter(&database), model(), binding())
+    let db = Database::connect(common::adapter(&database), model(), binding)
         .await
         .unwrap()
         .using_database_login();
@@ -219,6 +252,25 @@ async fn a_quantifier_nests_and_a_path_continues_past_a_to_one_relationship() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_raw_identifier_holds_any_character_a_navigated_read_writes() {
+    let (_database, db) = orders_in("nav\u{1}0\u{3}\u{2}0\u{3}\u{4}").await;
+    let customers = db
+        .find(Customer::filter(|c| {
+            c.orders()
+                .any(|o| o.items().any(|i| i.order().customer().name.eq("Grace")))
+        }))
+        .await
+        .unwrap();
+    assert_eq!(
+        customers
+            .iter()
+            .map(|customer| customer.id)
+            .collect::<Vec<_>>(),
+        [2]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_path_the_model_refuses_fails_when_the_read_is_awaited() {
     let (_database, db) = orders().await;
     assert_eq!(
@@ -250,5 +302,120 @@ async fn a_path_the_model_refuses_fails_when_the_read_is_awaited() {
             .unwrap_err()
             .to_string()
             .contains("`all` over Order.items states no `where`")
+    );
+}
+
+/// A purchase of a patron, which holds a scalar collection and a value
+/// object, so no read reaches a patron. Each refusal precedes any statement.
+async fn purchases() -> (TestDatabase, ScopedDatabase) {
+    let database = provisioner().provision(&PINNED_POSTGRES).await;
+    let model = TypedModel::builder()
+        .entity::<Patron>()
+        .entity::<Purchase>()
+        .build()
+        .unwrap();
+    let db = Database::connect(common::adapter(&database), model, binding())
+        .await
+        .unwrap()
+        .using_database_login();
+    (database, db)
+}
+
+async fn refusals(db: &ScopedDatabase, refused: impl IntoIterator<Item = (Json, &'static str)>) {
+    for (predicate, code) in refused {
+        assert_eq!(
+            failure(db.find(document("Purchase", &predicate)).await),
+            (ErrorKind::Usage, code),
+            "{predicate}"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_path_continues_only_through_to_one_relationships_and_ends_on_what_its_operation_reads() {
+    let (_database, db) = purchases().await;
+    let is_null = |path: &str| json!({ "isNull": { "path": path } });
+    let any = |path: &str| json!({ "any": { "path": path } });
+    let exists = |path: &str| json!({ "exists": { "path": path } });
+    refusals(
+        &db,
+        [
+            (
+                is_null("Purchase.patron.purchases.note"),
+                "path-crosses-many",
+            ),
+            (
+                is_null("Purchase.patron.address.city"),
+                "entity-shape-unsupported",
+            ),
+            (
+                is_null("Purchase.patron.address"),
+                "entity-shape-unsupported",
+            ),
+            (is_null("Purchase.patron"), "path-target-kind-mismatch"),
+            (is_null("Purchase.missing.note"), "path-unknown-member"),
+            (is_null("Purchase.note.length"), "path-unknown-member"),
+            (is_null("Purchase.patron.missing"), "path-unknown-member"),
+            (any("Purchase.patron"), "path-target-kind-mismatch"),
+            (any("Purchase.note"), "path-target-kind-mismatch"),
+            (any("Purchase.patron.tags"), "entity-shape-unsupported"),
+            (any("Purchase.patron.address"), "entity-shape-unsupported"),
+            (any("Purchase.patron.missing"), "path-unknown-member"),
+            (
+                exists("Purchase.patron.purchases"),
+                "path-target-kind-mismatch",
+            ),
+            (exists("Purchase.patron.tags"), "path-target-kind-mismatch"),
+            (
+                exists("Purchase.patron.address"),
+                "entity-shape-unsupported",
+            ),
+        ],
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bound_scope_reads_relative_paths_and_the_queried_position_qualified_ones() {
+    let (_database, db) = purchases().await;
+    let is_null = |path: &str| json!({ "isNull": { "path": path } });
+    refusals(
+        &db,
+        [
+            (
+                json!({ "any": { "path": "Purchase.patron.purchases",
+                    "where": is_null("Purchase.note") } }),
+                "predicate-subject-outside-scope",
+            ),
+            (is_null("note"), "predicate-subject-outside-scope"),
+            (is_null("Patron.name"), "attribute-outside-active-position"),
+            (is_null("Missing.name"), "entity-not-in-model"),
+        ],
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn every_entity_a_query_reaches_is_judged_after_the_query_is_diagnosed() {
+    let (_database, db) = purchases().await;
+    let name_is = |value: Json| json!({ "eq": { "path": "Purchase.patron.name", "value": value } });
+    refusals(
+        &db,
+        [
+            (name_is(json!(true)), "neutral-literal-type-mismatch"),
+            (name_is(json!("Ada")), "entity-shape-unsupported"),
+            (
+                json!({ "exists": { "path": "Purchase.patron" } }),
+                "entity-shape-unsupported",
+            ),
+        ],
+    )
+    .await;
+    assert_eq!(
+        failure(
+            db.find(Purchase::all().order_by(|p| p.patron().name.asc()))
+                .await
+        ),
+        (ErrorKind::Usage, "query-clause-invalid")
     );
 }
