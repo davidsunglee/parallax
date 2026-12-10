@@ -59,9 +59,10 @@ pub trait DatabasePort: Send + Sync + 'static {
 /// suspect, so its release disposes of the connection rather than reuse a
 /// session whose statement may still run.
 pub trait PortConnection: Send + Sync {
-    /// Opens a transaction in `access` mode, which only
-    /// [`PortConnection::finish`] ends.
-    fn begin(&self, access: AccessMode) -> PortFuture<'_, ()>;
+    /// Opens a transaction in `mode`'s access mode and at its isolation
+    /// level, which only [`PortConnection::finish`] ends. Applying the mode
+    /// acquires no snapshot.
+    fn begin(&self, mode: TxnMode) -> PortFuture<'_, ()>;
 
     /// Runs `statement`, whose answer is rows.
     fn execute_rows<'a>(&'a self, statement: &'a Statement) -> PortFuture<'a, Box<dyn ResultSet>>;
@@ -99,6 +100,21 @@ impl TaskId {
 pub enum AccessMode {
     ReadOnly,
     ReadWrite,
+}
+
+/// An Isolation Level of core's portable vocabulary.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum IsolationLevel {
+    ReadCommitted,
+    RepeatableRead,
+    Serializable,
+}
+
+/// What a transaction begins in: its access mode and its isolation level.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct TxnMode {
+    pub access: AccessMode,
+    pub isolation: IsolationLevel,
 }
 
 /// How a transaction ends.

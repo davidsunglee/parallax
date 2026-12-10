@@ -74,6 +74,8 @@ Standalone operations execute under their invoking scope's actor for their acqui
 
 An unqualified join is a call made through the active Execution Scope without independently selecting another scope. It reuses the enclosing transaction actor by construction.
 
+A binding that hands application code the active transaction as an explicit value, rather than finding it from ambient state, makes that transaction's existing attempt directly available. A call made through that value is an unqualified join by construction and carries the transaction's own actor, access mode and options, so steps 3 to 5 of the refusal order below have nothing to compare. Such a binding has no entrypoint call that joins: an outer entrypoint invoked while the same execution owner's transaction is active asks for a second boundary, which the binding MAY refuse before acquiring anything. Core names the join refusals as concepts and outcomes; each binding owns the error codes it reports them with.
+
 An explicitly scoped joining call retains its own captured scope actor even when it enters code already inside a transaction. Implementations MUST NOT overwrite that selected actor with the active transaction actor before checking equality.
 
 A joining call is admitted only if its selected actor equals the transaction's captured actor. Equal values from independently derived scopes MUST be accepted; object identity and scope identity are not authority criteria.

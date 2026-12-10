@@ -90,11 +90,18 @@ db.with_isolation(IsolationLevel::Serializable)
 let reports = db.with_read_policy(ReadPolicy::ReaderPreferred);
 ```
 
-`Concurrency` is core's one value set, `Locking` and `Optimistic`. The method
-names the role it fills here: a preference, read back as
-`tx.options().concurrency_preference()`. The strategy each entity gets is
+`IsolationLevel` names core's three levels, `ReadCommitted`, `RepeatableRead`
+and `Serializable`. `Concurrency` is core's one value set, `Locking` and
+`Optimistic`. The method names the role it fills here: a preference, read back
+as `tx.options().concurrency_preference()`. The strategy each entity gets is
 core's to derive
 ([Strategy derivation](../../../core/spec/m-concurrency.md#strategy-derivation)).
+
+`tx.options()` answers the record the transaction resolved once and every
+attempt of it begins at
+([Option resolution](../../../core/spec/m-execution.md#option-resolution)): a
+`TxnContext` gives a `&TxnOptions`, and a `ReadOnlyTxnContext` gives a
+`ReadOnlyTxnOptions`, which has no concurrency preference.
 
 ## Transactions
 
@@ -131,7 +138,8 @@ db.transact(async move |tx| {
   `db.transact::<AppError, _>(async move |tx| { .. })`.
 - **A function joins a transaction by taking its context.** There is no
   ambient transaction, and a nested `transact` or `read_only` on the same task
-  is refused at run time. The adapter names the task: under
+  is refused at run time with the kind `Usage` and the code
+  `transaction-nested`. The adapter names the task: under
   `parallax-postgres` it is a tokio task, so a `spawn_local` task polled
   inside a transaction runs its own, and every poll outside a task counts as
   one task per thread.

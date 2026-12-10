@@ -14,8 +14,8 @@ use std::time::Duration;
 
 use parallax_core::{
     AccessMode, AcquisitionError, AcquisitionReason, CredentialError, Credentials, DatabaseError,
-    Invalidation, LruCache, NativeFailure, PortConnection, PortError, PortFuture, Release,
-    ResultSet, Statement, TransactionEnd,
+    Invalidation, IsolationLevel, LruCache, NativeFailure, PortConnection, PortError, PortFuture,
+    Release, ResultSet, Statement, TransactionEnd, TxnMode,
 };
 use tokio::runtime::Handle;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, TryAcquireError};
@@ -691,12 +691,20 @@ impl Lease {
 }
 
 impl PortConnection for Lease {
-    fn begin(&self, access: AccessMode) -> PortFuture<'_, ()> {
+    fn begin(&self, mode: TxnMode) -> PortFuture<'_, ()> {
         Box::pin(async move {
-            self.command(match access {
-                AccessMode::ReadOnly => "start transaction read only",
-                AccessMode::ReadWrite => "start transaction read write",
-            })
+            let isolation = match mode.isolation {
+                IsolationLevel::ReadCommitted => "read committed",
+                IsolationLevel::RepeatableRead => "repeatable read",
+                IsolationLevel::Serializable => "serializable",
+            };
+            let access = match mode.access {
+                AccessMode::ReadOnly => "read only",
+                AccessMode::ReadWrite => "read write",
+            };
+            self.command(&format!(
+                "start transaction isolation level {isolation} {access}"
+            ))
             .await?;
             self.in_transaction.store(true, Ordering::SeqCst);
             Ok(())

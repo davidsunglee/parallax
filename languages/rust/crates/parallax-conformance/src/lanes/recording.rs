@@ -5,8 +5,8 @@ use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use parallax_core::{
-    AccessMode, DatabaseAdapter, DatabasePort, Dialect, PortConnection, PortFuture, Release,
-    ResultSet, Statement, TaskId, TransactionEnd,
+    DatabaseAdapter, DatabasePort, Dialect, PortConnection, PortFuture, Release, ResultSet,
+    Statement, TaskId, TransactionEnd, TxnMode,
 };
 
 /// Every statement presented to the port so far, in the order presented: the
@@ -100,8 +100,8 @@ struct RecordingConnection {
 }
 
 impl PortConnection for RecordingConnection {
-    fn begin(&self, access: AccessMode) -> PortFuture<'_, ()> {
-        self.connection.begin(access)
+    fn begin(&self, mode: TxnMode) -> PortFuture<'_, ()> {
+        self.connection.begin(mode)
     }
 
     fn execute_rows<'a>(&'a self, statement: &'a Statement) -> PortFuture<'a, Box<dyn ResultSet>> {

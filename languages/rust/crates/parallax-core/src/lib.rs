@@ -43,7 +43,7 @@ pub use database_binding::{
     SequenceOverride, TableOverride, resolve,
 };
 pub use error::{Error, ErrorKind};
-pub use execution::{Attempt, Edition, Runtime};
+pub use execution::{Edition, Runtime, TxnAttempt, TxnOptions};
 pub use object_query::{IncludePath, ObjectQuery, SortKey, UnbuiltClause};
 pub use predicate::{
     Comparison, NodeKind, Operand, Path, Predicate, Quantifier, StringMatch, is_entity_spelling,
@@ -73,8 +73,9 @@ pub use model::{
 pub use neutral_type::{NeutralType, NumericParameters};
 pub use port::{
     AccessMode, AcquisitionError, AcquisitionReason, Bind, CellError, ConfigurationError,
-    DatabaseAdapter, DatabasePort, Invalidation, PortConnection, PortError, PortFuture, Release,
-    ResultSet, ResultSetRow, StartupError, StartupPhase, Statement, TaskId, TransactionEnd,
+    DatabaseAdapter, DatabasePort, Invalidation, IsolationLevel, PortConnection, PortError,
+    PortFuture, Release, ResultSet, ResultSetRow, StartupError, StartupPhase, Statement, TaskId,
+    TransactionEnd, TxnMode,
 };
 pub use value::{EntityRow, Value};
 pub use value_types::{ConversionError, Date, Numeric, Time, Timestamp, Uuid};

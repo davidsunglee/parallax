@@ -1,13 +1,18 @@
 mod common;
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use common::{AppError, Reading, Wallet, ada, app_failure, database, scope};
+use common::{
+    AppError, Reading, TestDatabase, Wallet, ada, app_failure, binding, connect, database, model,
+    scope,
+};
 use futures_util::StreamExt;
 use futures_util::stream::FuturesUnordered;
 use parallax::prelude::*;
-use parallax::{ErrorKind, ScopedDatabase, Wire};
+use parallax::{Database, ErrorKind, IsolationLevel, ScopedDatabase, Wire};
+use parallax_postgres::PostgresAdapter;
 use tokio::sync::Notify;
 use tokio::task::LocalSet;
 use tokio::time::{sleep, timeout};
@@ -24,6 +29,113 @@ async fn eventually<F: std::future::Future<Output = bool>>(
         sleep(Duration::from_millis(50)).await;
     }
     panic!("{what} never happened");
+}
+
+/// Makes each wallet's note read back the isolation level and the read-only
+/// setting of the transaction that reads it.
+async fn note_the_reading_transaction(database: &TestDatabase) {
+    database
+        .query(
+            "alter table px.wallet rename to wallet_rows; \
+             create view px.wallet as select owner, id, balance, \
+             current_setting('transaction_isolation') || ' ' || \
+             current_setting('transaction_read_only') as note from px.wallet_rows",
+        )
+        .await;
+}
+
+/// The isolation level each kind of transaction on `db` resolved, writable
+/// first, beside the note a wallet read in it carries.
+async fn began(db: &ScopedDatabase) -> [(IsolationLevel, Option<String>); 2] {
+    let writable = db
+        .transact(async |tx| {
+            let wallet = tx.find(Wallet::filter(|w| w.id.eq(1))).one().await?;
+            Ok::<_, AppError>((tx.options().isolation(), wallet.note.clone()))
+        })
+        .await
+        .unwrap();
+    let read_only = db
+        .read_only(async |tx| {
+            let wallet = tx.find(Wallet::filter(|w| w.id.eq(1))).one().await?;
+            Ok::<_, AppError>((tx.options().isolation(), wallet.note.clone()))
+        })
+        .await
+        .unwrap();
+    [writable, read_only]
+}
+
+fn at(isolation: IsolationLevel, level: &str) -> [(IsolationLevel, Option<String>); 2] {
+    [
+        (isolation, Some(format!("{level} off"))),
+        (isolation, Some(format!("{level} on"))),
+    ]
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_transaction_begins_at_read_committed_unless_configured() {
+    let database = database().await;
+    note_the_reading_transaction(&database).await;
+    let db = scope(&database).await;
+    assert_eq!(
+        began(&db).await,
+        at(IsolationLevel::ReadCommitted, "read committed")
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_scope_inherits_its_roots_isolation_level_and_may_override_it() {
+    let database = database().await;
+    note_the_reading_transaction(&database).await;
+    let root = connect(&database).await;
+    let db = root
+        .with_isolation(IsolationLevel::Serializable)
+        .using_database_login();
+    let serializable = at(IsolationLevel::Serializable, "serializable");
+    assert_eq!(began(&db).await, serializable);
+    let overridden = db.with_isolation(IsolationLevel::RepeatableRead);
+    assert_eq!(
+        began(&overridden).await,
+        at(IsolationLevel::RepeatableRead, "repeatable read")
+    );
+    assert_eq!(began(&db).await, serializable);
+    assert_eq!(
+        began(&root.using_database_login()).await,
+        at(IsolationLevel::ReadCommitted, "read committed")
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_transaction_that_cannot_begin_returns_the_failure_without_running_its_closure() {
+    let database = database().await;
+    let adapter = PostgresAdapter::builder(database.endpoint().max_size(1))
+        .acquire_timeout(Duration::from_millis(200))
+        .build();
+    let db = Database::connect(adapter, model(), binding())
+        .await
+        .unwrap()
+        .using_database_login()
+        .with_isolation(IsolationLevel::Serializable);
+    let entered = Arc::new(AtomicBool::new(false));
+    let starved = db
+        .read_only(async |_| {
+            let (other, entered) = (db.clone(), Arc::clone(&entered));
+            let starved = tokio::spawn(async move {
+                other
+                    .transact(async move |_| {
+                        entered.store(true, Ordering::SeqCst);
+                        Ok::<_, AppError>(())
+                    })
+                    .await
+            });
+            Ok::<_, AppError>(starved.await.unwrap())
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        app_failure(starved),
+        (ErrorKind::Unavailable, "connection-unavailable")
+    );
+    assert!(!entered.load(Ordering::SeqCst));
 }
 
 #[tokio::test(flavor = "multi_thread")]
