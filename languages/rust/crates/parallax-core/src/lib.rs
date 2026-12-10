@@ -16,9 +16,11 @@ mod formation_profile;
 mod inheritance;
 mod model;
 mod neutral_type;
+mod object_query;
 mod pk_gen;
 mod planned_step;
 mod port;
+mod predicate;
 mod provenance;
 mod read_delivery;
 mod read_planning;
@@ -31,6 +33,7 @@ mod value;
 mod value_object;
 mod value_types;
 mod version;
+mod wire;
 mod write_payload;
 
 pub use cache::LruCache;
@@ -40,9 +43,11 @@ pub use database_binding::{
 };
 pub use error::{Error, ErrorKind};
 pub use execution::{Attempt, Edition, Runtime};
+pub use object_query::ObjectQuery;
+pub use predicate::{Comparison, NodeKind, Operand, Path, Predicate};
 pub use provenance::{AttemptId, InsertionAuthority, Origin, ReadEvidence, RootId};
 pub use read_delivery::{Fetched, MemberCells};
-pub use read_planning::{ObjectQuery, ReadPlan, entity_named};
+pub use read_planning::{ReadPlan, entity_named};
 pub use storage_layout::{ColumnSlot, ColumnTier, EntityLayout, SlotContributor, SlotPosition};
 pub use unit_work::{Payload, Source};
 
@@ -71,3 +76,4 @@ pub use port::{
 pub use value::{EntityRow, Value};
 pub use value_types::{ConversionError, Date, Numeric, Time, Timestamp, Uuid};
 pub use version::Version;
+pub use wire::{Literal, LiteralRefusal};

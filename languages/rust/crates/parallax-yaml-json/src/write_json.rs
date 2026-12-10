@@ -4,7 +4,7 @@ use std::fmt;
 use serde::ser::{self, Serialize, SerializeMap, SerializeSeq, Serializer};
 use serde_json::value::RawValue;
 
-use crate::JsonValue;
+use crate::{Integer, JsonValue};
 
 /// Writes a value as JSON, two spaces to a level, in the order given, with
 /// non-ASCII characters written as themselves.
@@ -14,7 +14,7 @@ use crate::JsonValue;
 /// [`JsonWriteError`] when the value holds an infinite or NaN float, which
 /// JSON cannot represent.
 pub fn to_json(value: &JsonValue) -> Result<String, JsonWriteError> {
-    serde_json::to_string_pretty(&Written(value))
+    serde_json::to_string_pretty(value)
         .map(|text| text + "\n")
         .map_err(|cause| JsonWriteError { cause })
 }
@@ -41,38 +41,51 @@ impl Error for JsonWriteError {
     }
 }
 
-struct Written<'value>(&'value JsonValue);
-
-impl Serialize for Written<'_> {
+/// Writes the tree in any serde format, refusing a float that is not finite,
+/// which JSON cannot represent and `serde_json` would write as `null`.
+impl Serialize for JsonValue {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        match self.0 {
-            JsonValue::Null => serializer.serialize_unit(),
-            JsonValue::Bool(value) => serializer.serialize_bool(*value),
-            JsonValue::Integer(value) => match value.as_i64() {
-                Some(value) => serializer.serialize_i64(value),
-                None => RawValue::from_string(value.to_string())
-                    .map_err(ser::Error::custom)?
-                    .serialize(serializer),
-            },
-            JsonValue::Float(value) if value.is_finite() => serializer.serialize_f64(*value),
-            JsonValue::Float(value) => Err(ser::Error::custom(format_args!(
+        match self {
+            Self::Null => serializer.serialize_unit(),
+            Self::Bool(value) => serializer.serialize_bool(*value),
+            Self::Integer(value) => integer(value, serializer),
+            Self::Float(value) if value.is_finite() => serializer.serialize_f64(*value),
+            Self::Float(value) => Err(ser::Error::custom(format_args!(
                 "the float {value} has no JSON spelling"
             ))),
-            JsonValue::String(value) => serializer.serialize_str(value),
-            JsonValue::Sequence(items) => {
+            Self::String(value) => serializer.serialize_str(value),
+            Self::Sequence(items) => {
                 let mut sequence = serializer.serialize_seq(Some(items.len()))?;
                 items
                     .iter()
-                    .try_for_each(|item| sequence.serialize_element(&Written(item)))?;
+                    .try_for_each(|item| sequence.serialize_element(item))?;
                 sequence.end()
             }
-            JsonValue::Mapping(mapping) => {
+            Self::Mapping(mapping) => {
                 let mut map = serializer.serialize_map(Some(mapping.len()))?;
                 mapping
                     .iter()
-                    .try_for_each(|(key, value)| map.serialize_entry(key, &Written(value)))?;
+                    .try_for_each(|(key, value)| map.serialize_entry(key, value))?;
                 map.end()
             }
         }
+    }
+}
+
+/// An integer as the narrowest of serde's integers that holds it, and one
+/// beyond 128 bits as JSON's raw digits.
+fn integer<S: Serializer>(value: &Integer, serializer: S) -> Result<S::Ok, S::Error> {
+    if let Some(value) = value.as_i64() {
+        return serializer.serialize_i64(value);
+    }
+    let digits = value.to_string();
+    if let Ok(value) = digits.parse::<i128>() {
+        serializer.serialize_i128(value)
+    } else if let Ok(value) = digits.parse::<u128>() {
+        serializer.serialize_u128(value)
+    } else {
+        RawValue::from_string(digits)
+            .map_err(ser::Error::custom)?
+            .serialize(serializer)
     }
 }

@@ -214,6 +214,43 @@ impl DomainModel {
     pub fn entity_by_id(&self, id: EntityId) -> EntityMetadata<'_> {
         cursor(self.model(), id, self.facets())
     }
+
+    /// The entity a reference spells: canonically, `<namespace>.<Entity>`,
+    /// names the entity of that identity, and bare, `<Entity>`, the one
+    /// entity of that local name in any namespace.
+    pub(crate) fn entity_spelled(&self, spelling: &str) -> Spelled<'_> {
+        spelled(self.model(), self.facets(), spelling)
+    }
+}
+
+fn spelled<'m, S: Stage>(
+    model: &'m Model,
+    facets: S::Facets<'m>,
+    spelling: &str,
+) -> Spelled<'m, S> {
+    if let Some((namespace, local)) = spelling.rsplit_once('.') {
+        let identity = EntityIdentity::from_strings(Some(namespace.to_owned()), local.to_owned());
+        return model
+            .by_identity
+            .get(&identity)
+            .map_or(Spelled::Unknown, |&id| {
+                Spelled::One(cursor(model, id, facets))
+            });
+    }
+    let mut named = entities(model, facets).filter(|entity| entity.identity().name() == spelling);
+    match (named.next(), named.next()) {
+        (None, _) => Spelled::Unknown,
+        (Some(entity), None) => Spelled::One(entity),
+        (Some(_), Some(_)) => Spelled::Ambiguous,
+    }
+}
+
+/// What a reference's Entity spelling names in a model.
+pub(crate) enum Spelled<'m, S: Stage = Accepted> {
+    One(EntityMetadata<'m, S>),
+    /// A bare local name that entities of several namespaces share.
+    Ambiguous,
+    Unknown,
 }
 
 impl CandidateDomainModel {
@@ -338,6 +375,23 @@ impl<'m, S: Stage> EntityMetadata<'m, S> {
             .attribute_by_name
             .get(name)
             .map(|&id| self.attribute_metadata(id))
+    }
+
+    /// The entity a reference spells in this entity's model, as
+    /// [`DomainModel`] resolves one.
+    pub(crate) fn spelled(&self, spelling: &str) -> Spelled<'m, S> {
+        spelled(self.model, self.facets, spelling)
+    }
+
+    /// The position among [`attributes`](Self::attributes) of the attribute
+    /// of this name: its declaring entity's attributes start with its
+    /// ancestors', and the entity's own start with the declaring entity's.
+    pub(crate) fn member_named(&self, name: &str) -> Option<MemberPosition> {
+        let id = *self.data().attribute_by_name.get(name)?;
+        let declaring = self.model.entity(id.entity);
+        Some(MemberPosition::new(
+            declaring.attributes.len() - declaring.declared_attributes.len() + id.position,
+        ))
     }
 
     /// The explicit version attribute the entity has: its family root's.

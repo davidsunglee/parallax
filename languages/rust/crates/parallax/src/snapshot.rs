@@ -353,36 +353,6 @@ impl WireObject {
 #[cfg(feature = "serde")]
 impl serde::Serialize for WireObject {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        use serde::ser::SerializeMap;
-
-        let mut object = serializer.serialize_map(Some(self.0.len()))?;
-        self.0.iter().try_for_each(|(name, value)| match value {
-            Value::Null => object.serialize_entry(name, &()),
-            Value::Boolean(value) => object.serialize_entry(name, value),
-            Value::Int32(value) => object.serialize_entry(name, value),
-            Value::Int64(value) => object.serialize_entry(name, value),
-            Value::Float32(value) => object.serialize_entry(name, value),
-            Value::Float64(value) => object.serialize_entry(name, value),
-            Value::String(value) => object.serialize_entry(name, value),
-            Value::Numeric(value) => object.serialize_entry(name, &value.to_string()),
-            Value::Bytes(value) => object.serialize_entry(name, &hex(value)),
-            Value::Date(value) => object.serialize_entry(name, &value.to_string()),
-            Value::Time(value) => object.serialize_entry(name, &value.to_string()),
-            Value::Timestamp(value) => object.serialize_entry(name, &value.to_string()),
-            Value::Uuid(value) => object.serialize_entry(name, &value.to_string()),
-        })?;
-        object.end()
+        serializer.collect_map(self.iter())
     }
-}
-
-/// Bytes as m-wire spells them: two lowercase hexadecimal digits each.
-#[cfg(feature = "serde")]
-fn hex(bytes: &[u8]) -> String {
-    use std::fmt::Write as _;
-    bytes
-        .iter()
-        .fold(String::with_capacity(bytes.len() * 2), |mut text, byte| {
-            let _ = write!(text, "{byte:02x}");
-            text
-        })
 }

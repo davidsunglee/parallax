@@ -10,7 +10,7 @@ use std::sync::OnceLock;
 
 use common::{AppError, TestDatabase, adapter, binding, failure, log_writes, logged_writes};
 use parallax::prelude::*;
-use parallax::{Database, DomainModel, Edit, EntityQuery, ErrorKind, Numeric, ScopedDatabase};
+use parallax::{Database, DomainModel, Edit, ErrorKind, Numeric, ScopedDatabase, TypedQuery};
 use parallax_descriptor::{check_drift, from_yaml};
 use parallax_fixture_db::{PINNED_POSTGRES, provisioner};
 
@@ -96,7 +96,7 @@ async fn amended_in_a_new_attempt(
         .unwrap()
 }
 
-fn linus() -> EntityQuery<Account> {
+fn linus() -> TypedQuery<Account> {
     Account::filter(|a| a.id.eq(2))
 }
 

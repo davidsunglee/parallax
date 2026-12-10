@@ -26,7 +26,7 @@ pub use identity::EntityIdentity;
 pub(crate) use identity::Name;
 pub(crate) use issue::{Issue, IssueCode, issue_codes};
 pub use issue::{ModelIssue, ModelLocation};
-pub(crate) use metadata::{Accepted, Candidate};
+pub(crate) use metadata::{Accepted, Candidate, Spelled};
 pub use metadata::{
     AsOfAxisMetadata, AttributeMetadata, EntityMetadata, IndexMetadata, InheritanceMetadata,
     JoinMetadata, MemberPosition, NestedValueObjectMetadata, RelationshipKind,

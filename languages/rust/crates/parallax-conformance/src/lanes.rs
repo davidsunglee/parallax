@@ -19,7 +19,7 @@ use parallax_core::{
 };
 use parallax_fixture_db::{PINNED_POSTGRES, Provisioner, TestDatabase};
 use parallax_postgres::{PostgresAdapter, PostgresBinding};
-use parallax_yaml_json::{Integer, JsonValue, Mapping};
+use parallax_yaml_json::{Integer, JsonValue, Mapping, from_value, to_value};
 
 use crate::case::Case;
 use crate::corpus::{self, Unassembled};
@@ -139,20 +139,24 @@ impl Context<'_> {
         corpus::entity(&self.model, name)
     }
 
-    /// The rows `snapshot` published, each keyed by its members' columns,
-    /// the shape a case states rows in.
+    /// The rows `snapshot` published, each node's Wire value keyed by its
+    /// members' columns, the shape a case states rows in.
     fn rows(&self, target: &str, snapshot: &Snapshot<Wire>) -> Result<JsonValue, Unassembled> {
         let entity = self.entity(target)?;
         let rows = snapshot
             .iter()
             .map(|node| {
-                node.to_wire()
+                let JsonValue::Mapping(members) =
+                    to_value(&node.to_wire()).map_err(|error| error.to_string())?
+                else {
+                    return Err("a Wire value is not a mapping".to_owned());
+                };
+                members
                     .iter()
-                    .map(|(name, value)| {
+                    .map(|(name, literal)| {
                         entity
-                            .attributes()
-                            .find(|attribute| attribute.name() == name)
-                            .map(|attribute| (attribute.column().to_owned(), wire::literal(value)))
+                            .attribute(name)
+                            .map(|attribute| (attribute.column().to_owned(), literal.clone()))
                             .ok_or_else(|| format!("{} has no attribute {name}", entity.identity()))
                     })
                     .collect::<Result<Vec<_>, _>>()
@@ -160,49 +164,6 @@ impl Context<'_> {
             })
             .collect::<Result<_, _>>()?;
         Ok(JsonValue::Sequence(rows))
-    }
-
-    /// The query an authored Object Query spells: a target, and at most an
-    /// equality on one of its attributes.
-    fn query(&self, query: &JsonValue) -> Result<(String, WireQuery), Unassembled> {
-        let JsonValue::Mapping(query) = query else {
-            return Err("an objectQuery is not a mapping".to_owned());
-        };
-        let target = match query.get("target") {
-            Some(JsonValue::String(target)) => target.clone(),
-            _ => return Err("an objectQuery names no target".to_owned()),
-        };
-        let entity = self.entity(&target)?;
-        match query.get("predicate") {
-            None => Ok((target.clone(), Wire::query(target))),
-            Some(JsonValue::Mapping(predicate)) => match predicate.iter().collect::<Vec<_>>()[..] {
-                [("eq", JsonValue::Mapping(eq))] => {
-                    let attribute = match eq.get("path") {
-                        Some(JsonValue::String(path)) => path
-                            .strip_prefix(&format!("{target}."))
-                            .and_then(|name| {
-                                entity
-                                    .attributes()
-                                    .find(|attribute| attribute.name() == name)
-                            })
-                            .ok_or_else(|| format!("{target} has no attribute at {path}"))?,
-                        _ => return Err("an eq predicate names no path".to_owned()),
-                    };
-                    let value = eq
-                        .get("value")
-                        .and_then(|value| wire::value(attribute.neutral_type(), value))
-                        .ok_or_else(|| {
-                            format!("the eq operand of {} is not its type", attribute.name())
-                        })?;
-                    Ok((
-                        target.clone(),
-                        Wire::query(target.clone()).eq(attribute.name(), value),
-                    ))
-                }
-                _ => Err("Rust lowers no Object Query predicate but one equality yet".to_owned()),
-            },
-            Some(_) => Err("a predicate is not a mapping".to_owned()),
-        }
     }
 
     /// The tables `then.tableState` states, each read back in full over the
@@ -238,6 +199,21 @@ impl Context<'_> {
         }
         Ok(Some(object(schemas)))
     }
+}
+
+/// The query an authored Object Query document spells, read by the
+/// production reader, and the target it names.
+fn query(document: &JsonValue) -> Result<(String, WireQuery), Unassembled> {
+    let target = match document {
+        JsonValue::Mapping(fields) => match fields.get("target") {
+            Some(JsonValue::String(target)) => target.clone(),
+            _ => return Err("an objectQuery names no target".to_owned()),
+        },
+        _ => return Err("an objectQuery is not a mapping".to_owned()),
+    };
+    let query = from_value::<WireQuery>(document)
+        .map_err(|error| format!("the objectQuery is no Object Query: {error}"))?;
+    Ok((target, query))
 }
 
 /// Every row of the table at `reference`, which `owner` owns, read back over
@@ -457,7 +433,7 @@ async fn lane(context: &Context<'_>) -> Result<Ran, Failure> {
 
 /// A read case: one standalone find.
 async fn read(context: &Context<'_>) -> Result<Ran, Failure> {
-    let (target, query) = context.query(
+    let (target, query) = query(
         context
             .case
             .when()

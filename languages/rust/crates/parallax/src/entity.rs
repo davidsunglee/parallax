@@ -3,13 +3,13 @@ use std::marker::PhantomData;
 use std::borrow::Cow;
 
 use parallax_core::{
-    Cardinality, EntityDeclaration, EntityIdentity, EntityReference, Error, Inheritance,
-    InheritanceStrategy, RelationshipDeclaration, StorageLayout,
+    Cardinality, Comparison, EntityDeclaration, EntityIdentity, EntityReference, Error,
+    Inheritance, InheritanceStrategy, RelationshipDeclaration, StorageLayout,
 };
 
 use crate::field_type::{CarriedScalar, Comparable};
 use crate::framework_owned::FrameworkOwned;
-use crate::read::{EntityQuery, MemberReader, MemberWriter, Predicate};
+use crate::read::{MemberReader, MemberWriter, Predicate, TypedQuery};
 
 /// A struct that `#[derive(Entity)]` declares as an entity.
 ///
@@ -48,14 +48,14 @@ pub trait Entity: Sized + Send + Sync + 'static {
 
     /// Every row of the entity.
     #[must_use]
-    fn all() -> EntityQuery<Self> {
-        EntityQuery::new(None)
+    fn all() -> TypedQuery<Self> {
+        TypedQuery::new(Predicate::always())
     }
 
     /// The rows the predicate `select` builds from the field tokens selects.
     #[must_use]
-    fn filter(select: impl FnOnce(&Self::Fields) -> Predicate<Self>) -> EntityQuery<Self> {
-        EntityQuery::new(Some(select(&Self::FIELDS)))
+    fn filter(select: impl FnOnce(&Self::Fields) -> Predicate<Self>) -> TypedQuery<Self> {
+        TypedQuery::new(select(&Self::FIELDS))
     }
 }
 
@@ -88,7 +88,7 @@ impl<E, T> Field<E, T> {
     where
         T: Comparable,
     {
-        Predicate::equals(self.name, value.into().managed())
+        Predicate::compare(Comparison::Eq, self.name, value.into().managed())
     }
 }
 

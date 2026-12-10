@@ -423,3 +423,10 @@ handler returns
 `axum::Json(order.to_wire())`. `Node<T>` has no JSON form of its own. The
 application's structs serialize as the application derives, and Parallax's
 value types behind the `serde` feature.
+
+A query document, the canonical Object Query a serving request carries,
+deserializes into a `WireQuery` behind the `serde` feature, from text in any
+serde format or from a tree. A document that is no well-formed Object Query
+fails as the deserializer's own error, with no Parallax code. What the model
+refuses, an entity, a path or a literal, fails as `parallax::Error` with core's
+code when the query is read.

@@ -6,8 +6,8 @@ use std::marker::PhantomData;
 use std::pin::Pin;
 
 use parallax_core::{
-    ConversionError, EntityMetadata, EntityRow, Error, ErrorKind, Fetched, MemberCells,
-    MemberPosition, ObjectQuery, Origin, Payload, ReadPlan, Value, entity_named,
+    Comparison, ConversionError, EntityMetadata, EntityRow, Error, ErrorKind, Fetched, MemberCells,
+    MemberPosition, ObjectQuery, Operand, Origin, Path, Payload, ReadPlan, Value, entity_named,
 };
 
 use crate::database::Root;
@@ -162,86 +162,147 @@ impl<'m> MemberWriter<'m> {
     }
 }
 
-/// A condition on one entity's rows.
+/// A condition on the rows of the entity `E`.
 pub struct Predicate<E> {
-    member: &'static str,
-    /// The operand's managed value, or why Parallax cannot compare with it,
+    /// The canonical tree, or the first operand Parallax cannot store,
     /// which awaiting the read reports.
-    value: Result<Value, ConversionError>,
+    tree: Result<parallax_core::Predicate, OperandRefused>,
     entity: PhantomData<fn() -> E>,
 }
 
+/// An operand a field's type could not give a managed value.
+struct OperandRefused {
+    member: &'static str,
+    refused: ConversionError,
+}
+
 impl<E> Predicate<E> {
-    pub(crate) fn equals(member: &'static str, value: Result<Value, ConversionError>) -> Self {
+    fn new(tree: Result<parallax_core::Predicate, OperandRefused>) -> Self {
         Self {
-            member,
-            value,
+            tree,
             entity: PhantomData,
         }
     }
+
+    /// The predicate selecting every row.
+    pub(crate) fn always() -> Self {
+        Self::new(Ok(parallax_core::Predicate::Constant(true)))
+    }
+
+    /// The comparison of the member `member` with an operand's managed
+    /// value.
+    pub(crate) fn compare(
+        operator: Comparison,
+        member: &'static str,
+        value: Result<Value, ConversionError>,
+    ) -> Self {
+        Self::new(
+            value
+                .map(|value| parallax_core::Predicate::Compare {
+                    operator,
+                    subject: Path::member(member),
+                    operand: Operand::Managed(value),
+                })
+                .map_err(|refused| OperandRefused { member, refused }),
+        )
+    }
+
+    /// The canonical tree, or the refusal of the operand it could not hold.
+    fn into_tree(self) -> Result<parallax_core::Predicate, Error> {
+        self.tree.map_err(|OperandRefused { member, refused }| {
+            Error::new(
+                ErrorKind::Usage,
+                "operand-invalid",
+                format!("{member} is compared with a value Parallax cannot store: {refused}"),
+            )
+        })
+    }
 }
 
-/// A Typed query over the entity `T`.
-pub struct EntityQuery<T> {
-    predicate: Option<Predicate<T>>,
+/// A Typed query over the entity `T`, which reads its structs.
+pub struct TypedQuery<T> {
+    predicate: Predicate<T>,
 }
 
-impl<T> EntityQuery<T> {
-    pub(crate) fn new(predicate: Option<Predicate<T>>) -> Self {
+impl<T> TypedQuery<T> {
+    pub(crate) fn new(predicate: Predicate<T>) -> Self {
         Self { predicate }
     }
 }
 
-/// A Wire query over the entity it names.
+/// A Wire query over the entity it names, which reads its rows.
+///
+/// Behind the `serde` feature it also deserializes from a query document,
+/// the canonical Object Query a serving request carries.
 #[derive(Debug, Clone)]
 pub struct WireQuery {
     entity: String,
     query: ObjectQuery,
 }
 
-impl Wire {
-    /// Every row of the entity of the canonical name `entity`, such as
-    /// `sales.Order`.
-    #[must_use]
-    pub fn query(entity: impl Into<String>) -> WireQuery {
-        WireQuery {
-            entity: entity.into(),
-            query: ObjectQuery::All,
+impl WireQuery {
+    pub(crate) fn of(entity: String, query: ObjectQuery) -> Self {
+        Self { entity, query }
+    }
+
+    fn filtered(self, predicate: parallax_core::Predicate) -> Self {
+        Self {
+            query: ObjectQuery { predicate },
+            ..self
         }
     }
 }
 
+impl Wire {
+    /// Every row of the entity the name `entity` spells, such as
+    /// `sales.Order`, or `Order` where one namespace declares it.
+    #[must_use]
+    pub fn query(entity: impl Into<String>) -> WireQuery {
+        WireQuery::of(
+            entity.into(),
+            ObjectQuery {
+                predicate: parallax_core::Predicate::Constant(true),
+            },
+        )
+    }
+}
+
 impl WireQuery {
-    /// The rows whose member `member` equals `value`.
+    /// The rows whose member `member` equals `value`, in place of any
+    /// condition the query held.
     #[must_use]
     pub fn eq(self, member: impl Into<String>, value: impl Into<Value>) -> Self {
-        Self {
-            query: ObjectQuery::Equals(member.into(), value.into()),
-            ..self
-        }
+        self.filtered(parallax_core::Predicate::Compare {
+            operator: Comparison::Eq,
+            subject: Path::named(member),
+            operand: Operand::Managed(value.into()),
+        })
     }
 
     /// The rows whose member `member` equals one of `values`, which is not
-    /// empty.
+    /// empty, in place of any condition the query held.
     #[must_use]
     pub fn is_in<V: Into<Value>>(
         self,
         member: impl Into<String>,
         values: impl IntoIterator<Item = V>,
     ) -> Self {
-        Self {
-            query: ObjectQuery::In(member.into(), values.into_iter().map(Into::into).collect()),
-            ..self
-        }
+        self.filtered(parallax_core::Predicate::Membership {
+            subject: Path::named(member),
+            operands: values
+                .into_iter()
+                .map(|value| Operand::Managed(value.into()))
+                .collect(),
+        })
     }
 }
 
 pub(crate) mod sealed {
     use super::{Error, Fetched, Origin, ReadPlan, Root};
 
-    /// A query lowered against the model its root serves.
-    pub trait Lowered {
-        fn plan(self, root: &Root) -> Result<ReadPlan, Error>;
+    /// A query resolved against the model its root serves.
+    pub trait IntoReadPlan {
+        fn into_read_plan(self, root: &Root) -> Result<ReadPlan, Error>;
     }
 
     /// The rows a read fetched, and the origin they carry.
@@ -257,40 +318,31 @@ pub(crate) mod sealed {
     }
 }
 
-/// What `find` takes: a Typed query, which reads structs, or a Wire query,
-/// which reads rows.
-pub trait Query: sealed::Lowered + Send {
+/// What a read takes: a [`TypedQuery`], which reads structs, or a
+/// [`WireQuery`], which reads rows.
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` is not a query",
+    label = "not a query",
+    note = "a read takes `Order::filter(..)`, `Order::all()` or a `WireQuery`"
+)]
+pub trait Query: sealed::IntoReadPlan + Send {
     type Target: Representation;
 }
 
-impl<T: Entity> sealed::Lowered for EntityQuery<T> {
-    fn plan(self, root: &Root) -> Result<ReadPlan, Error> {
+impl<T: Entity> sealed::IntoReadPlan for TypedQuery<T> {
+    fn into_read_plan(self, root: &Root) -> Result<ReadPlan, Error> {
         let entity = root.entity_of(TypeId::of::<T>(), &T::IDENTITY)?;
-        let query = match self.predicate {
-            None => ObjectQuery::All,
-            Some(Predicate { member, value, .. }) => {
-                let value = value.map_err(|refused| {
-                    Error::new(
-                        ErrorKind::Usage,
-                        "operand-invalid",
-                        format!(
-                            "{member} is compared with a value Parallax cannot store: {refused}"
-                        ),
-                    )
-                })?;
-                ObjectQuery::Equals(member.to_owned(), value)
-            }
-        };
-        ReadPlan::new(entity, query)
+        let predicate = self.predicate.into_tree()?;
+        ReadPlan::new(entity, ObjectQuery { predicate })
     }
 }
 
-impl<T: Entity> Query for EntityQuery<T> {
+impl<T: Entity> Query for TypedQuery<T> {
     type Target = T;
 }
 
-impl sealed::Lowered for WireQuery {
-    fn plan(self, root: &Root) -> Result<ReadPlan, Error> {
+impl sealed::IntoReadPlan for WireQuery {
+    fn into_read_plan(self, root: &Root) -> Result<ReadPlan, Error> {
         ReadPlan::new(entity_named(root.model(), &self.entity)?, self.query)
     }
 }
@@ -344,7 +396,7 @@ impl<'r, S: sealed::ReadSource, Q: Query + 'r> Find<'r, S, Q> {
 
     async fn snapshot(self) -> Result<Snapshot<Q::Target>, Error> {
         let Self { reader, query } = self;
-        let plan = query.plan(reader.root())?;
+        let plan = query.into_read_plan(reader.root())?;
         let (fetched, origin) = reader.fetch(&plan).await?;
         Snapshot::publish(reader.root(), &fetched, origin)
     }

@@ -5,6 +5,8 @@ mod database;
 mod entity;
 mod field_type;
 mod framework_owned;
+#[cfg(feature = "serde")]
+mod query_document;
 mod read;
 mod snapshot;
 mod typed_model;
@@ -28,7 +30,7 @@ pub use parallax_core::{
     Uuid, Value, ValueObjectAttributeMetadata, ValueObjectMetadata, Version,
 };
 pub use parallax_macros::{Entity, ValueObject};
-pub use read::{EntityQuery, Find, FindOne, FindOptional, Predicate, Query, Readable, WireQuery};
+pub use read::{Find, FindOne, FindOptional, Predicate, Query, Readable, TypedQuery, WireQuery};
 pub use snapshot::{Node, Representation, Snapshot, Wire, WireObject};
 pub use typed_model::{Composed, Empty, TypedModel, TypedModelBuilder};
 pub use value_object::ValueObject;

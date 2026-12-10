@@ -12,7 +12,7 @@ use crate::database_binding::ResolvedBinding;
 use crate::dialect::Dialect;
 use crate::model::{DomainModel, EntityId, EntityMetadata, MemberPosition};
 use crate::planned_step::{Bound, PlannedStep};
-use crate::read_planning::Filter;
+use crate::predicate::{Comparison, PredicateShape};
 use crate::storage_layout::{SlotContributor, SlotPosition};
 
 /// Everything a statement's text depends on, and nothing else: a read's
@@ -21,7 +21,7 @@ use crate::storage_layout::{SlotContributor, SlotPosition};
 pub(crate) enum StatementShape {
     Read {
         entity: EntityId,
-        filter: Filter,
+        select: PredicateShape,
         lock: ReadLock,
     },
     /// Opens rows holding these members.
@@ -103,7 +103,7 @@ pub(crate) struct StatementTemplate {
     /// the inverse of the select list, which projects slots in its own order.
     member_cells: Box<[usize]>,
     /// What each of a write's placeholders binds, in order; a read binds its
-    /// plan's operand.
+    /// plan's operands.
     bound: Box<[Bound]>,
 }
 
@@ -154,9 +154,9 @@ fn render(
     match shape {
         &StatementShape::Read {
             entity,
-            filter,
+            select,
             lock,
-        } => render_read(model.entity_by_id(entity), filter, lock, binding),
+        } => render_read(model.entity_by_id(entity), select, lock, binding),
         StatementShape::Insert {
             entity,
             present,
@@ -186,7 +186,7 @@ fn render(
 /// A read selects every column of the entity's layout, in table order.
 fn render_read(
     entity: EntityMetadata<'_>,
-    filter: Filter,
+    select: PredicateShape,
     lock: ReadLock,
     binding: &ResolvedBinding,
 ) -> StatementTemplate {
@@ -212,12 +212,13 @@ fn render_read(
             .and_then(|layout| layout.slot_of(member))
             .map_or_else(String::new, column)
     };
-    match filter {
-        Filter::All => {}
-        Filter::Equals(member) => {
+    match select {
+        PredicateShape::Constant(true) => {}
+        PredicateShape::Constant(false) => sql.push_str(" where 1 = 0"),
+        PredicateShape::Compare(Comparison::Eq, member) => {
             let _ = write!(sql, " where {} = ?", compared(member));
         }
-        Filter::In(member) => {
+        PredicateShape::Membership(member) => {
             let _ = write!(
                 sql,
                 " where {} = any({})",
