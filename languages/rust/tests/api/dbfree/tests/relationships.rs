@@ -1217,3 +1217,82 @@ entities:{}{}
     assert_eq!(refused(&model([cyclic_root, keyed_root])), expected);
     assert_eq!(refused(&model([keyed_root, cyclic_root])), expected);
 }
+
+mod shop {
+    use parallax::Entity;
+
+    #[derive(Entity)]
+    #[parallax(namespace = "shop", table = "customers")]
+    #[parallax(one_to_many(orders: Order, join(id = customer_id)))]
+    pub struct Customer {
+        #[parallax(primary_key)]
+        pub id: i64,
+        pub name: String,
+    }
+
+    #[derive(Entity)]
+    #[parallax(namespace = "shop", table = "orders")]
+    #[parallax(reverse_of(customer: Customer.orders))]
+    #[parallax(one_to_many(items: Item, join(id = order_id)))]
+    pub struct Order {
+        #[parallax(primary_key)]
+        pub id: i64,
+        pub customer_id: Option<i64>,
+        pub status: String,
+    }
+
+    #[derive(Entity)]
+    #[parallax(namespace = "shop", table = "items")]
+    #[parallax(reverse_of(order: Order.items))]
+    pub struct Item {
+        #[parallax(primary_key)]
+        pub id: i64,
+        pub order_id: i64,
+        pub sku: String,
+    }
+
+    #[derive(Entity)]
+    #[parallax(namespace = "shop", table = "accounts")]
+    #[parallax(strategy = table_per_hierarchy, tag(column = "kind"))]
+    #[parallax(many_to_one(holder: Customer, join(holder_id = id)))]
+    pub struct Account {
+        #[parallax(primary_key)]
+        pub id: i64,
+        pub holder_id: i64,
+    }
+
+    #[derive(Entity)]
+    #[parallax(namespace = "shop", tag_value = "gift")]
+    pub struct GiftAccount {
+        #[parallax(parent)]
+        pub account: Account,
+        pub message: String,
+    }
+}
+
+#[test]
+fn a_module_reaches_the_relationships_of_entities_another_module_declares() {
+    use parallax::NodeList;
+    use shop::{
+        Account, AccountRelationships, Customer, GiftAccount, GiftAccountDraft, Item, Order,
+        OrderFields, OrderRelationships,
+    };
+    type ReachesCustomer<T> = fn(&Node<T>) -> Result<Option<Node<Customer>>, Unloaded>;
+
+    let _: parallax::ToOne<Item, Order> = Item::FIELDS.order();
+    let _: parallax::ToMany<Customer, Order> = Customer::FIELDS.orders();
+    let _ = Item::filter(|i| i.order().customer().name.eq("Ada"));
+    let _ = Customer::filter(|c| c.orders().any(|o| o.items().any(|i| i.sku.eq("a"))));
+    let _ = Customer::filter(|c| c.orders().items().is_empty());
+    let _ = Order::filter(|o| o.customer().exists_where(|c| c.name.eq("Ada")));
+    let _ = Order::filter(|o| o.status.eq("open"))
+        .include(OrderFields::items)
+        .include(OrderFields::customer);
+    let _: fn(&Node<Order>) -> Result<NodeList<Item>, Unloaded> = Node::<Order>::items;
+    let _: ReachesCustomer<Order> = Node::<Order>::customer;
+    let _ = GiftAccount::filter(|g| g.holder().name.eq("Ada").and(g.message.eq("hi")));
+    let _: ReachesCustomer<Account> = Node::<Account>::holder;
+    let mut draft = GiftAccountDraft::default();
+    draft.message.set("hi");
+    draft.holder_id.set(1);
+}

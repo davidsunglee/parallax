@@ -453,7 +453,8 @@ fn inherited_tokens(
         })
 }
 
-/// Each relationship's method on both token structs.
+/// Each relationship's method on both token structs, naming its target as
+/// authored, as every generated signature does (see `named_types`).
 fn relationship_methods(
     entity: &EntityInput,
     fields_ident: &Ident,
@@ -464,9 +465,8 @@ fn relationship_methods(
         .header
         .relationships
         .iter()
-        .enumerate()
-        .map(|(position, relationship)| {
-            let target = named_type(ident, entity.fields.len() + position, &relationship.target);
+        .map(|relationship| {
+            let target = unselfed(relationship.target.to_token_stream(), ident);
             relationship_method(relationship, &target)
         })
         .unzip();
@@ -550,9 +550,9 @@ fn relationship_method(
 /// The accessor trait of the entity's nodes, one method for each of its
 /// relationships, answering from the edges of the node's position as the
 /// relationship's token type states: a to-many relationship's list, or a
-/// to-one's target if it has one. A public trait's signatures name each
-/// target as authored, since the hidden type positions are private, with
-/// `Self` naming the entity rather than the node.
+/// to-one's target if it has one. Its signatures name each target as
+/// authored (see `named_types`), with `Self` naming the entity rather than the
+/// node.
 fn accessors(entity: &EntityInput) -> Option<TokenStream> {
     let ident = &entity.ident;
     let vis = &entity.vis;
@@ -725,11 +725,14 @@ fn named_type(ident: &Ident, position: usize, authored: &syn::Type) -> TokenStre
 
 /// The trait naming each of a derived struct's authored types by its
 /// position, implemented on the struct, where `Self` is the struct however
-/// the type spells it. Every other context the derive generates names a
+/// the type spells it. The other contexts the derive generates name a
 /// field's type through this trait rather than as authored: the tokens
-/// struct, the field's evaluated facts and the declaration. The trait is
-/// private to the struct's module, so a named type may be less visible than
-/// the struct or be selected through a private trait.
+/// struct's fields, the draft's, the field's evaluated facts and the
+/// declaration. The trait is private to the struct's module, so a named type
+/// may be less visible than the struct or be selected through a private
+/// trait. A function signature names its types as authored instead: a call
+/// from outside the struct's module is refused when the callee's signature
+/// projects through the trait, which a field's normalized type does not.
 fn named_types<'a>(
     ident: &Ident,
     authored: impl Iterator<Item = &'a syn::Type>,
