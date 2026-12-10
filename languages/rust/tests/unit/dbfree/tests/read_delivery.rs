@@ -3,6 +3,7 @@
 //! database nor the public API can count.
 
 use std::collections::VecDeque;
+use std::future::poll_fn;
 use std::num::NonZeroUsize;
 use std::pin::pin;
 use std::sync::Mutex;
@@ -19,37 +20,50 @@ use parallax_core::{
 
 const ORDER: EntityIdentity = EntityIdentity::new(Some("sales"), "Order");
 const ITEM: EntityIdentity = EntityIdentity::new(Some("sales"), "Item");
+const PART: EntityIdentity = EntityIdentity::new(Some("sales"), "Part");
 
 /// Orders, each holding items, which reach their order by a reference that
-/// may be null.
+/// may be null, and notes, which are items too; and items holding parts.
 fn sales() -> DomainModel {
     let key = || {
         AttributeDeclaration::new("id", NeutralType::Int64, None)
             .primary_key(Some(PrimaryKeyGeneration::ApplicationAssigned))
     };
+    let held = |name, target, by| {
+        RelationshipDeclaration::defining(
+            name,
+            Cardinality::OneToMany,
+            "id",
+            EntityReference::Exact(target),
+            by,
+            false,
+        )
+    };
     form_model(vec![
         EntityDeclaration::new(ORDER)
             .table(Some("orders"))
             .attributes([key()])
-            .relationships([RelationshipDeclaration::defining(
-                "items",
-                Cardinality::OneToMany,
-                "id",
-                EntityReference::Exact(ITEM),
-                "orderId",
-                false,
-            )]),
+            .relationships([
+                held("items", ITEM, "orderId"),
+                held("notes", ITEM, "orderId"),
+            ]),
         EntityDeclaration::new(ITEM)
             .table(Some("item"))
             .attributes([
                 key(),
                 AttributeDeclaration::new("orderId", NeutralType::Int64, None).nullable(true),
+                AttributeDeclaration::new("label", NeutralType::String, None).nullable(true),
             ])
-            .relationships([RelationshipDeclaration::reverse(
-                "order",
-                EntityReference::Exact(ORDER),
-                "items",
-            )]),
+            .relationships([
+                RelationshipDeclaration::reverse("order", EntityReference::Exact(ORDER), "items"),
+                held("parts", PART, "itemId"),
+            ]),
+        EntityDeclaration::new(PART)
+            .table(Some("part"))
+            .attributes([
+                key(),
+                AttributeDeclaration::new("itemId", NeutralType::Int64, None),
+            ]),
     ])
     .unwrap()
 }
@@ -92,13 +106,16 @@ struct Scripted {
     /// Each answer's rows, or none for a countless answer.
     answers: Mutex<VecDeque<Option<Vec<Vec<Value>>>>>,
     presented: Mutex<Vec<Statement>>,
+    /// How many statements must be presented before any but the first is
+    /// answered.
+    gate: usize,
 }
 
 impl Scripted {
     fn answering(answers: impl IntoIterator<Item = Vec<Vec<Value>>>) -> Self {
         Self {
             answers: Mutex::new(answers.into_iter().map(Some).collect()),
-            presented: Mutex::default(),
+            ..Self::default()
         }
     }
 
@@ -107,8 +124,14 @@ impl Scripted {
     fn countless() -> Self {
         Self {
             answers: Mutex::new(VecDeque::from([None])),
-            presented: Mutex::default(),
+            ..Self::default()
         }
+    }
+
+    /// A connection that answers no statement after the first until `gate`
+    /// statements are presented to it.
+    fn gated(self, gate: usize) -> Self {
+        Self { gate, ..self }
     }
 
     fn presented(&self) -> Vec<Statement> {
@@ -122,7 +145,11 @@ impl PortConnection for Scripted {
     }
 
     fn execute_rows<'a>(&'a self, statement: &'a Statement) -> PortFuture<'a, Box<dyn ResultSet>> {
-        self.presented.lock().unwrap().push(statement.clone());
+        let first = {
+            let mut presented = self.presented.lock().unwrap();
+            presented.push(statement.clone());
+            presented.len() == 1
+        };
         let rows = self
             .answers
             .lock()
@@ -130,6 +157,14 @@ impl PortConnection for Scripted {
             .pop_front()
             .unwrap_or(Some(Vec::new()));
         Box::pin(async move {
+            poll_fn(|_| {
+                if first || self.presented.lock().unwrap().len() >= self.gate {
+                    Poll::Ready(())
+                } else {
+                    Poll::Pending
+                }
+            })
+            .await;
             let rows = match rows {
                 Some(rows) => Rows::Held(rows.into_iter().map(Cells).collect()),
                 None => Rows::Countless,
@@ -153,12 +188,20 @@ impl PortConnection for Scripted {
 
 /// `entity`'s objects, each with what `relationship` reaches.
 fn including(model: &DomainModel, entity: &EntityIdentity, relationship: &'static str) -> ReadPlan {
+    following(model, entity, &[&[relationship]])
+}
+
+/// `entity`'s objects, each with what each of `paths` reaches.
+fn following(model: &DomainModel, entity: &EntityIdentity, paths: &[&[&'static str]]) -> ReadPlan {
     ReadPlan::new(
         model.entity(entity).unwrap(),
         ObjectQuery {
-            includes: vec![IncludePath {
-                segments: vec![Path::member(relationship)],
-            }],
+            includes: paths
+                .iter()
+                .map(|path| IncludePath {
+                    segments: path.iter().map(|name| Path::member(name)).collect(),
+                })
+                .collect(),
             ..ObjectQuery::filtered(Predicate::Constant(true))
         },
     )
@@ -226,8 +269,39 @@ fn ids(values: &[i64]) -> Vec<Vec<Value>> {
 
 fn items(rows: &[(i64, Option<i64>)]) -> Vec<Vec<Value>> {
     rows.iter()
-        .map(|(id, order)| vec![Value::Int64(*id), order.map_or(Value::Null, Value::Int64)])
+        .map(|(id, order)| {
+            vec![
+                Value::Int64(*id),
+                order.map_or(Value::Null, Value::Int64),
+                Value::Null,
+            ]
+        })
         .collect()
+}
+
+fn labelled(rows: &[(i64, i64, &str)]) -> Vec<Vec<Value>> {
+    rows.iter()
+        .map(|(id, order, label)| {
+            vec![
+                Value::Int64(*id),
+                Value::Int64(*order),
+                Value::String((*label).into()),
+            ]
+        })
+        .collect()
+}
+
+fn parts(rows: &[(i64, i64)]) -> Vec<Vec<Value>> {
+    rows.iter()
+        .map(|(id, item)| vec![Value::Int64(*id), Value::Int64(*item)])
+        .collect()
+}
+
+fn int64s(values: &[i64]) -> Vec<Bind> {
+    vec![Bind::Array(
+        NeutralType::Int64,
+        values.iter().copied().map(Value::Int64).collect(),
+    )]
 }
 
 #[test]
@@ -354,4 +428,190 @@ fn a_join_value_a_level_cannot_read_fails_the_read_as_invalid_stored_data() {
         (refused.0, refused.1, 2),
         "a target's join value"
     );
+}
+
+#[test]
+fn a_multi_parent_one_to_many_to_many_graph_costs_three_statements_however_its_paths_overlap() {
+    let model = sales();
+    let plan = following(
+        &model,
+        &ORDER,
+        &[&["items", "parts"], &["items"], &["items", "parts"]],
+    );
+    let connection = Scripted::answering([
+        ids(&[1, 2]),
+        items(&[(10, Some(1)), (20, Some(2)), (11, Some(1))]),
+        parts(&[(100, 10), (200, 20), (101, 11), (102, 10)]),
+    ]);
+    let graph = fetched(&model, &plan, &connection).unwrap();
+    let presented = connection.presented();
+    assert_eq!(presented.len(), 3);
+    assert_eq!(presented[2].binds(), int64s(&[10, 11, 20]));
+    let positions = graph.into_positions();
+    let items = positions[0].edges(0);
+    assert_eq!((items.many(0), items.many(1)), (0..2, 2..3));
+    let parts = positions[1].edges(0);
+    let reached = |item: u32| -> Vec<u32> {
+        parts
+            .many(item)
+            .map(|part| positions[2].row(part))
+            .collect()
+    };
+    assert_eq!(
+        (reached(0), reached(1), reached(2)),
+        (vec![0, 3], vec![2], vec![1]),
+        "item 10, then item 11 of order 1, then item 20 of order 2"
+    );
+}
+
+#[test]
+fn ready_sibling_levels_are_polled_together_on_the_one_connection_in_plan_order() {
+    let model = sales();
+    let plan = following(&model, &ORDER, &[&["notes"], &["items", "parts"]]);
+    let connection = Scripted::answering([
+        ids(&[1]),
+        labelled(&[(10, 1, "item")]),
+        labelled(&[(11, 1, "note")]),
+        parts(&[(100, 10)]),
+    ])
+    .gated(3);
+    let graph = fetched(&model, &plan, &connection).unwrap();
+    let presented = connection.presented();
+    assert_eq!(presented.len(), 4);
+    assert_eq!(
+        presented[3].binds(),
+        int64s(&[10]),
+        "items is presented before notes, and parts joins what items answered"
+    );
+    let positions = graph.into_positions();
+    assert_eq!(
+        (positions[1].row(0), positions[2].row(0), positions[3].len()),
+        (0, 1, 1)
+    );
+}
+
+#[test]
+fn a_back_reference_reaches_the_row_its_path_arrived_from_without_a_statement() {
+    let model = sales();
+    let plan = following(&model, &ORDER, &[&["items", "order"]]);
+    let connection = Scripted::answering([
+        ids(&[1, 2]),
+        items(&[(10, Some(1)), (20, Some(2)), (11, Some(1))]),
+    ]);
+    let graph = fetched(&model, &plan, &connection).unwrap();
+    assert_eq!(connection.presented().len(), 2);
+    let positions = graph.into_positions();
+    assert_eq!(positions[2].table(), positions[0].table());
+    let order = positions[1].edges(0);
+    let reached: Vec<Option<u32>> = (0..positions[1].len())
+        .map(|item| order.one(item).map(|order| positions[2].row(order)))
+        .collect();
+    assert_eq!(reached, [Some(0), Some(0), Some(1)]);
+}
+
+#[test]
+fn equal_observations_of_one_row_at_two_levels_are_one_table_row() {
+    let model = sales();
+    let plan = following(&model, &ORDER, &[&["items"], &["notes"]]);
+    let connection = Scripted::answering([
+        ids(&[1]),
+        labelled(&[(10, 1, "a")]),
+        labelled(&[(11, 1, "b"), (10, 1, "a")]),
+    ]);
+    let graph = fetched(&model, &plan, &connection).unwrap();
+    let held: Vec<usize> = graph.tables().map(|table| table.rows().count()).collect();
+    assert_eq!(held, [1, 2]);
+    let positions = graph.into_positions();
+    assert_eq!(positions[1].row(0), positions[2].row(1));
+    assert_eq!(positions[2].row(0), 1);
+}
+
+#[test]
+fn unequal_observations_one_root_reaches_refuse_the_read_naming_no_stored_value() {
+    let model = sales();
+    let refusal = |paths: &[&[&'static str]], answers: [Vec<Vec<Value>>; 3]| {
+        let plan = following(&model, &ORDER, paths);
+        let Err(error) = fetched(&model, &plan, &Scripted::answering(answers)) else {
+            panic!("unequal observations one root reaches are refused");
+        };
+        assert_eq!(
+            (error.kind(), error.code()),
+            (ErrorKind::InvalidData, "snapshot-fetched-row-conflict")
+        );
+        error.to_string()
+    };
+    let message = refusal(
+        &[&["items"], &["notes"]],
+        [
+            ids(&[1]),
+            labelled(&[(11, 1, "same"), (10, 1, "first")]),
+            labelled(&[(10, 1, "second"), (12, 1, "third")]),
+        ],
+    );
+    assert!(
+        message.contains("sales.Item [Int64(10)]")
+            && message.contains("(1, 1) and (2, 0)")
+            && message.ends_with("for label"),
+        "{message}"
+    );
+    assert!(
+        !message.contains("first") && !message.contains("second"),
+        "{message}"
+    );
+    let reversed = refusal(
+        &[&["notes"], &["items"]],
+        [
+            ids(&[1]),
+            labelled(&[(10, 1, "first"), (11, 1, "same")]),
+            labelled(&[(12, 1, "third"), (10, 1, "second")]),
+        ],
+    );
+    assert_eq!(
+        reversed.replace("(1, 0) and (2, 1)", "(1, 1) and (2, 0)"),
+        message,
+        "the same rows, fetched at other ordinals"
+    );
+}
+
+#[test]
+fn unequal_observations_only_separate_roots_reach_each_stand_in_their_own_roots_graph() {
+    let model = sales();
+    let plan = following(&model, &ORDER, &[&["items"], &["notes"]]);
+    let connection = Scripted::answering([
+        ids(&[1, 2]),
+        labelled(&[(10, 1, "a")]),
+        labelled(&[(10, 2, "b")]),
+    ]);
+    let graph = fetched(&model, &plan, &connection).unwrap();
+    let held: Vec<usize> = graph.tables().map(|table| table.rows().count()).collect();
+    assert_eq!(held, [2, 2]);
+    let positions = graph.into_positions();
+    assert_eq!(
+        (positions[0].edges(0).many(0), positions[0].edges(1).many(1)),
+        (0..1, 0..1)
+    );
+    assert_ne!(positions[1].row(0), positions[2].row(0));
+}
+
+#[test]
+fn a_row_a_level_shares_with_another_fails_the_read_where_a_value_it_compares_is_unreadable() {
+    let model = sales();
+    let plan = following(&model, &ORDER, &[&["items"], &["notes"]]);
+    for notes in [
+        vec![vec![Value::Null, Value::Int64(1), Value::Null]],
+        vec![vec![
+            Value::Int64(10),
+            Value::Int64(1),
+            Value::Boolean(true),
+        ]],
+    ] {
+        let connection = Scripted::answering([ids(&[1]), labelled(&[(10, 1, "a")]), notes]);
+        let Err(error) = fetched(&model, &plan, &connection) else {
+            panic!("an unreadable value is refused");
+        };
+        assert_eq!(
+            (error.kind(), error.code()),
+            (ErrorKind::InvalidData, "stored-value-invalid")
+        );
+    }
 }

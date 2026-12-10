@@ -3,14 +3,16 @@
 //!
 //! A document that is no well-formed Object Query fails as the
 //! deserializer's own error. Everything the model decides, its entity, paths
-//! and literals, is resolved when the query is read.
+//! and literals, is resolved when the query is read. A clause the document
+//! grammar admits and Parallax does not execute yet is read, and the read
+//! refuses it.
 
 use std::fmt;
 use std::marker::PhantomData;
 
 use parallax_core::{
     IncludePath, Literal, NeutralType, NodeKind, NullPlacement, ObjectQuery, Operand, Path,
-    Predicate, Quantifier, SortDirection, SortKey, Value, is_entity_spelling,
+    Predicate, Quantifier, SortDirection, SortKey, UnbuiltClause, Value, is_entity_spelling,
 };
 use serde::de::value::MapAccessDeserializer;
 use serde::de::{self, IgnoredAny, MapAccess, Visitor};
@@ -23,17 +25,31 @@ impl<'de> Deserialize<'de> for WireQuery {
         let Object(Document {
             target,
             predicate,
+            narrow_to,
+            temporal,
             order_by,
             limit,
             includes,
         }) = Object::deserialize(deserializer)?;
+        let unbuilt = [
+            narrow_to.map(|_| UnbuiltClause::ResultNarrowing),
+            temporal.map(|_| UnbuiltClause::TemporalSelection),
+            predicate
+                .narrows
+                .then_some(UnbuiltClause::PredicateNarrowing),
+        ]
+        .into_iter()
+        .chain(includes.iter().map(|Object(path)| path.unbuilt))
+        .flatten()
+        .next();
         Ok(Self::of(
             target,
             ObjectQuery {
-                predicate: predicate.0,
+                predicate: predicate.predicate,
                 order_by: order_by.0,
                 limit,
-                includes: includes.into_iter().map(|Object(path)| path.0).collect(),
+                includes: includes.into_iter().map(|Object(path)| path.path).collect(),
+                unbuilt,
             },
         ))
     }
@@ -69,6 +85,10 @@ struct Document {
     #[serde(deserialize_with = "target")]
     target: String,
     predicate: Node,
+    #[serde(rename = "narrowTo", default)]
+    narrow_to: Option<Selection>,
+    #[serde(default)]
+    temporal: Option<Temporal>,
     #[serde(rename = "orderBy", default)]
     order_by: Keys,
     #[serde(default, deserialize_with = "limit")]
@@ -78,37 +98,183 @@ struct Document {
 }
 
 /// One Include Path: the relationships it follows, of which it names at
-/// least one.
-struct Included(IncludePath);
+/// least one, and the first narrowing it states, which Parallax does not
+/// execute yet.
+struct Included {
+    path: IncludePath,
+    unbuilt: Option<UnbuiltClause>,
+}
 
 impl<'de> Deserialize<'de> for Included {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let Segments { segments } = Segments::deserialize(deserializer)?;
+        let Segments {
+            applies_to,
+            segments,
+        } = Segments::deserialize(deserializer)?;
         if segments.is_empty() {
             return Err(de::Error::custom("an Include Path names no segment"));
         }
-        Ok(Self(IncludePath {
-            segments: segments
-                .into_iter()
-                .map(|Object(Segment { rel })| rel)
-                .collect(),
-        }))
+        let narrowed = segments
+            .iter()
+            .any(|Object(segment)| segment.narrow_to.is_some());
+        Ok(Self {
+            unbuilt: applies_to
+                .map(|_| UnbuiltClause::SourceGuard)
+                .or(narrowed.then_some(UnbuiltClause::SegmentNarrowing)),
+            path: IncludePath {
+                segments: segments
+                    .into_iter()
+                    .map(|Object(segment)| segment.rel)
+                    .collect(),
+            },
+        })
     }
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Segments {
+    #[serde(rename = "appliesTo", default)]
+    applies_to: Option<Selection>,
     segments: Vec<Object<Segment>>,
 }
 
 /// One segment of an Include Path: the relationship it follows, as an
-/// Entity, bare or canonical, and one of its members.
+/// Entity, bare or canonical, and one of its members, and the Subtype
+/// Selection it narrows the relationship's target to.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Segment {
     #[serde(deserialize_with = "relationship")]
     rel: Path,
+    #[serde(rename = "narrowTo", default)]
+    narrow_to: Option<Selection>,
+}
+
+/// A Subtype Selection: Entities, bare or canonical, of which it names at
+/// least one and none twice.
+struct Selection;
+
+impl<'de> Deserialize<'de> for Selection {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let entities = Vec::<String>::deserialize(deserializer)?;
+        if entities.is_empty() {
+            return Err(de::Error::custom("a Subtype Selection names no entity"));
+        }
+        if let Some(entity) = entities.iter().find(|entity| !is_entity_spelling(entity)) {
+            return Err(de::Error::custom(format_args!(
+                "`{entity}` is no entity name"
+            )));
+        }
+        if let Some((index, entity)) = entities
+            .iter()
+            .enumerate()
+            .find(|(index, entity)| entities[..*index].contains(entity))
+        {
+            return Err(de::Error::custom(format_args!(
+                "a Subtype Selection names `{entity}` twice, again at {index}"
+            )));
+        }
+        Ok(Self)
+    }
+}
+
+/// A `temporal` clause: one Temporal Selection for each dimension it names,
+/// of which it names at least one.
+struct Temporal;
+
+impl<'de> Deserialize<'de> for Temporal {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let Object(Dimensions {
+            valid_time,
+            transaction_time,
+        }) = Object::deserialize(deserializer)?;
+        if valid_time.is_none() && transaction_time.is_none() {
+            return Err(de::Error::custom(
+                "a `temporal` clause selects in no dimension",
+            ));
+        }
+        Ok(Self)
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Dimensions {
+    #[serde(rename = "valid-time", default)]
+    valid_time: Option<TemporalSelection>,
+    #[serde(rename = "transaction-time", default)]
+    transaction_time: Option<TemporalSelection>,
+}
+
+/// One dimension's Temporal Selection: a mapping of one key, `asOf`,
+/// `asOfRange` or `history`, to its body.
+struct TemporalSelection;
+
+impl<'de> Deserialize<'de> for TemporalSelection {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserializer.deserialize_map(TemporalSelectionVisitor)
+    }
+}
+
+struct TemporalSelectionVisitor;
+
+impl<'de> Visitor<'de> for TemporalSelectionVisitor {
+    type Value = TemporalSelection;
+
+    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("a Temporal Selection: a mapping of one key, naming its kind")
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut selection: A) -> Result<TemporalSelection, A::Error> {
+        let key: String = selection
+            .next_key()?
+            .ok_or_else(|| de::Error::custom("a Temporal Selection names no kind"))?;
+        match key.as_str() {
+            "asOf" => {
+                let coordinate: String = selection.next_value()?;
+                if coordinate.is_empty() || coordinate == "now" {
+                    return Err(de::Error::custom(format_args!(
+                        "`{coordinate}` is no temporal coordinate: `latest` or an instant"
+                    )));
+                }
+            }
+            "asOfRange" => {
+                let Object(Window { start, end }) = selection.next_value()?;
+                if let Some(bound) = [start, end]
+                    .into_iter()
+                    .find(|bound| bound.is_empty() || bound == "latest" || bound == "now")
+                {
+                    return Err(de::Error::custom(format_args!(
+                        "`{bound}` is no finite instant, which a range's bounds are"
+                    )));
+                }
+            }
+            "history" => {
+                selection.next_value::<Object<Empty>>()?;
+            }
+            other => {
+                return Err(de::Error::unknown_variant(
+                    other,
+                    &["asOf", "asOfRange", "history"],
+                ));
+            }
+        }
+        match selection.next_key::<IgnoredAny>()? {
+            Some(_) => Err(de::Error::custom(format_args!(
+                "a Temporal Selection has one key, and `{key}` has a sibling"
+            ))),
+            None => Ok(TemporalSelection),
+        }
+    }
+}
+
+/// The half-open window an `asOfRange` scans.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Window {
+    start: String,
+    end: String,
 }
 
 /// An `orderBy` clause: Sort Keys, of which an authored clause holds at
@@ -174,8 +340,21 @@ fn nulls<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<NullPlacem
 }
 
 /// One predicate node: a mapping of one key, which names the node's kind,
-/// to its body.
-struct Node(Predicate);
+/// to its body. A `narrow` node, which Parallax does not execute yet, reads
+/// as `true` and marks the tree it is part of.
+struct Node {
+    predicate: Predicate,
+    narrows: bool,
+}
+
+impl Node {
+    fn of(predicate: Predicate) -> Self {
+        Self {
+            predicate,
+            narrows: false,
+        }
+    }
+}
 
 impl<'de> Deserialize<'de> for Node {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
@@ -202,33 +381,33 @@ impl<'de> Visitor<'de> for NodeVisitor {
                 NodeKind::keys().collect::<Vec<_>>().join(", ")
             ))
         })?;
-        let predicate = match kind {
+        let read = match kind {
             NodeKind::Constant(constant) => {
                 node.next_value::<Object<Empty>>()?;
-                Predicate::Constant(constant)
+                Node::of(Predicate::Constant(constant))
             }
             NodeKind::Compare(operator) => {
                 let Object(Comparison { path, value }) = node.next_value()?;
-                Predicate::Compare {
+                Node::of(Predicate::Compare {
                     operator,
                     subject: subject(path),
                     operand: Operand::Serialized(value),
-                }
+                })
             }
             NodeKind::Between => {
                 let Object(Range { path, lower, upper }) = node.next_value()?;
-                Predicate::Between {
+                Node::of(Predicate::Between {
                     subject: subject(path),
                     lower: Operand::Serialized(lower),
                     upper: Operand::Serialized(upper),
-                }
+                })
             }
             NodeKind::NullCheck { is_null } => {
                 let Object(NullCheck { path }) = node.next_value()?;
-                Predicate::NullCheck {
+                Node::of(Predicate::NullCheck {
                     subject: path,
                     is_null,
-                }
+                })
             }
             NodeKind::Match(operator) => {
                 let Object(Match {
@@ -236,46 +415,25 @@ impl<'de> Visitor<'de> for NodeVisitor {
                     value,
                     case_insensitive,
                 }) = node.next_value()?;
-                Predicate::Match {
+                Node::of(Predicate::Match {
                     operator,
                     subject: subject(path),
                     pattern: value,
                     case_insensitive,
-                }
+                })
             }
-            NodeKind::Membership { negated } => membership(&key, negated, node.next_value()?)?,
-            NodeKind::And | NodeKind::Or => {
-                let Object(Junction { operands }) = node.next_value()?;
-                if operands.len() < 2 {
-                    return Err(de::Error::custom(format_args!(
-                        "`{key}` joins {} operand(s), and a junction joins at least two",
-                        operands.len()
-                    )));
-                }
-                let operands = operands.into_iter().map(|Node(operand)| operand).collect();
-                if kind == NodeKind::And {
-                    Predicate::And(operands)
-                } else {
-                    Predicate::Or(operands)
-                }
+            NodeKind::Membership { negated } => {
+                Node::of(membership(&key, negated, node.next_value()?)?)
             }
-            NodeKind::Not | NodeKind::Group => {
-                let Object(Unary {
-                    operand: Node(operand),
-                }) = node.next_value()?;
-                if kind == NodeKind::Not {
-                    Predicate::Not(Box::new(operand))
-                } else {
-                    Predicate::Group(Box::new(operand))
-                }
-            }
+            NodeKind::And | NodeKind::Or => junction(&key, kind, node.next_value()?)?,
+            NodeKind::Not | NodeKind::Group => unary(kind, node.next_value()?),
             NodeKind::Quantified(quantifier) => quantified(quantifier, node.next_value()?)?,
-            NodeKind::Presence { negated } => {
-                let Object(Related { path, condition }) = node.next_value()?;
-                Predicate::Presence {
-                    relationship: path,
-                    condition,
-                    negated,
+            NodeKind::Presence { negated } => presence(negated, node.next_value()?),
+            NodeKind::Narrow => {
+                let Object(Narrowing { .. }) = node.next_value()?;
+                Node {
+                    predicate: Predicate::Constant(true),
+                    narrows: true,
                 }
             }
         };
@@ -283,8 +441,67 @@ impl<'de> Visitor<'de> for NodeVisitor {
             Some(_) => Err(de::Error::custom(format_args!(
                 "a predicate node has one key, and `{key}` has a sibling"
             ))),
-            None => Ok(Node(predicate)),
+            None => Ok(read),
         }
+    }
+}
+
+/// `and` or `or`, as `kind` names it, over the body `junction` holds, which
+/// joins at least two operands.
+fn junction<E: de::Error>(
+    key: &str,
+    kind: NodeKind,
+    Object(Junction { operands }): Object<Junction>,
+) -> Result<Node, E> {
+    if operands.len() < 2 {
+        return Err(E::custom(format_args!(
+            "`{key}` joins {} operand(s), and a junction joins at least two",
+            operands.len()
+        )));
+    }
+    let narrows = operands.iter().any(|operand| operand.narrows);
+    let operands = operands
+        .into_iter()
+        .map(|operand| operand.predicate)
+        .collect();
+    Ok(Node {
+        predicate: if kind == NodeKind::And {
+            Predicate::And(operands)
+        } else {
+            Predicate::Or(operands)
+        },
+        narrows,
+    })
+}
+
+/// `not` or `group`, as `kind` names it, over the body `unary` holds.
+fn unary(
+    kind: NodeKind,
+    Object(Unary {
+        operand: Node { predicate, narrows },
+    }): Object<Unary>,
+) -> Node {
+    Node {
+        predicate: if kind == NodeKind::Not {
+            Predicate::Not(Box::new(predicate))
+        } else {
+            Predicate::Group(Box::new(predicate))
+        },
+        narrows,
+    }
+}
+
+/// `exists`, or `notExists` where `negated`, over the body `related` holds.
+fn presence(negated: bool, Object(Related { path, condition }): Object<Related>) -> Node {
+    Node {
+        narrows: condition
+            .as_ref()
+            .is_some_and(|condition| condition.narrows),
+        predicate: Predicate::Presence {
+            relationship: path,
+            condition: condition.map(|condition| Box::new(condition.predicate)),
+            negated,
+        },
     }
 }
 
@@ -312,16 +529,21 @@ fn membership<E: de::Error>(
 fn quantified<E: de::Error>(
     quantifier: Quantifier,
     Object(Related { path, condition }): Object<Related>,
-) -> Result<Predicate, E> {
+) -> Result<Node, E> {
     if quantifier == Quantifier::All && condition.is_none() {
         return Err(E::custom(format_args!(
             "`all` over {path} states no `where`, which it always takes"
         )));
     }
-    Ok(Predicate::Quantified {
-        quantifier,
-        relationship: path,
-        condition,
+    Ok(Node {
+        narrows: condition
+            .as_ref()
+            .is_some_and(|condition| condition.narrows),
+        predicate: Predicate::Quantified {
+            quantifier,
+            relationship: path,
+            condition: condition.map(|condition| Box::new(condition.predicate)),
+        },
     })
 }
 
@@ -395,13 +617,35 @@ struct Related {
     #[serde(deserialize_with = "path")]
     path: Path,
     #[serde(rename = "where", default, deserialize_with = "condition")]
-    condition: Option<Box<Predicate>>,
+    condition: Option<Node>,
 }
 
-fn condition<'de, D: Deserializer<'de>>(
-    deserializer: D,
-) -> Result<Option<Box<Predicate>>, D::Error> {
-    Node::deserialize(deserializer).map(|Node(condition)| Some(Box::new(condition)))
+fn condition<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Node>, D::Error> {
+    Node::deserialize(deserializer).map(Some)
+}
+
+/// The body of a `narrow` node: the Subtype Selection, the predicate read
+/// over the narrowed position, and the related entity it narrows, where it
+/// names one in place of the position the enclosing scope is at.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Narrowing {
+    #[serde(default, deserialize_with = "optional_path")]
+    #[expect(
+        dead_code,
+        reason = "read for its validity alone until narrowing is built"
+    )]
+    path: Option<Path>,
+    #[expect(
+        dead_code,
+        reason = "read for its validity alone until narrowing is built"
+    )]
+    to: Selection,
+    #[expect(
+        dead_code,
+        reason = "read for its validity alone until narrowing is built"
+    )]
+    operand: Node,
 }
 
 /// An operation's subject: the field its path names, or the bound scalar

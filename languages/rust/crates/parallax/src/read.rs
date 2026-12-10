@@ -478,6 +478,7 @@ impl<T: Entity> sealed::IntoReadPlan for TypedQuery<T> {
             order_by: self.order_by,
             limit: self.limit,
             includes: self.includes,
+            unbuilt: None,
         };
         ReadPlan::new(entity, query)
     }

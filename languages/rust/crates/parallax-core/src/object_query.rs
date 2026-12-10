@@ -18,6 +18,42 @@ pub struct ObjectQuery {
     pub limit: Option<u64>,
     /// The Include Paths, a set whose order and repetition mean nothing.
     pub includes: Vec<IncludePath>,
+    /// The first clause the query states that Parallax reads and does not
+    /// build yet, which resolution refuses once the rest is diagnosed.
+    pub unbuilt: Option<UnbuiltClause>,
+}
+
+/// A clause the canonical query document admits and Parallax does not
+/// build yet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnbuiltClause {
+    /// `narrowTo`: a Subtype Selection of the result position.
+    ResultNarrowing,
+    /// `temporal`: a Temporal Selection.
+    TemporalSelection,
+    /// A `narrow` predicate node.
+    PredicateNarrowing,
+    /// An Include Path's `appliesTo` guard.
+    SourceGuard,
+    /// An Include Path segment's `narrowTo`.
+    SegmentNarrowing,
+}
+
+impl UnbuiltClause {
+    pub(crate) fn refusal(self) -> Error {
+        let clause = match self {
+            Self::ResultNarrowing => "the result narrowing `narrowTo`",
+            Self::TemporalSelection => "the Temporal Selection `temporal`",
+            Self::PredicateNarrowing => "the predicate node `narrow`",
+            Self::SourceGuard => "the Include Path guard `appliesTo`",
+            Self::SegmentNarrowing => "the Include Path segment narrowing `narrowTo`",
+        };
+        Error::new(
+            ErrorKind::Usage,
+            "query-feature-unsupported",
+            format!("the query states {clause}, which Parallax does not execute yet"),
+        )
+    }
 }
 
 impl ObjectQuery {
@@ -29,6 +65,7 @@ impl ObjectQuery {
             order_by: Vec::new(),
             limit: None,
             includes: Vec::new(),
+            unbuilt: None,
         }
     }
 }

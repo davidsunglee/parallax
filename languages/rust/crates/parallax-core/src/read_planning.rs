@@ -3,11 +3,13 @@
 //! statement binds.
 
 use std::num::NonZeroU64;
+use std::ops::Range;
 use std::sync::Arc;
 
 use crate::error::{Error, ErrorKind};
 use crate::model::{
-    DomainModel, EntityId, EntityMetadata, MemberPosition, RelationshipMetadata, Spelled,
+    DomainModel, EntityId, EntityIdentity, EntityMetadata, MemberPosition, RelationshipMetadata,
+    Spelled,
 };
 use crate::navigate::navigated;
 use crate::neutral_type::NeutralType;
@@ -22,8 +24,7 @@ use crate::value::Value;
 /// text depends on, and the values its root statement binds apart from it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ReadPlan {
-    /// The root level, then each Include Path level in plan order: the
-    /// level at an index reads the include position of that index.
+    /// The root level, then each Include Path level in position order.
     levels: Arc<[Level]>,
     includes: Arc<IncludeTree>,
     limit: Option<u64>,
@@ -34,7 +35,7 @@ pub struct ReadPlan {
 }
 
 /// One statement of a read: the queried entity's, or an Include Path
-/// level's, which reads the rows its parent level's rows relate to.
+/// level's, which reads the rows its parent position's rows relate to.
 #[derive(Debug, PartialEq)]
 pub(crate) struct Level {
     pub(crate) entity: EntityId,
@@ -43,13 +44,13 @@ pub(crate) struct Level {
     pub(crate) parent: Option<ParentJoin>,
 }
 
-/// How an Include Path level's rows relate to its parent level's: the
+/// How an Include Path level's rows relate to its parent position's: the
 /// parent's member whose distinct values the level binds as one array of
 /// `key_type`, the member of the level's rows that holds them, and whether
 /// a parent row reaches many of them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct ParentJoin {
-    pub(crate) level: usize,
+    pub(crate) position: u32,
     pub(crate) source: MemberPosition,
     pub(crate) target: MemberPosition,
     pub(crate) key_type: NeutralType,
@@ -76,42 +77,29 @@ impl ReadPlan {
             .resolve(Position::queried(entity), &mut resolution)?;
         let order = ordering(query.order_by, entity)?.into();
         let limit = cap(query.limit)?;
-        let included = direct(&query.includes, entity)?;
+        let paths = canonical(&query.includes, entity)?;
+        if let Some(clause) = query.unbuilt {
+            return Err(clause.refusal());
+        }
         plain(entity)?;
         resolution
             .reached
             .iter()
             .try_for_each(|&reached| plain(entity.entity_by_id(reached)))?;
-        included
+        paths
             .iter()
-            .try_for_each(|relationship| plain(relationship.target()))?;
+            .flatten()
+            .try_for_each(|hop| plain(hop.relationship.target()))?;
         let root = Level {
             entity: entity.id(),
             select: navigated(condition, entity),
             order,
             parent: None,
         };
-        let (levels, children): (Vec<Level>, Vec<Child>) = included
-            .iter()
-            .enumerate()
-            .map(|(index, &relationship)| child(entity, relationship, position_id(index + 1)))
-            .unzip();
-        let positions: Vec<IncludePosition> = levels
-            .iter()
-            .map(|level| IncludePosition {
-                entity: level.entity,
-                children: Box::default(),
-            })
-            .collect();
-        let root_position = IncludePosition {
-            entity: entity.id(),
-            children: children.into(),
-        };
+        let (levels, includes) = planned(entity, root, &paths);
         Ok(Self {
-            levels: std::iter::once(root).chain(levels).collect(),
-            includes: Arc::new(IncludeTree(
-                std::iter::once(root_position).chain(positions).collect(),
-            )),
+            levels: levels.into(),
+            includes: Arc::new(includes),
             limit,
             operands: resolution.binds,
             single: false,
@@ -166,12 +154,33 @@ impl ReadPlan {
     }
 }
 
-/// The relationships `includes` follows directly from `entity`, each once,
-/// in Relationship Identity order, once every path is diagnosed.
-fn direct<'m>(
+/// One relationship an Include Path follows, from the entity it has
+/// reached.
+#[derive(Clone, Copy)]
+struct Hop<'m> {
+    source: EntityMetadata<'m>,
+    relationship: RelationshipMetadata<'m>,
+    direction: Direction,
+}
+
+impl Hop<'_> {
+    /// The relationship's identity, by which `m-object-query` orders and
+    /// collapses Include Paths.
+    fn identity(&self) -> (&EntityIdentity, &str) {
+        (
+            self.relationship.entity().identity(),
+            self.relationship.name(),
+        )
+    }
+}
+
+/// The canonical Include Path set `includes` states from `entity`, once
+/// every path is diagnosed: paths in Relationship Identity order, each
+/// once, and none that is a prefix of another, which fetches it anyway.
+fn canonical<'m>(
     includes: &[IncludePath],
     entity: EntityMetadata<'m>,
-) -> Result<Vec<RelationshipMetadata<'m>>, Error> {
+) -> Result<Vec<Vec<Hop<'m>>>, Error> {
     let resolved = includes
         .iter()
         .map(|path| {
@@ -180,42 +189,69 @@ fn direct<'m>(
                 .iter()
                 .map(|segment| {
                     let relationship = segment.segment(source)?;
+                    let hop = Hop {
+                        source,
+                        relationship,
+                        direction: Direction::of(source, relationship),
+                    };
                     source = relationship.target();
-                    Ok(relationship)
+                    Ok(hop)
                 })
                 .collect::<Result<Vec<_>, Error>>()
         })
         .collect::<Result<Vec<_>, Error>>()?;
-    let mut direct = Vec::with_capacity(includes.len());
-    for (path, hops) in includes.iter().zip(resolved) {
-        match hops.as_slice() {
-            [] => {
-                return Err(Error::new(
-                    ErrorKind::Usage,
-                    "query-clause-invalid",
-                    "an Include Path follows at least one relationship, and this one follows none",
-                ));
-            }
-            [relationship] => direct.push(*relationship),
-            _ => {
-                return Err(Error::new(
-                    ErrorKind::Usage,
-                    "query-feature-unsupported",
-                    format!(
-                        "the Include Path {} follows {} relationships, and Parallax fetches only \
-                         a relationship of the queried entity yet",
-                        spelled(path),
-                        hops.len()
-                    ),
-                ));
-            }
+    for (path, hops) in includes.iter().zip(&resolved) {
+        if hops.is_empty() {
+            return Err(Error::new(
+                ErrorKind::Usage,
+                "query-clause-invalid",
+                "an Include Path follows at least one relationship, and this one follows none",
+            ));
+        }
+        let past = hops.windows(2).position(|pair| {
+            pair[1]
+                .direction
+                .returns_along(pair[1].relationship, pair[0].relationship)
+        });
+        if past.is_some_and(|back| back + 2 < hops.len()) {
+            return Err(Error::new(
+                ErrorKind::Usage,
+                "deep-fetch-past-back-reference",
+                format!(
+                    "the Include Path {} continues past a relationship leading back to the \
+                     object it came from, where a path ends",
+                    spelled(path)
+                ),
+            ));
         }
     }
-    direct.sort_by(|left, right| {
-        (left.entity().identity(), left.name()).cmp(&(right.entity().identity(), right.name()))
+    let mut paths = resolved;
+    paths.sort_by(|left, right| {
+        left.iter()
+            .map(Hop::identity)
+            .cmp(right.iter().map(Hop::identity))
     });
-    direct.dedup_by_key(|relationship| relationship.id());
-    Ok(direct)
+    paths.dedup_by(|later, earlier| same(later, earlier));
+    let extended = |path: &[Hop<'_>]| {
+        paths
+            .iter()
+            .any(|longer| longer.len() > path.len() && same(&longer[..path.len()], path))
+    };
+    let maximal = paths.iter().map(|path| !extended(path)).collect::<Vec<_>>();
+    Ok(paths
+        .into_iter()
+        .zip(maximal)
+        .filter_map(|(path, maximal)| maximal.then_some(path))
+        .collect())
+}
+
+/// Whether two paths follow the same relationships.
+fn same(left: &[Hop<'_>], right: &[Hop<'_>]) -> bool {
+    left.len() == right.len()
+        && left
+            .iter()
+            .zip(right)
+            .all(|(left, right)| left.relationship.id() == right.relationship.id())
 }
 
 /// The path's segments as its author spelled them.
@@ -227,16 +263,120 @@ fn spelled(path: &IncludePath) -> String {
         .join(" / ")
 }
 
-/// The level reading what `relationship` of the root `entity`'s rows
-/// reaches, and its include position: one statement over
-/// the distinct values of the root rows' join member, ordered as the
-/// relationship declares.
-fn child(
+/// One position of the include tree while it is assembled: the hop that
+/// reaches it from its parent, how deep it is, and the positions below it.
+struct Branch<'m> {
+    arrival: Option<(usize, Hop<'m>)>,
+    depth: u32,
+    back_reference: bool,
+    children: Vec<usize>,
+}
+
+/// The levels and the include tree of the canonical `paths` from `entity`,
+/// whose rows `root` reads. Paths sharing a prefix share its positions, and
+/// a hop leading back to the object its path came from is a position read
+/// by no level. Positions are numbered breadth first, so each level's
+/// parent comes before it and the levels one hop deeper than another's
+/// follow it together.
+fn planned(
     entity: EntityMetadata<'_>,
-    relationship: RelationshipMetadata<'_>,
-    position: u32,
-) -> (Level, Child) {
-    let hop = Direction::of(entity, relationship);
+    root: Level,
+    paths: &[Vec<Hop<'_>>],
+) -> (Vec<Level>, IncludeTree) {
+    let mut branches = vec![Branch {
+        arrival: None,
+        depth: 0,
+        back_reference: false,
+        children: Vec::new(),
+    }];
+    for path in paths {
+        path.iter().fold(0, |parent, hop| {
+            let existing = branches[parent].children.iter().copied().find(|&child| {
+                branches[child]
+                    .arrival
+                    .is_some_and(|(_, reached)| reached.relationship.id() == hop.relationship.id())
+            });
+            existing.unwrap_or_else(|| {
+                let back_reference = branches[parent].arrival.is_some_and(|(_, arrival)| {
+                    hop.direction
+                        .returns_along(hop.relationship, arrival.relationship)
+                });
+                let branch = branches.len();
+                branches.push(Branch {
+                    arrival: Some((parent, *hop)),
+                    depth: branches[parent].depth + 1,
+                    back_reference,
+                    children: Vec::new(),
+                });
+                branches[parent].children.push(branch);
+                branch
+            })
+        });
+    }
+    let mut order: Vec<usize> = (0..branches.len()).collect();
+    order.sort_by_key(|&branch| branches[branch].depth);
+    let mut numbered = vec![0; branches.len()];
+    for (position, &branch) in order.iter().enumerate() {
+        numbered[branch] = position_id(position);
+    }
+    let mut levels = vec![root];
+    let positions = order
+        .iter()
+        .map(|&branch| {
+            let Branch {
+                arrival,
+                depth,
+                back_reference,
+                children,
+            } = &branches[branch];
+            let children = children
+                .iter()
+                .map(|&child| {
+                    let (_, hop) = branches[child].arrival.unwrap_or_else(|| unreachable!());
+                    Child {
+                        name: hop.relationship.name().into(),
+                        position: numbered[child],
+                        to_many: hop.direction.to_many(),
+                    }
+                })
+                .collect();
+            let (entity, parent, source) = match arrival {
+                None => (entity.id(), None, Source::Level(0)),
+                Some((parent, hop)) => {
+                    let siblings = &branches[*parent].children;
+                    let included = siblings.iter().position(|&child| child == branch);
+                    let included = included.unwrap_or_else(|| unreachable!());
+                    let parent = (numbered[*parent], included);
+                    let source = if *back_reference {
+                        Source::BackReference
+                    } else {
+                        levels.push(child(*hop, parent.0));
+                        Source::Level(levels.len() - 1)
+                    };
+                    (hop.relationship.target().id(), Some(parent), source)
+                }
+            };
+            IncludePosition {
+                entity,
+                depth: *depth,
+                parent,
+                source,
+                children,
+            }
+        })
+        .collect();
+    (levels, IncludeTree(positions))
+}
+
+/// The level reading what `hop` reaches from the rows of the position
+/// `parent`: one statement over the distinct values of the parent rows'
+/// join member, ordered as the relationship declares.
+fn child(hop: Hop<'_>, parent: u32) -> Level {
+    let Hop {
+        source,
+        relationship,
+        direction,
+    } = hop;
     let target = relationship.target();
     let order = relationship
         .order_by()
@@ -250,30 +390,24 @@ fn child(
             )
         })
         .collect();
-    let level = Level {
+    Level {
         entity: target.id(),
         select: Selection::unjoined(PredicateShape::Membership {
             field: Field {
                 reach: Reach::Row,
-                member: hop.target_member(),
+                member: direction.target_member(),
             },
             negated: false,
         }),
         order,
         parent: Some(ParentJoin {
-            level: 0,
-            source: hop.source(),
-            target: hop.target_member(),
-            key_type: entity.member(hop.source()).neutral_type(),
-            to_many: hop.to_many(),
+            position: parent,
+            source: direction.source(),
+            target: direction.target_member(),
+            key_type: source.member(direction.source()).neutral_type(),
+            to_many: direction.to_many(),
         }),
-    };
-    let included = Child {
-        name: relationship.name().into(),
-        position,
-        to_many: hop.to_many(),
-    };
-    (level, included)
+    }
 }
 
 /// A position's id, which a read's tree holds far fewer of than `u32`
@@ -283,7 +417,8 @@ fn position_id(position: usize) -> u32 {
 }
 
 /// The graph a read publishes: the queried entity's position, first, and
-/// a position for each relationship an Include Path follows from one. A
+/// a position for each relationship an Include Path follows from one, each
+/// position after its parent and the positions of one depth together. A
 /// relationship the tree holds no position for at a position is unloaded
 /// there.
 #[derive(Debug, PartialEq, Eq)]
@@ -292,7 +427,23 @@ pub struct IncludeTree(Box<[IncludePosition]>);
 #[derive(Debug, PartialEq, Eq)]
 struct IncludePosition {
     entity: EntityId,
+    depth: u32,
+    /// The position whose rows reach this one's, and this position's
+    /// relationship among those it includes.
+    parent: Option<(u32, usize)>,
+    source: Source,
     children: Box<[Child]>,
+}
+
+/// Where a position's rows come from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Source {
+    /// The level at this index reads them.
+    Level(usize),
+    /// Each is the row of the grandparent position that reached its parent
+    /// row: the position follows the relationship back to it, and no level
+    /// reads it.
+    BackReference,
 }
 
 /// A relationship a position includes, and the position it reaches.
@@ -318,6 +469,9 @@ impl IncludeTree {
     pub fn flat(entity: EntityId) -> Self {
         Self(Box::new([IncludePosition {
             entity,
+            depth: 0,
+            parent: None,
+            source: Source::Level(0),
             children: Box::default(),
         }]))
     }
@@ -349,6 +503,37 @@ impl IncludeTree {
         self.included(position)
             .enumerate()
             .find(|(_, included)| &**included.name == name)
+    }
+
+    /// How many positions the tree holds.
+    pub(crate) fn len(&self) -> u32 {
+        position_id(self.0.len())
+    }
+
+    /// The positions below the root, one depth at a time.
+    pub(crate) fn depths(&self) -> impl Iterator<Item = Range<u32>> + '_ {
+        let mut start = 1;
+        std::iter::from_fn(move || {
+            (start < self.len()).then(|| {
+                let depth = self.position(start).depth;
+                let end = (start..self.len())
+                    .find(|&position| self.position(position).depth != depth)
+                    .unwrap_or(self.len());
+                let range = start..end;
+                start = end;
+                range
+            })
+        })
+    }
+
+    /// The position above `position` and `position`'s relationship among
+    /// those it includes; none for the root.
+    pub(crate) fn parent(&self, position: u32) -> Option<(u32, usize)> {
+        self.position(position).parent
+    }
+
+    pub(crate) fn source(&self, position: u32) -> Source {
+        self.position(position).source
     }
 
     fn position(&self, position: u32) -> &IncludePosition {

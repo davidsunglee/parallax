@@ -1,6 +1,6 @@
-//! A read that includes a direct relationship: the nodes its accessors
-//! answer, the Wire graph the same positions render, and writes through the
-//! nodes it reached.
+//! A read that includes relationships: the nodes its accessors answer at
+//! each path, the Wire graph the same positions render, and writes through
+//! the nodes it reached.
 
 mod common;
 
@@ -324,4 +324,157 @@ async fn a_node_an_include_reached_amends_and_deletes_its_row() {
         .query("select status from px.inc_order where id = 10")
         .await;
     assert_eq!(status, [vec![Some("packed".to_owned())]]);
+}
+
+/// The orders in `orders`, by key.
+fn sorted(orders: &NodeList<Order>) -> Vec<Node<Order>> {
+    let mut orders: Vec<_> = orders.iter().collect();
+    orders.sort_by_key(|order| order.id);
+    orders
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_nested_include_answers_each_level_and_a_back_reference_the_row_it_arrived_from() {
+    let (_database, db) = orders().await;
+    let customer = db
+        .find(
+            Customer::all()
+                .include(|c| c.orders().items())
+                .include(|c| c.orders().customer()),
+        )
+        .one()
+        .await
+        .unwrap();
+    let orders = sorted(&customer.orders().unwrap());
+    let items: Vec<(i64, Vec<String>)> = orders
+        .iter()
+        .map(|order| (order.id, skus(&order.items().unwrap())))
+        .collect();
+    assert_eq!(
+        items,
+        [
+            (10, vec!["c".to_owned(), "b".to_owned(), "a".to_owned()]),
+            (11, vec!["a".to_owned()])
+        ]
+    );
+    for order in &orders {
+        let back = order.customer().unwrap().unwrap();
+        assert_eq!((back.id, back.orders().is_ok()), (1, false));
+        let item = order.items().unwrap().first().unwrap();
+        assert!(item.order().is_err(), "the path ends at the items");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_row_two_paths_reach_is_loaded_as_each_path_includes() {
+    let (_database, db) = orders().await;
+    let order = db
+        .find(
+            Order::filter(|o| o.id.eq(10))
+                .include(OrderFields::items)
+                .include(|o| o.customer().orders()),
+        )
+        .one()
+        .await
+        .unwrap();
+    assert_eq!(skus(&order.items().unwrap()), ["c", "b", "a"]);
+    let customer = order.customer().unwrap().unwrap();
+    let reached = sorted(&customer.orders().unwrap());
+    assert_eq!(
+        reached.iter().map(|order| order.id).collect::<Vec<_>>(),
+        [10, 11]
+    );
+    assert!(reached[0].items().is_err() && reached[0].customer().is_err());
+    let wire = serde_json::to_value(order.to_wire()).unwrap();
+    let mut orders = wire["customer"]["orders"].as_array().unwrap().clone();
+    orders.sort_by_key(|order| order["id"].as_i64());
+    assert_eq!(
+        orders[0],
+        json!({ "id": 10, "customerId": 1, "status": "open" })
+    );
+    assert_eq!(wire["items"].as_array().map(Vec::len), Some(3));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_retained_graph_reads_what_it_fetched_while_a_later_read_sees_the_attempt_s_writes() {
+    let (database, db) = orders().await;
+    db.transact(async |tx| {
+        let order = tx
+            .find(
+                Order::filter(|o| o.id.eq(10))
+                    .include(OrderFields::items)
+                    .include(OrderFields::customer),
+            )
+            .one()
+            .await?;
+        let items = order.items().map_err(parallax::Error::from)?;
+        tx.amend(items.first().unwrap().edit(|item| item.sku.set("z")))
+            .await?;
+        tx.delete(&items.get(1).unwrap()).await?;
+        tx.insert(Item {
+            id: 104,
+            order_id: 10,
+            sku: "d".to_owned(),
+        })
+        .await?;
+        let reread = tx
+            .find(Order::filter(|o| o.id.eq(10)).include(OrderFields::items))
+            .one()
+            .await?;
+        assert_eq!(
+            skus(&reread.items().map_err(parallax::Error::from)?),
+            ["z", "d", "a"]
+        );
+        assert_eq!(skus(&items), ["c", "b", "a"]);
+        let customer = order.customer().map_err(parallax::Error::from)?;
+        assert_eq!(customer.map(|c| c.name.clone()).as_deref(), Some("Ada"));
+        tx.amend(items.get(2).unwrap().edit(|item| item.sku.set("y")))
+            .await?;
+        Ok::<_, AppError>(())
+    })
+    .await
+    .unwrap();
+    let rows = database
+        .query("select id, sku from px.inc_item where order_id = 10 order by id")
+        .await;
+    assert_eq!(
+        rows,
+        [
+            vec![Some("100".to_owned()), Some("y".to_owned())],
+            vec![Some("101".to_owned()), Some("z".to_owned())],
+            vec![Some("104".to_owned()), Some("d".to_owned())],
+        ]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_path_past_a_back_reference_or_an_unbuilt_clause_is_refused_before_any_statement() {
+    let (database, db) = orders().await;
+    database
+        .query("drop table px.inc_item, px.inc_order, px.inc_customer cascade")
+        .await;
+    assert_eq!(
+        failure(
+            db.find(Order::all().include(|o| o.items().order().items()))
+                .await
+        ),
+        (ErrorKind::Usage, "deep-fetch-past-back-reference")
+    );
+    for clause in [
+        json!({ "temporal": { "valid-time": { "asOf": "latest" } } }),
+        json!({ "narrowTo": ["Order"] }),
+        json!({ "includes": [{ "appliesTo": ["Order"], "segments": [{ "rel": "Order.items" }] }] }),
+    ] {
+        let mut document = json!({ "target": "Order", "predicate": { "true": {} } });
+        document
+            .as_object_mut()
+            .unwrap()
+            .extend(clause.as_object().unwrap().clone());
+        let query: WireQuery = serde_json::from_value(document).unwrap();
+        assert_eq!(
+            failure(db.find(query).await),
+            (ErrorKind::Usage, "query-feature-unsupported"),
+            "{clause}"
+        );
+    }
 }

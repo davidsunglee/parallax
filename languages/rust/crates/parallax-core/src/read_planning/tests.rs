@@ -1,7 +1,7 @@
-use super::ReadPlan;
+use super::{ReadPlan, Source};
 use crate::error::Error;
 use crate::neutral_type::NeutralType;
-use crate::object_query::{IncludePath, ObjectQuery, SortKey};
+use crate::object_query::{IncludePath, ObjectQuery, SortKey, UnbuiltClause};
 use crate::port::Bind;
 use crate::predicate::{Comparison, Operand, Path, Predicate};
 use crate::value::Value;
@@ -229,8 +229,8 @@ const ORDER: EntityIdentity = EntityIdentity::new(Some("sales"), "Order");
 const ITEM: EntityIdentity = EntityIdentity::new(Some("sales"), "Item");
 const SHIPMENT: EntityIdentity = EntityIdentity::new(Some("sales"), "Shipment");
 
-/// Orders reaching their items, which reach their order back, and
-/// shipments holding an address.
+/// Orders reaching their items, which reach their order back, and their
+/// notes, which are items too; and shipments holding an address.
 fn orders() -> DomainModel {
     let key = || {
         AttributeDeclaration::new("id", NeutralType::Int64, None)
@@ -240,14 +240,24 @@ fn orders() -> DomainModel {
         EntityDeclaration::new(ORDER)
             .table(Some("orders"))
             .attributes([key()])
-            .relationships([RelationshipDeclaration::defining(
-                "items",
-                Cardinality::OneToMany,
-                "id",
-                EntityReference::Exact(ITEM),
-                "orderId",
-                false,
-            )]),
+            .relationships([
+                RelationshipDeclaration::defining(
+                    "items",
+                    Cardinality::OneToMany,
+                    "id",
+                    EntityReference::Exact(ITEM),
+                    "orderId",
+                    false,
+                ),
+                RelationshipDeclaration::defining(
+                    "notes",
+                    Cardinality::OneToMany,
+                    "id",
+                    EntityReference::Exact(ITEM),
+                    "orderId",
+                    false,
+                ),
+            ]),
         EntityDeclaration::new(ITEM)
             .table(Some("item"))
             .attributes([
@@ -311,11 +321,14 @@ fn a_repeated_include_path_plans_one_level() {
 }
 
 #[test]
-fn every_include_path_is_diagnosed_before_a_deeper_one_is_refused_as_unsupported() {
+fn every_include_path_is_diagnosed_before_one_past_a_back_reference_is_refused() {
     let code = |paths: &[&[&'static str]]| including(paths).map(|_| ()).unwrap_err().code();
-    assert_eq!(code(&[&["items", "order"]]), "query-feature-unsupported");
     assert_eq!(
-        code(&[&["items", "order"], &["lines"]]),
+        code(&[&["items", "order", "items"]]),
+        "deep-fetch-past-back-reference"
+    );
+    assert_eq!(
+        code(&[&["items", "order", "items"], &["lines"]]),
         "path-unknown-member"
     );
     assert_eq!(code(&[&["id"]]), "path-target-kind-mismatch");
@@ -342,4 +355,74 @@ fn every_include_path_is_diagnosed_before_a_deeper_one_is_refused_as_unsupported
         "path-target-kind-mismatch"
     );
     assert_eq!(code(&[&[]]), "query-clause-invalid");
+}
+
+#[test]
+fn a_back_reference_ends_its_path_at_a_position_no_level_reads() {
+    let plan = including(&[&["items", "order"]]).unwrap();
+    assert_eq!(plan.levels().len(), 2, "the back reference reads nothing");
+    let tree = plan.includes();
+    assert_eq!(tree.len(), 3);
+    assert_eq!(tree.source(2), Source::BackReference);
+    assert_eq!(tree.parent(2), Some((1, 0)));
+    assert_eq!(tree.entity(2), tree.entity(0));
+    assert_eq!(tree.included(2).len(), 0);
+}
+
+#[test]
+fn an_include_path_set_plans_alike_however_it_is_ordered_repeated_or_prefixed() {
+    let canonical = including(&[&["items", "order"], &["notes"]]).unwrap();
+    for spelled in [
+        &[&["notes"][..], &["items", "order"]][..],
+        &[&["items"], &["notes"], &["items", "order"], &["notes"]],
+        &[&["items", "order"], &["items"], &["notes"]],
+    ] {
+        assert_eq!(including(spelled).unwrap(), canonical, "{spelled:?}");
+    }
+    let tree = canonical.includes();
+    let names: Vec<&str> = tree.included(0).map(|included| &**included.name).collect();
+    assert_eq!(names, ["items", "notes"], "in Relationship Identity order");
+    assert_eq!(
+        tree.depths().collect::<Vec<_>>(),
+        [1..3, 3..4],
+        "breadth first"
+    );
+}
+
+#[test]
+fn a_clause_parallax_does_not_execute_yet_is_refused_once_the_query_is_diagnosed() {
+    let model = model();
+    let unbuilt = |clause, predicate| {
+        planned(
+            &model,
+            ObjectQuery {
+                unbuilt: Some(clause),
+                ..ObjectQuery::filtered(predicate)
+            },
+        )
+        .map(|_| ())
+        .unwrap_err()
+    };
+    for (clause, named) in [
+        (UnbuiltClause::ResultNarrowing, "`narrowTo`"),
+        (UnbuiltClause::TemporalSelection, "`temporal`"),
+        (UnbuiltClause::PredicateNarrowing, "`narrow`"),
+        (UnbuiltClause::SourceGuard, "`appliesTo`"),
+        (
+            UnbuiltClause::SegmentNarrowing,
+            "segment narrowing `narrowTo`",
+        ),
+    ] {
+        let error = unbuilt(clause, Predicate::Constant(true));
+        assert_eq!(error.code(), "query-feature-unsupported");
+        assert!(error.to_string().contains(named), "{error}");
+    }
+    let undiagnosed = Predicate::NullCheck {
+        subject: Path::member("owner"),
+        is_null: true,
+    };
+    assert_eq!(
+        unbuilt(UnbuiltClause::TemporalSelection, undiagnosed).code(),
+        "path-unknown-member"
+    );
 }

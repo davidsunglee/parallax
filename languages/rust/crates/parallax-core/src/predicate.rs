@@ -111,20 +111,29 @@ pub enum NodeKind {
     Constant(bool),
     Compare(Comparison),
     Between,
-    NullCheck { is_null: bool },
+    NullCheck {
+        is_null: bool,
+    },
     Match(StringMatch),
-    Membership { negated: bool },
+    Membership {
+        negated: bool,
+    },
     And,
     Or,
     Not,
     Group,
     Quantified(Quantifier),
-    Presence { negated: bool },
+    Presence {
+        negated: bool,
+    },
+    /// `narrow`, a Subtype Selection of a polymorphic position, which a
+    /// query records as a clause Parallax does not execute yet.
+    Narrow,
 }
 
 /// Each node kind's document key: the one table a document reader and a
 /// message spell node kinds from.
-const NODE_KEYS: [(&str, NodeKind); 27] = [
+const NODE_KEYS: [(&str, NodeKind); 28] = [
     ("true", NodeKind::Constant(true)),
     ("false", NodeKind::Constant(false)),
     ("eq", NodeKind::Compare(Comparison::Eq)),
@@ -158,6 +167,7 @@ const NODE_KEYS: [(&str, NodeKind); 27] = [
     ("none", NodeKind::Quantified(Quantifier::None)),
     ("exists", NodeKind::Presence { negated: false }),
     ("notExists", NodeKind::Presence { negated: true }),
+    ("narrow", NodeKind::Narrow),
 ];
 
 impl NodeKind {

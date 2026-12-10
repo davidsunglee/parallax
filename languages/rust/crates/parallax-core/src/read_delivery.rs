@@ -1,19 +1,23 @@
 //! Read delivery: a planned read run on a connection, level by level, each
 //! level's lock resolved from its entity's version source and the read's
 //! origin, its cells read back as each member's declared type, and its rows
-//! attached to the rows of the level they relate to.
+//! attached to the rows of the position they relate to.
 
 use std::collections::{HashMap, HashSet};
+use std::future::poll_fn;
 use std::ops::Range;
 use std::sync::Arc;
+use std::task::Poll;
 
 use crate::concurrency::{ReadLock, read_lock};
 use crate::database_binding::ResolvedBinding;
 use crate::error::{Error, ErrorKind};
 use crate::model::{DomainModel, EntityId, EntityMetadata, MemberPosition};
-use crate::port::{Bind, PortConnection, PortError, ResultSet, ResultSetRow, Statement};
+use crate::port::{
+    Bind, PortConnection, PortError, PortFuture, ResultSet, ResultSetRow, Statement,
+};
 use crate::provenance::Origin;
-use crate::read_planning::{IncludeTree, ReadPlan};
+use crate::read_planning::{IncludeTree, Level, ReadPlan, Source};
 use crate::sql::{StatementCache, StatementShape, StatementTemplate, Window};
 use crate::value::{EntityRow, KeyValue, Value};
 use crate::value_types::ConversionError;
@@ -23,9 +27,9 @@ use crate::value_types::ConversionError;
 pub struct FetchedGraph {
     model: DomainModel,
     includes: Arc<IncludeTree>,
-    /// Each level's rows, by the include position it reads.
+    /// Each level's rows, in the plan's level order.
     levels: Vec<FetchedLevel>,
-    tables: Vec<TableLevels>,
+    tables: Vec<TableRows>,
     positions: Vec<PositionRows>,
 }
 
@@ -60,17 +64,53 @@ impl FetchedLevel {
     }
 }
 
-/// One entity's table: the levels whose rows it holds, one after another.
-struct TableLevels {
+/// A row one level fetched: the level, and the row's index among its rows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Observation {
+    level: u32,
+    row: u32,
+}
+
+/// One entity's table: an observation of each of its rows.
+struct TableRows {
     entity: EntityId,
-    levels: Vec<usize>,
+    rows: Observed,
+}
+
+enum Observed {
+    /// Every row the level at this index fetched, in fetched order: the
+    /// table of an entity one level alone reads.
+    Level(usize),
+    /// One observation of each logical row, or of each unequal observation
+    /// of one, in the order the levels fetched them.
+    Picked(Box<[Observation]>),
+}
+
+impl TableRows {
+    fn len(&self, levels: &[FetchedLevel]) -> usize {
+        match &self.rows {
+            Observed::Level(level) => levels[*level].len(),
+            Observed::Picked(rows) => rows.len(),
+        }
+    }
+
+    /// The observation the table holds as its row at `row`.
+    fn at(&self, row: u32) -> Observation {
+        match &self.rows {
+            Observed::Level(level) => Observation {
+                level: row_index(*level),
+                row,
+            },
+            Observed::Picked(rows) => rows[row as usize],
+        }
+    }
 }
 
 /// The rows of one entity a read fetched, which one table holds.
 #[derive(Clone, Copy)]
 pub struct FetchedTable<'f> {
     graph: &'f FetchedGraph,
-    table: &'f TableLevels,
+    table: &'f TableRows,
 }
 
 impl<'f> FetchedTable<'f> {
@@ -82,10 +122,11 @@ impl<'f> FetchedTable<'f> {
     /// Each row's members, in table order.
     pub fn rows(&self) -> impl Iterator<Item = MemberCells<'f>> + use<'f> {
         let graph = self.graph;
-        let entity = graph.model.entity_by_id(self.table.entity);
-        self.table.levels.iter().flat_map(move |&level| {
-            let fetched = &graph.levels[level];
-            (0..fetched.len()).map(move |row| fetched.members(entity, row))
+        let table = self.table;
+        let entity = graph.model.entity_by_id(table.entity);
+        (0..table.len(&graph.levels)).map(move |row| {
+            let Observation { level, row } = table.at(row_index(row));
+            graph.levels[level as usize].members(entity, row as usize)
         })
     }
 }
@@ -115,20 +156,18 @@ impl FetchedGraph {
 #[derive(Debug)]
 pub struct PositionRows {
     table: u32,
-    /// Where the rows of the position's level start in its table.
-    offset: u32,
-    /// Each row of the position, as a row its level fetched.
-    fetched: RowList,
+    rows: RowList,
     /// The edges of each relationship the position includes, in the order
     /// the include tree lists them.
     edges: Box<[Edges]>,
 }
 
+/// Rows of a table, or of a level while it is fetched.
 #[derive(Debug)]
 enum RowList {
-    /// Every row the level fetched, in fetched order.
+    /// The first rows, in order.
     Whole(u32),
-    /// The rows at these indices of those the level fetched.
+    /// The rows at these indices.
     Picked(Box<[u32]>),
 }
 
@@ -140,7 +179,7 @@ impl RowList {
         }
     }
 
-    /// The row of its level that the list holds at `index`.
+    /// The row the list holds at `index`.
     fn at(&self, index: u32) -> u32 {
         match self {
             Self::Whole(_) => index,
@@ -148,8 +187,8 @@ impl RowList {
         }
     }
 
-    /// The rows of its level the list holds, in its order.
-    fn fetched(&self) -> impl Iterator<Item = u32> + '_ {
+    /// The rows the list holds, in its order.
+    fn rows(&self) -> impl Iterator<Item = u32> + '_ {
         (0..self.len()).map(|index| self.at(index))
     }
 }
@@ -161,8 +200,7 @@ impl PositionRows {
     pub fn flat(rows: u32) -> Self {
         Self {
             table: 0,
-            offset: 0,
-            fetched: RowList::Whole(rows),
+            rows: RowList::Whole(rows),
             edges: Box::default(),
         }
     }
@@ -170,7 +208,7 @@ impl PositionRows {
     /// How many rows the position holds.
     #[must_use]
     pub fn len(&self) -> u32 {
-        self.fetched.len()
+        self.rows.len()
     }
 
     #[must_use]
@@ -188,7 +226,7 @@ impl PositionRows {
     /// The row of the table that the position's row at `index` is.
     #[must_use]
     pub fn row(&self, index: u32) -> u32 {
-        self.offset + self.fetched.at(index)
+        self.rows.at(index)
     }
 
     /// The edges of the included relationship at `index`, in the order the
@@ -220,6 +258,12 @@ impl Edges {
     #[must_use]
     pub fn many(&self, row: u32) -> Range<u32> {
         self.0[row as usize]..self.0[row as usize + 1]
+    }
+
+    /// How many rows of the position that includes the relationship the
+    /// edges start from.
+    fn sources(&self) -> u32 {
+        row_index(self.0.len() - 1)
     }
 }
 
@@ -342,25 +386,47 @@ struct Reading<'r> {
 }
 
 impl Reading<'_> {
-    /// Runs the statement of `shape` with `binds`, refusing rows past what
-    /// a snapshot indexes, so that no table of the read outgrows a `u32`.
+    /// Runs the statement of each shape with its binds, all of them polled
+    /// together on the one connection and presented in the order given,
+    /// refusing rows past what a snapshot indexes, so that no table of the
+    /// read outgrows a `u32`. Each statement runs to its answer before the
+    /// first failure among them is reported.
     async fn run(
         &mut self,
-        shape: &StatementShape,
-        binds: Vec<Bind>,
-    ) -> Result<FetchedLevel, Error> {
-        let template = self.statements.template(shape, self.model, self.binding);
-        let statement = Statement::new(Arc::clone(template.sql()), binds);
-        let rows = self.connection.execute_rows(&statement).await?;
-        self.fetched = self.fetched.saturating_add(rows.len());
-        if u32::try_from(self.fetched).is_err() {
-            return Err(Error::new(
-                ErrorKind::Usage,
-                "read-too-large",
-                "a read fetched more rows than a snapshot holds",
-            ));
-        }
-        Ok(FetchedLevel(Some((template, rows))))
+        requests: Vec<(StatementShape, Vec<Bind>)>,
+    ) -> Result<Vec<FetchedLevel>, Error> {
+        let (templates, statements): (Vec<_>, Vec<_>) = requests
+            .into_iter()
+            .map(|(shape, binds)| {
+                let template = self.statements.template(&shape, self.model, self.binding);
+                let statement = Statement::new(Arc::clone(template.sql()), binds);
+                (template, statement)
+            })
+            .unzip();
+        let connection = self.connection;
+        let answers = together(
+            statements
+                .iter()
+                .map(|statement| connection.execute_rows(statement))
+                .collect(),
+        )
+        .await;
+        templates
+            .into_iter()
+            .zip(answers)
+            .map(|(template, answer)| {
+                let rows = answer?;
+                self.fetched = self.fetched.saturating_add(rows.len());
+                if u32::try_from(self.fetched).is_err() {
+                    return Err(Error::new(
+                        ErrorKind::Usage,
+                        "read-too-large",
+                        "a read fetched more rows than a snapshot holds",
+                    ));
+                }
+                Ok(FetchedLevel(Some((template, rows))))
+            })
+            .collect()
     }
 
     fn lock(&self, entity: EntityId) -> ReadLock {
@@ -368,11 +434,52 @@ impl Reading<'_> {
     }
 }
 
+/// The answers of `futures`, each polled in turn until all have answered,
+/// so that a connection receiving them pipelines them in their order.
+async fn together<T>(futures: Vec<PortFuture<'_, T>>) -> Vec<Result<T, PortError>> {
+    let mut pending: Vec<Option<PortFuture<'_, T>>> = futures.into_iter().map(Some).collect();
+    let mut answers: Vec<Option<Result<T, PortError>>> = pending.iter().map(|_| None).collect();
+    poll_fn(|context| {
+        let mut waiting = false;
+        for (future, answer) in pending.iter_mut().zip(answers.iter_mut()) {
+            if let Some(polled) = future {
+                match polled.as_mut().poll(context) {
+                    Poll::Ready(answered) => {
+                        *answer = Some(answered);
+                        *future = None;
+                    }
+                    Poll::Pending => waiting = true,
+                }
+            }
+        }
+        if waiting {
+            Poll::Pending
+        } else {
+            Poll::Ready(())
+        }
+    })
+    .await;
+    answers
+        .into_iter()
+        .map(|answer| answer.unwrap_or_else(|| unreachable!()))
+        .collect()
+}
+
+/// What a position holds while its read runs: rows of the level at
+/// `level`, by their index among its rows, or for a back reference, which
+/// no level reads, rows of its parent's parent position, by their index
+/// among that position's rows.
+struct Held {
+    level: Option<usize>,
+    rows: RowList,
+}
+
 /// Runs `plan` on `connection` with the statements `statements` renders
 /// for `model` placed by `binding`, each level locking as `origin` and its
-/// entity's version source require: the root statement, then one statement
-/// for each Include Path level over the distinct values its parent rows
-/// join on, and none for a level whose parent rows join on none.
+/// entity's version source require: the root statement, then the include
+/// levels one depth at a time, those of one depth polled together. A level
+/// issues one statement over the distinct values its parent rows join on,
+/// and none where they join on none; a back reference issues none.
 pub(crate) async fn read(
     connection: &dyn PortConnection,
     plan: &ReadPlan,
@@ -387,77 +494,208 @@ pub(crate) async fn read(
         locked: matches!(origin, Origin::TxnAttempt(_)),
         fetched: 0,
     };
-    let levels = plan.levels();
-    let root_shape = StatementShape::read(plan, reading.lock(levels[0].entity));
-    let root = reading.run(&root_shape, plan.binds()).await?;
-    if plan.single() && root.len() > 1 {
+    let tree = plan.includes();
+    let root_shape = StatementShape::read(plan, reading.lock(plan.levels()[0].entity));
+    let fetched = reading.run(vec![(root_shape, plan.binds())]).await?;
+    if plan.single() && fetched[0].len() > 1 {
         return Err(Error::new(
             ErrorKind::TooManyResults,
             "too-many-results-found",
             "the query selected more than one row where it asked for one",
         ));
     }
-    let mut picked = vec![RowList::Whole(row_index(root.len()))];
-    let mut fetched = vec![root];
-    let mut edges: Vec<Vec<Edges>> = levels.iter().map(|_| Vec::new()).collect();
-    for level in levels.iter().skip(1) {
-        let parent = level.parent.unwrap_or_else(|| unreachable!());
-        let parent_entity = model.entity_by_id(levels[parent.level].entity);
-        let parent_rows = &fetched[parent.level];
-        let joined: Vec<Option<KeyValue>> = picked[parent.level]
-            .fetched()
-            .map(|row| {
-                parent_rows
-                    .value(parent_entity, row as usize, parent.source)
-                    .map(|value| (value != Value::Null).then_some(KeyValue(value)))
-            })
-            .collect::<Result<_, _>>()?;
-        let mut seen = HashSet::new();
-        let keys: Vec<Value> = joined
-            .iter()
-            .flatten()
-            .filter(|key| seen.insert(*key))
-            .map(|key| key.0.clone())
-            .collect();
-        let rows = if keys.is_empty() {
-            FetchedLevel(None)
-        } else {
-            let shape = StatementShape::level(level, Window::Whole, reading.lock(level.entity));
-            reading
-                .run(&shape, vec![Bind::Array(parent.key_type, keys)])
-                .await?
-        };
-        let (held, runs) = attached(
-            &joined,
-            &rows,
-            (model.entity_by_id(level.entity), parent.target),
-            parent.to_many,
-        )?;
-        edges[parent.level].push(runs);
-        picked.push(held);
-        fetched.push(rows);
+    let mut fetch = Fetch {
+        model,
+        plan,
+        held: vec![Held {
+            level: Some(0),
+            rows: RowList::Whole(row_index(fetched[0].len())),
+        }],
+        fetched,
+        edges: (0..tree.len())
+            .map(|position| tree.included(position).map(|_| None).collect())
+            .collect(),
+    };
+    for depth in tree.depths() {
+        fetch.depth(&mut reading, depth).await?;
     }
-    let (tables, placed) = tabled(plan, &fetched);
-    let positions = picked
-        .into_iter()
-        .zip(edges)
-        .zip(placed)
-        .map(
-            |((fetched, edges), Placed { table, offset })| PositionRows {
+    fetch.graph()
+}
+
+/// A read under way: each level's rows so far, what each position holds,
+/// and the edges of each relationship it includes, once attached.
+struct Fetch<'p> {
+    model: &'p DomainModel,
+    plan: &'p ReadPlan,
+    fetched: Vec<FetchedLevel>,
+    held: Vec<Held>,
+    edges: Vec<Vec<Option<Edges>>>,
+}
+
+impl Fetch<'_> {
+    /// Fetches and attaches the positions `depth` spans, whose parents are
+    /// attached: the statements of their levels polled together, in
+    /// position order.
+    async fn depth(&mut self, reading: &mut Reading<'_>, depth: Range<u32>) -> Result<(), Error> {
+        let tree = self.plan.includes();
+        let levels = self.plan.levels();
+        let read: Vec<&Level> = depth
+            .clone()
+            .filter_map(|position| match tree.source(position) {
+                Source::Level(index) => Some(&levels[index]),
+                Source::BackReference => None,
+            })
+            .collect();
+        let gathered = read
+            .iter()
+            .map(|level| gather(self.model, tree, level, (&self.held, &self.fetched)))
+            .collect::<Result<Vec<_>, _>>()?;
+        let requests = read
+            .iter()
+            .zip(&gathered)
+            .filter(|(_, (_, keys))| !keys.is_empty())
+            .map(|(level, (_, keys))| {
+                let parent = level.parent.unwrap_or_else(|| unreachable!());
+                (
+                    StatementShape::level(level, Window::Whole, reading.lock(level.entity)),
+                    vec![Bind::Array(parent.key_type, keys.clone())],
+                )
+            })
+            .collect();
+        let mut answers = reading.run(requests).await?.into_iter();
+        let mut gathered = gathered.into_iter();
+        for position in depth {
+            let (parent, included) = tree.parent(position).unwrap_or_else(|| unreachable!());
+            let (held, runs) = match tree.source(position) {
+                Source::Level(index) => {
+                    let level = &levels[index];
+                    let join = level.parent.unwrap_or_else(|| unreachable!());
+                    let (joined, keys) = gathered.next().unwrap_or_else(|| unreachable!());
+                    let rows = if keys.is_empty() {
+                        FetchedLevel(None)
+                    } else {
+                        answers.next().unwrap_or_else(|| unreachable!())
+                    };
+                    let (picked, runs) = attached(
+                        &joined,
+                        &rows,
+                        (self.model.entity_by_id(level.entity), join.target),
+                        join.to_many,
+                    )?;
+                    self.fetched.push(rows);
+                    let held = Held {
+                        level: Some(index),
+                        rows: picked,
+                    };
+                    (held, runs)
+                }
+                Source::BackReference => self.back_reference(parent),
+            };
+            self.edges[parent as usize][included] = Some(runs);
+            self.held.push(held);
+        }
+        Ok(())
+    }
+
+    /// What a back reference below `parent` holds, and its edges from
+    /// `parent`: for each row of `parent`, the row of `parent`'s own parent
+    /// that reached it.
+    fn back_reference(&self, parent: u32) -> (Held, Edges) {
+        let tree = self.plan.includes();
+        let (grandparent, through) = tree.parent(parent).unwrap_or_else(|| unreachable!());
+        let arrived = &self.edges[grandparent as usize][through];
+        let arrived = arrived.as_ref().unwrap_or_else(|| unreachable!());
+        let reached: Box<[u32]> = (0..arrived.sources())
+            .flat_map(|row| arrived.many(row).map(move |_| row))
+            .collect();
+        let runs = Edges((0..=row_index(reached.len())).collect());
+        let held = Held {
+            level: None,
+            rows: RowList::Picked(reached),
+        };
+        (held, runs)
+    }
+
+    /// The graph the read fetched, each position's rows placed in its
+    /// entity's table, refused where one root reaches unequal observations
+    /// of one row.
+    fn graph(self) -> Result<FetchedGraph, Error> {
+        let Tabled {
+            tables,
+            placed,
+            conflicts,
+        } = tabled(self.model, self.plan, &self.fetched)?;
+        let tree = self.plan.includes();
+        let mut positions: Vec<PositionRows> = Vec::with_capacity(self.held.len());
+        for (position, (Held { level, rows }, edges)) in
+            self.held.into_iter().zip(self.edges).enumerate()
+        {
+            let (table, rows) = if let Some(level) = level {
+                let Placed { table, map } = &placed[level];
+                let rows = match map {
+                    None => rows,
+                    Some(map) => {
+                        RowList::Picked(rows.rows().map(|row| map[row as usize]).collect())
+                    }
+                };
+                (*table, rows)
+            } else {
+                let parent = tree.parent(row_index(position));
+                let of = parent.and_then(|(parent, _)| tree.parent(parent));
+                let of = &positions[of.unwrap_or_else(|| unreachable!()).0 as usize];
+                let rows = rows.rows().map(|row| of.row(row)).collect();
+                (of.table, RowList::Picked(rows))
+            };
+            positions.push(PositionRows {
                 table,
-                offset,
-                fetched,
-                edges: edges.into(),
-            },
-        )
+                rows,
+                edges: edges
+                    .into_iter()
+                    .map(|edges| edges.unwrap_or_else(|| unreachable!()))
+                    .collect(),
+            });
+        }
+        let graph = FetchedGraph {
+            model: self.model.clone(),
+            includes: Arc::clone(self.plan.includes()),
+            levels: self.fetched,
+            tables,
+            positions,
+        };
+        graph.refuse_conflicts(&conflicts)?;
+        Ok(graph)
+    }
+}
+
+/// The value each row of `level`'s parent position joins on, none where it
+/// holds a null, and the distinct values among them in first-seen order.
+fn gather(
+    model: &DomainModel,
+    tree: &IncludeTree,
+    level: &Level,
+    (held, fetched): (&[Held], &[FetchedLevel]),
+) -> Result<(Vec<Option<KeyValue>>, Vec<Value>), Error> {
+    let join = level.parent.unwrap_or_else(|| unreachable!());
+    // An Include Path ends at a back reference, so no level reads below one.
+    let Held { level, rows } = &held[join.position as usize];
+    let parent = level.unwrap_or_else(|| unreachable!());
+    let entity = model.entity_by_id(tree.entity(join.position));
+    let joined: Vec<Option<KeyValue>> = rows
+        .rows()
+        .map(|row| {
+            fetched[parent]
+                .value(entity, row as usize, join.source)
+                .map(|value| (value != Value::Null).then_some(KeyValue(value)))
+        })
+        .collect::<Result<_, _>>()?;
+    let mut seen = HashSet::new();
+    let keys = joined
+        .iter()
+        .flatten()
+        .filter(|key| seen.insert(*key))
+        .map(|key| key.0.clone())
         .collect();
-    Ok(FetchedGraph {
-        model: model.clone(),
-        includes: Arc::clone(plan.includes()),
-        levels: fetched,
-        tables,
-        positions,
-    })
+    Ok((joined, keys))
 }
 
 /// The rows of a level that its position holds, and the edges reaching
@@ -495,37 +733,278 @@ fn attached(
     Ok((RowList::Picked(held.into()), Edges(starts)))
 }
 
-/// The table holding a level's rows, and where they start in it.
+/// The table holding a level's rows, and the table row each of them is;
+/// none where the table is the level's rows in order.
 struct Placed {
     table: u32,
-    offset: u32,
+    map: Option<Box<[u32]>>,
 }
 
-/// Each entity's table, and where each level's rows are placed.
-fn tabled(plan: &ReadPlan, fetched: &[FetchedLevel]) -> (Vec<TableLevels>, Vec<Placed>) {
-    let mut tables: Vec<TableLevels> = Vec::new();
-    let mut lengths: Vec<usize> = Vec::new();
-    let mut placed = Vec::with_capacity(fetched.len());
+/// One logical row of a table that the read observed with unequal stored
+/// values: its key, and the table row of each unequal observation.
+struct Conflict {
+    table: u32,
+    key: Box<[KeyValue]>,
+    rows: Vec<u32>,
+}
+
+/// Each entity's table, in the order the read first reached it, where each
+/// level's rows are placed in it, and the logical rows observed unequally.
+struct Tabled {
+    tables: Vec<TableRows>,
+    placed: Vec<Placed>,
+    conflicts: Vec<Conflict>,
+}
+
+/// The tables of the rows `fetched` holds, a level each of `plan`'s. A
+/// table one level fills holds that level's rows; a table several levels
+/// fill holds each logical row once, keyed as the entity's key members
+/// are, except that unequal observations of one row are each held, and
+/// each such row is a possible conflict.
+fn tabled(model: &DomainModel, plan: &ReadPlan, fetched: &[FetchedLevel]) -> Result<Tabled, Error> {
+    let mut entities: Vec<(EntityId, Vec<usize>)> = Vec::new();
     for (index, level) in plan.levels().iter().enumerate() {
-        let table = tables
-            .iter()
-            .position(|table| table.entity == level.entity)
-            .unwrap_or_else(|| {
-                tables.push(TableLevels {
-                    entity: level.entity,
-                    levels: Vec::new(),
-                });
-                lengths.push(0);
-                tables.len() - 1
-            });
-        tables[table].levels.push(index);
-        placed.push(Placed {
-            table: row_index(table),
-            offset: row_index(lengths[table]),
-        });
-        lengths[table] += fetched[index].len();
+        match entities
+            .iter_mut()
+            .find(|(entity, _)| *entity == level.entity)
+        {
+            Some((_, levels)) => levels.push(index),
+            None => entities.push((level.entity, vec![index])),
+        }
     }
-    (tables, placed)
+    let mut placed: Vec<Option<Placed>> = fetched.iter().map(|_| None).collect();
+    let mut conflicts = Vec::new();
+    let mut tables = Vec::with_capacity(entities.len());
+    for (table, (entity, levels)) in entities.into_iter().enumerate() {
+        let table = row_index(table);
+        if let [level] = levels[..] {
+            placed[level] = Some(Placed { table, map: None });
+            tables.push(TableRows {
+                entity,
+                rows: Observed::Level(level),
+            });
+            continue;
+        }
+        let (observations, maps, unequal) =
+            deduplicated(fetched, model.entity_by_id(entity), &levels)?;
+        for (level, map) in levels.into_iter().zip(maps) {
+            placed[level] = Some(Placed {
+                table,
+                map: Some(map),
+            });
+        }
+        conflicts.extend(
+            unequal
+                .into_iter()
+                .map(|(key, rows)| Conflict { table, key, rows }),
+        );
+        tables.push(TableRows {
+            entity,
+            rows: Observed::Picked(observations),
+        });
+    }
+    conflicts.sort_by_key(|conflict| (conflict.table, conflict.rows[0]));
+    Ok(Tabled {
+        tables,
+        placed: placed
+            .into_iter()
+            .map(|placed| placed.unwrap_or_else(|| unreachable!()))
+            .collect(),
+        conflicts,
+    })
+}
+
+/// One observation of each logical row of `entity` that `levels` fetched,
+/// or of each unequal observation of one, the table row each fetched row
+/// of each level is, and the key and table rows of each logical row
+/// observed unequally.
+type Deduplicated = (
+    Box<[Observation]>,
+    Vec<Box<[u32]>>,
+    Vec<(Box<[KeyValue]>, Vec<u32>)>,
+);
+
+fn deduplicated(
+    fetched: &[FetchedLevel],
+    entity: EntityMetadata<'_>,
+    levels: &[usize],
+) -> Result<Deduplicated, Error> {
+    let mut observations: Vec<Observation> = Vec::new();
+    let mut keyed: HashMap<Box<[KeyValue]>, Vec<u32>> = HashMap::new();
+    let mut maps = Vec::with_capacity(levels.len());
+    for &level in levels {
+        let rows = &fetched[level];
+        let mut map = Vec::with_capacity(rows.len());
+        for row in 0..rows.len() {
+            let key = entity
+                .key_members()
+                .map(|member| rows.value(entity, row, member).map(KeyValue))
+                .collect::<Result<Box<[_]>, _>>()?;
+            let observation = Observation {
+                level: row_index(level),
+                row: row_index(row),
+            };
+            let classes = keyed.entry(key).or_default();
+            let class = equal(fetched, entity, &observations, classes, observation)?
+                .unwrap_or_else(|| {
+                    let class = row_index(observations.len());
+                    observations.push(observation);
+                    classes.push(class);
+                    class
+                });
+            map.push(class);
+        }
+        maps.push(map.into());
+    }
+    let unequal = keyed
+        .into_iter()
+        .filter(|(_, rows)| rows.len() > 1)
+        .collect();
+    Ok((observations.into(), maps, unequal))
+}
+
+/// The first of `classes`, rows of `observations`, holding the stored
+/// values `observation` holds.
+fn equal(
+    fetched: &[FetchedLevel],
+    entity: EntityMetadata<'_>,
+    observations: &[Observation],
+    classes: &[u32],
+    observation: Observation,
+) -> Result<Option<u32>, Error> {
+    for &class in classes {
+        if differing(fetched, entity, observations[class as usize], observation)?.is_empty() {
+            return Ok(Some(class));
+        }
+    }
+    Ok(None)
+}
+
+/// The members whose stored values two observations of `entity` disagree
+/// on, in member order.
+fn differing(
+    fetched: &[FetchedLevel],
+    entity: EntityMetadata<'_>,
+    left: Observation,
+    right: Observation,
+) -> Result<Vec<MemberPosition>, Error> {
+    let value = |observation: Observation, member| {
+        fetched[observation.level as usize].value(entity, observation.row as usize, member)
+    };
+    entity
+        .attributes()
+        .enumerate()
+        .map(|(member, _)| MemberPosition::new(member))
+        .filter_map(|member| match (value(left, member), value(right, member)) {
+            (Ok(left), Ok(right)) => (left != right).then_some(Ok(member)),
+            (Err(error), _) | (_, Err(error)) => Some(Err(error)),
+        })
+        .collect()
+}
+
+impl FetchedGraph {
+    /// Refuses the read where one root reaches unequal observations of one
+    /// logical row: the first such root and its first such row. Unequal
+    /// observations that only separate roots reach stand, each in its own
+    /// root's graph.
+    fn refuse_conflicts(&self, conflicts: &[Conflict]) -> Result<(), Error> {
+        if conflicts.is_empty() {
+            return Ok(());
+        }
+        let grouped: HashMap<(u32, u32), usize> = conflicts
+            .iter()
+            .enumerate()
+            .flat_map(|(group, conflict)| {
+                conflict
+                    .rows
+                    .iter()
+                    .map(move |&row| ((conflict.table, row), group))
+            })
+            .collect();
+        for root in 0..self.positions[0].len() {
+            let mut reached: Vec<Vec<u32>> = conflicts.iter().map(|_| Vec::new()).collect();
+            let mut pending = vec![(0, root)];
+            while let Some((position, row)) = pending.pop() {
+                let rows = &self.positions[position as usize];
+                if let Some(&group) = grouped.get(&(rows.table, rows.row(row))) {
+                    reached[group].push(rows.row(row));
+                }
+                for (index, included) in self.includes.included(position).enumerate() {
+                    pending.extend(
+                        rows.edges(index)
+                            .many(row)
+                            .map(|target| (included.position, target)),
+                    );
+                }
+            }
+            let conflicting = reached
+                .into_iter()
+                .enumerate()
+                .find_map(|(group, mut rows)| {
+                    rows.sort_unstable();
+                    rows.dedup();
+                    (rows.len() > 1).then_some((group, rows))
+                });
+            if let Some((group, rows)) = conflicting {
+                return Err(self.conflict(&conflicts[group], &rows)?);
+            }
+        }
+        Ok(())
+    }
+
+    /// The refusal of a logical row whose unequal observations are the
+    /// table rows `rows`, naming its key, the members the two of them first
+    /// in stored-value order disagree on and where each was fetched, and
+    /// none of their values. Which two it names is independent of the order
+    /// rows arrive in and of the order Include Paths are stated in.
+    fn conflict(&self, conflict: &Conflict, rows: &[u32]) -> Result<Error, Error> {
+        let table = &self.tables[conflict.table as usize];
+        let entity = self.model.entity_by_id(table.entity);
+        let stored = |observation: Observation| {
+            let level = &self.levels[observation.level as usize];
+            (0..entity.attributes().count())
+                .map(|member| {
+                    level.value(
+                        entity,
+                        observation.row as usize,
+                        MemberPosition::new(member),
+                    )
+                })
+                .collect::<Result<Vec<_>, _>>()
+        };
+        let mut ordered = Vec::with_capacity(rows.len());
+        for observation in rows.iter().map(|&row| table.at(row)) {
+            let stored = stored(observation);
+            ordered.push((format!("{:?}", stored?), observation.level, observation.row));
+        }
+        ordered.sort_unstable();
+        let [left, right] = [&ordered[0], &ordered[1]].map(|(_, level, row)| Observation {
+            level: *level,
+            row: *row,
+        });
+        let members = differing(&self.levels, entity, left, right)?
+            .into_iter()
+            .map(|member| entity.member(member).name())
+            .collect::<Vec<_>>()
+            .join(", ");
+        let key: Vec<&Value> = conflict.key.iter().map(|key| &key.0).collect();
+        let mut fetched = [(left.level, left.row), (right.level, right.row)];
+        fetched.sort_unstable();
+        let [(left_level, left_row), (right_level, right_row)] = fetched;
+        Ok(Error::new(
+            ErrorKind::InvalidData,
+            "snapshot-fetched-row-conflict",
+            format!(
+                "{} {key:?}: the rows fetched at ({}, {}) and ({}, {}), each a level and its \
+                 ordinal, hold unequal stored values for {members}",
+                entity.identity(),
+                left_level,
+                left_row,
+                right_level,
+                right_row,
+            ),
+        ))
+    }
 }
 
 #[cfg(test)]
