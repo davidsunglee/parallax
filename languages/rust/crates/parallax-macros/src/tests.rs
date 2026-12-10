@@ -1243,7 +1243,7 @@ fn relationships_and_a_storage_policy_expand_to_tokens_accessors_and_declaration
 }
 
 #[test]
-fn an_accessor_names_the_entity_for_self_outside_a_macro_s_arguments() {
+fn self_in_a_target_names_the_entity_in_every_generated_item() {
     let output = entity(quote! {
         #[parallax(table = "desks")]
         #[parallax(many_to_one(neighbour: (Self), join(neighbour_id = id)))]
@@ -1256,13 +1256,18 @@ fn an_accessor_names_the_entity_for_self_outside_a_macro_s_arguments() {
         }
     })
     .to_string();
-    let accessed = |target: proc_macro2::TokenStream| {
-        quote!(<::parallax::ToOne<Desk, #target> as ::parallax::__private::Accessed>::load)
-            .to_string()
-    };
-    assert!(output.contains(&accessed(quote!((Desk)))), "{output}");
+    for target in [quote!((Desk)), quote!(seated!(Desk))] {
+        for generated in [
+            quote!(type Type = #target;),
+            quote!(-> ::parallax::ToOne<S, #target>),
+            quote!(<::parallax::ToOne<Desk, #target> as ::parallax::__private::Accessed>::load),
+        ] {
+            let generated = generated.to_string();
+            assert!(output.contains(&generated), "{generated}\n{output}");
+        }
+    }
     assert!(
-        output.contains(&accessed(quote!(seated!(Self)))),
+        !output.contains(&quote!(seated!(Self)).to_string()),
         "{output}"
     );
 }

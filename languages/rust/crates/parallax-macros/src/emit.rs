@@ -467,7 +467,7 @@ fn relationship_methods(
         .header
         .relationships
         .iter()
-        .map(|relationship| unselfed(relationship.target.to_token_stream(), ident))
+        .map(|relationship| target(relationship, ident))
         .collect();
     let mut spelled = BTreeSet::new();
     for target in &targets {
@@ -578,8 +578,7 @@ fn relationship_method(
 /// relationships, answering from the edges of the node's position as the
 /// relationship's token type states: a to-many relationship's list, or a
 /// to-one's target if it has one. Its signatures name each target as
-/// authored (see `named_types`), with `Self` naming the entity rather than the
-/// node.
+/// authored (see `named_types` and `target`).
 fn accessors(entity: &EntityInput) -> Option<TokenStream> {
     let ident = &entity.ident;
     let vis = &entity.vis;
@@ -590,7 +589,7 @@ fn accessors(entity: &EntityInput) -> Option<TokenStream> {
         .relationships
         .iter()
         .map(|relationship| {
-            let target = unselfed(relationship.target.to_token_stream(), ident);
+            let target = target(relationship, ident);
             accessor(
                 relationship,
                 &token_type(relationship, &target, &quote!(#ident)),
@@ -617,28 +616,28 @@ fn accessors(entity: &EntityInput) -> Option<TokenStream> {
     })
 }
 
-/// `tokens` with each `Self` outside a macro's arguments naming `entity`. A
-/// type macro receives its arguments as authored, as it does where the
-/// struct names its types.
+/// The relationship's target as every generated item names it: as authored,
+/// with each `Self`, a macro's arguments included, naming `entity`, the
+/// struct being declared.
+fn target(relationship: &RelationshipInput, entity: &Ident) -> TokenStream {
+    unselfed(relationship.target.to_token_stream(), entity)
+}
+
 fn unselfed(tokens: TokenStream, entity: &Ident) -> TokenStream {
-    let tokens: Vec<TokenTree> = tokens.into_iter().collect();
-    let previous = iter::once(None).chain(tokens.iter().map(Some));
-    previous
-        .zip(&tokens)
-        .map(|(previous, token)| match token {
+    tokens
+        .into_iter()
+        .map(|token| match token {
             TokenTree::Ident(ident) if ident == "Self" => {
                 let mut named = entity.clone();
                 named.set_span(ident.span());
                 TokenTree::Ident(named)
             }
-            TokenTree::Group(group)
-                if !matches!(previous, Some(TokenTree::Punct(bang)) if bang.as_char() == '!') =>
-            {
+            TokenTree::Group(group) => {
                 let mut unselfed = Group::new(group.delimiter(), unselfed(group.stream(), entity));
                 unselfed.set_span(group.span());
                 TokenTree::Group(unselfed)
             }
-            other => other.clone(),
+            other => other,
         })
         .collect()
 }
@@ -716,13 +715,13 @@ fn peers(entity: &EntityInput) -> TokenStream {
 
 /// The authored types the tokens struct names beside the parent's, in token
 /// order: the fields', then the relationships' targets.
-fn authored_types(entity: &EntityInput) -> impl Iterator<Item = &syn::Type> {
-    let fields = entity.fields.iter().map(|field| &field.ty);
+fn authored_types(entity: &EntityInput) -> impl Iterator<Item = TokenStream> {
+    let fields = entity.fields.iter().map(|field| field.ty.to_token_stream());
     let targets = entity
         .header
         .relationships
         .iter()
-        .map(|relationship| &relationship.target);
+        .map(|relationship| target(relationship, &entity.ident));
     fields.chain(targets)
 }
 
@@ -760,10 +759,7 @@ fn named_type(ident: &Ident, position: usize, authored: &syn::Type) -> TokenStre
 /// trait. A function signature names its types as authored instead: a call
 /// from outside the struct's module is refused when the callee's signature
 /// projects through the trait, which a field's normalized type does not.
-fn named_types<'a>(
-    ident: &Ident,
-    authored: impl Iterator<Item = &'a syn::Type>,
-) -> Option<TokenStream> {
+fn named_types(ident: &Ident, authored: impl Iterator<Item = TokenStream>) -> Option<TokenStream> {
     let types = types_ident(ident);
     let impls: Vec<TokenStream> = authored
         .enumerate()
@@ -898,7 +894,13 @@ pub(crate) fn value_object(value_object: &ValueObjectInput) -> TokenStream {
             (fact, member)
         })
         .unzip();
-    let named_types = named_types(ident, value_object.fields.iter().map(|field| &field.ty));
+    let named_types = named_types(
+        ident,
+        value_object
+            .fields
+            .iter()
+            .map(|field| field.ty.to_token_stream()),
+    );
     let facts = evaluated(&facts);
     quote! {
         #named_types
