@@ -918,7 +918,7 @@ fn a_relationship_to_its_own_entity_is_a_token_reaching_that_entity() {
     }));
 }
 
-type ToOneAccessor<T> = fn(&Node<T>) -> Result<Option<Node<T>>, Unloaded>;
+type ToOneAccessor<T, U = T> = fn(&Node<T>) -> Result<Option<Node<U>>, Unloaded>;
 
 macro_rules! seated {
     (Self) => {
@@ -929,30 +929,45 @@ macro_rules! seated {
     };
 }
 
+macro_rules! same {
+    ($target:ty) => {
+        $target
+    };
+}
+
 #[derive(Entity)]
 #[parallax(table = "desks")]
 #[parallax(many_to_one(occupant: seated!(Self), join(occupant_id = id)))]
+#[parallax(many_to_one(neighbour: same!(Self), join(neighbour_id = id)))]
 pub struct Desk {
     #[parallax(primary_key)]
     pub id: i64,
     pub occupant_id: i64,
+    pub neighbour_id: i64,
 }
 
 #[test]
-fn a_type_macro_in_a_target_reads_self_as_its_entity() {
-    let _: parallax::ToOne<Desk, Desk> = Desk::FIELDS.occupant();
-    let _: ToOneAccessor<Desk> = Node::<Desk>::occupant;
-    let model = TypedModel::builder().entity::<Desk>().build().unwrap();
-    let occupant = model
+fn self_in_a_type_macro_s_target_names_the_entity_in_metadata_tokens_and_accessors() {
+    let _: parallax::ToOne<Desk, Employee> = Desk::FIELDS.occupant();
+    let _: parallax::ToOne<Desk, Desk> = Desk::FIELDS.neighbour();
+    let _: ToOneAccessor<Desk, Employee> = Node::<Desk>::occupant;
+    let _: ToOneAccessor<Desk> = Node::<Desk>::neighbour;
+    let model = TypedModel::builder()
+        .entity::<Desk>()
+        .entity::<Employee>()
+        .build()
+        .unwrap();
+    let desk = model
         .domain_model()
         .entity(&EntityIdentity::new(None, "Desk"))
-        .unwrap()
-        .relationship("occupant")
         .unwrap();
-    assert_eq!(
-        occupant.target().identity(),
-        &EntityIdentity::new(None, "Desk")
-    );
+    for (relationship, target) in [("occupant", "Employee"), ("neighbour", "Desk")] {
+        assert_eq!(
+            desk.relationship(relationship).unwrap().target().identity(),
+            &EntityIdentity::new(None, target),
+            "{relationship}"
+        );
+    }
 }
 
 #[derive(Entity)]

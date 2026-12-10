@@ -160,6 +160,8 @@ in four ways:
   the related struct with at most one direction and one null placement, as
   `order_by(placed_at.desc().nulls_first(), id)`, each unstated choice
   defaulting as [core's](../../../core/spec/m-metamodel.md) does.
+- In a relationship target, `Self` names the entity being declared, wherever
+  it is written, a type macro's arguments included.
 - `storage(document(column = ".."))` selects document storage. Columns, the
   default, has no spelling. The storage policy is the family root's, and the schema
   admits it on any entity, so the derive accepts it on a subtype and
