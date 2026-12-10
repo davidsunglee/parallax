@@ -1,0 +1,25 @@
+error: lifetime may not live long enough
+  --> ui/a_nested_condition_reads_no_token_of_the_condition_around_it.rs:14:74
+   |
+14 |     let _ = Employee::filter(|e| e.reports().any(|r| r.reports().any(|_| r.id.eq(1_i64))));
+   |                                                   -                   -  ^^^^^^^^^^^^^^ returning this value requires that `'1` must outlive `'2`
+   |                                                   |                   |
+   |                                                   |                   has type `&parallax::Scope<'1, Employee>`
+   |                                                   lifetime `'2` appears in the type of `r`
+   |
+   = note: requirement occurs because of the type `parallax::Bound<'_, Employee>`, which makes the generic argument `'_` invariant
+   = note: the struct `parallax::Bound<'s, T>` is invariant over the parameter `'s`
+   = help: see <https://doc.rust-lang.org/nomicon/subtyping.html> for more information about variance
+
+error: lifetime may not live long enough
+  --> ui/a_nested_condition_reads_no_token_of_the_condition_around_it.rs:14:74
+   |
+14 |     let _ = Employee::filter(|e| e.reports().any(|r| r.reports().any(|_| r.id.eq(1_i64))));
+   |                                                   -                      ^^^^^^^^^^^^^^ returning this value requires that `'1` must outlive `'static`
+   |                                                   |
+   |                                                   has type `&parallax::Scope<'1, Employee>`
+   |
+help: consider adding 'move' keyword before the nested closure
+   |
+14 |     let _ = Employee::filter(|e| e.reports().any(|r| r.reports().any(move |_| r.id.eq(1_i64))));
+   |                                                                      ++++

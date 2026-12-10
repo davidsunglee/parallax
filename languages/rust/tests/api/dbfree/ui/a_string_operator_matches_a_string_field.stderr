@@ -18,7 +18,7 @@ note: required by a bound in `parallax::Field::<S, T>::starts_with`
    |
    | impl<S, T> Field<S, T> {
 ...
-   |     pub fn starts_with(&self, prefix: impl Into<String>) -> Predicate<S>
+   |     pub fn starts_with<O>(&self, prefix: impl Into<String>) -> Predicate<O>
    |     where
    |         T: Textual,
    |            ^^^^^^^ required by this bound in `Field::<S, T>::starts_with`

@@ -58,7 +58,7 @@ note: required by a bound in `parallax::Field::<S, T>::gt`
    |
    | impl<S, T> Field<S, T> {
 ...
-   |     pub fn gt(&self, value: impl Into<T::Operand>) -> Predicate<S>
+   |     pub fn gt<O>(&self, value: impl Into<T::Operand>) -> Predicate<O>
    |     where
    |         T: Comparable,
    |            ^^^^^^^^^^ required by this bound in `Field::<S, T>::gt`

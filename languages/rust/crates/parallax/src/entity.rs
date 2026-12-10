@@ -110,7 +110,8 @@ pub trait Tokens {
 }
 
 /// The token of one member that the scope `S` reaches, whose field has the
-/// type `T`.
+/// type `T`. Each operation builds a predicate of `S` alone: its scope `O`
+/// is `S` wherever it compiles.
 pub struct Field<S, T> {
     path: TokenPath,
     name: &'static str,
@@ -153,9 +154,10 @@ impl<S, T> Field<S, T> {
 
     /// The rows whose member equals `value`, which is never null.
     #[must_use]
-    pub fn eq(&self, value: impl Into<T::Operand>) -> Predicate<S>
+    pub fn eq<O>(&self, value: impl Into<T::Operand>) -> Predicate<O>
     where
         T: Comparable,
+        S: Within<O>,
     {
         self.compared(Comparison::Eq, value)
     }
@@ -163,45 +165,50 @@ impl<S, T> Field<S, T> {
     /// The rows whose member holds a value other than `value`; a null
     /// member is neither.
     #[must_use]
-    pub fn ne(&self, value: impl Into<T::Operand>) -> Predicate<S>
+    pub fn ne<O>(&self, value: impl Into<T::Operand>) -> Predicate<O>
     where
         T: Comparable,
+        S: Within<O>,
     {
         self.compared(Comparison::NotEq, value)
     }
 
     /// The rows whose member is less than `value`.
     #[must_use]
-    pub fn lt(&self, value: impl Into<T::Operand>) -> Predicate<S>
+    pub fn lt<O>(&self, value: impl Into<T::Operand>) -> Predicate<O>
     where
         T: Comparable,
+        S: Within<O>,
     {
         self.compared(Comparison::LessThan, value)
     }
 
     /// The rows whose member is at most `value`.
     #[must_use]
-    pub fn le(&self, value: impl Into<T::Operand>) -> Predicate<S>
+    pub fn le<O>(&self, value: impl Into<T::Operand>) -> Predicate<O>
     where
         T: Comparable,
+        S: Within<O>,
     {
         self.compared(Comparison::LessThanEquals, value)
     }
 
     /// The rows whose member is greater than `value`.
     #[must_use]
-    pub fn gt(&self, value: impl Into<T::Operand>) -> Predicate<S>
+    pub fn gt<O>(&self, value: impl Into<T::Operand>) -> Predicate<O>
     where
         T: Comparable,
+        S: Within<O>,
     {
         self.compared(Comparison::GreaterThan, value)
     }
 
     /// The rows whose member is at least `value`.
     #[must_use]
-    pub fn ge(&self, value: impl Into<T::Operand>) -> Predicate<S>
+    pub fn ge<O>(&self, value: impl Into<T::Operand>) -> Predicate<O>
     where
         T: Comparable,
+        S: Within<O>,
     {
         self.compared(Comparison::GreaterThanEquals, value)
     }
@@ -209,9 +216,14 @@ impl<S, T> Field<S, T> {
     /// The rows whose member lies from `low` to `high`, both included. A
     /// `low` above `high` is refused when the read is awaited.
     #[must_use]
-    pub fn between(&self, low: impl Into<T::Operand>, high: impl Into<T::Operand>) -> Predicate<S>
+    pub fn between<O>(
+        &self,
+        low: impl Into<T::Operand>,
+        high: impl Into<T::Operand>,
+    ) -> Predicate<O>
     where
         T: Comparable,
+        S: Within<O>,
     {
         let bounds = low
             .into()
@@ -229,9 +241,10 @@ impl<S, T> Field<S, T> {
 
     /// The rows whose member equals one of `values`, which is not empty.
     #[must_use]
-    pub fn is_in<V: Into<T::Operand>>(&self, values: impl IntoIterator<Item = V>) -> Predicate<S>
+    pub fn is_in<V: Into<T::Operand>, O>(&self, values: impl IntoIterator<Item = V>) -> Predicate<O>
     where
         T: Comparable,
+        S: Within<O>,
     {
         self.membership(values, false)
     }
@@ -239,27 +252,33 @@ impl<S, T> Field<S, T> {
     /// The rows whose member holds none of `values`, which is not empty; a
     /// null member is neither.
     #[must_use]
-    pub fn not_in<V: Into<T::Operand>>(&self, values: impl IntoIterator<Item = V>) -> Predicate<S>
+    pub fn not_in<V: Into<T::Operand>, O>(
+        &self,
+        values: impl IntoIterator<Item = V>,
+    ) -> Predicate<O>
     where
         T: Comparable,
+        S: Within<O>,
     {
         self.membership(values, true)
     }
 
     /// The rows whose optional member is null.
     #[must_use]
-    pub fn is_null(&self) -> Predicate<S>
+    pub fn is_null<O>(&self) -> Predicate<O>
     where
         T: Nullable,
+        S: Within<O>,
     {
         self.null_check(true)
     }
 
     /// The rows whose optional member holds a value.
     #[must_use]
-    pub fn is_not_null(&self) -> Predicate<S>
+    pub fn is_not_null<O>(&self) -> Predicate<O>
     where
         T: Nullable,
+        S: Within<O>,
     {
         self.null_check(false)
     }
@@ -267,9 +286,10 @@ impl<S, T> Field<S, T> {
     /// The rows whose string member matches the SQL pattern `pattern`, in
     /// which `%` and `_` are wildcards.
     #[must_use]
-    pub fn like(&self, pattern: impl Into<String>) -> Predicate<S>
+    pub fn like<O>(&self, pattern: impl Into<String>) -> Predicate<O>
     where
         T: Textual,
+        S: Within<O>,
     {
         matching(self.subject(), StringMatch::Like, pattern, false)
     }
@@ -277,36 +297,40 @@ impl<S, T> Field<S, T> {
     /// The rows whose string member does not match the SQL pattern
     /// `pattern`; a null member is neither.
     #[must_use]
-    pub fn not_like(&self, pattern: impl Into<String>) -> Predicate<S>
+    pub fn not_like<O>(&self, pattern: impl Into<String>) -> Predicate<O>
     where
         T: Textual,
+        S: Within<O>,
     {
         matching(self.subject(), StringMatch::NotLike, pattern, false)
     }
 
     /// The rows whose string member starts with the text `prefix`.
     #[must_use]
-    pub fn starts_with(&self, prefix: impl Into<String>) -> Predicate<S>
+    pub fn starts_with<O>(&self, prefix: impl Into<String>) -> Predicate<O>
     where
         T: Textual,
+        S: Within<O>,
     {
         matching(self.subject(), StringMatch::StartsWith, prefix, false)
     }
 
     /// The rows whose string member ends with the text `suffix`.
     #[must_use]
-    pub fn ends_with(&self, suffix: impl Into<String>) -> Predicate<S>
+    pub fn ends_with<O>(&self, suffix: impl Into<String>) -> Predicate<O>
     where
         T: Textual,
+        S: Within<O>,
     {
         matching(self.subject(), StringMatch::EndsWith, suffix, false)
     }
 
     /// The rows whose string member contains the text `infix`.
     #[must_use]
-    pub fn contains(&self, infix: impl Into<String>) -> Predicate<S>
+    pub fn contains<O>(&self, infix: impl Into<String>) -> Predicate<O>
     where
         T: Textual,
+        S: Within<O>,
     {
         matching(self.subject(), StringMatch::Contains, infix, false)
     }
@@ -342,7 +366,7 @@ impl<S, T> Field<S, T> {
         SortKey::new(self.subject(), SortDirection::Descending)
     }
 
-    fn compared(&self, operator: Comparison, value: impl Into<T::Operand>) -> Predicate<S>
+    fn compared<O>(&self, operator: Comparison, value: impl Into<T::Operand>) -> Predicate<O>
     where
         T: Comparable,
     {
@@ -359,11 +383,11 @@ impl<S, T> Field<S, T> {
         )
     }
 
-    fn membership<V: Into<T::Operand>>(
+    fn membership<V: Into<T::Operand>, O>(
         &self,
         values: impl IntoIterator<Item = V>,
         negated: bool,
-    ) -> Predicate<S>
+    ) -> Predicate<O>
     where
         T: Comparable,
     {
@@ -381,7 +405,7 @@ impl<S, T> Field<S, T> {
         )
     }
 
-    fn null_check(&self, is_null: bool) -> Predicate<S> {
+    fn null_check<O>(&self, is_null: bool) -> Predicate<O> {
         Predicate::operation(
             self.subject(),
             Ok(parallax_core::Predicate::NullCheck {
@@ -402,31 +426,46 @@ pub struct IgnoringCase<S> {
 impl<S> IgnoringCase<S> {
     /// The rows whose member matches the SQL pattern `pattern`.
     #[must_use]
-    pub fn like(&self, pattern: impl Into<String>) -> Predicate<S> {
+    pub fn like<O>(&self, pattern: impl Into<String>) -> Predicate<O>
+    where
+        S: Within<O>,
+    {
         matching(self.subject.clone(), StringMatch::Like, pattern, true)
     }
 
     /// The rows whose member does not match the SQL pattern `pattern`.
     #[must_use]
-    pub fn not_like(&self, pattern: impl Into<String>) -> Predicate<S> {
+    pub fn not_like<O>(&self, pattern: impl Into<String>) -> Predicate<O>
+    where
+        S: Within<O>,
+    {
         matching(self.subject.clone(), StringMatch::NotLike, pattern, true)
     }
 
     /// The rows whose member starts with the text `prefix`.
     #[must_use]
-    pub fn starts_with(&self, prefix: impl Into<String>) -> Predicate<S> {
+    pub fn starts_with<O>(&self, prefix: impl Into<String>) -> Predicate<O>
+    where
+        S: Within<O>,
+    {
         matching(self.subject.clone(), StringMatch::StartsWith, prefix, true)
     }
 
     /// The rows whose member ends with the text `suffix`.
     #[must_use]
-    pub fn ends_with(&self, suffix: impl Into<String>) -> Predicate<S> {
+    pub fn ends_with<O>(&self, suffix: impl Into<String>) -> Predicate<O>
+    where
+        S: Within<O>,
+    {
         matching(self.subject.clone(), StringMatch::EndsWith, suffix, true)
     }
 
     /// The rows whose member contains the text `infix`.
     #[must_use]
-    pub fn contains(&self, infix: impl Into<String>) -> Predicate<S> {
+    pub fn contains<O>(&self, infix: impl Into<String>) -> Predicate<O>
+    where
+        S: Within<O>,
+    {
         matching(self.subject.clone(), StringMatch::Contains, infix, true)
     }
 }
@@ -533,6 +572,56 @@ sort_key_tuples! {
     (first, second, third, fourth, fifth, sixth),
 }
 
+/// The scope of a relationship's closure, reaching the entity `T`. Its
+/// lifetime is fresh for each closure, so the closure's predicate differs
+/// in type from that of every enclosing scope, even one reaching `T` too.
+pub struct Bound<'s, T>(PhantomData<(Invariant<'s>, fn() -> T)>);
+
+/// A type invariant in `'s`, so no other lifetime stands in for it.
+type Invariant<'s> = fn(&'s ()) -> &'s ();
+
+/// The tokens a relationship's closure receives: the target's fields,
+/// building predicates of the closure's own scope.
+pub struct Scope<'s, T: Entity> {
+    fields: T::Fields<Bound<'s, T>>,
+}
+
+impl<T: Entity> Scope<'_, T> {
+    fn new() -> Self {
+        Self {
+            fields: Tokens::SCOPE,
+        }
+    }
+}
+
+impl<'s, T: Entity> Deref for Scope<'s, T> {
+    type Target = T::Fields<Bound<'s, T>>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.fields
+    }
+}
+
+/// That a token of the scope `Self` builds predicates of the scope `S`,
+/// which holds only where they are one scope.
+#[doc(hidden)]
+#[diagnostic::on_unimplemented(
+    message = "this predicate reads a token from another scope",
+    label = "this token does not belong to the closure's scope",
+    note = "use the closure's own scope parameter"
+)]
+pub trait Within<S> {}
+
+impl<S> Within<S> for S {}
+
+/// A second scope every token could build for, so a token's scope alone
+/// never infers its predicate's: the scope a closure expects decides it,
+/// and a token of another scope is reported through [`Within`].
+#[doc(hidden)]
+pub struct Elsewhere<S>(PhantomData<fn() -> S>);
+
+impl<S> Within<Elsewhere<S>> for S {}
+
 /// The token of a to-one relationship that the scope `S` reaches, which
 /// reaches the entity `T`. It dereferences to the target's tokens under its
 /// path, so a dotted path reads the target's attributes.
@@ -544,37 +633,49 @@ pub struct ToOne<S, T: Entity> {
 impl<S, T: Entity> ToOne<S, T> {
     /// The rows whose relationship reaches an entity.
     #[must_use]
-    pub fn exists(&self) -> Predicate<S> {
-        self.presence(None, false)
+    pub fn exists<O>(&self) -> Predicate<O>
+    where
+        S: Within<O>,
+    {
+        self.presence::<T, O>(None, false)
     }
 
     /// The rows whose relationship reaches no entity.
     #[must_use]
-    pub fn not_exists(&self) -> Predicate<S> {
-        self.presence(None, true)
+    pub fn not_exists<O>(&self) -> Predicate<O>
+    where
+        S: Within<O>,
+    {
+        self.presence::<T, O>(None, true)
     }
 
     /// The rows whose relationship reaches an entity that the predicate
-    /// `condition` builds from the target's tokens selects.
+    /// `condition` builds from its own scope selects.
     #[must_use]
-    pub fn exists_where(
+    pub fn exists_where<O>(
         &self,
-        condition: impl FnOnce(&T::Fields<T>) -> Predicate<T>,
-    ) -> Predicate<S> {
-        self.presence(Some(condition(&T::FIELDS)), false)
+        condition: impl for<'s> FnOnce(&Scope<'s, T>) -> Predicate<Bound<'s, T>>,
+    ) -> Predicate<O>
+    where
+        S: Within<O>,
+    {
+        self.presence(Some(condition(&Scope::new())), false)
     }
 
     /// The rows whose relationship reaches no entity that the predicate
-    /// `condition` builds from the target's tokens selects.
+    /// `condition` builds from its own scope selects.
     #[must_use]
-    pub fn not_exists_where(
+    pub fn not_exists_where<O>(
         &self,
-        condition: impl FnOnce(&T::Fields<T>) -> Predicate<T>,
-    ) -> Predicate<S> {
-        self.presence(Some(condition(&T::FIELDS)), true)
+        condition: impl for<'s> FnOnce(&Scope<'s, T>) -> Predicate<Bound<'s, T>>,
+    ) -> Predicate<O>
+    where
+        S: Within<O>,
+    {
+        self.presence(Some(condition(&Scope::new())), true)
     }
 
-    fn presence(&self, condition: Option<Predicate<T>>, negated: bool) -> Predicate<S> {
+    fn presence<C, O>(&self, condition: Option<Predicate<C>>, negated: bool) -> Predicate<O> {
         Predicate::related(condition, |condition| parallax_core::Predicate::Presence {
             relationship: self.path.whole(),
             condition,
@@ -602,40 +703,68 @@ pub struct ToMany<S, T: Entity> {
 
 impl<S, T: Entity> ToMany<S, T> {
     /// The rows with a related entity that the predicate `condition` builds
-    /// from the target's tokens selects.
+    /// from its own scope selects.
     #[must_use]
-    pub fn any(&self, condition: impl FnOnce(&T::Fields<T>) -> Predicate<T>) -> Predicate<S> {
-        self.quantified(Quantifier::Any, Some(condition(&T::FIELDS)))
+    pub fn any<O>(
+        &self,
+        condition: impl for<'s> FnOnce(&Scope<'s, T>) -> Predicate<Bound<'s, T>>,
+    ) -> Predicate<O>
+    where
+        S: Within<O>,
+    {
+        self.quantified(Quantifier::Any, Some(condition(&Scope::new())))
     }
 
     /// The rows each of whose related entities the predicate `condition`
-    /// builds from the target's tokens selects, which a row without one
+    /// builds from its own scope selects, which a row without one
     /// satisfies. An entity the predicate finds unknown is a counterexample.
     #[must_use]
-    pub fn all(&self, condition: impl FnOnce(&T::Fields<T>) -> Predicate<T>) -> Predicate<S> {
-        self.quantified(Quantifier::All, Some(condition(&T::FIELDS)))
+    pub fn all<O>(
+        &self,
+        condition: impl for<'s> FnOnce(&Scope<'s, T>) -> Predicate<Bound<'s, T>>,
+    ) -> Predicate<O>
+    where
+        S: Within<O>,
+    {
+        self.quantified(Quantifier::All, Some(condition(&Scope::new())))
     }
 
     /// The rows with no related entity that the predicate `condition`
-    /// builds from the target's tokens selects.
+    /// builds from its own scope selects.
     #[must_use]
-    pub fn none(&self, condition: impl FnOnce(&T::Fields<T>) -> Predicate<T>) -> Predicate<S> {
-        self.quantified(Quantifier::None, Some(condition(&T::FIELDS)))
+    pub fn none<O>(
+        &self,
+        condition: impl for<'s> FnOnce(&Scope<'s, T>) -> Predicate<Bound<'s, T>>,
+    ) -> Predicate<O>
+    where
+        S: Within<O>,
+    {
+        self.quantified(Quantifier::None, Some(condition(&Scope::new())))
     }
 
     /// The rows without a related entity.
     #[must_use]
-    pub fn is_empty(&self) -> Predicate<S> {
-        self.quantified(Quantifier::None, None)
+    pub fn is_empty<O>(&self) -> Predicate<O>
+    where
+        S: Within<O>,
+    {
+        self.quantified::<T, O>(Quantifier::None, None)
     }
 
     /// The rows with a related entity.
     #[must_use]
-    pub fn not_empty(&self) -> Predicate<S> {
-        self.quantified(Quantifier::Any, None)
+    pub fn not_empty<O>(&self) -> Predicate<O>
+    where
+        S: Within<O>,
+    {
+        self.quantified::<T, O>(Quantifier::Any, None)
     }
 
-    fn quantified(&self, quantifier: Quantifier, condition: Option<Predicate<T>>) -> Predicate<S> {
+    fn quantified<C, O>(
+        &self,
+        quantifier: Quantifier,
+        condition: Option<Predicate<C>>,
+    ) -> Predicate<O> {
         Predicate::related(condition, |condition| {
             parallax_core::Predicate::Quantified {
                 quantifier,

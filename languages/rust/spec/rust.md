@@ -86,6 +86,7 @@ gives it, declared on its own struct or on an ancestor's.
 | An operator the member's type lacks, or an operand that type does not accept | The field tokens a query closure receives, and `.set` on a draft. |
 | `is_null` or `is_not_null` on a member that is not optional | The field token of a member whose field is no `Option`. |
 | A predicate that crosses a to-many relationship without a quantifier | The relationship method of a to-many relationship, which offers the target's attributes only inside a quantifier's closure. |
+| A predicate inside a relationship's closure that reads a token of another scope | The closure, whose parameter builds predicates of a scope it alone binds ([Queries and results](queries-and-results.md#scope-errors)). |
 | A read of a bitemporal entity that selects no Valid Time | `find`, `page` and `stream`, which take such an entity's query only after `valid_time(..)`. |
 | `valid_time(..)` on an entity that is not bitemporal, or `tx_time(..)` on one that is not temporal | The entity's `TypedQuery<T>`. |
 | `AsOf(Latest)`, and any range but `start..end` | The selection argument of `valid_time` and `tx_time`. |

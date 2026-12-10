@@ -1,0 +1,24 @@
+error[E0308]: mismatched types
+  --> ui/a_helper_inside_a_condition_is_generic_over_its_scope.rs:27:61
+   |
+27 |     let _ = Customer::filter(|c| c.orders().any(|o| is_open(o)));
+   |                                                     ------- ^ expected `&OrderFields`, found `&Scope<'_, Order>`
+   |                                                     |
+   |                                                     arguments to this function are incorrect
+   |
+   = note: expected reference `&OrderFields`
+              found reference `&parallax::Scope<'_, Order>`
+note: function defined here
+  --> ui/a_helper_inside_a_condition_is_generic_over_its_scope.rs:21:4
+   |
+21 | fn is_open(o: &OrderFields) -> parallax::Predicate<Order> {
+   |    ^^^^^^^ ---------------
+
+error[E0308]: mismatched types
+  --> ui/a_helper_inside_a_condition_is_generic_over_its_scope.rs:27:53
+   |
+27 |     let _ = Customer::filter(|c| c.orders().any(|o| is_open(o)));
+   |                                                     ^^^^^^^^^^ expected `Predicate<Bound<'_, Order>>`, found `Predicate<Order>`
+   |
+   = note: expected struct `Predicate<parallax::Bound<'_, Order>>`
+              found struct `Predicate<Order>`
