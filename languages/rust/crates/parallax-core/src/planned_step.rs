@@ -6,7 +6,7 @@ use std::hash::{Hash, Hasher};
 
 use crate::concurrency::gate;
 use crate::model::{EntityId, EntityMetadata, MemberPosition};
-use crate::value::{EntityRow, Value};
+use crate::value::{EntityRow, Value, hash_key};
 use crate::version::Version;
 
 /// What one placeholder of a write binds.
@@ -52,27 +52,11 @@ impl ObjectKey {
 /// reflexive.
 impl Eq for ObjectKey {}
 
-/// A key holds integers, text or UUIDs, which hash by value; any other
-/// value hashes by its kind alone, which equality still tells apart.
+/// A key hashes each of its values as a join's value is hashed.
 impl Hash for ObjectKey {
     fn hash<H: Hasher>(&self, state: &mut H) {
         self.entity.hash(state);
-        self.values.iter().for_each(|value| {
-            let integer = match value {
-                Value::Int32(key) => Some(i64::from(*key)),
-                Value::Int64(key) => Some(*key),
-                _ => None,
-            };
-            let text = match value {
-                Value::String(key) => Some(key.as_str()),
-                _ => None,
-            };
-            let uuid = match value {
-                Value::Uuid(key) => Some(key),
-                _ => None,
-            };
-            (std::mem::discriminant(value), integer, text, uuid).hash(state);
-        });
+        self.values.iter().for_each(|value| hash_key(value, state));
     }
 }
 

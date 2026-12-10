@@ -13,7 +13,7 @@ use crate::port::{
     AccessMode, DatabaseAdapter, DatabasePort, PortConnection, Statement, TaskId, TransactionEnd,
 };
 use crate::provenance::{AttemptId, Origin, ReadEvidence, RootId};
-use crate::read_delivery::{self, Fetched};
+use crate::read_delivery::{self, FetchedGraph};
 use crate::read_planning::ReadPlan;
 use crate::sql::{StatementCache, StatementShape};
 use crate::unit_work::{Payload, Source, UnitOfWork, enforce};
@@ -47,8 +47,8 @@ impl std::fmt::Debug for Runtime {
 }
 
 impl Runtime {
-    /// Runs `plan` on `connection`, locking as `origin` and the entity's
-    /// version source require.
+    /// Runs `plan` on `connection`, each level locking as `origin` and its
+    /// entity's version source require.
     ///
     /// # Errors
     ///
@@ -58,7 +58,7 @@ impl Runtime {
         connection: &dyn PortConnection,
         plan: &ReadPlan,
         origin: Origin,
-    ) -> Result<Fetched, Error> {
+    ) -> Result<FetchedGraph, Error> {
         read_delivery::read(
             connection,
             plan,
@@ -266,7 +266,7 @@ impl Attempt {
         &self,
         runtime: &Runtime,
         plan: &ReadPlan,
-    ) -> Result<(Fetched, Origin), Error> {
+    ) -> Result<(FetchedGraph, Origin), Error> {
         self.flush(runtime).await?;
         let origin = match &self.access {
             Access::ReadOnly => Origin::ReadOnlyTxn,

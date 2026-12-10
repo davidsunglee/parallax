@@ -16,7 +16,9 @@ mod write;
 pub use database::{
     Database, DatabaseBuilder, ReadOnlyTxnContext, RootModel, ScopedDatabase, TxnContext,
 };
-pub use entity::{Bound, Entity, Field, IgnoringCase, IntoSortKeys, Scope, SortKey, ToMany, ToOne};
+pub use entity::{
+    Bound, Entity, Field, IgnoringCase, IncludePath, IntoSortKeys, Scope, SortKey, ToMany, ToOne,
+};
 pub use field_type::FieldType;
 pub use parallax_core::{
     AsOfAxisMetadata, AttributeMetadata, Binding, BindingIssue, BindingPhase, BindingRefusal,
@@ -31,7 +33,9 @@ pub use parallax_core::{
 };
 pub use parallax_macros::{Entity, ValueObject};
 pub use read::{Find, FindOne, FindOptional, Predicate, Query, Readable, TypedQuery, WireQuery};
-pub use snapshot::{Node, Representation, Snapshot, Wire, WireObject};
+pub use snapshot::{
+    Node, NodeIter, NodeList, Representation, Snapshot, Unloaded, Wire, WireMember, WireObject,
+};
 pub use typed_model::{Composed, Empty, TypedModel, TypedModelBuilder};
 pub use value_object::ValueObject;
 pub use write::{
@@ -48,8 +52,8 @@ pub mod prelude {
 #[doc(hidden)]
 pub mod __private {
     pub use crate::entity::{
-        Elsewhere, Peer, RelationshipToken, Subtype, TokenPath, Tokens, Traversal, Within,
-        abstract_subtype, concrete_subtype, defining, document_storage, peer_key, reverse,
+        Accessed, Elsewhere, Peer, RelationshipToken, Subtype, TokenPath, Tokens, Traversal,
+        Within, abstract_subtype, concrete_subtype, defining, document_storage, peer_key, reverse,
         table_per_concrete_subtype, table_per_hierarchy,
     };
     pub use crate::field_type::{

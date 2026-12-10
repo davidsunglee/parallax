@@ -3,7 +3,6 @@
 
 use std::any::TypeId;
 use std::cell::Cell;
-use std::collections::HashMap;
 use std::fmt;
 use std::future::{Future, poll_fn};
 use std::pin::pin;
@@ -15,7 +14,7 @@ use parallax_core::{
 };
 
 use crate::read::sealed::{Fetching, ReadSource};
-use crate::typed_model::TypedModel;
+use crate::typed_model::{Decoder, TypedModel, Types};
 
 /// The statement cache's capacity when the builder sets none.
 const STATEMENT_CACHE_CAPACITY: usize = 1024;
@@ -25,7 +24,7 @@ const STATEMENT_CACHE_CAPACITY: usize = 1024;
 /// hidden items can name it; the module is private.
 pub struct Root {
     runtime: Runtime,
-    types: HashMap<TypeId, EntityId>,
+    types: Types,
 }
 
 impl Root {
@@ -53,6 +52,7 @@ impl Root {
         identity: &EntityIdentity,
     ) -> Result<EntityMetadata<'_>, Error> {
         self.types
+            .entities
             .get(&type_id)
             .map(|&entity| self.model().entity_by_id(entity))
             .ok_or_else(|| {
@@ -62,6 +62,13 @@ impl Root {
                     format!("the database's model does not serve {identity} through this struct"),
                 )
             })
+    }
+
+    /// What decodes `entity`'s rows into the struct the model serves it
+    /// through. Only a typed root reads into structs, and its model holds
+    /// only entities a registered struct declares.
+    pub(crate) fn decoder(&self, entity: EntityId) -> Decoder {
+        self.types.decoders[&entity]
     }
 }
 
@@ -73,21 +80,21 @@ mod sealed {
 /// Wire access, or a descriptor's [`DomainModel`], which offers Wire access.
 pub trait RootModel: sealed::Sealed {
     #[doc(hidden)]
-    fn into_parts(self) -> (DomainModel, HashMap<TypeId, EntityId>);
+    fn into_parts(self) -> (DomainModel, Types);
 }
 
 impl sealed::Sealed for TypedModel {}
 impl sealed::Sealed for DomainModel {}
 
 impl RootModel for TypedModel {
-    fn into_parts(self) -> (DomainModel, HashMap<TypeId, EntityId>) {
+    fn into_parts(self) -> (DomainModel, Types) {
         self.into_parts()
     }
 }
 
 impl RootModel for DomainModel {
-    fn into_parts(self) -> (DomainModel, HashMap<TypeId, EntityId>) {
-        (self, HashMap::new())
+    fn into_parts(self) -> (DomainModel, Types) {
+        (self, Types::default())
     }
 }
 

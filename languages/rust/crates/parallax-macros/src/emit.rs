@@ -1,6 +1,6 @@
 //! The items `#[derive(Entity)]` generates beside the struct.
 
-use proc_macro2::{Ident, Literal, TokenStream};
+use proc_macro2::{Group, Ident, Literal, Span, TokenStream, TokenTree};
 use quote::{ToTokens, format_ident, quote, quote_spanned};
 use syn::ext::IdentExt;
 use syn::spanned::Spanned;
@@ -55,6 +55,7 @@ pub(crate) fn entity(entity: &EntityInput) -> TokenStream {
     });
     let inheritance = inheritance(entity);
     let peers = peers(entity);
+    let accessors = accessors(entity);
     let named_types = named_types(ident, authored_types(entity));
     let (decode, encode) = codec(entity);
     let framework_owned = framework_owned(entity);
@@ -67,6 +68,8 @@ pub(crate) fn entity(entity: &EntityInput) -> TokenStream {
         #tokens
 
         #peers
+
+        #accessors
 
         #draft
 
@@ -480,6 +483,29 @@ fn relationship_methods(
     })
 }
 
+/// The type of a relationship's token in the scope `scope`: a defining
+/// relationship's takes its cardinality; a reverse one's takes its peer's
+/// reverse, which the target's derive states.
+fn token_type(
+    relationship: &RelationshipInput,
+    target: &TokenStream,
+    scope: &TokenStream,
+) -> TokenStream {
+    match &relationship.form {
+        FormInput::Defining { cardinality, .. } if cardinality == "one_to_many" => {
+            quote!(::parallax::ToMany<#scope, #target>)
+        }
+        FormInput::Defining { .. } => quote!(::parallax::ToOne<#scope, #target>),
+        // Spanned at the peer, so a peer the target lacks is reported there.
+        FormInput::Reverse { relationship: peer } => {
+            let key = peer.unraw().to_string();
+            quote_spanned! {peer.span()=>
+                <#target as ::parallax::__private::Peer<{ ::parallax::__private::peer_key(#key) }>>::Reverse<#scope>
+            }
+        }
+    }
+}
+
 /// One member token: its field in the member tokens struct, and its value
 /// in the scope's tokens and under a path.
 struct Token {
@@ -489,34 +515,18 @@ struct Token {
 }
 
 /// A relationship's method on the relationship tokens, and on the member
-/// tokens, which traverses the relationship's member token. A defining relationship's token takes
-/// its cardinality; a reverse one's takes its peer's reverse, which the
-/// target's derive states.
+/// tokens, which traverses the relationship's member token.
 fn relationship_method(
     relationship: &RelationshipInput,
     target: &TokenStream,
 ) -> (TokenStream, TokenStream) {
-    let RelationshipInput {
-        ident, name, form, ..
-    } = relationship;
+    let RelationshipInput { ident, name, .. } = relationship;
     let doc = format!(
         "The token of the `{}` relationship, reaching {}.",
         ident.unraw(),
         code_span(&relationship.target)
     );
-    let token = match form {
-        FormInput::Defining { cardinality, .. } if cardinality == "one_to_many" => {
-            quote!(::parallax::ToMany<S, #target>)
-        }
-        FormInput::Defining { .. } => quote!(::parallax::ToOne<S, #target>),
-        // Spanned at the peer, so a peer the target lacks is reported there.
-        FormInput::Reverse { relationship: peer } => {
-            let key = peer.unraw().to_string();
-            quote_spanned! {peer.span()=>
-                <#target as ::parallax::__private::Peer<{ ::parallax::__private::peer_key(#key) }>>::Reverse<S>
-            }
-        }
-    };
+    let token = token_type(relationship, target, &quote!(S));
     (
         quote! {
             #[doc = #doc]
@@ -530,6 +540,108 @@ fn relationship_method(
             #[must_use]
             pub fn #ident(&self) -> #token {
                 self.#ident.traverse()
+            }
+        },
+    )
+}
+
+/// The accessor trait of the entity's nodes, one method for each of its
+/// relationships, answering from the edges of the node's position as the
+/// relationship's token type states: a to-many relationship's list, or a
+/// to-one's target if it has one. A public trait's signatures name each
+/// target as authored, since the hidden type positions are private, with
+/// `Self` naming the entity rather than the node.
+fn accessors(entity: &EntityInput) -> Option<TokenStream> {
+    let ident = &entity.ident;
+    let vis = &entity.vis;
+    let entity_name = ident.unraw().to_string();
+    let trait_ident = format_ident!("{entity_name}Relationships");
+    let (signatures, bodies): (Vec<_>, Vec<_>) = entity
+        .header
+        .relationships
+        .iter()
+        .map(|relationship| {
+            let target = unselfed(relationship.target.to_token_stream(), ident);
+            accessor(
+                relationship,
+                &token_type(relationship, &target, &quote!(#ident)),
+            )
+        })
+        .unzip();
+    (!signatures.is_empty()).then(|| {
+        let doc = format!(
+            "The relationship accessors of a [`Node`](::parallax::Node) of [`{entity_name}`]. \
+             Each answers for what the node's read included at the path that reached the \
+             node, and returns `Err(Unloaded)` for a relationship it did not include there."
+        );
+        quote! {
+            #[doc = #doc]
+            #vis trait #trait_ident {
+                #(#signatures)*
+            }
+
+            #[automatically_derived]
+            impl #trait_ident for ::parallax::Node<#ident> {
+                #(#bodies)*
+            }
+        }
+    })
+}
+
+/// `tokens` with each `Self` in it naming `entity`.
+fn unselfed(tokens: TokenStream, entity: &Ident) -> TokenStream {
+    tokens
+        .into_iter()
+        .map(|token| match token {
+            TokenTree::Ident(ident) if ident == "Self" => {
+                TokenTree::Ident(Ident::new(&entity.to_string(), ident.span()))
+            }
+            TokenTree::Group(group) => {
+                let mut unselfed = Group::new(group.delimiter(), unselfed(group.stream(), entity));
+                unselfed.set_span(group.span());
+                TokenTree::Group(unselfed)
+            }
+            other => other,
+        })
+        .collect()
+}
+
+/// One accessor's declaration in the trait and its definition for the
+/// entity's node, answering as `token`, the relationship's token type,
+/// loads. A reverse relationship's is spanned at its peer, where a peer
+/// the target lacks is reported.
+fn accessor(relationship: &RelationshipInput, token: &TokenStream) -> (TokenStream, TokenStream) {
+    let RelationshipInput {
+        ident: method,
+        name,
+        form,
+        ..
+    } = relationship;
+    let doc = format!(
+        "What the `{}` relationship reaches, of {}.\n\n# Errors\n\n\
+         [`Unloaded`](::parallax::Unloaded) when the node's read did not include the \
+         relationship at the path that reached the node.",
+        method.unraw(),
+        code_span(&relationship.target)
+    );
+    let span = match form {
+        FormInput::Reverse { relationship: peer } => peer.span(),
+        FormInput::Defining { .. } => Span::call_site(),
+    };
+    let returned = quote_spanned! {span=>
+        ::core::result::Result<
+            <#token as ::parallax::__private::Accessed>::Loaded,
+            ::parallax::Unloaded,
+        >
+    };
+    (
+        quote_spanned! {span=>
+            #[doc = #doc]
+            fn #method(&self) -> #returned;
+        },
+        quote_spanned! {span=>
+            fn #method(&self) -> #returned {
+                <#token as ::parallax::__private::Accessed>::load(self, #name)
             }
         },
     )

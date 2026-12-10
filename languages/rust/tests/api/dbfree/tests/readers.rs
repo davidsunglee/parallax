@@ -2,7 +2,8 @@ use std::future::Future;
 
 use parallax::prelude::*;
 use parallax::{
-    Error, Node, ReadOnlyTxnContext, Readable, ScopedDatabase, Snapshot, TxnContext, Wire,
+    Error, Node, NodeIter, NodeList, ReadOnlyTxnContext, Readable, ScopedDatabase, Snapshot,
+    TxnContext, Wire,
 };
 
 /// No `Debug`: a node prints without it.
@@ -41,6 +42,8 @@ fn every_reader_shares_one_read_path_and_its_futures_are_send() {
     share::<ScopedDatabase>();
     share::<parallax::Database>();
     share::<Node<Wallet>>();
+    share::<NodeList<Wallet>>();
+    share::<NodeIter<Wire>>();
     share::<Snapshot<Wire>>();
     let _ = spawnable;
 }

@@ -1,4 +1,5 @@
 use std::cmp::Ordering;
+use std::hash::{Hash, Hasher};
 
 use crate::model::MemberPosition;
 use crate::neutral_type::NeutralType;
@@ -155,6 +156,39 @@ values_from! {
     Time => Time,
     Timestamp => Timestamp,
     Uuid => Uuid,
+}
+
+/// A value as a key or a join compares it: equal values are one key. A key
+/// or join member holds integers, text or UUIDs, which hash by value, and
+/// never a float, so equality is reflexive; any other value hashes by its
+/// kind alone, which equality still tells apart.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct KeyValue(pub(crate) Value);
+
+impl Eq for KeyValue {}
+
+impl Hash for KeyValue {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        hash_key(&self.0, state);
+    }
+}
+
+/// Hashes `value` as [`KeyValue`] does.
+pub(crate) fn hash_key<H: Hasher>(value: &Value, state: &mut H) {
+    let integer = match value {
+        Value::Int32(key) => Some(i64::from(*key)),
+        Value::Int64(key) => Some(*key),
+        _ => None,
+    };
+    let text = match value {
+        Value::String(key) => Some(key.as_str()),
+        _ => None,
+    };
+    let uuid = match value {
+        Value::Uuid(key) => Some(key),
+        _ => None,
+    };
+    (std::mem::discriminant(value), integer, text, uuid).hash(state);
 }
 
 /// One entity's data in member order, each member present or absent: a read

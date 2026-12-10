@@ -12,6 +12,7 @@ use parallax_core::{
 use crate::field_type::{CarriedScalar, Comparable, Nullable, Textual};
 use crate::framework_owned::FrameworkOwned;
 use crate::read::{MemberReader, MemberWriter, Predicate, TypedQuery};
+use crate::snapshot::{Node, NodeList, Representation, Unloaded};
 
 /// A struct that `#[derive(Entity)]` declares as an entity.
 ///
@@ -97,6 +98,13 @@ impl TokenPath {
     /// The path these relationships name.
     fn whole(&self) -> Path {
         Path::through(self.segments().iter().copied())
+    }
+
+    /// The Include Path following these relationships.
+    fn included(&self) -> parallax_core::IncludePath {
+        parallax_core::IncludePath {
+            segments: self.segments().iter().copied().map(Path::member).collect(),
+        }
     }
 }
 
@@ -783,6 +791,38 @@ impl<S, T: Entity> Deref for ToMany<S, T> {
     }
 }
 
+/// What an `include` closure returns: the relationships a query over the
+/// entity `E` fetches along, which a relationship token converts into.
+pub struct IncludePath<E> {
+    path: parallax_core::IncludePath,
+    entity: PhantomData<fn() -> E>,
+}
+
+impl<E> IncludePath<E> {
+    pub(crate) fn into_path(self) -> parallax_core::IncludePath {
+        self.path
+    }
+
+    fn following(path: &TokenPath) -> Self {
+        Self {
+            path: path.included(),
+            entity: PhantomData,
+        }
+    }
+}
+
+impl<S, T: Entity> From<ToOne<S, T>> for IncludePath<S> {
+    fn from(token: ToOne<S, T>) -> Self {
+        Self::following(&token.path)
+    }
+}
+
+impl<S, T: Entity> From<ToMany<S, T>> for IncludePath<S> {
+    fn from(token: ToMany<S, T>) -> Self {
+        Self::following(&token.path)
+    }
+}
+
 /// A relationship token, built under the path that leads to it.
 #[doc(hidden)]
 pub trait Traversal {
@@ -804,6 +844,45 @@ impl<S, T: Entity> Traversal for ToMany<S, T> {
             paths: Tokens::under(&path),
             path,
         }
+    }
+}
+
+/// What a relationship's accessor answers, by its token's cardinality: a
+/// to-one's target if it has one, or a to-many's list.
+#[doc(hidden)]
+pub trait Accessed {
+    type Loaded;
+
+    /// What the relationship `relationship` of `node` reaches.
+    ///
+    /// # Errors
+    ///
+    /// [`Unloaded`] when the read did not include it at the node's path.
+    fn load<R: Representation>(
+        node: &Node<R>,
+        relationship: &'static str,
+    ) -> Result<Self::Loaded, Unloaded>;
+}
+
+impl<S, T: Entity> Accessed for ToOne<S, T> {
+    type Loaded = Option<Node<T>>;
+
+    fn load<R: Representation>(
+        node: &Node<R>,
+        relationship: &'static str,
+    ) -> Result<Self::Loaded, Unloaded> {
+        Node::to_one(node, relationship)
+    }
+}
+
+impl<S, T: Entity> Accessed for ToMany<S, T> {
+    type Loaded = NodeList<T>;
+
+    fn load<R: Representation>(
+        node: &Node<R>,
+        relationship: &'static str,
+    ) -> Result<Self::Loaded, Unloaded> {
+        Node::to_many(node, relationship)
     }
 }
 

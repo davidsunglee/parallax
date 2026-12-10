@@ -1,14 +1,18 @@
-//! What a read publishes: one snapshot container for both representations,
-//! and the handle into it.
+//! What a read publishes: one store holding each row the read fetched and
+//! the edges of each include position, the handles and lists into it, and
+//! the snapshot container for both representations.
 
+use std::any::Any;
 use std::borrow::Cow;
 use std::fmt;
+use std::iter::FusedIterator;
+use std::marker::PhantomData;
 use std::ops::Deref;
 use std::sync::Arc;
 
 use parallax_core::{
-    DomainModel, Edition, EntityId, EntityMetadata, EntityRow, Error, Fetched, Origin, Payload,
-    RootId, Value, Version,
+    DomainModel, Edition, EntityId, EntityMetadata, EntityRow, Error, ErrorKind, FetchedGraph,
+    FetchedTable, IncludeTree, MemberCells, Origin, Payload, PositionRows, RootId, Value, Version,
 };
 
 use crate::database::Root;
@@ -43,13 +47,19 @@ pub trait Representation: sealed::Sealed + Send + Sync + 'static {
     type Stored: Send + Sync + 'static;
 
     #[doc(hidden)]
-    fn decode(fetched: &Fetched, index: usize) -> Result<Self::Stored, Error>;
+    fn decode(cells: MemberCells<'_>) -> Result<Self::Stored, Error>;
+
+    /// The table holding the rows `rows` holds, each decoded as the
+    /// representation reads its entity.
+    #[doc(hidden)]
+    fn table(root: &Root, rows: FetchedTable<'_>) -> Result<Table, Error>;
 
     #[doc(hidden)]
     fn row(stored: &Self::Stored) -> &Self::Row;
 
+    /// Each member's canonical Wire value, in member order.
     #[doc(hidden)]
-    fn wire<'r>(stored: &'r Self::Stored, entity: EntityMetadata<'_>) -> Cow<'r, EntityRow>;
+    fn wire(stored: &Self::Stored, entity: EntityMetadata<'_>) -> Box<[Value]>;
 
     /// A row holding at least what a write through `stored` carries: its key
     /// members and its framework-owned ones.
@@ -65,22 +75,28 @@ impl<T: Entity> Representation for T {
     type Draft = T::Draft;
     type Stored = (T, T::FrameworkOwned);
 
-    fn decode(fetched: &Fetched, index: usize) -> Result<Self::Stored, Error> {
-        let mut reader = MemberReader::new(fetched.members(index));
+    fn decode(cells: MemberCells<'_>) -> Result<Self::Stored, Error> {
+        let mut reader = MemberReader::new(cells);
         let fields = T::decode(&mut reader)?;
         Ok((fields, T::FrameworkOwned::read(&mut reader)?))
+    }
+
+    /// A Typed read decodes every entity it reaches with the struct its
+    /// model registers for it.
+    fn table(root: &Root, rows: FetchedTable<'_>) -> Result<Table, Error> {
+        root.decoder(rows.entity())(rows)
     }
 
     fn row((fields, _): &Self::Stored) -> &T {
         fields
     }
 
-    fn wire<'r>(stored: &'r Self::Stored, entity: EntityMetadata<'_>) -> Cow<'r, EntityRow> {
-        Cow::Owned(written(stored, MemberWriter::all(entity)))
+    fn wire(stored: &Self::Stored, entity: EntityMetadata<'_>) -> Box<[Value]> {
+        written(stored, MemberWriter::all(entity)).wire()
     }
 
     fn source<'r>(stored: &'r Self::Stored, entity: EntityMetadata<'_>) -> Cow<'r, EntityRow> {
-        Cow::Owned(written(stored, MemberWriter::source(entity)))
+        Cow::Owned(written(stored, MemberWriter::source(entity)).row())
     }
 
     fn assignments(draft: T::Draft, entity: EntityMetadata<'_>) -> Payload {
@@ -90,15 +106,15 @@ impl<T: Entity> Representation for T {
     }
 }
 
-/// The row `writer` keeps of a struct's fields and the framework-owned
-/// values beside it.
-fn written<T: Entity>(
+/// `writer` holding a struct's fields and the framework-owned values beside
+/// it.
+fn written<'m, T: Entity>(
     (fields, framework_owned): &(T, T::FrameworkOwned),
-    mut writer: MemberWriter<'_>,
-) -> EntityRow {
+    mut writer: MemberWriter<'m>,
+) -> MemberWriter<'m> {
     fields.encode(&mut writer);
     framework_owned.write(&mut writer);
-    writer.row()
+    writer
 }
 
 impl Representation for Wire {
@@ -106,16 +122,22 @@ impl Representation for Wire {
     type Draft = WireDraft;
     type Stored = EntityRow;
 
-    fn decode(fetched: &Fetched, index: usize) -> Result<EntityRow, Error> {
-        fetched.entity_row(index)
+    fn decode(cells: MemberCells<'_>) -> Result<EntityRow, Error> {
+        cells.entity_row()
+    }
+
+    fn table(_: &Root, rows: FetchedTable<'_>) -> Result<Table, Error> {
+        Table::decoded::<Self>(rows)
     }
 
     fn row(stored: &EntityRow) -> &EntityRow {
         stored
     }
 
-    fn wire<'r>(row: &'r EntityRow, _: EntityMetadata<'_>) -> Cow<'r, EntityRow> {
-        Cow::Borrowed(row)
+    fn wire(row: &EntityRow, _: EntityMetadata<'_>) -> Box<[Value]> {
+        row.values()
+            .map(|value| value.cloned().unwrap_or(Value::Null))
+            .collect()
     }
 
     fn source<'r>(row: &'r EntityRow, _: EntityMetadata<'_>) -> Cow<'r, EntityRow> {
@@ -127,120 +149,420 @@ impl Representation for Wire {
     }
 }
 
-struct Published<R: Representation> {
-    rows: Vec<R::Stored>,
+/// One entity's rows a read published, each decoded once, whatever
+/// positions hold it. Public only so that the representation's hidden items
+/// can name it; the module is private.
+pub struct Table(Box<dyn Rows>);
+
+/// A table's rows, as one representation decoded them.
+trait Rows: Any + Send + Sync {
+    /// Each member's canonical Wire value in the row at `row`.
+    fn wire(&self, row: u32, entity: EntityMetadata<'_>) -> Box<[Value]>;
+}
+
+struct Stored<R: Representation>(Vec<R::Stored>);
+
+impl<R: Representation> Rows for Stored<R> {
+    fn wire(&self, row: u32, entity: EntityMetadata<'_>) -> Box<[Value]> {
+        R::wire(&self.0[row as usize], entity)
+    }
+}
+
+impl Table {
+    /// The rows `rows` holds, each decoded as `R`.
+    pub(crate) fn decoded<R: Representation>(rows: FetchedTable<'_>) -> Result<Self, Error> {
+        let rows = rows.rows().map(R::decode).collect::<Result<_, _>>()?;
+        Ok(Self(Box::new(Stored::<R>(rows))))
+    }
+
+    /// The rows, where they are `R`'s.
+    fn stored<R: Representation>(&self) -> Option<&[R::Stored]> {
+        let rows: &dyn Any = &*self.0;
+        rows.downcast_ref::<Stored<R>>().map(|stored| &stored.0[..])
+    }
+}
+
+/// Every row one read published, and the edges of each include position
+/// between them.
+struct PublishedGraph {
+    includes: Arc<IncludeTree>,
+    tables: Box<[Table]>,
+    positions: Box<[PositionRows]>,
     model: DomainModel,
-    entity: EntityId,
     root: RootId,
     origin: Origin,
     edition: Edition,
 }
 
-/// Every row one read selected: a frozen value, which carries the edition it
-/// was read under even when empty.
-pub struct Snapshot<R: Representation>(Arc<Published<R>>);
-
-impl<R: Representation> Snapshot<R> {
-    pub(crate) fn publish(root: &Root, fetched: &Fetched, origin: Origin) -> Result<Self, Error> {
-        let rows = (0..fetched.rows())
-            .map(|index| R::decode(fetched, index))
+impl PublishedGraph {
+    fn publish<R: Representation>(
+        root: &Root,
+        fetched: FetchedGraph,
+        origin: Origin,
+    ) -> Result<Self, Error> {
+        let tables = fetched
+            .tables()
+            .map(|rows| R::table(root, rows))
             .collect::<Result<_, _>>()?;
-        Ok(Self(Arc::new(Published {
-            rows,
+        Ok(Self {
+            includes: Arc::clone(fetched.includes()),
+            tables,
+            positions: fetched.into_positions(),
             model: root.model().clone(),
-            entity: fetched.entity(),
             root: root.id(),
             origin,
             edition: root.edition(),
+        })
+    }
+
+    fn table(&self, position: u32) -> &Table {
+        &self.tables[self.positions[position as usize].table()]
+    }
+
+    /// The entity whose rows the position holds.
+    fn entity(&self, position: u32) -> EntityMetadata<'_> {
+        self.model.entity_by_id(self.includes.entity(position))
+    }
+
+    /// The position's row at `row`, as its table holds it.
+    fn row(&self, position: u32, row: u32) -> u32 {
+        self.positions[position as usize].row(row)
+    }
+
+    /// The position's row at `row`, which `R` decoded.
+    fn stored<R: Representation>(&self, position: u32, row: u32) -> &R::Stored {
+        let rows = self.table(position).stored::<R>();
+        &rows.unwrap_or_else(|| unreachable!())[self.row(position, row) as usize]
+    }
+
+    /// The Wire value of the position's row at `row`: its attributes, then
+    /// each relationship the position includes.
+    fn wire(&self, position: u32, row: u32) -> WireObject {
+        let entity = self.entity(position);
+        let values = self.table(position).0.wire(self.row(position, row), entity);
+        let edges = &self.positions[position as usize];
+        let related = self
+            .includes
+            .included(position)
+            .enumerate()
+            .map(|(index, included)| {
+                let edges = edges.edges(index);
+                let related = if included.to_many {
+                    Related::Many(
+                        edges
+                            .many(row)
+                            .map(|target| self.wire(included.position, target))
+                            .collect(),
+                    )
+                } else {
+                    Related::One(
+                        edges
+                            .one(row)
+                            .map(|target| Box::new(self.wire(included.position, target))),
+                    )
+                };
+                (Arc::clone(included.name), related)
+            })
+            .collect();
+        WireObject {
+            model: self.model.clone(),
+            entity: entity.id(),
+            values,
+            related,
+        }
+    }
+}
+
+/// The handles a list holds: one position's rows from `start` to `end`.
+struct Span {
+    snapshot: Arc<PublishedGraph>,
+    position: u32,
+    start: u32,
+    end: u32,
+}
+
+impl Clone for Span {
+    fn clone(&self) -> Self {
+        Self {
+            snapshot: Arc::clone(&self.snapshot),
+            ..*self
+        }
+    }
+}
+
+impl Span {
+    fn len(&self) -> usize {
+        (self.end - self.start) as usize
+    }
+}
+
+/// Every root one read selected: a frozen value, which carries the edition
+/// it was read under even when empty.
+pub struct Snapshot<R: Representation>(NodeList<R>);
+
+impl<R: Representation> Snapshot<R> {
+    pub(crate) fn publish(
+        root: &Root,
+        fetched: FetchedGraph,
+        origin: Origin,
+    ) -> Result<Self, Error> {
+        let graph = PublishedGraph::publish::<R>(root, fetched, origin)?;
+        let end = graph.positions[0].len();
+        Ok(Self(NodeList::new(Span {
+            snapshot: Arc::new(graph),
+            position: 0,
+            start: 0,
+            end,
         })))
     }
 
     #[must_use]
     pub fn len(&self) -> usize {
-        self.0.rows.len()
+        self.0.len()
     }
 
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.0.rows.is_empty()
+        self.0.is_empty()
     }
 
     /// The edition of the model the read was served under.
     #[must_use]
     pub fn edition(&self) -> Edition {
-        self.0.edition
+        self.0.span.snapshot.edition
     }
 
     #[must_use]
     pub fn first(&self) -> Option<Node<R>> {
-        self.iter().next()
+        self.0.first()
     }
 
-    pub fn iter(&self) -> impl ExactSizeIterator<Item = Node<R>> + '_ {
-        (0..self.len()).map(|index| Node {
-            snapshot: Arc::clone(&self.0),
-            index,
-        })
+    /// The node of the root at `index`.
+    #[must_use]
+    pub fn get(&self, index: usize) -> Option<Node<R>> {
+        self.0.get(index)
+    }
+
+    #[must_use]
+    pub fn iter(&self) -> NodeIter<R> {
+        self.0.iter()
     }
 }
 
 impl<R: Representation> Clone for Snapshot<R> {
     fn clone(&self) -> Self {
-        Self(Arc::clone(&self.0))
+        Self(self.0.clone())
     }
 }
 
 impl<R: Representation> fmt::Debug for Snapshot<R> {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let snapshot = &self.0.span.snapshot;
         formatter
             .debug_struct("Snapshot")
-            .field(
-                "entity",
-                self.0.model.entity_by_id(self.0.entity).identity(),
-            )
+            .field("entity", snapshot.entity(0).identity())
             .field("len", &self.len())
-            .field("origin", &self.0.origin)
-            .field("edition", &self.0.edition)
+            .field("origin", &snapshot.origin)
+            .field("edition", &snapshot.edition)
             .finish()
     }
 }
 
-impl<'s, R: Representation> IntoIterator for &'s Snapshot<R> {
+impl<R: Representation> IntoIterator for &Snapshot<R> {
     type Item = Node<R>;
-    type IntoIter = Box<dyn ExactSizeIterator<Item = Node<R>> + 's>;
+    type IntoIter = NodeIter<R>;
 
-    fn into_iter(self) -> Self::IntoIter {
-        Box::new(self.iter())
+    fn into_iter(self) -> NodeIter<R> {
+        self.iter()
+    }
+}
+
+/// The nodes a to-many relationship reaches from one node, in the
+/// relationship's declared order. It holds its snapshot, so it outlives the
+/// node it came from.
+pub struct NodeList<R: Representation> {
+    span: Span,
+    representation: PhantomData<fn() -> R>,
+}
+
+impl<R: Representation> NodeList<R> {
+    fn new(span: Span) -> Self {
+        Self {
+            span,
+            representation: PhantomData,
+        }
+    }
+
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.span.len()
+    }
+
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.span.start == self.span.end
+    }
+
+    #[must_use]
+    pub fn first(&self) -> Option<Node<R>> {
+        self.get(0)
+    }
+
+    /// The node at `index`.
+    #[must_use]
+    pub fn get(&self, index: usize) -> Option<Node<R>> {
+        (index < self.len()).then(|| {
+            let offset = u32::try_from(index).unwrap_or_else(|_| unreachable!());
+            Node::at(&self.span, self.span.start + offset)
+        })
+    }
+
+    #[must_use]
+    pub fn iter(&self) -> NodeIter<R> {
+        NodeIter {
+            span: self.span.clone(),
+            representation: PhantomData,
+        }
+    }
+}
+
+impl<R: Representation> Clone for NodeList<R> {
+    fn clone(&self) -> Self {
+        Self::new(self.span.clone())
+    }
+}
+
+impl<R: Representation> fmt::Debug for NodeList<R> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("NodeList")
+            .field(
+                "entity",
+                self.span.snapshot.entity(self.span.position).identity(),
+            )
+            .field("len", &self.len())
+            .finish()
+    }
+}
+
+impl<R: Representation> IntoIterator for NodeList<R> {
+    type Item = Node<R>;
+    type IntoIter = NodeIter<R>;
+
+    fn into_iter(self) -> NodeIter<R> {
+        NodeIter {
+            span: self.span,
+            representation: PhantomData,
+        }
+    }
+}
+
+impl<R: Representation> IntoIterator for &NodeList<R> {
+    type Item = Node<R>;
+    type IntoIter = NodeIter<R>;
+
+    fn into_iter(self) -> NodeIter<R> {
+        self.iter()
+    }
+}
+
+/// The nodes of a snapshot or a list, in order. It holds its snapshot, so
+/// it outlives what it iterates.
+pub struct NodeIter<R: Representation> {
+    span: Span,
+    representation: PhantomData<fn() -> R>,
+}
+
+impl<R: Representation> Iterator for NodeIter<R> {
+    type Item = Node<R>;
+
+    fn next(&mut self) -> Option<Node<R>> {
+        (self.span.start < self.span.end).then(|| {
+            let node = Node::at(&self.span, self.span.start);
+            self.span.start += 1;
+            node
+        })
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        (self.span.len(), Some(self.span.len()))
+    }
+}
+
+impl<R: Representation> DoubleEndedIterator for NodeIter<R> {
+    fn next_back(&mut self) -> Option<Node<R>> {
+        (self.span.start < self.span.end).then(|| {
+            self.span.end -= 1;
+            Node::at(&self.span, self.span.end)
+        })
+    }
+}
+
+impl<R: Representation> ExactSizeIterator for NodeIter<R> {}
+
+impl<R: Representation> FusedIterator for NodeIter<R> {}
+
+impl<R: Representation> Clone for NodeIter<R> {
+    fn clone(&self) -> Self {
+        Self {
+            span: self.span.clone(),
+            representation: PhantomData,
+        }
+    }
+}
+
+impl<R: Representation> fmt::Debug for NodeIter<R> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("NodeIter")
+            .field("remaining", &self.span.len())
+            .finish()
     }
 }
 
 /// A handle to one row of a snapshot, which dereferences to the row: the
-/// application's struct, or a Wire row.
+/// application's struct, or a Wire row. It answers for the relationships
+/// its read included at the path that reached it.
 pub struct Node<R: Representation> {
-    snapshot: Arc<Published<R>>,
-    index: usize,
+    snapshot: Arc<PublishedGraph>,
+    position: u32,
+    row: u32,
+    representation: PhantomData<fn() -> R>,
 }
 
 impl<R: Representation> Node<R> {
+    /// The node of the row at `row` of the position `span` lists.
+    fn at(span: &Span, row: u32) -> Self {
+        Self {
+            snapshot: Arc::clone(&span.snapshot),
+            position: span.position,
+            row,
+            representation: PhantomData,
+        }
+    }
+
     /// A node of its own, holding the one row `origin` published.
     pub(crate) fn alone(root: &Root, entity: EntityId, row: R::Stored, origin: Origin) -> Self {
         Self {
-            snapshot: Arc::new(Published {
-                rows: vec![row],
+            snapshot: Arc::new(PublishedGraph {
+                includes: Arc::new(IncludeTree::flat(entity)),
+                tables: Box::new([Table(Box::new(Stored::<R>(vec![row])))]),
+                positions: Box::new([PositionRows::flat(1)]),
                 model: root.model().clone(),
-                entity,
                 root: root.id(),
                 origin,
                 edition: root.edition(),
             }),
-            index: 0,
+            position: 0,
+            row: 0,
+            representation: PhantomData,
         }
     }
 
     /// The entity the row is of, in the model of the root that published
     /// it.
     pub(crate) fn entity(&self) -> EntityMetadata<'_> {
-        self.snapshot.model.entity_by_id(self.snapshot.entity)
+        self.snapshot.entity(self.position)
     }
 
     pub(crate) fn root(&self) -> RootId {
@@ -252,7 +574,7 @@ impl<R: Representation> Node<R> {
     }
 
     fn stored(&self) -> &R::Stored {
-        &self.snapshot.rows[self.index]
+        self.snapshot.stored::<R>(self.position, self.row)
     }
 
     /// A row holding what a write through the node carries.
@@ -266,23 +588,79 @@ impl<R: Representation> Node<R> {
         Edit::new(self.clone(), assign)
     }
 
-    /// The row's canonical Wire value.
+    /// The row's canonical Wire value, with each relationship its read
+    /// included at the node's path nested under the relationship's name.
     #[must_use]
     pub fn to_wire(&self) -> WireObject {
-        let entity = self.entity();
-        let row = R::wire(self.stored(), entity);
-        WireObject(
-            entity
-                .attributes()
-                .zip(row.values())
-                .map(|(attribute, value)| {
-                    (
-                        attribute.name().to_owned(),
-                        value.cloned().unwrap_or(Value::Null),
-                    )
-                })
-                .collect(),
-        )
+        self.snapshot.wire(self.position, self.row)
+    }
+
+    /// What the to-one relationship `relationship` of `node` reaches, a
+    /// struct of `T`: `None` for a loaded relationship with no target.
+    ///
+    /// # Errors
+    ///
+    /// [`Unloaded`] when the read did not include the relationship at the
+    /// node's path.
+    #[doc(hidden)]
+    pub fn to_one<T: Entity>(
+        node: &Self,
+        relationship: &'static str,
+    ) -> Result<Option<Node<T>>, Unloaded> {
+        let (index, position) = node.included::<T>(relationship, false)?;
+        let target = node.snapshot.positions[node.position as usize]
+            .edges(index)
+            .one(node.row);
+        Ok(target.map(|row| Node {
+            snapshot: Arc::clone(&node.snapshot),
+            position,
+            row,
+            representation: PhantomData,
+        }))
+    }
+
+    /// What the to-many relationship `relationship` of `node` reaches,
+    /// structs of `T` in the relationship's declared order.
+    ///
+    /// # Errors
+    ///
+    /// [`Unloaded`] when the read did not include the relationship at the
+    /// node's path.
+    #[doc(hidden)]
+    pub fn to_many<T: Entity>(
+        node: &Self,
+        relationship: &'static str,
+    ) -> Result<NodeList<T>, Unloaded> {
+        let (index, position) = node.included::<T>(relationship, true)?;
+        let rows = node.snapshot.positions[node.position as usize]
+            .edges(index)
+            .many(node.row);
+        Ok(NodeList::new(Span {
+            snapshot: Arc::clone(&node.snapshot),
+            position,
+            start: rows.start,
+            end: rows.end,
+        }))
+    }
+
+    /// The index among the node's position's included relationships of the
+    /// one named `relationship`, and the position it reaches, which holds
+    /// structs of `T`.
+    fn included<T: Entity>(
+        &self,
+        relationship: &'static str,
+        to_many: bool,
+    ) -> Result<(usize, u32), Unloaded> {
+        let snapshot = &self.snapshot;
+        snapshot
+            .includes
+            .child(self.position, relationship)
+            .filter(|(_, included)| {
+                included.to_many == to_many
+                    && snapshot.table(included.position).stored::<T>().is_some()
+            })
+            .map(|(index, included)| (index, included.position))
+            .ok_or(Unloaded { relationship })
     }
 }
 
@@ -310,43 +688,135 @@ impl<R: Representation> Clone for Node<R> {
     fn clone(&self) -> Self {
         Self {
             snapshot: Arc::clone(&self.snapshot),
-            index: self.index,
+            ..*self
         }
     }
 }
 
-/// Prints the entity and the row's Wire values, so a node prints whether or
-/// not the application's struct does.
+/// Prints the entity and the row's attributes as Wire values, so a node
+/// prints whether or not the application's struct does, and prints none of
+/// the graph it reaches.
 impl<R: Representation> fmt::Debug for Node<R> {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let entity = self.snapshot.model.entity_by_id(self.snapshot.entity);
-        let wire = self.to_wire();
-        wire.iter()
+        let entity = self.entity();
+        let values = R::wire(self.stored(), entity);
+        entity
+            .attributes()
+            .zip(&values)
             .fold(
                 &mut formatter.debug_struct(&entity.identity().to_string()),
-                |node, (name, value)| node.field(name, value),
+                |node, (attribute, value)| node.field(attribute.name(), value),
             )
             .finish_non_exhaustive()
     }
 }
 
-/// An entity's canonical Wire value: each member's name and value, in member
-/// order.
-#[derive(Debug, Clone, PartialEq)]
-pub struct WireObject(Vec<(String, Value)>);
+/// A relationship accessor's answer for a relationship its node's read did
+/// not include at the path that reached the node.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Unloaded {
+    relationship: &'static str,
+}
+
+impl fmt::Display for Unloaded {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            formatter,
+            "the relationship {} is unloaded: the read did not include it at this node's path",
+            self.relationship
+        )
+    }
+}
+
+impl std::error::Error for Unloaded {}
+
+impl From<Unloaded> for Error {
+    fn from(unloaded: Unloaded) -> Self {
+        Self::new(
+            ErrorKind::Usage,
+            "relationship-unloaded",
+            unloaded.to_string(),
+        )
+    }
+}
+
+/// An entity's canonical Wire value: each attribute's name and value, in
+/// member order, then each relationship its read included at the node's
+/// path, under the relationship's name.
+#[derive(Clone)]
+pub struct WireObject {
+    model: DomainModel,
+    entity: EntityId,
+    /// Each attribute's value, in member order.
+    values: Box<[Value]>,
+    related: Box<[(Arc<str>, Related)]>,
+}
+
+#[derive(Clone)]
+enum Related {
+    One(Option<Box<WireObject>>),
+    Many(Vec<WireObject>),
+}
+
+/// One member of a [`WireObject`]: an attribute's value, or what an
+/// included relationship reaches.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum WireMember<'w> {
+    Value(&'w Value),
+    /// A to-one relationship's target, or `None` where it has none.
+    Object(Option<&'w WireObject>),
+    /// A to-many relationship's targets, in its declared order.
+    List(&'w [WireObject]),
+}
 
 impl WireObject {
-    /// The value of the member named `member`.
+    /// The value of the attribute named `attribute`.
     #[must_use]
-    pub fn get(&self, member: &str) -> Option<&Value> {
-        self.0
-            .iter()
-            .find_map(|(name, value)| (name == member).then_some(value))
+    pub fn get(&self, attribute: &str) -> Option<&Value> {
+        self.model
+            .entity_by_id(self.entity)
+            .attributes()
+            .zip(&self.values)
+            .find_map(|(member, value)| (member.name() == attribute).then_some(value))
     }
 
-    /// Each member's name and value, in member order.
-    pub fn iter(&self) -> impl ExactSizeIterator<Item = (&str, &Value)> {
-        self.0.iter().map(|(name, value)| (name.as_str(), value))
+    /// The member named `name`: an attribute, or a relationship the read
+    /// included.
+    #[must_use]
+    pub fn member(&self, name: &str) -> Option<WireMember<'_>> {
+        self.iter()
+            .find_map(|(member, value)| (member == name).then_some(value))
+    }
+
+    /// Each member's name and value: the attributes in member order, then
+    /// the included relationships.
+    pub fn iter(&self) -> impl Iterator<Item = (&str, WireMember<'_>)> {
+        let attributes = self
+            .model
+            .entity_by_id(self.entity)
+            .attributes()
+            .zip(&self.values)
+            .map(|(attribute, value)| (attribute.name(), WireMember::Value(value)));
+        let related = self.related.iter().map(|(name, related)| {
+            let member = match related {
+                Related::One(target) => WireMember::Object(target.as_deref()),
+                Related::Many(targets) => WireMember::List(targets),
+            };
+            (&**name, member)
+        });
+        attributes.chain(related)
+    }
+}
+
+impl PartialEq for WireObject {
+    fn eq(&self, other: &Self) -> bool {
+        self.iter().eq(other.iter())
+    }
+}
+
+impl fmt::Debug for WireObject {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.debug_map().entries(self.iter()).finish()
     }
 }
 
@@ -354,5 +824,16 @@ impl WireObject {
 impl serde::Serialize for WireObject {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         serializer.collect_map(self.iter())
+    }
+}
+
+#[cfg(feature = "serde")]
+impl serde::Serialize for WireMember<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Self::Value(value) => value.serialize(serializer),
+            Self::Object(target) => target.serialize(serializer),
+            Self::List(targets) => serializer.collect_seq(targets.iter()),
+        }
     }
 }

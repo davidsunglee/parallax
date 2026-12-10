@@ -1,16 +1,16 @@
-use std::num::NonZeroU64;
-
 use super::ReadPlan;
 use crate::error::Error;
 use crate::neutral_type::NeutralType;
-use crate::object_query::{ObjectQuery, SortKey};
+use crate::object_query::{IncludePath, ObjectQuery, SortKey};
 use crate::port::Bind;
 use crate::predicate::{Comparison, Operand, Path, Predicate};
 use crate::value::Value;
 use crate::wire::{Literal, LiteralNumber};
 use crate::{
-    AttributeDeclaration, DomainModel, EntityDeclaration, EntityIdentity, Multiplicity,
-    NullPlacement, PrimaryKeyGeneration, SortDirection, form_model,
+    AttributeDeclaration, Cardinality, DomainModel, EntityDeclaration, EntityIdentity,
+    EntityReference, Multiplicity, NullPlacement, PrimaryKeyGeneration, RelationshipDeclaration,
+    SortDirection, ValueObjectAttributeDeclaration, ValueObjectDeclaration, ValueObjectOccurrence,
+    ValueObjectSource, form_model,
 };
 
 const SALES: EntityIdentity = EntityIdentity::new(Some("sales"), "Wallet");
@@ -69,7 +69,7 @@ fn every_surface_reaches_one_shape_and_binds_its_operand_apart_from_it() {
         Path::parse("sales.Wallet.id").unwrap(),
         Operand::Serialized(Literal::Number(LiteralNumber::binary64(2.0))),
     );
-    assert_eq!(typed.select(), built.select());
+    assert_eq!(typed.levels(), built.levels());
     assert_eq!(
         typed.binds(),
         [Bind::Scalar(Value::Int64(1))],
@@ -80,7 +80,7 @@ fn every_surface_reaches_one_shape_and_binds_its_operand_apart_from_it() {
 }
 
 #[test]
-fn a_cap_for_strict_cardinality_keeps_a_tighter_authored_cap() {
+fn a_read_of_at_most_one_root_keeps_a_tighter_authored_cap() {
     let model = model();
     let capped = |limit| {
         planned(
@@ -91,7 +91,7 @@ fn a_cap_for_strict_cardinality_keeps_a_tighter_authored_cap() {
             },
         )
         .unwrap()
-        .capped(NonZeroU64::new(2).unwrap())
+        .at_most_one()
         .binds()
     };
     assert_eq!(capped(None), [Bind::Scalar(Value::Int64(2))]);
@@ -223,4 +223,123 @@ fn a_range_is_refused_when_its_lower_bound_exceeds_its_upper() {
     };
     assert_eq!(between(5, 4).unwrap_err().code(), "between-bounds-inverted");
     assert!(between(4, 4).is_ok(), "equal bounds name one value");
+}
+
+const ORDER: EntityIdentity = EntityIdentity::new(Some("sales"), "Order");
+const ITEM: EntityIdentity = EntityIdentity::new(Some("sales"), "Item");
+const SHIPMENT: EntityIdentity = EntityIdentity::new(Some("sales"), "Shipment");
+
+/// Orders reaching their items, which reach their order back, and
+/// shipments holding an address.
+fn orders() -> DomainModel {
+    let key = || {
+        AttributeDeclaration::new("id", NeutralType::Int64, None)
+            .primary_key(Some(PrimaryKeyGeneration::ApplicationAssigned))
+    };
+    form_model(vec![
+        EntityDeclaration::new(ORDER)
+            .table(Some("orders"))
+            .attributes([key()])
+            .relationships([RelationshipDeclaration::defining(
+                "items",
+                Cardinality::OneToMany,
+                "id",
+                EntityReference::Exact(ITEM),
+                "orderId",
+                false,
+            )]),
+        EntityDeclaration::new(ITEM)
+            .table(Some("item"))
+            .attributes([
+                key(),
+                AttributeDeclaration::new("orderId", NeutralType::Int64, None),
+            ])
+            .relationships([RelationshipDeclaration::reverse(
+                "order",
+                EntityReference::Exact(ORDER),
+                "items",
+            )]),
+        EntityDeclaration::new(SHIPMENT)
+            .table(Some("shipment"))
+            .attributes([key()])
+            .value_objects([ValueObjectOccurrence::new(
+                "address",
+                None,
+                Multiplicity::One,
+                true,
+                ValueObjectSource::Inline(Box::new(ValueObjectDeclaration::new(
+                    [ValueObjectAttributeDeclaration::new(
+                        "city",
+                        NeutralType::String,
+                        false,
+                        Multiplicity::One,
+                    )],
+                    [],
+                ))),
+            )]),
+    ])
+    .unwrap()
+}
+
+fn including(paths: &[&[&'static str]]) -> Result<ReadPlan, Error> {
+    included(
+        paths
+            .iter()
+            .map(|segments| IncludePath {
+                segments: segments.iter().copied().map(Path::member).collect(),
+            })
+            .collect(),
+    )
+}
+
+fn included(includes: Vec<IncludePath>) -> Result<ReadPlan, Error> {
+    let model = orders();
+    ReadPlan::new(
+        model.entity(&ORDER).unwrap(),
+        ObjectQuery {
+            includes,
+            ..ObjectQuery::filtered(Predicate::Constant(true))
+        },
+    )
+}
+
+#[test]
+fn a_repeated_include_path_plans_one_level() {
+    let plan = including(&[&["items"], &["items"]]).unwrap();
+    assert_eq!(plan.levels().len(), 2);
+    assert_eq!(plan.includes().included(0).len(), 1);
+}
+
+#[test]
+fn every_include_path_is_diagnosed_before_a_deeper_one_is_refused_as_unsupported() {
+    let code = |paths: &[&[&'static str]]| including(paths).map(|_| ()).unwrap_err().code();
+    assert_eq!(code(&[&["items", "order"]]), "query-feature-unsupported");
+    assert_eq!(
+        code(&[&["items", "order"], &["lines"]]),
+        "path-unknown-member"
+    );
+    assert_eq!(code(&[&["id"]]), "path-target-kind-mismatch");
+    let address = IncludePath {
+        segments: vec![Path::member("address")],
+    };
+    let model = orders();
+    let shipments = ReadPlan::new(
+        model.entity(&SHIPMENT).unwrap(),
+        ObjectQuery {
+            includes: vec![address],
+            ..ObjectQuery::filtered(Predicate::Constant(true))
+        },
+    );
+    assert_eq!(
+        shipments.map(|_| ()).unwrap_err().code(),
+        "deep-fetch-value-object-segment"
+    );
+    let dotted = IncludePath {
+        segments: vec![Path::through(["items", "order"])],
+    };
+    assert_eq!(
+        included(vec![dotted]).map(|_| ()).unwrap_err().code(),
+        "path-target-kind-mismatch"
+    );
+    assert_eq!(code(&[&[]]), "query-clause-invalid");
 }

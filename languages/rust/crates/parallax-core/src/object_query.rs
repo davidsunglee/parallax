@@ -16,6 +16,8 @@ pub struct ObjectQuery {
     pub order_by: Vec<SortKey>,
     /// The cap on the roots the query returns, which is positive.
     pub limit: Option<u64>,
+    /// The Include Paths, a set whose order and repetition mean nothing.
+    pub includes: Vec<IncludePath>,
 }
 
 impl ObjectQuery {
@@ -26,8 +28,17 @@ impl ObjectQuery {
             predicate,
             order_by: Vec::new(),
             limit: None,
+            includes: Vec::new(),
         }
     }
+}
+
+/// An Include Path: the relationship each of its segments follows, from the
+/// queried entity onward. Each segment names one member of the entity the
+/// path has reached.
+#[derive(Debug, Clone, PartialEq)]
+pub struct IncludePath {
+    pub segments: Vec<Path>,
 }
 
 /// One ordering term: the attribute it orders by, its direction, and where
@@ -39,9 +50,10 @@ pub struct SortKey {
     pub nulls: NullPlacement,
 }
 
-/// A Sort Key resolved against the queried entity. The placement of a member
-/// that is never null orders nothing, so it takes the default and both
-/// spellings share one statement.
+/// An ordering term resolved against the entity whose rows it orders: an
+/// authored Sort Key, or a term of a relationship's declared order. The
+/// placement of a member that is never null orders nothing, so it takes the
+/// default and both spellings share one statement.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct OrderTerm {
     pub(crate) member: MemberPosition,
@@ -65,16 +77,32 @@ impl SortKey {
                 ),
             ));
         }
-        let member = subject.member;
-        Ok(OrderTerm {
+        Ok(OrderTerm::new(
+            entity,
+            subject.member,
+            self.direction,
+            self.nulls,
+        ))
+    }
+}
+
+impl OrderTerm {
+    /// The term ordering `entity`'s rows by `member`.
+    pub(crate) fn new(
+        entity: EntityMetadata<'_>,
+        member: MemberPosition,
+        direction: SortDirection,
+        nulls: NullPlacement,
+    ) -> Self {
+        Self {
             member,
-            direction: self.direction,
+            direction,
             nulls: if entity.member(member).nullable() {
-                self.nulls
+                nulls
             } else {
                 NullPlacement::default()
             },
-        })
+        }
     }
 }
 

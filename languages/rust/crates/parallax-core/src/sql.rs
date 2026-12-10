@@ -17,7 +17,7 @@ use crate::model::{
 use crate::object_query::OrderTerm;
 use crate::planned_step::{Bound, PlannedStep};
 use crate::predicate::{Comparison, Field, PredicateShape, Quantifier, Reach, Selection};
-use crate::read_planning::ReadPlan;
+use crate::read_planning::{Level, ReadPlan};
 use crate::relationship::Direction;
 use crate::storage_layout::{SlotContributor, SlotPosition};
 
@@ -78,17 +78,24 @@ pub(crate) enum Address {
 }
 
 impl StatementShape {
-    /// The shape of `plan`'s statement, taking the lock `lock`.
+    /// The shape of `plan`'s root statement, taking the lock `lock`.
     pub(crate) fn read(plan: &ReadPlan, lock: ReadLock) -> Self {
+        let window = if plan.limited() {
+            Window::Limit
+        } else {
+            Window::Whole
+        };
+        Self::level(&plan.levels()[0], window, lock)
+    }
+
+    /// The shape of the statement reading `level`, returning `window` of its
+    /// rows and taking the lock `lock`.
+    pub(crate) fn level(level: &Level, window: Window, lock: ReadLock) -> Self {
         Self::Read {
-            entity: plan.entity(),
-            select: plan.select().clone(),
-            order: Arc::clone(plan.order()),
-            window: if plan.limited() {
-                Window::Limit
-            } else {
-                Window::Whole
-            },
+            entity: level.entity,
+            select: level.select.clone(),
+            order: Arc::clone(&level.order),
+            window,
             lock,
         }
     }

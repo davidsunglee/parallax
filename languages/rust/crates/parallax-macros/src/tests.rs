@@ -1102,8 +1102,36 @@ fn the_family_grammar_refuses_what_it_cannot_read() {
     }
 }
 
+/// The accessor trait `Order`'s relationships expand to: its `customer`
+/// reverse and its `order_lines`.
+fn order_accessors() -> proc_macro2::TokenStream {
+    let customer = quote! {
+        <Customer as ::parallax::__private::Peer<{ ::parallax::__private::peer_key("orders") }>>::Reverse<Order>
+    };
+    let lines = quote!(::parallax::ToMany<Order, Line>);
+    quote! {
+        #[doc = "The relationship accessors of a [`Node`](::parallax::Node) of [`Order`]. Each answers for what the node's read included at the path that reached the node, and returns `Err(Unloaded)` for a relationship it did not include there."]
+        pub trait OrderRelationships {
+            #[doc = "What the `customer` relationship reaches, of `Customer`.\n\n# Errors\n\n[`Unloaded`](::parallax::Unloaded) when the node's read did not include the relationship at the path that reached the node."]
+            fn r#customer(&self) -> ::core::result::Result< <#customer as ::parallax::__private::Accessed>::Loaded, ::parallax::Unloaded,>;
+            #[doc = "What the `order_lines` relationship reaches, of `Line`.\n\n# Errors\n\n[`Unloaded`](::parallax::Unloaded) when the node's read did not include the relationship at the path that reached the node."]
+            fn order_lines(&self) -> ::core::result::Result< <#lines as ::parallax::__private::Accessed>::Loaded, ::parallax::Unloaded,>;
+        }
+
+        #[automatically_derived]
+        impl OrderRelationships for ::parallax::Node<Order> {
+            fn r#customer(&self) -> ::core::result::Result< <#customer as ::parallax::__private::Accessed>::Loaded, ::parallax::Unloaded,> {
+                <#customer as ::parallax::__private::Accessed>::load(self, "buyer")
+            }
+            fn order_lines(&self) -> ::core::result::Result< <#lines as ::parallax::__private::Accessed>::Loaded, ::parallax::Unloaded,> {
+                <#lines as ::parallax::__private::Accessed>::load(self, "orderLines")
+            }
+        }
+    }
+}
+
 #[test]
-fn relationships_and_a_storage_policy_expand_to_tokens_and_declarations() {
+fn relationships_and_a_storage_policy_expand_to_tokens_accessors_and_declarations() {
     let fields = order_fields();
     let (draft, encode_draft) = order_draft();
     let output = entity(quote! {
@@ -1115,8 +1143,11 @@ fn relationships_and_a_storage_policy_expand_to_tokens_and_declarations() {
             pub id: i64,
         }
     });
+    let accessors = order_accessors();
     let expected = quote! {
         #fields
+
+        #accessors
 
         #draft
 
