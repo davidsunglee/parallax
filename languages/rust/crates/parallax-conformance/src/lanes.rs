@@ -12,7 +12,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use parallax::{
-    Database, DomainModel, EntityMetadata, NodeIter, Readable, ScopedDatabase, Wire, WireQuery,
+    Database, DomainModel, EntityMetadata, Node, Readable, ScopedDatabase, Wire, WireQuery,
 };
 use parallax_core::{
     Bind, Binding, Category, DatabaseAdapter, PortError, ResolvedBinding, Statement,
@@ -145,7 +145,7 @@ impl Context<'_> {
     fn published(
         &self,
         target: &str,
-        roots: NodeIter<Wire>,
+        roots: impl Iterator<Item = Node<Wire>>,
     ) -> Result<(&'static str, JsonValue), Unassembled> {
         if self.case.then().get("graph").is_none() {
             return Ok(("rows", self.rows(target, roots)?));
@@ -155,7 +155,11 @@ impl Context<'_> {
 
     /// The graph of the roots `roots`: each root's Wire value, under the
     /// local name of the queried entity.
-    fn graph(&self, target: &str, roots: NodeIter<Wire>) -> Result<JsonValue, Unassembled> {
+    fn graph(
+        &self,
+        target: &str,
+        roots: impl Iterator<Item = Node<Wire>>,
+    ) -> Result<JsonValue, Unassembled> {
         let roots = roots
             .map(|node| to_value(&node.to_wire()).map_err(|error| error.to_string()))
             .collect::<Result<_, _>>()?;
@@ -166,7 +170,11 @@ impl Context<'_> {
     /// The rows of the roots `roots`, each node's Wire value keyed by its
     /// attributes' columns, the shape a case states rows in; what a root's
     /// included relationships reach is no part of its row.
-    fn rows(&self, target: &str, roots: NodeIter<Wire>) -> Result<JsonValue, Unassembled> {
+    fn rows(
+        &self,
+        target: &str,
+        roots: impl Iterator<Item = Node<Wire>>,
+    ) -> Result<JsonValue, Unassembled> {
         let entity = self.entity(target)?;
         let rows = roots
             .map(|node| {
@@ -486,19 +494,32 @@ async fn lane(context: &Context<'_>) -> Result<Ran, Failure> {
     }
 }
 
-/// A read case: one standalone find, or the page `when.page` states, and
-/// the same read of each equivalent encoding the case states, which must
-/// present the same statements and publish the same rows or graph. A child
-/// level's binds are the keys it gathered, a set whose order is no part of
-/// the statement (`m-case-format`), so they compare in any order.
+/// A read case: one standalone find, the page `when.page` states or the
+/// stream `when.stream` states, and the same read of each equivalent
+/// encoding the case states, which must present the same statements and
+/// publish the same rows or graph. A child level's binds are the keys it
+/// gathered, a set whose order is no part of the statement
+/// (`m-case-format`), so they compare in any order.
 async fn read(context: &Context<'_>) -> Result<Ran, Failure> {
     let when = context.case.when();
-    let page = when.get("page").map(window).transpose()?;
+    let delivery = match (when.get("page"), when.get("stream")) {
+        (None, None) => Delivery::Whole,
+        (Some(page), None) => {
+            let (size, offset) = window(page)?;
+            Delivery::Page { size, offset }
+        }
+        (None, Some(stream)) => Delivery::Stream(batch_size(stream)?),
+        (Some(_), Some(_)) => {
+            return Err(Failure::Case(
+                "the read states both a page and a stream".to_owned(),
+            ));
+        }
+    };
     let (target, query) = query(
         when.get("objectQuery")
             .ok_or_else(|| "the read names no objectQuery".to_owned())?,
     )?;
-    let (emissions, published) = deliver(context, &target, query, page).await?;
+    let (emissions, published) = deliver(context, &target, query, delivery).await?;
     let calls = emissions.len();
     let encodings = match when.get("equivalentEncodings") {
         None => &[][..],
@@ -532,7 +553,7 @@ async fn read(context: &Context<'_>) -> Result<Ran, Failure> {
     };
     for (index, encoding) in encodings.iter().enumerate() {
         let (target, query) = self::query(encoding)?;
-        let (presented, publishing) = deliver(context, &target, query, page).await?;
+        let (presented, publishing) = deliver(context, &target, query, delivery).await?;
         if (unordered(&presented), &publishing) != (unordered(&emissions), &published) {
             return Err(Failure::Case(format!(
                 "equivalentEncodings/{index} reads otherwise than the objectQuery"
@@ -563,25 +584,60 @@ pub(crate) fn window(page: &JsonValue) -> Result<(usize, usize), Unassembled> {
     Ok((field("size")?, field("offset")?))
 }
 
+/// The page size of the stream `stream` states.
+pub(crate) fn batch_size(stream: &JsonValue) -> Result<usize, Unassembled> {
+    match stream {
+        JsonValue::Mapping(fields) => match fields.get("batchSize") {
+            Some(JsonValue::Integer(integer)) => integer
+                .to_string()
+                .parse()
+                .map_err(|_| "the stream's batchSize is no count".to_owned()),
+            _ => Err("the stream states no integer batchSize".to_owned()),
+        },
+        _ => Err("the stream is not a mapping".to_owned()),
+    }
+}
+
+/// How a read case delivers its roots.
+#[derive(Debug, Clone, Copy)]
+enum Delivery {
+    Whole,
+    Page {
+        size: usize,
+        offset: usize,
+    },
+    /// A stream of pages of this many roots, drained.
+    Stream(usize),
+}
+
 /// What one standalone read of `query`, over `target`, presents and
-/// publishes: every root it selects, or the page `page` sizes and offsets,
-/// beside whether another root follows that page.
+/// publishes: every root it selects, the page `delivery` sizes and offsets,
+/// beside whether another root follows that page, or every root a stream
+/// of pages of the size it states delivers.
 async fn deliver(
     context: &Context<'_>,
     target: &str,
     query: WireQuery,
-    page: Option<(usize, usize)>,
+    delivery: Delivery,
 ) -> Result<(Vec<Emission>, Vec<(&'static str, JsonValue)>), Failure> {
     let mark = context.ledger.mark();
-    let published = match page {
-        None => {
+    let published = match delivery {
+        Delivery::Whole => {
             let snapshot = context.scoped.find(query).await?;
             vec![context.published(target, snapshot.iter())?]
         }
-        Some((size, offset)) => {
+        Delivery::Page { size, offset } => {
             let page = context.scoped.page(query, size).offset(offset).await?;
             let has_next = object([("hasNext", JsonValue::Bool(page.has_next()))]);
             vec![context.published(target, page.iter())?, ("page", has_next)]
+        }
+        Delivery::Stream(size) => {
+            let mut stream = context.scoped.stream(query).page_size(size);
+            let mut roots = Vec::new();
+            while let Some(root) = stream.try_next().await? {
+                roots.push(root);
+            }
+            vec![context.published(target, roots.into_iter())?]
         }
     };
     let emissions = context

@@ -229,6 +229,21 @@ impl core::marker::Unpin for parallax_core::ErrorKind
 impl core::marker::UnsafeUnpin for parallax_core::ErrorKind
 impl core::panic::unwind_safe::RefUnwindSafe for parallax_core::ErrorKind
 impl core::panic::unwind_safe::UnwindSafe for parallax_core::ErrorKind
+pub enum parallax_core::Following
+pub parallax_core::Following::End
+pub parallax_core::Following::Page(parallax_core::ReadPlan)
+pub parallax_core::Following::Refused(parallax_core::Error)
+impl core::fmt::Debug for parallax_core::Following
+pub fn parallax_core::Following::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Forget for parallax_core::Following
+impl core::marker::Freeze for parallax_core::Following
+impl core::marker::Move for parallax_core::Following
+impl core::marker::Send for parallax_core::Following
+impl core::marker::Sync for parallax_core::Following
+impl core::marker::Unpin for parallax_core::Following
+impl core::marker::UnsafeUnpin for parallax_core::Following
+impl !core::panic::unwind_safe::RefUnwindSafe for parallax_core::Following
+impl !core::panic::unwind_safe::UnwindSafe for parallax_core::Following
 pub enum parallax_core::InheritanceMetadata<'m, S: parallax_core::model::metadata::stage::Stage>
 pub parallax_core::InheritanceMetadata::AbstractSubtype
 pub parallax_core::InheritanceMetadata::AbstractSubtype::parent: parallax_core::EntityMetadata<'m, S>
@@ -1720,6 +1735,7 @@ impl !core::panic::unwind_safe::RefUnwindSafe for parallax_core::Error
 impl !core::panic::unwind_safe::UnwindSafe for parallax_core::Error
 pub struct parallax_core::FetchedGraph
 impl parallax_core::FetchedGraph
+pub fn parallax_core::FetchedGraph::following(&self, parallax_core::ReadPlan) -> parallax_core::Following
 pub fn parallax_core::FetchedGraph::has_next(&self) -> bool
 pub fn parallax_core::FetchedGraph::includes(&self) -> &alloc::rcs::arc::Arc<parallax_core::IncludeTree>
 pub fn parallax_core::FetchedGraph::into_positions(self) -> alloc::boxed::Box<[parallax_core::PositionRows]>
@@ -2308,6 +2324,7 @@ pub fn parallax_core::ReadPlan::at_most_one(self) -> Self
 pub fn parallax_core::ReadPlan::includes(&self) -> &alloc::rcs::arc::Arc<parallax_core::IncludeTree>
 pub fn parallax_core::ReadPlan::new(parallax_core::EntityMetadata<'_>, parallax_core::ObjectQuery) -> core::result::Result<Self, parallax_core::Error>
 pub fn parallax_core::ReadPlan::paged(self, u64, u64) -> core::result::Result<Self, parallax_core::Error>
+pub fn parallax_core::ReadPlan::streamed(self, u64) -> core::result::Result<Self, parallax_core::Error>
 impl core::clone::Clone for parallax_core::ReadPlan
 pub fn parallax_core::ReadPlan::clone(&self) -> Self
 impl core::cmp::PartialEq for parallax_core::ReadPlan

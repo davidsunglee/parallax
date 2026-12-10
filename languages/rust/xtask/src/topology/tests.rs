@@ -282,8 +282,8 @@ fn an_artifact_row_edited_alone_fails() {
     let mut repository = Fixture::repository();
     replace_once(
         &mut repository.page,
-        "| `jiff`, `rust_decimal`, `serde`, `uuid` | `parallax-core`, `parallax-macros` |",
-        "| `jiff`, `rust_decimal`, `serde`, `uuid` | `parallax-core` |",
+        "`serde`, `uuid` | `parallax-core`, `parallax-macros` |",
+        "`serde`, `uuid` | `parallax-core` |",
     );
 
     assert_eq!(
@@ -515,8 +515,8 @@ fn a_support_scope_without_its_crate_fails() {
     repository.undepend("parallax", "parallax-macros");
     replace_once(
         &mut repository.page,
-        "| `jiff`, `rust_decimal`, `serde`, `uuid` | `parallax-core`, `parallax-macros` |",
-        "| `jiff`, `rust_decimal`, `serde`, `uuid` | `parallax-core` |",
+        "`serde`, `uuid` | `parallax-core`, `parallax-macros` |",
+        "`serde`, `uuid` | `parallax-core` |",
     );
 
     assert_eq!(

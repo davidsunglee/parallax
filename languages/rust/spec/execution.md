@@ -152,8 +152,13 @@ The future of a single operation, a connect, a read, a `try_next()`, a
 `next_key` or a write, abandons that operation when so dropped: its running
 statement is cancelled, it publishes nothing, and a connection it took returns
 to the pool clean or is discarded. A stream whose `try_next()` was abandoned
-is finished. Inside a transaction an abandoned operation also makes the
-attempt rollback-only
+is finished: its next `try_next()` fails with the kind `Usage` and the code
+`stream-abandoned`, and every call after that answers `None`. A poll through
+`futures_core::Stream` cannot tell a dropped poll from a paused one, so a
+`next()` dropped while a page is read leaves that page in flight, and the
+stream's next poll, through either interface, resumes it. Dropping the stream
+abandons the page it was reading. Inside a transaction an abandoned operation
+also makes the attempt rollback-only
 ([Attempts](../../../core/spec/m-execution.md#attempts)): later operations on
 its context are refused and nothing commits.
 [Automatic Retry](../../../core/spec/m-auto-retry.md) owns whether the closure

@@ -13,7 +13,9 @@ use parallax_core::{
     EntityMetadata, Error, ErrorKind, Origin, ReadPlan, RootId, Runtime, TaskId,
 };
 
+use crate::read::Query;
 use crate::read::sealed::{Fetching, ReadSource};
+use crate::stream::{SnapshotStream, Source};
 use crate::typed_model::{Decoder, TypedModel, Types};
 
 /// The statement cache's capacity when the builder sets none.
@@ -213,6 +215,10 @@ impl ReadSource for ScopedDatabase {
             fetched.map(|fetched| (fetched, Origin::Standalone))
         })
     }
+
+    fn stream_source(&self) -> Source<'_> {
+        Source::Scope(self.clone())
+    }
 }
 
 /// One attempt of a writable transaction, which the closure `transact` runs
@@ -347,6 +353,16 @@ async fn exclusive<T, E: From<Error>>(
 }
 
 impl ScopedDatabase {
+    /// The roots `query` selects, delivered page by page as
+    /// [`Readable::stream`](crate::Readable::stream) delivers them, by a
+    /// stream that owns a clone of this scope: it can be returned, stored
+    /// or moved into a task. Each page leases a connection and releases it
+    /// before the page's first root is handed out, so the stream holds none
+    /// between pages.
+    pub fn stream<Q: Query + 'static>(&self, query: Q) -> SnapshotStream<'static, Q::Target> {
+        SnapshotStream::new(Source::Scope(self.clone()), query)
+    }
+
     /// Runs `work` in a writable transaction, which commits when `work`
     /// returns `Ok` and rolls back when it returns `Err`.
     ///

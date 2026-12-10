@@ -85,9 +85,11 @@ pub fn parallax::prelude::Entity::filter(impl core::ops::function::FnOnce(&Self:
 pub trait parallax::prelude::Readable: parallax::read::sealed::ReadSource
 pub fn parallax::prelude::Readable::find<Q: parallax::Query>(&self, Q) -> parallax::Find<'_, Self, Q> where Self: core::marker::Sized
 pub fn parallax::prelude::Readable::page<Q: parallax::Query>(&self, Q, usize) -> parallax::Page<'_, Self, Q> where Self: core::marker::Sized
+pub fn parallax::prelude::Readable::stream<'r, Q: parallax::Query + 'r>(&'r self, Q) -> parallax::SnapshotStream<'r, <Q as parallax::Query>::Target> where Self: core::marker::Sized
 impl<S: parallax::read::sealed::ReadSource> parallax::Readable for S
 pub fn S::find<Q: parallax::Query>(&self, Q) -> parallax::Find<'_, Self, Q> where Self: core::marker::Sized
 pub fn S::page<Q: parallax::Query>(&self, Q, usize) -> parallax::Page<'_, Self, Q> where Self: core::marker::Sized
+pub fn S::stream<'r, Q: parallax::Query + 'r>(&'r self, Q) -> parallax::SnapshotStream<'r, <Q as parallax::Query>::Target> where Self: core::marker::Sized
 pub trait parallax::prelude::ValueObject: core::marker::Sized + 'static
 pub enum parallax::Composed
 impl core::fmt::Debug for parallax::Composed
@@ -524,6 +526,7 @@ impl<'s, T> core::panic::unwind_safe::UnwindSafe for parallax::Scope<'s, T> wher
 pub struct parallax::ScopedDatabase(_)
 impl parallax::ScopedDatabase
 pub async fn parallax::ScopedDatabase::read_only<E, T>(&self, impl core::ops::async_function::AsyncFn(&parallax::ReadOnlyTxnContext) -> core::result::Result<T, E>) -> core::result::Result<T, E> where E: core::convert::From<parallax_core::error::Error>
+pub fn parallax::ScopedDatabase::stream<Q: parallax::Query + 'static>(&self, Q) -> parallax::SnapshotStream<'static, <Q as parallax::Query>::Target>
 pub async fn parallax::ScopedDatabase::transact<E, T>(&self, impl core::ops::async_function::AsyncFn(&parallax::TxnContext) -> core::result::Result<T, E>) -> core::result::Result<T, E> where E: core::convert::From<parallax_core::error::Error>
 impl core::clone::Clone for parallax::ScopedDatabase
 pub fn parallax::ScopedDatabase::clone(&self) -> Self
@@ -589,6 +592,26 @@ impl<R> core::marker::Unpin for parallax::SnapshotPage<R>
 impl<R> core::marker::UnsafeUnpin for parallax::SnapshotPage<R>
 impl<R> !core::panic::unwind_safe::RefUnwindSafe for parallax::SnapshotPage<R>
 impl<R> !core::panic::unwind_safe::UnwindSafe for parallax::SnapshotPage<R>
+pub struct parallax::SnapshotStream<'r, R: parallax::Representation>
+impl<'r, R: parallax::Representation> parallax::SnapshotStream<'r, R>
+pub fn parallax::SnapshotStream<'r, R>::page_size(self, usize) -> Self
+pub async fn parallax::SnapshotStream<'r, R>::try_next(&mut self) -> core::result::Result<core::option::Option<parallax::Node<R>>, parallax_core::error::Error>
+impl<R: parallax::Representation> core::fmt::Debug for parallax::SnapshotStream<'_, R>
+pub fn parallax::SnapshotStream<'_, R>::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl<R: parallax::Representation> futures_core::stream::FusedStream for parallax::SnapshotStream<'_, R>
+pub fn parallax::SnapshotStream<'_, R>::is_terminated(&self) -> bool
+impl<R: parallax::Representation> futures_core::stream::Stream for parallax::SnapshotStream<'_, R>
+pub type parallax::SnapshotStream<'_, R>::Item = core::result::Result<parallax::Node<R>, parallax_core::error::Error>
+pub fn parallax::SnapshotStream<'_, R>::poll_next(core::pin::Pin<&mut Self>, &mut core::task::wake::Context<'_>) -> core::task::poll::Poll<core::option::Option<Self::Item>>
+impl<'r, R> core::marker::Forget for parallax::SnapshotStream<'r, R>
+impl<'r, R> core::marker::Freeze for parallax::SnapshotStream<'r, R>
+impl<'r, R> core::marker::Move for parallax::SnapshotStream<'r, R>
+impl<'r, R> core::marker::Send for parallax::SnapshotStream<'r, R>
+impl<'r, R> !core::marker::Sync for parallax::SnapshotStream<'r, R>
+impl<'r, R> core::marker::Unpin for parallax::SnapshotStream<'r, R>
+impl<'r, R> core::marker::UnsafeUnpin for parallax::SnapshotStream<'r, R>
+impl<'r, R> !core::panic::unwind_safe::RefUnwindSafe for parallax::SnapshotStream<'r, R>
+impl<'r, R> !core::panic::unwind_safe::UnwindSafe for parallax::SnapshotStream<'r, R>
 pub struct parallax::SortKey<E>
 impl<E> parallax::SortKey<E>
 pub fn parallax::SortKey<E>::nulls_first(self) -> Self
@@ -900,9 +923,11 @@ pub type parallax::TypedQuery<T>::Target = T
 pub trait parallax::Readable: parallax::read::sealed::ReadSource
 pub fn parallax::Readable::find<Q: parallax::Query>(&self, Q) -> parallax::Find<'_, Self, Q> where Self: core::marker::Sized
 pub fn parallax::Readable::page<Q: parallax::Query>(&self, Q, usize) -> parallax::Page<'_, Self, Q> where Self: core::marker::Sized
+pub fn parallax::Readable::stream<'r, Q: parallax::Query + 'r>(&'r self, Q) -> parallax::SnapshotStream<'r, <Q as parallax::Query>::Target> where Self: core::marker::Sized
 impl<S: parallax::read::sealed::ReadSource> parallax::Readable for S
 pub fn S::find<Q: parallax::Query>(&self, Q) -> parallax::Find<'_, Self, Q> where Self: core::marker::Sized
 pub fn S::page<Q: parallax::Query>(&self, Q, usize) -> parallax::Page<'_, Self, Q> where Self: core::marker::Sized
+pub fn S::stream<'r, Q: parallax::Query + 'r>(&'r self, Q) -> parallax::SnapshotStream<'r, <Q as parallax::Query>::Target> where Self: core::marker::Sized
 pub trait parallax::Representation: parallax::snapshot::sealed::Sealed + core::marker::Send + core::marker::Sync + 'static
 pub type parallax::Representation::Draft: core::default::Default + core::marker::Send + core::marker::Sync + 'static
 pub type parallax::Representation::Row: core::marker::Send + core::marker::Sync + 'static

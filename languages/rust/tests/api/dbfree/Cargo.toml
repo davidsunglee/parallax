@@ -9,6 +9,7 @@ publish.workspace = true
 arbitrary-precision = ["serde_json/arbitrary_precision"]
 
 [dev-dependencies]
+futures-core.workspace = true
 jiff.workspace = true
 parallax = { workspace = true, features = ["jiff", "rust_decimal", "serde", "uuid"] }
 parallax-descriptor.workspace = true

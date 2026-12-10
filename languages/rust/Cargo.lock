@@ -396,6 +396,7 @@ dependencies = [
 name = "parallax"
 version = "0.0.0"
 dependencies = [
+ "futures-core",
  "jiff",
  "parallax-core",
  "parallax-macros",
@@ -487,6 +488,7 @@ dependencies = [
 name = "parallax-test-api-dbfree"
 version = "0.0.0"
 dependencies = [
+ "futures-core",
  "jiff",
  "parallax",
  "parallax-descriptor",

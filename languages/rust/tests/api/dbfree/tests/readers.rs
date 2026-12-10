@@ -1,9 +1,10 @@
 use std::future::Future;
 
+use futures_core::{FusedStream, Stream};
 use parallax::prelude::*;
 use parallax::{
     Error, Node, NodeIter, NodeList, ReadOnlyTxnContext, Readable, ScopedDatabase, Snapshot,
-    SnapshotPage, TxnContext, Wire,
+    SnapshotPage, SnapshotStream, TxnContext, Wire,
 };
 
 /// No `Debug`: a node prints without it.
@@ -45,6 +46,50 @@ fn spawnable_page(
     send(first_owners(db, 2))
 }
 
+/// A stream read by a helper written once for every reader.
+async fn owners(db: &impl Readable) -> Result<Vec<String>, Error> {
+    let mut wallets = db.stream(Wallet::all()).page_size(2);
+    let mut owners = Vec::new();
+    while let Some(wallet) = wallets.try_next().await? {
+        owners.push(wallet.owner.clone());
+    }
+    Ok(owners)
+}
+
+/// A scope's stream, which owns the scope it was opened on.
+fn owned(db: &ScopedDatabase) -> SnapshotStream<'static, Wallet> {
+    db.stream(Wallet::all())
+}
+
+/// A stream whose roots and failures a `Stream` consumer takes.
+fn streamed<S: Stream<Item = Result<Node<Wallet>, Error>> + FusedStream + Unpin + Send>(
+    stream: S,
+) -> S {
+    stream
+}
+
+/// A stream and its `try_next()` future, both `Send`, as `tokio::spawn`
+/// requires.
+fn spawnable_stream(
+    db: &ScopedDatabase,
+) -> impl Future<Output = Result<Vec<String>, Error>> + Send + 'static {
+    let mut wallets = send(streamed(owned(db)));
+    send(async move {
+        let mut owners = Vec::new();
+        while let Some(wallet) = send(wallets.try_next()).await? {
+            owners.push(wallet.owner.clone());
+        }
+        Ok(owners)
+    })
+}
+
+/// A stream helper on a transaction, whose future is `Send`.
+fn spawnable_transaction_stream(
+    db: &ScopedDatabase,
+) -> impl Future<Output = Result<Vec<String>, Error>> + Send + '_ {
+    send(db.read_only(async |tx| owners(tx).await))
+}
+
 /// A transaction whose future is `Send`, as `tokio::spawn` requires.
 fn spawnable(db: &ScopedDatabase) -> impl Future<Output = Result<String, Error>> + Send + '_ {
     send(db.transact(async |tx| owner_of(tx, 1).await))
@@ -64,4 +109,6 @@ fn every_reader_shares_one_read_path_and_its_futures_are_send() {
     share::<SnapshotPage<Wallet>>();
     let _ = spawnable;
     let _ = spawnable_page;
+    let _ = spawnable_stream;
+    let _ = spawnable_transaction_stream;
 }

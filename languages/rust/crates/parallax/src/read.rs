@@ -16,6 +16,7 @@ use crate::entity::IncludePath as TypedIncludePath;
 use crate::entity::{Entity, IntoSortKeys};
 use crate::field_type::FieldType;
 use crate::snapshot::{Node, Representation, Snapshot, SnapshotPage, Wire};
+use crate::stream::SnapshotStream;
 use crate::write::Assignment;
 
 /// One fetched row's members, which a derived struct reads in declaration
@@ -440,6 +441,7 @@ impl WireQuery {
 
 pub(crate) mod sealed {
     use super::{Error, FetchedGraph, Origin, ReadPlan, Root};
+    use crate::stream::Source;
 
     /// A query resolved against the model its root serves.
     pub trait IntoReadPlan {
@@ -456,6 +458,15 @@ pub(crate) mod sealed {
 
         /// Runs `plan` on the reader's connection.
         fn fetch<'a>(&'a self, plan: &'a ReadPlan) -> Fetching<'a>;
+
+        /// What a stream the reader opens reads its pages through: by
+        /// default the reader itself, borrowed.
+        fn stream_source(&self) -> Source<'_>
+        where
+            Self: Sized,
+        {
+            Source::Borrowed(self)
+        }
     }
 }
 
@@ -527,6 +538,20 @@ pub trait Readable: sealed::ReadSource {
             size,
             offset: 0,
         }
+    }
+
+    /// The roots `query` selects, delivered page by page in the order a
+    /// page follows, each page read only when the stream has handed out
+    /// every root of the page before it. Opening the stream reaches no
+    /// database. A stream opened in a transaction borrows its context; one
+    /// opened on a scope here borrows the scope, and
+    /// [`ScopedDatabase::stream`](crate::ScopedDatabase::stream) opens one
+    /// that owns it.
+    fn stream<'r, Q: Query + 'r>(&'r self, query: Q) -> SnapshotStream<'r, Q::Target>
+    where
+        Self: Sized,
+    {
+        SnapshotStream::new(self.stream_source(), query)
     }
 }
 

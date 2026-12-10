@@ -9,6 +9,7 @@ mod framework_owned;
 mod query_document;
 mod read;
 mod snapshot;
+mod stream;
 mod typed_model;
 mod value_object;
 mod write;
@@ -39,6 +40,7 @@ pub use snapshot::{
     Node, NodeIter, NodeList, Representation, Snapshot, SnapshotPage, Unloaded, Wire, WireMember,
     WireObject,
 };
+pub use stream::SnapshotStream;
 pub use typed_model::{Composed, Empty, TypedModel, TypedModelBuilder};
 pub use value_object::ValueObject;
 pub use write::{

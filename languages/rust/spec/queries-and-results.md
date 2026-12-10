@@ -143,12 +143,27 @@ while let Some(order) = orders.try_next().await? { .. }
   `query-feature-unsupported` before any statement, the flush of buffered
   writes included; a scope and `read_only` page any entity.
 - **`stream(query)`** delivers results page by page, `.page_size(n)` results
-  to a page. The stream implements `futures_core::Stream` and has a
-  `try_next()` of its own, so a loop needs no import, no further crate and no
-  pinning step. A stream a transaction opened borrows that transaction's
-  context. [Execution](execution.md#dropping-and-deadlines) states what
-  dropping a read's future or a stream's `try_next()` before it completes
-  does.
+  to a page and 1024 unless it is set, in the order a page follows, the
+  query's `.limit(..)` capping the whole stream. The stream implements
+  `futures_core::Stream` and has a `try_next()` of its own, so a loop needs
+  no import, no further crate and no pinning step. Opening a stream reaches
+  no database: the first `try_next()` reads the first page, and refuses a
+  page size of zero as `query-clause-invalid`. Each failure is reported
+  once, after every result before it, and every call after it answers
+  `None`. Two results at one position of that order fail the stream with
+  the kind `InvalidData` and the code
+  `snapshot-stream-continuation-order-not-total`, after the results before
+  them.
+  - A scope's `stream` owns a clone of the scope, so the stream can be
+    returned, stored or moved into a task. Each page leases a connection and
+    releases it before the page's first result is handed out.
+  - A stream a transaction opened borrows that transaction's context, and
+    flushes its buffered writes before each page. Inside `transact`, a
+    stream of an entity with no version member is refused as
+    `query-feature-unsupported`, as such a page is.
+
+  [Execution](execution.md#dropping-and-deadlines) states what dropping a
+  read's future or a stream's `try_next()` before it completes does.
 
 ## What a read returns
 
