@@ -817,6 +817,19 @@ rust-test-provider-contract:
 rust-test-distribution:
     cd {{rust}} && cargo xtask test-surface tests/distribution
 
+# A focused selector like python-test-pydantic-floor, differing in the features
+# it builds with rather than in what it selects. Cargo unifies a feature across
+# an application's graph, so one enabling serde_json's `arbitrary_precision`
+# builds Parallax with it too; the test packages' `arbitrary-precision` feature
+# forwards it, in a target directory of its own so the main build keeps its
+# features. The directory is absolute because trybuild reads it from the package
+# directory it runs in. No aggregate composes it: a scheduling class has one test
+# command (core/spec/language-testing.md §7), so CI owns it in a job of its own.
+[metadata("runtime:medium")]
+[doc("Focused: every database-free Rust test with serde_json's arbitrary_precision feature on.")]
+rust-test-arbitrary-precision:
+    cd {{rust}} && CARGO_TARGET_DIR="$(pwd)/target/arbitrary-precision" cargo nextest run --profile dbfree --locked --features parallax-test-unit-dbfree/arbitrary-precision,parallax-test-api-dbfree/arbitrary-precision
+
 # Reads the reports the class commands left rather than depending on them, as
 # python-coverage-diff does: in CI each class runs as another job, whose report
 # lands in a directory of its own under the same root. Only the reports named for

@@ -113,3 +113,19 @@ fn a_document_that_is_no_object_query_fails_as_the_deserializers_error() {
         assert!(error.contains(message), "{document}: {error}");
     }
 }
+
+#[cfg(feature = "arbitrary-precision")]
+#[test]
+fn a_document_number_serde_json_hands_over_under_arbitrary_precision_keeps_its_written_digits() {
+    for value in [
+        "9007199254740993.0",
+        "-9223372036854775809",
+        "18446744073709551616",
+    ] {
+        let document = format!(
+            r#"{{ "target": "Wallet", "predicate": {{ "eq": {{ "path": "Wallet.id", "value": {value} }} }} }}"#
+        );
+        let query = read(&document).unwrap_or_else(|error| panic!("{document}: {error}"));
+        assert!(format!("{query:?}").contains(value), "{query:?}");
+    }
+}

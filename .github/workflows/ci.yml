@@ -652,6 +652,33 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  # Every Rust test that reaches no database, built with serde_json's
+  # `arbitrary_precision` feature on, as an application enabling it builds
+  # Parallax. The recipe is a focused selector and is therefore no aggregate's
+  # dependency (core/spec/language-testing.md §3); this job is what runs it on
+  # every change, as python-test-pydantic-floor's runs the Pydantic floor.
+  rust-test-arbitrary-precision:
+    if: github.event_name == 'push' || github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: extractions/setup-just@v4
+      - name: Install the pinned Rust toolchain
+        working-directory: languages/rust
+        run: rustup toolchain install
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest@0.9.152
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            languages/rust/target
+          key: rust-test-arbitrary-precision-${{ runner.os }}-${{ hashFiles('languages/rust/Cargo.lock', 'languages/rust/rust-toolchain.toml') }}
+      - name: just rust-test-arbitrary-precision
+        run: just rust-test-arbitrary-precision
+
   # Every Rust test that reaches a database, instrumented once in a target
   # directory of its own. The fixture crate starts the pinned server on the
   # runner's Docker. Its lcov report is named for the tree it measured, as the
