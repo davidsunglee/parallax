@@ -170,12 +170,17 @@ mod serde_impls {
     /// container. A number arrives as precisely as the deserializer holds it:
     /// as an integer, as the digits `serde_json` hands over under its
     /// `arbitrary_precision` feature and `parallax_yaml_json::from_value`
-    /// hands over alike, or as a binary64 alone.
+    /// hands over alike to a reader asking by `DIGITS`, or as a binary64
+    /// alone.
     impl<'de> Deserialize<'de> for Literal {
         fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-            deserializer.deserialize_any(LiteralVisitor)
+            deserializer.deserialize_newtype_struct(DIGITS, LiteralVisitor)
         }
     }
+
+    /// The newtype name `parallax_yaml_json::from_value` hands numbers over
+    /// by their digits to, and every other value as it is.
+    const DIGITS: &str = "$parallax::private::Digits";
 
     /// The key `serde_json` names a number by under `arbitrary_precision`: a
     /// mapping of this one key to the number's digits.
@@ -188,6 +193,13 @@ mod serde_impls {
 
         fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
             formatter.write_str("a non-null string, number or boolean literal")
+        }
+
+        fn visit_newtype_struct<D: Deserializer<'de>>(
+            self,
+            deserializer: D,
+        ) -> Result<Literal, D::Error> {
+            deserializer.deserialize_any(self)
         }
 
         fn visit_bool<E: de::Error>(self, value: bool) -> Result<Literal, E> {
