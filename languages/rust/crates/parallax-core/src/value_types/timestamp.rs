@@ -73,7 +73,7 @@ impl FromStr for Timestamp {
     type Err = ConversionError;
 
     fn from_str(text: &str) -> Result<Self, Self::Err> {
-        parse(text.as_bytes()).map_err(|refusal| {
+        Self::parse(text.as_bytes()).map_err(|refusal| {
             let reason = match refusal {
                 Refusal::Malformed => {
                     "expected UTC text `YYYY-MM-DDThh:mm:ssZ`, with no fraction or a fraction of three or six digits before the `Z`"
@@ -85,20 +85,24 @@ impl FromStr for Timestamp {
     }
 }
 
-fn parse(text: &[u8]) -> Result<Timestamp, Refusal> {
-    let Some((date, [b'T', time @ .., b'Z'])) = text.split_at_checked(10) else {
-        return Err(Refusal::Malformed);
-    };
-    let date = Date::parse(date);
-    let time = Time::parse(time);
-    // A malformed part outranks an impossible one, whichever part it is in.
-    let (date, time) = match (date, time) {
-        (Err(Refusal::Malformed), _) | (_, Err(Refusal::Malformed)) => Err(Refusal::Malformed),
-        (date, time) => date.and_then(|date| time.map(|time| (date, time))),
-    }?;
-    let microseconds = i64::from(date.unix_days()) * MICROSECONDS_PER_DAY
-        + time.microseconds_since_midnight().cast_signed();
-    Ok(Timestamp(microseconds))
+impl Timestamp {
+    /// The instant UTC text `YYYY-MM-DDThh:mm:ssZ` spells, with no fraction
+    /// or a fraction of three or six digits.
+    pub(crate) fn parse(text: &[u8]) -> Result<Self, Refusal> {
+        let Some((date, [b'T', time @ .., b'Z'])) = text.split_at_checked(10) else {
+            return Err(Refusal::Malformed);
+        };
+        let date = Date::parse(date);
+        let time = Time::parse(time);
+        // A malformed part outranks an impossible one, whichever part it is in.
+        let (date, time) = match (date, time) {
+            (Err(Refusal::Malformed), _) | (_, Err(Refusal::Malformed)) => Err(Refusal::Malformed),
+            (date, time) => date.and_then(|date| time.map(|time| (date, time))),
+        }?;
+        let microseconds = i64::from(date.unix_days()) * MICROSECONDS_PER_DAY
+            + time.microseconds_since_midnight().cast_signed();
+        Ok(Timestamp(microseconds))
+    }
 }
 
 #[cfg(feature = "jiff")]

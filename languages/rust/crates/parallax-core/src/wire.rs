@@ -5,6 +5,7 @@ use std::fmt;
 
 use crate::neutral_type::NeutralType;
 use crate::value::Value;
+use crate::value_types::{Date, Refusal, Time, Timestamp};
 
 /// A document's serialized literal: a non-null string, number or boolean,
 /// not yet typed by the member it is compared with.
@@ -97,10 +98,22 @@ impl Literal {
             },
             NeutralType::Numeric(_) => text(|text| text.parse().ok().map(Value::Numeric), self),
             NeutralType::Bytes => text(|text| bytes(text).map(Value::Bytes), self),
-            NeutralType::Date => text(|text| text.parse().ok().map(Value::Date), self),
-            NeutralType::Time => text(|text| text.parse().ok().map(Value::Time), self),
-            NeutralType::Timestamp => text(|text| text.parse().ok().map(Value::Timestamp), self),
+            NeutralType::Date => self.spelled(Date::parse).map(Value::Date),
+            NeutralType::Time => self.spelled(Time::parse).map(Value::Time),
+            NeutralType::Timestamp => self.spelled(Timestamp::parse).map(Value::Timestamp),
             NeutralType::Uuid => text(|text| text.parse().ok().map(Value::Uuid), self),
+        }
+    }
+
+    /// The value a string spells in a grammar whose impossible spellings
+    /// denote no value, as `2026-02-30` does.
+    fn spelled<T>(self, parse: fn(&[u8]) -> Result<T, Refusal>) -> Result<T, LiteralRefusal> {
+        match self {
+            Self::String(text) => parse(text.as_bytes()).map_err(|refusal| match refusal {
+                Refusal::Malformed => LiteralRefusal::TypeMismatch,
+                Refusal::Impossible => LiteralRefusal::OutOfSpace,
+            }),
+            _ => Err(LiteralRefusal::TypeMismatch),
         }
     }
 

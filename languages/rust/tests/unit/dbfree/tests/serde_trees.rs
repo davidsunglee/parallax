@@ -108,6 +108,37 @@ fn a_tree_of_any_integer_serializes_and_reads_back() {
     );
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+struct Code(u16);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+enum Side {
+    Left,
+    Right,
+}
+
+#[test]
+fn a_map_keyed_by_any_type_a_key_spells_reads_back_from_its_tree() {
+    fn survives<K: Serialize + for<'de> Deserialize<'de> + Ord + std::fmt::Debug>(
+        keys: impl IntoIterator<Item = K>,
+    ) {
+        let map: BTreeMap<K, String> = keys
+            .into_iter()
+            .map(|key| (key, "named".to_owned()))
+            .collect();
+        let tree = to_value(&map).unwrap();
+        assert_eq!(from_value::<BTreeMap<K, String>>(&tree).unwrap(), map);
+    }
+    survives([-1_i32, 7]);
+    survives([u128::MAX]);
+    survives([true, false]);
+    survives(['k']);
+    survives([Code(404)]);
+    survives([Side::Left, Side::Right]);
+    let worded = parse_json(r#"{"one": "named"}"#).unwrap();
+    assert!(from_value::<BTreeMap<i32, String>>(&worded).is_err());
+}
+
 /// A map that writes `key` twice.
 struct Repeated(&'static str);
 
@@ -226,10 +257,37 @@ fn a_literal_reads_from_a_tree_and_decodes_by_its_declared_type() {
             LiteralRefusal::TypeMismatch,
         ),
         ("\"0a1\"", NeutralType::Bytes, LiteralRefusal::TypeMismatch),
+        ("20260101", NeutralType::Date, LiteralRefusal::TypeMismatch),
+        (
+            "\"tomorrow\"",
+            NeutralType::Date,
+            LiteralRefusal::TypeMismatch,
+        ),
         (
             "\"2026-02-30\"",
             NeutralType::Date,
+            LiteralRefusal::OutOfSpace,
+        ),
+        ("\"noon\"", NeutralType::Time, LiteralRefusal::TypeMismatch),
+        (
+            "\"24:00:00\"",
+            NeutralType::Time,
+            LiteralRefusal::OutOfSpace,
+        ),
+        (
+            "\"2026-01-15\"",
+            NeutralType::Timestamp,
             LiteralRefusal::TypeMismatch,
+        ),
+        (
+            "\"2026-02-30T09:30:00Z\"",
+            NeutralType::Timestamp,
+            LiteralRefusal::OutOfSpace,
+        ),
+        (
+            "\"0000-01-01T00:00:00Z\"",
+            NeutralType::Timestamp,
+            LiteralRefusal::OutOfSpace,
         ),
     ] {
         assert_eq!(decoded(text, declared), Err(refusal), "{text}");

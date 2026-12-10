@@ -15,6 +15,7 @@ pub use self::uuid::Uuid;
 pub use date::Date;
 pub use error::ConversionError;
 pub use numeric::Numeric;
+pub(crate) use spelling::Refusal;
 pub use time::Time;
 pub use timestamp::Timestamp;
 

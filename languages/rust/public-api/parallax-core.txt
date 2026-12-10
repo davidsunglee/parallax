@@ -2584,5 +2584,6 @@ pub fn parallax_core::ResultSet::row(&self, usize) -> &dyn parallax_core::Result
 pub trait parallax_core::ResultSetRow: core::marker::Send + core::marker::Sync
 pub fn parallax_core::ResultSetRow::value(&self, usize, parallax_core::NeutralType) -> core::result::Result<parallax_core::Value, parallax_core::CellError>
 pub fn parallax_core::entity_named<'m>(&'m parallax_core::DomainModel, &str) -> core::result::Result<parallax_core::EntityMetadata<'m>, parallax_core::Error>
+pub fn parallax_core::is_entity_spelling(&str) -> bool
 pub fn parallax_core::resolve(&parallax_core::Binding, &parallax_core::DomainModel) -> core::result::Result<parallax_core::ResolvedBinding, parallax_core::BindingRefusal>
 pub type parallax_core::PortFuture<'a, T> = core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<T, parallax_core::PortError>> + core::marker::Send + 'a)>>

@@ -4,7 +4,10 @@
 mod common;
 
 use common::{database, failure, scope};
-use parallax::{ErrorKind, Readable, Snapshot, Value, Wire, WireQuery};
+use parallax::prelude::*;
+use parallax::{Database, ErrorKind, Snapshot, Value, Wire, WireQuery};
+use parallax_fixture_db::{PINNED_POSTGRES, provisioner};
+use parallax_postgres::{PostgresAdapter, PostgresBinding};
 use serde_json::{Value as Json, json};
 
 fn document(query: &Json) -> WireQuery {
@@ -108,6 +111,76 @@ async fn what_the_model_refuses_in_a_well_formed_document_fails_the_read() {
             failure(db.find(document(&spelled)).await),
             (ErrorKind::Usage, code),
             "{spelled}"
+        );
+    }
+}
+
+mod sales {
+    use parallax::prelude::*;
+
+    #[derive(Entity, Debug, Clone, PartialEq)]
+    #[parallax(namespace = "sales", table = "wallet")]
+    pub struct Wallet {
+        #[parallax(primary_key)]
+        pub id: i64,
+    }
+}
+
+mod audit {
+    use parallax::prelude::*;
+
+    #[derive(Entity, Debug, Clone, PartialEq)]
+    #[parallax(namespace = "audit", table = "audit_wallet")]
+    pub struct Wallet {
+        #[parallax(primary_key)]
+        pub id: i64,
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_entity_name_two_namespaces_share_names_neither_entity() {
+    let database = provisioner().provision(&PINNED_POSTGRES).await;
+    let model = || {
+        TypedModel::builder()
+            .entity::<sales::Wallet>()
+            .entity::<audit::Wallet>()
+            .build()
+            .unwrap()
+    };
+    let binding = || {
+        PostgresBinding::default()
+            .namespace("sales", "px")
+            .namespace("audit", "px")
+    };
+    database
+        .create_tables(model().domain_model(), binding())
+        .await;
+    let db = Database::connect(
+        PostgresAdapter::builder(database.endpoint()).build(),
+        model(),
+        binding(),
+    )
+    .await
+    .unwrap()
+    .using_database_login();
+    let eq = |target: &str, path: &str| json!({ "target": target, "predicate": { "eq": { "path": path, "value": 1 } } });
+    let ambiguous = (ErrorKind::Usage, "reference-ambiguous-entity-name");
+    assert_eq!(failure(db.find(Wire::query("Wallet")).await), ambiguous);
+    assert_eq!(
+        failure(db.find(document(&eq("Wallet", "sales.Wallet.id"))).await),
+        ambiguous
+    );
+    assert_eq!(
+        failure(db.find(document(&eq("sales.Wallet", "Wallet.id"))).await),
+        ambiguous
+    );
+    for target in ["sales.Wallet", "audit.Wallet"] {
+        let path = format!("{target}.id");
+        assert!(
+            db.find(document(&eq(target, &path)))
+                .await
+                .unwrap()
+                .is_empty()
         );
     }
 }

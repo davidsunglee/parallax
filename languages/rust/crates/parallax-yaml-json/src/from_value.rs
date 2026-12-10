@@ -79,7 +79,7 @@ impl<'de> Deserializer<'de> for Tree<'de> {
             }
             JsonValue::Mapping(mapping) => {
                 let mut entries = MapDeserializer::new(
-                    mapping.iter().map(|(name, value)| (key(name), Tree(value))),
+                    mapping.iter().map(|(name, value)| (Key(name), Tree(value))),
                 );
                 let read = visitor.visit_map(&mut entries)?;
                 entries.end()?;
@@ -127,6 +127,76 @@ impl<'de> Deserializer<'de> for Tree<'de> {
         bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string
         bytes byte_buf unit unit_struct seq tuple tuple_struct map struct
         identifier ignored_any
+    }
+}
+
+/// A mapping's key, read as its string or as the number or boolean whose
+/// text `to_value` writes for a key of that type.
+#[derive(Clone, Copy)]
+struct Key<'de>(&'de str);
+
+impl<'de> IntoDeserializer<'de, FromValueError> for Key<'de> {
+    type Deserializer = Self;
+
+    fn into_deserializer(self) -> Self {
+        self
+    }
+}
+
+macro_rules! parsed_key {
+    ($($deserialize:ident => $visit:ident),+ $(,)?) => {$(
+        fn $deserialize<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, FromValueError> {
+            match self.0.parse() {
+                Ok(value) => visitor.$visit(value),
+                Err(_) => visitor.visit_borrowed_str(self.0),
+            }
+        }
+    )+};
+}
+
+impl<'de> Deserializer<'de> for Key<'de> {
+    type Error = FromValueError;
+
+    fn deserialize_any<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, FromValueError> {
+        visitor.visit_borrowed_str(self.0)
+    }
+
+    parsed_key! {
+        deserialize_bool => visit_bool,
+        deserialize_i8 => visit_i8,
+        deserialize_i16 => visit_i16,
+        deserialize_i32 => visit_i32,
+        deserialize_i64 => visit_i64,
+        deserialize_i128 => visit_i128,
+        deserialize_u8 => visit_u8,
+        deserialize_u16 => visit_u16,
+        deserialize_u32 => visit_u32,
+        deserialize_u64 => visit_u64,
+        deserialize_u128 => visit_u128,
+        deserialize_f32 => visit_f32,
+        deserialize_f64 => visit_f64,
+    }
+
+    fn deserialize_newtype_struct<V: Visitor<'de>>(
+        self,
+        _: &'static str,
+        visitor: V,
+    ) -> Result<V::Value, FromValueError> {
+        visitor.visit_newtype_struct(self)
+    }
+
+    fn deserialize_enum<V: Visitor<'de>>(
+        self,
+        _: &'static str,
+        _: &'static [&'static str],
+        visitor: V,
+    ) -> Result<V::Value, FromValueError> {
+        visitor.visit_enum(key(self.0))
+    }
+
+    forward_to_deserialize_any! {
+        char str string bytes byte_buf option unit unit_struct seq tuple tuple_struct
+        map struct identifier ignored_any
     }
 }
 

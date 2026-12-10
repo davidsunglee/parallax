@@ -44,7 +44,7 @@ pub use database_binding::{
 pub use error::{Error, ErrorKind};
 pub use execution::{Attempt, Edition, Runtime};
 pub use object_query::ObjectQuery;
-pub use predicate::{Comparison, NodeKind, Operand, Path, Predicate};
+pub use predicate::{Comparison, NodeKind, Operand, Path, Predicate, is_entity_spelling};
 pub use provenance::{AttemptId, InsertionAuthority, Origin, ReadEvidence, RootId};
 pub use read_delivery::{Fetched, MemberCells};
 pub use read_planning::{ReadPlan, entity_named};

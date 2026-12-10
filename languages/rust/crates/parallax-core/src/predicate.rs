@@ -117,13 +117,7 @@ impl Path {
         let (anchor, members) = match entity {
             Some(local) => {
                 let (spelled, members) = segments.split_at(local + 1);
-                let (name, namespace) = spelled.split_last()?;
-                let qualified = namespace
-                    .iter()
-                    .all(|segment| is_namespace_segment(segment))
-                    && is_local_name(name)
-                    && !members.is_empty();
-                qualified.then_some(())?;
+                (spells_entity(spelled) && !members.is_empty()).then_some(())?;
                 (Anchor::QueriedEntity(spelled.join(".")), members)
             }
             None => (Anchor::BoundObject, &segments[..]),
@@ -208,6 +202,22 @@ impl fmt::Display for Path {
         }
         formatter.write_str(&self.members.join("."))
     }
+}
+
+/// Whether `text` spells an Entity as a document's target does: its local
+/// name, bare or after a dotted namespace.
+#[must_use]
+pub fn is_entity_spelling(text: &str) -> bool {
+    spells_entity(&text.split('.').collect::<Vec<_>>())
+}
+
+fn spells_entity(segments: &[&str]) -> bool {
+    segments.split_last().is_some_and(|(name, namespace)| {
+        is_local_name(name)
+            && namespace
+                .iter()
+                .all(|segment| is_namespace_segment(segment))
+    })
 }
 
 fn starts(segment: &str, test: fn(&char) -> bool) -> bool {
