@@ -262,9 +262,15 @@ for order in customer.orders()? { .. }        // Err(Unloaded) if the read did n
 let placed_by = order.customer()?;            // Option<Node<Customer>>
 ```
 
-An accessor returns `Err(Unloaded)` for a relationship its read did not
-include, and never panics. A to-one accessor answers an `Option`, whose `None`
-is a loaded relationship with no target.
+An accessor answers for what the node's read included at the path that
+reached the node, and returns `Err(Unloaded)` for a relationship it did not
+include there, never panicking: a read of orders that includes their lines
+loads each order's lines and leaves each line's own relationships unloaded.
+A to-one accessor answers an `Option`, whose `None` is a loaded relationship
+with no target. A to-many accessor answers a `NodeList<T>`, its targets in the
+relationship's declared order, empty for a loaded relationship with none. A
+list and each node it yields hold their snapshot, so they outlive the node
+they came from and the snapshot value itself.
 
 ## Inheritance
 
@@ -421,7 +427,11 @@ truncated by the application before it is written.
 JSON is explicit. `order.to_wire()` gives a node's canonical
 [Wire](../../../core/spec/m-wire.md) value, which serializes to JSON. An axum
 handler returns
-`axum::Json(order.to_wire())`. `Node<T>` has no JSON form of its own. The
+`axum::Json(order.to_wire())`. The value holds the node's attributes under
+their member names, then each relationship its read included at the node's
+path under the relationship's name: a list for a to-many relationship, an
+object or `null` for a to-one. A Typed node and a Wire node at the same
+position render the same value. `Node<T>` has no JSON form of its own. The
 application's structs serialize as the application derives, and Parallax's
 value types behind the `serde` feature.
 

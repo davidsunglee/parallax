@@ -9,8 +9,8 @@ use std::fmt;
 use std::marker::PhantomData;
 
 use parallax_core::{
-    Literal, NeutralType, NodeKind, NullPlacement, ObjectQuery, Operand, Path, Predicate,
-    Quantifier, SortDirection, SortKey, Value, is_entity_spelling,
+    IncludePath, Literal, NeutralType, NodeKind, NullPlacement, ObjectQuery, Operand, Path,
+    Predicate, Quantifier, SortDirection, SortKey, Value, is_entity_spelling,
 };
 use serde::de::value::MapAccessDeserializer;
 use serde::de::{self, IgnoredAny, MapAccess, Visitor};
@@ -25,6 +25,7 @@ impl<'de> Deserialize<'de> for WireQuery {
             predicate,
             order_by,
             limit,
+            includes,
         }) = Object::deserialize(deserializer)?;
         Ok(Self::of(
             target,
@@ -32,6 +33,7 @@ impl<'de> Deserialize<'de> for WireQuery {
                 predicate: predicate.0,
                 order_by: order_by.0,
                 limit,
+                includes: includes.into_iter().map(|Object(path)| path.0).collect(),
             },
         ))
     }
@@ -71,6 +73,42 @@ struct Document {
     order_by: Keys,
     #[serde(default, deserialize_with = "limit")]
     limit: Option<u64>,
+    #[serde(default)]
+    includes: Vec<Object<Included>>,
+}
+
+/// One Include Path: the relationships it follows, of which it names at
+/// least one.
+struct Included(IncludePath);
+
+impl<'de> Deserialize<'de> for Included {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let Segments { segments } = Segments::deserialize(deserializer)?;
+        if segments.is_empty() {
+            return Err(de::Error::custom("an Include Path names no segment"));
+        }
+        Ok(Self(IncludePath {
+            segments: segments
+                .into_iter()
+                .map(|Object(Segment { rel })| rel)
+                .collect(),
+        }))
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Segments {
+    segments: Vec<Object<Segment>>,
+}
+
+/// One segment of an Include Path: the relationship it follows, as an
+/// Entity, bare or canonical, and one of its members.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Segment {
+    #[serde(deserialize_with = "relationship")]
+    rel: Path,
 }
 
 /// An `orderBy` clause: Sort Keys, of which an authored clause holds at
@@ -394,6 +432,13 @@ fn limit<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<u64>, D::E
             i64::MAX
         ))),
     }
+}
+
+/// A segment's relationship: an Entity, bare or canonical, and one member.
+fn relationship<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Path, D::Error> {
+    let text = String::deserialize(deserializer)?;
+    Path::parse_attribute(&text)
+        .ok_or_else(|| de::Error::custom(format_args!("`{text}` is no relationship reference")))
 }
 
 /// A Sort Key's attribute: an Entity, bare or canonical, and one member.

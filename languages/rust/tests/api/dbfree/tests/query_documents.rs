@@ -29,6 +29,7 @@ fn a_well_formed_object_query_reads_whatever_model_it_names() {
         r#"{ "target": "Wallet", "predicate": { "or": { "operands": [{ "true": {} }, { "not": { "operand": { "group": { "operand": { "false": {} } } } } }] } } }"#,
         r#"{ "target": "Wallet", "predicate": { "true": {} }, "orderBy": [{ "attr": "Wallet.balance", "direction": "desc", "nulls": "first" }, { "attr": "sales.Wallet.id" }], "limit": 1 }"#,
         r#"{ "target": "Wallet", "predicate": { "true": {} }, "orderBy": [{ "attr": "Wallet.id", "direction": "asc", "nulls": "last" }] }"#,
+        r#"{ "target": "Order", "predicate": { "true": {} }, "includes": [{ "segments": [{ "rel": "Order.items" }] }, { "segments": [{ "rel": "sales.Order.customer" }, { "rel": "Customer.orders" }] }] }"#,
     ] {
         assert!(
             read(document).is_ok(),
@@ -194,6 +195,22 @@ fn a_node_or_clause_outside_its_shape_fails_as_the_deserializers_error() {
         (
             r#"{ "target": "Wallet", "predicate": { "true": {} }, "limit": null }"#,
             "invalid type: null",
+        ),
+        (
+            r#"{ "target": "Order", "predicate": { "true": {} }, "includes": [{ "segments": [] }] }"#,
+            "an Include Path names no segment",
+        ),
+        (
+            r#"{ "target": "Order", "predicate": { "true": {} }, "includes": [{ "segments": [{ "rel": "items" }] }] }"#,
+            "`items` is no relationship reference",
+        ),
+        (
+            r#"{ "target": "Order", "predicate": { "true": {} }, "includes": [{ "segments": [{ "rel": "Order.items", "narrowTo": [] }] }] }"#,
+            "unknown field `narrowTo`",
+        ),
+        (
+            r#"{ "target": "Order", "predicate": { "true": {} }, "includes": [{ "path": "Order.items" }] }"#,
+            "unknown field `path`",
         ),
     ] {
         refused(document, message);

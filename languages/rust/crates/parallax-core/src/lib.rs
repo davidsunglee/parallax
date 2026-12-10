@@ -44,13 +44,13 @@ pub use database_binding::{
 };
 pub use error::{Error, ErrorKind};
 pub use execution::{Attempt, Edition, Runtime};
-pub use object_query::{ObjectQuery, SortKey};
+pub use object_query::{IncludePath, ObjectQuery, SortKey};
 pub use predicate::{
     Comparison, NodeKind, Operand, Path, Predicate, Quantifier, StringMatch, is_entity_spelling,
 };
 pub use provenance::{AttemptId, InsertionAuthority, Origin, ReadEvidence, RootId};
-pub use read_delivery::{Fetched, MemberCells};
-pub use read_planning::{ReadPlan, entity_named};
+pub use read_delivery::{Edges, FetchedGraph, FetchedTable, MemberCells, PositionRows};
+pub use read_planning::{IncludeTree, Included, ReadPlan, entity_named};
 pub use storage_layout::{ColumnSlot, ColumnTier, EntityLayout, SlotContributor, SlotPosition};
 pub use unit_work::{Payload, Source};
 

@@ -7,7 +7,9 @@ use std::fmt;
 use std::sync::Arc;
 
 use crate::error::{Error, ErrorKind};
-use crate::model::{EntityId, EntityMetadata, MemberPosition, Multiplicity, Spelled};
+use crate::model::{
+    EntityId, EntityMetadata, MemberPosition, Multiplicity, RelationshipMetadata, Spelled,
+};
 use crate::neutral_type::NeutralType;
 use crate::port::Bind;
 use crate::relationship::Direction;
@@ -453,6 +455,34 @@ impl Path {
             )));
         }
         Ok((hops, hop, relationship.target()))
+    }
+}
+
+impl Path {
+    /// The relationship this segment of an Include Path names from `source`,
+    /// the entity the path has reached.
+    pub(crate) fn segment<'m>(
+        &self,
+        source: EntityMetadata<'m>,
+    ) -> Result<RelationshipMetadata<'m>, Error> {
+        self.anchored(Position::queried(source))?;
+        let name = match self.members.as_slice() {
+            [name] => name.as_ref(),
+            _ => return Err(self.mismatched("is no single relationship an Include Path follows")),
+        };
+        source.relationship(name).ok_or_else(|| {
+            if source.value_object(name).is_some() {
+                Error::new(
+                    ErrorKind::Usage,
+                    "deep-fetch-value-object-segment",
+                    format!("{self} names a value object, which an Include Path cannot follow"),
+                )
+            } else if source.attribute(name).is_some() {
+                self.mismatched("names a field, and an Include Path follows relationships")
+            } else {
+                self.unknown(source, name)
+            }
+        })
     }
 }
 

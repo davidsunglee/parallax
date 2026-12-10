@@ -54,7 +54,7 @@ Python binding, and the shared descriptor is the contract between them
 
 | Promise | Statement |
 |---|---|
-| Shareable handles | `Database`, `ScopedDatabase` and `Node<T>` are cheap to clone, safe to share between tasks (`Clone + Send + Sync`), and print for debugging (`Debug`). A database and a scope can be stored in axum state. |
+| Shareable handles | `Database`, `ScopedDatabase`, `Node<T>` and `NodeList<T>` are cheap to clone, safe to share between tasks (`Clone + Send + Sync`), and print for debugging (`Debug`). A database and a scope can be stored in axum state. |
 | Futures | The future of an operation Parallax runs alone is `Send`. A transaction's future also runs the application's closure, and [Execution](execution.md#transactions) states when it is `Send`. Dropping a future is safe, and [Execution](execution.md#dropping-and-deadlines) states what dropping one before it completes does to a transaction and to a single operation. |
 | Errors | `parallax::Error` and `Unloaded` are standard errors (`std::error::Error + Send + Sync + 'static`), and `Unloaded` converts into `Error`. The driver's own error is not reachable; database detail comes through Parallax's accessors. `ErrorKind` may gain kinds without a breaking release. |
 | Small types | Parallax's own value types, such as `Timestamp`, `Numeric` and `Version`, compare, order, hash, print and parse, and serialize behind a `serde` feature. |
@@ -142,6 +142,11 @@ transaction, and a write backed by a value another attempt read or inserted.
   insert, which core lets a binding offer
   ([Native key sequences](../../../core/spec/m-pk-gen.md#native-key-sequences)),
   and `insert` takes it as a supplied key ([Execution](execution.md#insert)).
+- **A read has no Sharing Scope option.** A node is a handle to a row of
+  its snapshot's one store, and a handle has no identity to compare, so
+  whether two roots reach one node is not observable
+  ([Node sharing](../../../core/spec/m-snapshot-read.md#node-sharing)).
+  Python's `sharing_scope` has no Rust counterpart.
 - **JSON is explicit.** `Node<T>` has no JSON form of its own, where a Python
   Wire node serializes directly; `to_wire()` gives the canonical Wire value
   ([Declarations](declarations.md#json)).

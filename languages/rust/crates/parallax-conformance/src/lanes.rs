@@ -139,6 +139,25 @@ impl Context<'_> {
         corpus::entity(&self.model, name)
     }
 
+    /// What `snapshot` published, in the shape the case states it: the
+    /// graph of each root's Wire value under the queried entity's local name
+    /// where the case states a graph, else its rows.
+    fn published(
+        &self,
+        target: &str,
+        snapshot: &Snapshot<Wire>,
+    ) -> Result<(&'static str, JsonValue), Unassembled> {
+        if self.case.then().get("graph").is_none() {
+            return Ok(("rows", self.rows(target, snapshot)?));
+        }
+        let roots = snapshot
+            .iter()
+            .map(|node| to_value(&node.to_wire()).map_err(|error| error.to_string()))
+            .collect::<Result<_, _>>()?;
+        let name = self.entity(target)?.identity().name().to_owned();
+        Ok(("graph", object(vec![(name, JsonValue::Sequence(roots))])))
+    }
+
     /// The rows `snapshot` published, each node's Wire value keyed by its
     /// members' columns, the shape a case states rows in.
     fn rows(&self, target: &str, snapshot: &Snapshot<Wire>) -> Result<JsonValue, Unassembled> {
@@ -463,14 +482,14 @@ async fn lane(context: &Context<'_>) -> Result<Ran, Failure> {
 
 /// A read case: one standalone find, and the same find of each equivalent
 /// encoding the case states, which must present the same statements and
-/// publish the same rows.
+/// publish the same rows or graph.
 async fn read(context: &Context<'_>) -> Result<Ran, Failure> {
     let when = context.case.when();
     let (target, read) = query(
         when.get("objectQuery")
             .ok_or_else(|| "the read names no objectQuery".to_owned())?,
     )?;
-    let (emissions, rows) = find(context, &target, read).await?;
+    let (emissions, published) = find(context, &target, read).await?;
     let calls = emissions.len();
     let encodings = match when.get("equivalentEncodings") {
         None => &[][..],
@@ -483,7 +502,7 @@ async fn read(context: &Context<'_>) -> Result<Ran, Failure> {
     };
     for (index, encoding) in encodings.iter().enumerate() {
         let (target, read) = query(encoding)?;
-        if find(context, &target, read).await? != (emissions.clone(), rows.clone()) {
+        if find(context, &target, read).await? != (emissions.clone(), published.clone()) {
             return Err(Failure::Case(format!(
                 "equivalentEncodings/{index} reads otherwise than the objectQuery"
             )));
@@ -491,7 +510,7 @@ async fn read(context: &Context<'_>) -> Result<Ran, Failure> {
     }
     Ok(Ran {
         emissions,
-        observations: vec![("rows", rows), ("databaseCalls", count(calls))],
+        observations: vec![published, ("databaseCalls", count(calls))],
     })
 }
 
@@ -501,7 +520,7 @@ async fn find(
     context: &Context<'_>,
     target: &str,
     query: WireQuery,
-) -> Result<(Vec<Emission>, JsonValue), Failure> {
+) -> Result<(Vec<Emission>, (&'static str, JsonValue)), Failure> {
     let mark = context.ledger.mark();
     let snapshot = context.scoped.find(query).await?;
     let emissions = context
@@ -510,7 +529,7 @@ async fn find(
         .iter()
         .map(|statement| Emission::of("/objectQuery", statement))
         .collect();
-    Ok((emissions, context.rows(target, &snapshot)?))
+    Ok((emissions, context.published(target, &snapshot)?))
 }
 
 /// A single-connection error case: its authored trigger run at the shipped

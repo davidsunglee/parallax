@@ -10,9 +10,11 @@ mod claim;
 mod goldens;
 
 use std::fs;
+use std::path::Path;
 
 use goldens::{cases, emitted, get, root, sequence, stated, text};
 use parallax_conformance::Adapter;
+use parallax_core::{DomainModel, EntityMetadata};
 use parallax_fixture_db::provisioner;
 use parallax_yaml_json::{Integer, JsonValue, Mapping, parse_json, parse_yaml};
 
@@ -84,6 +86,69 @@ fn rows(rows: Option<&JsonValue>) -> Option<Vec<String>> {
     Some(rows)
 }
 
+/// A graph as its comparison reads it, where `graph` keys each root list
+/// by its entity's local name in `model`: root lists and relationship
+/// collections as multisets, every other list in order, and each mapping's
+/// keys in any order.
+fn graph(model: &DomainModel, graph: Option<&JsonValue>) -> Option<JsonValue> {
+    let Some(JsonValue::Mapping(roots)) = graph else {
+        return None;
+    };
+    let entries = roots
+        .iter()
+        .map(|(name, nodes)| {
+            let mut named = model
+                .entities()
+                .filter(|entity| entity.identity().name() == name);
+            let entity = named.next().filter(|_| named.next().is_none())?;
+            Some((name.to_owned(), multiset(entity, nodes)))
+        })
+        .collect::<Option<Vec<_>>>()?;
+    Some(canonical(&JsonValue::Mapping(
+        Mapping::from_entries(entries).unwrap(),
+    )))
+}
+
+/// The nodes of `entity` that `nodes` lists, in a fixed order.
+fn multiset(entity: EntityMetadata<'_>, nodes: &JsonValue) -> JsonValue {
+    let JsonValue::Sequence(nodes) = nodes else {
+        return nodes.clone();
+    };
+    let mut nodes: Vec<JsonValue> = nodes.iter().map(|value| node(entity, value)).collect();
+    nodes.sort_by_cached_key(|node| format!("{node:?}"));
+    JsonValue::Sequence(nodes)
+}
+
+/// A node of `entity` as its comparison reads it.
+fn node(entity: EntityMetadata<'_>, value: &JsonValue) -> JsonValue {
+    let JsonValue::Mapping(members) = value else {
+        return canonical(value);
+    };
+    let entries = members.iter().map(|(name, value)| {
+        let value = match entity.relationship(name) {
+            Some(relationship) => {
+                let target = relationship.target();
+                match value {
+                    JsonValue::Sequence(_) => multiset(target, value),
+                    _ => node(target, value),
+                }
+            }
+            None => canonical(value),
+        };
+        (name.to_owned(), value)
+    });
+    canonical(&JsonValue::Mapping(Mapping::from_entries(entries).unwrap()))
+}
+
+/// The model the case at `path` reads.
+fn model(path: &Path, case: &JsonValue) -> DomainModel {
+    let model = root()
+        .join("core/compatibility")
+        .join(text(get(case, "model")));
+    parallax_descriptor::from_yaml(&fs::read_to_string(&model).unwrap())
+        .unwrap_or_else(|error| panic!("{}: its model is refused: {error}", path.display()))
+}
+
 fn same_table_state(observed: Option<&JsonValue>, stated: &JsonValue) -> bool {
     let (Some(JsonValue::Mapping(observed)), JsonValue::Mapping(stated)) = (observed, stated)
     else {
@@ -144,7 +209,7 @@ fn stated_units(case: &JsonValue, then: &JsonValue) -> Option<JsonValue> {
 }
 
 /// Every disagreement between a claimed case and its run envelope.
-fn disagreements(case: &JsonValue, envelope: &JsonValue) -> Vec<String> {
+fn disagreements(path: &Path, case: &JsonValue, envelope: &JsonValue) -> Vec<String> {
     let then = get(case, "then")
         .cloned()
         .unwrap_or(JsonValue::Mapping(Mapping::default()));
@@ -188,6 +253,13 @@ fn disagreements(case: &JsonValue, envelope: &JsonValue) -> Vec<String> {
         check(
             rows(observed("rows")) == rows(Some(stated_rows)),
             &format!("rows: observed {:?}", observed("rows")),
+        );
+    }
+    if let Some(stated_graph) = get(&then, "graph") {
+        let model = model(path, case);
+        check(
+            graph(&model, observed("graph")) == graph(&model, Some(stated_graph)),
+            &format!("graph: observed {:?}", observed("graph")),
         );
     }
     if let Some(state) = get(&then, "tableState") {
@@ -245,7 +317,7 @@ fn every_claimed_case_runs_as_it_states() {
             match text(get(&envelope, "status")) {
                 "error" if on_api_lane => None,
                 "ok" if !on_api_lane => {
-                    let found = disagreements(&case, &envelope);
+                    let found = disagreements(path, &case, &envelope);
                     (!found.is_empty()).then(|| format!("{name}: {}", found.join("; ")))
                 }
                 status => Some(format!(

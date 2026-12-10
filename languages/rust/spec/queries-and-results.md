@@ -126,8 +126,9 @@ while let Some(order) = orders.try_next().await? { .. }
 
 - **Cardinality is strict.** `.one()` fails with the kind `NoResult` when the
   query selects nothing, and `.one()` and `.optional()` fail with
-  `TooManyResults` when it selects more than one. Neither takes the first of
-  several ([Execution](execution.md#errors)).
+  `TooManyResults` when it selects more than one, before fetching anything the
+  query includes. Neither takes the first of several
+  ([Execution](execution.md#errors)).
 - **`.checked()`** hands back roots whose stored data is invalid as values in
   place of failing the read
   ([Invalid stored data](../../../core/spec/m-read-delivery.md#invalid-stored-data)).
@@ -146,8 +147,9 @@ while let Some(order) = orders.try_next().await? { .. }
 
 | Call | Returns | Holds |
 |---|---|---|
-| `find(q)` | `Snapshot<T>` | Every result. Iterates as `Node<T>`; `len()`, `first()`, `edition()` |
+| `find(q)` | `Snapshot<T>` | Every result. Iterates as `Node<T>`; `len()`, `first()`, `get(i)`, `edition()` |
 | `find(q).one()` / `.optional()` | `Node<T>` / `Option<Node<T>>` | One result |
+| A to-many accessor | `NodeList<T>` | One node's targets. Iterates as `Node<T>`; `len()`, `first()`, `get(i)` |
 | `page(q, n)` | `SnapshotPage<T>` | One page, and `has_next()` |
 | `stream(q)` | `SnapshotStream<T>` | Results, page by page |
 
@@ -160,8 +162,12 @@ owns what a delivery promises.
 
 `Node<T>` is a small handle into a snapshot, which tasks share, so an
 entity's struct is `Send + Sync`. It dereferences to the application's
-struct, and it carries what the struct does not hold: the relationship state,
-the version and the milestone's bounds. `version()`, `edit(..)` and
+struct, and it carries what the struct does not hold: the relationships its
+read loaded at the node's path, the version and the milestone's bounds. A
+read publishes one store per snapshot, holding each fetched row once, which
+every node and list of the snapshot reaches, so a node, a list and an
+iterator outlive the `Snapshot<T>` value. `Debug` prints a node's entity and
+attributes, and none of the graph it reaches. `version()`, `edit(..)` and
 `to_wire()` are methods of the handle, and relationship
 accessors come from the entity's generated trait
 ([Declarations](declarations.md#relationships)). Core's
@@ -243,5 +249,8 @@ passed to `find`, `page` or `stream` returns `Snapshot<Wire>`,
 from the entity's name, `Wire::query("Order")`, and names a member as a
 string, `Wire::query("Order").eq("id", 42_i64)`. `TypedQuery<T>` and
 `WireQuery` are the two forms of the trait `parallax::Query`, which every read
-takes. A Typed node projects to its Wire value with `to_wire()`
-([Declarations](declarations.md#json)).
+takes. A query document's `includes` plan what a Typed query's `.include(..)`
+plans. A Typed node projects to its Wire value with `to_wire()`
+([Declarations](declarations.md#json)), which a `WireObject` holds: `get`
+reads an attribute, and `member` and `iter` also reach the included
+relationships, as `WireMember::Value`, `Object` or `List`.

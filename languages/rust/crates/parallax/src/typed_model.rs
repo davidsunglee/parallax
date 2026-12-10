@@ -3,9 +3,24 @@ use std::collections::HashMap;
 use std::marker::PhantomData;
 use std::sync::Arc;
 
-use parallax_core::{DomainModel, EntityDeclaration, EntityId, EntityIdentity, ModelIssues};
+use parallax_core::{
+    DomainModel, EntityDeclaration, EntityId, EntityIdentity, Error, FetchedTable, ModelIssues,
+};
 
 use crate::Entity;
+use crate::snapshot::Table;
+
+/// What reads an entity's fetched rows into a table of its struct.
+pub(crate) type Decoder = fn(FetchedTable<'_>) -> Result<Table, Error>;
+
+/// The entity each derived struct declares, and how a read decodes each
+/// entity's rows into its struct. Public only so that a root model's
+/// hidden item can name it; the module is private.
+#[derive(Debug, Clone, Default)]
+pub struct Types {
+    pub(crate) entities: HashMap<TypeId, EntityId>,
+    pub(crate) decoders: HashMap<EntityId, Decoder>,
+}
 
 /// A model composed of derived structs.
 ///
@@ -29,7 +44,7 @@ use crate::Entity;
 #[derive(Debug, Clone)]
 pub struct TypedModel {
     model: DomainModel,
-    types: Arc<HashMap<TypeId, EntityId>>,
+    types: Arc<Types>,
 }
 
 /// Composes a [`TypedModel`] from its entities. `build()` exists once an
@@ -37,7 +52,7 @@ pub struct TypedModel {
 #[derive(Debug)]
 pub struct TypedModelBuilder<State = Composed> {
     declarations: Vec<EntityDeclaration>,
-    types: Vec<(TypeId, EntityIdentity)>,
+    types: Vec<(TypeId, EntityIdentity, Decoder)>,
     state: PhantomData<State>,
 }
 
@@ -65,7 +80,7 @@ impl TypedModel {
         &self.model
     }
 
-    pub(crate) fn into_parts(self) -> (DomainModel, HashMap<TypeId, EntityId>) {
+    pub(crate) fn into_parts(self) -> (DomainModel, Types) {
         let types = Arc::unwrap_or_clone(self.types);
         (self.model, types)
     }
@@ -77,7 +92,11 @@ impl<State> TypedModelBuilder<State> {
         let mut declarations = self.declarations;
         declarations.push(T::declaration());
         let mut types = self.types;
-        types.push((TypeId::of::<T>(), T::IDENTITY));
+        types.push((
+            TypeId::of::<T>(),
+            T::IDENTITY,
+            Table::decoded::<T> as Decoder,
+        ));
         TypedModelBuilder {
             declarations,
             types,
@@ -94,13 +113,25 @@ impl TypedModelBuilder<Composed> {
     /// [`ModelIssues`] holds every issue formation raises.
     pub fn build(self) -> Result<TypedModel, ModelIssues> {
         let model = parallax_core::form_model(self.declarations)?;
-        let types = self
+        let registered: Vec<(TypeId, EntityId, Decoder)> = self
             .types
             .iter()
-            .filter_map(|(type_id, identity)| {
-                model.entity(identity).map(|entity| (*type_id, entity.id()))
+            .filter_map(|&(type_id, ref identity, decoder)| {
+                model
+                    .entity(identity)
+                    .map(|entity| (type_id, entity.id(), decoder))
             })
             .collect();
+        let types = Types {
+            entities: registered
+                .iter()
+                .map(|&(type_id, entity, _)| (type_id, entity))
+                .collect(),
+            decoders: registered
+                .iter()
+                .map(|&(_, entity, decoder)| (entity, decoder))
+                .collect(),
+        };
         Ok(TypedModel {
             model,
             types: Arc::new(types),

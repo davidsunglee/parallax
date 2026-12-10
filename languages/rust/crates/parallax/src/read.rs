@@ -3,15 +3,16 @@
 use std::any::TypeId;
 use std::future::{Future, IntoFuture};
 use std::marker::PhantomData;
-use std::num::NonZeroU64;
 use std::pin::Pin;
 
 use parallax_core::{
-    Comparison, ConversionError, EntityMetadata, EntityRow, Error, ErrorKind, Fetched, MemberCells,
-    MemberPosition, ObjectQuery, Operand, Origin, Path, Payload, ReadPlan, Value, entity_named,
+    Comparison, ConversionError, EntityMetadata, EntityRow, Error, ErrorKind, FetchedGraph,
+    IncludePath, MemberCells, MemberPosition, ObjectQuery, Operand, Origin, Path, Payload,
+    ReadPlan, Value, entity_named,
 };
 
 use crate::database::Root;
+use crate::entity::IncludePath as TypedIncludePath;
 use crate::entity::{Entity, IntoSortKeys};
 use crate::field_type::FieldType;
 use crate::snapshot::{Node, Representation, Snapshot, Wire};
@@ -129,6 +130,18 @@ impl<'m> MemberWriter<'m> {
     /// it. A struct a snapshot holds was read or admitted, so each of its
     /// values converts.
     pub(crate) fn row(self) -> EntityRow {
+        self.canonical().collect()
+    }
+
+    /// Each member's value, as [`row`](Self::row) holds it, with an absent
+    /// member's as null.
+    pub(crate) fn wire(self) -> Box<[Value]> {
+        self.canonical()
+            .map(|value| value.unwrap_or(Value::Null))
+            .collect()
+    }
+
+    fn canonical(self) -> impl Iterator<Item = Option<Value>> + use<'m> {
         self.values
             .into_iter()
             .map(Some)
@@ -140,7 +153,6 @@ impl<'m> MemberWriter<'m> {
                     .and_then(|(_, value)| value.ok())
                     .map(|value| value.canonical(attribute.neutral_type()))
             })
-            .collect()
     }
 
     /// Each member written, in the order its author stated it.
@@ -308,6 +320,7 @@ pub struct TypedQuery<T> {
     predicate: Predicate<T>,
     order_by: Vec<parallax_core::SortKey>,
     limit: Option<u64>,
+    includes: Vec<IncludePath>,
 }
 
 impl<T> TypedQuery<T> {
@@ -316,6 +329,7 @@ impl<T> TypedQuery<T> {
             predicate,
             order_by: Vec::new(),
             limit: None,
+            includes: Vec::new(),
         }
     }
 }
@@ -330,6 +344,18 @@ impl<T: Entity> TypedQuery<T> {
             order_by: keys(&T::FIELDS).into_sort_keys(),
             ..self
         }
+    }
+
+    /// The query that also fetches what the Include Path `path` builds from
+    /// the field tokens reaches, beside every path included before.
+    #[must_use]
+    pub fn include<P: Into<TypedIncludePath<T>>>(
+        self,
+        path: impl FnOnce(&T::Fields<T>) -> P,
+    ) -> Self {
+        let mut includes = self.includes;
+        includes.push(path(&T::FIELDS).into().into_path());
+        Self { includes, ..self }
     }
 
     /// The query returning at most `count` rows, in place of any cap it
@@ -413,7 +439,7 @@ impl WireQuery {
 }
 
 pub(crate) mod sealed {
-    use super::{Error, Fetched, Origin, ReadPlan, Root};
+    use super::{Error, FetchedGraph, Origin, ReadPlan, Root};
 
     /// A query resolved against the model its root serves.
     pub trait IntoReadPlan {
@@ -422,7 +448,7 @@ pub(crate) mod sealed {
 
     /// The rows a read fetched, and the origin they carry.
     pub type Fetching<'a> =
-        std::pin::Pin<Box<dyn Future<Output = Result<(Fetched, Origin), Error>> + Send + 'a>>;
+        std::pin::Pin<Box<dyn Future<Output = Result<(FetchedGraph, Origin), Error>> + Send + 'a>>;
 
     /// A reader's connection.
     pub trait ReadSource: Sync {
@@ -451,6 +477,7 @@ impl<T: Entity> sealed::IntoReadPlan for TypedQuery<T> {
             predicate: self.predicate.into_tree()?,
             order_by: self.order_by,
             limit: self.limit,
+            includes: self.includes,
         };
         ReadPlan::new(entity, query)
     }
@@ -514,33 +541,27 @@ impl<'r, S: sealed::ReadSource, Q: Query + 'r> Find<'r, S, Q> {
     }
 
     async fn snapshot(self) -> Result<Snapshot<Q::Target>, Error> {
-        self.read(None).await
+        self.read(false).await
     }
 
-    /// Every row the query selects, or the first `cap` of them.
-    async fn read(self, cap: Option<NonZeroU64>) -> Result<Snapshot<Q::Target>, Error> {
+    /// Every root the query selects, or, `at_most_one`, the root it selects
+    /// if it selects one.
+    async fn read(self, at_most_one: bool) -> Result<Snapshot<Q::Target>, Error> {
         let Self { reader, query } = self;
         let plan = query.into_read_plan(reader.root())?;
-        let plan = match cap {
-            Some(cap) => plan.capped(cap),
-            None => plan,
+        let plan = if at_most_one {
+            plan.at_most_one()
+        } else {
+            plan
         };
         let (fetched, origin) = reader.fetch(&plan).await?;
-        Snapshot::publish(reader.root(), &fetched, origin)
+        Snapshot::publish(reader.root(), fetched, origin)
     }
 
-    /// The one row the query selects, if any: it reads two rows at most,
-    /// which is enough to tell one from several.
+    /// The one root the query selects, if any: the read refuses several
+    /// before it fetches anything the roots include.
     async fn at_most_one(self) -> Result<Option<Node<Q::Target>>, Error> {
-        let snapshot = self.read(NonZeroU64::new(2)).await?;
-        if snapshot.len() > 1 {
-            return Err(Error::new(
-                ErrorKind::TooManyResults,
-                "too-many-results-found",
-                "the query selected more than one row where it asked for one",
-            ));
-        }
-        Ok(snapshot.first())
+        Ok(self.read(true).await?.first())
     }
 }
 
