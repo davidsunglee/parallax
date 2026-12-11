@@ -1,7 +1,3 @@
-# A conflict whose bound admits no replay (m-auto-retry + m-concurrency): the
-# only attempt's gated update falls short because a concurrent writer
-# committed between its read and its write, and `maxRetries: 0` leaves that
-# shortfall unreplayed, so the invocation ends with the writer's row standing.
 model: models/account.yaml
 tags: [m-auto-retry, m-concurrency, m-sql, conflict, slice-snapshot-1]
 shape: conflict
