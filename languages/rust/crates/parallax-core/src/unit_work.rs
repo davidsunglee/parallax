@@ -84,17 +84,21 @@ pub enum StatedKey {
     Wire(Value),
 }
 
-/// What a write of an existing object does to it.
-#[derive(Debug)]
-pub enum WriteIntent {
+/// What a write of an existing object does to it. Its payload is built,
+/// given the entity, only once the write's evidence is admitted, since a
+/// shape Parallax does not write may have no encoding.
+pub enum WriteIntent<'p> {
     /// Assigns the members the payload states, leaving every other as
     /// stored.
-    Amend(Payload),
+    Amend(DeferredPayload<'p>),
     /// States the object's complete writable state, which the payload's
     /// omitted members complete.
-    Replace(Payload),
+    Replace(DeferredPayload<'p>),
     Delete,
 }
+
+pub type DeferredPayload<'p> =
+    Box<dyn FnOnce(EntityMetadata<'_>) -> Result<Payload, Error> + Send + 'p>;
 
 /// What licenses a buffered write, with the version a versioned object's
 /// write starts from.
@@ -211,8 +215,8 @@ pub(crate) struct Prepared<'e> {
     /// Whether the write must participate in its object's stored state
     /// before it joins the buffer.
     participates: bool,
-    /// The count of completed changes at which an acquisition proved that
-    /// state.
+    /// The settled count of changes at which an acquisition proved that
+    /// state, none where a flush was in flight when its read was asked for.
     proved_at: Option<u64>,
 }
 
@@ -231,7 +235,7 @@ pub(crate) enum Buffered<'e> {
 #[derive(Debug)]
 pub(crate) struct Acquisition<'e> {
     prepared: Prepared<'e>,
-    at: u64,
+    at: Option<u64>,
 }
 
 impl<'e> Acquisition<'e> {
@@ -248,7 +252,8 @@ impl<'e> Acquisition<'e> {
 /// One writable attempt's buffered writes, in the order their verbs admitted
 /// them, with the insertions still standing, every object an insertion of
 /// this attempt opened, the objects whose deletion completed, the version
-/// each completed update left a state at, and how many changes completed.
+/// each completed update left a state at, and how many changes flushes took
+/// from the buffer and how many of those completed.
 #[derive(Debug)]
 pub(crate) struct UnitOfWork {
     attempt: AttemptId,
@@ -257,6 +262,7 @@ pub(crate) struct UnitOfWork {
     opened: HashSet<ObjectKey>,
     deleted: HashMap<ObjectKey, Stamp>,
     revised: HashMap<ObjectStateKey, Version>,
+    planned: u64,
     changes: u64,
 }
 
@@ -269,12 +275,20 @@ impl UnitOfWork {
             opened: HashSet::new(),
             deleted: HashMap::new(),
             revised: HashMap::new(),
+            planned: 0,
             changes: 0,
         }
     }
 
     pub(crate) fn is_empty(&self) -> bool {
         self.pending.is_empty()
+    }
+
+    /// The count of completed changes while no change a flush took is still
+    /// to complete: the only state an acquisition proves, since a change in
+    /// flight may run on either side of the acquisition's read.
+    fn settled(&self) -> Option<u64> {
+        (self.planned == self.changes).then_some(self.changes)
     }
 
     /// Admits and buffers an insertion of `payload`, answering the row it
@@ -325,7 +339,7 @@ impl UnitOfWork {
         root: RootId,
         preference: Concurrency,
         evidence: WriteEvidence<'e>,
-        intent: WriteIntent,
+        intent: WriteIntent<'_>,
     ) -> Result<Option<Prepared<'e>>, Error> {
         let verb = match intent {
             WriteIntent::Amend(_) | WriteIntent::Replace(_) => Verb::Amend,
@@ -360,7 +374,7 @@ impl UnitOfWork {
         };
         let (change, (stated, values)) = match intent {
             WriteIntent::Amend(payload) => {
-                let assigned = assignments(entity, payload)?;
+                let assigned = assignments(entity, payload(entity)?)?;
                 if assigned.present().next().is_none() {
                     return Ok(None);
                 }
@@ -368,7 +382,7 @@ impl UnitOfWork {
             }
             WriteIntent::Replace(payload) => (
                 ChangeKind::Update,
-                stated(entity, &replacement(entity, &key, payload)?),
+                stated(entity, &replacement(entity, &key, payload(entity)?)?),
             ),
             WriteIntent::Delete => (ChangeKind::Delete, Default::default()),
         };
@@ -395,7 +409,7 @@ impl UnitOfWork {
     /// refuses it, leaving the buffer as it was. A write that must
     /// participate in its object's stored state joins only once a pending
     /// write of that state stands in, or an acquisition proved it with no
-    /// change completed since.
+    /// change in flight when its read was asked for and none taken since.
     pub(crate) fn buffer<'e>(&mut self, prepared: Prepared<'e>) -> Result<Buffered<'e>, Error> {
         let join = self.join(prepared.entity, &prepared.write)?;
         let stands_in = || {
@@ -405,10 +419,11 @@ impl UnitOfWork {
                     && pending.authority.version() == prepared.write.authority.version()
             })
         };
-        if prepared.participates && prepared.proved_at != Some(self.changes) && !stands_in() {
+        let proved = prepared.proved_at.is_some() && prepared.proved_at == self.settled();
+        if prepared.participates && !proved && !stands_in() {
             return Ok(Buffered::Unproven(Acquisition {
                 prepared,
-                at: self.changes,
+                at: self.settled(),
             }));
         }
         self.apply(prepared.entity, prepared.write, join)?;
@@ -446,7 +461,7 @@ impl UnitOfWork {
             ));
         }
         Ok(Prepared {
-            proved_at: Some(at),
+            proved_at: at,
             ..prepared
         })
     }
@@ -668,7 +683,8 @@ impl UnitOfWork {
     /// with one another as one step. A run of updates that assign different
     /// values stays one step per write.
     pub(crate) fn plan(&mut self) -> Vec<PlannedStep> {
-        self.pending
+        let steps: Vec<_> = self
+            .pending
             .drain(..)
             .fold(Vec::<Vec<PendingWrite>>::new(), |mut runs, write| {
                 match runs.last_mut() {
@@ -686,7 +702,9 @@ impl UnitOfWork {
                     vec![step(run)]
                 }
             })
-            .collect()
+            .collect();
+        self.planned += steps.len() as u64;
+        steps
     }
 
     /// Records a step the flush completed: a completed update carries the
