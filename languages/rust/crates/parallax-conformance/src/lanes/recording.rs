@@ -53,13 +53,25 @@ impl Ledger {
 
 /// `A`, with every connection it opens recording into one ledger.
 pub(crate) struct Recording<A> {
-    adapter: A,
+    adapter: Arc<A>,
     ledger: Arc<Ledger>,
 }
 
 impl<A> Recording<A> {
     pub(crate) fn new(adapter: A, ledger: Arc<Ledger>) -> Self {
-        Self { adapter, ledger }
+        Self {
+            adapter: Arc::new(adapter),
+            ledger,
+        }
+    }
+}
+
+impl<A> Clone for Recording<A> {
+    fn clone(&self) -> Self {
+        Self {
+            adapter: Arc::clone(&self.adapter),
+            ledger: Arc::clone(&self.ledger),
+        }
     }
 }
 

@@ -91,14 +91,20 @@ impl Options {
     }
 
     /// `database` configured with the root's options.
-    pub(crate) fn configure(&self, database: Database) -> Database {
+    fn configure(&self, database: Database) -> Database {
         self.root
             .iter()
             .fold(database, |database, setting| setting.database(&database))
     }
 
+    /// A scope of `database` as the endpoint's login, configured as the
+    /// case's root is and taking the options `when.uow` requests.
+    pub(crate) fn scope(&self, database: Database) -> ScopedDatabase {
+        self.request(self.configure(database).using_database_login())
+    }
+
     /// `scope`, whose transactions take the options `when.uow` requests.
-    pub(crate) fn request(&self, scope: ScopedDatabase) -> ScopedDatabase {
+    fn request(&self, scope: ScopedDatabase) -> ScopedDatabase {
         self.requested
             .iter()
             .flat_map(|request| &request.settings)

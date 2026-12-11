@@ -30,6 +30,36 @@ pub struct Band {
     pub gate: String,
 }
 
+#[derive(Entity, Debug, Clone, PartialEq)]
+#[parallax(table = "late_start")]
+pub struct LateStart {
+    #[parallax(primary_key, key_sequence("late_ids", initial_value = 2147483648))]
+    pub id: i32,
+    pub note: String,
+}
+
+#[derive(Entity, Debug, Clone, PartialEq)]
+#[parallax(table = "wide_step")]
+pub struct WideStep {
+    #[parallax(
+        primary_key,
+        key_sequence("wide_ids", batch_size = 100000, increment_size = 100000)
+    )]
+    pub id: i32,
+    pub note: String,
+}
+
+#[derive(Entity, Debug, Clone, PartialEq)]
+#[parallax(table = "long_stride")]
+pub struct LongStride {
+    #[parallax(
+        primary_key,
+        key_sequence("long_ids", batch_size = 9223372036854775807, increment_size = 2)
+    )]
+    pub id: i64,
+    pub note: String,
+}
+
 fn model() -> TypedModel {
     TypedModel::builder()
         .entity::<Badge>()
@@ -281,4 +311,44 @@ async fn an_insert_dropped_during_its_refill_makes_the_attempt_rollback_only() {
     );
     assert_eq!(runs.into_inner(), 1);
     assert!(db.find(Badge::all()).await.unwrap().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn settings_no_native_sequence_can_hold_are_refused_before_anything_connects() {
+    let database = provisioner().provision(&PINNED_POSTGRES).await;
+    let model = TypedModel::builder()
+        .entity::<Band>()
+        .entity::<LateStart>()
+        .entity::<WideStep>()
+        .entity::<LongStride>()
+        .build()
+        .unwrap();
+    let error = Database::connect(
+        PostgresAdapter::builder(database.missing_database_endpoint()).build(),
+        model,
+        binding(),
+    )
+    .await
+    .unwrap_err();
+    let issues: Vec<(&str, Vec<String>)> = error
+        .as_binding_refusal()
+        .unwrap()
+        .issues()
+        .iter()
+        .map(|issue| (issue.code(), issue.path().to_vec()))
+        .collect();
+    let unrepresentable = |allocator: &str| {
+        (
+            "binding-sequence-unrepresentable",
+            vec!["sequences".to_owned(), allocator.to_owned()],
+        )
+    };
+    assert_eq!(
+        issues,
+        [
+            unrepresentable("late_ids"),
+            unrepresentable("long_ids"),
+            unrepresentable("wide_ids"),
+        ]
+    );
 }

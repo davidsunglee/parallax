@@ -141,6 +141,15 @@ impl Dialect {
         low.max(floor)..=high.min(ceiling)
     }
 
+    /// Whether a native sequence for a key of `key_type` can step by `step`,
+    /// a value it holds that spans no more than the key range, and start at
+    /// `start`, a key inside that range.
+    pub(crate) fn holds_sequence(&self, key_type: NeutralType, step: i128, start: i64) -> bool {
+        let range = self.key_range(key_type);
+        let span = i128::from(*range.end()) - i128::from(*range.start());
+        step <= i128::from(self.sequences.bounds.1) && step <= span && range.contains(&start)
+    }
+
     /// The statement that reserves a block from the native sequence its one
     /// `?` names and reads back the live definition it was reserved under.
     pub(crate) fn reservation(&self) -> &'static str {
