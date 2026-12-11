@@ -1424,8 +1424,9 @@ def test_concurrency_rounds(case: case_format.Case, profile: Profile, profile_ru
 
     An `error`-shape case asserts EXACTLY one raised, classified
     `DatabaseError` across the whole choreography (`errorClass` /
-    `nativeCode`, the `m-db-error` vocabulary) and that every OTHER present
-    step succeeded — the contention round's own well-formedness guard. A
+    `nativeCode`, the `m-db-error` vocabulary), raised by a step the case
+    marks `raises` (its contention round), and that every OTHER present step
+    succeeded. A
     `concurrencySuccess`-shape case asserts NO node ever raised, grades each
     `kind: "read"` step's observed rows against its own `expectRows`
     (order-insensitive, `compare_rows`), and each `kind: "write"` step's
@@ -1459,7 +1460,7 @@ def test_concurrency_rounds(case: case_format.Case, profile: Profile, profile_ru
             if step.blocks:
                 assert round_outcomes[node].waited, (case.case_id, node, "never waited")
     if case.shape == "error":
-        _grade_error_rounds(case, profile, run)
+        _grade_error_rounds(case, rounds, profile, run)
     else:
         assert case.shape == "concurrencySuccess"
         _grade_success_rounds(case, rounds, run)
@@ -1474,7 +1475,10 @@ def test_concurrency_rounds(case: case_format.Case, profile: Profile, profile_ru
 
 
 def _grade_error_rounds(
-    case: case_format.Case, profile: Profile, run: concurrency_runner.RoundsRun
+    case: case_format.Case,
+    rounds: Sequence[dict[str, concurrency_runner.ConcurrencyStep]],
+    profile: Profile,
+    run: concurrency_runner.RoundsRun,
 ) -> None:
     raised = [
         (index, node, outcome.error)
@@ -1484,6 +1488,12 @@ def _grade_error_rounds(
     ]
     assert len(raised) == 1, (case.case_id, raised)
     raised_index, raised_node, exc = raised[0]
+    assert rounds[raised_index][raised_node].raises, (
+        case.case_id,
+        raised_index,
+        raised_node,
+        "raised on an unmarked step",
+    )
     then = case_document(case)["then"]
     assert exc is not None
     assert exc.category == then["errorClass"], (case.case_id, exc)
@@ -1902,38 +1912,57 @@ def _raised(category: Category | None = "deadlock", native_code: str = "40001") 
     return DatabaseError(category=category, native_code=native_code, message="refused")
 
 
-def _rounds_raising(*errors: DatabaseError) -> concurrency_runner.RoundsRun:
+def _rounds_raising(
+    rounds: Sequence[dict[str, concurrency_runner.ConcurrencyStep]],
+    errors: dict[tuple[int, str], DatabaseError],
+) -> concurrency_runner.RoundsRun:
     return concurrency_runner.RoundsRun(
-        (
-            {"A": concurrency_runner.NodeOutcome()},
-            *({"B": concurrency_runner.NodeOutcome(error=error)} for error in errors),
+        tuple(
+            {
+                node: concurrency_runner.NodeOutcome(error=errors.get((index, node)))
+                for node in round_spec
+            }
+            for index, round_spec in enumerate(rounds)
         )
     )
+
+
+def _graded_035(profile: Profile, errors: dict[tuple[int, str], DatabaseError]) -> None:
+    case = _concurrency_case("m-concurrency-035")
+    rounds = concurrency_runner.parse_rounds(case, profile.dialect.name)
+    _grade_error_rounds(case, rounds, profile, _rounds_raising(rounds, errors))
 
 
 def test_grade_error_rounds_accepts_the_one_classified_error_the_case_states(
     profile: Profile,
 ) -> None:
-    _grade_error_rounds(_concurrency_case("m-concurrency-035"), profile, _rounds_raising(_raised()))
+    _graded_035(profile, {(4, "A"): _raised()})
 
 
 @pytest.mark.parametrize(
     "errors",
     [
-        (),
-        (_raised(), _raised()),
-        (_raised(category="lockWaitTimeout"),),
-        (_raised(native_code="40P01"),),
+        {},
+        {(4, "A"): _raised(), (3, "B"): _raised()},
+        {(4, "A"): _raised(category="lockWaitTimeout")},
+        {(4, "A"): _raised(native_code="40P01")},
+        {(2, "B"): _raised()},
+        {(3, "B"): _raised()},
     ],
-    ids=["no-error", "two-errors", "another-category", "another-native-code"],
+    ids=[
+        "no-error",
+        "two-errors",
+        "another-category",
+        "another-native-code",
+        "an-unmarked-statement-step",
+        "an-unmarked-commit",
+    ],
 )
 def test_grade_error_rounds_refuses_any_other_error(
-    errors: tuple[DatabaseError, ...], profile: Profile
+    errors: dict[tuple[int, str], DatabaseError], profile: Profile
 ) -> None:
     with pytest.raises(AssertionError):
-        _grade_error_rounds(
-            _concurrency_case("m-concurrency-035"), profile, _rounds_raising(*errors)
-        )
+        _graded_035(profile, errors)
 
 
 def _answered_rounds() -> tuple[

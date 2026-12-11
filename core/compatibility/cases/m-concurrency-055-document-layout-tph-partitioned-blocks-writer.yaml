@@ -21,6 +21,7 @@ when:
                 postgres: [cash, detail, '10.00']
                 mariadb: [cash, 18446744073709551615, '$.detail', '10.00']
       - B:
+          raises: true
           statements:
             - sql:
                 postgres: update px.payment_document set kind = kind where id = ?

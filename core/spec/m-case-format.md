@@ -401,7 +401,7 @@ in decimal space under any authored `tolerance`.
 | `when.objectQuery` | `when` | read / rejected | a canonical `m-object-query` document, validated against the Object Query schema; it names its own queried `target` (see *Read targeting*, below) |
 | `when.writeSequence` | `when` | writeSequence | an ordered list of mutations a write case realizes: `insert` / `amend` / `terminate` (Transaction-Time-Only and Bitemporal; the plain Bitemporal writes are unbounded Valid-Time rectangle splits), `delete`, plus `insertUntil` / `amendUntil` / `terminateUntil` for bounded Bitemporal rectangle splits |
 | `when.scenario` | `when` | scenario | an ordered list of read / committed-write / lifecycle-**action** steps (`action` + `on`, plus `set` / `path` and the per-step lifecycle observables `expectRows` / `expectError` / `sameObjectAs`, plus `expectGraph` in either of its two placements — an `access` step or an include-bearing read step), each carrying its own per-step golden `statements`, and a `uow`-grouped find the Flush its call ran as its `flush` (see *Which step a statement belongs to*, below); a `uow`-grouped read step MAY carry `stream`, making its own statements the pages of a streamed delivery (see *Streamed read steps*, below), or `page`, making its one statement a paged read (see *Paged read steps*, below), and each submission of a `uow`-grouped write step MAY carry `on`, naming the read step it settles against or the insert whose value it writes through (see *Settling against a grouped find*, below) |
-| `when.concurrency` | `when` | error / concurrencySuccess | a two-connection, barrier-separated `rounds` choreography; each node step carries per-step golden `statements`, except a `kind: commit` step, which carries none because what it performs is that node's own commit. A statement step MAY declare `blocks`, and a `write` step MAY state `affectedRows` (see *Error cases*, below) |
+| `when.concurrency` | `when` | error / concurrencySuccess | a two-connection, barrier-separated `rounds` choreography; each node step carries per-step golden `statements`, except a `kind: commit` step, which carries none because what it performs is that node's own commit. A statement step MAY declare `blocks`, a `write` step MAY state `affectedRows`, and an `error` case marks each step that MAY raise its error `raises` (see *Error cases*, below) |
 | `when.boundary` | `when` | boundary | an ordered list of portable unit-of-work actions (`read` / `amend`; `allocate` — hand out one key ahead of an insert — and `insert` — insert its `row` stating the key the latest `allocate` handed out (*Keys handed out ahead of an insert*, below); plus `join` — open a joined unit of work that shares the current one, the actions after it running inside that joined boundary, optionally naming the `accessMode` its entrypoint selects and any of the three transaction options — `retry`, `concurrency`, `isolation` — THAT joining call explicitly requests) |
 | `when.edit` | `when` | edit | the native edit under test: `source.origin` is `constructed` or `read`; a constructed source carries its whole authored `value`, while a read source carries the canonical `objectQuery` that produces its containing Entity; optional `source.path` names the Value Object occurrence to edit instead of that Entity. Optional `set` maps canonical member names to complete assigned values; omitting it spells a change-free edit |
 | `when.attempts` | `when` | conflict | an ordered retry sequence of optimistic-lock keyed `UPDATE` attempts, each carrying its own `statements` + `affectedRows` + `write` |
@@ -2324,8 +2324,8 @@ the two drift. An author wanting the navigated entity's rows states them as
   `given.databaseOptions.isolation`, else the built-in `read-committed` (*Root
   configuration*, above) — with lock contention tuned so a blocked lock fails fast,
   synchronizes the nodes at each round's barrier, and classifies the error raised in
-  the contention round into the shared `m-db-error` categories, asserting the
-  call-site predicate partition.
+  the contention round — the steps the case marks `raises` (below) — into the
+  shared `m-db-error` categories, asserting the call-site predicate partition.
 
 A node's step takes one of two forms. A **statement step** carries the golden
 `statements` its node runs that round; on an `error` case it declares no `kind` at
@@ -2357,6 +2357,21 @@ that step's own. The node's next step waits for it, so a peer step MUST come
 between the blocking step and the node's next one. This is how a schedule states
 the order a commit-time check depends on: a statement that took its view of the
 data before the peer committed, and acted after.
+
+A step of an `error` case MAY declare **`raises: true`**: the case's error may be
+raised there. The marked steps are the choreography's **contention round**, which
+may span authored rounds, and every error choreography marks at least one. The
+choreography raises exactly one error, and a raise on an unmarked step fails the
+case however it classifies: a runner that attributed the error to an uncontended
+preparation statement, or to a later round than the blocking step that raised it,
+would otherwise pass. The marks are authored rather than derived from the rounds,
+so they name every step where an engine may legitimately raise. A deadlock marks
+both contenders, because the engine chooses the victim (`m-db-error-004`). Where
+engines raise at different moments, each engine's step is marked: `m-db-error-009`
+marks its crossed writes, which MariaDB's shared-locking Serializable refuses, and
+both commits, where Postgres detects the cycle. A blocking step's error is that
+step's own, so the blocking step is marked rather than the peer step that released
+it. A `concurrencySuccess` case raises nothing and marks no step.
 
 A `write` step MAY state **`affectedRows`**, the count each of its statements
 reports, in statement order; omitted, a write step asserts only that it did not

@@ -34,6 +34,7 @@ when:
               binds: [2, infinity, "2024-02-01T00:00:00.000000Z"]
       - B:
           blocks: true
+          raises: true
           statements:
             - sql:
                 postgres: update px.balance set out_z = ? where bal_id = ? and out_z = ? and in_z = ?

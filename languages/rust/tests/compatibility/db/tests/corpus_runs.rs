@@ -548,12 +548,28 @@ fn outcome<'e>(envelope: &'e JsonValue, round: usize, node: &str) -> Option<&'e 
         .and_then(|round| get(round, node))
 }
 
+/// Every error a replay reports, by the round and node it is filed under.
+fn raised(envelope: &JsonValue) -> Vec<(usize, &'static str, &JsonValue)> {
+    let observations = get(envelope, "observations");
+    sequence(observations.and_then(|observations| get(observations, "rounds")))
+        .iter()
+        .enumerate()
+        .flat_map(|(index, round)| {
+            ["A", "B"].into_iter().filter_map(move |node| {
+                get(round, node)
+                    .and_then(|outcome| get(outcome, "error"))
+                    .map(|error| (index, node, error))
+            })
+        })
+        .collect()
+}
+
 /// Every disagreement between a choreographed case and its replay: every
 /// stated statement presented, every blocking step seen waiting, every
 /// step outcome the shape grades, and the tables it states. An error case
-/// raised exactly one error, of the category and native code it states; a
-/// success case raised none, each read step observed the rows it states
-/// and each write step the counts it states.
+/// raised exactly one error, on a step it marks `raises`, of the category
+/// and native code it states; a success case raised none, each read step
+/// observed the rows it states and each write step the counts it states.
 fn replay_disagreements(case: &JsonValue, envelope: &JsonValue) -> Vec<String> {
     let then = get(case, "then")
         .cloned()
@@ -580,14 +596,7 @@ fn replay_disagreements(case: &JsonValue, envelope: &JsonValue) -> Vec<String> {
             "statements: emitted {emitted:?}, stated {stated:?}"
         ));
     }
-    let raised: Vec<(usize, &str, &JsonValue)> = steps
-        .iter()
-        .filter_map(|(index, node, _)| {
-            outcome(envelope, *index, node)
-                .and_then(|outcome| get(outcome, "error"))
-                .map(|error| (*index, *node, error))
-        })
-        .collect();
+    let raised = raised(envelope);
     for (index, node, step) in &steps {
         let observed = outcome(envelope, *index, node);
         let committed_after_raising = text(get(step, "kind")) == "commit"
@@ -618,7 +627,16 @@ fn replay_disagreements(case: &JsonValue, envelope: &JsonValue) -> Vec<String> {
         }
     }
     match (text(get(case, "shape")), raised.as_slice()) {
-        ("error", [(_, _, error)]) => {
+        ("error", [(index, node, error)]) => {
+            let marked = rounds
+                .get(*index)
+                .and_then(|round| get(round, node))
+                .and_then(|step| get(step, "raises"));
+            if marked != Some(&JsonValue::Bool(true)) {
+                found.push(format!(
+                    "round {index} node {node}: raised on a step the case does not mark `raises`"
+                ));
+            }
             let native = get(&then, "nativeCode").and_then(|codes| get(codes, "postgres"));
             if get(error, "errorClass") != get(&then, "errorClass")
                 || get(error, "nativeCode") != native
@@ -697,4 +715,46 @@ fn every_claimed_case_runs_as_it_states() {
         failures.join("\n")
     );
     assert!(graded > 0, "the claim selects a case");
+}
+
+/// A replay of `m-db-error-006` reporting its one error under `round`
+/// and `node`, every other stated step answering cleanly.
+fn lock_wait_replay(round: usize, node: &str) -> (JsonValue, JsonValue) {
+    let path = cases(&root())
+        .into_iter()
+        .find(|path| {
+            path.file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with("m-db-error-006-")
+        })
+        .unwrap();
+    let case = parse_yaml(&fs::read_to_string(path).unwrap()).unwrap();
+    let mut rounds = vec![r#"{"A": {}}"#.to_owned(), r#"{"B": {}}"#.to_owned()];
+    rounds.resize(rounds.len().max(round + 1), "{}".to_owned());
+    rounds[round] = format!(
+        r#"{{"{node}": {{"error": {{"errorClass": "lockWaitTimeout", "nativeCode": "55P03"}}}}}}"#
+    );
+    let envelope = parse_json(&format!(
+        r#"{{"observations": {{"rounds": [{}]}}}}"#,
+        rounds.join(", ")
+    ))
+    .unwrap();
+    (case, envelope)
+}
+
+#[test]
+fn a_replay_must_raise_its_error_on_a_step_the_case_marks() {
+    let unmarked = |round, node| {
+        let (case, envelope) = lock_wait_replay(round, node);
+        replay_disagreements(&case, &envelope)
+            .iter()
+            .any(|found| found.contains("does not mark `raises`"))
+    };
+    assert!(!unmarked(1, "B"), "the contending update raises");
+    assert!(unmarked(0, "A"), "the uncontended update cannot raise");
+    assert!(
+        unmarked(2, "B"),
+        "an error filed after its step is no step's"
+    );
 }

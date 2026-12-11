@@ -11,12 +11,13 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
 from jsonschema import Draft202012Validator
 
 from reference_harness import errors
 from reference_harness.case import Case, Model, load_model
 from reference_harness.case_assertions import CaseFailure
-from reference_harness.case_runner import _assert_schema
+from reference_harness.case_runner import _assert_schema, _contention_error
 from reference_harness.database_binding import LOCATION_KEYS, resolve_binding
 from reference_harness.ddl_builder import ddl_for
 from reference_harness.providers.mariadb import MariaDbProvider
@@ -142,6 +143,9 @@ _ACCOUNT_UPDATE = {
 }
 
 
+_RAISES = {"raises": True}
+
+
 def _node(sql: dict, binds: list) -> dict:
     """One concurrency node step carrying a single {sql, binds} golden entry."""
     return {"statements": [{"sql": sql, "binds": binds}]}
@@ -238,7 +242,7 @@ def test_schema_accepts_two_connection_error_case() -> None:
             "concurrency": {
                 "rounds": [
                     {"A": _gauge([10, 1]), "B": _gauge([20, 2])},
-                    {"A": _gauge([11, 2]), "B": _gauge([21, 1])},
+                    {"A": _gauge([11, 2]) | _RAISES, "B": _gauge([21, 1]) | _RAISES},
                 ]
             }
         },
@@ -302,7 +306,7 @@ def test_schema_accepts_read_lock_concurrency_error_case() -> None:
             "concurrency": {
                 "rounds": [
                     {"A": _node(_SHARE_LOCK_READ, [2])},
-                    {"B": _node(_ACCOUNT_UPDATE, [999.00, 2])},
+                    {"B": _node(_ACCOUNT_UPDATE, [999.00, 2]) | _RAISES},
                 ]
             }
         },
@@ -312,6 +316,54 @@ def test_schema_accepts_read_lock_concurrency_error_case() -> None:
         },
     }
     assert list(_case_validator().iter_errors(case)) == []
+
+
+def _lock_wait_case() -> Case:
+    """m-concurrency-050's shape: B's update times out on A's shared lock."""
+    return _error_case(
+        {
+            "shape": "error",
+            "then": {
+                "errorClass": "lockWaitTimeout",
+                "nativeCode": {"postgres": "55P03", "mariadb": 1205},
+            },
+            "when": {
+                "concurrency": {
+                    "rounds": [
+                        {"A": _node(_SHARE_LOCK_READ, [2])},
+                        {"B": _node(_ACCOUNT_UPDATE, [999.00, 2]) | _RAISES},
+                    ]
+                }
+            },
+        }
+    )
+
+
+def _raised_by(case: Case, index: int, node: str) -> tuple[str, object, Exception]:
+    assert case.concurrency is not None
+    return node, case.concurrency["rounds"][index][node], RuntimeError("55P03")
+
+
+def test_the_contention_error_is_the_one_a_marked_step_raised() -> None:
+    case = _lock_wait_case()
+    raised = _raised_by(case, 1, "B")
+    assert _contention_error(case, "postgres", [raised]) is raised[2]
+
+
+def test_an_error_raised_on_an_unmarked_step_fails_the_case() -> None:
+    case = _lock_wait_case()
+    with pytest.raises(
+        CaseFailure, match=r"/concurrency/rounds/0/A raised .* does not mark that step `raises`"
+    ):
+        _contention_error(case, "postgres", [_raised_by(case, 0, "A")])
+
+
+def test_a_choreography_raising_none_or_two_errors_fails_the_case() -> None:
+    case = _lock_wait_case()
+    with pytest.raises(CaseFailure, match="none was raised"):
+        _contention_error(case, "postgres", [])
+    with pytest.raises(CaseFailure, match="exactly one contention error, got 2"):
+        _contention_error(case, "postgres", [_raised_by(case, 1, "B"), _raised_by(case, 0, "A")])
 
 
 def test_schema_rejects_error_case_without_native_code() -> None:
@@ -400,7 +452,5 @@ def test_runner_assert_schema_raises_for_triggerless_error_case() -> None:
             },
         }
     )
-    import pytest
-
     with pytest.raises(CaseFailure, match="no trigger"):
         _assert_schema(case)

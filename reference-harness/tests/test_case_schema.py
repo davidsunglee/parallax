@@ -402,12 +402,13 @@ def _error_concurrency_case() -> dict[str, Any]:
                 "rounds": [
                     {
                         "A": {
+                            "raises": True,
                             "statements": [
                                 {
                                     "sql": {"postgres": "update gauge set v = ? where id = ?"},
                                     "binds": [9, 1],
                                 }
-                            ]
+                            ],
                         },
                         "B": {"kind": "commit"},
                     }
@@ -1742,6 +1743,30 @@ def _error_statement_step_grading_rows() -> dict[str, Any]:
     return doc
 
 
+def _error_choreography_marking_no_step() -> dict[str, Any]:
+    doc = _error_concurrency_case()
+    del doc["when"]["concurrency"]["rounds"][0]["A"]["raises"]
+    return doc
+
+
+def _raises_on_a_concurrency_success_step() -> dict[str, Any]:
+    doc = _concurrency_success_case()
+    doc["when"]["concurrency"]["rounds"][0]["A"]["raises"] = True
+    return doc
+
+
+def _raises_on_a_scenario_step() -> dict[str, Any]:
+    doc = _scenario_case()
+    doc["when"]["scenario"][0]["raises"] = True
+    return doc
+
+
+def _raises_on_a_retry_attempt() -> dict[str, Any]:
+    doc = _conflict_retry_case()
+    doc["when"]["attempts"][0]["raises"] = True
+    return doc
+
+
 def _reservation_on_a_read() -> dict[str, Any]:
     doc = _read_case()
     doc["then"]["statements"][0]["purpose"] = "reservation"
@@ -2180,6 +2205,10 @@ REJECTED_CASES = {
     "error-step-declaring-a-write-kind": _error_step_declaring_a_write_kind,
     "error-step-declaring-a-read-kind": _error_step_declaring_a_read_kind,
     "error-statement-step-grading-rows": _error_statement_step_grading_rows,
+    "error-choreography-marking-no-step": _error_choreography_marking_no_step,
+    "raises-on-a-concurrency-success-step": _raises_on_a_concurrency_success_step,
+    "raises-on-a-scenario-step": _raises_on_a_scenario_step,
+    "raises-on-a-retry-attempt": _raises_on_a_retry_attempt,
     "reservation-on-a-read": _reservation_on_a_read,
     "reservation-on-a-scenario-step": _reservation_on_a_scenario_step,
     "reservation-on-a-retry-attempt": _reservation_on_a_retry_attempt,

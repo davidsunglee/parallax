@@ -127,7 +127,9 @@ class ConcurrencyStep:
     is the classified error the contention round raises); `concurrencySuccess`
     declares it on every present step (`"read"` / `"write"`). ``"commit"`` is the
     one kind that carries no ``statements``: it ends the node's held transaction
-    where the choreography says so, and is legal on both shapes.
+    where the choreography says so, and is legal on both shapes. ``raises`` marks
+    an `error`-shape step that may raise the case's error; the marked steps are
+    the contention round.
     """
 
     statements: tuple[tuple[str, tuple[Bind, ...]], ...]
@@ -135,6 +137,7 @@ class ConcurrencyStep:
     expect_rows: tuple[Mapping[str, object], ...] | None
     blocks: bool = False
     affected_rows: tuple[int, ...] | None = None
+    raises: bool = False
 
 
 def _statement_entries(raw: object, dialect_name: str) -> tuple[tuple[str, tuple[Bind, ...]], ...]:
@@ -171,6 +174,7 @@ def _step(raw: Mapping[str, object], dialect_name: str) -> ConcurrencyStep:
         affected_rows=(
             tuple(cast("list[int]", affected_rows)) if isinstance(affected_rows, list) else None
         ),
+        raises=raw.get("raises") is True,
     )
 
 
