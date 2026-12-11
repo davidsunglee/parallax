@@ -250,7 +250,8 @@ too; a struct copied out of it is a fresh value, which only `insert` takes.
   ahead of the insert and returns it as the key field's type. Core's
   [Native key sequences](../../../core/spec/m-pk-gen.md#native-key-sequences)
   owns the allocation and what becomes of a key no insert states. The row
-  that states the key is then inserted as any supplied key is.
+  that states the key is then inserted as any supplied key is. A key that
+  cannot be allocated is refused as a keyless [Wire](#wire) insert's is.
 - `next_key` is a method of `TxnContext`, and it does not compile for an
   entity whose key has no key sequence
   ([Rust binding](rust.md#compile-time-refusals)). An attempt that runs again

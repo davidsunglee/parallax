@@ -56,6 +56,7 @@ __all__ = [
     "BoundaryTarget",
     "FaultInjectingPort",
     "ResourceFaultingContext",
+    "allocates_ahead",
     "boundary_steps",
     "boundary_target",
     "expected_attempts",
@@ -146,9 +147,21 @@ def reachable_boundary_cases(cases: list[case_format.Case] | None = None) -> lis
 
     Reachability is the same selection every other lane uses
     (:func:`~parallax.conformance.sweep.reachable_cases`): the active slice's
-    own selection.
+    own selection, less every case whose body hands out a key ahead of an
+    insert (:func:`allocates_ahead`).
     """
-    return [case for case in sweep.reachable_cases(cases=cases) if case.shape == "boundary"]
+    return [
+        case
+        for case in sweep.reachable_cases(cases=cases)
+        if case.shape == "boundary" and not allocates_ahead(case)
+    ]
+
+
+def allocates_ahead(case: case_format.Case) -> bool:
+    """Whether the case's body hands out a key ahead of an insert: an
+    `allocate` action, the operation `m-pk-gen` lets a binding offer and this
+    one does not."""
+    return any(step.action == "allocate" for step in boundary_steps(case))
 
 
 @dataclass(frozen=True, slots=True)

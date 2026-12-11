@@ -60,10 +60,33 @@ pub struct LongStride {
     pub note: String,
 }
 
+#[derive(Entity, Debug, Clone, PartialEq)]
+#[parallax(table = "pass")]
+pub struct Pass {
+    #[parallax(
+        primary_key,
+        key_sequence("pass_ids", batch_size = 3, initial_value = 100, increment_size = 10)
+    )]
+    pub id: i64,
+    pub holder: String,
+}
+
+/// An entity whose writes gate on a version, so another session's write
+/// conflicts with them.
+#[derive(Entity, Debug, Clone, PartialEq)]
+#[parallax(table = "tally", optimistic_locking(version: i32))]
+pub struct Tally {
+    #[parallax(primary_key)]
+    pub id: i64,
+    pub count: i64,
+}
+
 fn model() -> TypedModel {
     TypedModel::builder()
         .entity::<Badge>()
         .entity::<Band>()
+        .entity::<Pass>()
+        .entity::<Tally>()
         .build()
         .unwrap()
 }
@@ -351,4 +374,108 @@ async fn settings_no_native_sequence_can_hold_are_refused_before_anything_connec
             unrepresentable("wide_ids"),
         ]
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn keys_handed_out_ahead_are_supplied_keys_and_one_no_insert_states_is_a_gap() {
+    let database = database().await;
+    let db = scope(&database).await;
+    let handed_out = db
+        .transact(async |tx| {
+            let first: i64 = tx.next_key::<Pass>().await?;
+            tx.insert(Pass {
+                id: first,
+                holder: "Bo".to_owned(),
+            })
+            .await?;
+            let unused = tx.next_key::<Pass>().await?;
+            let last = tx.next_key::<Pass>().await?;
+            tx.insert(Pass {
+                id: last,
+                holder: "Cy".to_owned(),
+            })
+            .await?;
+            Ok::<_, parallax::Error>([first, unused, last])
+        })
+        .await
+        .unwrap();
+    assert_eq!(handed_out, [100, 110, 120]);
+    assert_eq!(
+        sequence(&database, "pass_ids").await,
+        ("100".to_owned(), true)
+    );
+    let mut stored: Vec<(i64, String)> = db
+        .find(Pass::all())
+        .await
+        .unwrap()
+        .iter()
+        .map(|pass| (pass.id, pass.holder.clone()))
+        .collect();
+    stored.sort_unstable();
+    assert_eq!(stored, [(100, "Bo".to_owned()), (120, "Cy".to_owned())]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_closure_run_again_allocates_a_fresh_key() {
+    let database = database().await;
+    database
+        .query("insert into px.tally (id, count, version) values (1, 0, 1)")
+        .await;
+    let db = scope(&database).await;
+    let handed_out = std::sync::Mutex::new(Vec::new());
+    db.transact(async |tx| {
+        let id = tx.next_key::<Badge>().await?;
+        let first_run = {
+            let mut handed_out = handed_out.lock().unwrap();
+            handed_out.push(id);
+            handed_out.len() == 1
+        };
+        tx.insert(Badge {
+            id,
+            holder: "Bo".to_owned(),
+        })
+        .await?;
+        let tally = tx.find(Tally::filter(|t| t.id.eq(1))).one().await?;
+        if first_run {
+            database
+                .query("update px.tally set version = version + 1 where id = 1")
+                .await;
+        }
+        tx.amend(tally.edit(|t| t.count.set(tally.count + 1)))
+            .await?;
+        Ok::<_, parallax::Error>(())
+    })
+    .await
+    .unwrap();
+    assert_eq!(handed_out.into_inner().unwrap(), [1, 2]);
+    let stored: Vec<i64> = db
+        .find(Badge::all())
+        .await
+        .unwrap()
+        .iter()
+        .map(|badge| badge.id)
+        .collect();
+    assert_eq!(stored, [2]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_key_dropped_during_its_refill_makes_the_attempt_rollback_only() {
+    let database = database().await;
+    let db = scope(&database).await;
+    let runs = AtomicUsize::new(0);
+    let outcome = db
+        .transact(async |tx| {
+            runs.fetch_add(1, Ordering::SeqCst);
+            let dropped = timeout(Duration::ZERO, tx.next_key::<Badge>()).await;
+            assert!(dropped.is_err());
+            let refused = tx.next_key::<Badge>().await.unwrap_err();
+            assert_eq!(refused.code(), "attempt-rollback-only");
+            Ok::<_, AppError>(())
+        })
+        .await;
+    assert_eq!(
+        app_failure(outcome),
+        (ErrorKind::Usage, "attempt-rollback-only")
+    );
+    assert_eq!(runs.into_inner(), 1);
 }

@@ -5,6 +5,7 @@ mod database;
 mod entity;
 mod field_type;
 mod framework_owned;
+mod key_generation;
 #[cfg(feature = "serde")]
 mod query_document;
 mod read;
@@ -47,7 +48,7 @@ pub use typed_model::{Composed, Empty, TypedModel, TypedModelBuilder};
 pub use value_object::ValueObject;
 pub use write::{
     Amend, Assignable, Assignment, Delete, Edit, Insert, InsertPayload, Inserted, IntoWriteLicense,
-    Replace, Replacement, StatedTarget, WireDraft, WireKey, WireRow,
+    NextKey, Replace, Replacement, StatedTarget, WireDraft, WireKey, WireRow,
 };
 
 /// What a call site needs, less every name another crate a Parallax
@@ -71,6 +72,9 @@ pub mod __private {
         value_object_member, version, with_members,
     };
     pub use crate::framework_owned::{ExplicitVersion, FrameworkOwned, Unversioned, Versioned};
+    pub use crate::key_generation::{
+        ApplicationAssigned, KeyGeneration, SequenceAllocated, Sequenced,
+    };
     pub use crate::read::{MemberReader, MemberWriter};
     pub use parallax_core::{
         AttributeDeclaration, EntityDeclaration, IndexDeclaration, OrderDeclaration,

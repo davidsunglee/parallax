@@ -698,3 +698,11 @@ def test_a_fault_injecting_adapter_stands_in_for_the_configuration_it_decorates(
     with runtime.principal_source(object()).new_context("writer_only") as scoped:
         assert isinstance(scoped, FaultInjectingPort)
     runtime.close()
+
+
+def test_a_case_handing_out_a_key_ahead_of_its_insert_is_no_boundary_runner_case() -> None:
+    ahead = corpus_case("m-pk-gen-025")
+    retried = corpus_case("m-auto-retry-004")
+    assert boundary_runner.allocates_ahead(ahead)
+    assert not boundary_runner.allocates_ahead(retried)
+    assert boundary_runner.reachable_boundary_cases([ahead, retried]) == [retried]

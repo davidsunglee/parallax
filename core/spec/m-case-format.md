@@ -185,8 +185,9 @@ A case is one of **ten shapes**, named by the required top-level `shape`:
   second reader (`m-concurrency`), and carries the two-session isolation witnesses
   whose schedules end without an error.
 - **`boundary`** — `when.boundary` ordered actions + `then.outcome`
-  (`m-auto-retry` — an `api-conformance`-lane case the harness schema-validates but
-  does not execute, carrying no golden SQL).
+  (`m-auto-retry`, and a key handed out ahead of an insert for `m-pk-gen` — an
+  `api-conformance`-lane case the harness schema-validates but does not execute,
+  carrying no golden SQL).
 - **`edit`** — one native edited value derived from the constructed or read-produced
   `when.edit.source`, with optional assignments under `when.edit.set`; asserts
   `then.result`, the native carry witnesses in `then.carry`, and source preservation
@@ -401,7 +402,7 @@ in decimal space under any authored `tolerance`.
 | `when.writeSequence` | `when` | writeSequence | an ordered list of mutations a write case realizes: `insert` / `amend` / `terminate` (Transaction-Time-Only and Bitemporal; the plain Bitemporal writes are unbounded Valid-Time rectangle splits), `delete`, plus `insertUntil` / `amendUntil` / `terminateUntil` for bounded Bitemporal rectangle splits |
 | `when.scenario` | `when` | scenario | an ordered list of read / committed-write / lifecycle-**action** steps (`action` + `on`, plus `set` / `path` and the per-step lifecycle observables `expectRows` / `expectError` / `sameObjectAs`, plus `expectGraph` in either of its two placements — an `access` step or an include-bearing read step), each carrying its own per-step golden `statements`, and a `uow`-grouped find the Flush its call ran as its `flush` (see *Which step a statement belongs to*, below); a `uow`-grouped read step MAY carry `stream`, making its own statements the pages of a streamed delivery (see *Streamed read steps*, below), or `page`, making its one statement a paged read (see *Paged read steps*, below), and each submission of a `uow`-grouped write step MAY carry `on`, naming the read step it settles against or the insert whose value it writes through (see *Settling against a grouped find*, below) |
 | `when.concurrency` | `when` | error / concurrencySuccess | a two-connection, barrier-separated `rounds` choreography; each node step carries per-step golden `statements`, except a `kind: commit` step, which carries none because what it performs is that node's own commit. A statement step MAY declare `blocks`, and a `write` step MAY state `affectedRows` (see *Error cases*, below) |
-| `when.boundary` | `when` | boundary | an ordered list of portable unit-of-work actions (`read` / `amend`, plus `join` — open a joined unit of work that shares the current one, the actions after it running inside that joined boundary, optionally naming the `accessMode` its entrypoint selects and any of the three transaction options — `retry`, `concurrency`, `isolation` — THAT joining call explicitly requests) |
+| `when.boundary` | `when` | boundary | an ordered list of portable unit-of-work actions (`read` / `amend`; `allocate` — hand out one key ahead of an insert — and `insert` — insert its `row` stating the key the latest `allocate` handed out (*Keys handed out ahead of an insert*, below); plus `join` — open a joined unit of work that shares the current one, the actions after it running inside that joined boundary, optionally naming the `accessMode` its entrypoint selects and any of the three transaction options — `retry`, `concurrency`, `isolation` — THAT joining call explicitly requests) |
 | `when.edit` | `when` | edit | the native edit under test: `source.origin` is `constructed` or `read`; a constructed source carries its whole authored `value`, while a read source carries the canonical `objectQuery` that produces its containing Entity; optional `source.path` names the Value Object occurrence to edit instead of that Entity. Optional `set` maps canonical member names to complete assigned values; omitting it spells a change-free edit |
 | `when.attempts` | `when` | conflict | an ordered retry sequence of optimistic-lock keyed `UPDATE` attempts, each carrying its own `statements` + `affectedRows` + `write` |
 | `when.write` | `when` | rejected | a write the validator MUST refuse pre-SQL — a row, or a predicate-selected, keyed, or target instruction, dispatched on the members it carries (see *Rejected cases*) |
@@ -420,7 +421,7 @@ in decimal space under any authored `tolerance`.
 | `then.graphs` | `then` | read | an ORDERED array of per-milestone graphs a `history` / `asOfRange` snapshot read materializes (see *Milestone-set graphs*, below) — each entry `{pin, graph}`; coexists with `then.graph` exactly as `then.rows` does |
 | `then.page` | `then` | paged read | what a paged read observed beyond its roots, `{hasNext}`: whether a root follows the page. Required exactly beside `when.page` (see *Paged reads*, below) |
 | `then.storedDataIssues` | `then` | read | the stored-data diagnoses a graph-form read publishes for the result positions whose stored state contradicted the declared model — one `{ordinal, hydrated, issues}` entry per invalid position, in result order (see *Classified stored data*, below) |
-| `then.tableState` | `then` | writeSequence | the resulting table state a writeSequence, conflict, scenario, or `when.concurrency` case asserts once its writes have run, keyed by each table's resolved location qualifier and then its resolved physical name — `px` under the corpus default binding (REQUIRED for a writeSequence case and a state-graded scenario) |
+| `then.tableState` | `then` | writeSequence | the resulting table state a writeSequence, conflict, scenario, `when.concurrency`, or boundary case asserts once its writes have run, keyed by each table's resolved location qualifier and then its resolved physical name — `px` under the corpus default binding (REQUIRED for a writeSequence case and a state-graded scenario) |
 | `binding` | top level | no | the Database Binding every database-backed observation resolves the case's model under, keyed by Dialect Identity, each value a binding document (`m-database-binding`); a dialect it does not name, and every case without one, uses that dialect's corpus default binding (`bindings/default.yaml`, placing everything in `px`). Golden SQL, naive SQL, and `then.tableState` name every table exactly as the binding places it |
 | `when.evolve.earlierBinding` / `laterBinding` | `when.evolve` | no | evolution cases only: the dialect-keyed binding each endpoint resolves under, each independently inheriting the case `binding`, else the corpus default; an absent (`null`) earlier model has no earlier endpoint to bind |
 | `then.units` | `then` | state-graded scenario | each `uow` group's fate, keyed by its label: `outcome` `committed` or `rolledBack`, and for a group a flush failure ended, its `flushFailure` (see *Unit fates*, below); a golden-graded group stating none commits |
@@ -2493,6 +2494,19 @@ about the connection an attempt holds rather than about the work it does
   case makes no claim about. That is how a nonportable engine floor is graded
   where it holds without asserting anything about an engine that meets it another
   way.
+
+#### Keys handed out ahead of an insert
+
+A language binding MAY offer an operation that hands out a key of an Entity's
+`key-sequence` allocator ahead of an insert (`m-pk-gen` *Native key sequences*),
+and the action list spells it so a case can state what follows from one. An
+`allocate` step hands out one key of the case model's `key-sequence` Entity and
+inserts nothing. An `insert` step inserts a row of that Entity: its `row` states
+every member but the key, and the row states the key the latest earlier
+`allocate` handed out, as a supplied key. Every `insert` follows an `allocate`,
+a case-authoring rule the schema cannot state. Such a case grades the stored
+keys through `then.tableState`, read once its outer invocation has ended, and
+counts each reservation statement among its Database Calls.
 
 ### Edit cases (`m-edit`)
 

@@ -11,6 +11,7 @@ use parallax_core::{
 
 use crate::field_type::{CarriedScalar, Comparable, Nullable, Textual};
 use crate::framework_owned::FrameworkOwned;
+use crate::key_generation::KeyGeneration;
 use crate::read::{MemberReader, MemberWriter, Predicate, TypedQuery};
 use crate::snapshot::{Node, NodeList, Representation, Unloaded};
 
@@ -39,6 +40,11 @@ pub trait Entity: Sized + Send + Sync + 'static {
     /// beside the struct.
     #[doc(hidden)]
     type FrameworkOwned: FrameworkOwned;
+
+    /// How the entity's key is allocated: by the application, or by the key
+    /// sequence its key field declares.
+    #[doc(hidden)]
+    type KeyGeneration: KeyGeneration;
 
     #[doc(hidden)]
     fn declaration() -> EntityDeclaration;

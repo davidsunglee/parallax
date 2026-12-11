@@ -407,6 +407,20 @@ impl<R> core::marker::Unpin for parallax::Inserted<R>
 impl<R> core::marker::UnsafeUnpin for parallax::Inserted<R>
 impl<R> !core::panic::unwind_safe::RefUnwindSafe for parallax::Inserted<R>
 impl<R> !core::panic::unwind_safe::UnwindSafe for parallax::Inserted<R>
+pub struct parallax::NextKey<'t, T>
+impl<'t, T: parallax::Entity> core::future::into_future::IntoFuture for parallax::NextKey<'t, T> where <T as parallax::Entity>::KeyGeneration: Sequenced
+pub type parallax::NextKey<'t, T>::IntoFuture = core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<<<T as parallax::Entity>::KeyGeneration as Sequenced>::Key, parallax_core::error::Error>> + core::marker::Send + 't)>>
+pub type parallax::NextKey<'t, T>::Output = core::result::Result<<<T as parallax::Entity>::KeyGeneration as Sequenced>::Key, parallax_core::error::Error>
+pub fn parallax::NextKey<'t, T>::into_future(self) -> Self::IntoFuture
+impl<'t, T> core::marker::Forget for parallax::NextKey<'t, T>
+impl<'t, T> core::marker::Freeze for parallax::NextKey<'t, T>
+impl<'t, T> core::marker::Move for parallax::NextKey<'t, T>
+impl<'t, T> core::marker::Send for parallax::NextKey<'t, T>
+impl<'t, T> core::marker::Sync for parallax::NextKey<'t, T>
+impl<'t, T> core::marker::Unpin for parallax::NextKey<'t, T>
+impl<'t, T> core::marker::UnsafeUnpin for parallax::NextKey<'t, T>
+impl<'t, T> !core::panic::unwind_safe::RefUnwindSafe for parallax::NextKey<'t, T>
+impl<'t, T> !core::panic::unwind_safe::UnwindSafe for parallax::NextKey<'t, T>
 pub struct parallax::Node<R: parallax::Representation>
 impl parallax::Node<parallax::Wire>
 pub fn parallax::Node<parallax::Wire>::many(&self, &str) -> core::result::Result<parallax::NodeList<parallax::Wire>, parallax::Unloaded>
@@ -752,6 +766,7 @@ impl parallax::TxnContext
 pub fn parallax::TxnContext::amend<R: parallax::Representation>(&self, parallax::Edit<R>) -> parallax::Amend<'_, R>
 pub fn parallax::TxnContext::delete<L: parallax::IntoWriteLicense>(&self, L) -> parallax::Delete<'_, <L as parallax::IntoWriteLicense>::Target>
 pub fn parallax::TxnContext::insert<P: parallax::InsertPayload>(&self, P) -> parallax::Insert<'_, P>
+pub fn parallax::TxnContext::next_key<T: parallax::Entity>(&self) -> parallax::NextKey<'_, T> where <T as parallax::Entity>::KeyGeneration: Sequenced
 pub fn parallax::TxnContext::replace<R: parallax::Representation>(&self, impl core::convert::Into<parallax::Replacement<R>>) -> parallax::Replace<'_, R>
 impl parallax::TxnContext
 pub fn parallax::TxnContext::options(&self) -> &parallax_core::execution::TxnOptions
