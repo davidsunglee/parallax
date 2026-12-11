@@ -157,6 +157,10 @@ impl Row {
 }
 
 impl ResultSetRow for Row {
+    fn width(&self) -> usize {
+        self.0.len()
+    }
+
     fn value(&self, column: usize, neutral_type: NeutralType) -> Result<Value, CellError> {
         let decoded = match neutral_type {
             NeutralType::Boolean => self.cell(column, Value::Boolean),

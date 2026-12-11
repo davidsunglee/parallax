@@ -754,26 +754,32 @@ impl TxnAttempt {
 /// # Errors
 ///
 /// `write-result-integrity-violated` of kind [`ErrorKind::Internal`] where a
-/// row holds no integer ordinal naming one of the effects.
+/// row holds anything but one integer ordinal naming one of the effects.
 fn ordinal_counts(returned: &dyn ResultSet, presented: usize) -> Result<Vec<u64>, Error> {
-    let ordinals =
-        (0..returned.len())
-            .map(|index| {
-                match returned.row(index).value(0, NeutralType::Int64) {
-            Ok(Value::Int64(ordinal)) => usize::try_from(ordinal)
+    let ordinals = (0..returned.len())
+        .map(|index| {
+            let row = returned.row(index);
+            let width = row.width();
+            if width != 1 {
+                return Err(integrity(&format!(
+                    "answers {width} cells in row {index}, not one ordinal"
+                )));
+            }
+            let Ok(Value::Int64(ordinal)) = row.value(0, NeutralType::Int64) else {
+                return Err(integrity(&format!(
+                    "answers row {index} no integer ordinal"
+                )));
+            };
+            usize::try_from(ordinal)
                 .ok()
                 .filter(|ordinal| (1..=presented).contains(ordinal))
                 .ok_or_else(|| {
                     integrity(&format!(
                         "answers row {index} an ordinal outside the {presented} effects presented"
                     ))
-                }),
-            _ => Err(integrity(&format!(
-                "answers row {index} no integer ordinal"
-            ))),
-        }
-            })
-            .collect::<Result<Vec<_>, _>>()?;
+                })
+        })
+        .collect::<Result<Vec<_>, _>>()?;
     Ok(ordinals
         .into_iter()
         .fold(vec![0; presented], |mut counts, ordinal| {

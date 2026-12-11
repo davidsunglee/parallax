@@ -145,6 +145,9 @@ pub trait ResultSet: Send {
 /// One row of a statement's result, converted one cell at a time as it is
 /// asked.
 pub trait ResultSetRow: Send + Sync {
+    /// How many cells the row holds.
+    fn width(&self) -> usize;
+
     /// The cell at `column`, read as `neutral_type`.
     ///
     /// # Errors

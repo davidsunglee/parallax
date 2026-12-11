@@ -223,6 +223,10 @@ impl ResultSet for Answered {
 struct AnsweredRow(Vec<Value>);
 
 impl ResultSetRow for AnsweredRow {
+    fn width(&self) -> usize {
+        self.0.len()
+    }
+
     fn value(&self, column: usize, neutral_type: NeutralType) -> Result<Value, CellError> {
         self.0.get(column).cloned().ok_or_else(|| {
             CellError::new(column, neutral_type, "the stand-in answered no such column")
