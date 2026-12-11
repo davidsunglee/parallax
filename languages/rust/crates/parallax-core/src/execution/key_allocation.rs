@@ -18,10 +18,8 @@ use crate::value::Value;
 /// under the declaration's batch size and increment size, for a key of one
 /// type and the keys its range holds.
 pub(super) struct Allocation<'a> {
-    allocator: &'a str,
+    declared: &'a KeySequence,
     sequence: &'a ResolvedSequence,
-    batch_size: i64,
-    increment_size: i64,
     key_type: NeutralType,
     key_range: RangeInclusive<i64>,
 }
@@ -41,10 +39,8 @@ impl<'a> Allocation<'a> {
         let sequence = placed.unwrap_or_else(|| unreachable!());
         let key_type = attribute.neutral_type();
         Self {
-            allocator: declared.name(),
+            declared,
             sequence,
-            batch_size: declared.batch_size(),
-            increment_size: declared.increment_size(),
             key_type,
             key_range: binding.dialect().key_range(key_type),
         }
@@ -112,7 +108,7 @@ impl<'a> Allocation<'a> {
                 ),
             ));
         };
-        let span = i128::from(self.batch_size) * i128::from(self.increment_size);
+        let span = self.declared.step();
         let (low, high) = (*self.key_range.start(), *self.key_range.end());
         let problems: Vec<String> = [
             (i128::from(increment) != span).then(|| format!("it steps by {increment}, not {span}")),
@@ -132,14 +128,15 @@ impl<'a> Allocation<'a> {
                 &format!(
                     "cannot serve it with batch size {} and increment size {}: {}; the block \
                      it reserved is abandoned",
-                    self.batch_size,
-                    self.increment_size,
+                    self.declared.batch_size(),
+                    self.declared.increment_size(),
                     problems.join("; ")
                 ),
             ));
         }
         let last = (i128::from(first)
-            + i128::from(self.batch_size - 1) * i128::from(self.increment_size))
+            + i128::from(self.declared.batch_size() - 1)
+                * i128::from(self.declared.increment_size()))
         .min(i128::from(high));
         Ok(first..=i64::try_from(last).unwrap_or_else(|_| unreachable!()))
     }
@@ -170,7 +167,7 @@ impl<'a> Allocation<'a> {
             format!(
                 "the sequence {} of allocator {:?} {why}",
                 self.sequence.sql_reference(),
-                self.allocator
+                self.declared.name()
             ),
         )
     }
@@ -189,8 +186,8 @@ impl<'a> Allocation<'a> {
         ReservationKey {
             qualifier: self.sequence.qualifier().to_vec(),
             name: self.sequence.name().to_owned(),
-            batch_size: self.batch_size,
-            increment_size: self.increment_size,
+            batch_size: self.declared.batch_size(),
+            increment_size: self.declared.increment_size(),
             key_range: (*self.key_range.start(), *self.key_range.end()),
         }
     }
@@ -236,7 +233,7 @@ impl KeyAllocator {
         let key = reservation
             .next_key
             .filter(|key| *key <= reservation.last_key)?;
-        reservation.next_key = key.checked_add(allocation.increment_size);
+        reservation.next_key = key.checked_add(allocation.declared.increment_size());
         Some(allocation.key(key))
     }
 
@@ -250,7 +247,7 @@ impl KeyAllocator {
             .insert(
                 allocation.reservation(),
                 KeyReservation {
-                    next_key: first.checked_add(allocation.increment_size),
+                    next_key: first.checked_add(allocation.declared.increment_size()),
                     last_key,
                 },
             );

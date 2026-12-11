@@ -499,10 +499,9 @@ fn sequence_issues<'m>(
     let unrepresentable = allocators
         .iter()
         .filter(|(_, (sequence, key_type))| {
-            let step = i128::from(sequence.batch_size()) * i128::from(sequence.increment_size());
             !binding
                 .backend
-                .holds_sequence(*key_type, step, sequence.initial_value())
+                .holds_sequence(*key_type, sequence.step(), sequence.initial_value())
         })
         .map(|(allocator, _)| {
             BindingIssue::new(
