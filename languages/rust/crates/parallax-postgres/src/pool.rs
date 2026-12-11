@@ -394,7 +394,8 @@ impl Pool {
     pub(crate) fn wait(&self, duration: Duration) -> impl Future<Output = ()> + Send + 'static {
         let runtime = self.runtime.clone();
         async move {
-            let mut timer = Stopping(runtime.spawn(tokio::time::sleep(duration)));
+            let mut timer =
+                Stopping(runtime.spawn(async move { tokio::time::sleep(duration).await }));
             drop((&mut timer.0).await);
         }
     }

@@ -62,11 +62,14 @@ impl AdaptiveBackoff {
     /// Core's window after attempt `attempt`, the first being 1, which took
     /// `took`.
     pub(crate) fn window(&self, attempt: u64, took: Duration) -> Duration {
-        let doublings = u32::try_from(attempt.saturating_sub(1)).unwrap_or(u32::MAX);
-        let fixed = 2_u32
-            .checked_pow(doublings)
-            .and_then(|factor| self.base_delay.checked_mul(factor))
-            .map_or(self.max_delay, |fixed| fixed.min(self.max_delay));
+        let doublings = attempt.saturating_sub(1);
+        let mut fixed = self.base_delay;
+        for _ in 0..doublings {
+            if fixed >= self.max_delay {
+                break;
+            }
+            fixed = fixed.saturating_mul(2);
+        }
         // The duration's scale, a quarter doubled per attempt up to eight.
         let scaled = took.saturating_mul(1 << doublings.min(5)) / 4;
         fixed.max(scaled).min(self.max_delay)

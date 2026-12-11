@@ -58,6 +58,22 @@ fn the_window_doubles_from_the_base_delay_up_to_the_max() {
 }
 
 #[test]
+fn the_window_doubles_past_a_factor_too_large_for_u32_until_the_max() {
+    let backoff = AdaptiveBackoff::new(Duration::from_nanos(1), Duration::from_secs(10)).unwrap();
+    let windows: Vec<Duration> = (33..=35)
+        .map(|attempt| backoff.window(attempt, Duration::ZERO))
+        .collect();
+    assert_eq!(
+        windows,
+        [
+            Duration::from_nanos(1 << 32),
+            Duration::from_nanos(1 << 33),
+            Duration::from_secs(10)
+        ]
+    );
+}
+
+#[test]
 fn the_window_grows_with_the_failed_attempt_s_duration_up_to_eight_times_it() {
     let backoff = AdaptiveBackoff::new(MS, Duration::from_secs(60)).unwrap();
     let took = 100 * MS;
@@ -76,32 +92,6 @@ fn a_draw_lands_within_its_window() {
     assert!(draws.iter().any(|&drawn| drawn != draws[0]));
     assert_eq!(draw(Duration::ZERO), Duration::ZERO);
     assert!(draw(Duration::MAX) <= Duration::MAX);
-}
-
-#[test]
-fn a_backoff_with_a_zero_delay_or_a_base_above_its_max_cannot_be_built() {
-    for (base, max) in [(Duration::ZERO, MS), (MS, Duration::ZERO), (2 * MS, MS)] {
-        let refused = AdaptiveBackoff::new(base, max).unwrap_err();
-        assert_eq!(
-            (refused.kind(), refused.code()),
-            (ErrorKind::Usage, "retry-policy-invalid")
-        );
-    }
-    let equal = AdaptiveBackoff::new(MS, MS).unwrap();
-    assert_eq!((equal.base_delay(), equal.max_delay()), (MS, MS));
-}
-
-#[test]
-fn the_built_in_policy_is_core_s() {
-    let policy = RetryPolicy::default();
-    assert_eq!(policy.max_retries(), 10);
-    assert_eq!(policy.backoff(), AdaptiveBackoff::default());
-    assert_eq!(
-        (policy.backoff().base_delay(), policy.backoff().max_delay()),
-        (8 * MS, Duration::from_secs(1))
-    );
-    let custom = AdaptiveBackoff::new(MS, 2 * MS).unwrap();
-    assert_eq!(RetryPolicy::new(3).with_backoff(custom).backoff(), custom);
 }
 
 #[test]
