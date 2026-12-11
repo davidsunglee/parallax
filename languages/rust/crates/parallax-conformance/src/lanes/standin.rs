@@ -7,7 +7,9 @@
 //! It holds the rows a case's `given` state and its earlier writes leave,
 //! and answers a read only with the rows a lane asked it to, since nothing
 //! here evaluates SQL. A statement's affected-row count is the number of
-//! rows it carries: the length of its array binds, or one.
+//! rows it carries: the length of its array binds, or one. A write answering
+//! rows is a grouped effect, which answers the ordinal of each row it
+//! carries.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::future::Future;
@@ -119,6 +121,20 @@ fn value<'r>(row: &'r [(String, Value)], name: &str) -> Option<&'r Value> {
         .map(|(_, value)| value)
 }
 
+/// How many rows `statement` carries: the length of its array binds, or
+/// one.
+fn carried(statement: &Statement) -> usize {
+    statement
+        .binds()
+        .iter()
+        .filter_map(|bind| match bind {
+            Bind::Array(_, values) => Some(values.len()),
+            Bind::Scalar(_) => None,
+        })
+        .max()
+        .unwrap_or(1)
+}
+
 /// The adapter whose connections answer from a [`Standin`].
 pub(crate) struct StandinAdapter(pub(crate) Arc<Standin>);
 
@@ -165,23 +181,21 @@ impl PortConnection for StandinConnection {
         Box::pin(async { Ok(()) })
     }
 
-    fn execute_rows<'a>(&'a self, _: &'a Statement) -> PortFuture<'a, Box<dyn ResultSet>> {
-        let rows: Box<dyn ResultSet> = Box::new(Answered(
-            self.0.next_answer().into_iter().map(AnsweredRow).collect(),
-        ));
+    fn execute_rows<'a>(&'a self, statement: &'a Statement) -> PortFuture<'a, Box<dyn ResultSet>> {
+        let rows = if statement.sql().starts_with("select") {
+            self.0.next_answer()
+        } else {
+            (1..=carried(statement))
+                .map(|ordinal| vec![Value::Int64(i64::try_from(ordinal).unwrap_or(i64::MAX))])
+                .collect()
+        };
+        let rows: Box<dyn ResultSet> =
+            Box::new(Answered(rows.into_iter().map(AnsweredRow).collect()));
         Box::pin(async move { Ok(rows) })
     }
 
     fn execute_count<'a>(&'a self, statement: &'a Statement) -> PortFuture<'a, u64> {
-        let carried = statement
-            .binds()
-            .iter()
-            .filter_map(|bind| match bind {
-                Bind::Array(_, values) => Some(values.len()),
-                Bind::Scalar(_) => None,
-            })
-            .max()
-            .unwrap_or(1);
+        let carried = carried(statement);
         Box::pin(async move { Ok(u64::try_from(carried).unwrap_or(u64::MAX)) })
     }
 

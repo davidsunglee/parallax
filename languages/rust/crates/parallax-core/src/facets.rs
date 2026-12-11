@@ -2,6 +2,7 @@
 //! model's cursors read.
 
 use crate::concurrency::ConcurrencyFacet;
+use crate::relationship::RelationshipFacet;
 use crate::storage_layout::StorageLayoutFacet;
 
 /// Public only so that the accepted stage can name it; the module is private.
@@ -9,4 +10,5 @@ use crate::storage_layout::StorageLayoutFacet;
 pub struct Facets {
     pub(crate) layout: StorageLayoutFacet,
     pub(crate) concurrency: ConcurrencyFacet,
+    pub(crate) relationship: RelationshipFacet,
 }

@@ -14,16 +14,19 @@ use crate::database_binding::{Binding, ResolvedBinding, resolve};
 use crate::database_call::{Pace, call};
 use crate::error::{Error, ErrorKind};
 use crate::model::{DomainModel, EntityMetadata};
+use crate::neutral_type::NeutralType;
 use crate::planned_step::PlannedStep;
 use crate::port::{
-    AccessMode, DatabaseAdapter, DatabasePort, IsolationLevel, PortConnection, Statement, TaskId,
-    TransactionEnd, TxnMode,
+    AccessMode, DatabaseAdapter, DatabasePort, IsolationLevel, PortConnection, ResultSet,
+    Statement, TaskId, TransactionEnd, TxnMode,
 };
 use crate::provenance::{AttemptId, Origin, ReadEvidence, RootId};
 use crate::read_delivery::{self, FetchedGraph};
 use crate::read_planning::ReadPlan;
 use crate::sql::{StatementCache, StatementShape};
-use crate::unit_work::{Buffered, Payload, UnitOfWork, WriteEvidence, WriteIntent, enforce};
+use crate::unit_work::{
+    Buffered, Payload, UnitOfWork, WriteEvidence, WriteIntent, WritePlan, enforce,
+};
 use crate::value::{EntityRow, Value};
 use crate::version::Version;
 use crate::write_payload::binds;
@@ -635,38 +638,67 @@ impl TxnAttempt {
             .and_then(Version::of))
     }
 
-    /// Runs every buffered write, in order, one statement for each planned
-    /// step, holding each step to the rows it must affect. Any failure
-    /// dooms the attempt, and so does dropping the flush before it
+    /// Runs every buffered write as the Write Plan its unit of work makes,
+    /// Write Group by Write Group, completing each group's writes once every
+    /// one of its steps met its count and before a later group runs. Any
+    /// failure dooms the attempt, and so does dropping the flush before it
     /// completes.
     async fn flush(&self, runtime: &Runtime) -> Result<(), Error> {
         if let Some(doomed) = self.doomed() {
             return Err(doomed);
         }
-        let steps = match self.unit_of_work() {
-            Some(mut unit) if !unit.is_empty() => unit.plan(),
+        let plan = match self.unit_of_work() {
+            Some(mut unit) if !unit.is_empty() => unit.plan(runtime.model()),
             _ => return Ok(()),
         };
-        self.in_flight(self.run(runtime, &steps), |_| true).await
+        self.in_flight(self.run(runtime, &plan), |_| true).await
     }
 
-    async fn run(&self, runtime: &Runtime, steps: &[PlannedStep]) -> Result<(), Error> {
-        let model = runtime.model();
-        for step in steps {
-            let entity = model.entity_by_id(step.entity());
-            let template =
-                runtime
-                    .statements()
-                    .template(&StatementShape::of(step), model, runtime.binding());
-            let statement = Statement::new(
-                Arc::clone(template.sql()),
-                binds(entity, step, template.bound()),
-            );
-            let affected: Vec<u64> = call(self.connection(), &[statement], Pace::InOrder).await?;
-            enforce(entity, step, affected[0])?;
-            self.written().completed(step);
+    async fn run(&self, runtime: &Runtime, plan: &WritePlan) -> Result<(), Error> {
+        for group in plan.groups() {
+            for span in group.spans() {
+                self.submit(runtime, group.steps(span), span.is_membership())
+                    .await?;
+            }
+            self.written().completed(group);
         }
         Ok(())
+    }
+
+    /// Submits `steps`, a span of one Write Group, as one statement, and
+    /// holds each step to the rows it must affect, in step order, before
+    /// anything later is lowered. A statement answering a count holds the
+    /// span's steps to it together: a step alone, a multi-row insert, or a
+    /// `membership`. A grouped effect answers the source ordinal of each row
+    /// it changed or removed, and each step's count is how often its own
+    /// ordinal came back.
+    async fn submit(
+        &self,
+        runtime: &Runtime,
+        steps: &[PlannedStep],
+        membership: bool,
+    ) -> Result<(), Error> {
+        let model = runtime.model();
+        let entity = model.entity_by_id(steps[0].entity());
+        let shape = StatementShape::of(steps, membership);
+        let template = runtime
+            .statements()
+            .template(&shape, model, runtime.binding());
+        let statement = Statement::new(
+            Arc::clone(template.sql()),
+            binds(entity, steps, template.bound()),
+        );
+        let statements = [statement];
+        if !shape.returns_ordinals() {
+            let affected: Vec<u64> = call(self.connection(), &statements, Pace::InOrder).await?;
+            return enforce(entity, steps, affected[0]);
+        }
+        let returned: Vec<Box<dyn ResultSet>> =
+            call(self.connection(), &statements, Pace::InOrder).await?;
+        ordinal_counts(returned[0].as_ref(), steps.len())?
+            .into_iter()
+            .zip(steps)
+            .try_for_each(|(affected, step)| enforce(entity, std::slice::from_ref(step), affected))
     }
 
     /// Ends the attempt: flushes what it buffered and commits when
@@ -714,6 +746,50 @@ impl TxnAttempt {
     }
 }
 
+/// How many rows each of the `presented` effects of a grouped effect
+/// changed or removed, from the source ordinals `returned` holds in any
+/// order: a missing ordinal counts zero, and a repeated one each time it
+/// returns. Every row is judged before any count is read.
+///
+/// # Errors
+///
+/// `write-result-integrity-violated` of kind [`ErrorKind::Internal`] where a
+/// row holds no integer ordinal naming one of the effects.
+fn ordinal_counts(returned: &dyn ResultSet, presented: usize) -> Result<Vec<u64>, Error> {
+    let ordinals =
+        (0..returned.len())
+            .map(|index| {
+                match returned.row(index).value(0, NeutralType::Int64) {
+            Ok(Value::Int64(ordinal)) => usize::try_from(ordinal)
+                .ok()
+                .filter(|ordinal| (1..=presented).contains(ordinal))
+                .ok_or_else(|| {
+                    integrity(&format!(
+                        "answers row {index} an ordinal outside the {presented} effects presented"
+                    ))
+                }),
+            _ => Err(integrity(&format!(
+                "answers row {index} no integer ordinal"
+            ))),
+        }
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+    Ok(ordinals
+        .into_iter()
+        .fold(vec![0; presented], |mut counts, ordinal| {
+            counts[ordinal - 1] += 1;
+            counts
+        }))
+}
+
+fn integrity(problem: &str) -> Error {
+    Error::new(
+        ErrorKind::Internal,
+        "write-result-integrity-violated",
+        format!("a grouped effect's result {problem}"),
+    )
+}
+
 impl Drop for TxnAttempt {
     fn drop(&mut self) {
         if let Some(connection) = self.connection.take() {
@@ -743,3 +819,6 @@ impl Drop for InFlight<'_> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

@@ -204,8 +204,12 @@ async fn typed_writes_collapse_as_wire_writes_do() {
     );
 }
 
+const GROUPED_BALANCES: &str = "update px.wallet t set balance = v.c2 from unnest(cast($1 as \
+     bigint[]), cast($2 as bigint[])) with ordinality v(c1, c2, ord) where t.id = v.c1 returning \
+     v.ord";
+
 #[tokio::test(flavor = "multi_thread")]
-async fn amendments_assigning_different_values_each_keep_their_own_statement() {
+async fn amendments_assigning_different_values_share_one_grouped_effect() {
     let database = logged_database().await;
     let db = scope(&database).await;
     db.transact(async |tx| {
@@ -217,13 +221,75 @@ async fn amendments_assigning_different_values_each_keep_their_own_statement() {
     })
     .await
     .unwrap();
-    assert_eq!(
-        logged_writes(&database).await,
-        ["update px.wallet set balance = $1 where id = $2"; 2]
-    );
+    assert_eq!(logged_writes(&database).await, [GROUPED_BALANCES]);
     assert_eq!(
         wallets(&database).await,
         ["1 ada 7 null", "2 grace 8 savings"]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_of_amendments_not_all_assigning_one_value_collapses_no_part_of_itself() {
+    let database = database().await;
+    database
+        .query("insert into px.wallet (id, owner, balance) values (3, 'lin', 5)")
+        .await;
+    log_writes(&database, "px.wallet").await;
+    let db = scope(&database).await;
+    db.transact(async |tx| {
+        let wallets = tx.find(Wallet::all().order_by(|w| w.id.asc())).await?;
+        for (wallet, balance) in wallets.iter().zip([7, 7, 8]) {
+            tx.amend(wallet.edit(|w| w.balance.set(balance))).await?;
+        }
+        Ok::<_, AppError>(())
+    })
+    .await
+    .unwrap();
+    assert_eq!(logged_writes(&database).await, [GROUPED_BALANCES]);
+    assert_eq!(
+        wallets(&database).await,
+        ["1 ada 7 null", "2 grace 7 savings", "3 lin 8 null"]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_grouped_effect_holds_each_write_to_its_own_row() {
+    let database = logged_database().await;
+    database
+        .query(
+            "create function px.keep_grace() returns trigger language plpgsql as \
+             $$ begin if old.id = 2 then return null; end if; return new; end $$; \
+             create trigger keep_grace before update on px.wallet \
+             for each row execute function px.keep_grace()",
+        )
+        .await;
+    let db = scope(&database).await;
+    let outcome = db
+        .transact(async |tx| {
+            let wallets = tx.find(Wallet::all()).await?;
+            for (wallet, balance) in wallets.iter().zip([7, 8]) {
+                tx.amend(wallet.edit(|w| w.balance.set(balance))).await?;
+            }
+            Ok::<_, AppError>(())
+        })
+        .await;
+    let Err(AppError::Parallax(error)) = outcome else {
+        panic!("a shortfall fails the commit");
+    };
+    assert_eq!(
+        (error.kind(), error.code()),
+        (ErrorKind::Conflict, "missing-target")
+    );
+    let effect = error.as_write_effect().unwrap();
+    assert_eq!(
+        effect.keys().collect::<Vec<_>>(),
+        [[Value::Int64(2)].as_slice()]
+    );
+    assert_eq!((effect.expected_rows(), effect.affected_rows()), (1, 0));
+    assert_eq!(logged_writes(&database).await, Vec::<String>::new());
+    assert_eq!(
+        wallets(&database).await,
+        ["1 ada 100 null", "2 grace 250 savings"]
     );
 }
 
@@ -250,7 +316,7 @@ async fn amendments_of_different_members_each_keep_their_own_statement() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn only_adjacent_like_writes_collapse() {
+async fn like_insertions_share_one_statement_wherever_their_verbs_admitted_them() {
     let database = logged_database().await;
     let db = scope(&database).await;
     db.transact(async |tx| {
@@ -280,11 +346,9 @@ async fn only_adjacent_like_writes_collapse() {
     assert_eq!(
         logged_writes(&database).await,
         [
-            INSERT_ROW,
-            INSERT_ROW,
+            INSERT_ROWS,
             "update px.wallet set balance = $1 where id = $2",
-            DELETE_KEY,
-            INSERT_ROW
+            DELETE_KEY
         ]
     );
     assert_eq!(

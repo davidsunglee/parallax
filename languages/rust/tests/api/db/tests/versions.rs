@@ -357,7 +357,7 @@ async fn a_wire_insert_opens_the_version_its_node_then_carries() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn like_writes_of_versioned_objects_each_keep_their_own_gated_statement() {
+async fn like_writes_of_versioned_objects_share_one_grouped_effect_each_under_its_own_gate() {
     let database = database().await;
     common::log_writes(&database, "px.account").await;
     let db = scope(&database).await;
@@ -375,21 +375,71 @@ async fn like_writes_of_versioned_objects_each_keep_their_own_gated_statement() 
     })
     .await
     .unwrap();
+    db.transact(async |tx| {
+        for account in &tx
+            .find(Account::filter(|a| a.id.ge(3)).order_by(|a| a.id.asc()))
+            .await?
+        {
+            tx.delete(&account).await?;
+        }
+        Ok::<_, AppError>(())
+    })
+    .await
+    .unwrap();
     let insert_rows = "insert into px.account(id, owner, balance, version) select * from \
          unnest(cast($1 as bigint[]), cast($2 as text[]), cast($3 as decimal[]), cast($4 as int[]))";
-    let update = "update px.account set owner = $1, version = $2 where id = $3 and version = $4";
+    let grouped = "update px.account t set owner = v.c3, version = v.c4 from unnest(cast($1 as \
+         bigint[]), cast($2 as int[]), cast($3 as text[]), cast($4 as int[])) with ordinality \
+         v(c1, c2, c3, c4, ord) where t.id = v.c1 and t.version = v.c2 returning v.ord";
+    let grouped_delete = "delete from px.account t using unnest(cast($1 as bigint[]), cast($2 \
+         as int[])) with ordinality v(c1, c2, ord) where t.id = v.c1 and t.version = v.c2 \
+         returning v.ord";
     assert_eq!(
         common::logged_writes(&database).await,
-        [insert_rows, update, update]
+        [insert_rows, grouped, grouped_delete]
     );
     assert_eq!(
         accounts(&database).await,
-        [
-            "1 pooled 100.00 2",
-            "2 pooled 250.50 2",
-            "3 lin 5.25 1",
-            "4 lin 5.25 1"
-        ]
+        ["1 pooled 100.00 2", "2 pooled 250.50 2"]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_grouped_gate_another_session_passed_fails_only_its_own_write() {
+    let database = database().await;
+    let db = connect(&database)
+        .await
+        .with_retry_policy(RetryPolicy::new(0))
+        .using_database_login();
+    let outcome = db
+        .transact(async |tx| {
+            let accounts = tx.find(Account::all().order_by(|a| a.id.asc())).await?;
+            database
+                .query("update px.account set version = 5 where id = 2")
+                .await;
+            for (account, balance) in accounts.iter().zip(["1", "2"]) {
+                tx.amend(account.edit(|a| a.balance.set(money(balance))))
+                    .await?;
+            }
+            Ok::<_, AppError>(())
+        })
+        .await;
+    let Err(AppError::Parallax(error)) = outcome else {
+        panic!("a passed gate fails the commit");
+    };
+    assert_eq!(
+        (error.kind(), error.code(), error.is_transient()),
+        (ErrorKind::Conflict, "optimistic-lock-conflict", true)
+    );
+    let effect = error.as_write_effect().unwrap();
+    assert_eq!(
+        effect.keys().collect::<Vec<_>>(),
+        [[Value::Int64(2)].as_slice()]
+    );
+    assert_eq!((effect.expected_rows(), effect.affected_rows()), (1, 0));
+    assert_eq!(
+        accounts(&database).await,
+        ["1 ada 100.00 1", "2 grace 250.50 5"]
     );
 }
 
@@ -432,7 +482,7 @@ async fn under_a_locking_preference_a_versioned_write_carries_no_gate_and_still_
     let renamed = "update px.account set owner = $1, version = $2 where id = $3";
     assert_eq!(
         common::logged_writes(&database).await,
-        [update, delete, insert, renamed]
+        [update, insert, delete, renamed]
     );
     assert_eq!(
         accounts(&database).await,

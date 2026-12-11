@@ -159,6 +159,27 @@ pub(super) async fn run(context: &Context<'_>) -> Result<Ran, Failure> {
         });
         published.push(outcome);
     }
+    let units = fates(groups).await?;
+    let calls = context.ledger.mark();
+    let table_state = context.table_state().await?;
+    let observations = [
+        ("databaseCalls", count(calls)),
+        ("stepDatabaseCalls", JsonValue::Sequence(step_calls)),
+        ("stepRows", JsonValue::Sequence(step_rows)),
+    ]
+    .into_iter()
+    .chain((!step_graphs.is_empty()).then_some(("stepGraphs", JsonValue::Sequence(step_graphs))))
+    .chain((!units.is_empty()).then(|| ("units", object(units))))
+    .chain(table_state.map(|state| ("tableState", state)))
+    .collect();
+    Ok(Ran {
+        emissions,
+        observations,
+    })
+}
+
+/// The fate each group's task reports once its unit ends, by label.
+async fn fates(groups: BTreeMap<String, Group>) -> Result<Vec<(String, JsonValue)>, Failure> {
     let mut units = Vec::new();
     for (label, group) in groups {
         drop(group.requests);
@@ -171,20 +192,7 @@ pub(super) async fn run(context: &Context<'_>) -> Result<Ran, Failure> {
             object([("outcome", JsonValue::String(fate.to_owned()))]),
         ));
     }
-    let calls = context.ledger.mark();
-    let observations = [
-        ("databaseCalls", count(calls)),
-        ("stepDatabaseCalls", JsonValue::Sequence(step_calls)),
-        ("stepRows", JsonValue::Sequence(step_rows)),
-    ]
-    .into_iter()
-    .chain((!step_graphs.is_empty()).then_some(("stepGraphs", JsonValue::Sequence(step_graphs))))
-    .chain((!units.is_empty()).then(|| ("units", object(units))))
-    .collect();
-    Ok(Ran {
-        emissions,
-        observations,
-    })
+    Ok(units)
 }
 
 /// Runs the action `action` of step `index`, which names the read step

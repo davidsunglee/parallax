@@ -47,6 +47,16 @@ pub(crate) enum StatementShape {
     },
     /// Removes the rows it addresses.
     Delete { entity: EntityId, address: Address },
+    /// Applies like keyed effects with one source row each, joined to the
+    /// rows they address on the whole key and, where they gate, on the
+    /// version member: an update assigning these members, or a deletion
+    /// where it assigns none. It answers the source row of each row it
+    /// changed or removed.
+    GroupedEffect {
+        entity: EntityId,
+        assigned: Option<MemberMask>,
+        gate: Option<MemberPosition>,
+    },
 }
 
 /// The lock a read takes on the rows it selects.
@@ -128,20 +138,31 @@ impl StatementShape {
         }
     }
 
-    /// The shape of the statement `step` runs as.
-    pub(crate) fn of(step: &PlannedStep) -> Self {
-        let (entity, shape) = (step.entity(), step.shape());
-        let (rows, address) = if step.is_collapsed() {
-            (Rows::Many, Address::Keys)
+    /// The shape of the statement submitting `steps`, adjacent steps of one
+    /// entity and one shape: a lone step's statement, a multi-row insert, a
+    /// statement over the keys of a `membership`, or a grouped effect.
+    pub(crate) fn of(steps: &[PlannedStep], membership: bool) -> Self {
+        let first = steps.first().unwrap_or_else(|| unreachable!());
+        let (entity, shape) = (first.entity(), first.shape());
+        let lone = steps.len() == 1;
+        let address = if lone {
+            Address::Key { gate: shape.gate }
         } else {
-            (Rows::One, Address::Key { gate: shape.gate })
+            Address::Keys
         };
         match shape.change {
             ChangeKind::Insert => Self::Insert {
                 entity,
                 stated: shape.stated.clone(),
-                rows,
+                rows: if lone { Rows::One } else { Rows::Many },
             },
+            ChangeKind::Update | ChangeKind::Delete if !lone && !membership => {
+                Self::GroupedEffect {
+                    entity,
+                    assigned: (shape.change == ChangeKind::Update).then(|| shape.stated.clone()),
+                    gate: shape.gate,
+                }
+            }
             ChangeKind::Update => Self::Update {
                 entity,
                 stated: shape.stated.clone(),
@@ -149,6 +170,12 @@ impl StatementShape {
             },
             ChangeKind::Delete => Self::Delete { entity, address },
         }
+    }
+
+    /// Whether the statement answers the source row of each row it changed
+    /// or removed, in place of a count.
+    pub(crate) fn returns_ordinals(&self) -> bool {
+        matches!(self, Self::GroupedEffect { .. })
     }
 }
 
@@ -261,6 +288,16 @@ fn render(
             Write::Delete(*address),
             model.entity_by_id(*entity),
             binding,
+        ),
+        StatementShape::GroupedEffect {
+            entity,
+            assigned,
+            gate,
+        } => render_grouped(
+            model.entity_by_id(*entity),
+            binding,
+            assigned.as_ref(),
+            *gate,
         ),
     }
 }
@@ -640,6 +677,26 @@ fn numbered(sql: &str, verbatim: &[Cow<'_, str>]) -> String {
     numbered
 }
 
+/// The equality of each key column of `entity`, quoted, joining its rows to
+/// another relation, in key order: the one join a locking read and a grouped
+/// effect take on the whole key. `equate` renders each from its place in the
+/// key and its column.
+fn key_join<'c>(
+    entity: EntityMetadata<'c>,
+    dialect: &Dialect,
+    mut equate: impl FnMut(usize, Cow<'c, str>) -> String,
+) -> String {
+    let layout = entity.layout();
+    let columns = layout.map_or(&[][..], |layout| layout.columns());
+    entity
+        .key_members()
+        .filter_map(|member| layout?.slot_of(member))
+        .enumerate()
+        .map(|(place, slot)| equate(place, dialect.quote(columns[slot.index()].column())))
+        .collect::<Vec<_>>()
+        .join(" and ")
+}
+
 /// A row a statement reads: the alias of its table source, and its entity.
 #[derive(Clone, Copy)]
 struct Row<'m> {
@@ -765,24 +822,13 @@ impl<'t> Text<'t> {
     }
 
     /// The join of the relation `source` names to `row` on every key
-    /// column, in key order, where the relation projects each key column
-    /// under its own name.
+    /// column, where the relation projects each key column under its own
+    /// name.
     fn key_join(&self, row: Row<'t>, source: &str) -> String {
-        let layout = row.entity.layout();
-        let columns = layout.map_or(&[][..], |layout| layout.columns());
-        row.entity
-            .key_members()
-            .filter_map(|member| layout?.slot_of(member))
-            .map(|slot| {
-                let column = self.binding.dialect().quote(columns[slot.index()].column());
-                format!(
-                    "{source}.{} = {}",
-                    self.verbatim(column),
-                    self.slot(row, slot)
-                )
-            })
-            .collect::<Vec<_>>()
-            .join(" and ")
+        key_join(row.entity, self.binding.dialect(), |_, column| {
+            let column = self.verbatim(column);
+            format!("{source}.{column} = {}.{column}", row.alias)
+        })
     }
 
     /// The seek admitting the rows `order` places after a coordinate whose
@@ -1275,20 +1321,8 @@ fn render_write(
     binding: &ResolvedBinding,
 ) -> StatementTemplate {
     let dialect = binding.dialect();
-    let slots = entity.layout().map_or(&[][..], |layout| layout.columns());
-    let columns = |written: &dyn Fn(MemberPosition) -> bool| {
-        Columns(
-            slots
-                .iter()
-                .filter_map(|slot| match *slot.contributor() {
-                    SlotContributor::Attribute(member) if written(member) => {
-                        Some((dialect.quote(slot.column()), member))
-                    }
-                    _ => None,
-                })
-                .collect(),
-        )
-    };
+    let columns =
+        |written: &dyn Fn(MemberPosition) -> bool| written_columns(entity, dialect, written);
     let keys = columns(&|member| entity.member(member).is_primary_key());
     let address = |address: Address| -> (String, Vec<Bound>) {
         match address {
@@ -1354,6 +1388,109 @@ fn render_write(
         member_cells: Box::default(),
         coordinate_cells: Box::default(),
         bound: bound.into(),
+        read_binds: Box::default(),
+    }
+}
+
+/// The columns of `entity` whose members `written` names, unqualified, in
+/// table order.
+fn written_columns<'c>(
+    entity: EntityMetadata<'c>,
+    dialect: &Dialect,
+    written: &dyn Fn(MemberPosition) -> bool,
+) -> Columns<'c> {
+    let slots = entity.layout().map_or(&[][..], |layout| layout.columns());
+    Columns(
+        slots
+            .iter()
+            .filter_map(|slot| match *slot.contributor() {
+                SlotContributor::Attribute(member) if written(member) => {
+                    Some((dialect.quote(slot.column()), member))
+                }
+                _ => None,
+            })
+            .collect(),
+    )
+}
+
+/// A grouped effect: an update assigning the `stated` members, or a
+/// deletion, of the rows a source of one row per effect joins on the whole
+/// key, returning the source ordinal of each row it changed or removed. The
+/// source's columns are the key column, then the gate's version, then each
+/// assigned column in table order; the assignments read each from its
+/// source column, the version advance last.
+fn render_grouped(
+    entity: EntityMetadata<'_>,
+    binding: &ResolvedBinding,
+    stated: Option<&MemberMask>,
+    gate: Option<MemberPosition>,
+) -> StatementTemplate {
+    let dialect = binding.dialect();
+    let table = binding
+        .table(entity)
+        .map_or("", |table| table.sql_reference());
+    let keys = written_columns(entity, dialect, &|member| {
+        entity.member(member).is_primary_key()
+    });
+    let gated = gate.map_or(Columns(Vec::new()), |version| {
+        written_columns(entity, dialect, &|member| member == version)
+    });
+    let assigned = stated.map_or(Columns(Vec::new()), |stated| {
+        written_columns(entity, dialect, &|member| stated.contains(member))
+    });
+    let source_columns = keys.0.len() + gated.0.len() + assigned.0.len();
+    let source = format!(
+        "unnest({}) with ordinality v({}, ord)",
+        [&keys, &gated, &assigned]
+            .iter()
+            .map(|columns| columns.arrays(entity, dialect))
+            .filter(|arrays| !arrays.is_empty())
+            .collect::<Vec<_>>()
+            .join(", "),
+        (1..=source_columns)
+            .map(|column| format!("c{column}"))
+            .collect::<Vec<_>>()
+            .join(", "),
+    );
+    let mut predicate = key_join(entity, dialect, |place, column| {
+        format!("t.{column} = v.c{}", place + 1)
+    });
+    if let Some((column, _)) = gated.0.first() {
+        let _ = write!(predicate, " and t.{column} = v.c{}", keys.0.len() + 1);
+    }
+    let bound: Box<[Bound]> = keys
+        .bound(Bound::Each)
+        .chain(gated.bound(|_| Bound::EachGate))
+        .chain(assigned.bound(Bound::Each))
+        .collect();
+    let sql = match stated {
+        Some(_) => {
+            let first = keys.0.len() + gated.0.len() + 1;
+            let (advance, rest): (Vec<_>, Vec<_>) = assigned
+                .0
+                .iter()
+                .enumerate()
+                .map(|(index, (column, member))| {
+                    (format!("{column} = v.c{}", first + index), member)
+                })
+                .partition(|(_, member)| entity.version_member() == Some(**member));
+            let assignments = rest
+                .into_iter()
+                .chain(advance)
+                .map(|(assignment, _)| assignment)
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!(
+                "update {table} t set {assignments} from {source} where {predicate} returning v.ord"
+            )
+        }
+        None => format!("delete from {table} t using {source} where {predicate} returning v.ord"),
+    };
+    StatementTemplate {
+        sql: sql.into(),
+        member_cells: Box::default(),
+        coordinate_cells: Box::default(),
+        bound,
         read_binds: Box::default(),
     }
 }

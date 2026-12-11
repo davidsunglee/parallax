@@ -3,10 +3,15 @@ use std::collections::BTreeSet;
 use super::RULE_SETS;
 use crate::EntityIdentity;
 use crate::concurrency::ConcurrencyCode;
+use crate::form_model;
 use crate::formation::{self, Contribution};
 use crate::inheritance::InheritanceCode;
 use crate::model::ResolutionCode;
-use crate::model::{Issue, ModelLocation};
+use crate::model::{
+    AttributeDeclaration, Cardinality, DomainModel, EntityDeclaration, EntityReference, Issue,
+    ModelLocation, PrimaryKeyGeneration, RelationshipDeclaration,
+};
+use crate::neutral_type::NeutralType;
 use crate::pk_gen::PkGenCode;
 use crate::relationship::RelationshipCode;
 use crate::storage_layout::StorageLayoutCode;
@@ -145,5 +150,91 @@ fn issues_equal_in_code_location_and_related_are_one_issue_whatever_their_messag
             "pk-gen-key-sequence-conflict",
             "value-object-containment-cycle"
         ]
+    );
+}
+
+const ALPHA: EntityIdentity = EntityIdentity::new(Some("ranks"), "Alpha");
+const BETA: EntityIdentity = EntityIdentity::new(Some("ranks"), "Beta");
+const GAMMA: EntityIdentity = EntityIdentity::new(Some("ranks"), "Gamma");
+const DELTA: EntityIdentity = EntityIdentity::new(Some("ranks"), "Delta");
+
+fn key() -> AttributeDeclaration {
+    AttributeDeclaration::new("id", NeutralType::Int64, None)
+        .primary_key(Some(PrimaryKeyGeneration::ApplicationAssigned))
+}
+
+fn reference(name: &'static str) -> AttributeDeclaration {
+    AttributeDeclaration::new(name, NeutralType::Int64, None).nullable(true)
+}
+
+fn defining(
+    name: &'static str,
+    cardinality: Cardinality,
+    source: &'static str,
+    target: EntityIdentity,
+    attribute: &'static str,
+) -> RelationshipDeclaration {
+    RelationshipDeclaration::defining(
+        name,
+        cardinality,
+        source,
+        EntityReference::Exact(target),
+        attribute,
+        false,
+    )
+}
+
+/// Alpha references Beta and Delta references Alpha, against canonical
+/// order; Gamma references itself and shares Alpha's key one to one.
+fn model() -> DomainModel {
+    form_model(vec![
+        EntityDeclaration::new(ALPHA)
+            .table(Some("alpha"))
+            .attributes([key(), reference("betaId")])
+            .relationships([defining(
+                "beta",
+                Cardinality::ManyToOne,
+                "betaId",
+                BETA,
+                "id",
+            )]),
+        EntityDeclaration::new(BETA)
+            .table(Some("beta"))
+            .attributes([key()])
+            .relationships([defining(
+                "deltas",
+                Cardinality::OneToMany,
+                "id",
+                DELTA,
+                "betaId",
+            )]),
+        EntityDeclaration::new(DELTA)
+            .table(Some("delta"))
+            .attributes([key(), reference("betaId"), reference("alphaId")])
+            .relationships([defining(
+                "alpha",
+                Cardinality::ManyToOne,
+                "alphaId",
+                ALPHA,
+                "id",
+            )]),
+        EntityDeclaration::new(GAMMA)
+            .table(Some("gamma"))
+            .attributes([key(), reference("parentId")])
+            .relationships([
+                defining("parent", Cardinality::ManyToOne, "parentId", GAMMA, "id"),
+                defining("twin", Cardinality::OneToOne, "id", ALPHA, "id"),
+            ]),
+    ])
+    .unwrap()
+}
+
+#[test]
+fn every_entity_ranks_above_those_it_references_and_a_cycle_ranks_last_in_canonical_order() {
+    let model = model();
+    let rank = |identity: &EntityIdentity| model.entity(identity).unwrap().referential_rank();
+    assert_eq!(
+        [ALPHA, BETA, DELTA, GAMMA].map(|identity| rank(&identity)),
+        [1, 0, 2, 3]
     );
 }

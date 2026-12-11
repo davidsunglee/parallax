@@ -1,5 +1,8 @@
 //! Planned steps: what finalized writes do to stored rows, what makes two
-//! writes alike, and the observed states of the objects they address.
+//! writes alike, the spans of steps one statement submits, and the observed
+//! states of the objects they address.
+
+use std::ops::Range;
 
 use crate::model::{EntityId, MemberPosition};
 use crate::value::{MemberMask, ObjectKey, Value};
@@ -8,14 +11,17 @@ use crate::version::Version;
 /// What one placeholder of a write binds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Bound {
-    /// The value the step's objects hold for the member, which is the same
-    /// in each.
+    /// The value the statement's steps hold for the member, which is the
+    /// same in each.
     Member(MemberPosition),
-    /// The value each of the step's objects holds for the member, in the
-    /// step's order, as one array.
+    /// The value each of the statement's steps holds for the member, in step
+    /// order, as one array.
     Each(MemberPosition),
-    /// The version the step's gate compares.
+    /// The version the gate of the statement's one step compares.
     Gate,
+    /// The version each of the statement's steps' gates compares, in step
+    /// order, as one array.
+    EachGate,
 }
 
 /// One observed state of an object: its key and the version a read of it
@@ -74,18 +80,14 @@ pub(crate) enum Shortfall {
     FailedPrecondition,
 }
 
-/// One semantic effect of writes on stored rows: of one object, or of
-/// several objects of one entity whose like writes the planner collapsed
-/// into one statement.
+/// One semantic effect of a write on one object's stored row.
 #[derive(Debug)]
 pub(crate) struct PlannedStep {
     shape: EffectShape,
-    /// Each object's key and the values its write states, one for each of
-    /// the shape's stated members, in member order, in the order the writes
-    /// were admitted. A collapsed update assigns each the same values.
-    objects: Box<[(ObjectKey, Box<[Value]>)]>,
-    /// The version the write of a versioned object starts from, which never
-    /// collapses.
+    key: ObjectKey,
+    /// One for each of the shape's stated members, in member order.
+    values: Box<[Value]>,
+    /// The version the write of a versioned object starts from.
     version: Option<Version>,
     on_shortfall: Shortfall,
 }
@@ -93,13 +95,15 @@ pub(crate) struct PlannedStep {
 impl PlannedStep {
     pub(crate) fn new(
         shape: EffectShape,
-        objects: Box<[(ObjectKey, Box<[Value]>)]>,
+        key: ObjectKey,
+        values: Box<[Value]>,
         version: Option<Version>,
         on_shortfall: Shortfall,
     ) -> Self {
         Self {
             shape,
-            objects,
+            key,
+            values,
             version,
             on_shortfall,
         }
@@ -109,26 +113,19 @@ impl PlannedStep {
         &self.shape
     }
 
-    /// The entity whose rows the step writes.
+    /// The entity whose row the step writes.
     pub(crate) fn entity(&self) -> EntityId {
-        self.objects[0].0.entity()
+        self.key.entity()
     }
 
-    /// Each object's key and stated values, in the step's order.
-    pub(crate) fn objects(&self) -> impl ExactSizeIterator<Item = (&ObjectKey, &[Value])> {
-        self.objects
-            .iter()
-            .map(|(key, values)| (key, values.as_ref()))
+    pub(crate) fn key(&self) -> &ObjectKey {
+        &self.key
     }
 
-    /// Each object's key, in the step's order.
-    pub(crate) fn keys(&self) -> impl ExactSizeIterator<Item = &ObjectKey> {
-        self.objects.iter().map(|(key, _)| key)
-    }
-
-    /// Whether the step writes several objects in one statement.
-    pub(crate) fn is_collapsed(&self) -> bool {
-        self.objects.len() > 1
+    /// The values the step states, one for each of its shape's stated
+    /// members, in member order.
+    pub(crate) fn values(&self) -> &[Value] {
+        &self.values
     }
 
     /// The version the step starts from, for a versioned object's update or
@@ -151,11 +148,36 @@ impl PlannedStep {
     }
 
     /// How many rows the step must affect, for a step that expects a count:
-    /// one for each object it updates or deletes.
+    /// its object's one row, for an update or a deletion.
     pub(crate) fn expected_rows(&self) -> Option<u64> {
         match self.shape.change {
             ChangeKind::Insert => None,
-            ChangeKind::Update | ChangeKind::Delete => u64::try_from(self.objects.len()).ok(),
+            ChangeKind::Update | ChangeKind::Delete => Some(1),
         }
+    }
+}
+
+/// Adjacent steps of one Write Group that one statement submits: steps of
+/// one entity and one shape, or a step alone.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct EffectSpan {
+    steps: Range<usize>,
+    /// Whether the steps are the planner's one membership of unversioned
+    /// effects assigning equal values, whose statement owns one aggregate
+    /// count for all of them.
+    membership: bool,
+}
+
+impl EffectSpan {
+    pub(crate) fn new(steps: Range<usize>, membership: bool) -> Self {
+        Self { steps, membership }
+    }
+
+    pub(crate) fn steps(&self) -> Range<usize> {
+        self.steps.clone()
+    }
+
+    pub(crate) fn is_membership(&self) -> bool {
+        self.membership
     }
 }
