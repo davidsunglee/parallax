@@ -1,8 +1,3 @@
-# A conflict replayed to success, graded on what the attempts write and leave
-# (m-auto-retry + m-concurrency): the first attempt's gated update falls short
-# because a concurrent writer committed between its read and its write, and
-# the retry loop replays the work, whose fresh read gates the second attempt
-# on the version that writer left.
 model: models/account.yaml
 tags: [m-auto-retry, m-concurrency, m-sql, conflict, success, slice-snapshot-1]
 shape: conflict
