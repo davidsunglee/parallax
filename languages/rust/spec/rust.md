@@ -18,10 +18,8 @@ unclaimed.
     "m-storage-layout", "m-temporal-read", "m-temporal-write",
     "m-value-object", "m-wire",
     "bitemporal", "binding-document-shape", "concurrency",
-    "database-options", "deadlock", "fk-ordering", "grouped-effect",
-    "inheritance", "isolation", "locking-mode", "lockWaitTimeout",
-    "read-committed", "repeatable-read", "sequence", "serialization",
-    "target-write", "temporal", "write-group"
+    "database-options", "fk-ordering", "grouped-effect", "inheritance",
+    "locking-mode", "sequence", "target-write", "temporal", "write-group"
   ]
 }
 ```

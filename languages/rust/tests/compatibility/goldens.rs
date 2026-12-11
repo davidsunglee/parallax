@@ -50,7 +50,7 @@ pub fn sequence(value: Option<&JsonValue>) -> &[JsonValue] {
 }
 
 /// The statements a case states, each under the pointer of the step its
-/// golden is authored at.
+/// golden is authored at; a choreography's, round by round and node by node.
 pub fn stated(case: &JsonValue, then: &JsonValue) -> Vec<(String, String, JsonValue)> {
     let under = |pointer: String, entries: &[JsonValue]| {
         entries
@@ -62,6 +62,25 @@ pub fn stated(case: &JsonValue, then: &JsonValue) -> Vec<(String, String, JsonVa
             .collect::<Vec<_>>()
     };
     let when = get(case, "when");
+    if let Some(concurrency) = when.and_then(|when| get(when, "concurrency")) {
+        return sequence(get(concurrency, "rounds"))
+            .iter()
+            .enumerate()
+            .flat_map(|(index, round)| {
+                ["A", "B"].into_iter().flat_map(move |node| {
+                    sequence(get(round, node).and_then(|step| get(step, "statements")))
+                        .iter()
+                        .enumerate()
+                        .flat_map(move |(at, entry)| {
+                            under(
+                                format!("/when/concurrency/rounds/{index}/{node}/statements/{at}"),
+                                std::slice::from_ref(entry),
+                            )
+                        })
+                })
+            })
+            .collect();
+    }
     match text(get(case, "shape")) {
         "read" => under("/objectQuery".to_owned(), sequence(get(then, "statements"))),
         "error" => sequence(get(then, "statements"))

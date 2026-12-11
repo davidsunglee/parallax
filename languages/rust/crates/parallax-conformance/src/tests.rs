@@ -543,3 +543,39 @@ fn a_page_window_reads_any_count_the_page_api_accepts() {
     assert!(window(&beyond, "0").is_err());
     assert!(window("3", "-1").is_err());
 }
+
+#[test]
+fn run_leaves_a_choreography_to_the_rounds_lane_and_replay_answers_it() {
+    let root = scratch("choreography");
+    let claimed = adapter(&root, "");
+    let adapter = Adapter {
+        claim: Claim {
+            case_shapes: vec!["error".to_owned(), "concurrencySuccess".to_owned()],
+            ..claimed.claim
+        },
+        ..claimed
+    };
+    let choreographed = |shape: &str| {
+        format!("shape: {shape}\ntags: [slice-s-1, m-a]\nwhen:\n  concurrency:\n    rounds: []\n")
+    };
+    let error = case(&root, "error.yaml", &choreographed("error"));
+    let success = case(&root, "success.yaml", &choreographed("concurrencySuccess"));
+    let unclaimed = case(
+        &root,
+        "unclaimed.yaml",
+        &choreographed("error").replace("slice-s-1, m-a", "m-a"),
+    );
+
+    for path in [&error, &success] {
+        let run = adapter.run(path, "pg-full").unwrap();
+        assert_eq!(
+            (run.exit_code(), diagnostic_code(&run)),
+            (1, "run-failed".to_owned())
+        );
+        assert!(run.to_json().contains("Adapter::replay"));
+        let replayed = adapter.replay(path, "pg-full").unwrap();
+        assert!(replayed.to_json().contains("no provisioner"));
+    }
+    let refused = adapter.replay(&unclaimed, "pg-full").unwrap();
+    assert_eq!(diagnostic_code(&refused), "unsupported-case-tag");
+}

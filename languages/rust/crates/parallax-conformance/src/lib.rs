@@ -33,6 +33,12 @@ use envelope::{Command, Diagnostic, Echo};
 const API_LANE: &str =
     "the case is on the api-conformance lane, which Rust's API Conformance Suite grades";
 
+/// Why the adapter's `run` answers no case whose trigger is a
+/// `when.concurrency` choreography.
+const ROUNDS_LANE: &str = "the case's when.concurrency choreography needs two \
+     barrier-synchronized sessions, so the two-session rounds lane grades it through \
+     Adapter::replay";
+
 /// The case tag of a case whose run needs a connection holding ordered write
 /// transport (`m-case-format`).
 const ORDERED_WRITE_TRANSPORT: &str = "ordered-write-transport";
@@ -185,6 +191,7 @@ impl Adapter {
         let rejected = |rule| Envelope::rejected(Echo::new(&case, dialect), profile.name, rule);
         Ok(match (case.shape.as_str(), case.rejected_input()) {
             _ if case.on_api_lane() => failed(API_LANE.to_owned()),
+            _ if case.choreographed() => failed(ROUNDS_LANE.to_owned()),
             ("rejected", Some(("model", model))) => match rejected_rule(model) {
                 Ok(rule) => rejected(rule),
                 Err(undiagnosed) => {
@@ -217,6 +224,44 @@ impl Adapter {
                     Ok(ran) => Envelope::ran(Echo::new(&case, dialect), profile.name, ran),
                     Err(failure) => failed(failure.to_string()),
                 },
+            },
+        })
+    }
+
+    /// The `run` envelope of the case at `case`, whose trigger is a
+    /// `when.concurrency` choreography, under the profile named `profile`:
+    /// its authored rounds replayed on two sessions of the shipped port,
+    /// each one transaction held at the isolation level the case resolves.
+    /// It observes each step's outcome by round and node under `rounds` —
+    /// its rows, affected-row counts, raised error, and whether a blocking
+    /// step was seen waiting — and the tables the case states once both
+    /// sessions have ended. A case the claim leaves out, or one with no
+    /// choreography, is answered as `run` answers it.
+    ///
+    /// # Errors
+    ///
+    /// [`CaseError`] when the case file is unreadable, outside the corpus, or
+    /// not a `.yaml` or `.yml` file.
+    pub fn replay(&self, case: &Path, profile: &str) -> Result<Envelope, CaseError> {
+        let Some(declared) = PROFILES.iter().find(|declared| declared.name == profile) else {
+            return self.run(case, profile);
+        };
+        let read = Case::read(&self.root, case)?;
+        let claimed = self
+            .unclaimed(Command::Run, declared.dialect(), &read)
+            .is_none();
+        Ok(match (&self.provisioner, claimed && read.choreographed()) {
+            (_, false) => return self.run(case, profile),
+            (None, true) => Envelope::failed(
+                Command::Run,
+                Diagnostic::new("run-failed", "the adapter was given no provisioner"),
+            ),
+            (Some(provisioner), true) => match lanes::replay(&self.root, &read, provisioner) {
+                Ok(ran) => Envelope::ran(Echo::new(&read, declared.dialect()), declared.name, ran),
+                Err(failure) => Envelope::failed(
+                    Command::Run,
+                    Diagnostic::new("run-failed", failure.to_string()),
+                ),
             },
         })
     }

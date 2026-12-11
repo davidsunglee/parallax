@@ -671,6 +671,9 @@ def test_scenario_actions_all_mutate_guards_malformed_and_action_free_documents(
 # --------------------------------------------------------------------------- #
 _ERROR_CASE = case_format.default_cases_dir() / "m-db-error-001-unique-violation-pk.yaml"
 _ERROR_CONCURRENCY_CASE = case_format.default_cases_dir() / "m-db-error-004-deadlock-cycle.yaml"
+_SUCCESS_CONCURRENCY_CASE = (
+    case_format.default_cases_dir() / "m-concurrency-051-shared-compatible.yaml"
+)
 
 
 class _TriggerPort(ConnectsAsItself):
@@ -739,6 +742,14 @@ def test_run_case_error_concurrency_names_the_provider_lane() -> None:
     # port; the envelope classifies it to the provider contract proof.
     envelope = adapter.run_case(
         _ERROR_CONCURRENCY_CASE, _PROFILE.on_stand_in(_TriggerPort(raise_on=None))
+    )
+    assert envelope["status"] == "error"
+    assert "provider contract proof" in envelope["diagnostics"][0]["message"]
+
+
+def test_run_case_concurrency_success_names_the_provider_lane() -> None:
+    envelope = adapter.run_case(
+        _SUCCESS_CONCURRENCY_CASE, _PROFILE.on_stand_in(_TriggerPort(raise_on=None))
     )
     assert envelope["status"] == "error"
     assert "provider contract proof" in envelope["diagnostics"][0]["message"]

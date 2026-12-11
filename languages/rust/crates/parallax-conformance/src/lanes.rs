@@ -2,21 +2,20 @@
 //! port: on a database the fixture crate provisions for `run`, and on the
 //! stand-in for `compile` and for the run of a rejected write.
 
+mod options;
 mod recording;
 mod scenario;
+mod sessions;
 mod standin;
 mod writes;
 
-use std::num::NonZeroUsize;
 use std::path::Path;
 use std::sync::Arc;
 
 use parallax::{
     Database, DomainModel, EntityMetadata, Node, Readable, ScopedDatabase, Wire, WireQuery,
 };
-use parallax_core::{
-    Bind, Binding, Category, DatabaseAdapter, PortError, ResolvedBinding, Statement,
-};
+use parallax_core::{AccessMode, Bind, Binding, DatabaseAdapter, ResolvedBinding, Statement};
 use parallax_fixture_db::{PINNED_POSTGRES, Provisioner, TestDatabase};
 use parallax_postgres::{PostgresAdapter, PostgresBinding};
 use parallax_yaml_json::{Integer, JsonValue, Mapping, from_value, to_value};
@@ -24,6 +23,7 @@ use parallax_yaml_json::{Integer, JsonValue, Mapping, from_value, to_value};
 use crate::case::Case;
 use crate::corpus::{self, Unassembled};
 use crate::wire;
+use options::Options;
 use recording::{Ledger, Recording};
 use standin::{Refusing, Row, Standin, StandinAdapter};
 
@@ -106,6 +106,7 @@ pub(crate) struct Context<'c> {
     resolved: ResolvedBinding,
     store: Store,
     ledger: Arc<Ledger>,
+    options: Options,
     scoped: ScopedDatabase,
 }
 
@@ -199,39 +200,52 @@ impl Context<'_> {
         Ok(JsonValue::Sequence(rows))
     }
 
-    /// The tables `then.tableState` states, each read back in full over the
-    /// control connection, keyed by qualifier and table name.
+    /// The tables `then.tableState` states, read back over the control
+    /// connection.
     async fn table_state(&self) -> Result<Option<JsonValue>, Unassembled> {
-        let (Some(JsonValue::Mapping(stated)), Store::Live(database)) =
-            (self.case.then().get("tableState"), &self.store)
-        else {
-            return Ok(None);
-        };
-        let quote = |identifier: &str| parallax_postgres::DIALECT.quote(identifier).into_owned();
-        let mut schemas = Vec::new();
-        for (schema, tables) in stated.iter() {
-            let JsonValue::Mapping(tables) = tables else {
-                return Err(format!("the table state of {schema} is not a mapping"));
-            };
-            let mut read = Vec::new();
-            for (table, _) in tables.iter() {
-                let reference = format!("{}.{}", quote(schema), quote(table));
-                let owner = self
-                    .model
-                    .entities()
-                    .find(|entity| {
-                        self.resolved
-                            .table(*entity)
-                            .is_some_and(|resolved| resolved.sql_reference() == reference)
-                    })
-                    .ok_or_else(|| format!("the binding places no table at {reference}"))?;
-                let rows = table_rows(database, owner, &reference).await?;
-                read.push((table.to_owned(), JsonValue::Sequence(rows)));
+        match &self.store {
+            Store::Live(database) => {
+                table_state(self.case, &self.model, &self.resolved, database).await
             }
-            schemas.push((schema.to_owned(), object(read)));
+            Store::Offline(_) => Ok(None),
         }
-        Ok(Some(object(schemas)))
     }
+}
+
+/// The tables `case`'s `then.tableState` states, each read back in full
+/// over `database`'s control connection, keyed by qualifier and table name.
+async fn table_state(
+    case: &Case,
+    model: &DomainModel,
+    resolved: &ResolvedBinding,
+    database: &TestDatabase,
+) -> Result<Option<JsonValue>, Unassembled> {
+    let Some(JsonValue::Mapping(stated)) = case.then().get("tableState") else {
+        return Ok(None);
+    };
+    let quote = |identifier: &str| parallax_postgres::DIALECT.quote(identifier).into_owned();
+    let mut schemas = Vec::new();
+    for (schema, tables) in stated.iter() {
+        let JsonValue::Mapping(tables) = tables else {
+            return Err(format!("the table state of {schema} is not a mapping"));
+        };
+        let mut read = Vec::new();
+        for (table, _) in tables.iter() {
+            let reference = format!("{}.{}", quote(schema), quote(table));
+            let owner = model
+                .entities()
+                .find(|entity| {
+                    resolved
+                        .table(*entity)
+                        .is_some_and(|resolved| resolved.sql_reference() == reference)
+                })
+                .ok_or_else(|| format!("the binding places no table at {reference}"))?;
+            let rows = table_rows(database, owner, &reference).await?;
+            read.push((table.to_owned(), JsonValue::Sequence(rows)));
+        }
+        schemas.push((schema.to_owned(), object(read)));
+    }
+    Ok(Some(object(schemas)))
 }
 
 /// The query an authored Object Query document spells, read by the
@@ -294,14 +308,9 @@ async fn table_rows(
 /// `pg-full`'s server.
 pub(crate) fn run(root: &Path, case: &Case, provisioner: &Provisioner) -> Result<Ran, Failure> {
     drive(async {
-        let database = provisioner.provision(&PINNED_POSTGRES).await;
-        let (model, binding, resolved) = placed(root, case)?;
-        database.create_tables(&model, binding.clone()).await;
-        if loads_fixtures(case) {
-            seed(&database, &model, &resolved, &fixtures(root, case)?).await?;
-        }
+        let (database, model, binding, resolved) = provisioned(root, case, provisioner).await?;
         if case.shape == "error" {
-            return trigger(case, &database).await;
+            return sessions::trigger(case, &database).await;
         }
         let adapter = PostgresAdapter::builder(database.endpoint()).build();
         let context = connect(
@@ -317,12 +326,45 @@ pub(crate) fn run(root: &Path, case: &Case, provisioner: &Provisioner) -> Result
     })
 }
 
+/// Replays the `when.concurrency` choreography of `case` on sessions of a
+/// database `provisioner` makes on `pg-full`'s server, each held at the
+/// isolation level the case resolves, then reads back the tables it states.
+pub(crate) fn replay(root: &Path, case: &Case, provisioner: &Provisioner) -> Result<Ran, Failure> {
+    drive(async {
+        let (database, model, _, resolved) = provisioned(root, case, provisioner).await?;
+        let isolation = Options::of(case)?.resolved().isolation();
+        let mut ran = sessions::replay(case, &database, isolation).await?;
+        if let Some(state) = table_state(case, &model, &resolved, &database).await? {
+            ran.observations.push(("tableState", state));
+        }
+        Ok(ran)
+    })
+}
+
+/// A database `provisioner` makes on `pg-full`'s server, holding the tables
+/// the case's binding places its model in and the rows it starts from.
+async fn provisioned(
+    root: &Path,
+    case: &Case,
+    provisioner: &Provisioner,
+) -> Result<(TestDatabase, DomainModel, PostgresBinding, ResolvedBinding), Failure> {
+    let database = provisioner.provision(&PINNED_POSTGRES).await;
+    let (model, binding, resolved) = placed(root, case)?;
+    database.create_tables(&model, binding.clone()).await;
+    if loads_fixtures(case) {
+        seed(&database, &model, &resolved, &fixtures(root, case)?).await?;
+    }
+    Ok((database, model, binding, resolved))
+}
+
 /// Compiles the modeled case `case`: the statements the shipped API
 /// presents to the stand-in, which executes none of them.
 pub(crate) fn compile(root: &Path, case: &Case) -> Result<Vec<Emission>, Failure> {
     drive(async {
         if case.shape == "error" {
-            return Ok(trigger_emissions(&trigger_statements(case)?));
+            return Ok(sessions::trigger_emissions(&sessions::trigger_statements(
+                case,
+            )?));
         }
         let context = offline(root, case).await?;
         lane(&context).await.map(|ran| ran.emissions)
@@ -468,19 +510,21 @@ async fn connect<A: DatabaseAdapter + 'static>(
     adapter: A,
 ) -> Result<Context<'_>, Failure> {
     let ledger = Arc::new(Ledger::default());
-    let scoped = Database::connect(
+    let options = Options::of(case)?;
+    let database = Database::connect(
         Recording::new(adapter, Arc::clone(&ledger)),
         model.clone(),
         binding,
     )
-    .await?
-    .using_database_login();
+    .await?;
+    let scoped = options.request(options.configure(database).using_database_login());
     Ok(Context {
         case,
         model,
         resolved,
         store,
         ledger,
+        options,
         scoped,
     })
 }
@@ -494,32 +538,21 @@ async fn lane(context: &Context<'_>) -> Result<Ran, Failure> {
     }
 }
 
-/// A read case: one standalone find, the page `when.page` states or the
-/// stream `when.stream` states, and the same read of each equivalent
-/// encoding the case states, which must present the same statements and
-/// publish the same rows or graph. A child level's binds are the keys it
-/// gathered, a set whose order is no part of the statement
-/// (`m-case-format`), so they compare in any order.
+/// A read case: one find, the page `when.page` states or the stream
+/// `when.stream` states, standalone or in the transaction `when.uow` puts
+/// it in, and the same read of each equivalent encoding the case states,
+/// which must present the same statements and publish the same rows or
+/// graph. A child level's binds are the keys it gathered, a set whose order
+/// is no part of the statement (`m-case-format`), so they compare in any
+/// order.
 async fn read(context: &Context<'_>) -> Result<Ran, Failure> {
     let when = context.case.when();
-    let delivery = match (when.get("page"), when.get("stream")) {
-        (None, None) => Delivery::Whole,
-        (Some(page), None) => {
-            let (size, offset) = window(page)?;
-            Delivery::Page { size, offset }
-        }
-        (None, Some(stream)) => Delivery::Stream(batch_size(stream)?),
-        (Some(_), Some(_)) => {
-            return Err(Failure::Case(
-                "the read states both a page and a stream".to_owned(),
-            ));
-        }
-    };
+    let delivery = Delivery::of(when)?;
     let (target, query) = query(
         when.get("objectQuery")
             .ok_or_else(|| "the read names no objectQuery".to_owned())?,
     )?;
-    let (emissions, published) = deliver(context, &target, query, delivery).await?;
+    let (emissions, published) = read_once(context, &target, query, delivery).await?;
     let calls = emissions.len();
     let encodings = match when.get("equivalentEncodings") {
         None => &[][..],
@@ -553,7 +586,7 @@ async fn read(context: &Context<'_>) -> Result<Ran, Failure> {
     };
     for (index, encoding) in encodings.iter().enumerate() {
         let (target, query) = self::query(encoding)?;
-        let (presented, publishing) = deliver(context, &target, query, delivery).await?;
+        let (presented, publishing) = read_once(context, &target, query, delivery).await?;
         if (unordered(&presented), &publishing) != (unordered(&emissions), &published) {
             return Err(Failure::Case(format!(
                 "equivalentEncodings/{index} reads otherwise than the objectQuery"
@@ -567,6 +600,48 @@ async fn read(context: &Context<'_>) -> Result<Ran, Failure> {
             .chain([("databaseCalls", count(calls))])
             .collect(),
     })
+}
+
+/// What one read of `query`, over `target`, presents and publishes:
+/// standalone on the scope, or in a transaction of the access mode
+/// `when.uow` requests.
+async fn read_once(
+    context: &Context<'_>,
+    target: &str,
+    query: WireQuery,
+    delivery: Delivery,
+) -> Result<(Vec<Emission>, Vec<(&'static str, JsonValue)>), Failure> {
+    let mark = context.ledger.mark();
+    let delivered = match context.options.transaction() {
+        None => delivery.read(&context.scoped, query).await?,
+        Some(AccessMode::ReadWrite) => {
+            context
+                .scoped
+                .transact(async |tx| delivery.read(tx, query.clone()).await)
+                .await?
+        }
+        Some(AccessMode::ReadOnly) => {
+            context
+                .scoped
+                .read_only(async |tx| delivery.read(tx, query.clone()).await)
+                .await?
+        }
+    };
+    let roots = context.published(target, delivered.roots.into_iter())?;
+    let published = std::iter::once(roots)
+        .chain(
+            delivered
+                .has_next
+                .map(|has_next| ("page", object([("hasNext", JsonValue::Bool(has_next))]))),
+        )
+        .collect();
+    let emissions = context
+        .ledger
+        .since(mark)
+        .iter()
+        .map(|statement| Emission::of("/objectQuery", statement))
+        .collect();
+    Ok((emissions, published))
 }
 
 /// The size and offset of the page `page` states.
@@ -598,9 +673,9 @@ pub(crate) fn batch_size(stream: &JsonValue) -> Result<usize, Unassembled> {
     }
 }
 
-/// How a read case delivers its roots.
+/// How a read delivers its roots.
 #[derive(Debug, Clone, Copy)]
-enum Delivery {
+pub(crate) enum Delivery {
     Whole,
     Page {
         size: usize,
@@ -610,154 +685,61 @@ enum Delivery {
     Stream(usize),
 }
 
-/// What one standalone read of `query`, over `target`, presents and
-/// publishes: every root it selects, the page `delivery` sizes and offsets,
-/// beside whether another root follows that page, or every root a stream
-/// of pages of the size it states delivers.
-async fn deliver(
-    context: &Context<'_>,
-    target: &str,
-    query: WireQuery,
-    delivery: Delivery,
-) -> Result<(Vec<Emission>, Vec<(&'static str, JsonValue)>), Failure> {
-    let mark = context.ledger.mark();
-    let published = match delivery {
-        Delivery::Whole => {
-            let snapshot = context.scoped.find(query).await?;
-            vec![context.published(target, snapshot.iter())?]
-        }
-        Delivery::Page { size, offset } => {
-            let page = context.scoped.page(query, size).offset(offset).await?;
-            let has_next = object([("hasNext", JsonValue::Bool(page.has_next()))]);
-            vec![context.published(target, page.iter())?, ("page", has_next)]
-        }
-        Delivery::Stream(size) => {
-            let mut stream = context.scoped.stream(query).page_size(size);
-            let mut roots = Vec::new();
-            while let Some(root) = stream.try_next().await? {
-                roots.push(root);
+/// The roots a read delivered, and for a page whether another root follows
+/// it.
+pub(crate) struct Delivered {
+    pub(crate) roots: Vec<Node<Wire>>,
+    pub(crate) has_next: Option<bool>,
+}
+
+impl Delivery {
+    /// The delivery `fields`, a read case's `when` or a scenario step,
+    /// states beside its query.
+    pub(crate) fn of(fields: &Mapping) -> Result<Self, Unassembled> {
+        match (fields.get("page"), fields.get("stream")) {
+            (None, None) => Ok(Self::Whole),
+            (Some(page), None) => {
+                let (size, offset) = window(page)?;
+                Ok(Self::Page { size, offset })
             }
-            vec![context.published(target, roots.into_iter())?]
+            (None, Some(stream)) => Ok(Self::Stream(batch_size(stream)?)),
+            (Some(_), Some(_)) => Err("the read states both a page and a stream".to_owned()),
         }
-    };
-    let emissions = context
-        .ledger
-        .since(mark)
-        .iter()
-        .map(|statement| Emission::of("/objectQuery", statement))
-        .collect();
-    Ok((emissions, published))
-}
+    }
 
-/// A single-connection error case: its authored trigger run at the shipped
-/// port, whose final statement must raise a classified failure.
-async fn trigger(case: &Case, database: &TestDatabase) -> Result<Ran, Failure> {
-    let statements = trigger_statements(case)?;
-    let adapter = PostgresAdapter::builder(database.endpoint()).build();
-    let port = adapter
-        .open(NonZeroUsize::MIN)
-        .await
-        .map_err(|error| Failure::Parallax(error.into()))?;
-    let connection = port
-        .acquire()
-        .await
-        .map_err(|error| Failure::Parallax(error.into()))?;
-    let emissions = trigger_emissions(&statements);
-    let last = statements.len() - 1;
-    let mut raised = None;
-    for (index, statement) in statements.iter().enumerate() {
-        match connection.execute_count(statement).await {
-            Ok(_) if index < last => {}
-            Ok(_) => break,
-            Err(PortError::Database(error)) if index == last => raised = Some(error),
-            Err(error) => {
-                return Err(Failure::Case(format!(
-                    "trigger statement {index} failed before the final statement: {error}"
-                )));
+    /// What `reader` delivers of `query`: every root it selects, the page
+    /// this delivery sizes and offsets, or every root a stream of pages of
+    /// the size it states delivers.
+    pub(crate) async fn read<R: Readable>(
+        self,
+        reader: &R,
+        query: WireQuery,
+    ) -> Result<Delivered, parallax::Error> {
+        Ok(match self {
+            Self::Whole => Delivered {
+                roots: reader.find(query).await?.iter().collect(),
+                has_next: None,
+            },
+            Self::Page { size, offset } => {
+                let page = reader.page(query, size).offset(offset).await?;
+                Delivered {
+                    roots: page.iter().collect(),
+                    has_next: Some(page.has_next()),
+                }
             }
-        }
+            Self::Stream(size) => {
+                let mut stream = reader.stream(query).page_size(size);
+                let mut roots = Vec::new();
+                while let Some(root) = stream.try_next().await? {
+                    roots.push(root);
+                }
+                Delivered {
+                    roots,
+                    has_next: None,
+                }
+            }
+        })
     }
-    connection.release();
-    port.close();
-    let raised = raised.ok_or_else(|| "the final trigger statement did not raise".to_owned())?;
-    let (Some(category), Some(native)) = (raised.category(), raised.native_code()) else {
-        return Err(Failure::Case(format!(
-            "the trigger raised an unclassified failure: {raised}"
-        )));
-    };
-    Ok(Ran {
-        emissions,
-        observations: vec![
-            (
-                "errorClass",
-                JsonValue::String(category_name(category).to_owned()),
-            ),
-            ("nativeCode", JsonValue::String(native.to_owned())),
-            ("databaseCalls", count(statements.len())),
-        ],
-    })
-}
-
-/// An error case's authored trigger, which it states in `then.statements`.
-fn trigger_statements(case: &Case) -> Result<Vec<Statement>, Unassembled> {
-    match case.then().get("statements") {
-        Some(JsonValue::Sequence(statements)) if !statements.is_empty() => {
-            statements.iter().map(authored).collect()
-        }
-        _ => Err("the error case authors no trigger".to_owned()),
-    }
-}
-
-fn trigger_emissions(statements: &[Statement]) -> Vec<Emission> {
-    statements
-        .iter()
-        .enumerate()
-        .map(|(index, statement)| Emission::of(format!("/then/statements/{index}"), statement))
-        .collect()
-}
-
-/// A neutral category as `m-db-error` spells it.
-fn category_name(category: Category) -> &'static str {
-    match category {
-        Category::UniqueViolation => "uniqueViolation",
-        Category::ConstraintViolation => "constraintViolation",
-        Category::Deadlock => "deadlock",
-        Category::LockWaitTimeout => "lockWaitTimeout",
-    }
-}
-
-/// An authored statement entry: its Postgres text, and its binds, each a
-/// scalar whose literal decides its carrier, since authored DML names no
-/// declaration.
-fn authored(entry: &JsonValue) -> Result<Statement, Unassembled> {
-    let JsonValue::Mapping(entry) = entry else {
-        return Err("a statement entry is not a mapping".to_owned());
-    };
-    let sql = match entry.get("sql") {
-        Some(JsonValue::Mapping(sql)) => match sql.get("postgres") {
-            Some(JsonValue::String(sql)) => sql.clone(),
-            _ => return Err("a statement entry has no postgres text".to_owned()),
-        },
-        _ => return Err("a statement entry's sql is not dialect-keyed".to_owned()),
-    };
-    let binds = match entry.get("binds") {
-        None => Vec::new(),
-        Some(JsonValue::Sequence(binds)) => binds
-            .iter()
-            .map(|bind| match bind {
-                JsonValue::Integer(integer) => integer
-                    .as_i64()
-                    .map(|integer| Bind::Scalar(parallax::Value::Int64(integer)))
-                    .ok_or_else(|| "an integer bind exceeds int64".to_owned()),
-                JsonValue::String(text) => Ok(Bind::Scalar(parallax::Value::String(text.clone()))),
-                JsonValue::Bool(boolean) => Ok(Bind::Scalar(parallax::Value::Boolean(*boolean))),
-                JsonValue::Null => Ok(Bind::Scalar(parallax::Value::Null)),
-                _ => Err("an authored bind is not a scalar literal".to_owned()),
-            })
-            .collect::<Result<_, _>>()?,
-        Some(_) => return Err("a statement entry's binds are not a list".to_owned()),
-    };
-    Ok(Statement::new(sql, binds))
 }
 
 /// Loads `fixtures` over the control connection: each row's cells resolved

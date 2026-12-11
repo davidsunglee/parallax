@@ -2,8 +2,8 @@ use std::error::Error;
 use std::future::{self, Future};
 
 use parallax_core::{
-    CellError, ConfigurationError, CredentialSource, Credentials, DriverManaged, Invalidation,
-    NeutralType, Password, PortError, Release, StartupError, StartupPhase,
+    Category, CellError, ConfigurationError, CredentialSource, Credentials, DriverManaged,
+    Invalidation, NeutralType, Password, PortError, Release, StartupError, StartupPhase,
 };
 
 struct Vault;
@@ -70,5 +70,25 @@ fn a_configuration_error_reads_as_its_fixed_reason_alone() {
             "the database configuration is invalid: max_size must be at least 1".to_owned(),
             true
         )
+    );
+}
+
+#[test]
+fn each_category_is_named_as_m_db_error_spells_it() {
+    let named = [
+        Category::UniqueViolation,
+        Category::ConstraintViolation,
+        Category::Deadlock,
+        Category::LockWaitTimeout,
+    ]
+    .map(Category::name);
+    assert_eq!(
+        named,
+        [
+            "uniqueViolation",
+            "constraintViolation",
+            "deadlock",
+            "lockWaitTimeout"
+        ]
     );
 }

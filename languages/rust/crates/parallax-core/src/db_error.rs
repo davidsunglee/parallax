@@ -33,6 +33,17 @@ impl Category {
             },
         }
     }
+
+    /// The category's name as `m-db-error` spells it.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::UniqueViolation => "uniqueViolation",
+            Self::ConstraintViolation => "constraintViolation",
+            Self::Deadlock => "deadlock",
+            Self::LockWaitTimeout => "lockWaitTimeout",
+        }
+    }
 }
 
 /// What a driver reported about a failed statement, forwarded uninterpreted

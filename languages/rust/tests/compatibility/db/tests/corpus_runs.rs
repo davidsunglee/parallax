@@ -2,7 +2,9 @@
 //! adapter: every case the described claim selects is answered, and its run
 //! envelope agrees with what the case states. A case on the
 //! `api-conformance` lane is answered `error`, since the API suite grades
-//! it.
+//! it. A case whose trigger is a `when.concurrency` choreography is answered
+//! `error` too, and graded on the envelope its replay on two held sessions
+//! reports.
 
 #[path = "../../claim.rs"]
 mod claim;
@@ -484,6 +486,105 @@ fn disagreements(path: &Path, case: &JsonValue, envelope: &JsonValue) -> Vec<Str
     found
 }
 
+/// What one node's step of a choreography observed, by round and node.
+fn outcome<'e>(envelope: &'e JsonValue, round: usize, node: &str) -> Option<&'e JsonValue> {
+    let observations = get(envelope, "observations");
+    sequence(observations.and_then(|observations| get(observations, "rounds")))
+        .get(round)
+        .and_then(|round| get(round, node))
+}
+
+/// Every disagreement between a choreographed case and its replay: every
+/// stated statement presented, every blocking step seen waiting, every
+/// step outcome the shape grades, and the tables it states. An error case
+/// raised exactly one error, of the category and native code it states; a
+/// success case raised none, each read step observed the rows it states
+/// and each write step the counts it states.
+fn replay_disagreements(case: &JsonValue, envelope: &JsonValue) -> Vec<String> {
+    let then = get(case, "then")
+        .cloned()
+        .unwrap_or(JsonValue::Mapping(Mapping::default()));
+    let rounds = sequence(
+        get(case, "when")
+            .and_then(|when| get(when, "concurrency"))
+            .and_then(|concurrency| get(concurrency, "rounds")),
+    );
+    let steps: Vec<(usize, &str, &JsonValue)> = rounds
+        .iter()
+        .enumerate()
+        .flat_map(|(index, round)| {
+            ["A", "B"]
+                .into_iter()
+                .filter_map(move |node| get(round, node).map(|step| (index, node, step)))
+        })
+        .collect();
+    let mut found = Vec::new();
+    let emitted = emitted(envelope);
+    let stated = stated(case, &then);
+    if emitted != stated {
+        found.push(format!(
+            "statements: emitted {emitted:?}, stated {stated:?}"
+        ));
+    }
+    let raised: Vec<(usize, &str, &JsonValue)> = steps
+        .iter()
+        .filter_map(|(index, node, _)| {
+            outcome(envelope, *index, node)
+                .and_then(|outcome| get(outcome, "error"))
+                .map(|error| (*index, *node, error))
+        })
+        .collect();
+    for (index, node, step) in &steps {
+        let observed = outcome(envelope, *index, node);
+        let committed_after_raising = text(get(step, "kind")) == "commit"
+            && raised
+                .iter()
+                .any(|(at, raiser, _)| raiser == node && at < index);
+        if observed.is_none() && !committed_after_raising {
+            found.push(format!("round {index} node {node}: no outcome"));
+        }
+        if get(step, "blocks") == Some(&JsonValue::Bool(true))
+            && observed.and_then(|observed| get(observed, "waited")) != Some(&JsonValue::Bool(true))
+        {
+            found.push(format!("round {index} node {node}: never seen waiting"));
+        }
+        if let Some(expected) = get(step, "expectRows") {
+            let rows_observed = observed.and_then(|observed| get(observed, "rows"));
+            if rows(rows_observed) != rows(Some(expected)) {
+                found.push(format!("round {index} node {node}: rows {rows_observed:?}"));
+            }
+        }
+        if let Some(expected) = get(step, "affectedRows") {
+            let counted = observed.and_then(|observed| get(observed, "affectedRows"));
+            if counted != Some(expected) {
+                found.push(format!(
+                    "round {index} node {node}: affectedRows {counted:?}"
+                ));
+            }
+        }
+    }
+    match (text(get(case, "shape")), raised.as_slice()) {
+        ("error", [(_, _, error)]) => {
+            let native = get(&then, "nativeCode").and_then(|codes| get(codes, "postgres"));
+            if get(error, "errorClass") != get(&then, "errorClass")
+                || get(error, "nativeCode") != native
+            {
+                found.push(format!("error: raised {error:?}"));
+            }
+        }
+        ("concurrencySuccess", []) => {}
+        (_, raised) => found.push(format!("raised {raised:?}")),
+    }
+    if let Some(state) = get(&then, "tableState") {
+        let observed =
+            get(envelope, "observations").and_then(|observations| get(observations, "tableState"));
+        if !same_table_state(observed, state) {
+            found.push(format!("tableState: observed {observed:?}"));
+        }
+    }
+    found
+}
+
 #[test]
 fn every_claimed_case_runs_as_it_states() {
     let root = root();
@@ -503,8 +604,25 @@ fn every_claimed_case_runs_as_it_states() {
             let envelope = parse_json(&adapter.run(path, "pg-full").unwrap().to_json()).unwrap();
             let name = path.file_stem().unwrap().to_string_lossy().into_owned();
             let on_api_lane = text(get(&case, "lane")) == "api-conformance";
+            let choreographed = get(&case, "when")
+                .and_then(|when| get(when, "concurrency"))
+                .is_some();
             match text(get(&envelope, "status")) {
                 "error" if on_api_lane => None,
+                "error" if choreographed => {
+                    let replayed =
+                        parse_json(&adapter.replay(path, "pg-full").unwrap().to_json()).unwrap();
+                    let found = match text(get(&replayed, "status")) {
+                        "ok" => replay_disagreements(&case, &replayed),
+                        status => vec![format!(
+                            "replay {status} {:?}",
+                            sequence(get(&replayed, "diagnostics"))
+                                .first()
+                                .and_then(|diagnostic| get(diagnostic, "message"))
+                        )],
+                    };
+                    (!found.is_empty()).then(|| format!("{name}: {}", found.join("; ")))
+                }
                 "ok" if !on_api_lane => {
                     let found = disagreements(path, &case, &envelope);
                     (!found.is_empty()).then(|| format!("{name}: {}", found.join("; ")))
