@@ -2,11 +2,12 @@
 //! sequences, and the offline resolution that places every mapping owner and
 //! every logical allocator of a model or refuses.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 
 use crate::dialect::Dialect;
 use crate::model::{DomainModel, EntityId, EntityIdentity, EntityMetadata, KeySequence};
+use crate::neutral_type::NeutralType;
 
 /// A location's qualifier: the components that place a table or a sequence,
 /// in the backend's order, each a raw identifier.
@@ -479,20 +480,38 @@ fn sequence_issues<'m>(
     model: &'m DomainModel,
     holders: &HashMap<(&[String], &str), &EntityIdentity>,
 ) -> SequenceIssues<'m> {
-    let allocators: BTreeSet<&str> = model
+    let allocators: BTreeMap<&str, (&KeySequence, NeutralType)> = model
         .entities()
         .flat_map(|entity| entity.attributes().collect::<Vec<_>>())
-        .filter_map(|attribute| attribute.key_sequence().map(KeySequence::name))
+        .filter_map(|attribute| {
+            attribute
+                .key_sequence()
+                .map(|sequence| (sequence.name(), (sequence, attribute.neutral_type())))
+        })
         .collect();
     let unknown_sequences = binding
         .sequences
         .keys()
-        .filter(|allocator| !allocators.contains(allocator.as_str()))
+        .filter(|allocator| !allocators.contains_key(allocator.as_str()))
         .map(|allocator| {
             BindingIssue::new("binding-sequence-unknown", path(&["sequences", allocator]))
         });
-    let sequences: Vec<Result<(&str, Relation), Vec<BindingIssue>>> = allocators
+    let unrepresentable = allocators
         .iter()
+        .filter(|(_, (sequence, key_type))| {
+            let step = i128::from(sequence.batch_size()) * i128::from(sequence.increment_size());
+            !binding
+                .backend
+                .holds_sequence(*key_type, step, sequence.initial_value())
+        })
+        .map(|(allocator, _)| {
+            BindingIssue::new(
+                "binding-sequence-unrepresentable",
+                path(&["sequences", allocator]),
+            )
+        });
+    let sequences: Vec<Result<(&str, Relation), Vec<BindingIssue>>> = allocators
+        .keys()
         .map(|&allocator| place_sequence(binding, allocator).map(|sequence| (allocator, sequence)))
         .collect();
     let placed_sequences: Vec<&(&str, Relation)> = sequences
@@ -530,6 +549,7 @@ fn sequence_issues<'m>(
         .filter_map(|placed| placed.as_ref().err())
         .flatten()
         .cloned()
+        .chain(unrepresentable)
         .collect();
     let collisions = sequence_collisions
         .into_iter()

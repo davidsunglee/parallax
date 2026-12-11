@@ -1,4 +1,5 @@
-//! A write sequence: each entry its own attempt, which first finds every
+//! A write sequence: each entry its own attempt on a root of its own, so no
+//! entry takes a key an earlier one reserved. An attempt first finds every
 //! existing object it writes in one read, then buffers its writes through
 //! the Wire API and commits.
 
@@ -40,7 +41,8 @@ pub(super) async fn sequence(context: &Context<'_>) -> Result<Ran, Failure> {
     let mut emissions = Vec::new();
     for (index, entry) in entries.iter().enumerate() {
         let read = context
-            .scoped
+            .own_scope()
+            .await?
             .transact(async |tx| submit(context, tx, entry).await)
             .await?;
         let rows: Vec<_> = entry.rows.iter().map(|row| named(row)).collect();

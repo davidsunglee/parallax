@@ -243,8 +243,10 @@ impl Pool {
     }
 
     /// A lease whose every statement, the session setup included, answers by
-    /// `deadline`: acquired by it, and with the time left before it as the
-    /// session's statement timeout.
+    /// `deadline`: acquired by it, and with the time left before it, rounded
+    /// up, as the session's statement timeout, so the server never cancels a
+    /// statement before the deadline. A close during the setup refuses the
+    /// lease.
     pub(crate) async fn acquire_bounded(
         self: &Arc<Self>,
         deadline: Instant,
@@ -255,10 +257,13 @@ impl Pool {
             .map_err(PortError::Acquisition)?;
         lease.deadline = Some(deadline);
         let left = deadline.saturating_duration_since(Instant::now());
-        let milliseconds = left.as_millis().max(1);
+        let milliseconds = left.as_micros().div_ceil(1000).max(1);
         lease
             .command(&format!("set statement_timeout = {milliseconds}"))
             .await?;
+        if self.state().closed {
+            return Err(PortError::Acquisition(closed()));
+        }
         Ok(lease)
     }
 
@@ -710,15 +715,6 @@ impl<'l> Running<'l> {
     }
 }
 
-/// Whether `answer` is the server cancelling a statement that outran the
-/// session's statement timeout, which a bounded lease alone sets.
-fn timed_out<T>(answer: &Result<T, PortError>) -> bool {
-    matches!(answer, Err(PortError::Database(error)) if error.native_code() == Some(QUERY_CANCELED))
-}
-
-/// The SQLSTATE of a statement the server cancelled.
-const QUERY_CANCELED: &str = "57014";
-
 impl Drop for Running<'_> {
     fn drop(&mut self) {
         if !self.1 {
@@ -740,8 +736,9 @@ impl Lease {
 
     /// What `execution` answers, which on a bounded lease must answer by
     /// its deadline: one that cannot is abandoned, and one answering past
-    /// it, or cancelled by the session's statement timeout, fails as a spent
-    /// budget too.
+    /// it fails as a spent budget too. The session's statement timeout
+    /// cannot fire before the deadline, so a cancellation answered earlier
+    /// is reported as the server's.
     async fn bounded<T>(
         &self,
         execution: impl Future<Output = Result<T, PortError>>,
@@ -752,7 +749,7 @@ impl Lease {
         let timed = async { timeout_at(deadline, execution).await };
         let answered = self.pool.on_runtime(timed).await.ok();
         answered
-            .filter(|answer| Instant::now() < deadline && !timed_out(answer))
+            .filter(|_| Instant::now() < deadline)
             .unwrap_or_else(|| {
                 Err(PortError::Acquisition(AcquisitionError::new(
                     AcquisitionReason::Timeout,

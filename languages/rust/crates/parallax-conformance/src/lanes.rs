@@ -9,7 +9,9 @@ mod sessions;
 mod standin;
 mod writes;
 
+use std::future::Future;
 use std::path::Path;
+use std::pin::Pin;
 use std::sync::Arc;
 
 use parallax::{
@@ -103,6 +105,9 @@ enum Store {
     Offline(Arc<Standin>),
 }
 
+/// Connects another root over the case's recorded store.
+type Connector = Box<dyn Fn() -> Pin<Box<dyn Future<Output = Result<Database, parallax::Error>>>>>;
+
 /// The model, binding and connected store a modeled case runs through.
 pub(crate) struct Context<'c> {
     case: &'c Case,
@@ -111,10 +116,18 @@ pub(crate) struct Context<'c> {
     store: Store,
     ledger: Arc<Ledger>,
     options: Options,
+    connector: Connector,
     scoped: ScopedDatabase,
 }
 
 impl Context<'_> {
+    /// A scope over a root of its own, which holds no key another root
+    /// reserved, taking the options the case requests.
+    async fn own_scope(&self) -> Result<ScopedDatabase, Failure> {
+        let database = (self.connector)().await?;
+        Ok(self.options.scope(database))
+    }
+
     /// Before a lane's read of `entity`'s objects keyed `keys`, has the
     /// stand-in answer it with the rows it holds; a database needs no
     /// telling.
@@ -515,13 +528,16 @@ async fn connect<A: DatabaseAdapter + 'static>(
 ) -> Result<Context<'_>, Failure> {
     let ledger = Arc::new(Ledger::default());
     let options = Options::of(case)?;
-    let database = Database::connect(
-        Recording::new(adapter, Arc::clone(&ledger)),
-        model.clone(),
-        binding,
-    )
-    .await?;
-    let scoped = options.request(options.configure(database).using_database_login());
+    let recording = Recording::new(adapter, Arc::clone(&ledger));
+    let connected = model.clone();
+    let connector: Connector = Box::new(move || {
+        Box::pin(Database::connect(
+            recording.clone(),
+            connected.clone(),
+            binding.clone(),
+        ))
+    });
+    let scoped = options.scope(connector().await?);
     Ok(Context {
         case,
         model,
@@ -529,6 +545,7 @@ async fn connect<A: DatabaseAdapter + 'static>(
         store,
         ledger,
         options,
+        connector,
         scoped,
     })
 }

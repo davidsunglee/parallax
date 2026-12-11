@@ -1,9 +1,13 @@
 mod common;
 
+use std::future::poll_fn;
+use std::task::Poll;
 use std::time::Duration;
 
 use common::{acquisition_reason, backend, column, database, eventually, open, open_within};
-use parallax_core::{AcquisitionReason, Invalidation, NeutralType, PortConnection, Release, Value};
+use parallax_core::{
+    AcquisitionReason, Invalidation, NeutralType, PortConnection, PortError, Release, Value,
+};
 use tokio::time::{sleep, timeout};
 
 #[tokio::test(flavor = "multi_thread")]
@@ -126,26 +130,61 @@ async fn a_reservation_statement_outrunning_its_budget_fails_and_is_abandoned() 
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_reservation_statement_the_server_times_out_spends_the_budget_on_a_sound_connection() {
+async fn a_reservation_statement_cancelled_inside_its_budget_reports_the_cancellation() {
     let database = database().await;
-    let runtime = open_within(database.endpoint(), Duration::from_secs(5))
+    let runtime = open_within(database.endpoint(), Duration::from_secs(10))
         .await
         .unwrap();
     let reservation = runtime.acquire_for_reservation().await.unwrap();
-    statement_timeout(reservation.as_ref(), "50").await;
-    let refused = column(
+    let Value::Int32(pid) = backend(reservation.as_ref()).await else {
+        panic!("a backend pid is an integer");
+    };
+    let sleeping = column(
         reservation.as_ref(),
-        "select pg_sleep(5)",
+        "select pg_sleep(10)",
         [],
         NeutralType::String,
-    )
-    .await
-    .err();
+    );
+    let cancelling = async {
+        eventually("the reservation statement running", || async {
+            database
+                .query(&format!(
+                    "select 1 from pg_stat_activity where pid = {pid} and state = 'active'"
+                ))
+                .await
+                .len()
+                == 1
+        })
+        .await;
+        database
+            .query(&format!("select pg_cancel_backend({pid})"))
+            .await;
+    };
+    let (refused, ()) = tokio::join!(sleeping, cancelling);
+    let Some(PortError::Database(error)) = refused.err() else {
+        panic!("the cancellation is the server's failure");
+    };
+    assert_eq!(
+        (error.native_code(), reservation.release()),
+        (Some("57014"), Release::Returned)
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reservation_connection_still_in_setup_when_the_runtime_closes_is_refused() {
+    let database = database().await;
+    let runtime = open(database.endpoint()).await.unwrap();
+    let warm = runtime.acquire_for_reservation().await.unwrap();
+    assert_eq!(warm.release(), Release::Returned);
+    let mut acquiring = runtime.acquire_for_reservation();
+    let first = poll_fn(|context| Poll::Ready(acquiring.as_mut().poll(context).is_ready())).await;
+    assert!(!first, "the session setup awaits the server");
+    runtime.close();
+    let refused = acquiring.await.err();
     assert_eq!(
         refused.as_ref().and_then(acquisition_reason),
-        Some(AcquisitionReason::Timeout)
+        Some(AcquisitionReason::Closed)
     );
-    assert_eq!(reservation.release(), Release::Returned);
 }
 
 #[tokio::test(flavor = "multi_thread")]
