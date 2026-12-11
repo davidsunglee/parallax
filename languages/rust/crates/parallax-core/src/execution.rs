@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use crate::auto_retry::{Attempted, Failure, RetryPolicy, retry_eligible, run_with_retry};
+use crate::concurrency::Concurrency;
 use crate::database_binding::{Binding, ResolvedBinding, resolve};
 use crate::database_call::{Pace, call};
 use crate::error::{Error, ErrorKind};
@@ -52,8 +53,9 @@ impl std::fmt::Debug for Runtime {
 }
 
 impl Runtime {
-    /// Runs `plan` on `connection`, each level locking as `origin` and its
-    /// entity's version source require.
+    /// Runs `plan` on `connection`, each level locking where its entity's
+    /// strategy under `preference` is Locking. Only a writable attempt's
+    /// read carries a preference.
     ///
     /// # Errors
     ///
@@ -62,12 +64,12 @@ impl Runtime {
         &self,
         connection: &dyn PortConnection,
         plan: &ReadPlan,
-        origin: Origin,
+        preference: Option<Concurrency>,
     ) -> Result<FetchedGraph, Error> {
         read_delivery::read(
             connection,
             plan,
-            origin,
+            preference,
             (self.model(), self.statements(), self.binding()),
         )
         .await
@@ -256,6 +258,7 @@ impl TxnOutcome {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TxnOptions {
     isolation: IsolationLevel,
+    concurrency_preference: Concurrency,
     retry_policy: RetryPolicy,
 }
 
@@ -264,6 +267,7 @@ impl Default for TxnOptions {
     fn default() -> Self {
         Self {
             isolation: IsolationLevel::ReadCommitted,
+            concurrency_preference: Concurrency::Optimistic,
             retry_policy: RetryPolicy::default(),
         }
     }
@@ -275,6 +279,13 @@ impl TxnOptions {
         self.isolation
     }
 
+    /// The strategy a writable transaction prefers, which each entity
+    /// takes where its version source allows.
+    #[must_use]
+    pub fn concurrency_preference(&self) -> Concurrency {
+        self.concurrency_preference
+    }
+
     #[must_use]
     pub fn retry_policy(&self) -> RetryPolicy {
         self.retry_policy
@@ -284,6 +295,15 @@ impl TxnOptions {
     #[must_use]
     pub fn with_isolation(self, isolation: IsolationLevel) -> Self {
         Self { isolation, ..self }
+    }
+
+    #[doc(hidden)]
+    #[must_use]
+    pub fn with_concurrency_preference(self, concurrency_preference: Concurrency) -> Self {
+        Self {
+            concurrency_preference,
+            ..self
+        }
     }
 
     #[doc(hidden)]
@@ -376,6 +396,15 @@ impl TxnAttempt {
         &self.options
     }
 
+    /// The concurrency preference the attempt's reads and writes take,
+    /// which only a writable attempt carries.
+    fn preference(&self) -> Option<Concurrency> {
+        match self.access {
+            Access::ReadOnly => None,
+            Access::ReadWrite(..) => Some(self.options.concurrency_preference),
+        }
+    }
+
     fn state(&self) -> MutexGuard<'_, Option<Doomed>> {
         self.doomed.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -465,12 +494,13 @@ impl TxnAttempt {
             Access::ReadOnly => Origin::ReadOnlyTxn,
             Access::ReadWrite(attempt, _) => Origin::TxnAttempt(ReadEvidence::now(*attempt)),
         };
-        read_delivery::refuse_locking_delivery(plan, runtime.model(), origin)?;
+        read_delivery::refuse_locking_delivery(plan, runtime.model(), self.preference())?;
         self.flush(runtime).await?;
         let fetched = self
-            .in_flight(runtime.read(self.connection(), plan, origin), |failure| {
-                failure.kind() == ErrorKind::Database
-            })
+            .in_flight(
+                runtime.read(self.connection(), plan, self.preference()),
+                |failure| failure.kind() == ErrorKind::Database,
+            )
             .await?;
         Ok((fetched, origin))
     }
@@ -508,8 +538,12 @@ impl TxnAttempt {
         source: Source<'_>,
         payload: Payload,
     ) -> Result<(), Error> {
-        self.healthy_unit_of_work()?
-            .amend(runtime.id(), source, payload)
+        self.healthy_unit_of_work()?.amend(
+            runtime.id(),
+            self.options.concurrency_preference,
+            source,
+            payload,
+        )
     }
 
     /// Admits and buffers a deletion of `source`.
@@ -519,7 +553,11 @@ impl TxnAttempt {
     /// A [`ErrorKind::Usage`] error for a deletion the attempt does not
     /// admit, or why the attempt is doomed.
     pub fn delete(&self, runtime: &Runtime, source: Source<'_>) -> Result<(), Error> {
-        self.healthy_unit_of_work()?.delete(runtime.id(), source)
+        self.healthy_unit_of_work()?.delete(
+            runtime.id(),
+            self.options.concurrency_preference,
+            source,
+        )
     }
 
     /// Runs every buffered write, in order, one statement for each planned
@@ -531,7 +569,7 @@ impl TxnAttempt {
             return Err(doomed);
         }
         let steps = match self.unit_of_work() {
-            Some(mut unit) if !unit.is_empty() => unit.plan(runtime.model()),
+            Some(mut unit) if !unit.is_empty() => unit.plan(),
             _ => return Ok(()),
         };
         self.in_flight(self.run(runtime, &steps), |_| true).await
@@ -541,11 +579,10 @@ impl TxnAttempt {
         let model = runtime.model();
         for step in steps {
             let entity = model.entity_by_id(step.entity());
-            let template = runtime.statements().template(
-                &StatementShape::of(step, entity),
-                model,
-                runtime.binding(),
-            );
+            let template =
+                runtime
+                    .statements()
+                    .template(&StatementShape::of(step), model, runtime.binding());
             let statement = Statement::new(
                 Arc::clone(template.sql()),
                 binds(entity, step, template.bound()),

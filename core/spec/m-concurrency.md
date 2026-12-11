@@ -145,8 +145,10 @@ write's own mutation.
 ## Version arithmetic
 
 Versions are framework-owned (`m-unit-work` *Version values are
-framework-owned*). Every explicitly versioned insert opens at version **1**,
-ignoring any row-carried value, and every successful `UPDATE` stores the
+framework-owned*). Every explicitly versioned insert opens at version **1**.
+A write that authors the version member is refused whatever its value
+(`m-unit-work` *Serialized write elaboration*), and a version an internally
+carried row holds is overwritten. Every successful `UPDATE` stores the
 observed version **plus one**, under both strategies.
 
 ## What the suite pins down

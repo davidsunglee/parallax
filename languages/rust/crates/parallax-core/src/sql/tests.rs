@@ -1,7 +1,6 @@
 use std::num::NonZeroUsize;
 
-use super::{StatementCache, StatementShape};
-use crate::concurrency::ReadLock;
+use super::{ReadLock, StatementCache, StatementShape};
 use crate::database_binding::{Binding, Location, resolve};
 use crate::dialect::Dialect;
 use crate::form_model;

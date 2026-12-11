@@ -389,6 +389,14 @@ detail accessors. A kind exists only where handling differs: `Usage`,
   transient, and it is one of the
   [acquisition failures](../../../core/spec/m-db-port.md#acquisition-and-readiness-failures-are-outside-the-sql-categories)
   no retry rule reads.
+- `as_write_effect()` gives a
+  [Write Effect Error](../../../core/spec/m-unit-work.md#affected-row-enforcement)'s
+  facts, for a flushed write that affected another number of rows than it
+  expected: a `WriteEffect` with the entity, each object's key and the two
+  counts. Its code is `optimistic-lock-conflict`, `stale-write` or
+  `missing-target`, of kind `Conflict`, or `cardinality-corruption`, of kind
+  `Internal`. Only the first is transient, and only it runs the closure
+  again.
 - `NoResult` and `TooManyResults` come only from a read that asked for a
   fixed number ([Queries and results](queries-and-results.md#delivery)). No
   kind says "not found" for a write: where

@@ -207,6 +207,11 @@ impl ObjectKey {
     pub(crate) fn entity(&self) -> EntityId {
         self.entity
     }
+
+    /// The key's values, in key order.
+    pub(crate) fn values(&self) -> &[Value] {
+        &self.values
+    }
 }
 
 /// Key values are admitted values, and a key holds no float, so equality is
@@ -280,27 +285,69 @@ impl EntityRow {
         self.0[member.index()] = Some(value);
         self
     }
-
-    /// Gives every member `over` holds present the value `over` holds.
-    pub(crate) fn overlay(&mut self, over: Self) {
-        self.0
-            .iter_mut()
-            .zip(over.0)
-            .filter(|(_, over)| over.is_some())
-            .for_each(|(under, over)| *under = over);
-    }
-
-    /// This row with every member `over` holds present taking its value
-    /// from `over`.
-    pub(crate) fn overlaid(mut self, over: Self) -> Self {
-        self.overlay(over);
-        self
-    }
 }
 
 impl FromIterator<Option<Value>> for EntityRow {
     fn from_iter<I: IntoIterator<Item = Option<Value>>>(values: I) -> Self {
         Self(values.into_iter().collect())
+    }
+}
+
+/// A set of an entity's members, as one bit for each member position.
+/// Equal sets are equal masks, however they were built.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+pub(crate) struct MemberMask(Box<[u64]>);
+
+impl MemberMask {
+    pub(crate) fn contains(&self, member: MemberPosition) -> bool {
+        let (word, bit) = (member.index() / 64, member.index() % 64);
+        self.0.get(word).is_some_and(|bits| bits & (1 << bit) != 0)
+    }
+
+    /// The members the mask holds, in member order.
+    pub(crate) fn members(&self) -> impl Iterator<Item = MemberPosition> + '_ {
+        self.0.iter().enumerate().flat_map(|(word, &bits)| {
+            (0..64)
+                .filter(move |bit| bits & (1 << bit) != 0)
+                .map(move |bit| MemberPosition::new(word * 64 + bit))
+        })
+    }
+
+    /// How many of the mask's members precede `member`, which is the index
+    /// of its value among values held in member order; none where the mask
+    /// does not hold it.
+    pub(crate) fn rank(&self, member: MemberPosition) -> Option<usize> {
+        self.contains(member).then(|| {
+            let (word, bit) = (member.index() / 64, member.index() % 64);
+            let below: u32 = self.0[..word].iter().map(|bits| bits.count_ones()).sum();
+            let within = (self.0[word] & ((1 << bit) - 1)).count_ones();
+            (below + within) as usize
+        })
+    }
+
+    pub(crate) fn union(&self, other: &Self) -> Self {
+        let word = |mask: &Self, word: usize| mask.0.get(word).copied().unwrap_or(0);
+        Self(
+            (0..self.0.len().max(other.0.len()))
+                .map(|index| word(self, index) | word(other, index))
+                .collect(),
+        )
+    }
+}
+
+impl FromIterator<MemberPosition> for MemberMask {
+    fn from_iter<I: IntoIterator<Item = MemberPosition>>(members: I) -> Self {
+        let words = members
+            .into_iter()
+            .fold(Vec::<u64>::new(), |mut words, member| {
+                let (word, bit) = (member.index() / 64, member.index() % 64);
+                if words.len() <= word {
+                    words.resize(word + 1, 0);
+                }
+                words[word] |= 1 << bit;
+                words
+            });
+        Self(words.into())
     }
 }
 

@@ -1,21 +1,20 @@
 //! Read delivery: a planned read run on a connection, level by level, each
-//! level's lock resolved from its entity's version source and the read's
-//! origin, its cells read back as each member's declared type, and its rows
+//! level's lock resolved from its entity's strategy under the read's
+//! concurrency preference, its cells read back as each member's declared type, and its rows
 //! attached to the rows of the position they relate to.
 
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::sync::Arc;
 
-use crate::concurrency::{ReadLock, read_lock};
+use crate::concurrency::Concurrency;
 use crate::database_binding::ResolvedBinding;
 use crate::database_call::{Pace, call};
 use crate::error::{Error, ErrorKind};
 use crate::model::{DomainModel, EntityId, EntityMetadata, MemberPosition};
 use crate::port::{Bind, PortConnection, PortError, ResultSet, ResultSetRow, Statement};
-use crate::provenance::Origin;
 use crate::read_planning::{Continuation, IncludeTree, Level, ReadPlan, Source};
-use crate::sql::{StatementCache, StatementShape, StatementTemplate, Window};
+use crate::sql::{ReadLock, StatementCache, StatementShape, StatementTemplate, Window};
 use crate::value::{EntityRow, KeyValue, ObjectKey, Value};
 use crate::value_types::ConversionError;
 
@@ -455,13 +454,13 @@ fn row_index(index: usize) -> u32 {
 
 /// What a read's statements are rendered and run with: the connection,
 /// the model, the statements rendered for it, the binding placing it, and
-/// whether the read locks as a writable attempt's does.
+/// the concurrency preference of the writable attempt reading, if one is.
 struct Reading<'r> {
     connection: &'r dyn PortConnection,
     model: &'r DomainModel,
     statements: &'r StatementCache,
     binding: &'r ResolvedBinding,
-    locked: bool,
+    preference: Option<Concurrency>,
     /// How many rows the read's statements fetched so far.
     fetched: usize,
 }
@@ -506,7 +505,11 @@ impl Reading<'_> {
     }
 
     fn lock(&self, entity: EntityId) -> ReadLock {
-        read_lock(self.locked, self.model.entity_by_id(entity))
+        if self.model.entity_by_id(entity).locks_reads(self.preference) {
+            ReadLock::Shared
+        } else {
+            ReadLock::None
+        }
     }
 }
 
@@ -520,8 +523,9 @@ struct Held {
 }
 
 /// Runs `plan` on `connection` with the statements `statements` renders
-/// for `model` placed by `binding`, each level locking as `origin` and its
-/// entity's version source require: the root statement, then the include
+/// for `model` placed by `binding`, each level locking where its entity's
+/// strategy under `preference`, which only a writable attempt's read
+/// carries, is Locking: the root statement, then the include
 /// levels one depth at a time, those of one depth polled together. A level
 /// issues one statement over the distinct values its parent rows join on,
 /// and none where they join on none; a back reference issues none. A page
@@ -532,7 +536,7 @@ struct Held {
 pub(crate) async fn read(
     connection: &dyn PortConnection,
     plan: &ReadPlan,
-    origin: Origin,
+    preference: Option<Concurrency>,
     (model, statements, binding): (&DomainModel, &StatementCache, &ResolvedBinding),
 ) -> Result<FetchedGraph, Error> {
     let mut reading = Reading {
@@ -540,10 +544,10 @@ pub(crate) async fn read(
         model,
         statements,
         binding,
-        locked: matches!(origin, Origin::TxnAttempt(_)),
+        preference,
         fetched: 0,
     };
-    refuse_locking_delivery(plan, model, origin)?;
+    refuse_locking_delivery(plan, model, preference)?;
     let tree = plan.includes();
     let root = if plan.reads_roots() {
         let shape = StatementShape::read(plan, reading.lock(plan.levels()[0].entity));
@@ -640,9 +644,10 @@ fn streamed(
     Ok((kept, next))
 }
 
-/// Refuses a page or a stream that a writable attempt would read under a
-/// shared lock, before the read issues anything: a locking page needs a
-/// statement form of its own, which Parallax does not build yet.
+/// Refuses a page or a stream whose root a writable attempt would read under
+/// a shared lock, its entity's strategy under `preference` being Locking,
+/// before the read issues anything: a locking page needs a statement form
+/// of its own, which Parallax does not build yet.
 ///
 /// # Errors
 ///
@@ -650,10 +655,9 @@ fn streamed(
 pub(crate) fn refuse_locking_delivery(
     plan: &ReadPlan,
     model: &DomainModel,
-    origin: Origin,
+    preference: Option<Concurrency>,
 ) -> Result<(), Error> {
     let entity = model.entity_by_id(plan.levels()[0].entity);
-    let locked = matches!(origin, Origin::TxnAttempt(_));
     let delivery = if plan.paged_delivery() {
         "a page"
     } else if plan.streamed_delivery() {
@@ -661,7 +665,7 @@ pub(crate) fn refuse_locking_delivery(
     } else {
         return Ok(());
     };
-    if read_lock(locked, entity) == ReadLock::Shared {
+    if entity.locks_reads(preference) {
         return Err(Error::new(
             ErrorKind::Usage,
             "query-feature-unsupported",

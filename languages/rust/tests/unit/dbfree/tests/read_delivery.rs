@@ -13,7 +13,7 @@ use std::time::Duration;
 use parallax_core::{
     AttributeDeclaration, Bind, Binding, Cardinality, CellError, DatabaseAdapter, DatabasePort,
     Dialect, DomainModel, EntityDeclaration, EntityIdentity, EntityReference, Error, ErrorKind,
-    FetchedGraph, IncludePath, Location, NeutralType, ObjectQuery, Origin, Path, PortConnection,
+    FetchedGraph, IncludePath, Location, NeutralType, ObjectQuery, Path, PortConnection,
     PortFuture, PositionRows, Predicate, PrimaryKeyGeneration, ReadPlan, RelationshipDeclaration,
     Release, ResultSet, ResultSetRow, Runtime, Statement, TaskId, TransactionEnd, TxnMode, Value,
     form_model,
@@ -265,7 +265,7 @@ fn fetched(
         [],
     );
     let runtime = ready(Runtime::open(&Unconnected, model.clone(), &binding, 1)).unwrap();
-    ready(runtime.read(connection, plan, Origin::Standalone))
+    ready(runtime.read(connection, plan, None))
 }
 
 fn ids(values: &[i64]) -> Vec<Vec<Value>> {

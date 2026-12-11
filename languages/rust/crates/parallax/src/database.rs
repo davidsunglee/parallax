@@ -9,9 +9,9 @@ use std::pin::pin;
 use std::sync::Arc;
 
 use parallax_core::{
-    AccessMode, Binding, DatabaseAdapter, DomainModel, Edition, EntityId, EntityIdentity,
-    EntityMetadata, Error, ErrorKind, IsolationLevel, Origin, ReadPlan, RetryPolicy, RootId,
-    Runtime, TaskId, TxnAttempt, TxnOptions,
+    AccessMode, Binding, Concurrency, DatabaseAdapter, DomainModel, Edition, EntityId,
+    EntityIdentity, EntityMetadata, Error, ErrorKind, IsolationLevel, Origin, ReadPlan,
+    RetryPolicy, RootId, Runtime, TaskId, TxnAttempt, TxnOptions,
 };
 
 use crate::read::Query;
@@ -182,6 +182,16 @@ impl Database {
         Self(self.0.with(|options| options.with_isolation(isolation)))
     }
 
+    /// This root with the concurrency preference its scopes' writable
+    /// transactions take.
+    #[must_use]
+    pub fn with_concurrency_preference(&self, preference: Concurrency) -> Self {
+        Self(
+            self.0
+                .with(|options| options.with_concurrency_preference(preference)),
+        )
+    }
+
     /// This root with the retry policy its scopes' transactions run under.
     #[must_use]
     pub fn with_retry_policy(&self, retry_policy: RetryPolicy) -> Self {
@@ -249,7 +259,7 @@ impl ReadSource for ScopedDatabase {
         Box::pin(async move {
             let runtime = &self.0.root.runtime;
             let connection = runtime.acquire().await?;
-            let fetched = runtime.read(&*connection, plan, Origin::Standalone).await;
+            let fetched = runtime.read(&*connection, plan, None).await;
             connection.release();
             fetched.map(|fetched| (fetched, Origin::Standalone))
         })
@@ -435,6 +445,16 @@ impl ScopedDatabase {
     #[must_use]
     pub fn with_isolation(&self, isolation: IsolationLevel) -> Self {
         Self(self.0.with(|options| options.with_isolation(isolation)))
+    }
+
+    /// This scope with the concurrency preference its writable transactions
+    /// take.
+    #[must_use]
+    pub fn with_concurrency_preference(&self, preference: Concurrency) -> Self {
+        Self(
+            self.0
+                .with(|options| options.with_concurrency_preference(preference)),
+        )
     }
 
     /// This scope with the retry policy its transactions run under.

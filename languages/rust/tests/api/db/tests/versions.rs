@@ -4,7 +4,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use common::{AppError, TestDatabase, adapter, app_failure, binding};
 use parallax::prelude::*;
-use parallax::{Database, ErrorKind, Numeric, RetryPolicy, ScopedDatabase, Value, Version, Wire};
+use parallax::{
+    Concurrency, Database, ErrorKind, Numeric, RetryPolicy, ScopedDatabase, Value, Version, Wire,
+};
 use parallax_fixture_db::{PINNED_POSTGRES, provisioner};
 
 /// An entity whose header declares an explicit version, which the struct
@@ -388,5 +390,154 @@ async fn like_writes_of_versioned_objects_each_keep_their_own_gated_statement() 
             "3 lin 5.25 1",
             "4 lin 5.25 1"
         ]
+    );
+}
+
+/// Makes each update of an account affect no row.
+async fn skip_updates(database: &TestDatabase) {
+    database
+        .query(
+            "create function px.skip() returns trigger language plpgsql as \
+             $$ begin return null; end $$; \
+             create trigger skip before update on px.account \
+             for each row execute function px.skip()",
+        )
+        .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn under_a_locking_preference_a_versioned_write_carries_no_gate_and_still_advances() {
+    let database = database().await;
+    common::log_writes(&database, "px.account").await;
+    let db = scope(&database)
+        .await
+        .with_concurrency_preference(Concurrency::Locking);
+    let preference = db
+        .transact(async |tx| {
+            let ada = tx.find(Account::filter(|a| a.id.eq(1))).one().await?;
+            tx.amend(ada.edit(|a| a.balance.set(money("1")))).await?;
+            let grace = tx.find(Account::filter(|a| a.id.eq(2))).one().await?;
+            tx.delete(&grace).await?;
+            let inserted = tx.insert(lin()).await?;
+            tx.find(Account::all()).await?;
+            tx.amend(inserted.edit(|a| a.owner.set("lin w"))).await?;
+            Ok::<_, AppError>(tx.options().concurrency_preference())
+        })
+        .await
+        .unwrap();
+    assert_eq!(preference, Concurrency::Locking);
+    let update = "update px.account set balance = $1, version = $2 where id = $3";
+    let delete = "delete from px.account where id = $1";
+    let insert = "insert into px.account(id, owner, balance, version) values ($1, $2, $3, $4)";
+    let renamed = "update px.account set owner = $1, version = $2 where id = $3";
+    assert_eq!(
+        common::logged_writes(&database).await,
+        [update, delete, insert, renamed]
+    );
+    assert_eq!(
+        accounts(&database).await,
+        ["1 ada 1.00 2", "3 lin w 5.25 2"]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_shortfall_is_classified_by_the_write_s_gate_and_reports_its_effect() {
+    let database = database().await;
+    skip_updates(&database).await;
+    let root = connect(&database).await;
+    for (preference, code, transient, retry_policy) in [
+        (
+            Concurrency::Optimistic,
+            "optimistic-lock-conflict",
+            true,
+            RetryPolicy::new(0),
+        ),
+        (
+            Concurrency::Locking,
+            "stale-write",
+            false,
+            RetryPolicy::default(),
+        ),
+    ] {
+        let db = root
+            .with_concurrency_preference(preference)
+            .with_retry_policy(retry_policy)
+            .using_database_login();
+        let runs = AtomicUsize::new(0);
+        let result = db
+            .transact(async |tx| {
+                runs.fetch_add(1, Ordering::SeqCst);
+                let ada = tx.find(Account::filter(|a| a.id.eq(1))).one().await?;
+                tx.amend(ada.edit(|a| a.balance.set(money("1")))).await?;
+                Ok::<_, AppError>(())
+            })
+            .await;
+        let Err(AppError::Parallax(error)) = result else {
+            panic!("expected a Parallax failure, got {result:?}");
+        };
+        assert_eq!(
+            (error.kind(), error.code(), error.is_transient()),
+            (ErrorKind::Conflict, code, transient)
+        );
+        assert_eq!(runs.into_inner(), 1);
+        let effect = error.as_write_effect().unwrap();
+        assert_eq!(effect.entity().to_string(), "Account");
+        assert_eq!(
+            effect.keys().collect::<Vec<_>>(),
+            [[Value::Int64(1)].as_slice()]
+        );
+        assert_eq!((effect.expected_rows(), effect.affected_rows()), (1, 0));
+    }
+    assert_eq!(
+        accounts(&database).await,
+        ["1 ada 100.00 1", "2 grace 250.50 1"]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn under_a_locking_preference_a_write_still_needs_this_attempt_s_read() {
+    let database = database().await;
+    let root = connect(&database).await;
+    let db = root
+        .with_concurrency_preference(Concurrency::Locking)
+        .using_database_login();
+    let earlier = db
+        .transact(async |tx| {
+            Ok::<_, AppError>(tx.find(Account::filter(|a| a.id.eq(1))).one().await?)
+        })
+        .await
+        .unwrap();
+    let foreign = connect(&database)
+        .await
+        .using_database_login()
+        .find(Account::filter(|a| a.id.eq(2)))
+        .one()
+        .await
+        .unwrap();
+    let earlier_attempt = db
+        .transact(async |tx| {
+            tx.amend(earlier.edit(|a| a.balance.set(money("1"))))
+                .await?;
+            Ok::<_, AppError>(())
+        })
+        .await;
+    assert_eq!(
+        app_failure(earlier_attempt),
+        (USAGE, "write-evidence-unavailable")
+    );
+    let other_root = db
+        .transact(async |tx| {
+            tx.amend(foreign.edit(|a| a.balance.set(money("1"))))
+                .await?;
+            Ok::<_, AppError>(())
+        })
+        .await;
+    assert_eq!(
+        app_failure(other_root),
+        (USAGE, "write-value-foreign-lifecycle")
+    );
+    assert_eq!(
+        accounts(&database).await,
+        ["1 ada 100.00 1", "2 grace 250.50 1"]
     );
 }

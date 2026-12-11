@@ -11,7 +11,8 @@ use futures_util::StreamExt;
 use futures_util::stream::FusedStream;
 use parallax::prelude::*;
 use parallax::{
-    Database, Error, ErrorKind, Node, Readable, ScopedDatabase, SnapshotStream, Value, Wire,
+    Concurrency, Database, Error, ErrorKind, Node, Readable, ScopedDatabase, SnapshotStream, Value,
+    Wire,
 };
 use parallax_fixture_db::{PINNED_POSTGRES, TestDatabase, provisioner};
 use parallax_postgres::{PostgresAdapter, PostgresBinding};
@@ -407,6 +408,17 @@ async fn every_reader_streams_and_a_writable_one_flushes_each_page_and_refuses_a
         app_failure(refused),
         (ErrorKind::Usage, "query-feature-unsupported"),
         "the refusal precedes the flush, whose duplicate key would fail the read"
+    );
+    let versioned_under_locking = db
+        .with_concurrency_preference(Concurrency::Locking)
+        .transact(async |tx| {
+            tx.stream(Order::all()).try_next().await?;
+            Ok::<_, AppError>(())
+        })
+        .await;
+    assert_eq!(
+        app_failure(versioned_under_locking),
+        (ErrorKind::Usage, "query-feature-unsupported")
     );
 }
 

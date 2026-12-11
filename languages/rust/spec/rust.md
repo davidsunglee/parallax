@@ -179,7 +179,7 @@ crate, test package or child module the workspace does not hold yet.
 | `m-api-conformance` | `parallax_test_api` |
 | `m-auto-retry` | `parallax_core::auto_retry` |
 | `m-case-format` | `parallax_conformance` |
-| `m-concurrency` | `parallax_core` |
+| `m-concurrency` | `parallax_core::concurrency` |
 | `m-conformance-adapter` | `parallax_conformance` |
 | `m-core` | `parallax_core` |
 | `m-database-binding` | `parallax_core::database_binding` |
@@ -235,13 +235,14 @@ declares.
 | `parallax_conformance` | `parallax`, `parallax_core`, `parallax_descriptor`, `parallax_fixture_db`, `parallax_postgres`, `parallax_yaml_json` |
 | `parallax_core` | (none) |
 | `parallax_core::auto_retry` | `parallax_core`, `parallax_core::dialect` |
+| `parallax_core::concurrency` | (none) |
 | `parallax_core::database_binding` | `parallax_core` |
 | `parallax_core::db_error` | (none) |
 | `parallax_core::dialect` | (none) |
 | `parallax_core::edit` | `parallax_core` |
-| `parallax_core::execution` | `parallax_core::model` |
+| `parallax_core::execution` | `parallax_core::concurrency`, `parallax_core::model` |
 | `parallax_core::formation` | (none) |
-| `parallax_core::formation_profile` | `parallax_core`, `parallax_core::formation`, `parallax_core::model`, `parallax_core::relationship`, `parallax_core::storage_layout` |
+| `parallax_core::formation_profile` | `parallax_core`, `parallax_core::concurrency`, `parallax_core::formation`, `parallax_core::model`, `parallax_core::relationship`, `parallax_core::storage_layout` |
 | `parallax_core::model` | (none) |
 | `parallax_core::navigate` | `parallax_core::model` |
 | `parallax_core::object_query` | (none) |
@@ -299,6 +300,7 @@ crate of its own.
 | Child enforcement scope | Parent enforcement scope | Import policy |
 |---|---|---|
 | `parallax_core::auto_retry` | `parallax_core` | ordinary |
+| `parallax_core::concurrency` | `parallax_core` | ordinary |
 | `parallax_core::database_binding` | `parallax_core` | ordinary |
 | `parallax_core::db_error` | `parallax_core` | ordinary |
 | `parallax_core::dialect` | `parallax_core` | ordinary |

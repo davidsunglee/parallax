@@ -9,19 +9,18 @@ use std::num::NonZeroUsize;
 use std::sync::Arc;
 
 use crate::cache::LruCache;
-use crate::concurrency::ReadLock;
 use crate::database_binding::ResolvedBinding;
 use crate::dialect::{Dialect, NullOrder};
 use crate::model::{
     DomainModel, EntityId, EntityMetadata, MemberPosition, NullPlacement, SortDirection,
 };
 use crate::object_query::OrderTerm;
-use crate::planned_step::{Bound, PlannedStep};
+use crate::planned_step::{Bound, ChangeKind, PlannedStep};
 use crate::predicate::{Comparison, Field, PredicateShape, Quantifier, Reach, Selection};
 use crate::read_planning::{Level, ReadPlan, RootBind};
 use crate::relationship::Direction;
 use crate::storage_layout::{ColumnSlot, SlotContributor, SlotPosition};
-use crate::value::Value;
+use crate::value::{MemberMask, Value};
 
 /// Everything a statement's text depends on, and nothing else: a read's
 /// lock is resolved before its shape exists.
@@ -34,20 +33,28 @@ pub(crate) enum StatementShape {
         window: Window,
         lock: ReadLock,
     },
-    /// Opens rows holding these members.
+    /// Opens rows holding their keys and these members.
     Insert {
         entity: EntityId,
-        present: Box<[MemberPosition]>,
+        stated: MemberMask,
         rows: Rows,
     },
     /// Assigns these members of the rows it addresses.
     Update {
         entity: EntityId,
-        assigned: Box<[MemberPosition]>,
+        stated: MemberMask,
         address: Address,
     },
     /// Removes the rows it addresses.
     Delete { entity: EntityId, address: Address },
+}
+
+/// The lock a read takes on the rows it selects.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum ReadLock {
+    None,
+    /// A shared row lock, held until the transaction ends.
+    Shared,
 }
 
 /// Which of the rows a read selects its statement returns.
@@ -122,34 +129,25 @@ impl StatementShape {
     }
 
     /// The shape of the statement `step` runs as.
-    pub(crate) fn of(step: &PlannedStep, entity: EntityMetadata<'_>) -> Self {
-        let entity_id = entity.id();
+    pub(crate) fn of(step: &PlannedStep) -> Self {
+        let (entity, shape) = (step.entity(), step.shape());
         let (rows, address) = if step.is_collapsed() {
             (Rows::Many, Address::Keys)
         } else {
-            let gate = step.gate(entity).map(|(version, _)| version);
-            (Rows::One, Address::Key { gate })
+            (Rows::One, Address::Key { gate: shape.gate })
         };
-        match step {
-            PlannedStep::Insert { .. } => Self::Insert {
-                entity: entity_id,
-                present: step.members(),
+        match shape.change {
+            ChangeKind::Insert => Self::Insert {
+                entity,
+                stated: shape.stated.clone(),
                 rows,
             },
-            PlannedStep::Update { .. } => Self::Update {
-                entity: entity_id,
-                assigned: step
-                    .members()
-                    .iter()
-                    .copied()
-                    .filter(|member| !entity.member(*member).is_primary_key())
-                    .collect(),
+            ChangeKind::Update => Self::Update {
+                entity,
+                stated: shape.stated.clone(),
                 address,
             },
-            PlannedStep::Delete { .. } => Self::Delete {
-                entity: entity_id,
-                address,
-            },
+            ChangeKind::Delete => Self::Delete { entity, address },
         }
     }
 }
@@ -243,19 +241,19 @@ fn render(
         ),
         StatementShape::Insert {
             entity,
-            present,
+            stated,
             rows,
         } => render_write(
-            Write::Insert(present, *rows),
+            Write::Insert(stated, *rows),
             model.entity_by_id(*entity),
             binding,
         ),
         StatementShape::Update {
             entity,
-            assigned,
+            stated,
             address,
         } => render_write(
-            Write::Update(assigned, *address),
+            Write::Update(stated, *address),
             model.entity_by_id(*entity),
             binding,
         ),
@@ -1088,8 +1086,8 @@ fn comparator(operator: Comparison) -> &'static str {
 /// it opens or addresses.
 #[derive(Clone, Copy)]
 enum Write<'s> {
-    Insert(&'s [MemberPosition], Rows),
-    Update(&'s [MemberPosition], Address),
+    Insert(&'s MemberMask, Rows),
+    Update(&'s MemberMask, Address),
     Delete(Address),
 }
 
@@ -1177,8 +1175,10 @@ fn render_write(
         .table(entity)
         .map_or("", |table| table.sql_reference());
     let (sql, bound) = match write {
-        Write::Insert(present, rows) => {
-            let written = columns(&|member| present.contains(&member));
+        Write::Insert(stated, rows) => {
+            let written = columns(&|member| {
+                entity.member(member).is_primary_key() || stated.contains(member)
+            });
             let (source, bound) = match rows {
                 Rows::One => (
                     format!("values ({})", vec!["?"; written.0.len()].join(", ")),
@@ -1194,8 +1194,8 @@ fn render_write(
                 bound,
             )
         }
-        Write::Update(assigned, target) => {
-            let written = columns(&|member| assigned.contains(&member));
+        Write::Update(stated, target) => {
+            let written = columns(&|member| stated.contains(member));
             let (addressed, by) = address(target);
             (
                 format!(
