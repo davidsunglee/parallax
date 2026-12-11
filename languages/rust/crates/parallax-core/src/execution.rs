@@ -476,11 +476,14 @@ impl TxnAttempt {
         self.unit_of_work().unwrap_or_else(|| unreachable!())
     }
 
-    /// The unit of work of a writable attempt that may still commit.
+    /// The unit of work of a writable attempt that may still commit. Doom is
+    /// judged under the unit's lock, which [`Self::doom`] takes after
+    /// dooming, so a write waiting under that lock is refused or woken.
     fn healthy_unit_of_work(&self) -> Result<MutexGuard<'_, UnitOfWork>, Error> {
+        let unit = self.written();
         match self.doomed() {
             Some(doomed) => Err(doomed),
-            None => Ok(self.written()),
+            None => Ok(unit),
         }
     }
 
@@ -533,12 +536,13 @@ impl TxnAttempt {
     }
 
     /// Admits and buffers a write of an existing object, licensed by
-    /// `evidence`, that does what `intent` says. A source is admitted only
-    /// once every change a flush took has completed, so its write starts
-    /// from the state those changes leave. A stated target under the
-    /// Locking strategy first participates in its object's stored state:
-    /// unless a pending write of that state stands in, the row is read
-    /// under the shared lock, with nothing flushed and nothing published.
+    /// `evidence`, that does what `intent` says. A source is admitted and
+    /// buffered only while no change a flush took is still to complete, so
+    /// its write starts from the state those changes leave. A stated target
+    /// under the Locking strategy first participates in its object's stored
+    /// state: unless a pending write of that state stands in, the row is
+    /// read under the shared lock, with nothing flushed and nothing
+    /// published.
     ///
     /// # Errors
     ///
@@ -553,20 +557,26 @@ impl TxnAttempt {
         evidence: WriteEvidence<'_>,
         intent: WriteIntent<'_>,
     ) -> Result<(), Error> {
-        if let WriteEvidence::Source(_) = evidence {
-            self.in_flight(self.settled(), |_| false).await?;
-        }
-        let prepared = self.healthy_unit_of_work()?.prepare(
-            runtime.id(),
-            self.options.concurrency_preference,
-            evidence,
-            intent,
-        )?;
-        let Some(mut prepared) = prepared else {
+        let source = matches!(evidence, WriteEvidence::Source(_));
+        let mut write = Some((evidence, intent));
+        let admitted = poll_fn(|context| {
+            let mut unit = self.healthy_unit_of_work()?;
+            if source && unit.poll_settled(context.waker()).is_pending() {
+                return Poll::Pending;
+            }
+            let (evidence, intent) = write.take().unwrap_or_else(|| unreachable!());
+            let prepared = unit.prepare(
+                runtime.id(),
+                self.options.concurrency_preference,
+                evidence,
+                intent,
+            )?;
+            Poll::Ready(prepared.map(|prepared| unit.buffer(prepared)).transpose())
+        });
+        let Some(mut buffered) = self.in_flight(admitted, |_| false).await? else {
             return Ok(());
         };
         loop {
-            let buffered = self.healthy_unit_of_work()?.buffer(prepared)?;
             let acquisition = match buffered {
                 Buffered::Joined => return Ok(()),
                 Buffered::Unproven(acquisition) => acquisition,
@@ -574,18 +584,10 @@ impl TxnAttempt {
             let stored = self
                 .acquire(runtime, acquisition.entity(), acquisition.key())
                 .await?;
-            prepared = UnitOfWork::proved(acquisition, stored)?;
+            buffered = self
+                .healthy_unit_of_work()?
+                .buffer(UnitOfWork::proved(acquisition, stored)?)?;
         }
-    }
-
-    /// Waits until no change a flush took is still to complete, or answers
-    /// why the attempt is doomed.
-    async fn settled(&self) -> Result<(), Error> {
-        poll_fn(|context| match self.healthy_unit_of_work() {
-            Ok(mut unit) => unit.poll_settled(context.waker()).map(Ok),
-            Err(doomed) => Poll::Ready(Err(doomed)),
-        })
-        .await
     }
 
     /// The version the stored row of `entity` keyed `key` stands at, read
