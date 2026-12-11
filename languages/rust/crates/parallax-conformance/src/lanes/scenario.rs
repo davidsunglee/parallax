@@ -429,7 +429,9 @@ fn held(scoped: ScopedDatabase, model: DomainModel, abandons: bool) -> Group {
                     let outcome = match perform(tx, step, request.command, &evidence).await {
                         Ok(answer) => answer,
                         Err(Halt::Flush(error)) => {
-                            let _ = request.reply.send(Ok(Answer::default()));
+                            // A find whose Flush failed published no root, and
+                            // still owns its `stepRows` entry.
+                            let _ = request.reply.send(Ok(Some(Vec::new()).into()));
                             return Err(Unfinished::Failed {
                                 at: Some(step),
                                 error,
