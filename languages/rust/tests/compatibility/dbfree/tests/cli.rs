@@ -95,6 +95,8 @@ fn describe_reports_the_effective_claim() {
     assert_eq!(
         texts(capabilities, "modules"),
         [
+            "m-auto-retry",
+            "m-concurrency",
             "m-database-binding",
             "m-db-error",
             "m-read-planning",

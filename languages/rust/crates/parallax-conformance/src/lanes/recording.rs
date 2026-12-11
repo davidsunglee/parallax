@@ -1,5 +1,6 @@
 //! A decorator over the shipped adapter that records every statement its
-//! connections are asked to execute, before delegating it.
+//! connections are asked to execute, before delegating it, and the rows
+//! each one answered or affected.
 
 use std::future::Future;
 use std::num::NonZeroUsize;
@@ -12,12 +13,39 @@ use parallax_core::{
     Statement, TaskId, TransactionEnd, TxnMode,
 };
 
-/// One statement presented to the port, and whether a key reservation
-/// presented it.
+/// One statement presented to the port, what it served, and how many rows
+/// it affected or answered once it completed.
 #[derive(Debug, Clone)]
 pub(crate) struct Call {
     pub(crate) statement: Statement,
-    pub(crate) reservation: bool,
+    pub(crate) purpose: Purpose,
+    pub(crate) rows: Option<u64>,
+}
+
+/// What a recorded statement served.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Purpose {
+    /// A read: a find, a resolving read or a Locking target's acquisition.
+    Read,
+    /// A write a flush presented.
+    Write,
+    /// A key reservation, which the reservation connection presents.
+    Reservation,
+}
+
+impl Purpose {
+    /// What `statement` serves on a connection that does, or does not, run
+    /// key reservations. The port is told nothing more than the statement,
+    /// and every read Parallax renders is a `select` while no write is.
+    fn of(statement: &Statement, reservation: bool) -> Self {
+        if reservation {
+            Self::Reservation
+        } else if statement.sql().starts_with("select") {
+            Self::Read
+        } else {
+            Self::Write
+        }
+    }
 }
 
 /// Every statement presented to the port so far, in the order presented: the
@@ -40,14 +68,28 @@ impl Ledger {
             .map_or_else(Vec::new, <[Call]>::to_vec)
     }
 
-    fn record(&self, statement: &Statement, reservation: bool) {
-        self.0
+    /// Records `statement` as presented, answering where its completion is
+    /// recorded.
+    fn record(&self, statement: &Statement, reservation: bool) -> usize {
+        let mut calls = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        calls.push(Call {
+            statement: statement.clone(),
+            purpose: Purpose::of(statement, reservation),
+            rows: None,
+        });
+        calls.len() - 1
+    }
+
+    /// Records the rows the call at `index` affected or answered.
+    fn completed(&self, index: usize, rows: usize) {
+        if let Some(call) = self
+            .0
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .push(Call {
-                statement: statement.clone(),
-                reservation,
-            });
+            .get_mut(index)
+        {
+            call.rows = Some(u64::try_from(rows).unwrap_or(u64::MAX));
+        }
     }
 }
 
@@ -155,13 +197,22 @@ impl PortConnection for RecordingConnection {
     }
 
     fn execute_rows<'a>(&'a self, statement: &'a Statement) -> PortFuture<'a, Box<dyn ResultSet>> {
-        self.ledger.record(statement, self.reservation);
-        self.connection.execute_rows(statement)
+        let index = self.ledger.record(statement, self.reservation);
+        Box::pin(async move {
+            let rows = self.connection.execute_rows(statement).await?;
+            self.ledger.completed(index, rows.len());
+            Ok(rows)
+        })
     }
 
     fn execute_count<'a>(&'a self, statement: &'a Statement) -> PortFuture<'a, u64> {
-        self.ledger.record(statement, self.reservation);
-        self.connection.execute_count(statement)
+        let index = self.ledger.record(statement, self.reservation);
+        Box::pin(async move {
+            let count = self.connection.execute_count(statement).await?;
+            self.ledger
+                .completed(index, usize::try_from(count).unwrap_or(usize::MAX));
+            Ok(count)
+        })
     }
 
     fn release(self: Box<Self>) -> Release {

@@ -128,6 +128,12 @@ impl Case {
         matches!(self.document.get("lane"), Some(JsonValue::String(lane)) if lane == "api-conformance")
     }
 
+    /// Whether the case is graded on the state it states rather than on
+    /// goldens (`m-case-format` *State-graded scenarios*).
+    pub(crate) fn state_graded(&self) -> bool {
+        matches!(self.document.get("grading"), Some(JsonValue::String(grading)) if grading == "state")
+    }
+
     /// Why the corpus declares the case run-only, where it does.
     pub(crate) fn run_only(&self) -> Option<&str> {
         match self.document.get("compileEligibility") {

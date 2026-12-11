@@ -2,6 +2,7 @@
 //! port: on a database the fixture crate provisions for `run`, and on the
 //! stand-in for `compile` and for the run of a rejected write.
 
+mod conflict;
 mod options;
 mod recording;
 mod scenario;
@@ -15,7 +16,8 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use parallax::{
-    Database, DomainModel, EntityMetadata, Node, Readable, ScopedDatabase, Wire, WireQuery,
+    Cardinality, Database, DomainModel, EntityMetadata, Node, Readable, RelationshipKind,
+    RelationshipMetadata, ScopedDatabase, Wire, WireQuery,
 };
 use parallax_core::{AccessMode, Bind, Binding, DatabaseAdapter, ResolvedBinding};
 use parallax_fixture_db::{PINNED_POSTGRES, Provisioner, TestDatabase};
@@ -26,7 +28,7 @@ use crate::case::Case;
 use crate::corpus::{self, Unassembled};
 use crate::wire;
 use options::Options;
-use recording::{Call, Ledger, Recording};
+use recording::{Call, Ledger, Purpose, Recording};
 use standin::{Refusing, Row, Standin, StandinAdapter};
 
 /// One statement the run presented to the database, under the case pointer
@@ -45,7 +47,7 @@ impl Emission {
         let statement = &call.statement;
         Self {
             pointer: pointer.into(),
-            purpose: call.reservation.then_some("reservation"),
+            purpose: (call.purpose == Purpose::Reservation).then_some("reservation"),
             sql: statement.sql().to_string(),
             binds: statement
                 .binds()
@@ -137,12 +139,23 @@ impl Context<'_> {
         }
     }
 
-    /// After a committed write, has the stand-in hold what it wrote.
-    fn wrote(&self, mutation: writes::Mutation, entity: &str, key: &str, rows: &[Row]) {
+    /// Before a lane's read, has the stand-in answer it with `rows`, each
+    /// in the order its entity declares its attributes.
+    fn answer(&self, rows: Vec<Vec<parallax::Value>>) {
         if let Store::Offline(standin) = &self.store {
-            match mutation {
+            standin.queue(rows);
+        }
+    }
+
+    /// After a committed write, has the stand-in hold what it wrote.
+    fn wrote(&self, write: &writes::Write) {
+        if let Store::Offline(standin) = &self.store {
+            let (entity, key, rows) = (&write.entity, &write.key, std::slice::from_ref(&write.row));
+            match write.mutation {
                 writes::Mutation::Insert => standin.insert(entity, rows.iter().cloned()),
-                writes::Mutation::Amend => standin.amend(entity, key, rows),
+                writes::Mutation::Amend | writes::Mutation::Replace => {
+                    standin.amend(entity, key, rows);
+                }
                 writes::Mutation::Delete => standin.delete(entity, key, rows),
             }
         }
@@ -555,6 +568,7 @@ async fn lane(context: &Context<'_>) -> Result<Ran, Failure> {
         "read" => read(context).await,
         "writeSequence" => writes::sequence(context).await,
         "scenario" => scenario::run(context).await,
+        "conflict" => conflict::run(context).await,
         shape => Err(Failure::Case(format!("Rust runs no {shape} case"))),
     }
 }
@@ -760,6 +774,20 @@ impl Delivery {
                 }
             }
         })
+    }
+}
+
+/// Whether `relationship` reaches many entities from one.
+fn reaches_many(relationship: RelationshipMetadata<'_>) -> bool {
+    match relationship.kind() {
+        RelationshipKind::Defining { cardinality, .. } => cardinality == Cardinality::OneToMany,
+        RelationshipKind::Reverse { reverse_of } => matches!(
+            reverse_of.kind(),
+            RelationshipKind::Defining {
+                cardinality: Cardinality::ManyToOne,
+                ..
+            }
+        ),
     }
 }
 

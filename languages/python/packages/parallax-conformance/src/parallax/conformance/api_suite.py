@@ -2242,6 +2242,13 @@ _SHARED_STATE_ROOT_AUTHORITY_REASON: Final[str] = (
     "write-visible refusal"
 )
 
+_CONFLICT_RUN_GRADED_REASON: Final[str] = (
+    "a conflict case the run sweep (`tests/compatibility/test_run_sweep.py`) grades whole "
+    "through the adapter's conflict lane: each attempt's statements, the final attempt's "
+    "affected rows, the Database Calls and the table left. The caller's side of a replay is "
+    "the `m-concurrency-009` story, and a spent bound adds no developer verb to it"
+)
+
 _EXECUTION_LIFECYCLE_SWEEP_GRADED_REASON: Final[str] = (
     "the harness-lane half of the m-execution-lifecycle spine: each carries golden SQL and "
     "its `then.executionLifecycle` oracle is graded end-to-end by the run sweep "
@@ -2540,6 +2547,9 @@ CASE_SKIP_REASONS: Final[dict[str, str]] = {
         _UNCHANGED_MILESTONE_REASON,
     ),
     **dict.fromkeys(("m-temporal-write-076", "m-temporal-write-077"), _TEMPORAL_CONFLICT_REASON),
+    # -- m-auto-retry: conflict replays the run sweep grades ------------------ #
+    "m-auto-retry-017": _CONFLICT_RUN_GRADED_REASON,
+    "m-auto-retry-018": _CONFLICT_RUN_GRADED_REASON,
     # -- m-concurrency: races and goldens --------------------------------------- #
     "m-concurrency-012": _OPT_LOCK_INTERLEAVED_RACE_REASON,
     "m-temporal-read-010": _OPT_LOCK_INTERLEAVED_RACE_REASON,

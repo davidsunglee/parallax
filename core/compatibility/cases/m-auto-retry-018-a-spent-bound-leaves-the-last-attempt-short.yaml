@@ -1,0 +1,34 @@
+# A conflict whose bound admits no replay (m-auto-retry + m-concurrency): the
+# only attempt's gated update falls short because a concurrent writer
+# committed between its read and its write, and `maxRetries: 0` leaves that
+# shortfall unreplayed, so the invocation ends with the writer's row standing.
+model: models/account.yaml
+tags: [m-auto-retry, m-concurrency, m-sql, conflict, slice-snapshot-1]
+shape: conflict
+compileEligibility:
+  mode: run-only
+  reason: single-connection
+  note: "single-connection concurrency intent (given.apply, shape:conflict)"
+given:
+  apply:
+    - sql: update px.account set balance = 999.00, version = 2 where id = 2
+when:
+  uow:
+    concurrency: optimistic
+    retry: {maxRetries: 0}
+  attempts:
+    - note: the attempt read version 1, which the concurrent writer has since advanced, so its gate matches no row and the spent bound replays nothing
+      statements:
+        - sql:
+            postgres: update px.account set balance = ?, version = ? where id = ? and version = ?
+          binds: ["275.00", 2, 2, 1]
+      write: { id: 2, balance: "275.00", observedVersion: 1 }
+      affectedRows: 0
+then:
+  databaseCalls: 2
+  tableState:
+    px:
+      account:
+        - { id: 1, owner: Ada, balance: "100.00", version: 1 }
+        - { id: 2, owner: Linus, balance: "999.00", version: 2 }
+        - { id: 3, owner: Grace, balance: "10.00", version: 1 }

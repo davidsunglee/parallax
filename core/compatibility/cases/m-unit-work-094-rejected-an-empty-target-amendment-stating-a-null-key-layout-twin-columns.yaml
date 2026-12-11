@@ -1,5 +1,5 @@
 model: models/buffered-sequence-layout-twin-columns.yaml
-tags: [m-unit-work, m-pk-gen, write, rejected, target-write, layout-twin, columns, slice-snapshot-1]
+tags: [m-unit-work, m-pk-gen, m-storage-layout, write, rejected, target-write, layout-twin, columns, slice-snapshot-1]
 shape: rejected
 when:
   write:

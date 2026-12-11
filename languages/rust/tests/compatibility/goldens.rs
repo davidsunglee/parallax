@@ -55,7 +55,8 @@ pub fn sequence(value: Option<&JsonValue>) -> &[JsonValue] {
 pub type Read = (String, String, String, JsonValue);
 
 /// The statements a case states, each under the pointer of the step its
-/// golden is authored at; a choreography's, round by round and node by node.
+/// golden is authored at; a choreography's, round by round and node by node;
+/// a conflict's, attempt by attempt. A state-graded scenario states none.
 pub fn stated(case: &JsonValue, then: &JsonValue) -> Vec<Read> {
     let under = |pointer: String, entries: &[JsonValue]| {
         entries
@@ -121,6 +122,17 @@ pub fn stated(case: &JsonValue, then: &JsonValue) -> Vec<Read> {
                 })
                 .collect()
         }
+        "conflict" => sequence(when.and_then(|when| get(when, "attempts")))
+            .iter()
+            .enumerate()
+            .flat_map(|(index, attempt)| {
+                under(
+                    format!("/when/attempts/{index}/write"),
+                    sequence(get(attempt, "statements")),
+                )
+            })
+            .collect(),
+        "scenario" if text(get(case, "grading")) == "state" => Vec::new(),
         "scenario" => sequence(when.and_then(|when| get(when, "scenario")))
             .iter()
             .enumerate()
