@@ -351,6 +351,12 @@ impl KeySequence {
     pub fn increment_size(&self) -> i64 {
         self.increment_size
     }
+
+    /// What the physical sequence steps by to reserve one batch of keys
+    /// `increment_size` apart.
+    pub(crate) fn step(&self) -> i128 {
+        i128::from(self.batch_size) * i128::from(self.increment_size)
+    }
 }
 
 impl IndexDeclaration {
