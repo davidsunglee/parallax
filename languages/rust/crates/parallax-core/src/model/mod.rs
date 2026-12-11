@@ -30,7 +30,7 @@ pub(crate) use metadata::{Accepted, Candidate, Spelled};
 pub use metadata::{
     AsOfAxisMetadata, AttributeMetadata, EntityMetadata, IndexMetadata, InheritanceMetadata,
     JoinMetadata, MemberPosition, NestedValueObjectMetadata, RelationshipKind,
-    RelationshipMetadata, RelationshipOrderMetadata, ValueObjectAttributeMetadata,
+    RelationshipMetadata, RelationshipOrderMetadata, SequencedKey, ValueObjectAttributeMetadata,
     ValueObjectMetadata,
 };
 pub use relationship::{

@@ -9,7 +9,9 @@ use std::task::{Poll, Waker};
 use crate::concurrency::Concurrency;
 use crate::edit::overlaid;
 use crate::error::{Error, ErrorKind, WriteEffect};
-use crate::model::{DomainModel, EntityMetadata, IndexMetadata, MemberPosition, PersistenceMode};
+use crate::model::{
+    DomainModel, EntityMetadata, IndexMetadata, MemberPosition, PersistenceMode, SequencedKey,
+};
 use crate::planned_step::{
     ChangeKind, EffectShape, EffectSpan, ObjectStateKey, PlannedStep, Shortfall,
 };
@@ -110,11 +112,12 @@ pub struct Opening {
 }
 
 impl Opening {
-    /// The key member the row omits, which its key sequence allocates.
-    pub(crate) fn omitted_key(&self, entity: EntityMetadata<'_>) -> Option<MemberPosition> {
+    /// `entity`'s key when the row omits it, for its key sequence to
+    /// allocate.
+    pub(crate) fn omitted_key<'m>(&self, entity: EntityMetadata<'m>) -> Option<SequencedKey<'m>> {
         entity
-            .key_members()
-            .find(|member| self.row.get(*member).is_none())
+            .sequenced_key()
+            .filter(|key| self.row.get(key.member()).is_none())
     }
 
     /// The opening with `key` allocated for its key member `member`.

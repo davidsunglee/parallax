@@ -15,7 +15,7 @@ use crate::concurrency::Concurrency;
 use crate::database_binding::{Binding, ResolvedBinding, resolve};
 use crate::database_call::{Pace, call};
 use crate::error::{Error, ErrorKind};
-use crate::model::{DomainModel, EntityMetadata, MemberPosition};
+use crate::model::{DomainModel, EntityMetadata, SequencedKey};
 use crate::neutral_type::NeutralType;
 use crate::planned_step::PlannedStep;
 use crate::port::{
@@ -562,9 +562,9 @@ impl TxnAttempt {
     ) -> Result<(EntityRow, Origin), Error> {
         let opening = match opening.omitted_key(entity) {
             None => opening,
-            Some(member) => {
-                let key = self.allocate(runtime, entity, member).await?;
-                opening.keyed(member, key)
+            Some(key) => {
+                let allocated = self.allocate(runtime, key).await?;
+                opening.keyed(key.member(), allocated)
             }
         };
         self.healthy_unit_of_work()?
@@ -572,34 +572,23 @@ impl TxnAttempt {
             .map(|(row, authority)| (row, Origin::Inserted(authority)))
     }
 
-    /// A key of the sequence `entity`'s key declares, handed out ahead of
+    /// A value for `key` from the sequence it declares, handed out ahead of
     /// the insert that states it and inserting nothing, as
     /// [`Self::insert`] allocates one for a key its opening omits.
     ///
     /// # Errors
     ///
     /// As an insert's allocation, or why the attempt is doomed.
-    ///
-    /// # Panics
-    ///
-    /// When `entity`'s key declares no key sequence.
-    pub async fn next_key(
-        &self,
-        runtime: &Runtime,
-        entity: EntityMetadata<'_>,
-    ) -> Result<Value, Error> {
+    pub async fn next_key(&self, runtime: &Runtime, key: SequencedKey<'_>) -> Result<Value, Error> {
         if let Some(doomed) = self.doomed() {
             return Err(doomed);
         }
-        let allocated = |member: &MemberPosition| entity.member(*member).key_sequence().is_some();
-        let mut keys = entity.key_members();
-        let member = keys.find(allocated).unwrap_or_else(|| unreachable!());
-        self.allocate(runtime, entity, member).await
+        self.allocate(runtime, key).await
     }
 
-    /// A key of the sequence `entity`'s key member `member` declares, under
-    /// the in-flight guard: the next one the root's reservation holds, or
-    /// the first of a block refilled for it. A refill runs its one statement
+    /// A value for `key` from the sequence it declares, under the in-flight
+    /// guard: the next one the root's reservation holds, or the first of a
+    /// block refilled for it. A refill runs its one statement
     /// on the reservation connection, outside the attempt's transaction, and
     /// publishes the block only once it is judged. Callers needing a refill
     /// queue for that one connection, and one finding the reservation
@@ -610,13 +599,8 @@ impl TxnAttempt {
     /// `key-sequence-missing`, `key-sequence-mismatch` or
     /// `key-sequence-exhausted`, or the reservation's own failure. None hands
     /// out a key, and none dooms the attempt.
-    async fn allocate(
-        &self,
-        runtime: &Runtime,
-        entity: EntityMetadata<'_>,
-        member: MemberPosition,
-    ) -> Result<Value, Error> {
-        let allocation = Allocation::of(entity, member, runtime.binding());
+    async fn allocate(&self, runtime: &Runtime, key: SequencedKey<'_>) -> Result<Value, Error> {
+        let allocation = Allocation::of(key, runtime.binding());
         let refill = async {
             if let Some(key) = runtime.keys.take(&allocation) {
                 return Ok(key);

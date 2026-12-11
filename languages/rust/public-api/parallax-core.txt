@@ -1768,6 +1768,7 @@ pub fn parallax_core::EntityMetadata<'m, S>::version(&self) -> core::option::Opt
 impl<'m> parallax_core::EntityMetadata<'m, parallax_core::model::metadata::stage::Accepted>
 pub fn parallax_core::EntityMetadata<'m, parallax_core::model::metadata::stage::Accepted>::key_members(&self) -> impl core::iter::traits::iterator::Iterator<Item = parallax_core::MemberPosition> + use<'m>
 pub fn parallax_core::EntityMetadata<'m, parallax_core::model::metadata::stage::Accepted>::primary_key(&self) -> parallax_core::AttributeMetadata<'m>
+pub fn parallax_core::EntityMetadata<'m, parallax_core::model::metadata::stage::Accepted>::sequenced_key(&self) -> core::option::Option<parallax_core::SequencedKey<'m>>
 impl<'m> parallax_core::EntityMetadata<'m, parallax_core::model::metadata::stage::Accepted>
 pub fn parallax_core::EntityMetadata<'m, parallax_core::model::metadata::stage::Accepted>::layout(&self) -> core::option::Option<parallax_core::EntityLayout<'m>>
 pub fn parallax_core::EntityMetadata<'m, parallax_core::model::metadata::stage::Accepted>::owns_table(&self) -> bool
@@ -2649,6 +2650,21 @@ impl core::marker::Unpin for parallax_core::SequenceOverride
 impl core::marker::UnsafeUnpin for parallax_core::SequenceOverride
 impl core::panic::unwind_safe::RefUnwindSafe for parallax_core::SequenceOverride
 impl core::panic::unwind_safe::UnwindSafe for parallax_core::SequenceOverride
+pub struct parallax_core::SequencedKey<'m>
+impl<'m> core::clone::Clone for parallax_core::SequencedKey<'m>
+pub fn parallax_core::SequencedKey<'m>::clone(&self) -> Self
+impl<'m> core::fmt::Debug for parallax_core::SequencedKey<'m>
+pub fn parallax_core::SequencedKey<'m>::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl<'m> core::marker::Copy for parallax_core::SequencedKey<'m>
+impl<'m> core::marker::Forget for parallax_core::SequencedKey<'m>
+impl<'m> core::marker::Freeze for parallax_core::SequencedKey<'m>
+impl<'m> core::marker::Move for parallax_core::SequencedKey<'m>
+impl<'m> core::marker::Send for parallax_core::SequencedKey<'m>
+impl<'m> core::marker::Sync for parallax_core::SequencedKey<'m>
+impl<'m> core::marker::Unpin for parallax_core::SequencedKey<'m>
+impl<'m> core::marker::UnsafeUnpin for parallax_core::SequencedKey<'m>
+impl<'m> core::panic::unwind_safe::RefUnwindSafe for parallax_core::SequencedKey<'m>
+impl<'m> core::panic::unwind_safe::UnwindSafe for parallax_core::SequencedKey<'m>
 pub struct parallax_core::SlotPosition(_)
 impl parallax_core::SlotPosition
 pub fn parallax_core::SlotPosition::index(self) -> usize
@@ -2894,7 +2910,7 @@ impl core::panic::unwind_safe::UnwindSafe for parallax_core::Timestamp
 pub struct parallax_core::TxnAttempt
 impl parallax_core::TxnAttempt
 pub async fn parallax_core::TxnAttempt::insert(&self, &parallax_core::Runtime, parallax_core::EntityMetadata<'_>, parallax_core::Opening) -> core::result::Result<(parallax_core::EntityRow, parallax_core::Origin), parallax_core::Error>
-pub async fn parallax_core::TxnAttempt::next_key(&self, &parallax_core::Runtime, parallax_core::EntityMetadata<'_>) -> core::result::Result<parallax_core::Value, parallax_core::Error>
+pub async fn parallax_core::TxnAttempt::next_key(&self, &parallax_core::Runtime, parallax_core::SequencedKey<'_>) -> core::result::Result<parallax_core::Value, parallax_core::Error>
 pub fn parallax_core::TxnAttempt::open(&self, parallax_core::EntityMetadata<'_>, impl core::ops::function::FnOnce() -> parallax_core::Payload) -> core::result::Result<parallax_core::Opening, parallax_core::Error>
 pub fn parallax_core::TxnAttempt::options(&self) -> &parallax_core::TxnOptions
 pub async fn parallax_core::TxnAttempt::read(&self, &parallax_core::Runtime, &parallax_core::ReadPlan) -> core::result::Result<(parallax_core::FetchedGraph, parallax_core::Origin), parallax_core::Error>
