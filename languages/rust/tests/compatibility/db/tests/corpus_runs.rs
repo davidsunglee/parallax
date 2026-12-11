@@ -564,12 +564,23 @@ fn raised(envelope: &JsonValue) -> Vec<(usize, &'static str, &JsonValue)> {
         .collect()
 }
 
+/// Whether a choreography's `step` is marked `raises` for `dialect`: `true`,
+/// or a map naming `dialect` `true`.
+fn marked_to_raise(step: &JsonValue, dialect: &str) -> bool {
+    match get(step, "raises") {
+        Some(JsonValue::Bool(marked)) => *marked,
+        Some(marks) => get(marks, dialect) == Some(&JsonValue::Bool(true)),
+        None => false,
+    }
+}
+
 /// Every disagreement between a choreographed case and its replay: every
 /// stated statement presented, every blocking step seen waiting, every
 /// step outcome the shape grades, and the tables it states. An error case
-/// raised exactly one error, on a step it marks `raises`, of the category
-/// and native code it states; a success case raised none, each read step
-/// observed the rows it states and each write step the counts it states.
+/// raised exactly one error, on a step it marks `raises` for Postgres, of
+/// the category and native code it states; a success case raised none, each
+/// read step observed the rows it states and each write step the counts it
+/// states.
 fn replay_disagreements(case: &JsonValue, envelope: &JsonValue) -> Vec<String> {
     let then = get(case, "then")
         .cloned()
@@ -631,10 +642,10 @@ fn replay_disagreements(case: &JsonValue, envelope: &JsonValue) -> Vec<String> {
             let marked = rounds
                 .get(*index)
                 .and_then(|round| get(round, node))
-                .and_then(|step| get(step, "raises"));
-            if marked != Some(&JsonValue::Bool(true)) {
+                .is_some_and(|step| marked_to_raise(step, "postgres"));
+            if !marked {
                 found.push(format!(
-                    "round {index} node {node}: raised on a step the case does not mark `raises`"
+                    "round {index} node {node}: raised on a step the case does not mark `raises` for postgres"
                 ));
             }
             let native = get(&then, "nativeCode").and_then(|codes| get(codes, "postgres"));
@@ -717,24 +728,43 @@ fn every_claimed_case_runs_as_it_states() {
     assert!(graded > 0, "the claim selects a case");
 }
 
-/// A replay of `m-db-error-006` reporting its one error under `round`
-/// and `node`, every other stated step answering cleanly.
-fn lock_wait_replay(round: usize, node: &str) -> (JsonValue, JsonValue) {
+/// A replay of the case whose file name starts with `prefix`, reporting
+/// `error` under `round` and `node` and every other stated step answering
+/// cleanly.
+fn replay_raising(prefix: &str, round: usize, node: &str, error: &str) -> (JsonValue, JsonValue) {
     let path = cases(&root())
         .into_iter()
         .find(|path| {
             path.file_name()
                 .unwrap()
                 .to_string_lossy()
-                .starts_with("m-db-error-006-")
+                .starts_with(prefix)
         })
         .unwrap();
     let case = parse_yaml(&fs::read_to_string(path).unwrap()).unwrap();
-    let mut rounds = vec![r#"{"A": {}}"#.to_owned(), r#"{"B": {}}"#.to_owned()];
-    rounds.resize(rounds.len().max(round + 1), "{}".to_owned());
-    rounds[round] = format!(
-        r#"{{"{node}": {{"error": {{"errorClass": "lockWaitTimeout", "nativeCode": "55P03"}}}}}}"#
+    let stated = sequence(
+        get(&case, "when")
+            .and_then(|when| get(when, "concurrency"))
+            .and_then(|concurrency| get(concurrency, "rounds")),
     );
+    let rounds: Vec<String> = (0..stated.len().max(round + 1))
+        .map(|index| {
+            let outcomes: Vec<String> = ["A", "B"]
+                .into_iter()
+                .filter_map(|candidate| {
+                    if (index, candidate) == (round, node) {
+                        Some(format!(r#""{candidate}": {{"error": {error}}}"#))
+                    } else {
+                        stated
+                            .get(index)
+                            .and_then(|step| get(step, candidate))
+                            .map(|_| format!(r#""{candidate}": {{}}"#))
+                    }
+                })
+                .collect();
+            format!("{{{}}}", outcomes.join(", "))
+        })
+        .collect();
     let envelope = parse_json(&format!(
         r#"{{"observations": {{"rounds": [{}]}}}}"#,
         rounds.join(", ")
@@ -743,18 +773,34 @@ fn lock_wait_replay(round: usize, node: &str) -> (JsonValue, JsonValue) {
     (case, envelope)
 }
 
+/// Whether grading `prefix`'s replay, raising `error` under `round` and
+/// `node`, refuses the step as one the case does not mark.
+fn refused_as_unmarked(prefix: &str, round: usize, node: &str, error: &str) -> bool {
+    let (case, envelope) = replay_raising(prefix, round, node, error);
+    replay_disagreements(&case, &envelope)
+        .iter()
+        .any(|found| found.contains("does not mark `raises`"))
+}
+
 #[test]
 fn a_replay_must_raise_its_error_on_a_step_the_case_marks() {
-    let unmarked = |round, node| {
-        let (case, envelope) = lock_wait_replay(round, node);
-        replay_disagreements(&case, &envelope)
-            .iter()
-            .any(|found| found.contains("does not mark `raises`"))
-    };
+    let lock_wait = r#"{"errorClass": "lockWaitTimeout", "nativeCode": "55P03"}"#;
+    let unmarked = |round, node| refused_as_unmarked("m-db-error-006-", round, node, lock_wait);
     assert!(!unmarked(1, "B"), "the contending update raises");
     assert!(unmarked(0, "A"), "the uncontended update cannot raise");
     assert!(
         unmarked(2, "B"),
         "an error filed after its step is no step's"
+    );
+}
+
+#[test]
+fn a_replay_must_raise_its_error_on_a_step_marked_for_postgres() {
+    let serialization = r#"{"errorClass": "deadlock", "nativeCode": "40001"}"#;
+    let unmarked = |round, node| refused_as_unmarked("m-db-error-009-", round, node, serialization);
+    assert!(!unmarked(2, "A"), "Postgres refuses the cycle at commit");
+    assert!(
+        unmarked(1, "A"),
+        "a crossed write is marked for MariaDB alone"
     );
 }

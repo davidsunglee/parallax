@@ -1749,6 +1749,28 @@ def _error_choreography_marking_no_step() -> dict[str, Any]:
     return doc
 
 
+def _error_step_raising_on(marks: object) -> dict[str, Any]:
+    doc = _error_concurrency_case()
+    doc["when"]["concurrency"]["rounds"][0]["A"]["raises"] = marks
+    return doc
+
+
+def test_schema_accepts_a_step_raising_on_named_dialects() -> None:
+    assert _is_valid(_error_step_raising_on({"postgres": True, "mariadb": False}))
+
+
+def _raises_naming_a_non_boolean() -> dict[str, Any]:
+    return _error_step_raising_on({"postgres": "yes"})
+
+
+def _raises_naming_an_unknown_dialect() -> dict[str, Any]:
+    return _error_step_raising_on({"postgres": True, "sqlite": True})
+
+
+def _raises_naming_no_dialect_true() -> dict[str, Any]:
+    return _error_step_raising_on({"postgres": False, "mariadb": False})
+
+
 def _raises_on_a_concurrency_success_step() -> dict[str, Any]:
     doc = _concurrency_success_case()
     doc["when"]["concurrency"]["rounds"][0]["A"]["raises"] = True
@@ -2206,6 +2228,9 @@ REJECTED_CASES = {
     "error-step-declaring-a-read-kind": _error_step_declaring_a_read_kind,
     "error-statement-step-grading-rows": _error_statement_step_grading_rows,
     "error-choreography-marking-no-step": _error_choreography_marking_no_step,
+    "raises-naming-a-non-boolean": _raises_naming_a_non_boolean,
+    "raises-naming-an-unknown-dialect": _raises_naming_an_unknown_dialect,
+    "raises-naming-no-dialect-true": _raises_naming_no_dialect_true,
     "raises-on-a-concurrency-success-step": _raises_on_a_concurrency_success_step,
     "raises-on-a-scenario-step": _raises_on_a_scenario_step,
     "raises-on-a-retry-attempt": _raises_on_a_retry_attempt,

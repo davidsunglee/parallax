@@ -581,20 +581,29 @@ def test_parse_rounds_reads_the_steps_marked_to_raise() -> None:
             "when": {
                 "concurrency": {
                     "rounds": [
-                        {"A": {"statements": [{"sql": {"postgres": "x"}}]}},
+                        {
+                            "A": {"statements": [{"sql": {"postgres": "x"}}]},
+                            "B": {
+                                "raises": {"postgres": False, "mariadb": True},
+                                "statements": [{"sql": {"postgres": "x"}}],
+                            },
+                        },
                         {
                             "A": {"raises": True, "statements": [{"sql": {"postgres": "y"}}]},
                             "B": {"kind": "commit", "raises": True},
                         },
+                        {"A": {"kind": "commit", "raises": {"postgres": True, "mariadb": False}}},
                     ]
                 }
             }
         }
     )
-    round0, round1 = concurrency_runner.parse_rounds(case, "postgres")
+    round0, round1, round2 = concurrency_runner.parse_rounds(case, "postgres")
     assert not round0["A"].raises
+    assert not round0["B"].raises
     assert round1["A"].raises
     assert round1["B"].raises
+    assert round2["A"].raises
 
 
 def test_run_rounds_reports_each_write_statements_affected_rows() -> None:

@@ -110,7 +110,7 @@
       }
     },
     {
-      "description": "An error-classification case (m-db-error): triggers a real DB error and asserts the neutral category it classifies to (`then.errorClass`) plus the per-dialect native code (`then.nativeCode`). A case MUST declare a trigger: top-level `then.statements` (single-connection, uniqueViolation — ordered DML whose final statement raises) OR a `when.concurrency` choreography (two-connection, deadlock / lockWaitTimeout — barrier-separated rounds). A choreography MAY declare `when.uow.isolation`, the portable level both held sessions open at. A step here takes one of exactly two forms: a statement step declaring NO `kind` at all, or a `kind: commit` step ending that node's held transaction where the choreography needs it to end. The nested `rounds.items.properties.{A,B}` is what refuses everything else: `kind: {const: commit}` refuses the third form, since `read` / `write` are the concurrency-success shape's grading vocabulary and a step declaring one here would name a distinction nothing on this shape grades while dispatching differently per runner; `not: {required: [expectRows]}` refuses the rows themselves on EVERY step, `kind`-less ones included, because this shape's only assertion is the classified error and both runners would silently ignore an authored `expectRows`. The `contains` clause requires a choreography to mark at least one step `raises`, the steps where its error may be raised.",
+      "description": "An error-classification case (m-db-error): triggers a real DB error and asserts the neutral category it classifies to (`then.errorClass`) plus the per-dialect native code (`then.nativeCode`). A case MUST declare a trigger: top-level `then.statements` (single-connection, uniqueViolation — ordered DML whose final statement raises) OR a `when.concurrency` choreography (two-connection, deadlock / lockWaitTimeout — barrier-separated rounds). A choreography MAY declare `when.uow.isolation`, the portable level both held sessions open at. A step here takes one of exactly two forms: a statement step declaring NO `kind` at all, or a `kind: commit` step ending that node's held transaction where the choreography needs it to end. The nested `rounds.items.properties.{A,B}` is what refuses everything else: `kind: {const: commit}` refuses the third form, since `read` / `write` are the concurrency-success shape's grading vocabulary and a step declaring one here would name a distinction nothing on this shape grades while dispatching differently per runner; `not: {required: [expectRows]}` refuses the rows themselves on EVERY step, `kind`-less ones included, because this shape's only assertion is the classified error and both runners would silently ignore an authored `expectRows`. The `contains` clause requires a choreography to declare `raises` on at least one step (m-case-format *Error cases*).",
       "required": ["shape", "then"],
       "properties": {
         "shape": { "const": "error" },
@@ -3324,12 +3324,20 @@
           "items": { "type": "integer", "minimum": 0 }
         },
         "blocks": {
-          "description": "The step's one statement waits for a lock its peer holds when it runs (m-case-format *Error cases*). The runner issues it, waits until the engine reports a lock wait on the case's database, and ends the round without awaiting the statement; the statement finishes when a later round's peer step releases the lock, and its rows, counts, or error are graded as this step's. A statement that never waits fails the case. The node's next step runs only once the statement finished, so a peer step must come between them.",
+          "description": "The step's one statement waits for a lock its peer holds when it runs (m-case-format *Error cases*).",
           "const": true
         },
         "raises": {
-          "description": "error shape only: the case's one classified error MAY be raised by this step, which belongs to the choreography's contention round (m-case-format *Error cases*).",
-          "const": true
+          "description": "error shape only: the dialects on which the case's one classified error MAY be raised by this step (m-case-format *Error cases*). `true` names every dialect; a dialect-keyed map names each dialect mapped to `true`, and maps at least one.",
+          "oneOf": [
+            { "const": true },
+            {
+              "type": "object",
+              "propertyNames": { "enum": ["postgres", "mariadb"] },
+              "additionalProperties": { "type": "boolean" },
+              "not": { "additionalProperties": { "const": false } }
+            }
+          ]
         }
       },
       "allOf": [

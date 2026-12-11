@@ -318,8 +318,12 @@ def test_schema_accepts_read_lock_concurrency_error_case() -> None:
     assert list(_case_validator().iter_errors(case)) == []
 
 
-def _lock_wait_case() -> Case:
-    """m-concurrency-050's shape: B's update times out on A's shared lock."""
+def _lock_wait_case(a_raises: object = None, b_raises: object = True) -> Case:
+    """m-concurrency-050's shape: B's update times out on A's shared lock.
+
+    *a_raises* and *b_raises* are the steps' ``raises`` marks; ``None`` marks none.
+    """
+    marks = [{} if raises is None else {"raises": raises} for raises in (a_raises, b_raises)]
     return _error_case(
         {
             "shape": "error",
@@ -330,8 +334,8 @@ def _lock_wait_case() -> Case:
             "when": {
                 "concurrency": {
                     "rounds": [
-                        {"A": _node(_SHARE_LOCK_READ, [2])},
-                        {"B": _node(_ACCOUNT_UPDATE, [999.00, 2]) | _RAISES},
+                        {"A": _node(_SHARE_LOCK_READ, [2]) | marks[0]},
+                        {"B": _node(_ACCOUNT_UPDATE, [999.00, 2]) | marks[1]},
                     ]
                 }
             },
@@ -356,6 +360,36 @@ def test_an_error_raised_on_an_unmarked_step_fails_the_case() -> None:
         CaseFailure, match=r"/concurrency/rounds/0/A raised .* does not mark that step `raises`"
     ):
         _contention_error(case, "postgres", [_raised_by(case, 0, "A")])
+
+
+def test_a_step_marked_for_one_dialect_raises_only_on_that_dialect() -> None:
+    case = _lock_wait_case(
+        a_raises={"postgres": True, "mariadb": False},
+        b_raises={"postgres": False, "mariadb": True},
+    )
+    _assert_schema(case)
+    raised = _raised_by(case, 1, "B")
+    assert _contention_error(case, "mariadb", [raised]) is raised[2]
+    with pytest.raises(
+        CaseFailure,
+        match=r"/concurrency/rounds/1/B .* does not mark that step `raises` for postgres",
+    ):
+        _contention_error(case, "postgres", [raised])
+
+
+def test_a_raises_map_names_exactly_the_dialects_the_case_declares() -> None:
+    case = _lock_wait_case(b_raises={"postgres": True})
+    with pytest.raises(CaseFailure, match=r"/concurrency/rounds/1/B: raises map keys"):
+        _assert_schema(case)
+
+
+def test_every_declared_dialect_has_a_step_marked_to_raise() -> None:
+    case = _lock_wait_case(
+        a_raises={"postgres": True, "mariadb": False},
+        b_raises={"postgres": True, "mariadb": False},
+    )
+    with pytest.raises(CaseFailure, match="no step is marked `raises` for mariadb"):
+        _assert_schema(case)
 
 
 def test_a_choreography_raising_none_or_two_errors_fails_the_case() -> None:

@@ -290,6 +290,7 @@ def _assert_error_shape(case: Case) -> None:
     _assert_commit_is_a_nodes_last_step(case)
     _assert_blocking_steps_are_released(case)
     _assert_blocking_steps_wait_alone(case)
+    _assert_raises_marks(case)
 
 
 def _assert_concurrency_success_shape(case: Case) -> None:
@@ -2827,6 +2828,44 @@ def _assert_blocking_steps_wait_alone(case: Case) -> None:
             outstanding.add(node)
 
 
+def _assert_raises_marks(case: Case) -> None:
+    """Guard: an error choreography marks a step ``raises`` for each dialect it
+    declares, and a dialect-keyed ``raises`` map names exactly those dialects, as a
+    dialect-keyed ``binds`` map does (m-case-format *Error cases*).
+    """
+    if case.concurrency is None:
+        return
+    rounds = case.concurrency.get("rounds", [])
+    declared = {dialect for dialect in ("postgres", "mariadb") if _error_has_golden(case, dialect)}
+    for index, rnd in enumerate(rounds):
+        for node in _CONCURRENCY_NODES:
+            step = rnd.get(node)
+            raises = step.get("raises") if isinstance(step, Mapping) else None
+            if isinstance(raises, Mapping) and set(raises) != declared:
+                raise CaseFailure(
+                    f"{case.path.name}: /concurrency/rounds/{index}/{node}: raises map keys "
+                    f"{sorted(raises)} != golden sql dialects {sorted(declared)}; a "
+                    f"dialect-keyed raises map MUST cover exactly the dialects the case declares"
+                )
+    for dialect in sorted(declared):
+        if not any(
+            _marked_to_raise(rnd.get(node), dialect)
+            for rnd in rounds
+            for node in _CONCURRENCY_NODES
+        ):
+            raise CaseFailure(
+                f"{case.path.name}: no step is marked `raises` for {dialect}, so a "
+                f"{dialect} run has no step its error may be raised on"
+            )
+
+
+def _marked_to_raise(step: object, dialect: str) -> bool:
+    """Whether *step* is marked ``raises`` for *dialect*: ``true``, or a map
+    naming *dialect* ``true``."""
+    raises = step.get("raises") if isinstance(step, Mapping) else None
+    return raises is True or (isinstance(raises, Mapping) and raises.get(dialect) is True)
+
+
 def _assert_error_normalization(case: Case, dialect: str) -> None:
     for statement in _error_statements(case, dialect):
         canonical = normalize(statement, dialect)
@@ -3048,9 +3087,9 @@ def _assert_error_concurrency(case: Case, db: DatabaseProvider) -> None:
     choreography rather than a mode the runner infers. A commit-time raise is
     that node's contention signal exactly as a mid-round raise is.
 
-    The single raised error must come from a step the case marks ``raises`` (its
-    contention round), and is then classified. Sessions are rolled back + closed
-    in a finally.
+    The single raised error must come from a step the case marks ``raises`` for
+    the executing dialect (its contention round), and is then classified.
+    Sessions are rolled back + closed in a finally.
     """
     dialect = db.dialect
     concurrency = case.concurrency
@@ -3086,7 +3125,7 @@ def _contention_error(
     case: Case, dialect: str, raised: Sequence[tuple[str, object, Exception]]
 ) -> Exception:
     """The choreography's one raised error, which a step the case marks ``raises``
-    must have raised (m-case-format *Error cases*).
+    for *dialect* must have raised (m-case-format *Error cases*).
 
     *raised* pairs each error with the node and the authored step object that
     raised it, so a blocking step's late error stays that step's own.
@@ -3102,7 +3141,7 @@ def _contention_error(
             f"{len(raised)}: {[(node, exc) for node, _, exc in raised]}"
         )
     ((node, step, exc),) = raised
-    if not (isinstance(step, Mapping) and step.get("raises") is True):
+    if not _marked_to_raise(step, dialect):
         rounds = (case.concurrency or {}).get("rounds", [])
         where = next(
             (
@@ -3114,7 +3153,7 @@ def _contention_error(
         )
         raise CaseFailure(
             f"{case.path.name}: {where} raised {exc!r} on {dialect}, but the case "
-            "does not mark that step `raises`"
+            f"does not mark that step `raises` for {dialect}"
         )
     return exc
 
