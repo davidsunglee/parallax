@@ -477,10 +477,9 @@ impl TxnAttempt {
 
     /// Runs `plan` on the attempt's connection, once every write buffered
     /// before it is flushed, and answers the origin its rows carry. A doomed
-    /// attempt refuses it, and a page or a stream page it would lock is
-    /// refused before the flush. A statement failure dooms the attempt,
-    /// since it aborts the database transaction; a refusal of the read's
-    /// own, such as a second row where one was asked for, does not.
+    /// attempt refuses it. A statement failure dooms the attempt, since it
+    /// aborts the database transaction; a refusal of the read's own, such as
+    /// a second row where one was asked for, does not.
     ///
     /// # Errors
     ///
@@ -494,7 +493,6 @@ impl TxnAttempt {
             Access::ReadOnly => Origin::ReadOnlyTxn,
             Access::ReadWrite(attempt, _) => Origin::TxnAttempt(ReadEvidence::now(*attempt)),
         };
-        read_delivery::refuse_locking_delivery(plan, runtime.model(), self.preference())?;
         self.flush(runtime).await?;
         let fetched = self
             .in_flight(

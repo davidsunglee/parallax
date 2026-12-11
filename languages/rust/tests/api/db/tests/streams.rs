@@ -315,13 +315,13 @@ async fn each_page_includes_for_its_own_roots_and_a_retained_node_keeps_its_page
     );
 }
 
-/// The items a writable transaction holds a row lock on, by key.
-async fn locked_items(database: &TestDatabase) -> Vec<i64> {
+/// The rows of `table` a transaction holds a row lock on, by key.
+async fn locked(database: &TestDatabase, table: &str) -> Vec<i64> {
     database
-        .query(
-            "select i.id from pgrowlocks('px.st_item') l \
-             join px.st_item i on i.ctid = l.locked_row order by i.id",
-        )
+        .query(&format!(
+            "select r.id from pgrowlocks('px.{table}') l \
+             join px.{table} r on r.ctid = l.locked_row order by r.id"
+        ))
         .await
         .into_iter()
         .filter_map(|row| row.into_iter().next().flatten())
@@ -339,9 +339,9 @@ async fn a_stream_s_lookahead_root_contributes_no_key_to_what_its_page_includes(
                 .stream(Order::all().include(OrderFields::items))
                 .page_size(1);
             orders.try_next().await?;
-            let first = locked_items(&database).await;
+            let first = locked(&database, "st_item").await;
             orders.try_next().await?;
-            Ok::<_, AppError>((first, locked_items(&database).await))
+            Ok::<_, AppError>((first, locked(&database, "st_item").await))
         })
         .await
         .unwrap();
@@ -353,7 +353,7 @@ async fn a_stream_s_lookahead_root_contributes_no_key_to_what_its_page_includes(
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn every_reader_streams_and_a_writable_one_flushes_each_page_and_refuses_a_locking_stream() {
+async fn every_reader_streams_and_a_writable_one_flushes_each_page_under_either_preference() {
     let database = database().await;
     let db = scope(&database, 2).await;
     let read_only = db
@@ -363,63 +363,107 @@ async fn every_reader_streams_and_a_writable_one_flushes_each_page_and_refuses_a
             while let Some(item) = items.try_next().await? {
                 keys.push(item.id);
             }
-            Ok::<_, AppError>(keys)
+            Ok::<_, AppError>((keys, locked(&database, "st_item").await))
         })
         .await
         .unwrap();
-    assert_eq!(read_only, [10, 11, 20, 30, 50]);
+    assert_eq!(read_only, (vec![10, 11, 20, 30, 50], vec![]));
 
-    let writable = db
-        .transact(async |tx| {
-            let mut orders = tx.stream(Order::all()).page_size(2);
-            let mut keys = Vec::new();
-            while let Some(order) = orders.try_next().await? {
-                keys.push(order.id);
-                if order.id == 2 {
-                    tx.insert(Order {
-                        id: 6,
-                        region: None,
-                    })
-                    .await?;
-                }
+    for (preference, id) in [(Concurrency::Optimistic, 6), (Concurrency::Locking, 7)] {
+        assert_eq!(
+            streamed_around_insert(&db.with_concurrency_preference(preference), id).await,
+            (1..=id).collect::<Vec<_>>(),
+            "a page sees what was written before it under {preference:?}"
+        );
+    }
+}
+
+/// The order keys a transaction of `db` streams two to a page, inserting
+/// order `id` once it has read order 2.
+async fn streamed_around_insert(db: &ScopedDatabase, id: i64) -> Vec<i64> {
+    db.transact(async |tx| {
+        let mut orders = tx.stream(Order::all()).page_size(2);
+        let mut keys = Vec::new();
+        while let Some(order) = orders.try_next().await? {
+            keys.push(order.id);
+            if order.id == 2 {
+                tx.insert(Order { id, region: None }).await?;
             }
-            Ok::<_, AppError>(keys)
+        }
+        Ok::<_, AppError>(keys)
+    })
+    .await
+    .unwrap()
+}
+
+/// The keys of the rows of `table` locked after each of the first three
+/// roots `stream` delivers, a page of one root apart.
+async fn locked_per_root<T: Entity>(
+    database: &TestDatabase,
+    table: &str,
+    mut stream: SnapshotStream<'_, T>,
+) -> Result<Vec<Vec<i64>>, Error> {
+    let mut locks = Vec::new();
+    for _ in 0..3 {
+        stream.try_next().await?;
+        locks.push(locked(database, table).await);
+    }
+    Ok(locks)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn each_page_of_a_locking_stream_locks_its_roots_and_lookahead_and_nothing_past_them() {
+    let database = database().await;
+    let db = scope(&database, 2).await;
+    let unversioned = db
+        .transact(async |tx| {
+            let items = tx.stream(Item::all()).page_size(1);
+            Ok::<_, AppError>(locked_per_root(&database, "st_item", items).await?)
         })
         .await
         .unwrap();
     assert_eq!(
-        writable,
-        [1, 2, 3, 4, 5, 6],
-        "a page sees what was written before it"
+        unversioned,
+        [vec![10, 11], vec![10, 11, 20], vec![10, 11, 20, 30]],
+        "an unversioned root locks under the default preference, its first page in one \
+         select and each later page through the two arms of its seek"
     );
 
-    let refused = db
+    let locking = db.with_concurrency_preference(Concurrency::Locking);
+    let versioned = locking
         .transact(async |tx| {
-            tx.insert(Item {
-                id: 10,
-                order_id: 1,
-            })
-            .await?;
-            tx.stream(Item::all()).try_next().await?;
-            Ok::<_, AppError>(())
+            let orders = tx.stream(Order::all()).page_size(1);
+            Ok::<_, AppError>(locked_per_root(&database, "st_order", orders).await?)
         })
-        .await;
+        .await
+        .unwrap();
     assert_eq!(
-        app_failure(refused),
-        (ErrorKind::Usage, "query-feature-unsupported"),
-        "the refusal precedes the flush, whose duplicate key would fail the read"
+        versioned,
+        [vec![1, 2], vec![1, 2, 3], vec![1, 2, 3, 4]],
+        "a versioned root locks under Locking"
     );
-    let versioned_under_locking = db
-        .with_concurrency_preference(Concurrency::Locking)
+    let descending = locking
         .transact(async |tx| {
-            tx.stream(Order::all()).try_next().await?;
-            Ok::<_, AppError>(())
+            let orders = tx
+                .stream(Order::all().order_by(|o| o.id.desc()))
+                .page_size(1);
+            Ok::<_, AppError>(locked_per_root(&database, "st_order", orders).await?)
         })
-        .await;
+        .await
+        .unwrap();
     assert_eq!(
-        app_failure(versioned_under_locking),
-        (ErrorKind::Usage, "query-feature-unsupported")
+        descending,
+        [vec![4, 5], vec![3, 4, 5], vec![2, 3, 4, 5]],
+        "a seek of one arm locks in its one select"
     );
+    let optimistic = db
+        .transact(async |tx| {
+            let orders = tx.stream(Order::all()).page_size(1);
+            Ok::<_, AppError>(locked_per_root(&database, "st_order", orders).await?)
+        })
+        .await
+        .unwrap();
+    assert_eq!(optimistic, [vec![], vec![], vec![]]);
 }
 
 #[tokio::test(flavor = "multi_thread")]

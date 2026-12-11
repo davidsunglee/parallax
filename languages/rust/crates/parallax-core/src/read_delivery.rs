@@ -547,7 +547,6 @@ pub(crate) async fn read(
         preference,
         fetched: 0,
     };
-    refuse_locking_delivery(plan, model, preference)?;
     let tree = plan.includes();
     let root = if plan.reads_roots() {
         let shape = StatementShape::read(plan, reading.lock(plan.levels()[0].entity));
@@ -642,41 +641,6 @@ fn streamed(
         StreamNext::End
     };
     Ok((kept, next))
-}
-
-/// Refuses a page or a stream whose root a writable attempt would read under
-/// a shared lock, its entity's strategy under `preference` being Locking,
-/// before the read issues anything: a locking page needs a statement form
-/// of its own, which Parallax does not build yet.
-///
-/// # Errors
-///
-/// A [`ErrorKind::Usage`] error for such a delivery.
-pub(crate) fn refuse_locking_delivery(
-    plan: &ReadPlan,
-    model: &DomainModel,
-    preference: Option<Concurrency>,
-) -> Result<(), Error> {
-    let entity = model.entity_by_id(plan.levels()[0].entity);
-    let delivery = if plan.paged_delivery() {
-        "a page"
-    } else if plan.streamed_delivery() {
-        "a stream"
-    } else {
-        return Ok(());
-    };
-    if entity.locks_reads(preference) {
-        return Err(Error::new(
-            ErrorKind::Usage,
-            "query-feature-unsupported",
-            format!(
-                "{delivery} of {}, which a writable transaction reads under a shared lock, is \
-                 not built yet: read it in a read-only transaction or outside one",
-                entity.identity()
-            ),
-        ));
-    }
-    Ok(())
 }
 
 /// A read under way: each level's rows so far, what each position holds,
