@@ -483,6 +483,8 @@ fn refusal(code: &'static str, entity: EntityMetadata<'_>, key: &ObjectKey, why:
     )
 }
 
+pub(crate) const OPTIMISTIC_LOCK_CONFLICT: &str = "optimistic-lock-conflict";
+
 /// Holds a step's affected-row count to what it expects: a gated step's
 /// shortfall is a detected concurrent write, which a later attempt may not
 /// meet.
@@ -513,7 +515,7 @@ pub(crate) fn enforce(
     match affected.cmp(&expected) {
         std::cmp::Ordering::Equal => Ok(()),
         std::cmp::Ordering::Less if step.gate(entity).is_some() => {
-            Err(classified(ErrorKind::Conflict, "optimistic-lock-conflict").transient())
+            Err(classified(ErrorKind::Conflict, OPTIMISTIC_LOCK_CONFLICT).transient())
         }
         std::cmp::Ordering::Less => Err(classified(ErrorKind::Conflict, "missing-target")),
         std::cmp::Ordering::Greater => {

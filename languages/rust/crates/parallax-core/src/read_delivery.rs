@@ -4,18 +4,15 @@
 //! attached to the rows of the position they relate to.
 
 use std::collections::{HashMap, HashSet};
-use std::future::poll_fn;
 use std::ops::Range;
 use std::sync::Arc;
-use std::task::Poll;
 
 use crate::concurrency::{ReadLock, read_lock};
 use crate::database_binding::ResolvedBinding;
+use crate::database_call::{Pace, call};
 use crate::error::{Error, ErrorKind};
 use crate::model::{DomainModel, EntityId, EntityMetadata, MemberPosition};
-use crate::port::{
-    Bind, PortConnection, PortError, PortFuture, ResultSet, ResultSetRow, Statement,
-};
+use crate::port::{Bind, PortConnection, PortError, ResultSet, ResultSetRow, Statement};
 use crate::provenance::Origin;
 use crate::read_planning::{Continuation, IncludeTree, Level, ReadPlan, Source};
 use crate::sql::{StatementCache, StatementShape, StatementTemplate, Window};
@@ -477,8 +474,7 @@ impl Reading<'_> {
     /// Runs the statement of each template with its binds, all of them polled
     /// together on the one connection and presented in the order given,
     /// refusing rows past what a snapshot indexes, so that no table of the
-    /// read outgrows a `u32`. Each statement runs to its answer before the
-    /// first failure among them is reported.
+    /// read outgrows a `u32`.
     async fn run(
         &mut self,
         requests: Vec<(Arc<StatementTemplate>, Vec<Bind>)>,
@@ -490,19 +486,12 @@ impl Reading<'_> {
                 (template, statement)
             })
             .unzip();
-        let connection = self.connection;
-        let answers = together(
-            statements
-                .iter()
-                .map(|statement| connection.execute_rows(statement))
-                .collect(),
-        )
-        .await;
+        let answers: Vec<Box<dyn ResultSet>> =
+            call(self.connection, &statements, Pace::Together).await?;
         templates
             .into_iter()
             .zip(answers)
-            .map(|(template, answer)| {
-                let rows = answer?;
+            .map(|(template, rows)| {
                 self.fetched = self.fetched.saturating_add(rows.len());
                 if u32::try_from(self.fetched).is_err() {
                     return Err(Error::new(
@@ -519,37 +508,6 @@ impl Reading<'_> {
     fn lock(&self, entity: EntityId) -> ReadLock {
         read_lock(self.locked, self.model.entity_by_id(entity))
     }
-}
-
-/// The answers of `futures`, each polled in turn until all have answered,
-/// so that a connection receiving them pipelines them in their order.
-async fn together<T>(futures: Vec<PortFuture<'_, T>>) -> Vec<Result<T, PortError>> {
-    let mut pending: Vec<Option<PortFuture<'_, T>>> = futures.into_iter().map(Some).collect();
-    let mut answers: Vec<Option<Result<T, PortError>>> = pending.iter().map(|_| None).collect();
-    poll_fn(|context| {
-        let mut waiting = false;
-        for (future, answer) in pending.iter_mut().zip(answers.iter_mut()) {
-            if let Some(polled) = future {
-                match polled.as_mut().poll(context) {
-                    Poll::Ready(answered) => {
-                        *answer = Some(answered);
-                        *future = None;
-                    }
-                    Poll::Pending => waiting = true,
-                }
-            }
-        }
-        if waiting {
-            Poll::Pending
-        } else {
-            Poll::Ready(())
-        }
-    })
-    .await;
-    answers
-        .into_iter()
-        .map(|answer| answer.unwrap_or_else(|| unreachable!()))
-        .collect()
 }
 
 /// What a position holds while its read runs: rows of the level at

@@ -130,6 +130,12 @@ transaction, and a write backed by a value another attempt read or inserted.
   options, so no join compares them, and its rollback-only refusal stands. A
   nested `transact` or `read_only` on the same task is refused at run time
   ([Execution](execution.md#transactions)).
+- **A closure that catches a conflict still runs again.** The attempt, not
+  the closure's error, says what doomed it, since `transact` returns the
+  application's own error type
+  ([Execution](execution.md#transactions)). A closure that turns an
+  optimistic lock conflict into an error of its own runs again; Python
+  classifies the exception that escapes, so there it does not.
 - **A struct always holds its key, and a sequence key is allocated by its own
   call.** The Typed API has no keyless draft
   ([Keyless drafts](../../../core/spec/m-unit-work.md#keyless-drafts)): a
@@ -171,7 +177,7 @@ crate, test package or child module the workspace does not hold yet.
 | Behavioral module | Enforcement scope |
 |---|---|
 | `m-api-conformance` | `parallax_test_api` |
-| `m-auto-retry` | `parallax_core` |
+| `m-auto-retry` | `parallax_core::auto_retry` |
 | `m-case-format` | `parallax_conformance` |
 | `m-concurrency` | `parallax_core` |
 | `m-conformance-adapter` | `parallax_conformance` |
@@ -228,6 +234,7 @@ declares.
 | `parallax` | `parallax_macros` |
 | `parallax_conformance` | `parallax`, `parallax_core`, `parallax_descriptor`, `parallax_fixture_db`, `parallax_postgres`, `parallax_yaml_json` |
 | `parallax_core` | (none) |
+| `parallax_core::auto_retry` | `parallax_core`, `parallax_core::dialect` |
 | `parallax_core::database_binding` | `parallax_core` |
 | `parallax_core::db_error` | (none) |
 | `parallax_core::dialect` | (none) |
@@ -291,6 +298,7 @@ crate of its own.
 
 | Child enforcement scope | Parent enforcement scope | Import policy |
 |---|---|---|
+| `parallax_core::auto_retry` | `parallax_core` | ordinary |
 | `parallax_core::database_binding` | `parallax_core` | ordinary |
 | `parallax_core::db_error` | `parallax_core` | ordinary |
 | `parallax_core::dialect` | `parallax_core` | ordinary |

@@ -10,8 +10,8 @@ use std::sync::Arc;
 
 use parallax_core::{
     AccessMode, Binding, DatabaseAdapter, DomainModel, Edition, EntityId, EntityIdentity,
-    EntityMetadata, Error, ErrorKind, IsolationLevel, Origin, ReadPlan, RootId, Runtime, TaskId,
-    TxnAttempt, TxnOptions,
+    EntityMetadata, Error, ErrorKind, IsolationLevel, Origin, ReadPlan, RetryPolicy, RootId,
+    Runtime, TaskId, TxnAttempt, TxnOptions,
 };
 
 use crate::read::Query;
@@ -181,6 +181,15 @@ impl Database {
     pub fn with_isolation(&self, isolation: IsolationLevel) -> Self {
         Self(self.0.with(|options| options.with_isolation(isolation)))
     }
+
+    /// This root with the retry policy its scopes' transactions run under.
+    #[must_use]
+    pub fn with_retry_policy(&self, retry_policy: RetryPolicy) -> Self {
+        Self(
+            self.0
+                .with(|options| options.with_retry_policy(retry_policy)),
+        )
+    }
 }
 
 impl<A: DatabaseAdapter, M: RootModel> DatabaseBuilder<A, M> {
@@ -280,6 +289,11 @@ impl ReadOnlyTxnOptions<'_> {
     #[must_use]
     pub fn isolation(&self) -> IsolationLevel {
         self.0.isolation()
+    }
+
+    #[must_use]
+    pub fn retry_policy(&self) -> RetryPolicy {
+        self.0.retry_policy()
     }
 }
 
@@ -423,6 +437,15 @@ impl ScopedDatabase {
         Self(self.0.with(|options| options.with_isolation(isolation)))
     }
 
+    /// This scope with the retry policy its transactions run under.
+    #[must_use]
+    pub fn with_retry_policy(&self, retry_policy: RetryPolicy) -> Self {
+        Self(
+            self.0
+                .with(|options| options.with_retry_policy(retry_policy)),
+        )
+    }
+
     /// The roots `query` selects, delivered page by page as
     /// [`Readable::stream`](crate::Readable::stream) delivers them, by a
     /// stream that owns a clone of this scope: it can be returned, stored
@@ -434,12 +457,16 @@ impl ScopedDatabase {
     }
 
     /// Runs `work` in a writable transaction, which commits when `work`
-    /// returns `Ok` and rolls back when it returns `Err`.
+    /// returns `Ok` and rolls back when it returns `Err`. An attempt doomed
+    /// by a deadlock, a serialization failure or an optimistic lock conflict
+    /// runs `work` again in a fresh transaction, whatever `work` returned,
+    /// as the scope's retry policy allows.
     ///
     /// # Errors
     ///
-    /// What `work` returned, a failure to begin or commit, and a
-    /// [`ErrorKind::Usage`] error when the task already runs a transaction.
+    /// What `work` returned, a failure to begin or commit, the failure that
+    /// doomed the last attempt, and a [`ErrorKind::Usage`] error when the
+    /// task already runs a transaction.
     pub async fn transact<E, T>(
         &self,
         work: impl AsyncFn(&TxnContext) -> Result<T, E>,
@@ -447,7 +474,7 @@ impl ScopedDatabase {
     where
         E: From<Error>,
     {
-        exclusive(&self.0.root.runtime, self.attempt(work)).await
+        exclusive(&self.0.root.runtime, self.run_txn(work)).await
     }
 
     /// Runs `work` in a read-only transaction.
@@ -462,34 +489,25 @@ impl ScopedDatabase {
     where
         E: From<Error>,
     {
-        exclusive(&self.0.root.runtime, self.attempt(work)).await
+        exclusive(&self.0.root.runtime, self.run_txn(work)).await
     }
 
-    /// The one attempt runner: begin in the context's access mode at the
-    /// scope's options, run the closure, then end the transaction as the
-    /// closure's result asks.
-    async fn attempt<C: Context, T, E: From<Error>>(
+    /// Runs every attempt of a transaction in the context's access mode at
+    /// the scope's options, handing each attempt's context to `work`.
+    async fn run_txn<C: Context, T, E: From<Error>>(
         &self,
         work: impl AsyncFn(&C) -> Result<T, E>,
     ) -> Result<T, E> {
-        let root = &self.0.root;
-        let attempt = TxnAttempt::begin(&root.runtime, C::ACCESS, &self.0.options).await?;
-        let context = C::new(Txn {
-            root: Arc::clone(root),
-            attempt,
-        });
-        let outcome = work(&context).await;
-        let Txn { attempt, .. } = context.into_txn();
-        match outcome {
-            Ok(value) => attempt
-                .commit(&root.runtime)
-                .await
-                .map(|()| value)
-                .map_err(E::from),
-            Err(error) => {
-                attempt.rollback().await;
-                Err(error)
-            }
-        }
+        let (root, work) = (&self.0.root, &work);
+        root.runtime
+            .run_txn(C::ACCESS, &self.0.options, |attempt| async move {
+                let context = C::new(Txn {
+                    root: Arc::clone(root),
+                    attempt,
+                });
+                let returned = work(&context).await;
+                (context.into_txn().attempt, returned)
+            })
+            .await
     }
 }

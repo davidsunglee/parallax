@@ -1,0 +1,411 @@
+//! A transaction's attempts against a scripted port: the faults and the
+//! order of cleanup and waiting that the shipped adapter cannot produce on
+//! demand.
+
+use std::collections::VecDeque;
+use std::future::{Future, pending};
+use std::num::NonZeroUsize;
+use std::pin::{Pin, pin};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::task::{Context, Poll, Waker};
+use std::time::Duration;
+
+use parallax_core::{
+    AccessMode, AcquisitionError, AcquisitionReason, AttributeDeclaration, Binding, Category,
+    DatabaseAdapter, DatabaseError, DatabasePort, Dialect, EntityDeclaration, EntityIdentity,
+    Error, ErrorKind, Location, NativeFailure, NeutralType, ObjectQuery, PortConnection, PortError,
+    PortFuture, Predicate, PrimaryKeyGeneration, ReadPlan, Release, ResultSet, RetryPolicy,
+    Runtime, Statement, TaskId, TransactionEnd, TxnAttempt, TxnMode, TxnOptions, form_model,
+};
+
+/// A failure a scripted step answers with.
+#[derive(Clone, Copy)]
+enum Fault {
+    /// A database failure with this SQLSTATE.
+    Sqlstate(&'static str),
+    /// No connection could be had in time.
+    Starved,
+}
+
+impl Fault {
+    fn port_error(self) -> PortError {
+        match self {
+            Self::Sqlstate(code) => PortError::Database(DatabaseError::classify(
+                &Dialect::POSTGRES,
+                NativeFailure {
+                    code: Some(code),
+                    message: "scripted",
+                    constraint: None,
+                    schema: None,
+                    table: None,
+                },
+            )),
+            Self::Starved => {
+                PortError::Acquisition(AcquisitionError::new(AcquisitionReason::Timeout, None))
+            }
+        }
+    }
+}
+
+/// What each port operation answers, in turn, and every operation the port
+/// saw, in order. An operation with no scripted answer left succeeds.
+#[derive(Default)]
+struct Script {
+    acquire: Mutex<VecDeque<Fault>>,
+    begin: Mutex<VecDeque<Option<Fault>>>,
+    rows: Mutex<VecDeque<Fault>>,
+    finish: Mutex<VecDeque<Option<Fault>>>,
+    /// Whether a wait never completes.
+    waits_forever: bool,
+    log: Mutex<Vec<String>>,
+}
+
+impl Script {
+    fn note(&self, event: impl Into<String>) {
+        self.log.lock().unwrap().push(event.into());
+    }
+
+    fn log(&self) -> Vec<String> {
+        self.log.lock().unwrap().clone()
+    }
+
+    fn next<T>(queue: &Mutex<VecDeque<T>>) -> Option<T> {
+        queue.lock().unwrap().pop_front()
+    }
+}
+
+struct Scripted(Arc<Script>);
+
+impl DatabaseAdapter for Scripted {
+    fn dialect(&self) -> &'static Dialect {
+        &Dialect::POSTGRES
+    }
+
+    fn open(&self, _: NonZeroUsize) -> PortFuture<'_, Box<dyn DatabasePort>> {
+        let port: Box<dyn DatabasePort> = Box::new(ScriptedPort(Arc::clone(&self.0)));
+        Box::pin(async move { Ok(port) })
+    }
+}
+
+struct ScriptedPort(Arc<Script>);
+
+impl DatabasePort for ScriptedPort {
+    fn dialect(&self) -> &'static Dialect {
+        &Dialect::POSTGRES
+    }
+
+    fn acquire(&self) -> PortFuture<'_, Box<dyn PortConnection>> {
+        self.0.note("acquire");
+        let acquired = match Script::next(&self.0.acquire) {
+            Some(fault) => Err(fault.port_error()),
+            None => {
+                Ok(Box::new(ScriptedConnection(Arc::clone(&self.0))) as Box<dyn PortConnection>)
+            }
+        };
+        Box::pin(async move { acquired })
+    }
+
+    fn current_task(&self) -> Option<TaskId> {
+        None
+    }
+
+    fn wait(&self, _: Duration) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
+        self.0.note("wait");
+        let waited = Waited {
+            script: Arc::clone(&self.0),
+            armed: true,
+        };
+        Box::pin(async move {
+            if waited.script.waits_forever {
+                pending::<()>().await;
+            }
+            waited.completed();
+        })
+    }
+
+    fn close(&self) {}
+}
+
+/// A wait in progress, which notes being dropped before it completes.
+struct Waited {
+    script: Arc<Script>,
+    armed: bool,
+}
+
+impl Waited {
+    fn completed(mut self) {
+        self.script.note("waited");
+        self.armed = false;
+    }
+}
+
+impl Drop for Waited {
+    fn drop(&mut self) {
+        if self.armed {
+            self.script.note("wait dropped");
+        }
+    }
+}
+
+/// Completes at its second poll, so that a caller not awaiting it finishes
+/// first.
+async fn yielded() {
+    let mut polled = false;
+    std::future::poll_fn(|context| {
+        if polled {
+            Poll::Ready(())
+        } else {
+            polled = true;
+            context.waker().wake_by_ref();
+            Poll::Pending
+        }
+    })
+    .await;
+}
+
+struct ScriptedConnection(Arc<Script>);
+
+impl PortConnection for ScriptedConnection {
+    fn begin(&self, _: TxnMode) -> PortFuture<'_, ()> {
+        self.0.note("begin");
+        let begun = Script::next(&self.0.begin)
+            .flatten()
+            .map_or(Ok(()), |fault| Err(fault.port_error()));
+        Box::pin(async move { begun })
+    }
+
+    fn execute_rows<'a>(&'a self, _: &'a Statement) -> PortFuture<'a, Box<dyn ResultSet>> {
+        self.0.note("read");
+        let fault = Script::next(&self.0.rows).unwrap_or(Fault::Sqlstate("XX000"));
+        Box::pin(async move { Err(fault.port_error()) })
+    }
+
+    fn execute_count<'a>(&'a self, _: &'a Statement) -> PortFuture<'a, u64> {
+        unreachable!("these attempts write nothing")
+    }
+
+    fn release(self: Box<Self>) -> Release {
+        unreachable!("an attempt ends by finishing its transaction")
+    }
+
+    fn finish(self: Box<Self>, end: TransactionEnd) -> PortFuture<'static, Release> {
+        let script = Arc::clone(&self.0);
+        script.note(format!("{end:?}"));
+        let finished = Script::next(&script.finish).flatten();
+        Box::pin(async move {
+            yielded().await;
+            script.note("released");
+            finished.map_or(Ok(Release::Returned), |fault| Err(fault.port_error()))
+        })
+    }
+}
+
+/// Polls `future` until it completes, waking itself, as nothing it awaits
+/// here waits on anything outside it.
+fn run<F: Future>(future: F) -> F::Output {
+    let mut future = pin!(future);
+    let mut context = Context::from_waker(Waker::noop());
+    for _ in 0..1000 {
+        if let Poll::Ready(output) = future.as_mut().poll(&mut context) {
+            return output;
+        }
+    }
+    unreachable!("a scripted transaction completes within a thousand polls")
+}
+
+const WALLET: EntityIdentity = EntityIdentity::new(None, "Wallet");
+
+fn runtime(script: &Arc<Script>) -> Runtime {
+    let model = form_model(vec![
+        EntityDeclaration::new(WALLET)
+            .table(Some("wallet"))
+            .attributes([AttributeDeclaration::new("id", NeutralType::Int64, None)
+                .primary_key(Some(PrimaryKeyGeneration::ApplicationAssigned))]),
+    ])
+    .unwrap();
+    let binding = Binding::new(
+        &Dialect::POSTGRES,
+        "schema",
+        Some(Location::new(vec!["px".to_owned()])),
+        [],
+        [],
+        [],
+    );
+    run(Runtime::open(
+        &Scripted(Arc::clone(script)),
+        model,
+        &binding,
+        1,
+    ))
+    .unwrap()
+}
+
+fn retrying(max_retries: u32) -> TxnOptions {
+    TxnOptions::default().with_retry_policy(RetryPolicy::new(max_retries))
+}
+
+/// Runs a transaction whose closure returns `Ok`, answering how many times
+/// it ran and what the transaction returned.
+fn committing(
+    runtime: &Runtime,
+    access: AccessMode,
+    options: &TxnOptions,
+) -> (usize, Result<(), Error>) {
+    let runs = AtomicUsize::new(0);
+    let outcome = run(runtime.run_txn(access, options, |attempt: TxnAttempt| {
+        runs.fetch_add(1, Ordering::SeqCst);
+        async move { (attempt, Ok::<_, Error>(())) }
+    }));
+    (runs.into_inner(), outcome)
+}
+
+fn deadlock_category(error: &Error) -> bool {
+    error
+        .as_database_error()
+        .is_some_and(|database| database.category() == Some(Category::Deadlock))
+}
+
+#[test]
+fn a_commit_serialization_failure_runs_again_only_once_the_connection_is_released() {
+    let script = Arc::new(Script::default());
+    script
+        .finish
+        .lock()
+        .unwrap()
+        .push_back(Some(Fault::Sqlstate("40001")));
+    let runtime = runtime(&script);
+    let (runs, outcome) = committing(&runtime, AccessMode::ReadWrite, &retrying(3));
+    outcome.unwrap();
+    assert_eq!(runs, 2);
+    assert_eq!(
+        script.log(),
+        [
+            "acquire", "begin", "Commit", "released", "wait", "waited", "acquire", "begin",
+            "Commit", "released",
+        ]
+    );
+}
+
+#[test]
+fn a_spent_bound_returns_the_last_commit_failure_after_as_many_waits_as_reruns() {
+    let script = Arc::new(Script::default());
+    script.finish.lock().unwrap().extend([
+        Some(Fault::Sqlstate("40P01")),
+        Some(Fault::Sqlstate("40P01")),
+    ]);
+    let runtime = runtime(&script);
+    let (runs, outcome) = committing(&runtime, AccessMode::ReadOnly, &retrying(1));
+    let failure = outcome.unwrap_err();
+    assert!(deadlock_category(&failure));
+    assert!(
+        failure
+            .to_string()
+            .contains("after 2 attempts (max_retries=1)")
+    );
+    assert_eq!(runs, 2);
+    assert_eq!(
+        script.log().iter().filter(|event| *event == "wait").count(),
+        1
+    );
+}
+
+#[test]
+fn a_failed_acquisition_or_begin_ends_the_invocation_without_running_the_closure() {
+    let starved = Arc::new(Script::default());
+    starved.acquire.lock().unwrap().push_back(Fault::Starved);
+    let (runs, outcome) = committing(&runtime(&starved), AccessMode::ReadWrite, &retrying(3));
+    assert_eq!(outcome.unwrap_err().kind(), ErrorKind::Unavailable);
+    assert_eq!((runs, starved.log()), (0, vec!["acquire".to_owned()]));
+
+    let refused = Arc::new(Script::default());
+    refused
+        .begin
+        .lock()
+        .unwrap()
+        .push_back(Some(Fault::Sqlstate("40001")));
+    let (runs, outcome) = committing(&runtime(&refused), AccessMode::ReadWrite, &retrying(3));
+    assert!(deadlock_category(&outcome.unwrap_err()));
+    assert_eq!(
+        (runs, refused.log()),
+        (0, vec!["acquire".to_owned(), "begin".to_owned()])
+    );
+}
+
+#[test]
+fn a_deadlock_whose_rollback_fails_ends_the_invocation() {
+    let script = Arc::new(Script::default());
+    script
+        .rows
+        .lock()
+        .unwrap()
+        .push_back(Fault::Sqlstate("40P01"));
+    script
+        .finish
+        .lock()
+        .unwrap()
+        .push_back(Some(Fault::Sqlstate("08006")));
+    let runtime = runtime(&script);
+    let plan = ReadPlan::new(
+        runtime.model().entity(&WALLET).unwrap(),
+        ObjectQuery::filtered(Predicate::Constant(true)),
+    )
+    .unwrap();
+    let runs = AtomicUsize::new(0);
+    let (runtime, plan) = (&runtime, &plan);
+    let outcome =
+        run(
+            runtime.run_txn(AccessMode::ReadOnly, &retrying(3), |attempt: TxnAttempt| {
+                runs.fetch_add(1, Ordering::SeqCst);
+                async move {
+                    let read = attempt.read(runtime, plan).await.map(drop);
+                    (attempt, read)
+                }
+            }),
+        );
+    assert!(deadlock_category(&outcome.unwrap_err()));
+    assert_eq!(runs.into_inner(), 1);
+    assert_eq!(
+        script.log(),
+        ["acquire", "begin", "read", "Rollback", "released"]
+    );
+}
+
+#[test]
+fn dropping_a_transaction_while_it_waits_abandons_nothing_and_runs_nothing_again() {
+    let script = Arc::new(Script {
+        waits_forever: true,
+        ..Script::default()
+    });
+    script
+        .finish
+        .lock()
+        .unwrap()
+        .push_back(Some(Fault::Sqlstate("40001")));
+    let runtime = runtime(&script);
+    let options = retrying(3);
+    let runs = AtomicUsize::new(0);
+    {
+        let mut transaction = pin!(runtime.run_txn(AccessMode::ReadWrite, &options, |attempt| {
+            runs.fetch_add(1, Ordering::SeqCst);
+            async move { (attempt, Ok::<_, Error>(())) }
+        }));
+        let mut context = Context::from_waker(Waker::noop());
+        while !script.log().contains(&"wait".to_owned()) {
+            assert!(transaction.as_mut().poll(&mut context).is_pending());
+        }
+        assert!(transaction.as_mut().poll(&mut context).is_pending());
+    }
+    assert_eq!(runs.into_inner(), 1);
+    assert_eq!(
+        script.log(),
+        [
+            "acquire",
+            "begin",
+            "Commit",
+            "released",
+            "wait",
+            "wait dropped"
+        ]
+    );
+}

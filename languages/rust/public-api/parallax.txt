@@ -1,4 +1,5 @@
 pub mod parallax
+pub use parallax::AdaptiveBackoff
 pub use parallax::AsOfAxisMetadata
 pub use parallax::AttributeMetadata
 pub use parallax::Binding
@@ -40,6 +41,7 @@ pub use parallax::PrimaryKeyGeneration
 pub use parallax::RelationshipKind
 pub use parallax::RelationshipMetadata
 pub use parallax::RelationshipOrderMetadata
+pub use parallax::RetryPolicy
 pub use parallax::SlotContributor
 pub use parallax::SlotPosition
 pub use parallax::SortDirection
@@ -206,6 +208,7 @@ pub fn parallax::Database::builder<A: parallax_core::port::DatabaseAdapter, M: p
 pub async fn parallax::Database::connect<A: parallax_core::port::DatabaseAdapter, M: parallax::RootModel>(A, M, impl core::convert::Into<parallax_core::database_binding::Binding>) -> core::result::Result<Self, parallax_core::error::Error>
 pub fn parallax::Database::using_database_login(&self) -> parallax::ScopedDatabase
 pub fn parallax::Database::with_isolation(&self, parallax_core::port::IsolationLevel) -> Self
+pub fn parallax::Database::with_retry_policy(&self, parallax_core::auto_retry::RetryPolicy) -> Self
 impl core::clone::Clone for parallax::Database
 pub fn parallax::Database::clone(&self) -> Self
 impl core::fmt::Debug for parallax::Database
@@ -521,6 +524,7 @@ impl !core::panic::unwind_safe::UnwindSafe for parallax::ReadOnlyTxnContext
 pub struct parallax::ReadOnlyTxnOptions<'t>(_)
 impl parallax::ReadOnlyTxnOptions<'_>
 pub fn parallax::ReadOnlyTxnOptions<'_>::isolation(&self) -> parallax_core::port::IsolationLevel
+pub fn parallax::ReadOnlyTxnOptions<'_>::retry_policy(&self) -> parallax_core::auto_retry::RetryPolicy
 impl<'t> core::clone::Clone for parallax::ReadOnlyTxnOptions<'t>
 pub fn parallax::ReadOnlyTxnOptions<'t>::clone(&self) -> Self
 impl<'t> core::fmt::Debug for parallax::ReadOnlyTxnOptions<'t>
@@ -554,6 +558,7 @@ pub async fn parallax::ScopedDatabase::read_only<E, T>(&self, impl core::ops::as
 pub fn parallax::ScopedDatabase::stream<Q: parallax::Query + 'static>(&self, Q) -> parallax::SnapshotStream<'static, <Q as parallax::Query>::Target>
 pub async fn parallax::ScopedDatabase::transact<E, T>(&self, impl core::ops::async_function::AsyncFn(&parallax::TxnContext) -> core::result::Result<T, E>) -> core::result::Result<T, E> where E: core::convert::From<parallax_core::error::Error>
 pub fn parallax::ScopedDatabase::with_isolation(&self, parallax_core::port::IsolationLevel) -> Self
+pub fn parallax::ScopedDatabase::with_retry_policy(&self, parallax_core::auto_retry::RetryPolicy) -> Self
 impl core::clone::Clone for parallax::ScopedDatabase
 pub fn parallax::ScopedDatabase::clone(&self) -> Self
 impl core::fmt::Debug for parallax::ScopedDatabase

@@ -1,8 +1,10 @@
 mod common;
 
+use std::sync::atomic::{AtomicUsize, Ordering};
+
 use common::{AppError, TestDatabase, adapter, app_failure, binding};
 use parallax::prelude::*;
-use parallax::{Database, ErrorKind, Numeric, ScopedDatabase, Value, Version, Wire};
+use parallax::{Database, ErrorKind, Numeric, RetryPolicy, ScopedDatabase, Value, Version, Wire};
 use parallax_fixture_db::{PINNED_POSTGRES, provisioner};
 
 /// An entity whose header declares an explicit version, which the struct
@@ -205,9 +207,13 @@ async fn a_later_write_continues_from_the_version_this_attempt_wrote() {
 #[tokio::test(flavor = "multi_thread")]
 async fn an_amendment_of_a_row_another_session_changed_is_an_optimistic_lock_conflict() {
     let database = database().await;
-    let db = scope(&database).await;
+    let db = scope(&database)
+        .await
+        .with_retry_policy(RetryPolicy::new(0));
+    let runs = AtomicUsize::new(0);
     let result = db
         .transact(async |tx| {
+            runs.fetch_add(1, Ordering::SeqCst);
             let ada = tx.find(Account::filter(|a| a.id.eq(1))).one().await?;
             database
                 .query("update px.account set version = 5 where id = 1")
@@ -223,6 +229,7 @@ async fn an_amendment_of_a_row_another_session_changed_is_an_optimistic_lock_con
         (error.kind(), error.code(), error.is_transient()),
         (ErrorKind::Conflict, "optimistic-lock-conflict", true)
     );
+    assert_eq!(runs.into_inner(), 1);
     assert_eq!(
         accounts(&database).await,
         ["1 ada 100.00 5", "2 grace 250.50 1"]
@@ -232,9 +239,13 @@ async fn an_amendment_of_a_row_another_session_changed_is_an_optimistic_lock_con
 #[tokio::test(flavor = "multi_thread")]
 async fn a_deletion_of_a_row_another_session_changed_is_an_optimistic_lock_conflict() {
     let database = database().await;
-    let db = scope(&database).await;
+    let db = scope(&database)
+        .await
+        .with_retry_policy(RetryPolicy::new(0));
+    let runs = AtomicUsize::new(0);
     let result = db
         .transact(async |tx| {
+            runs.fetch_add(1, Ordering::SeqCst);
             let grace = tx
                 .find(Wire::query("Account").eq("id", 2_i64))
                 .one()
@@ -251,6 +262,7 @@ async fn a_deletion_of_a_row_another_session_changed_is_an_optimistic_lock_confl
         app_failure(result),
         (ErrorKind::Conflict, "optimistic-lock-conflict")
     );
+    assert_eq!(runs.into_inner(), 1);
     assert_eq!(
         accounts(&database).await,
         ["1 ada 100.00 1", "2 grace 250.50 2"]

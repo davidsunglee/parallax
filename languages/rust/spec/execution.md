@@ -97,11 +97,27 @@ as `tx.options().concurrency_preference()`. The strategy each entity gets is
 core's to derive
 ([Strategy derivation](../../../core/spec/m-concurrency.md#strategy-derivation)).
 
+A `RetryPolicy` is core's
+[Retry Policy](../../../core/spec/m-auto-retry.md#the-retry-policy): a bound
+of reruns, 10 unless given, and an `AdaptiveBackoff`, 8 ms and 1 s unless
+given. `u32` and `Duration` rule out a negative bound or delay, and
+`AdaptiveBackoff::new` refuses a zero delay or a base delay above the
+maximum with the kind `Usage` and the code `retry-policy-invalid`, so no
+invalid policy reaches a scope.
+
+```rust
+let once = db.with_retry_policy(RetryPolicy::new(0));
+let patient = db.with_retry_policy(
+    RetryPolicy::new(20).with_backoff(AdaptiveBackoff::new(Duration::from_millis(20), Duration::from_secs(2))?),
+);
+```
+
 `tx.options()` answers the record the transaction resolved once and every
 attempt of it begins at
 ([Option resolution](../../../core/spec/m-execution.md#option-resolution)): a
 `TxnContext` gives a `&TxnOptions`, and a `ReadOnlyTxnContext` gives a
-`ReadOnlyTxnOptions`, which has no concurrency preference.
+`ReadOnlyTxnOptions`, which has the isolation level and the retry policy and
+no concurrency preference.
 
 ## Transactions
 
@@ -123,7 +139,21 @@ db.transact(async move |tx| {
 - **The closure owns what it captures and may run again.** It is an
   `async move` closure, and
   [Automatic Retry](../../../core/spec/m-auto-retry.md) owns when it runs
-  again.
+  again: each run is a fresh attempt with its own connection, transaction
+  and context, at the same options.
+- **What doomed the attempt decides a rerun, not what the closure
+  returned.** An attempt doomed by a database failure in the `deadlock`
+  category, a deadlock or a serialization failure, or by an optimistic lock
+  conflict, runs the closure again whether the closure returned `Ok`, the
+  failure through `?`, or an error of its own; so does a commit that fails
+  that way. Any other failure, including a lock wait timeout, and an error
+  the closure returns from an attempt nothing doomed, end the transaction
+  after that attempt. A failure to acquire a connection or to begin ends it
+  before the closure runs, and a rollback that does not complete ends it
+  whatever doomed the attempt.
+- **A spent bound returns the last attempt's failure**: the closure's own
+  error if it returned one, and otherwise the failure that doomed the
+  attempt, whose message ends by naming how many attempts ran.
 - **The transaction's future is `Send` when what the application gives it
   is.** For a closure that owns what it captures, that is the closure, the
   future it returns, and that future's output, which the transaction keeps
@@ -154,7 +184,9 @@ A transaction's future dropped before the commit begins abandons the
 transaction: its running statement is cancelled, nothing commits, the role is
 reset, and the connection returns to the pool clean or is discarded. Once the
 commit has begun it runs to completion in the background, and the caller does
-not learn the outcome.
+not learn the outcome. Dropped while it waits to run the closure again, it
+holds nothing: the failed attempt has rolled back and released its
+connection, and the closure does not run again.
 
 The future of a single operation, a connect, a read, a `try_next()`, a
 `next_key` or a write, abandons that operation when so dropped: its running
@@ -168,9 +200,8 @@ stream's next poll, through either interface, resumes it. Dropping the stream
 abandons the page it was reading. Inside a transaction an abandoned operation
 also makes the attempt rollback-only
 ([Attempts](../../../core/spec/m-execution.md#attempts)): later operations on
-its context are refused and nothing commits.
-[Automatic Retry](../../../core/spec/m-auto-retry.md) owns whether the closure
-then runs again.
+its context are refused and nothing commits. Dropping is the caller's own
+cancellation, so the closure does not run again.
 
 A deadline is tokio's own timeout, and Parallax adds no timeout option:
 

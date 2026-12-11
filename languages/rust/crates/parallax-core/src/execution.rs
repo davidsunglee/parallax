@@ -1,11 +1,15 @@
-//! Execution: the runtime a database root owns, and one attempt's
-//! connection, from its begin to the end the attempt asks for.
+//! Execution: the runtime a database root owns, the attempts a transaction
+//! runs in, and one attempt's connection, from its begin to its end.
 
 use std::future::Future;
 use std::num::{NonZeroU64, NonZeroUsize};
+use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
+use crate::auto_retry::{Attempted, Failure, RetryPolicy, retry_eligible, run_with_retry};
 use crate::database_binding::{Binding, ResolvedBinding, resolve};
+use crate::database_call::{Pace, call};
 use crate::error::{Error, ErrorKind};
 use crate::model::{DomainModel, EntityMetadata};
 use crate::planned_step::PlannedStep;
@@ -140,6 +144,111 @@ impl Runtime {
     pub fn current_task(&self) -> Option<TaskId> {
         self.port.current_task()
     }
+
+    fn wait(&self, duration: Duration) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
+        self.port.wait(duration)
+    }
+
+    /// Runs `body` in attempts of a transaction in `access` mode at
+    /// `options`, each on a fresh connection and transaction, until one
+    /// finishes or the retry policy's bound is spent. `body` takes the
+    /// attempt, runs the application's closure over it and hands it back
+    /// with what the closure returned. An attempt commits when the closure
+    /// returns `Ok` and nothing doomed it, and rolls back otherwise. An
+    /// attempt doomed by a recoverable conflict runs again, whatever the
+    /// closure returned, once its rollback has completed and its connection
+    /// is released, after a wait drawn from the policy's backoff.
+    ///
+    /// # Errors
+    ///
+    /// The last attempt's failure: the closure's own error when it returned
+    /// one, and otherwise the failure that ended the attempt, a failure to
+    /// acquire a connection or begin included. A spent bound's failure of
+    /// Parallax's own notes how many attempts ran.
+    pub async fn run_txn<T, E: From<Error>, B>(
+        &self,
+        access: AccessMode,
+        options: &TxnOptions,
+        body: impl Fn(TxnAttempt) -> B,
+    ) -> Result<T, E>
+    where
+        B: Future<Output = (TxnAttempt, Result<T, E>)>,
+    {
+        run_with_retry(
+            &options.retry_policy,
+            |delay| self.wait(delay),
+            || self.run_attempt(access, options, &body),
+        )
+        .await
+    }
+
+    /// One attempt, from its acquisition to its end: the one place an
+    /// attempt's outcome is made.
+    async fn run_attempt<T, E: From<Error>, B>(
+        &self,
+        access: AccessMode,
+        options: &TxnOptions,
+        body: &impl Fn(TxnAttempt) -> B,
+    ) -> Attempted<T, E>
+    where
+        B: Future<Output = (TxnAttempt, Result<T, E>)>,
+    {
+        let (outcome, returned) = match TxnAttempt::begin(self, access, options).await {
+            Err(failure) => (TxnOutcome::BeginFailed(failure), None),
+            Ok(attempt) => {
+                let (attempt, returned) = body(attempt).await;
+                let outcome = attempt.end(self, returned.is_ok()).await;
+                (outcome, Some(returned))
+            }
+        };
+        outcome.attempted(returned)
+    }
+}
+
+/// How an attempt ended. The verdict a failure earned is kept apart from
+/// whether the closure may run again: a rollback that did not complete ends
+/// the invocation whatever its verdict.
+enum TxnOutcome {
+    Committed,
+    /// No connection could be acquired, or the transaction could not begin.
+    BeginFailed(Error),
+    /// The transaction rolled back, or its commit failed, and its connection
+    /// is released.
+    RolledBack(Verdict),
+    RollbackFailed(Verdict),
+}
+
+/// What doomed an attempt that did not commit, and whether that was a
+/// recoverable conflict. No failure is held when only the closure's own
+/// error rolled it back.
+struct Verdict {
+    failure: Option<Error>,
+    retry_eligible: bool,
+}
+
+impl TxnOutcome {
+    /// What the attempt comes to, `returned` being what its closure
+    /// returned if it ran: a closure that returned a value rolls back only
+    /// once doomed.
+    fn attempted<T, E: From<Error>>(self, returned: Option<Result<T, E>>) -> Attempted<T, E> {
+        let (verdict, rolled_back) = match self {
+            Self::Committed => {
+                return Attempted::Finished(returned.unwrap_or_else(|| unreachable!()));
+            }
+            Self::BeginFailed(failure) => return Attempted::Finished(Err(failure.into())),
+            Self::RolledBack(verdict) => (verdict, true),
+            Self::RollbackFailed(verdict) => (verdict, false),
+        };
+        let failure = match returned {
+            Some(Err(error)) => Failure::Returned(error),
+            _ => Failure::Ended(verdict.failure.unwrap_or_else(|| unreachable!())),
+        };
+        if rolled_back && verdict.retry_eligible {
+            Attempted::RetryCandidate(failure)
+        } else {
+            Attempted::Finished(Err(failure.into_error()))
+        }
+    }
 }
 
 /// The transaction options a root or a scope carries: the record a
@@ -147,6 +256,7 @@ impl Runtime {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TxnOptions {
     isolation: IsolationLevel,
+    retry_policy: RetryPolicy,
 }
 
 impl Default for TxnOptions {
@@ -154,6 +264,7 @@ impl Default for TxnOptions {
     fn default() -> Self {
         Self {
             isolation: IsolationLevel::ReadCommitted,
+            retry_policy: RetryPolicy::default(),
         }
     }
 }
@@ -164,30 +275,50 @@ impl TxnOptions {
         self.isolation
     }
 
+    #[must_use]
+    pub fn retry_policy(&self) -> RetryPolicy {
+        self.retry_policy
+    }
+
     #[doc(hidden)]
     #[must_use]
     pub fn with_isolation(self, isolation: IsolationLevel) -> Self {
-        Self { isolation }
+        Self { isolation, ..self }
+    }
+
+    #[doc(hidden)]
+    #[must_use]
+    pub fn with_retry_policy(self, retry_policy: RetryPolicy) -> Self {
+        Self {
+            retry_policy,
+            ..self
+        }
     }
 }
 
-/// Whether an attempt may still commit.
-enum State {
-    Healthy,
-    /// A statement failed, so the database transaction is aborted.
+/// Why an attempt can no longer commit.
+enum Doom {
+    /// A statement or a write's enforcement failed, or the commit did, so
+    /// the database transaction is aborted.
     Failed(Error),
     /// An operation was dropped before it completed.
     Abandoned,
 }
 
+/// The first doom of an attempt, and the verdict it earned.
+struct Doomed {
+    doom: Doom,
+    retry_eligible: bool,
+}
+
 /// One attempt: a connection inside a transaction it began, the options it
-/// began with, and whether the attempt may still commit. Dropping it before
-/// it ends rolls the transaction back in the background.
+/// began with, and what doomed the attempt, if anything has. Dropping it
+/// before it ends rolls the transaction back in the background.
 pub struct TxnAttempt {
     connection: Option<Box<dyn PortConnection>>,
     access: Access,
     options: TxnOptions,
-    state: Mutex<State>,
+    doomed: Mutex<Option<Doomed>>,
 }
 
 /// What an attempt's access mode gives it: a writable attempt's identity
@@ -213,7 +344,7 @@ impl TxnAttempt {
     ///
     /// When no connection could be acquired or the transaction could not
     /// begin; the connection is released.
-    pub async fn begin(
+    async fn begin(
         runtime: &Runtime,
         access: AccessMode,
         options: &TxnOptions,
@@ -235,7 +366,7 @@ impl TxnAttempt {
                 }
             },
             options: options.clone(),
-            state: Mutex::new(State::Healthy),
+            doomed: Mutex::new(None),
         })
     }
 
@@ -245,43 +376,56 @@ impl TxnAttempt {
         &self.options
     }
 
-    fn state(&self) -> std::sync::MutexGuard<'_, State> {
-        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    fn state(&self) -> MutexGuard<'_, Option<Doomed>> {
+        self.doomed.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Why the attempt can no longer commit, if it cannot.
-    fn doomed(&self) -> Option<Error> {
-        match &*self.state() {
-            State::Healthy => None,
-            State::Failed(error) => Some(error.clone()),
-            State::Abandoned => Some(abandoned()),
+    /// Dooms the attempt by `doom` unless something already has, classifying
+    /// whether the closure may run again once, here.
+    fn doom(&self, doom: Doom) {
+        let mut state = self.state();
+        if state.is_none() {
+            let retry_eligible = matches!(&doom, Doom::Failed(failure) if retry_eligible(failure));
+            *state = Some(Doomed {
+                doom,
+                retry_eligible,
+            });
         }
     }
 
-    /// Runs one operation on the attempt's connection, which its caller has
-    /// found healthy. A statement failure dooms the attempt, and so does
-    /// dropping the operation before it completes.
-    async fn operate<'a, T, F>(
-        &'a self,
-        operation: impl FnOnce(&'a dyn PortConnection) -> F,
-    ) -> Result<T, Error>
-    where
-        F: Future<Output = Result<T, Error>>,
-    {
-        let connection = self.connection();
-        let mut running = Running(self, true);
-        let outcome = operation(connection).await;
-        running.1 = false;
-        if let Err(error) = &outcome
-            && error.kind() == ErrorKind::Database
+    /// The failure later operations are refused with, if the attempt is
+    /// doomed: the failure that doomed it, or for an abandoned operation a
+    /// refusal of its own.
+    fn doomed(&self) -> Option<Error> {
+        self.state().as_ref().map(|doomed| match &doomed.doom {
+            Doom::Failed(failure) => failure.clone(),
+            Doom::Abandoned => abandoned(),
+        })
+    }
+
+    /// Runs `operation` under the in-flight guard: dropping it before it
+    /// completes dooms the attempt, and so does a failure `dooms` names.
+    async fn in_flight<T>(
+        &self,
+        operation: impl Future<Output = Result<T, Error>>,
+        dooms: impl FnOnce(&Error) -> bool,
+    ) -> Result<T, Error> {
+        let guard = InFlight {
+            attempt: self,
+            armed: true,
+        };
+        let outcome = operation.await;
+        guard.completed();
+        if let Err(failure) = &outcome
+            && dooms(failure)
         {
-            *self.state() = State::Failed(error.clone());
+            self.doom(Doom::Failed(failure.clone()));
         }
         outcome
     }
 
     /// The attempt's unit of work, which only a writable attempt has.
-    fn unit(&self) -> Option<MutexGuard<'_, UnitOfWork>> {
+    fn unit_of_work(&self) -> Option<MutexGuard<'_, UnitOfWork>> {
         match &self.access {
             Access::ReadOnly => None,
             Access::ReadWrite(_, unit) => Some(unit.lock().unwrap_or_else(PoisonError::into_inner)),
@@ -291,11 +435,11 @@ impl TxnAttempt {
     /// The unit of work of a writable attempt, the only kind whose context
     /// has a write verb or buffers a write to flush.
     fn written(&self) -> MutexGuard<'_, UnitOfWork> {
-        self.unit().unwrap_or_else(|| unreachable!())
+        self.unit_of_work().unwrap_or_else(|| unreachable!())
     }
 
     /// The unit of work of a writable attempt that may still commit.
-    fn writable(&self) -> Result<MutexGuard<'_, UnitOfWork>, Error> {
+    fn healthy_unit_of_work(&self) -> Result<MutexGuard<'_, UnitOfWork>, Error> {
         match self.doomed() {
             Some(doomed) => Err(doomed),
             None => Ok(self.written()),
@@ -305,7 +449,9 @@ impl TxnAttempt {
     /// Runs `plan` on the attempt's connection, once every write buffered
     /// before it is flushed, and answers the origin its rows carry. A doomed
     /// attempt refuses it, and a page or a stream page it would lock is
-    /// refused before the flush.
+    /// refused before the flush. A statement failure dooms the attempt,
+    /// since it aborts the database transaction; a refusal of the read's
+    /// own, such as a second row where one was asked for, does not.
     ///
     /// # Errors
     ///
@@ -322,7 +468,9 @@ impl TxnAttempt {
         read_delivery::refuse_locking_delivery(plan, runtime.model(), origin)?;
         self.flush(runtime).await?;
         let fetched = self
-            .operate(|connection| runtime.read(connection, plan, origin))
+            .in_flight(runtime.read(self.connection(), plan, origin), |failure| {
+                failure.kind() == ErrorKind::Database
+            })
             .await?;
         Ok((fetched, origin))
     }
@@ -342,7 +490,7 @@ impl TxnAttempt {
         entity: EntityMetadata<'_>,
         payload: impl FnOnce() -> Payload,
     ) -> Result<(EntityRow, Origin), Error> {
-        self.writable()?
+        self.healthy_unit_of_work()?
             .insert(entity, payload)
             .map(|(row, authority)| (row, Origin::Inserted(authority)))
     }
@@ -360,7 +508,8 @@ impl TxnAttempt {
         source: Source<'_>,
         payload: Payload,
     ) -> Result<(), Error> {
-        self.writable()?.amend(runtime.id(), source, payload)
+        self.healthy_unit_of_work()?
+            .amend(runtime.id(), source, payload)
     }
 
     /// Admits and buffers a deletion of `source`.
@@ -370,36 +519,25 @@ impl TxnAttempt {
     /// A [`ErrorKind::Usage`] error for a deletion the attempt does not
     /// admit, or why the attempt is doomed.
     pub fn delete(&self, runtime: &Runtime, source: Source<'_>) -> Result<(), Error> {
-        self.writable()?.delete(runtime.id(), source)
+        self.healthy_unit_of_work()?.delete(runtime.id(), source)
     }
 
     /// Runs every buffered write, in order, one statement for each planned
-    /// step, holding each step to the rows it must affect. Any failure dooms the attempt, and so does dropping the
-    /// flush before it completes.
+    /// step, holding each step to the rows it must affect. Any failure
+    /// dooms the attempt, and so does dropping the flush before it
+    /// completes.
     async fn flush(&self, runtime: &Runtime) -> Result<(), Error> {
         if let Some(doomed) = self.doomed() {
             return Err(doomed);
         }
-        let steps = match self.unit() {
+        let steps = match self.unit_of_work() {
             Some(mut unit) if !unit.is_empty() => unit.plan(runtime.model()),
             _ => return Ok(()),
         };
-        let connection = self.connection();
-        let mut running = Running(self, true);
-        let flushed = self.run(runtime, connection, &steps).await;
-        running.1 = false;
-        if let Err(error) = &flushed {
-            *self.state() = State::Failed(error.clone());
-        }
-        flushed
+        self.in_flight(self.run(runtime, &steps), |_| true).await
     }
 
-    async fn run(
-        &self,
-        runtime: &Runtime,
-        connection: &dyn PortConnection,
-        steps: &[PlannedStep],
-    ) -> Result<(), Error> {
+    async fn run(&self, runtime: &Runtime, steps: &[PlannedStep]) -> Result<(), Error> {
         let model = runtime.model();
         for step in steps {
             let entity = model.entity_by_id(step.entity());
@@ -412,36 +550,45 @@ impl TxnAttempt {
                 Arc::clone(template.sql()),
                 binds(entity, step, template.bound()),
             );
-            let affected = connection.execute_count(&statement).await?;
-            enforce(entity, step, affected)?;
+            let affected: Vec<u64> = call(self.connection(), &[statement], Pace::InOrder).await?;
+            enforce(entity, step, affected[0])?;
             self.written().completed(step);
         }
         Ok(())
     }
 
-    /// Flushes what the attempt buffered, then commits the transaction
-    /// unless the attempt is doomed, which rolls it back instead. The
-    /// commit runs to completion even if this future is dropped.
-    ///
-    /// # Errors
-    ///
-    /// The flush's failure, why the attempt was doomed, or the commit's
-    /// failure.
-    pub async fn commit(mut self, runtime: &Runtime) -> Result<(), Error> {
-        let flushed = self.flush(runtime).await;
-        let doomed = flushed.err().or_else(|| self.doomed());
-        let end = if doomed.is_some() {
-            TransactionEnd::Rollback
-        } else {
+    /// Ends the attempt: flushes what it buffered and commits when
+    /// `commit` asks and nothing doomed it, and rolls back otherwise. A
+    /// commit runs to completion even if this future is dropped. The
+    /// outcome is known only once the connection is released.
+    async fn end(mut self, runtime: &Runtime, commit: bool) -> TxnOutcome {
+        let commits = commit && self.flush(runtime).await.is_ok();
+        let end = if commits {
             TransactionEnd::Commit
+        } else {
+            TransactionEnd::Rollback
         };
         let finished = self.finish(end).await;
-        doomed.map_or(finished, Err)
+        match (end, finished) {
+            (TransactionEnd::Commit, Ok(())) => TxnOutcome::Committed,
+            (TransactionEnd::Commit, Err(failure)) => {
+                self.doom(Doom::Failed(failure));
+                TxnOutcome::RolledBack(self.verdict())
+            }
+            (TransactionEnd::Rollback, Ok(())) => TxnOutcome::RolledBack(self.verdict()),
+            (TransactionEnd::Rollback, Err(_)) => TxnOutcome::RollbackFailed(self.verdict()),
+        }
     }
 
-    /// Rolls the transaction back.
-    pub async fn rollback(mut self) {
-        let _ = self.finish(TransactionEnd::Rollback).await;
+    /// What doomed the attempt, if anything did, and the verdict it earned.
+    fn verdict(&self) -> Verdict {
+        Verdict {
+            failure: self.doomed(),
+            retry_eligible: self
+                .state()
+                .as_ref()
+                .is_some_and(|doomed| doomed.retry_eligible),
+        }
     }
 
     /// The attempt's connection, which only ending the attempt takes away.
@@ -465,12 +612,22 @@ impl Drop for TxnAttempt {
 
 /// An operation in flight, which dooms its attempt if dropped before it
 /// completes.
-struct Running<'a>(&'a TxnAttempt, bool);
+struct InFlight<'a> {
+    attempt: &'a TxnAttempt,
+    /// Whether the operation is still to complete.
+    armed: bool,
+}
 
-impl Drop for Running<'_> {
+impl InFlight<'_> {
+    fn completed(mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for InFlight<'_> {
     fn drop(&mut self) {
-        if self.1 {
-            *self.0.state() = State::Abandoned;
+        if self.armed {
+            self.attempt.doom(Doom::Abandoned);
         }
     }
 }

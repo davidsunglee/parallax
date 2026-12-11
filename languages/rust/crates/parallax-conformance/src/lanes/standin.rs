@@ -10,8 +10,11 @@
 //! rows it carries: the length of its array binds, or one.
 
 use std::collections::{BTreeMap, VecDeque};
+use std::future::Future;
 use std::num::NonZeroUsize;
+use std::pin::Pin;
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
 use parallax::{EntityMetadata, NeutralType, Value};
 use parallax_core::{
@@ -148,6 +151,10 @@ impl DatabasePort for StandinPort {
             .map(TaskId::new)
     }
 
+    fn wait(&self, _: Duration) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
+        Box::pin(async {})
+    }
+
     fn close(&self) {}
 }
 
@@ -236,6 +243,10 @@ impl DatabasePort for RefusingPort {
 
     fn current_task(&self) -> Option<TaskId> {
         None
+    }
+
+    fn wait(&self, _: Duration) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
+        Box::pin(async {})
     }
 
     fn close(&self) {}

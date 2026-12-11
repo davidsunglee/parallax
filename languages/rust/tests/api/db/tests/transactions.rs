@@ -1,7 +1,7 @@
 mod common;
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use common::{
@@ -156,17 +156,23 @@ async fn a_transaction_returns_its_closure_value_once_committed() {
 async fn the_closure_error_rolls_back_and_comes_back_unchanged() {
     let database = database().await;
     let db = scope(&database).await;
+    let runs = AtomicUsize::new(0);
     let declined = db
         .transact(async |tx| {
+            runs.fetch_add(1, Ordering::SeqCst);
             tx.find(Wallet::all()).await?;
             Err::<(), _>(AppError::Declined)
         })
         .await;
     assert!(matches!(declined, Err(AppError::Declined)));
     let declined = db
-        .read_only(async |_| Err::<(), _>(AppError::Declined))
+        .read_only(async |_| {
+            runs.fetch_add(1, Ordering::SeqCst);
+            Err::<(), _>(AppError::Declined)
+        })
         .await;
     assert!(matches!(declined, Err(AppError::Declined)));
+    assert_eq!(runs.into_inner(), 2);
     assert_eq!(
         *db.find(Wallet::filter(|w| w.id.eq(1))).one().await.unwrap(),
         ada()
@@ -320,8 +326,10 @@ async fn a_swallowed_statement_failure_still_rolls_the_attempt_back() {
     let database = database().await;
     let db = scope(&database).await;
     database.query("drop table px.reading").await;
+    let runs = AtomicUsize::new(0);
     let outcome = db
         .transact(async |tx| {
+            runs.fetch_add(1, Ordering::SeqCst);
             let failed = tx.find(Reading::all()).await;
             assert_eq!(failed.unwrap_err().kind(), ErrorKind::Database);
             let refused = tx.find(Wallet::all()).await.unwrap_err();
@@ -330,6 +338,7 @@ async fn a_swallowed_statement_failure_still_rolls_the_attempt_back() {
         })
         .await;
     assert_eq!(app_failure(outcome).0, ErrorKind::Database);
+    assert_eq!(runs.into_inner(), 1);
     assert_eq!(db.find(Wallet::all()).await.unwrap().len(), 2);
 }
 
@@ -340,8 +349,10 @@ async fn a_dropped_operation_makes_the_attempt_rollback_only() {
     database
         .query("begin; select * from px.wallet where id = 1 for update")
         .await;
+    let runs = AtomicUsize::new(0);
     let outcome = db
         .transact(async |tx| {
+            runs.fetch_add(1, Ordering::SeqCst);
             let blocked = timeout(
                 Duration::from_millis(200),
                 tx.find(Wallet::filter(|w| w.id.eq(1))).one(),
@@ -358,6 +369,7 @@ async fn a_dropped_operation_makes_the_attempt_rollback_only() {
         app_failure(outcome),
         (ErrorKind::Usage, "attempt-rollback-only")
     );
+    assert_eq!(runs.into_inner(), 1);
     eventually("the suspect connection closing", || async {
         database.sessions().await <= 1
     })

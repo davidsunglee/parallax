@@ -7,6 +7,7 @@ use std::future::Future;
 use std::num::NonZeroUsize;
 use std::pin::Pin;
 use std::sync::Arc;
+use std::time::Duration;
 
 use crate::dialect::Dialect;
 use crate::neutral_type::NeutralType;
@@ -47,6 +48,10 @@ pub trait DatabasePort: Send + Sync + 'static {
     /// thread, or `None` for a poll outside any task it runs.
     fn current_task(&self) -> Option<TaskId>;
 
+    /// Completes once `duration` has passed, on the adapter's own timer.
+    /// Dropping the future stops the wait.
+    fn wait(&self, duration: Duration) -> Pin<Box<dyn Future<Output = ()> + Send + '_>>;
+
     /// Stops admission and releases what the runtime holds idle; a lease
     /// already handed out finishes its work. Closing twice changes nothing.
     fn close(&self);
@@ -77,7 +82,8 @@ pub trait PortConnection: Send + Sync {
 
     /// Ends the open transaction as `end` asks, then releases the connection.
     /// The work starts before this returns and runs to completion whether or
-    /// not the future is polled. A connection with an abandoned statement is
+    /// not the future is polled, and the future completes only once the
+    /// connection is released. A connection with an abandoned statement is
     /// disposed of without a transaction command, and its commit fails. A
     /// failed transaction command disposes of the connection.
     fn finish(self: Box<Self>, end: TransactionEnd) -> PortFuture<'static, Release>;
