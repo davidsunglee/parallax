@@ -31,14 +31,14 @@ when:
                 mariadb: select t0.id, t0.v from px.gauge t0 where t0.id = ?
               binds: [1]
       - A:
-          raises: true
+          raises: {postgres: false, mariadb: true}
           statements:
             - sql:
                 postgres: update px.gauge set v = ? where id = ?
                 mariadb: update px.gauge set v = ? where id = ?
               binds: [11, 1]
         B:
-          raises: true
+          raises: {postgres: false, mariadb: true}
           statements:
             - sql:
                 postgres: update px.gauge set v = ? where id = ?
@@ -46,10 +46,10 @@ when:
               binds: [21, 2]
       - A:
           kind: commit
-          raises: true
+          raises: {postgres: true, mariadb: false}
         B:
           kind: commit
-          raises: true
+          raises: {postgres: true, mariadb: false}
 then:
   errorClass: deadlock
   nativeCode:

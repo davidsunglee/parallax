@@ -535,7 +535,7 @@ def test_runner_assert_schema_allows_a_commit_as_a_nodes_last_step() -> None:
                 "concurrency": {
                     "rounds": [
                         {"A": {"statements": [_entry(_SHARED_READ, [2])]}},
-                        {"A": {"kind": "commit"}},
+                        {"A": {"kind": "commit", "raises": True}},
                     ]
                 },
             },

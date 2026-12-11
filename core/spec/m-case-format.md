@@ -2358,18 +2358,24 @@ between the blocking step and the node's next one. This is how a schedule states
 the order a commit-time check depends on: a statement that took its view of the
 data before the peer committed, and acted after.
 
-A step of an `error` case MAY declare **`raises: true`**: the case's error may be
-raised there. The marked steps are the choreography's **contention round**, which
-may span authored rounds, and every error choreography marks at least one. The
-choreography raises exactly one error, and a raise on an unmarked step fails the
-case however it classifies: a runner that attributed the error to an uncontended
-preparation statement, or to a later round than the blocking step that raised it,
-would otherwise pass. The marks are authored rather than derived from the rounds,
-so they name every step where an engine may legitimately raise. A deadlock marks
-both contenders, because the engine chooses the victim (`m-db-error-004`). Where
-engines raise at different moments, each engine's step is marked: `m-db-error-009`
-marks its crossed writes, which MariaDB's shared-locking Serializable refuses, and
-both commits, where Postgres detects the cycle. A blocking step's error is that
+A step of an `error` case MAY declare **`raises`**: the case's error may be raised
+there. It follows the scalar-or-dialect-keyed form of `binds`: `true` for every
+dialect, or a dialect-keyed map of booleans, at least one `true`, whose keys
+**MUST** equal the dialects the case's golden `sql` declares (harness-asserted). A
+step is **marked** for a dialect when `raises` is `true` or maps that dialect to
+`true`. The steps marked for the executing dialect are the choreography's
+**contention round**, which may span authored rounds, and every error choreography
+marks at least one step for each dialect it declares. The choreography raises
+exactly one error, and a raise on a step not marked for the executing dialect
+fails the case however it classifies: a runner that attributed the error to an
+uncontended preparation statement, or to a later round than the blocking step that
+raised it, would otherwise pass. The marks are authored rather than derived from
+the rounds, so they name every step where an engine may legitimately raise. A
+deadlock marks both contenders, because the engine chooses the victim
+(`m-db-error-004`). Where engines raise at different moments, each step is marked
+for the engine that raises there: `m-db-error-009` marks its crossed writes for
+MariaDB, whose shared-locking Serializable refuses them, and both commits for
+Postgres, which detects the cycle at commit. A blocking step's error is that
 step's own, so the blocking step is marked rather than the peer step that released
 it. A `concurrencySuccess` case raises nothing and marks no step.
 

@@ -127,9 +127,9 @@ class ConcurrencyStep:
     is the classified error the contention round raises); `concurrencySuccess`
     declares it on every present step (`"read"` / `"write"`). ``"commit"`` is the
     one kind that carries no ``statements``: it ends the node's held transaction
-    where the choreography says so, and is legal on both shapes. ``raises`` marks
-    an `error`-shape step that may raise the case's error; the marked steps are
-    the contention round.
+    where the choreography says so, and is legal on both shapes. ``raises`` is
+    whether an `error`-shape step is marked to raise the case's error on the
+    dialect it was parsed for; the marked steps are the contention round.
     """
 
     statements: tuple[tuple[str, tuple[Bind, ...]], ...]
@@ -157,6 +157,12 @@ def _statement_entries(raw: object, dialect_name: str) -> tuple[tuple[str, tuple
     return tuple(out)
 
 
+def _marked_to_raise(raises: object, dialect_name: str) -> bool:
+    if isinstance(raises, Mapping):
+        return cast("Mapping[str, object]", raises).get(dialect_name) is True
+    return raises is True
+
+
 def _step(raw: Mapping[str, object], dialect_name: str) -> ConcurrencyStep:
     kind = raw.get("kind")
     expect_rows_raw = raw.get("expectRows")
@@ -174,7 +180,7 @@ def _step(raw: Mapping[str, object], dialect_name: str) -> ConcurrencyStep:
         affected_rows=(
             tuple(cast("list[int]", affected_rows)) if isinstance(affected_rows, list) else None
         ),
-        raises=raw.get("raises") is True,
+        raises=_marked_to_raise(raw.get("raises"), dialect_name),
     )
 
 

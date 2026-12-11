@@ -1927,8 +1927,8 @@ def _rounds_raising(
     )
 
 
-def _graded_035(profile: Profile, errors: dict[tuple[int, str], DatabaseError]) -> None:
-    case = _concurrency_case("m-concurrency-035")
+def _graded(case_id: str, profile: Profile, errors: dict[tuple[int, str], DatabaseError]) -> None:
+    case = _concurrency_case(case_id)
     rounds = concurrency_runner.parse_rounds(case, profile.dialect.name)
     _grade_error_rounds(case, rounds, profile, _rounds_raising(rounds, errors))
 
@@ -1936,7 +1936,7 @@ def _graded_035(profile: Profile, errors: dict[tuple[int, str], DatabaseError]) 
 def test_grade_error_rounds_accepts_the_one_classified_error_the_case_states(
     profile: Profile,
 ) -> None:
-    _graded_035(profile, {(4, "A"): _raised()})
+    _graded("m-concurrency-035", profile, {(4, "A"): _raised()})
 
 
 @pytest.mark.parametrize(
@@ -1962,7 +1962,16 @@ def test_grade_error_rounds_refuses_any_other_error(
     errors: dict[tuple[int, str], DatabaseError], profile: Profile
 ) -> None:
     with pytest.raises(AssertionError):
-        _graded_035(profile, errors)
+        _graded("m-concurrency-035", profile, errors)
+
+
+def test_grade_error_rounds_holds_a_raise_to_the_steps_marked_for_its_dialect(
+    profile: Profile,
+) -> None:
+    assert profile.dialect.name == "postgres"
+    _graded("m-db-error-009", profile, {(2, "A"): _raised()})
+    with pytest.raises(AssertionError, match="raised on an unmarked step"):
+        _graded("m-db-error-009", profile, {(1, "A"): _raised()})
 
 
 def _answered_rounds() -> tuple[
