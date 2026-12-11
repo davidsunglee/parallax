@@ -9,7 +9,7 @@ use std::sync::{Mutex, PoisonError};
 use crate::database_binding::{ResolvedBinding, ResolvedSequence};
 use crate::dialect::Dialect;
 use crate::error::{Error, ErrorKind};
-use crate::model::{EntityMetadata, KeySequence, MemberPosition};
+use crate::model::{KeySequence, SequencedKey};
 use crate::neutral_type::NeutralType;
 use crate::port::{Bind, ResultSet, Statement};
 use crate::value::Value;
@@ -25,19 +25,13 @@ pub(super) struct Allocation<'a> {
 }
 
 impl<'a> Allocation<'a> {
-    /// The allocation of `entity`'s key member `key`, whose declaration
-    /// names the allocator `binding` placed, in the range of keys its
-    /// dialect's sequences hold.
-    pub(super) fn of<'m: 'a>(
-        entity: EntityMetadata<'m>,
-        key: MemberPosition,
-        binding: &'a ResolvedBinding,
-    ) -> Self {
-        let attribute = entity.member(key);
-        let declared: &'m KeySequence = attribute.key_sequence().unwrap_or_else(|| unreachable!());
+    /// The allocation of `key`, whose declaration names the allocator
+    /// `binding` placed, in the range of keys its dialect's sequences hold.
+    pub(super) fn of<'m: 'a>(key: SequencedKey<'m>, binding: &'a ResolvedBinding) -> Self {
+        let declared = key.declared();
         let placed = binding.sequence(declared.name());
         let sequence = placed.unwrap_or_else(|| unreachable!());
-        let key_type = attribute.neutral_type();
+        let key_type = key.attribute().neutral_type();
         Self {
             declared,
             sequence,

@@ -65,7 +65,7 @@ fn allocation<'a>(
     entity: &EntityIdentity,
 ) -> Allocation<'a> {
     let entity = model.entity(entity).unwrap();
-    Allocation::of(entity, entity.key_members().next().unwrap(), binding)
+    Allocation::of(entity.sequenced_key().unwrap(), binding)
 }
 
 struct Answered(Vec<Row>);

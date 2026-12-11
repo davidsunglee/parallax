@@ -779,6 +779,43 @@ impl<'m> EntityMetadata<'m, Accepted> {
             .filter(|(_, attribute)| attribute.is_primary_key())
             .map(|(position, _)| MemberPosition::new(position))
     }
+
+    /// The entity's key, when it declares the key sequence that allocates it.
+    #[must_use]
+    pub fn sequenced_key(&self) -> Option<SequencedKey<'m>> {
+        self.key_members().find_map(|member| {
+            self.member(member)
+                .key_sequence()
+                .map(|declared| SequencedKey {
+                    entity: *self,
+                    member,
+                    declared,
+                })
+        })
+    }
+}
+
+/// An entity's key that declares the key sequence allocating it, which only
+/// [`EntityMetadata::sequenced_key`] answers.
+#[derive(Debug, Clone, Copy)]
+pub struct SequencedKey<'m> {
+    entity: EntityMetadata<'m>,
+    member: MemberPosition,
+    declared: &'m KeySequence,
+}
+
+impl<'m> SequencedKey<'m> {
+    pub(crate) fn attribute(&self) -> AttributeMetadata<'m> {
+        self.entity.member(self.member)
+    }
+
+    pub(crate) fn member(&self) -> MemberPosition {
+        self.member
+    }
+
+    pub(crate) fn declared(&self) -> &'m KeySequence {
+        self.declared
+    }
 }
 
 impl<'m> AttributeMetadata<'m> {

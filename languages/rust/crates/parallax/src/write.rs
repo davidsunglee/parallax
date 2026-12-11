@@ -598,10 +598,17 @@ where
         Box::pin(async move {
             let root = self.context.root();
             let entity = root.entity_of(TypeId::of::<T>(), &T::IDENTITY)?;
+            #[expect(
+                clippy::expect_used,
+                reason = "`T::KeyGeneration: Sequenced` holds only for a key that declares a key sequence"
+            )]
+            let sequenced = entity
+                .sequenced_key()
+                .expect("a `Sequenced` entity's key declares a key sequence");
             let key = self
                 .context
                 .attempt()
-                .next_key(root.runtime(), entity)
+                .next_key(root.runtime(), sequenced)
                 .await?;
             let codec = SequenceKey::<T>::CODEC.unwrap_or_else(|| unreachable!());
             Ok(codec.decode(key).unwrap_or_else(|_| unreachable!()))

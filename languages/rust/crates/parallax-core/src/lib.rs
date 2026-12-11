@@ -72,7 +72,7 @@ pub use model::{
     KeySequence, MemberPosition, MisplacedFamilyFact, ModelIssue, ModelLocation, Multiplicity,
     NestedValueObjectMetadata, NestedValueObjectOccurrence, NullPlacement, OrderDeclaration,
     PersistenceMode, PrimaryKeyGeneration, RelationshipDeclaration, RelationshipKind,
-    RelationshipMetadata, RelationshipOrderMetadata, SortDirection, StorageLayout,
+    RelationshipMetadata, RelationshipOrderMetadata, SequencedKey, SortDirection, StorageLayout,
     TemporalDimension, Temporality, ValueObjectAttributeDeclaration, ValueObjectAttributeMetadata,
     ValueObjectDeclaration, ValueObjectMetadata, ValueObjectOccurrence, ValueObjectSource,
 };
