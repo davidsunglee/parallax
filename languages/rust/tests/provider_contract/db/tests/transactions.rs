@@ -293,3 +293,18 @@ fn a_transaction_finished_after_its_pool_runtime_stopped_reports_a_failure() {
     );
     drop(database);
 }
+
+#[test]
+fn a_wait_runs_on_the_pool_runtime_whatever_polls_it() {
+    let pool_runtime = tokio::runtime::Runtime::new().unwrap();
+    let (database, runtime) = pool_runtime.block_on(async {
+        let database = database().await;
+        let runtime = open(database.endpoint()).await.unwrap();
+        (database, runtime)
+    });
+    let caller_without_timers = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    caller_without_timers.block_on(runtime.wait(Duration::from_millis(1)));
+    drop((runtime, database));
+}
