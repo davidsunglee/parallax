@@ -413,6 +413,27 @@ async fn a_deleted_object_can_be_inserted_again_once_its_deletion_is_known() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_read_that_flushes_a_reinsertion_publishes_fresh_evidence() {
+    let database = database().await;
+    let db = scope(&database).await;
+    db.transact(async |tx| {
+        let ada = tx.find(Wallet::filter(|w| w.id.eq(1))).one().await?;
+        tx.delete(&ada).await?;
+        tx.insert(common::ada()).await?;
+        let page = tx.page(Wallet::filter(|w| w.id.eq(1)), 1).await?;
+        let reinserted = page.first().unwrap();
+        tx.amend(reinserted.edit(|w| w.balance.set(7))).await?;
+        let mut stream = tx.stream(Wallet::filter(|w| w.id.eq(1)));
+        let streamed = stream.try_next().await?.unwrap();
+        tx.delete(&streamed).await?;
+        Ok::<_, AppError>(())
+    })
+    .await
+    .unwrap();
+    assert_eq!(wallets(&database).await, ["2 grace 250 savings"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn an_aborted_transaction_discards_buffered_and_flushed_writes() {
     let database = database().await;
     let db = scope(&database).await;
