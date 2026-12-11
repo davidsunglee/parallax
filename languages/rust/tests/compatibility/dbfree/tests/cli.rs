@@ -9,7 +9,7 @@ use parallax_yaml_json::{Integer, JsonValue, Mapping};
 
 const CLAIMED: &str = "core/compatibility/cases/m-metamodel-011-rejected-primary-key-missing.yaml";
 const UNCLAIMED: &str =
-    "core/compatibility/cases/m-pk-gen-015-rejected-shared-sequence-batch-size.yaml";
+    "core/compatibility/cases/m-pk-gen-019-rejected-shared-sequence-inherited-family.yaml";
 
 fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../../..")
@@ -106,6 +106,7 @@ fn describe_reports_the_effective_claim() {
             "m-model-formation",
             "m-navigate",
             "m-object-query",
+            "m-pk-gen",
             "m-predicate",
             "m-read-delivery",
             "m-relationship",

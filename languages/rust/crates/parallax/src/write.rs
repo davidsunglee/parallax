@@ -555,9 +555,11 @@ impl<'t, P: InsertPayload + 't> IntoFuture for Insert<'t, P> {
             let Self { context, payload } = self;
             let root = context.root();
             let entity = payload.entity(root)?;
+            let opening = context.attempt().open(entity, || payload.payload(entity))?;
             let (opened, origin) = context
                 .attempt()
-                .insert(entity, || payload.payload(entity))?;
+                .insert(root.runtime(), entity, opening)
+                .await?;
             let stored = payload.inserted(entity, opened);
             Ok(Inserted(Node::alone(root, entity.id(), stored, origin)))
         })

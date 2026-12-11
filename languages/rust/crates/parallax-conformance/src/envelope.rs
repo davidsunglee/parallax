@@ -267,11 +267,15 @@ fn emissions(emissions: &[Emission]) -> JsonValue {
         emissions
             .iter()
             .map(|emission| {
-                object([
-                    ("casePointer", string(&emission.pointer)),
-                    ("sql", string(&emission.sql)),
-                    ("binds", JsonValue::Sequence(emission.binds.clone())),
-                ])
+                object(
+                    [("casePointer", string(&emission.pointer))]
+                        .into_iter()
+                        .chain(emission.purpose.map(|purpose| ("purpose", string(purpose))))
+                        .chain([
+                            ("sql", string(&emission.sql)),
+                            ("binds", JsonValue::Sequence(emission.binds.clone())),
+                        ]),
+                )
             })
             .collect(),
     )

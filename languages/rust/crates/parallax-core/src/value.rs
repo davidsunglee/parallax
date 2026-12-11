@@ -1,5 +1,4 @@
 use std::cmp::Ordering;
-use std::convert::Infallible;
 use std::fmt;
 use std::hash::{Hash, Hasher};
 
@@ -185,12 +184,9 @@ pub(crate) struct ObjectKey {
 
 impl ObjectKey {
     /// The key of the object `row` states, read from the entity's key
-    /// members.
-    pub(crate) fn of(entity: EntityMetadata<'_>, row: &EntityRow) -> Self {
-        Self::read(entity, |member| {
-            Ok::<_, Infallible>(row.get(member).cloned().unwrap_or(Value::Null))
-        })
-        .unwrap_or_else(|never| match never {})
+    /// members, or none where the row omits one.
+    pub(crate) fn of(entity: EntityMetadata<'_>, row: &EntityRow) -> Option<Self> {
+        Self::read(entity, |member| row.get(member).cloned().ok_or(())).ok()
     }
 
     /// The key of the object whose key members hold what `value` reads.

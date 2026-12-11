@@ -106,6 +106,10 @@ impl DatabasePort for ScriptedPort {
         Box::pin(async move { acquired })
     }
 
+    fn acquire_for_reservation(&self) -> PortFuture<'_, Box<dyn PortConnection>> {
+        unreachable!("no transaction here allocates a key")
+    }
+
     fn current_task(&self) -> Option<TaskId> {
         None
     }

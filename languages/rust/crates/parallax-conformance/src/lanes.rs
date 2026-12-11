@@ -15,7 +15,7 @@ use std::sync::Arc;
 use parallax::{
     Database, DomainModel, EntityMetadata, Node, Readable, ScopedDatabase, Wire, WireQuery,
 };
-use parallax_core::{AccessMode, Bind, Binding, DatabaseAdapter, ResolvedBinding, Statement};
+use parallax_core::{AccessMode, Bind, Binding, DatabaseAdapter, ResolvedBinding};
 use parallax_fixture_db::{PINNED_POSTGRES, Provisioner, TestDatabase};
 use parallax_postgres::{PostgresAdapter, PostgresBinding};
 use parallax_yaml_json::{Integer, JsonValue, Mapping, from_value, to_value};
@@ -24,22 +24,26 @@ use crate::case::Case;
 use crate::corpus::{self, Unassembled};
 use crate::wire;
 use options::Options;
-use recording::{Ledger, Recording};
+use recording::{Call, Ledger, Recording};
 use standin::{Refusing, Row, Standin, StandinAdapter};
 
 /// One statement the run presented to the database, under the case pointer
-/// of the step that presented it.
+/// of the step that presented it, and what it served where that was other
+/// than its step's own read or write.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Emission {
     pub(crate) pointer: String,
+    pub(crate) purpose: Option<&'static str>,
     pub(crate) sql: String,
     pub(crate) binds: Vec<JsonValue>,
 }
 
 impl Emission {
-    fn of(pointer: impl Into<String>, statement: &Statement) -> Self {
+    fn of(pointer: impl Into<String>, call: &Call) -> Self {
+        let statement = &call.statement;
         Self {
             pointer: pointer.into(),
+            purpose: call.reservation.then_some("reservation"),
             sql: statement.sql().to_string(),
             binds: statement
                 .binds()
@@ -639,7 +643,7 @@ async fn read_once(
         .ledger
         .since(mark)
         .iter()
-        .map(|statement| Emission::of("/objectQuery", statement))
+        .map(|call| Emission::of("/objectQuery", call))
         .collect();
     Ok((emissions, published))
 }

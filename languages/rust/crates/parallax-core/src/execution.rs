@@ -1,6 +1,8 @@
 //! Execution: the runtime a database root owns, the attempts a transaction
 //! runs in, and one attempt's connection, from its begin to its end.
 
+mod key_allocation;
+
 use std::future::{Future, poll_fn};
 use std::num::{NonZeroU64, NonZeroUsize};
 use std::pin::Pin;
@@ -13,7 +15,7 @@ use crate::concurrency::Concurrency;
 use crate::database_binding::{Binding, ResolvedBinding, resolve};
 use crate::database_call::{Pace, call};
 use crate::error::{Error, ErrorKind};
-use crate::model::{DomainModel, EntityMetadata};
+use crate::model::{DomainModel, EntityMetadata, MemberPosition};
 use crate::neutral_type::NeutralType;
 use crate::planned_step::PlannedStep;
 use crate::port::{
@@ -25,11 +27,12 @@ use crate::read_delivery::{self, FetchedGraph};
 use crate::read_planning::ReadPlan;
 use crate::sql::{StatementCache, StatementShape};
 use crate::unit_work::{
-    Buffered, Payload, UnitOfWork, WriteEvidence, WriteIntent, WritePlan, enforce,
+    Buffered, Opening, Payload, UnitOfWork, WriteEvidence, WriteIntent, WritePlan, enforce,
 };
 use crate::value::{EntityRow, Value};
 use crate::version::Version;
 use crate::write_payload::binds;
+use key_allocation::{Allocation, KeyAllocator};
 
 /// The edition of the model a root serves, which every snapshot it delivers
 /// carries.
@@ -37,13 +40,15 @@ use crate::write_payload::binds;
 pub struct Edition(NonZeroU64);
 
 /// What a database root owns: the open port, the model it serves, the
-/// binding placed over that model, and the statements rendered for it.
+/// binding placed over that model, the statements rendered for it, and the
+/// keys it reserved from its key sequences.
 pub struct Runtime {
     id: RootId,
     port: Box<dyn DatabasePort>,
     model: DomainModel,
     binding: ResolvedBinding,
     statements: StatementCache,
+    keys: KeyAllocator,
     edition: Edition,
 }
 
@@ -108,6 +113,7 @@ impl Runtime {
             model,
             binding,
             statements: StatementCache::new(capacity),
+            keys: KeyAllocator::default(),
             edition: Edition(NonZeroU64::MIN),
         })
     }
@@ -518,24 +524,95 @@ impl TxnAttempt {
         Ok((fetched, origin))
     }
 
-    /// Admits and buffers an insertion of `payload` into `entity`,
-    /// answering the row it opens and the origin of the value it answers.
-    /// `payload` is built only once `entity` is admitted as a target, since
-    /// a shape Parallax does not support may have no encoding.
+    /// Judges an insertion of `payload` into `entity`: its target, then
+    /// every member it states. A key its key sequence allocates may be
+    /// absent. `payload` is built only once `entity` is admitted as a
+    /// target, since a shape Parallax does not support may have no encoding.
     ///
     /// # Errors
     ///
     /// A [`ErrorKind::Usage`] error for an insertion the attempt does not
     /// admit or whose payload holds a value Parallax cannot store, or why
     /// the attempt is doomed.
-    pub fn insert(
+    pub fn open(
         &self,
         entity: EntityMetadata<'_>,
         payload: impl FnOnce() -> Payload,
+    ) -> Result<Opening, Error> {
+        if let Some(doomed) = self.doomed() {
+            return Err(doomed);
+        }
+        UnitOfWork::open(entity, payload)
+    }
+
+    /// Buffers the insertion `opening` judged, answering the row it opens
+    /// and the origin of the value it answers. A key the opening omits is
+    /// first allocated from its key sequence, so a refused row spends no
+    /// key and a failed allocation buffers nothing.
+    ///
+    /// # Errors
+    ///
+    /// A [`ErrorKind::Usage`] error for an object this attempt already
+    /// inserted, the allocation's failure, or why the attempt is doomed.
+    pub async fn insert(
+        &self,
+        runtime: &Runtime,
+        entity: EntityMetadata<'_>,
+        opening: Opening,
     ) -> Result<(EntityRow, Origin), Error> {
+        let opening = match opening.omitted_key(entity) {
+            None => opening,
+            Some(member) => {
+                let key = self.next_key(runtime, entity, member).await?;
+                opening.keyed(member, key)
+            }
+        };
         self.healthy_unit_of_work()?
-            .insert(entity, payload)
+            .insert(entity, opening)
             .map(|(row, authority)| (row, Origin::Inserted(authority)))
+    }
+
+    /// A key of the sequence `entity`'s key member `member` declares, under
+    /// the in-flight guard: the next one the root's reservation holds, or
+    /// the first of a block refilled for it. A refill runs its one statement
+    /// on the reservation connection, outside the attempt's transaction, and
+    /// publishes the block only once it is judged. Callers needing a refill
+    /// queue for that one connection, and one finding the reservation
+    /// refilled meanwhile takes its key from there.
+    ///
+    /// # Errors
+    ///
+    /// `key-sequence-missing`, `key-sequence-mismatch` or
+    /// `key-sequence-exhausted`, or the reservation's own failure. None hands
+    /// out a key, and none dooms the attempt.
+    async fn next_key(
+        &self,
+        runtime: &Runtime,
+        entity: EntityMetadata<'_>,
+        member: MemberPosition,
+    ) -> Result<Value, Error> {
+        let allocation = Allocation::of(entity, member, runtime.binding());
+        let refill = async {
+            if let Some(key) = runtime.keys.take(&allocation) {
+                return Ok(key);
+            }
+            let connection = runtime.port.acquire_for_reservation().await?;
+            if let Some(key) = runtime.keys.take(&allocation) {
+                connection.release();
+                return Ok(key);
+            }
+            let dialect = runtime.port.dialect();
+            let statements = [allocation.statement(dialect)];
+            let answered: Vec<Box<dyn ResultSet>> =
+                call(connection.as_ref(), &statements, Pace::InOrder)
+                    .await
+                    .map_err(|failure| allocation.failed(failure, dialect))?;
+            let block = allocation.block(answered[0].as_ref())?;
+            let key = runtime.keys.publish(&allocation, block);
+            connection.release();
+            Ok(key)
+        };
+        self.in_flight(refill, |_| false).await
     }
 
     /// Admits and buffers a write of an existing object, licensed by

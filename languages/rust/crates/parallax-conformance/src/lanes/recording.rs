@@ -12,10 +12,18 @@ use parallax_core::{
     Statement, TaskId, TransactionEnd, TxnMode,
 };
 
+/// One statement presented to the port, and whether a key reservation
+/// presented it.
+#[derive(Debug, Clone)]
+pub(crate) struct Call {
+    pub(crate) statement: Statement,
+    pub(crate) reservation: bool,
+}
+
 /// Every statement presented to the port so far, in the order presented: the
 /// run's Database Calls, a failed one included.
 #[derive(Debug, Default)]
-pub(crate) struct Ledger(Mutex<Vec<Statement>>);
+pub(crate) struct Ledger(Mutex<Vec<Call>>);
 
 impl Ledger {
     /// How many calls the ledger holds.
@@ -24,19 +32,22 @@ impl Ledger {
     }
 
     /// The calls made since `mark`.
-    pub(crate) fn since(&self, mark: usize) -> Vec<Statement> {
+    pub(crate) fn since(&self, mark: usize) -> Vec<Call> {
         self.0
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .get(mark..)
-            .map_or_else(Vec::new, <[Statement]>::to_vec)
+            .map_or_else(Vec::new, <[Call]>::to_vec)
     }
 
-    fn record(&self, statement: &Statement) {
+    fn record(&self, statement: &Statement, reservation: bool) {
         self.0
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .push(statement.clone());
+            .push(Call {
+                statement: statement.clone(),
+                reservation,
+            });
     }
 }
 
@@ -81,10 +92,14 @@ impl DatabasePort for RecordingPort {
     fn acquire(&self) -> PortFuture<'_, Box<dyn PortConnection>> {
         Box::pin(async move {
             let connection = self.port.acquire().await?;
-            Ok(Box::new(RecordingConnection {
-                connection,
-                ledger: Arc::clone(&self.ledger),
-            }) as Box<dyn PortConnection>)
+            Ok(self.recording(connection, false))
+        })
+    }
+
+    fn acquire_for_reservation(&self) -> PortFuture<'_, Box<dyn PortConnection>> {
+        Box::pin(async move {
+            let connection = self.port.acquire_for_reservation().await?;
+            Ok(self.recording(connection, true))
         })
     }
 
@@ -101,9 +116,25 @@ impl DatabasePort for RecordingPort {
     }
 }
 
+impl RecordingPort {
+    fn recording(
+        &self,
+        connection: Box<dyn PortConnection>,
+        reservation: bool,
+    ) -> Box<dyn PortConnection> {
+        Box::new(RecordingConnection {
+            connection,
+            ledger: Arc::clone(&self.ledger),
+            reservation,
+        })
+    }
+}
+
 struct RecordingConnection {
     connection: Box<dyn PortConnection>,
     ledger: Arc<Ledger>,
+    /// Whether the connection runs key reservations.
+    reservation: bool,
 }
 
 impl PortConnection for RecordingConnection {
@@ -112,12 +143,12 @@ impl PortConnection for RecordingConnection {
     }
 
     fn execute_rows<'a>(&'a self, statement: &'a Statement) -> PortFuture<'a, Box<dyn ResultSet>> {
-        self.ledger.record(statement);
+        self.ledger.record(statement, self.reservation);
         self.connection.execute_rows(statement)
     }
 
     fn execute_count<'a>(&'a self, statement: &'a Statement) -> PortFuture<'a, u64> {
-        self.ledger.record(statement);
+        self.ledger.record(statement, self.reservation);
         self.connection.execute_count(statement)
     }
 

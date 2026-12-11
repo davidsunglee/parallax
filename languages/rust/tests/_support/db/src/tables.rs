@@ -1,11 +1,11 @@
 //! The create-only DDL a test's tables are provisioned with: the statements
 //! the shipped schema generator gives for a model created from nothing.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use parallax_core::{
-    Binding, ColumnSlot, DomainModel, EntityLayout, EntityMetadata, IndexMetadata, NeutralType,
-    ResolvedBinding, ResolvedTable, SlotContributor, Temporality, resolve,
+    Binding, ColumnSlot, DomainModel, EntityLayout, EntityMetadata, IndexMetadata, KeySequence,
+    NeutralType, ResolvedBinding, ResolvedTable, SlotContributor, Temporality, resolve,
 };
 use sha2::{Digest, Sha256};
 
@@ -205,15 +205,16 @@ fn create_indices(entity: EntityMetadata<'_>, table: &ResolvedTable) -> Vec<Stri
 }
 
 /// The statements that create `model`'s tables where `binding` places them,
-/// as the shipped schema generator provisions a model from nothing: each
-/// table with its columns in table order and its primary key, then its
-/// authored indices, tables in (local name, qualifier) order.
+/// as the shipped schema generator provisions a model from nothing: each key
+/// sequence, before the tables drawing from it, then each table with its
+/// columns in table order and its primary key, then its authored indices,
+/// tables in (local name, qualifier) order.
 ///
 /// # Panics
 ///
 /// If `binding` does not place `model` in Postgres, or the model needs what
-/// the fixture does not provision: a temporal table, a key sequence, or a
-/// column no attribute contributes.
+/// the fixture does not provision: a temporal table, or a column no
+/// attribute contributes.
 pub fn provisioning_statements(model: &DomainModel, binding: impl Into<Binding>) -> Vec<String> {
     let resolved = resolved(model, &binding.into());
     let mut tables: Vec<(&str, &[String], Vec<String>)> = model
@@ -227,12 +228,6 @@ pub fn provisioning_statements(model: &DomainModel, binding: impl Into<Binding>)
                     entity.identity(),
                 );
             }
-            if let Some(attribute) = entity
-                .attributes()
-                .find(|attribute| attribute.key_sequence().is_some())
-            {
-                failed("the fixture provisions no key sequence", attribute.name());
-            }
             let statements = [create_table(entity, layout, table)]
                 .into_iter()
                 .chain(create_indices(entity, table))
@@ -241,20 +236,69 @@ pub fn provisioning_statements(model: &DomainModel, binding: impl Into<Binding>)
         })
         .collect();
     tables.sort_by(|left, right| (left.0, left.1).cmp(&(right.0, right.1)));
-    tables
+    create_sequences(model, &resolved)
         .into_iter()
-        .flat_map(|(_, _, statements)| statements)
+        .chain(tables.into_iter().flat_map(|(_, _, statements)| statements))
+        .collect()
+}
+
+/// Each key-sequence allocator's native sequence, created where the binding
+/// places it from the declaration alone: one block's span a step, bounded by
+/// the key type's range, starting at the initial value and never cycling.
+/// Sequences go in (local name, qualifier) order.
+fn create_sequences(model: &DomainModel, resolved: &ResolvedBinding) -> Vec<String> {
+    let declared: BTreeMap<&str, (&KeySequence, NeutralType)> = model
+        .entities()
+        .flat_map(|entity| entity.attributes().collect::<Vec<_>>())
+        .filter_map(|attribute| {
+            attribute
+                .key_sequence()
+                .map(|sequence| (sequence.name(), (sequence, attribute.neutral_type())))
+        })
+        .collect();
+    let mut sequences: Vec<(&str, &[String], String)> = declared
+        .into_iter()
+        .map(|(allocator, (sequence, key_type))| {
+            let placed = resolved
+                .sequence(allocator)
+                .unwrap_or_else(|| failed("the binding places no sequence for", allocator));
+            let (data_type, low, high) = match key_type {
+                NeutralType::Int32 => ("integer", i64::from(i32::MIN), i64::from(i32::MAX)),
+                _ => ("bigint", i64::MIN, i64::MAX),
+            };
+            let statement = format!(
+                "create sequence {} as {data_type} increment by {} minvalue {low} maxvalue {high} \
+                 start with {} no cycle",
+                placed.sql_reference(),
+                sequence.batch_size() * sequence.increment_size(),
+                sequence.initial_value(),
+            );
+            (placed.name(), placed.qualifier(), statement)
+        })
+        .collect();
+    sequences.sort_by(|left, right| (left.0, left.1).cmp(&(right.0, right.1)));
+    sequences
+        .into_iter()
+        .map(|(_, _, statement)| statement)
         .collect()
 }
 
 /// The statements that create every schema `binding` places `model`'s tables
-/// in, unless it exists.
+/// or key sequences in, unless it exists.
 pub(crate) fn schema_statements(model: &DomainModel, binding: &Binding) -> Vec<String> {
     let resolved = resolved(model, binding);
-    model
+    let tables = model
         .entities()
         .filter_map(|entity| resolved.table(entity))
-        .flat_map(|table| table.qualifier().iter().cloned())
+        .flat_map(|table| table.qualifier().iter().cloned());
+    let sequences = model
+        .entities()
+        .flat_map(|entity| entity.attributes().collect::<Vec<_>>())
+        .filter_map(|attribute| attribute.key_sequence())
+        .filter_map(|sequence| resolved.sequence(sequence.name()))
+        .flat_map(|sequence| sequence.qualifier().iter().cloned());
+    tables
+        .chain(sequences)
         .collect::<BTreeSet<String>>()
         .iter()
         .map(|schema| format!("create schema if not exists {}", quote(schema)))

@@ -100,6 +100,32 @@ pub enum WriteIntent<'p> {
     Delete,
 }
 
+/// An insertion's row once preparation admitted it, and the members its
+/// statement writes. A key its key sequence allocates is absent until the
+/// allocation keys the opening.
+#[derive(Debug)]
+pub struct Opening {
+    row: EntityRow,
+    written: EntityRow,
+}
+
+impl Opening {
+    /// The key member the row omits, which its key sequence allocates.
+    pub(crate) fn omitted_key(&self, entity: EntityMetadata<'_>) -> Option<MemberPosition> {
+        entity
+            .key_members()
+            .find(|member| self.row.get(*member).is_none())
+    }
+
+    /// The opening with `key` allocated for its key member `member`.
+    pub(crate) fn keyed(self, member: MemberPosition, key: Value) -> Self {
+        Self {
+            row: self.row.with(member, key.clone()),
+            written: self.written.with(member, key),
+        }
+    }
+}
+
 pub type DeferredPayload<'p> =
     Box<dyn FnOnce(EntityMetadata<'_>) -> Result<Payload, Error> + Send + 'p>;
 
@@ -330,16 +356,26 @@ impl UnitOfWork {
         self.waiting.drain(..).for_each(Waker::wake);
     }
 
-    /// Admits and buffers an insertion of `payload`, answering the row it
-    /// opens and the authority it grants.
+    /// Judges an insertion of `payload` into `entity`: its target, then the
+    /// row it opens.
+    pub(crate) fn open(
+        entity: EntityMetadata<'_>,
+        payload: impl FnOnce() -> Payload,
+    ) -> Result<Opening, Error> {
+        target(entity)?;
+        let (row, written) = opening(entity, payload())?;
+        Ok(Opening { row, written })
+    }
+
+    /// Buffers the insertion `opening` judged, whose key it holds, answering
+    /// the row it opens and the authority it grants.
     pub(crate) fn insert(
         &mut self,
         entity: EntityMetadata<'_>,
-        payload: impl FnOnce() -> Payload,
+        opening: Opening,
     ) -> Result<(EntityRow, InsertionAuthority), Error> {
-        target(entity)?;
-        let (row, written) = opening(entity, payload())?;
-        let key = ObjectKey::of(entity, &row);
+        let Opening { row, written } = opening;
+        let key = ObjectKey::of(entity, &row).unwrap_or_else(|| unreachable!());
         if self.standing.contains_key(&key) {
             return Err(refusal(
                 "write-value-already-stored",
@@ -518,7 +554,7 @@ impl UnitOfWork {
         verb: Verb,
     ) -> Result<(ObjectKey, WriteAuthority), Error> {
         let entity = source.entity;
-        let key = ObjectKey::of(entity, source.row);
+        let key = ObjectKey::of(entity, source.row).unwrap_or_else(|| unreachable!());
         let unavailable = || {
             refusal(
                 "write-evidence-unavailable",
