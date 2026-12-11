@@ -16,7 +16,7 @@ use crate::value::{EntityRow, MemberMask, ObjectKey, Value};
 use crate::value_types::ConversionError;
 use crate::version::Version;
 
-use preparation::{assignments, opening};
+use preparation::{address, assignments, opening, replacement};
 
 /// The value a source-backed write was handed: the root and read or
 /// insertion that published it, and a row holding at least its key and the
@@ -59,6 +59,43 @@ pub enum Payload {
     Named(Vec<(String, Value)>),
 }
 
+/// What a write of an existing object presents as its license.
+#[derive(Debug)]
+pub enum WriteEvidence<'e> {
+    /// An object a read or an insertion of this attempt published.
+    Source(Source<'e>),
+    /// The object of `entity` whose key is `key`, as it stands at the
+    /// `version` its caller states, which no read of this attempt need have
+    /// observed.
+    Stated {
+        entity: EntityMetadata<'e>,
+        key: StatedKey,
+        version: Version,
+    },
+}
+
+/// The key value a stated target names its object by, as the surface it
+/// arrived through gave it, which decides how a value the key member does
+/// not admit is refused.
+#[derive(Debug, Clone)]
+pub enum StatedKey {
+    /// A Typed key field's value, or why Parallax cannot store it.
+    Typed(Result<Value, ConversionError>),
+    Wire(Value),
+}
+
+/// What a write of an existing object does to it.
+#[derive(Debug)]
+pub enum WriteIntent {
+    /// Assigns the members the payload states, leaving every other as
+    /// stored.
+    Amend(Payload),
+    /// States the object's complete writable state, which the payload's
+    /// omitted members complete.
+    Replace(Payload),
+    Delete,
+}
+
 /// What licenses a buffered write, with the version a versioned object's
 /// write starts from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -73,6 +110,9 @@ enum WriteAuthority {
     /// from the version this attempt's writes left a versioned row at; the
     /// insertion itself, and a write of an unversioned row, start from none.
     InsertionAuthorized(InsertionAuthority, Option<Version>),
+    /// The version its caller states the object stands at, which never
+    /// changes: no read or completed write of this attempt replaces it.
+    VersionConditioned(Version),
 }
 
 impl WriteAuthority {
@@ -80,16 +120,21 @@ impl WriteAuthority {
     /// update advances.
     fn version(self) -> Option<Version> {
         match self {
-            Self::StateObserved(version) => Some(version),
+            Self::StateObserved(version) | Self::VersionConditioned(version) => Some(version),
             Self::UnversionedLocked => None,
             Self::InsertionAuthorized(_, version) => version,
         }
+    }
+
+    fn is_conditioned(self) -> bool {
+        matches!(self, Self::VersionConditioned(_))
     }
 
     /// How a shortfall of a write under this authority is classified: by
     /// its gate, and where it has none, by whether it starts from a version.
     fn shortfall(self, gated: bool) -> Shortfall {
         match (gated, self.version()) {
+            (true, _) if self.is_conditioned() => Shortfall::FailedPrecondition,
             (true, _) => Shortfall::OptimisticLockConflict,
             (false, Some(_)) => Shortfall::StaleWrite,
             (false, None) => Shortfall::MissingTarget,
@@ -139,16 +184,80 @@ enum Verb {
     Delete,
 }
 
+/// How an admitted write joins what the buffer holds for its object.
+#[derive(Debug, Clone, Copy)]
+enum Join {
+    /// It opens a pending write of its own.
+    Open,
+    /// It deletes an object whose insertion is still pending, which cancels
+    /// that insertion.
+    CancelOpening(usize),
+    /// Its stated members fold over the pending write's.
+    Overlay(usize),
+    /// It deletes an object whose update is pending, in that update's place.
+    Supersede(usize),
+    /// It deletes an object whose deletion is already pending.
+    Repeat(usize),
+}
+
+/// A write judged and ready to join the buffer, beside what a write under
+/// the Locking strategy needs first: a stated target's participation in its
+/// object's stored state, proved by a pending write of that state or by an
+/// acquisition.
+#[derive(Debug)]
+pub(crate) struct Prepared<'e> {
+    entity: EntityMetadata<'e>,
+    write: PendingWrite,
+    /// Whether the write must participate in its object's stored state
+    /// before it joins the buffer.
+    participates: bool,
+    /// The count of completed changes at which an acquisition proved that
+    /// state.
+    proved_at: Option<u64>,
+}
+
+/// Whether a prepared write joined the buffer.
+#[derive(Debug)]
+pub(crate) enum Buffered<'e> {
+    Joined,
+    /// Nothing proves the stored state the write starts from: the stored row
+    /// is read under the shared lock, and the write offered again once
+    /// [`UnitOfWork::proved`] holds what that read found.
+    Unproven(Acquisition<'e>),
+}
+
+/// A stated target's stored state to read, as the buffer stood when its
+/// read was asked for.
+#[derive(Debug)]
+pub(crate) struct Acquisition<'e> {
+    prepared: Prepared<'e>,
+    at: u64,
+}
+
+impl<'e> Acquisition<'e> {
+    pub(crate) fn entity(&self) -> EntityMetadata<'e> {
+        self.prepared.entity
+    }
+
+    /// The key values of the object whose row is read.
+    pub(crate) fn key(&self) -> &[Value] {
+        self.prepared.write.key.values()
+    }
+}
+
 /// One writable attempt's buffered writes, in the order their verbs admitted
-/// them, with the insertions still standing, the objects whose deletion
-/// completed, and the version each completed update left a state at.
+/// them, with the insertions still standing, every object an insertion of
+/// this attempt opened, the objects whose deletion completed, the version
+/// each completed update left a state at, and how many changes completed.
 #[derive(Debug)]
 pub(crate) struct UnitOfWork {
     attempt: AttemptId,
     pending: Vec<PendingWrite>,
     standing: HashMap<ObjectKey, InsertionAuthority>,
+    opened: HashSet<ObjectKey>,
     deleted: HashMap<ObjectKey, Stamp>,
     revised: HashMap<ObjectStateKey, Version>,
+    changes: u64,
 }
 
 impl UnitOfWork {
@@ -157,8 +266,10 @@ impl UnitOfWork {
             attempt,
             pending: Vec::new(),
             standing: HashMap::new(),
+            opened: HashSet::new(),
             deleted: HashMap::new(),
             revised: HashMap::new(),
+            changes: 0,
         }
     }
 
@@ -186,6 +297,7 @@ impl UnitOfWork {
         }
         let authority = InsertionAuthority::grant(self.attempt);
         self.standing.insert(key.clone(), authority);
+        self.opened.insert(key.clone());
         let barrier = self
             .pending
             .iter()
@@ -205,59 +317,138 @@ impl UnitOfWork {
         Ok((row, authority))
     }
 
-    /// Admits and buffers an amendment of `source` by `payload`'s
-    /// assignments, under the attempt's concurrency `preference`. One that
-    /// assigns nothing buffers nothing once its source is admitted.
-    pub(crate) fn amend(
-        &mut self,
+    /// Judges a write of an existing object under the attempt's concurrency
+    /// `preference`: the evidence it presents, then its payload. An
+    /// amendment that assigns nothing comes to nothing once it is judged.
+    pub(crate) fn prepare<'e>(
+        &self,
         root: RootId,
         preference: Concurrency,
-        source: Source<'_>,
-        payload: Payload,
-    ) -> Result<(), Error> {
-        let entity = source.entity;
-        let (key, authority) = self.admit(root, source, Verb::Amend)?;
-        let assigned = assignments(entity, payload)?;
-        if assigned.present().next().is_none() {
-            return Ok(());
-        }
-        let (stated, values) = stated(entity, &assigned);
-        let write = PendingWrite {
-            key,
-            shape: EffectShape {
-                change: ChangeKind::Update,
-                stated,
-                gate: gate(entity, preference),
-            },
-            values,
-            authority,
-            barrier: false,
+        evidence: WriteEvidence<'e>,
+        intent: WriteIntent,
+    ) -> Result<Option<Prepared<'e>>, Error> {
+        let verb = match intent {
+            WriteIntent::Amend(_) | WriteIntent::Replace(_) => Verb::Amend,
+            WriteIntent::Delete => Verb::Delete,
         };
-        self.claim(entity, write)
+        let (entity, key, authority) = match evidence {
+            WriteEvidence::Source(source) => {
+                let (key, authority) = self.admit(root, source, verb)?;
+                (source.entity, key, authority)
+            }
+            WriteEvidence::Stated {
+                entity,
+                key,
+                version,
+            } => {
+                target(entity)?;
+                let key = address(entity, key)?;
+                if entity.version_member().is_none() {
+                    return Err(Error::new(
+                        ErrorKind::Usage,
+                        "write-instruction-invalid",
+                        format!(
+                            "{} has no version a caller could state, so no write can tell a \
+                             change since its caller's read: write it through a read of this \
+                             transaction instead",
+                            entity.identity()
+                        ),
+                    ));
+                }
+                (entity, key, WriteAuthority::VersionConditioned(version))
+            }
+        };
+        let (change, (stated, values)) = match intent {
+            WriteIntent::Amend(payload) => {
+                let assigned = assignments(entity, payload)?;
+                if assigned.present().next().is_none() {
+                    return Ok(None);
+                }
+                (ChangeKind::Update, stated(entity, &assigned))
+            }
+            WriteIntent::Replace(payload) => (
+                ChangeKind::Update,
+                stated(entity, &replacement(entity, &key, payload)?),
+            ),
+            WriteIntent::Delete => (ChangeKind::Delete, Default::default()),
+        };
+        let gate = gate(entity, preference);
+        Ok(Some(Prepared {
+            entity,
+            participates: authority.is_conditioned() && gate.is_none(),
+            write: PendingWrite {
+                key,
+                shape: EffectShape {
+                    change,
+                    stated,
+                    gate,
+                },
+                values,
+                authority,
+                barrier: false,
+            },
+            proved_at: None,
+        }))
     }
 
-    /// Admits and buffers a deletion of `source`, under the attempt's
-    /// concurrency `preference`.
-    pub(crate) fn delete(
-        &mut self,
-        root: RootId,
-        preference: Concurrency,
-        source: Source<'_>,
-    ) -> Result<(), Error> {
-        let entity = source.entity;
-        let (key, authority) = self.admit(root, source, Verb::Delete)?;
-        let write = PendingWrite {
-            key,
-            shape: EffectShape {
-                change: ChangeKind::Delete,
-                stated: MemberMask::default(),
-                gate: gate(entity, preference),
-            },
-            values: Box::default(),
-            authority,
-            barrier: false,
+    /// Joins a prepared write to what the buffer holds for its object, or
+    /// refuses it, leaving the buffer as it was. A write that must
+    /// participate in its object's stored state joins only once a pending
+    /// write of that state stands in, or an acquisition proved it with no
+    /// change completed since.
+    pub(crate) fn buffer<'e>(&mut self, prepared: Prepared<'e>) -> Result<Buffered<'e>, Error> {
+        let join = self.join(prepared.entity, &prepared.write)?;
+        let stands_in = || {
+            self.pending.iter().any(|pending| {
+                pending.key == prepared.write.key
+                    && pending.shape.change != ChangeKind::Insert
+                    && pending.authority.version() == prepared.write.authority.version()
+            })
         };
-        self.claim(entity, write)
+        if prepared.participates && prepared.proved_at != Some(self.changes) && !stands_in() {
+            return Ok(Buffered::Unproven(Acquisition {
+                prepared,
+                at: self.changes,
+            }));
+        }
+        self.apply(prepared.entity, prepared.write, join)?;
+        Ok(Buffered::Joined)
+    }
+
+    /// The write `acquisition` asked for, offered again once the read of its
+    /// stored row found `stored`: the version that row stands at, or none
+    /// where no row stands.
+    ///
+    /// # Errors
+    ///
+    /// `write-precondition-failed` of kind [`ErrorKind::Precondition`] where
+    /// no row stands at the version the caller states.
+    pub(crate) fn proved(
+        acquisition: Acquisition<'_>,
+        stored: Option<Version>,
+    ) -> Result<Prepared<'_>, Error> {
+        let Acquisition { prepared, at } = acquisition;
+        let stated = prepared.write.authority.version();
+        if stored != stated {
+            let stated = stated.map_or(0, Version::get);
+            let found = stored.map_or_else(
+                || "no row stands".to_owned(),
+                |stored| format!("its row stands at version {stored}"),
+            );
+            return Err(Error::new(
+                ErrorKind::Precondition,
+                WRITE_PRECONDITION_FAILED,
+                format!(
+                    "the {} of key {} is written under version {stated}, its caller's, and {found}",
+                    prepared.entity.identity(),
+                    prepared.write.key,
+                ),
+            ));
+        }
+        Ok(Prepared {
+            proved_at: Some(at),
+            ..prepared
+        })
     }
 
     /// Judges the source a write was handed: its provenance, then whether
@@ -357,56 +548,113 @@ impl UnitOfWork {
         .unwrap_or(observed)
     }
 
-    /// Joins an admitted write to what the buffer holds for its object, or
-    /// refuses it, leaving the buffer as it was.
-    /// A versioned object's write claims the state it starts from, and an
-    /// insertion's pending opening is claimed by its key alone.
-    fn claim(&mut self, entity: EntityMetadata<'_>, write: PendingWrite) -> Result<(), Error> {
+    /// How `write` joins what the buffer holds for its object, or its
+    /// refusal. A versioned object's write claims the state it starts from,
+    /// and an insertion's pending opening is claimed by its key alone. A
+    /// write its caller conditioned claims its object whole: it is refused
+    /// for an object this attempt inserted, and beside a pending write of
+    /// another state, as a write of another state is beside it.
+    fn join(&self, entity: EntityMetadata<'_>, write: &PendingWrite) -> Result<Join, Error> {
+        let already_claimed = || {
+            refusal(
+                "write-evidence-already-claimed",
+                entity,
+                &write.key,
+                "is already claimed by a pending write this one cannot join",
+            )
+        };
+        if write.authority.is_conditioned() && self.opened.contains(&write.key) {
+            return Err(refusal(
+                "write-evidence-inserted",
+                entity,
+                &write.key,
+                "was inserted by this transaction, so no caller's version describes it: \
+                 write it through the inserted object or a read of it",
+            ));
+        }
+        let rival = self.pending.iter().any(|pending| {
+            pending.key == write.key
+                && pending.shape.change != ChangeKind::Insert
+                && pending.authority.version() != write.authority.version()
+                && (pending.authority.is_conditioned() || write.authority.is_conditioned())
+        });
+        if rival {
+            return Err(already_claimed());
+        }
         let authorized = matches!(write.authority, WriteAuthority::InsertionAuthorized(..));
         let held = self.pending.iter().rposition(|pending| {
             pending.key == write.key
                 && (pending.shape.change == ChangeKind::Insert
                     || pending.authority.version() == write.authority.version())
         });
-        let (key, change) = (write.key.clone(), write.shape.change);
         match (
             held.map(|index| (index, self.pending[index].shape.change)),
-            change,
+            write.shape.change,
         ) {
-            (None, _) => {
+            (None, _) => Ok(Join::Open),
+            (Some((index, ChangeKind::Insert)), ChangeKind::Delete) if authorized => {
+                Ok(Join::CancelOpening(index))
+            }
+            (Some((index, ChangeKind::Insert)), ChangeKind::Update) if authorized => {
+                Ok(Join::Overlay(index))
+            }
+            (Some((index, ChangeKind::Update)), ChangeKind::Update) => Ok(Join::Overlay(index)),
+            (Some((index, ChangeKind::Update)), ChangeKind::Delete) => Ok(Join::Supersede(index)),
+            (Some((index, ChangeKind::Delete)), ChangeKind::Delete) => Ok(Join::Repeat(index)),
+            (Some(_), _) => Err(already_claimed()),
+        }
+    }
+
+    /// Buffers `write` as `join` says. A write that folds into a pending
+    /// one passes on its caller's condition, so a gated shortfall of the
+    /// folded write is that caller's failed precondition.
+    fn apply(
+        &mut self,
+        entity: EntityMetadata<'_>,
+        write: PendingWrite,
+        join: Join,
+    ) -> Result<(), Error> {
+        let authorized = matches!(write.authority, WriteAuthority::InsertionAuthorized(..));
+        let (key, change) = (write.key.clone(), write.shape.change);
+        let fold = |pending: &mut PendingWrite, write: &PendingWrite| {
+            pending.barrier |= authorized;
+            if write.authority.is_conditioned() {
+                pending.authority = write.authority;
+            }
+        };
+        match join {
+            Join::Open => {
                 let write = match change {
                     ChangeKind::Update => advanced(entity, write)?,
                     _ => write,
                 };
+                if change == ChangeKind::Update && write.shape.stated.members().next().is_none() {
+                    return Ok(());
+                }
                 self.pending.push(PendingWrite {
                     barrier: authorized,
                     ..write
                 });
             }
-            (Some((index, ChangeKind::Insert)), ChangeKind::Delete) if authorized => {
+            Join::CancelOpening(index) => {
                 self.pending.remove(index);
             }
-            (Some((index, ChangeKind::Insert)), ChangeKind::Update) if authorized => {
-                self.pending[index].overlay(&write);
-            }
-            (Some((index, ChangeKind::Update)), ChangeKind::Update) => {
+            Join::Overlay(index) => {
                 let pending = &mut self.pending[index];
                 pending.overlay(&write);
-                pending.barrier |= authorized;
+                if pending.shape.change != ChangeKind::Insert {
+                    fold(pending, &write);
+                }
             }
-            (Some((index, ChangeKind::Update)), ChangeKind::Delete) => {
+            Join::Supersede(index) => {
                 let pending = &mut self.pending[index];
+                fold(pending, &write);
                 (pending.shape, pending.values) = (write.shape, write.values);
-                pending.barrier |= authorized;
             }
-            (Some((_, ChangeKind::Delete)), ChangeKind::Delete) => {}
-            (Some(_), _) => {
-                return Err(refusal(
-                    "write-evidence-already-claimed",
-                    entity,
-                    &key,
-                    "is already claimed by a pending write this one cannot join",
-                ));
+            Join::Repeat(index) => {
+                if write.authority.is_conditioned() {
+                    self.pending[index].authority = write.authority;
+                }
             }
         }
         if change == ChangeKind::Delete {
@@ -445,6 +693,7 @@ impl UnitOfWork {
     /// state it started from to the version it wrote, and a completed
     /// deletion ends every source of its object and every state it reached.
     pub(crate) fn completed(&mut self, step: &PlannedStep) {
+        self.changes += 1;
         match (step.shape().change, step.version()) {
             (ChangeKind::Update, Some(version)) => {
                 let next = version.next();
@@ -553,6 +802,8 @@ fn refusal(code: &'static str, entity: EntityMetadata<'_>, key: &ObjectKey, why:
 
 pub(crate) const OPTIMISTIC_LOCK_CONFLICT: &str = "optimistic-lock-conflict";
 
+const WRITE_PRECONDITION_FAILED: &str = "write-precondition-failed";
+
 /// Holds a step's affected-row count to what it expects, classifying a
 /// shortfall as the step's own authority and gate say: a gated step's is a
 /// detected concurrent write, which a later attempt may not meet.
@@ -594,6 +845,12 @@ pub(crate) fn enforce(
             }
             Shortfall::StaleWrite => classified(ErrorKind::Conflict, "stale-write"),
             Shortfall::MissingTarget => classified(ErrorKind::Conflict, "missing-target"),
+            Shortfall::FailedPrecondition => {
+                classified(ErrorKind::Precondition, WRITE_PRECONDITION_FAILED).noting(&format!(
+                    "its caller states version {}",
+                    step.version().map_or(0, Version::get)
+                ))
+            }
         }),
         std::cmp::Ordering::Greater => {
             Err(classified(ErrorKind::Internal, "cardinality-corruption"))

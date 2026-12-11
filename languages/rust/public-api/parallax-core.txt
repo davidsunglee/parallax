@@ -900,6 +900,22 @@ impl core::marker::Unpin for parallax_core::StartupPhase
 impl core::marker::UnsafeUnpin for parallax_core::StartupPhase
 impl core::panic::unwind_safe::RefUnwindSafe for parallax_core::StartupPhase
 impl core::panic::unwind_safe::UnwindSafe for parallax_core::StartupPhase
+pub enum parallax_core::StatedKey
+pub parallax_core::StatedKey::Typed(core::result::Result<parallax_core::Value, parallax_core::ConversionError>)
+pub parallax_core::StatedKey::Wire(parallax_core::Value)
+impl core::clone::Clone for parallax_core::StatedKey
+pub fn parallax_core::StatedKey::clone(&self) -> Self
+impl core::fmt::Debug for parallax_core::StatedKey
+pub fn parallax_core::StatedKey::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Forget for parallax_core::StatedKey
+impl core::marker::Freeze for parallax_core::StatedKey
+impl core::marker::Move for parallax_core::StatedKey
+impl core::marker::Send for parallax_core::StatedKey
+impl core::marker::Sync for parallax_core::StatedKey
+impl core::marker::Unpin for parallax_core::StatedKey
+impl core::marker::UnsafeUnpin for parallax_core::StatedKey
+impl core::panic::unwind_safe::RefUnwindSafe for parallax_core::StatedKey
+impl core::panic::unwind_safe::UnwindSafe for parallax_core::StatedKey
 pub enum parallax_core::StorageLayout
 pub parallax_core::StorageLayout::Columns
 pub parallax_core::StorageLayout::Document
@@ -1114,6 +1130,38 @@ impl core::marker::Unpin for parallax_core::Value
 impl core::marker::UnsafeUnpin for parallax_core::Value
 impl core::panic::unwind_safe::RefUnwindSafe for parallax_core::Value
 impl core::panic::unwind_safe::UnwindSafe for parallax_core::Value
+pub enum parallax_core::WriteEvidence<'e>
+pub parallax_core::WriteEvidence::Source(parallax_core::Source<'e>)
+pub parallax_core::WriteEvidence::Stated
+pub parallax_core::WriteEvidence::Stated::entity: parallax_core::EntityMetadata<'e>
+pub parallax_core::WriteEvidence::Stated::key: parallax_core::StatedKey
+pub parallax_core::WriteEvidence::Stated::version: parallax_core::Version
+impl<'e> core::fmt::Debug for parallax_core::WriteEvidence<'e>
+pub fn parallax_core::WriteEvidence<'e>::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl<'e> core::marker::Forget for parallax_core::WriteEvidence<'e>
+impl<'e> core::marker::Freeze for parallax_core::WriteEvidence<'e>
+impl<'e> core::marker::Move for parallax_core::WriteEvidence<'e>
+impl<'e> core::marker::Send for parallax_core::WriteEvidence<'e>
+impl<'e> core::marker::Sync for parallax_core::WriteEvidence<'e>
+impl<'e> core::marker::Unpin for parallax_core::WriteEvidence<'e>
+impl<'e> core::marker::UnsafeUnpin for parallax_core::WriteEvidence<'e>
+impl<'e> core::panic::unwind_safe::RefUnwindSafe for parallax_core::WriteEvidence<'e>
+impl<'e> core::panic::unwind_safe::UnwindSafe for parallax_core::WriteEvidence<'e>
+pub enum parallax_core::WriteIntent
+pub parallax_core::WriteIntent::Amend(parallax_core::Payload)
+pub parallax_core::WriteIntent::Delete
+pub parallax_core::WriteIntent::Replace(parallax_core::Payload)
+impl core::fmt::Debug for parallax_core::WriteIntent
+pub fn parallax_core::WriteIntent::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Forget for parallax_core::WriteIntent
+impl core::marker::Freeze for parallax_core::WriteIntent
+impl core::marker::Move for parallax_core::WriteIntent
+impl core::marker::Send for parallax_core::WriteIntent
+impl core::marker::Sync for parallax_core::WriteIntent
+impl core::marker::Unpin for parallax_core::WriteIntent
+impl core::marker::UnsafeUnpin for parallax_core::WriteIntent
+impl core::panic::unwind_safe::RefUnwindSafe for parallax_core::WriteIntent
+impl core::panic::unwind_safe::UnwindSafe for parallax_core::WriteIntent
 pub struct parallax_core::AcquisitionError
 impl parallax_core::AcquisitionError
 pub fn parallax_core::AcquisitionError::new(parallax_core::AcquisitionReason, core::option::Option<alloc::rcs::arc::Arc<(dyn core::error::Error + core::marker::Send + core::marker::Sync)>>) -> Self
@@ -2812,11 +2860,10 @@ impl core::panic::unwind_safe::RefUnwindSafe for parallax_core::Timestamp
 impl core::panic::unwind_safe::UnwindSafe for parallax_core::Timestamp
 pub struct parallax_core::TxnAttempt
 impl parallax_core::TxnAttempt
-pub fn parallax_core::TxnAttempt::amend(&self, &parallax_core::Runtime, parallax_core::Source<'_>, parallax_core::Payload) -> core::result::Result<(), parallax_core::Error>
-pub fn parallax_core::TxnAttempt::delete(&self, &parallax_core::Runtime, parallax_core::Source<'_>) -> core::result::Result<(), parallax_core::Error>
 pub fn parallax_core::TxnAttempt::insert(&self, parallax_core::EntityMetadata<'_>, impl core::ops::function::FnOnce() -> parallax_core::Payload) -> core::result::Result<(parallax_core::EntityRow, parallax_core::Origin), parallax_core::Error>
 pub fn parallax_core::TxnAttempt::options(&self) -> &parallax_core::TxnOptions
 pub async fn parallax_core::TxnAttempt::read(&self, &parallax_core::Runtime, &parallax_core::ReadPlan) -> core::result::Result<(parallax_core::FetchedGraph, parallax_core::Origin), parallax_core::Error>
+pub async fn parallax_core::TxnAttempt::write(&self, &parallax_core::Runtime, parallax_core::WriteEvidence<'_>, parallax_core::WriteIntent) -> core::result::Result<(), parallax_core::Error>
 impl core::ops::drop::Drop for parallax_core::TxnAttempt
 pub fn parallax_core::TxnAttempt::drop(&mut self)
 impl core::marker::Forget for parallax_core::TxnAttempt

@@ -22,8 +22,9 @@ use crate::provenance::{AttemptId, Origin, ReadEvidence, RootId};
 use crate::read_delivery::{self, FetchedGraph};
 use crate::read_planning::ReadPlan;
 use crate::sql::{StatementCache, StatementShape};
-use crate::unit_work::{Payload, Source, UnitOfWork, enforce};
-use crate::value::EntityRow;
+use crate::unit_work::{Buffered, Payload, UnitOfWork, WriteEvidence, WriteIntent, enforce};
+use crate::value::{EntityRow, Value};
+use crate::version::Version;
 use crate::write_payload::binds;
 
 /// The edition of the model a root serves, which every snapshot it delivers
@@ -345,7 +346,7 @@ pub struct TxnAttempt {
 /// and unit of work, which a read-only attempt has none of.
 enum Access {
     ReadOnly,
-    ReadWrite(AttemptId, Mutex<UnitOfWork>),
+    ReadWrite(AttemptId, Box<Mutex<UnitOfWork>>),
 }
 
 fn abandoned() -> Error {
@@ -382,7 +383,7 @@ impl TxnAttempt {
                 AccessMode::ReadOnly => Access::ReadOnly,
                 AccessMode::ReadWrite => {
                     let attempt = AttemptId::next();
-                    Access::ReadWrite(attempt, Mutex::new(UnitOfWork::new(attempt)))
+                    Access::ReadWrite(attempt, Box::new(Mutex::new(UnitOfWork::new(attempt))))
                 }
             },
             options: options.clone(),
@@ -523,39 +524,90 @@ impl TxnAttempt {
             .map(|(row, authority)| (row, Origin::Inserted(authority)))
     }
 
-    /// Admits and buffers an amendment of `source` by `payload`.
+    /// Admits and buffers a write of an existing object, licensed by
+    /// `evidence`, that does what `intent` says. A stated target under the
+    /// Locking strategy first participates in its object's stored state:
+    /// unless a pending write of that state stands in, the row is read
+    /// under the shared lock, with nothing flushed and nothing published.
     ///
     /// # Errors
     ///
-    /// A [`ErrorKind::Usage`] error for an amendment the attempt does not
-    /// admit or whose payload holds a value Parallax cannot store, or why
-    /// the attempt is doomed.
-    pub fn amend(
+    /// A [`ErrorKind::Usage`] error for a write the attempt does not admit
+    /// or whose payload holds a value Parallax cannot store, a
+    /// [`ErrorKind::Precondition`] error for a Locking stated target whose
+    /// row does not stand at the version its caller states, the read's
+    /// failure, or why the attempt is doomed.
+    pub async fn write(
         &self,
         runtime: &Runtime,
-        source: Source<'_>,
-        payload: Payload,
+        evidence: WriteEvidence<'_>,
+        intent: WriteIntent,
     ) -> Result<(), Error> {
-        self.healthy_unit_of_work()?.amend(
+        let prepared = self.healthy_unit_of_work()?.prepare(
             runtime.id(),
             self.options.concurrency_preference,
-            source,
-            payload,
-        )
+            evidence,
+            intent,
+        )?;
+        let Some(mut prepared) = prepared else {
+            return Ok(());
+        };
+        loop {
+            let buffered = self.healthy_unit_of_work()?.buffer(prepared)?;
+            let acquisition = match buffered {
+                Buffered::Joined => return Ok(()),
+                Buffered::Unproven(acquisition) => acquisition,
+            };
+            let stored = self
+                .acquire(runtime, acquisition.entity(), acquisition.key())
+                .await?;
+            prepared = UnitOfWork::proved(acquisition, stored)?;
+        }
     }
 
-    /// Admits and buffers a deletion of `source`.
-    ///
-    /// # Errors
-    ///
-    /// A [`ErrorKind::Usage`] error for a deletion the attempt does not
-    /// admit, or why the attempt is doomed.
-    pub fn delete(&self, runtime: &Runtime, source: Source<'_>) -> Result<(), Error> {
-        self.healthy_unit_of_work()?.delete(
-            runtime.id(),
-            self.options.concurrency_preference,
-            source,
-        )
+    /// The version the stored row of `entity` keyed `key` stands at, read
+    /// under the shared lock on the attempt's connection, or none where no
+    /// row stands. How many rows the read found is judged before any of
+    /// them.
+    async fn acquire(
+        &self,
+        runtime: &Runtime,
+        entity: EntityMetadata<'_>,
+        key: &[Value],
+    ) -> Result<Option<Version>, Error> {
+        let plan = ReadPlan::addressed(entity, key)?;
+        let fetched = self
+            .in_flight(
+                runtime.read(self.connection(), &plan, self.preference()),
+                |failure| failure.kind() == ErrorKind::Database,
+            )
+            .await?;
+        let mut rows = fetched
+            .tables()
+            .next()
+            .into_iter()
+            .flat_map(|table| table.rows());
+        let Some(row) = rows.next() else {
+            return Ok(None);
+        };
+        let more = rows.count();
+        if more > 0 {
+            return Err(Error::new(
+                ErrorKind::Internal,
+                "cardinality-corruption",
+                format!(
+                    "{} rows of the {} hold the one key {:?}",
+                    more + 1,
+                    entity.identity(),
+                    key
+                ),
+            ));
+        }
+        let row = row.entity_row()?;
+        Ok(entity
+            .version_member()
+            .and_then(|version| row.get(version))
+            .and_then(Version::of))
     }
 
     /// Runs every buffered write, in order, one statement for each planned

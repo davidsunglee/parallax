@@ -59,6 +59,7 @@ pub(crate) fn entity(entity: &EntityInput) -> TokenStream {
     let inheritance = inheritance(entity);
     let peers = peers(entity);
     let accessors = accessors(entity);
+    let stated_target = stated_target(entity);
     let named_types = named_types(ident, authored_types(entity));
     let (decode, encode) = codec(entity);
     let framework_owned = framework_owned(entity);
@@ -73,6 +74,8 @@ pub(crate) fn entity(entity: &EntityInput) -> TokenStream {
         #peers
 
         #accessors
+
+        #stated_target
 
         #draft
 
@@ -611,6 +614,41 @@ fn accessors(entity: &EntityInput) -> Option<TokenStream> {
             #[automatically_derived]
             impl #trait_ident for ::parallax::Node<#ident> {
                 #(#bodies)*
+            }
+        }
+    })
+}
+
+/// `if_version`, the stated target of a root whose header declares an
+/// explicit version, keyed by its one key field's type as authored.
+fn stated_target(entity: &EntityInput) -> Option<TokenStream> {
+    entity.header.version.as_ref()?;
+    let [key] = entity
+        .fields
+        .iter()
+        .filter(|field| field.primary_key)
+        .collect::<Vec<_>>()[..]
+    else {
+        return None;
+    };
+    let ident = &entity.ident;
+    let vis = &entity.vis;
+    let ty = &key.ty;
+    let doc = format!(
+        "The [`{}`] whose key is `key`, under the `version` its caller last observed: a stated \
+         target, which a write takes in place of an object this transaction read.",
+        ident.unraw()
+    );
+    Some(quote! {
+        #[automatically_derived]
+        impl #ident {
+            #[doc = #doc]
+            #[must_use]
+            #vis fn if_version(
+                key: #ty,
+                version: ::parallax::Version,
+            ) -> ::parallax::StatedTarget<Self> {
+                ::parallax::StatedTarget::typed(&key, version)
             }
         }
     })

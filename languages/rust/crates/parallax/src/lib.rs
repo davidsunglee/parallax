@@ -46,8 +46,8 @@ pub use stream::SnapshotStream;
 pub use typed_model::{Composed, Empty, TypedModel, TypedModelBuilder};
 pub use value_object::ValueObject;
 pub use write::{
-    Amend, Assignable, Assignment, Delete, Edit, Insert, InsertPayload, Inserted, WireDraft,
-    WireRow, WriteSource,
+    Amend, Assignable, Assignment, Delete, Edit, Insert, InsertPayload, Inserted, IntoWriteLicense,
+    Replace, Replacement, StatedTarget, WireDraft, WireKey, WireRow,
 };
 
 /// What a call site needs, less every name another crate a Parallax

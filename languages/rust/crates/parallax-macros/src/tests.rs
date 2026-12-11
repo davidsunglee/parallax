@@ -510,6 +510,34 @@ fn keys_versions_temporality_and_numerics_expand_to_their_declarations() {
 }
 
 #[test]
+fn only_a_versioned_entity_with_one_key_field_takes_a_stated_target() {
+    let stated = |input| entity(input).to_string().contains("fn if_version");
+    assert!(stated(quote! {
+        #[parallax(table = "orders", optimistic_locking(version: i64))]
+        struct Order {
+            #[parallax(primary_key)]
+            id: i64,
+        }
+    }));
+    assert!(!stated(quote! {
+        #[parallax(table = "orders")]
+        struct Order {
+            #[parallax(primary_key)]
+            id: i64,
+        }
+    }));
+    assert!(!stated(quote! {
+        #[parallax(table = "lines", optimistic_locking(version: i64))]
+        struct Line {
+            #[parallax(primary_key)]
+            order: i64,
+            #[parallax(primary_key)]
+            position: i32,
+        }
+    }));
+}
+
+#[test]
 fn an_entity_without_namespace_or_indices_declares_neither() {
     let output = entity(quote! {
         #[parallax(table = "tags")]

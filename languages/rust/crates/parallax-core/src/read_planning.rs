@@ -15,7 +15,10 @@ use crate::navigate::navigated;
 use crate::neutral_type::NeutralType;
 use crate::object_query::{IncludePath, ObjectQuery, OrderTerm, cap, ordering};
 use crate::port::Bind;
-use crate::predicate::{Field, Position, PredicateShape, Reach, Resolution, Selection};
+use crate::predicate::{
+    Comparison, Field, Operand, Path, Position, Predicate, PredicateShape, Reach, Resolution,
+    Selection,
+};
 use crate::relationship::Direction;
 use crate::supported::plain;
 use crate::value::Value;
@@ -219,6 +222,21 @@ impl ReadPlan {
             delivery: Delivery::Stream { size, after: None },
             ..self.continuation_ordered()
         })
+    }
+
+    /// The plan reading the one row of `entity` whose key members hold
+    /// `key`, in declaration order.
+    pub(crate) fn addressed(entity: EntityMetadata<'_>, key: &[Value]) -> Result<Self, Error> {
+        let addressed = entity
+            .key_members()
+            .zip(key)
+            .map(|(member, value)| Predicate::Compare {
+                operator: Comparison::Eq,
+                subject: Path::named(entity.member(member).name()),
+                operand: Operand::Managed(value.clone()),
+            })
+            .collect();
+        Self::new(entity, ObjectQuery::filtered(Predicate::And(addressed)))
     }
 
     /// The plan of the stream page after the root `continuation` names.
