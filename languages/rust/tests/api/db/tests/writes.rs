@@ -4,7 +4,7 @@ use common::{
     AppError, Reading, TestDatabase, Wallet, ada, adapter, app_failure, binding, failure, grace,
 };
 use parallax::prelude::*;
-use parallax::{Database, ErrorKind, ScopedDatabase, Value, Wire};
+use parallax::{Concurrency, Database, ErrorKind, ScopedDatabase, Value, Wire};
 use parallax_fixture_db::{PINNED_POSTGRES, provisioner};
 
 /// An entity keyed by text, with a member the application states once.
@@ -814,11 +814,19 @@ async fn a_refused_write_leaves_the_attempt_free_to_commit() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_write_that_affects_no_row_is_a_missing_target_at_commit() {
+async fn a_write_that_affects_no_row_is_a_missing_target_at_commit_under_either_preference() {
     let database = database().await;
     skip(&database, "update or delete").await;
-    let db = scope(&database).await;
-    for delete in [false, true] {
+    let root = connect(&database).await;
+    for (delete, preference) in [
+        (false, Concurrency::Optimistic),
+        (true, Concurrency::Optimistic),
+        (false, Concurrency::Locking),
+        (true, Concurrency::Locking),
+    ] {
+        let db = root
+            .with_concurrency_preference(preference)
+            .using_database_login();
         let outcome = db
             .transact(async |tx| {
                 tx.insert(lin()).await?;
@@ -831,10 +839,19 @@ async fn a_write_that_affects_no_row_is_a_missing_target_at_commit() {
                 Ok::<_, AppError>("committed")
             })
             .await;
+        let Err(AppError::Parallax(error)) = outcome else {
+            panic!("expected a Parallax failure, got {outcome:?}");
+        };
         assert_eq!(
-            app_failure(outcome),
-            (ErrorKind::Conflict, "missing-target")
+            (error.kind(), error.code(), error.is_transient()),
+            (ErrorKind::Conflict, "missing-target", false)
         );
+        let effect = error.as_write_effect().unwrap();
+        assert_eq!(
+            effect.keys().collect::<Vec<_>>(),
+            [[Value::Int64(1)].as_slice()]
+        );
+        assert_eq!((effect.expected_rows(), effect.affected_rows()), (1, 0));
     }
     assert_eq!(
         wallets(&database).await,
@@ -859,10 +876,16 @@ async fn a_write_that_affects_more_rows_than_its_key_names_is_corruption() {
             Ok::<_, AppError>(())
         })
         .await;
+    let Err(AppError::Parallax(error)) = outcome else {
+        panic!("expected a Parallax failure, got {outcome:?}");
+    };
     assert_eq!(
-        app_failure(outcome),
+        (error.kind(), error.code()),
         (ErrorKind::Internal, "cardinality-corruption")
     );
+    let effect = error.as_write_effect().unwrap();
+    assert_eq!(effect.entity().to_string(), "Wallet");
+    assert_eq!((effect.expected_rows(), effect.affected_rows()), (1, 2));
 }
 
 #[tokio::test(flavor = "multi_thread")]

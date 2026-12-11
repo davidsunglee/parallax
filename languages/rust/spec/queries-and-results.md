@@ -138,10 +138,11 @@ while let Some(order) = orders.try_next().await? { .. }
   set. A page follows the query's Sort Keys, then its primary key ascending
   unless a Sort Key orders by it, and the query's `.limit(..)` caps every
   page. A page of size zero is refused when awaited, as
-  `query-clause-invalid`. Inside `transact`, a page of an entity with no
-  version member, whose reads there lock, is refused as
-  `query-feature-unsupported` before any statement, the flush of buffered
-  writes included; a scope and `read_only` page any entity.
+  `query-clause-invalid`. Inside `transact`, a page of an entity whose reads
+  there lock, its strategy under the transaction's concurrency preference
+  being Locking, is refused as `query-feature-unsupported` before any
+  statement, the flush of buffered writes included; a scope and `read_only`
+  page any entity.
 - **`stream(query)`** delivers results page by page, `.page_size(n)` results
   to a page and 1024 unless it is set, in the order a page follows, the
   query's `.limit(..)` capping the whole stream. The stream implements
@@ -159,7 +160,7 @@ while let Some(order) = orders.try_next().await? { .. }
     releases it before the page's first result is handed out.
   - A stream a transaction opened borrows that transaction's context, and
     flushes its buffered writes before each page. Inside `transact`, a
-    stream of an entity with no version member is refused as
+    stream of an entity whose reads there lock is refused as
     `query-feature-unsupported`, as such a page is.
 
   [Execution](execution.md#dropping-and-deadlines) states what dropping a

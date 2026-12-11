@@ -9,6 +9,7 @@ pub use parallax::BindingRefusal
 pub use parallax::Cardinality
 pub use parallax::ColumnSlot
 pub use parallax::ColumnTier
+pub use parallax::Concurrency
 pub use parallax::ConversionError
 pub use parallax::DatabaseError
 pub use parallax::Date
@@ -57,6 +58,7 @@ pub use parallax::ValueObject
 pub use parallax::ValueObjectAttributeMetadata
 pub use parallax::ValueObjectMetadata
 pub use parallax::Version
+pub use parallax::WriteEffect
 pub mod parallax::prelude
 pub use parallax::prelude::Entity
 pub use parallax::prelude::ValueObject
@@ -207,6 +209,7 @@ impl parallax::Database
 pub fn parallax::Database::builder<A: parallax_core::port::DatabaseAdapter, M: parallax::RootModel>(A, M, impl core::convert::Into<parallax_core::database_binding::Binding>) -> parallax::DatabaseBuilder<A, M>
 pub async fn parallax::Database::connect<A: parallax_core::port::DatabaseAdapter, M: parallax::RootModel>(A, M, impl core::convert::Into<parallax_core::database_binding::Binding>) -> core::result::Result<Self, parallax_core::error::Error>
 pub fn parallax::Database::using_database_login(&self) -> parallax::ScopedDatabase
+pub fn parallax::Database::with_concurrency_preference(&self, parallax_core::concurrency::Concurrency) -> Self
 pub fn parallax::Database::with_isolation(&self, parallax_core::port::IsolationLevel) -> Self
 pub fn parallax::Database::with_retry_policy(&self, parallax_core::auto_retry::RetryPolicy) -> Self
 impl core::clone::Clone for parallax::Database
@@ -557,6 +560,7 @@ impl parallax::ScopedDatabase
 pub async fn parallax::ScopedDatabase::read_only<E, T>(&self, impl core::ops::async_function::AsyncFn(&parallax::ReadOnlyTxnContext) -> core::result::Result<T, E>) -> core::result::Result<T, E> where E: core::convert::From<parallax_core::error::Error>
 pub fn parallax::ScopedDatabase::stream<Q: parallax::Query + 'static>(&self, Q) -> parallax::SnapshotStream<'static, <Q as parallax::Query>::Target>
 pub async fn parallax::ScopedDatabase::transact<E, T>(&self, impl core::ops::async_function::AsyncFn(&parallax::TxnContext) -> core::result::Result<T, E>) -> core::result::Result<T, E> where E: core::convert::From<parallax_core::error::Error>
+pub fn parallax::ScopedDatabase::with_concurrency_preference(&self, parallax_core::concurrency::Concurrency) -> Self
 pub fn parallax::ScopedDatabase::with_isolation(&self, parallax_core::port::IsolationLevel) -> Self
 pub fn parallax::ScopedDatabase::with_retry_policy(&self, parallax_core::auto_retry::RetryPolicy) -> Self
 impl core::clone::Clone for parallax::ScopedDatabase

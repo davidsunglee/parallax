@@ -5,7 +5,9 @@ use std::sync::Arc;
 
 use crate::database_binding::{BindingPhase, BindingRefusal};
 use crate::db_error::{Category, DatabaseError};
+use crate::model::EntityIdentity;
 use crate::port::{AcquisitionReason, PortError};
+use crate::value::Value;
 
 /// What a failure asks of its caller. A kind exists only where handling
 /// differs; [`Error::code`] tells failures of one kind apart.
@@ -43,6 +45,7 @@ struct Detail {
     transient: bool,
     database: Option<DatabaseError>,
     binding: Option<BindingRefusal>,
+    write_effect: Option<WriteEffect>,
     source: Option<Arc<dyn std::error::Error + Send + Sync>>,
 }
 
@@ -57,6 +60,7 @@ impl Error {
             transient: false,
             database: None,
             binding: None,
+            write_effect: None,
             source: None,
         }))
     }
@@ -69,6 +73,11 @@ impl Error {
     /// This failure with `note` after its message.
     pub(crate) fn noting(mut self, note: &str) -> Self {
         self.0.message = format!("{}; {note}", self.0.message);
+        self
+    }
+
+    pub(crate) fn with_write_effect(mut self, effect: WriteEffect) -> Self {
+        self.0.write_effect = Some(effect);
         self
     }
 
@@ -104,6 +113,61 @@ impl Error {
     #[must_use]
     pub fn as_binding_refusal(&self) -> Option<&BindingRefusal> {
         self.0.binding.as_ref()
+    }
+
+    /// What a write that affected another number of rows than it expected
+    /// wrote.
+    #[must_use]
+    pub fn as_write_effect(&self) -> Option<&WriteEffect> {
+        self.0.write_effect.as_ref()
+    }
+}
+
+/// What a write effect failure reports, and nothing else: the entity, the
+/// key of each object the failed statement wrote, and how many rows it
+/// expected to affect and affected.
+#[derive(Debug, Clone, PartialEq)]
+pub struct WriteEffect {
+    entity: EntityIdentity,
+    keys: Box<[Box<[Value]>]>,
+    expected: u64,
+    affected: u64,
+}
+
+impl WriteEffect {
+    pub(crate) fn new(
+        entity: EntityIdentity,
+        keys: Box<[Box<[Value]>]>,
+        expected: u64,
+        affected: u64,
+    ) -> Self {
+        Self {
+            entity,
+            keys,
+            expected,
+            affected,
+        }
+    }
+
+    #[must_use]
+    pub fn entity(&self) -> &EntityIdentity {
+        &self.entity
+    }
+
+    /// Each object's key values, in key order, in the order the statement
+    /// wrote the objects.
+    pub fn keys(&self) -> impl ExactSizeIterator<Item = &[Value]> {
+        self.keys.iter().map(AsRef::as_ref)
+    }
+
+    #[must_use]
+    pub fn expected_rows(&self) -> u64 {
+        self.expected
+    }
+
+    #[must_use]
+    pub fn affected_rows(&self) -> u64 {
+        self.affected
     }
 }
 

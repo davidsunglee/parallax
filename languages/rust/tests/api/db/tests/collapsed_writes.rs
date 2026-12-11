@@ -394,12 +394,13 @@ async fn a_collapsed_deletion_that_affects_fewer_rows_than_its_keys_is_a_missing
         (error.kind(), error.code()),
         (ErrorKind::Conflict, "missing-target")
     );
-    assert!(
-        error
-            .to_string()
-            .contains("of keys [Int64(1)], [Int64(2)] expected 2 row(s) and affected 1"),
-        "{error}"
+    let effect = error.as_write_effect().unwrap();
+    assert_eq!(effect.entity().to_string(), "Wallet");
+    assert_eq!(
+        effect.keys().collect::<Vec<_>>(),
+        [[Value::Int64(1)].as_slice(), [Value::Int64(2)].as_slice()]
     );
+    assert_eq!((effect.expected_rows(), effect.affected_rows()), (2, 1));
     assert_eq!(
         wallets(&database).await,
         ["1 ada 100 null", "2 grace 250 savings"]

@@ -24,15 +24,15 @@ pub use entity::{
 pub use field_type::FieldType;
 pub use parallax_core::{
     AdaptiveBackoff, AsOfAxisMetadata, AttributeMetadata, Binding, BindingIssue, BindingPhase,
-    BindingRefusal, Cardinality, ColumnSlot, ColumnTier, ConversionError, DatabaseError, Date,
-    DomainModel, Edition, EntityIdentity, EntityLayout, EntityMetadata, EntityRow, Error,
-    ErrorKind, IndexMetadata, InheritanceMetadata, InheritanceStrategy, IsolationLevel,
-    JoinMetadata, KeySequence, ModelIssue, ModelIssues, ModelLocation, Multiplicity,
-    NestedValueObjectMetadata, NeutralType, NullPlacement, Numeric, NumericParameters,
-    PersistenceMode, PrimaryKeyGeneration, RelationshipKind, RelationshipMetadata,
-    RelationshipOrderMetadata, RetryPolicy, SlotContributor, SlotPosition, SortDirection,
-    StorageLayout, TemporalDimension, Temporality, Time, Timestamp, TxnOptions, Uuid, Value,
-    ValueObjectAttributeMetadata, ValueObjectMetadata, Version,
+    BindingRefusal, Cardinality, ColumnSlot, ColumnTier, Concurrency, ConversionError,
+    DatabaseError, Date, DomainModel, Edition, EntityIdentity, EntityLayout, EntityMetadata,
+    EntityRow, Error, ErrorKind, IndexMetadata, InheritanceMetadata, InheritanceStrategy,
+    IsolationLevel, JoinMetadata, KeySequence, ModelIssue, ModelIssues, ModelLocation,
+    Multiplicity, NestedValueObjectMetadata, NeutralType, NullPlacement, Numeric,
+    NumericParameters, PersistenceMode, PrimaryKeyGeneration, RelationshipKind,
+    RelationshipMetadata, RelationshipOrderMetadata, RetryPolicy, SlotContributor, SlotPosition,
+    SortDirection, StorageLayout, TemporalDimension, Temporality, Time, Timestamp, TxnOptions,
+    Uuid, Value, ValueObjectAttributeMetadata, ValueObjectMetadata, Version, WriteEffect,
 };
 pub use parallax_macros::{Entity, ValueObject};
 pub use read::{

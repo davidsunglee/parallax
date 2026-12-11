@@ -1,6 +1,7 @@
 use std::cmp::Ordering;
 
-use super::Value;
+use super::{MemberMask, Value};
+use crate::model::MemberPosition;
 use crate::value_types::{Date, Numeric, Time, Timestamp, Uuid};
 
 #[test]
@@ -45,4 +46,24 @@ fn a_value_orders_against_another_of_its_type_and_no_other() {
         Value::Float64(f64::NAN).ordering(&Value::Float64(0.0)),
         None
     );
+}
+
+#[test]
+fn a_member_mask_ranks_and_unites_members_across_words() {
+    let members = |positions: &[usize]| -> MemberMask {
+        positions.iter().copied().map(MemberPosition::new).collect()
+    };
+    let wide = members(&[70, 1, 64]);
+    assert_eq!(
+        wide.members()
+            .map(MemberPosition::index)
+            .collect::<Vec<_>>(),
+        [1, 64, 70]
+    );
+    assert_eq!(wide.rank(MemberPosition::new(70)), Some(2));
+    assert_eq!(wide.rank(MemberPosition::new(2)), None);
+    assert!(!wide.contains(MemberPosition::new(200)));
+    let united = members(&[3]).union(&wide);
+    assert_eq!(united, members(&[1, 3, 64, 70]));
+    assert_eq!(united, wide.union(&members(&[3])));
 }

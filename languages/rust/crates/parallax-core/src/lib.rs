@@ -41,11 +41,12 @@ mod write_payload;
 
 pub use auto_retry::{AdaptiveBackoff, RetryPolicy};
 pub use cache::LruCache;
+pub use concurrency::Concurrency;
 pub use database_binding::{
     Binding, BindingIssue, BindingPhase, BindingRefusal, Location, ResolvedBinding, ResolvedTable,
     SequenceOverride, TableOverride, resolve,
 };
-pub use error::{Error, ErrorKind};
+pub use error::{Error, ErrorKind, WriteEffect};
 pub use execution::{Edition, Runtime, TxnAttempt, TxnOptions};
 pub use object_query::{IncludePath, ObjectQuery, SortKey, UnbuiltClause};
 pub use predicate::{

@@ -5,7 +5,7 @@ mod common;
 
 use common::{AppError, app_failure, failure};
 use parallax::prelude::*;
-use parallax::{Database, ErrorKind, Node, ScopedDatabase, SnapshotPage, Value, Wire};
+use parallax::{Concurrency, Database, ErrorKind, Node, ScopedDatabase, SnapshotPage, Value, Wire};
 use parallax_fixture_db::{PINNED_POSTGRES, TestDatabase, provisioner};
 use parallax_postgres::PostgresBinding;
 
@@ -257,6 +257,17 @@ async fn every_reader_reads_a_page_and_a_writable_one_refuses_a_locking_page_bef
         app_failure(refused),
         (ErrorKind::Usage, "query-feature-unsupported"),
         "the refusal precedes the flush, whose duplicate key would fail the read"
+    );
+    let versioned_under_locking = db
+        .with_concurrency_preference(Concurrency::Locking)
+        .transact(async |tx| {
+            tx.page(Order::all(), 2).await?;
+            Ok::<_, AppError>(())
+        })
+        .await;
+    assert_eq!(
+        app_failure(versioned_under_locking),
+        (ErrorKind::Usage, "query-feature-unsupported")
     );
     assert_eq!(locked_items(&database).await, Vec::<i64>::new());
 }
