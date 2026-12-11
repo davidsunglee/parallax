@@ -6,7 +6,7 @@ use std::fmt;
 use std::future::{Future, poll_fn};
 use std::io;
 use std::num::NonZeroUsize;
-use std::pin::Pin;
+use std::pin::{Pin, pin};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::task::Poll;
@@ -225,17 +225,53 @@ impl Pool {
         Instant::now() + self.acquire_timeout
     }
 
-    /// A lease on an idle connection or a new one, by `deadline`.
+    /// A lease on an idle connection or a new one, by `deadline`, whatever
+    /// thread polls the acquisition.
     pub(crate) async fn acquire(
         self: &Arc<Self>,
         deadline: Instant,
     ) -> Result<Lease, AcquisitionError> {
-        let permit = self.permit(deadline).await?;
-        let physical = match self.take_idle_or_reserve() {
-            Ok(physical) => physical,
-            Err(reservation) => self.establish(reservation, deadline).await?,
-        };
-        self.admit(physical, permit, deadline)
+        self.on_runtime(async {
+            let permit = self.permit(deadline).await?;
+            let physical = match self.take_idle_or_reserve() {
+                Ok(physical) => physical,
+                Err(reservation) => self.establish(reservation, deadline).await?,
+            };
+            self.admit(physical, permit, deadline)
+        })
+        .await
+    }
+
+    /// A lease whose every statement, the session setup included, answers by
+    /// `deadline`: acquired by it, and with the time left before it as the
+    /// session's statement timeout.
+    pub(crate) async fn acquire_bounded(
+        self: &Arc<Self>,
+        deadline: Instant,
+    ) -> Result<Lease, PortError> {
+        let mut lease = self
+            .acquire(deadline)
+            .await
+            .map_err(PortError::Acquisition)?;
+        lease.deadline = Some(deadline);
+        let left = deadline.saturating_duration_since(Instant::now());
+        let milliseconds = left.as_millis().max(1);
+        lease
+            .command(&format!("set statement_timeout = {milliseconds}"))
+            .await?;
+        Ok(lease)
+    }
+
+    /// `future`, polled inside the pool's runtime, so that the timers,
+    /// sockets and tasks it starts belong to that runtime and not to
+    /// whatever polls it.
+    async fn on_runtime<F: Future>(&self, future: F) -> F::Output {
+        let mut future = pin!(future);
+        poll_fn(|context| {
+            let _entered = self.runtime.enter();
+            future.as_mut().poll(context)
+        })
+        .await
     }
 
     /// Leases `physical` unless the pool has closed or `deadline` has passed
@@ -542,6 +578,8 @@ pub(crate) struct Lease {
     ended: AtomicBool,
     /// Set while a transaction this lease began is open.
     in_transaction: AtomicBool,
+    /// When every statement of a bounded lease must have answered by.
+    deadline: Option<Instant>,
     _permit: OwnedSemaphorePermit,
 }
 
@@ -553,6 +591,7 @@ impl Lease {
             abandoned: AtomicBool::new(false),
             ended: AtomicBool::new(false),
             in_transaction: AtomicBool::new(false),
+            deadline: None,
             _permit: permit,
         }
     }
@@ -671,6 +710,15 @@ impl<'l> Running<'l> {
     }
 }
 
+/// Whether `answer` is the server cancelling a statement that outran the
+/// session's statement timeout, which a bounded lease alone sets.
+fn timed_out<T>(answer: &Result<T, PortError>) -> bool {
+    matches!(answer, Err(PortError::Database(error)) if error.native_code() == Some(QUERY_CANCELED))
+}
+
+/// The SQLSTATE of a statement the server cancelled.
+const QUERY_CANCELED: &str = "57014";
+
 impl Drop for Running<'_> {
     fn drop(&mut self) {
         if !self.1 {
@@ -682,9 +730,35 @@ impl Drop for Running<'_> {
 impl Lease {
     /// Runs `sql` in a simple query, outside the prepared statements.
     async fn command(&self, sql: &str) -> Result<(), PortError> {
-        let running = Running::on(self);
-        let outcome = self.client().batch_execute(sql).await;
-        running.answered(outcome)
+        self.bounded(async {
+            let running = Running::on(self);
+            let outcome = self.client().batch_execute(sql).await;
+            running.answered(outcome)
+        })
+        .await
+    }
+
+    /// What `execution` answers, which on a bounded lease must answer by
+    /// its deadline: one that cannot is abandoned, and one answering past
+    /// it, or cancelled by the session's statement timeout, fails as a spent
+    /// budget too.
+    async fn bounded<T>(
+        &self,
+        execution: impl Future<Output = Result<T, PortError>>,
+    ) -> Result<T, PortError> {
+        let Some(deadline) = self.deadline else {
+            return execution.await;
+        };
+        let timed = async { timeout_at(deadline, execution).await };
+        let answered = self.pool.on_runtime(timed).await.ok();
+        answered
+            .filter(|answer| Instant::now() < deadline && !timed_out(answer))
+            .unwrap_or_else(|| {
+                Err(PortError::Acquisition(AcquisitionError::new(
+                    AcquisitionReason::Timeout,
+                    None,
+                )))
+            })
     }
 
     /// Ends the open transaction as `end` asks and releases the connection.
@@ -732,7 +806,7 @@ impl PortConnection for Lease {
     }
 
     fn execute_rows<'a>(&'a self, statement: &'a Statement) -> PortFuture<'a, Box<dyn ResultSet>> {
-        Box::pin(async move {
+        Box::pin(self.bounded(async move {
             let parameters = Parameters::of(statement);
             let running = Running::on(self);
             let outcome = match self.prepared(statement.sql()).await {
@@ -746,11 +820,11 @@ impl PortConnection for Lease {
             running
                 .answered(outcome)
                 .map(|rows| Box::new(Rows::from(rows)) as Box<dyn ResultSet>)
-        })
+        }))
     }
 
     fn execute_count<'a>(&'a self, statement: &'a Statement) -> PortFuture<'a, u64> {
-        Box::pin(async move {
+        Box::pin(self.bounded(async move {
             let parameters = Parameters::of(statement);
             let running = Running::on(self);
             let outcome = match self.prepared(statement.sql()).await {
@@ -762,7 +836,7 @@ impl PortConnection for Lease {
                 Err(error) => Err(error),
             };
             running.answered(outcome)
-        })
+        }))
     }
 
     fn release(mut self: Box<Self>) -> Release {

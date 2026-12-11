@@ -55,7 +55,7 @@ pub(super) async fn sequence(context: &Context<'_>) -> Result<Ran, Failure> {
                 .ledger
                 .since(read)
                 .iter()
-                .map(|statement| Emission::of(format!("/writeSequence/{index}"), statement)),
+                .map(|call| Emission::of(format!("/writeSequence/{index}"), call)),
         );
     }
     let calls = context.ledger.mark();

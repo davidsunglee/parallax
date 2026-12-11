@@ -49,16 +49,18 @@ pub fn sequence(value: Option<&JsonValue>) -> &[JsonValue] {
     }
 }
 
+/// A statement as a comparison reads it: the pointer of the step it belongs
+/// to, the purpose it names, its normalized Postgres text and its Postgres
+/// binds.
+pub type Read = (String, String, String, JsonValue);
+
 /// The statements a case states, each under the pointer of the step its
 /// golden is authored at; a choreography's, round by round and node by node.
-pub fn stated(case: &JsonValue, then: &JsonValue) -> Vec<(String, String, JsonValue)> {
+pub fn stated(case: &JsonValue, then: &JsonValue) -> Vec<Read> {
     let under = |pointer: String, entries: &[JsonValue]| {
         entries
             .iter()
-            .map(|entry| {
-                let (sql, binds) = statement(entry);
-                (pointer.clone(), sql, binds)
-            })
+            .map(|entry| read(pointer.clone(), entry))
             .collect::<Vec<_>>()
     };
     let when = get(case, "when");
@@ -94,23 +96,29 @@ pub fn stated(case: &JsonValue, then: &JsonValue) -> Vec<(String, String, JsonVa
             })
             .collect(),
         "writeSequence" => {
-            let statements = sequence(get(then, "statements"));
-            let counts = sequence(when.and_then(|when| get(when, "writeSequence")))
+            let counts: Vec<usize> = sequence(when.and_then(|when| get(when, "writeSequence")))
                 .iter()
                 .map(|entry| match get(entry, "statements") {
                     Some(JsonValue::Integer(count)) => {
                         usize::try_from(count.as_i64().unwrap()).unwrap()
                     }
                     _ => 1,
-                });
-            counts
-                .enumerate()
-                .scan(0, |start, (index, count)| {
-                    let entries = statements.get(*start..*start + count).unwrap_or(&[]);
-                    *start += count;
-                    Some(under(format!("/writeSequence/{index}"), entries))
                 })
-                .flatten()
+                .collect();
+            // A reservation belongs to the step whose statements follow it
+            // and counts toward none of them.
+            let (mut step, mut taken) = (0, 0);
+            sequence(get(then, "statements"))
+                .iter()
+                .map(|entry| {
+                    while counts.get(step).is_some_and(|count| taken == *count) {
+                        (step, taken) = (step + 1, 0);
+                    }
+                    if get(entry, "purpose").is_none() {
+                        taken += 1;
+                    }
+                    read(format!("/writeSequence/{step}"), entry)
+                })
                 .collect()
         }
         "scenario" => sequence(when.and_then(|when| get(when, "scenario")))
@@ -160,14 +168,17 @@ pub fn statement(entry: &JsonValue) -> (String, JsonValue) {
     )
 }
 
+/// `entry`, a golden or an emission, read under `pointer`.
+fn read(pointer: String, entry: &JsonValue) -> Read {
+    let (sql, binds) = statement(entry);
+    (pointer, text(get(entry, "purpose")).to_owned(), sql, binds)
+}
+
 /// The statements an envelope emitted, each under its case pointer, read as
 /// a golden is.
-pub fn emitted(envelope: &JsonValue) -> Vec<(String, String, JsonValue)> {
+pub fn emitted(envelope: &JsonValue) -> Vec<Read> {
     sequence(get(envelope, "emissions"))
         .iter()
-        .map(|emission| {
-            let (sql, binds) = statement(emission);
-            (text(get(emission, "casePointer")).to_owned(), sql, binds)
-        })
+        .map(|emission| read(text(get(emission, "casePointer")).to_owned(), emission))
         .collect()
 }

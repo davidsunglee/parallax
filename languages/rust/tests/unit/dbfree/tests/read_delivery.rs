@@ -235,6 +235,10 @@ impl DatabasePort for Unconnected {
         unreachable!("each test hands its read a scripted connection")
     }
 
+    fn acquire_for_reservation(&self) -> PortFuture<'_, Box<dyn PortConnection>> {
+        unreachable!("a read allocates no key")
+    }
+
     fn current_task(&self) -> Option<TaskId> {
         None
     }

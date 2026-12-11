@@ -88,6 +88,7 @@ impl Authored {
     pub(crate) fn emission(&self, pointer: String) -> Emission {
         Emission {
             pointer,
+            purpose: None,
             sql: self.sql.clone(),
             binds: self.binds.clone(),
         }

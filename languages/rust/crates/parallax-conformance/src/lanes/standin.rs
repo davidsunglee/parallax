@@ -161,6 +161,10 @@ impl DatabasePort for StandinPort {
         Box::pin(async move { Ok(connection) })
     }
 
+    fn acquire_for_reservation(&self) -> PortFuture<'_, Box<dyn PortConnection>> {
+        self.acquire()
+    }
+
     fn current_task(&self) -> Option<TaskId> {
         tokio::task::try_id()
             .and_then(|id| id.to_string().parse().ok())
@@ -257,6 +261,10 @@ impl DatabasePort for RefusingPort {
 
     fn acquire(&self) -> PortFuture<'_, Box<dyn PortConnection>> {
         Box::pin(async { Ok(Box::new(RefusingConnection) as Box<dyn PortConnection>) })
+    }
+
+    fn acquire_for_reservation(&self) -> PortFuture<'_, Box<dyn PortConnection>> {
+        self.acquire()
     }
 
     fn current_task(&self) -> Option<TaskId> {

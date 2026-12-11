@@ -35,7 +35,9 @@ impl Ingress {
 /// writes. Every member is judged in declaration order, a nullable one Wire
 /// input omits stated empty, and an explicit version opened at its initial
 /// version; the statement writes every member but one the input omits and
-/// the framework does not supply.
+/// the framework does not supply. A key the input omits whose key sequence
+/// allocates it is absent from both, since a key is supplied or omitted by
+/// whether its member was stated and never by its value.
 pub(super) fn opening(
     entity: EntityMetadata<'_>,
     payload: Payload,
@@ -53,6 +55,9 @@ pub(super) fn opening(
         (EntityRow::absent(members), EntityRow::absent(members)),
         |(opened, written), (position, (attribute, value))| {
             let member = MemberPosition::new(position);
+            if value.is_none() && attribute.key_sequence().is_some() {
+                return Ok((opened, written));
+            }
             let value = if attribute.optimistic_locking() {
                 Version::INITIAL.value(attribute.neutral_type()).map(Ok)
             } else {

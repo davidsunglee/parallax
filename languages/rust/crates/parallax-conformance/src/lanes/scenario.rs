@@ -14,7 +14,7 @@ use parallax_yaml_json::{JsonValue, to_value};
 use tokio::sync::{Mutex, mpsc, oneshot};
 
 use super::writes::{self, Mutation};
-use super::{Context, Delivery, Emission, Failure, Ran, count, object};
+use super::{Call, Context, Delivery, Emission, Failure, Ran, count, object};
 use crate::corpus::{self, Unassembled};
 
 /// One submission a write step makes, owned so a group's task can carry it.
@@ -336,20 +336,17 @@ fn read(source: Option<usize>, published: &[Published]) -> Option<&[Node<Wire>]>
 fn step_emissions<'s>(
     index: usize,
     fields: &parallax_yaml_json::Mapping,
-    calls: &'s [parallax_core::Statement],
+    calls: &'s [Call],
 ) -> impl Iterator<Item = Emission> + 's {
     let finds = fields.get("objectQuery").is_some();
-    calls.iter().filter_map(move |statement| {
-        let member = match (finds, statement.sql().starts_with("select")) {
+    calls.iter().filter_map(move |call| {
+        let member = match (finds, call.statement.sql().starts_with("select")) {
             (true, true) => "objectQuery",
             (true, false) => "flush",
             (false, true) => return None,
             (false, false) => "write",
         };
-        Some(Emission::of(
-            format!("/scenario/{index}/{member}"),
-            statement,
-        ))
+        Some(Emission::of(format!("/scenario/{index}/{member}"), call))
     })
 }
 

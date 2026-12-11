@@ -44,6 +44,16 @@ pub trait DatabasePort: Send + Sync + 'static {
     /// nothing leased.
     fn acquire(&self) -> PortFuture<'_, Box<dyn PortConnection>>;
 
+    /// One single-use lease on the connection key reservations run on: one
+    /// at a time, opened when first needed, apart from the connections
+    /// [`DatabasePort::acquire`] leases, and under the deployment's login.
+    /// It begins no transaction, so each statement commits on its own. One
+    /// acquisition budget bounds the wait, the connection and every
+    /// statement the lease runs: a statement that cannot answer within it
+    /// fails as an acquisition timeout. Dropping the future gives up the
+    /// caller's place and leaves nothing leased.
+    fn acquire_for_reservation(&self) -> PortFuture<'_, Box<dyn PortConnection>>;
+
     /// The task of this adapter's async runtime being polled on the calling
     /// thread, or `None` for a poll outside any task it runs.
     fn current_task(&self) -> Option<TaskId>;

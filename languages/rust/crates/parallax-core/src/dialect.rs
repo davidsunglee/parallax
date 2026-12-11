@@ -3,6 +3,7 @@
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::RangeInclusive;
 use std::sync::LazyLock;
 
 use crate::neutral_type::NeutralType;
@@ -15,6 +16,22 @@ pub struct Dialect {
     native_error_code: NativeErrorCode,
     array_cast: ArrayCast,
     null_order: NullOrder,
+    sequences: NativeSequences,
+}
+
+/// What a dialect's native sequences hold and how a block is reserved from
+/// one (`m-dialect` *Native sequences*).
+#[derive(Debug, PartialEq, Eq)]
+struct NativeSequences {
+    /// The values every native sequence can hold, inclusive.
+    bounds: (i64, i64),
+    /// One statement that advances the sequence its one `?` names, resolved
+    /// as written, and reads back its live definition: the block's first
+    /// value, then the increment, minimum, maximum, whether it cycles, and
+    /// its data type. A name no sequence holds answers no row.
+    reservation: &'static str,
+    /// The native code a sequence past its bound is refused under.
+    exhausted: &'static str,
 }
 
 /// Where a dialect's `order by` sorts a null when a term states no
@@ -61,6 +78,14 @@ impl Dialect {
         native_error_code: NativeErrorCode::Sqlstate,
         array_cast: ArrayCast::Postgres,
         null_order: NullOrder::Largest,
+        sequences: NativeSequences {
+            bounds: (i64::MIN, i64::MAX),
+            reservation: "select pg_catalog.nextval(t0.seqrelid) first_key, \
+                t0.seqincrement increment, t0.seqmin minimum, t0.seqmax maximum, \
+                t0.seqcycle cycles, pg_catalog.format_type(t0.seqtypid, null) data_type \
+                from pg_catalog.pg_sequence t0 where t0.seqrelid = pg_catalog.to_regclass(?)",
+            exhausted: "2200H",
+        },
     };
 
     /// The stable identifier a case keys its per-dialect statements by.
@@ -102,6 +127,29 @@ impl Dialect {
     #[must_use]
     pub(crate) fn null_order(&self) -> NullOrder {
         self.null_order
+    }
+
+    /// The keys a native sequence can hand out for a key of `key_type`, an
+    /// `Int32` or an `Int64` as every key-sequence key is: the type's values
+    /// intersected with what the dialect's sequences hold.
+    pub(crate) fn key_range(&self, key_type: NeutralType) -> RangeInclusive<i64> {
+        let (low, high) = match key_type {
+            NeutralType::Int32 => (i64::from(i32::MIN), i64::from(i32::MAX)),
+            _ => (i64::MIN, i64::MAX),
+        };
+        let (floor, ceiling) = self.sequences.bounds;
+        low.max(floor)..=high.min(ceiling)
+    }
+
+    /// The statement that reserves a block from the native sequence its one
+    /// `?` names and reads back the live definition it was reserved under.
+    pub(crate) fn reservation(&self) -> &'static str {
+        self.sequences.reservation
+    }
+
+    /// Whether native `code` reports a sequence that reached its bound.
+    pub(crate) fn reports_sequence_exhaustion(&self, code: &str) -> bool {
+        code == self.sequences.exhausted
     }
 
     /// `identifier` as SQL: bare when it is a simple lowercase name outside

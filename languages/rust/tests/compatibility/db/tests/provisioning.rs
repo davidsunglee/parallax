@@ -197,6 +197,7 @@ fn the_rule_selects_the_qualifying_provisioning_cases() {
             "m-model-evolution-001-provisioning-from-absent",
             "m-model-evolution-074-provisioning-equal-table-names-in-two-qualifiers",
             "m-schema-delta-001-identifier-limit-truncation",
+            "m-schema-delta-012-a-shared-allocator-is-created-once",
         ]
     );
 }

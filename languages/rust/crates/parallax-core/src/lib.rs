@@ -43,8 +43,8 @@ pub use auto_retry::{AdaptiveBackoff, RetryPolicy};
 pub use cache::LruCache;
 pub use concurrency::Concurrency;
 pub use database_binding::{
-    Binding, BindingIssue, BindingPhase, BindingRefusal, Location, ResolvedBinding, ResolvedTable,
-    SequenceOverride, TableOverride, resolve,
+    Binding, BindingIssue, BindingPhase, BindingRefusal, Location, ResolvedBinding,
+    ResolvedSequence, ResolvedTable, SequenceOverride, TableOverride, resolve,
 };
 pub use error::{Error, ErrorKind, WriteEffect};
 pub use execution::{Edition, Runtime, TxnAttempt, TxnOptions};
@@ -56,7 +56,9 @@ pub use provenance::{AttemptId, InsertionAuthority, Origin, ReadEvidence, RootId
 pub use read_delivery::{Edges, FetchedGraph, FetchedTable, Following, MemberCells, PositionRows};
 pub use read_planning::{IncludeTree, Included, ReadPlan, entity_named};
 pub use storage_layout::{ColumnSlot, ColumnTier, EntityLayout, SlotContributor, SlotPosition};
-pub use unit_work::{DeferredPayload, Payload, Source, StatedKey, WriteEvidence, WriteIntent};
+pub use unit_work::{
+    DeferredPayload, Opening, Payload, Source, StatedKey, WriteEvidence, WriteIntent,
+};
 
 pub use credentials::{CredentialError, CredentialSource, Credentials, DriverManaged, Password};
 pub use db_error::{Category, DatabaseError, NativeFailure, PhysicalTable};

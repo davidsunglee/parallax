@@ -186,11 +186,41 @@ impl ResolvedTable {
     }
 }
 
-/// A binding placed over a model: each mapping owner's physical table.
+/// One logical allocator's physical sequence: its qualifier, its local
+/// name, and its reference in SQL, each component quoted alone.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedSequence {
+    qualifier: Vec<String>,
+    name: String,
+    reference: String,
+}
+
+impl ResolvedSequence {
+    #[must_use]
+    pub fn qualifier(&self) -> &[String] {
+        &self.qualifier
+    }
+
+    /// The raw local name, unqualified and unquoted.
+    #[must_use]
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// The qualified reference a statement names the sequence by.
+    #[must_use]
+    pub fn sql_reference(&self) -> &str {
+        &self.reference
+    }
+}
+
+/// A binding placed over a model: each mapping owner's physical table and
+/// each logical allocator's physical sequence.
 #[derive(Debug, Clone)]
 pub struct ResolvedBinding {
     dialect: &'static Dialect,
     tables: HashMap<EntityId, ResolvedTable>,
+    sequences: HashMap<String, ResolvedSequence>,
 }
 
 impl ResolvedBinding {
@@ -204,6 +234,12 @@ impl ResolvedBinding {
     #[must_use]
     pub fn table(&self, entity: EntityMetadata<'_>) -> Option<&ResolvedTable> {
         self.tables.get(&entity.id())
+    }
+
+    /// The physical sequence the logical allocator `allocator` is placed at.
+    #[must_use]
+    pub fn sequence(&self, allocator: &str) -> Option<&ResolvedSequence> {
+        self.sequences.get(allocator)
     }
 }
 
@@ -409,12 +445,28 @@ pub fn resolve(binding: &Binding, model: &DomainModel) -> Result<ResolvedBinding
             .flatten()
             .map(|(owner, table)| (owner.id(), table))
             .collect(),
+        sequences: sequences
+            .placed
+            .into_iter()
+            .map(|(allocator, relation)| {
+                let reference = relation.reference(binding.backend);
+                (
+                    allocator.to_owned(),
+                    ResolvedSequence {
+                        qualifier: relation.qualifier,
+                        name: relation.name,
+                        reference,
+                    },
+                )
+            })
+            .collect(),
     })
 }
 
-/// The issues of placing a model's logical allocators, by the position each
-/// group takes among resolution's issues.
-struct SequenceIssues {
+/// A model's logical allocators placed, and the issues of placing them, by
+/// the position each group takes among resolution's issues.
+struct SequenceIssues<'m> {
+    placed: Vec<(&'m str, Relation)>,
     unknown: Vec<BindingIssue>,
     unplaced: Vec<BindingIssue>,
     collisions: Vec<BindingIssue>,
@@ -422,11 +474,11 @@ struct SequenceIssues {
 
 /// Places every logical allocator of `model`, judging each against the
 /// tables `holders` already hold.
-fn sequence_issues(
+fn sequence_issues<'m>(
     binding: &Binding,
-    model: &DomainModel,
+    model: &'m DomainModel,
     holders: &HashMap<(&[String], &str), &EntityIdentity>,
-) -> SequenceIssues {
+) -> SequenceIssues<'m> {
     let allocators: BTreeSet<&str> = model
         .entities()
         .flat_map(|entity| entity.attributes().collect::<Vec<_>>())
@@ -473,18 +525,21 @@ fn sequence_issues(
                 )
             })
     });
-    let unplaced_sequences = sequences
+    let unplaced_sequences: Vec<BindingIssue> = sequences
         .iter()
         .filter_map(|placed| placed.as_ref().err())
         .flatten()
-        .cloned();
+        .cloned()
+        .collect();
+    let collisions = sequence_collisions
+        .into_iter()
+        .chain(sequence_table_collisions)
+        .collect();
     SequenceIssues {
         unknown: unknown_sequences.collect(),
-        unplaced: unplaced_sequences.collect(),
-        collisions: sequence_collisions
-            .into_iter()
-            .chain(sequence_table_collisions)
-            .collect(),
+        unplaced: unplaced_sequences,
+        collisions,
+        placed: sequences.into_iter().flatten().collect(),
     }
 }
 
@@ -536,13 +591,7 @@ fn place(binding: &Binding, owner: EntityMetadata<'_>) -> Result<ResolvedTable, 
         name,
         BindingIssue::new("binding-table-unresolved", entry_path),
     )?;
-    let reference = relation
-        .qualifier
-        .iter()
-        .chain([&relation.name])
-        .map(|component| binding.backend.quote(component).into_owned())
-        .collect::<Vec<_>>()
-        .join(".");
+    let reference = relation.reference(binding.backend);
     Ok(ResolvedTable {
         qualifier: relation.qualifier,
         name: relation.name,
@@ -555,6 +604,19 @@ fn place(binding: &Binding, owner: EntityMetadata<'_>) -> Result<ResolvedTable, 
 struct Relation {
     qualifier: Vec<String>,
     name: String,
+}
+
+impl Relation {
+    /// The relation as SQL names it in `dialect`: each component quoted
+    /// alone, joined by dots.
+    fn reference(&self, dialect: &Dialect) -> String {
+        self.qualifier
+            .iter()
+            .chain([&self.name])
+            .map(|component| dialect.quote(component).into_owned())
+            .collect::<Vec<_>>()
+            .join(".")
+    }
 }
 
 /// The allocator's physical sequence: its location from its entry or the

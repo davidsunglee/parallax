@@ -56,6 +56,19 @@ impl PoolOptions {
         .map_or(Ok(self), |reason| Err(ConfigurationError::new(reason)))
     }
 
+    /// The options of the pool key reservations run on: these, at one
+    /// connection with none kept open, so nothing connects until the first
+    /// reservation, and any number waiting, since each reservation spends a
+    /// budget of its own.
+    pub(crate) fn for_reservations(self) -> Self {
+        Self {
+            max_size: 1,
+            min_size: 0,
+            max_waiting: None,
+            ..self
+        }
+    }
+
     /// How often upkeep retires idle connections and restores the minimum:
     /// often enough that neither limit is overstayed by more than half of
     /// itself.

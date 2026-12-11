@@ -111,39 +111,64 @@ async fn readiness(pool: &Arc<Pool>) -> Result<(), Unready> {
 }
 
 impl PostgresAdapter {
-    fn pool(&self, prepared_statements: NonZeroUsize) -> Result<Pool, ConfigurationError> {
+    /// The writer's pool, and the pool of one its key reservations run on,
+    /// which dials the same endpoint under the same login.
+    fn pools(&self, prepared_statements: NonZeroUsize) -> Result<Pools, ConfigurationError> {
         (!self.acquire_timeout.is_zero())
             .then_some(())
             .ok_or(ConfigurationError::new("acquire_timeout must be positive"))?;
-        Ok(Pool::new(
-            self.writer.driver_config()?,
-            self.writer.credentials().clone(),
-            self.writer.pool().validated()?,
-            self.acquire_timeout,
-            prepared_statements,
-        ))
+        let config = self.writer.driver_config()?;
+        let options = self.writer.pool().validated()?;
+        let pool = |options| {
+            Arc::new(Pool::new(
+                config.clone(),
+                self.writer.credentials().clone(),
+                options,
+                self.acquire_timeout,
+                prepared_statements,
+            ))
+        };
+        Ok(Pools {
+            writer: pool(options),
+            reservations: pool(options.for_reservations()),
+        })
     }
 
-    /// A runtime published only once readiness held; a pool that never
-    /// became ready is closed before the failure is reported.
+    /// A runtime published only once readiness held on the writer's pool;
+    /// the reservation pool opens no connection until a reservation needs
+    /// one. Pools that never became ready are closed before the failure is
+    /// reported.
     async fn open_runtime(
         &self,
         prepared_statements: NonZeroUsize,
     ) -> Result<Box<dyn DatabasePort>, PortError> {
-        let pool = Arc::new(
-            self.pool(prepared_statements)
-                .map_err(PortError::Configuration)?,
-        );
-        match readiness(&pool).await {
+        let pools = self
+            .pools(prepared_statements)
+            .map_err(PortError::Configuration)?;
+        match readiness(&pools.writer).await {
             Ok(()) => {
-                pool.start_upkeep();
-                Ok(Box::new(PostgresRuntime(pool)))
+                pools.each(Pool::start_upkeep);
+                Ok(Box::new(PostgresRuntime(pools)))
             }
             Err((phase, cause, release)) => {
-                pool.close();
+                pools.each(|pool| pool.close());
                 Err(PortError::Startup(StartupError::new(phase, cause, release)))
             }
         }
+    }
+}
+
+/// The pools one runtime holds: the writer's, and the pool of one its key
+/// reservations run on.
+struct Pools {
+    writer: Arc<Pool>,
+    reservations: Arc<Pool>,
+}
+
+impl Pools {
+    fn each(&self, act: impl Fn(&Arc<Pool>)) {
+        act(&self.writer);
+        act(&self.reservations);
     }
 }
 
@@ -157,8 +182,8 @@ impl DatabaseAdapter for PostgresAdapter {
     }
 }
 
-/// An open runtime over the writer's pool. Dropping it closes the pool.
-struct PostgresRuntime(Arc<Pool>);
+/// An open runtime over its pools. Dropping it closes them.
+struct PostgresRuntime(Pools);
 
 impl DatabasePort for PostgresRuntime {
     fn dialect(&self) -> &'static Dialect {
@@ -166,12 +191,23 @@ impl DatabasePort for PostgresRuntime {
     }
 
     fn acquire(&self) -> PortFuture<'_, Box<dyn PortConnection>> {
+        let writer = &self.0.writer;
         Box::pin(async move {
-            self.0
-                .acquire(self.0.deadline())
+            writer
+                .acquire(writer.deadline())
                 .await
                 .map(|lease| Box::new(lease) as Box<dyn PortConnection>)
                 .map_err(PortError::Acquisition)
+        })
+    }
+
+    fn acquire_for_reservation(&self) -> PortFuture<'_, Box<dyn PortConnection>> {
+        let reservations = &self.0.reservations;
+        Box::pin(async move {
+            reservations
+                .acquire_bounded(reservations.deadline())
+                .await
+                .map(|lease| Box::new(lease) as Box<dyn PortConnection>)
         })
     }
 
@@ -183,17 +219,17 @@ impl DatabasePort for PostgresRuntime {
     }
 
     fn wait(&self, duration: Duration) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
-        Box::pin(self.0.wait(duration))
+        Box::pin(self.0.writer.wait(duration))
     }
 
     fn close(&self) {
-        self.0.close();
+        self.0.each(|pool| pool.close());
     }
 }
 
 impl Drop for PostgresRuntime {
     fn drop(&mut self) {
-        self.0.close();
+        self.0.each(|pool| pool.close());
     }
 }
 

@@ -14,7 +14,7 @@ mod goldens;
 use std::fs;
 use std::path::Path;
 
-use goldens::{cases, emitted, get, root, sequence, stated, text};
+use goldens::{Read, cases, emitted, get, root, sequence, stated, text};
 use parallax_conformance::Adapter;
 use parallax_core::{DomainModel, EntityMetadata, entity_named};
 use parallax_fixture_db::provisioner;
@@ -197,11 +197,11 @@ fn same_step_rows(steps: &[JsonValue], observed: Option<&JsonValue>, stated: &[J
 /// order: a read step's statements after its first are levels over keys
 /// gathered from their parents, a set compared in any order
 /// (`m-case-format`).
-fn unordered(statements: Vec<(String, String, JsonValue)>) -> Vec<(String, String, JsonValue)> {
+fn unordered(statements: Vec<Read>) -> Vec<Read> {
     let mut previous: Option<String> = None;
     statements
         .into_iter()
-        .map(|(pointer, sql, binds)| {
+        .map(|(pointer, purpose, sql, binds)| {
             let child = pointer.ends_with("objectQuery") && previous.as_ref() == Some(&pointer);
             previous = Some(pointer.clone());
             let binds = match binds {
@@ -219,7 +219,7 @@ fn unordered(statements: Vec<(String, String, JsonValue)>) -> Vec<(String, Strin
                 ),
                 binds => binds,
             };
-            (pointer, sql, binds)
+            (pointer, purpose, sql, binds)
         })
         .collect()
 }

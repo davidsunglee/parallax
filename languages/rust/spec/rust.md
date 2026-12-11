@@ -14,12 +14,12 @@ unclaimed.
     "m-api-conformance", "m-auto-retry", "m-case-format", "m-concurrency",
     "m-conformance-adapter", "m-core", "m-document-codec",
     "m-execution-authority", "m-execution-lifecycle", "m-inheritance",
-    "m-model-evolution", "m-pk-gen", "m-predicate-write", "m-schema-delta",
+    "m-model-evolution", "m-predicate-write", "m-schema-delta",
     "m-storage-layout", "m-temporal-read", "m-temporal-write",
     "m-value-object", "m-wire",
     "bitemporal", "binding-document-shape", "concurrency",
-    "database-options", "inheritance", "locking-mode", "sequence",
-    "target-write", "temporal"
+    "database-options", "inheritance", "locking-mode", "target-write",
+    "temporal"
   ]
 }
 ```
@@ -200,7 +200,7 @@ crate, test package or child module the workspace does not hold yet.
 | `m-model-formation` | `parallax_core::formation` |
 | `m-navigate` | `parallax_core::navigate` |
 | `m-object-query` | `parallax_core::object_query` |
-| `m-pk-gen` | `parallax_core` |
+| `m-pk-gen` | `parallax_core::pk_gen` |
 | `m-planned-step` | `parallax_core::planned_step` |
 | `m-predicate` | `parallax_core::predicate` |
 | `m-predicate-write` | `parallax_core` |
@@ -242,12 +242,13 @@ declares.
 | `parallax_core::db_error` | (none) |
 | `parallax_core::dialect` | (none) |
 | `parallax_core::edit` | `parallax_core` |
-| `parallax_core::execution` | `parallax_core::concurrency`, `parallax_core::model` |
+| `parallax_core::execution` | `parallax_core::concurrency`, `parallax_core::db_error`, `parallax_core::dialect`, `parallax_core::model` |
 | `parallax_core::formation` | (none) |
-| `parallax_core::formation_profile` | `parallax_core`, `parallax_core::concurrency`, `parallax_core::formation`, `parallax_core::model`, `parallax_core::relationship`, `parallax_core::storage_layout` |
+| `parallax_core::formation_profile` | `parallax_core`, `parallax_core::concurrency`, `parallax_core::formation`, `parallax_core::model`, `parallax_core::pk_gen`, `parallax_core::relationship`, `parallax_core::storage_layout` |
 | `parallax_core::model` | (none) |
 | `parallax_core::navigate` | `parallax_core::model` |
 | `parallax_core::object_query` | (none) |
+| `parallax_core::pk_gen` | `parallax_core` |
 | `parallax_core::planned_step` | (none) |
 | `parallax_core::predicate` | (none) |
 | `parallax_core::read_delivery` | `parallax_core::database_binding`, `parallax_core::model` |
@@ -313,6 +314,7 @@ crate of its own.
 | `parallax_core::model` | `parallax_core` | ordinary |
 | `parallax_core::navigate` | `parallax_core` | ordinary |
 | `parallax_core::object_query` | `parallax_core` | ordinary |
+| `parallax_core::pk_gen` | `parallax_core` | ordinary |
 | `parallax_core::planned_step` | `parallax_core` | ordinary |
 | `parallax_core::predicate` | `parallax_core` | ordinary |
 | `parallax_core::read_delivery` | `parallax_core` | ordinary |

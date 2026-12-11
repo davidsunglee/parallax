@@ -302,7 +302,13 @@ tx.delete(&order).await?;
 - A member the entity lacks is refused as `write-name-undeclared`, an
   amendment of a key or read-only member as `write-attribute-not-assignable`,
   and a required member omitted or set to `Value::Null` as
-  `write-required-attribute-missing`.
+  `write-required-attribute-missing`, except a key its
+  [key sequence](../../../core/spec/m-pk-gen.md) allocates.
+- An inserted row that omits such a key is stored under the next key of its
+  sequence, which the returned `Inserted<Wire>` reads back; a struct always
+  states its key. A key that cannot be allocated is refused with the kind
+  `Usage` and core's code, `key-sequence-missing`, `key-sequence-mismatch` or
+  `key-sequence-exhausted`, and the transaction may carry on.
 
 ### Stated targets
 
