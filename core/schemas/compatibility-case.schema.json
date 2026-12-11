@@ -177,7 +177,7 @@
       }
     },
     {
-      "description": "A boundary case (m-auto-retry bounded automatic retry): a unit-of-work loop-mechanics case the single-connection harness cannot provoke. It carries `lane: api-conformance` and is satisfied by each language's API Conformance Suite; the harness schema-validates it but does not execute it. It declares the portable unit-of-work body (`when.boundary` ordered actions), the portable expected outcome (`then.outcome`), an OPTIONAL injected fault (`given.fault`), and its retry configuration under `when.uow`. It carries no golden SQL — `then.statements` is disallowed — and `lane` is REQUIRED and pinned to `api-conformance`.",
+      "description": "A boundary case (m-auto-retry bounded automatic retry): a unit-of-work loop-mechanics case the single-connection harness cannot provoke, or a key handed out ahead of an insert (m-pk-gen), an operation a binding MAY offer and the harness therefore never performs. It carries `lane: api-conformance` and is satisfied by each language's API Conformance Suite; the harness schema-validates it but does not execute it. It declares the portable unit-of-work body (`when.boundary` ordered actions), the portable expected outcome (`then.outcome`), an OPTIONAL injected fault (`given.fault`), and its retry configuration under `when.uow`. It carries no golden SQL — `then.statements` is disallowed — and `lane` is REQUIRED and pinned to `api-conformance`.",
       "required": ["shape", "lane", "when", "then"],
       "properties": {
         "shape": { "const": "boundary" },
@@ -1383,8 +1383,13 @@
             "required": ["action"],
             "properties": {
               "action": {
-                "description": "The unit-of-work action this step performs, portably named (the concrete API is per-language). `join` opens a JOINED unit of work that shares the current one rather than a nested boundary of its own (m-unit-work), so every action after it runs inside that joined scope; the list stays FLAT because the body is one linear sequence, and what a case asserts about the sharing rides `then.outcome` and `then.executionLifecycle` rather than the list's shape.",
-                "enum": ["read", "amend", "join"]
+                "description": "The unit-of-work action this step performs, portably named (the concrete API is per-language). `join` opens a JOINED unit of work that shares the current one rather than a nested boundary of its own (m-unit-work), so every action after it runs inside that joined scope; the list stays FLAT because the body is one linear sequence, and what a case asserts about the sharing rides `then.outcome` and `then.executionLifecycle` rather than the list's shape. `allocate` hands out one key of the model's `key-sequence` Entity ahead of any insert and inserts nothing (m-pk-gen *Native key sequences*), an operation a language binding MAY offer; `insert` inserts that Entity's `row` stating, as a supplied key, the key the latest earlier `allocate` handed out.",
+                "enum": ["read", "amend", "join", "allocate", "insert"]
+              },
+              "row": {
+                "description": "The members an `insert` step's row states besides its key, by member name. Legal on an `insert` step alone, which requires it.",
+                "type": "object",
+                "minProperties": 1
               },
               "accessMode": {
                 "description": "The Access Mode THIS joining call's entrypoint selects, spelled as `when.uow.accessMode` is; omitted, the join is made through the outer invocation's own entrypoint. A join in the other mode than the boundary it joins is the refusal `then.outcome: access-mode-mismatch` states, and a `read-only` one names no Concurrency Preference. Legal on a `join` step alone.",
@@ -1432,6 +1437,12 @@
                     { "not": { "required": ["databaseAuthorization"] } }
                   ]
                 }
+              },
+              {
+                "description": "An `insert` step states the row it inserts, and no other step states one.",
+                "if": {"required": ["action"], "properties": {"action": {"const": "insert"}}},
+                "then": {"required": ["row"]},
+                "else": {"not": {"required": ["row"]}}
               },
               {
                 "description": "A read-only joining call resolves no Concurrency Preference, so it names none.",
@@ -1625,7 +1636,7 @@
           }
         },
         "tableState": {
-          "description": "The resulting table state a writeSequence, conflict, scenario, error, or concurrencySuccess case asserts once its writes have run — after a writeSequence's ordered DML golden SQL, a conflict case's last attempt, a scenario's last step, or a `when.concurrency` choreography whose held sessions have both ended. A state-graded scenario states every row, current and history, of every table a submission writes. Keyed first by the table's resolved location qualifier (the case binding's schema or database name, `px` under the corpus default binding), then by its resolved physical table name; each value is the full set of rows that table must contain (order-insensitive). Row values speak DB column names; timestamp columns are authored as ISO-8601 UTC strings at core microsecond precision, with the open-bound `infinity` as the literal string `infinity`.",
+          "description": "The resulting table state a writeSequence, conflict, scenario, error, concurrencySuccess, or boundary case asserts once its writes have run — after a writeSequence's ordered DML golden SQL, a conflict case's last attempt, a scenario's last step, a `when.concurrency` choreography whose held sessions have both ended, or a boundary case's outer invocation. A state-graded scenario states every row, current and history, of every table a submission writes. Keyed first by the table's resolved location qualifier (the case binding's schema or database name, `px` under the corpus default binding), then by its resolved physical table name; each value is the full set of rows that table must contain (order-insensitive). Row values speak DB column names; timestamp columns are authored as ISO-8601 UTC strings at core microsecond precision, with the open-bound `infinity` as the literal string `infinity`.",
           "type": "object",
           "minProperties": 1,
           "additionalProperties": {

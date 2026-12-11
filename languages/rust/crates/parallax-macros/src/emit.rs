@@ -63,6 +63,7 @@ pub(crate) fn entity(entity: &EntityInput) -> TokenStream {
     let named_types = named_types(ident, authored_types(entity));
     let (decode, encode) = codec(entity);
     let framework_owned = framework_owned(entity);
+    let key_generation = key_generation(entity);
     let draft_ident = format_ident!("{entity_name}Draft");
     let Draft {
         items: draft,
@@ -93,6 +94,7 @@ pub(crate) fn entity(entity: &EntityInput) -> TokenStream {
                 ::parallax::EntityIdentity::new(#namespace, #entity_name);
             type Draft = #draft_ident;
             type FrameworkOwned = #framework_owned;
+            type KeyGeneration = #key_generation;
 
             fn declaration() -> ::parallax::__private::EntityDeclaration {
                 ::parallax::__private::with_members(
@@ -230,6 +232,27 @@ fn framework_owned(entity: &EntityInput) -> TokenStream {
         (None, Some(_)) => quote!(::parallax::__private::ExplicitVersion),
         (None, None) => quote!(::parallax::__private::Unversioned),
     }
+}
+
+/// How the key is allocated: by the key sequence a key field declares, of
+/// its type as authored, by the application, or as a subtype's parent
+/// allocates it.
+fn key_generation(entity: &EntityInput) -> TokenStream {
+    if let Some(ParentInput { ty, .. }) = &entity.parent {
+        let parent = parent_type(entity, ty);
+        return quote!(<#parent as ::parallax::Entity>::KeyGeneration);
+    }
+    entity
+        .fields
+        .iter()
+        .find(|field| field.primary_key && field.key_sequence.is_some())
+        .map_or_else(
+            || quote!(::parallax::__private::ApplicationAssigned),
+            |key| {
+                let ty = &key.ty;
+                quote!(::parallax::__private::SequenceAllocated<#ty>)
+            },
+        )
 }
 
 /// The bodies of `decode` and `encode`, which read and write the members in

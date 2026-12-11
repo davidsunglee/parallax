@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 from typing import Final, cast
 
 from parallax.conformance import (
+    boundary_runner,
     case_format,
     conflict_replay_stories,
     database_options_stories,
@@ -1865,6 +1866,13 @@ _PK_GEN_UNIT_PER_ROOT_REASON: Final[str] = (
     "per-unit blocks are graded end-to-end by the run lane and the reference harness"
 )
 
+_KEY_AHEAD_OF_INSERT_REASON: Final[str] = (
+    "keys handed out ahead of an insert, an operation `m-pk-gen` *Native key sequences* lets a "
+    "binding offer and Python does not: a keyless draft is allocated its key at the insert "
+    "call, which the live suite proves (`tests/api/test_primary_key_generation.py`) and the "
+    "`m-pk-gen` write sequences grade end-to-end"
+)
+
 
 _INHERITANCE_SIBLING_ATTRIBUTE_UNREACHABLE_REASON: Final[str] = (
     "a payload combining two SIBLING branches' own columns (CardPayment's `cardNetwork` AND "
@@ -2410,7 +2418,11 @@ def _model_refusal_family(owner: str, refused_by: str) -> SkipFamily:
 # The families select disjoint cases and precede both registries, so no
 # hand-written entry restates a cause the corpus already carries.
 SKIP_FAMILIES: Final[tuple[SkipFamily, ...]] = (
-    SkipFamily("boundary shape", lambda case: case.shape == "boundary", _BOUNDARY_RUNNER_REASON),
+    SkipFamily(
+        "boundary shape",
+        lambda case: case.shape == "boundary" and not boundary_runner.allocates_ahead(case),
+        _BOUNDARY_RUNNER_REASON,
+    ),
     SkipFamily(
         "when.concurrency", lambda case: "concurrency" in _when(case), _TWO_SESSION_ROUNDS_REASON
     ),
@@ -2558,6 +2570,7 @@ CASE_SKIP_REASONS: Final[dict[str, str]] = {
     "m-unit-work-104": _VERSIONED_DELETE_MATERIALIZE_REASON,
     # -- m-pk-gen: per-unit blocks --------------------------------------------- #
     "m-pk-gen-023": _PK_GEN_UNIT_PER_ROOT_REASON,
+    "m-pk-gen-025": _KEY_AHEAD_OF_INSERT_REASON,
     # -- m-inheritance: rows-form representative siblings ------------------- #
     "m-inheritance-002": _TPH_ROW_SIBLING_REASON,
     "m-inheritance-004": _TPH_ROW_SIBLING_REASON,

@@ -392,6 +392,7 @@ fn a_plain_entity_expands_to_its_declaration_and_field_tokens() {
                 ::parallax::EntityIdentity::new(::core::option::Option::Some("sales"), "Product");
             type Draft = ProductDraft;
             type FrameworkOwned = ::parallax::__private::Unversioned;
+            type KeyGeneration = ::parallax::__private::ApplicationAssigned;
 
             fn declaration() -> ::parallax::__private::EntityDeclaration {
                 ::parallax::__private::with_members(
@@ -469,6 +470,9 @@ fn keys_versions_temporality_and_numerics_expand_to_their_declarations() {
         quote! {
             ::parallax::__private::numeric::< <Order as __OrderTypes<1>>::Type>(18u32, 2u32)
         },
+        quote!(
+            type KeyGeneration = ::parallax::__private::SequenceAllocated<i64>;
+        ),
         quote!(::parallax::__private::version::<i32>(
             "rev",
             ::core::option::Option::Some("ver")
@@ -901,6 +905,7 @@ fn a_concrete_subtype_expands_to_its_parent_and_inherited_field_tokens() {
                 ::parallax::EntityIdentity::new(::core::option::Option::None, "CardPayment");
             type Draft = CardPaymentDraft;
             type FrameworkOwned = < <CardPayment as ::parallax::__private::Subtype>::Parent as ::parallax::Entity>::FrameworkOwned;
+            type KeyGeneration = < <CardPayment as ::parallax::__private::Subtype>::Parent as ::parallax::Entity>::KeyGeneration;
 
             fn declaration() -> ::parallax::__private::EntityDeclaration {
                 ::parallax::__private::with_members(
@@ -1213,6 +1218,7 @@ fn relationships_and_a_storage_policy_expand_to_tokens_accessors_and_declaration
                 ::parallax::EntityIdentity::new(::core::option::Option::None, "Order");
             type Draft = OrderDraft;
             type FrameworkOwned = ::parallax::__private::Unversioned;
+            type KeyGeneration = ::parallax::__private::ApplicationAssigned;
 
             fn declaration() -> ::parallax::__private::EntityDeclaration {
                 ::parallax::__private::with_members(

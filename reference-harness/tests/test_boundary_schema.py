@@ -107,6 +107,29 @@ def test_schema_rejects_isolation_on_an_action_that_opens_no_boundary() -> None:
     )
 
 
+def test_schema_accepts_an_insert_stating_a_key_allocated_ahead_of_it() -> None:
+    case = _valid_boundary_case()
+    case["when"]["boundary"] = [
+        {"action": "allocate"},
+        {"action": "insert", "row": {"holder": "Bo"}},
+    ]
+    case["then"] = {"outcome": "committed", "tableState": {"px": {"pass": [{"id": 100}]}}}
+    assert list(_case_validator().iter_errors(case)) == []
+
+
+@pytest.mark.parametrize(
+    "step",
+    [{"action": "insert"}, {"action": "allocate", "row": {"holder": "Bo"}}],
+    ids=["an insert without its row", "a row on another action"],
+)
+def test_schema_admits_a_row_on_an_insert_step_alone(step: dict[str, Any]) -> None:
+    case = _valid_boundary_case()
+    case["when"]["boundary"] = [step]
+    assert list(_case_validator().iter_errors(case)), (
+        "Schema should require a row on an insert step and refuse it on any other"
+    )
+
+
 def test_schema_accepts_a_dialect_keyed_outcome() -> None:
     case = _valid_boundary_case()
     case["then"]["outcome"] = {"postgres": "committed", "mariadb": "connection-refused"}

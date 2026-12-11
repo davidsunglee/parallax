@@ -16,8 +16,9 @@ use parallax_core::{
 
 use crate::database::{Root, TxnContext};
 use crate::entity::Entity;
-use crate::field_type::{CarriedScalar, KeyFieldType};
+use crate::field_type::{CarriedScalar, FieldType, KeyFieldType};
 use crate::framework_owned::FrameworkOwned;
+use crate::key_generation::Sequenced;
 use crate::read::MemberWriter;
 use crate::read::sealed::ReadSource;
 use crate::snapshot::{Node, Representation, Wire, WireObject};
@@ -506,6 +507,13 @@ pub struct Delete<'t, R: Representation> {
     license: WriteLicense<R>,
 }
 
+/// A key of `T`'s key sequence not yet allocated, which awaiting allocates.
+#[must_use = "a key is allocated only when it is awaited"]
+pub struct NextKey<'t, T> {
+    context: &'t TxnContext,
+    entity: PhantomData<fn() -> T>,
+}
+
 impl TxnContext {
     /// Inserts `payload`, a struct or a [`WireRow`], answering the inserted
     /// object.
@@ -544,6 +552,19 @@ impl TxnContext {
             license: license.into_license(),
         }
     }
+
+    /// Allocates a key from `T`'s key sequence ahead of the insert that
+    /// states it, answering it as the key field's type. It inserts nothing,
+    /// and a key no insert states is never handed out again.
+    pub fn next_key<T: Entity>(&self) -> NextKey<'_, T>
+    where
+        T::KeyGeneration: Sequenced,
+    {
+        NextKey {
+            context: self,
+            entity: PhantomData,
+        }
+    }
 }
 
 impl<'t, P: InsertPayload + 't> IntoFuture for Insert<'t, P> {
@@ -565,6 +586,31 @@ impl<'t, P: InsertPayload + 't> IntoFuture for Insert<'t, P> {
         })
     }
 }
+
+impl<'t, T: Entity> IntoFuture for NextKey<'t, T>
+where
+    T::KeyGeneration: Sequenced,
+{
+    type Output = Result<SequenceKey<T>, Error>;
+    type IntoFuture = Pending<'t, SequenceKey<T>>;
+
+    fn into_future(self) -> Self::IntoFuture {
+        Box::pin(async move {
+            let root = self.context.root();
+            let entity = root.entity_of(TypeId::of::<T>(), &T::IDENTITY)?;
+            let key = self
+                .context
+                .attempt()
+                .next_key(root.runtime(), entity)
+                .await?;
+            let codec = SequenceKey::<T>::CODEC.unwrap_or_else(|| unreachable!());
+            Ok(codec.decode(key).unwrap_or_else(|_| unreachable!()))
+        })
+    }
+}
+
+/// The type of `T`'s key, which its key sequence allocates.
+type SequenceKey<T> = <<T as Entity>::KeyGeneration as Sequenced>::Key;
 
 impl<'t, R: Representation> IntoFuture for Amend<'t, R> {
     type Output = Result<(), Error>;

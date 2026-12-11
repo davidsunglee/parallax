@@ -563,13 +563,38 @@ impl TxnAttempt {
         let opening = match opening.omitted_key(entity) {
             None => opening,
             Some(member) => {
-                let key = self.next_key(runtime, entity, member).await?;
+                let key = self.allocate(runtime, entity, member).await?;
                 opening.keyed(member, key)
             }
         };
         self.healthy_unit_of_work()?
             .insert(entity, opening)
             .map(|(row, authority)| (row, Origin::Inserted(authority)))
+    }
+
+    /// A key of the sequence `entity`'s key declares, handed out ahead of
+    /// the insert that states it and inserting nothing, as
+    /// [`Self::insert`] allocates one for a key its opening omits.
+    ///
+    /// # Errors
+    ///
+    /// As an insert's allocation, or why the attempt is doomed.
+    ///
+    /// # Panics
+    ///
+    /// When `entity`'s key declares no key sequence.
+    pub async fn next_key(
+        &self,
+        runtime: &Runtime,
+        entity: EntityMetadata<'_>,
+    ) -> Result<Value, Error> {
+        if let Some(doomed) = self.doomed() {
+            return Err(doomed);
+        }
+        let allocated = |member: &MemberPosition| entity.member(*member).key_sequence().is_some();
+        let mut keys = entity.key_members();
+        let member = keys.find(allocated).unwrap_or_else(|| unreachable!());
+        self.allocate(runtime, entity, member).await
     }
 
     /// A key of the sequence `entity`'s key member `member` declares, under
@@ -585,7 +610,7 @@ impl TxnAttempt {
     /// `key-sequence-missing`, `key-sequence-mismatch` or
     /// `key-sequence-exhausted`, or the reservation's own failure. None hands
     /// out a key, and none dooms the attempt.
-    async fn next_key(
+    async fn allocate(
         &self,
         runtime: &Runtime,
         entity: EntityMetadata<'_>,

@@ -1,0 +1,52 @@
+error[E0308]: `?` operator has incompatible types
+  --> ui/a_key_is_allocated_ahead_only_from_a_key_sequence.rs:22:18
+   |
+22 |     let _: i64 = tx.next_key::<Badge>().await?;
+   |                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ expected `i64`, found `i32`
+   |
+   = note: `?` operator cannot convert from `i32` to `i64`
+help: you can convert an `i32` to an `i64`
+   |
+22 |     let _: i64 = tx.next_key::<Badge>().await?.into();
+   |                                               +++++++
+
+error[E0277]: `next_key` allocates from a key sequence, and this entity's key declares none
+  --> ui/a_key_is_allocated_ahead_only_from_a_key_sequence.rs:23:19
+   |
+23 |     tx.next_key::<Wallet>().await?;
+   |                   ^^^^^^ an entity whose key has no `key_sequence(..)`
+   |
+   = help: the trait `parallax::__private::Sequenced` is not implemented for `parallax::__private::ApplicationAssigned`
+   = note: a key field declares its sequence: `#[parallax(primary_key, key_sequence("order_ids"))]`
+note: required by a bound in `parallax::write::<impl TxnContext>::next_key`
+  --> $WORKSPACE/crates/parallax/src/write.rs
+   |
+   | impl TxnContext {
+...
+   |     pub fn next_key<T: Entity>(&self) -> NextKey<'_, T>
+   |     where
+   |         T::KeyGeneration: Sequenced,
+   |                           ^^^^^^^^^ required by this bound in `parallax::write::<impl TxnContext>::next_key`
+
+error[E0277]: `NextKey<'_, Wallet>` is not a future
+  --> ui/a_key_is_allocated_ahead_only_from_a_key_sequence.rs:23:29
+   |
+23 |     tx.next_key::<Wallet>().await?;
+   |                             ^^^^^ `NextKey<'_, Wallet>` is not a future
+   |
+   = help: the trait `IntoFuture` is not implemented for `NextKey<'_, Wallet>`
+   = note: NextKey<'_, Wallet> must be a future or must implement `IntoFuture` to be awaited
+help: the trait `IntoFuture` is conditionally implemented for `NextKey<'_, T>`
+  --> $WORKSPACE/crates/parallax/src/write.rs
+   |
+   | / impl<'t, T: Entity> IntoFuture for NextKey<'t, T>
+   | | where
+   | |     T::KeyGeneration: Sequenced,
+   | |_______________________---------^
+   |                         |
+   |                         unsatisfied requirement introduced here: `<Wallet as parallax::Entity>::KeyGeneration: parallax::__private::Sequenced`
+help: remove the `.await`
+   |
+23 -     tx.next_key::<Wallet>().await?;
+23 +     tx.next_key::<Wallet>()?;
+   |

@@ -1,0 +1,30 @@
+model: models/pk-key-sequence.yaml
+tags: [m-pk-gen, m-unit-work, m-api-conformance, sequence, slice-snapshot-1]
+lane: api-conformance
+shape: boundary
+compileEligibility:
+  mode: run-only
+  reason: single-connection
+  note: "shape:boundary — an allocation ahead of an insert is an operation a binding MAY offer, which the harness never performs"
+when:
+  boundary:
+    - action: allocate
+      note: one reservation takes the block 100, 110, 120 and hands out 100
+    - action: insert
+      row: { holder: Bo }
+      note: the row states 100, a supplied key
+    - action: allocate
+      note: 110 is handed out from the held block, and no insert states it
+    - action: allocate
+      note: 120 is handed out from the held block
+    - action: insert
+      row: { holder: Cy }
+      note: the row states 120, a supplied key
+then:
+  outcome: committed
+  tableState:
+    px:
+      pass:
+        - { id: 100, holder: Bo }
+        - { id: 120, holder: Cy }
+  databaseCalls: 2
