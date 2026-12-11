@@ -1359,7 +1359,7 @@
           }
         },
         "concurrency": {
-          "description": "The two-connection choreography for the two-session error cases and the concurrency-success cases. Ordered, barrier-separated rounds; each round names the statements nodes A and B run that round (a node absent from a round is idle). Each node step carries `statements` (dialect-keyed golden SQL entries) — except a `kind: commit` step, which carries none because what it performs is that node's own commit rather than authored SQL. The runner runs each node on its own non-autocommit session, synchronizes rounds with a barrier, and (for an error case) classifies the error raised in the contention round: the steps marked `raises`. A step declaring `blocks` ends its round once its statement waits on the peer's lock, and finishes when a later peer step releases it.",
+          "description": "The two-connection choreography for the two-session error cases and the concurrency-success cases. Ordered, barrier-separated rounds; each round names the statements nodes A and B run that round (a node absent from a round is idle). Each node step carries `statements` (dialect-keyed golden SQL entries) — except a `kind: commit` step, which carries none because what it performs is that node's own commit rather than authored SQL. The runner runs each node on its own non-autocommit session, synchronizes rounds with a barrier, and (for an error case) classifies the error raised in the contention round (m-case-format *Error cases*). A step declaring `blocks` ends its round once its statement waits on the peer's lock, and finishes when a later peer step releases it.",
           "type": "object",
           "required": ["rounds"],
           "additionalProperties": false,
@@ -3328,7 +3328,7 @@
           "const": true
         },
         "raises": {
-          "description": "error shape only: the case's one classified error MAY be raised by this step (m-case-format *Error cases*). The marked steps are the choreography's contention round, and a raise on any unmarked step fails the case. Every step where an engine may legitimately raise the error is marked — both contenders of a deadlock, whose victim the engine chooses, and on each engine the step that raises it there, so one case can mark a statement step and a commit. A blocking step's raise is its own, whichever later peer step released it.",
+          "description": "error shape only: the case's one classified error MAY be raised by this step, which belongs to the choreography's contention round (m-case-format *Error cases*).",
           "const": true
         }
       },
