@@ -55,6 +55,15 @@ fn binds(model: &DomainModel, plan: &ReadPlan) -> Vec<Bind> {
 
 /// The statement text `plan` renders, unlocked, and what it binds.
 fn rendered(model: &DomainModel, plan: &ReadPlan) -> (String, Vec<Bind>) {
+    rendered_with(model, plan, ReadLock::None)
+}
+
+/// The statement text `plan` renders under a shared lock, and what it binds.
+fn locked(model: &DomainModel, plan: &ReadPlan) -> (String, Vec<Bind>) {
+    rendered_with(model, plan, ReadLock::Shared)
+}
+
+fn rendered_with(model: &DomainModel, plan: &ReadPlan, lock: ReadLock) -> (String, Vec<Bind>) {
     let binding = Binding::new(
         &Dialect::POSTGRES,
         "schema",
@@ -65,7 +74,7 @@ fn rendered(model: &DomainModel, plan: &ReadPlan) -> (String, Vec<Bind>) {
     );
     let resolved = resolve(&binding, model).unwrap();
     let template = StatementCache::new(NonZeroUsize::MIN).template(
-        &StatementShape::read(plan, ReadLock::None),
+        &StatementShape::read(plan, lock),
         model,
         &resolved,
     );
@@ -408,6 +417,92 @@ fn a_seek_whose_leading_nulls_come_last_reads_them_in_an_arm_of_their_own() {
     assert!(
         sql(&model, &spent).contains(" where 1 = 0 order by "),
         "a coordinate the ordering placed last is followed by nothing"
+    );
+}
+
+#[test]
+fn a_locking_page_or_two_arm_seek_locks_only_the_rows_it_joins_back_on_the_whole_key() {
+    let model = model();
+    let int = |value| Bind::Scalar(Value::Int64(value));
+    let page = planned(&model, ObjectQuery::filtered(id_is(1)))
+        .paged(2, 4)
+        .unwrap();
+    assert_eq!(
+        locked(&model, &page),
+        (
+            "select t0.id, t0.note from (select t0.id from px.wallet t0 where t0.id = ? \
+             order by t0.id asc limit ? offset ?) p join px.wallet t0 on p.id = t0.id \
+             order by t0.id asc for share of t0"
+                .to_owned(),
+            vec![int(1), int(3), int(4)]
+        ),
+        "the offset skips rows in an unlocked candidate relation"
+    );
+    let everything = || ObjectQuery::filtered(Predicate::Constant(true));
+    let first = streamed(&model, everything(), None);
+    assert_eq!(
+        locked(&model, &first).0,
+        format!("{} for share of t0", sql(&model, &first)),
+        "a first page locks its one select"
+    );
+    let by_note = |direction, nulls| {
+        streamed(
+            &model,
+            ObjectQuery {
+                order_by: vec![sort("note", direction, nulls)],
+                ..everything()
+            },
+            Some(vec![Value::String("b".into()), Value::Int64(4)]),
+        )
+    };
+    let one_arm = by_note(SortDirection::Descending, NullPlacement::NullsFirst);
+    assert_eq!(
+        locked(&model, &one_arm).0,
+        format!("{} for share of t0", sql(&model, &one_arm)),
+        "a one-arm seek locks its one select"
+    );
+    let two_arms = by_note(SortDirection::Ascending, NullPlacement::NullsLast);
+    let (unlocked, unlocked_binds) = rendered(&model, &two_arms);
+    let union = unlocked
+        .strip_prefix("select u.id, u.note, u.parallax_seek_0, u.parallax_seek_1 from ")
+        .and_then(|rest| {
+            rest.strip_suffix(" u order by u.parallax_seek_0 asc, u.parallax_seek_1 asc limit ?")
+        })
+        .unwrap();
+    assert_eq!(
+        locked(&model, &two_arms),
+        (
+            format!(
+                "select t0.id, t0.note, t0.note parallax_seek_0, t0.id parallax_seek_1 \
+                 from {union} u join px.wallet t0 on u.id = t0.id \
+                 order by t0.note asc, t0.id asc limit ? for share of t0"
+            ),
+            unlocked_binds
+        ),
+        "both arms stay unlocked, and the outer select reads, orders and caps the table's rows"
+    );
+}
+
+#[test]
+fn a_locking_page_joins_back_on_the_key_column_as_its_table_spells_it() {
+    let model = form_model(vec![
+        EntityDeclaration::new(SALES)
+            .table(Some("wallet"))
+            .attributes([
+                AttributeDeclaration::new("id", NeutralType::Int64, Some("Wallet Id".into()))
+                    .primary_key(Some(PrimaryKeyGeneration::ApplicationAssigned)),
+                AttributeDeclaration::new("note", NeutralType::String, None).nullable(true),
+            ]),
+    ])
+    .unwrap();
+    let page = planned(&model, ObjectQuery::filtered(Predicate::Constant(true)))
+        .paged(2, 0)
+        .unwrap();
+    assert_eq!(
+        locked(&model, &page).0,
+        "select t0.\"Wallet Id\", t0.note from (select t0.\"Wallet Id\" from px.wallet t0 \
+         order by t0.\"Wallet Id\" asc limit ? offset ?) p join px.wallet t0 \
+         on p.\"Wallet Id\" = t0.\"Wallet Id\" order by t0.\"Wallet Id\" asc for share of t0"
     );
 }
 

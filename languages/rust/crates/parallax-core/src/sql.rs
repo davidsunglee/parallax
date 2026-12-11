@@ -288,6 +288,17 @@ enum Continued<'s> {
 /// The prefix of the result alias each captured coordinate takes.
 const CAPTURE: &str = "parallax_seek_";
 
+/// What a read's own select projects.
+#[derive(Clone, Copy)]
+enum Projection<'s> {
+    /// Every column of the entity's layout in table order, then each
+    /// coordinate these aliases name.
+    Rows(&'s [String]),
+    /// The key columns alone, in key order: the identities of the rows a
+    /// locking select joins back to.
+    Keys,
+}
+
 /// A read selects every column of the entity's layout, in table order, and
 /// adds its clauses in their fixed order: the joins its condition shares,
 /// `where`, `order by`, `limit`, `offset` and the lock. A stream page also
@@ -296,6 +307,11 @@ const CAPTURE: &str = "parallax_seek_";
 /// starts at a non-null leading carrier whose nulls the ordering places
 /// last, its range leaves them out, so a second arm reads them and the two
 /// arms are ordered and capped as one.
+///
+/// A database locks every row a locking select scans, and accepts no lock
+/// on a union's arms, so a locking read with an offset, or with two arms,
+/// selects its rows unlocked and locks them in an outer select that joins
+/// them back to the table.
 fn render_read<'m>(
     model: &'m DomainModel,
     entity: EntityMetadata<'m>,
@@ -308,40 +324,74 @@ fn render_read<'m>(
         Window::Stream { .. } => capture_aliases(model, clauses.order.len()),
         Window::Whole | Window::Limit | Window::LimitOffset => Vec::new(),
     };
-    let arm = |continued| render_arm(model, entity, clauses, binding, (&captures, continued));
-    let (sql, read_binds) = match clauses.window {
-        Window::Stream { seek: Some(nulls) }
+    let unlocked = Clauses {
+        lock: ReadLock::None,
+        ..clauses
+    };
+    let arm = |clauses, projection, continued| {
+        render_arm(model, entity, clauses, binding, (projection, continued))
+    };
+    let rows = Projection::Rows(&captures);
+    let (sql, read_binds) = match (clauses.window, clauses.lock) {
+        (Window::Stream { seek: Some(nulls) }, lock)
             if !nulls[0] && nulls_last(entity, &clauses.order[0], binding.dialect()) =>
         {
-            let (ordinary, mut binds) = arm(Continued::After(nulls));
-            let (tail, tail_binds) = arm(Continued::NullTail);
+            let (ordinary, mut binds) = arm(unlocked, rows, Continued::After(nulls));
+            let (tail, tail_binds) = arm(unlocked, rows, Continued::NullTail);
             binds.extend(tail_binds);
             binds.push(RootBind::Rows);
-            let dialect = binding.dialect();
-            let cells = columns
-                .iter()
-                .map(|slot| dialect.quote(slot.column()).into_owned())
-                .chain(captures.iter().cloned())
-                .map(|cell| format!("u.{cell}"))
-                .collect::<Vec<_>>()
-                .join(", ");
-            let order = clauses
-                .order
-                .iter()
-                .zip(&captures)
-                .map(|(term, alias)| {
-                    let nullable = entity.member(term.member).nullable();
-                    ordering(&format!("u.{alias}"), term, nullable, dialect)
-                })
-                .collect::<Vec<_>>()
-                .join(", ");
-            let sql = format!(
-                "select {cells} from (({ordinary}) union all ({tail})) u order by {order} limit ?"
-            );
+            let union = format!("(({ordinary}) union all ({tail}))");
+            let sql = match lock {
+                ReadLock::None => {
+                    let dialect = binding.dialect();
+                    let cells = columns
+                        .iter()
+                        .map(|slot| dialect.quote(slot.column()).into_owned())
+                        .chain(captures.iter().cloned())
+                        .map(|cell| format!("u.{cell}"))
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    let order = clauses
+                        .order
+                        .iter()
+                        .zip(&captures)
+                        .map(|(term, alias)| {
+                            let nullable = entity.member(term.member).nullable();
+                            ordering(&format!("u.{alias}"), term, nullable, dialect)
+                        })
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    format!("select {cells} from {union} u order by {order} limit ?")
+                }
+                ReadLock::Shared => {
+                    let candidates = Candidates {
+                        relation: union,
+                        alias: "u",
+                        capped: true,
+                    };
+                    render_locked(
+                        model,
+                        entity,
+                        clauses.order,
+                        binding,
+                        (candidates, &captures),
+                    )
+                }
+            };
             (sql, binds)
         }
-        Window::Stream { seek: Some(nulls) } => arm(Continued::After(nulls)),
-        _ => arm(Continued::Start),
+        (Window::Stream { seek: Some(nulls) }, _) => arm(clauses, rows, Continued::After(nulls)),
+        (Window::LimitOffset, ReadLock::Shared) => {
+            let (window, binds) = arm(unlocked, Projection::Keys, Continued::Start);
+            let candidates = Candidates {
+                relation: format!("({window})"),
+                alias: "p",
+                capped: false,
+            };
+            let sql = render_locked(model, entity, clauses.order, binding, (candidates, &[]));
+            (sql, binds)
+        }
+        _ => arm(clauses, rows, Continued::Start),
     };
     let member_cells = entity
         .attributes()
@@ -360,36 +410,68 @@ fn render_read<'m>(
     }
 }
 
-/// One `select` of a read, which projects every column of the entity's
-/// layout in table order, then each coordinate `captures` names, and what
+/// The unlocked relation, already rendered, selecting the rows a locking
+/// select joins back to, and whether that select caps them again.
+struct Candidates {
+    relation: String,
+    alias: &'static str,
+    capped: bool,
+}
+
+/// The locking select over `candidates`: it joins them back to the entity's
+/// table on the whole key, projects the table's rows as `render_arm` does,
+/// orders them by `order`, caps them where `candidates` says, and takes the
+/// shared lock on the table's rows alone. It binds nothing of its own, and
+/// restarts the alias sequence, as `candidates` did.
+fn render_locked<'m>(
+    model: &'m DomainModel,
+    entity: EntityMetadata<'m>,
+    order: &[OrderTerm],
+    binding: &'m ResolvedBinding,
+    (candidates, captures): (Candidates, &[String]),
+) -> String {
+    let text = Text::new(model, binding);
+    let root = text.row(entity);
+    let Candidates {
+        relation,
+        alias,
+        capped,
+    } = candidates;
+    let relation = text.verbatim(Cow::Owned(relation));
+    let mut sql = format!(
+        "select {} from {relation} {alias} join {} on {}{}",
+        text.cells(root, order, captures),
+        text.source(root),
+        text.key_join(root, alias),
+        text.order_by(root, order),
+    );
+    if capped {
+        sql.push_str(" limit ?");
+    }
+    let _ = write!(sql, " for share of {}", root.alias);
+    numbered(&sql, &text.verbatim.borrow())
+}
+
+/// One `select` of a read, which projects what `projection` says, and what
 /// each run of its placeholders binds.
 fn render_arm<'m>(
     model: &'m DomainModel,
     entity: EntityMetadata<'m>,
     clauses: Clauses<'_>,
     binding: &'m ResolvedBinding,
-    (captures, continued): (&[String], Continued<'_>),
+    (projection, continued): (Projection<'_>, Continued<'_>),
 ) -> (String, Vec<RootBind>) {
-    let text = Text {
-        model,
-        binding,
-        aliases: Cell::new(0),
-        identifiers: RefCell::default(),
-    };
+    let text = Text::new(model, binding);
     let root = text.row(entity);
-    let columns = entity.layout().map_or(&[][..], |layout| layout.columns());
     let (joins, rows) = text.joins(clauses.select, root);
-    let cells = (0..columns.len())
-        .map(|slot| text.slot(root, SlotPosition::new(slot)))
-        .chain(
-            clauses
-                .order
-                .iter()
-                .zip(captures)
-                .map(|(term, alias)| format!("{} {alias}", text.column(root, term.member))),
-        )
-        .collect::<Vec<_>>()
-        .join(", ");
+    let cells = match projection {
+        Projection::Rows(captures) => text.cells(root, clauses.order, captures),
+        Projection::Keys => entity
+            .key_members()
+            .map(|member| text.column(root, member))
+            .collect::<Vec<_>>()
+            .join(", "),
+    };
     let mut sql = format!("select {cells} from {}{joins}", text.source(root));
     let mut binds = vec![RootBind::Operands];
     let seek = match continued {
@@ -416,21 +498,7 @@ fn render_arm<'m>(
     if !conditions.is_empty() {
         let _ = write!(sql, " where {}", conditions.join(" and "));
     }
-    if !clauses.order.is_empty() {
-        let terms: Vec<String> = clauses
-            .order
-            .iter()
-            .map(|term| {
-                ordering(
-                    &text.column(root, term.member),
-                    term,
-                    entity.member(term.member).nullable(),
-                    binding.dialect(),
-                )
-            })
-            .collect();
-        let _ = write!(sql, " order by {}", terms.join(", "));
-    }
+    sql.push_str(&text.order_by(root, clauses.order));
     match clauses.window {
         Window::Whole => {}
         Window::Limit | Window::Stream { .. } => {
@@ -445,7 +513,7 @@ fn render_arm<'m>(
     if clauses.lock == ReadLock::Shared {
         let _ = write!(sql, " for share of {}", root.alias);
     }
-    (numbered(&sql, &text.identifiers.borrow()), binds)
+    (numbered(&sql, &text.verbatim.borrow()), binds)
 }
 
 /// The result alias of each of `count` captured coordinates: the first
@@ -491,8 +559,9 @@ fn disjunctive(shape: &PredicateShape) -> bool {
 const SOURCE: char = '\u{1}';
 /// The marker opening a table alias where a column or a lock names it.
 const REFERENCE: char = '\u{2}';
-/// The marker opening the place of an identifier the binding supplies.
-const IDENTIFIER: char = '\u{4}';
+/// The marker opening the place of text joined verbatim: an identifier the
+/// binding supplies, or a statement whose own aliases are already numbered.
+const VERBATIM: char = '\u{4}';
 /// The marker closing any of them.
 const CLOSE: char = '\u{3}';
 
@@ -509,15 +578,15 @@ impl std::fmt::Display for Alias {
     }
 }
 
-/// The place of the binding's identifier at this index while its statement
-/// is written: a raw identifier may hold any marker character, so it joins
-/// the text only as its aliases are numbered.
+/// The place of the verbatim text at this index while its statement is
+/// written: a raw identifier, or a statement already numbered, may hold any
+/// marker character, so it joins the text only as its aliases are numbered.
 #[derive(Clone, Copy)]
-struct Identifier(usize);
+struct Verbatim(usize);
 
-impl std::fmt::Display for Identifier {
+impl std::fmt::Display for Verbatim {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(formatter, "{IDENTIFIER}{}{CLOSE}", self.0)
+        write!(formatter, "{VERBATIM}{}{CLOSE}", self.0)
     }
 }
 
@@ -529,11 +598,11 @@ enum Piece<'s> {
 }
 
 /// `sql` with each alias marker replaced by its number in source order, and
-/// each identifier's place by the identifier.
-fn numbered(sql: &str, identifiers: &[Cow<'_, str>]) -> String {
+/// each verbatim place by its text.
+fn numbered(sql: &str, verbatim: &[Cow<'_, str>]) -> String {
     let mut pieces = Vec::new();
     let mut rest = sql;
-    while let Some(start) = rest.find([SOURCE, REFERENCE, IDENTIFIER]) {
+    while let Some(start) = rest.find([SOURCE, REFERENCE, VERBATIM]) {
         pieces.push(Piece::Text(&rest[..start]));
         let (marker, after) = rest[start..].split_at(1);
         let (held, tail) = after.split_once(CLOSE).unwrap_or_else(|| unreachable!());
@@ -541,11 +610,11 @@ fn numbered(sql: &str, identifiers: &[Cow<'_, str>]) -> String {
             Some(SOURCE) => Piece::Source(held),
             Some(REFERENCE) => Piece::Reference(held),
             _ => {
-                let identifier = held
+                let text = held
                     .parse()
                     .ok()
-                    .and_then(|index: usize| identifiers.get(index));
-                Piece::Text(identifier.unwrap_or_else(|| unreachable!()))
+                    .and_then(|index: usize| verbatim.get(index));
+                Piece::Text(text.unwrap_or_else(|| unreachable!()))
             }
         });
         rest = tail;
@@ -592,15 +661,24 @@ impl<'m> ScopeRows<'m> {
 }
 
 /// What a read's text is written from: the model, its binding, the aliases
-/// handed out so far, and the binding's identifiers the text names.
+/// handed out so far, and the text it joins verbatim.
 struct Text<'t> {
     model: &'t DomainModel,
     binding: &'t ResolvedBinding,
     aliases: Cell<usize>,
-    identifiers: RefCell<Vec<Cow<'t, str>>>,
+    verbatim: RefCell<Vec<Cow<'t, str>>>,
 }
 
 impl<'t> Text<'t> {
+    fn new(model: &'t DomainModel, binding: &'t ResolvedBinding) -> Self {
+        Self {
+            model,
+            binding,
+            aliases: Cell::new(0),
+            verbatim: RefCell::default(),
+        }
+    }
+
     fn row(&self, entity: EntityMetadata<'t>) -> Row<'t> {
         let alias = self.aliases.get();
         self.aliases.set(alias + 1);
@@ -614,10 +692,10 @@ impl<'t> Text<'t> {
         self.row(self.model.entity_by_id(hop.target()))
     }
 
-    fn identifier(&self, identifier: Cow<'t, str>) -> Identifier {
-        let mut identifiers = self.identifiers.borrow_mut();
-        identifiers.push(identifier);
-        Identifier(identifiers.len() - 1)
+    fn verbatim(&self, text: Cow<'t, str>) -> Verbatim {
+        let mut verbatim = self.verbatim.borrow_mut();
+        verbatim.push(text);
+        Verbatim(verbatim.len() - 1)
     }
 
     /// The table source introducing `row`.
@@ -626,7 +704,7 @@ impl<'t> Text<'t> {
             .binding
             .table(row.entity)
             .map_or("", |table| table.sql_reference());
-        let table = self.identifier(Cow::Borrowed(table));
+        let table = self.verbatim(Cow::Borrowed(table));
         format!("{table} {SOURCE}{}{CLOSE}", row.alias.0)
     }
 
@@ -636,7 +714,7 @@ impl<'t> Text<'t> {
             .layout()
             .map_or(&[][..], |layout| layout.columns());
         let column = self.binding.dialect().quote(columns[slot.index()].column());
-        format!("{}.{}", row.alias, self.identifier(column))
+        format!("{}.{}", row.alias, self.verbatim(column))
     }
 
     fn column(&self, row: Row<'t>, member: MemberPosition) -> String {
@@ -644,6 +722,67 @@ impl<'t> Text<'t> {
             .layout()
             .and_then(|layout| layout.slot_of(member))
             .map_or_else(String::new, |slot| self.slot(row, slot))
+    }
+
+    /// Every column of `row`'s layout in table order, then the coordinate of
+    /// each term of `order` under the alias `captures` gives it.
+    fn cells(&self, row: Row<'t>, order: &[OrderTerm], captures: &[String]) -> String {
+        let columns = row
+            .entity
+            .layout()
+            .map_or(&[][..], |layout| layout.columns());
+        (0..columns.len())
+            .map(|slot| self.slot(row, SlotPosition::new(slot)))
+            .chain(
+                order
+                    .iter()
+                    .zip(captures)
+                    .map(|(term, alias)| format!("{} {alias}", self.column(row, term.member))),
+            )
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+
+    /// The `order by` clause sorting `row` by `order`, with its leading
+    /// space, or nothing for no term.
+    fn order_by(&self, row: Row<'t>, order: &[OrderTerm]) -> String {
+        if order.is_empty() {
+            return String::new();
+        }
+        let terms = order
+            .iter()
+            .map(|term| {
+                ordering(
+                    &self.column(row, term.member),
+                    term,
+                    row.entity.member(term.member).nullable(),
+                    self.binding.dialect(),
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        format!(" order by {terms}")
+    }
+
+    /// The join of the relation `source` names to `row` on every key
+    /// column, in key order, where the relation projects each key column
+    /// under its own name.
+    fn key_join(&self, row: Row<'t>, source: &str) -> String {
+        let layout = row.entity.layout();
+        let columns = layout.map_or(&[][..], |layout| layout.columns());
+        row.entity
+            .key_members()
+            .filter_map(|member| layout?.slot_of(member))
+            .map(|slot| {
+                let column = self.binding.dialect().quote(columns[slot.index()].column());
+                format!(
+                    "{source}.{} = {}",
+                    self.verbatim(column),
+                    self.slot(row, slot)
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(" and ")
     }
 
     /// The seek admitting the rows `order` places after a coordinate whose

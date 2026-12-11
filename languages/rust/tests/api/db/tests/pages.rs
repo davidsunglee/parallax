@@ -3,7 +3,7 @@
 
 mod common;
 
-use common::{AppError, app_failure, failure};
+use common::{AppError, failure};
 use parallax::prelude::*;
 use parallax::{Concurrency, Database, ErrorKind, Node, ScopedDatabase, SnapshotPage, Value, Wire};
 use parallax_fixture_db::{PINNED_POSTGRES, TestDatabase, provisioner};
@@ -194,13 +194,13 @@ async fn a_page_includes_for_its_roots_and_its_nodes_outlive_it() {
     assert!(!wire.has_next());
 }
 
-/// The items a writable transaction holds a row lock on, by key.
-async fn locked_items(database: &TestDatabase) -> Vec<i64> {
+/// The rows of `table` a transaction holds a row lock on, by key.
+async fn locked(database: &TestDatabase, table: &str) -> Vec<i64> {
     database
-        .query(
-            "select i.id from pgrowlocks('px.pg_item') l \
-             join px.pg_item i on i.ctid = l.locked_row order by i.id",
-        )
+        .query(&format!(
+            "select r.id from pgrowlocks('px.{table}') l \
+             join px.{table} r on r.ctid = l.locked_row order by r.id"
+        ))
         .await
         .into_iter()
         .filter_map(|row| row.into_iter().next().flatten())
@@ -214,7 +214,7 @@ async fn a_page_s_lookahead_root_contributes_no_key_to_what_its_roots_include() 
     let (page, locked) = db
         .transact(async |tx| {
             let page = tx.page(Order::all().include(OrderFields::items), 1).await?;
-            Ok::<_, AppError>((keys(&page), locked_items(&database).await))
+            Ok::<_, AppError>((keys(&page), locked(&database, "pg_item").await))
         })
         .await
         .unwrap();
@@ -223,7 +223,8 @@ async fn a_page_s_lookahead_root_contributes_no_key_to_what_its_roots_include() 
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn every_reader_reads_a_page_and_a_writable_one_refuses_a_locking_page_before_any_sql() {
+async fn every_reader_reads_a_page_and_a_locking_one_locks_the_roots_it_selects_and_no_skipped_one()
+{
     let (database, db) = orders().await;
     let read_only = db
         .read_only(async |tx| {
@@ -231,43 +232,63 @@ async fn every_reader_reads_a_page_and_a_writable_one_refuses_a_locking_page_bef
             Ok::<_, AppError>((
                 page.iter().map(|item| item.id).collect::<Vec<_>>(),
                 page.has_next(),
+                locked(&database, "pg_item").await,
             ))
         })
         .await
         .unwrap();
-    assert_eq!(read_only, (vec![10, 11], true));
-    let writable = db
-        .transact(async |tx| Ok::<_, AppError>(keys(&tx.page(Order::all(), 2).offset(3).await?)))
+    assert_eq!(read_only, (vec![10, 11], true, vec![]));
+    let optimistic = db
+        .transact(async |tx| {
+            let page = tx.page(Order::all(), 2).offset(3).await?;
+            Ok::<_, AppError>((keys(&page), locked(&database, "pg_order").await))
+        })
         .await
         .unwrap();
-    assert_eq!(writable, (vec![4, 5], false));
-
-    let refused = db
-        .transact(async |tx| {
-            tx.insert(Item {
-                id: 10,
-                order_id: 1,
-            })
-            .await?;
-            tx.page(Item::all(), 2).await?;
-            Ok::<_, AppError>(())
-        })
-        .await;
     assert_eq!(
-        app_failure(refused),
-        (ErrorKind::Usage, "query-feature-unsupported"),
-        "the refusal precedes the flush, whose duplicate key would fail the read"
+        optimistic,
+        ((vec![4, 5], false), vec![]),
+        "a versioned root read optimistically takes no lock"
     );
+
+    let unversioned = db
+        .transact(async |tx| {
+            let page = tx.page(Item::all(), 2).offset(1).await?;
+            let read = page.iter().map(|item| item.id).collect::<Vec<_>>();
+            let locked = locked(&database, "pg_item").await;
+            let item = page.first().unwrap();
+            tx.amend(item.edit(|item| item.order_id.set(2))).await?;
+            Ok::<_, AppError>((read, page.has_next(), locked))
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        unversioned,
+        (vec![11, 20], true, vec![11, 20, 30]),
+        "an unversioned root locks its roots and the lookahead, never the item the offset \
+         skipped, and the lock backs a write of a root it delivered"
+    );
+    let moved = db
+        .find(Item::filter(|item| item.order_id.eq(2)).order_by(|item| item.id.asc()))
+        .await
+        .unwrap();
+    assert_eq!(
+        moved.iter().map(|item| item.id).collect::<Vec<_>>(),
+        [11, 20]
+    );
+
     let versioned_under_locking = db
         .with_concurrency_preference(Concurrency::Locking)
         .transact(async |tx| {
-            tx.page(Order::all(), 2).await?;
-            Ok::<_, AppError>(())
+            let page = tx.page(Order::all(), 2).offset(1).await?;
+            Ok::<_, AppError>((keys(&page), locked(&database, "pg_order").await))
         })
-        .await;
+        .await
+        .unwrap();
     assert_eq!(
-        app_failure(versioned_under_locking),
-        (ErrorKind::Usage, "query-feature-unsupported")
+        versioned_under_locking,
+        ((vec![2, 3], true), vec![2, 3, 4]),
+        "a versioned root read under Locking locks as an unversioned one does"
     );
-    assert_eq!(locked_items(&database).await, Vec::<i64>::new());
+    assert_eq!(locked(&database, "pg_order").await, Vec::<i64>::new());
 }

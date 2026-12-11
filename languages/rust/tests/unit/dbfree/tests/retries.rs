@@ -178,7 +178,10 @@ impl PortConnection for ScriptedConnection {
     fn execute_rows<'a>(&'a self, _: &'a Statement) -> PortFuture<'a, Box<dyn ResultSet>> {
         self.0.note("read");
         let fault = Script::next(&self.0.rows).unwrap_or(Fault::Sqlstate("XX000"));
-        Box::pin(async move { Err(fault.port_error()) })
+        Box::pin(async move {
+            yielded().await;
+            Err(fault.port_error())
+        })
     }
 
     fn execute_count<'a>(&'a self, _: &'a Statement) -> PortFuture<'a, u64> {
@@ -368,6 +371,72 @@ fn a_deadlock_whose_rollback_fails_ends_the_invocation() {
     assert_eq!(
         script.log(),
         ["acquire", "begin", "read", "Rollback", "released"]
+    );
+}
+
+/// Polls `first` and then `second` at each poll until both complete.
+async fn both<A: Future, B: Future>(first: A, second: B) -> (A::Output, B::Output) {
+    let (mut first, mut second) = (pin!(first), pin!(second));
+    let (mut first_output, mut second_output) = (None, None);
+    std::future::poll_fn(|context| {
+        if first_output.is_none() {
+            first_output = match first.as_mut().poll(context) {
+                Poll::Ready(output) => Some(output),
+                Poll::Pending => None,
+            };
+        }
+        if second_output.is_none() {
+            second_output = match second.as_mut().poll(context) {
+                Poll::Ready(output) => Some(output),
+                Poll::Pending => None,
+            };
+        }
+        match (first_output.take(), second_output.take()) {
+            (Some(first), Some(second)) => Poll::Ready((first, second)),
+            (first, second) => {
+                (first_output, second_output) = (first, second);
+                Poll::Pending
+            }
+        }
+    })
+    .await
+}
+
+#[test]
+fn the_first_failure_classifies_an_attempt_whatever_a_concurrent_operation_meets_after_it() {
+    let script = Arc::new(Script::default());
+    script
+        .rows
+        .lock()
+        .unwrap()
+        .extend([Fault::Sqlstate("40001"), Fault::Sqlstate("25P02")]);
+    let runtime = runtime(&script);
+    let plan = ReadPlan::new(
+        runtime.model().entity(&WALLET).unwrap(),
+        ObjectQuery::filtered(Predicate::Constant(true)),
+    )
+    .unwrap();
+    let runs = AtomicUsize::new(0);
+    let (runtime, plan) = (&runtime, &plan);
+    let outcome = run(runtime.run_txn(
+        AccessMode::ReadWrite,
+        &retrying(3),
+        |attempt: TxnAttempt| {
+            runs.fetch_add(1, Ordering::SeqCst);
+            async move {
+                let (first, second) =
+                    both(attempt.read(runtime, plan), attempt.read(runtime, plan)).await;
+                let read = first.and(second).map(drop);
+                (attempt, read)
+            }
+        },
+    ));
+    assert_eq!(outcome.unwrap_err().kind(), ErrorKind::Database);
+    assert_eq!(
+        runs.into_inner(),
+        2,
+        "the serialization failure reruns the closure although the read beside it then \
+         failed for a reason that would not"
     );
 }
 
