@@ -489,11 +489,11 @@ impl TxnAttempt {
         runtime: &Runtime,
         plan: &ReadPlan,
     ) -> Result<(FetchedGraph, Origin), Error> {
+        self.flush(runtime).await?;
         let origin = match &self.access {
             Access::ReadOnly => Origin::ReadOnlyTxn,
             Access::ReadWrite(attempt, _) => Origin::TxnAttempt(ReadEvidence::now(*attempt)),
         };
-        self.flush(runtime).await?;
         let fetched = self
             .in_flight(
                 runtime.read(self.connection(), plan, self.preference()),
