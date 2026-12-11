@@ -1,10 +1,12 @@
 //! The common runtime: the lifecycle-neutral engine that the lifecycle extension
 //! and every database adapter build on. It names no database driver.
 
+mod auto_retry;
 mod cache;
 mod concurrency;
 mod credentials;
 mod database_binding;
+mod database_call;
 mod db_error;
 mod dialect;
 mod edit;
@@ -37,6 +39,7 @@ mod version;
 mod wire;
 mod write_payload;
 
+pub use auto_retry::{AdaptiveBackoff, RetryPolicy};
 pub use cache::LruCache;
 pub use database_binding::{
     Binding, BindingIssue, BindingPhase, BindingRefusal, Location, ResolvedBinding, ResolvedTable,

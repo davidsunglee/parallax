@@ -1,4 +1,6 @@
+use std::future::Future;
 use std::num::NonZeroUsize;
+use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -178,6 +180,10 @@ impl DatabasePort for PostgresRuntime {
         task::try_id()
             .and_then(|id| id.to_string().parse().ok())
             .map(TaskId::new)
+    }
+
+    fn wait(&self, duration: Duration) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
+        Box::pin(self.0.wait(duration))
     }
 
     fn close(&self) {

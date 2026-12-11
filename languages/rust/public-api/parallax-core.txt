@@ -1111,6 +1111,33 @@ impl core::marker::Unpin for parallax_core::AcquisitionError
 impl core::marker::UnsafeUnpin for parallax_core::AcquisitionError
 impl !core::panic::unwind_safe::RefUnwindSafe for parallax_core::AcquisitionError
 impl !core::panic::unwind_safe::UnwindSafe for parallax_core::AcquisitionError
+pub struct parallax_core::AdaptiveBackoff
+impl parallax_core::AdaptiveBackoff
+pub const fn parallax_core::AdaptiveBackoff::base_delay(&self) -> core::time::Duration
+pub const fn parallax_core::AdaptiveBackoff::max_delay(&self) -> core::time::Duration
+pub fn parallax_core::AdaptiveBackoff::new(core::time::Duration, core::time::Duration) -> core::result::Result<Self, parallax_core::Error>
+impl core::clone::Clone for parallax_core::AdaptiveBackoff
+pub fn parallax_core::AdaptiveBackoff::clone(&self) -> Self
+impl core::cmp::Eq for parallax_core::AdaptiveBackoff
+impl core::cmp::PartialEq for parallax_core::AdaptiveBackoff
+pub fn parallax_core::AdaptiveBackoff::eq(&self, &Self) -> bool
+impl core::default::Default for parallax_core::AdaptiveBackoff
+pub fn parallax_core::AdaptiveBackoff::default() -> Self
+impl core::fmt::Debug for parallax_core::AdaptiveBackoff
+pub fn parallax_core::AdaptiveBackoff::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for parallax_core::AdaptiveBackoff
+pub fn parallax_core::AdaptiveBackoff::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::Copy for parallax_core::AdaptiveBackoff
+impl core::marker::StructuralPartialEq for parallax_core::AdaptiveBackoff
+impl core::marker::Forget for parallax_core::AdaptiveBackoff
+impl core::marker::Freeze for parallax_core::AdaptiveBackoff
+impl core::marker::Move for parallax_core::AdaptiveBackoff
+impl core::marker::Send for parallax_core::AdaptiveBackoff
+impl core::marker::Sync for parallax_core::AdaptiveBackoff
+impl core::marker::Unpin for parallax_core::AdaptiveBackoff
+impl core::marker::UnsafeUnpin for parallax_core::AdaptiveBackoff
+impl core::panic::unwind_safe::RefUnwindSafe for parallax_core::AdaptiveBackoff
+impl core::panic::unwind_safe::UnwindSafe for parallax_core::AdaptiveBackoff
 pub struct parallax_core::AsOfAxisMetadata<'m>
 impl<'m> parallax_core::AsOfAxisMetadata<'m>
 pub fn parallax_core::AsOfAxisMetadata<'m>::dimension(&self) -> parallax_core::TemporalDimension
@@ -2424,6 +2451,34 @@ impl core::marker::Unpin for parallax_core::ResolvedTable
 impl core::marker::UnsafeUnpin for parallax_core::ResolvedTable
 impl core::panic::unwind_safe::RefUnwindSafe for parallax_core::ResolvedTable
 impl core::panic::unwind_safe::UnwindSafe for parallax_core::ResolvedTable
+pub struct parallax_core::RetryPolicy
+impl parallax_core::RetryPolicy
+pub const fn parallax_core::RetryPolicy::backoff(&self) -> parallax_core::AdaptiveBackoff
+pub const fn parallax_core::RetryPolicy::max_retries(&self) -> u32
+pub const fn parallax_core::RetryPolicy::new(u32) -> Self
+pub const fn parallax_core::RetryPolicy::with_backoff(self, parallax_core::AdaptiveBackoff) -> Self
+impl core::clone::Clone for parallax_core::RetryPolicy
+pub fn parallax_core::RetryPolicy::clone(&self) -> Self
+impl core::cmp::Eq for parallax_core::RetryPolicy
+impl core::cmp::PartialEq for parallax_core::RetryPolicy
+pub fn parallax_core::RetryPolicy::eq(&self, &Self) -> bool
+impl core::default::Default for parallax_core::RetryPolicy
+pub fn parallax_core::RetryPolicy::default() -> Self
+impl core::fmt::Debug for parallax_core::RetryPolicy
+pub fn parallax_core::RetryPolicy::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for parallax_core::RetryPolicy
+pub fn parallax_core::RetryPolicy::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::Copy for parallax_core::RetryPolicy
+impl core::marker::StructuralPartialEq for parallax_core::RetryPolicy
+impl core::marker::Forget for parallax_core::RetryPolicy
+impl core::marker::Freeze for parallax_core::RetryPolicy
+impl core::marker::Move for parallax_core::RetryPolicy
+impl core::marker::Send for parallax_core::RetryPolicy
+impl core::marker::Sync for parallax_core::RetryPolicy
+impl core::marker::Unpin for parallax_core::RetryPolicy
+impl core::marker::UnsafeUnpin for parallax_core::RetryPolicy
+impl core::panic::unwind_safe::RefUnwindSafe for parallax_core::RetryPolicy
+impl core::panic::unwind_safe::UnwindSafe for parallax_core::RetryPolicy
 pub struct parallax_core::RootId(_)
 impl core::clone::Clone for parallax_core::RootId
 pub fn parallax_core::RootId::clone(&self) -> Self
@@ -2454,6 +2509,7 @@ pub fn parallax_core::Runtime::id(&self) -> parallax_core::RootId
 pub fn parallax_core::Runtime::model(&self) -> &parallax_core::DomainModel
 pub async fn parallax_core::Runtime::open(&dyn parallax_core::DatabaseAdapter, parallax_core::DomainModel, &parallax_core::Binding, usize) -> core::result::Result<Self, parallax_core::Error>
 pub async fn parallax_core::Runtime::read(&self, &dyn parallax_core::PortConnection, &parallax_core::ReadPlan, parallax_core::Origin) -> core::result::Result<parallax_core::FetchedGraph, parallax_core::Error>
+pub async fn parallax_core::Runtime::run_txn<T, E: core::convert::From<parallax_core::Error>, B>(&self, parallax_core::AccessMode, &parallax_core::TxnOptions, impl core::ops::function::Fn(parallax_core::TxnAttempt) -> B) -> core::result::Result<T, E> where B: core::future::future::Future<Output = (parallax_core::TxnAttempt, core::result::Result<T, E>)>
 impl core::fmt::Debug for parallax_core::Runtime
 pub fn parallax_core::Runtime::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::marker::Forget for parallax_core::Runtime
@@ -2732,13 +2788,10 @@ impl core::panic::unwind_safe::UnwindSafe for parallax_core::Timestamp
 pub struct parallax_core::TxnAttempt
 impl parallax_core::TxnAttempt
 pub fn parallax_core::TxnAttempt::amend(&self, &parallax_core::Runtime, parallax_core::Source<'_>, parallax_core::Payload) -> core::result::Result<(), parallax_core::Error>
-pub async fn parallax_core::TxnAttempt::begin(&parallax_core::Runtime, parallax_core::AccessMode, &parallax_core::TxnOptions) -> core::result::Result<Self, parallax_core::Error>
-pub async fn parallax_core::TxnAttempt::commit(self, &parallax_core::Runtime) -> core::result::Result<(), parallax_core::Error>
 pub fn parallax_core::TxnAttempt::delete(&self, &parallax_core::Runtime, parallax_core::Source<'_>) -> core::result::Result<(), parallax_core::Error>
 pub fn parallax_core::TxnAttempt::insert(&self, parallax_core::EntityMetadata<'_>, impl core::ops::function::FnOnce() -> parallax_core::Payload) -> core::result::Result<(parallax_core::EntityRow, parallax_core::Origin), parallax_core::Error>
 pub fn parallax_core::TxnAttempt::options(&self) -> &parallax_core::TxnOptions
 pub async fn parallax_core::TxnAttempt::read(&self, &parallax_core::Runtime, &parallax_core::ReadPlan) -> core::result::Result<(parallax_core::FetchedGraph, parallax_core::Origin), parallax_core::Error>
-pub async fn parallax_core::TxnAttempt::rollback(self)
 impl core::ops::drop::Drop for parallax_core::TxnAttempt
 pub fn parallax_core::TxnAttempt::drop(&mut self)
 impl core::marker::Forget for parallax_core::TxnAttempt
@@ -2776,6 +2829,7 @@ impl core::panic::unwind_safe::UnwindSafe for parallax_core::TxnMode
 pub struct parallax_core::TxnOptions
 impl parallax_core::TxnOptions
 pub fn parallax_core::TxnOptions::isolation(&self) -> parallax_core::IsolationLevel
+pub fn parallax_core::TxnOptions::retry_policy(&self) -> parallax_core::RetryPolicy
 impl core::clone::Clone for parallax_core::TxnOptions
 pub fn parallax_core::TxnOptions::clone(&self) -> Self
 impl core::cmp::Eq for parallax_core::TxnOptions
@@ -2931,6 +2985,7 @@ pub fn parallax_core::DatabasePort::acquire(&self) -> parallax_core::PortFuture<
 pub fn parallax_core::DatabasePort::close(&self)
 pub fn parallax_core::DatabasePort::current_task(&self) -> core::option::Option<parallax_core::TaskId>
 pub fn parallax_core::DatabasePort::dialect(&self) -> &'static parallax_core::Dialect
+pub fn parallax_core::DatabasePort::wait(&self, core::time::Duration) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = ()> + core::marker::Send + '_)>>
 pub trait parallax_core::PortConnection: core::marker::Send + core::marker::Sync
 pub fn parallax_core::PortConnection::begin(&self, parallax_core::TxnMode) -> parallax_core::PortFuture<'_, ()>
 pub fn parallax_core::PortConnection::execute_count<'a>(&'a self, &'a parallax_core::Statement) -> parallax_core::PortFuture<'a, u64>

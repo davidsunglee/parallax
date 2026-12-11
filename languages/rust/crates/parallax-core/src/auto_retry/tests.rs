@@ -1,0 +1,216 @@
+use std::cell::RefCell;
+use std::collections::VecDeque;
+use std::pin::pin;
+use std::task::{Context, Poll, Waker};
+use std::time::Duration;
+
+use super::{
+    AdaptiveBackoff, Attempted, Failure, RetryPolicy, draw, retry_eligible, run_with_retry,
+};
+use crate::db_error::{DatabaseError, NativeFailure};
+use crate::dialect::Dialect;
+use crate::error::{Error, ErrorKind};
+use crate::port::PortError;
+use crate::unit_work::OPTIMISTIC_LOCK_CONFLICT;
+
+const MS: Duration = Duration::from_millis(1);
+
+/// The output of `future`, which completes at its first poll.
+fn ready<F: Future>(future: F) -> F::Output {
+    match pin!(future).poll(&mut Context::from_waker(Waker::noop())) {
+        Poll::Ready(output) => output,
+        Poll::Pending => unreachable!("nothing the loop awaits here is pending"),
+    }
+}
+
+fn database_failure(sqlstate: &str) -> Error {
+    PortError::Database(DatabaseError::classify(
+        &Dialect::POSTGRES,
+        NativeFailure {
+            code: Some(sqlstate),
+            message: "refused",
+            constraint: None,
+            schema: None,
+            table: None,
+        },
+    ))
+    .into()
+}
+
+fn conflict() -> Error {
+    Error::new(ErrorKind::Conflict, OPTIMISTIC_LOCK_CONFLICT, "a row moved")
+}
+
+#[test]
+fn the_window_doubles_from_the_base_delay_up_to_the_max() {
+    let backoff = AdaptiveBackoff::default();
+    let windows: Vec<Duration> = (1..=9)
+        .map(|attempt| backoff.window(attempt, Duration::ZERO))
+        .collect();
+    assert_eq!(
+        windows,
+        [8, 16, 32, 64, 128, 256, 512, 1000, 1000].map(|ms| ms * MS)
+    );
+    assert_eq!(
+        backoff.window(u64::MAX, Duration::ZERO),
+        Duration::from_secs(1)
+    );
+}
+
+#[test]
+fn the_window_grows_with_the_failed_attempt_s_duration_up_to_eight_times_it() {
+    let backoff = AdaptiveBackoff::new(MS, Duration::from_secs(60)).unwrap();
+    let took = 100 * MS;
+    let windows: Vec<Duration> = (1..=7)
+        .map(|attempt| backoff.window(attempt, took))
+        .collect();
+    assert_eq!(windows, [25, 50, 100, 200, 400, 800, 800].map(|ms| ms * MS));
+    assert_eq!(backoff.window(3, Duration::MAX), Duration::from_secs(60));
+}
+
+#[test]
+fn a_draw_lands_within_its_window() {
+    let window = 10 * MS;
+    let draws: Vec<Duration> = (0..256).map(|_| draw(window)).collect();
+    assert!(draws.iter().all(|&drawn| drawn <= window));
+    assert!(draws.iter().any(|&drawn| drawn != draws[0]));
+    assert_eq!(draw(Duration::ZERO), Duration::ZERO);
+    assert!(draw(Duration::MAX) <= Duration::MAX);
+}
+
+#[test]
+fn a_backoff_with_a_zero_delay_or_a_base_above_its_max_cannot_be_built() {
+    for (base, max) in [(Duration::ZERO, MS), (MS, Duration::ZERO), (2 * MS, MS)] {
+        let refused = AdaptiveBackoff::new(base, max).unwrap_err();
+        assert_eq!(
+            (refused.kind(), refused.code()),
+            (ErrorKind::Usage, "retry-policy-invalid")
+        );
+    }
+    let equal = AdaptiveBackoff::new(MS, MS).unwrap();
+    assert_eq!((equal.base_delay(), equal.max_delay()), (MS, MS));
+}
+
+#[test]
+fn the_built_in_policy_is_core_s() {
+    let policy = RetryPolicy::default();
+    assert_eq!(policy.max_retries(), 10);
+    assert_eq!(policy.backoff(), AdaptiveBackoff::default());
+    assert_eq!(
+        (policy.backoff().base_delay(), policy.backoff().max_delay()),
+        (8 * MS, Duration::from_secs(1))
+    );
+    let custom = AdaptiveBackoff::new(MS, 2 * MS).unwrap();
+    assert_eq!(RetryPolicy::new(3).with_backoff(custom).backoff(), custom);
+}
+
+#[test]
+fn only_a_deadlock_category_failure_or_an_optimistic_lock_conflict_is_recoverable() {
+    assert!(retry_eligible(&database_failure("40P01")));
+    assert!(retry_eligible(&database_failure("40001")));
+    assert!(retry_eligible(&conflict()));
+    for refused in [
+        database_failure("55P03"),
+        database_failure("23505"),
+        database_failure("42P01"),
+        Error::new(ErrorKind::Conflict, "missing-target", "gone"),
+        Error::new(ErrorKind::Usage, OPTIMISTIC_LOCK_CONFLICT, "not a conflict"),
+        Error::new(ErrorKind::Usage, "attempt-rollback-only", "abandoned"),
+    ] {
+        assert!(!retry_eligible(&refused), "{refused:?}");
+    }
+}
+
+/// What a scripted loop did: each attempt's position among the attempts,
+/// and each wait it was asked for.
+#[derive(Default)]
+struct Ran {
+    attempts: usize,
+    waits: Vec<Duration>,
+}
+
+/// Runs the loop under `policy` over attempts answering `script` in turn.
+fn scripted(
+    policy: &RetryPolicy,
+    script: Vec<Attempted<&'static str, Error>>,
+) -> (Result<&'static str, Error>, Ran) {
+    let script = RefCell::new(VecDeque::from(script));
+    let ran = RefCell::new(Ran::default());
+    let outcome = ready(run_with_retry(
+        policy,
+        |delay| {
+            ran.borrow_mut().waits.push(delay);
+            async {}
+        },
+        || {
+            ran.borrow_mut().attempts += 1;
+            let next = script.borrow_mut().pop_front().unwrap();
+            async move { next }
+        },
+    ));
+    (outcome, ran.into_inner())
+}
+
+fn candidate() -> Attempted<&'static str, Error> {
+    Attempted::RetryCandidate(Failure::Ended(conflict()))
+}
+
+#[test]
+fn a_candidate_runs_again_after_a_wait_until_an_attempt_finishes() {
+    let (outcome, ran) = scripted(
+        &RetryPolicy::default(),
+        vec![candidate(), candidate(), Attempted::Finished(Ok("done"))],
+    );
+    assert_eq!(outcome.unwrap(), "done");
+    assert_eq!(ran.attempts, 3);
+    assert_eq!(ran.waits.len(), 2);
+    assert!(ran.waits.iter().all(|&wait| wait <= Duration::from_secs(1)));
+}
+
+#[test]
+fn a_finished_attempt_returns_at_once_whatever_it_returned() {
+    let declined = Error::new(ErrorKind::Usage, "declined", "no");
+    let (outcome, ran) = scripted(
+        &RetryPolicy::default(),
+        vec![Attempted::Finished(Err(declined))],
+    );
+    assert_eq!(outcome.unwrap_err().code(), "declined");
+    assert_eq!((ran.attempts, ran.waits.len()), (1, 0));
+}
+
+#[test]
+fn a_spent_bound_returns_the_last_failure_noting_the_attempts_without_a_last_wait() {
+    let (outcome, ran) = scripted(
+        &RetryPolicy::new(2),
+        vec![candidate(), candidate(), candidate()],
+    );
+    let failure = outcome.unwrap_err();
+    assert_eq!(failure.code(), OPTIMISTIC_LOCK_CONFLICT);
+    assert!(
+        failure
+            .to_string()
+            .ends_with("; bounded retry exhausted after 3 attempts (max_retries=2)"),
+        "{failure}"
+    );
+    assert_eq!((ran.attempts, ran.waits.len()), (3, 2));
+}
+
+#[test]
+fn a_bound_of_zero_runs_once_and_never_waits() {
+    let (outcome, ran) = scripted(&RetryPolicy::new(0), vec![candidate()]);
+    assert_eq!(outcome.unwrap_err().code(), OPTIMISTIC_LOCK_CONFLICT);
+    assert_eq!((ran.attempts, ran.waits.len()), (1, 0));
+}
+
+#[test]
+fn a_spent_bound_returns_the_closure_s_own_error_unchanged() {
+    let returned = Error::new(ErrorKind::Usage, "declined", "the closure's own");
+    let (outcome, _) = scripted(
+        &RetryPolicy::new(0),
+        vec![Attempted::RetryCandidate(Failure::Returned(returned))],
+    );
+    assert_eq!(
+        outcome.unwrap_err().to_string(),
+        "[declined] the closure's own"
+    );
+}

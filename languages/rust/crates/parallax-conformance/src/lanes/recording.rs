@@ -1,8 +1,11 @@
 //! A decorator over the shipped adapter that records every statement its
 //! connections are asked to execute, before delegating it.
 
+use std::future::Future;
 use std::num::NonZeroUsize;
+use std::pin::Pin;
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
 use parallax_core::{
     DatabaseAdapter, DatabasePort, Dialect, PortConnection, PortFuture, Release, ResultSet,
@@ -87,6 +90,10 @@ impl DatabasePort for RecordingPort {
 
     fn current_task(&self) -> Option<TaskId> {
         self.port.current_task()
+    }
+
+    fn wait(&self, duration: Duration) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
+        self.port.wait(duration)
     }
 
     fn close(&self) {

@@ -5,9 +5,10 @@
 use std::collections::VecDeque;
 use std::future::poll_fn;
 use std::num::NonZeroUsize;
-use std::pin::pin;
+use std::pin::{Pin, pin};
 use std::sync::Mutex;
 use std::task::{Context, Poll, Waker};
+use std::time::Duration;
 
 use parallax_core::{
     AttributeDeclaration, Bind, Binding, Cardinality, CellError, DatabaseAdapter, DatabasePort,
@@ -232,6 +233,10 @@ impl DatabasePort for Unconnected {
 
     fn current_task(&self) -> Option<TaskId> {
         None
+    }
+
+    fn wait(&self, _: Duration) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
+        unreachable!("a read waits for nothing")
     }
 
     fn close(&self) {}

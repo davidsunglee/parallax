@@ -548,22 +548,22 @@ fn a_planned_scope_owning_a_claimed_module_fails() {
 #[test]
 fn a_scope_owning_two_claimed_modules_fails() {
     let mut repository = Fixture::repository();
-    replace_once(&mut repository.page, "\"m-auto-retry\", ", "");
-    replace_once(&mut repository.page, "\"m-concurrency\",", "");
+    replace_once(&mut repository.page, "\"m-temporal-read\", ", "");
+    replace_once(&mut repository.page, "\"m-temporal-write\",", "");
 
     assert_eq!(
         repository.violations(),
         [
             Violation::SharedClaimedScope {
                 scope: scope("parallax_core"),
-                modules: vec!["m-auto-retry".to_owned(), "m-concurrency".to_owned()],
+                modules: vec!["m-temporal-read".to_owned(), "m-temporal-write".to_owned()],
             },
             Violation::ClaimedModuleOutsideChild {
-                module: "m-auto-retry".to_owned(),
+                module: "m-temporal-read".to_owned(),
                 scope: scope("parallax_core"),
             },
             Violation::ClaimedModuleOutsideChild {
-                module: "m-concurrency".to_owned(),
+                module: "m-temporal-write".to_owned(),
                 scope: scope("parallax_core"),
             },
         ]

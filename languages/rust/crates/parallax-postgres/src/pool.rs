@@ -19,7 +19,7 @@ use parallax_core::{
 };
 use tokio::runtime::Handle;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, TryAcquireError};
-use tokio::task::AbortHandle;
+use tokio::task::{AbortHandle, JoinHandle};
 use tokio::time::{Instant, MissedTickBehavior, timeout_at};
 use tokio_postgres::tls::NoTlsStream;
 use tokio_postgres::types::ToSql;
@@ -389,6 +389,16 @@ impl Pool {
         self.state().managed -= 1;
     }
 
+    /// Completes once `duration` has passed on the pool's runtime, whatever
+    /// polls it. Dropping it stops the timer.
+    pub(crate) fn wait(&self, duration: Duration) -> impl Future<Output = ()> + Send + 'static {
+        let runtime = self.runtime.clone();
+        async move {
+            let mut timer = Stopping(runtime.spawn(tokio::time::sleep(duration)));
+            drop((&mut timer.0).await);
+        }
+    }
+
     /// Asks the server to stop a statement nobody awaits any more, so that it
     /// holds no locks while it runs on past its socket's closing.
     fn cancel_abandoned(&self, client: &Client) {
@@ -601,6 +611,15 @@ impl<'s> Parameters<'s> {
             .iter()
             .map(|parameter| parameter as &(dyn ToSql + Sync))
             .collect()
+    }
+}
+
+/// A task stopped when its handle is dropped.
+struct Stopping(JoinHandle<()>);
+
+impl Drop for Stopping {
+    fn drop(&mut self) {
+        self.0.abort();
     }
 }
 
