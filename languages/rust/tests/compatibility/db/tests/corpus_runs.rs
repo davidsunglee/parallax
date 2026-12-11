@@ -564,8 +564,6 @@ fn raised(envelope: &JsonValue) -> Vec<(usize, &'static str, &JsonValue)> {
         .collect()
 }
 
-/// Whether a choreography's `step` is marked `raises` for `dialect`: `true`,
-/// or a map naming `dialect` `true`.
 fn marked_to_raise(step: &JsonValue, dialect: &str) -> bool {
     match get(step, "raises") {
         Some(JsonValue::Bool(marked)) => *marked,

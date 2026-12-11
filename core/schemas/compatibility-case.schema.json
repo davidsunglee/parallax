@@ -3328,7 +3328,7 @@
           "const": true
         },
         "raises": {
-          "description": "error shape only: the dialects on which the case's one classified error MAY be raised by this step (m-case-format *Error cases*). `true` names every dialect; a dialect-keyed map names each dialect mapped to `true`, and maps at least one.",
+          "description": "error shape only: the dialects on which this step may raise the case's error (m-case-format *Error cases*).",
           "oneOf": [
             { "const": true },
             {

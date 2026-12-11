@@ -2829,10 +2829,7 @@ def _assert_blocking_steps_wait_alone(case: Case) -> None:
 
 
 def _assert_raises_marks(case: Case) -> None:
-    """Guard: an error choreography marks a step ``raises`` for each dialect it
-    declares, and a dialect-keyed ``raises`` map names exactly those dialects, as a
-    dialect-keyed ``binds`` map does (m-case-format *Error cases*).
-    """
+    """Guard: the choreography's ``raises`` marks (m-case-format *Error cases*)."""
     if case.concurrency is None:
         return
     rounds = case.concurrency.get("rounds", [])
@@ -2860,8 +2857,6 @@ def _assert_raises_marks(case: Case) -> None:
 
 
 def _marked_to_raise(step: object, dialect: str) -> bool:
-    """Whether *step* is marked ``raises`` for *dialect*: ``true``, or a map
-    naming *dialect* ``true``."""
     raises = step.get("raises") if isinstance(step, Mapping) else None
     return raises is True or (isinstance(raises, Mapping) and raises.get(dialect) is True)
 
