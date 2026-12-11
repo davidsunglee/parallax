@@ -541,7 +541,7 @@ impl TxnAttempt {
         &self,
         runtime: &Runtime,
         evidence: WriteEvidence<'_>,
-        intent: WriteIntent,
+        intent: WriteIntent<'_>,
     ) -> Result<(), Error> {
         let prepared = self.healthy_unit_of_work()?.prepare(
             runtime.id(),

@@ -56,7 +56,7 @@ pub use provenance::{AttemptId, InsertionAuthority, Origin, ReadEvidence, RootId
 pub use read_delivery::{Edges, FetchedGraph, FetchedTable, Following, MemberCells, PositionRows};
 pub use read_planning::{IncludeTree, Included, ReadPlan, entity_named};
 pub use storage_layout::{ColumnSlot, ColumnTier, EntityLayout, SlotContributor, SlotPosition};
-pub use unit_work::{Payload, Source, StatedKey, WriteEvidence, WriteIntent};
+pub use unit_work::{DeferredPayload, Payload, Source, StatedKey, WriteEvidence, WriteIntent};
 
 pub use credentials::{CredentialError, CredentialSource, Credentials, DriverManaged, Password};
 pub use db_error::{Category, DatabaseError, NativeFailure, PhysicalTable};

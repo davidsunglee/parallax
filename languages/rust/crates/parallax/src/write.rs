@@ -266,17 +266,12 @@ pub enum WriteLicense<R: Representation> {
 
 impl<R: Representation> WriteLicense<R> {
     /// Admits a write under this license on `context`'s attempt, doing what
-    /// `intent` makes of the entity the license addresses.
-    async fn write(
-        self,
-        context: &TxnContext,
-        intent: impl FnOnce(&Root, EntityMetadata<'_>) -> Result<WriteIntent, Error>,
-    ) -> Result<(), Error> {
+    /// `intent` says to the object the license addresses.
+    async fn write(self, context: &TxnContext, intent: WriteIntent<'_>) -> Result<(), Error> {
         let root = context.root();
         match self {
             Self::SourceBacked(node) => {
                 let carried = node.source();
-                let intent = intent(root, node.entity())?;
                 let source = Source::new(node.root(), node.origin(), node.entity(), &carried);
                 context
                     .attempt()
@@ -290,7 +285,6 @@ impl<R: Representation> WriteLicense<R> {
                 ..
             }) => {
                 let entity = entity.resolve(root)?;
-                let intent = intent(root, entity)?;
                 let evidence = WriteEvidence::Stated {
                     entity,
                     key,
@@ -577,11 +571,9 @@ impl<'t, R: Representation> IntoFuture for Amend<'t, R> {
     fn into_future(self) -> Self::IntoFuture {
         Box::pin(async move {
             let Edit { license, draft } = self.edit;
-            license
-                .write(self.context, |_, entity| {
-                    Ok(WriteIntent::Amend(R::assignments(draft, entity)))
-                })
-                .await
+            let intent =
+                WriteIntent::Amend(Box::new(move |entity| Ok(R::assignments(draft, entity))));
+            license.write(self.context, intent).await
         })
     }
 }
@@ -593,11 +585,9 @@ impl<'t, R: Representation> IntoFuture for Replace<'t, R> {
     fn into_future(self) -> Self::IntoFuture {
         Box::pin(async move {
             let Replacement { license, row } = self.replacement;
-            license
-                .write(self.context, |root, entity| {
-                    row(root, entity).map(WriteIntent::Replace)
-                })
-                .await
+            let root = self.context.root();
+            let intent = WriteIntent::Replace(Box::new(move |entity| row(root, entity)));
+            license.write(self.context, intent).await
         })
     }
 }
@@ -607,10 +597,6 @@ impl<'t, R: Representation> IntoFuture for Delete<'t, R> {
     type IntoFuture = Pending<'t, ()>;
 
     fn into_future(self) -> Self::IntoFuture {
-        Box::pin(async move {
-            self.license
-                .write(self.context, |_, _| Ok(WriteIntent::Delete))
-                .await
-        })
+        Box::pin(async move { self.license.write(self.context, WriteIntent::Delete).await })
     }
 }

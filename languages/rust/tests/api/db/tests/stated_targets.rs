@@ -1,6 +1,9 @@
 mod common;
 
+use std::future::poll_fn;
+use std::pin::pin;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::task::Poll;
 
 use common::{AppError, TestDatabase, adapter, app_failure, binding};
 use parallax::prelude::*;
@@ -311,6 +314,60 @@ async fn a_locking_target_standing_elsewhere_is_refused_at_the_call_and_leaves_t
     );
 }
 
+/// Polls `first` before `second` each time the pair is woken, until both
+/// complete.
+async fn in_order<A, B>(first: impl Future<Output = A>, second: impl Future<Output = B>) -> (A, B) {
+    let (mut first, mut second) = (pin!(first), pin!(second));
+    let (mut a, mut b) = (None, None);
+    poll_fn(|cx| {
+        if a.is_none()
+            && let Poll::Ready(output) = first.as_mut().poll(cx)
+        {
+            a = Some(output);
+        }
+        if b.is_none()
+            && let Poll::Ready(output) = second.as_mut().poll(cx)
+        {
+            b = Some(output);
+        }
+        if a.is_some() && b.is_some() {
+            Poll::Ready((a.take().unwrap(), b.take().unwrap()))
+        } else {
+            Poll::Pending
+        }
+    })
+    .await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_locking_acquisition_whose_read_a_flush_overtakes_proves_nothing() {
+    let database = database().await;
+    let db = locking(&database).await;
+    let stated = db
+        .transact(async |tx| {
+            let ada = tx.find(Purchase::filter(|p| p.id.eq(1))).one().await?;
+            let (stated, flushed) = in_order(
+                tx.amend(Purchase::if_version(1, version(1)).edit(|p| p.note.set("rush")))
+                    .into_future(),
+                async {
+                    tx.amend(ada.edit(|p| p.status.set("approved"))).await?;
+                    tx.find(Purchase::filter(|p| p.id.eq(2))).one().await
+                },
+            )
+            .await;
+            flushed?;
+            let error = stated.unwrap_err();
+            Ok::<_, AppError>((error.kind(), error.code()))
+        })
+        .await
+        .unwrap();
+    assert_eq!(stated, PRECONDITION);
+    assert_eq!(
+        purchases(&database).await,
+        ["1 approved null ada 2", "2 open gift grace 1"]
+    );
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn under_locking_a_pending_write_of_the_same_state_stands_in_for_the_acquisition() {
     let database = database().await;
@@ -538,6 +595,16 @@ async fn a_replacement_states_the_whole_writable_state_whatever_licenses_it() {
                 .await,
                 tx.replace(stated().with(Wire::row("Wallet").set("owner", "ada")))
                     .await,
+                tx.replace(
+                    Wire::if_version("Purchase", Value::Null, version(2))
+                        .with(Wire::row("Wallet").set("owner", "ada")),
+                )
+                .await,
+                tx.replace(
+                    Wire::if_version("Scans", 1_i64, version(1))
+                        .with(Wire::row("Purchase").set("status", "held")),
+                )
+                .await,
             ];
             Ok::<_, AppError>(refusals.map(|refused| refused.unwrap_err().code()))
         })
@@ -550,6 +617,8 @@ async fn a_replacement_states_the_whole_writable_state_whatever_licenses_it() {
             "write-attribute-not-assignable",
             "write-attribute-not-assignable",
             "write-instruction-invalid",
+            "write-required-attribute-missing",
+            "read-only-write-target",
         ]
     );
 }
