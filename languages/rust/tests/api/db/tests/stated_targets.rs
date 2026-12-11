@@ -369,6 +369,98 @@ async fn a_locking_acquisition_whose_read_a_flush_overtakes_proves_nothing() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_source_written_while_a_flush_of_its_state_runs_starts_from_what_that_flush_leaves() {
+    let database = database().await;
+    for preference in [Concurrency::Optimistic, Concurrency::Locking] {
+        let db = scope(&database)
+            .await
+            .with_concurrency_preference(preference);
+        let runs = AtomicUsize::new(0);
+        db.transact(async |tx| {
+            runs.fetch_add(1, Ordering::SeqCst);
+            let ada = tx.find(Purchase::filter(|p| p.id.eq(1))).one().await?;
+            let (flushed, written) = in_order(
+                async {
+                    tx.amend(ada.edit(|p| p.status.set("approved"))).await?;
+                    tx.find(Purchase::filter(|p| p.id.eq(2))).one().await
+                },
+                tx.amend(ada.edit(|p| p.note.set("rush"))).into_future(),
+            )
+            .await;
+            flushed?;
+            written?;
+            Ok::<_, AppError>(())
+        })
+        .await
+        .unwrap();
+        assert_eq!(runs.into_inner(), 1, "{preference:?}");
+        assert_eq!(
+            purchases(&database).await,
+            ["1 approved rush ada 3", "2 open gift grace 1"],
+            "{preference:?}"
+        );
+        database
+            .query("update px.purchase set status = 'open', note = null, version = 1 where id = 1")
+            .await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_source_written_while_a_flush_deletes_its_object_is_consumed_at_the_call() {
+    let database = database().await;
+    let db = scope(&database).await;
+    let refused = db
+        .transact(async |tx| {
+            let ada = tx.find(Purchase::filter(|p| p.id.eq(1))).one().await?;
+            let (flushed, written) = in_order(
+                async {
+                    tx.delete(&ada).await?;
+                    tx.find(Purchase::filter(|p| p.id.eq(2))).one().await
+                },
+                tx.amend(ada.edit(|p| p.note.set("rush"))).into_future(),
+            )
+            .await;
+            flushed?;
+            let error = written.unwrap_err();
+            Ok::<_, AppError>((error.kind(), error.code()))
+        })
+        .await
+        .unwrap();
+    assert_eq!(refused, (USAGE, "write-evidence-consumed"));
+    assert_eq!(purchases(&database).await, ["2 open gift grace 1"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_source_written_while_a_flush_fails_is_refused_with_that_flush_s_failure() {
+    let database = database().await;
+    let db = scope(&database).await;
+    let refused = db
+        .transact(async |tx| {
+            let ada = tx.find(Purchase::filter(|p| p.id.eq(1))).one().await?;
+            let (flushed, written) = in_order(
+                async {
+                    tx.amend(Purchase::if_version(1, version(9)).edit(|p| p.note.set("rush")))
+                        .await?;
+                    tx.find(Purchase::filter(|p| p.id.eq(2))).one().await
+                },
+                tx.amend(ada.edit(|p| p.status.set("approved")))
+                    .into_future(),
+            )
+            .await;
+            for error in [flushed.unwrap_err(), written.unwrap_err()] {
+                assert_eq!((error.kind(), error.code()), PRECONDITION);
+            }
+            Ok::<_, AppError>(())
+        })
+        .await;
+    assert_eq!(app_failure(refused), PRECONDITION);
+    assert_eq!(
+        purchases(&database).await,
+        ["1 open null ada 1", "2 open gift grace 1"]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn under_locking_a_pending_write_of_the_same_state_stands_in_for_the_acquisition() {
     let database = database().await;
     let db = locking(&database).await;

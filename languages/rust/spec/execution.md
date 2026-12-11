@@ -321,9 +321,10 @@ tx.terminate(CreditLimit::if_tx_start(customer_id, seen_at)).await?;
 ```
 
 `.edit(..)` on a stated target assigns members and `.with(row)` states a whole
-replacement. `if_version` exists only on an entity that has an explicit version
-and `if_tx_start` only on a temporal one, whether the entity declares that or
-inherits it ([Rust binding](rust.md#compile-time-refusals)).
+replacement. `if_version` exists only on an entity whose header declares an
+explicit version, so a subtype, which inherits its root's, has none, and
+`if_tx_start` exists only on a temporal entity
+([Rust binding](rust.md#compile-time-refusals)).
 
 A Wire stated target names its entity first, and its key converts from any
 value a Wire row takes:
