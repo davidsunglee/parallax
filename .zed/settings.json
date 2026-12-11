@@ -1,0 +1,14 @@
+{
+  "languages": {
+    "Python": {
+      "language_servers": ["pyright", "ruff"]
+    }
+  },
+  "lsp": {
+    "rust-analyzer": {
+      "initialization_options": {
+        "linkedProjects": ["languages/rust/Cargo.toml"]
+      }
+    }
+  }
+}
