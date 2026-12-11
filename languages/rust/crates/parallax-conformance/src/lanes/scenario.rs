@@ -2,49 +2,26 @@
 //! transaction on a task of its own, and every other step its own boundary.
 //! An action reaches no database: a `mutate` edits the row its source read
 //! published, and an `access` walks the Wire graph that read retained.
+//!
+//! A group runs to commit unless the case states it a plain rollback, which
+//! abandons it once its last step has run. A group a flush failure ends
+//! reports that failure as the error itself carries it, where the flush
+//! ran. A submission declaring the refusal its verb raises is caught at the
+//! call and reported under `errors`, and its unit carries on.
 
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use parallax::{
-    Cardinality, DomainModel, EntityMetadata, Inserted, Node, Readable, RelationshipKind,
-    RelationshipMetadata, ScopedDatabase, TxnContext, Value, Wire, WireDraft, WireQuery,
-};
-use parallax_yaml_json::{JsonValue, to_value};
+use parallax::{DomainModel, Node, ScopedDatabase, TxnContext, Value, Wire, WireQuery};
+use parallax_yaml_json::{JsonValue, Mapping, to_value};
 use tokio::sync::{Mutex, mpsc, oneshot};
 
-use super::writes::{self, Mutation};
+use super::recording::Purpose;
+use super::writes::{self, Evidence, Write};
 use super::{Call, Context, Delivery, Emission, Failure, Ran, count, object};
 use crate::corpus::{self, Unassembled};
-
-/// One submission a write step makes, owned so a group's task can carry it.
-#[derive(Clone)]
-struct Write {
-    mutation: Mutation,
-    entity: String,
-    key: String,
-    row: Vec<(String, Value)>,
-    on: Option<On>,
-}
-
-impl Write {
-    fn key_value(&self) -> Option<&Value> {
-        self.row
-            .iter()
-            .find(|(name, _)| *name == self.key)
-            .map(|(_, value)| value)
-    }
-}
-
-/// The evidence a submission's `on` names (`m-case-format` *Settling against
-/// a grouped find*).
-#[derive(Clone)]
-enum On {
-    /// The index of a find step of the submission's group.
-    Find(usize),
-    /// The pointer of an insert submission of the submission's group.
-    Insert(String),
-}
+use crate::wire;
 
 /// What a step asks of its transaction.
 enum Command {
@@ -55,45 +32,102 @@ enum Command {
 /// What a step published: the roots a find, page or stream delivered.
 type Published = Option<Vec<Node<Wire>>>;
 
+/// What a step answered: what it published, and each submission its verb
+/// refused as the submission declares, by pointer and code.
+#[derive(Default)]
+struct Answer {
+    published: Published,
+    refused: Vec<(String, &'static str)>,
+}
+
+impl From<Published> for Answer {
+    fn from(published: Published) -> Self {
+        Self {
+            published,
+            refused: Vec::new(),
+        }
+    }
+}
+
+/// Where a group's step answers.
+type Reply = oneshot::Sender<Result<Answer, String>>;
+
 /// A step a group's task runs, and where it answers.
 struct Request {
     step: usize,
     command: Command,
     last: bool,
-    reply: oneshot::Sender<Result<Published, String>>,
+    reply: Reply,
 }
 
 /// How a group's transaction ended other than by committing.
 enum Unfinished {
-    Failed,
-    RolledBack(
-        oneshot::Sender<Result<Published, String>>,
-        Result<Published, String>,
-    ),
+    /// The case states the group a plain rollback, so it abandons its unit
+    /// once its last step has run.
+    Abandoned,
+    /// A failure ended the unit: a flush the step `at` ran, or the commit's
+    /// where `at` is `None`.
+    Failed {
+        at: Option<usize>,
+        error: parallax::Error,
+    },
+    /// A step met a failure the case declares nowhere.
+    Broken,
+    /// The retry loop ran the group's work again after its last step had
+    /// run, which a case grading the group's fate resolves no bound for.
+    Replayed,
 }
 
 impl From<parallax::Error> for Unfinished {
-    fn from(_: parallax::Error) -> Self {
-        Self::Failed
+    fn from(error: parallax::Error) -> Self {
+        Self::Failed { at: None, error }
     }
 }
 
 /// A group's held transaction, and the fate its task reports once it ends.
 struct Group {
     requests: mpsc::UnboundedSender<Request>,
-    fate: tokio::task::JoinHandle<&'static str>,
+    fate: tokio::task::JoinHandle<Result<JsonValue, String>>,
+}
+
+impl Group {
+    /// What the group's step `step` answers, `last` where no later step
+    /// belongs to the group.
+    async fn ask(
+        &self,
+        label: &str,
+        step: usize,
+        command: Command,
+        last: bool,
+    ) -> Result<Answer, Failure> {
+        let (reply, answer) = oneshot::channel();
+        self.requests
+            .send(Request {
+                step,
+                command,
+                last,
+                reply,
+            })
+            .map_err(|_| format!("the {label} unit ended before step {step}"))?;
+        Ok(answer
+            .await
+            .map_err(|_| format!("the {label} unit ended during step {step}"))??)
+    }
 }
 
 pub(super) async fn run(context: &Context<'_>) -> Result<Ran, Failure> {
     let Some(JsonValue::Sequence(steps)) = context.case.when().get("scenario") else {
         return Err(Failure::Case("the case authors no scenario".to_owned()));
     };
+    refuse_a_replayable_conflict(context)?;
+    let state_graded = context.case.state_graded();
     let labels: Vec<Option<String>> = steps.iter().map(label).collect();
     let mut groups: BTreeMap<String, Group> = BTreeMap::new();
     let mut emissions = Vec::new();
     let mut step_rows = Vec::new();
     let mut step_calls = Vec::new();
     let mut step_graphs = Vec::new();
+    let mut errors = Vec::new();
     let mut published: Vec<Published> = Vec::new();
     // The read step whose roots each step's value is: a read's own, and the
     // one an action's `on` names, through any action it names in turn.
@@ -111,8 +145,11 @@ pub(super) async fn run(context: &Context<'_>) -> Result<Ran, Failure> {
                 act(context, (index, action), steps, source, &published)?,
             ),
         };
-        let outcome: Published = match (command, &labels[index]) {
-            (None, _) => None,
+        if command.is_some() {
+            expect_rows(context, fields)?;
+        }
+        let answer = match (command, &labels[index]) {
+            (None, _) => Answer::default(),
             (Some(command), None) => {
                 let rollback = matches!(fields.get("rollback"), Some(JsonValue::Bool(true)));
                 alone(context, index, command, rollback).await?
@@ -125,30 +162,27 @@ pub(super) async fn run(context: &Context<'_>) -> Result<Ran, Failure> {
                     held(
                         context.scoped.clone(),
                         context.model.clone(),
-                        rolled_back(context, label),
+                        abandons(context, label),
                     )
                 });
-                let (reply, answer) = oneshot::channel();
-                group
-                    .requests
-                    .send(Request {
-                        step: index,
-                        command,
-                        last,
-                        reply,
-                    })
-                    .map_err(|_| format!("the {label} unit ended before step {index}"))?;
-                answer
-                    .await
-                    .map_err(|_| format!("the {label} unit ended during step {index}"))??
+                group.ask(label, index, command, last).await?
             }
         };
+        errors.extend(answer.refused.into_iter().map(|(at, code)| {
+            object([
+                ("at", JsonValue::String(at)),
+                ("errorClass", JsonValue::String(code.to_owned())),
+            ])
+        }));
+        let outcome = answer.published;
         let calls = context.ledger.since(mark);
-        emissions.extend(step_emissions(index, fields, &calls));
-        step_calls.push(object([
-            ("at", JsonValue::String(format!("/scenario/{index}"))),
-            ("databaseCalls", count(calls.len())),
-        ]));
+        if !state_graded {
+            emissions.extend(step_emissions(index, fields, &calls));
+            step_calls.push(object([
+                ("at", JsonValue::String(format!("/scenario/{index}"))),
+                ("databaseCalls", count(calls.len())),
+            ]));
+        }
         let (rows, graph) = observed(context, fields, outcome.as_ref(), accessed)?;
         let at = || JsonValue::String(format!("/scenario/{index}"));
         step_rows.extend(rows.map(|rows| object([("at", at()), ("rows", rows)])));
@@ -164,11 +198,12 @@ pub(super) async fn run(context: &Context<'_>) -> Result<Ran, Failure> {
     let table_state = context.table_state().await?;
     let observations = [
         ("databaseCalls", count(calls)),
-        ("stepDatabaseCalls", JsonValue::Sequence(step_calls)),
         ("stepRows", JsonValue::Sequence(step_rows)),
     ]
     .into_iter()
+    .chain((!state_graded).then_some(("stepDatabaseCalls", JsonValue::Sequence(step_calls))))
     .chain((!step_graphs.is_empty()).then_some(("stepGraphs", JsonValue::Sequence(step_graphs))))
+    .chain((!errors.is_empty()).then_some(("errors", JsonValue::Sequence(errors))))
     .chain((!units.is_empty()).then(|| ("units", object(units))))
     .chain(table_state.map(|state| ("tableState", state)))
     .collect();
@@ -176,6 +211,34 @@ pub(super) async fn run(context: &Context<'_>) -> Result<Ran, Failure> {
         emissions,
         observations,
     })
+}
+
+/// Refuses, before any group runs, a case grading a group an optimistic
+/// conflict rolls back under a bound that would replay it
+/// (`m-case-format` *Grouping steps into one unit of work*).
+fn refuse_a_replayable_conflict(context: &Context<'_>) -> Result<(), Failure> {
+    let Some(JsonValue::Mapping(units)) = context.case.then().get("units") else {
+        return Ok(());
+    };
+    let graded = units.iter().any(|(_, unit)| {
+        member(unit, "flushFailure").and_then(|failure| member(failure, "shortfall"))
+            == Some(&JsonValue::String("optimisticConflict".to_owned()))
+    });
+    let bound = context.options.resolved().retry_policy().max_retries();
+    if graded && bound > 0 {
+        return Err(Failure::Case(format!(
+            "the case grades a group an optimistic conflict rolls back, and its transactions \
+             resolve maxRetries {bound}, under which the conflict would run again"
+        )));
+    }
+    Ok(())
+}
+
+fn member<'v>(value: &'v JsonValue, key: &str) -> Option<&'v JsonValue> {
+    match value {
+        JsonValue::Mapping(fields) => fields.get(key),
+        _ => None,
+    }
 }
 
 /// The fate each group's task reports once its unit ends, by label.
@@ -186,13 +249,311 @@ async fn fates(groups: BTreeMap<String, Group>) -> Result<Vec<(String, JsonValue
         let fate = group
             .fate
             .await
-            .map_err(|error| format!("the {label} unit's task failed: {error}"))?;
-        units.push((
-            label,
-            object([("outcome", JsonValue::String(fate.to_owned()))]),
-        ));
+            .map_err(|error| format!("the {label} unit's task failed: {error}"))?
+            .map_err(|error| format!("the {label} unit: {error}"))?;
+        units.push((label, fate));
     }
     Ok(units)
+}
+
+/// Whether the case states the group `label` a plain rollback: rolled back
+/// with no flush failure, so it is abandoned once its last step has run.
+fn abandons(context: &Context<'_>, label: &str) -> bool {
+    let unit = match context.case.then().get("units") {
+        Some(JsonValue::Mapping(units)) => units.get(label),
+        _ => None,
+    };
+    unit.is_some_and(|unit| {
+        member(unit, "outcome") == Some(&JsonValue::String("rolledBack".to_owned()))
+            && member(unit, "flushFailure").is_none()
+    })
+}
+
+/// What the read or write step `index` asks of its transaction.
+fn command(
+    context: &Context<'_>,
+    index: usize,
+    fields: &Mapping,
+) -> Result<Option<Command>, Failure> {
+    match (fields.get("objectQuery"), fields.get("write")) {
+        (Some(query), None) => {
+            let (target, query) = super::query(query)?;
+            Ok(Some(Command::Find(
+                target,
+                Box::new(query),
+                Delivery::of(fields)?,
+            )))
+        }
+        (None, Some(JsonValue::Sequence(entries))) => {
+            let mut writes = Vec::new();
+            for entry in entries {
+                let JsonValue::Mapping(entry) = entry else {
+                    return Err(Failure::Case("a write entry is not a mapping".to_owned()));
+                };
+                writes.extend(Write::parse(&context.model, entry)?);
+            }
+            Ok(Some(Command::Write(writes)))
+        }
+        _ => Err(Failure::Case(format!(
+            "Rust runs no step like step {index}"
+        ))),
+    }
+}
+
+/// Before a compile's read step that states one statement, has the
+/// stand-in answer it with the rows the step states, since the stand-in
+/// evaluates no SQL and a later write may settle against what it
+/// publishes.
+fn expect_rows(context: &Context<'_>, fields: &Mapping) -> Result<(), Unassembled> {
+    let (Some(query), Some(JsonValue::Sequence(rows)), Some(JsonValue::Sequence(statements))) = (
+        fields.get("objectQuery"),
+        fields.get("expectRows"),
+        fields.get("statements"),
+    ) else {
+        return Ok(());
+    };
+    if !context.offline() || statements.len() != 1 {
+        return Ok(());
+    }
+    let entity = context.entity(target(query))?;
+    let rows = rows
+        .iter()
+        .map(|row| {
+            entity
+                .attributes()
+                .map(|attribute| match member(row, attribute.column()) {
+                    None => Ok(Value::Null),
+                    Some(literal) => wire::value(attribute.neutral_type(), literal)
+                        .ok_or_else(|| format!("{literal:?} is no {}", attribute.name())),
+                })
+                .collect()
+        })
+        .collect::<Result<_, _>>()?;
+    context.answer(rows);
+    Ok(())
+}
+
+/// The statements step `index` presented, under the pointer each golden is
+/// authored at: a find's read and the Flush before it, and a write's DML,
+/// less the reads that resolve its sources or acquire its targets.
+fn step_emissions<'s>(
+    index: usize,
+    fields: &Mapping,
+    calls: &'s [Call],
+) -> impl Iterator<Item = Emission> + 's {
+    let finds = fields.get("objectQuery").is_some();
+    calls.iter().filter_map(move |call| {
+        let member = match (finds, call.purpose) {
+            (true, Purpose::Read) => "objectQuery",
+            (true, _) => "flush",
+            (false, Purpose::Read) => return None,
+            (false, _) => "write",
+        };
+        Some(Emission::of(format!("/scenario/{index}/{member}"), call))
+    })
+}
+
+/// A step outside every group: a read on the scope, or a write in an
+/// attempt of its own, which rolls back instead of committing when the step
+/// says `rollback`.
+async fn alone(
+    context: &Context<'_>,
+    step: usize,
+    command: Command,
+    rollback: bool,
+) -> Result<Answer, Failure> {
+    let writes = match command {
+        Command::Find(_, query, delivery) => {
+            return Ok(Some(delivery.read(&context.scoped, *query).await?.roots).into());
+        }
+        Command::Write(writes) => writes,
+    };
+    let refused = RefCell::new(Vec::new());
+    let outcome = context
+        .scoped
+        .transact(async |tx| -> Result<(), Failure> {
+            refused.borrow_mut().clear();
+            writes::submit_all(context, tx, step, &writes, |at, code| {
+                refused.borrow_mut().push((at, code));
+            })
+            .await?;
+            if rollback {
+                Err(Failure::Case(ROLLED_BACK.to_owned()))
+            } else {
+                Ok(())
+            }
+        })
+        .await;
+    let answer = Answer {
+        published: None,
+        refused: refused.into_inner(),
+    };
+    match outcome {
+        Ok(()) => {
+            for write in &writes {
+                context.wrote(write);
+            }
+            Ok(answer)
+        }
+        Err(Failure::Case(message)) if message == ROLLED_BACK => Ok(answer),
+        Err(failure) => Err(failure),
+    }
+}
+
+/// The marker an attempt the step rolls back returns.
+const ROLLED_BACK: &str = "the step rolls its attempt back";
+
+/// The task holding a group's transaction, local to the run's thread since
+/// a transaction's future is `Send` only for a closure whose own future is:
+/// it runs each step it is sent against what the group's finds and inserts
+/// have answered, and ends the transaction after the last, abandoning it
+/// when the case states the group a plain rollback. The last step answers
+/// once the transaction has ended, so the commit's Flush is its own.
+fn held(scoped: ScopedDatabase, model: DomainModel, abandons: bool) -> Group {
+    let (requests, receiver) = mpsc::unbounded_channel::<Request>();
+    let receiver = Arc::new(Mutex::new(receiver));
+    let fate = tokio::task::spawn_local(async move {
+        let evidence: Mutex<Evidence> = Mutex::new(Evidence::new(model.clone()));
+        let last: Mutex<Option<(Reply, Answer)>> = Mutex::new(None);
+        let ran = Cell::new(false);
+        let ended = scoped
+            .transact(async |tx| -> Result<(), Unfinished> {
+                if ran.replace(true) {
+                    return Err(Unfinished::Replayed);
+                }
+                loop {
+                    let Some(request) = receiver.lock().await.recv().await else {
+                        return Ok(());
+                    };
+                    let step = request.step;
+                    let outcome = match perform(tx, step, request.command, &evidence).await {
+                        Ok(answer) => answer,
+                        Err(Halt::Flush(error)) => {
+                            let _ = request.reply.send(Ok(Answer::default()));
+                            return Err(Unfinished::Failed {
+                                at: Some(step),
+                                error,
+                            });
+                        }
+                        Err(Halt::Broken(message)) => {
+                            let _ = request.reply.send(Err(message));
+                            return Err(Unfinished::Broken);
+                        }
+                    };
+                    if !request.last {
+                        let _ = request.reply.send(Ok(outcome));
+                        continue;
+                    }
+                    *last.lock().await = Some((request.reply, outcome));
+                    return if abandons {
+                        Err(Unfinished::Abandoned)
+                    } else {
+                        Ok(())
+                    };
+                }
+            })
+            .await;
+        if let Some((reply, outcome)) = last.lock().await.take() {
+            let _ = reply.send(Ok(outcome));
+        }
+        let outcome = |outcome: &str| ("outcome", JsonValue::String(outcome.to_owned()));
+        match ended {
+            Ok(()) => Ok(object([outcome("committed")])),
+            Err(Unfinished::Abandoned | Unfinished::Broken) => Ok(object([outcome("rolledBack")])),
+            Err(Unfinished::Failed { at, error }) => match flush_failure(&model, &error, at) {
+                Some(failure) => Ok(object([outcome("rolledBack"), ("flushFailure", failure)])),
+                None => Err(format!("{error} ({})", error.code())),
+            },
+            Err(Unfinished::Replayed) => Err(
+                "its transaction ran again after its last step, so the case resolves a bound \
+                 that replays it"
+                    .to_owned(),
+            ),
+        }
+    });
+    Group { requests, fate }
+}
+
+/// Why a group's step ended its unit.
+enum Halt {
+    /// The Flush a find ran failed.
+    Flush(parallax::Error),
+    /// The step failed otherwise.
+    Broken(String),
+}
+
+impl From<Unassembled> for Halt {
+    fn from(message: Unassembled) -> Self {
+        Self::Broken(message)
+    }
+}
+
+/// The flush failure `error` reports, run by step `at` or, where `at` is
+/// `None`, by the commit: the object it names and its Shortfall
+/// (`m-conformance-adapter` *Unit fates*). None where `error` reports no
+/// Shortfall.
+fn flush_failure(
+    model: &DomainModel,
+    error: &parallax::Error,
+    at: Option<usize>,
+) -> Option<JsonValue> {
+    let shortfall = match error.code() {
+        "missing-target" => "missingTarget",
+        "stale-write" => "staleWrite",
+        "optimistic-lock-conflict" => "optimisticConflict",
+        "write-precondition-failed" => "failedPrecondition",
+        _ => return None,
+    };
+    let effect = error.as_write_effect()?;
+    let entity = corpus::entity(model, &effect.entity().to_string()).ok()?;
+    let key = effect.keys().next()?;
+    let key = object(entity.key_members().zip(key).map(|(member, value)| {
+        (
+            entity.member(member).name().to_owned(),
+            wire::literal(value),
+        )
+    }));
+    let at = at.map_or_else(|| JsonValue::String("commit".to_owned()), count);
+    Some(object([
+        ("at", at),
+        ("entity", JsonValue::String(entity.identity().to_string())),
+        ("key", key),
+        ("shortfall", JsonValue::String(shortfall.to_owned())),
+    ]))
+}
+
+/// Runs a group's step `step` in its transaction: a read, whose roots later
+/// writes may settle against, or writes against what the group holds.
+async fn perform(
+    tx: &TxnContext,
+    step: usize,
+    command: Command,
+    evidence: &Mutex<Evidence>,
+) -> Result<Answer, Halt> {
+    match command {
+        Command::Find(target, query, delivery) => {
+            let roots = match delivery.read(tx, *query).await {
+                Ok(delivered) => delivered.roots,
+                Err(error) if error.as_write_effect().is_some() => return Err(Halt::Flush(error)),
+                Err(error) => return Err(Halt::Broken(format!("{error} ({})", error.code()))),
+            };
+            evidence.lock().await.read(step, &target, &roots)?;
+            Ok(Some(roots).into())
+        }
+        Command::Write(writes) => {
+            let mut evidence = evidence.lock().await;
+            let mut refused = Vec::new();
+            writes::submit_each(tx, step, &writes, &mut evidence, &mut |at, code| {
+                refused.push((at, code));
+            })
+            .await
+            .map_err(|failure| Halt::Broken(failure.to_string()))?;
+            Ok(Answer {
+                published: None,
+                refused,
+            })
+        }
+    }
 }
 
 /// Runs the action `action` of step `index`, which names the read step
@@ -262,48 +623,6 @@ fn label(step: &JsonValue) -> Option<String> {
     }
 }
 
-/// Whether the case states the group `label` rolled back.
-fn rolled_back(context: &Context<'_>, label: &str) -> bool {
-    let unit = match context.case.then().get("units") {
-        Some(JsonValue::Mapping(units)) => units.get(label),
-        _ => None,
-    };
-    matches!(
-        unit.and_then(|unit| match unit {
-            JsonValue::Mapping(unit) => unit.get("outcome"),
-            _ => None,
-        }),
-        Some(JsonValue::String(outcome)) if outcome == "rolledBack"
-    )
-}
-
-/// What the read or write step `index` asks of its transaction.
-fn command(
-    context: &Context<'_>,
-    index: usize,
-    fields: &parallax_yaml_json::Mapping,
-) -> Result<Option<Command>, Failure> {
-    match (fields.get("objectQuery"), fields.get("write")) {
-        (Some(query), None) => {
-            let (target, query) = super::query(query)?;
-            Ok(Some(Command::Find(
-                target,
-                Box::new(query),
-                Delivery::of(fields)?,
-            )))
-        }
-        (None, Some(JsonValue::Sequence(entries))) => Ok(Some(Command::Write(
-            entries
-                .iter()
-                .map(|entry| write(context, entry))
-                .collect::<Result<_, _>>()?,
-        ))),
-        _ => Err(Failure::Case(format!(
-            "Rust runs no step like step {index}"
-        ))),
-    }
-}
-
 /// The target an Object Query document names.
 fn target(query: &JsonValue) -> &str {
     match query {
@@ -328,376 +647,6 @@ fn read(source: Option<usize>, published: &[Published]) -> Option<&[Node<Wire>]>
     source
         .and_then(|source| published.get(source))
         .and_then(Option::as_deref)
-}
-
-/// The statements step `index` presented, under the pointer each golden is
-/// authored at: a find's read and the Flush before it, and a write's DML,
-/// less the reads that resolve its sources.
-fn step_emissions<'s>(
-    index: usize,
-    fields: &parallax_yaml_json::Mapping,
-    calls: &'s [Call],
-) -> impl Iterator<Item = Emission> + 's {
-    let finds = fields.get("objectQuery").is_some();
-    calls.iter().filter_map(move |call| {
-        let member = match (finds, call.statement.sql().starts_with("select")) {
-            (true, true) => "objectQuery",
-            (true, false) => "flush",
-            (false, true) => return None,
-            (false, false) => "write",
-        };
-        Some(Emission::of(format!("/scenario/{index}/{member}"), call))
-    })
-}
-
-/// A step outside every group: a read on the scope, or a write in an
-/// attempt of its own, which rolls back instead of committing when the step
-/// says `rollback`.
-async fn alone(
-    context: &Context<'_>,
-    step: usize,
-    command: Command,
-    rollback: bool,
-) -> Result<Published, Failure> {
-    let writes = match command {
-        Command::Find(_, query, delivery) => {
-            return Ok(Some(delivery.read(&context.scoped, *query).await?.roots));
-        }
-        Command::Write(writes) => writes,
-    };
-    let outcome = context
-        .scoped
-        .transact(async |tx| -> Result<(), Failure> {
-            let mut evidence = resolving_reads(context, tx, step, &writes).await?;
-            for (submission, write) in writes.iter().enumerate() {
-                submit(tx, write, pointer(step, submission), &mut evidence).await?;
-            }
-            if rollback {
-                Err(Failure::Case(ROLLED_BACK.to_owned()))
-            } else {
-                Ok(())
-            }
-        })
-        .await;
-    match outcome {
-        Ok(()) => {
-            for write in &writes {
-                context.wrote(
-                    write.mutation,
-                    &write.entity,
-                    &write.key,
-                    std::slice::from_ref(&write.row),
-                );
-            }
-            Ok(None)
-        }
-        Err(Failure::Case(message)) if message == ROLLED_BACK => Ok(None),
-        Err(failure) => Err(failure),
-    }
-}
-
-/// The resolving reads an ungrouped write step owes (`m-case-format`
-/// *Resolving reads a write owes*): one read per Entity whose existing
-/// objects its submissions write against, every one before its first write.
-/// A row an earlier submission of the step inserts owes none.
-async fn resolving_reads(
-    context: &Context<'_>,
-    tx: &TxnContext,
-    step: usize,
-    writes: &[Write],
-) -> Result<Evidence, Failure> {
-    let owed = writes
-        .iter()
-        .enumerate()
-        .filter(|(submission, write)| {
-            write.mutation != Mutation::Insert
-                && !writes[..*submission].iter().any(|earlier| {
-                    earlier.mutation == Mutation::Insert
-                        && earlier.entity == write.entity
-                        && earlier.key_value() == write.key_value()
-                })
-        })
-        .filter_map(|(_, write)| write.key_value().map(|key| (write, key.clone())))
-        .fold(
-            Vec::<(&Write, Vec<Value>)>::new(),
-            |mut owed, (write, key)| {
-                match owed
-                    .iter_mut()
-                    .find(|(first, _)| first.entity == write.entity)
-                {
-                    Some((_, keys)) => keys.push(key),
-                    None => owed.push((write, vec![key])),
-                }
-                owed
-            },
-        );
-    let mut evidence = Evidence::new(context.model.clone());
-    for (write, keys) in owed {
-        context.expect_read(context.entity(&write.entity)?, &write.key, &keys);
-        let found = tx
-            .find(Wire::query(write.entity.clone()).is_in(write.key.clone(), keys))
-            .await?;
-        evidence.read(step, &write.entity, &found.iter().collect::<Vec<_>>())?;
-    }
-    Ok(evidence)
-}
-
-/// The marker an attempt the step rolls back returns.
-const ROLLED_BACK: &str = "the step rolls its attempt back";
-
-/// The task holding a group's transaction, local to the run's thread since
-/// a transaction's future is `Send` only for a closure whose own future is:
-/// it runs each step it is sent
-/// against what the group's finds and inserts have answered, and ends the
-/// transaction after the last, rolling back when the case states the group
-/// rolled back.
-fn held(scoped: ScopedDatabase, model: DomainModel, rolls_back: bool) -> Group {
-    let (requests, receiver) = mpsc::unbounded_channel::<Request>();
-    let receiver = Arc::new(Mutex::new(receiver));
-    let fate = tokio::task::spawn_local(async move {
-        let evidence: Mutex<Evidence> = Mutex::new(Evidence::new(model));
-        let ended = scoped
-            .transact(async |tx| -> Result<_, Unfinished> {
-                loop {
-                    let Some(request) = receiver.lock().await.recv().await else {
-                        return Ok(None);
-                    };
-                    let outcome = perform(tx, request.step, request.command, &evidence).await;
-                    match (request.last, rolls_back) {
-                        (false, _) => {
-                            let _ = request.reply.send(outcome);
-                        }
-                        (true, false) => return Ok(Some((request.reply, outcome))),
-                        (true, true) => return Err(Unfinished::RolledBack(request.reply, outcome)),
-                    }
-                }
-            })
-            .await;
-        match ended {
-            Ok(last) => {
-                if let Some((reply, outcome)) = last {
-                    let _ = reply.send(outcome);
-                }
-                "committed"
-            }
-            Err(Unfinished::RolledBack(reply, outcome)) => {
-                let _ = reply.send(outcome);
-                "rolledBack"
-            }
-            Err(Unfinished::Failed) => "rolledBack",
-        }
-    });
-    Group { requests, fate }
-}
-
-/// Runs a group's step `step` in its transaction: a read, whose roots later
-/// writes may settle against, or writes against what the group holds.
-async fn perform(
-    tx: &TxnContext,
-    step: usize,
-    command: Command,
-    evidence: &Mutex<Evidence>,
-) -> Result<Published, String> {
-    match command {
-        Command::Find(target, query, delivery) => {
-            let roots = delivery
-                .read(tx, *query)
-                .await
-                .map_err(|error| format!("{error} ({})", error.code()))?
-                .roots;
-            evidence.lock().await.read(step, &target, &roots)?;
-            Ok(Some(roots))
-        }
-        Command::Write(writes) => {
-            let mut evidence = evidence.lock().await;
-            for (submission, write) in writes.iter().enumerate() {
-                submit(tx, write, pointer(step, submission), &mut evidence)
-                    .await
-                    .map_err(|failure| failure.to_string())?;
-            }
-            Ok(None)
-        }
-    }
-}
-
-/// The case pointer of a write step's submission.
-fn pointer(step: usize, submission: usize) -> String {
-    format!("/scenario/{step}/write/{submission}")
-}
-
-/// What a unit of work holds to write against, in the order it met them:
-/// each object a find's graph reaches, under the find's step and the
-/// object's entity, and each object an insert answered under the insert's
-/// pointer and entity.
-struct Evidence {
-    model: DomainModel,
-    readings: Vec<(usize, Vec<Reached>)>,
-    inserted: Vec<(String, String, Inserted<Wire>)>,
-}
-
-/// An object a find's graph reaches, under its entity's name.
-type Reached = (String, Node<Wire>);
-
-/// An object a write settles against.
-enum Source {
-    Read(Node<Wire>),
-    Inserted(Inserted<Wire>),
-}
-
-impl Evidence {
-    fn new(model: DomainModel) -> Self {
-        Self {
-            model,
-            readings: Vec::new(),
-            inserted: Vec::new(),
-        }
-    }
-
-    /// Holds every object `roots`, a read of `target` at step `step`,
-    /// reaches: each root, then what its included relationships reach.
-    fn read(&mut self, step: usize, target: &str, roots: &[Node<Wire>]) -> Result<(), Unassembled> {
-        let entity = corpus::entity(&self.model, target)?;
-        let mut reached = Vec::new();
-        for node in roots {
-            reach(entity, node, &mut reached);
-        }
-        self.readings.push((step, reached));
-        Ok(())
-    }
-
-    /// The object `write` settles against: the one its `on` names, else its
-    /// unit's own insert of it, else its unit's latest reading of it.
-    fn source(&self, write: &Write) -> Result<Source, Unassembled> {
-        let key = write.key_value();
-        let names = |object: parallax::WireObject| object.get(&write.key) == key;
-        let read = |step: Option<usize>| {
-            self.readings
-                .iter()
-                .rev()
-                .filter(|(read, _)| step.is_none_or(|step| *read == step))
-                .find_map(|(_, nodes)| {
-                    nodes
-                        .iter()
-                        .find(|(entity, node)| *entity == write.entity && names(node.to_wire()))
-                })
-                .map(|(_, node)| Source::Read(node.clone()))
-        };
-        let inserted = |pointer: Option<&str>| {
-            self.inserted
-                .iter()
-                .rev()
-                .find(|(at, entity, inserted)| {
-                    *entity == write.entity
-                        && pointer
-                            .map_or_else(|| names(inserted.to_wire()), |pointer| at == pointer)
-                })
-                .map(|(_, _, inserted)| Source::Inserted(inserted.clone()))
-        };
-        match &write.on {
-            Some(On::Find(step)) => read(Some(*step)),
-            Some(On::Insert(pointer)) => inserted(Some(pointer)),
-            None => inserted(None).or_else(|| read(None)),
-        }
-        .ok_or_else(|| format!("no evidence holds the {} row {key:?}", write.entity))
-    }
-}
-
-/// Pushes `node`, an object of `entity`, onto `reached` under its entity's
-/// name, then each object a relationship its read included at its path
-/// reaches.
-fn reach(entity: EntityMetadata<'_>, node: &Node<Wire>, reached: &mut Vec<Reached>) {
-    reached.push((entity.identity().to_string(), node.clone()));
-    for relationship in entity.relationships() {
-        let target = relationship.target();
-        if reaches_many(relationship) {
-            for related in node.many(relationship.name()).into_iter().flatten() {
-                reach(target, &related, reached);
-            }
-        } else if let Ok(Some(related)) = node.one(relationship.name()) {
-            reach(target, &related, reached);
-        }
-    }
-}
-
-/// Submits `write`, the submission at `pointer`, against what `evidence`
-/// holds, which then holds the object an insert answers.
-async fn submit(
-    tx: &TxnContext,
-    write: &Write,
-    pointer: String,
-    evidence: &mut Evidence,
-) -> Result<(), Failure> {
-    let assign = |draft: &mut WireDraft| {
-        write
-            .row
-            .iter()
-            .filter(|(name, _)| *name != write.key)
-            .for_each(|(name, value)| draft.set(name.clone(), value.clone()));
-    };
-    match write.mutation {
-        Mutation::Insert => {
-            let payload = write
-                .row
-                .iter()
-                .fold(Wire::row(write.entity.clone()), |payload, (name, value)| {
-                    payload.set(name.clone(), value.clone())
-                });
-            let inserted = tx.insert(payload).await?;
-            evidence
-                .inserted
-                .push((pointer, write.entity.clone(), inserted));
-        }
-        Mutation::Amend => match evidence.source(write)? {
-            Source::Read(node) => tx.amend(node.edit(assign)).await?,
-            Source::Inserted(inserted) => tx.amend(inserted.edit(assign)).await?,
-        },
-        Mutation::Delete => match evidence.source(write)? {
-            Source::Read(node) => tx.delete(&node).await?,
-            Source::Inserted(inserted) => tx.delete(&inserted).await?,
-        },
-    }
-    Ok(())
-}
-
-/// A write step's submission: its mutation, its entity, the row it names
-/// and the evidence its `on` names.
-fn write(context: &Context<'_>, entry: &JsonValue) -> Result<Write, Unassembled> {
-    let JsonValue::Mapping(entry) = entry else {
-        return Err("a write entry is not a mapping".to_owned());
-    };
-    let mutation = match entry.get("mutation") {
-        Some(JsonValue::String(mutation)) => writes::mutation(mutation)?,
-        _ => return Err("a write entry names no mutation".to_owned()),
-    };
-    let name = match entry.get("entity") {
-        Some(JsonValue::String(entity)) => entity.clone(),
-        _ => return Err("a write entry names no entity".to_owned()),
-    };
-    let entity = context.entity(&name)?;
-    let row = match entry.get("row") {
-        Some(JsonValue::Mapping(row)) => writes::values(entity, row)?,
-        _ => return Err("a write entry names no row".to_owned()),
-    };
-    let on = match entry.get("on") {
-        None => None,
-        Some(JsonValue::Integer(step)) => Some(On::Find(
-            step.as_i64()
-                .and_then(|step| usize::try_from(step).ok())
-                .ok_or_else(|| "a write entry's `on` is no step index".to_owned())?,
-        )),
-        Some(JsonValue::String(pointer)) => Some(On::Insert(pointer.clone())),
-        Some(_) => return Err("a write entry's `on` is neither an index nor a pointer".to_owned()),
-    };
-    Ok(Write {
-        mutation,
-        entity: name,
-        key: writes::key(entity)?.name().to_owned(),
-        row: row
-            .into_iter()
-            .map(|(attribute, value)| (attribute.name().to_owned(), value))
-            .collect(),
-        on,
-    })
 }
 
 /// A `mutate` action: an edit of the row `source` published, which changes
@@ -774,7 +723,7 @@ fn access(
         let relationship = entity
             .relationship(hop)
             .ok_or_else(|| format!("{} has no relationship {hop}", entity.identity()))?;
-        let many = reaches_many(relationship);
+        let many = super::reaches_many(relationship);
         fanned |= many;
         let mut next = Vec::new();
         for node in reached {
@@ -811,18 +760,4 @@ fn access(
         entity.identity().name().to_owned(),
         JsonValue::Sequence(terminals),
     )]))
-}
-
-/// Whether `relationship` reaches many entities from one.
-fn reaches_many(relationship: RelationshipMetadata<'_>) -> bool {
-    match relationship.kind() {
-        RelationshipKind::Defining { cardinality, .. } => cardinality == Cardinality::OneToMany,
-        RelationshipKind::Reverse { reverse_of } => matches!(
-            reverse_of.kind(),
-            RelationshipKind::Defining {
-                cardinality: Cardinality::ManyToOne,
-                ..
-            }
-        ),
-    }
 }

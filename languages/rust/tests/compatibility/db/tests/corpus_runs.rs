@@ -4,7 +4,10 @@
 //! `api-conformance` lane is answered `error`, since the API suite grades
 //! it. A case whose trigger is a `when.concurrency` choreography is answered
 //! `error` too, and graded on the envelope its replay on two held sessions
-//! reports.
+//! reports. A conflict case is graded on each attempt's statements, the
+//! final attempt's affected rows, its Database Calls and the tables it
+//! leaves, and a state-graded scenario on its units, refusals, rows and
+//! tables alone.
 
 #[path = "../../claim.rs"]
 mod claim;
@@ -329,6 +332,36 @@ fn same_objects(model: &DomainModel, steps: &[JsonValue], observed: Option<&Json
     })
 }
 
+/// The refusal each submission declaring `expectError` raises, under its
+/// pointer, in step order; none where no submission declares one.
+fn stated_errors(steps: &[JsonValue]) -> Option<JsonValue> {
+    let errors: Vec<JsonValue> = steps
+        .iter()
+        .enumerate()
+        .flat_map(|(index, step)| {
+            sequence(get(step, "write")).iter().enumerate().filter_map(
+                move |(submission, entry)| {
+                    get(entry, "expectError").map(|code| {
+                        JsonValue::Mapping(
+                            Mapping::from_entries([
+                                (
+                                    "at".to_owned(),
+                                    JsonValue::String(format!(
+                                        "/scenario/{index}/write/{submission}"
+                                    )),
+                                ),
+                                ("errorClass".to_owned(), code.clone()),
+                            ])
+                            .unwrap(),
+                        )
+                    })
+                },
+            )
+        })
+        .collect();
+    (!errors.is_empty()).then_some(JsonValue::Sequence(errors))
+}
+
 /// The fate of each `uow` group the scenario labels: the one `then.units`
 /// states, else `committed`, the fate of a group stating none; none where
 /// the scenario labels no group.
@@ -371,14 +404,24 @@ fn scenario_checks(
     let (calls, step_rows) = stated_steps(case);
     let model = model(path, case);
     let steps = sequence(get(case, "when").and_then(|when| get(when, "scenario")));
+    let state_graded = text(get(case, "grading")) == "state";
     vec![
         (
-            observed("stepDatabaseCalls").map(canonical)
-                == Some(canonical(&JsonValue::Sequence(calls))),
+            if state_graded {
+                observed("stepDatabaseCalls").is_none()
+            } else {
+                observed("stepDatabaseCalls").map(canonical)
+                    == Some(canonical(&JsonValue::Sequence(calls)))
+            },
             format!(
                 "stepDatabaseCalls: observed {:?}",
                 observed("stepDatabaseCalls")
             ),
+        ),
+        (
+            observed("errors").map(canonical)
+                == stated_errors(steps).map(|errors| canonical(&errors)),
+            format!("errors: observed {:?}", observed("errors")),
         ),
         (
             same_step_rows(steps, observed("stepRows"), &step_rows),
@@ -433,13 +476,24 @@ fn disagreements(path: &Path, case: &JsonValue, envelope: &JsonValue) -> Vec<Str
         )),
         _ => JsonValue::Integer(Integer::from(1)),
     };
+    // A state-graded scenario's Database Calls may be stated and are not
+    // graded (`m-case-format` *State-graded scenarios*).
     check(
-        observed("databaseCalls") == Some(&calls),
+        text(get(case, "grading")) == "state" || observed("databaseCalls") == Some(&calls),
         &format!(
             "databaseCalls: observed {:?}, stated {calls:?}",
             observed("databaseCalls")
         ),
     );
+    if shape == "conflict" {
+        let last = sequence(get(case, "when").and_then(|when| get(when, "attempts")))
+            .last()
+            .and_then(|attempt| get(attempt, "affectedRows"));
+        check(
+            last.is_some() && observed("affectedRows") == last,
+            &format!("affectedRows: observed {:?}", observed("affectedRows")),
+        );
+    }
     if let Some(stated_rows) = get(&then, "rows") {
         check(
             rows(observed("rows")) == rows(Some(stated_rows)),

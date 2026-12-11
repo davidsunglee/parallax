@@ -11,15 +11,12 @@ unclaimed.
 {
   "slice": "slice-snapshot-1",
   "unclaimed": [
-    "m-api-conformance", "m-auto-retry", "m-case-format", "m-concurrency",
-    "m-conformance-adapter", "m-core", "m-document-codec",
-    "m-execution-authority", "m-execution-lifecycle", "m-inheritance",
-    "m-model-evolution", "m-predicate-write", "m-schema-delta",
-    "m-storage-layout", "m-temporal-read", "m-temporal-write",
-    "m-value-object", "m-wire",
-    "bitemporal", "binding-document-shape", "concurrency",
-    "database-options", "inheritance", "locking-mode", "target-write",
-    "temporal"
+    "m-api-conformance", "m-case-format", "m-conformance-adapter", "m-core",
+    "m-document-codec", "m-execution-authority", "m-execution-lifecycle",
+    "m-inheritance", "m-model-evolution", "m-predicate-write",
+    "m-schema-delta", "m-storage-layout",
+    "m-temporal-read", "m-temporal-write", "m-value-object", "m-wire",
+    "bitemporal", "binding-document-shape", "inheritance", "temporal"
   ]
 }
 ```

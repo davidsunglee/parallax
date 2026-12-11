@@ -100,6 +100,11 @@ impl Standin {
                     })
                     .collect()
             });
+        self.queue(rows);
+    }
+
+    /// Queues `rows` as the next read's result.
+    pub(crate) fn queue(&self, rows: Vec<Vec<Value>>) {
         self.answers
             .lock()
             .unwrap_or_else(PoisonError::into_inner)

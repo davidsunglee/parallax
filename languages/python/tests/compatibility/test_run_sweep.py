@@ -1258,7 +1258,9 @@ def test_error_run_sweep(case: case_format.Case, profile: Profile, profile_run: 
 # carry is pinned without a database by                                       #
 # `tests/unit/test_zero_row_write_classification.py`.                         #
 # --------------------------------------------------------------------------- #
-_CONFLICT_CASES_EXERCISED: Final[frozenset[str]] = frozenset({"m-concurrency-009"})
+_CONFLICT_CASES_EXERCISED: Final[frozenset[str]] = frozenset(
+    {"m-concurrency-009", "m-auto-retry-017", "m-auto-retry-018"}
+)
 
 
 def _reachable_conflict_cases() -> list[case_format.Case]:
