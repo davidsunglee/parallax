@@ -4,6 +4,7 @@
 mod preparation;
 
 use std::collections::{HashMap, HashSet};
+use std::task::{Poll, Waker};
 
 use crate::concurrency::Concurrency;
 use crate::edit::overlaid;
@@ -252,8 +253,9 @@ impl<'e> Acquisition<'e> {
 /// One writable attempt's buffered writes, in the order their verbs admitted
 /// them, with the insertions still standing, every object an insertion of
 /// this attempt opened, the objects whose deletion completed, the version
-/// each completed update left a state at, and how many changes flushes took
-/// from the buffer and how many of those completed.
+/// each completed update left a state at, how many changes flushes took
+/// from the buffer and how many of those completed, and the source writes
+/// waiting for the changes in flight to complete.
 #[derive(Debug)]
 pub(crate) struct UnitOfWork {
     attempt: AttemptId,
@@ -264,6 +266,7 @@ pub(crate) struct UnitOfWork {
     revised: HashMap<ObjectStateKey, Version>,
     planned: u64,
     changes: u64,
+    waiting: Vec<Waker>,
 }
 
 impl UnitOfWork {
@@ -277,6 +280,7 @@ impl UnitOfWork {
             revised: HashMap::new(),
             planned: 0,
             changes: 0,
+            waiting: Vec::new(),
         }
     }
 
@@ -289,6 +293,26 @@ impl UnitOfWork {
     /// flight may run on either side of the acquisition's read.
     fn settled(&self) -> Option<u64> {
         (self.planned == self.changes).then_some(self.changes)
+    }
+
+    /// Ready once no change a flush took is still to complete, since a
+    /// source's admission judges it against what this attempt's completed
+    /// changes left of its object. Until then `waker` is woken when the
+    /// changes in flight complete or the attempt is doomed.
+    pub(crate) fn poll_settled(&mut self, waker: &Waker) -> Poll<()> {
+        if self.settled().is_some() {
+            return Poll::Ready(());
+        }
+        if !self.waiting.iter().any(|waiting| waiting.will_wake(waker)) {
+            self.waiting.push(waker.clone());
+        }
+        Poll::Pending
+    }
+
+    /// Wakes every write waiting for the changes in flight, which completed
+    /// or will not.
+    pub(crate) fn wake(&mut self) {
+        self.waiting.drain(..).for_each(Waker::wake);
     }
 
     /// Admits and buffers an insertion of `payload`, answering the row it
@@ -727,6 +751,9 @@ impl UnitOfWork {
                 self.revised.retain(|state, _| !keys.contains(state.key()));
             }
             (ChangeKind::Insert | ChangeKind::Update, _) => {}
+        }
+        if self.settled().is_some() {
+            self.wake();
         }
     }
 }

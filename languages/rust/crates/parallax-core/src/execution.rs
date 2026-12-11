@@ -1,10 +1,11 @@
 //! Execution: the runtime a database root owns, the attempts a transaction
 //! runs in, and one attempt's connection, from its begin to its end.
 
-use std::future::Future;
+use std::future::{Future, poll_fn};
 use std::num::{NonZeroU64, NonZeroUsize};
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::task::Poll;
 use std::time::Duration;
 
 use crate::auto_retry::{Attempted, Failure, RetryPolicy, retry_eligible, run_with_retry};
@@ -411,15 +412,22 @@ impl TxnAttempt {
     }
 
     /// Dooms the attempt by `doom` unless something already has, classifying
-    /// whether the closure may run again once, here.
+    /// whether the closure may run again once, here, and wakes the writes
+    /// waiting for a flush the doom ends.
     fn doom(&self, doom: Doom) {
-        let mut state = self.state();
-        if state.is_none() {
-            let retry_eligible = matches!(&doom, Doom::Failed(failure) if retry_eligible(failure));
-            *state = Some(Doomed {
-                doom,
-                retry_eligible,
-            });
+        {
+            let mut state = self.state();
+            if state.is_none() {
+                let retry_eligible =
+                    matches!(&doom, Doom::Failed(failure) if retry_eligible(failure));
+                *state = Some(Doomed {
+                    doom,
+                    retry_eligible,
+                });
+            }
+        }
+        if let Some(mut unit) = self.unit_of_work() {
+            unit.wake();
         }
     }
 
@@ -525,7 +533,9 @@ impl TxnAttempt {
     }
 
     /// Admits and buffers a write of an existing object, licensed by
-    /// `evidence`, that does what `intent` says. A stated target under the
+    /// `evidence`, that does what `intent` says. A source is admitted only
+    /// once every change a flush took has completed, so its write starts
+    /// from the state those changes leave. A stated target under the
     /// Locking strategy first participates in its object's stored state:
     /// unless a pending write of that state stands in, the row is read
     /// under the shared lock, with nothing flushed and nothing published.
@@ -543,6 +553,9 @@ impl TxnAttempt {
         evidence: WriteEvidence<'_>,
         intent: WriteIntent<'_>,
     ) -> Result<(), Error> {
+        if let WriteEvidence::Source(_) = evidence {
+            self.in_flight(self.settled(), |_| false).await?;
+        }
         let prepared = self.healthy_unit_of_work()?.prepare(
             runtime.id(),
             self.options.concurrency_preference,
@@ -563,6 +576,16 @@ impl TxnAttempt {
                 .await?;
             prepared = UnitOfWork::proved(acquisition, stored)?;
         }
+    }
+
+    /// Waits until no change a flush took is still to complete, or answers
+    /// why the attempt is doomed.
+    async fn settled(&self) -> Result<(), Error> {
+        poll_fn(|context| match self.healthy_unit_of_work() {
+            Ok(mut unit) => unit.poll_settled(context.waker()).map(Ok),
+            Err(doomed) => Poll::Ready(Err(doomed)),
+        })
+        .await
     }
 
     /// The version the stored row of `entity` keyed `key` stands at, read
