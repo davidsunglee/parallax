@@ -2314,7 +2314,8 @@ def test_a_state_graded_replay_replaces_refusals_and_failure_location() -> None:
     port = FakeWritePort(read_script=[[row], [{**row, "version": 2}]], affected_script=[0, 0])
     run = scenario.run_scenario_case(case, port)
     assert run.database_calls == 4
-    assert len(run.step_rows) == 1
+    assert len(run.step_rows) == 2
+    assert run.step_rows[1] == {"at": "/scenario/2", "rows": []}
     assert run.errors == [
         {"at": "/scenario/1/write/1", "errorClass": "write-evidence-already-claimed"}
     ]
@@ -2330,6 +2331,43 @@ def test_a_state_graded_replay_replaces_refusals_and_failure_location() -> None:
         }
     }
     assert port.rollbacks == 2 and port.commits == 0
+
+
+@pytest.mark.parametrize("state_graded", [False, True])
+def test_a_find_whose_flush_failed_publishes_an_empty_row_list(state_graded: bool) -> None:
+    row = {"id": 1, "owner": "Ada", "balance": decimal.Decimal("5.00"), "version": 1}
+    amend = {
+        "mutation": "amend",
+        "entity": "Account",
+        "row": {"id": 1, "balance": "9.00"},
+        "ifVersion": 1,
+    }
+    case = _with_grading(
+        _synthetic_write(
+            "scenario",
+            {
+                "when": {"scenario": [{"uow": "g", "write": [amend]}, _account_find_step(1)]},
+                "then": {"units": {"g": {"outcome": "rolledBack"}}},
+            },
+        ),
+        state_graded,
+    )
+    port = FakeWritePort(find_rows=[row], zero_affected_for=("update px.account",))
+
+    run = scenario.run_scenario_case(case, port)
+
+    assert run.units == {
+        "g": {
+            "outcome": "rolledBack",
+            "flushFailure": {
+                "at": 1,
+                "entity": "parallax.compatibility.Account",
+                "key": {"id": 1},
+                "shortfall": "failedPrecondition",
+            },
+        }
+    }
+    assert run.step_rows == [{"at": "/scenario/1", "rows": []}]
 
 
 def _with_grading(case: case_format.Case, state_graded: bool) -> case_format.Case:

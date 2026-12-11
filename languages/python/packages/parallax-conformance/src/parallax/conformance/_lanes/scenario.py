@@ -819,6 +819,16 @@ def step_rows(
     }
 
 
+def _failed_find_rows(
+    model: AcceptedMetamodel, steps: Sequence[Mapping[str, object]], at: int | Literal["commit"]
+) -> list[dict[str, object]]:
+    """The `stepRows` entry of a find whose flush failed: it published no root
+    and still owns its entry. A failure at a write step or at commit owns none."""
+    if at == "commit" or "write" in steps[at]:
+        return []
+    return [step_rows(model, at, step_query(steps[at], model), ())]
+
+
 def _lower_scenario_step(
     context: CaseContext,
     dialect: Dialect,
@@ -1486,6 +1496,7 @@ def _run_uow_group(
             if not is_flush_failure(failure):
                 raise
             at: int | Literal["commit"] = running[-1] if running else "commit"
+            rows_observed.extend(_failed_find_rows(context.model, steps, at))
             fate = {
                 "outcome": "rolledBack",
                 "flushFailure": flush_failure(context.model, failure, at),
@@ -1612,6 +1623,7 @@ def _run_state_graded_group(
         if not is_flush_failure(failure):
             raise
         at: int | Literal["commit"] = running[-1] if running else "commit"
+        rows_observed.extend(_failed_find_rows(context.model, steps, at))
         reported = flush_failure(context.model, failure, at)
         outcome = {"outcome": "rolledBack", "flushFailure": reported}
     finally:
