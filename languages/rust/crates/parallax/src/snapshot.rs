@@ -19,7 +19,7 @@ use crate::database::Root;
 use crate::entity::Entity;
 use crate::framework_owned::{FrameworkOwned, Versioned};
 use crate::read::{MemberReader, MemberWriter};
-use crate::write::{Edit, WireDraft};
+use crate::write::{Edit, WireDraft, WriteLicense};
 
 /// The Wire representation, whose nodes are rows in member order.
 #[derive(Debug, Clone, Copy)]
@@ -676,7 +676,7 @@ impl<R: Representation> Node<R> {
     /// An edit of the row: what `assign` assigns to a draft, which amending
     /// writes. The row itself is never changed.
     pub fn edit(&self, assign: impl FnOnce(&mut R::Draft)) -> Edit<R> {
-        Edit::new(self.clone(), assign)
+        Edit::new(WriteLicense::SourceBacked(self.clone()), assign)
     }
 
     /// The row's canonical Wire value, with each relationship its read

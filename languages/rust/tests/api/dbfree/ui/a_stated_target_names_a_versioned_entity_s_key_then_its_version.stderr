@@ -1,0 +1,28 @@
+error[E0599]: no associated function or constant named `if_version` found for struct `Wallet` in the current scope
+  --> ui/a_stated_target_names_a_versioned_entity_s_key_then_its_version.rs:20:21
+   |
+ 6 | pub struct Wallet {
+   | ----------------- associated function or constant `if_version` not found for this struct
+...
+20 |     let _ = Wallet::if_version(1, seen);
+   |                     ^^^^^^^^^^ associated function or constant not found in `Wallet`
+
+error[E0308]: arguments to this function are incorrect
+  --> ui/a_stated_target_names_a_versioned_entity_s_key_then_its_version.rs:21:13
+   |
+21 |     let _ = Order::if_version(seen, 1);
+   |             ^^^^^^^^^^^^^^^^^ ----  - expected `Version`, found `{integer}`
+   |                               |
+   |                               expected `i64`, found `Version`
+   |
+note: associated function defined here
+  --> ui/a_stated_target_names_a_versioned_entity_s_key_then_its_version.rs:12:10
+   |
+12 | #[derive(Entity)]
+   |          ^^^^^^
+   = note: this error originates in the derive macro `Entity` (in Nightly builds, run with -Z macro-backtrace for more info)
+help: swap these arguments
+   |
+21 -     let _ = Order::if_version(seen, 1);
+21 +     let _ = Order::if_version(1, seen);
+   |

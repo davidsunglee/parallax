@@ -321,11 +321,42 @@ tx.terminate(CreditLimit::if_tx_start(customer_id, seen_at)).await?;
 ```
 
 `.edit(..)` on a stated target assigns members and `.with(row)` states a whole
-replacement. Where Target writes fails a stated target for a missing or
-revised row, the kind is `Precondition`. `if_version` exists only on an entity
-that has an explicit version and `if_tx_start` only on a temporal one, whether
-the entity declares that or inherits it
-([Rust binding](rust.md#compile-time-refusals)).
+replacement. `if_version` exists only on an entity that has an explicit version
+and `if_tx_start` only on a temporal one, whether the entity declares that or
+inherits it ([Rust binding](rust.md#compile-time-refusals)).
+
+A Wire stated target names its entity first, and its key converts from any
+value a Wire row takes:
+
+```rust
+tx.amend(Wire::if_version("Order", 42_i64, seen).edit(|o| o.set("status", "approved"))).await?;
+tx.delete(Wire::if_version("Order", 42_i64, seen)).await?;
+tx.replace(Wire::if_version("Order", 42_i64, seen).with(Wire::row("Order").set("status", "open"))).await?;
+```
+
+- A Wire target is judged when the write is awaited: an unknown entity is
+  `entity-not-in-model`, a key of another type or a null key is refused as a
+  Wire row's value is, and an entity without an explicit version is
+  `write-instruction-invalid`.
+- Where Target writes fails a stated target for a missing or revised row, the
+  failure is `write-precondition-failed`, of kind `Precondition`, and the
+  closure does not run again. Under the Optimistic strategy the write gates
+  on the stated version and fails when it is flushed, with a write effect
+  ([Errors](#errors)). Under Locking the awaited call reads the row under the
+  shared lock, unless a pending write of the same state stands in, and
+  refuses there, leaving the transaction able to commit.
+- An object this transaction inserted takes no stated target, even once its
+  insertion is flushed or deleted: `write-evidence-inserted`. A stated target
+  that cannot join its object's pending writes, such as one stating another
+  version, is `write-evidence-already-claimed`.
+- A stated `edit` that assigns nothing is judged and then dropped, with no
+  database work.
+- `replace` takes an edit or a stated target's `with(row)`, and writes every
+  writable member: one the edit or a Wire row leaves out is written null, or
+  refused as `write-required-attribute-missing` where it is required. A struct
+  passed to `with` states its key, which must be the target's, and its
+  read-only fields, which a replacement passes over; a Wire row may state the
+  key only as the target's and states no read-only member.
 
 ### Valid Time
 
@@ -394,8 +425,9 @@ detail accessors. A kind exists only where handling differs: `Usage`,
   facts, for a flushed write that affected another number of rows than it
   expected: a `WriteEffect` with the entity, each object's key and the two
   counts. Its code is `optimistic-lock-conflict`, `stale-write` or
-  `missing-target`, of kind `Conflict`, or `cardinality-corruption`, of kind
-  `Internal`. Only the first is transient, and only it runs the closure
+  `missing-target`, of kind `Conflict`, `write-precondition-failed`, of kind
+  `Precondition`, for a stated target's gate, or `cardinality-corruption`, of
+  kind `Internal`. Only the first is transient, and only it runs the closure
   again.
 - `NoResult` and `TooManyResults` come only from a read that asked for a
   fixed number ([Queries and results](queries-and-results.md#delivery)). No

@@ -69,6 +69,9 @@ pub(crate) enum Shortfall {
     /// A gated write: a detected concurrent write, which a later attempt
     /// may not meet.
     OptimisticLockConflict,
+    /// A write gated on the version its caller states: the caller's own
+    /// failed precondition, which a later attempt would state again.
+    FailedPrecondition,
 }
 
 /// One semantic effect of writes on stored rows: of one object, or of

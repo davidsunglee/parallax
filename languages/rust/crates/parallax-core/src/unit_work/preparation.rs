@@ -3,11 +3,11 @@
 
 use crate::error::{Error, ErrorKind};
 use crate::model::{AttributeMetadata, EntityMetadata, MemberPosition};
-use crate::value::{EntityRow, Inadmissible, Value};
+use crate::value::{EntityRow, Inadmissible, ObjectKey, Value};
 use crate::value_types::ConversionError;
 use crate::version::Version;
 
-use super::Payload;
+use super::{Payload, StatedKey};
 
 /// A member's stated value, or why Parallax cannot store the value it was
 /// given.
@@ -78,21 +78,10 @@ pub(super) fn assignments(
 ) -> Result<EntityRow, Error> {
     let ingress = Ingress::of(&payload);
     stated(entity, payload, |attribute| {
-        if attribute.is_primary_key() || attribute.read_only() {
-            Err(Error::new(
-                ErrorKind::Usage,
-                "write-attribute-not-assignable",
-                format!(
-                    "the member {} of {} is {}, so no amendment assigns it",
-                    attribute.name(),
-                    entity.identity(),
-                    if attribute.is_primary_key() {
-                        "its key"
-                    } else {
-                        "read-only"
-                    }
-                ),
-            ))
+        if attribute.is_primary_key() {
+            Err(not_assignable(entity, attribute, "its key"))
+        } else if attribute.read_only() {
+            Err(not_assignable(entity, attribute, "read-only"))
         } else {
             Ok(())
         }
@@ -104,6 +93,91 @@ pub(super) fn assignments(
             judged(entity, ingress, entity.member(member), value)
                 .map(|value| row.with(member, value))
         },
+    )
+}
+
+/// The key a stated target addresses its object by: the value its caller
+/// states for the entity's one key member, judged as that member's value, so
+/// that a null key or one of another type names no object.
+pub(super) fn address(entity: EntityMetadata<'_>, key: StatedKey) -> Result<ObjectKey, Error> {
+    let (ingress, value) = match key {
+        StatedKey::Typed(value) => (Ingress::Typed, value),
+        StatedKey::Wire(value) => (Ingress::Wire, Ok(value)),
+    };
+    let mut value = Some(value);
+    ObjectKey::read(entity, |member| {
+        let stated = value.take().unwrap_or(Ok(Value::Null));
+        judged(entity, ingress, entity.member(member), stated)
+    })
+}
+
+/// The complete writable state a replacement of the object `key` addresses
+/// states, judged in member order once the payload's names are: every
+/// writable member it omits is completed, a nullable one as null and a
+/// required one refused. A framework-owned or read-only member is no part of
+/// that state: a struct carries one, which is passed over, while Wire input
+/// that names one is refused. A key member the payload states must be the
+/// one the write addresses.
+pub(super) fn replacement(
+    entity: EntityMetadata<'_>,
+    key: &ObjectKey,
+    payload: Payload,
+) -> Result<EntityRow, Error> {
+    let members = entity.attributes().count();
+    let ingress = Ingress::of(&payload);
+    let stated = stated(entity, payload, |attribute| {
+        if attribute.read_only() && !attribute.is_primary_key() {
+            Err(not_assignable(entity, attribute, "read-only"))
+        } else {
+            Ok(())
+        }
+    })?
+    .into_iter()
+    .fold(
+        (0..members).map(|_| None).collect::<Vec<_>>(),
+        |mut row, (member, value)| {
+            row[member.index()] = Some(value);
+            row
+        },
+    );
+    entity
+        .key_members()
+        .zip(key.values())
+        .try_for_each(|(member, addressed)| {
+            let Some(value) = stated[member.index()].clone() else {
+                return Ok(());
+            };
+            let attribute = entity.member(member);
+            let restated = judged(entity, ingress, attribute, value)?;
+            (restated == *addressed)
+                .then_some(())
+                .ok_or_else(|| not_assignable(entity, attribute, "the key the write addresses"))
+        })?;
+    entity.attributes().zip(stated).enumerate().try_fold(
+        EntityRow::absent(members),
+        |row, (position, (attribute, value))| {
+            if attribute.is_primary_key() || attribute.read_only() || attribute.framework_owned() {
+                return Ok(row);
+            }
+            let value = judged(entity, ingress, attribute, value.unwrap_or(Ok(Value::Null)))?;
+            Ok(row.with(MemberPosition::new(position), value))
+        },
+    )
+}
+
+fn not_assignable(
+    entity: EntityMetadata<'_>,
+    attribute: AttributeMetadata<'_>,
+    why: &str,
+) -> Error {
+    Error::new(
+        ErrorKind::Usage,
+        "write-attribute-not-assignable",
+        format!(
+            "the member {} of {} is {why}, so no write assigns it",
+            attribute.name(),
+            entity.identity(),
+        ),
     )
 }
 

@@ -4,15 +4,19 @@
 use std::any::TypeId;
 use std::fmt;
 use std::future::{Future, IntoFuture};
+use std::marker::PhantomData;
 use std::ops::Deref;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use parallax_core::{EntityMetadata, EntityRow, Error, Payload, Source, Value, entity_named};
+use parallax_core::{
+    EntityIdentity, EntityMetadata, EntityRow, Error, ErrorKind, Payload, Source, StatedKey, Value,
+    Version, WriteEvidence, WriteIntent, entity_named,
+};
 
 use crate::database::{Root, TxnContext};
 use crate::entity::Entity;
-use crate::field_type::CarriedScalar;
+use crate::field_type::{CarriedScalar, KeyFieldType};
 use crate::framework_owned::FrameworkOwned;
 use crate::read::MemberWriter;
 use crate::read::sealed::ReadSource;
@@ -55,7 +59,7 @@ mod sealed {
 
     pub trait InsertPayload {}
 
-    pub trait WriteSource {}
+    pub trait IntoWriteLicense {}
 }
 
 /// What a field of type `T` can be assigned: a `T`, a value a `T` is built
@@ -210,33 +214,195 @@ impl InsertPayload for WireRow {
     }
 }
 
-/// What `amend` and `delete` take as their source: an object this attempt
-/// read, a [`Node`], or one it inserted, an [`Inserted`].
-pub trait WriteSource: sealed::WriteSource {
+/// What `delete` takes: an object this attempt read, a [`Node`], or one it
+/// inserted, an [`Inserted`], each by reference, or a [`StatedTarget`].
+pub trait IntoWriteLicense: sealed::IntoWriteLicense {
     /// The representation of the object.
     type Target: Representation;
 
     #[doc(hidden)]
-    fn node(&self) -> &Node<Self::Target>;
+    fn into_license(self) -> WriteLicense<Self::Target>;
 }
 
-impl<R: Representation> sealed::WriteSource for Node<R> {}
+impl<R: Representation> sealed::IntoWriteLicense for &Node<R> {}
 
-impl<R: Representation> WriteSource for Node<R> {
+impl<R: Representation> IntoWriteLicense for &Node<R> {
     type Target = R;
 
-    fn node(&self) -> &Node<R> {
-        self
+    fn into_license(self) -> WriteLicense<R> {
+        WriteLicense::SourceBacked(self.clone())
     }
 }
 
-impl<R: Representation> sealed::WriteSource for Inserted<R> {}
+impl<R: Representation> sealed::IntoWriteLicense for &Inserted<R> {}
 
-impl<R: Representation> WriteSource for Inserted<R> {
+impl<R: Representation> IntoWriteLicense for &Inserted<R> {
     type Target = R;
 
-    fn node(&self) -> &Node<R> {
-        &self.0
+    fn into_license(self) -> WriteLicense<R> {
+        WriteLicense::SourceBacked(self.0.clone())
+    }
+}
+
+impl<R: Representation> sealed::IntoWriteLicense for StatedTarget<R> {}
+
+impl<R: Representation> IntoWriteLicense for StatedTarget<R> {
+    type Target = R;
+
+    fn into_license(self) -> WriteLicense<R> {
+        WriteLicense::CallerConditioned(self)
+    }
+}
+
+/// What licenses a write of an existing object, held until the write is
+/// awaited. Public only so that [`IntoWriteLicense`]'s hidden item can name
+/// it; the module is private.
+pub enum WriteLicense<R: Representation> {
+    /// An object a read or an insertion of the attempt published.
+    SourceBacked(Node<R>),
+    /// An object its caller addresses under the version it states.
+    CallerConditioned(StatedTarget<R>),
+}
+
+impl<R: Representation> WriteLicense<R> {
+    /// Admits a write under this license on `context`'s attempt, doing what
+    /// `intent` makes of the entity the license addresses.
+    async fn write(
+        self,
+        context: &TxnContext,
+        intent: impl FnOnce(&Root, EntityMetadata<'_>) -> Result<WriteIntent, Error>,
+    ) -> Result<(), Error> {
+        let root = context.root();
+        match self {
+            Self::SourceBacked(node) => {
+                let carried = node.source();
+                let intent = intent(root, node.entity())?;
+                let source = Source::new(node.root(), node.origin(), node.entity(), &carried);
+                context
+                    .attempt()
+                    .write(root.runtime(), WriteEvidence::Source(source), intent)
+                    .await
+            }
+            Self::CallerConditioned(StatedTarget {
+                entity,
+                key,
+                version,
+                ..
+            }) => {
+                let entity = entity.resolve(root)?;
+                let intent = intent(root, entity)?;
+                let evidence = WriteEvidence::Stated {
+                    entity,
+                    key,
+                    version,
+                };
+                context
+                    .attempt()
+                    .write(root.runtime(), evidence, intent)
+                    .await
+            }
+        }
+    }
+}
+
+/// An object its caller addresses by key under the version it last
+/// observed, which this transaction need not have read: what `edit` and
+/// `with` build a write from, and what `delete` takes.
+pub struct StatedTarget<R: Representation> {
+    entity: Addressed,
+    key: StatedKey,
+    version: Version,
+    representation: PhantomData<fn() -> R>,
+}
+
+/// The entity a stated target addresses: a derived struct's, or the one of
+/// a canonical name.
+enum Addressed {
+    Typed(TypeId, EntityIdentity),
+    Named(String),
+}
+
+impl Addressed {
+    fn resolve(self, root: &Root) -> Result<EntityMetadata<'_>, Error> {
+        match self {
+            Self::Typed(type_id, identity) => root.entity_of(type_id, &identity),
+            Self::Named(name) => entity_named(root.model(), &name),
+        }
+    }
+}
+
+impl<T: Entity> StatedTarget<T> {
+    /// The object of `T` whose key is `key`, under `version`.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn typed<K: KeyFieldType>(key: &K, version: Version) -> Self {
+        let codec = K::CODEC.unwrap_or_else(|| unreachable!("a key type crosses the port"));
+        Self {
+            entity: Addressed::Typed(TypeId::of::<T>(), T::IDENTITY),
+            key: StatedKey::Typed(codec.encode(key)),
+            version,
+            representation: PhantomData,
+        }
+    }
+}
+
+impl<R: Representation> StatedTarget<R> {
+    /// An edit of the object: what `assign` assigns to a draft, which
+    /// `amend` writes, and `replace` writes with every member the draft
+    /// leaves unassigned reset.
+    pub fn edit(self, assign: impl FnOnce(&mut R::Draft)) -> Edit<R> {
+        Edit::new(WriteLicense::CallerConditioned(self), assign)
+    }
+
+    /// A replacement of the object by `row`, a struct or a [`WireRow`] of
+    /// its entity, which states its whole writable state.
+    pub fn with<P: InsertPayload<Target = R> + 'static>(self, row: P) -> Replacement<R> {
+        Replacement {
+            license: WriteLicense::CallerConditioned(self),
+            row: Box::new(move |root, entity| {
+                let stated = row.entity(root)?;
+                if stated.identity() != entity.identity() {
+                    return Err(Error::new(
+                        ErrorKind::Usage,
+                        "write-instruction-invalid",
+                        format!(
+                            "a replacement of the {} states a row of the {}",
+                            entity.identity(),
+                            stated.identity()
+                        ),
+                    ));
+                }
+                Ok(row.payload(entity))
+            }),
+        }
+    }
+}
+
+/// The key of the object a Wire stated target addresses.
+#[derive(Debug, Clone)]
+pub struct WireKey(Value);
+
+impl<V: Into<Value>> From<V> for WireKey {
+    fn from(value: V) -> Self {
+        Self(value.into())
+    }
+}
+
+impl Wire {
+    /// The object of the entity of the canonical name `entity` whose key is
+    /// `key`, under the `version` its caller last observed.
+    #[must_use]
+    pub fn if_version(
+        entity: impl Into<String>,
+        key: impl Into<WireKey>,
+        version: Version,
+    ) -> StatedTarget<Wire> {
+        StatedTarget {
+            entity: Addressed::Named(entity.into()),
+            key: StatedKey::Wire(key.into().0),
+            version,
+            representation: PhantomData,
+        }
     }
 }
 
@@ -278,18 +444,41 @@ impl<R: Representation> fmt::Debug for Inserted<R> {
     }
 }
 
-/// An edit of an object this attempt read or inserted: the members a draft
-/// assigns, which `amend` writes.
+/// An edit of an object this attempt read or inserted, or of a stated
+/// target: the members a draft assigns, which `amend` writes.
 pub struct Edit<R: Representation> {
-    source: Node<R>,
+    license: WriteLicense<R>,
     draft: R::Draft,
 }
 
 impl<R: Representation> Edit<R> {
-    pub(crate) fn new(source: Node<R>, assign: impl FnOnce(&mut R::Draft)) -> Self {
+    pub(crate) fn new(license: WriteLicense<R>, assign: impl FnOnce(&mut R::Draft)) -> Self {
         let mut draft = R::Draft::default();
         assign(&mut draft);
-        Self { source, draft }
+        Self { license, draft }
+    }
+}
+
+/// What `replace` writes: an object's whole writable state, under the
+/// license that addresses it.
+pub struct Replacement<R: Representation> {
+    license: WriteLicense<R>,
+    /// The payload stating that state, given the entity the license
+    /// addresses.
+    row: Box<ReplacementRow>,
+}
+
+type ReplacementRow =
+    dyn FnOnce(&Root, EntityMetadata<'_>) -> Result<Payload, Error> + Send + 'static;
+
+/// An edit replaces with what its draft assigns, and resets every writable
+/// member the draft leaves unassigned.
+impl<R: Representation> From<Edit<R>> for Replacement<R> {
+    fn from(Edit { license, draft }: Edit<R>) -> Self {
+        Self {
+            license,
+            row: Box::new(move |_, entity| Ok(R::assignments(draft, entity))),
+        }
     }
 }
 
@@ -309,11 +498,18 @@ pub struct Amend<'t, R: Representation> {
     edit: Edit<R>,
 }
 
+/// A replacement not yet admitted, which awaiting admits.
+#[must_use = "a write runs only when it is awaited"]
+pub struct Replace<'t, R: Representation> {
+    context: &'t TxnContext,
+    replacement: Replacement<R>,
+}
+
 /// A deletion not yet admitted, which awaiting admits.
 #[must_use = "a write runs only when it is awaited"]
 pub struct Delete<'t, R: Representation> {
     context: &'t TxnContext,
-    source: Node<R>,
+    license: WriteLicense<R>,
 }
 
 impl TxnContext {
@@ -334,19 +530,26 @@ impl TxnContext {
         }
     }
 
-    /// Deletes the object `source` is.
-    pub fn delete<S: WriteSource>(&self, source: &S) -> Delete<'_, S::Target> {
-        Delete {
+    /// Writes the whole writable state `replacement` states, an edit of an
+    /// object or a stated target's [`with`](StatedTarget::with), to the
+    /// object it addresses.
+    pub fn replace<R: Representation>(
+        &self,
+        replacement: impl Into<Replacement<R>>,
+    ) -> Replace<'_, R> {
+        Replace {
             context: self,
-            source: source.node().clone(),
+            replacement: replacement.into(),
         }
     }
-}
 
-/// The source a write through `node` hands the unit of work, built from a
-/// row holding what the node carries.
-fn source<'n, R: Representation>(node: &'n Node<R>, carried: &'n EntityRow) -> Source<'n> {
-    Source::new(node.root(), node.origin(), node.entity(), carried)
+    /// Deletes the object `license` is or addresses.
+    pub fn delete<L: IntoWriteLicense>(&self, license: L) -> Delete<'_, L::Target> {
+        Delete {
+            context: self,
+            license: license.into_license(),
+        }
+    }
 }
 
 impl<'t, P: InsertPayload + 't> IntoFuture for Insert<'t, P> {
@@ -373,17 +576,28 @@ impl<'t, R: Representation> IntoFuture for Amend<'t, R> {
 
     fn into_future(self) -> Self::IntoFuture {
         Box::pin(async move {
-            let Edit {
-                source: node,
-                draft,
-            } = self.edit;
-            let carried = node.source();
-            let context = self.context;
-            context.attempt().amend(
-                context.root().runtime(),
-                source(&node, &carried),
-                R::assignments(draft, node.entity()),
-            )
+            let Edit { license, draft } = self.edit;
+            license
+                .write(self.context, |_, entity| {
+                    Ok(WriteIntent::Amend(R::assignments(draft, entity)))
+                })
+                .await
+        })
+    }
+}
+
+impl<'t, R: Representation> IntoFuture for Replace<'t, R> {
+    type Output = Result<(), Error>;
+    type IntoFuture = Pending<'t, ()>;
+
+    fn into_future(self) -> Self::IntoFuture {
+        Box::pin(async move {
+            let Replacement { license, row } = self.replacement;
+            license
+                .write(self.context, |root, entity| {
+                    row(root, entity).map(WriteIntent::Replace)
+                })
+                .await
         })
     }
 }
@@ -394,12 +608,9 @@ impl<'t, R: Representation> IntoFuture for Delete<'t, R> {
 
     fn into_future(self) -> Self::IntoFuture {
         Box::pin(async move {
-            let node = self.source;
-            let carried = node.source();
-            let context = self.context;
-            context
-                .attempt()
-                .delete(context.root().runtime(), source(&node, &carried))
+            self.license
+                .write(self.context, |_, _| Ok(WriteIntent::Delete))
+                .await
         })
     }
 }
