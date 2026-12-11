@@ -260,8 +260,14 @@ async fn a_locking_target_acquires_its_row_under_the_shared_lock_and_flushes_not
         .await
         .unwrap();
     assert_eq!(locks, ["1 For Share", "2 For Share"]);
-    let ungated = "update px.purchase set status = $1, version = $2 where id = $3";
-    assert_eq!(common::logged_writes(&database).await, [ungated, ungated]);
+    assert_eq!(
+        common::logged_writes(&database).await,
+        [
+            "update px.purchase t set status = v.c2, version = v.c3 from unnest(cast($1 as \
+             bigint[]), cast($2 as text[]), cast($3 as int[])) with ordinality v(c1, c2, c3, ord) \
+             where t.id = v.c1 returning v.ord"
+        ]
+    );
     assert_eq!(
         purchases(&database).await,
         ["1 approved null ada 2", "2 held gift grace 2"]
@@ -660,9 +666,15 @@ async fn a_replacement_states_the_whole_writable_state_whatever_licenses_it() {
     })
     .await
     .unwrap();
-    let replaced = "update px.purchase set status = $1, note = $2, version = $3 \
-                    where id = $4 and version = $5";
-    assert_eq!(common::logged_writes(&database).await, [replaced, replaced]);
+    assert_eq!(
+        common::logged_writes(&database).await,
+        [
+            "update px.purchase t set status = v.c3, note = v.c4, version = v.c5 from \
+             unnest(cast($1 as bigint[]), cast($2 as int[]), cast($3 as text[]), cast($4 as \
+             text[]), cast($5 as int[])) with ordinality v(c1, c2, c3, c4, c5, ord) where t.id = \
+             v.c1 and t.version = v.c2 returning v.ord"
+        ]
+    );
     assert_eq!(
         purchases(&database).await,
         ["1 approved rush ada 2", "2 closed null grace 2"]

@@ -743,6 +743,12 @@ impl<'m> RelationshipOrderMetadata<'m> {
     }
 }
 
+impl<'m> RelationshipMetadata<'m, Accepted> {
+    pub(crate) fn facets(&self) -> &'m crate::facets::Facets {
+        self.facets
+    }
+}
+
 impl<'m> EntityMetadata<'m, Accepted> {
     pub(crate) fn facets(&self) -> &'m crate::facets::Facets {
         self.facets

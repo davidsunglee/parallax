@@ -1,5 +1,5 @@
 //! The unit of work: one writable attempt's buffered writes, the admission
-//! each keyed write passes at its verb, and the planned steps a flush runs.
+//! each keyed write passes at its verb, and the Write Plan a flush runs.
 
 mod preparation;
 
@@ -9,8 +9,10 @@ use std::task::{Poll, Waker};
 use crate::concurrency::Concurrency;
 use crate::edit::overlaid;
 use crate::error::{Error, ErrorKind, WriteEffect};
-use crate::model::{EntityMetadata, MemberPosition, PersistenceMode};
-use crate::planned_step::{ChangeKind, EffectShape, ObjectStateKey, PlannedStep, Shortfall};
+use crate::model::{DomainModel, EntityMetadata, IndexMetadata, MemberPosition, PersistenceMode};
+use crate::planned_step::{
+    ChangeKind, EffectShape, EffectSpan, ObjectStateKey, PlannedStep, Shortfall,
+};
 use crate::provenance::{AttemptId, InsertionAuthority, Origin, RootId, Stamp};
 use crate::supported::plain;
 use crate::value::{EntityRow, MemberMask, ObjectKey, Value};
@@ -155,18 +157,24 @@ struct PendingWrite {
     /// One for each member the shape states, in member order.
     values: Box<[Value]>,
     authority: WriteAuthority,
-    /// Whether the write keeps a statement of its own whatever its
-    /// neighbours: an insertion a pending deletion of its object must
-    /// precede, or a write its object's insertion authorized.
+    /// Whether the write keeps a statement of its own, in its authored
+    /// place, whatever its neighbours: an insertion that must follow a
+    /// pending deletion of its object, a write its object's insertion
+    /// authorized, or an update assigning a member of a unique key other
+    /// than the primary key, whose value one object may hand another.
     barrier: bool,
 }
 
 impl PendingWrite {
-    /// Whether `next` shares this write's statement when it follows it: two
-    /// writes of one entity and one shape, neither of which is a barrier or
-    /// starts from a version.
+    /// Whether `next` joins this write's membership when it follows it: two
+    /// updates or deletions of one entity and one shape, neither of which is
+    /// a barrier or starts from a version.
     fn collapses_with(&self, next: &Self) -> bool {
-        let collapsible = |write: &Self| !write.barrier && write.authority.version().is_none();
+        let collapsible = |write: &Self| {
+            !write.barrier
+                && write.shape.change != ChangeKind::Insert
+                && write.authority.version().is_none()
+        };
         collapsible(self)
             && collapsible(next)
             && self.key.entity() == next.key.entity()
@@ -655,10 +663,10 @@ impl UnitOfWork {
     ) -> Result<(), Error> {
         let authorized = matches!(write.authority, WriteAuthority::InsertionAuthorized(..));
         let (key, change) = (write.key.clone(), write.shape.change);
-        let fold = |pending: &mut PendingWrite, write: &PendingWrite| {
-            pending.barrier |= authorized;
-            if write.authority.is_conditioned() {
-                pending.authority = write.authority;
+        let fold = |pending: &mut PendingWrite, authority: WriteAuthority| {
+            pending.barrier |= authorized || hands_unique_value(entity, &pending.shape);
+            if authority.is_conditioned() {
+                pending.authority = authority;
             }
         };
         match join {
@@ -671,7 +679,7 @@ impl UnitOfWork {
                     return Ok(());
                 }
                 self.pending.push(PendingWrite {
-                    barrier: authorized,
+                    barrier: authorized || hands_unique_value(entity, &write.shape),
                     ..write
                 });
             }
@@ -682,13 +690,13 @@ impl UnitOfWork {
                 let pending = &mut self.pending[index];
                 pending.overlay(&write);
                 if pending.shape.change != ChangeKind::Insert {
-                    fold(pending, &write);
+                    fold(pending, write.authority);
                 }
             }
             Join::Supersede(index) => {
                 let pending = &mut self.pending[index];
-                fold(pending, &write);
                 (pending.shape, pending.values) = (write.shape, write.values);
+                fold(pending, write.authority);
             }
             Join::Repeat(index) => {
                 if write.authority.is_conditioned() {
@@ -702,55 +710,44 @@ impl UnitOfWork {
         Ok(())
     }
 
-    /// Takes every buffered write as the steps a flush runs, in the order
-    /// their verbs admitted them, each run of adjacent writes that collapse
-    /// with one another as one step. A run of updates that assign different
-    /// values stays one step per write.
-    pub(crate) fn plan(&mut self) -> Vec<PlannedStep> {
-        let steps: Vec<_> = self
-            .pending
-            .drain(..)
-            .fold(Vec::<Vec<PendingWrite>>::new(), |mut runs, write| {
-                match runs.last_mut() {
-                    Some(run) if run[0].collapses_with(&write) => run.push(write),
-                    _ => runs.push(vec![write]),
-                }
-                runs
-            })
-            .into_iter()
-            .flat_map(|run| {
-                let uniform = run[1..].iter().all(|write| write.values == run[0].values);
-                if run[0].shape.change == ChangeKind::Update && !uniform {
-                    run.into_iter().map(|write| step(vec![write])).collect()
-                } else {
-                    vec![step(run)]
-                }
-            })
-            .collect();
-        self.planned += steps.len() as u64;
-        steps
+    /// Takes every buffered write as the Write Plan a flush runs: its
+    /// memberships, ordered into mutation phases, grouped phase by phase.
+    pub(crate) fn plan(&mut self, model: &DomainModel) -> WritePlan {
+        let units = memberships(self.pending.drain(..));
+        let groups: Vec<WriteGroup> = phases(units, |unit| {
+            model.entity_by_id(unit[0].key.entity()).referential_rank()
+        })
+        .into_iter()
+        .flat_map(groups)
+        .map(WriteGroup::of)
+        .collect();
+        self.planned += groups
+            .iter()
+            .map(|group| group.steps.len() as u64)
+            .sum::<u64>();
+        WritePlan { groups }
     }
 
-    /// Records a step the flush completed: a completed update carries the
-    /// state it started from to the version it wrote, and a completed
-    /// deletion ends every source of its object and every state it reached.
-    pub(crate) fn completed(&mut self, step: &PlannedStep) {
-        self.changes += 1;
-        match (step.shape().change, step.version()) {
-            (ChangeKind::Update, Some(version)) => {
-                let next = version.next();
-                self.revised.extend(step.keys().filter_map(|key| {
-                    next.map(|next| (ObjectStateKey::new(key.clone(), version), next))
-                }));
+    /// Records a Write Group the flush completed: each completed update
+    /// carries the state it started from to the version it wrote, and each
+    /// completed deletion ends every source of its object and every state it
+    /// reached.
+    pub(crate) fn completed(&mut self, group: &WriteGroup) {
+        self.changes += group.steps.len() as u64;
+        let deleted = Stamp::now();
+        for step in &group.steps {
+            match (step.shape().change, step.version()) {
+                (ChangeKind::Update, Some(version)) => self.revised.extend(
+                    version
+                        .next()
+                        .map(|next| (ObjectStateKey::new(step.key().clone(), version), next)),
+                ),
+                (ChangeKind::Delete, _) => {
+                    self.deleted.insert(step.key().clone(), deleted);
+                    self.revised.retain(|state, _| state.key() != step.key());
+                }
+                (ChangeKind::Insert | ChangeKind::Update, _) => {}
             }
-            (ChangeKind::Delete, _) => {
-                let deleted = Stamp::now();
-                self.deleted
-                    .extend(step.keys().map(|key| (key.clone(), deleted)));
-                let keys: HashSet<_> = step.keys().collect();
-                self.revised.retain(|state, _| !keys.contains(state.key()));
-            }
-            (ChangeKind::Insert | ChangeKind::Update, _) => {}
         }
         if self.settled().is_some() {
             self.wake();
@@ -758,16 +755,178 @@ impl UnitOfWork {
     }
 }
 
-/// The step of a run of writes that collapse with one another, its
-/// shortfall classified by its first write's authority and gate.
-fn step(run: Vec<PendingWrite>) -> PlannedStep {
-    let (shape, authority) = (run[0].shape.clone(), run[0].authority);
-    let on_shortfall = authority.shortfall(shape.gate.is_some());
-    let objects = run
+/// The most writes one Write Group holds.
+const WRITES_PER_GROUP: usize = 1024;
+
+/// One flush's Write Groups, in the order they run.
+#[derive(Debug)]
+pub(crate) struct WritePlan {
+    groups: Vec<WriteGroup>,
+}
+
+impl WritePlan {
+    pub(crate) fn groups(&self) -> &[WriteGroup] {
+        &self.groups
+    }
+}
+
+/// Writes that run and complete together: one step each, and the spans of
+/// adjacent steps each statement submits.
+#[derive(Debug)]
+pub(crate) struct WriteGroup {
+    steps: Box<[PlannedStep]>,
+    spans: Box<[EffectSpan]>,
+}
+
+impl WriteGroup {
+    /// The group of `units`, in order. A membership and a barrier are each
+    /// a span of their own; any other write joins the span before it where
+    /// that span's writes are of its entity and shape and take another.
+    fn of(units: Vec<Unit>) -> Self {
+        let mut steps: Vec<PlannedStep> = Vec::new();
+        let mut spans: Vec<EffectSpan> = Vec::new();
+        let mut open = false;
+        for unit in units {
+            let start = steps.len();
+            let membership = unit.len() > 1;
+            let alone = membership || unit[0].barrier;
+            let like = open && !alone && {
+                let previous = &steps[start - 1];
+                previous.entity() == unit[0].key.entity() && *previous.shape() == unit[0].shape
+            };
+            steps.extend(unit.into_iter().map(step));
+            match spans.last_mut() {
+                Some(span) if like => {
+                    *span = EffectSpan::new(span.steps().start..steps.len(), false);
+                }
+                _ => spans.push(EffectSpan::new(start..steps.len(), membership)),
+            }
+            open = !alone;
+        }
+        Self {
+            steps: steps.into(),
+            spans: spans.into(),
+        }
+    }
+
+    pub(crate) fn spans(&self) -> &[EffectSpan] {
+        &self.spans
+    }
+
+    /// The steps `span` submits.
+    pub(crate) fn steps(&self, span: &EffectSpan) -> &[PlannedStep] {
+        &self.steps[span.steps()]
+    }
+}
+
+/// A buffered write alone, or the writes of one membership, which share one
+/// step's statement and owe one count together.
+type Unit = Vec<PendingWrite>;
+
+/// `writes`, in the order their verbs admitted them, each run of adjacent
+/// writes that collapse with one another one membership, unless it is a run
+/// of updates that do not all assign the same values, whose writes then
+/// stand alone.
+fn memberships(writes: impl Iterator<Item = PendingWrite>) -> Vec<Unit> {
+    writes
+        .fold(Vec::<Unit>::new(), |mut runs, write| {
+            match runs.last_mut() {
+                Some(run) if run[0].collapses_with(&write) => run.push(write),
+                _ => runs.push(vec![write]),
+            }
+            runs
+        })
         .into_iter()
-        .map(|PendingWrite { key, values, .. }| (key, values))
-        .collect();
-    PlannedStep::new(shape, objects, authority.version(), on_shortfall)
+        .flat_map(|run| {
+            if run[1..].iter().all(|write| write.values == run[0].values) {
+                vec![run]
+            } else {
+                run.into_iter().map(|write| vec![write]).collect()
+            }
+        })
+        .collect()
+}
+
+/// `units` as mutation phases in flush order: the inserts in ascending
+/// `rank`, then the updates in the order given, then the deletions in
+/// descending rank, each a phase unless empty. An insertion that must follow
+/// a deletion of its object opens a later run of phases, so that deletion
+/// precedes it while what follows it orders with it.
+fn phases(units: Vec<Unit>, rank: impl Fn(&Unit) -> u32) -> Vec<Vec<Unit>> {
+    let mut phases = Vec::new();
+    let mut close = |[mut inserts, updates, mut deletes]: [Vec<Unit>; 3]| {
+        inserts.sort_by_key(&rank);
+        deletes.sort_by_key(|unit| std::cmp::Reverse(rank(unit)));
+        phases.extend(
+            [inserts, updates, deletes]
+                .into_iter()
+                .filter(|phase| !phase.is_empty()),
+        );
+    };
+    let mut region: [Vec<Unit>; 3] = Default::default();
+    for unit in units {
+        let phase = match unit[0].shape.change {
+            ChangeKind::Insert if unit[0].barrier => {
+                close(std::mem::take(&mut region));
+                0
+            }
+            ChangeKind::Insert => 0,
+            ChangeKind::Update => 1,
+            ChangeKind::Delete => 2,
+        };
+        region[phase].push(unit);
+    }
+    close(region);
+    phases
+}
+
+/// `phase`'s units as the units of its Write Groups, in order: a group ends
+/// where it holds as many writes as it may, or where the next unit writes an
+/// object it already writes.
+fn groups(phase: Vec<Unit>) -> Vec<Vec<Unit>> {
+    phase
+        .into_iter()
+        .fold(Vec::<Vec<Unit>>::new(), |mut groups, unit| {
+            let joins = groups.last().is_some_and(|group| {
+                group.iter().map(Vec::len).sum::<usize>() + unit.len() <= WRITES_PER_GROUP
+                    && !group
+                        .iter()
+                        .flatten()
+                        .any(|held| unit.iter().any(|write| write.key == held.key))
+            });
+            match groups.last_mut() {
+                Some(group) if joins => group.push(unit),
+                _ => groups.push(vec![unit]),
+            }
+            groups
+        })
+}
+
+/// The step a write settles to, its shortfall classified by its authority
+/// and gate.
+fn step(write: PendingWrite) -> PlannedStep {
+    let PendingWrite {
+        key,
+        shape,
+        values,
+        authority,
+        ..
+    } = write;
+    let on_shortfall = authority.shortfall(shape.gate.is_some());
+    PlannedStep::new(shape, key, values, authority.version(), on_shortfall)
+}
+
+/// Whether a write of `shape` to an object of `entity` assigns a member of
+/// a unique key other than the primary key.
+fn hands_unique_value(entity: EntityMetadata<'_>, shape: &EffectShape) -> bool {
+    shape.change == ChangeKind::Update
+        && entity
+            .indices()
+            .filter(IndexMetadata::unique)
+            .flat_map(|index| index.attributes())
+            .filter(|attribute| !attribute.is_primary_key())
+            .filter_map(|attribute| entity.member_named(attribute.name()))
+            .any(|member| shape.stated.contains(member))
 }
 
 /// The members `row` holds present beside the key, which the key's holder
@@ -849,23 +1008,30 @@ pub(crate) const OPTIMISTIC_LOCK_CONFLICT: &str = "optimistic-lock-conflict";
 
 const WRITE_PRECONDITION_FAILED: &str = "write-precondition-failed";
 
-/// Holds a step's affected-row count to what it expects, classifying a
-/// shortfall as the step's own authority and gate say: a gated step's is a
-/// detected concurrent write, which a later attempt may not meet.
+/// Holds `steps`, which own one affected-row count, to what they expect
+/// together, classifying a shortfall as their first step's authority and
+/// gate say: a gated step's is a detected concurrent write, which a later
+/// attempt may not meet. Several steps own one count only as a membership,
+/// whose steps classify alike.
 pub(crate) fn enforce(
     entity: EntityMetadata<'_>,
-    step: &PlannedStep,
+    steps: &[PlannedStep],
     affected: u64,
 ) -> Result<(), Error> {
-    let Some(expected) = step.expected_rows() else {
+    let Some(expected) = steps
+        .iter()
+        .map(PlannedStep::expected_rows)
+        .sum::<Option<u64>>()
+    else {
         return Ok(());
     };
-    let keys = step
-        .keys()
-        .map(ToString::to_string)
+    let first = steps.first().unwrap_or_else(|| unreachable!());
+    let keys = steps
+        .iter()
+        .map(|step| step.key().to_string())
         .collect::<Vec<_>>()
         .join(", ");
-    let keyed = if step.is_collapsed() { "keys" } else { "key" };
+    let keyed = if steps.len() > 1 { "keys" } else { "key" };
     let classified = |kind, code: &'static str| {
         Error::new(
             kind,
@@ -877,14 +1043,14 @@ pub(crate) fn enforce(
         )
         .with_write_effect(WriteEffect::new(
             entity.identity().clone(),
-            step.keys().map(|key| key.values().into()).collect(),
+            steps.iter().map(|step| step.key().values().into()).collect(),
             expected,
             affected,
         ))
     };
     match affected.cmp(&expected) {
         std::cmp::Ordering::Equal => Ok(()),
-        std::cmp::Ordering::Less => Err(match step.on_shortfall() {
+        std::cmp::Ordering::Less => Err(match first.on_shortfall() {
             Shortfall::OptimisticLockConflict => {
                 classified(ErrorKind::Conflict, OPTIMISTIC_LOCK_CONFLICT).transient()
             }
@@ -893,7 +1059,7 @@ pub(crate) fn enforce(
             Shortfall::FailedPrecondition => {
                 classified(ErrorKind::Precondition, WRITE_PRECONDITION_FAILED).noting(&format!(
                     "its caller states version {}",
-                    step.version().map_or(0, Version::get)
+                    first.version().map_or(0, Version::get)
                 ))
             }
         }),

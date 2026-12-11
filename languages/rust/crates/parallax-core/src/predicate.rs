@@ -304,7 +304,7 @@ impl Path {
                     self.unknown(entity, name)
                 });
             };
-            let hop = Direction::of(entity, relationship);
+            let hop = relationship.direction();
             if hop.to_many() {
                 return Err(Error::new(
                     ErrorKind::Usage,
@@ -457,7 +457,7 @@ impl Path {
                 None => self.unknown(entity, last),
             });
         };
-        let hop = Direction::of(entity, relationship);
+        let hop = relationship.direction();
         if hop.to_many() != to_many {
             return Err(self.mismatched(&format!(
                 "names a relationship reaching {}, and {addressed}",

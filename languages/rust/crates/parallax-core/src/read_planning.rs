@@ -411,7 +411,7 @@ fn canonical<'m>(
                     let hop = Hop {
                         source,
                         relationship,
-                        direction: Direction::of(source, relationship),
+                        direction: relationship.direction(),
                     };
                     source = relationship.target();
                     Ok(hop)
@@ -427,11 +427,9 @@ fn canonical<'m>(
                 "an Include Path follows at least one relationship, and this one follows none",
             ));
         }
-        let past = hops.windows(2).position(|pair| {
-            pair[1]
-                .direction
-                .returns_along(pair[1].relationship, pair[0].relationship)
-        });
+        let past = hops
+            .windows(2)
+            .position(|pair| pair[1].direction.returns_along(pair[0].direction));
         if past.is_some_and(|back| back + 2 < hops.len()) {
             return Err(Error::new(
                 ErrorKind::Usage,
@@ -516,10 +514,9 @@ fn planned(
                     .is_some_and(|(_, reached)| reached.relationship.id() == hop.relationship.id())
             });
             existing.unwrap_or_else(|| {
-                let back_reference = branches[parent].arrival.is_some_and(|(_, arrival)| {
-                    hop.direction
-                        .returns_along(hop.relationship, arrival.relationship)
-                });
+                let back_reference = branches[parent]
+                    .arrival
+                    .is_some_and(|(_, arrival)| hop.direction.returns_along(arrival.direction));
                 let branch = branches.len();
                 branches.push(Branch {
                     arrival: Some((parent, *hop)),

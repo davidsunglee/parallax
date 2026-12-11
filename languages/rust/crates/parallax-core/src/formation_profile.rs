@@ -58,6 +58,7 @@ pub fn form_model(declarations: Vec<EntityDeclaration>) -> Result<DomainModel, M
     let facets = Facets {
         layout: storage_layout::compile(&candidate, &analyses.families, &analyses.endpoints),
         concurrency: concurrency::compile(&candidate),
+        relationship: relationship::compile(&candidate),
     };
     drop(analyses);
     Ok(candidate.accept(facets))

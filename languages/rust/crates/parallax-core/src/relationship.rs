@@ -1,8 +1,10 @@
 //! Relationship: the join endpoints of the defining relationships, the Rule
 //! Set that judges every relationship's join, pairing and ordering, and the
-//! facet's directional value of each relationship an accepted model has.
+//! facet an accepted model compiles: each relationship's directional value
+//! and each entity's referential rank.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, BinaryHeap, HashMap, HashSet};
 
 use crate::model::{
     AttributeId, AttributeMetadata, Candidate, CandidateDomainModel, Cardinality, EntityId,
@@ -341,13 +343,164 @@ fn duplicate_claims(candidate: &CandidateDomainModel) -> Vec<RelationshipIssue> 
         .collect()
 }
 
+/// Every relationship's directional value, by its declaring entity and its
+/// place there, and every entity's referential rank, by entity.
+#[derive(Debug)]
+pub(crate) struct RelationshipFacet {
+    directions: Vec<Box<[Direction]>>,
+    ranks: Box<[u32]>,
+}
+
+/// The facet of an accepted candidate.
+pub(crate) fn compile(candidate: &CandidateDomainModel) -> RelationshipFacet {
+    let directions = candidate
+        .entities()
+        .map(|entity| entity.declared_relationships().map(direction).collect())
+        .collect();
+    let mut dependents = vec![Vec::new(); candidate.entities().len()];
+    for (holder, held) in candidate
+        .entities()
+        .flat_map(|entity| entity.declared_relationships())
+        .filter_map(foreign_key)
+    {
+        dependents[held.index()].push(holder.index());
+    }
+    RelationshipFacet {
+        directions,
+        ranks: referential_ranks(&dependents),
+    }
+}
+
+/// The direction an accepted declaration takes from the entity declaring
+/// it. A reverse declaration takes its defining peer's join with the sides
+/// swapped and the cardinality inverted.
+fn direction(relationship: Relationship<'_>) -> Direction {
+    let (association, to_many, source, target_member) = match defining(relationship) {
+        Ok((cardinality, join)) => (
+            relationship.id(),
+            cardinality.target() == Multiplicity::Many,
+            joined_source(join),
+            join.target(),
+        ),
+        Err(peer) => {
+            let (cardinality, join) = defining(peer).ok().unwrap_or_else(|| unreachable!());
+            (
+                peer.id(),
+                cardinality.source() == Multiplicity::Many,
+                join.target(),
+                joined_source(join),
+            )
+        }
+    };
+    let position = |entity: EntityMetadata<'_, Candidate>, attribute: AttributeMetadata<'_>| {
+        let member = entity.member_named(attribute.name());
+        member.unwrap_or_else(|| unreachable!())
+    };
+    let (entity, target) = (relationship.entity(), relationship.target());
+    Direction {
+        relationship: relationship.id(),
+        association,
+        source: position(entity, source),
+        target: target.id(),
+        target_member: position(target, target_member),
+        to_many,
+    }
+}
+
+/// A defining relationship's cardinality and join, or the defining
+/// relationship a reverse one names.
+fn defining(
+    relationship: Relationship<'_>,
+) -> Result<(Cardinality, JoinMetadata<'_, Candidate>), Relationship<'_>> {
+    match relationship.kind() {
+        RelationshipKind::Defining {
+            cardinality, join, ..
+        } => Ok((cardinality, join)),
+        RelationshipKind::Reverse { reverse_of } => Err(reverse_of),
+    }
+}
+
+/// The source of a join formation accepted, which its entity has.
+fn joined_source(join: JoinMetadata<'_, Candidate>) -> AttributeMetadata<'_> {
+    join.source().unwrap_or_else(|| unreachable!())
+}
+
+/// The entity holding the foreign key a defining relationship's join
+/// implies, and the entity it references: the side joined on a member other
+/// than its primary key references the side joined on its primary key. A
+/// join of two primary keys, or of neither, implies none.
+fn foreign_key(relationship: Relationship<'_>) -> Option<(EntityId, EntityId)> {
+    let (_, join) = defining(relationship).ok()?;
+    let (source, target) = (relationship.entity().id(), join.target_entity().id());
+    match (
+        joined_source(join).is_primary_key(),
+        join.target().is_primary_key(),
+    ) {
+        (true, false) => Some((target, source)),
+        (false, true) => Some((source, target)),
+        (true, true) | (false, false) => None,
+    }
+}
+
+/// Each entity's referential rank, from the entities holding a foreign key
+/// to it, once per key: among the entities whose referenced entities are
+/// all ranked, the earliest in canonical order ranks next. An entity on a
+/// cycle of references, a reference to itself included, never becomes
+/// ready, so once none is, each still unranked follows in canonical order.
+fn referential_ranks(dependents: &[Vec<usize>]) -> Box<[u32]> {
+    let mut waiting = vec![0_usize; dependents.len()];
+    for &dependent in dependents.iter().flatten() {
+        waiting[dependent] += 1;
+    }
+    let mut ready: BinaryHeap<Reverse<usize>> = (0..dependents.len())
+        .filter(|&entity| waiting[entity] == 0)
+        .map(Reverse)
+        .collect();
+    let mut order = Vec::with_capacity(dependents.len());
+    while let Some(Reverse(entity)) = ready.pop() {
+        order.push(entity);
+        for &dependent in &dependents[entity] {
+            waiting[dependent] -= 1;
+            if waiting[dependent] == 0 {
+                ready.push(Reverse(dependent));
+            }
+        }
+    }
+    let ranked: HashSet<usize> = order.iter().copied().collect();
+    order.extend((0..dependents.len()).filter(|entity| !ranked.contains(entity)));
+    let mut ranks = vec![0_u32; dependents.len()].into_boxed_slice();
+    for (rank, entity) in order.into_iter().enumerate() {
+        ranks[entity] = u32::try_from(rank).unwrap_or(u32::MAX);
+    }
+    ranks
+}
+
+impl RelationshipMetadata<'_> {
+    /// The direction the relationship takes from any entity that has it.
+    pub(crate) fn direction(&self) -> Direction {
+        let RelationshipId { entity, position } = self.id();
+        self.facets().relationship.directions[entity.index()][position]
+    }
+}
+
+impl EntityMetadata<'_> {
+    /// The entity's referential rank: every entity it holds a foreign key
+    /// to ranks lower, so ascending rank is an order inserts can take and
+    /// descending rank one deletions can.
+    pub(crate) fn referential_rank(&self) -> u32 {
+        self.facets().relationship.ranks[self.id().index()]
+    }
+}
+
 /// One direction of a relationship of an accepted model, as the facet
-/// answers it: its identity, the members its join correlates, and whether it
-/// reaches many entities. A reverse direction has its defining join's sides
-/// swapped and its cardinality inverted, so either direction is read alike.
+/// answers it: its identity, the defining relationship of its association,
+/// the members its join correlates, and whether it reaches many entities. A
+/// reverse direction has its defining join's sides swapped and its
+/// cardinality inverted, so either direction is read alike.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct Direction {
     relationship: RelationshipId,
+    association: RelationshipId,
     source: MemberPosition,
     target: EntityId,
     target_member: MemberPosition,
@@ -355,37 +508,6 @@ pub(crate) struct Direction {
 }
 
 impl Direction {
-    /// The direction `relationship` of `entity` takes, which `entity` has.
-    pub(crate) fn of(entity: EntityMetadata<'_>, relationship: RelationshipMetadata<'_>) -> Self {
-        let (to_many, source, target_member) = match declared(relationship) {
-            Ok((cardinality, join)) => (
-                cardinality.target() == Multiplicity::Many,
-                join.source(),
-                join.target(),
-            ),
-            Err(peer) => {
-                let (cardinality, join) = declared(peer).ok().unwrap_or_else(|| unreachable!());
-                (
-                    cardinality.source() == Multiplicity::Many,
-                    join.target(),
-                    join.source(),
-                )
-            }
-        };
-        let target = relationship.target();
-        let position = |entity: EntityMetadata<'_>, attribute: AttributeMetadata<'_>| {
-            let member = entity.member_named(attribute.name());
-            member.unwrap_or_else(|| unreachable!())
-        };
-        Self {
-            relationship: relationship.id(),
-            source: position(entity, source),
-            target: target.id(),
-            target_member: position(target, target_member),
-            to_many,
-        }
-    }
-
     /// The member of the entity the direction starts from that the join
     /// correlates.
     pub(crate) fn source(self) -> MemberPosition {
@@ -411,27 +533,9 @@ impl Direction {
     /// entity, and it and `arrival` are the two directions of one
     /// association, so the arrived-at row's join member holds the arrival's
     /// own source value.
-    pub(crate) fn returns_along(
-        self,
-        relationship: RelationshipMetadata<'_>,
-        arrival: RelationshipMetadata<'_>,
-    ) -> bool {
-        let reverses = |reverse: RelationshipMetadata<'_>, defining: RelationshipMetadata<'_>| {
-            declared(reverse).is_err_and(|peer| peer.id() == defining.id())
-        };
-        !self.to_many && (reverses(relationship, arrival) || reverses(arrival, relationship))
-    }
-}
-
-/// A defining relationship's cardinality and join, or the defining
-/// relationship a reverse one names.
-fn declared(
-    relationship: RelationshipMetadata<'_>,
-) -> Result<(Cardinality, JoinMetadata<'_>), RelationshipMetadata<'_>> {
-    match relationship.kind() {
-        RelationshipKind::Defining {
-            cardinality, join, ..
-        } => Ok((cardinality, join)),
-        RelationshipKind::Reverse { reverse_of } => Err(reverse_of),
+    pub(crate) fn returns_along(self, arrival: Self) -> bool {
+        !self.to_many
+            && self.association == arrival.association
+            && self.relationship != arrival.relationship
     }
 }
