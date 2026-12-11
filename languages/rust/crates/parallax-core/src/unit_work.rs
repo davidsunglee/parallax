@@ -158,20 +158,27 @@ struct PendingWrite {
     values: Box<[Value]>,
     authority: WriteAuthority,
     /// Whether the write keeps a statement of its own, in its authored
-    /// place, whatever its neighbours: an insertion that must follow a
-    /// pending deletion of its object, a write its object's insertion
-    /// authorized, or an update assigning a member of a unique key other
-    /// than the primary key, whose value one object may hand another.
+    /// place, whatever its neighbours, for how it was admitted: an insertion
+    /// that must follow a pending deletion of its object, or a write its
+    /// object's insertion authorized.
     barrier: bool,
+    /// Whether the write is an update assigning a member of a unique key
+    /// other than the primary key, whose value one object may hand another,
+    /// so that it keeps its authored place as a barrier does.
+    hands_unique_value: bool,
 }
 
 impl PendingWrite {
+    fn keeps_place(&self) -> bool {
+        self.barrier || self.hands_unique_value
+    }
+
     /// Whether `next` joins this write's membership when it follows it: two
     /// updates or deletions of one entity and one shape, neither of which is
     /// a barrier or starts from a version.
     fn collapses_with(&self, next: &Self) -> bool {
         let collapsible = |write: &Self| {
-            !write.barrier
+            !write.keeps_place()
                 && write.shape.change != ChangeKind::Insert
                 && write.authority.version().is_none()
         };
@@ -359,6 +366,7 @@ impl UnitOfWork {
             values,
             authority: WriteAuthority::InsertionAuthorized(authority, None),
             barrier,
+            hands_unique_value: false,
         });
         Ok((row, authority))
     }
@@ -432,6 +440,7 @@ impl UnitOfWork {
                 values,
                 authority,
                 barrier: false,
+                hands_unique_value: false,
             },
             proved_at: None,
         }))
@@ -664,7 +673,8 @@ impl UnitOfWork {
         let authorized = matches!(write.authority, WriteAuthority::InsertionAuthorized(..));
         let (key, change) = (write.key.clone(), write.shape.change);
         let fold = |pending: &mut PendingWrite, authority: WriteAuthority| {
-            pending.barrier |= authorized || hands_unique_value(entity, &pending.shape);
+            pending.barrier |= authorized;
+            pending.hands_unique_value = hands_unique_value(entity, &pending.shape);
             if authority.is_conditioned() {
                 pending.authority = authority;
             }
@@ -679,7 +689,8 @@ impl UnitOfWork {
                     return Ok(());
                 }
                 self.pending.push(PendingWrite {
-                    barrier: authorized || hands_unique_value(entity, &write.shape),
+                    barrier: authorized,
+                    hands_unique_value: hands_unique_value(entity, &write.shape),
                     ..write
                 });
             }
@@ -789,7 +800,7 @@ impl WriteGroup {
         for unit in units {
             let start = steps.len();
             let membership = unit.len() > 1;
-            let alone = membership || unit[0].barrier;
+            let alone = membership || unit[0].keeps_place();
             let like = open && !alone && {
                 let previous = &steps[start - 1];
                 previous.entity() == unit[0].key.entity() && *previous.shape() == unit[0].shape
@@ -849,9 +860,9 @@ fn memberships(writes: impl Iterator<Item = PendingWrite>) -> Vec<Unit> {
 
 /// `units` as mutation phases in flush order: the inserts in ascending
 /// `rank`, then the updates in the order given, then the deletions in
-/// descending rank, each a phase unless empty. An insertion that must follow
-/// a deletion of its object opens a later run of phases, so that deletion
-/// precedes it while what follows it orders with it.
+/// descending rank, each a phase unless empty. An insertion of an object
+/// whose deletion its run still holds opens a later run of phases, so that
+/// deletion precedes it while what follows it orders with it.
 fn phases(units: Vec<Unit>, rank: impl Fn(&Unit) -> u32) -> Vec<Vec<Unit>> {
     let mut phases = Vec::new();
     let mut close = |[mut inserts, updates, mut deletes]: [Vec<Unit>; 3]| {
@@ -866,7 +877,12 @@ fn phases(units: Vec<Unit>, rank: impl Fn(&Unit) -> u32) -> Vec<Vec<Unit>> {
     let mut region: [Vec<Unit>; 3] = Default::default();
     for unit in units {
         let phase = match unit[0].shape.change {
-            ChangeKind::Insert if unit[0].barrier => {
+            ChangeKind::Insert
+                if region[2]
+                    .iter()
+                    .flatten()
+                    .any(|removal| removal.key == unit[0].key) =>
+            {
                 close(std::mem::take(&mut region));
                 0
             }

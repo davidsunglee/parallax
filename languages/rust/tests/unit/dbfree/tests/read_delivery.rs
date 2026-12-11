@@ -73,6 +73,10 @@ fn sales() -> DomainModel {
 struct Cells(Vec<Value>);
 
 impl ResultSetRow for Cells {
+    fn width(&self) -> usize {
+        self.0.len()
+    }
+
     fn value(&self, column: usize, _: NeutralType) -> Result<Value, CellError> {
         Ok(self.0[column].clone())
     }

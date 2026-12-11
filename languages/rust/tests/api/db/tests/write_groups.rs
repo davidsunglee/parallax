@@ -142,3 +142,60 @@ async fn a_unique_value_handed_from_one_object_to_another_moves_in_the_order_wri
     assert_eq!(logged_writes(&database).await, [assigned, assigned]);
     assert_eq!(rows(&database, "wg_badge").await, ["10 1 c", "11 1 a"]);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn replacements_of_deleted_rows_are_inserted_referenced_row_first() {
+    let (database, db) = database().await;
+    db.transact(async |tx| {
+        let owner = tx.find(Owner::filter(|o| o.id.eq(1))).one().await?;
+        let badges = tx.find(Badge::all().order_by(|b| b.id.asc())).await?;
+        for badge in &badges {
+            tx.delete(&badge).await?;
+        }
+        tx.delete(&owner).await?;
+        tx.insert(badge(10, 1, "c")).await?;
+        tx.insert(Owner {
+            id: 1,
+            name: "grace".to_owned(),
+        })
+        .await?;
+        Ok::<_, AppError>(())
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        logged_writes(&database).await,
+        [
+            "delete from px.wg_badge where id = any(cast($1 as bigint[]))",
+            "delete from px.wg_owner where id = $1",
+            "insert into px.wg_owner(id, name) values ($1, $2)",
+            "insert into px.wg_badge(id, owner_id, code) values ($1, $2, $3)",
+        ]
+    );
+    assert_eq!(rows(&database, "wg_owner").await, ["1 grace"]);
+    assert_eq!(rows(&database, "wg_badge").await, ["10 1 c"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_deletion_superseding_a_unique_assignment_collapses_with_its_neighbours() {
+    let (database, db) = database().await;
+    db.transact(async |tx| {
+        let badges: Vec<_> = tx
+            .find(Badge::all().order_by(|b| b.id.asc()))
+            .await?
+            .iter()
+            .collect();
+        tx.amend(badges[0].edit(|b| b.code.set("c".to_owned())))
+            .await?;
+        tx.delete(&badges[0]).await?;
+        tx.delete(&badges[1]).await?;
+        Ok::<_, AppError>(())
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        logged_writes(&database).await,
+        ["delete from px.wg_badge where id = any(cast($1 as bigint[]))"]
+    );
+    assert_eq!(rows(&database, "wg_badge").await, Vec::<String>::new());
+}

@@ -5,7 +5,7 @@ use crate::value::Value;
 
 struct Returned(Vec<Row>);
 
-struct Row(Value);
+struct Row(Vec<Value>);
 
 impl ResultSet for Returned {
     fn len(&self) -> usize {
@@ -18,16 +18,25 @@ impl ResultSet for Returned {
 }
 
 impl ResultSetRow for Row {
+    fn width(&self) -> usize {
+        self.0.len()
+    }
+
     fn value(&self, column: usize, neutral_type: NeutralType) -> Result<Value, CellError> {
-        match (&self.0, neutral_type) {
-            (Value::Int64(_), NeutralType::Int64) => Ok(self.0.clone()),
+        match (self.0.get(column), neutral_type) {
+            (Some(cell @ Value::Int64(_)), NeutralType::Int64) => Ok(cell.clone()),
             _ => Err(CellError::new(column, neutral_type, "not a bigint")),
         }
     }
 }
 
 fn returned(ordinals: impl IntoIterator<Item = Value>) -> Returned {
-    Returned(ordinals.into_iter().map(Row).collect())
+    Returned(
+        ordinals
+            .into_iter()
+            .map(|ordinal| Row(vec![ordinal]))
+            .collect(),
+    )
 }
 
 #[test]
@@ -37,8 +46,13 @@ fn each_effect_counts_every_return_of_its_own_ordinal_in_any_order() {
 }
 
 #[test]
-fn a_result_naming_no_presented_effect_or_no_integer_is_a_broken_adapter_contract() {
+fn a_result_naming_no_presented_effect_or_not_one_integer_is_a_broken_adapter_contract() {
     for rows in [
+        Returned(vec![
+            Row(vec![Value::Int64(1), Value::Int64(9)]),
+            Row(vec![Value::Int64(2), Value::Int64(9)]),
+        ]),
+        Returned(vec![Row(Vec::new())]),
         returned([Value::Int64(1), Value::Int64(3)]),
         returned([Value::Int64(0)]),
         returned([Value::Int64(-1)]),

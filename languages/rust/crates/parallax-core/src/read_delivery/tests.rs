@@ -10,6 +10,10 @@ use crate::{
 struct Row(Value);
 
 impl ResultSetRow for Row {
+    fn width(&self) -> usize {
+        1
+    }
+
     fn value(&self, _: usize, _: NeutralType) -> Result<Value, CellError> {
         Ok(self.0.clone())
     }
