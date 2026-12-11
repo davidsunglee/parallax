@@ -12,7 +12,7 @@ parallax-descriptor.workspace = true
 parallax-fixture-db.workspace = true
 parallax-postgres.workspace = true
 parallax-yaml-json.workspace = true
-tokio = { workspace = true, features = ["rt-multi-thread", "sync"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "sync", "time"] }
 
 [lints]
 workspace = true

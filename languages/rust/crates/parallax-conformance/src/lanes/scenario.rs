@@ -8,13 +8,13 @@ use std::sync::Arc;
 
 use parallax::{
     Cardinality, DomainModel, EntityMetadata, Inserted, Node, Readable, RelationshipKind,
-    RelationshipMetadata, ScopedDatabase, Snapshot, TxnContext, Value, Wire, WireDraft, WireQuery,
+    RelationshipMetadata, ScopedDatabase, TxnContext, Value, Wire, WireDraft, WireQuery,
 };
 use parallax_yaml_json::{JsonValue, to_value};
 use tokio::sync::{Mutex, mpsc, oneshot};
 
 use super::writes::{self, Mutation};
-use super::{Context, Emission, Failure, Ran, count, object};
+use super::{Context, Delivery, Emission, Failure, Ran, count, object};
 use crate::corpus::{self, Unassembled};
 
 /// One submission a write step makes, owned so a group's task can carry it.
@@ -48,12 +48,12 @@ enum On {
 
 /// What a step asks of its transaction.
 enum Command {
-    Find(String, Box<WireQuery>),
+    Find(String, Box<WireQuery>, Delivery),
     Write(Vec<Write>),
 }
 
-/// What a step published: the rows a find read.
-type Published = Option<Snapshot<Wire>>;
+/// What a step published: the roots a find, page or stream delivered.
+type Published = Option<Vec<Node<Wire>>>;
 
 /// A step a group's task runs, and where it answers.
 struct Request {
@@ -227,17 +227,17 @@ fn act(
 fn observed(
     context: &Context<'_>,
     fields: &parallax_yaml_json::Mapping,
-    outcome: Option<&Snapshot<Wire>>,
+    outcome: Option<&Vec<Node<Wire>>>,
     accessed: Option<JsonValue>,
 ) -> Result<(Option<JsonValue>, Option<JsonValue>), Unassembled> {
     let graphed = fields.get("expectGraph").is_some();
     match (outcome, fields.get("objectQuery")) {
-        (Some(snapshot), Some(query)) => {
+        (Some(roots), Some(query)) => {
             let target = target(query);
             let graph = graphed
-                .then(|| context.graph(target, snapshot.iter()))
+                .then(|| context.graph(target, roots.iter().cloned()))
                 .transpose()?;
-            Ok((Some(context.rows(target, snapshot.iter())?), graph))
+            Ok((Some(context.rows(target, roots.iter().cloned())?), graph))
         }
         _ => Ok((None, accessed.filter(|_| graphed))),
     }
@@ -278,7 +278,11 @@ fn command(
     match (fields.get("objectQuery"), fields.get("write")) {
         (Some(query), None) => {
             let (target, query) = super::query(query)?;
-            Ok(Some(Command::Find(target, Box::new(query))))
+            Ok(Some(Command::Find(
+                target,
+                Box::new(query),
+                Delivery::of(fields)?,
+            )))
         }
         (None, Some(JsonValue::Sequence(entries))) => Ok(Some(Command::Write(
             entries
@@ -312,10 +316,10 @@ fn on(fields: &parallax_yaml_json::Mapping) -> Option<usize> {
 }
 
 /// What the read step `source` published, where it names one that did.
-fn read(source: Option<usize>, published: &[Published]) -> Option<&Snapshot<Wire>> {
+fn read(source: Option<usize>, published: &[Published]) -> Option<&[Node<Wire>]> {
     source
         .and_then(|source| published.get(source))
-        .and_then(Option::as_ref)
+        .and_then(Option::as_deref)
 }
 
 /// The statements step `index` presented, under the pointer each golden is
@@ -341,7 +345,7 @@ fn step_emissions<'s>(
     })
 }
 
-/// A step outside every group: a find on the scope, or a write in an
+/// A step outside every group: a read on the scope, or a write in an
 /// attempt of its own, which rolls back instead of committing when the step
 /// says `rollback`.
 async fn alone(
@@ -351,7 +355,9 @@ async fn alone(
     rollback: bool,
 ) -> Result<Published, Failure> {
     let writes = match command {
-        Command::Find(_, query) => return Ok(Some(context.scoped.find(*query).await?)),
+        Command::Find(_, query, delivery) => {
+            return Ok(Some(delivery.read(&context.scoped, *query).await?.roots));
+        }
         Command::Write(writes) => writes,
     };
     let outcome = context
@@ -426,7 +432,7 @@ async fn resolving_reads(
         let found = tx
             .find(Wire::query(write.entity.clone()).is_in(write.key.clone(), keys))
             .await?;
-        evidence.read(step, &write.entity, &found)?;
+        evidence.read(step, &write.entity, &found.iter().collect::<Vec<_>>())?;
     }
     Ok(evidence)
 }
@@ -479,7 +485,7 @@ fn held(scoped: ScopedDatabase, model: DomainModel, rolls_back: bool) -> Group {
     Group { requests, fate }
 }
 
-/// Runs a group's step `step` in its transaction: a find, whose rows later
+/// Runs a group's step `step` in its transaction: a read, whose roots later
 /// writes may settle against, or writes against what the group holds.
 async fn perform(
     tx: &TxnContext,
@@ -488,13 +494,14 @@ async fn perform(
     evidence: &Mutex<Evidence>,
 ) -> Result<Published, String> {
     match command {
-        Command::Find(target, query) => {
-            let snapshot = tx
-                .find(*query)
+        Command::Find(target, query, delivery) => {
+            let roots = delivery
+                .read(tx, *query)
                 .await
-                .map_err(|error| format!("{error} ({})", error.code()))?;
-            evidence.lock().await.read(step, &target, &snapshot)?;
-            Ok(Some(snapshot))
+                .map_err(|error| format!("{error} ({})", error.code()))?
+                .roots;
+            evidence.lock().await.read(step, &target, &roots)?;
+            Ok(Some(roots))
         }
         Command::Write(writes) => {
             let mut evidence = evidence.lock().await;
@@ -541,18 +548,13 @@ impl Evidence {
         }
     }
 
-    /// Holds every object `snapshot`, a find of `target` at step `step`,
+    /// Holds every object `roots`, a read of `target` at step `step`,
     /// reaches: each root, then what its included relationships reach.
-    fn read(
-        &mut self,
-        step: usize,
-        target: &str,
-        snapshot: &Snapshot<Wire>,
-    ) -> Result<(), Unassembled> {
+    fn read(&mut self, step: usize, target: &str, roots: &[Node<Wire>]) -> Result<(), Unassembled> {
         let entity = corpus::entity(&self.model, target)?;
         let mut reached = Vec::new();
-        for node in snapshot {
-            reach(entity, &node, &mut reached);
+        for node in roots {
+            reach(entity, node, &mut reached);
         }
         self.readings.push((step, reached));
         Ok(())
@@ -700,10 +702,10 @@ fn write(context: &Context<'_>, entry: &JsonValue) -> Result<Write, Unassembled>
 /// with no assignment.
 fn mutate(
     fields: &parallax_yaml_json::Mapping,
-    source: Option<&Snapshot<Wire>>,
+    source: Option<&[Node<Wire>]>,
     offline: bool,
 ) -> Result<(), Unassembled> {
-    let Some(node) = source.and_then(Snapshot::first) else {
+    let Some(node) = source.and_then(<[Node<Wire>]>::first) else {
         // The stand-in answers a find with no rows, so a compile has no row
         // to edit, and an edit emits nothing either way.
         return if offline {
@@ -743,7 +745,7 @@ fn access(
     context: &Context<'_>,
     fields: &parallax_yaml_json::Mapping,
     read: &JsonValue,
-    source: Option<&Snapshot<Wire>>,
+    source: Option<&[Node<Wire>]>,
 ) -> Result<JsonValue, Unassembled> {
     let Some(JsonValue::String(path)) = fields.get("path") else {
         return Err("an access names no path".to_owned());
@@ -755,7 +757,7 @@ fn access(
     let mut entity = context.entity(query.unwrap_or_default())?;
     let mut reached: Vec<Option<JsonValue>> = source
         .into_iter()
-        .flat_map(Snapshot::iter)
+        .flatten()
         .map(|node| {
             to_value(&node.to_wire())
                 .map(Some)

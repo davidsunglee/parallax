@@ -449,6 +449,9 @@ assert different things:
   (`m-case-format`), which the single-connection `run` command cannot drive —
   the harness's provider choreography proves it instead, and an adapter asked
   to `run` one returns `error` with a diagnostic naming that lane.
+- concurrency-success cases are `when.concurrency` choreographies too, so
+  the same lane proves them and an adapter asked to `run` one answers
+  exactly as it answers such an error case.
 - any case authoring `then.executionLifecycle` additionally reports
   `executionLifecycle` — the normalized transient Root Executions and events
   (see *Execution lifecycle*, below)

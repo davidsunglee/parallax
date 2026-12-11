@@ -385,7 +385,10 @@ def _run(
         if table_state is not None:
             observations["tableState"] = table_state
         return emissions, observations
-    if case.shape == "error":
+    if case.shape in ("error", "concurrencySuccess"):
+        # A concurrency-success case is always a `when.concurrency`
+        # choreography, which the error lane refuses as it refuses an error
+        # case's (m-conformance-adapter).
         emissions, error_class, native_code, database_calls = engine.run_error_case(case, port)
         return emissions, {
             "errorClass": error_class,

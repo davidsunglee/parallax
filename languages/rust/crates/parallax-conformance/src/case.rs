@@ -117,6 +117,11 @@ impl Case {
         }
     }
 
+    /// Whether the case's trigger is a `when.concurrency` choreography.
+    pub(crate) fn choreographed(&self) -> bool {
+        self.when().get("concurrency").is_some()
+    }
+
     /// Whether the harness leaves the case to each language's API
     /// Conformance Suite (`m-case-format` *Case lanes*).
     pub(crate) fn on_api_lane(&self) -> bool {

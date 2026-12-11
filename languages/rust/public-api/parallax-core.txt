@@ -121,6 +121,7 @@ pub parallax_core::Category::Deadlock
 pub parallax_core::Category::LockWaitTimeout
 pub parallax_core::Category::UniqueViolation
 impl parallax_core::Category
+pub fn parallax_core::Category::name(self) -> &'static str
 pub fn parallax_core::Category::of(parallax_core::NativeErrorCode, &str) -> core::option::Option<Self>
 impl core::clone::Clone for parallax_core::Category
 pub fn parallax_core::Category::clone(&self) -> Self
