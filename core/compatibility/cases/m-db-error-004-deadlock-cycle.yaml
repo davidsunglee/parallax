@@ -28,12 +28,14 @@ when:
                 mariadb: "update px.gauge set v = ? where id = ?"
               binds: [20, 2]
       - A:
+          raises: true
           statements:
             - sql:
                 postgres: "update px.gauge set v = ? where id = ?"
                 mariadb: "update px.gauge set v = ? where id = ?"
               binds: [11, 2]
         B:
+          raises: true
           statements:
             - sql:
                 postgres: "update px.gauge set v = ? where id = ?"

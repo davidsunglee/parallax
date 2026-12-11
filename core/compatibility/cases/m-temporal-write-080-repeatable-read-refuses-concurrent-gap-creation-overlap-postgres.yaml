@@ -34,6 +34,7 @@ when:
               binds: [2, B, "10.00", "2024-03-01T00:00:00.000000Z", "2024-09-01T00:00:00.000000Z", "2024-07-01T00:00:00.000000Z", infinity]
       - B:
           blocks: true
+          raises: true
           statements:
             - sql:
                 postgres: insert into px.position(pos_id, acct_num, val, from_z, thru_z, in_z, out_z) values (?, ?, ?, ?, ?, ?, ?)

@@ -19,6 +19,7 @@ when:
                 mariadb: select t0.id, t0.owner, t0.balance from px.wallet t0 where t0.id = ? lock in share mode
               binds: [1]
       - B:
+          raises: true
           statements:
             - sql:
                 postgres: update px.wallet set balance = ? where id = ?

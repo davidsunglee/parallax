@@ -34,6 +34,7 @@ when:
                 postgres: [1, 1, 2, 2, 2]
                 mariadb: [1, 1, 2]
       - B:
+          raises: true
           statements:
             - sql:
                 postgres: update px.account set balance = ? where id = ?

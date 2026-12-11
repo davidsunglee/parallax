@@ -3048,14 +3048,15 @@ def _assert_error_concurrency(case: Case, db: DatabaseProvider) -> None:
     choreography rather than a mode the runner infers. A commit-time raise is
     that node's contention signal exactly as a mid-round raise is.
 
-    The single raised error is classified. Sessions are rolled back + closed in a
-    finally.
+    The single raised error must come from a step the case marks ``raises`` (its
+    contention round), and is then classified. Sessions are rolled back + closed
+    in a finally.
     """
     dialect = db.dialect
     concurrency = case.concurrency
     if concurrency is None:
         raise CaseFailure(f"{case.path.name}: error case missing concurrency choreography")
-    raised: dict[str, Exception] = {}
+    raised: list[tuple[str, object, Exception]] = []
     execution = CaseExecution(case, db)
 
     provision(case, db)  # given.fixtures seeds the lockable Gauge rows
@@ -3070,14 +3071,26 @@ def _assert_error_concurrency(case: Case, db: DatabaseProvider) -> None:
                 for sql, binds in entry_pairs(step.get("statements"), dialect):
                     session.execute(sql, binds)
         except Exception as exc:  # noqa: BLE001 -- the contention signal
-            raised[node] = exc
+            raised.append((node, step, exc))
             with contextlib.suppress(Exception):
                 session.rollback()  # release locks so the peer unblocks
 
     _assert_choreography_ran(
         case, _run_concurrency_rounds(case, execution, db, concurrency["rounds"], run_step)
     )
+    _assert_classified(case, db, _contention_error(case, dialect, raised))
+    assert_table_state(case, db, after="the choreography")
 
+
+def _contention_error(
+    case: Case, dialect: str, raised: Sequence[tuple[str, object, Exception]]
+) -> Exception:
+    """The choreography's one raised error, which a step the case marks ``raises``
+    must have raised (m-case-format *Error cases*).
+
+    *raised* pairs each error with the node and the authored step object that
+    raised it, so a blocking step's late error stays that step's own.
+    """
     if not raised:
         raise CaseFailure(
             f"{case.path.name}: expected a {case.error_class!r} error from the "
@@ -3086,10 +3099,24 @@ def _assert_error_concurrency(case: Case, db: DatabaseProvider) -> None:
     if len(raised) > 1:
         raise CaseFailure(
             f"{case.path.name}: expected exactly one contention error, got "
-            f"{len(raised)} ({list(raised)}): {raised}"
+            f"{len(raised)}: {[(node, exc) for node, _, exc in raised]}"
         )
-    _assert_classified(case, db, next(iter(raised.values())))
-    assert_table_state(case, db, after="the choreography")
+    ((node, step, exc),) = raised
+    if not (isinstance(step, Mapping) and step.get("raises") is True):
+        rounds = (case.concurrency or {}).get("rounds", [])
+        where = next(
+            (
+                f"/concurrency/rounds/{index}/{node}"
+                for index, rnd in enumerate(rounds)
+                if rnd.get(node) is step
+            ),
+            f"node {node}",
+        )
+        raise CaseFailure(
+            f"{case.path.name}: {where} raised {exc!r} on {dialect}, but the case "
+            "does not mark that step `raises`"
+        )
+    return exc
 
 
 # --- concurrency-success cases (m-concurrency behavioral read-lock) ---------------------

@@ -31,6 +31,7 @@ when:
       - B:
           kind: commit
       - A:
+          raises: true
           statements:
             - sql:
                 postgres: update px.account set balance = ?, version = ? where id = ? and version = ?

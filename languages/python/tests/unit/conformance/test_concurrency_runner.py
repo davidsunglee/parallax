@@ -575,6 +575,28 @@ def test_parse_rounds_reads_a_blocking_step_and_affected_row_counts() -> None:
     assert round1["A"].affected_rows is None
 
 
+def test_parse_rounds_reads_the_steps_marked_to_raise() -> None:
+    case = _case(
+        {
+            "when": {
+                "concurrency": {
+                    "rounds": [
+                        {"A": {"statements": [{"sql": {"postgres": "x"}}]}},
+                        {
+                            "A": {"raises": True, "statements": [{"sql": {"postgres": "y"}}]},
+                            "B": {"kind": "commit", "raises": True},
+                        },
+                    ]
+                }
+            }
+        }
+    )
+    round0, round1 = concurrency_runner.parse_rounds(case, "postgres")
+    assert not round0["A"].raises
+    assert round1["A"].raises
+    assert round1["B"].raises
+
+
 def test_run_rounds_reports_each_write_statements_affected_rows() -> None:
     a, b = _FakeSession(), _FakeSession()
     peers = iter([a, b])

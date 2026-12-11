@@ -85,7 +85,7 @@ def test_schema_accepts_a_blocking_statement_step_on_the_error_shape() -> None:
             "concurrency": {
                 "rounds": [
                     {"A": {"statements": [_entry(_UPDATE, [1, 1])]}},
-                    {"B": {"blocks": True, "statements": [_entry(_DELETE, [1])]}},
+                    {"B": {"blocks": True, "raises": True, "statements": [_entry(_DELETE, [1])]}},
                     {"A": {"kind": "commit"}},
                 ]
             }

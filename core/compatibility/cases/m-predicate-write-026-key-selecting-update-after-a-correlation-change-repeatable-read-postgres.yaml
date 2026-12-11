@@ -24,6 +24,7 @@ when:
               binds: [2, 11]
       - B:
           blocks: true
+          raises: true
           statements:
             - sql:
                 postgres: update px.order_item set sku = ? where id in (select t0.id from px.order_item t0 left join px.orders t1 on t1.id = t0.order_id where t1.name = ?)

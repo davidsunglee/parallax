@@ -110,7 +110,7 @@
       }
     },
     {
-      "description": "An error-classification case (m-db-error): triggers a real DB error and asserts the neutral category it classifies to (`then.errorClass`) plus the per-dialect native code (`then.nativeCode`). A case MUST declare a trigger: top-level `then.statements` (single-connection, uniqueViolation — ordered DML whose final statement raises) OR a `when.concurrency` choreography (two-connection, deadlock / lockWaitTimeout — barrier-separated rounds). A choreography MAY declare `when.uow.isolation`, the portable level both held sessions open at. A step here takes one of exactly two forms: a statement step declaring NO `kind` at all, or a `kind: commit` step ending that node's held transaction where the choreography needs it to end. The nested `rounds.items.properties.{A,B}` is what refuses everything else: `kind: {const: commit}` refuses the third form, since `read` / `write` are the concurrency-success shape's grading vocabulary and a step declaring one here would name a distinction nothing on this shape grades while dispatching differently per runner; `not: {required: [expectRows]}` refuses the rows themselves on EVERY step, `kind`-less ones included, because this shape's only assertion is the classified error and both runners would silently ignore an authored `expectRows`.",
+      "description": "An error-classification case (m-db-error): triggers a real DB error and asserts the neutral category it classifies to (`then.errorClass`) plus the per-dialect native code (`then.nativeCode`). A case MUST declare a trigger: top-level `then.statements` (single-connection, uniqueViolation — ordered DML whose final statement raises) OR a `when.concurrency` choreography (two-connection, deadlock / lockWaitTimeout — barrier-separated rounds). A choreography MAY declare `when.uow.isolation`, the portable level both held sessions open at. A step here takes one of exactly two forms: a statement step declaring NO `kind` at all, or a `kind: commit` step ending that node's held transaction where the choreography needs it to end. The nested `rounds.items.properties.{A,B}` is what refuses everything else: `kind: {const: commit}` refuses the third form, since `read` / `write` are the concurrency-success shape's grading vocabulary and a step declaring one here would name a distinction nothing on this shape grades while dispatching differently per runner; `not: {required: [expectRows]}` refuses the rows themselves on EVERY step, `kind`-less ones included, because this shape's only assertion is the classified error and both runners would silently ignore an authored `expectRows`. The `contains` clause requires a choreography to mark at least one step `raises`, the steps where its error may be raised.",
       "required": ["shape", "then"],
       "properties": {
         "shape": { "const": "error" },
@@ -131,6 +131,12 @@
                         "not": { "required": ["expectRows"] }
                       }
                     }
+                  },
+                  "contains": {
+                    "anyOf": [
+                      { "required": ["A"], "properties": { "A": { "required": ["raises"] } } },
+                      { "required": ["B"], "properties": { "B": { "required": ["raises"] } } }
+                    ]
                   }
                 }
               }
@@ -151,7 +157,7 @@
       ]
     },
     {
-      "description": "A concurrency-success case (the m-concurrency behavioral read lock and the two-session isolation witnesses): barrier-separated `when.concurrency` rounds on two held non-autocommit sessions asserting NO error is raised. Every PRESENT step declares an explicit `kind`: a read step (`kind: read`) carries the `expectRows` it MUST return on its HELD session; a write step (`kind: write`) omits them and asserts that it did not raise, plus any `affectedRows` it states; a commit step (`kind: commit`) carries neither those nor `statements`, and ends that node's held transaction. The `not: then.errorClass` guard keeps the shape distinct from an error/concurrency case. The nested `rounds.items.properties.{A,B}.required: [kind]` forces a PRESENT success step to declare its kind structurally, without forcing A/B to exist.",
+      "description": "A concurrency-success case (the m-concurrency behavioral read lock and the two-session isolation witnesses): barrier-separated `when.concurrency` rounds on two held non-autocommit sessions asserting NO error is raised. Every PRESENT step declares an explicit `kind`: a read step (`kind: read`) carries the `expectRows` it MUST return on its HELD session; a write step (`kind: write`) omits them and asserts that it did not raise, plus any `affectedRows` it states; a commit step (`kind: commit`) carries neither those nor `statements`, and ends that node's held transaction. The `not: then.errorClass` guard keeps the shape distinct from an error/concurrency case. The nested `rounds.items.properties.{A,B}.required: [kind]` forces a PRESENT success step to declare its kind structurally, without forcing A/B to exist, and refuses `raises`, since the shape raises no error.",
       "required": ["shape", "when"],
       "properties": {
         "shape": { "const": "concurrencySuccess" },
@@ -164,8 +170,8 @@
                 "rounds": {
                   "items": {
                     "properties": {
-                      "A": { "required": ["kind"] },
-                      "B": { "required": ["kind"] }
+                      "A": { "required": ["kind"], "not": { "required": ["raises"] } },
+                      "B": { "required": ["kind"], "not": { "required": ["raises"] } }
                     }
                   }
                 }
@@ -1353,7 +1359,7 @@
           }
         },
         "concurrency": {
-          "description": "The two-connection choreography for the two-session error cases and the concurrency-success cases. Ordered, barrier-separated rounds; each round names the statements nodes A and B run that round (a node absent from a round is idle). Each node step carries `statements` (dialect-keyed golden SQL entries) — except a `kind: commit` step, which carries none because what it performs is that node's own commit rather than authored SQL. The runner runs each node on its own non-autocommit session, synchronizes rounds with a barrier, and (for an error case) classifies the error raised in the contention round. A step declaring `blocks` ends its round once its statement waits on the peer's lock, and finishes when a later peer step releases it.",
+          "description": "The two-connection choreography for the two-session error cases and the concurrency-success cases. Ordered, barrier-separated rounds; each round names the statements nodes A and B run that round (a node absent from a round is idle). Each node step carries `statements` (dialect-keyed golden SQL entries) — except a `kind: commit` step, which carries none because what it performs is that node's own commit rather than authored SQL. The runner runs each node on its own non-autocommit session, synchronizes rounds with a barrier, and (for an error case) classifies the error raised in the contention round: the steps marked `raises`. A step declaring `blocks` ends its round once its statement waits on the peer's lock, and finishes when a later peer step releases it.",
           "type": "object",
           "required": ["rounds"],
           "additionalProperties": false,
@@ -3319,6 +3325,10 @@
         },
         "blocks": {
           "description": "The step's one statement waits for a lock its peer holds when it runs (m-case-format *Error cases*). The runner issues it, waits until the engine reports a lock wait on the case's database, and ends the round without awaiting the statement; the statement finishes when a later round's peer step releases the lock, and its rows, counts, or error are graded as this step's. A statement that never waits fails the case. The node's next step runs only once the statement finished, so a peer step must come between them.",
+          "const": true
+        },
+        "raises": {
+          "description": "error shape only: the case's one classified error MAY be raised by this step (m-case-format *Error cases*). The marked steps are the choreography's contention round, and a raise on any unmarked step fails the case. Every step where an engine may legitimately raise the error is marked — both contenders of a deadlock, whose victim the engine chooses, and on each engine the step that raises it there, so one case can mark a statement step and a commit. A blocking step's raise is its own, whichever later peer step released it.",
           "const": true
         }
       },

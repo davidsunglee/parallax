@@ -427,7 +427,10 @@ def _serializable_error_case() -> dict[str, Any]:
             "concurrency": {
                 "rounds": [
                     {"A": {"statements": [_entry(_SHARED_READ, [2])]}},
-                    {"A": {"kind": "commit"}, "B": {"kind": "commit"}},
+                    {
+                        "A": {"kind": "commit", "raises": True},
+                        "B": {"kind": "commit", "raises": True},
+                    },
                 ]
             },
         },
