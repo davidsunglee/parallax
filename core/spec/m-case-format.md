@@ -519,10 +519,11 @@ member** (*Read result form*, below), so what ELSE a leaf carries beyond
 `_type` diverges by assertion over one and the same read:
 
 - **`then.rows`** is the flat view of the read's scalar columns: every leaf carries
-  the full non-Document **Position Layout** sequence in table-wide semantic tier
-  order, with root-first ancestry, local declaration order, and canonical concrete
-  order stable only within a tier. Non-applicable subtype contributors are `null`,
-  the fixed superset every row of the position occupies (`m-sql` *Read projection*).
+  the full non-Document **Concrete Selection Mapping** cell sequence in table-wide
+  semantic tier order, with root-first ancestry, local declaration order, and
+  canonical concrete order stable only within a tier. A cell whose member does not
+  apply to the row's concrete is `null`, the fixed superset every row of the
+  position occupies (`m-sql` *Read projection*).
 - **`then.graph`**, at **every level** — a root or an included level, of a read
   or of a scenario step's `expectGraph` — is the
   **per-variant node shape**: each node carries **only its own branch's
@@ -531,8 +532,8 @@ member** (*Read result form*, below), so what ELSE a leaf carries beyond
   padding** — a materialized `Dog` node has no `indoor` key to be null, exactly
   as an ordinary (non-inheritance) instance never carries an undeclared member.
   This per-variant reduction is **materialization-time** narrowing: the target
-  position fixes the family, physical Table/branch shape, and Position Layout
-  sequence, and the read's SQL is the same under either assertion (`m-sql`
+  position fixes the family, physical Table/branch shape, and Concrete Selection
+  Mapping cells, and the read's SQL is the same under either assertion (`m-sql`
   *Read projection*). Graph assembly — never branch shape or the sequence —
   narrows values to the variant's own declared shape.
   `m-inheritance-003`/`-013`/`-015`/`-052` (`then.rows`) and their `then.graph`
@@ -610,10 +611,10 @@ chooses is an **assertion over that read**, never the read itself, keyed on
 
 - **A top-level read case** states one result member:
   - **`then.rows`** — a flat observation of the read's **scalar columns**, one row per
-    result position. It leaves every top-level Value Object contributor out: a value-object
+    result position. It leaves every top-level Value Object occurrence out: a value-object
     document column is read, and is not stated. A scalar collection and a
     document-resident scalar are scalar columns and are stated. A position whose only
-    stored-data issues lie in those left-out contributors still reads as a row, because
+    stored-data issues lie in those left-out occurrences still reads as a row, because
     nothing the row states contradicted the model. Any other record is not a row:
     `then.rows` cannot state one, and `then.graph` grades its diagnoses through
     `then.storedDataIssues`.
@@ -622,7 +623,7 @@ chooses is an **assertion over that read**, never the read itself, keyed on
     (`m-value-object`).
 - **A scenario or concurrency read step** asserts its read with step-level
   **`expectRows`**, a flat observation of its instance-form result. Unlike
-  `then.rows`, a step's row also states each top-level Value Object contributor,
+  `then.rows`, a step's row also states each top-level Value Object occurrence,
   as its document. An `access` step navigates an already-materialized snapshot
   relationship and issues no read.
 
@@ -630,7 +631,7 @@ chooses is an **assertion over that read**, never the read itself, keyed on
 `then.rows` reads over `customer` state its scalars while their statements carry
 `address`. Abstract-target per-variant narrowing (`then.graph`'s per-variant
 node shape versus `then.rows`'s concrete-superset row) is a graph-assembly shape
-difference over the same Position Layout, not a projection difference.
+difference over the same Concrete Selection Mapping, not a projection difference.
 
 #### Milestone-set graphs (`then.graphs`)
 
@@ -1217,8 +1218,8 @@ SQL (layer 3).
 A **value-object** column's neutral write input (①) value is **always** the literal
 document (a JSON object, a JSON array, or `NULL`), whatever members it holds, while
 an object at a **scalar** attribute is no value its codec admits; the two are
-disambiguated by the field's declared metamodel role (resolved from the Entity
-Layout slot's contributor), not by the value's shape (`m-value-object`,
+disambiguated by the field's declared metamodel role (resolved from the member
+the Entity Mapping places on the Column), not by the value's shape (`m-value-object`,
 `m-storage-layout`).
 
 A step MAY instead be a **target** write: it carries one `row`
@@ -2994,11 +2995,11 @@ against the case's top-level `model`, asserting exactly the one named binding
 rule, from either the definition or the resolution phase.
 
 Within every uniquely owned Table, `storage-layout-column-collision` applies to
-a standalone Entity's local contributors, one table-per-concrete-subtype
-concrete's inherited contributor chain, or the full table-per-hierarchy shared-
+a standalone Entity's local Column claims, one table-per-concrete-subtype
+concrete's inherited declaration chain, or the full table-per-hierarchy shared-
 table superset including its tag. Inline rejected models separately witness the
 same-Table owner collision, an Attribute/Value Object Column collision, an
-inherited table-per-concrete-subtype Column collision, sibling contributions to
+inherited table-per-concrete-subtype Column collision, sibling declarations in
 one shared Table, and a member colliding with the shared-table tag. This keeps
 invalid models out of the reusable model registry while making each boundary
 executable.

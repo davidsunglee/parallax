@@ -81,10 +81,10 @@ Decoders also accept the non-canonical stored aliases defined by
 `m-document-codec`. The harness derives the concrete column type through `m-dialect`
 exactly as it does for a scalar attribute, and it MUST NOT emit a column for any
 nested value object or inner attribute. The column is part of the entity's column
-layout as one `Document`-tier slot, positioned after every scalar tier
+layout as one `Document`-tier Column, positioned after every scalar tier
 (`m-storage-layout`).
 
-Each top-level occurrence is a distinct physical contributor. Its document
+Each top-level occurrence makes its own physical Column claim. Its document
 column MUST NOT collide with another top-level Value Object, a scalar
 Attribute, or a table-per-hierarchy tag in the same physical table. Model
 Formation rejects that ambiguity as `storage-layout-column-collision` within
@@ -98,9 +98,8 @@ The document's physical key and the occurrence's rendered graph key retain
 distinct provenance. A graph renders the decoded value under the occurrence's
 canonical name, not its storage override. Therefore a document storage column
 may equal a relationship's local name when the occurrence's canonical name is
-different; relationship attachment MUST preserve both values. Collisions among
-the keys that actually render on one node, and the storage column spelling
-`m-inheritance` refuses on every Entity, are formation errors under
+different; relationship attachment MUST preserve both values. The storage column
+spelling `m-inheritance` refuses on every Entity is a formation error under
 `m-inheritance`'s `inheritance-materialization-key-collision` rule.
 
 On read, that Structured Column is raw occurrence input rather than an already
@@ -210,8 +209,8 @@ A value-object column's write value is **always the literal document** — the
 object, the array, or the `NULL` above — whatever members it holds. An object at
 a **scalar attribute** column is no write value at all: the attribute's codec
 refuses it as a type mismatch. The two are disambiguated by the field's declared
-**metamodel role** — resolved from the Entity view slot's contributor (scalar
-Attribute vs Value Object) — **not** by the value's shape. This keeps the atomic-document guarantee total: a value object is
+**metamodel role** — resolved from the member the Entity Mapping places on the
+Column (scalar Attribute vs Value Object) — **not** by the value's shape. This keeps the atomic-document guarantee total: a value object is
 bound as one document value regardless of what that value happens to look like.
 
 There are **no partial-document (path-level) writes**. A whole-document update

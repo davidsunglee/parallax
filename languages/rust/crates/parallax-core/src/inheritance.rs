@@ -531,10 +531,11 @@ fn declared_member(entity: Entity<'_>, name: &str) -> Option<ModelLocation> {
         })
 }
 
-/// The key collisions of one rendered node over the members the entity has,
-/// root first: scalar fields render under their columns, then value objects
-/// and relationships under their names. A column that opens a
-/// relationship's narrowed-view key collides with that relationship too.
+/// Each spelling claimed twice among the entity's attribute columns, value
+/// object occurrence names and relationship names, root first, and each
+/// attribute column that opens a relationship's narrowed-view key. The rule
+/// constrains physical columns; graph keys are declared names and need no
+/// such guard.
 fn materialization_issues(entity: Entity<'_>) -> Vec<InheritanceIssue> {
     let mut claimed: HashMap<&str, ModelLocation> = HashMap::new();
     let keys = entity
@@ -560,7 +561,7 @@ fn materialization_issues(entity: Entity<'_>) -> Vec<InheritanceIssue> {
                 InheritanceCode::MaterializationKeyCollision,
                 location,
                 vec![occupied.get().clone()],
-                "another field of this node already renders under this key",
+                "this column or name is already spelled by another member of this entity",
             )),
         })
         .collect();

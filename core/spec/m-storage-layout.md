@@ -24,7 +24,7 @@ which one ordinary member opts out of its layout. Temporal axes and optional
 Audit Metadata designate Attributes already declared in the Metamodel; they do
 not introduce storage declarations. Relationships, narrowed relationship views,
 SQL aliases, and `_type` are result or query concerns and never
-become physical slots.
+become physical Columns.
 
 ## Storage Layout selection
 
@@ -151,7 +151,7 @@ relationship validation keep one uniform relational shape.
 
 Role designations that overlap still produce one direct Column. A
 Transaction-Time start Attribute that also realizes an audit revision instant is
-one Attribute, one role, and one slot.
+one Attribute, one role, and one Column.
 
 Role 4 is specified against accepted Audit Metadata as the tier table already
 defines the `Audit` tier. Where a model supplies no accepted Audit Metadata the
@@ -174,8 +174,8 @@ independent mapping owner, and the mapping owner is the table's identity:
 - each table-per-concrete-subtype concrete Entity is one owner of its declared
   Table and ancestry-derived mapping.
 
-Participants within one table-per-hierarchy family are contributors to their
-single family owner, not competing mapping owners. By contrast, two standalone
+Participants within one table-per-hierarchy family share their single family
+owner's Table; they are not competing mapping owners. By contrast, two standalone
 Entities, two different TPH families, two TPCS concrete mappings, or any mixture
 of those forms are independent owners even when they declare equal Table
 values; each lays out its own table.
@@ -206,8 +206,8 @@ is document-resident. After validation the compiler consumes the real
 `RelationshipFacet` instead.
 
 Storage Layout visits owner groups in canonical mapping-owner Entity Identity
-order. Independent owners are never merged into one physical key, contributor
-applicability set, or eventual layout, whatever names they declare: the
+order. Independent owners are never merged into one physical key, one set of
+storing concretes, or one eventual layout, whatever names they declare: the
 compiler publishes exactly one coherent layout per mapping owner. Equal
 declared names are no formation defect; two owners resolving to one physical
 table is refused when a binding resolves the model
@@ -219,16 +219,25 @@ table-per-concrete-subtype concrete Entity's root-to-concrete ancestry, and a
 table-per-hierarchy family's complete family declaration sequence
 (`m-inheritance` "The family declaration sequence"), dormant participants
 included. Each Entity's local Attributes and top-level Value Objects retain
-their respective declaration orders. A contributor already encountered through
-another applicable concrete is retained once and accumulates that concrete's
-applicability.
+their respective declaration orders. A declaration already encountered through
+another applicable concrete is retained once, and every concrete it applies to
+maps it to the same Column.
 
 ## Layout values
 
-The terms here and under *Entity and position views* name the derived facts other
+The terms here and under *Entity and selection views* name the derived facts other
 modules cite. Their field sets, accessor spellings, and representation are not a
 binding contract; the ordering, applicability, nullability, and placement rules
 stated over them are.
+
+Three layers keep each fact in one place. The **model** layer — Entities and
+their members — is the Metamodel's and knows nothing of Columns. The
+**physical** layer — Table Layouts and their Columns — says only what a database
+would: which Columns a Table has, in what order, of what type, and whether each
+admits `NULL`; it names no member. The **mapping** layer — one Entity Mapping per
+row-owning Entity, and the Concrete Selection Mapping a read builds from them —
+is the only statement of which Column stores which member, and therefore of
+which rows store it.
 
 The closed semantic tiers, in canonical order, are:
 
@@ -242,7 +251,36 @@ ColumnTier =
   | Document
 ```
 
-The closed contributor algebra is:
+### Tables and Columns
+
+A **Table Layout** (`TableLayout`) is the composed physical shape of one Table,
+the table of one mapping owner: its `mappingOwner`, its declared `table`, its
+`columns`, its `physicalPrimaryKey`, its `indices` with their `primaryKeyIndex`
+and `uniqueKeys`, its `temporalConstraints`, and its `documentRootConstraint`. It
+answers a Column's position by name. The mapping owner is the Table's identity;
+the declared `table` is that owner's storage name, carried as data.
+
+A **Column** is one physical column of one Table. It names its `name`, its data
+type, its `effectiveNullable` answer, and its `tier`. The name is the accepted
+Metamodel Column value, not a copied declaration or rendered string. The data type
+is a scalar Neutral Type, or the document type of a Structured Column. The tier
+orders the Column in its Table and also names the two framework-owned Columns: a
+Table's `Discriminator`-tier Column is its table-per-hierarchy tag, and a
+`Document` Table's one `Document`-tier Column is its shared Structured Column.
+
+`TableLayout.columns` is the complete physical Table sequence and is the sole
+physical order exposed to consumers. `physicalPrimaryKey` selects the same
+immutable Column values from `columns`. A Column's structural identity is its
+Table's mapping owner together with its name. An inherited Attribute in two
+table-per-concrete-subtype Tables therefore has one distinct Column per Table
+even though both store the same declaration.
+Python object identity or any other implementation allocation identity is not
+contractual.
+
+### Column claims
+
+Composing a Table classifies what each of its Columns stores. Each Column has
+exactly one **claim**, from this closed algebra:
 
 ```text
 InheritanceDiscriminator
@@ -251,39 +289,45 @@ InheritanceDiscriminator
 RelationalDocument
   layoutOwner: EntityIdentity
 
-ColumnContributor =
+ColumnClaim =
     AttributeIdentity
   | ValueObjectIdentity
   | InheritanceDiscriminator
   | RelationalDocument
 ```
 
-Only a top-level Value Object occurrence is a `ValueObjectIdentity`
-contributor. Its nested occurrences and scalar fields live inside the document
-that column carries and contribute no slot of their own, under either layout.
+The claim decides the Column's tier, nullability, and collision verdict (*Tier
+classification and ordering*, *Effective physical nullability*, and the Rule Set
+below); it is not a fact the Column carries. Which member a Column stores is
+stated by the Entity Mappings alone.
+
+Only a top-level Value Object occurrence is a `ValueObjectIdentity` claim. Its
+nested occurrences and scalar fields live inside the document that Column
+carries and claim no Column of their own, under either layout.
 
 `RelationalDocument` is the shared Structured Column of a `Document` layout. Its
 `layoutOwner` is the standalone Entity or family root whose declaration selected
-the layout, so one TPH family has one contributor for its shared Table and a
-TPCS family has one contributor per concrete Table, all naming the same owner
-and the same Column. It is the **only** contributor that claims a Structured
-Column under `Document`: document-resident members contribute no slot and make
-no Column claim at all.
+the layout, so one TPH family has one such claim for its shared Table and a TPCS
+family has one per concrete Table, all naming the same owner and the same
+Column. It is the **only** claim on a Structured Column under `Document`:
+document-resident members make no Column claim at all.
 
-A **Column Slot** is one physical Column of one Table. It names its `column`,
-`tier`, `contributor`, `declaringOwner`, `effectiveNullable` answer, and
-`applicableEntities`.
+A claim's **declaring owner** is the Entity that declares its Attribute or
+top-level Value Object. The discriminator's declaring owner is its family root,
+and so is the shared Structured Column's, which is its layout owner. Every
+returned identity and Column is the accepted Metamodel value, not a copied
+declaration.
+
+### Entity Mappings
+
+An **Entity Mapping** maps one row-owning Entity — a standalone Entity or a
+concrete family participant — onto its mapping owner's Table. It gives every
+member applicable to that Entity its one Member Placement, and it is the only
+statement of which Column stores which member.
 
 A **Member Placement** (`MemberPlacement`) locates one logical member. Its two arms
-are `DirectColumn(slot)` and `DocumentPath(slot, path)`, whose `path` is a nonempty
-sequence of `MemberName`.
-
-A **Table Layout** (`TableLayout`) is the composed physical shape of one Table: its
-`mappingOwner`, its declared `table`, its `columns`, its `physicalPrimaryKey`, its
-`indices` with their `primaryKeyIndex` and `uniqueKeys`, its
-`temporalConstraints`, and its `documentRootConstraint`. It answers a Column's slot and position, a contributor's
-slot, and a member's Member Placement. The mapping owner is the Table's identity;
-the declared `table` is that owner's storage name, carried as data.
+are `DirectColumn(column)` and `DocumentPath(column, path)`, whose `path` is a
+nonempty sequence of `MemberName`.
 
 `MemberName` is a canonical local declared member name — the same spelling the
 Metamodel and a materialized result use. A `DocumentPath` therefore names no
@@ -291,49 +335,36 @@ physical spelling, no dotted string, no JSON Pointer, and no provider-native
 path expression; rendering one into a dialect path expression is `m-dialect`'s
 job and happens below this contract, never inside it.
 
-`DocumentPath.slot` is the slot of the document the member lives in, and `path`
-locates the member *within that document*: the Table's one `RelationalDocument`
-slot under `Document`, and the containing top-level Value Object occurrence's own
-Structured Column under `Columns`. `DirectColumn.slot` is always a slot the
-member's own contributor owns, so under `Columns` layout every applicable member
-that is itself a contributor — a top-level Attribute or a top-level Value Object
-occurrence — is placed over the slot it contributes.
+`DocumentPath.column` is the Column of the document the member lives in, and
+`path` locates the member *within that document*: the Table's shared Structured
+Column under `Document`, and the containing top-level Value Object occurrence's
+own Structured Column under `Columns`. `DirectColumn.column` is always the Column
+the member itself claims, so under `Columns` layout every applicable member that
+claims a Column — a top-level Attribute or a top-level Value Object occurrence —
+is placed over that Column.
 
-`TableLayout.columns` is the complete physical Table sequence and is the sole
-physical order exposed to consumers. `physicalPrimaryKey` selects the same
-immutable slot values from `columns`.
-The structural identity of a slot is `(mapping owner, ColumnContributor)`. An
-inherited Attribute in two table-per-concrete-subtype Tables therefore has one
-distinct slot per Table even though both slots reference the same declaration
-identity.
-Python object identity or any other implementation allocation identity is not
-contractual.
+The Entity Mappings also say which rows store each Column. A Column's **storing
+concretes** are the row owners of its Table whose Entity Mapping places a
+top-level member on it. For a standalone owner that is the standalone Entity. For
+a shared table it may be the complete concrete family, a strict subset, or no
+concrete at all for a Column only dormant participants declare. For a
+table-per-concrete-subtype owner group it is that group's concrete owner. The
+discriminator and the shared Structured Column store no member, and every row
+owner of their Table stores them: every shared-table row carries its tag, and
+every governed row carries a document even when that document is the empty
+object.
 
-`declaringOwner` is the Entity that declares an Attribute or top-level Value
-Object. The discriminator's declaring owner is its family root, and so is the
-shared Structured Column's, which is its layout owner. Every returned identity
-and Column is the accepted Metamodel value, not a copied declaration or
-rendered string.
-
-`applicableEntities` contains the concrete row-owning Entities whose rows in
-this Table carry the contributor. For a standalone owner it is that
-standalone Entity. For a shared table it may be the complete concrete family or
-a strict subset. For a table-per-concrete-subtype owner group it contains that
-group's concrete owner. The discriminator applies to every row owner in its
-shared Table. The shared Structured Column applies to every row owner in its
-governed Table, because every governed row carries a document even when that
-document is the empty object.
-
-All sequences and sets are immutable. A Table Layout's lookups are total and
-nonthrowing; they return absent for an unknown Column, contributor, or member.
-Physical-column uniqueness makes both Column lookups unambiguous.
+All sequences and sets are immutable. Lookups are total and nonthrowing; they
+return absent for an unknown Column, member, or Entity. Physical-column
+uniqueness makes a Column's lookup by name unambiguous.
 
 ## Member Placement is the sole logical locator
 
 Member Placement is the one answer to where a logical member lives; *Storage
 Layout transparency* states what no consumer's use of it may change.
 
-Every member applicable to a Table has exactly one location. A member has no
+Every member applicable to a row-owning Entity has exactly one location, in that
+Entity's Entity Mapping. A member has no
 Member Placement only when it is unknown or inapplicable — a lookup miss, never a
 "not resolved yet". There is no partial, provisional, or deferred placement value,
 and absence never means the compiler has more work to do.
@@ -344,14 +375,14 @@ compilation produces.
 Placement follows the accepted layout of the member's mapping owner:
 
 - under `Columns`, a top-level Attribute — a scalar collection included — and a
-  top-level Value Object occurrence are placed `DirectColumn(slot)` over the
-  slot their own contributor owns, and
+  top-level Value Object occurrence are placed `DirectColumn(column)` over the
+  Column it claims, and
   every member *inside* a top-level occurrence — a nested occurrence or a Value
-  Object Attribute — is placed `DocumentPath(slot, path)` over that occurrence's
+  Object Attribute — is placed `DocumentPath(column, path)` over that occurrence's
   own Structured Column;
-- under `Document`, a direct-role Attribute's placement is `DirectColumn(slot)`
-  and every other applicable member's placement is `DocumentPath(slot, path)`
-  over the Table's one `RelationalDocument` slot.
+- under `Document`, a direct-role Attribute's placement is `DirectColumn(column)`
+  and every other applicable member's placement is `DocumentPath(column, path)`
+  over the Table's shared Structured Column.
 
 Conventional storage therefore already has Document Paths. A top-level Value
 Object occurrence has always been stored as a document and its leaves have always
@@ -362,7 +393,7 @@ live inside one. That is why Member Placement covers every `MemberIdentity`
 consumer branches on the layout to locate a member.
 
 A Document Path is derived, never authored, and every path is relative to the
-root of the document its slot carries. Under `Document` that root is the shared
+root of the document its Column carries. Under `Document` that root is the shared
 Structured Column's object: a document-resident top-level Attribute's path is the
 one-segment sequence of its canonical Attribute name, a top-level Value Object
 occurrence's path is the one-segment sequence of its canonical occurrence name,
@@ -442,7 +473,7 @@ by a newer application version survive an unrelated write.
 
 ## Tier classification and ordering
 
-Every contributor is classified exactly once:
+Every Column claim is classified exactly once:
 
 1. A model primary-key Attribute is `Identity`.
 2. The table-per-hierarchy tag is `Discriminator`.
@@ -454,18 +485,18 @@ Every contributor is classified exactly once:
 7. A top-level Value Object is `Document`.
 8. The shared Structured Column of a `Document` layout is `Document`.
 
-Under `Document`, rules 1 through 6 classify only the direct-role contributors:
-a document-resident Attribute or top-level Value Object is not a contributor and
+Under `Document`, rules 1 through 6 classify only the direct-role Attributes:
+a document-resident Attribute or top-level Value Object claims no Column and
 receives no tier. A scalar collection holds no direct role (`m-metamodel`), so
-under `Document` it is always document-resident. The governed Table's contributors are therefore its direct
+under `Document` it is always document-resident. The governed Table's claims are therefore its direct
 Attributes, its table-per-hierarchy tag if any, and exactly one
-`RelationalDocument`, which is the last column of the last tier. Relationship-
+`RelationalDocument`, whose Column is the last Column of the last tier. Relationship-
 join and explicit optimistic-lock Attributes that are not primary keys remain
 `Domain`.
 
 The precedence above resolves overlapping designations. In particular, an
 Attribute that is both Transaction-Time start and the audit revision-instant
-alias is one `Temporal` contributor and one slot; it does not also appear in the
+alias is one `Temporal` claim and one Column; it does not also appear in the
 Audit tier. A primary-key Attribute remains `Identity` if another designation
 also names it. Absence of temporal axes or Audit Metadata leaves the
 corresponding tier empty.
@@ -483,11 +514,11 @@ stored in the layout's Table. Effective physical nullability is determined in
 this order:
 
 ```text
-false                                      when the slot is in physicalPrimaryKey
+false                                      when the Column is in physicalPrimaryKey
 false                                      when the tier is Discriminator
-false                                      when the contributor is RelationalDocument
-true                                       when applicableEntities != rowOwners(layout)
-the contributor's declared nullability    otherwise
+false                                      when the claim is RelationalDocument
+true                                       when storingConcretes(column) != rowOwners(layout)
+the claimed member's declared nullability  otherwise
 ```
 
 The shared Structured Column is never nullable. Every governed row carries a
@@ -508,9 +539,9 @@ The fourth rule makes a required subtype-only member nullable in a shared
 table-per-hierarchy Table, because rows of a sibling subtype have no value for
 it. Entity-level write validation still requires that member for every Entity
 to which it applies. A required root member applies to every shared-table row
-owner and remains physically non-null. Standalone and table-per-concrete-
-subtype contributors normally apply to every row owner and retain declared
-nullability unless selected into the physical primary key.
+owner and remains physically non-null. The Columns of a standalone or
+table-per-concrete-subtype Table are normally stored by every row owner and
+retain declared nullability unless selected into the physical primary key.
 
 The DDL surface must implement this answer. A dialect may omit a redundant
 explicit `NOT NULL` on a primary-key column, but no consumer may substitute
@@ -519,15 +550,15 @@ authored nullability or an all-columns-nullable policy for
 
 ## Physical primary key
 
-The Physical Primary Key is the slot selection of the derived primary-key Index
+The Physical Primary Key is the Column selection of the derived primary-key Index
 of the Entity that declares the family's primary key, in that Index's own
 component order:
 
-1. every model primary-key Attribute slot, in model-key order; then
-2. each temporal dimension's **end** Attribute slot, the Transaction-Time end
+1. every model primary-key Attribute's Column, in model-key order; then
+2. each temporal dimension's **end** Attribute's Column, the Transaction-Time end
    first.
 
-The Index is the sole provenance: this module selects slots for components
+The Index is the sole provenance: this module selects Columns for components
 `m-descriptor` already derived rather than composing a key of its own, so no
 consumer can observe a physical key no Index Metadata declares. Keying on the
 end Attributes is what makes a Latest predicate and a milestone close key hits,
@@ -538,11 +569,12 @@ bound the Valid-Time end by a range; that order is the index ending only, and
 
 It may therefore span the Identity and Temporal tiers. A temporal-end Attribute
 remains at its one canonical position in `columns`; selecting it into
-`physicalPrimaryKey` does not create another slot. Inheritance owns the
+`physicalPrimaryKey` does not create another Column. Inheritance owns the
 root-wide temporal applicability of a family, so a shared table and every
 concrete table use the same root axis designations — and, under
 `table-per-concrete-subtype`, the same root-declared Index, whose components
-each concrete table resolves through its own contributor lookup.
+each concrete table resolves to its own Columns through its concrete's Entity
+Mapping.
 
 ## Physical indices
 
@@ -555,12 +587,12 @@ entry references its accepted declaration without copying it; the primary-key
 entry's declaration is instead derived from the declaring Entity's key and axes
 by `m-descriptor`'s rule, so it equals that Entity's derived Index without being
 looked up among its accepted Indices. Each entry selects the Table's existing
-slots for its components in component order. On a Table carrying
+Columns for its components in component order. On a Table carrying
 `temporalConstraints`, every other entry — unique and non-unique alike — then
-selects the Table's axis end slots in the order the primary-key entry's own
+selects the Table's axis end Columns in the order the primary-key entry's own
 components close with them, the Transaction-Time end first; every Index of a
-temporal Table therefore ends with the same axis ends in the same order. An entry names a slot once where two temporal dimensions
-designate one end Attribute. It copies no slot and creates no other
+temporal Table therefore ends with the same axis ends in the same order. An entry names a Column once where two temporal dimensions
+designate one end Attribute. It copies no Column and creates no other
 layout-owned column sequence. `primaryKeyIndex` is that first entry, whose
 `columns` are exactly `physicalPrimaryKey`; `uniqueKeys` selects the unique
 entries of `indices` in the same order.
@@ -569,7 +601,7 @@ The appended ends are the layout's, not the author's: an authored Index's
 declaration keeps exactly its authored components, and the entry rather than
 the declaration describes the Columns a consumer emits, as
 `physicalPrimaryKey` does for a key. The family root's axes are resolved into
-each Table's own end slots, so an Index a descendant declares ends with the
+each Table's own end Columns, so an Index a descendant declares ends with the
 root's ends there too. Whether a Table carries an Index is decided by its
 authored components alone, before the ends follow them: every Table of a
 temporal family carries the ends, and that never brings a sibling's Index onto
@@ -580,9 +612,9 @@ exactly the Tables carrying that Entity's members: a standalone Entity's own
 Table, a table-per-hierarchy family's shared Table for any participant, and
 every concrete Table descending from the declaring position under
 table-per-concrete-subtype. A root-declared Index therefore has one entry per
-concrete Table, each over that Table's own slots. An entry constrains rows of
+concrete Table, each over that Table's own Columns. An entry constrains rows of
 its own Table only; it is never a family-wide guarantee across concrete Tables.
-Each component slot keeps its own `effectiveNullable` answer. Consumers read
+Each component Column keeps its own `effectiveNullable` answer. Consumers read
 these entries rather than resolving components themselves.
 
 A DDL consumer creates **every** entry of `indices` except `primaryKeyIndex` —
@@ -594,7 +626,7 @@ consumer can correlate with the Index it created; the naming rule is
 `m-schema-delta`'s.
 
 Under `Document`, an Index may name only direct-role Attributes, so every
-component still has a direct slot and the mapping above is unchanged. An Index
+component still has a direct Column and the mapping above is unchanged. An Index
 naming a document-resident Attribute is rejected by the Rule Set below.
 Document-path indices, expression indices, generated columns, and
 provider-native document indices are outside this contract; adding one requires
@@ -606,10 +638,10 @@ its own design rather than a looser index rule.
 once with the layout and retained for the accepted model's lifetime; it is absent
 exactly when the family mapped to the Table declares no As-Of Axis. Each of its axes
 references the family root's accepted `AsOfAxisMetadata` and selects the Table's
-existing slots for its start and end Attributes, resolved through the Table's own
-contributor lookup exactly as the physical primary key's components are. So a
+existing Columns for its start and end Attributes, resolved through its
+concretes' Entity Mappings exactly as the physical primary key's components are. So a
 table-per-hierarchy Table and every table-per-concrete-subtype concrete Table
-carry the root's axes over their own slots, and no consumer infers an axis from a
+carry the root's axes over their own Columns, and no consumer infers an axis from a
 Column tier, a Column spelling, or the physical key.
 
 Each axis carries one **interval check**: every row of the Table has `start <
@@ -618,14 +650,14 @@ is present on every temporal Table and `validAxis` on a Bitemporal one. The
 checks constrain each row alone.
 
 The **exclusion** constrains how rows relate: no two rows equal on every
-`logicalKey` slot overlap, as half-open intervals, on every axis at once — in
+`logicalKey` Column overlap, as half-open intervals, on every axis at once — in
 Transaction Time on a Transaction-Time-only Table, and in both periods on a
 Bitemporal one. This is *Milestones of one object never overlap*
 (`m-temporal-write`) stated over the Table's own rows, so it governs history as
 well as current coverage and every writer of the Table. Intervals that only meet
 do not overlap.
 
-`logicalKey` selects the Table's slots for the family root's declared
+`logicalKey` selects the Table's Columns for the family root's declared
 primary-key Attributes in declaration order: `primaryKey` without the axis end
 Attributes it derives from them. It never includes the table-per-hierarchy
 discriminator, so a shared Table protects an object's history whatever concrete
@@ -643,10 +675,10 @@ Rendering the checks, the key name, and the exclusion is `m-schema-delta`'s and
 ## Document root constraint
 
 `documentRootConstraint` is a `Document` Table's requirement that every row's shared
-Structured Column hold a JSON object. It selects the Table's `RelationalDocument`
-slot and is present exactly when the Table has one, so a table-per-hierarchy family's
+Structured Column hold a JSON object. It selects that Column and is present
+exactly when the Table has one, so a table-per-hierarchy family's
 shared Table carries one and each table-per-concrete-subtype concrete Table carries
-its own over its own slot. No consumer infers it from a Column tier or spelling. A
+its own over its own Column. No consumer infers it from a Column tier or spelling. A
 `Columns` Table has none: a top-level Value Object occurrence's or scalar
 collection's own Structured Column legitimately holds SQL NULL or an array.
 
@@ -701,25 +733,26 @@ declared Table name a binding overrides, the qualifier, an unrelated Entity or
 Class name, another Table, compilation order, and the model edition do not. Physical
 Index Names are `m-schema-delta`'s separate convention.
 
-## Entity and position views
+## Entity and selection views
 
-The facet exposes table layouts plus selections that reference their existing
-slots. `tables` is deterministic and contains exactly one layout per mapping
-owner. `table(mappingOwner)` is total and returns absent for any Entity that owns
-no Table: an unknown Entity, a table-per-hierarchy descendant, or a
+The facet exposes table layouts plus Entity Mappings and selections that reference
+their existing Columns. `tables` is deterministic and contains exactly one layout
+per mapping owner. `table(mappingOwner)` is total and returns absent for any Entity
+that owns no Table: an unknown Entity, a table-per-hierarchy descendant, or a
 table-per-concrete-subtype abstract position.
 
 `entity(...)` returns an **Entity Layout** for a standalone or concrete row-owning
 Entity and returns absent for an unknown or rowless abstract Entity. It names its
-Entity and Table Layout. Its `columns` are the layout's slots applicable to that
-Entity, retained in complete table order; the shared-table discriminator is
-included and its derived concrete tag value is exposed by `discriminator`. The
-sequence references layout slots and creates no second physical order.
+Entity, its Table Layout, and its Entity Mapping. Its `columns` are the Columns that
+Entity stores (*Entity Mappings*), retained in complete table order; the
+shared-table discriminator is included and its derived concrete tag value is
+exposed by `discriminator`. The sequence references the Table Layout's Columns and
+creates no second physical order.
 
 `memberSelection` is the exact `m-inheritance` selection for this Entity, held by
 reference rather than copied. `documentResidents` is present exactly under
 `Document`. It selects the positions applicable to this concrete Entity whose
-placement is a `DocumentPath` over the Table's `RelationalDocument` slot, in
+placement is a `DocumentPath` over the Table's shared Structured Column, in
 logical placement order, and aligns those positions with their prepared paths.
 Its shape references the selected definitions from `memberSelection.shape`; it
 does not rebuild or copy member definitions or contextual bindings. Distinct
@@ -727,71 +760,76 @@ concrete variants of one shared Table therefore carry their own complete residen
 selection. Under `Columns` it is absent, even though nested Value Object members
 still have Document Paths inside their occurrence-owned Structured Columns.
 
-`position(...)` answers a **Position Layout** for the canonical effective
-concrete-Entity sequence already resolved by Inheritance, which the view names. An
-unknown Entity, a noncanonical sequence, or
-Entities from different families returns absent. An empty valid sequence
-returns an empty view. `columns` is one logical, declaration-provenance-bearing
-union for the position: the family's complete declaration sequence
-(`m-inheritance`), keeping each contributor that applies to at least one
-selected concrete, then stable tier partitioning, with an inherited
-contributor included once. Each entry names its Attribute or top-level Value
-Object contributor, its tier, and its declaring owner. `columns` excludes physical
-discriminators because a TPCS position has none and `_type` remains a
-result concern.
+A **Concrete Selection** is the canonical effective concrete-Entity sequence
+Inheritance resolves for a read's position. `selection(...)` answers its
+**Concrete Selection Mapping**, which names the selection and states how its
+concretes line up in one result: under table-per-hierarchy they share one Table,
+and under table-per-concrete-subtype each has its own Table, padded where it
+stores no Column for a cell another stores. An unknown Entity, a noncanonical
+sequence, or Entities from different families returns absent. An empty valid
+sequence returns an empty mapping.
 
-Each branch names one physical Table represented in the position, by its mapping
+`cells` is one logical, declaration-provenance-bearing union for the selection:
+the family's complete declaration sequence (`m-inheritance`), keeping each
+Attribute or top-level Value Object that claims a Column and applies to at least
+one selected concrete, then stable tier partitioning, with an inherited member
+included once. Each cell names its Attribute or top-level Value Object, its tier,
+and its declaring owner. `cells` excludes physical discriminators because a TPCS
+selection has none and `_type` remains a result concern.
+
+Each **mapped table** names one physical Table the selection reads, by its mapping
 owner's layout, and the selected concretes stored in it, and aligns its
-`slots` with the logical `columns`. An entry references that Table's slot when
-the contributor applies to at least one selected concrete in the branch and is
-absent otherwise. TPH has one shared-table branch; TPCS has one branch per
-selected concrete Table in canonical concrete order. `discriminatorSlot` names
-the TPH Table slot independently so SQL can retain its abstract/concrete tag
-semantics. Typed `NULL` expressions, result aliases, and synthetic branch
-variants are not layout values.
+`cellColumns` with the logical `cells`. An entry is that Table's Column when the
+cell's member applies to at least one selected concrete stored there, and absent
+otherwise. TPH has one mapped table, the shared one; TPCS has one mapped table per
+selected concrete Table in canonical concrete order. `discriminatorColumn` names
+the TPH Table's discriminator Column independently so SQL can retain its
+abstract/concrete tag semantics. Typed `NULL` expressions, result aliases,
+synthetic variants, and the `union all` branches a statement renders are not
+layout values; one statement may read a mapped table in more than one branch
+(`m-sql`).
 
-`members` is the position's logical member union — every top-level Attribute and
+`members` is the selection's logical member union — every top-level Attribute and
 top-level Value Object occurrence applicable to at least one selected concrete —
-in the same derivation order `columns` uses, before tier partitioning is applied
-to the physical view. Each branch aligns its `placements` with `members`,
-answering *where does this member live in this branch's row*: the entry is that
-branch's `MemberPlacement` when the member applies to at least one selected
-concrete in the branch, and absent otherwise.
+in the same derivation order `cells` uses, before tier partitioning is applied to
+the physical view. Each mapped table aligns its `placements` with `members`,
+answering *where does this member live in this table's row*: the entry is the
+member's Member Placement when the member applies to at least one selected
+concrete stored in the table, and absent otherwise.
 
 `placements` is a derived projection, not a second fact. Each entry **is** that
-member's Member Placement in the branch's Table Layout where the member applies,
-and absent where it does not, so there is one authority and the sequence can no
-more disagree with it than `slots` can disagree with that layout's contributor
-slots.
+member's Member Placement in the Entity Mappings of the table's selected
+concretes where the member applies, and absent where it does not, so there is one
+authority and the sequence can no more disagree with it than `cellColumns` can.
 
-What it adds is alignment, which is the position view's whole shape. A
-polymorphic read walks one logical member order and emits or decodes each branch
-positionally, so it needs the per-branch answers *in that order* — the same
-reason `slots` exists for contributors. The per-branch answers genuinely differ:
-under table-per-concrete-subtype each branch has its own Structured Column, and
-under `Document` the applicable document shape differs per variant, so a
-polymorphic read that resolved placement once for the position would be wrong for
-every branch but one. Under `Columns` each entry is the `DirectColumn` over the
-slot that member's own contributor owns — the slot `slots` already names at that
-contributor's own index in `columns` — so the two sequences carry the same
-physical answers and the addition costs conventional consumers nothing.
+What it adds is alignment, which is the selection mapping's whole shape. A
+polymorphic read walks one logical member order and emits or decodes each mapped
+table positionally, so it needs the per-table answers *in that order* — the same
+reason `cellColumns` exists for cells. The per-table answers genuinely differ:
+under table-per-concrete-subtype each mapped table has its own Structured Column,
+and under `Document` the applicable document shape differs per variant, so a
+polymorphic read that resolved placement once for the selection would be wrong for
+every table but one. Under `Columns` each entry is the `DirectColumn` over the
+Column the member claims — the Column `cellColumns` already names at that member's
+own index in `cells` — so the two sequences carry the same physical answers and the
+addition costs conventional consumers nothing.
 
-`slots` and `placements` are each aligned with their own logical sequence and
-never with each other. `columns` is tier-partitioned and `members` is not, so
+`cellColumns` and `placements` are each aligned with their own logical sequence
+and never with each other. `cells` is tier-partitioned and `members` is not, so
 equal indices name different declarations, and under `Document` the two
 sequences are not even the same length: a document-resident member appears in
-`members` and contributes no `columns` entry at all. A consumer that needs both
-answers for one declaration reaches them through that declaration, not through a
-shared index.
+`members` and has no cell at all. A consumer that needs both answers for one
+declaration reaches them through that declaration, not through a shared index.
 
 The union carries top-level members only. A Value Object leaf is located
-through its Member Placement in the branch's own Table Layout, which covers every
-member applicable to that Table; enumerating leaves per position would grow the
-view without adding an answer the branch's Table Layout does not already give.
+through its Member Placement in a selected concrete's Entity Mapping, which covers
+every member applicable to that concrete; enumerating leaves per selection would
+grow the mapping without adding an answer the Entity Mapping does not already
+give.
 
 Facet and view indices are immutable and bounded by the accepted model, and public
 values preserve structural equality and immutable access.
-Arbitrary position views are statement-scoped and must not create an unbounded
+Concrete Selection Mappings are statement-scoped and must not create an unbounded
 model-lifetime cache.
 
 ## Layout and physical-column Rule Set
@@ -801,7 +839,7 @@ Identity order and validates each owner's Columns independently. Owners
 declaring equal Table names are not compared with each other here: physical
 table ownership is a resolution rule (`m-database-binding`).
 
-For every uniquely owned Table, physical Column claims share one registry. Their
+For every uniquely owned Table, Column claims (*Column claims*) share one registry. Their
 diagnostic encounter order is an explicit stable category pass over that
 owner's declaration sequence:
 
@@ -811,45 +849,45 @@ owner's declaration sequence:
 4. top-level Value Objects; and
 5. the shared Structured Column, when the owner's layout is `Document`.
 
-Within each Attribute or Value Object category, contributors follow the
+Within each Attribute or Value Object category, claims follow the
 owner group's declaration sequence (*Physical table ownership and groups*), and
 each local category retains declaration order. The category pass determines
 diagnostics only; the compiler's six-tier stable partition remains the sole
-accepted physical order. A contributor reached repeatedly through several
+accepted physical order. A declaration reached repeatedly through several
 applicable concrete chains is one claim.
 
-Only contributors enter this registry. Under `Document`, categories 3 and 4
+Only Column claims enter this registry. Under `Document`, categories 3 and 4
 therefore contain the owner's direct-role Attributes alone: a document-resident
 Attribute or top-level Value Object claims no Column, so it can neither
 establish a claim nor collide with one. Two disjoint sibling branches whose
 members derive one Document Path are not a collision, because neither member is
 a claimant. An implementation that modelled document-resident members as
-contributors would re-create exactly the conflict this rule is written to
+claimants would re-create exactly the conflict this rule is written to
 exclude.
 
-The first contributor claiming a Column establishes that physical claim. A
-later distinct contributor claiming the same Column emits:
+The first claim on a Column establishes that physical claim. A later distinct
+claim on the same Column emits:
 
 ```text
 storage-layout-column-collision
 ```
 
-The Issue location is the second contributor's declaration, or the root
-declaration when the contributor is framework-owned: the tag declaration for a
+The Issue location is the second claim's declaration, or the root
+declaration when the claim is framework-owned: the tag declaration for a
 discriminator, and the layout declaration — `EntityLocation(layoutOwner)` — for
-a shared Structured Column. Its related location is the first contributor's
+a shared Structured Column. Its related location is the first claim's
 declaration, under the same rule. Repeated applicability of the same structural
-contributor is not a collision. The boundary is the uniquely owned structural
+claim is not a collision. The boundary is the uniquely owned structural
 Table: TPCS mappings with structurally distinct Tables may reuse a Column
-spelling, while sibling or otherwise co-located contributors within one owner
+spelling, while sibling or otherwise co-located claims within one owner
 may not.
 
 Category 5 is last, so a Structured Column colliding with a direct Attribute
 Column or a TPH tag is always the *later* claimant: the Issue is located at the
-layout declaration and relates the direct contributor's declaration. That is
+layout declaration and relates the direct claim's declaration. That is
 where an author fixes it, by naming a different Structured Column, and it needs
 no separate code — the existing rule already locates a framework-owned
-contributor at its root declaration rather than at a member's.
+claim at its root declaration rather than at a member's.
 
 A member declaring a Column Override it cannot have emits:
 

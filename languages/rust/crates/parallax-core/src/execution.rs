@@ -25,13 +25,13 @@ use crate::port::{
 use crate::provenance::{AttemptId, Origin, ReadEvidence, RootId};
 use crate::read_delivery::{self, FetchedGraph};
 use crate::read_planning::ReadPlan;
-use crate::sql::{StatementCache, StatementShape};
+use crate::sql::{InputSupplier, StatementCache, StatementShape, WriteInput, binds};
 use crate::unit_work::{
     Buffered, Opening, Payload, UnitOfWork, WriteEvidence, WriteIntent, WritePlan, enforce,
 };
 use crate::value::{EntityRow, Value};
 use crate::version::Version;
-use crate::write_payload::binds;
+use crate::write_payload::{member_value, observed_version};
 use key_allocation::{Allocation, KeyAllocator};
 
 /// The edition of the model a root serves, which every snapshot it delivers
@@ -770,9 +770,10 @@ impl TxnAttempt {
         let template = runtime
             .statements()
             .template(&shape, model, runtime.binding());
+        let inputs = StepInputs { entity, steps };
         let statement = Statement::new(
             Arc::clone(template.sql()),
-            binds(entity, steps, template.bound()),
+            binds(template.write_placeholders(), &inputs),
         );
         let statements = [statement];
         if !shape.returns_ordinals() {
@@ -908,6 +909,26 @@ impl Drop for InFlight<'_> {
     fn drop(&mut self) {
         if self.armed {
             self.attempt.doom(Doom::Abandoned);
+        }
+    }
+}
+
+/// What a write statement binds for the steps it submits, in step order.
+struct StepInputs<'s> {
+    entity: EntityMetadata<'s>,
+    steps: &'s [PlannedStep],
+}
+
+impl InputSupplier<WriteInput> for StepInputs<'_> {
+    fn rows(&self, _: &WriteInput) -> usize {
+        self.steps.len()
+    }
+
+    fn value(&self, input: &WriteInput, row: usize) -> Value {
+        let step = &self.steps[row];
+        match *input {
+            WriteInput::Member(member) => member_value(self.entity, step, member),
+            WriteInput::ObservedVersion => observed_version(self.entity, step),
         }
     }
 }

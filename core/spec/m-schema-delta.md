@@ -99,7 +99,7 @@ CreateTable          the complete target Table Layout: every target Column, the
                      derived primary key, a temporal Table's named key,
                      interval checks, and exclusion, and a Document Table's
                      root check inline, EXCLUDING authored secondary Indices
-AddColumn            one target Column Slot
+AddColumn            one target Column
 RestateColumnDomain  the earlier and later physical Column facts, restating a
                      surviving Column's value domain as the later edition's
 CreateIndex          one target physical Index definition
@@ -136,7 +136,7 @@ the Column destroy nothing. Narrowing a domain that rows ARE stored against is
 never unilateral and therefore never reaches this module — the distinction to
 draw is whether the Column stores a shape, never whether the domain grew.
 Moving a scalar member between `ONE` and `MANY` never reaches it either: under
-`Columns` it would move the member's slot between a scalar Column and a
+`Columns` it would move the member between a scalar Column and a
 Structured Column, and `m-model-evolution` classifies every multiplicity change
 as coordinated, so no statement here wraps or unwraps a stored value. Under
 `Columns` a scalar collection arriving in a unilateral evolution brings a

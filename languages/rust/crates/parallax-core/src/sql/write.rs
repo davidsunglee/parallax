@@ -4,13 +4,11 @@
 use std::borrow::Cow;
 use std::fmt::Write as _;
 
-use super::text::key_join;
-use super::{Address, Rows, StatementTemplate};
+use super::text::{key_join, table_reference};
+use super::{Address, Placeholder, Rows, StatementTemplate, WriteInput};
 use crate::database_binding::ResolvedBinding;
 use crate::dialect::Dialect;
-use crate::model::{EntityMetadata, MemberPosition};
-use crate::planned_step::Bound;
-use crate::storage_layout::SlotContributor;
+use crate::model::{DomainModel, EntityMetadata, MemberPosition};
 use crate::value::MemberMask;
 
 /// The kind of write a statement makes, the members it writes, and the rows
@@ -22,11 +20,46 @@ pub(super) enum Write<'s> {
     Delete(Address),
 }
 
-/// Columns a write names, unqualified and in table order, each with the
-/// member it stores.
-struct Columns<'c>(Vec<(Cow<'c, str>, MemberPosition)>);
+/// How a write binds each column's values: one value, or an array of each
+/// step's.
+#[derive(Clone, Copy)]
+enum Form {
+    Scalar,
+    Array,
+}
 
-impl Columns<'_> {
+/// The columns a write names, unqualified and in table order, each with the
+/// member it stores.
+struct WrittenColumns<'c>(Vec<(Cow<'c, str>, MemberPosition)>);
+
+impl WrittenColumns<'_> {
+    /// The columns `entity`'s mapping stores the members `written` names in,
+    /// in table order.
+    fn of<'c>(
+        entity: EntityMetadata<'c>,
+        dialect: &Dialect,
+        written: impl Fn(MemberPosition) -> bool,
+    ) -> WrittenColumns<'c> {
+        #[expect(clippy::expect_used, reason = "only a row-owning entity is written")]
+        let mapping = entity
+            .mapping()
+            .expect("a write addresses a row-owning entity");
+        let mut columns: Vec<_> = (0..entity.attributes().count())
+            .map(MemberPosition::new)
+            .filter(|&member| written(member))
+            .filter_map(|member| mapping.column_of(member).map(|column| (column, member)))
+            .collect();
+        columns.sort_by_key(|(column, _)| column.index());
+        WrittenColumns(
+            columns
+                .into_iter()
+                .map(|(column, member)| {
+                    (dialect.quote(mapping.table().column(column).name()), member)
+                })
+                .collect(),
+        )
+    }
+
     fn names(&self) -> String {
         self.0
             .iter()
@@ -35,26 +68,44 @@ impl Columns<'_> {
             .join(", ")
     }
 
-    /// An array parameter for each column, cast to its member's type.
-    fn arrays(&self, entity: EntityMetadata<'_>, dialect: &Dialect) -> String {
-        self.0
-            .iter()
-            .map(|(_, member)| dialect.array_parameter(entity.member(*member).neutral_type()))
-            .collect::<Vec<_>>()
-            .join(", ")
+    fn len(&self) -> usize {
+        self.0.len()
     }
 
-    /// Each column compared with, or assigned, one parameter.
-    fn pairs(&self, separator: &str) -> String {
+    /// Each column's parameter in `form`, cast to its member's type where it
+    /// is an array, its placeholder binding what `input` says for its member
+    /// pushed onto `placeholders`.
+    fn parameters(
+        &self,
+        (entity, dialect): (EntityMetadata<'_>, &Dialect),
+        form: Form,
+        input: impl Fn(MemberPosition) -> WriteInput,
+        placeholders: &mut Vec<Placeholder<WriteInput>>,
+    ) -> Vec<String> {
         self.0
             .iter()
-            .map(|(column, _)| format!("{column} = ?"))
+            .map(|&(_, member)| match form {
+                Form::Scalar => {
+                    placeholders.push(Placeholder::Scalar(input(member)));
+                    "?".to_owned()
+                }
+                Form::Array => {
+                    let element = entity.member(member).neutral_type();
+                    placeholders.push(Placeholder::Array(element, input(member)));
+                    dialect.array_parameter(element)
+                }
+            })
+            .collect()
+    }
+
+    /// Each column compared with, or assigned, its parameter.
+    fn pairs(&self, parameters: &[String], separator: &str) -> String {
+        self.0
+            .iter()
+            .zip(parameters)
+            .map(|((column, _), parameter)| format!("{column} = {parameter}"))
             .collect::<Vec<_>>()
             .join(separator)
-    }
-
-    fn bound(&self, bound: fn(MemberPosition) -> Bound) -> impl Iterator<Item = Bound> + '_ {
-        self.0.iter().map(move |(_, member)| bound(*member))
     }
 }
 
@@ -63,100 +114,96 @@ impl Columns<'_> {
 /// address rows, followed by a gated write's version column.
 pub(super) fn render_write(
     write: Write<'_>,
+    model: &DomainModel,
     entity: EntityMetadata<'_>,
     binding: &ResolvedBinding,
 ) -> StatementTemplate {
     let dialect = binding.dialect();
     let columns =
-        |written: &dyn Fn(MemberPosition) -> bool| written_columns(entity, dialect, written);
+        |written: &dyn Fn(MemberPosition) -> bool| WrittenColumns::of(entity, dialect, written);
     let keys = columns(&|member| entity.member(member).is_primary_key());
-    let address = |address: Address| -> (String, Vec<Bound>) {
-        match address {
-            Address::Key { gate } => {
-                let gate = gate.map_or(Columns(Vec::new()), |version| {
-                    columns(&|member| member == version)
-                });
-                let compared = Columns(keys.0.iter().chain(&gate.0).cloned().collect());
-                (
-                    compared.pairs(" and "),
-                    keys.bound(Bound::Member)
-                        .chain(gate.bound(|_| Bound::Gate))
-                        .collect(),
-                )
-            }
-            Address::Keys => (
-                format!("{} = any({})", keys.names(), keys.arrays(entity, dialect)),
-                keys.bound(Bound::Each).collect(),
-            ),
+    let mut placeholders = Vec::new();
+    let address = |address: Address, placeholders: &mut Vec<_>| match address {
+        Address::Key { gate } => {
+            let gate = gate.map_or(WrittenColumns(Vec::new()), |version| {
+                columns(&|member| member == version)
+            });
+            let compared = [
+                keys.parameters(
+                    (entity, dialect),
+                    Form::Scalar,
+                    WriteInput::Member,
+                    placeholders,
+                ),
+                gate.parameters(
+                    (entity, dialect),
+                    Form::Scalar,
+                    |_| WriteInput::ObservedVersion,
+                    placeholders,
+                ),
+            ]
+            .concat();
+            WrittenColumns(keys.0.iter().chain(&gate.0).cloned().collect())
+                .pairs(&compared, " and ")
+        }
+        Address::Keys => {
+            let arrays = keys.parameters(
+                (entity, dialect),
+                Form::Array,
+                WriteInput::Member,
+                placeholders,
+            );
+            format!("{} = any({})", keys.names(), arrays.join(", "))
         }
     };
-    let table = binding
-        .table(entity)
-        .map_or("", |table| table.sql_reference());
-    let (sql, bound) = match write {
+    let table = table_reference(model, entity, binding);
+    let sql = match write {
         Write::Insert(stated, rows) => {
             let written = columns(&|member| {
                 entity.member(member).is_primary_key() || stated.contains(member)
             });
-            let (source, bound) = match rows {
-                Rows::One => (
-                    format!("values ({})", vec!["?"; written.0.len()].join(", ")),
-                    written.bound(Bound::Member).collect(),
-                ),
-                Rows::Many => (
-                    format!("select * from unnest({})", written.arrays(entity, dialect)),
-                    written.bound(Bound::Each).collect(),
-                ),
+            let form = match rows {
+                Rows::One => Form::Scalar,
+                Rows::Many => Form::Array,
             };
-            (
-                format!("insert into {table}({}) {source}", written.names()),
-                bound,
-            )
+            let parameters = written.parameters(
+                (entity, dialect),
+                form,
+                WriteInput::Member,
+                &mut placeholders,
+            );
+            let source = match rows {
+                Rows::One => format!("values ({})", parameters.join(", ")),
+                Rows::Many => format!("select * from unnest({})", parameters.join(", ")),
+            };
+            format!("insert into {table}({}) {source}", written.names())
         }
         Write::Update(stated, target) => {
             let written = columns(&|member| stated.contains(member));
-            let (addressed, by) = address(target);
-            (
-                format!(
-                    "update {table} set {} where {addressed}",
-                    written.pairs(", ")
-                ),
-                written.bound(Bound::Member).chain(by).collect(),
+            let assigned = written.parameters(
+                (entity, dialect),
+                Form::Scalar,
+                WriteInput::Member,
+                &mut placeholders,
+            );
+            let addressed = address(target, &mut placeholders);
+            format!(
+                "update {table} set {} where {addressed}",
+                written.pairs(&assigned, ", ")
             )
         }
         Write::Delete(target) => {
-            let (addressed, by) = address(target);
-            (format!("delete from {table} where {addressed}"), by)
+            let addressed = address(target, &mut placeholders);
+            format!("delete from {table} where {addressed}")
         }
     };
     StatementTemplate {
         sql: sql.into(),
         member_cells: Box::default(),
-        coordinate_cells: Box::default(),
-        bound: bound.into(),
-        read_binds: Box::default(),
+        capture_cells: Box::default(),
+        read_placeholders: Box::default(),
+        write_placeholders: placeholders.into(),
     }
-}
-
-/// The columns of `entity` whose members `written` names, unqualified, in
-/// table order.
-fn written_columns<'c>(
-    entity: EntityMetadata<'c>,
-    dialect: &Dialect,
-    written: &dyn Fn(MemberPosition) -> bool,
-) -> Columns<'c> {
-    let slots = entity.layout().map_or(&[][..], |layout| layout.columns());
-    Columns(
-        slots
-            .iter()
-            .filter_map(|slot| match *slot.contributor() {
-                SlotContributor::Attribute(member) if written(member) => {
-                    Some((dialect.quote(slot.column()), member))
-                }
-                _ => None,
-            })
-            .collect(),
-    )
 }
 
 /// A grouped effect: an update assigning the `stated` members, or a
@@ -166,34 +213,49 @@ fn written_columns<'c>(
 /// assigned column in table order; the assignments read each from its
 /// source column, the version advance last.
 pub(super) fn render_grouped(
+    model: &DomainModel,
     entity: EntityMetadata<'_>,
     binding: &ResolvedBinding,
     stated: Option<&MemberMask>,
     gate: Option<MemberPosition>,
 ) -> StatementTemplate {
     let dialect = binding.dialect();
-    let table = binding
-        .table(entity)
-        .map_or("", |table| table.sql_reference());
-    let keys = written_columns(entity, dialect, &|member| {
+    let table = table_reference(model, entity, binding);
+    let keys = WrittenColumns::of(entity, dialect, |member| {
         entity.member(member).is_primary_key()
     });
-    let gated = gate.map_or(Columns(Vec::new()), |version| {
-        written_columns(entity, dialect, &|member| member == version)
+    let gated = gate.map_or(WrittenColumns(Vec::new()), |version| {
+        WrittenColumns::of(entity, dialect, |member| member == version)
     });
-    let assigned = stated.map_or(Columns(Vec::new()), |stated| {
-        written_columns(entity, dialect, &|member| stated.contains(member))
+    let assigned = stated.map_or(WrittenColumns(Vec::new()), |stated| {
+        WrittenColumns::of(entity, dialect, |member| stated.contains(member))
     });
-    let source_columns = keys.0.len() + gated.0.len() + assigned.0.len();
+    let mut placeholders = Vec::new();
+    let arrays: Vec<String> = [
+        keys.parameters(
+            (entity, dialect),
+            Form::Array,
+            WriteInput::Member,
+            &mut placeholders,
+        ),
+        gated.parameters(
+            (entity, dialect),
+            Form::Array,
+            |_| WriteInput::ObservedVersion,
+            &mut placeholders,
+        ),
+        assigned.parameters(
+            (entity, dialect),
+            Form::Array,
+            WriteInput::Member,
+            &mut placeholders,
+        ),
+    ]
+    .concat();
     let source = format!(
         "unnest({}) with ordinality v({}, ord)",
-        [&keys, &gated, &assigned]
-            .iter()
-            .map(|columns| columns.arrays(entity, dialect))
-            .filter(|arrays| !arrays.is_empty())
-            .collect::<Vec<_>>()
-            .join(", "),
-        (1..=source_columns)
+        arrays.join(", "),
+        (1..=arrays.len())
             .map(|column| format!("c{column}"))
             .collect::<Vec<_>>()
             .join(", "),
@@ -202,16 +264,11 @@ pub(super) fn render_grouped(
         format!("t.{column} = v.c{}", place + 1)
     });
     if let Some((column, _)) = gated.0.first() {
-        let _ = write!(predicate, " and t.{column} = v.c{}", keys.0.len() + 1);
+        let _ = write!(predicate, " and t.{column} = v.c{}", keys.len() + 1);
     }
-    let bound: Box<[Bound]> = keys
-        .bound(Bound::Each)
-        .chain(gated.bound(|_| Bound::EachGate))
-        .chain(assigned.bound(Bound::Each))
-        .collect();
     let sql = match stated {
         Some(_) => {
-            let first = keys.0.len() + gated.0.len() + 1;
+            let first = keys.len() + gated.len() + 1;
             let (advance, rest): (Vec<_>, Vec<_>) = assigned
                 .0
                 .iter()
@@ -235,8 +292,8 @@ pub(super) fn render_grouped(
     StatementTemplate {
         sql: sql.into(),
         member_cells: Box::default(),
-        coordinate_cells: Box::default(),
-        bound,
-        read_binds: Box::default(),
+        capture_cells: Box::default(),
+        read_placeholders: Box::default(),
+        write_placeholders: placeholders.into(),
     }
 }

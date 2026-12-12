@@ -16,6 +16,9 @@ pub struct Dialect {
     native_error_code: NativeErrorCode,
     array_cast: ArrayCast,
     null_order: NullOrder,
+    /// What a select ends with to take a shared row lock on the rows of the
+    /// table source whose alias follows.
+    shared_lock: &'static str,
     sequences: NativeSequences,
 }
 
@@ -78,6 +81,7 @@ impl Dialect {
         native_error_code: NativeErrorCode::Sqlstate,
         array_cast: ArrayCast::Postgres,
         null_order: NullOrder::Largest,
+        shared_lock: "for share of",
         sequences: NativeSequences {
             bounds: (i64::MIN, i64::MAX),
             reservation: "select pg_catalog.nextval(t0.seqrelid) first_key, \
@@ -120,6 +124,13 @@ impl Dialect {
             },
         };
         format!("cast(? as {element}[])")
+    }
+
+    /// The clause a select ends with to take a shared row lock, held until
+    /// the transaction ends, on the rows of the table source `alias` names
+    /// alone.
+    pub(crate) fn shared_lock_clause(&self, alias: impl std::fmt::Display) -> String {
+        format!("{} {alias}", self.shared_lock)
     }
 
     /// Where the dialect's `order by` sorts a null when a term states no

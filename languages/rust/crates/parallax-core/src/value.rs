@@ -1,4 +1,5 @@
 use std::cmp::Ordering;
+use std::collections::BTreeMap;
 use std::fmt;
 use std::hash::{Hash, Hasher};
 
@@ -245,47 +246,99 @@ fn hash_key<H: Hasher>(value: &Value, state: &mut H) {
     (std::mem::discriminant(value), integer, text, uuid).hash(state);
 }
 
-/// One entity's data in member order, each member present or absent: a read
-/// row has every member present.
-#[derive(Debug, Clone, PartialEq)]
-pub struct EntityRow(Box<[Option<Value>]>);
+/// One entity's data, each member present or absent: a value for each
+/// present member, in member order. A read row has every member present; a
+/// write's row holds only the members it states.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct EntityRow {
+    present: MemberMask,
+    values: Box<[Value]>,
+}
 
 impl EntityRow {
-    /// Every member's value, absent ones as `None`, in member order.
+    /// Each member's value up to the last present one, absent ones as
+    /// `None`, in member order: every member's, for a row a read or an
+    /// insertion answered.
     pub fn values(&self) -> impl ExactSizeIterator<Item = Option<&Value>> {
-        self.0.iter().map(Option::as_ref)
+        let members = self
+            .present
+            .members()
+            .last()
+            .map_or(0, |last| last.index() + 1);
+        (0..members).map(|member| self.get(MemberPosition::new(member)))
+    }
+
+    /// The value of `member`, if it is present.
+    #[must_use]
+    pub fn get(&self, member: MemberPosition) -> Option<&Value> {
+        self.present.rank(member).map(|index| &self.values[index])
     }
 }
 
 impl EntityRow {
-    /// A row of `members` members, none of them present.
-    pub(crate) fn absent(members: usize) -> Self {
-        Self(vec![None; members].into())
-    }
-
-    pub(crate) fn get(&self, member: MemberPosition) -> Option<&Value> {
-        self.0.get(member.index()).and_then(Option::as_ref)
+    /// The members present.
+    pub(crate) fn members(&self) -> &MemberMask {
+        &self.present
     }
 
     /// Each present member and its value, in member order.
     pub(crate) fn present(&self) -> impl Iterator<Item = (MemberPosition, &Value)> {
-        self.0.iter().enumerate().filter_map(|(position, value)| {
-            value
-                .as_ref()
-                .map(|value| (MemberPosition::new(position), value))
-        })
+        self.present.members().zip(&self.values)
     }
 
     /// This row with `member` present, holding `value`.
     pub(crate) fn with(mut self, member: MemberPosition, value: Value) -> Self {
-        self.0[member.index()] = Some(value);
+        self.overlay(&std::iter::once((member, value)).collect());
         self
+    }
+
+    /// Folds `over` into this row: every member either holds present,
+    /// holding `over`'s value where both do.
+    pub(crate) fn overlay(&mut self, over: &Self) {
+        let present = self.present.union(&over.present);
+        let values = present
+            .members()
+            .map(|member| over.get(member).or_else(|| self.get(member)).cloned())
+            .map(|value| value.unwrap_or_else(|| unreachable!()))
+            .collect();
+        *self = Self { present, values };
+    }
+
+    /// This row without each member `drop` names.
+    pub(crate) fn without(self, drop: impl Fn(MemberPosition) -> bool) -> Self {
+        self.present
+            .members()
+            .zip(self.values)
+            .filter(|(member, _)| !drop(*member))
+            .collect()
     }
 }
 
+/// The row of each member's value, absent ones as `None`, in member order.
 impl FromIterator<Option<Value>> for EntityRow {
     fn from_iter<I: IntoIterator<Item = Option<Value>>>(values: I) -> Self {
-        Self(values.into_iter().collect())
+        values
+            .into_iter()
+            .enumerate()
+            .filter_map(|(position, value)| {
+                value.map(|value| (MemberPosition::new(position), value))
+            })
+            .collect()
+    }
+}
+
+/// The row of the members given, in any order, a member given twice
+/// holding its last value.
+impl FromIterator<(MemberPosition, Value)> for EntityRow {
+    fn from_iter<I: IntoIterator<Item = (MemberPosition, Value)>>(members: I) -> Self {
+        let members: BTreeMap<usize, (MemberPosition, Value)> = members
+            .into_iter()
+            .map(|(member, value)| (member.index(), (member, value)))
+            .collect();
+        Self {
+            present: members.values().map(|(member, _)| *member).collect(),
+            values: members.into_values().map(|(_, value)| value).collect(),
+        }
     }
 }
 

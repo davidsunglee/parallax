@@ -5,24 +5,8 @@
 use std::ops::Range;
 
 use crate::model::{EntityId, MemberPosition};
-use crate::value::{MemberMask, ObjectKey, Value};
+use crate::value::{EntityRow, MemberMask, ObjectKey};
 use crate::version::Version;
-
-/// What one placeholder of a write binds.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Bound {
-    /// The value the statement's steps hold for the member, which is the
-    /// same in each.
-    Member(MemberPosition),
-    /// The value each of the statement's steps holds for the member, in step
-    /// order, as one array.
-    Each(MemberPosition),
-    /// The version the gate of the statement's one step compares.
-    Gate,
-    /// The version each of the statement's steps' gates compares, in step
-    /// order, as one array.
-    EachGate,
-}
 
 /// One observed state of an object: its key and the version a read of it
 /// observed.
@@ -52,13 +36,13 @@ pub(crate) enum ChangeKind {
 
 /// What makes writes of one entity alike, fixed when a write is admitted:
 /// alike writes may share a statement, which renders from this shape.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub(crate) struct EffectShape {
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct EffectShape<'s> {
     pub(crate) change: ChangeKind,
     /// The members the write states beside its key: an insert's opened
     /// members, an update's assignments with a versioned row's advanced
-    /// version among them, and none for a deletion.
-    pub(crate) stated: MemberMask,
+    /// version among them, and none for a deletion. They are its row's.
+    pub(crate) stated: &'s MemberMask,
     /// The version member a gated update or deletion compares.
     pub(crate) gate: Option<MemberPosition>,
 }
@@ -83,10 +67,11 @@ pub(crate) enum Shortfall {
 /// One semantic effect of a write on one object's stored row.
 #[derive(Debug)]
 pub(crate) struct PlannedStep {
-    shape: EffectShape,
     key: ObjectKey,
-    /// One for each of the shape's stated members, in member order.
-    values: Box<[Value]>,
+    change: ChangeKind,
+    gate: Option<MemberPosition>,
+    /// The members the step states beside its key, each with its value.
+    row: EntityRow,
     /// The version the write of a versioned object starts from.
     version: Option<Version>,
     on_shortfall: Shortfall,
@@ -94,23 +79,28 @@ pub(crate) struct PlannedStep {
 
 impl PlannedStep {
     pub(crate) fn new(
-        shape: EffectShape,
         key: ObjectKey,
-        values: Box<[Value]>,
+        (change, gate): (ChangeKind, Option<MemberPosition>),
+        row: EntityRow,
         version: Option<Version>,
         on_shortfall: Shortfall,
     ) -> Self {
         Self {
-            shape,
             key,
-            values,
+            change,
+            gate,
+            row,
             version,
             on_shortfall,
         }
     }
 
-    pub(crate) fn shape(&self) -> &EffectShape {
-        &self.shape
+    pub(crate) fn shape(&self) -> EffectShape<'_> {
+        EffectShape {
+            change: self.change,
+            stated: self.row.members(),
+            gate: self.gate,
+        }
     }
 
     /// The entity whose row the step writes.
@@ -122,16 +112,15 @@ impl PlannedStep {
         &self.key
     }
 
-    /// The values the step states, one for each of its shape's stated
-    /// members, in member order.
-    pub(crate) fn values(&self) -> &[Value] {
-        &self.values
+    /// The members the step states beside its key, each with its value.
+    pub(crate) fn row(&self) -> &EntityRow {
+        &self.row
     }
 
     /// The version the step starts from, for a versioned object's update or
     /// deletion.
     pub(crate) fn version(&self) -> Option<Version> {
-        match self.shape.change {
+        match self.change {
             ChangeKind::Insert => None,
             ChangeKind::Update | ChangeKind::Delete => self.version,
         }
@@ -140,7 +129,7 @@ impl PlannedStep {
     /// The version member the step's gate compares and the version it
     /// binds, where its shape gates.
     pub(crate) fn gate(&self) -> Option<(MemberPosition, Version)> {
-        self.shape.gate.zip(self.version())
+        self.gate.zip(self.version())
     }
 
     pub(crate) fn on_shortfall(&self) -> Shortfall {
@@ -150,7 +139,7 @@ impl PlannedStep {
     /// How many rows the step must affect, for a step that expects a count:
     /// its object's one row, for an update or a deletion.
     pub(crate) fn expected_rows(&self) -> Option<u64> {
-        match self.shape.change {
+        match self.change {
             ChangeKind::Insert => None,
             ChangeKind::Update | ChangeKind::Delete => Some(1),
         }

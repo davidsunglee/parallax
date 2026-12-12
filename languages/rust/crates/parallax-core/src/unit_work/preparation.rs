@@ -3,7 +3,7 @@
 
 use crate::error::{Error, ErrorKind};
 use crate::model::{AttributeMetadata, EntityMetadata, MemberPosition};
-use crate::value::{EntityRow, Inadmissible, ObjectKey, Value};
+use crate::value::{EntityRow, Inadmissible, MemberMask, ObjectKey, Value};
 use crate::value_types::ConversionError;
 use crate::version::Version;
 
@@ -31,48 +31,46 @@ impl Ingress {
     }
 }
 
-/// The complete row an insertion opens, and the members its statement
-/// writes. Every member is judged in declaration order, a nullable one Wire
+/// The complete row an insertion opens, and the members beside its key
+/// that its statement writes. Every member is judged in declaration order, a nullable one Wire
 /// input omits stated empty, and an explicit version opened at its initial
 /// version; the statement writes every member but one the input omits and
 /// the framework does not supply. A key the input omits whose key sequence
-/// allocates it is absent from both, since a key is supplied or omitted by
-/// whether its member was stated and never by its value.
+/// allocates it is absent, since a key is supplied or omitted by whether
+/// its member was stated and never by its value.
 pub(super) fn opening(
     entity: EntityMetadata<'_>,
     payload: Payload,
-) -> Result<(EntityRow, EntityRow), Error> {
-    let members = entity.attributes().count();
+) -> Result<(EntityRow, MemberMask), Error> {
     let ingress = Ingress::of(&payload);
-    let stated = stated(entity, payload, |_| Ok(()))?.into_iter().fold(
-        (0..members).map(|_| None).collect::<Vec<_>>(),
-        |mut row, (member, value)| {
-            row[member.index()] = Some(value);
-            row
-        },
-    );
-    entity.attributes().zip(stated).enumerate().try_fold(
-        (EntityRow::absent(members), EntityRow::absent(members)),
-        |(opened, written), (position, (attribute, value))| {
-            let member = MemberPosition::new(position);
-            if value.is_none() && attribute.key_sequence().is_some() {
-                return Ok((opened, written));
-            }
+    let stated = by_member(entity, stated(entity, payload, |_| Ok(()))?);
+    let opened = entity
+        .attributes()
+        .zip(stated)
+        .enumerate()
+        .filter(|(_, (attribute, value))| value.is_some() || attribute.key_sequence().is_none())
+        .map(|(position, (attribute, value))| {
             let value = if attribute.optimistic_locking() {
                 Version::INITIAL.value(attribute.neutral_type()).map(Ok)
             } else {
                 value
             };
-            let writes = value.is_some() || attribute.framework_owned();
+            let writes =
+                (value.is_some() || attribute.framework_owned()) && !attribute.is_primary_key();
             let value = judged(entity, ingress, attribute, value.unwrap_or(Ok(Value::Null)))?;
-            let written = if writes {
-                written.with(member, value.clone())
-            } else {
-                written
-            };
-            Ok((opened.with(member, value), written))
-        },
-    )
+            Ok((MemberPosition::new(position), value, writes))
+        })
+        .collect::<Result<Vec<_>, Error>>()?;
+    let written = opened
+        .iter()
+        .filter(|(_, _, writes)| *writes)
+        .map(|(member, _, _)| *member)
+        .collect();
+    let row = opened
+        .into_iter()
+        .map(|(member, value, _)| (member, value))
+        .collect();
+    Ok((row, written))
 }
 
 /// The members an amendment assigns, each judged in the order its author
@@ -92,13 +90,10 @@ pub(super) fn assignments(
         }
     })?
     .into_iter()
-    .try_fold(
-        EntityRow::absent(entity.attributes().count()),
-        |row, (member, value)| {
-            judged(entity, ingress, entity.member(member), value)
-                .map(|value| row.with(member, value))
-        },
-    )
+    .map(|(member, value)| {
+        judged(entity, ingress, entity.member(member), value).map(|value| (member, value))
+    })
+    .collect()
 }
 
 /// The key a stated target addresses its object by: the value its caller
@@ -128,22 +123,16 @@ pub(super) fn replacement(
     key: &ObjectKey,
     payload: Payload,
 ) -> Result<EntityRow, Error> {
-    let members = entity.attributes().count();
     let ingress = Ingress::of(&payload);
-    let stated = stated(entity, payload, |attribute| {
-        if attribute.read_only() && !attribute.is_primary_key() {
-            Err(not_assignable(entity, attribute, "read-only"))
-        } else {
-            Ok(())
-        }
-    })?
-    .into_iter()
-    .fold(
-        (0..members).map(|_| None).collect::<Vec<_>>(),
-        |mut row, (member, value)| {
-            row[member.index()] = Some(value);
-            row
-        },
+    let stated = by_member(
+        entity,
+        stated(entity, payload, |attribute| {
+            if attribute.read_only() && !attribute.is_primary_key() {
+                Err(not_assignable(entity, attribute, "read-only"))
+            } else {
+                Ok(())
+            }
+        })?,
     );
     entity
         .key_members()
@@ -158,14 +147,31 @@ pub(super) fn replacement(
                 .then_some(())
                 .ok_or_else(|| not_assignable(entity, attribute, "the key the write addresses"))
         })?;
-    entity.attributes().zip(stated).enumerate().try_fold(
-        EntityRow::absent(members),
-        |row, (position, (attribute, value))| {
-            if attribute.is_primary_key() || attribute.read_only() || attribute.framework_owned() {
-                return Ok(row);
-            }
+    entity
+        .attributes()
+        .zip(stated)
+        .enumerate()
+        .filter(|(_, (attribute, _))| {
+            !(attribute.is_primary_key() || attribute.read_only() || attribute.framework_owned())
+        })
+        .map(|(position, (attribute, value))| {
             let value = judged(entity, ingress, attribute, value.unwrap_or(Ok(Value::Null)))?;
-            Ok(row.with(MemberPosition::new(position), value))
+            Ok((MemberPosition::new(position), value))
+        })
+        .collect()
+}
+
+/// The members `stated` gives, each at its member's position, a member
+/// stated twice holding its later value.
+fn by_member(
+    entity: EntityMetadata<'_>,
+    stated: Vec<(MemberPosition, Stated)>,
+) -> Vec<Option<Stated>> {
+    stated.into_iter().fold(
+        (0..entity.attributes().count()).map(|_| None).collect(),
+        |mut row, (member, value)| {
+            row[member.index()] = Some(value);
+            row
         },
     )
 }

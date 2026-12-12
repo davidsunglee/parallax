@@ -294,16 +294,28 @@ fn query(document: &JsonValue) -> Result<(String, WireQuery), Unassembled> {
 }
 
 /// Every row of the table at `reference`, which `owner` owns, read back over
-/// the control connection and keyed by column.
+/// the control connection and keyed by each of its columns.
 async fn table_rows(
     database: &TestDatabase,
     owner: EntityMetadata<'_>,
     reference: &str,
 ) -> Result<Vec<JsonValue>, Unassembled> {
-    let columns: Vec<(String, parallax::NeutralType)> = owner
-        .attributes()
-        .map(|attribute| (attribute.column().to_owned(), attribute.neutral_type()))
-        .collect();
+    let table = owner
+        .owned_table()
+        .ok_or_else(|| format!("{} owns no table", owner.identity()))?;
+    let columns: Vec<(String, parallax::NeutralType)> = table
+        .columns()
+        .iter()
+        .map(|column| match column.data_type() {
+            parallax::ColumnType::Scalar { neutral_type, .. } => {
+                Ok((column.name().to_owned(), neutral_type))
+            }
+            parallax::ColumnType::Document => Err(format!(
+                "{reference}.{} holds a document, which no table state reads",
+                column.name()
+            )),
+        })
+        .collect::<Result<_, _>>()?;
     let select = format!(
         "select {} from {reference}",
         columns

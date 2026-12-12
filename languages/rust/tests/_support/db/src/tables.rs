@@ -4,8 +4,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use parallax_core::{
-    Binding, ColumnSlot, DomainModel, EntityLayout, EntityMetadata, IndexMetadata, KeySequence,
-    NeutralType, ResolvedBinding, ResolvedTable, SlotContributor, Temporality, resolve,
+    Binding, Column, ColumnTier, ColumnType, DomainModel, EntityMetadata, IndexMetadata,
+    KeySequence, NeutralType, ResolvedBinding, ResolvedTable, Table, Temporality, resolve,
 };
 use sha2::{Digest, Sha256};
 
@@ -57,33 +57,32 @@ fn column_type(neutral_type: NeutralType, max_length: Option<u32>) -> String {
     }
 }
 
-/// The column definition of `slot`, which an attribute contributes.
-fn column(entity: EntityMetadata<'_>, slot: &ColumnSlot) -> String {
-    let SlotContributor::Attribute(position) = slot.contributor() else {
-        failed(
-            "the fixture generates only attribute columns",
-            slot.column(),
-        )
+/// The definition of `column`, which holds a scalar.
+fn column(column: &Column) -> String {
+    let ColumnType::Scalar {
+        neutral_type,
+        max_length,
+    } = column.data_type()
+    else {
+        failed("the fixture generates only scalar columns", column.name())
     };
-    let attribute = entity.member(*position);
     format!(
         "{} {}{}",
-        quote(slot.column()),
-        column_type(attribute.neutral_type(), attribute.max_length()),
-        if slot.nullable() { "" } else { " not null" },
+        quote(column.name()),
+        column_type(neutral_type, max_length),
+        if column.nullable() { "" } else { " not null" },
     )
 }
 
-fn create_table(
-    entity: EntityMetadata<'_>,
-    layout: EntityLayout<'_>,
-    table: &ResolvedTable,
-) -> String {
-    let columns = layout.columns().iter().map(|slot| column(entity, slot));
-    let key: Vec<String> = entity
-        .key_members()
-        .filter_map(|position| layout.slot_of(position))
-        .map(|slot| quote(layout.columns()[slot.index()].column()))
+/// The statement creating `layout`'s table where `table` places it, its
+/// primary key its identity columns.
+fn create_table(layout: &Table, table: &ResolvedTable) -> String {
+    let columns = layout.columns().iter().map(column);
+    let key: Vec<String> = layout
+        .columns()
+        .iter()
+        .filter(|column| column.tier() == ColumnTier::Identity)
+        .map(|column| quote(column.name()))
         .collect();
     let key_clause = (!key.is_empty()).then(|| format!("primary key ({})", key.join(", ")));
     format!(
@@ -206,21 +205,21 @@ fn create_indices(entity: EntityMetadata<'_>, table: &ResolvedTable) -> Vec<Stri
 
 /// The statements that create `model`'s tables where `binding` places them,
 /// as the shipped schema generator provisions a model from nothing: each key
-/// sequence, before the tables drawing from it, then each table with its
-/// columns in table order and its primary key, then its authored indices,
-/// tables in (local name, qualifier) order.
+/// sequence, before the tables drawing from it, then each mapping owner's
+/// table with its columns in table order and its primary key, then its
+/// authored indices, tables in (local name, qualifier) order.
 ///
 /// # Panics
 ///
 /// If `binding` does not place `model` in Postgres, or the model needs what
-/// the fixture does not provision: a temporal table, or a column no
-/// attribute contributes.
+/// the fixture does not provision: a temporal table, or a column that
+/// holds a document.
 pub fn provisioning_statements(model: &DomainModel, binding: impl Into<Binding>) -> Vec<String> {
     let resolved = resolved(model, &binding.into());
     let mut tables: Vec<(&str, &[String], Vec<String>)> = model
         .entities()
         .filter_map(|entity| {
-            let layout = entity.layout()?;
+            let layout = entity.owned_table()?;
             let table = resolved.table(entity)?;
             if entity.temporality() != Temporality::Nontemporal {
                 failed(
@@ -228,7 +227,7 @@ pub fn provisioning_statements(model: &DomainModel, binding: impl Into<Binding>)
                     entity.identity(),
                 );
             }
-            let statements = [create_table(entity, layout, table)]
+            let statements = [create_table(layout, table)]
                 .into_iter()
                 .chain(create_indices(entity, table))
                 .collect();

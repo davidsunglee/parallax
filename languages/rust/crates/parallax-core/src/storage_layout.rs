@@ -1,5 +1,6 @@
 //! Storage Layout: the physical column claims of each mapping owner's table,
-//! judged by the Rule Set and compiled into the facet once they hold.
+//! judged by the Rule Set and compiled into the facet's tables and entity
+//! mappings once they hold.
 
 mod facet;
 
@@ -13,8 +14,8 @@ use crate::model::{
 };
 use crate::relationship::Endpoints;
 
-pub use facet::{ColumnSlot, ColumnTier, EntityLayout, SlotContributor, SlotPosition};
-pub(crate) use facet::{StorageLayoutFacet, compile};
+pub use facet::{Column, ColumnPosition, ColumnTier, ColumnType, EntityMapping, Table};
+pub(crate) use facet::{ConcreteSelectionMapping, StorageLayoutFacet, compile};
 
 issue_codes! {
     pub(crate) enum StorageLayoutCode {

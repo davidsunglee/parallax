@@ -7,7 +7,7 @@ use std::collections::{HashMap, HashSet};
 use std::task::{Poll, Waker};
 
 use crate::concurrency::Concurrency;
-use crate::edit::overlaid;
+use crate::edit::follow;
 use crate::error::{Error, ErrorKind, WriteEffect};
 use crate::model::{
     DomainModel, EntityMetadata, IndexMetadata, MemberPosition, PersistenceMode, SequencedKey,
@@ -102,13 +102,13 @@ pub enum WriteIntent<'p> {
     Delete,
 }
 
-/// An insertion's row once preparation admitted it, and the members its
-/// statement writes. A key its key sequence allocates is absent until the
-/// allocation keys the opening.
+/// An insertion's row once preparation admitted it, and the members beside
+/// its key that its statement writes. A key its key sequence allocates is
+/// absent until the allocation keys the opening.
 #[derive(Debug)]
 pub struct Opening {
     row: EntityRow,
-    written: EntityRow,
+    written: MemberMask,
 }
 
 impl Opening {
@@ -123,8 +123,8 @@ impl Opening {
     /// The opening with `key` allocated for its key member `member`.
     pub(crate) fn keyed(self, member: MemberPosition, key: Value) -> Self {
         Self {
-            row: self.row.with(member, key.clone()),
-            written: self.written.with(member, key),
+            row: self.row.with(member, key),
+            ..self
         }
     }
 }
@@ -182,9 +182,11 @@ impl WriteAuthority {
 struct PendingWrite {
     /// The only holder of the object's entity and key.
     key: ObjectKey,
-    shape: EffectShape,
-    /// One for each member the shape states, in member order.
-    values: Box<[Value]>,
+    change: ChangeKind,
+    /// The version member the write's gate compares.
+    gate: Option<MemberPosition>,
+    /// The members the write states beside its key, each with its value.
+    row: EntityRow,
     authority: WriteAuthority,
     /// Whether the write keeps a statement of its own, in its authored
     /// place, whatever its neighbours, for how it was admitted: an insertion
@@ -198,6 +200,14 @@ struct PendingWrite {
 }
 
 impl PendingWrite {
+    fn shape(&self) -> EffectShape<'_> {
+        EffectShape {
+            change: self.change,
+            stated: self.row.members(),
+            gate: self.gate,
+        }
+    }
+
     fn keeps_place(&self) -> bool {
         self.barrier || self.hands_unique_value
     }
@@ -208,21 +218,13 @@ impl PendingWrite {
     fn collapses_with(&self, next: &Self) -> bool {
         let collapsible = |write: &Self| {
             !write.keeps_place()
-                && write.shape.change != ChangeKind::Insert
+                && write.change != ChangeKind::Insert
                 && write.authority.version().is_none()
         };
         collapsible(self)
             && collapsible(next)
             && self.key.entity() == next.key.entity()
-            && self.shape == next.shape
-    }
-
-    /// Folds the later write `over`'s stated members into this one's.
-    fn overlay(&mut self, over: &Self) {
-        (self.shape.stated, self.values) = overlaid(
-            (&self.shape.stated, &self.values),
-            (&over.shape.stated, &over.values),
-        );
+            && self.shape() == next.shape()
     }
 }
 
@@ -393,16 +395,12 @@ impl UnitOfWork {
         let barrier = self
             .pending
             .iter()
-            .any(|pending| pending.key == key && pending.shape.change == ChangeKind::Delete);
-        let (stated, values) = stated(entity, &written);
+            .any(|pending| pending.key == key && pending.change == ChangeKind::Delete);
         self.pending.push(PendingWrite {
             key,
-            shape: EffectShape {
-                change: ChangeKind::Insert,
-                stated,
-                gate: None,
-            },
-            values,
+            change: ChangeKind::Insert,
+            gate: None,
+            row: row.clone().without(|member| !written.contains(member)),
             authority: WriteAuthority::InsertionAuthorized(authority, None),
             barrier,
             hands_unique_value: false,
@@ -451,19 +449,19 @@ impl UnitOfWork {
                 (entity, key, WriteAuthority::VersionConditioned(version))
             }
         };
-        let (change, (stated, values)) = match intent {
+        let (change, row) = match intent {
             WriteIntent::Amend(payload) => {
                 let assigned = assignments(entity, payload(entity)?)?;
                 if assigned.present().next().is_none() {
                     return Ok(None);
                 }
-                (ChangeKind::Update, stated(entity, &assigned))
+                (ChangeKind::Update, assigned)
             }
             WriteIntent::Replace(payload) => (
                 ChangeKind::Update,
-                stated(entity, &replacement(entity, &key, payload(entity)?)?),
+                replacement(entity, &key, payload(entity)?)?,
             ),
-            WriteIntent::Delete => (ChangeKind::Delete, Default::default()),
+            WriteIntent::Delete => (ChangeKind::Delete, EntityRow::default()),
         };
         let gate = gate(entity, preference);
         Ok(Some(Prepared {
@@ -471,12 +469,9 @@ impl UnitOfWork {
             participates: authority.is_conditioned() && gate.is_none(),
             write: PendingWrite {
                 key,
-                shape: EffectShape {
-                    change,
-                    stated,
-                    gate,
-                },
-                values,
+                change,
+                gate,
+                row,
                 authority,
                 barrier: false,
                 hands_unique_value: false,
@@ -495,7 +490,7 @@ impl UnitOfWork {
         let stands_in = || {
             self.pending.iter().any(|pending| {
                 pending.key == prepared.write.key
-                    && pending.shape.change != ChangeKind::Insert
+                    && pending.change != ChangeKind::Insert
                     && pending.authority.version() == prepared.write.authority.version()
             })
         };
@@ -669,7 +664,7 @@ impl UnitOfWork {
         }
         let rival = self.pending.iter().any(|pending| {
             pending.key == write.key
-                && pending.shape.change != ChangeKind::Insert
+                && pending.change != ChangeKind::Insert
                 && pending.authority.version() != write.authority.version()
                 && (pending.authority.is_conditioned() || write.authority.is_conditioned())
         });
@@ -679,12 +674,12 @@ impl UnitOfWork {
         let authorized = matches!(write.authority, WriteAuthority::InsertionAuthorized(..));
         let held = self.pending.iter().rposition(|pending| {
             pending.key == write.key
-                && (pending.shape.change == ChangeKind::Insert
+                && (pending.change == ChangeKind::Insert
                     || pending.authority.version() == write.authority.version())
         });
         match (
-            held.map(|index| (index, self.pending[index].shape.change)),
-            write.shape.change,
+            held.map(|index| (index, self.pending[index].change)),
+            write.change,
         ) {
             (None, _) => Ok(Join::Open),
             (Some((index, ChangeKind::Insert)), ChangeKind::Delete) if authorized => {
@@ -710,10 +705,10 @@ impl UnitOfWork {
         join: Join,
     ) -> Result<(), Error> {
         let authorized = matches!(write.authority, WriteAuthority::InsertionAuthorized(..));
-        let (key, change) = (write.key.clone(), write.shape.change);
+        let (key, change) = (write.key.clone(), write.change);
         let fold = |pending: &mut PendingWrite, authority: WriteAuthority| {
             pending.barrier |= authorized;
-            pending.hands_unique_value = hands_unique_value(entity, &pending.shape);
+            pending.hands_unique_value = hands_unique_value(entity, pending.shape());
             if authority.is_conditioned() {
                 pending.authority = authority;
             }
@@ -724,12 +719,12 @@ impl UnitOfWork {
                     ChangeKind::Update => advanced(entity, write)?,
                     _ => write,
                 };
-                if change == ChangeKind::Update && write.shape.stated.members().next().is_none() {
+                if change == ChangeKind::Update && write.row.present().next().is_none() {
                     return Ok(());
                 }
                 self.pending.push(PendingWrite {
                     barrier: authorized,
-                    hands_unique_value: hands_unique_value(entity, &write.shape),
+                    hands_unique_value: hands_unique_value(entity, write.shape()),
                     ..write
                 });
             }
@@ -738,14 +733,14 @@ impl UnitOfWork {
             }
             Join::Overlay(index) => {
                 let pending = &mut self.pending[index];
-                pending.overlay(&write);
-                if pending.shape.change != ChangeKind::Insert {
+                follow(&mut pending.row, &write.row);
+                if pending.change != ChangeKind::Insert {
                     fold(pending, write.authority);
                 }
             }
             Join::Supersede(index) => {
                 let pending = &mut self.pending[index];
-                (pending.shape, pending.values) = (write.shape, write.values);
+                (pending.change, pending.gate, pending.row) = (write.change, write.gate, write.row);
                 fold(pending, write.authority);
             }
             Join::Repeat(index) => {
@@ -842,7 +837,7 @@ impl WriteGroup {
             let alone = membership || unit[0].keeps_place();
             let like = open && !alone && {
                 let previous = &steps[start - 1];
-                previous.entity() == unit[0].key.entity() && *previous.shape() == unit[0].shape
+                previous.entity() == unit[0].key.entity() && previous.shape() == unit[0].shape()
             };
             steps.extend(unit.into_iter().map(step));
             match spans.last_mut() {
@@ -888,7 +883,7 @@ fn memberships(writes: impl Iterator<Item = PendingWrite>) -> Vec<Unit> {
         })
         .into_iter()
         .flat_map(|run| {
-            if run[1..].iter().all(|write| write.values == run[0].values) {
+            if run[1..].iter().all(|write| write.row == run[0].row) {
                 vec![run]
             } else {
                 run.into_iter().map(|write| vec![write]).collect()
@@ -915,7 +910,7 @@ fn phases(units: Vec<Unit>, rank: impl Fn(&Unit) -> u32) -> Vec<Vec<Unit>> {
     };
     let mut region: [Vec<Unit>; 3] = Default::default();
     for unit in units {
-        let phase = match unit[0].shape.change {
+        let phase = match unit[0].change {
             ChangeKind::Insert
                 if region[2]
                     .iter()
@@ -962,18 +957,19 @@ fn groups(phase: Vec<Unit>) -> Vec<Vec<Unit>> {
 fn step(write: PendingWrite) -> PlannedStep {
     let PendingWrite {
         key,
-        shape,
-        values,
+        change,
+        gate,
+        row,
         authority,
         ..
     } = write;
-    let on_shortfall = authority.shortfall(shape.gate.is_some());
-    PlannedStep::new(shape, key, values, authority.version(), on_shortfall)
+    let on_shortfall = authority.shortfall(gate.is_some());
+    PlannedStep::new(key, (change, gate), row, authority.version(), on_shortfall)
 }
 
 /// Whether a write of `shape` to an object of `entity` assigns a member of
 /// a unique key other than the primary key.
-fn hands_unique_value(entity: EntityMetadata<'_>, shape: &EffectShape) -> bool {
+fn hands_unique_value(entity: EntityMetadata<'_>, shape: EffectShape<'_>) -> bool {
     shape.change == ChangeKind::Update
         && entity
             .indices()
@@ -982,19 +978,6 @@ fn hands_unique_value(entity: EntityMetadata<'_>, shape: &EffectShape) -> bool {
             .filter(|attribute| !attribute.is_primary_key())
             .filter_map(|attribute| entity.member_named(attribute.name()))
             .any(|member| shape.stated.contains(member))
-}
-
-/// The members `row` holds present beside the key, which the key's holder
-/// carries, and their values in member order.
-fn stated(entity: EntityMetadata<'_>, row: &EntityRow) -> (MemberMask, Box<[Value]>) {
-    let present = || {
-        row.present()
-            .filter(|(member, _)| !entity.member(*member).is_primary_key())
-    };
-    (
-        present().map(|(member, _)| member).collect(),
-        present().map(|(_, value)| value.clone()).collect(),
-    )
 }
 
 /// The version member a write of an existing row of `entity` gates on
@@ -1039,14 +1022,8 @@ fn advanced(entity: EntityMetadata<'_>, write: PendingWrite) -> Result<PendingWr
                 ),
             )
         })?;
-    let version: MemberMask = std::iter::once(member).collect();
-    let (stated, values) = overlaid((&write.shape.stated, &write.values), (&version, &[next]));
     Ok(PendingWrite {
-        shape: EffectShape {
-            stated,
-            ..write.shape
-        },
-        values,
+        row: write.row.with(member, next),
         ..write
     })
 }
