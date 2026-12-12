@@ -130,8 +130,10 @@ let dogs: NodeList<Dog> = owner.view(|o| o.pets().narrow::<Dog>())?;
   relationship only `T` declares is reachable from a query of its root. Another
   root's accessor answers `Err(Unloaded)` for it. A guard creates no view, so
   past the root a guarded path fills the position its unguarded spelling
-  would: a relationship continuing it is loaded at each object the path
-  reached, however else the node holding that object was reached.
+  would. A relationship continuing it is loaded at the nodes the path
+  reached and at no other: a node of the same object reached by an unguarded
+  path from another root answers `Err(Unloaded)` for it, whatever the data,
+  while a broad path continuing through it loads it everywhere.
 - A narrowed navigation in an include is core's segment `narrowTo`. It fills a
   view of its own, which `node.view(..)` reads with the same path spelling, as
   a list for a to-many and an `Option` for a to-one, typed as `T`. A view is

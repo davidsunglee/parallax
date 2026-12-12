@@ -189,6 +189,10 @@ trait UntypedArena: Any + Send + Sync {
 
     /// A row holding what a write through the object at `object` carries.
     fn source(&self, object: u32, entity: EntityMetadata<'_>) -> Cow<'_, EntityRow>;
+
+    /// Whether every object reads as the type `row`. Its objects are of one
+    /// concrete, so the first answers for all.
+    fn reads_as(&self, row: TypeId) -> bool;
 }
 
 struct ObjectArena<R: Representation>(Vec<R::SnapshotObject>);
@@ -205,6 +209,12 @@ impl<R: Representation> UntypedArena for ObjectArena<R> {
     fn source(&self, object: u32, entity: EntityMetadata<'_>) -> Cow<'_, EntityRow> {
         R::source(&self.0[object as usize], entity)
     }
+
+    fn reads_as(&self, row: TypeId) -> bool {
+        self.0
+            .first()
+            .is_none_or(|object| R::object_as(object, row).is_some())
+    }
 }
 
 impl AnyObjectArena {
@@ -220,14 +230,6 @@ impl AnyObjectArena {
             entity,
             objects: Box::new(ObjectArena::<R>(objects)),
         }
-    }
-
-    /// The objects, where `R` decoded them.
-    fn objects<R: Representation>(&self) -> Option<&[R::SnapshotObject]> {
-        let objects: &dyn Any = &*self.objects;
-        objects
-            .downcast_ref::<ObjectArena<R>>()
-            .map(|arena| &arena.0[..])
     }
 }
 
@@ -303,14 +305,20 @@ impl SnapshotGraph {
         viewed.unwrap_or_else(|| unreachable!("a node's type is its object's or an ancestor's"))
     }
 
-    /// Whether `R` decoded the objects of the entity the tree position
-    /// holds entries for.
+    /// Whether every object the tree position can hold reads as `R`'s row:
+    /// those in the arena of each concrete at or below its entity. A
+    /// position that reached no object holds none to misread.
     fn decoded_as<R: Representation>(&self, tree_position: u32) -> bool {
-        let entity = self.includes.entity(tree_position);
+        let entity = self.position_entity(tree_position);
+        let row = TypeId::of::<R::Row>();
         self.arenas
             .iter()
-            .find(|arena| arena.entity == entity)
-            .is_some_and(|arena| arena.objects::<R>().is_some())
+            .filter(|arena| {
+                entity
+                    .concretes()
+                    .any(|concrete| concrete.id() == arena.entity)
+            })
+            .all(|arena| arena.objects.reads_as(row))
     }
 
     /// The Wire value of the tree position's entry at `entry`: its
@@ -736,7 +744,8 @@ impl<R: Representation> fmt::Debug for NodeIter<R> {
 /// A handle to one entry of a snapshot, which dereferences to its object's
 /// row: the application's struct, or a Wire row. It answers for the
 /// relationships its read loaded at its entry: those of its tree position
-/// that some fetch read for its object.
+/// that some fetch read along the path reaching it, never along another
+/// root's path to the same object.
 pub struct Node<R: Representation> {
     snapshot: Arc<SnapshotGraph>,
     tree_position: u32,

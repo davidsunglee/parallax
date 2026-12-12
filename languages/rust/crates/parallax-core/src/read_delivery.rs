@@ -2,8 +2,9 @@
 //! fetches at a time, each fetch locking where its entity's strategy under
 //! the read's concurrency preference says, its cells read back as each
 //! member's declared type, its rows grouped by concrete entity before they
-//! are decoded, and each fetch's entries merged by object into its tree
-//! position's, attached to the entries of the position they relate to.
+//! are decoded, and each fetch's entries merged into its tree position's
+//! by object and by the fetches that delivered it along one path, attached
+//! to the entries of the position they relate to.
 
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
@@ -447,8 +448,8 @@ impl FetchedGraph {
 /// What a tree position holds: where each of its entries' objects is, and
 /// the related entries of each relationship the position includes. An
 /// object is held once in its concrete's arena, and a tree position has one
-/// entry for it however many entries of its parent reach it and whichever
-/// of its fetches delivered it.
+/// entry for it for each set of its fetches that delivered it along one
+/// path, however many entries of its parent reach it so.
 #[derive(Debug)]
 pub struct TreePositionEntries {
     object_locations: ObjectLocations,
@@ -1191,7 +1192,8 @@ impl FetchedGraphBuilder<'_> {
     }
 
     /// The graph the read fetched, each fetch's entries located in its
-    /// concrete's arena and merged by object into its tree position's,
+    /// concrete's arena and merged into its tree position's by object and
+    /// by the fetches that delivered it along one path,
     /// refused where one root reaches unequal observations of one logical
     /// row; `has_next` says whether a root follows its page, `after_page`
     /// what a stream does after it, and `classified_roots` which of its
@@ -1320,12 +1322,15 @@ fn prune(entries: &mut [FetchEntries], below: &[Vec<u32>], fetch: u32, kept: &[b
 }
 
 /// Each tree position's entries, merged from the entries of its fetches,
-/// which `fetches` holds, by the object each entry is: one entry for each
-/// object, which records each fetch entry that delivered it. An entry
-/// reaches every object any fetch below a fetch that delivered it reached
-/// from it, each once, the first fetch's in its order and then each later
-/// one's it lacks; and the relationship is loaded at the entry where some
-/// such fetch read keys from it.
+/// which `fetches` holds. A position has one entry for each object and set
+/// of its fetches that delivered that object along one path, which records
+/// the fetch entry of each: the paths an entry stands for differ only where
+/// what they show cannot, since what an entry reaches and where it is
+/// loaded follow from its object and those fetches alone. An entry reaches
+/// every object a fetch below its fetches reached from it, each once, the
+/// first fetch's in its order and then each later one's it lacks; and the
+/// relationship is loaded at the entry where some such fetch read keys from
+/// it.
 fn merged(
     plan: &ReadPlan,
     below: &[Vec<u32>],
@@ -1335,9 +1340,9 @@ fn merged(
     let tree = plan.includes();
     let root = &fetches[0].object_locations;
     let mut object_locations = vec![root.clone()];
-    let mut reached_by: Vec<Vec<Vec<FetchEntry>>> = vec![
+    let mut reached_by: Vec<Vec<Box<[FetchEntry]>>> = vec![
         (0..root.len())
-            .map(|entry| vec![FetchEntry { fetch: 0, entry }])
+            .map(|entry| Box::from([FetchEntry { fetch: 0, entry }]))
             .collect(),
     ];
     let mut related: Vec<Vec<Option<RelatedEntries>>> = (0..tree.len())
@@ -1400,13 +1405,15 @@ struct FetchEntry {
 }
 
 /// One tree position's entries while its fetches' entries are merged into
-/// them: each entry's object and the fetch entries that delivered it, and
-/// the targets of each parent entry merged so far.
+/// them: each entry's object and the fetch entry of each fetch that
+/// delivered it, and the targets of each parent entry merged so far.
 #[derive(Default)]
 struct MergedPosition {
     entries: Vec<ObjectLocation>,
-    entry_of: HashMap<ObjectLocation, u32>,
-    reached_by: Vec<Vec<FetchEntry>>,
+    /// The entry of each object and set of fetches delivering it, the
+    /// fetches in fetch order.
+    entry_of: HashMap<(ObjectLocation, Box<[u32]>), u32>,
+    reached_by: Vec<Box<[FetchEntry]>>,
     starts: Vec<u32>,
     targets: Vec<u32>,
     loaded: Vec<bool>,
@@ -1414,47 +1421,46 @@ struct MergedPosition {
 
 impl MergedPosition {
     /// Attaches the next parent entry's targets: those each fetch entry of
-    /// `reading`, a fetch and the parent entry it read keys from, reaches.
-    /// The relationship is loaded there where any fetch read it.
+    /// `reading`, a fetch and the parent entry it read keys from, reaches,
+    /// each the entry of its object and the fetches that delivered it from
+    /// there. `reading` names each fetch once, and a fetch reaches each
+    /// object once from one parent entry. The relationship is loaded there
+    /// where any fetch read it.
     fn attach(&mut self, fetches: &[FetchEntries], reading: &[(u32, u32)]) {
-        let start = self.targets.len();
-        for (read, &(fetch, parent_entry)) in reading.iter().enumerate() {
+        let deliveries = reading.iter().flat_map(|&(fetch, parent_entry)| {
             let held = &fetches[fetch as usize];
             let arrival = held.arrival.as_ref().unwrap_or_else(|| unreachable!());
-            let run: Vec<u32> = arrival
-                .many(parent_entry)
-                .map(|entry| {
-                    let location = held.object_locations.location(entry);
-                    self.delivered(location, FetchEntry { fetch, entry })
-                })
-                .collect();
-            if read == 0 {
-                self.targets.extend(run);
-            } else {
-                let merged: HashSet<u32> = self.targets[start..].iter().copied().collect();
-                self.targets
-                    .extend(run.into_iter().filter(|entry| !merged.contains(entry)));
-            }
+            arrival.many(parent_entry).map(move |entry| {
+                let location = held.object_locations.location(entry);
+                (location, FetchEntry { fetch, entry })
+            })
+        });
+        let mut reached: Vec<(ObjectLocation, Vec<FetchEntry>)> = Vec::new();
+        let mut reached_at: HashMap<ObjectLocation, usize> = HashMap::new();
+        for (location, delivering) in deliveries {
+            let at = *reached_at.entry(location).or_insert_with(|| {
+                reached.push((location, Vec::new()));
+                reached.len() - 1
+            });
+            reached[at].1.push(delivering);
+        }
+        for (location, mut delivered) in reached {
+            delivered.sort_unstable_by_key(|held| held.fetch);
+            let key = (location, delivered.iter().map(|held| held.fetch).collect());
+            let entry = *self.entry_of.entry(key).or_insert_with(|| {
+                self.entries.push(location);
+                self.reached_by.push(delivered.into());
+                read_index(self.entries.len() - 1)
+            });
+            self.targets.push(entry);
         }
         self.loaded.push(!reading.is_empty());
         self.starts.push(read_index(self.targets.len()));
     }
 
-    /// The entry of the object at `location`, which the fetch entry
-    /// `delivering` delivered.
-    fn delivered(&mut self, location: ObjectLocation, delivering: FetchEntry) -> u32 {
-        let entry = *self.entry_of.entry(location).or_insert_with(|| {
-            self.entries.push(location);
-            self.reached_by.push(Vec::new());
-            read_index(self.entries.len() - 1)
-        });
-        self.reached_by[entry as usize].push(delivering);
-        entry
-    }
-
     /// Each entry's object and the fetch entries that delivered it, and the
     /// related entries reaching them from the parent's.
-    fn finished(self) -> (Vec<ObjectLocation>, Vec<Vec<FetchEntry>>, RelatedEntries) {
+    fn finished(self) -> (Vec<ObjectLocation>, Vec<Box<[FetchEntry]>>, RelatedEntries) {
         let starts = std::iter::once(0).chain(self.starts).collect();
         let related = RelatedEntries {
             starts,

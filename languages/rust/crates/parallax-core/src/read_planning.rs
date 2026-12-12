@@ -876,7 +876,9 @@ fn plan_index(index: usize) -> u32 {
 /// position after its parent and the positions of one depth together.
 /// Paths of different guards filling one view share its position. A
 /// relationship is loaded at an entry where some fetch of the position it
-/// reaches read keys from that entry, and unloaded elsewhere.
+/// reaches read keys from that entry, and unloaded elsewhere; an entry
+/// stands only for paths that the same fetches delivered, so what it shows
+/// never depends on another root's path.
 #[derive(Debug, PartialEq, Eq)]
 pub struct IncludeTree(Box<[TreePosition]>);
 
