@@ -2,7 +2,7 @@
 //! its columns, each row-owning entity's mapping from member to column, and
 //! the mapping one read statement builds from both.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use super::{Owner, owners};
 use crate::inheritance::Families;
@@ -106,6 +106,15 @@ impl Table {
     pub fn column(&self, position: ColumnPosition) -> &Column {
         &self.columns[position.index()]
     }
+
+    /// The column holding each row's tag, where a table-per-hierarchy family
+    /// shares the table.
+    pub(crate) fn tag_column(&self) -> Option<ColumnPosition> {
+        self.columns
+            .iter()
+            .position(|column| column.tier == ColumnTier::Discriminator)
+            .map(ColumnPosition)
+    }
 }
 
 /// Every mapping owner's table and every row-owning entity's mapping, by
@@ -198,11 +207,13 @@ impl<'m> EntityMetadata<'m, Accepted> {
 
 /// How the rows of the concretes one read statement selects line up in its
 /// result: each table it reads, with the column each result cell takes from
-/// it, and where each concrete's members land among those cells.
+/// it, where each concrete's members land among those cells, and the cell
+/// telling a row's concrete where several may share the table.
 #[derive(Debug)]
 pub(crate) struct ConcreteSelectionMapping<'m> {
     tables: Box<[MappedTable<'m>]>,
     concretes: Box<[MappedConcrete]>,
+    tag_cell: Option<usize>,
 }
 
 /// One table a read statement selects from, and the column each result cell
@@ -213,38 +224,70 @@ pub(crate) struct MappedTable<'m> {
     pub(crate) cell_columns: Box<[ColumnPosition]>,
 }
 
-/// Each of a concrete's members' result cell, by member position.
-#[derive(Debug)]
+/// One concrete a read statement's rows may be, and each of its members'
+/// result cell, by member position.
+#[derive(Debug, Clone)]
 pub(crate) struct MappedConcrete {
+    pub(crate) entity: EntityId,
     pub(crate) member_cells: Box<[usize]>,
 }
 
 impl<'m> ConcreteSelectionMapping<'m> {
-    /// The mapping of a read of `entity`'s rows alone: the columns of its
-    /// table that store its members, one cell each in table order, so a
-    /// table its family shares contributes neither its tag column nor a
-    /// sibling's columns.
+    /// The mapping of a read of `entity`'s rows: the columns of the table
+    /// its concretes share that store a member of at least one of them, one
+    /// cell each in table order, and for an abstract position the tag column
+    /// besides. A concrete's read therefore projects neither its tag column
+    /// nor a sibling's columns.
     pub(crate) fn of(entity: EntityMetadata<'m>) -> Self {
-        #[expect(clippy::expect_used, reason = "only a row-owning entity is selected")]
-        let mapping = entity
-            .mapping()
-            .expect("a read selects a row-owning entity");
-        let (members, cell_columns): (Vec<MemberPosition>, Vec<ColumnPosition>) =
-            mapping.stored_members().unzip();
-        let mut member_cells = vec![None; entity.attributes().count()];
-        for (cell, member) in members.into_iter().enumerate() {
-            member_cells[member.index()] = Some(cell);
-        }
-        let member_cells = member_cells
-            .into_iter()
-            .map(|cell| cell.unwrap_or_else(|| unreachable!()))
+        let mappings: Vec<(EntityId, EntityMapping<'m>)> = entity
+            .concretes()
+            .map(|concrete| {
+                #[expect(clippy::expect_used, reason = "a concrete owns rows")]
+                let mapping = concrete.mapping().expect("a concrete owns rows");
+                (concrete.id(), mapping)
+            })
             .collect();
+        let table = mappings[0].1.table();
+        let tag = table.tag_column().filter(|_| entity.is_abstract());
+        let stored: HashSet<ColumnPosition> = mappings
+            .iter()
+            .flat_map(|(_, mapping)| mapping.stored_members().map(|(_, column)| column))
+            .chain(tag)
+            .collect();
+        let cell_columns: Box<[ColumnPosition]> = (0..table.columns().len())
+            .map(ColumnPosition)
+            .filter(|column| stored.contains(column))
+            .collect();
+        let cells: HashMap<ColumnPosition, usize> = cell_columns
+            .iter()
+            .enumerate()
+            .map(|(cell, &column)| (column, cell))
+            .collect();
+        let concretes = mappings
+            .iter()
+            .map(|&(concrete, mapping)| {
+                let mut member_cells =
+                    vec![None; entity.entity_by_id(concrete).attributes().count()];
+                for (member, column) in mapping.stored_members() {
+                    member_cells[member.index()] = Some(cells[&column]);
+                }
+                MappedConcrete {
+                    entity: concrete,
+                    member_cells: member_cells
+                        .into_iter()
+                        .map(|cell| cell.unwrap_or_else(|| unreachable!()))
+                        .collect(),
+                }
+            })
+            .collect();
+        let tag_cell = tag.map(|column| cells[&column]);
         Self {
             tables: Box::new([MappedTable {
-                table: mapping.table(),
-                cell_columns: cell_columns.into(),
+                table,
+                cell_columns,
             }]),
-            concretes: Box::new([MappedConcrete { member_cells }]),
+            concretes,
+            tag_cell,
         }
     }
 
@@ -254,6 +297,12 @@ impl<'m> ConcreteSelectionMapping<'m> {
 
     pub(crate) fn concretes(&self) -> &[MappedConcrete] {
         &self.concretes
+    }
+
+    /// The cell holding each row's tag, which an abstract position's read
+    /// projects to tell its rows' concretes apart.
+    pub(crate) fn tag_cell(&self) -> Option<usize> {
+        self.tag_cell
     }
 
     /// How many cells each table's rows take in the result.

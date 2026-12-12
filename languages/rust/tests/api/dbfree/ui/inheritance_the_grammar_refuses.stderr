@@ -63,3 +63,27 @@ error: this name is empty
    |
 81 | #[parallax(tag_value = "")]
    |                        ^^
+
+error: only an abstract entity, a root or a `role = abstract_subtype` struct, lists its `variants`
+  --> ui/inheritance_the_grammar_refuses.rs:88:34
+   |
+88 | #[parallax(tag_value = "listed", variants(Payment))]
+   |                                  ^^^^^^^^
+
+error: only an abstract entity, a root or a `role = abstract_subtype` struct, lists its `variants`
+  --> ui/inheritance_the_grammar_refuses.rs:95:25
+   |
+95 | #[parallax(table = "g", variants(Payment))]
+   |                         ^^^^^^^^
+
+error: a variant names a struct by its path
+   --> ui/inheritance_the_grammar_refuses.rs:102:88
+    |
+102 | #[parallax(table = "h", strategy = table_per_hierarchy, tag(column = "kind"), variants(Vec<Payment>))]
+    |                                                                                        ^^^^^^^^^^^^
+
+error: this key is declared twice
+   --> ui/inheritance_the_grammar_refuses.rs:109:91
+    |
+109 | #[parallax(table = "i", strategy = table_per_hierarchy, tag(column = "kind"), variants(), variants())]
+    |                                                                                           ^^^^^^^^^^

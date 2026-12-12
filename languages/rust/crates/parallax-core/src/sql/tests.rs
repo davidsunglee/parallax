@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::num::NonZeroUsize;
 
 use super::{ReadInputs, ReadLock, StatementCache, StatementShape};
@@ -6,8 +7,8 @@ use crate::dialect::Dialect;
 use crate::form_model;
 use crate::model::{
     AttributeDeclaration, Cardinality, DomainModel, EntityDeclaration, EntityIdentity,
-    EntityReference, IndexDeclaration, NullPlacement, PrimaryKeyGeneration,
-    RelationshipDeclaration, SortDirection,
+    EntityReference, IndexDeclaration, Inheritance, InheritanceStrategy, NullPlacement,
+    PrimaryKeyGeneration, RelationshipDeclaration, SortDirection,
 };
 use crate::neutral_type::NeutralType;
 use crate::object_query::{ObjectQuery, SortKey};
@@ -1049,5 +1050,92 @@ fn a_match_reads_a_shared_join_only_where_its_condition_reads_that_row_alone() {
          left join px.customer t2 on t2.id = t1.customer_id \
          where t2.id is null and t2.name = ?",
         "a presence past a shared hop reads the join of its target from that hop's join"
+    );
+}
+
+const PAYMENT: EntityIdentity = EntityIdentity::new(Some("billing"), "Payment");
+const ONLINE: EntityIdentity = EntityIdentity::new(Some("billing"), "OnlinePayment");
+const IN_STORE: EntityIdentity = EntityIdentity::new(Some("billing"), "InStorePayment");
+
+/// Payments in one shared table: card and wallet payments under the abstract
+/// online payment, and cash under the abstract in-store payment.
+fn billing() -> DomainModel {
+    let member = |name| AttributeDeclaration::new(name, NeutralType::String, None).nullable(true);
+    let parent = |identity| EntityReference::Exact(identity);
+    let concrete = |name, parent_identity, tag, attribute| {
+        EntityDeclaration::new(EntityIdentity::new(Some("billing"), name))
+            .attributes([member(attribute)])
+            .inheritance(Some(Inheritance::ConcreteSubtype {
+                parent: parent(parent_identity),
+                tag_value: Some(Cow::Borrowed(tag)),
+            }))
+    };
+    let abstract_subtype = |identity, attribute| {
+        EntityDeclaration::new(identity)
+            .attributes([member(attribute)])
+            .inheritance(Some(Inheritance::AbstractSubtype {
+                parent: parent(PAYMENT),
+            }))
+    };
+    form_model(vec![
+        EntityDeclaration::new(PAYMENT)
+            .table(Some("payment"))
+            .attributes([
+                AttributeDeclaration::new("id", NeutralType::Int64, None)
+                    .primary_key(Some(PrimaryKeyGeneration::ApplicationAssigned)),
+                member("amount"),
+            ])
+            .inheritance(Some(Inheritance::Root(
+                InheritanceStrategy::TablePerHierarchy {
+                    tag_column: Cow::Borrowed("kind"),
+                },
+            ))),
+        abstract_subtype(ONLINE, "gateway"),
+        abstract_subtype(IN_STORE, "till"),
+        concrete("CardPayment", ONLINE, "card", "network"),
+        concrete("WalletPayment", ONLINE, "wallet", "provider"),
+        concrete("CashPayment", IN_STORE, "cash", "tendered"),
+    ])
+    .unwrap()
+}
+
+fn family_read(entity: &EntityIdentity) -> (String, Vec<Bind>) {
+    let model = billing();
+    let plan = ReadPlan::new(
+        model.entity(entity).unwrap(),
+        ObjectQuery::filtered(Predicate::Constant(true)),
+    )
+    .unwrap();
+    rendered(&model, &plan)
+}
+
+#[test]
+fn an_abstract_read_projects_its_concretes_columns_and_the_tag_and_guards_below_the_root() {
+    assert_eq!(
+        family_read(&PAYMENT),
+        (
+            "select t0.id, t0.kind, t0.amount, t0.gateway, t0.till, t0.network, t0.tendered, \
+             t0.provider from px.payment t0"
+                .to_owned(),
+            vec![]
+        )
+    );
+    assert_eq!(
+        family_read(&ONLINE),
+        (
+            "select t0.id, t0.kind, t0.amount, t0.gateway, t0.network, t0.provider from \
+             px.payment t0 where t0.kind in (?, ?)"
+                .to_owned(),
+            vec![text("card"), text("wallet")]
+        )
+    );
+    assert_eq!(
+        family_read(&IN_STORE),
+        (
+            "select t0.id, t0.kind, t0.amount, t0.till, t0.tendered from px.payment t0 \
+             where t0.kind = ?"
+                .to_owned(),
+            vec![text("cash")]
+        )
     );
 }

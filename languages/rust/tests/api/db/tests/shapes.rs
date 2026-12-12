@@ -9,6 +9,7 @@ use parallax_postgres::{PostgresAdapter, PostgresBinding, PostgresTable};
 #[derive(Entity)]
 #[parallax(namespace = "billing", table = "payments")]
 #[parallax(strategy = table_per_hierarchy, tag(column = "kind"))]
+#[parallax(variants(CardPayment))]
 pub struct Payment {
     #[parallax(primary_key)]
     pub id: i64,
@@ -25,6 +26,7 @@ pub struct CardPayment {
 
 #[derive(Entity)]
 #[parallax(namespace = "billing", strategy = table_per_concrete_subtype)]
+#[parallax(variants(Van))]
 pub struct Vehicle {
     #[parallax(primary_key)]
     pub id: i64,
@@ -102,7 +104,7 @@ async fn a_read_refuses_an_entity_that_is_not_plain() {
     .unwrap()
     .using_database_login();
     let unsupported = (ErrorKind::Usage, "entity-shape-unsupported");
-    assert_eq!(failure(db.find(Payment::all()).await), unsupported);
+    assert_eq!(failure(db.find(Vehicle::all()).await), unsupported);
     assert_eq!(failure(db.find(Van::all()).await), unsupported);
     assert_eq!(
         failure(db.find(Wire::query("billing.Fee")).await),

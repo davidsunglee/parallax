@@ -100,6 +100,25 @@ impl<'m> EntityMetadata<'m> {
             })
     }
 
+    /// The concrete entities a read of the entity selects, in canonical
+    /// order: the concrete subtypes at or below a family participant, and a
+    /// standalone entity alone.
+    pub fn concretes(&self) -> impl Iterator<Item = EntityMetadata<'m>> + use<'m> {
+        let placement = self.placement();
+        let standalone = placement.is_none().then_some(*self);
+        placement
+            .into_iter()
+            .flat_map(|placement| placement.concretes())
+            .chain(standalone)
+    }
+
+    /// Whether the entity is an abstract position of an inheritance family:
+    /// its root or an abstract subtype, which stores no rows of its own.
+    pub(crate) fn is_abstract(&self) -> bool {
+        self.placement()
+            .is_some_and(|placement| !placement.is_concrete())
+    }
+
     /// The root of the entity's family, or the entity itself outside one:
     /// the entity whose table and key identify its rows among every
     /// member's.

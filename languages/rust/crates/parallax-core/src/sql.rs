@@ -16,6 +16,7 @@ use crate::object_query::MemberSortKey;
 use crate::planned_step::{ChangeKind, PlannedStep};
 use crate::predicate::JoinedPredicate;
 use crate::read_planning::{ReadPlan, TreePositionFetch};
+pub(crate) use crate::storage_layout::MappedConcrete;
 use crate::value::{MemberMask, Value};
 pub(crate) use placeholder::{
     InputSupplier, Placeholder, ReadInput, ReadInputs, WriteInput, binds,
@@ -189,14 +190,19 @@ impl StatementShape {
     }
 }
 
-/// A shape's text, the cell of each member of the entity a read returns and
-/// of each sort-key value a stream page captures, and what each of its
-/// placeholders binds, in text order.
+/// A shape's text, the concretes a read's rows may be with the cell of each
+/// of their members, the cell telling a row's concrete where they are
+/// several, the cell of each sort-key value a stream page captures, and
+/// what each of its placeholders binds, in text order.
 #[derive(Debug)]
 pub(crate) struct StatementTemplate {
     sql: Arc<str>,
-    /// Each member's cell, in member order.
-    member_cells: Box<[usize]>,
+    /// Each concrete a read's rows may be, in canonical order, with each of
+    /// its members' cells; none for a write.
+    concretes: Box<[MappedConcrete]>,
+    /// The cell naming each row's concrete; none where every row is the one
+    /// concrete a read selects, and for a write.
+    variant_cell: Option<VariantCell>,
     /// The cell capturing each Continuation Order term's sort-key value, in
     /// term order; none but a stream page's.
     capture_cells: Box<[usize]>,
@@ -206,13 +212,33 @@ pub(crate) struct StatementTemplate {
     write_placeholders: Box<[Placeholder<WriteInput>]>,
 }
 
+/// A result cell whose value names a row's concrete, and the value naming
+/// each concrete a read selects, in the order its template lists them.
+#[derive(Debug)]
+pub(crate) struct VariantCell {
+    pub(crate) cell: usize,
+    names: Box<[Value]>,
+}
+
+impl VariantCell {
+    /// The index among its template's concretes of the one `name` names;
+    /// none where it names none of them.
+    pub(crate) fn concrete(&self, name: &Value) -> Option<usize> {
+        self.names.iter().position(|named| named == name)
+    }
+}
+
 impl StatementTemplate {
     pub(crate) fn sql(&self) -> &Arc<str> {
         &self.sql
     }
 
-    pub(crate) fn member_cells(&self) -> &[usize] {
-        &self.member_cells
+    pub(crate) fn concretes(&self) -> &[MappedConcrete] {
+        &self.concretes
+    }
+
+    pub(crate) fn variant_cell(&self) -> Option<&VariantCell> {
+        self.variant_cell.as_ref()
     }
 
     pub(crate) fn capture_cells(&self) -> &[usize] {

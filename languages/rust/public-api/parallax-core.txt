@@ -1785,6 +1785,7 @@ pub fn parallax_core::EntityMetadata<'m, parallax_core::model::metadata::stage::
 pub fn parallax_core::EntityMetadata<'m, parallax_core::model::metadata::stage::Accepted>::owned_table(&self) -> core::option::Option<&'m parallax_core::Table>
 pub fn parallax_core::EntityMetadata<'m, parallax_core::model::metadata::stage::Accepted>::owns_table(&self) -> bool
 impl<'m> parallax_core::EntityMetadata<'m>
+pub fn parallax_core::EntityMetadata<'m>::concretes(&self) -> impl core::iter::traits::iterator::Iterator<Item = parallax_core::EntityMetadata<'m>> + use<'m>
 pub fn parallax_core::EntityMetadata<'m>::wire_type(&self) -> core::option::Option<&'m parallax_core::Value>
 impl<'m, S: core::clone::Clone + parallax_core::model::metadata::stage::Stage> core::clone::Clone for parallax_core::EntityMetadata<'m, S> where <S as parallax_core::model::metadata::stage::Stage>::Facets: core::clone::Clone
 pub fn parallax_core::EntityMetadata<'m, S>::clone(&self) -> Self

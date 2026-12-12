@@ -9,6 +9,7 @@ use parallax_descriptor::{LoadError, check_drift, from_json, from_yaml, to_json,
 #[parallax(namespace = "billing", table = "payments", persistence = read_only)]
 #[parallax(strategy = table_per_hierarchy, tag(column = "kind"))]
 #[parallax(optimistic_locking(version: i64))]
+#[parallax(variants(CardPayment, ChequePayment, Refund, VoucherPayment, WalletPayment))]
 pub struct Payment {
     #[parallax(primary_key, key_sequence("payment_id"))]
     pub id: i64,
@@ -17,6 +18,7 @@ pub struct Payment {
 
 #[derive(Entity)]
 #[parallax(namespace = "billing", role = abstract_subtype)]
+#[parallax(variants(CardPayment, WalletPayment))]
 pub struct OnlinePayment {
     #[parallax(parent)]
     pub payment: Payment,
@@ -41,6 +43,7 @@ pub struct WalletPayment {
 #[derive(Entity)]
 #[parallax(namespace = "ledger", temporality = bitemporal)]
 #[parallax(strategy = table_per_concrete_subtype)]
+#[parallax(variants(Credit))]
 pub struct Entry {
     #[parallax(primary_key)]
     pub id: i64,
@@ -83,6 +86,7 @@ pub struct VoucherPayment {
 
 #[derive(Entity)]
 #[parallax(strategy = table_per_concrete_subtype)]
+#[parallax(variants(Truck, Van))]
 pub struct Vehicle {
     #[parallax(primary_key)]
     pub id: i64,
@@ -339,6 +343,7 @@ fn a_subtype_struct_reads_each_ancestor_s_members_flat_and_is_each_ancestor() {
 #[derive(Entity)]
 #[parallax(namespace = "aviation", table = "crafts")]
 #[parallax(strategy = table_per_hierarchy, tag(column = "kind"))]
+#[parallax(variants(Glider))]
 pub struct Craft {
     #[parallax(primary_key)]
     pub id: i64,

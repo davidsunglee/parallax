@@ -10,6 +10,7 @@ mod sessions;
 mod standin;
 mod writes;
 
+use std::collections::BTreeSet;
 use std::future::Future;
 use std::path::Path;
 use std::pin::Pin;
@@ -17,7 +18,7 @@ use std::sync::Arc;
 
 use parallax::{
     Cardinality, ColumnTier, Database, DomainModel, EntityMetadata, InheritanceMetadata, Node,
-    Readable, RelationshipKind, RelationshipMetadata, ScopedDatabase, Wire, WireQuery,
+    Readable, RelationshipKind, RelationshipMetadata, ScopedDatabase, Value, Wire, WireQuery,
 };
 use parallax_core::{AccessMode, Bind, Binding, DatabaseAdapter, ResolvedBinding, WIRE_TYPE_KEY};
 use parallax_fixture_db::{PINNED_POSTGRES, Provisioner, TestDatabase};
@@ -199,15 +200,20 @@ impl Context<'_> {
     }
 
     /// The rows of the roots `roots`, each node's Wire value keyed by its
-    /// attributes' columns, and a family participant's by `_type` besides,
-    /// the shape a case states rows in; what a root's included
-    /// relationships reach is no part of its row.
+    /// concrete entity's attribute columns, and a family participant's by
+    /// `_type` besides, the shape a case states rows in. A row carries null
+    /// in each column another concrete the target selects stores, and what a
+    /// root's included relationships reach is no part of its row.
     fn rows(
         &self,
         target: &str,
         roots: impl Iterator<Item = Node<Wire>>,
     ) -> Result<JsonValue, Unassembled> {
         let entity = self.entity(target)?;
+        let columns: BTreeSet<&str> = entity
+            .concretes()
+            .flat_map(|concrete| concrete.attributes().map(|attribute| attribute.column()))
+            .collect();
         let rows = roots
             .map(|node| {
                 let JsonValue::Mapping(members) =
@@ -215,20 +221,31 @@ impl Context<'_> {
                 else {
                     return Err("a Wire value is not a mapping".to_owned());
                 };
-                members
+                let concrete = concrete_of(entity, &members)?;
+                let mut row = members
                     .iter()
-                    .filter(|(name, _)| entity.relationship(name).is_none())
+                    .filter(|(name, _)| concrete.relationship(name).is_none())
                     .map(|(name, literal)| {
                         if name == WIRE_TYPE_KEY {
                             return Ok((name.to_owned(), literal.clone()));
                         }
-                        entity
+                        concrete
                             .attribute(name)
                             .map(|attribute| (attribute.column().to_owned(), literal.clone()))
-                            .ok_or_else(|| format!("{} has no attribute {name}", entity.identity()))
+                            .ok_or_else(|| {
+                                format!("{} has no attribute {name}", concrete.identity())
+                            })
                     })
-                    .collect::<Result<Vec<_>, _>>()
-                    .map(object)
+                    .collect::<Result<Vec<_>, _>>()?;
+                let stated: BTreeSet<String> =
+                    row.iter().map(|(column, _)| column.clone()).collect();
+                row.extend(
+                    columns
+                        .iter()
+                        .filter(|column| !stated.contains(**column))
+                        .map(|column| ((*column).to_owned(), JsonValue::Null)),
+                );
+                Ok(object(row))
             })
             .collect::<Result<_, _>>()?;
         Ok(JsonValue::Sequence(rows))
@@ -897,4 +914,20 @@ fn object<K: Into<String>>(entries: impl IntoIterator<Item = (K, JsonValue)>) ->
         Mapping::from_entries(entries.into_iter().map(|(key, value)| (key.into(), value)))
             .expect("observation keys are distinct"),
     )
+}
+
+/// The concrete entity of a root's Wire value `members` under `target`: the
+/// one its `_type` names, or the target itself outside a family.
+fn concrete_of<'m>(
+    target: EntityMetadata<'m>,
+    members: &Mapping,
+) -> Result<EntityMetadata<'m>, String> {
+    let Some(JsonValue::String(named)) = members.get(WIRE_TYPE_KEY) else {
+        return Ok(target);
+    };
+    let named = Value::String(named.clone());
+    target
+        .concretes()
+        .find(|concrete| concrete.wire_type() == Some(&named))
+        .ok_or_else(|| format!("{} selects no concrete {named:?}", target.identity()))
 }

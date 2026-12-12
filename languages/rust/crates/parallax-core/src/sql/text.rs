@@ -13,7 +13,9 @@ use crate::neutral_type::NeutralType;
 use crate::object_query::MemberSortKey;
 use crate::predicate::{Comparison, Field, JoinedPredicate, PredicateShape, Quantifier, Reach};
 use crate::relationship::RelationshipNavigation;
-use crate::storage_layout::{Column, ColumnTier};
+
+use crate::inheritance::Placement;
+use crate::storage_layout::{Column, EntityMapping};
 use crate::value::Value;
 
 /// The marker opening a table alias where its table source introduces it.
@@ -101,9 +103,23 @@ fn numbered(sql: &str, verbatim: &[Cow<'_, str>]) -> String {
     numbered
 }
 
+/// The mapping a statement reads `entity`'s members through: its own, or
+/// for an abstract position of a table-per-hierarchy family its first
+/// concrete's, which stores each member the position declares in the column
+/// every concrete of the shared table stores it in.
+fn stored_through(entity: EntityMetadata<'_>) -> Option<EntityMapping<'_>> {
+    entity.mapping().or_else(|| {
+        entity
+            .placement()
+            .filter(Placement::table_per_hierarchy)
+            .and_then(|placement| placement.concretes().next())
+            .and_then(|concrete| concrete.mapping())
+    })
+}
+
 /// The column that stores `member` of `entity`, if it has one of its own.
 pub(super) fn member_column(entity: EntityMetadata<'_>, member: MemberPosition) -> Option<&Column> {
-    let mapping = entity.mapping()?;
+    let mapping = stored_through(entity)?;
     mapping
         .column_of(member)
         .map(|position| mapping.table().column(position))
@@ -116,35 +132,48 @@ pub(super) fn table_reference<'b>(
     entity: EntityMetadata<'_>,
     binding: &'b ResolvedBinding,
 ) -> &'b str {
-    entity
-        .mapping()
+    stored_through(entity)
         .and_then(|mapping| binding.table(model.entity_by_id(mapping.table().mapping_owner())))
         .map_or("", |table| table.sql_reference())
 }
 
-/// The tag column of the table a table-per-hierarchy family's concrete
-/// subtype shares, and the tag its rows carry there.
-#[derive(Clone, Copy)]
-pub(super) struct TagGuard<'m> {
+/// The tag column of the table a table-per-hierarchy family shares, and the
+/// tag of each concrete a statement of one participant's rows reads.
+#[derive(Clone)]
+pub(super) struct FamilyTags<'m> {
     /// The column's place in table order.
     pub(super) position: usize,
     pub(super) column: &'m Column,
-    pub(super) tag: &'m Value,
+    /// Each concrete's tag, in canonical order.
+    pub(super) tags: Box<[&'m Value]>,
+    /// Whether the statement tests the tag: every participant's does but
+    /// the root's, whose read spans the whole table.
+    pub(super) guarded: bool,
 }
 
-/// The tag guard every statement of `entity`'s rows carries, where it is a
-/// concrete subtype sharing its family's table: the one place a statement
-/// learns its tag column and tag.
-pub(super) fn tag_guard(entity: EntityMetadata<'_>) -> Option<TagGuard<'_>> {
-    let tag = entity.placement()?.tag()?;
-    let columns = entity.mapping()?.table().columns();
-    let position = columns
-        .iter()
-        .position(|column| column.tier() == ColumnTier::Discriminator)?;
-    Some(TagGuard {
-        position,
-        column: &columns[position],
-        tag,
+impl<'m> FamilyTags<'m> {
+    /// The tag of the one concrete subtype a write addresses.
+    pub(super) fn written(&self) -> &'m Value {
+        self.tags[0]
+    }
+}
+
+/// The tags every statement of `entity`'s rows reads and tests, where it
+/// is a participant of a family sharing one table: the one place a
+/// statement learns its tag column and tags.
+pub(super) fn family_tags(entity: EntityMetadata<'_>) -> Option<FamilyTags<'_>> {
+    let placement = entity.placement().filter(Placement::table_per_hierarchy)?;
+    let table = stored_through(entity)?.table();
+    let position = table.tag_column()?;
+    let tags = placement
+        .concretes()
+        .filter_map(|concrete| concrete.placement()?.tag())
+        .collect();
+    Some(FamilyTags {
+        position: position.index(),
+        column: table.column(position),
+        tags,
+        guarded: placement.root().id() != entity.id(),
     })
 }
 

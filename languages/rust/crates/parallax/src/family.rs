@@ -1,11 +1,14 @@
 //! What an entity's place in its inheritance family decides about its
 //! type: whether a write names it, and which entities it is.
 
+use std::marker::PhantomData;
+
 use parallax_core::Version;
 
 use crate::entity::Entity;
 use crate::field_type::KeyFieldType;
 use crate::framework_owned::Versioned;
+use crate::snapshot::Node;
 use crate::write::StatedTarget;
 
 /// An entity whose rows a write names: one outside any inheritance family,
@@ -23,7 +26,49 @@ pub trait ConcreteEntity: Entity {}
     message = "`{Self}` is not an abstract entity of an inheritance family",
     label = "an entity a write names"
 )]
-pub trait AbstractEntity: Entity {}
+pub trait AbstractEntity: Entity {
+    /// The enum of the concrete subtypes `variants(..)` lists, each holding
+    /// a node of its own struct.
+    type Variant;
+
+    /// The variant `node`'s object is: the node of its concrete subtype's
+    /// struct; none for an object of a concrete the enum does not list.
+    #[doc(hidden)]
+    fn variant(node: &Node<Self>) -> Option<Self::Variant>;
+}
+
+/// `Self` lists the concrete subtype `C` in its `variants(..)`, which the
+/// derive of `C`, or of an abstract subtype listing `C`, requires of its
+/// parent.
+#[doc(hidden)]
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` does not list `{C}` among its variants",
+    label = "`{C}` is a concrete subtype at or below `{Self}`",
+    note = "add `{C}` to `{Self}`'s `#[parallax(variants(..))]`"
+)]
+pub trait HasVariant<C: ConcreteEntity>: AbstractEntity {}
+
+/// `Self` is a concrete subtype at or below `P`, which `P`'s
+/// `variants(..)` may list.
+#[doc(hidden)]
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` is not a concrete subtype of `{P}`",
+    label = "listed in `{P}`'s `variants(..)`",
+    note = "`variants(..)` lists the concrete subtypes at or below an abstract entity"
+)]
+pub trait VariantOf<P: AbstractEntity>: ConcreteEntity + IsA<P> {}
+
+impl<P: AbstractEntity, C: ConcreteEntity + IsA<P>> VariantOf<P> for C {}
+
+/// Well formed when `P` lists `C` among its variants, so a derive that
+/// names it refuses a concrete subtype its abstract parent omits.
+#[doc(hidden)]
+pub struct VariantListed<P: HasVariant<C>, C: ConcreteEntity>(PhantomData<(P, C)>);
+
+/// Well formed when `C` is a concrete subtype at or below `P`, so a derive
+/// that names it refuses a `variants(..)` entry that is not one.
+#[doc(hidden)]
+pub struct VariantEntry<P: AbstractEntity, C: VariantOf<P>>(PhantomData<(P, C)>);
 
 /// `Self` is the entity `P` or one of its subtypes, at any depth, so a
 /// value of `Self` reads as a `P`.

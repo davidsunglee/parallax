@@ -7,7 +7,7 @@ mod families;
 mod writes;
 
 pub use facet::WIRE_TYPE_KEY;
-pub(crate) use facet::{InheritanceFacet, compile};
+pub(crate) use facet::{InheritanceFacet, Placement, compile};
 #[cfg(test)]
 pub(crate) use families::InheritanceCode;
 pub(crate) use families::{Families, TableGroup, families, validate};

@@ -9,15 +9,18 @@ use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::sync::Arc;
 
+use crate::WIRE_TYPE_KEY;
 use crate::concurrency::Concurrency;
 use crate::database_binding::ResolvedBinding;
 use crate::database_call::{Pace, call};
 use crate::error::{Error, ErrorKind};
 use crate::model::{DomainModel, EntityId, EntityMetadata, MemberPosition};
+use crate::neutral_type::NeutralType;
 use crate::port::{Bind, PortConnection, PortError, ResultSet, ResultSetRow, Statement};
 use crate::read_planning::{Continuation, IncludeTree, ReadPlan};
 use crate::sql::{
-    ReadInputs, ReadLock, StatementCache, StatementShape, StatementTemplate, Window, binds,
+    MappedConcrete, ReadInputs, ReadLock, StatementCache, StatementShape, StatementTemplate,
+    Window, binds,
 };
 use crate::value::{EntityRow, KeyValue, ObjectKey, Value};
 use crate::value_types::ConversionError;
@@ -55,38 +58,103 @@ pub enum StreamAfterPage<Next> {
 }
 
 /// The rows one tree position's fetch returned: the statement's template,
-/// which says where each member's cell is, its result set, and how many of
-/// its leading rows the read keeps; none where the position ran no
-/// statement, as a back reference never does and an included position
-/// whose parents hold no key to look up does not.
-struct TreePositionRows(Option<(Arc<StatementTemplate>, Box<dyn ResultSet>, usize)>);
+/// which says which concretes its rows may be and where each member's cell
+/// is, its result set, each row's concrete, and how many of its leading
+/// rows the read keeps; none where the position ran no statement, as a back
+/// reference never does and an included position whose parents hold no key
+/// to look up does not.
+struct TreePositionRows(Option<FetchedStatement>);
+
+struct FetchedStatement {
+    template: Arc<StatementTemplate>,
+    rows: Box<dyn ResultSet>,
+    /// Each row's concrete, by its index among the template's; none where
+    /// the template names one concrete, which every row is.
+    concretes: Option<Box<[u32]>>,
+    kept: usize,
+}
 
 impl TreePositionRows {
-    fn answered(template: Arc<StatementTemplate>, rows: Box<dyn ResultSet>) -> Self {
+    /// The rows `template`'s statement returned, each filed under the
+    /// concrete its variant cell names.
+    ///
+    /// A row whose tag names no concrete the read selects is refused, so
+    /// the read publishes nothing.
+    fn answered(
+        model: &DomainModel,
+        template: Arc<StatementTemplate>,
+        rows: Box<dyn ResultSet>,
+    ) -> Result<Self, Error> {
+        let concretes = template
+            .variant_cell()
+            .map(|variant| {
+                (0..rows.len())
+                    .map(|row| {
+                        let name = read_cell(rows.row(row), variant.cell, NeutralType::String)?;
+                        variant
+                            .concrete(&name)
+                            .map(read_index)
+                            .ok_or_else(|| unknown_tag(model, &template))
+                    })
+                    .collect::<Result<_, _>>()
+            })
+            .transpose()?;
         let kept = rows.len();
-        Self(Some((template, rows, kept)))
+        Ok(Self(Some(FetchedStatement {
+            template,
+            rows,
+            concretes,
+            kept,
+        })))
+    }
+
+    fn statement(&self) -> &FetchedStatement {
+        self.0.as_ref().unwrap_or_else(|| unreachable!())
     }
 
     /// The rows the read keeps.
     fn len(&self) -> usize {
-        self.0.as_ref().map_or(0, |(_, _, kept)| *kept)
+        self.0.as_ref().map_or(0, |statement| statement.kept)
     }
 
     /// The rows keeping only the first `kept`, so that no row past them is
     /// decoded, published or followed below.
     fn keep(self, kept: usize) -> Self {
-        Self(
-            self.0
-                .map(|(template, rows, held)| (template, rows, held.min(kept))),
-        )
+        Self(self.0.map(|statement| FetchedStatement {
+            kept: statement.kept.min(kept),
+            ..statement
+        }))
     }
 
-    fn members<'f>(&'f self, entity: EntityMetadata<'f>, row: usize) -> MemberCells<'f> {
-        let (template, rows, _) = self.0.as_ref().unwrap_or_else(|| unreachable!());
+    /// The concrete every row is, where the position's statement names one
+    /// or ran none: then `position_entity`, the entity the tree position
+    /// reads.
+    fn single_concrete(&self, position_entity: EntityId) -> Option<EntityId> {
+        match &self.0 {
+            None => Some(position_entity),
+            Some(statement) => statement
+                .concretes
+                .is_none()
+                .then(|| statement.template.concretes()[0].entity),
+        }
+    }
+
+    /// The concrete the row at `row` is, and each of its members' cells.
+    fn concrete(&self, row: usize) -> &MappedConcrete {
+        let statement = self.statement();
+        let index = statement
+            .concretes
+            .as_ref()
+            .map_or(0, |concretes| concretes[row] as usize);
+        &statement.template.concretes()[index]
+    }
+
+    fn members<'f>(&'f self, model: &'f DomainModel, row: usize) -> MemberCells<'f> {
+        let concrete = self.concrete(row);
         MemberCells {
-            row: rows.row(row),
-            entity,
-            cells: template.member_cells(),
+            row: self.statement().rows.row(row),
+            entity: model.entity_by_id(concrete.entity),
+            cells: &concrete.member_cells,
         }
     }
 
@@ -99,28 +167,42 @@ impl TreePositionRows {
         ordered: &[MemberPosition],
         row: usize,
     ) -> Result<Box<[Value]>, Error> {
-        let (template, rows, _) = self.0.as_ref().unwrap_or_else(|| unreachable!());
-        let row = rows.row(row);
+        let statement = self.statement();
+        let row = statement.rows.row(row);
         ordered
             .iter()
-            .zip(template.capture_cells())
-            .map(|(&member, &cell)| {
-                row.value(cell, entity.member(member).neutral_type())
-                    .map_err(|error| Error::from(PortError::Cell(error)))
-            })
+            .zip(statement.template.capture_cells())
+            .map(|(&member, &cell)| read_cell(row, cell, entity.member(member).neutral_type()))
             .collect()
     }
 
-    /// The value of `member` in the row at `row`, read as its declared type.
+    /// The value of `member` in the row at `row`, read as its concrete
+    /// declares it. A member the tree position's entity declares has the
+    /// same position in every concrete at or below it.
     fn value(
         &self,
-        entity: EntityMetadata<'_>,
+        model: &DomainModel,
         row: usize,
         member: MemberPosition,
     ) -> Result<Value, Error> {
-        let (template, rows, _) = self.0.as_ref().unwrap_or_else(|| unreachable!());
-        cell(rows.row(row), entity, template.member_cells(), member)
+        self.members(model, row).value(member)
     }
+}
+
+/// The refusal of a row of `template`'s statement whose tag names no
+/// concrete the read selects. Its stored tag is not spelled.
+fn unknown_tag(model: &DomainModel, template: &StatementTemplate) -> Error {
+    let family = model
+        .entity_by_id(template.concretes()[0].entity)
+        .family_root();
+    Error::new(
+        ErrorKind::InvalidData,
+        "stored-data-family-tag-unknown",
+        format!(
+            "a row of the {} family holds a tag that names no concrete subtype the read selects",
+            family.identity()
+        ),
+    )
 }
 
 /// Where a fetched row is before it is decoded: the tree position whose
@@ -187,10 +269,9 @@ impl<'f> FetchedConcreteRows<'f> {
     pub fn rows(&self) -> impl Iterator<Item = MemberCells<'f>> + use<'f> {
         let graph = self.graph;
         let concrete_rows = self.concrete_rows;
-        let entity = graph.model.entity_by_id(concrete_rows.entity);
         (0..concrete_rows.len(&graph.position_rows)).map(move |object| {
             let RowLocation { tree_position, row } = concrete_rows.at(read_index(object));
-            graph.position_rows[tree_position as usize].members(entity, row as usize)
+            graph.position_rows[tree_position as usize].members(&graph.model, row as usize)
         })
     }
 }
@@ -261,35 +342,62 @@ pub struct TreePositionEntries {
 enum ObjectLocations {
     /// Every entry's object is in one concrete's arena, at these indices.
     SingleConcrete { arena: u32, objects: IndexList },
+    /// The entries' objects are in several concretes' arenas, each where
+    /// its location says.
+    ManyConcretes(Box<[ObjectLocation]>),
 }
 
 impl ObjectLocations {
+    /// The compact form of `locations`, each entry's in order, where they
+    /// share one arena: `arena`, for a tree position of no entries.
+    fn of(locations: Vec<ObjectLocation>, arena: Option<u32>) -> Self {
+        let first = locations.first().map(|location| location.arena).or(arena);
+        match first {
+            Some(arena) if locations.iter().all(|location| location.arena == arena) => {
+                Self::SingleConcrete {
+                    arena,
+                    objects: IndexList::At(
+                        locations.iter().map(|location| location.object).collect(),
+                    ),
+                }
+            }
+            _ => Self::ManyConcretes(locations.into()),
+        }
+    }
+
     fn len(&self) -> u32 {
-        let Self::SingleConcrete { objects, .. } = self;
-        objects.len()
+        match self {
+            Self::SingleConcrete { objects, .. } => objects.len(),
+            Self::ManyConcretes(locations) => read_index(locations.len()),
+        }
     }
 
     fn location(&self, entry: u32) -> ObjectLocation {
-        let Self::SingleConcrete { arena, objects } = self;
-        ObjectLocation {
-            arena: *arena,
-            object: objects.at(entry),
+        match self {
+            Self::SingleConcrete { arena, objects } => ObjectLocation {
+                arena: *arena,
+                object: objects.at(entry),
+            },
+            Self::ManyConcretes(locations) => locations[entry as usize],
         }
     }
 
     /// The locations of the entries `entries` names, each an index among
     /// these.
     fn picked(&self, entries: &IndexList) -> Self {
-        let Self::SingleConcrete { arena, objects } = self;
-        let objects = match objects {
-            IndexList::First(_) => entries.clone(),
-            IndexList::At(_) => {
-                IndexList::At(entries.iter().map(|entry| objects.at(entry)).collect())
+        match self {
+            Self::SingleConcrete { arena, objects } => Self::SingleConcrete {
+                arena: *arena,
+                objects: match objects {
+                    IndexList::First(_) => entries.clone(),
+                    IndexList::At(_) => {
+                        IndexList::At(entries.iter().map(|entry| objects.at(entry)).collect())
+                    }
+                },
+            },
+            Self::ManyConcretes(_) => {
+                Self::ManyConcretes(entries.iter().map(|entry| self.location(entry)).collect())
             }
-        };
-        Self::SingleConcrete {
-            arena: *arena,
-            objects,
         }
     }
 }
@@ -465,6 +573,16 @@ impl<'f> MemberCells<'f> {
     }
 }
 
+/// The value of `row`'s cell at `cell`, read as `neutral_type`.
+fn read_cell(
+    row: &dyn ResultSetRow,
+    cell: usize,
+    neutral_type: NeutralType,
+) -> Result<Value, Error> {
+    row.value(cell, neutral_type)
+        .map_err(|error| Error::from(PortError::Cell(error)))
+}
+
 /// The value of `member` of `entity` in `row`, whose member cells are
 /// `cells`, read as the member's declared type.
 fn cell(
@@ -474,9 +592,7 @@ fn cell(
     member: MemberPosition,
 ) -> Result<Value, Error> {
     let attribute = entity.member(member);
-    let value = row
-        .value(cells[member.index()], attribute.neutral_type())
-        .map_err(|error| Error::from(PortError::Cell(error)))?;
+    let value = read_cell(row, cells[member.index()], attribute.neutral_type())?;
     match value {
         Value::Null if attribute.nullable() => Ok(Value::Null),
         Value::Null => Err(invalid(attribute.name(), "a null")),
@@ -548,7 +664,7 @@ impl Reading<'_> {
                         "a read fetched more rows than a snapshot holds",
                     ));
                 }
-                Ok(TreePositionRows::answered(template, rows))
+                TreePositionRows::answered(self.model, template, rows)
             })
             .collect()
     }
@@ -774,10 +890,7 @@ impl FetchedGraphBuilder<'_> {
                 let (picked, related) = attached(
                     &joined,
                     &rows,
-                    (
-                        self.model.entity_by_id(tree.entity(tree_position)),
-                        navigation.target_member(),
-                    ),
+                    (self.model, navigation.target_member()),
                     navigation.to_many(),
                 )?;
                 (rows, EntrySources::FetchedRows(picked), related)
@@ -806,12 +919,11 @@ impl FetchedGraphBuilder<'_> {
             "an Include Path ends at a back reference, so nothing is fetched below one"
         );
         let rows = sources.indices();
-        let entity = self.model.entity_by_id(tree.entity(parent));
         let joined: Vec<Option<KeyValue>> = rows
             .iter()
             .map(|row| {
                 self.position_rows[parent as usize]
-                    .value(entity, row as usize, navigation.source_member())
+                    .value(self.model, row as usize, navigation.source_member())
                     .map(|value| (value != Value::Null).then_some(KeyValue(value)))
             })
             .collect::<Result<_, _>>()?;
@@ -911,12 +1023,12 @@ impl FetchedGraphBuilder<'_> {
 fn attached(
     joined: &[Option<KeyValue>],
     rows: &TreePositionRows,
-    (entity, target): (EntityMetadata<'_>, MemberPosition),
+    (model, target): (&DomainModel, MemberPosition),
     to_many: bool,
 ) -> Result<(IndexList, RelatedEntries), Error> {
     let mut children: HashMap<KeyValue, Vec<u32>> = HashMap::new();
     for row in 0..rows.len() {
-        let key = rows.value(entity, row, target)?;
+        let key = rows.value(model, row, target)?;
         children
             .entry(KeyValue(key))
             .or_default()
@@ -938,13 +1050,11 @@ fn attached(
     Ok((IndexList::At(held.into()), RelatedEntries(starts)))
 }
 
-/// One logical row the read observed with unequal stored values: the
-/// concrete group holding it, its key, and the object each unequal
-/// observation of it is decoded to.
+/// One logical row the read observed with unequal stored values: its key,
+/// and the object each unequal observation of it is decoded to.
 struct FetchedRowConflict {
-    group: u32,
     key: ObjectKey,
-    rows: Vec<u32>,
+    objects: Vec<ObjectLocation>,
 }
 
 /// Each concrete entity's rows, in the order the read first reached it,
@@ -958,65 +1068,102 @@ struct GroupedRows {
     conflicts: Vec<FetchedRowConflict>,
 }
 
+/// One concrete's rows while they are grouped: every row of one tree
+/// position, or the rows listed.
+struct PendingArena {
+    entity: EntityId,
+    whole_position: Option<u32>,
+    listed: Vec<RowLocation>,
+}
+
 /// The rows `position_rows` holds, a tree position each of `plan`'s,
-/// grouped by concrete entity. The group of a concrete one tree position
-/// fetches is that position's rows; the group of a concrete several fetch
-/// holds each logical row once, keyed as the entity's key members are,
-/// except that unequal observations of one row are each held, and each
-/// such row is a possible conflict.
+/// grouped by concrete entity. A family one tree position fetches, every
+/// row of one concrete, groups as that position's rows; the rows of any
+/// other family are filed under each row's own concrete. Where several tree
+/// positions fetch a family, its rows are its logical rows, keyed as its
+/// root's key members are: equal stored values of one concrete are one
+/// object, every unequal observation of one row is an object of its own
+/// concrete, and each such row is a possible conflict.
 fn group_by_concrete(
     model: &DomainModel,
     plan: &ReadPlan,
     position_rows: &[TreePositionRows],
 ) -> Result<GroupedRows, Error> {
     let tree = plan.includes();
-    let mut concretes: Vec<(EntityId, Vec<u32>)> = Vec::new();
+    let mut families: Vec<(EntityId, Vec<u32>)> = Vec::new();
     for tree_position in (0..tree.len()).filter(|&position| plan.fetch(position).is_some()) {
-        let entity = tree.entity(tree_position);
-        match concretes
-            .iter_mut()
-            .find(|(concrete, _)| *concrete == entity)
-        {
+        let family = model
+            .entity_by_id(tree.entity(tree_position))
+            .family_root()
+            .id();
+        match families.iter_mut().find(|(root, _)| *root == family) {
             Some((_, positions)) => positions.push(tree_position),
-            None => concretes.push((entity, vec![tree_position])),
+            None => families.push((family, vec![tree_position])),
         }
     }
     let mut position_locations: Vec<Option<ObjectLocations>> =
         position_rows.iter().map(|_| None).collect();
+    let mut arenas: Vec<PendingArena> = Vec::new();
     let mut conflicts = Vec::new();
-    let mut concrete_rows = Vec::with_capacity(concretes.len());
-    for (arena, (entity, positions)) in concretes.into_iter().enumerate() {
-        let arena = read_index(arena);
-        if let [tree_position] = positions[..] {
+    for (family, positions) in families {
+        let single = |tree_position: u32| {
+            position_rows[tree_position as usize].single_concrete(tree.entity(tree_position))
+        };
+        if let [tree_position] = positions[..]
+            && let Some(entity) = single(tree_position)
+        {
             position_locations[tree_position as usize] = Some(ObjectLocations::SingleConcrete {
-                arena,
+                arena: read_index(arenas.len()),
                 objects: IndexList::First(read_index(position_rows[tree_position as usize].len())),
             });
-            concrete_rows.push(ConcreteRows {
+            arenas.push(PendingArena {
                 entity,
-                rows: RowLocations::WholePosition(tree_position),
+                whole_position: Some(tree_position),
+                listed: Vec::new(),
             });
             continue;
         }
-        let (locations, maps, unequal) =
-            deduplicated(position_rows, model.entity_by_id(entity), &positions)?;
-        for (tree_position, map) in positions.into_iter().zip(maps) {
-            position_locations[tree_position as usize] = Some(ObjectLocations::SingleConcrete {
-                arena,
-                objects: IndexList::At(map),
-            });
+        let root = model.entity_by_id(family);
+        let keyed_rows = positions.len() > 1;
+        let mut keyed: HashMap<ObjectKey, Vec<ObjectLocation>> = HashMap::new();
+        for tree_position in positions {
+            let rows = &position_rows[tree_position as usize];
+            let declared = single(tree_position).map(|concrete| arena_of(&mut arenas, concrete));
+            let mut locations = Vec::with_capacity(rows.len());
+            for row in 0..rows.len() {
+                let fetched = RowLocation {
+                    tree_position,
+                    row: read_index(row),
+                };
+                let observed = if keyed_rows {
+                    let key = ObjectKey::read(root, |member| rows.value(model, row, member))?;
+                    Some(keyed.entry(key).or_default())
+                } else {
+                    None
+                };
+                locations.push(filed(model, position_rows, &mut arenas, observed, fetched)?);
+            }
+            position_locations[tree_position as usize] =
+                Some(ObjectLocations::of(locations, declared));
         }
-        conflicts.extend(unequal.into_iter().map(|(key, rows)| FetchedRowConflict {
-            group: arena,
-            key,
-            rows,
-        }));
-        concrete_rows.push(ConcreteRows {
-            entity,
-            rows: RowLocations::Deduplicated(locations),
-        });
+        conflicts.extend(
+            keyed
+                .into_iter()
+                .filter(|(_, objects)| objects.len() > 1)
+                .map(|(key, objects)| FetchedRowConflict { key, objects }),
+        );
     }
-    conflicts.sort_by_key(|conflict| (conflict.group, conflict.rows[0]));
+    conflicts.sort_by_key(|conflict| ordinal(conflict.objects[0]));
+    let concrete_rows = arenas
+        .into_iter()
+        .map(|arena| ConcreteRows {
+            entity: arena.entity,
+            rows: arena.whole_position.map_or_else(
+                || RowLocations::Deduplicated(arena.listed.into()),
+                RowLocations::WholePosition,
+            ),
+        })
+        .collect();
     Ok(GroupedRows {
         concrete_rows,
         position_locations,
@@ -1024,89 +1171,96 @@ fn group_by_concrete(
     })
 }
 
-/// One location of each logical row of `entity` that the tree positions
-/// `positions` fetched, or of each unequal observation of one, the object
-/// each fetched row of each position is, and the key and objects of each
-/// logical row observed unequally.
-type Deduplicated = (
-    Box<[RowLocation]>,
-    Vec<Box<[u32]>>,
-    Vec<(ObjectKey, Vec<u32>)>,
-);
-
-fn deduplicated(
+/// Where the row at `fetched` is as an object: an object of its concrete
+/// whose row holds its stored values among `observed`, the objects its
+/// logical row was decoded to so far, where the read compares its rows, or
+/// else a new object of its concrete, which joins `observed`.
+fn filed(
+    model: &DomainModel,
     position_rows: &[TreePositionRows],
-    entity: EntityMetadata<'_>,
-    positions: &[u32],
-) -> Result<Deduplicated, Error> {
-    let mut locations: Vec<RowLocation> = Vec::new();
-    let mut keyed: HashMap<ObjectKey, Vec<u32>> = HashMap::new();
-    let mut maps = Vec::with_capacity(positions.len());
-    for &tree_position in positions {
-        let rows = &position_rows[tree_position as usize];
-        let mut map = Vec::with_capacity(rows.len());
-        for row in 0..rows.len() {
-            let key = ObjectKey::read(entity, |member| rows.value(entity, row, member))?;
-            let location = RowLocation {
-                tree_position,
-                row: read_index(row),
-            };
-            let objects = keyed.entry(key).or_default();
-            let object = equal(position_rows, entity, &locations, objects, location)?
-                .unwrap_or_else(|| {
-                    let object = read_index(locations.len());
-                    locations.push(location);
-                    objects.push(object);
-                    object
-                });
-            map.push(object);
-        }
-        maps.push(map.into());
+    arenas: &mut Vec<PendingArena>,
+    observed: Option<&mut Vec<ObjectLocation>>,
+    fetched: RowLocation,
+) -> Result<ObjectLocation, Error> {
+    let concrete = position_rows[fetched.tree_position as usize].concrete(fetched.row as usize);
+    let arena = arena_of(arenas, concrete.entity);
+    let held = observed.as_deref().map_or(Ok(None), |observed| {
+        equal(model, position_rows, (arenas, observed), (arena, fetched))
+    })?;
+    if let Some(held) = held {
+        return Ok(held);
     }
-    let unequal = keyed
-        .into_iter()
-        .filter(|(_, objects)| objects.len() > 1)
-        .collect();
-    Ok((locations.into(), maps, unequal))
+    let listed = &mut arenas[arena as usize].listed;
+    listed.push(fetched);
+    let location = ObjectLocation {
+        arena,
+        object: read_index(listed.len() - 1),
+    };
+    if let Some(observed) = observed {
+        observed.push(location);
+    }
+    Ok(location)
 }
 
-/// The first of `objects`, each decoded from the row `locations` holds at
-/// its index, whose row holds the stored values the row at `location`
-/// holds.
+/// The arena of `concrete` among `arenas` that lists its rows, added where
+/// the read has listed none yet.
+fn arena_of(arenas: &mut Vec<PendingArena>, concrete: EntityId) -> u32 {
+    let found = arenas
+        .iter()
+        .position(|arena| arena.entity == concrete && arena.whole_position.is_none());
+    read_index(found.unwrap_or_else(|| {
+        arenas.push(PendingArena {
+            entity: concrete,
+            whole_position: None,
+            listed: Vec::new(),
+        });
+        arenas.len() - 1
+    }))
+}
+
+/// The first of `observed`, the objects one logical row was decoded to so
+/// far, that is an object of the arena `arena` whose row holds the stored
+/// values the row at `fetched` holds.
 fn equal(
+    model: &DomainModel,
     position_rows: &[TreePositionRows],
-    entity: EntityMetadata<'_>,
-    locations: &[RowLocation],
-    objects: &[u32],
-    location: RowLocation,
-) -> Result<Option<u32>, Error> {
-    for &object in objects {
-        if differing(position_rows, entity, locations[object as usize], location)?.is_empty() {
-            return Ok(Some(object));
+    (arenas, observed): (&[PendingArena], &[ObjectLocation]),
+    (arena, fetched): (u32, RowLocation),
+) -> Result<Option<ObjectLocation>, Error> {
+    for &location in observed.iter().filter(|location| location.arena == arena) {
+        let held = arenas[arena as usize].listed[location.object as usize];
+        if differing(model, position_rows, held, fetched)?.is_empty() {
+            return Ok(Some(location));
         }
     }
     Ok(None)
 }
 
-/// The members whose stored values two fetched rows of `entity` disagree
-/// on, in member order.
-fn differing(
+/// What two fetched rows of one logical row disagree on: their concrete,
+/// as the key that names it, or else each member whose stored values
+/// differ, in member order.
+fn differing<'m>(
+    model: &'m DomainModel,
     position_rows: &[TreePositionRows],
-    entity: EntityMetadata<'_>,
     left: RowLocation,
     right: RowLocation,
-) -> Result<Vec<MemberPosition>, Error> {
-    let value = |location: RowLocation, member| {
-        position_rows[location.tree_position as usize].value(entity, location.row as usize, member)
-    };
-    entity
-        .attributes()
-        .enumerate()
-        .map(|(member, _)| MemberPosition::new(member))
-        .filter_map(|member| match (value(left, member), value(right, member)) {
-            (Ok(left), Ok(right)) => (left != right).then_some(Ok(member)),
-            (Err(error), _) | (_, Err(error)) => Some(Err(error)),
-        })
+) -> Result<Vec<&'m str>, Error> {
+    let rows = |location: RowLocation| &position_rows[location.tree_position as usize];
+    let concrete = |location: RowLocation| rows(location).concrete(location.row as usize).entity;
+    let entity = model.entity_by_id(concrete(left));
+    let unlike = (concrete(left) != concrete(right)).then_some(WIRE_TYPE_KEY);
+    let compared = unlike.map_or(entity.attributes().count(), |_| 0);
+    let value =
+        |location: RowLocation, member| rows(location).value(model, location.row as usize, member);
+    unlike
+        .into_iter()
+        .map(Ok)
+        .chain((0..compared).map(MemberPosition::new).filter_map(|member| {
+            match (value(left, member), value(right, member)) {
+                (Ok(left), Ok(right)) => (left != right).then(|| Ok(entity.member(member).name())),
+                (Err(error), _) | (_, Err(error)) => Some(Err(error)),
+            }
+        }))
         .collect()
 }
 
@@ -1123,23 +1277,21 @@ impl FetchedGraph {
             .iter()
             .enumerate()
             .flat_map(|(index, conflict)| {
-                conflict.rows.iter().map(move |&object| {
-                    let location = ObjectLocation {
-                        arena: conflict.group,
-                        object,
-                    };
-                    (location, index)
-                })
+                conflict
+                    .objects
+                    .iter()
+                    .map(move |&location| (location, index))
             })
             .collect();
         for root in 0..self.position_entries[0].len() {
-            let mut reached: Vec<Vec<u32>> = conflicts.iter().map(|_| Vec::new()).collect();
+            let mut reached: Vec<Vec<ObjectLocation>> =
+                conflicts.iter().map(|_| Vec::new()).collect();
             let mut pending = vec![(0, root)];
             while let Some((tree_position, entry)) = pending.pop() {
                 let entries = &self.position_entries[tree_position as usize];
                 let location = entries.location(entry);
                 if let Some(&index) = grouped.get(&location) {
-                    reached[index].push(location.object);
+                    reached[index].push(location);
                 }
                 for (index, included) in self.includes.included(tree_position).enumerate() {
                     pending.extend(
@@ -1154,7 +1306,7 @@ impl FetchedGraph {
                 .into_iter()
                 .enumerate()
                 .find_map(|(index, mut objects)| {
-                    objects.sort_unstable();
+                    objects.sort_unstable_by_key(|object| ordinal(*object));
                     objects.dedup();
                     (objects.len() > 1).then_some((index, objects))
                 });
@@ -1166,29 +1318,35 @@ impl FetchedGraph {
     }
 
     /// The refusal of a logical row whose unequal observations are decoded
-    /// to the objects `objects`, naming its key, the members the two of
+    /// to the objects `objects`, naming its family and key, what the two of
     /// them first in stored-value order disagree on and where each was
     /// fetched, and none of their values. Which two it names is independent
     /// of the order rows arrive in and of the order Include Paths are
     /// stated in.
-    fn conflict(&self, conflict: &FetchedRowConflict, objects: &[u32]) -> Result<Error, Error> {
-        let concrete_rows = &self.concrete_rows[conflict.group as usize];
-        let entity = self.model.entity_by_id(concrete_rows.entity);
-        let stored = |location: RowLocation| {
-            let rows = &self.position_rows[location.tree_position as usize];
-            (0..entity.attributes().count())
-                .map(|member| {
-                    rows.value(entity, location.row as usize, MemberPosition::new(member))
-                })
-                .collect::<Result<Vec<_>, _>>()
-        };
+    fn conflict(
+        &self,
+        conflict: &FetchedRowConflict,
+        objects: &[ObjectLocation],
+    ) -> Result<Error, Error> {
         let mut ordered = Vec::with_capacity(objects.len());
-        for location in objects.iter().map(|&object| concrete_rows.at(object)) {
-            let stored = stored(location);
+        for location in objects {
+            let concrete_rows = &self.concrete_rows[location.arena as usize];
+            let entity = self.model.entity_by_id(concrete_rows.entity);
+            let fetched = concrete_rows.at(location.object);
+            let rows = &self.position_rows[fetched.tree_position as usize];
+            let stored = (0..entity.attributes().count())
+                .map(|member| {
+                    rows.value(
+                        &self.model,
+                        fetched.row as usize,
+                        MemberPosition::new(member),
+                    )
+                })
+                .collect::<Result<Vec<_>, _>>();
             ordered.push((
-                format!("{:?}", stored?),
-                location.tree_position,
-                location.row,
+                format!("{} {:?}", entity.identity(), stored?),
+                fetched.tree_position,
+                fetched.row,
             ));
         }
         ordered.sort_unstable();
@@ -1196,11 +1354,11 @@ impl FetchedGraph {
             tree_position: *tree_position,
             row: *row,
         });
-        let members = differing(&self.position_rows, entity, left, right)?
-            .into_iter()
-            .map(|member| entity.member(member).name())
-            .collect::<Vec<_>>()
-            .join(", ");
+        let members = differing(&self.model, &self.position_rows, left, right)?.join(", ");
+        let family = self
+            .model
+            .entity_by_id(self.concrete_rows[objects[0].arena as usize].entity)
+            .family_root();
         let mut fetched = [
             (left.tree_position, left.row),
             (right.tree_position, right.row),
@@ -1213,7 +1371,7 @@ impl FetchedGraph {
             format!(
                 "{} {}: the rows fetched at ({}, {}) and ({}, {}), each a tree position and \
                  its row's ordinal there, hold unequal stored values for {members}",
-                entity.identity(),
+                family.identity(),
                 conflict.key,
                 left_position,
                 left_row,
@@ -1226,3 +1384,8 @@ impl FetchedGraph {
 
 #[cfg(test)]
 mod tests;
+
+/// Where `location` falls in arena order, then object order.
+fn ordinal(location: ObjectLocation) -> (u32, u32) {
+    (location.arena, location.object)
+}

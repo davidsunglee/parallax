@@ -45,6 +45,15 @@ pub(crate) struct Header {
     pub(crate) relationships: Vec<RelationshipInput>,
     /// A document layout's structured column.
     pub(crate) storage: Option<LitStr>,
+    /// The concrete subtypes at or below an abstract position.
+    pub(crate) variants: Option<VariantsInput>,
+}
+
+/// `variants(CardPayment, BankTransfer)`: the key, and each concrete
+/// subtype's struct with the name of its variant.
+pub(crate) struct VariantsInput {
+    pub(crate) key: Ident,
+    pub(crate) variants: Vec<(Ident, syn::Path)>,
 }
 
 /// `optimistic_locking(version: i64, column = "..", name = "..")`.
@@ -347,12 +356,37 @@ fn header_line(header: Header, attribute: &Attribute) -> Result<Header> {
             header.relationships.push(relationship::relationship(&meta)?);
         } else if meta.path.is_ident("storage") {
             header.storage = once(header.storage.as_ref(), relationship::storage(&meta)?, &meta)?;
+        } else if meta.path.is_ident("variants") {
+            header.variants = once(header.variants.as_ref(), variants(&meta)?, &meta)?;
         } else {
             return Err(meta.error("unknown entity key"));
         }
         Ok(())
     })?;
     Ok(header)
+}
+
+/// `variants(A, b::B)`: each a struct's path, whose last segment names its
+/// variant.
+fn variants(meta: &ParseNestedMeta<'_>) -> Result<VariantsInput> {
+    let content;
+    parenthesized!(content in meta.input);
+    let variants = Punctuated::<syn::Path, Token![,]>::parse_terminated(&content)?
+        .into_iter()
+        .map(|path| {
+            let ident = path
+                .segments
+                .last()
+                .filter(|segment| segment.arguments.is_none())
+                .map(|segment| segment.ident.clone())
+                .ok_or_else(|| Error::new_spanned(&path, "a variant names a struct by its path"))?;
+            Ok((ident, path))
+        })
+        .collect::<Result<_>>()?;
+    Ok(VariantsInput {
+        key: meta.path.require_ident()?.clone(),
+        variants,
+    })
 }
 
 /// `index("name", attributes(a, b), unique)`.
@@ -588,7 +622,12 @@ fn refuse_foreign_family_keys(
     let concrete_subtype = subtype && header.role.is_none();
     let standalone = !subtype && header.strategy.is_none();
     let table_required = (standalone || hierarchy) && header.table.is_none();
-    let refusals: [(Option<&dyn ToTokens>, &str); 10] = [
+    let variants = header.variants.as_ref().map(|variants| &variants.key);
+    let refusals: [(Option<&dyn ToTokens>, &str); 11] = [
+        (
+            spanned(!root && !abstract_subtype, variants),
+            "only an abstract entity, a root or a `role = abstract_subtype` struct, lists its `variants`",
+        ),
         (
             spanned(subtype, header.strategy.as_ref()),
             "a subtype's strategy is its root's, so a struct with a `#[parallax(parent)]` field declares none",

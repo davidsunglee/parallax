@@ -19,6 +19,7 @@ pub struct Account {
 #[derive(Entity)]
 #[parallax(table = "payments")]
 #[parallax(strategy = table_per_hierarchy, tag(column = "kind"))]
+#[parallax(variants(CardPayment, CashPayment))]
 pub struct Payment {
     pub amount: i64,
     #[parallax(primary_key)]

@@ -97,6 +97,7 @@ pub(crate) struct Counter {
 #[derive(Entity)]
 #[parallax(namespace = "bank", table = "accounts", optimistic_locking(version: i64))]
 #[parallax(strategy = table_per_hierarchy, tag(column = "kind"))]
+#[parallax(variants(SavingsAccount))]
 pub struct Account {
     /// The key.
     #[parallax(primary_key)]
@@ -108,7 +109,7 @@ pub struct Account {
 
 /// An account held online.
 #[derive(Entity)]
-#[parallax(namespace = "bank", role = abstract_subtype)]
+#[parallax(namespace = "bank", role = abstract_subtype, variants(SavingsAccount))]
 pub struct OnlineAccount {
     /// The account.
     #[parallax(parent)]
@@ -138,7 +139,7 @@ mod ledger {
 
     #[derive(Entity)]
     #[parallax(namespace = "ledger", temporality = transaction_time)]
-    #[parallax(strategy = table_per_concrete_subtype)]
+    #[parallax(strategy = table_per_concrete_subtype, variants(Credit))]
     pub(crate) struct Entry {
         #[parallax(primary_key)]
         pub(crate) id: i64,

@@ -3,13 +3,14 @@ mod common;
 use common::{AppError, TestDatabase, adapter, app_failure, binding, failure, log_writes};
 use parallax::prelude::*;
 use parallax::{
-    Concurrency, Database, ErrorKind, ScopedDatabase, Value, Version, Wire, WireMember,
+    Concurrency, Database, ErrorKind, ScopedDatabase, Snapshot, Value, Version, Wire, WireMember,
 };
 use parallax_fixture_db::{PINNED_POSTGRES, provisioner};
 
 #[derive(Entity, Debug, Clone, PartialEq)]
 #[parallax(table = "vehicle", strategy = table_per_hierarchy, tag(column = "kind"))]
 #[parallax(optimistic_locking(version: i32))]
+#[parallax(variants(Car, Truck))]
 pub struct Vehicle {
     #[parallax(primary_key)]
     pub id: i64,
@@ -25,15 +26,7 @@ pub struct Car {
 }
 
 #[derive(Entity, Debug, Clone, PartialEq)]
-#[parallax(tag_value = "truck")]
-pub struct Truck {
-    #[parallax(parent)]
-    pub vehicle: Vehicle,
-    pub axles: Option<i32>,
-}
-
-#[derive(Entity, Debug, Clone, PartialEq)]
-#[parallax(role = abstract_subtype)]
+#[parallax(role = abstract_subtype, variants(Truck))]
 pub struct Commercial {
     #[parallax(parent)]
     pub vehicle: Vehicle,
@@ -41,7 +34,16 @@ pub struct Commercial {
 }
 
 #[derive(Entity, Debug, Clone, PartialEq)]
+#[parallax(tag_value = "truck")]
+pub struct Truck {
+    #[parallax(parent)]
+    pub commercial: Commercial,
+    pub axles: Option<i32>,
+}
+
+#[derive(Entity, Debug, Clone, PartialEq)]
 #[parallax(table = "pet", strategy = table_per_hierarchy, tag(column = "kind"))]
+#[parallax(variants(Cat, Dog))]
 pub struct Pet {
     #[parallax(primary_key)]
     pub id: i64,
@@ -66,6 +68,7 @@ pub struct Cat {
 #[derive(Entity, Debug, Clone, PartialEq)]
 #[parallax(table = "publication", persistence = read_only)]
 #[parallax(strategy = table_per_hierarchy, tag(column = "kind"))]
+#[parallax(variants(Magazine))]
 pub struct Publication {
     #[parallax(primary_key)]
     pub id: i64,
@@ -184,6 +187,152 @@ async fn a_concrete_subtype_reads_and_writes_only_its_own_rows_of_the_shared_tab
         vehicles(&database).await,
         ["1 car roadster 2 2 -", "3 car sedan 1 4 -"]
     );
+}
+
+/// Each node's variant, with the member only that variant holds.
+fn variants(nodes: &Snapshot<Vehicle>) -> Vec<(i64, String)> {
+    nodes
+        .iter()
+        .map(|vehicle| match vehicle.variant() {
+            VehicleVariant::Car(car) => (car.id, format!("car with {:?} doors", car.doors)),
+            VehicleVariant::Truck(truck) => {
+                (truck.id, format!("truck with {:?} axles", truck.axles))
+            }
+        })
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_abstract_root_reads_each_row_as_a_node_of_its_concrete_variant() {
+    let database = database().await;
+    let db = scope(&database).await;
+    let vehicles = db
+        .find(Vehicle::all().order_by(|v| v.id.asc()))
+        .await
+        .unwrap();
+    assert_eq!(
+        vehicles
+            .iter()
+            .map(|vehicle| ((*vehicle).clone(), vehicle.version()))
+            .collect::<Vec<_>>(),
+        [
+            (
+                Vehicle {
+                    id: 1,
+                    name: "coupe".to_owned()
+                },
+                version(1)
+            ),
+            (
+                Vehicle {
+                    id: 2,
+                    name: "hauler".to_owned()
+                },
+                version(1)
+            ),
+        ]
+    );
+    assert_eq!(
+        variants(&vehicles),
+        [
+            (1, "car with Some(2) doors".to_owned()),
+            (2, "truck with Some(3) axles".to_owned())
+        ]
+    );
+    let commercial = db.find(Commercial::all()).one().await.unwrap();
+    assert_eq!((commercial.id, commercial.fleet), (2, None));
+    let CommercialVariant::Truck(truck) = commercial.variant();
+    assert_eq!(
+        (truck.name.as_str(), truck.version()),
+        ("hauler", version(1))
+    );
+    let wire = db.find(Wire::query("Vehicle")).await.unwrap();
+    let mut observed = wire
+        .iter()
+        .map(|node| {
+            let wire = node.to_wire();
+            let shown = |name| match wire.member(name) {
+                Some(WireMember::Value(value)) => format!("{value:?}"),
+                _ => "absent".to_owned(),
+            };
+            [
+                shown("id"),
+                shown("_type"),
+                shown("doors"),
+                shown("axles"),
+                shown("kind"),
+            ]
+        })
+        .collect::<Vec<_>>();
+    observed.sort();
+    assert_eq!(
+        observed,
+        [
+            [
+                "Int64(1)",
+                r#"String("Car")"#,
+                "Int32(2)",
+                "absent",
+                "absent"
+            ],
+            [
+                "Int64(2)",
+                r#"String("Truck")"#,
+                "absent",
+                "Int32(3)",
+                "absent"
+            ],
+        ]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_row_whose_tag_names_no_concrete_fails_an_abstract_read_and_no_concrete_one() {
+    let database = database().await;
+    database
+        .query("insert into px.vehicle (id, kind, name, version) values (3, 'bus', 'shuttle', 1)")
+        .await;
+    let db = scope(&database).await;
+    let error = db.find(Vehicle::all()).await.unwrap_err();
+    assert_eq!(
+        (error.kind(), error.code()),
+        (ErrorKind::InvalidData, "stored-data-family-tag-unknown")
+    );
+    assert!(!error.to_string().contains("bus"), "{error}");
+    assert_eq!(db.find(Car::all()).await.unwrap().len(), 1);
+    assert_eq!(db.find(Commercial::all()).await.unwrap().len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_write_through_an_abstract_node_or_its_variant_addresses_the_concrete_row() {
+    let database = database().await;
+    let db = scope(&database).await;
+    db.transact(async |tx| {
+        let coupe = tx.find(Vehicle::filter(|v| v.id.eq(1))).one().await?;
+        tx.amend(coupe.edit(|v| v.name.set("roadster".to_owned())))
+            .await?;
+        let VehicleVariant::Car(car) = coupe.variant() else {
+            return Err(AppError::Declined);
+        };
+        tx.amend(car.edit(|c| c.doors.set(Some(4)))).await?;
+        let hauler = tx.find(Vehicle::filter(|v| v.id.eq(2))).one().await?;
+        let VehicleVariant::Truck(truck) = hauler.variant() else {
+            return Err(AppError::Declined);
+        };
+        tx.delete(&truck).await?;
+        Ok::<_, AppError>(())
+    })
+    .await
+    .unwrap();
+    assert_eq!(vehicles(&database).await, ["1 car roadster 2 4 -"]);
+    db.transact(async |tx| {
+        let roadster = tx.find(Vehicle::all()).one().await?;
+        tx.delete(&roadster).await?;
+        Ok::<_, AppError>(())
+    })
+    .await
+    .unwrap();
+    assert_eq!(vehicles(&database).await, Vec::<String>::new());
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -440,6 +589,7 @@ pub struct Office {
 
 #[derive(Entity, Debug, Clone, PartialEq)]
 #[parallax(table = "account", strategy = table_per_hierarchy, tag(column = "kind"))]
+#[parallax(variants(Corporate, Personal))]
 pub struct Account {
     #[parallax(primary_key)]
     pub id: i64,

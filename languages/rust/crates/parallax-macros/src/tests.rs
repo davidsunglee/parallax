@@ -297,6 +297,61 @@ fn order_draft() -> (proc_macro2::TokenStream, proc_macro2::TokenStream) {
     )
 }
 
+/// A subtype's ancestry beside the struct, and its way to each ancestor's
+/// struct at runtime.
+fn card_payment_ancestry() -> (proc_macro2::TokenStream, proc_macro2::TokenStream) {
+    let ancestry = quote! {
+        #[automatically_derived]
+        impl ::core::ops::Deref for CardPayment {
+            type Target = <CardPayment as ::parallax::__private::Subtype>::Parent;
+
+            fn deref(&self) -> &Self::Target {
+                &self.payment
+            }
+        }
+
+        #[automatically_derived]
+        impl ::core::ops::DerefMut for CardPayment {
+            fn deref_mut(&mut self) -> &mut Self::Target {
+                &mut self.payment
+            }
+        }
+
+        #[automatically_derived]
+        impl<A: ::parallax::Entity> ::parallax::IsA<A> for CardPayment
+        where
+            <CardPayment as ::parallax::__private::Subtype>::Parent: ::parallax::IsA<A>,
+        {
+            fn upcast(&self) -> &A {
+                ::parallax::IsA::<A>::upcast(&self.payment)
+            }
+        }
+
+        #[automatically_derived]
+        impl<A: ::parallax::Entity> ::core::convert::AsRef<A> for CardPayment
+        where
+            CardPayment: ::parallax::IsA<A>,
+        {
+            fn as_ref(&self) -> &A {
+                ::parallax::IsA::<A>::upcast(self)
+            }
+        }
+    };
+    let as_ancestor = quote! {
+        fn as_ancestor(
+            &self,
+            ancestor: ::core::any::TypeId,
+        ) -> ::core::option::Option<&dyn ::core::any::Any> {
+            if ancestor == ::core::any::TypeId::of::<Self>() {
+                ::core::option::Option::Some(self)
+            } else {
+                ::parallax::Entity::as_ancestor(&self.payment, ancestor)
+            }
+        }
+    };
+    (ancestry, as_ancestor)
+}
+
 /// The draft of a subtype, which holds and dereferences to its parent's.
 fn card_payment_draft() -> (proc_macro2::TokenStream, proc_macro2::TokenStream) {
     (
@@ -919,6 +974,7 @@ fn a_max_length_beyond_the_largest_i32_is_a_compile_error() {
 fn a_concrete_subtype_expands_to_its_parent_and_inherited_field_tokens() {
     let fields = card_payment_fields();
     let (draft, encode_draft) = card_payment_draft();
+    let (ancestry, as_ancestor) = card_payment_ancestry();
     let output = entity(quote! {
         #[parallax(tag_value = "card")]
         pub struct CardPayment {
@@ -933,41 +989,12 @@ fn a_concrete_subtype_expands_to_its_parent_and_inherited_field_tokens() {
         #[automatically_derived]
         impl ::parallax::ConcreteEntity for CardPayment {}
 
-        #[automatically_derived]
-        impl ::core::ops::Deref for CardPayment {
-            type Target = <CardPayment as ::parallax::__private::Subtype>::Parent;
+        const _: ::core::option::Option<::parallax::__private::VariantListed<
+            <CardPayment as ::parallax::__private::Subtype>::Parent,
+            CardPayment
+        >> = ::core::option::Option::None;
 
-            fn deref(&self) -> &Self::Target {
-                &self.payment
-            }
-        }
-
-        #[automatically_derived]
-        impl ::core::ops::DerefMut for CardPayment {
-            fn deref_mut(&mut self) -> &mut Self::Target {
-                &mut self.payment
-            }
-        }
-
-        #[automatically_derived]
-        impl<A: ::parallax::Entity> ::parallax::IsA<A> for CardPayment
-        where
-            <CardPayment as ::parallax::__private::Subtype>::Parent: ::parallax::IsA<A>,
-        {
-            fn upcast(&self) -> &A {
-                ::parallax::IsA::<A>::upcast(&self.payment)
-            }
-        }
-
-        #[automatically_derived]
-        impl<A: ::parallax::Entity> ::core::convert::AsRef<A> for CardPayment
-        where
-            CardPayment: ::parallax::IsA<A>,
-        {
-            fn as_ref(&self) -> &A {
-                ::parallax::IsA::<A>::upcast(self)
-            }
-        }
+        #ancestry
 
         #draft
 
@@ -1030,6 +1057,8 @@ fn a_concrete_subtype_expands_to_its_parent_and_inherited_field_tokens() {
             }
 
             #encode_draft
+
+            #as_ancestor
         }
     };
     assert_eq!(output.to_string(), expected.to_string());
