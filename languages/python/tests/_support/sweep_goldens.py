@@ -119,7 +119,7 @@ _EXECUTION_LIFECYCLE_READS: Final[frozenset[str]] = frozenset(
     {"m-execution-lifecycle-001", "m-read-delivery-001"}
 )
 _PAGED_READS: Final[frozenset[str]] = frozenset(
-    f"m-read-delivery-{n:03d}" for n in (*range(2, 12), *range(13, 20))
+    f"m-read-delivery-{n:03d}" for n in (*range(2, 12), *range(13, 21))
 )
 _CORRUPT_STORED_STATE_READS: Final[frozenset[str]] = frozenset({"m-snapshot-read-049"})
 _PARTIAL_COMPOSITION_READS: Final[frozenset[str]] = frozenset(

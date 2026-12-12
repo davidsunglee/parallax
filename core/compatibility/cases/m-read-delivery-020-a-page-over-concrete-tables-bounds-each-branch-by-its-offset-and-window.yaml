@@ -1,0 +1,24 @@
+model: models/vessel.yaml
+tags: [m-read-delivery, m-inheritance, m-sql, m-dialect, table-per-concrete-subtype, union-all, root, type-key, paged-delivery, read, orderBy, ordering, directive, graph, slice-snapshot-1]
+shape: read
+when:
+  objectQuery:
+    target: parallax.compatibility.Vessel
+    predicate:
+      "true": {}
+    orderBy:
+      - attr: parallax.compatibility.Vessel.name
+        direction: asc
+  page: { size: 1, offset: 3 }
+then:
+  statements:
+    - sql:
+        postgres: select u.id, u.name, u.harbor_id, u.cargo_tons, u.seats, u.family_variant from ((select t0.id, t0.name, t0.harbor_id, t0.cargo_tons, cast(null as int) seats, 'Barge' family_variant from px.vessel_barge t0 order by t0.name asc, t0.id asc limit ?) union all (select t0.id, t0.name, t0.harbor_id, cast(null as int) cargo_tons, t0.seats, 'Ferry' family_variant from px.vessel_ferry t0 order by t0.name asc, t0.id asc limit ?)) u order by u.name asc, u.id asc limit ? offset ?
+        mariadb: select u.id, u.name, u.harbor_id, u.cargo_tons, u.seats, u.family_variant from ((select t0.id, t0.name, t0.harbor_id, t0.cargo_tons, cast(null as signed) seats, 'Barge' family_variant from px.vessel_barge t0 order by t0.name asc, t0.id asc limit ?) union all (select t0.id, t0.name, t0.harbor_id, cast(null as signed) cargo_tons, t0.seats, 'Ferry' family_variant from px.vessel_ferry t0 order by t0.name asc, t0.id asc limit ?)) u order by u.name asc, u.id asc limit ? offset ?
+      binds: [5, 5, 2, 3]
+  referenceSql: select id, name, harbor_id, cargo_tons, seats, family_variant from (select id, name, harbor_id, cargo_tons, null as seats, 'Barge' as family_variant from px.vessel_barge union all select id, name, harbor_id, null as cargo_tons, seats, 'Ferry' as family_variant from px.vessel_ferry) vessels order by name, id
+  graph:
+    Vessel:
+      - { id: 5, name: Dot, harborId: 11, seats: 80, _type: parallax.compatibility.Ferry }
+  page: { hasNext: true }
+  databaseCalls: 1

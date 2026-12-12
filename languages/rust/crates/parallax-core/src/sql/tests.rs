@@ -2132,16 +2132,23 @@ fn a_narrowed_target_in_tables_of_their_own_is_answered_by_each_branch_of_its_su
 }
 
 #[test]
-fn an_ordered_or_capped_union_is_ordered_and_capped_outside_its_branches() {
+fn a_capped_union_bounds_each_branch_by_the_rows_its_window_reaches() {
     let title = SortKey {
         attribute: Path::member("title"),
         direction: SortDirection::Descending,
         nulls: NullPlacement::NullsFirst,
     };
-    let union = format!(
-        "(select {INVOICE_CELLS} union all select {MEMO_CELLS} union all select \
-         {RECEIPT_CELLS}) u"
-    );
+    let bounded = |order: &str| {
+        let tail = if order.is_empty() {
+            " limit ?".to_owned()
+        } else {
+            format!(" order by {order} limit ?")
+        };
+        format!(
+            "((select {INVOICE_CELLS}{tail}) union all (select {MEMO_CELLS}{tail}) union all \
+             (select {RECEIPT_CELLS}{tail})) u"
+        )
+    };
     let through = "select u.id, u.title, u.folder_id, u.currency, u.amount_due, u.body, \
          u.paid_amount, u.family_variant from";
     let (model, capped) = documents_read(
@@ -2155,9 +2162,13 @@ fn an_ordered_or_capped_union_is_ordered_and_capped_outside_its_branches() {
     assert_eq!(
         rendered(&model, &capped),
         (
-            format!("{through} {union} order by u.title desc limit ?"),
-            vec![Bind::Scalar(Value::Int64(2))]
-        )
+            format!(
+                "{through} {} order by u.title desc limit ?",
+                bounded("t0.title desc")
+            ),
+            [2, 2, 2, 2].map(int).into()
+        ),
+        "each branch orders its own table and stops at the cap, which the union applies again"
     );
     let (model, limited) = documents_read(
         &DOCUMENT,
@@ -2168,8 +2179,8 @@ fn an_ordered_or_capped_union_is_ordered_and_capped_outside_its_branches() {
     );
     assert_eq!(
         sql(&model, &limited),
-        format!("{through} {union} limit ?"),
-        "an unordered cap caps the union whole"
+        format!("{through} {} limit ?", bounded("")),
+        "an unordered cap bounds each branch unordered"
     );
     let (model, ordered) = documents_read(
         &DOCUMENT,
@@ -2180,7 +2191,11 @@ fn an_ordered_or_capped_union_is_ordered_and_capped_outside_its_branches() {
     );
     assert_eq!(
         sql(&model, &ordered),
-        format!("{through} {union} order by u.title desc")
+        format!(
+            "{through} (select {INVOICE_CELLS} union all select {MEMO_CELLS} union all select \
+             {RECEIPT_CELLS}) u order by u.title desc"
+        ),
+        "an uncapped union bounds no branch"
     );
     let (model, page) = documents_read(
         &DOCUMENT,
@@ -2189,14 +2204,17 @@ fn an_ordered_or_capped_union_is_ordered_and_capped_outside_its_branches() {
             ..ObjectQuery::filtered(Predicate::Constant(true))
         },
     );
-    let page = page.paged(1, 1).unwrap();
+    let page = page.paged(2, 3).unwrap();
     assert_eq!(
         rendered(&model, &page),
         (
-            format!("{through} {union} order by u.title desc, u.id asc limit ? offset ?"),
-            [2, 1].map(|value| Bind::Scalar(Value::Int64(value))).into()
+            format!(
+                "{through} {} order by u.title desc, u.id asc limit ? offset ?",
+                bounded("t0.title desc, t0.id asc")
+            ),
+            [6, 6, 6, 3, 3].map(int).into()
         ),
-        "a page windows the union, and its count and offset bind after every branch"
+        "a page bounds each branch by its window and its offset, and skips only outside"
     );
 }
 
@@ -2222,10 +2240,18 @@ fn a_union_stream_page_seeks_in_each_branch_and_reads_the_null_tail_in_a_branch_
          t0.folder_id parallax_seek_0, t0.id parallax_seek_1 from px.receipt t0";
     let outer = "select u.id, u.title, u.folder_id, u.currency, u.amount_due, u.paid_amount, \
          u.family_variant, u.parallax_seek_0, u.parallax_seek_1 from";
-    let order = "order by u.folder_id asc, u.id asc limit ?";
+    let bound = "order by t0.folder_id asc, t0.id asc limit ?";
+    let order = "order by u.parallax_seek_0 asc, u.parallax_seek_1 asc limit ?";
     assert_eq!(
-        sql(&model, &first),
-        format!("{outer} (select {invoice} union all select {receipt}) u {order}")
+        rendered(&model, &first),
+        (
+            format!(
+                "{outer} ((select {invoice} {bound}) union all (select {receipt} {bound})) u \
+                 {order}"
+            ),
+            [3, 3, 3].map(int).into()
+        ),
+        "each branch captures and is bounded, and the union orders by the captures"
     );
     let after = first.continued(Continuation {
         delivered: 2,
@@ -2237,17 +2263,16 @@ fn a_union_stream_page_seeks_in_each_branch_and_reads_the_null_tail_in_a_branch_
     assert_eq!(
         text,
         format!(
-            "{outer} (select {invoice} where {seek} union all select {receipt} where {seek} \
-             union all select {invoice} where t0.folder_id is null union all select {receipt} \
-             where t0.folder_id is null) u {order}"
+            "{outer} ((select {invoice} where {seek} {bound}) union all (select {receipt} \
+             where {seek} {bound}) union all (select {invoice} where t0.folder_id is null \
+             {bound}) union all (select {receipt} where t0.folder_id is null {bound})) u {order}"
         ),
         "each table's branch seeks, and each reads the nulls its range leaves out after them"
     );
-    let int = |value| Bind::Scalar(Value::Int64(value));
     assert_eq!(
         binds,
-        [100, 100, 100, 4, 100, 100, 100, 4, 3].map(int),
-        "every branch binds its own carriers, and the cap binds last"
+        [100, 100, 100, 4, 3, 100, 100, 100, 4, 3, 3, 3, 3].map(int),
+        "every branch binds its own carriers and bound, and the cap binds last"
     );
 }
 
@@ -2511,11 +2536,13 @@ fn an_uncapped_locking_union_locks_each_branch_inside_an_enclosure_of_its_own() 
 
 #[test]
 fn a_capped_locking_union_joins_its_unlocked_candidates_back_to_each_table() {
-    let unlocked = format!(
-        "{} px.vessel_barge t0 union all {} px.vessel_ferry t0",
-        vessel_cells("Barge"),
-        vessel_cells("Ferry")
-    );
+    let bounded = |tail: &str| {
+        format!(
+            "({} px.vessel_barge t0{tail}) union all ({} px.vessel_ferry t0{tail})",
+            vessel_cells("Barge"),
+            vessel_cells("Ferry")
+        )
+    };
     let (model, capped) = vessels_read(ObjectQuery {
         order_by: vec![by_name()],
         limit: Some(3),
@@ -2527,10 +2554,10 @@ fn a_capped_locking_union_joins_its_unlocked_candidates_back_to_each_table() {
             format!(
                 "with p as (select u.id, u.family_variant from ({}) u order by u.name asc \
                  limit ?) {VESSEL_THROUGH} from ({}) u order by u.name asc",
-                unlocked,
+                bounded(" order by t0.name asc limit ?"),
                 vessel_join_back()
             ),
-            vec![int(3)]
+            vec![int(3), int(3), int(3)]
         ),
         "the cap selects candidate keys unlocked, and each table locks only the rows it matches"
     );
@@ -2546,10 +2573,10 @@ fn a_capped_locking_union_joins_its_unlocked_candidates_back_to_each_table() {
                 "with p as (select u.id, u.family_variant from ({}) u order by u.name asc, \
                  u.id asc limit ? offset ?) {VESSEL_THROUGH} from ({}) u order by u.name asc, \
                  u.id asc",
-                unlocked,
+                bounded(" order by t0.name asc, t0.id asc limit ?"),
                 vessel_join_back()
             ),
-            vec![int(2), int(1)]
+            vec![int(3), int(3), int(2), int(1)]
         ),
         "an offset page skips rows only in its candidate relation"
     );
@@ -2561,7 +2588,7 @@ fn a_capped_locking_union_joins_its_unlocked_candidates_back_to_each_table() {
         locked(&model, &unordered).0,
         format!(
             "with p as (select u.id, u.family_variant from ({}) u limit ?) {}",
-            unlocked,
+            bounded(" limit ?"),
             vessel_join_back()
         ),
         "an unordered cap leaves the join-back branches bare"
@@ -2569,15 +2596,35 @@ fn a_capped_locking_union_joins_its_unlocked_candidates_back_to_each_table() {
 }
 
 #[test]
-fn a_locking_union_stream_page_seeks_in_its_candidates_and_captures_over_the_locked_rows() {
-    let captured = format!("{VESSEL_THROUGH}, u.name parallax_seek_0, u.id parallax_seek_1");
-    let order = "order by u.name asc, u.id asc";
-    let union = format!(
-        "{} px.vessel_barge t0 union all {} px.vessel_ferry t0",
-        vessel_cells("Barge"),
-        vessel_cells("Ferry")
+fn a_locking_union_stream_page_seeks_in_each_candidate_branch_and_captures_over_the_locked_rows() {
+    let captured = |variant| {
+        vessel_cells(variant).replace(
+            "family_variant from",
+            "family_variant, t0.name parallax_seek_0, t0.id parallax_seek_1 from",
+        )
+    };
+    let bound = "order by t0.name asc, t0.id asc limit ?";
+    let run = |condition: &str| {
+        format!(
+            "({} px.vessel_barge t0{condition} {bound}) union all ({} px.vessel_ferry \
+             t0{condition} {bound})",
+            captured("Barge"),
+            captured("Ferry")
+        )
+    };
+    let order = "order by u.parallax_seek_0 asc, u.parallax_seek_1 asc";
+    let join_back = |index, variant, table| {
+        format!(
+            "select * from ({} p join px.{table} t0 on p.id = t0.id and p.family_variant = \
+             '{variant}' for share of t0) p{index}",
+            captured(variant)
+        )
+    };
+    let body = format!(
+        "{VESSEL_THROUGH}, u.parallax_seek_0, u.parallax_seek_1 from ({} union all {}) u {order}",
+        join_back(1, "Barge", "vessel_barge"),
+        join_back(2, "Ferry", "vessel_ferry")
     );
-    let body = format!("{captured} from ({}) u {order}", vessel_join_back());
     let (model, plan) = vessels_read(ObjectQuery {
         order_by: vec![by_name()],
         ..ObjectQuery::filtered(Predicate::Constant(true))
@@ -2587,35 +2634,35 @@ fn a_locking_union_stream_page_seeks_in_its_candidates_and_captures_over_the_loc
         locked(&model, &first),
         (
             format!(
-                "with p as (select u.id, u.family_variant from ({union}) u {order} limit ?) {body}"
+                "with p as (select u.id, u.family_variant from ({}) u {order} limit ?) {body}",
+                run("")
             ),
-            vec![int(4)]
+            vec![int(4), int(4), int(4)]
         ),
-        "the candidates capture nothing, and the outer select captures from the locked rows"
+        "the candidates are the unlocked page, and each join-back branch captures from the \
+         row it locks"
     );
     let after = first.continued(Continuation {
         delivered: 3,
         coordinate: [Value::String("Cleo".into()), Value::Int64(2)].into(),
     });
-    let seek = "u.name >= ? and (u.name > ? or u.name is null or \
-         (u.name = ? and (u.id > ? or u.id is null)))";
-    let arm = |condition: &str| {
-        format!("({captured} from ({union}) u where {condition} {order} limit ?)")
-    };
+    let seek = " where t0.name >= ? and (t0.name > ? or t0.name is null or \
+         (t0.name = ? and (t0.id > ? or t0.id is null)))";
     let cleo = || text("Cleo");
+    let branch = vec![cleo(), cleo(), cleo(), int(2), int(4)];
     assert_eq!(
         locked(&model, &after),
         (
             format!(
-                "with p as (select u.id, u.family_variant from ({} union all {}) u order by \
-                 u.parallax_seek_0 asc, u.parallax_seek_1 asc limit ?) {body}",
-                arm(seek),
-                arm("u.name is null")
+                "with p as (select u.id, u.family_variant from ({} union all {}) u {order} \
+                 limit ?) {body}",
+                run(seek),
+                run(" where t0.name is null")
             ),
-            vec![cleo(), cleo(), cleo(), int(2), int(4), int(4), int(4)]
+            [branch.clone(), branch, vec![int(4), int(4), int(4)]].concat()
         ),
-        "the candidates seek over the union as the unlocked page does, and one branch per \
-         table locks the rows they keep"
+        "each candidate branch seeks its own table, a second run reads the nulls the range \
+         leaves out, and one branch per table locks the rows they keep"
     );
     let (model, descending) = vessels_read(ObjectQuery {
         order_by: vec![SortKey {
@@ -2629,13 +2676,16 @@ fn a_locking_union_stream_page_seeks_in_its_candidates_and_captures_over_the_loc
         coordinate: [Value::String("Dot".into()), Value::Int64(5)].into(),
     });
     let (sql, binds) = locked(&model, &after);
-    assert!(
-        sql.starts_with(&format!(
-            "with p as (select u.id, u.family_variant from ({union}) u where u.name <= ?"
-        )),
-        "a seek of one part conditions the enclosed union directly: {sql}"
+    let candidates = &sql[..sql.find(") select u.id, u.name").unwrap()];
+    assert_eq!(
+        (
+            candidates.matches(" union all ").count(),
+            candidates.matches("where t0.name <= ?").count(),
+            binds.len()
+        ),
+        (1, 2, 11),
+        "a seek of one part reads one run of branches, each seeking its own table: {sql}"
     );
-    assert_eq!(binds.last(), Some(&int(4)));
 }
 
 #[test]

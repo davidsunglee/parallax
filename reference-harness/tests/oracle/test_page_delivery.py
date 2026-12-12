@@ -618,10 +618,12 @@ def test_a_page_over_concrete_table_milestones_orders_by_scanned_and_pinned_axes
     case.when["page"] = {"size": 1, "offset": 1}
     pin = case.object_query["temporal"]["valid-time"]["asOf"]
     statement = case.then["statements"][0]
-    statement["binds"] = [pin, pin, pin, pin, 2, 1]
+    statement["binds"] = [pin, pin, 3, pin, pin, 3, 2, 1]
     projection = "u.id, u.amount, u.grade, u.spread, u.from_z, u.thru_z, u.in_z, u.out_z"
+    bound = " order by t0.id asc, t0.from_z asc, t0.in_z asc limit ?"
     for dialect, sql in statement["sql"].items():
-        union = sql.replace(" and t0.out_z = ?", "")
+        branches = sql.replace(" and t0.out_z = ?", "").split(" union all ")
+        union = " union all ".join(f"({branch}{bound})" for branch in branches)
         statement["sql"][dialect] = (
             f"select {projection}, u.family_variant from ({union}) u "
             "order by u.id asc, u.from_z asc, u.in_z asc limit ? offset ?"
@@ -997,3 +999,61 @@ def test_a_page_over_concrete_tables_omitting_its_primary_key_term_is_refused(
 
     with pytest.raises(CaseFailure, match="does not wrap its `union all`"):
         assert_case_read(case, reads)
+
+
+_BOUNDED_PAGE = (
+    "m-read-delivery-020-a-page-over-concrete-tables-bounds-each-branch-by-its-offset-and-"
+    "window.yaml"
+)
+_LOCKING_CONCRETE_TABLES_PAGE = (
+    "m-read-delivery-019-a-locking-page-over-concrete-tables-joins-its-window-back-per-branch.yaml"
+)
+
+
+@pytest.mark.parametrize("dialect", ["postgres", "mariadb"])
+@pytest.mark.parametrize("page", [_BOUNDED_PAGE, _LOCKING_CONCRETE_TABLES_PAGE])
+def test_a_page_over_concrete_tables_bounding_its_branches_without_the_offset_is_refused(
+    damaged_case: CaseLoader, dialect: str, page: str
+) -> None:
+    case = damaged_case(page)
+    binds = case.then["statements"][0]["binds"]
+    cap, offset = binds[2:4]
+    assert binds[:2] == [cap + offset] * 2
+    binds[:2] = [cap, cap]
+
+    with pytest.raises(CaseFailure, match="branch 0 ends its binds"):
+        assert_case_read(case, ScriptedReads(dialect, results=[[], []]))
+
+
+@pytest.mark.parametrize("dialect", ["postgres", "mariadb"])
+def test_a_page_over_concrete_tables_extracting_another_path_in_a_branch_is_refused(
+    damaged_case: CaseLoader, dialect: str
+) -> None:
+    case = damaged_case(_CONCRETE_TABLES_PAGE)
+    binds = case.then["statements"][0]["binds"][dialect]
+    assert binds[2] == binds[0]
+    binds[2] = "detail" if dialect == "postgres" else "$.detail"
+
+    with pytest.raises(CaseFailure, match="branch 1 ends its binds"):
+        assert_case_read(case, ScriptedReads(dialect, results=[[], []]))
+
+
+@pytest.mark.parametrize("dialect", ["postgres", "mariadb"])
+def test_a_page_over_concrete_tables_leaving_its_branches_unbounded_is_refused(
+    damaged_case: CaseLoader, dialect: str
+) -> None:
+    case = damaged_case(_BOUNDED_PAGE)
+    statement = case.then["statements"][0]
+    for spelling, sql in statement["sql"].items():
+        for bounded, bare in (
+            (" order by t0.name asc, t0.id asc limit ?)", ""),
+            ("((select", "(select"),
+            ("(select t0.id", "select t0.id"),
+        ):
+            assert bounded in sql
+            sql = sql.replace(bounded, bare)
+        statement["sql"][spelling] = sql.replace("from select", "from (select", 1)
+    statement["binds"] = statement["binds"][2:]
+
+    with pytest.raises(CaseFailure, match="bounds each branch"):
+        assert_case_read(case, ScriptedReads(dialect, results=[[], []]))

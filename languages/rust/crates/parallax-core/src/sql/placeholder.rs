@@ -34,6 +34,9 @@ pub(crate) enum ReadInput {
     RowCount,
     /// How many roots an offset page passes over.
     Offset,
+    /// How many leading rows of one branch of a union the union's window
+    /// can reach: the window's count, and its offset.
+    Prefix,
     /// The carrier of a continuation's coordinate for the term at this
     /// index.
     Carrier(usize),
@@ -107,6 +110,11 @@ impl InputSupplier<ReadInput> for ReadInputs<'_> {
             }
             ReadInput::RowCount => count(self.plan.root_rows()),
             ReadInput::Offset => count(self.plan.root_offset()),
+            ReadInput::Prefix => count(
+                self.plan
+                    .root_rows()
+                    .saturating_add(self.plan.root_offset()),
+            ),
             ReadInput::Carrier(term) => {
                 #[expect(clippy::expect_used, reason = "only a continuing page renders a seek")]
                 let after = self

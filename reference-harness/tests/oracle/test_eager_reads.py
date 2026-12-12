@@ -585,3 +585,72 @@ def test_a_position_with_no_concrete_delivers_no_root(damaged_case: CaseLoader) 
 
     with pytest.raises(CaseFailure, match="delivers no root"):
         assert_case_read(case, ScriptedReads())
+
+
+_CAPPED_UNION = "m-inheritance-135-tpcs-union-limited.yaml"
+_ORDERED_UNION = "m-inheritance-134-tpcs-union-ordered.yaml"
+_CAPPED_LOCKING_UNION = (
+    "m-inheritance-182-a-capped-locking-union-read-joins-its-candidates-back-per-branch.yaml"
+)
+
+
+def _rewrite_golden(case: Case, was: str, now: str, count: int = 1) -> None:
+    sql = case.then["statements"][0]["sql"]
+    for dialect, statement in sql.items():
+        assert was in statement
+        sql[dialect] = statement.replace(was, now, count)
+
+
+@pytest.mark.parametrize("dialect", ["postgres", "mariadb"])
+def test_a_capped_union_read_ordering_a_branch_by_the_union_alias_is_refused(
+    damaged_case: CaseLoader, dialect: str
+) -> None:
+    case = damaged_case(_CAPPED_UNION)
+    _rewrite_golden(case, "order by t0.title desc limit ?)", "order by u.title desc limit ?)")
+
+    with pytest.raises(CaseFailure, match="branch 0's `order by` term 0"):
+        assert_case_read(case, ScriptedReads(dialect, results=[[], []]))
+
+
+@pytest.mark.parametrize("dialect", ["postgres", "mariadb"])
+def test_a_capped_union_read_whose_branch_bound_is_not_its_cap_is_refused(
+    damaged_case: CaseLoader, dialect: str
+) -> None:
+    case = damaged_case(_CAPPED_UNION)
+    case.then["statements"][0]["binds"] = [2, 3, 2, 2]
+
+    with pytest.raises(CaseFailure, match="branch 1 ends its binds"):
+        assert_case_read(case, ScriptedReads(dialect, results=[[], []]))
+
+
+@pytest.mark.parametrize("dialect", ["postgres", "mariadb"])
+def test_an_uncapped_union_read_bounding_its_branches_is_refused(
+    damaged_case: CaseLoader, dialect: str
+) -> None:
+    case = damaged_case(_ORDERED_UNION)
+    sql = case.then["statements"][0]["sql"]
+    for spelling, statement in sql.items():
+        head, _, rest = statement.partition(" from (")
+        union, _, tail = rest.rpartition(") u order by ")
+        bounded = " union all ".join(
+            f"({branch} order by t0.title asc limit ?)" for branch in union.split(" union all ")
+        )
+        sql[spelling] = f"{head} from ({bounded}) u order by {tail}"
+
+    with pytest.raises(CaseFailure, match="bounds no branch"):
+        assert_case_read(case, ScriptedReads(dialect, results=[[], []]))
+
+
+@pytest.mark.parametrize("dialect", ["postgres", "mariadb"])
+def test_a_capped_locking_union_whose_candidates_bound_another_ordering_is_refused(
+    damaged_case: CaseLoader, dialect: str
+) -> None:
+    case = damaged_case(_CAPPED_LOCKING_UNION)
+    _rewrite_golden(
+        case,
+        "px.vessel_ferry t0 order by t0.name asc limit ?)",
+        "px.vessel_ferry t0 order by t0.id asc limit ?)",
+    )
+
+    with pytest.raises(CaseFailure, match="candidate relation"):
+        assert_case_read(case, ScriptedReads(dialect, results=[[], []]))

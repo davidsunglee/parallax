@@ -1633,6 +1633,13 @@ _TPCS_UNION_RESULT_SHAPE_REASON: Final[str] = (
     "result-shape tail has somewhere to land — which the compile/run lanes grade "
     "byte-exact on both dialects"
 )
+_TPCS_UNION_PAGE_REASON: Final[str] = (
+    "the developer spelling is the `page` call the executed paged stories already show, "
+    "asked here of an abstract table-per-concrete-subtype target: the call is identical "
+    "and only the emitted statement differs, bounding each union branch by the window's "
+    "count plus its offset under the outer window — which the compile/run lanes grade "
+    "byte-exact on both dialects"
+)
 _TPH_POLYMORPHIC_EXISTS_SIBLING_REASON: Final[str] = (
     "a representative sibling of the exercised polymorphic-navigation examples "
     "(m-inheritance-070/071 for table-per-concrete-subtype; m-navigate-004/008/010 for "
@@ -2600,6 +2607,7 @@ CASE_SKIP_REASONS: Final[dict[str, str]] = {
     "m-inheritance-053": _TPCS_ROW_SIBLING_REASON,
     "m-inheritance-134": _TPCS_UNION_RESULT_SHAPE_REASON,
     "m-inheritance-135": _TPCS_UNION_RESULT_SHAPE_REASON,
+    "m-read-delivery-020": _TPCS_UNION_PAGE_REASON,
     **dict.fromkeys(
         (
             "m-inheritance-180",

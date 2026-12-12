@@ -955,7 +955,8 @@ def test_continuing_pages_drifting_outside_their_seek_are_refused(
     agree with each other and the same-shape rule sees nothing; the seek they
     spell is untouched and so are their binds. What refuses it is that the pages
     no longer read the same rows the same way: a delivery whose later pages
-    reorder themselves is not one read paged.
+    reorder themselves is not one read paged. MariaDB continues in one select, so
+    no wrapper stands between the reordered pages and that comparison.
     """
     case = damaged_case(_MULTI_TERM_SEEK)
     for index in (2, 4):
@@ -966,7 +967,7 @@ def test_continuing_pages_drifting_outside_their_seek_are_refused(
             )
             for dialect, sql in entry["sql"].items()
         }
-    reads = ScriptedReads(results=_multi_term_script())
+    reads = ScriptedReads("mariadb", results=_multi_term_script())
 
     with pytest.raises(CaseFailure, match="ONE conjunct spliced into it"):
         assert_case_read(case, reads)

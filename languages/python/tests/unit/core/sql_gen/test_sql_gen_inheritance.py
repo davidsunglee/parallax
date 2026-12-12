@@ -1442,6 +1442,25 @@ _VESSEL_JOIN_BACK = (
 _BY_NAME = (oq.OrderKey(attr="Vessel.name"),)
 
 
+def _bounded_vessels(
+    ordering: str, *, captures: str = "", seek: str = "", null_tail: bool = False
+) -> str:
+    """The bounded branches of a capped union over Vessel, each ending with
+    ``ordering`` and its bound; a ``null_tail`` adds a second run reading NULL names."""
+    where = f" where {seek}" if seek else ""
+    runs = [
+        f"({cells}{captures} from px.vessel_{table} t0{where} {ordering} limit ?)"
+        for cells, table in ((_BARGE_CELLS, "barge"), (_FERRY_CELLS, "ferry"))
+    ]
+    if null_tail:
+        runs += [
+            f"({cells}{captures} from px.vessel_{table} t0 where t0.name is null {ordering} "
+            "limit ?)"
+            for cells, table in ((_BARGE_CELLS, "barge"), (_FERRY_CELLS, "ferry"))
+        ]
+    return f"({' union all '.join(runs)})"
+
+
 def _locked_vessels(
     predicate: oa.PredicateNode | None = None, **options: Any
 ) -> sql_compile.CompiledRead:
@@ -1456,14 +1475,19 @@ def _locked_vessels(
 
 
 def _locked_continuation(
-    meta: Metamodel, name: str, keys: tuple[oq.OrderKey, ...], after: tuple[object, ...] | None
+    meta: Metamodel,
+    name: str,
+    keys: tuple[oq.OrderKey, ...],
+    after: tuple[object, ...] | None,
+    *,
+    limit: int = 2,
 ) -> sql_compile.CompiledRead:
     entity = target(meta, name)
     query = oq.validate_object_query(
         entity, oq.object_query(entity.identity, oa.TrueNode(), order_by=keys), meta
     )
     page = continuation.plan(query, meta).stream_page(
-        after=None if after is None else ContinuationCoordinate(after), limit=2
+        after=None if after is None else ContinuationCoordinate(after), limit=limit
     )
     return compile_nonempty_read(
         read_planning.plan_root(page, meta, projection=_VESSEL_PROJECTION),
@@ -1501,11 +1525,12 @@ def test_a_capped_locking_union_read_joins_its_candidates_back_per_branch() -> N
     # the cap discards; the join-back is ordered again but neither capped nor offset.
     compiled = _locked_vessels(order_by=_BY_NAME, limit=3)
     assert compiled.statement.sql == (
-        f"with p as (select u.id, u.family_variant from ({_VESSEL_UNION}) u "
+        f"with p as (select u.id, u.family_variant from "
+        f"{_bounded_vessels('order by t0.name asc')} u "
         f"order by u.name asc limit ?) {_VESSEL_OUTER} from {_VESSEL_JOIN_BACK} "
         "order by u.name asc"
     )
-    assert compiled.statement.binds == (3,)
+    assert compiled.statement.binds == (3, 3, 3)
 
 
 def test_a_locking_union_page_windows_its_candidates() -> None:
@@ -1521,56 +1546,138 @@ def test_a_locking_union_page_windows_its_candidates() -> None:
         result_form="instance",
         shared_lock=True,
     )
+    # Each candidate branch keeps the count plus the offset; only the wrap skips.
     assert compiled.statement.sql == (
-        f"with p as (select u.id, u.family_variant from ({_VESSEL_UNION}) u "
+        f"with p as (select u.id, u.family_variant from "
+        f"{_bounded_vessels('order by t0.name asc, t0.id asc')} u "
         f"order by u.name asc, u.id asc limit ? offset ?) {_VESSEL_OUTER} "
         f"from {_VESSEL_JOIN_BACK} order by u.name asc, u.id asc"
     )
-    assert compiled.statement.binds == (2, 1)
+    assert compiled.statement.binds == (3, 3, 2, 1)
 
 
 def test_a_locking_union_stream_captures_its_coordinates_from_the_locked_rows() -> None:
     # The ordering key is document-resident, so its path binds show the text
-    # order: the candidate relation's ordering and cap, then the join-back's
-    # capture cell, then its ordering. The document pair is still expanded on the
-    # outer select, over the locked row's single aliased cell.
+    # order: each candidate branch's capture cell, ordering, and bound, then the
+    # candidate relation's cap, then each join-back branch's capture cell. The
+    # document pair is still expanded on the outer select, over the locked row's
+    # single aliased cell.
     compiled = _locked_continuation(
         DOCUMENT_LAYOUT,
         "Publication",
         (oq.OrderKey(attr="parallax.compatibility.Publication.title", direction="desc"),),
         None,
     )
-    title = "jsonb_extract_path_text(u.payload, ?)"
+    title = "jsonb_extract_path_text(t0.payload, ?)"
+    captures = f"{title} parallax_seek_0, t0.id parallax_seek_1"
+    by_captures = "order by u.parallax_seek_0 desc, u.parallax_seek_1 asc"
     assert compiled.statement.sql == (
-        "with p as (select u.id, u.family_variant from ("
-        "select t0.id, t0.payload, 'Book' family_variant from px.publication_book t0 union all "
-        "select t0.id, t0.payload, 'Film' family_variant from px.publication_film t0) u "
-        f"order by {title} desc, u.id asc limit ?) select u.id, not u.payload is null, "
-        f"u.payload, u.family_variant, {title} parallax_seek_0, u.id parallax_seek_1 from ("
-        "select * from (select t0.id, t0.payload, 'Book' family_variant from p join "
-        "px.publication_book t0 on p.id = t0.id and p.family_variant = 'Book' for share of t0) "
-        "p1 union all select * from (select t0.id, t0.payload, 'Film' family_variant from p "
-        "join px.publication_film t0 on p.id = t0.id and p.family_variant = 'Film' "
-        f"for share of t0) p2) u order by {title} desc, u.id asc"
+        "with p as (select u.id, u.family_variant from (("
+        f"select t0.id, t0.payload, 'Book' family_variant, {captures} from px.publication_book "
+        f"t0 order by {title} desc, t0.id asc limit ?) union all ("
+        f"select t0.id, t0.payload, 'Film' family_variant, {captures} from px.publication_film "
+        f"t0 order by {title} desc, t0.id asc limit ?)) u {by_captures} limit ?) "
+        "select u.id, not u.payload is null, u.payload, u.family_variant, u.parallax_seek_0, "
+        "u.parallax_seek_1 from ("
+        f"select * from (select t0.id, t0.payload, 'Book' family_variant, {captures} from p "
+        "join px.publication_book t0 on p.id = t0.id and p.family_variant = 'Book' for share "
+        "of t0) p1 union all select * from (select t0.id, t0.payload, 'Film' family_variant, "
+        f"{captures} from p join px.publication_film t0 on p.id = t0.id and p.family_variant = "
+        f"'Film' for share of t0) p2) u {by_captures}"
     )
-    assert compiled.statement.binds == ("title", 2, "title", "title")
+    assert compiled.statement.binds == (
+        *("title", "title", 2) * 2,
+        2,
+        "title",
+        "title",
+    )
     assert compiled.document_reads == ((1, 2),)
     assert compiled.result_contract.may_repeat_row_keys
 
 
 def test_a_locking_union_continuation_keeps_its_null_tail_in_the_candidates() -> None:
+    # Both runs of branches sit in the candidate relation; the join-back keeps
+    # one branch per Table, capturing over the locked rows.
     compiled = _locked_continuation(VESSEL, "Vessel", _BY_NAME, ("Cleo", 2))
-    captured = f"{_VESSEL_OUTER}, u.name parallax_seek_0, u.id parallax_seek_1"
-    ordered = "order by u.name asc, u.id asc"
-    assert compiled.statement.sql == (
-        f"with p as (select u.id, u.family_variant from (("
-        f"{captured} from ({_VESSEL_UNION}) u where u.name >= ? and (u.name > ? or "
-        f"u.name is null or (u.name = ? and (u.id > ? or u.id is null))) {ordered} limit ?) "
-        f"union all ({captured} from ({_VESSEL_UNION}) u where u.name is null {ordered} "
-        "limit ?)) u order by u.parallax_seek_0 asc, u.parallax_seek_1 asc limit ?) "
-        f"{captured} from {_VESSEL_JOIN_BACK} {ordered}"
+    captures = ", t0.name parallax_seek_0, t0.id parallax_seek_1"
+    seek = (
+        "t0.name >= ? and (t0.name > ? or t0.name is null or "
+        "(t0.name = ? and (t0.id > ? or t0.id is null)))"
     )
-    assert compiled.statement.binds == ("Cleo", "Cleo", "Cleo", 2, 2, 2, 2)
+    by_captures = "order by u.parallax_seek_0 asc, u.parallax_seek_1 asc"
+    join_back = _VESSEL_JOIN_BACK.replace(
+        "family_variant from p", f"family_variant{captures} from p"
+    )
+    candidates = _bounded_vessels(
+        "order by t0.name asc, t0.id asc", captures=captures, seek=seek, null_tail=True
+    )
+    assert compiled.statement.sql == (
+        f"with p as (select u.id, u.family_variant from {candidates} u {by_captures} limit ?) "
+        f"{_VESSEL_OUTER}, u.parallax_seek_0, u.parallax_seek_1 from {join_back} {by_captures}"
+    )
+    assert compiled.statement.binds == (
+        *("Cleo", "Cleo", "Cleo", 2, 2) * 2,
+        2,
+        2,
+        2,
+    )
+
+
+def test_a_locking_stream_over_concrete_tables_seeks_inside_its_candidates() -> None:
+    first = _locked_continuation(VESSEL, "Vessel", _BY_NAME, None, limit=4)
+    continuing = _locked_continuation(VESSEL, "Vessel", _BY_NAME, ("Cleo", 2), limit=4)
+
+    assert first.statement.sql == (
+        "with p as (select u.id, u.family_variant from ((select t0.id, t0.name, t0.harbor_id, "
+        "t0.cargo_tons, cast(null as int) seats, 'Barge' family_variant, t0.name "
+        "parallax_seek_0, t0.id parallax_seek_1 from px.vessel_barge t0 order by t0.name asc, "
+        "t0.id asc limit ?) union all (select t0.id, t0.name, t0.harbor_id, cast(null as int) "
+        "cargo_tons, t0.seats, 'Ferry' family_variant, t0.name parallax_seek_0, t0.id "
+        "parallax_seek_1 from px.vessel_ferry t0 order by t0.name asc, t0.id asc limit ?)) u "
+        "order by u.parallax_seek_0 asc, u.parallax_seek_1 asc limit ?) select u.id, u.name, "
+        "u.harbor_id, u.cargo_tons, u.seats, u.family_variant, u.parallax_seek_0, "
+        "u.parallax_seek_1 from (select * from (select t0.id, t0.name, t0.harbor_id, "
+        "t0.cargo_tons, cast(null as int) seats, 'Barge' family_variant, t0.name "
+        "parallax_seek_0, t0.id parallax_seek_1 from p join px.vessel_barge t0 on p.id = t0.id "
+        "and p.family_variant = 'Barge' for share of t0) p1 union all select * from (select "
+        "t0.id, t0.name, t0.harbor_id, cast(null as int) cargo_tons, t0.seats, 'Ferry' "
+        "family_variant, t0.name parallax_seek_0, t0.id parallax_seek_1 from p join "
+        "px.vessel_ferry t0 on p.id = t0.id and p.family_variant = 'Ferry' for share of t0) p2) "
+        "u order by u.parallax_seek_0 asc, u.parallax_seek_1 asc"
+    )
+    assert first.statement.binds == (4, 4, 4)
+    assert continuing.statement.sql == (
+        "with p as (select u.id, u.family_variant from ((select t0.id, t0.name, t0.harbor_id, "
+        "t0.cargo_tons, cast(null as int) seats, 'Barge' family_variant, t0.name "
+        "parallax_seek_0, t0.id parallax_seek_1 from px.vessel_barge t0 where t0.name >= ? and "
+        "(t0.name > ? or t0.name is null or (t0.name = ? and (t0.id > ? or t0.id is null))) "
+        "order by t0.name asc, t0.id asc limit ?) union all (select t0.id, t0.name, "
+        "t0.harbor_id, cast(null as int) cargo_tons, t0.seats, 'Ferry' family_variant, t0.name "
+        "parallax_seek_0, t0.id parallax_seek_1 from px.vessel_ferry t0 where t0.name >= ? and "
+        "(t0.name > ? or t0.name is null or (t0.name = ? and (t0.id > ? or t0.id is null))) "
+        "order by t0.name asc, t0.id asc limit ?) union all (select t0.id, t0.name, "
+        "t0.harbor_id, t0.cargo_tons, cast(null as int) seats, 'Barge' family_variant, t0.name "
+        "parallax_seek_0, t0.id parallax_seek_1 from px.vessel_barge t0 where t0.name is null "
+        "order by t0.name asc, t0.id asc limit ?) union all (select t0.id, t0.name, "
+        "t0.harbor_id, cast(null as int) cargo_tons, t0.seats, 'Ferry' family_variant, t0.name "
+        "parallax_seek_0, t0.id parallax_seek_1 from px.vessel_ferry t0 where t0.name is null "
+        "order by t0.name asc, t0.id asc limit ?)) u order by u.parallax_seek_0 asc, "
+        "u.parallax_seek_1 asc limit ?) select u.id, u.name, u.harbor_id, u.cargo_tons, "
+        "u.seats, u.family_variant, u.parallax_seek_0, u.parallax_seek_1 from (select * from "
+        "(select t0.id, t0.name, t0.harbor_id, t0.cargo_tons, cast(null as int) seats, 'Barge' "
+        "family_variant, t0.name parallax_seek_0, t0.id parallax_seek_1 from p join "
+        "px.vessel_barge t0 on p.id = t0.id and p.family_variant = 'Barge' for share of t0) p1 "
+        "union all select * from (select t0.id, t0.name, t0.harbor_id, cast(null as int) "
+        "cargo_tons, t0.seats, 'Ferry' family_variant, t0.name parallax_seek_0, t0.id "
+        "parallax_seek_1 from p join px.vessel_ferry t0 on p.id = t0.id and p.family_variant = "
+        "'Ferry' for share of t0) p2) u order by u.parallax_seek_0 asc, u.parallax_seek_1 asc"
+    )
+    assert continuing.statement.binds == (
+        *("Cleo", "Cleo", "Cleo", 2, 4) * 2,
+        4,
+        4,
+        4,
+    )
 
 
 def test_a_locking_union_include_level_locks_in_each_branch() -> None:
@@ -1647,10 +1754,11 @@ def test_tpcs_tuple_rows_read_branch_values_through_collision_safe_aliases() -> 
 
 def test_tpcs_union_orders_a_document_resident_key_through_the_union_alias() -> None:
     # Under a Relational Document Layout the ordering key has no Column of its
-    # own, so the term is the dialect's extraction over the ONE Structured Column
-    # the union projects. Its path bind lands on the outer statement, after every
-    # branch bind and before the cap's. The wrapped branches project the document
-    # as a single aliased cell and the outer select expands the read pair.
+    # own, so the term is the dialect's extraction over the Structured Column:
+    # each bounded branch orders by its own Table's, binding its path before its
+    # bound, and the wrap by the ONE the union projects, binding its path after
+    # every branch bind and before the cap's. The wrapped branches project the
+    # document as a single aliased cell and the outer select expands the read pair.
     compiled = compile_read(
         oa.TrueNode(),
         bound_model(DOCUMENT_LAYOUT),
@@ -1660,13 +1768,15 @@ def test_tpcs_union_orders_a_document_resident_key_through_the_union_alias() -> 
         limit=2,
         result_form="instance",
     )
+    branch = "order by jsonb_extract_path_text(t0.payload, ?) desc limit ?"
     assert compiled.statement.sql == (
-        "select u.id, not u.payload is null, u.payload, u.family_variant from ("
-        "select t0.id, t0.payload, 'Book' family_variant from px.publication_book t0 union all "
-        "select t0.id, t0.payload, 'Film' family_variant from px.publication_film t0) u "
-        "order by jsonb_extract_path_text(u.payload, ?) desc limit ?"
+        "select u.id, not u.payload is null, u.payload, u.family_variant from (("
+        f"select t0.id, t0.payload, 'Book' family_variant from px.publication_book t0 {branch}) "
+        "union all ("
+        f"select t0.id, t0.payload, 'Film' family_variant from px.publication_film t0 {branch})) "
+        "u order by jsonb_extract_path_text(u.payload, ?) desc limit ?"
     )
-    assert compiled.statement.binds == ("title", 2)
+    assert compiled.statement.binds == ("title", 2, "title", 2, "title", 2)
     assert compiled.document_reads == ((1, 2),)
 
 
@@ -1776,8 +1886,11 @@ def test_a_wrapped_tpcs_union_delivers_through_its_outer_select(
         ("document", "row"): "u.id, u.holder_id, not u.payload is null, u.payload",
         ("document", "instance"): "u.id, u.holder_id, not u.payload is null, u.payload",
     }[layout, form]
-    assert compiled.statement.sql.startswith(f"select {outer}, u.family_variant from (select ")
-    assert compiled.statement.sql.endswith(") u order by u.holder_id desc nulls last limit ?")
+    assert compiled.statement.sql.startswith(f"select {outer}, u.family_variant from ((select ")
+    assert compiled.statement.sql.endswith(
+        "order by t0.holder_id desc nulls last limit ?)) u order by u.holder_id desc nulls last "
+        "limit ?"
+    )
     rows = [
         {key: value for key, value in row.items() if f"u.{key}" in compiled.statement.sql}
         for row in _WRAPPED_TPCS_ROWS[layout]
@@ -1795,6 +1908,48 @@ def test_a_wrapped_tpcs_union_delivers_through_its_outer_select(
             {"note": "memo", "tags": ["a"], "origin": None},
             None,
         ]
+
+
+def test_a_tpcs_stream_seeks_a_bytes_key_in_each_branch_as_its_octets() -> None:
+    # Each branch captures and compares its own `bytea` Column, so the carrier
+    # rebinds as octets in every branch of both runs; the hex-encoded cell each
+    # branch projects is payload alone.
+    meta = support.MATRIX_META
+    entity = support.matrix_entity("tpcs", "columns", "Root")
+    query = oq.validate_object_query(
+        entity,
+        oq.object_query(
+            entity.identity,
+            oa.TrueNode(),
+            order_by=(oq.OrderKey(attr="read.projection.matrix.tpcs.columns.Root.digest"),),
+        ),
+        meta,
+    )
+    page = continuation.plan(query, meta).stream_page(
+        after=ContinuationCoordinate((b"\x0a", 1)), limit=2
+    )
+    compiled = compile_nonempty_read(
+        read_planning.plan_root(page, meta, projection=_VESSEL_PROJECTION),
+        bound_model(meta),
+        POSTGRES,
+    )
+    sql = compiled.statement.sql
+    assert sql.count("encode(t0.digest, ?) digest") == 6
+    assert sql.count("t0.digest parallax_seek_0, t0.id parallax_seek_1") == 6
+    assert (
+        sql.count(
+            "where t0.digest >= ? and (t0.digest > ? or t0.digest is null or (t0.digest = ? and "
+            "(t0.id > ? or t0.id is null))) order by t0.digest asc, t0.id asc limit ?"
+        )
+        == 3
+    )
+    assert sql.count("where t0.digest is null order by t0.digest asc, t0.id asc limit ?") == 3
+    assert sql.endswith(") u order by u.parallax_seek_0 asc, u.parallax_seek_1 asc limit ?")
+    assert compiled.statement.binds == (
+        *("hex", b"\x0a", b"\x0a", b"\x0a", 1, 2) * 3,
+        *("hex", 2) * 3,
+        2,
+    )
 
 
 def test_tpcs_union_projects_a_top_level_occurrence_for_the_instance_form_alone() -> None:

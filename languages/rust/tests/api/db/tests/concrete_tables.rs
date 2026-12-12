@@ -340,6 +340,55 @@ async fn an_abstract_page_and_stream_window_the_union_of_every_concrete_table() 
     assert_eq!(financial, [3, 1, 2]);
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_window_deep_in_one_concrete_table_bounds_each_branch_past_its_offset() {
+    let database = database().await;
+    install_writable(&database).await;
+    database
+        .query(
+            "insert into px.invoice (id, title, folder, version, currency, due) values \
+             (5, 'alpha', null, 1, 'EUR', null), (6, 'beta', null, 1, 'EUR', null), \
+             (7, 'gamma', null, 1, 'EUR', null)",
+        )
+        .await;
+    let db = scope(&database).await;
+    let by_title = || Document::all().order_by(|d| d.title.asc());
+    let page = db.page(by_title(), 1).offset(4).await.unwrap();
+    let titles: Vec<String> = page.iter().map(|d| d.title.clone()).collect();
+    assert_eq!(
+        (titles, page.has_next()),
+        (vec!["note".to_owned()], true),
+        "the invoices before the window still leave each branch the rows the window reaches"
+    );
+    let capped = db
+        .find(Document::all().order_by(|d| d.title.desc()).limit(3))
+        .await
+        .unwrap();
+    let titles: Vec<String> = capped.iter().map(|d| d.title.clone()).collect();
+    assert_eq!(titles, ["rent", "power", "note"]);
+    db.with_concurrency_preference(Concurrency::Locking)
+        .transact(async |tx| {
+            let page = tx.page(by_title(), 1).offset(4).await?;
+            let titles: Vec<String> = page.iter().map(|d| d.title.clone()).collect();
+            assert_eq!((titles, page.has_next()), (vec!["note".to_owned()], true));
+            assert_eq!(
+                [
+                    writable(&database, "memo", 4).await,
+                    writable(&database, "invoice", 3).await,
+                    writable(&database, "invoice", 5).await,
+                    writable(&database, "invoice", 7).await,
+                    writable(&database, "receipt", 2).await,
+                    writable(&database, "invoice", 1).await,
+                ],
+                [false, false, true, true, true, true],
+                "the bounded candidates lock the delivered row and its lookahead alone"
+            );
+            Ok::<_, AppError>(())
+        })
+        .await
+        .unwrap();
+}
+
 /// Installs `px.writable`, which runs a statement on the control connection
 /// under a short lock timeout and answers whether it ran rather than waited
 /// on a lock another session holds.
@@ -516,9 +565,8 @@ async fn a_locking_union_read_waits_for_a_writer_returns_its_commit_and_licenses
         "the capped read returns the locked row's committed state"
     );
     assert!(
-        read.starts_with("with p as (") && read.contains("for share of t0) p1"),
-        "the read is one statement, selecting its candidates and locking in its branches: \
-         {read}"
+        read.starts_with("with p as (") && read.contains("limit $1) union all ("),
+        "the read is one statement, selecting its candidates in bounded branches: {read}"
     );
     assert_eq!(
         logged_writes(&database).await,

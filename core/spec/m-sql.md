@@ -511,8 +511,11 @@ included. No projected cell is ever reused as a coordinate, even where it would 
 identical: a `bytes` member projects hex-encoded while its ordering expression does
 not, a document-resident member has no projected cell at all, and casts apply on
 the ordering path but never on projection, so the slice where reuse is provable is
-too thin to be worth being wrong about. Where the ordering is emitted against a
-wrapped `union all`'s own result aliases, so are the capture cells — and a member
+too thin to be worth being wrong about. A table-per-concrete-subtype union
+captures in each branch, against that branch's own Table (*Ordered or limited
+abstract read*). Where the ordering is instead emitted against a wrapped
+`union all`'s own result aliases — a variant-partitioned read's (*Variant
+partitioning for a non-uniform path*) — so are the capture cells, and a member
 whose branches already rendered it into that alias is named and compared as the
 alias carries it, a `bytes` member being the hex-encoded TEXT the branches
 projected rather than the `bytea` column no branch yields.
@@ -668,7 +671,8 @@ and offset follow the ordering clause's path binds. A wrapped `union all`
 (*Ordered or limited abstract read*, *Variant partitioning for a non-uniform
 path*) carries `limit ? offset ?` on its outer select alone, after every branch
 bind, and each Relational Document Layout branch keeps its optimizer fence
-unchanged.
+unchanged. A table-per-concrete-subtype union also bounds each branch by the
+requested count plus the offset; the offset itself applies only outside.
 
 A **locking** page must not put the window on the locking select: both dialects
 lock what a locking select scans, which includes every row an `offset` skips.
@@ -1869,20 +1873,57 @@ literal is the statement's carrier for the result's `_type`.
 
 A `union all` has no clause tail of its own, so an abstract read declaring `orderBy`
 or `limit` wraps the whole union as the derived table `u` and applies the
-result-shape tail (*Clause order*) against that alias:
+result-shape tail (*Clause order*) against that alias. A **capped** read — a
+`limit`, an offset page, a stream page — also **bounds each branch**: every branch
+is parenthesized and ends with the read's ordering, taken against its own Table
+as a single-table read of that Table takes it, then `limit ?` binding the
+**branch bound** — the cap the outer select binds, plus an offset page's offset.
+The rows the outer window keeps are among the first that many rows of their own
+branches in that order, so each Table stops at its own first rows and the outer
+select still orders, caps, and skips the same page:
 
 ```yaml
-# target: Document (abstract root over Invoice / Memo / Receipt), ordered and capped:
+# target: Document narrowed to Invoice / Memo, ordered by title desc, limit 2:
 - sql:
-    postgres: select u.id, u.title, u.currency, u.amount_due, u.body, u.paid_amount, u.family_variant from (select t0.id, t0.title, t0.currency, t0.amount_due, cast(null as varchar(64)) body, cast(null as decimal(18, 2)) paid_amount, 'Invoice' family_variant from invoice t0 union all select t0.id, t0.title, cast(null as varchar(3)) currency, cast(null as decimal(18, 2)) amount_due, t0.body, cast(null as decimal(18, 2)) paid_amount, 'Memo' family_variant from memo t0) u order by u.title desc limit ?
+    postgres: select u.id, u.title, u.currency, u.amount_due, u.body, u.paid_amount, u.family_variant from ((select t0.id, t0.title, t0.currency, t0.amount_due, cast(null as varchar(64)) body, cast(null as decimal(18, 2)) paid_amount, 'Invoice' family_variant from invoice t0 order by t0.title desc limit ?) union all (select t0.id, t0.title, cast(null as varchar(3)) currency, cast(null as decimal(18, 2)) amount_due, t0.body, cast(null as decimal(18, 2)) paid_amount, 'Memo' family_variant from memo t0 order by t0.title desc limit ?)) u order by u.title desc limit ?
+  binds: [2, 2, 2]
 ```
 
 Every clause but the tail stays where the unordered read puts it: the caller's
 predicate keeps lowering **inside** each branch, where that branch's own Entity Mapping
 resolves each member's Column, and each branch keeps restarting its own `t0, t1, …`
-sequence (rule 1 scopes per branch, and the wrap adds one table-less outer scope). A
-cap therefore applies to the union's rows rather than to each branch's, and its `?`
-bind follows every branch bind.
+sequence (rule 1 scopes per branch, and the wrap adds one table-less outer scope).
+The outer cap therefore applies to the union's rows. A branch binds in its own text
+order — its predicate's binds, then its ordering's path binds, then its bound — and
+the outer select's ordering path binds, cap, and offset follow every branch's. An
+uncapped read, ordered or not, bounds no branch.
+
+**A stream page seeks and captures in each branch.** Each branch projects the
+page's capture cells (*Continuation coordinates*) after its variant literal and
+conjoins a continuing page's seek after its predicate, both resolved against its
+own Table exactly as a single-table read of that Table resolves them, hoisted range
+included. The outer select projects the capture aliases through and orders by them,
+as the two-branch continuation does. Where that continuation needs its NULL-tail
+part, the union takes a second run of branches, one per Table in canonical order,
+each reading the leading term's `is null` in place of the seek, after every branch
+of the first run, under the same wrap; every bind of the first run precedes every
+bind of the second.
+
+A seek is a test of each row, so conjoining it inside each branch admits exactly
+the rows a seek over the union's result aliases would. Each branch's terms are the
+values the union carries for it: a direct Column the branch projects unchanged, a
+document-resident member's extraction over the Structured Column the branch
+projects unchanged, and a `bytes` member's octets, whose order is the order of the
+hex text the branch projects (`m-dialect`). A capture therefore holds what a
+single-table read of that Table captures, and rebinds as it does.
+
+```yaml
+# target: Vessel (abstract root over Barge / Ferry), a stream page requesting 4 rows
+# after Cleo (id 2), ordered by name asc then id asc; PostgreSQL places NULLs last:
+- sql:
+    postgres: select u.id, u.name, u.harbor_id, u.cargo_tons, u.seats, u.family_variant, u.parallax_seek_0, u.parallax_seek_1 from ((select t0.id, t0.name, t0.harbor_id, t0.cargo_tons, cast(null as int) seats, 'Barge' family_variant, t0.name parallax_seek_0, t0.id parallax_seek_1 from px.vessel_barge t0 where t0.name >= ? and (t0.name > ? or t0.name is null or (t0.name = ? and (t0.id > ? or t0.id is null))) order by t0.name asc, t0.id asc limit ?) union all (select t0.id, t0.name, t0.harbor_id, cast(null as int) cargo_tons, t0.seats, 'Ferry' family_variant, t0.name parallax_seek_0, t0.id parallax_seek_1 from px.vessel_ferry t0 where t0.name >= ? and (t0.name > ? or t0.name is null or (t0.name = ? and (t0.id > ? or t0.id is null))) order by t0.name asc, t0.id asc limit ?) union all (select t0.id, t0.name, t0.harbor_id, t0.cargo_tons, cast(null as int) seats, 'Barge' family_variant, t0.name parallax_seek_0, t0.id parallax_seek_1 from px.vessel_barge t0 where t0.name is null order by t0.name asc, t0.id asc limit ?) union all (select t0.id, t0.name, t0.harbor_id, cast(null as int) cargo_tons, t0.seats, 'Ferry' family_variant, t0.name parallax_seek_0, t0.id parallax_seek_1 from px.vessel_ferry t0 where t0.name is null order by t0.name asc, t0.id asc limit ?)) u order by u.parallax_seek_0 asc, u.parallax_seek_1 asc limit ?
+  binds: [Cleo, Cleo, Cleo, 2, 4, Cleo, Cleo, Cleo, 2, 4, 4, 4, 4]
+```
 
 For this unlocked multi-table read, the outer select projects the union's own
 result aliases through; a `Document` slot
@@ -1893,11 +1934,13 @@ and the outer select expands the pair over that alias. That relocation is the on
 respect in which a wrapped branch's projection differs from the same branch's
 unwrapped: where the pair is assembled moves, and nothing a branch reads does.
 
-An `order by` key names the **result alias** its cell was allocated above,
+An outer `order by` key names the **result alias** its cell was allocated above,
 never a branch's physical spelling, so a cell holding an internal
-`parallax_attr_N` alias is ordered by that alias. A key over a member the layout
-placed inside a Structured Column lowers to the same extraction and typed cast a
-predicate over it does, taken against the union alias. The positional rule
+`parallax_attr_N` alias is ordered by that alias; a stream page's names its term's
+capture alias. A key over a member the layout placed inside a Structured Column
+lowers to the same extraction and typed cast a predicate over it does, taken
+against the union alias, and a branch's ordering takes it against the branch's own
+Structured Column. The positional rule
 (`m-object-query`) admits a Sort Key only over a member applicable to every concrete
 in the read's position, so an ordering key is owned by every branch and never meets
 a typed `NULL` placeholder; its Null Placement term follows its declared nullability
@@ -1940,10 +1983,10 @@ branch order, then the outer ordering's path binds.
 branches as they stand, because each branch would lock every row it selects, not
 only those the outer cap keeps. It selects the window first, in an **unlocked
 candidate relation** `p` declared ahead of the statement as `with p as (…)`. The
-candidate relation is the unlocked read of the same query — its branches, its wrap
-with a stream page's seek and both parts of a continuing page's NULL tail
-(*Continuation coordinates*), its ordering, cap, and offset — whose outermost
-select projects only the identity cells: the result alias of every primary-key cell
+candidate relation is the unlocked read of the same query — its bounded branches
+with a stream page's captures and seek, both runs of a continuing page's NULL tail,
+and its wrap's ordering, cap, and offset (*Ordered or limited abstract read*) — whose
+outermost select projects only the identity cells: the result alias of every primary-key cell
 in canonical key order, then `family_variant`. Each branch of the statement then
 reads `p` and joins its own Table to it as `t0`, matching every column of that
 Table's primary key to the candidate's cell, in canonical key order, and then the
@@ -1954,27 +1997,27 @@ projects, not a bind:
 ```yaml
 # target: Vessel, ordered by name and capped, locking:
 - sql:
-    postgres: with p as (select u.id, u.family_variant from (select t0.id, t0.name, t0.harbor_id, t0.cargo_tons, cast(null as int) seats, 'Barge' family_variant from px.vessel_barge t0 union all select t0.id, t0.name, t0.harbor_id, cast(null as int) cargo_tons, t0.seats, 'Ferry' family_variant from px.vessel_ferry t0) u order by u.name asc limit ?) select u.id, u.name, u.harbor_id, u.cargo_tons, u.seats, u.family_variant from (select * from (select t0.id, t0.name, t0.harbor_id, t0.cargo_tons, cast(null as int) seats, 'Barge' family_variant from p join px.vessel_barge t0 on p.id = t0.id and p.family_variant = 'Barge' for share of t0) p1 union all select * from (select t0.id, t0.name, t0.harbor_id, cast(null as int) cargo_tons, t0.seats, 'Ferry' family_variant from p join px.vessel_ferry t0 on p.id = t0.id and p.family_variant = 'Ferry' for share of t0) p2) u order by u.name asc
-  binds: [3]
+    postgres: with p as (select u.id, u.family_variant from ((select t0.id, t0.name, t0.harbor_id, t0.cargo_tons, cast(null as int) seats, 'Barge' family_variant from px.vessel_barge t0 order by t0.name asc limit ?) union all (select t0.id, t0.name, t0.harbor_id, cast(null as int) cargo_tons, t0.seats, 'Ferry' family_variant from px.vessel_ferry t0 order by t0.name asc limit ?)) u order by u.name asc limit ?) select u.id, u.name, u.harbor_id, u.cargo_tons, u.seats, u.family_variant from (select * from (select t0.id, t0.name, t0.harbor_id, t0.cargo_tons, cast(null as int) seats, 'Barge' family_variant from p join px.vessel_barge t0 on p.id = t0.id and p.family_variant = 'Barge' for share of t0) p1 union all select * from (select t0.id, t0.name, t0.harbor_id, cast(null as int) cargo_tons, t0.seats, 'Ferry' family_variant from p join px.vessel_ferry t0 on p.id = t0.id and p.family_variant = 'Ferry' for share of t0) p2) u order by u.name asc
+  binds: [3, 3, 3]
 ```
 
 A join-back branch projects what the branch projects in the unlocked read — cells,
-typed placeholders, and the variant literal — from the locked row, and carries no
-predicate, seek, cap, or offset: the candidate relation applied them. The join-back
-branches form one per Table, whatever parts a continuing page's candidate relation
-holds, and their union is wrapped and ordered as the unlocked read's is, a stream
-page's capture cells included, without its cap and offset; a read with no ordering
-leaves it bare. As for a locking page of one Table (*Offset pages*), the
+typed placeholders, the variant literal, and a stream page's capture cells — from
+the locked row, and carries no predicate, seek, bound, cap, or offset: the
+candidate relation applied them. The join-back branches form one per Table,
+whatever runs a continuing page's candidate relation holds, and their union is
+wrapped, projected, and ordered as the unlocked read's is, without its cap and
+offset; a read with no ordering leaves it bare. As for a locking page of one Table (*Offset pages*), the
 statement returns no value of the candidate relation, only the state the lock
 protects (`m-unit-work` *What a locking read observes*), and a row the read waited
 on is ordered by its committed state.
 
 The candidate relation, each of its branches, and each join-back branch restart
 rule 1's alias sequence. A capped locking union binds in text order: every bind of
-the candidate relation first — its branches', its seek's, its ordering's path binds,
-the cap, and the offset — then the outer select's capture-path binds, then each
-join-back branch's projection binds in branch order, then the outer ordering's path
-binds.
+the candidate relation first — each branch's in branch order, then its outer
+ordering's path binds, the cap, and the offset — then each join-back branch's
+projection binds, capture-path binds included, in branch order, then the outer
+ordering's path binds.
 
 Each branch's lock covers the rows that branch's select reads in its Table. On
 PostgreSQL those are the rows it returns. MariaDB, as for any locking select, also

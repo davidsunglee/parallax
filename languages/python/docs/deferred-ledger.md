@@ -420,45 +420,42 @@ closing them means reopening a cross-language contract the corpus took the other
 way on purpose. It stays graded at
 `tests/unit/snapshot/_handle/test_transaction_streams.py`.
 
-### D-88 — The read oracle refuses a Continuation Order naming a member a wrapped `union all` resolves per branch
+### D-88 — The read oracle cannot grade a stream over several concrete Tables
 
 *Medium — a shape the compiler lowers correctly and the corpus therefore cannot
 grade.* Relates to
+`reference_harness.object_query_oracle.stream`,
 `reference_harness.object_query_oracle.seek._resolved_document_member`,
-`reference_harness.sql_wrapped_union._assert_wrap_projection`,
-`core/spec/m-sql.md` *Continuation coordinates — capture, seek, rebind*.
+`reference_harness.sql_wrapped_union`,
+`core/spec/m-sql.md` *Ordered or limited abstract read*.
 
-**What.** A table-per-concrete-subtype family places one declared member in a
-Structured Column per branch, so no single extraction spells it against one
-Table. The compiler resolves it through the union's own result alias and lowers
-the ordering term, the capture cells, and the seek on the wrapping select — which
-is correct and measured: a streamed read of `Publication` ordered by the
-root-declared, document-resident `title` emits
-`jsonb_extract_path_text(u.payload, ?) parallax_seek_0` beside `u.id
-parallax_seek_1` and seeks over the same expressions. The reference harness
-refuses that read by name instead, at `_resolved_document_member`, which resolves
-a resident Sort Key to one Table's document or to nothing.
+**What.** A table-per-concrete-subtype stream page captures, seeks, orders and
+bounds inside each `union all` branch, against that branch's own Table, and the
+wrapping select orders by the capture aliases and caps. A continuing page whose
+leading term ranks `NULL`s after its coordinate adds a second run of branches, one
+per Table, reading that term's `is null`. The compiler lowers every one of those
+forms, a locking page's candidate relation and join-back included, and its unit
+tests pin them: a streamed read of `Publication` ordered by the root-declared,
+document-resident `title` emits `jsonb_extract_path_text(t0.payload, ?)
+parallax_seek_0` beside `t0.id parallax_seek_1` in each branch, and the wrap
+orders by `u.parallax_seek_0` and `u.parallax_seek_1`. The reference harness has
+no derivation for any of it: its stream oracle grades one Table's select or the
+single-table two-branch continuation, so no corpus case states a multi-branch
+stream.
 
-**Why it is deferred rather than fixed.** Authoring the case first — the order the
-work was taken in — showed the derivation is three coordinated harness changes
-rather than one: the wrapped-union projection gate admits only the union's result
-aliases and a `Document` read pair, so it refuses the trailing capture cells
-outright; the resident-member resolution has to answer the union alias rather than
-a branch's column; and every term's spelling for such a read is the wrap alias's,
-not `t0`'s, which the direct-term derivation also fixes. That is its own unit of
-work in the harness, and none of it is Python-target behaviour: nothing in the
-implementation is missing, and the residual is a corpus case the oracle cannot yet
-grade.
+**Why it is deferred rather than fixed.** Grading it is a unit of harness work of
+its own: the stream oracle has to derive each branch's capture cells, seek and
+bound from that branch's Table Layout (`_resolved_document_member` resolving a
+resident Sort Key against each branch's document), the second run of branches,
+and the wrap's ordering over the captures. None of it is Python-target
+behaviour: nothing in the implementation is missing, and the residual is corpus
+cases the oracle cannot yet grade.
 
-**When.** With the next reference-harness work over the read oracle. The case
-itself is one file over the existing `document-layout` model, whose two fixture
-rows (`Book` 10 "Systems", `Film` 20 "Frames") deliver in two pages at
-`batchSize: 1`; both statements wrap
-`select t0.id, t0.payload, 'Book' family_variant from publication_book t0 union
-all select t0.id, t0.payload, 'Film' family_variant from publication_film t0` as
-`u`, project `u.id, not u.payload is null, u.payload, u.family_variant` plus the
-two capture cells, and the second conjoins the ordinary branch tree over
-`jsonb_extract_path_text(u.payload, ?)` and `u.id` binding `Frames` and `20`.
+**When.** With the next reference-harness work over the read oracle. The cases
+are a streamed `Publication` over the existing `document-layout` model, whose two
+fixture rows (`Book` 10 "Systems", `Film` 20 "Frames") deliver in two pages at
+`batchSize: 1`, and a locking stream over the `vessel` model, whose
+interleaved names exercise both runs of a continuing page.
 
 ### D-89 — `given.corrupt` cannot address one milestone, so a temporal Entity's stored state has no corpus expression
 

@@ -13,11 +13,11 @@ when:
 then:
   statements:
     - sql:
-        postgres: select u.id, not u.payload is null, u.payload, u.family_variant from (select t0.id, t0.payload, 'Book' family_variant from px.publication_book t0 union all select t0.id, t0.payload, 'Film' family_variant from px.publication_film t0) u order by jsonb_extract_path_text(u.payload, ?) desc, u.id asc limit ? offset ?
-        mariadb: select u.id, not u.payload is null, u.payload, u.family_variant from (select t0.id, t0.payload, 'Book' family_variant from px.publication_book t0 union all select t0.id, t0.payload, 'Film' family_variant from px.publication_film t0) u order by json_value(u.payload, ?) desc, u.id asc limit ? offset ?
+        postgres: select u.id, not u.payload is null, u.payload, u.family_variant from ((select t0.id, t0.payload, 'Book' family_variant from px.publication_book t0 order by jsonb_extract_path_text(t0.payload, ?) desc, t0.id asc limit ?) union all (select t0.id, t0.payload, 'Film' family_variant from px.publication_film t0 order by jsonb_extract_path_text(t0.payload, ?) desc, t0.id asc limit ?)) u order by jsonb_extract_path_text(u.payload, ?) desc, u.id asc limit ? offset ?
+        mariadb: select u.id, not u.payload is null, u.payload, u.family_variant from ((select t0.id, t0.payload, 'Book' family_variant from px.publication_book t0 order by json_value(t0.payload, ?) desc, t0.id asc limit ?) union all (select t0.id, t0.payload, 'Film' family_variant from px.publication_film t0 order by json_value(t0.payload, ?) desc, t0.id asc limit ?)) u order by json_value(u.payload, ?) desc, u.id asc limit ? offset ?
       binds:
-        postgres: [title, 2, 1]
-        mariadb: ['$.title', 2, 1]
+        postgres: [title, 3, title, 3, title, 2, 1]
+        mariadb: ['$.title', 3, '$.title', 3, '$.title', 2, 1]
   referenceSql:
     postgres: select id, payload, family_variant from (select id, payload, 'Film' as family_variant from px.publication_film union all select id, payload, 'Book' as family_variant from px.publication_book) publications order by payload ->> 'title' desc, id
     mariadb: select id, payload, family_variant from (select id, payload, 'Film' as family_variant from px.publication_film union all select id, payload, 'Book' as family_variant from px.publication_book) publications order by json_value(payload, '$.title') desc, id

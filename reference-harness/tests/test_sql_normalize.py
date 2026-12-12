@@ -9,6 +9,8 @@ of the m-sql read-lock suffix, whose lock-clause keywords sqlglot tokenizes as
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import pytest
 import sqlglot
 from sqlglot import exp
@@ -396,6 +398,7 @@ def _facts(
     lock_table: str | None = None,
     physical_identity: tuple[tuple[str, str], ...] = (),
     identity_binds: tuple[object, ...] = (),
+    branch_order_keys: tuple[tuple[WrapOrderKey, ...], ...] | None = None,
 ) -> WrapFacts:
     return WrapFacts(
         document_aliases=document_aliases,
@@ -406,6 +409,7 @@ def _facts(
         lock_table=lock_table,
         physical_identity=physical_identity,
         identity_binds=identity_binds,
+        branch_order_keys=branch_order_keys,
     )
 
 
@@ -1029,6 +1033,194 @@ def test_a_wrapped_union_ordered_by_a_foreign_qualifier_is_not_canonical() -> No
     assert not is_canonical(_WRAPPED_UNION.replace("order by u.title", "order by u.missing", 1))
 
 
+# A capped table-per-concrete-subtype read bounds each branch by the read's ordering
+# over that branch's own Table and `limit ?` binding the cap plus any offset. The
+# result alias here is an internal one, so a branch ordering by it rather than by its
+# own physical Column is visible in the text.
+
+_BOUNDED_WRAP = (
+    "select u.id, u.parallax_attr_0 from "
+    "((select t0.id, t0.title parallax_attr_0 from invoice t0 order by t0.title {direction} "
+    "limit ?) union all "
+    "(select t0.id, t0.label parallax_attr_0 from memo t0 order by t0.label {direction} "
+    "limit ?)) u order by u.parallax_attr_0 {direction} limit ? offset ?"
+)
+
+
+def _bounded_wrap(direction: str = "desc") -> str:
+    return _BOUNDED_WRAP.format(direction=direction)
+
+
+def _label_key(alias: str) -> WrapOrderKey:
+    return WrapOrderKey(alias=alias, descending=True, nulls_first=False, nullable=False)
+
+
+def _bounded_facts(
+    *, limit: int | None = 2, offset: int | None = 3, binds: tuple[object, ...] | None = None
+) -> WrapFacts:
+    return _facts(
+        order_keys=(_label_key("parallax_attr_0"),),
+        limit=limit,
+        offset=offset,
+        binds=(5, 5, 2, 3) if binds is None else binds,
+        branch_order_keys=((_label_key("title"),), (_label_key("label"),)),
+    )
+
+
+@pytest.mark.parametrize("dialect", ["postgres", "mariadb"])
+def test_a_capped_union_bounding_each_branch_is_canonical(dialect: str) -> None:
+    sql = _bounded_wrap()
+    tree = sqlglot.parse_one(sql, read=sqlglot_dialect(dialect))
+
+    assert normalize(sql, dialect) == sql
+    assert wrapped_union_source(tree, dialect, _bounded_facts()) is not None
+
+
+def test_a_bounded_branch_restarts_its_own_alias_sequence() -> None:
+    assert not is_canonical(
+        _bounded_wrap().replace(
+            "t0.label parallax_attr_0 from memo t0", "t1.label parallax_attr_0 from memo t1", 1
+        )
+    )
+
+
+def test_a_capped_union_leaving_a_branch_unbounded_is_refused() -> None:
+    # A statement alone cannot tell an unbounded table-per-concrete-subtype union from
+    # a variant-partitioned one, which bounds no branch; the read's facts can.
+    sql = (
+        "select u.id, u.parallax_attr_0 from "
+        "(select t0.id, t0.title parallax_attr_0 from invoice t0 union all "
+        "select t0.id, t0.label parallax_attr_0 from memo t0) u "
+        "order by u.parallax_attr_0 desc limit ? offset ?"
+    )
+    tree = sqlglot.parse_one(sql, read="postgres")
+
+    assert wrapped_union_source(tree, "postgres") is not None
+    with pytest.raises(NonCanonicalError, match="bounds each branch"):
+        wrapped_union_source(tree, "postgres", _bounded_facts(binds=(2, 3)))
+
+
+def test_a_branch_bound_omitting_the_offset_is_refused() -> None:
+    tree = sqlglot.parse_one(_bounded_wrap(), read="postgres")
+
+    with pytest.raises(NonCanonicalError, match="branch 0 ends its binds"):
+        wrapped_union_source(tree, "postgres", _bounded_facts(binds=(2, 2, 2, 3)))
+
+
+def test_a_branch_ordered_by_the_result_alias_is_refused() -> None:
+    sql = _bounded_wrap().replace("order by t0.title desc", "order by t0.parallax_attr_0 desc", 1)
+    tree = sqlglot.parse_one(sql, read="postgres")
+
+    assert not is_canonical(sql)
+    with pytest.raises(NonCanonicalError, match="branch 0"):
+        wrapped_union_source(tree, "postgres", _bounded_facts())
+
+
+def test_a_branch_ordered_by_another_branchs_column_is_refused_by_the_reads_facts() -> None:
+    sql = _bounded_wrap().replace("order by t0.label desc", "order by t0.title desc", 1)
+    tree = sqlglot.parse_one(
+        sql.replace("t0.label parallax_attr_0", "t0.title parallax_attr_0", 1), read="postgres"
+    )
+
+    with pytest.raises(NonCanonicalError, match="branch 1's `order by` term 0"):
+        wrapped_union_source(tree, "postgres", _bounded_facts())
+
+
+def test_an_uncapped_read_bounds_no_branch() -> None:
+    sql = _bounded_wrap().removesuffix(" limit ? offset ?")
+    tree = sqlglot.parse_one(sql, read="postgres")
+
+    assert not is_canonical(sql)
+    with pytest.raises(NonCanonicalError, match="uncapped read bounds no branch"):
+        wrapped_union_source(
+            tree, "postgres", _bounded_facts(limit=None, offset=None, binds=(5, 5))
+        )
+
+
+@pytest.mark.parametrize(
+    ("was", "now"),
+    [
+        pytest.param("desc limit ?) union", "desc limit ? offset ?) union", id="branch-offset"),
+        pytest.param("desc limit ?) union", "desc) union", id="parenthesized-without-bound"),
+        pytest.param(
+            "union all (select t0.id, t0.label parallax_attr_0 from memo t0 order by t0.label "
+            "desc limit ?)",
+            "union all select t0.id, t0.label parallax_attr_0 from memo t0",
+            id="one-branch-unbounded",
+        ),
+        pytest.param("order by t0.title desc", "order by t0.title asc", id="reversed-branch"),
+        pytest.param(
+            "order by t0.title desc", "order by t0.title desc, t0.id asc", id="extra-branch-term"
+        ),
+        pytest.param("order by t0.title desc ", "", id="unordered-branch"),
+    ],
+)
+def test_a_malformed_branch_bound_is_not_canonical(was: str, now: str) -> None:
+    sql = _bounded_wrap()
+    assert was in sql
+    assert not is_canonical(sql.replace(was, now, 1))
+
+
+def test_a_bare_union_bounds_no_branch() -> None:
+    bare = (
+        "(select t0.id from invoice t0 order by t0.id asc limit ?) union all "
+        "(select t0.id from memo t0 order by t0.id asc limit ?)"
+    )
+    assert not is_canonical(bare)
+    assert not is_canonical("select t0.id from invoice t0 union all (select t0.id from memo t0)")
+
+
+@pytest.mark.parametrize(
+    ("dialect", "extraction", "binds"),
+    [
+        pytest.param(
+            "postgres", "jsonb_extract_path_text({}.payload, ?)", ("title", 3), id="postgres"
+        ),
+        pytest.param("mariadb", "json_value({}.payload, ?)", ("$.title", 3), id="mariadb"),
+    ],
+)
+def test_a_bounded_branch_extracts_its_document_key_from_its_own_structured_column(
+    dialect: str, extraction: str, binds: tuple[object, ...]
+) -> None:
+    def branch(table: str) -> str:
+        return (
+            f"(select t0.id, t0.payload from {table} t0 "
+            f"order by {extraction.format('t0')} desc limit ?)"
+        )
+
+    sql = (
+        "select u.id, not u.payload is null, u.payload from "
+        f"({branch('publication_book')} union all {branch('publication_film')}) u "
+        f"order by {extraction.format('u')} desc limit ?"
+    )
+    key = WrapOrderKey(
+        alias="payload",
+        descending=True,
+        nulls_first=False,
+        nullable=False,
+        document_path=("title",),
+        neutral_type="string",
+    )
+    facts = _facts(
+        document_aliases=frozenset({"payload"}),
+        order_keys=(key,),
+        limit=3,
+        binds=(*binds, *binds, binds[0], 3),
+        branch_order_keys=((key,), (key,)),
+    )
+    tree = sqlglot.parse_one(sql, read=sqlglot_dialect(dialect))
+
+    assert normalize(sql, dialect) == sql
+    assert wrapped_union_source(tree, dialect, facts) is not None
+    assert not is_canonical(
+        sql.replace(extraction.format("t0"), extraction.format("u"), 1), dialect
+    )
+    with pytest.raises(NonCanonicalError, match="branch 1 ends its binds"):
+        wrapped_union_source(
+            tree, dialect, replace(facts, binds=(*binds, "detail", 3, binds[0], 3))
+        )
+
+
 @pytest.mark.parametrize(
     "tail",
     [
@@ -1436,8 +1628,8 @@ def _locking_union(dialect: str, source: str) -> str:
 
 
 def _capped_locking_union(dialect: str) -> str:
-    plain = " union all ".join(
-        _vessel_branch(variant, table, "{table} t0", dialect)
+    bounded = " union all ".join(
+        f"({_vessel_branch(variant, table, '{table} t0', dialect)} order by t0.name asc limit ?)"
         for variant, table in (("Barge", "px.vessel_barge"), ("Ferry", "px.vessel_ferry"))
     )
     joined = "p join {table} t0 on p.id = t0.id and p.family_variant = '{variant}'"
@@ -1451,7 +1643,8 @@ def _capped_locking_union(dialect: str) -> str:
         )
     )
     return (
-        f"with p as (select u.id, u.family_variant from ({plain}) u order by u.name asc limit ?) "
+        f"with p as (select u.id, u.family_variant from ({bounded}) u "
+        "order by u.name asc limit ?) "
         f"select u.id, u.name, u.cargo_tons, u.seats, u.family_variant from ({body}) u "
         "order by u.name asc"
     )
@@ -1480,6 +1673,16 @@ def test_a_locking_union_read_is_a_normalization_fixed_point(dialect: str) -> No
             "and p.family_variant = 'Ferry'",
             "and p.family_variant = 'Ferry' where t0.id < ?",
             id="join-back-predicate",
+        ),
+        pytest.param(
+            "px.vessel_ferry t0 order by t0.name asc",
+            "px.vessel_ferry t0 order by u.name asc",
+            id="candidate-branch-ordered-by-result-alias",
+        ),
+        pytest.param(
+            "px.vessel_ferry t0 order by t0.name asc limit ?)",
+            "px.vessel_ferry t0 order by t0.name asc limit ? offset ?)",
+            id="candidate-branch-offset",
         ),
     ],
 )
