@@ -76,12 +76,14 @@ redirected into the active attempt.
 
 ### Planning and SQL
 
-[Deep fetch](../../core/spec/m-read-planning.md) plans the root query and one level for
-each relationship hop the Include Paths name. Each non-empty level is one statement
-over the keys the level above gathered, so a read issues at most `1 + L` statements for
-`L` hops however many rows come back. [SQL generation](../../core/spec/m-sql.md)
-lowers each level for the dialect, and this is where the Storage Layout, the
-inheritance mapping and each level's read lock are resolved.
+[Deep fetch](../../core/spec/m-read-planning.md#deep-fetch-one-query-per-non-empty-fetch)
+plans the root query and one fetch for each distinct navigation, one relationship step,
+the Include Paths name; a guarded navigation takes a fetch for each resolved source set.
+Each non-empty fetch is one statement over the keys its parent fetch gathered, so a read
+issues at most `1 + L` statements for `L` distinct navigations however many rows come
+back. [SQL generation](../../core/spec/m-sql.md)
+lowers each fetch for the dialect, and this is where the Storage Layout, the
+inheritance mapping and each fetch's read lock are resolved.
 
 Whether planning is reused between reads is each language's decision; reuse never
 changes what a read answers.
