@@ -1951,6 +1951,7 @@ impl core::panic::unwind_safe::RefUnwindSafe for parallax_core::IncludeSegment
 impl core::panic::unwind_safe::UnwindSafe for parallax_core::IncludeSegment
 pub struct parallax_core::IncludeTree(_)
 impl parallax_core::IncludeTree
+pub fn parallax_core::IncludeTree::concretes(&self, u32) -> &[parallax_core::EntityId]
 pub fn parallax_core::IncludeTree::entity(&self, u32) -> parallax_core::EntityId
 pub fn parallax_core::IncludeTree::flat(parallax_core::EntityMetadata<'_>) -> Self
 pub fn parallax_core::IncludeTree::included(&self, u32) -> impl core::iter::traits::exact_size::ExactSizeIterator<Item = &parallax_core::IncludedRelationship>

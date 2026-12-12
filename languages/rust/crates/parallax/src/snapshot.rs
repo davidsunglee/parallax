@@ -306,18 +306,15 @@ impl SnapshotGraph {
     }
 
     /// Whether every object the tree position can hold reads as `R`'s row:
-    /// those in the arena of each concrete at or below its entity. A
-    /// position that reached no object holds none to misread.
+    /// those in the arena of each concrete its view selects, never one only
+    /// another view reached. A position that reached no object holds none
+    /// to misread.
     fn decoded_as<R: Representation>(&self, tree_position: u32) -> bool {
-        let entity = self.position_entity(tree_position);
+        let concretes = self.includes.concretes(tree_position);
         let row = TypeId::of::<R::Row>();
         self.arenas
             .iter()
-            .filter(|arena| {
-                entity
-                    .concretes()
-                    .any(|concrete| concrete.id() == arena.entity)
-            })
+            .filter(|arena| concretes.contains(&arena.entity))
             .all(|arena| arena.objects.reads_as(row))
     }
 

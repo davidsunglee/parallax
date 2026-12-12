@@ -947,6 +947,13 @@ impl IncludeTree {
         &self.tree_position(tree_position).selection
     }
 
+    /// The concretes the tree position's objects may be, which a narrowed
+    /// view of several concretes selects beneath the entity it holds.
+    #[must_use]
+    pub fn concretes(&self, tree_position: u32) -> &[EntityId] {
+        &self.selection(tree_position).concretes
+    }
+
     /// How many tree positions the tree holds.
     pub(crate) fn len(&self) -> u32 {
         plan_index(self.0.len())

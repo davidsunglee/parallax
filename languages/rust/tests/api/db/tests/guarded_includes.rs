@@ -400,3 +400,25 @@ async fn an_abstract_target_reads_through_typed_and_wire_accessors_even_when_loa
         .unwrap();
     assert!(eve.first().unwrap().many("pets").unwrap().is_empty());
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_narrowed_view_reads_as_its_subtype_beside_a_broad_view_holding_other_concretes() {
+    let (_database, db) = animals().await;
+    let people = db
+        .find(
+            Person::all()
+                .include(PersonFields::pets)
+                .include(|p| p.pets().narrow::<Pet>()),
+        )
+        .await
+        .unwrap();
+    let narrowed = |name: &str| -> Vec<String> {
+        let person = people.iter().find(|person| person.name == name).unwrap();
+        let pets = person.view(|p| p.pets().narrow::<Pet>()).unwrap();
+        pets.iter().map(|pet| pet.animal.name.clone()).collect()
+    };
+    assert_eq!(narrowed("Ada"), names(&["Rex", "Tom", "Max"]));
+    assert_eq!(narrowed("Cy"), names(&["Kit"]), "the broad view's boar Sow");
+    assert_eq!(narrowed("Dan"), Vec::<String>::new(), "a boar alone");
+    assert_eq!(narrowed("Eve"), Vec::<String>::new());
+}
