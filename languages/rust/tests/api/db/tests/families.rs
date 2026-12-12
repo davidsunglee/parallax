@@ -294,11 +294,19 @@ async fn a_row_whose_tag_names_no_concrete_fails_an_abstract_read_and_no_concret
         .await;
     let db = scope(&database).await;
     let error = db.find(Vehicle::all()).await.unwrap_err();
-    assert_eq!(
-        (error.kind(), error.code()),
-        (ErrorKind::InvalidData, "stored-data-family-tag-unknown")
-    );
+    let unknown = (ErrorKind::InvalidData, "stored-data-family-tag-unknown");
+    assert_eq!((error.kind(), error.code()), unknown);
     assert!(!error.to_string().contains("bus"), "{error}");
+    let page = db.page(Vehicle::all(), 2).await.unwrap();
+    assert_eq!(
+        (
+            page.iter().map(|vehicle| vehicle.id).collect::<Vec<_>>(),
+            page.has_next()
+        ),
+        (vec![1, 2], true),
+        "a page neither classifies nor publishes its lookahead root"
+    );
+    assert_eq!(failure(db.page(Vehicle::all(), 2).offset(2).await), unknown);
     assert_eq!(db.find(Car::all()).await.unwrap().len(), 1);
     assert_eq!(db.find(Commercial::all()).await.unwrap().len(), 1);
 }

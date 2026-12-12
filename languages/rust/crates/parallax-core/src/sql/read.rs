@@ -6,10 +6,8 @@ use std::borrow::Cow;
 use std::collections::HashSet;
 use std::fmt::Write as _;
 
-use super::text::{
-    FamilyTags, Row, Scoped, Text, family_tags, key_columns, key_join, nulls_last, ordering,
-};
-use super::{Placeholder, ReadInput, ReadLock, StatementTemplate, VariantCell, Window};
+use super::text::{Row, Scoped, Text, family_tags, key_columns, key_join, nulls_last, ordering};
+use super::{Placeholder, ReadInput, ReadLock, StatementTemplate, Window};
 use crate::database_binding::ResolvedBinding;
 use crate::dialect::Dialect;
 use crate::model::{DomainModel, EntityMetadata, MemberPosition};
@@ -44,12 +42,10 @@ const CAPTURE: &str = "parallax_seek_";
 /// What a read projects: the cells of its concrete selection's mapping,
 /// then the sort-key values a stream page captures, each under its alias.
 /// Every projected list of a read and every result cell its template names
-/// come from here, and the family's tags name the concrete of each row its
-/// tag cell holds.
+/// come from here.
 struct SelectList<'a, 'm> {
     mapping: &'a ConcreteSelectionMapping<'m>,
     capture_aliases: &'a [String],
-    tags: Option<&'a FamilyTags<'m>>,
 }
 
 impl<'m> SelectList<'_, 'm> {
@@ -107,22 +103,14 @@ impl<'m> SelectList<'_, 'm> {
     }
 
     /// Each concrete with its members' cells, each capture's cell, in term
-    /// order, and the cell naming each row's concrete by its tag, where the
-    /// read projects one.
-    fn template_cells(&self) -> (Box<[MappedConcrete]>, Box<[usize]>, Option<VariantCell>) {
+    /// order, and the cell holding each row's tag, where the read projects
+    /// one.
+    fn template_cells(&self) -> (Box<[MappedConcrete]>, Box<[usize]>, Option<usize>) {
         let cells = self.mapping.cells();
-        let variant_cell = self
-            .mapping
-            .tag_cell()
-            .zip(self.tags)
-            .map(|(cell, tags)| VariantCell {
-                cell,
-                names: tags.tags.iter().map(|&tag| tag.clone()).collect(),
-            });
         (
             self.mapping.concretes().into(),
             (cells..cells + self.capture_aliases.len()).collect(),
-            variant_cell,
+            self.mapping.tag_cell(),
         )
     }
 }
@@ -151,11 +139,9 @@ pub(super) fn render_read<'m>(
         Window::Stream { .. } => capture_aliases(model, clauses.sort_keys.len()),
         Window::Whole | Window::Limit | Window::LimitOffset => Vec::new(),
     };
-    let tags = family_tags(entity);
     let select = SelectList {
         mapping: &mapping,
         capture_aliases: &captures,
-        tags: tags.as_ref(),
     };
     let unlocked = Clauses {
         lock: ReadLock::None,
