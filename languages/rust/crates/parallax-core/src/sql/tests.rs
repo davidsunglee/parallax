@@ -1329,7 +1329,8 @@ fn kennel_declarations() -> Vec<EntityDeclaration> {
                 InheritanceStrategy::TablePerHierarchy {
                     tag_column: Cow::Borrowed("kind"),
                 },
-            ))),
+            )))
+            .relationships([to_one("companion", "ownerId", BIRD, "id")]),
         concrete(
             "Dog",
             "dog",
@@ -1358,10 +1359,35 @@ fn kennel_declarations() -> Vec<EntityDeclaration> {
             "cat",
             AttributeDeclaration::new("indoor", NeutralType::Boolean, None).nullable(true),
         ),
-        EntityDeclaration::new(BIRD).inheritance(Some(Inheritance::AbstractSubtype {
-            parent: EntityReference::Exact(ANIMAL),
-        })),
+        bird(),
     ]
+}
+
+/// The abstract bird, of which the kennel composes no concrete, with its
+/// young and its keeper.
+fn bird() -> EntityDeclaration {
+    EntityDeclaration::new(BIRD)
+        .inheritance(Some(Inheritance::AbstractSubtype {
+            parent: EntityReference::Exact(ANIMAL),
+        }))
+        .relationships([
+            RelationshipDeclaration::defining(
+                "young",
+                Cardinality::OneToMany,
+                "id",
+                EntityReference::Exact(ANIMAL),
+                "ownerId",
+                false,
+            ),
+            RelationshipDeclaration::defining(
+                "keeper",
+                Cardinality::ManyToOne,
+                "ownerId",
+                EntityReference::Exact(TRAINER),
+                "id",
+                false,
+            ),
+        ])
 }
 
 #[test]
@@ -1472,12 +1498,20 @@ fn a_subtype_selection_is_refused_in_core_s_order_with_the_code_of_the_position_
     for (alternatives, code) in [
         (
             &["Animal", "Dog", "Dog"][..],
-            "subtype-selection-overlapping-alternatives",
-        ),
-        (&["Dog", "Dog", "Nowhere"], "entity-not-in-model"),
-        (
-            &["Dog", "Dog", "Trainer"],
             "subtype-selection-duplicate-alternative",
+        ),
+        (
+            &["Dog", "Dog", "Nowhere"],
+            "subtype-selection-duplicate-alternative",
+        ),
+        (
+            &["Dog", "kennel.Dog"],
+            "subtype-selection-duplicate-alternative",
+        ),
+        (&["Animal", "Dog", "Nowhere"], "entity-not-in-model"),
+        (
+            &["Animal", "Dog", "Trainer"],
+            "subtype-selection-overlapping-alternatives",
         ),
         (&["Bird"], "narrow-empty-effective-set"),
         (&[], "narrow-empty-effective-set"),
@@ -1519,6 +1553,12 @@ fn a_subtype_selection_is_refused_in_core_s_order_with_the_code_of_the_position_
         refusal(&model, &OWNER, included(None, Some(&["Trainer"]))),
         "narrow-outside-relationship-target"
     );
+}
+
+#[test]
+fn subtype_selections_naming_the_same_alternatives_in_another_order_are_equal() {
+    assert_eq!(narrowed_to(&["Dog", "Cat"]), narrowed_to(&["Cat", "Dog"]));
+    assert_ne!(narrowed_to(&["Dog", "Cat"]), narrowed_to(&["Dog"]));
 }
 
 #[test]
@@ -1604,10 +1644,47 @@ fn a_relationship_reaching_a_dormant_position_keeps_its_absent_candidate_answers
     assert_eq!(
         kennel_condition(&OWNER, bird_id("Owner.favoriteBird.id")),
         (
-            "px.owner t0 where null = ?".to_owned(),
+            "px.owner t0 where cast(null as bigint) = ?".to_owned(),
             vec![Bind::Scalar(Value::Int64(1))]
         )
     );
+    assert_eq!(
+        kennel_condition(&OWNER, bird_id("Owner.firstAnimal.companion.id")),
+        (
+            "px.owner t0 where (select cast(null as bigint) from px.animal t1 where t1.owner_id \
+             = t0.id) = ?"
+                .to_owned(),
+            vec![Bind::Scalar(Value::Int64(1))]
+        ),
+        "the hop before a navigation without candidates selects a null of the field's type"
+    );
+    let owner_id = |value| Predicate::Compare {
+        operator: Comparison::Eq,
+        subject: path("Owner.id"),
+        operand: Operand::Managed(Value::Int64(value)),
+    };
+    for skipped in [
+        quantified(
+            Quantifier::Any,
+            "Owner.favoriteBird.young",
+            Some(bird_id("id")),
+        ),
+        presence("Owner.favoriteBird", Some(bird_id("id")), false),
+        Predicate::Narrow {
+            path: Some(path("Owner.favoriteBird.keeper")),
+            selection: selecting(&["kennel.Trainer"]),
+            operand: Box::new(bird_id("id")),
+        },
+    ] {
+        let (text_of, bound) =
+            kennel_condition(&OWNER, Predicate::Or(vec![skipped.clone(), owner_id(20)]));
+        assert_eq!(
+            bound,
+            vec![Bind::Scalar(Value::Int64(20))],
+            "a condition past a navigation without candidates binds none of its operands, \
+             and the next operation binds its own: {skipped:?} {text_of}"
+        );
+    }
 }
 
 #[test]
@@ -1744,7 +1821,8 @@ const FOLDER: EntityIdentity = EntityIdentity::new(Some("docs"), "Folder");
 
 /// Documents in tables of their own: invoices and receipts under the
 /// abstract financial document, and memos directly under the root, each
-/// folder with a document for its cover.
+/// folder holding its documents and one for its cover, and each invoice's
+/// folder its binder.
 fn documents() -> DomainModel {
     let text = |name, length| {
         AttributeDeclaration::new(name, NeutralType::String, None).max_length(Some(length))
@@ -1777,7 +1855,16 @@ fn documents() -> DomainModel {
             .inheritance(Some(Inheritance::AbstractSubtype {
                 parent: EntityReference::Exact(DOCUMENT),
             })),
-        concrete("Invoice", "invoice", FINANCIAL, amount("amountDue")),
+        concrete("Invoice", "invoice", FINANCIAL, amount("amountDue")).relationships([
+            RelationshipDeclaration::defining(
+                "binder",
+                Cardinality::ManyToOne,
+                "folderId",
+                EntityReference::Exact(FOLDER),
+                "id",
+                false,
+            ),
+        ]),
         concrete("Receipt", "receipt", FINANCIAL, amount("paidAmount")),
         concrete("Memo", "memo", DOCUMENT, text("body", 64).nullable(true)),
         EntityDeclaration::new(FOLDER)
@@ -1787,14 +1874,24 @@ fn documents() -> DomainModel {
                     .primary_key(Some(PrimaryKeyGeneration::ApplicationAssigned)),
                 AttributeDeclaration::new("coverId", NeutralType::Int64, None).nullable(true),
             ])
-            .relationships([RelationshipDeclaration::defining(
-                "cover",
-                Cardinality::ManyToOne,
-                "coverId",
-                EntityReference::Exact(DOCUMENT),
-                "id",
-                false,
-            )]),
+            .relationships([
+                RelationshipDeclaration::defining(
+                    "cover",
+                    Cardinality::ManyToOne,
+                    "coverId",
+                    EntityReference::Exact(DOCUMENT),
+                    "id",
+                    false,
+                ),
+                RelationshipDeclaration::defining(
+                    "documents",
+                    Cardinality::OneToMany,
+                    "id",
+                    EntityReference::Exact(DOCUMENT),
+                    "folderId",
+                    false,
+                ),
+            ]),
     ])
     .unwrap()
 }
@@ -1939,6 +2036,54 @@ fn a_branch_outside_a_narrowing_skips_every_operand_its_condition_binds() {
         "{text_of}"
     );
     assert_eq!(bound.len(), 4, "the selected branch alone binds: {bound:?}");
+}
+
+#[test]
+fn a_join_through_a_relationship_one_concrete_declares_is_read_in_that_concrete_s_branch_alone() {
+    let binder_cover = || Predicate::Compare {
+        operator: Comparison::Eq,
+        subject: Path::through(["binder", "coverId"]),
+        operand: Operand::Managed(Value::Int64(5)),
+    };
+    let (model, plan) = documents_read(
+        &DOCUMENT,
+        ObjectQuery::filtered(narrowed(&["docs.Invoice"], binder_cover())),
+    );
+    let (text_of, bound) = rendered(&model, &plan);
+    assert!(
+        text_of.contains(
+            "from px.invoice t0 left join px.folder t1 on t1.id = t0.folder_id where t1.cover_id \
+             = ?"
+        ) && text_of.contains("from px.memo t0 where 1 = 0")
+            && text_of.contains("from px.receipt t0 where 1 = 0"),
+        "{text_of}"
+    );
+    assert_eq!(bound, vec![Bind::Scalar(Value::Int64(5))]);
+    let model = documents();
+    let plan = ReadPlan::new(
+        model.entity(&FOLDER).unwrap(),
+        ObjectQuery::filtered(quantified(
+            Quantifier::All,
+            "Folder.documents",
+            Some(Predicate::Or(vec![
+                Predicate::Not(Box::new(narrowed(
+                    &["docs.Invoice"],
+                    Predicate::Constant(true),
+                ))),
+                narrowed(&["docs.Invoice"], binder_cover()),
+            ])),
+        )),
+    )
+    .unwrap();
+    assert_eq!(
+        sql(&model, &plan),
+        "select t0.id, t0.cover_id from px.folder t0 where not (exists (select 1 from \
+         px.invoice t1 left join px.folder t2 on t2.id = t1.folder_id where t1.folder_id = t0.id \
+         and not (not 1 = 1 or t2.cover_id = ?) is true) or exists (select 1 from px.memo t3 \
+         where t3.folder_id = t0.id and not (not 1 = 0 or 1 = 0) is true) or exists (select 1 \
+         from px.receipt t4 where t4.folder_id = t0.id and not (not 1 = 0 or 1 = 0) is true))",
+        "each candidate's branch joins through the relationships its own concrete declares"
+    );
 }
 
 #[test]

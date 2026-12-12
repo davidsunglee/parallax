@@ -2872,7 +2872,6 @@ impl core::cmp::PartialEq for parallax_core::SubtypeSelection
 pub fn parallax_core::SubtypeSelection::eq(&self, &Self) -> bool
 impl core::fmt::Debug for parallax_core::SubtypeSelection
 pub fn parallax_core::SubtypeSelection::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl core::marker::StructuralPartialEq for parallax_core::SubtypeSelection
 impl core::marker::Forget for parallax_core::SubtypeSelection
 impl core::marker::Freeze for parallax_core::SubtypeSelection
 impl core::marker::Move for parallax_core::SubtypeSelection

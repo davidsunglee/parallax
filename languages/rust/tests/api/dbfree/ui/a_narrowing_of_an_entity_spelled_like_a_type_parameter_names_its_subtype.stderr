@@ -1,0 +1,49 @@
+error[E0277]: `Owner` is not `T` or one of its subtypes
+  --> ui/a_narrowing_of_an_entity_spelled_like_a_type_parameter_names_its_subtype.rs:26:36
+   |
+26 |     let _ = T::filter(|t| t.is_a::<Owner>());
+   |                             ----   ^^^^^ not a `T`
+   |                             |
+   |                             required by a bound introduced by this call
+   |
+help: the trait `IsA<T>` is not implemented for `Owner`
+  --> ui/a_narrowing_of_an_entity_spelled_like_a_type_parameter_names_its_subtype.rs:5:1
+   |
+ 5 | pub struct Owner {
+   | ^^^^^^^^^^^^^^^^
+help: the trait `IsA<A>` is implemented for `U`
+  --> ui/a_narrowing_of_an_entity_spelled_like_a_type_parameter_names_its_subtype.rs:18:10
+   |
+18 | #[derive(Entity)]
+   |          ^^^^^^
+note: required by a bound in `TFields::<S>::is_a`
+  --> ui/a_narrowing_of_an_entity_spelled_like_a_type_parameter_names_its_subtype.rs:10:10
+   |
+10 | #[derive(Entity)]
+   |          ^^^^^^ required by this bound in `TFields::<S>::is_a`
+   = note: this error originates in the derive macro `Entity` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: `Owner` is not `T` or one of its subtypes
+  --> ui/a_narrowing_of_an_entity_spelled_like_a_type_parameter_names_its_subtype.rs:27:42
+   |
+27 |     let _ = T::filter(|t| t.is_a_where::<Owner>(|o| o.id.eq(1)));
+   |                             ----------   ^^^^^ not a `T`
+   |                             |
+   |                             required by a bound introduced by this call
+   |
+help: the trait `IsA<T>` is not implemented for `Owner`
+  --> ui/a_narrowing_of_an_entity_spelled_like_a_type_parameter_names_its_subtype.rs:5:1
+   |
+ 5 | pub struct Owner {
+   | ^^^^^^^^^^^^^^^^
+help: the trait `IsA<A>` is implemented for `U`
+  --> ui/a_narrowing_of_an_entity_spelled_like_a_type_parameter_names_its_subtype.rs:18:10
+   |
+18 | #[derive(Entity)]
+   |          ^^^^^^
+note: required by a bound in `TFields::<S>::is_a_where`
+  --> ui/a_narrowing_of_an_entity_spelled_like_a_type_parameter_names_its_subtype.rs:10:10
+   |
+10 | #[derive(Entity)]
+   |          ^^^^^^ required by this bound in `TFields::<S>::is_a_where`
+   = note: this error originates in the derive macro `Entity` (in Nightly builds, run with -Z macro-backtrace for more info)

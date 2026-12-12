@@ -7,7 +7,7 @@ use std::collections::HashSet;
 use std::fmt::Write as _;
 
 use super::text::{
-    Row, Scoped, TagGuard, Text, key_columns, key_join, nulls_last, ordering, tag_guard,
+    FamilyTags, Row, Scoped, Text, key_columns, key_join, nulls_last, ordering, tag_guard,
 };
 use super::{Placeholder, ReadInput, ReadLock, StatementTemplate, Window};
 use crate::database_binding::ResolvedBinding;
@@ -337,7 +337,7 @@ fn two_part_seek(
 /// The statement of a read whose concretes one table stores.
 fn render_one_table<'m>(
     model: &'m DomainModel,
-    (entity, guard): (EntityMetadata<'m>, Option<&TagGuard<'m>>),
+    (entity, guard): (EntityMetadata<'m>, Option<&FamilyTags<'m>>),
     clauses: Clauses<'_>,
     binding: &'m ResolvedBinding,
     select: &SelectList<'_, 'm>,
@@ -525,7 +525,7 @@ struct Branch<'s, 'a, 'm> {
     entity: EntityMetadata<'m>,
     /// The tag test of the concretes it selects of a table its family
     /// shares.
-    guard: Option<&'s TagGuard<'m>>,
+    guard: Option<&'s FamilyTags<'m>>,
     /// Its table's place among the select list's mapped tables.
     table: usize,
     projection: Projection<'s, 'a, 'm>,

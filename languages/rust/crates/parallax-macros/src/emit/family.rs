@@ -27,54 +27,87 @@ fn in_family(entity: &EntityInput) -> bool {
     entity.parent.is_some() || entity.header.strategy.is_some()
 }
 
-/// A family member's member tokens' own path, which its narrowing tests
-/// read.
-pub(super) fn path_token(entity: &EntityInput) -> Option<Token> {
-    in_family(entity).then(|| Token {
-        declared: quote!(__path: ::parallax::__private::TokenPath,),
-        scope: quote!(__path: ::parallax::__private::TokenPath::SCOPE,),
-        under: quote!(__path: ::core::clone::Clone::clone(path),),
-    })
-}
-
-/// A family member's narrowing tests on its member tokens: that the
-/// entity they stand for is one of its subtypes, or the entity itself, and
-/// that a predicate holds of it as one.
-pub(super) fn narrowing_methods(
-    entity: &EntityInput,
-    fields_ident: &syn::Ident,
-) -> Option<TokenStream> {
+/// The member tokens' field holding their own path, which a family
+/// member's narrowing tests read: named apart from every attribute,
+/// relationship and parent field the struct declares.
+pub(super) fn path_field(entity: &EntityInput) -> Option<syn::Ident> {
     if !in_family(entity) {
         return None;
     }
+    let declared: Vec<String> = entity
+        .fields
+        .iter()
+        .map(|field| &field.ident)
+        .chain(
+            entity
+                .header
+                .relationships
+                .iter()
+                .map(|relationship| &relationship.ident),
+        )
+        .chain(entity.parent.iter().map(|parent| &parent.ident))
+        .map(|ident| ident.unraw().to_string())
+        .collect();
+    unspelled("__path", &declared)
+}
+
+/// The first of `stem`, `stem1`, `stem2`, … that `taken` does not hold.
+/// One of them always qualifies, as `taken` cannot hold all `taken.len() + 1`.
+fn unspelled(stem: &str, taken: &[String]) -> Option<syn::Ident> {
+    std::iter::once(stem.to_owned())
+        .chain((1..=taken.len()).map(|suffix| format!("{stem}{suffix}")))
+        .find(|candidate| !taken.contains(candidate))
+        .map(|name| format_ident!("{name}"))
+}
+
+/// The member tokens' path field `field`.
+pub(super) fn path_token(field: &syn::Ident) -> Token {
+    Token {
+        declared: quote!(#field: ::parallax::__private::TokenPath,),
+        scope: quote!(#field: ::parallax::__private::TokenPath::SCOPE,),
+        under: quote!(#field: ::core::clone::Clone::clone(path),),
+    }
+}
+
+/// A family member's narrowing tests on its member tokens, which read
+/// their path field `field`: that the entity they stand for is one of its
+/// subtypes, or the entity itself, and that a predicate holds of it as one.
+/// The subtype parameter takes a name the entity's own does not spell, so
+/// it captures nothing.
+pub(super) fn narrowing_methods(
+    entity: &EntityInput,
+    fields_ident: &syn::Ident,
+    field: &syn::Ident,
+) -> Option<TokenStream> {
     let ident = &entity.ident;
     let entity_name = ident.unraw().to_string();
+    let subtype = unspelled("T", std::slice::from_ref(&entity_name))?;
     let is_a_doc = format!(
-        "The rows whose [`{entity_name}`] here is a `T`: `{entity_name}` itself or one of its \
-         subtypes."
+        "The rows whose [`{entity_name}`] here is a `{subtype}`: `{entity_name}` itself or one \
+         of its subtypes."
     );
     let is_a_where_doc = format!(
-        "The rows whose [`{entity_name}`] here is a `T` of which the predicate `test` builds \
-         from its own scope holds."
+        "The rows whose [`{entity_name}`] here is a `{subtype}` of which the predicate `test` \
+         builds from its own scope holds."
     );
     Some(quote! {
         #[automatically_derived]
         impl<S> #fields_ident<S> {
             #[doc = #is_a_doc]
             #[must_use]
-            pub fn is_a<T: ::parallax::IsA<#ident>>(&self) -> ::parallax::Predicate<S> {
-                ::parallax::__private::is_a::<T, S>(&self.__path)
+            pub fn is_a<#subtype: ::parallax::IsA<#ident>>(&self) -> ::parallax::Predicate<S> {
+                ::parallax::__private::is_a::<#subtype, S>(&self.#field)
             }
 
             #[doc = #is_a_where_doc]
             #[must_use]
-            pub fn is_a_where<T: ::parallax::IsA<#ident>>(
+            pub fn is_a_where<#subtype: ::parallax::IsA<#ident>>(
                 &self,
                 test: impl for<'s> ::core::ops::FnOnce(
-                    &::parallax::Scope<'s, T>,
-                ) -> ::parallax::Predicate<::parallax::Bound<'s, T>>,
+                    &::parallax::Scope<'s, #subtype>,
+                ) -> ::parallax::Predicate<::parallax::Bound<'s, #subtype>>,
             ) -> ::parallax::Predicate<S> {
-                ::parallax::__private::is_a_where::<T, S>(&self.__path, test)
+                ::parallax::__private::is_a_where::<#subtype, S>(&self.#field, test)
             }
         }
     })

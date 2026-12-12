@@ -107,6 +107,27 @@ pub struct Truck {
     pub vehicle: Vehicle,
 }
 
+mod spelled_like_the_path {
+    use parallax::prelude::*;
+
+    #[derive(Entity)]
+    #[parallax(table = "routes", strategy = table_per_hierarchy, tag(column = "kind"))]
+    #[parallax(variants(Hike))]
+    pub struct Route {
+        #[parallax(primary_key)]
+        pub id: i64,
+        #[parallax(name = "path")]
+        pub __path: String,
+    }
+
+    #[derive(Entity)]
+    #[parallax(tag_value = "hike")]
+    pub struct Hike {
+        #[parallax(parent)]
+        pub __path: Route,
+    }
+}
+
 const SHARED_YAML: &str = "\
 entities:
   - name: CardPayment
@@ -298,6 +319,15 @@ fn a_subtype_s_field_tokens_reach_each_ancestor_s_through_its_parent_field() {
     assert_eq!(CardPayment::FIELDS.online.payment.id.name(), "id");
     assert_eq!(VoucherPayment::FIELDS.amount.name(), "voucherAmount");
     assert_eq!(VoucherPayment::FIELDS.payment.amount.name(), "amount");
+}
+
+#[test]
+fn a_family_member_s_tokens_hold_their_own_path_apart_from_every_declared_member() {
+    use spelled_like_the_path::{Hike, HikeFields, Route, RouteFields};
+    assert_eq!(Route::FIELDS.__path.name(), "path");
+    assert_eq!(Hike::FIELDS.__path.__path.name(), "path");
+    let _ = Route::filter(RouteFields::is_a::<Hike>);
+    let _ = Hike::filter(HikeFields::is_a::<Hike>);
 }
 
 fn card() -> CardPayment {

@@ -140,7 +140,8 @@ pub(super) fn table_reference<'b>(
 }
 
 /// The tag column of the table a table-per-hierarchy family shares, and the
-/// tag of each concrete at or below the participant a write names.
+/// tag of each concrete a statement addresses: at or below the participant
+/// a write names, or those a read selects.
 #[derive(Clone)]
 pub(super) struct FamilyTags<'m> {
     /// The column's place in table order.
@@ -160,25 +161,7 @@ impl<'m> FamilyTags<'m> {
 /// The tags a write of `entity`'s rows states and tests, where it is a
 /// participant of a family sharing one table.
 pub(super) fn family_tags(entity: EntityMetadata<'_>) -> Option<FamilyTags<'_>> {
-    let placement = entity.placement().filter(Placement::table_per_hierarchy)?;
-    let table = stored_through(entity)?.table();
-    let position = table.tag_column()?;
-    let tags = placement
-        .concretes()
-        .filter_map(|concrete| concrete.placement()?.tag())
-        .collect();
-    Some(FamilyTags {
-        position: position.index(),
-        column: table.column(position),
-        tags,
-    })
-}
-
-/// The tag column of a family's shared table and the tags of the concretes
-/// a read of it selects, which it tests each row against.
-pub(super) struct TagGuard<'m> {
-    column: &'m Column,
-    tags: Box<[&'m Value]>,
+    tagged(entity, entity.placement()?.concretes())
 }
 
 /// The tag test a read of `entity`'s rows states for the `concretes` it
@@ -189,18 +172,34 @@ pub(super) fn tag_guard<'m>(
     entity: EntityMetadata<'m>,
     concretes: &[EntityId],
     authored: bool,
-) -> Option<TagGuard<'m>> {
-    entity.placement().filter(Placement::table_per_hierarchy)?;
+) -> Option<FamilyTags<'m>> {
     if concretes.is_empty() || !(authored || entity.family_root().id() != entity.id()) {
         return None;
     }
+    tagged(
+        entity,
+        concretes
+            .iter()
+            .map(|&concrete| entity.entity_by_id(concrete)),
+    )
+}
+
+/// The tag column of the table `entity`'s family shares and the tags of
+/// `concretes`, where the family shares one.
+fn tagged<'m>(
+    entity: EntityMetadata<'m>,
+    concretes: impl Iterator<Item = EntityMetadata<'m>>,
+) -> Option<FamilyTags<'m>> {
+    entity.placement().filter(Placement::table_per_hierarchy)?;
     let table = stored_through(entity)?.table();
-    let column = table.column(table.tag_column()?);
-    let tags = concretes
-        .iter()
-        .filter_map(|&concrete| entity.entity_by_id(concrete).placement()?.tag())
-        .collect();
-    Some(TagGuard { column, tags })
+    let position = table.tag_column()?;
+    Some(FamilyTags {
+        position: position.index(),
+        column: table.column(position),
+        tags: concretes
+            .filter_map(|concrete| concrete.placement()?.tag())
+            .collect(),
+    })
 }
 
 /// Whether `entity`'s rows are read from a table its family shares, whose
@@ -211,12 +210,31 @@ fn shares_table(entity: EntityMetadata<'_>) -> bool {
         .is_some_and(|placement| placement.table_per_hierarchy())
 }
 
+/// What a navigation reaching no row answers.
+#[derive(Clone, Copy)]
+enum Absence<'a> {
+    /// A Boolean read's default, which the subquery's `coalesce` applies.
+    Default(&'a str),
+    /// A field read's unknown, typed as the field, which no default
+    /// replaces.
+    Unknown(&'a str),
+}
+
+impl<'a> Absence<'a> {
+    /// The answer of a navigation that has no candidate to read.
+    fn answer(self) -> &'a str {
+        match self {
+            Self::Default(answer) | Self::Unknown(answer) => answer,
+        }
+    }
+}
+
 /// What a row is of a narrowing's concretes: one of them by its table, none
 /// of them by its table, or one of them where its tag passes a test.
 enum Membership<'m> {
     Always,
     Never,
-    Tested(TagGuard<'m>),
+    Tested(FamilyTags<'m>),
 }
 
 /// What `row` is of `concretes`: by its tag in a table its family shares,
@@ -402,7 +420,7 @@ impl<'t> Text<'t> {
     }
 
     /// The test of `row`'s tag against `guard`'s tags.
-    pub(super) fn tag_test(&self, row: Row<'t>, guard: &TagGuard<'t>) -> String {
+    pub(super) fn tag_test(&self, row: Row<'t>, guard: &FamilyTags<'t>) -> String {
         let column = self.qualified(row, guard.column);
         let tags: Vec<&str> = guard
             .tags
@@ -429,7 +447,7 @@ impl<'t> Text<'t> {
         &self,
         navigation: RelationshipNavigation,
         candidates: Option<&[EntityId]>,
-    ) -> Vec<(Row<'t>, Option<TagGuard<'t>>)> {
+    ) -> Vec<(Row<'t>, Option<FamilyTags<'t>>)> {
         let target = self.model.entity_by_id(navigation.target_entity());
         let whole: Vec<EntityId>;
         let concretes = if let Some(candidates) = candidates {
@@ -572,32 +590,50 @@ impl<'t> Text<'t> {
     }
 
     /// The `left join`s of the joined predicate `joined` from its scope's row
-    /// `row`, and the rows of the scope.
+    /// `row`, and the rows of the scope. A join from a concrete's own table
+    /// through a relationship another concrete declares is left out, with
+    /// every join continuing from it: only a narrowing this branch answers
+    /// false reads it.
     pub(super) fn joins(&self, joined: &JoinedPredicate, row: Row<'t>) -> (String, ScopeRows<'t>) {
         let mut rows = ScopeRows {
             row,
             joins: Vec::with_capacity(joined.joins.len()),
         };
-        let text = joined.joins.iter().fold(String::new(), |mut text, join| {
-            let from = rows.reached(join.from);
-            let target = self.target(join.navigation);
-            rows.joins.push(target);
-            let concretes: Vec<EntityId> = target
-                .entity
-                .concretes()
-                .map(|concrete| concrete.id())
-                .collect();
-            let guard = tag_guard(target.entity, &concretes, false)
-                .map(|guard| format!(" and {}", self.tag_test(target, &guard)));
-            let _ = write!(
-                text,
-                " left join {} on {}{}",
-                self.source(target),
-                self.correlation(join.navigation, target, from),
-                guard.unwrap_or_default()
-            );
-            text
-        });
+        let mut omitted = vec![false; joined.joins.len()];
+        let text = joined
+            .joins
+            .iter()
+            .enumerate()
+            .fold(String::new(), |mut text, (at, join)| {
+                let from = rows.reached(join.from);
+                let target = self.target(join.navigation);
+                rows.joins.push(target);
+                let declared_elsewhere = !from.entity.is_abstract()
+                    && !self
+                        .model
+                        .entity_by_id(join.navigation.source_entity())
+                        .concretes()
+                        .any(|concrete| concrete.id() == from.entity.id());
+                if declared_elsewhere || join.from.is_some_and(|from| omitted[from]) {
+                    omitted[at] = true;
+                    return text;
+                }
+                let concretes: Vec<EntityId> = target
+                    .entity
+                    .concretes()
+                    .map(|concrete| concrete.id())
+                    .collect();
+                let guard = tag_guard(target.entity, &concretes, false)
+                    .map(|guard| format!(" and {}", self.tag_test(target, &guard)));
+                let _ = write!(
+                    text,
+                    " left join {} on {}{}",
+                    self.source(target),
+                    self.correlation(join.navigation, target, from),
+                    guard.unwrap_or_default()
+                );
+                text
+            });
         (text, rows)
     }
 
@@ -753,7 +789,8 @@ impl<'t> Text<'t> {
             let exists = self.exists(navigation, row, None, condition, false);
             exists.unwrap_or_else(|| "1 = 0".to_owned())
         };
-        let present = self.reaching(reach, rows, &present, Some("false"));
+        let binds = condition.map_or(0, |condition| operand_count(&condition.predicate));
+        let present = self.reaching(reach, rows, &present, Absence::Default("false"), binds);
         match (negated, present.as_str()) {
             (true, "1 = 0") => "1 = 1".to_owned(),
             (true, _) => format!("not {present}"),
@@ -805,7 +842,8 @@ impl<'t> Text<'t> {
         } else {
             "true"
         };
-        self.reaching(reach, rows, &quantify, Some(empty))
+        let binds = condition.map_or(0, |condition| operand_count(&condition.predicate));
+        self.reaching(reach, rows, &quantify, Absence::Default(empty), binds)
     }
 
     /// The narrowing of the scope's row to `concretes` where `operand`
@@ -911,11 +949,17 @@ impl<'t> Text<'t> {
             };
             dialect.boolean_envelope(&answer)
         };
-        if condition.is_none() {
-            return self.reaching(reach, rows, &at, Some("false"));
-        }
+        let Some(binds) = condition.map(|condition| operand_count(&condition.predicate)) else {
+            return self.reaching(reach, rows, &at, Absence::Default("false"), 0);
+        };
         let absent = dialect.boolean_envelope("false");
-        dialect.boolean_unenveloped(&self.reaching(reach, rows, &at, Some(&absent)))
+        dialect.boolean_unenveloped(&self.reaching(
+            reach,
+            rows,
+            &at,
+            Absence::Default(&absent),
+            binds,
+        ))
     }
 
     /// `shape` as the whole condition of a select, where a narrowing needs
@@ -949,36 +993,49 @@ impl<'t> Text<'t> {
         }
     }
 
-    /// The value an operation compares: its member of the row it reaches.
+    /// The value an operation compares: its member of the row it reaches,
+    /// and past a navigation without candidates a null of its type.
     fn subject(&self, field: &Field, rows: &Scoped<'_, 't>) -> String {
+        let attribute = self.model.entity_by_id(field.owner).member(field.member);
+        let unknown = self
+            .binding
+            .dialect()
+            .typed_null(attribute.neutral_type(), attribute.max_length());
         self.reaching(
             &field.reach,
             rows,
             &|row| self.owned_column(row, field.owner, field.member),
-            None,
+            Absence::Unknown(&unknown),
+            0,
         )
     }
 
     /// What `at` answers at the row `reach` reaches. Through navigations each
     /// is a correlated scalar subquery selecting the next, so it asserts its
-    /// own cardinality where it is evaluated, and a Boolean answer takes
-    /// `absent` where a navigation reaches no row.
+    /// own cardinality where it is evaluated, and answers as `absence` says
+    /// where a navigation reaches no row. The text then continues past the
+    /// `binds` operands `at` binds, which a navigation without candidates
+    /// leaves unwritten.
     fn reaching(
         &self,
         reach: &Reach,
         rows: &Scoped<'_, 't>,
         at: &dyn Fn(Row<'t>) -> String,
-        absent: Option<&str>,
+        absence: Absence<'_>,
+        binds: usize,
     ) -> String {
-        match reach {
+        let start = self.operands.get();
+        let answer = match reach {
             Reach::Row => at(rows.rows.row),
             Reach::Joined(join) => at(rows.rows.joins[*join]),
             Reach::Navigations { from, navigations } => {
                 let confined = from.map(|join| self.joined_through(rows, join));
                 let from = rows.rows.reached(*from);
-                self.scalar(from, navigations, confined.as_deref(), at, absent)
+                self.scalar(from, navigations, confined.as_deref(), at, absence)
             }
-        }
+        };
+        self.operands.set(start + binds);
+        answer
     }
 
     /// The correlated scalar subquery of the first of `navigations` from
@@ -990,12 +1047,12 @@ impl<'t> Text<'t> {
         navigations: &[RelationshipNavigation],
         confined: Option<&str>,
         at: &dyn Fn(Row<'t>) -> String,
-        absent: Option<&str>,
+        absence: Absence<'_>,
     ) -> String {
         let (navigation, rest) = navigations.split_first().unwrap_or_else(|| unreachable!());
         let candidates = self.candidates(*navigation, None);
         if candidates.is_empty() {
-            return absent.unwrap_or("null").to_owned();
+            return absence.answer().to_owned();
         }
         let start = self.operands.get();
         let mut end = start;
@@ -1006,7 +1063,7 @@ impl<'t> Text<'t> {
                 let value = if rest.is_empty() {
                     at(target)
                 } else {
-                    self.scalar(target, rest, None, at, absent)
+                    self.scalar(target, rest, None, at, absence)
                 };
                 end = end.max(self.operands.get());
                 let terms: Vec<String> =
@@ -1023,9 +1080,10 @@ impl<'t> Text<'t> {
             .collect();
         self.operands.set(end);
         let subquery = format!("({})", selects.join(" union all "));
-        absent.map_or(subquery.clone(), |absent| {
-            format!("coalesce({subquery}, {absent})")
-        })
+        match absence {
+            Absence::Default(absent) => format!("coalesce({subquery}, {absent})"),
+            Absence::Unknown(_) => subquery,
+        }
     }
 
     /// A correlated `exists` of a related row of `navigation` from `from`,
