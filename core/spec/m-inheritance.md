@@ -328,7 +328,7 @@ polymorphic position. It runs before SQL and applies these steps:
 
 1. Take the active position from context: a query's `target`, the related
    Entity a relationship quantifier binds, a path-targeted narrow's reached
-   target, a deep-fetch hop's relationship target, or an enclosing narrow's
+   target, a deep-fetch navigation's relationship target, or an enclosing narrow's
    resolved position.
 2. Resolve every alternative to its effective concrete-subtype set: a concrete
    subtype resolves to itself and an abstract position to its concrete
@@ -354,7 +354,7 @@ The four consumers add only their own surrounding behavior:
 | query result (`narrowTo`) | the bare selection | the query's `target` | the result position, which the predicate and Sort Keys resolve over |
 | predicate (`narrow`) | `{ path?, to, operand }` | the current predicate position, or the to-one target `path` reaches | the position `operand` evaluates over |
 | Include Path guard (`appliesTo`) | the bare selection | the queried root position | a source guard, with no view key |
-| Include Path segment (`narrowTo`) | the bare selection | the hop's relationship target | a distinct narrowed view key |
+| Include Path segment (`narrowTo`) | the bare selection | the navigation's relationship target | a distinct narrowed view key |
 
 ## Abstract-position reads
 
@@ -403,15 +403,15 @@ unnarrowed root. Under `table-per-concrete-subtype` a read selects the composed
 concrete subtypes' own tables, and an omitted leaf's table is never read.
 
 The same eligibility holds wherever a read reaches the family: a query's own
-target, an Include hop's target (`m-read-planning`), and a relationship candidate in
-a predicate (`m-navigate`). Eligibility decides which rows a position admits;
-diagnosis happens only where an admitted row reaches delivery. A query target or
-Include hop that delivers such a row diagnoses it, so introducing a concrete
-subtype is visible to a model composed without it rather than hidden. A
-predicate's candidate takes part in its answer without being materialized or
-diagnosed (`m-sql` *Polymorphic relationship quantifiers*), and a read
-partitioned by variant excludes the row as a known limitation of that shape
-(`m-sql` *Variant partitioning for a non-uniform path*).
+target, an Include navigation's target (`m-read-planning`), and a relationship
+candidate in a predicate (`m-navigate`). Eligibility decides which rows a
+position admits; diagnosis happens only where an admitted row reaches delivery.
+A query target or Include navigation that delivers such a row diagnoses it, so
+introducing a concrete subtype is visible to a model composed without it rather
+than hidden. A predicate's candidate takes part in its answer without being
+materialized or diagnosed (`m-sql` *Polymorphic relationship quantifiers*), and
+a read partitioned by variant excludes the row as a known limitation of that
+shape (`m-sql` *Variant partitioning for a non-uniform path*).
 
 ### Positions with no composed concrete subtype
 
@@ -424,18 +424,18 @@ table, because only the unnarrowed root admits the shared table's other tags.
 | Read targeting the dormant position | Result |
 |---|---|
 | a query's own `target` | no roots, eager or streamed |
-| a to-many Include hop, for each admitted parent | the requested view loaded empty |
-| a to-one Include hop, for each admitted parent | the requested view loaded null |
+| a to-many Include navigation, for each admitted parent | the requested view loaded empty |
+| a to-one Include navigation, for each admitted parent | the requested view loaded null |
 
-Each holds under both strategies and both Storage Layouts. An Include hop
+Each holds under both strategies and both Storage Layouts. An Include navigation
 beneath a dormant one has no parent and attaches nothing, and an independent
-hop beside it is unaffected. The result follows from the position alone: it
-depends on no stored row and on no parent key a hop gathered, so reading the
-position issues no statement (`m-sql` *A position with no concrete subtype*).
-An authored Subtype
-Selection resolving to the empty set is still `narrow-empty-effective-set`, and
-a predicate whose relationship reaches a dormant position keeps its
-absent-candidate answers (`m-sql` *Correlated scalar subqueries*).
+navigation beside it is unaffected. The result follows from the position alone:
+it depends on no stored row and on no parent key a navigation gathered, so
+reading the position issues no statement (`m-sql` *A position with no concrete
+subtype*). An authored Subtype Selection resolving to the empty set is still
+`narrow-empty-effective-set`, and a predicate whose relationship reaches a
+dormant position keeps its absent-candidate answers (`m-sql` *Correlated scalar
+subqueries*).
 
 ### The path root as a resolvable position
 
@@ -454,7 +454,7 @@ identity is likewise unchanged: a relationship declared on an ancestor is
 inherited by every concrete descendant under the **ancestor's** identity, so a
 guarded path names that one relationship and adds only the source restriction —
 never a per-subtype relationship. `m-read-planning` owns what the guard means for
-hop identity and views.
+navigation identity and views.
 
 ## Concrete-subtype writes
 
@@ -530,7 +530,7 @@ enumerate a family's concretes:
 - the table-per-hierarchy tag predicate `in (…)` list and its binds (`m-sql`);
 - the table-per-concrete-subtype `union all` **branch order** (`m-sql`);
 - the grouped-`OR` per-branch `EXISTS` **branch order** of a polymorphic
-  relationship quantifier, and the `union all` branch order of a to-one hop
+  relationship quantifier, and the `union all` branch order of a to-one navigation
   (`m-navigate`, `m-sql`);
 - the derived **narrowed view key** `<rel>[<Concrete>,<Concrete>]` (`m-read-planning`);
 - the per-subtype declaration visitation order used by Storage Layout's shared

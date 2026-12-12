@@ -744,13 +744,13 @@ formulation that must return the same rows (`m-case-format`).
 
 ### Single-valued traversal
 
-An operation reading through a to-one hop either reads a **shared join** of a
+An operation reading through a to-one navigation either reads a **shared join** of a
 target proven to reach at most one row, or lowers to a **correlated scalar
 subquery** over the target's candidates.
 
 #### Shared to-one joins
 
-A hop is **proven unique** when it reads exactly one physical candidate table — a
+A navigation is **proven unique** when it reads exactly one physical candidate table — a
 standalone target, a table-per-hierarchy family, or a table-per-concrete-subtype
 family with one effective concrete — and either
 
@@ -763,7 +763,7 @@ family with one effective concrete — and either
   `from <= ? and to > ?`.
 
 Strict equality matches no `NULL`, so a nullable unique Column qualifies. The
-perspective is the one propagated to the hop (`m-navigate`), not the
+perspective is the one propagated to the navigation (`m-navigate`), not the
 read's own temporal selection. Declared cardinality, an authored field condition, and
 operand-local subtype selection prove nothing, and one concrete table's unique key
 proves nothing about another's rows. The second proof rests on the full-history
@@ -777,7 +777,7 @@ table-per-concrete-subtype union, one partition of a table-per-hierarchy read, o
 the candidate of a correlated `exists` that tests a relationship match's or a
 relationship quantifier's operand — a field operation, a presence test, a
 path-targeted `narrow`, or a quantifier over a collection reached only through
-proven hops reads them as `left join`s following that row's own table:
+proven navigations reads them as `left join`s following that row's own table:
 
 ```text
 eq(OrderStatus.orderItem.order.name, 'Ada')
@@ -793,14 +793,14 @@ the join it is reached from, so they take their aliases (rule 1) and push their
 binds before anything in the `where`. Every demand reaching the same
 **occurrence** — the same relationship direction from the same source, with the
 same target family and visibility, in the same lexical scope — reads the same
-join, so repeated fields and the common prefixes of multi-hop paths share it;
+join, so repeated fields and the common prefixes of paths of several navigations share it;
 another relationship to the same Entity, or an operand's own scope, opens its own.
 A `left join` keeps every row and supplies `NULL` for a missing target, so a field
-read past any missing hop is unknown and a null check over it is true, exactly as
-the scalar form answers, and a proven hop never multiplies the rows it is joined
+read past any missing navigation is unknown and a null check over it is true, exactly as
+the scalar form answers, and a proven navigation never multiplies the rows it is joined
 to.
 
-A presence test or relationship match reached through proven hops tests its own
+A presence test or relationship match reached through proven navigations tests its own
 target at the joined prefix, without the scalar form's `coalesce`: a missing
 prefix correlates nothing, so the presence or match is false (`… left join
 basket_owner t1 on t1.id = t0.owner_id where not exists (select 1 from
@@ -868,11 +868,11 @@ that conversion can fail on stored text the scalar form's candidate test
 excludes. A match, a `narrow`, or a quantifier tested over a joined row or in
 owner results likewise does not when its operand holds such a conversion — for a
 quantifier, over any element, a scalar element's projection included — or reads
-beyond its target's own row or element: through a further hop, a quantifier, a
+beyond its target's own row or element: through a further navigation, a quantifier, a
 `narrow` with an operand, or another match.
 
-Such a demand, and one crossing a hop that is not proven unique, shares the
-proven hops it starts with — every hop but its last where all are proven — and
+Such a demand, and one crossing a navigation that is not proven unique, shares the
+proven navigations it starts with — every navigation but its last where all are proven — and
 continues from the last of them through **confined** correlated scalar
 subqueries (*Correlated scalar subqueries*). The first of them repeats, after its
 own candidate terms, the `on` terms of each join it is reached through, in join
@@ -909,9 +909,9 @@ amend(OrderItem, sku = 'Z') where not(and(exists(OrderItem.order), eq(OrderItem.
 A readless write whose demands share nothing keeps its predicate in place,
 unaliased, as the `where` of its `update` or `delete`.
 
-Every other demand keeps its scalar form: one left with no proven hop to share,
+Every other demand keeps its scalar form: one left with no proven navigation to share,
 a quantifier over a relationship with no candidate, which answers inside its
-hops, every demand of a path-targeted `narrow`'s operand, which its target's
+navigations, every demand of a path-targeted `narrow`'s operand, which its target's
 joined row or subquery evaluates, and every demand of a readless write's
 predicate rendered in place, those of a match's or quantifier's operand
 included. A locking read keeps its scalar forms on a dialect whose shared-row
@@ -919,7 +919,7 @@ lock cannot be limited to the root alias (`m-dialect`).
 
 #### Correlated scalar subqueries
 
-An operation reading through a hop that is not shared lowers to a **correlated
+An operation reading through a navigation that is not shared lowers to a **correlated
 scalar subquery** over the target, specific to that operation: a field's
 comparison selects the field (`(select t1.name from orders t1 where t1.id =
 t0.order_id) = ?`), a presence test is a correlated `exists` (bare presence is not
@@ -927,11 +927,11 @@ a value dereference and asserts nothing about cardinality), a relationship match
 is that `exists` with its complete `where` beside the candidate correlation, as a
 quantifier's is (*Relationship predicates*), a quantifier over a
 collection the target holds selects the quantifier's Boolean, and a
-path-targeted `narrow` selects its subtype test. Each further hop nests another
+path-targeted `narrow` selects its subtype test. Each further navigation nests another
 scalar subquery inside the one before it, its select list read through the inner
-hop, whether or not that hop is proven: a subquery the database evaluates once per
+navigation, whether or not that navigation is proven: a subquery the database evaluates once per
 row joins nothing of its own, nor does a correlated `exists` nested inside it.
-A readless write rendering its predicate in place reaches past a hop that is not
+A readless write rendering its predicate in place reaches past a navigation that is not
 proven so:
 
 ```text
@@ -943,8 +943,8 @@ eq(Parking.vehicle.dealer.name, 'Nordic')
              from traversal_car t4 where t4.id = vehicle_id) = ?
 ```
 
-Aliases follow **source order** (rule 1): the inner hop's sub-select precedes the
-outer hop's `from` in the statement text, so it takes the lower alias.
+Aliases follow **source order** (rule 1): the inner navigation's sub-select precedes the
+outer navigation's `from` in the statement text, so it takes the lower alias.
 
 The scalar subquery is the cardinality assertion: it evaluates **every declared
 candidate** of the target at the propagated temporal coordinates (`m-navigate`),
@@ -960,19 +960,19 @@ evaluated over those candidates, never used to drop one. A **confined** subquery
 (*Shared to-one joins*) appends the join terms it repeats after each branch's
 candidate terms.
 
-Where a hop's result is Boolean, the subquery's absence default is the empty
+Where a navigation's result is Boolean, the subquery's absence default is the empty
 collection's or the absent target's answer, applied with `coalesce`: `any` and
 presence default to `false`, `none` and `all` to `true`, a bare subtype test to
-`false`. A field read through a hop has no default — absence stays unknown.
+`false`. A field read through a navigation has no default — absence stays unknown.
 
 A relationship whose target's effective concrete set is empty (`m-inheritance`
 lets a model compose a family partially) has no candidate table to read, so it
-lowers to its absent answer at that hop: its `any` and presence to `1 = 0`, its
-`none`, `all`, and `notExists` to `1 = 1`, a Boolean read past it to that hop's
+lowers to its absent answer at that navigation: its `any` and presence to `1 = 0`, its
+`none`, `all`, and `notExists` to `1 = 1`, a Boolean read past it to that navigation's
 default, and a field operation past it to unknown — except a null check, which
-sees the missing value (`isNull` is `1 = 1`, `isNotNull` `1 = 0`). Every hop
+sees the missing value (`isNull` is `1 = 1`, `isNotNull` `1 = 0`). Every navigation
 before it is still evaluated, selecting that answer from each of its candidates
-with the answer as its absence default, so a preceding hop still asserts its
+with the answer as its absence default, so a preceding navigation still asserts its
 cardinality. The unknown is a Boolean-typed null (Postgres
 `cast(null as boolean)`), because an untyped `null` a scalar subquery selects
 is text.
@@ -986,8 +986,8 @@ all`, so a nonselected branch still contributes its candidate. With an operand t
 node must keep a selected target's unknown apart from an absent target's false, so
 Postgres carries the result in `m-dialect`'s **Boolean result envelope**: each
 branch selects `array [ case when <selected> then <operand> else false end ]`, the
-hop defaults to `array [ false ]`, and the element is extracted once, after the
-outermost hop.
+navigation defaults to `array [ false ]`, and the element is extracted once, after the
+outermost navigation.
 
 ### Polymorphic relationship quantifiers
 
@@ -995,7 +995,7 @@ When a to-many relationship's target is a **polymorphic position** (`m-inheritan
 — an abstract root or abstract subtype), the quantifier's sub-select ranges over the
 target's **effective concrete-subtype set**. The shape depends on the strategy:
 
-- **`table-per-hierarchy`** — one shared child table, so the hop is a **single**
+- **`table-per-hierarchy`** — one shared child table, so the navigation is a **single**
   correlated `EXISTS` with the **interior tag predicate** over the effective set,
   appended after the correlation predicate. An abstract-**root** target spans the
   whole shared table and injects **no** tag predicate, so a candidate whose stored
@@ -1014,7 +1014,7 @@ target's **effective concrete-subtype set**. The shape depends on the strategy:
   ```
 
 - **`table-per-concrete-subtype`** — each concrete subtype has its own table, so
-  the hop is a **grouped `OR` of one correlated `EXISTS` per effective concrete
+  the navigation is a **grouped `OR` of one correlated `EXISTS` per effective concrete
   subtype**, in the family's canonical **alphabetical order** (`m-inheritance`; a
   single concrete is one ungrouped `EXISTS`):
 
@@ -1030,13 +1030,13 @@ An `any` or `none` whose `where` narrows the element may open only the branches 
 selection reaches. `all` never drops a branch: its counterexample may live in any
 of them, so every branch is searched and `not (… or …)` negates the group.
 
-## Deep fetch — one statement per relationship level
+## Deep fetch — one statement per navigation
 
 Includes does **not** emit a single joined statement. It emits the **root
-query** followed by **one `IN`-keyed statement per distinct relationship hop**
+query** followed by **one `IN`-keyed statement per distinct navigation**
 across the declared paths. Each child level selects the related rows whose
 foreign key is `in` the **distinct parent keys gathered from the previous
-level** — so the Database Call count is `1 + (number of relationship levels)`,
+level** — so the Database Call count is `1 + L` for `L` distinct navigations,
 never one query per parent (N+1 elimination):
 
 ```text
@@ -1076,7 +1076,7 @@ objectQuery(Animal, all, includes = [ { appliesTo: [Dog],
                     -- the DOG rows' distinct owner_id values, never the Cat's or the WildBoar's
 ```
 
-A **polymorphic** hop (relationship target abstract, optionally narrowed by a
+A **polymorphic** navigation (relationship target abstract, optionally narrowed by a
 segment's `narrowTo`, `m-object-query` / `m-read-planning`) stays **one statement
 per level**. Under
 `table-per-hierarchy` the child level is the shared-table `IN` read with the
@@ -1084,7 +1084,7 @@ effective set's tag predicate appended after the `IN` list (`… where t0.owner_
 (?, …) and t0.kind in (?, …)`); a polymorphic view projects the raw tag column so
 `_type` can be materialized, a single-concrete narrowed view projects only
 that concrete's columns. Only an authored narrowing that resolves to one concrete
-subtype makes that subtype the child level's target. An unnarrowed hop keeps its
+subtype makes that subtype the child level's target. An unnarrowed navigation keeps its
 declared target even when its effective set holds a single composed concrete: an
 abstract-root target still injects no tag predicate and projects the raw tag
 column, so the child level admits and classifies exactly the rows a root read of
@@ -1092,11 +1092,11 @@ that target would. Under `table-per-concrete-subtype` the child level is a
 single **`union all`** statement whose branches — one per effective concrete
 subtype in canonical alphabetical order (`m-inheritance`) — share the **same**
 parent-id `IN` list (the stable superset projection + per-branch `family_variant`
-literal of the abstract-read lowering below); the hop remains one statement,
-preserving `1 + L`. A hop over a relationship declaring `orderBy` applies the
+literal of the abstract-read lowering below); the navigation remains one statement,
+preserving `1 + L`. A navigation over a relationship declaring `orderBy` applies the
 declared keys as *Ordered or limited abstract read* applies Sort Keys: it wraps
 that union as the derived table `u` and orders against the union's result aliases,
-with the gathered keys and any as-of fragment staying inside each branch. A hop
+with the gathered keys and any as-of fragment staying inside each branch. A navigation
 whose target position has no concrete subtype issues none (*Inheritance — a position
 with no concrete subtype*), and neither does a back-reference level, narrowed or not
 (`m-read-planning`).
@@ -1927,8 +1927,8 @@ This is a different fact from a statement that returns nothing. A query whose
 predicate matches no stored row still issues its root statement, and a level
 whose admitted parents gathered no key is skipped by the runtime (*Deep fetch*,
 above); here the position itself is empty, before any statement or key exists.
-A relationship predicate whose hop reaches an empty target reads no position
-either: it lowers, inside its enclosing statement, to that hop's absent-candidate
+A relationship predicate whose navigation reaches an empty target reads no position
+either: it lowers, inside its enclosing statement, to that navigation's absent-candidate
 answer (*Correlated scalar subqueries*).
 
 ### Inheritance — concrete-subtype DML
@@ -2428,7 +2428,7 @@ candidate rather than a coerced value:
 
 The binds run guard first, then each operation's kind and empty-path binds before
 its own operands. A collection read through a single value object or a to-one
-relationship lowers inside that hop, or in the owner results of a joined target
+relationship lowers inside that step, or in the owner results of a joined target
 (*Single-valued traversal*), its Boolean defaulting to the empty collection's
 answer. Only bare occupancy has a MariaDB form (`m-dialect`, *The MariaDB lane*).
 

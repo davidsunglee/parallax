@@ -68,9 +68,9 @@ case, step, or adapter pointer pairs a query with a sibling entity field, and a
 query is therefore self-locating rather than position-relative.
 
 Every queried-entity reference the query carries — its predicate's
-Entity-qualified paths, each Sort Key's `attr`, each Include Path's first hop
-`rel` — MUST be **consistent** with `target`: the reference class's effective
-concrete set is a subset of the target's. A quantifier's `where` and a
+Entity-qualified paths, each Sort Key's `attr`, each Include Path's first
+navigation's `rel` — MUST be **consistent** with `target`: the reference class's
+effective concrete set is a subset of the target's. A quantifier's `where` and a
 path-targeted `narrow`'s operand resolve against the element or target they bind
 and are exempt.
 
@@ -214,11 +214,11 @@ includes:
 Each Include Path is a **closed object** whose required `segments` member is the
 ordered, non-empty chain to fetch, read left to right from the queried position.
 Every segment is itself a closed object carrying the relationship to traverse
-under `rel` (a `Class.relationship` reference) and, for a **polymorphic** hop
-(a relationship whose target is an abstract position, `m-inheritance`), an optional
-`narrowTo` Subtype Selection. The object path is the single structural carrier for
-a path, keeping what qualifies the path as a whole distinguishable from what
-qualifies one hop.
+under `rel` (a `Class.relationship` reference) and, for a **polymorphic**
+navigation (a relationship whose target is an abstract position,
+`m-inheritance`), an optional `narrowTo` Subtype Selection. The object path is
+the single structural carrier for a path, keeping what qualifies the path as a
+whole distinguishable from what qualifies one navigation.
 
 An Include Path requests the **complete relationship view**. It carries no
 predicate, no Sort Keys, no limit, no pagination, and no nested Object Query;
@@ -243,25 +243,26 @@ includes:
   - { appliesTo: [Cat], segments: [{ rel: Animal.owner }] }
 ```
 
-- an `appliesTo` guard restricts a hop's SOURCE objects and creates **no** view
-  key — every hop of a guarded path populates the view its unguarded spelling
-  would, on fewer objects. Identity at the root keys on the **resolved source set**
-  alone, so two guards resolving to the same concretes are one hop and a guard
-  admitting every queried object *is* the broad path. It resolves inside the
-  QUERIED position (`target`), never the narrowed result: result narrowing decides
-  which objects come back, not which sources a path may start from.
-- a segment's `narrowTo` restricts a hop's TARGET and creates a distinct narrowed
-  view keyed `<rel>[<Concrete>,<Concrete>]`. Identity there keys on whether a
-  selection was **authored** as well as on the set it resolves to, because the view
-  key is derived from the authoring. It must resolve within the relationship
-  target's effective set (`narrow-outside-relationship-target`).
+- an `appliesTo` guard restricts a navigation's SOURCE objects and creates
+  **no** view key — every navigation of a guarded path populates the view its
+  unguarded spelling would, on fewer objects. Identity at the root keys on the
+  **resolved source set** alone, so two guards resolving to the same concretes
+  are one navigation and a guard admitting every queried object *is* the broad
+  path. It resolves inside the QUERIED position (`target`), never the narrowed
+  result: result narrowing decides which objects come back, not which sources a
+  path may start from.
+- a segment's `narrowTo` restricts a navigation's TARGET and creates a distinct
+  narrowed view keyed `<rel>[<Concrete>,<Concrete>]`. Identity there keys on
+  whether a selection was **authored** as well as on the set it resolves to,
+  because the view key is derived from the authoring. It must resolve within the
+  relationship target's effective set (`narrow-outside-relationship-target`).
 
-The normative execution guarantee is **one SQL statement per relationship level**
-(N+1 elimination): the root query plus one statement per distinct hop, where hop
-identity is the triple **(relationship, whether a selection was authored, effective
-concrete set)**. Paths sharing a hop fetch it **once**. `m-read-planning` specifies
-this in full, and the Database Call count layer of the compatibility harness
-(`m-case-format`) proves it.
+The normative execution guarantee is **one SQL statement per distinct
+navigation** (N+1 elimination): the root query plus one statement for each,
+where navigation identity is the triple **(relationship, whether a selection was
+authored, effective concrete set)**. Paths sharing a navigation fetch it
+**once**. `m-read-planning` specifies this in full, and the Database Call count
+layer of the compatibility harness (`m-case-format`) proves it.
 
 ### Includes is an order-insensitive set
 

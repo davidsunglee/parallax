@@ -203,8 +203,8 @@ it still retains no Page, Root View, or raw provider row.
 
 Each **fetched row** — one database row as one statement returned it, for one
 include position's fetch — has a **row identity**: its resolved concrete
-Entity, its family-normalized row key, and the include position and row ordinal
-where it was fetched.
+Entity, its family-normalized row key, and the fetch and row ordinal where it
+was fetched.
 The **row key** is **(entity family, primary key, lowered as-of coordinate per
 declared axis)**, degrading to (family, primary key) for a non-temporal entity.
 Every fetched row on a Page with one row key forms one **logical row**. An
@@ -236,13 +236,13 @@ fetched row; every other member's payload is judged only where a root requests i
 
 ## The shared-lock decision
 
-Delivery decides whether the root's fetch and each include position's fetch take
-the shared row lock before it executes the read's first statement, and hands
-`m-sql` that request. A fetch takes the lock exactly when its read carries a
-Concurrency Preference and that position's Entity resolves to Locking
+Delivery decides whether the root's fetch and each fetch at an include position
+take the shared row lock before it executes the read's first statement, and
+hands `m-sql` that request. A fetch takes the lock exactly when its read carries
+a Concurrency Preference and that position's Entity resolves to Locking
 (`m-concurrency`), so one read may lock an unversioned position's rows beside a
-versioned one's. A read no writable unit of work owns
-carries no preference and takes no lock (`m-execution`).
+versioned one's. A read no writable unit of work owns carries no preference and
+takes no lock (`m-execution`).
 
 ## Whole-result delivery
 
@@ -711,9 +711,9 @@ page of a query.
 ## Database Calls
 
 Delivery is `m-read-planning`'s contract observed through the Page: **at most
-`1 + L` statements** for `L` distinct relationship hops, one statement per
-non-empty include position, with include positions whose parent-key set is
-empty or whose position has no concrete subtype, and back references, issuing
+`1 + L` statements** for `L` distinct navigations, one statement per
+non-empty fetch, with fetches whose parent-key set is empty or whose position
+has no concrete subtype, and back references, issuing
 no child SQL. A read whose root position has no concrete
 subtype issues none at all and delivers a Page with no roots, and so does a page
 starting at or past its declared `limit`. Constructing the

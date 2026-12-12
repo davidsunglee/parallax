@@ -167,7 +167,7 @@ Within **one Root View**, one row key is **one node**:
   where compatible nodes may be shared across a Page's roots (*Node sharing*); a
   caller must not rely on whether they were.
 - A **value object** (`m-value-object`) is not a node: it has no identity, adds
-  no relationship hop, and materializes *with* its owning entity as a plain
+  no navigation, and materializes *with* its owning entity as a plain
   nested value carrying the members *What a materialized value carries* fixes
   above.
 
@@ -230,7 +230,7 @@ its concrete, so a union cannot change them.
 ## The whole-graph pin
 
 A snapshot graph is **point-consistent**: the root query's lowered as-of
-coordinates propagate per hop, matched by axis, to every temporal entity in the
+coordinates propagate per navigation, matched by axis, to every temporal entity in the
 graph (`m-navigate` as-of propagation, applied inside each `m-read-planning` child
 level). Every temporal node is pinned at the propagated coordinates; an axis
 unpinned at the root defaults to latest; a non-temporal node carries no
@@ -295,7 +295,7 @@ program would answer differently per language.
 ## Database Calls
 
 A snapshot graph's statements are its delivery's (`m-read-delivery` *Database
-Calls*): at most `1 + L` statements for `L` distinct relationship hops.
+Calls*): at most `1 + L` statements for `L` distinct navigations.
 
 ## What the suite pins down
 
