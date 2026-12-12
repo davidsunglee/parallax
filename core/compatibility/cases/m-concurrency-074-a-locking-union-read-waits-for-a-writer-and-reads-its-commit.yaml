@@ -1,7 +1,3 @@
-# Transaction A renames Barge 1 and holds the change. Transaction B's locking union
-# read reaches that row in its first branch, waits on A's lock, and once A commits
-# returns the committed name: a locking read describes the row state its lock
-# protects (m-unit-work *What a locking read observes*, m-sql *Locking union read*).
 model: models/vessel.yaml
 tags: [m-concurrency, m-inheritance, m-unit-work, m-sql, m-dialect, table-per-concrete-subtype, union-all, concurrency, locking-mode, slice-snapshot-1]
 shape: concurrencySuccess

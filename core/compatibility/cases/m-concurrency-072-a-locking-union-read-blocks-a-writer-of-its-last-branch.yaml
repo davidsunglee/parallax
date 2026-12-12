@@ -1,6 +1,3 @@
-# Transaction A's locking union read holds the shared row lock its last branch took
-# inside its enclosure (m-sql *Locking union read*). Transaction B's update of a row
-# that branch returned waits on it and raises lockWaitTimeout.
 model: models/vessel.yaml
 tags: [m-concurrency, m-inheritance, m-sql, m-dialect, m-db-error, table-per-concrete-subtype, union-all, concurrency, locking-mode, lockWaitTimeout, slice-snapshot-1]
 shape: error

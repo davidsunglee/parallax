@@ -1,7 +1,3 @@
-# The shared lock a locking union read takes in each branch licenses an ungated
-# write of every row it publishes (m-unit-work *What licenses a Locking write*): the
-# read observes Barge 2 and Ferry 5, the two vessels of harbor 11, and the unit of
-# work updates each through its own table.
 model: models/vessel.yaml
 tags: [m-inheritance, m-concurrency, m-sql, m-dialect, table-per-concrete-subtype, union-all, root, type-key, locking-mode, m-unit-work, scenario, update, slice-snapshot-1]
 shape: scenario

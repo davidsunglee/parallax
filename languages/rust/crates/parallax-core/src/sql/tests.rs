@@ -2704,8 +2704,12 @@ fn a_family_read_answers_each_concrete_s_stored_row_in_its_result_cells() {
     let barge = model
         .entity(&EntityIdentity::new(Some("fleet"), "Barge"))
         .unwrap();
+    let ferry = model
+        .entity(&EntityIdentity::new(Some("fleet"), "Ferry"))
+        .unwrap();
+    let every: Vec<_> = vessel.concretes().collect();
     assert_eq!(
-        vessel.read_cells(barge, named),
+        vessel.read_cells(&every, barge, named),
         [
             text("id"),
             text("name"),
@@ -2717,12 +2721,28 @@ fn a_family_read_answers_each_concrete_s_stored_row_in_its_result_cells() {
         "a union reads null where the table stores no column, then the variant spelling"
     );
     assert_eq!(
-        barge.read_cells(barge, named),
+        vessel.read_cells(&[ferry], ferry, named),
+        ["id", "name", "harbor_id", "seats"].map(text),
+        "a read narrowed to one concrete reads its table alone"
+    );
+    assert_eq!(
+        vessel.read_cells(&[ferry], barge, named),
+        [],
+        "a concrete the narrowing leaves out answers no cell"
+    );
+    assert_eq!(
+        vessel.read_cells(&[], barge, named),
+        [],
+        "a read selecting no concrete answers no cell"
+    );
+    assert_eq!(
+        barge.read_cells(&[barge], barge, named),
         ["id", "name", "harbor_id", "cargo_tons"].map(text),
         "a concrete's own read is its table's"
     );
+    let harbor = model.entity(&HARBOR).unwrap();
     assert_eq!(
-        model.entity(&HARBOR).unwrap().read_cells(barge, named),
+        harbor.read_cells(&[harbor], barge, named),
         [],
         "a read that selects no such concrete answers no cell"
     );
@@ -2730,8 +2750,10 @@ fn a_family_read_answers_each_concrete_s_stored_row_in_its_result_cells() {
     let card = model
         .entity(&EntityIdentity::new(Some("billing"), "CardPayment"))
         .unwrap();
+    let payment = model.entity(&PAYMENT).unwrap();
+    let every: Vec<_> = payment.concretes().collect();
     assert_eq!(
-        model.entity(&PAYMENT).unwrap().read_cells(card, named),
+        payment.read_cells(&every, card, named),
         [
             text("id"),
             text("card"),

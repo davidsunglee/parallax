@@ -1972,8 +1972,9 @@ on is ordered by its committed state.
 The candidate relation, each of its branches, and each join-back branch restart
 rule 1's alias sequence. A capped locking union binds in text order: every bind of
 the candidate relation first — its branches', its seek's, its ordering's path binds,
-the cap, and the offset — then the outer select's capture-path binds, then the outer
-ordering's path binds.
+the cap, and the offset — then the outer select's capture-path binds, then each
+join-back branch's projection binds in branch order, then the outer ordering's path
+binds.
 
 Each branch's lock covers the rows that branch's select reads in its Table. On
 PostgreSQL those are the rows it returns. MariaDB, as for any locking select, also

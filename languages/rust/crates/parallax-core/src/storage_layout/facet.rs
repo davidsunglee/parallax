@@ -199,19 +199,24 @@ impl<'m> EntityMetadata<'m, Accepted> {
         self.facets().layout.tables[self.id().index()].as_ref()
     }
 
-    /// The cells a read of every concrete the entity selects answers for a
-    /// stored row of `concrete`, one of them, in result order: each the
-    /// value `stored` gives the column of `concrete`'s table it reads, null
-    /// where that table stores none, the tag in an abstract read's tag
-    /// cell, and last, where the concretes are stored in tables of their
-    /// own, the variant spelling naming `concrete`. A concrete the entity
-    /// does not select answers no cell.
+    /// The cells a read of the entity selecting `selected`, concretes at or
+    /// below it in canonical order, answers for a stored row of `concrete`,
+    /// one of them, in result order: each the value `stored` gives the
+    /// column of `concrete`'s table it reads, null where that table stores
+    /// none, the tag in an abstract read's tag cell, and last, where the
+    /// selected concretes are stored in tables of their own, the variant
+    /// spelling naming `concrete`. A concrete the read does not select
+    /// answers no cell.
     pub fn read_cells(
         &self,
+        selected: &[EntityMetadata<'m>],
         concrete: EntityMetadata<'m>,
         mut stored: impl FnMut(&'m Column) -> Value,
     ) -> Vec<Value> {
-        let selected: Vec<EntityId> = self.concretes().map(|selected| selected.id()).collect();
+        let selected: Vec<EntityId> = selected.iter().map(EntityMetadata::id).collect();
+        if selected.is_empty() {
+            return Vec::new();
+        }
         let mapping = ConcreteSelectionMapping::of(*self, &selected);
         let Some(mapped) = mapping
             .concretes()

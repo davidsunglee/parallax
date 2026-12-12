@@ -1,7 +1,3 @@
-# A locking offset page over a table-per-concrete-subtype root selects its window,
-# lookahead included, in the unlocked candidate relation `p`; the rows the offset
-# skips are never read by a locking select (m-read-delivery, m-sql *Locking union
-# read*).
 model: models/vessel.yaml
 tags: [m-read-delivery, m-inheritance, m-concurrency, m-sql, m-dialect, table-per-concrete-subtype, union-all, root, type-key, locking-mode, paged-delivery, read, orderBy, ordering, directive, graph, slice-snapshot-1]
 shape: read

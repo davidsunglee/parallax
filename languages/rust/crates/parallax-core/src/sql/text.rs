@@ -269,26 +269,29 @@ fn operand_count(shape: &PredicateShape) -> usize {
     }
 }
 
-/// The columns of `entity`'s key members, in key order: the identity of
-/// each of its rows, which a locking read and a grouped effect both match.
-pub(super) fn key_columns(entity: EntityMetadata<'_>) -> impl Iterator<Item = &Column> + '_ {
+/// Each of `entity`'s key members with the column storing it, in key
+/// order: the identity of each of its rows, which a locking read and a
+/// grouped effect both match.
+pub(super) fn key_columns(
+    entity: EntityMetadata<'_>,
+) -> impl Iterator<Item = (MemberPosition, &Column)> + '_ {
     entity
         .key_members()
-        .filter_map(move |member| member_column(entity, member))
+        .filter_map(move |member| Some((member, member_column(entity, member)?)))
 }
 
 /// The equality of each key column of `entity`, quoted, joining its rows to
 /// another relation, in key order: the one join a locking read and a grouped
 /// effect take on the whole key. `equate` renders each from its place in the
-/// key and its column.
+/// key, its member and its column.
 pub(super) fn key_join<'c>(
     entity: EntityMetadata<'c>,
     dialect: &Dialect,
-    mut equate: impl FnMut(usize, Cow<'c, str>) -> String,
+    mut equate: impl FnMut(usize, MemberPosition, Cow<'c, str>) -> String,
 ) -> String {
     key_columns(entity)
         .enumerate()
-        .map(|(place, column)| equate(place, dialect.quote(column.name())))
+        .map(|(place, (member, column))| equate(place, member, dialect.quote(column.name())))
         .collect::<Vec<_>>()
         .join(" and ")
 }

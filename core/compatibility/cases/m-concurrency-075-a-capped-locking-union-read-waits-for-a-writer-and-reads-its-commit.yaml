@@ -1,8 +1,3 @@
-# Transaction A changes Ferry 4's seats and holds the change. Transaction B's capped
-# locking union read selects Ada, Bea and Cleo in its unlocked candidate relation,
-# waits on A's lock where the Ferry branch joins Bea back, and once A commits returns
-# the committed seats from the locked row, never a value of the candidate relation
-# (m-unit-work *What a locking read observes*, m-sql *Locking union read*).
 model: models/vessel.yaml
 tags: [m-concurrency, m-inheritance, m-unit-work, m-sql, m-dialect, table-per-concrete-subtype, union-all, limit, concurrency, locking-mode, slice-snapshot-1]
 shape: concurrencySuccess

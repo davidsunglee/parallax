@@ -1,10 +1,4 @@
-# Transaction A reads the second page of Vessel ordered by name, one root and its
-# lookahead (Bea and Cleo), under the shared row lock. The window is selected in the
-# unlocked candidate relation, so only the rows the page returns are locked (m-sql
-# *Locking union read*). Transaction B updates the row the offset skipped (Barge 1)
-# and a row past the window (Ferry 5); each proceeds. B's update of Bea then waits for
-# A, and finishes once A commits. PostgreSQL alone: MariaDB also locks the rows its
-# plan scans to find the window's rows.
+# PostgreSQL alone: MariaDB also locks the rows its plan scans to find the window.
 model: models/vessel.yaml
 tags: [m-concurrency, m-inheritance, m-read-delivery, m-sql, table-per-concrete-subtype, union-all, paged-delivery, concurrency, locking-mode, slice-snapshot-1]
 shape: concurrencySuccess
