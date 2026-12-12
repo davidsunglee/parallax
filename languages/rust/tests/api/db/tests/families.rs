@@ -33,6 +33,14 @@ pub struct Truck {
 }
 
 #[derive(Entity, Debug, Clone, PartialEq)]
+#[parallax(role = abstract_subtype)]
+pub struct Commercial {
+    #[parallax(parent)]
+    pub vehicle: Vehicle,
+    pub fleet: Option<i64>,
+}
+
+#[derive(Entity, Debug, Clone, PartialEq)]
 #[parallax(table = "pet", strategy = table_per_hierarchy, tag(column = "kind"))]
 pub struct Pet {
     #[parallax(primary_key)]
@@ -45,6 +53,14 @@ pub struct Pet {
 pub struct Dog {
     #[parallax(parent)]
     pub pet: Pet,
+}
+
+#[derive(Entity, Debug, Clone, PartialEq)]
+#[parallax(tag_value = "cat")]
+pub struct Cat {
+    #[parallax(parent)]
+    pub pet: Pet,
+    pub tag: Option<String>,
 }
 
 #[derive(Entity, Debug, Clone, PartialEq)]
@@ -69,8 +85,10 @@ fn model() -> TypedModel {
         .entity::<Vehicle>()
         .entity::<Car>()
         .entity::<Truck>()
+        .entity::<Commercial>()
         .entity::<Pet>()
         .entity::<Dog>()
+        .entity::<Cat>()
         .entity::<Publication>()
         .entity::<Magazine>()
         .build()
@@ -165,6 +183,31 @@ async fn a_concrete_subtype_reads_and_writes_only_its_own_rows_of_the_shared_tab
     assert_eq!(
         vehicles(&database).await,
         ["1 car roadster 2 2 -", "3 car sedan 1 4 -"]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_insertion_reusing_a_deleted_sibling_s_key_follows_its_deletion() {
+    let database = database().await;
+    let db = scope(&database).await;
+    db.transact(async |tx| {
+        let truck = tx.find(Truck::all()).one().await?;
+        tx.delete(&truck).await?;
+        tx.insert(car(2, "hatch", Some(3))).await?;
+        Ok::<_, AppError>(())
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        common::logged_writes(&database).await,
+        [
+            "delete from px.vehicle where id = $1 and kind = $2 and version = $3",
+            "insert into px.vehicle(id, kind, name, version, doors) values ($1, $2, $3, $4, $5)",
+        ]
+    );
+    assert_eq!(
+        vehicles(&database).await,
+        ["1 car coupe 1 2 -", "2 car hatch 1 3 -"]
     );
 }
 
@@ -346,6 +389,10 @@ async fn a_family_s_write_protocol_judges_named_members_before_resolving_them() 
             refused("subtype-write-sibling-attribute")
         );
         assert_eq!(
+            failure(tx.insert(row().set("fleet", 7_i64)).await),
+            refused("subtype-write-sibling-attribute")
+        );
+        assert_eq!(
             failure(
                 tx.insert(Wire::row("Vehicle").set("id", 9_i64).set("name", "kit"))
                     .await
@@ -378,6 +425,100 @@ async fn a_family_s_write_protocol_judges_named_members_before_resolving_them() 
         assert_eq!(
             failure(tx.delete(stated("Vehicle")).await),
             refused("abstract-write-target")
+        );
+        Ok::<_, AppError>(())
+    })
+    .await
+    .unwrap();
+    assert_eq!(common::logged_writes(&database).await, Vec::<String>::new());
+}
+
+#[derive(ValueObject, Debug, Clone, PartialEq)]
+pub struct Office {
+    pub city: String,
+}
+
+#[derive(Entity, Debug, Clone, PartialEq)]
+#[parallax(table = "account", strategy = table_per_hierarchy, tag(column = "kind"))]
+pub struct Account {
+    #[parallax(primary_key)]
+    pub id: i64,
+}
+
+#[derive(Entity, Debug, Clone, PartialEq)]
+#[parallax(tag_value = "personal")]
+pub struct Personal {
+    #[parallax(parent)]
+    pub account: Account,
+}
+
+#[derive(Entity, Debug, Clone, PartialEq)]
+#[parallax(tag_value = "corporate")]
+pub struct Corporate {
+    #[parallax(parent)]
+    pub account: Account,
+    pub office: Office,
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_write_carrying_a_sibling_s_value_object_is_refused_as_a_sibling_member() {
+    let database = provisioner().provision(&PINNED_POSTGRES).await;
+    let model = TypedModel::builder()
+        .entity::<Account>()
+        .entity::<Personal>()
+        .entity::<Corporate>()
+        .build()
+        .unwrap();
+    let db = Database::connect(adapter(&database), model, binding())
+        .await
+        .unwrap()
+        .using_database_login();
+    db.transact(async |tx| {
+        assert_eq!(
+            failure(
+                tx.insert(Wire::row("Personal").set("id", 1_i64).set("office", "Oslo"))
+                    .await
+            ),
+            (ErrorKind::Usage, "subtype-write-sibling-attribute")
+        );
+        Ok::<_, AppError>(())
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_typed_write_carrying_a_member_spelled_as_family_metadata_is_refused_as_a_wire_one_is() {
+    let database = database().await;
+    database
+        .query("insert into px.pet (id, kind, name, tag) values (1, 'cat', 'tom', null)")
+        .await;
+    log_writes(&database, "px.pet").await;
+    let db = scope(&database).await;
+    db.transact(async |tx| {
+        let metadata = (ErrorKind::Usage, "subtype-write-metadata-field");
+        let cat = Cat {
+            pet: Pet {
+                id: 2,
+                name: "kit".to_owned(),
+            },
+            tag: Some("indoor".to_owned()),
+        };
+        assert_eq!(failure(tx.insert(cat).await), metadata);
+        assert_eq!(
+            failure(
+                tx.insert(Wire::row("Cat").set("id", 2_i64).set("tag", "indoor"))
+                    .await
+            ),
+            metadata
+        );
+        let tom = tx.find(Cat::all()).one().await?;
+        assert_eq!(
+            failure(
+                tx.amend(tom.edit(|c| c.tag.set(Some("indoor".to_owned()))))
+                    .await
+            ),
+            metadata
         );
         Ok::<_, AppError>(())
     })

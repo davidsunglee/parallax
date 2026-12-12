@@ -1019,23 +1019,25 @@ fn target(entity: EntityMetadata<'_>) -> Result<(), Error> {
 }
 
 /// Judges a write of `members` to `entity` under its family's write
-/// protocol: their names, where they are named, with `key` beside them
-/// where the write states its key apart from them.
+/// protocol: their names, whether their author named or positioned them,
+/// with `key` beside them where the write states its key apart from them.
 fn family_judged(
     entity: EntityMetadata<'_>,
     members: Option<&AuthoredMembers>,
     key: Option<&str>,
 ) -> Result<(), Error> {
-    let names: Option<Vec<&str>> = match members {
-        Some(AuthoredMembers::ByName(members)) => Some(
-            members
+    let names: Option<Vec<&str>> = members.map(|members| {
+        let authored: Vec<&str> = match members {
+            AuthoredMembers::ByPosition(members) => members
                 .iter()
-                .map(|(name, _)| name.as_str())
-                .chain(key)
+                .map(|&(member, _)| entity.member(member).name())
                 .collect(),
-        ),
-        _ => None,
-    };
+            AuthoredMembers::ByName(members) => {
+                members.iter().map(|(name, _)| name.as_str()).collect()
+            }
+        };
+        authored.into_iter().chain(key).collect()
+    });
     judge_write(entity, names.as_deref())
 }
 

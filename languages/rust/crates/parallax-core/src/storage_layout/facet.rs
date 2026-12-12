@@ -122,6 +122,8 @@ struct EntityMappingData {
     /// Each member's column, by member position; a document-resident member
     /// has none.
     member_columns: Box<[Option<ColumnPosition>]>,
+    /// Each member that has a column, with it, in table order.
+    stored_members: Box<[(MemberPosition, ColumnPosition)]>,
 }
 
 /// How one row-owning entity's members are stored in its mapping owner's
@@ -157,6 +159,15 @@ impl<'m> EntityMapping<'m> {
             .get(member.index())
             .copied()
             .flatten()
+    }
+
+    /// Each member that has a column of its own, with that column, in table
+    /// order: the one order the reads and writes of the entity's rows name
+    /// its columns in.
+    pub(crate) fn stored_members(
+        &self,
+    ) -> impl Iterator<Item = (MemberPosition, ColumnPosition)> + use<'m> {
+        self.data.stored_members.iter().copied()
     }
 }
 
@@ -218,20 +229,16 @@ impl<'m> ConcreteSelectionMapping<'m> {
         let mapping = entity
             .mapping()
             .expect("a read selects a row-owning entity");
-        let member_columns: Vec<ColumnPosition> = (0..entity.attributes().count())
-            .map(|member| mapping.column_of(MemberPosition::new(member)))
-            .map(|column| column.unwrap_or_else(|| unreachable!()))
-            .collect();
-        let mut by_column: Vec<usize> = (0..member_columns.len()).collect();
-        by_column.sort_by_key(|&member| member_columns[member].0);
-        let cell_columns: Vec<ColumnPosition> = by_column
-            .iter()
-            .map(|&member| member_columns[member])
-            .collect();
-        let mut member_cells = vec![0; member_columns.len()].into_boxed_slice();
-        for (cell, &member) in by_column.iter().enumerate() {
-            member_cells[member] = cell;
+        let (members, cell_columns): (Vec<MemberPosition>, Vec<ColumnPosition>) =
+            mapping.stored_members().unzip();
+        let mut member_cells = vec![None; entity.attributes().count()];
+        for (cell, member) in members.into_iter().enumerate() {
+            member_cells[member.index()] = Some(cell);
         }
+        let member_cells = member_cells
+            .into_iter()
+            .map(|cell| cell.unwrap_or_else(|| unreachable!()))
+            .collect();
         Self {
             tables: Box::new([MappedTable {
                 table: mapping.table(),
@@ -453,17 +460,25 @@ impl<'m> RowOwner<'m> {
 
     /// Each of the entity's members' column among `claims`, in table order.
     fn mapping(&self, mapping_owner: EntityId, claims: &[Claim]) -> EntityMappingData {
+        let stored_members: Box<[(MemberPosition, ColumnPosition)]> = claims
+            .iter()
+            .enumerate()
+            .filter_map(|(position, claim)| match &claim.contributor {
+                Contributor::Attribute(id) => self
+                    .members
+                    .get(id)
+                    .map(|&member| (member, ColumnPosition(position))),
+                _ => None,
+            })
+            .collect();
         let mut member_columns = vec![None; self.members.len()];
-        claims.iter().enumerate().for_each(|(position, claim)| {
-            if let Contributor::Attribute(id) = &claim.contributor
-                && let Some(member) = self.members.get(id)
-            {
-                member_columns[member.index()] = Some(ColumnPosition(position));
-            }
-        });
+        for &(member, column) in &stored_members {
+            member_columns[member.index()] = Some(column);
+        }
         EntityMappingData {
             mapping_owner,
             member_columns: member_columns.into(),
+            stored_members,
         }
     }
 }
