@@ -3,7 +3,7 @@
 //! the handles and lists into it, and the snapshot container for both
 //! representations.
 
-use std::any::Any;
+use std::any::{Any, TypeId};
 use std::borrow::Cow;
 use std::fmt;
 use std::iter::FusedIterator;
@@ -19,6 +19,7 @@ use parallax_core::{
 
 use crate::database::Root;
 use crate::entity::Entity;
+use crate::family::AbstractEntity;
 use crate::framework_owned::{FrameworkOwned, Versioned};
 use crate::read::{MemberReader, MemberWriter};
 use crate::write::{Edit, WireDraft, WriteLicense};
@@ -56,8 +57,11 @@ pub trait Representation: sealed::Sealed + Send + Sync + 'static {
     #[doc(hidden)]
     fn arena(root: &Root, rows: FetchedConcreteRows<'_>) -> Result<AnyObjectArena, Error>;
 
+    /// The object's row as the type `row` reads it, where the object's
+    /// entity is that type's or one of its subtypes, and the object's
+    /// framework-owned values.
     #[doc(hidden)]
-    fn row(object: &Self::SnapshotObject) -> &Self::Row;
+    fn object_as(object: &Self::SnapshotObject, row: TypeId) -> Option<(&dyn Any, &dyn Any)>;
 
     /// Each member's canonical Wire value, in member order.
     #[doc(hidden)]
@@ -92,8 +96,13 @@ impl<T: Entity> Representation for T {
         root.decoder(rows.entity())(rows)
     }
 
-    fn row((fields, _): &Self::SnapshotObject) -> &T {
+    fn object_as(
+        (fields, framework_owned): &Self::SnapshotObject,
+        row: TypeId,
+    ) -> Option<(&dyn Any, &dyn Any)> {
         fields
+            .as_ancestor(row)
+            .map(|fields| (fields, framework_owned as &dyn Any))
     }
 
     fn wire(object: &Self::SnapshotObject, entity: EntityMetadata<'_>) -> Box<[Value]> {
@@ -138,8 +147,8 @@ impl Representation for Wire {
         AnyObjectArena::decoded::<Self>(rows)
     }
 
-    fn row(row: &EntityRow) -> &EntityRow {
-        row
+    fn object_as(row: &EntityRow, read_as: TypeId) -> Option<(&dyn Any, &dyn Any)> {
+        (read_as == TypeId::of::<EntityRow>()).then_some((row, row))
     }
 
     fn wire(row: &EntityRow, entity: EntityMetadata<'_>) -> Box<[Value]> {
@@ -171,6 +180,13 @@ pub struct AnyObjectArena {
 trait UntypedArena: Any + Send + Sync {
     /// Each member's canonical Wire value of the object at `object`.
     fn wire(&self, object: u32, entity: EntityMetadata<'_>) -> Box<[Value]>;
+
+    /// The object at `object` as the type `row` reads it, and its
+    /// framework-owned values.
+    fn object_as(&self, object: u32, row: TypeId) -> Option<(&dyn Any, &dyn Any)>;
+
+    /// A row holding what a write through the object at `object` carries.
+    fn source(&self, object: u32, entity: EntityMetadata<'_>) -> Cow<'_, EntityRow>;
 }
 
 struct ObjectArena<R: Representation>(Vec<R::SnapshotObject>);
@@ -178,6 +194,14 @@ struct ObjectArena<R: Representation>(Vec<R::SnapshotObject>);
 impl<R: Representation> UntypedArena for ObjectArena<R> {
     fn wire(&self, object: u32, entity: EntityMetadata<'_>) -> Box<[Value]> {
         R::wire(&self.0[object as usize], entity)
+    }
+
+    fn object_as(&self, object: u32, row: TypeId) -> Option<(&dyn Any, &dyn Any)> {
+        R::object_as(&self.0[object as usize], row)
+    }
+
+    fn source(&self, object: u32, entity: EntityMetadata<'_>) -> Cow<'_, EntityRow> {
+        R::source(&self.0[object as usize], entity)
     }
 }
 
@@ -268,11 +292,13 @@ impl SnapshotGraph {
         self.model.entity_by_id(self.includes.entity(tree_position))
     }
 
-    /// The tree position's entry at `entry`'s object, which `R` decoded.
-    fn object<R: Representation>(&self, tree_position: u32, entry: u32) -> &R::SnapshotObject {
+    /// The tree position's entry at `entry`'s object as the type `row`
+    /// reads it, which the object's entity is or descends from, and its
+    /// framework-owned values.
+    fn object_as(&self, tree_position: u32, entry: u32, row: TypeId) -> (&dyn Any, &dyn Any) {
         let location = self.location(tree_position, entry);
-        let objects = self.arena(location).objects::<R>();
-        &objects.unwrap_or_else(|| unreachable!())[location.object as usize]
+        let viewed = self.arena(location).objects.object_as(location.object, row);
+        viewed.unwrap_or_else(|| unreachable!("a node's type is its object's or an ancestor's"))
     }
 
     /// Whether `R` decoded the objects of the entity the tree position
@@ -725,13 +751,27 @@ impl<R: Representation> Node<R> {
         self.snapshot.origin
     }
 
-    fn object(&self) -> &R::SnapshotObject {
-        self.snapshot.object::<R>(self.tree_position, self.entry)
+    /// The node's object as its row's type reads it, and its
+    /// framework-owned values.
+    fn object_as(&self) -> (&dyn Any, &dyn Any) {
+        self.snapshot
+            .object_as(self.tree_position, self.entry, TypeId::of::<R::Row>())
     }
 
-    /// A row holding what a write through the node carries.
+    /// Each member's canonical Wire value of the node's object, as its
+    /// concrete entity holds them.
+    fn wire_values(&self) -> Box<[Value]> {
+        let location = self.snapshot.location(self.tree_position, self.entry);
+        let arena = self.snapshot.arena(location);
+        arena.objects.wire(location.object, self.entity())
+    }
+
+    /// A row holding what a write through the node carries, as its concrete
+    /// entity's struct or row writes it.
     pub(crate) fn source(&self) -> Cow<'_, EntityRow> {
-        R::source(self.object(), self.entity())
+        let location = self.snapshot.location(self.tree_position, self.entry);
+        let arena = self.snapshot.arena(location);
+        arena.objects.source(location.object, self.entity())
     }
 
     /// An edit of the node's object: what `assign` assigns to a draft,
@@ -865,7 +905,8 @@ impl<R: Representation> Deref for Node<R> {
     type Target = R::Row;
 
     fn deref(&self) -> &R::Row {
-        R::row(self.object())
+        let row = self.object_as().0.downcast_ref();
+        row.unwrap_or_else(|| unreachable!("the object is read as the row's type"))
     }
 }
 
@@ -877,7 +918,34 @@ impl<T: Entity> Node<T> {
     where
         T::FrameworkOwned: Versioned,
     {
-        self.object().1.version()
+        let owned = self.object_as().1.downcast_ref::<T::FrameworkOwned>();
+        owned.map_or_else(|| unreachable!(), Versioned::version)
+    }
+
+    /// The node of the same entry as a node of `U`, where its object is of
+    /// the concrete entity `U`: what an abstract entity's `variant()` is
+    /// built from.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn narrowed<U: Entity>(node: &Self) -> Option<Node<U>> {
+        let location = node.snapshot.location(node.tree_position, node.entry);
+        let objects: &dyn Any = &*node.snapshot.arena(location).objects;
+        objects.is::<ObjectArena<U>>().then(|| Node {
+            snapshot: Arc::clone(&node.snapshot),
+            tree_position: node.tree_position,
+            entry: node.entry,
+            representation: PhantomData,
+        })
+    }
+}
+
+impl<T: AbstractEntity> Node<T> {
+    /// The node of the same object as a node of its concrete subtype's
+    /// struct, in the variant of that subtype, which edits, replaces and
+    /// deletes as any node does.
+    #[must_use]
+    pub fn variant(&self) -> T::Variant {
+        T::variant(self).unwrap_or_else(|| unreachable!("every concrete is listed"))
     }
 }
 
@@ -896,7 +964,7 @@ impl<R: Representation> Clone for Node<R> {
 impl<R: Representation> fmt::Debug for Node<R> {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         let entity = self.entity();
-        let values = R::wire(self.object(), entity);
+        let values = self.wire_values();
         entity
             .attributes()
             .zip(&values)

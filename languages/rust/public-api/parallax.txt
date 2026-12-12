@@ -436,6 +436,8 @@ pub fn parallax::Node<parallax::Wire>::one(&self, &str) -> core::result::Result<
 impl<R: parallax::Representation> parallax::Node<R>
 pub fn parallax::Node<R>::edit(&self, impl core::ops::function::FnOnce(&mut <R as parallax::Representation>::Draft)) -> parallax::Edit<R>
 pub fn parallax::Node<R>::to_wire(&self) -> parallax::WireObject
+impl<T: parallax::AbstractEntity> parallax::Node<T>
+pub fn parallax::Node<T>::variant(&self) -> <T as parallax::AbstractEntity>::Variant
 impl<T: parallax::Entity> parallax::Node<T>
 pub fn parallax::Node<T>::version(&self) -> parallax_core::version::Version where <T as parallax::Entity>::FrameworkOwned: Versioned
 impl<R: parallax::Representation> core::clone::Clone for parallax::Node<R>
@@ -956,6 +958,7 @@ impl core::marker::UnsafeUnpin for parallax::WireRow
 impl core::panic::unwind_safe::RefUnwindSafe for parallax::WireRow
 impl core::panic::unwind_safe::UnwindSafe for parallax::WireRow
 pub trait parallax::AbstractEntity: parallax::Entity
+pub type parallax::AbstractEntity::Variant
 pub trait parallax::Assignable<T>: parallax::write::sealed::Assignable<T>
 impl parallax::Assignable<alloc::string::String> for &str
 impl parallax::Assignable<core::option::Option<alloc::string::String>> for &str

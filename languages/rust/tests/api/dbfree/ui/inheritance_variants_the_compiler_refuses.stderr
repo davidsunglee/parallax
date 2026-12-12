@@ -1,0 +1,86 @@
+error[E0277]: `Invoice` is not `Payment` or one of its subtypes
+  --> ui/inheritance_variants_the_compiler_refuses.rs:5:34
+   |
+ 5 | #[parallax(variants(CardPayment, Invoice))]
+   |                                  ^^^^^^^ not a `Payment`
+   |
+help: the trait `IsA<Payment>` is not implemented for `Invoice`
+  --> ui/inheritance_variants_the_compiler_refuses.rs:41:1
+   |
+41 | pub struct Invoice {
+   | ^^^^^^^^^^^^^^^^^^
+help: the following other types implement trait `IsA<P>`
+  --> ui/inheritance_variants_the_compiler_refuses.rs:11:10
+   |
+11 | #[derive(Entity)]
+   |          ^^^^^^ `OnlinePayment`
+...
+18 | #[derive(Entity)]
+   |          ^^^^^^ `CardPayment`
+...
+25 | #[derive(Entity)]
+   |          ^^^^^^ `WalletPayment`
+...
+32 | #[derive(Entity)]
+   |          ^^^^^^ `CashPayment`
+   = note: required for `Invoice` to implement `parallax::__private::VariantOf<Payment>`
+note: required by a bound in `parallax::__private::VariantEntry`
+  --> $WORKSPACE/crates/parallax/src/family.rs
+   |
+   | pub struct VariantEntry<P: AbstractEntity, C: VariantOf<P>>(PhantomData<(P, C)>);
+   |                                               ^^^^^^^^^^^^ required by this bound in `VariantEntry`
+   = note: this error originates in the derive macro `Entity` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: `Payment` does not list `WalletPayment` among its variants
+  --> ui/inheritance_variants_the_compiler_refuses.rs:12:59
+   |
+12 | #[parallax(role = abstract_subtype, variants(CardPayment, WalletPayment))]
+   |                                                           ^^^^^^^^^^^^^ `WalletPayment` is a concrete subtype at or below `Payment`
+   |
+help: the trait `parallax::__private::HasVariant<WalletPayment>` is not implemented for `Payment`
+  --> ui/inheritance_variants_the_compiler_refuses.rs:6:1
+   |
+ 6 | pub struct Payment {
+   | ^^^^^^^^^^^^^^^^^^
+   = note: add `WalletPayment` to `Payment`'s `#[parallax(variants(..))]`
+help: `Payment` implements trait `parallax::__private::HasVariant<C>`
+  --> ui/inheritance_variants_the_compiler_refuses.rs:3:10
+   |
+ 3 | #[derive(Entity)]
+   |          ^^^^^^
+   |          |
+   |          `parallax::__private::HasVariant<CardPayment>`
+   |          `parallax::__private::HasVariant<Invoice>`
+note: required by a bound in `parallax::__private::VariantListed`
+  --> $WORKSPACE/crates/parallax/src/family.rs
+   |
+   | pub struct VariantListed<P: HasVariant<C>, C: ConcreteEntity>(PhantomData<(P, C)>);
+   |                             ^^^^^^^^^^^^^ required by this bound in `VariantListed`
+   = note: this error originates in the derive macro `Entity` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: `Payment` does not list `CashPayment` among its variants
+  --> ui/inheritance_variants_the_compiler_refuses.rs:34:12
+   |
+34 | pub struct CashPayment {
+   |            ^^^^^^^^^^^ `CashPayment` is a concrete subtype at or below `Payment`
+   |
+help: the trait `parallax::__private::HasVariant<CashPayment>` is not implemented for `Payment`
+  --> ui/inheritance_variants_the_compiler_refuses.rs:6:1
+   |
+ 6 | pub struct Payment {
+   | ^^^^^^^^^^^^^^^^^^
+   = note: add `CashPayment` to `Payment`'s `#[parallax(variants(..))]`
+help: `Payment` implements trait `parallax::__private::HasVariant<C>`
+  --> ui/inheritance_variants_the_compiler_refuses.rs:3:10
+   |
+ 3 | #[derive(Entity)]
+   |          ^^^^^^
+   |          |
+   |          `parallax::__private::HasVariant<CardPayment>`
+   |          `parallax::__private::HasVariant<Invoice>`
+note: required by a bound in `parallax::__private::VariantListed`
+  --> $WORKSPACE/crates/parallax/src/family.rs
+   |
+   | pub struct VariantListed<P: HasVariant<C>, C: ConcreteEntity>(PhantomData<(P, C)>);
+   |                             ^^^^^^^^^^^^^ required by this bound in `VariantListed`
+   = note: this error originates in the derive macro `Entity` (in Nightly builds, run with -Z macro-backtrace for more info)

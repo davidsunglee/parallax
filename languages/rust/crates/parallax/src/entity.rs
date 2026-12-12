@@ -1,3 +1,4 @@
+use std::any::{Any, TypeId};
 use std::borrow::Cow;
 use std::marker::PhantomData;
 use std::ops::Deref;
@@ -65,6 +66,14 @@ pub trait Entity: Sized + Send + Sync + 'static {
     /// Writes each field the draft assigns, in declaration order.
     #[doc(hidden)]
     fn encode_draft(draft: &Self::Draft, writer: &mut MemberWriter<'_>);
+
+    /// The struct of the entity whose type is `ancestor`, where it is this
+    /// entity or one of its ancestors: the struct itself, or the parent it
+    /// embeds, at any depth.
+    #[doc(hidden)]
+    fn as_ancestor(&self, ancestor: TypeId) -> Option<&dyn Any> {
+        (ancestor == TypeId::of::<Self>()).then_some(self)
+    }
 
     /// Every row of the entity.
     #[must_use]

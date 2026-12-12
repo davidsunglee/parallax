@@ -6,14 +6,16 @@ use std::borrow::Cow;
 use std::collections::HashSet;
 use std::fmt::Write as _;
 
-use super::text::{Row, Scoped, Text, key_columns, key_join, nulls_last, ordering, tag_guard};
-use super::{Placeholder, ReadInput, ReadLock, StatementTemplate, Window};
+use super::text::{
+    FamilyTags, Row, Scoped, Text, family_tags, key_columns, key_join, nulls_last, ordering,
+};
+use super::{Placeholder, ReadInput, ReadLock, StatementTemplate, VariantCell, Window};
 use crate::database_binding::ResolvedBinding;
 use crate::dialect::Dialect;
 use crate::model::{DomainModel, EntityMetadata, MemberPosition};
 use crate::object_query::MemberSortKey;
 use crate::predicate::{JoinedPredicate, PredicateShape};
-use crate::storage_layout::{Column, ConcreteSelectionMapping};
+use crate::storage_layout::{Column, ConcreteSelectionMapping, MappedConcrete};
 
 /// What a read's statement says past its select list.
 #[derive(Clone, Copy)]
@@ -42,10 +44,12 @@ const CAPTURE: &str = "parallax_seek_";
 /// What a read projects: the cells of its concrete selection's mapping,
 /// then the sort-key values a stream page captures, each under its alias.
 /// Every projected list of a read and every result cell its template names
-/// come from here.
+/// come from here, and the family's tags name the concrete of each row its
+/// tag cell holds.
 struct SelectList<'a, 'm> {
     mapping: &'a ConcreteSelectionMapping<'m>,
     capture_aliases: &'a [String],
+    tags: Option<&'a FamilyTags<'m>>,
 }
 
 impl<'m> SelectList<'_, 'm> {
@@ -102,13 +106,23 @@ impl<'m> SelectList<'_, 'm> {
         })
     }
 
-    /// Each member's cell, in member order, and each capture's cell, in
-    /// term order.
-    fn template_cells(&self) -> (Box<[usize]>, Box<[usize]>) {
+    /// Each concrete with its members' cells, each capture's cell, in term
+    /// order, and the cell naming each row's concrete by its tag, where the
+    /// read projects one.
+    fn template_cells(&self) -> (Box<[MappedConcrete]>, Box<[usize]>, Option<VariantCell>) {
         let cells = self.mapping.cells();
+        let variant_cell = self
+            .mapping
+            .tag_cell()
+            .zip(self.tags)
+            .map(|(cell, tags)| VariantCell {
+                cell,
+                names: tags.tags.iter().map(|&tag| tag.clone()).collect(),
+            });
         (
-            self.mapping.concretes()[0].member_cells.clone(),
+            self.mapping.concretes().into(),
             (cells..cells + self.capture_aliases.len()).collect(),
+            variant_cell,
         )
     }
 }
@@ -137,9 +151,11 @@ pub(super) fn render_read<'m>(
         Window::Stream { .. } => capture_aliases(model, clauses.sort_keys.len()),
         Window::Whole | Window::Limit | Window::LimitOffset => Vec::new(),
     };
+    let tags = family_tags(entity);
     let select = SelectList {
         mapping: &mapping,
         capture_aliases: &captures,
+        tags: tags.as_ref(),
     };
     let unlocked = Clauses {
         lock: ReadLock::None,
@@ -212,10 +228,11 @@ pub(super) fn render_read<'m>(
         }
         _ => branch(clauses, rows, Continued::Start),
     };
-    let (member_cells, capture_cells) = select.template_cells();
+    let (concretes, capture_cells, variant_cell) = select.template_cells();
     StatementTemplate {
         sql: sql.into(),
-        member_cells,
+        concretes,
+        variant_cell,
         capture_cells,
         read_placeholders: placeholders.into(),
         write_placeholders: Box::default(),
@@ -290,7 +307,7 @@ fn render_branch<'m>(
         Projection::Identity => SelectList::identity(&text, root),
     };
     let mut sql = format!("select {cells} from {}{joins}", text.source(root));
-    let guard = tag_guard(entity);
+    let guard = family_tags(entity).filter(|tags| tags.guarded);
     let condition = (clauses.predicate.predicate != PredicateShape::Constant(true)).then(|| {
         let scoped = Scoped {
             rows: &rows,
@@ -319,11 +336,16 @@ fn render_branch<'m>(
         )),
     };
     let guard = guard.map(|guard| {
-        format!(
-            "{} = {}",
-            text.qualified(root, guard.column),
-            text.placeholder(Placeholder::Fixed(guard.tag.clone()))
-        )
+        let column = text.qualified(root, guard.column);
+        let tags: Vec<&str> = guard
+            .tags
+            .iter()
+            .map(|&tag| text.placeholder(Placeholder::Fixed(tag.clone())))
+            .collect();
+        match tags[..] {
+            [tag] => format!("{column} = {tag}"),
+            _ => format!("{column} in ({})", tags.join(", ")),
+        }
     });
     let conditions: Vec<String> = condition
         .into_iter()

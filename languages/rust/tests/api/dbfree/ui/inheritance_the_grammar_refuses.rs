@@ -84,4 +84,32 @@ pub struct EmptyTagValue {
     pub payment: Payment,
 }
 
+#[derive(Entity)]
+#[parallax(tag_value = "listed", variants(Payment))]
+pub struct ConcreteListingVariants {
+    #[parallax(parent)]
+    pub payment: Payment,
+}
+
+#[derive(Entity)]
+#[parallax(table = "g", variants(Payment))]
+pub struct StandaloneListingVariants {
+    #[parallax(primary_key)]
+    pub id: i64,
+}
+
+#[derive(Entity)]
+#[parallax(table = "h", strategy = table_per_hierarchy, tag(column = "kind"), variants(Vec<Payment>))]
+pub struct GenericVariant {
+    #[parallax(primary_key)]
+    pub id: i64,
+}
+
+#[derive(Entity)]
+#[parallax(table = "i", strategy = table_per_hierarchy, tag(column = "kind"), variants(), variants())]
+pub struct RepeatedVariants {
+    #[parallax(primary_key)]
+    pub id: i64,
+}
+
 fn main() {}

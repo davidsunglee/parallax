@@ -4,7 +4,7 @@
 use std::borrow::Cow;
 use std::fmt::Write as _;
 
-use super::text::{TagGuard, key_join, table_reference, tag_guard};
+use super::text::{FamilyTags, family_tags, key_join, table_reference};
 use super::{Address, Placeholder, Rows, StatementTemplate, WriteInput};
 use crate::database_binding::ResolvedBinding;
 use crate::dialect::Dialect;
@@ -58,7 +58,7 @@ impl<'c> WrittenColumns<'c> {
         entity: EntityMetadata<'c>,
         dialect: &Dialect,
         written: impl Fn(MemberPosition) -> bool,
-        guard: Option<TagGuard<'c>>,
+        guard: Option<FamilyTags<'c>>,
     ) -> Self {
         #[expect(clippy::expect_used, reason = "only a row-owning entity is written")]
         let mapping = entity
@@ -72,7 +72,10 @@ impl<'c> WrittenColumns<'c> {
             .collect();
         if let Some(guard) = guard {
             let place = columns.partition_point(|&(position, _, _)| position < guard.position);
-            columns.insert(place, (guard.position, guard.column, Cell::Tag(guard.tag)));
+            columns.insert(
+                place,
+                (guard.position, guard.column, Cell::Tag(guard.written())),
+            );
         }
         WrittenColumns(
             columns
@@ -83,10 +86,15 @@ impl<'c> WrittenColumns<'c> {
     }
 
     /// The tag column `guard` names, alone, or no column.
-    fn guard(dialect: &Dialect, guard: Option<TagGuard<'c>>) -> Self {
+    fn guard(dialect: &Dialect, guard: Option<FamilyTags<'c>>) -> Self {
         WrittenColumns(
             guard
-                .map(|guard| (dialect.quote(guard.column.name()), Cell::Tag(guard.tag)))
+                .map(|guard| {
+                    (
+                        dialect.quote(guard.column.name()),
+                        Cell::Tag(guard.written()),
+                    )
+                })
                 .into_iter()
                 .collect(),
         )
@@ -166,8 +174,8 @@ pub(super) fn render_write(
     let columns =
         |written: &dyn Fn(MemberPosition) -> bool| WrittenColumns::of(entity, dialect, written);
     let keys = columns(&|member| entity.member(member).is_primary_key());
-    let guard = tag_guard(entity);
-    let tag = WrittenColumns::guard(dialect, guard);
+    let guard = family_tags(entity);
+    let tag = WrittenColumns::guard(dialect, guard.clone());
     let mut placeholders = Vec::new();
     let address = |target: Address, placeholders: &mut Vec<_>| {
         render_address(target, (entity, dialect), (&keys, &tag), placeholders)
@@ -218,7 +226,8 @@ pub(super) fn render_write(
     };
     StatementTemplate {
         sql: sql.into(),
-        member_cells: Box::default(),
+        concretes: Box::default(),
+        variant_cell: None,
         capture_cells: Box::default(),
         read_placeholders: Box::default(),
         write_placeholders: placeholders.into(),
@@ -349,7 +358,7 @@ pub(super) fn render_grouped(
     let mut predicate = key_join(entity, dialect, |place, column| {
         format!("t.{column} = v.c{}", place + 1)
     });
-    let tag = WrittenColumns::guard(dialect, tag_guard(entity));
+    let tag = WrittenColumns::guard(dialect, family_tags(entity));
     let guarded = tag.parameters(
         (entity, dialect),
         Form::Scalar,
@@ -389,7 +398,8 @@ pub(super) fn render_grouped(
     };
     StatementTemplate {
         sql: sql.into(),
-        member_cells: Box::default(),
+        concretes: Box::default(),
+        variant_cell: None,
         capture_cells: Box::default(),
         read_placeholders: Box::default(),
         write_placeholders: placeholders.into(),

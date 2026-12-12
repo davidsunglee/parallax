@@ -185,7 +185,10 @@ in four ways:
   `tag(column = "kind")`. A struct with a `#[parallax(parent)]` field is a
   concrete subtype, which may declare `tag_value = ".."`, unless its header
   says `role = abstract_subtype`, the one role written. The parent field
-  carries no other key.
+  carries no other key. Only a root or an abstract subtype takes
+  `variants(..)`, which lists the structs of the concrete subtypes at or below
+  it by path; leaving it out lists none
+  ([Inheritance](#inheritance)).
 
 ## Composition and publication
 
@@ -279,8 +282,9 @@ they came from and the snapshot value itself.
 Each position of an
 [Inheritance Family](../../../core/spec/m-inheritance.md) is one struct, and a
 subtype embeds its parent in a `#[parallax(parent)]` field. The excerpt
-assumes an abstract `Payment` root with an `amount` member and a second
-concrete subtype, `BankTransfer`.
+assumes an abstract `Payment` root with an `amount` member, declared with
+`#[parallax(variants(CardPayment, BankTransfer))]`, and a second concrete
+subtype, `BankTransfer`.
 
 ```rust
 #[derive(Entity)]
@@ -292,11 +296,13 @@ pub struct CardPayment {
 }
 
 card.amount;                                   // inherited, read flat
-match payment.variant() {                      // exhaustive
-    PaymentVariant::CardPayment(card) => ..,
-    PaymentVariant::BankTransfer(transfer) => ..,
+for payment in &db.find(Payment::all()).await? {
+    payment.amount;                            // a Node<Payment>
+    match payment.variant() {                  // exhaustive
+        PaymentVariant::CardPayment(card) => tx.amend(card.edit(..)).await?,
+        PaymentVariant::BankTransfer(transfer) => tx.delete(&transfer).await?,
+    }
 }
-let cards = db.find(Payment::all().narrow::<CardPayment>()).await?;
 fn total<P: IsA<Payment>>(payments: &[Node<P>]) -> Decimal { .. }
 ```
 
@@ -310,8 +316,19 @@ fn total<P: IsA<Payment>>(payments: &[Node<P>]) -> Decimal { .. }
   `ConcreteEntity`, which `insert`, a replacement and `if_version` require;
   the root and each abstract subtype are `AbstractEntity`, which no write
   names. A subtype takes its root's key type, key sequence and version.
-- Each abstract position has a generated enum of its concrete subtypes, so a
-  `match` on `variant()` is exhaustive.
+- An abstract position lists the concrete subtypes at or below it in
+  `variants(..)`, and the derive generates `{Name}Variant`, an enum with one
+  variant per listed struct, named as the struct and holding its
+  `Node`. A `match` on `variant()` is therefore exhaustive, and the node it
+  holds is the same object as the abstract node, which edits, replaces and
+  deletes its concrete row. The listing is checked both ways at compile time:
+  each entry must be a concrete subtype at or below the position, and each
+  concrete subtype must be listed by its abstract parent, whose own parent,
+  when abstract, must list it too. A model may register a subset of the
+  listed structs; a read publishes only the concretes the model holds.
+- A node of an abstract position reads its ancestor's members, `version()`
+  and to-Wire form from the concrete object, and an edit through it writes
+  the members that ancestor declares to the concrete row.
 - The derive refuses what the descriptor schema refuses of one entity's
   family keys: a key its role does not take, a table a standalone entity or a
   table-per-hierarchy root lacks, a table an abstract subtype or a

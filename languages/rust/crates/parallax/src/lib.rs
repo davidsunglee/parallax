@@ -66,6 +66,7 @@ pub mod __private {
         Within, abstract_subtype, concrete_subtype, defining, document_storage, peer_key, reverse,
         table_per_concrete_subtype, table_per_hierarchy,
     };
+    pub use crate::family::{HasVariant, VariantEntry, VariantListed, VariantOf};
     pub use crate::field_type::{
         CarriedScalar, Codec, Comparable, Declared, DeclaredMember, KeyFieldType, LengthBounded,
         Member, Nullable, NumericFieldType, Occurrence, Scalar, ScalarAttribute, ScalarFieldType,

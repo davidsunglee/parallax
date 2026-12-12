@@ -54,6 +54,7 @@ pub struct Note {
 #[derive(Entity)]
 #[parallax(namespace = "sales", table = "accounts")]
 #[parallax(strategy = table_per_hierarchy, tag(column = "kind"))]
+#[parallax(variants(BusinessAccount))]
 pub struct Account {
     #[parallax(primary_key)]
     pub id: i64,
@@ -517,6 +518,7 @@ fn a_join_source_of_the_wrong_kind_reaches_the_relationship_rule_set() {
 
 #[derive(Entity)]
 #[parallax(strategy = table_per_concrete_subtype)]
+#[parallax(variants(Bus, Truck, Van))]
 pub struct Vehicle {
     #[parallax(primary_key)]
     pub id: i64,
@@ -578,6 +580,7 @@ fn a_concrete_table_claims_its_inherited_columns_and_siblings_do_not_share_one()
 
 #[derive(Entity)]
 #[parallax(table = "documents", strategy = table_per_hierarchy, tag(column = "kind"))]
+#[parallax(variants(Memo))]
 pub struct Document {
     #[parallax(primary_key)]
     pub id: i64,
@@ -1071,6 +1074,7 @@ fn a_target_selected_through_a_private_trait_is_its_entity() {
 
 #[derive(Entity)]
 #[parallax(table = "ledgers", strategy = table_per_hierarchy, tag(column = "kind"))]
+#[parallax(variants(CompanyLedger))]
 pub struct Ledger {
     #[parallax(primary_key)]
     pub id: i64,
@@ -1296,6 +1300,7 @@ mod shop {
     #[parallax(namespace = "shop", table = "accounts")]
     #[parallax(strategy = table_per_hierarchy, tag(column = "kind"))]
     #[parallax(many_to_one(holder: Customer, join(holder_id = id)))]
+    #[parallax(variants(GiftAccount))]
     pub struct Account {
         #[parallax(primary_key)]
         pub id: i64,

@@ -15,7 +15,7 @@ use crate::model::{
 use crate::relationship::Endpoints;
 
 pub use facet::{Column, ColumnPosition, ColumnTier, ColumnType, EntityMapping, Table};
-pub(crate) use facet::{ConcreteSelectionMapping, StorageLayoutFacet, compile};
+pub(crate) use facet::{ConcreteSelectionMapping, MappedConcrete, StorageLayoutFacet, compile};
 
 issue_codes! {
     pub(crate) enum StorageLayoutCode {

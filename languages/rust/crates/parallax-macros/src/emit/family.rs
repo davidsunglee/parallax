@@ -1,9 +1,10 @@
 //! The items an entity's place in its inheritance family adds beside the
-//! struct: whether a write names it, the key type it takes, and a subtype's
-//! ancestry.
+//! struct: whether a write names it, an abstract position's variants, the
+//! key type it takes, and a subtype's ancestry.
 
 use proc_macro2::TokenStream;
-use quote::quote;
+use quote::{format_ident, quote, quote_spanned};
+use syn::ext::IdentExt;
 
 use super::parent_type;
 use crate::grammar::{EntityInput, ParentInput};
@@ -21,7 +22,8 @@ pub(super) fn family(entity: &EntityInput) -> TokenStream {
 }
 
 /// The marker of whether a write names the entity: an abstract root or
-/// abstract subtype is abstract, and every other entity concrete.
+/// abstract subtype is abstract, with the enum of the variants it lists,
+/// and every other entity concrete, which a subtype's parent must list.
 fn marker(entity: &EntityInput) -> TokenStream {
     let ident = &entity.ident;
     let abstract_position = match &entity.parent {
@@ -29,16 +31,91 @@ fn marker(entity: &EntityInput) -> TokenStream {
         None => entity.header.strategy.is_some(),
     };
     if abstract_position {
-        quote! {
-            #[automatically_derived]
-            impl ::parallax::AbstractEntity for #ident {}
-        }
-    } else {
-        quote! {
-            #[automatically_derived]
-            impl ::parallax::ConcreteEntity for #ident {}
-        }
+        return variants(entity);
     }
+    let listed = entity.parent.as_ref().map(|ParentInput { ty, .. }| {
+        let parent = parent_type(entity, ty);
+        quote_spanned! {ident.span()=>
+            const _: ::core::option::Option<::parallax::__private::VariantListed<#parent, #ident>> =
+                ::core::option::Option::None;
+        }
+    });
+    quote! {
+        #[automatically_derived]
+        impl ::parallax::ConcreteEntity for #ident {}
+
+        #listed
+    }
+}
+
+/// An abstract entity's marker: the enum of the concrete subtypes its
+/// `variants(..)` lists, each holding a node of its struct, the proof that
+/// each is a concrete subtype at or below it, and for an abstract subtype
+/// that its parent lists each too.
+fn variants(entity: &EntityInput) -> TokenStream {
+    let ident = &entity.ident;
+    let vis = &entity.vis;
+    let variant_ident = format_ident!("{}Variant", ident.unraw());
+    let listed = entity
+        .header
+        .variants
+        .as_ref()
+        .map_or(&[][..], |variants| &variants.variants[..]);
+    let cases = listed.iter().map(|(name, path)| {
+        quote! {
+            #[doc = ::core::concat!("A [`", ::core::stringify!(#path), "`].")]
+            #name(::parallax::Node<#path>)
+        }
+    });
+    let narrowed = listed.iter().map(|(name, _)| {
+        quote!(.or_else(|| ::parallax::Node::narrowed(node).map(#variant_ident::#name)))
+    });
+    let checks = listed.iter().map(|(_, path)| {
+        let parent = entity.parent.as_ref().map(|ParentInput { ty, .. }| {
+            let parent = parent_type(entity, ty);
+            quote_spanned! {path_span(path)=>
+                const _: ::core::option::Option<
+                    ::parallax::__private::VariantListed<#parent, #path>,
+                > = ::core::option::Option::None;
+            }
+        });
+        quote_spanned! {path_span(path)=>
+            const _: ::core::option::Option<::parallax::__private::VariantEntry<#ident, #path>> =
+                ::core::option::Option::None;
+            #parent
+        }
+    });
+    let listed_paths = listed.iter().map(|(_, path)| path);
+    quote! {
+        /// The concrete subtype each object read through
+        #[doc = ::core::concat!("[`", ::core::stringify!(#ident), "`]")]
+        /// is, as a node of its own struct.
+        #[derive(::core::clone::Clone, ::core::fmt::Debug)]
+        #vis enum #variant_ident {
+            #(#cases),*
+        }
+
+        #[automatically_derived]
+        impl ::parallax::AbstractEntity for #ident {
+            type Variant = #variant_ident;
+
+            fn variant(node: &::parallax::Node<Self>) -> ::core::option::Option<#variant_ident> {
+                ::core::option::Option::None #(#narrowed)*
+            }
+        }
+
+        #(
+            #[automatically_derived]
+            impl ::parallax::__private::HasVariant<#listed_paths> for #ident {}
+        )*
+
+        #(#checks)*
+    }
+}
+
+/// The span the compiler reports a refused variant at.
+fn path_span(path: &syn::Path) -> proc_macro2::Span {
+    syn::spanned::Spanned::span(path)
 }
 
 /// The type of the entity's one key field: a subtype's parent's, and `()`
@@ -59,6 +136,28 @@ pub(super) fn key(entity: &EntityInput) -> TokenStream {
     } else {
         quote!(())
     }
+}
+
+/// A subtype's way to each ancestor's struct at runtime: itself, or what its
+/// parent field reaches.
+pub(super) fn as_ancestor(entity: &EntityInput) -> Option<TokenStream> {
+    entity
+        .parent
+        .as_ref()
+        .map(|ParentInput { ident: field, .. }| {
+            quote! {
+                fn as_ancestor(
+                    &self,
+                    ancestor: ::core::any::TypeId,
+                ) -> ::core::option::Option<&dyn ::core::any::Any> {
+                    if ancestor == ::core::any::TypeId::of::<Self>() {
+                        ::core::option::Option::Some(self)
+                    } else {
+                        ::parallax::Entity::as_ancestor(&self.#field, ancestor)
+                    }
+                }
+            }
+        })
 }
 
 /// A subtype's ancestry: the struct dereferences to its parent field, is
