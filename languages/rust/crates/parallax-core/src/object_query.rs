@@ -2,7 +2,8 @@
 //! planning resolves once against the model.
 
 use crate::error::{Error, ErrorKind};
-use crate::model::{EntityMetadata, MemberPosition, NullPlacement, SortDirection};
+use crate::inheritance::SubtypeSelection;
+use crate::model::{EntityId, EntityMetadata, MemberPosition, NullPlacement, SortDirection};
 use crate::predicate::{Path, Predicate, PredicateScope, Reading};
 
 /// The query a reader states, clause by clause, before it is resolved
@@ -16,6 +17,9 @@ pub struct ObjectQuery {
     pub order_by: Vec<SortKey>,
     /// The cap on the roots the query returns, which is positive.
     pub limit: Option<u64>,
+    /// The Subtype Selection narrowing the result position, which the
+    /// predicate and the Sort Keys resolve over.
+    pub narrow_to: Option<SubtypeSelection>,
     /// The Include Paths, a set whose order and repetition mean nothing.
     pub includes: Vec<IncludePath>,
     /// The first clause the query states that Parallax reads and does not
@@ -27,26 +31,14 @@ pub struct ObjectQuery {
 /// build yet.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UnbuiltClause {
-    /// `narrowTo`: a Subtype Selection of the result position.
-    ResultNarrowing,
     /// `temporal`: a Temporal Selection.
     TemporalSelection,
-    /// A `narrow` predicate node.
-    PredicateNarrowing,
-    /// An Include Path's `appliesTo` guard.
-    SourceGuard,
-    /// An Include Path segment's `narrowTo`.
-    SegmentNarrowing,
 }
 
 impl UnbuiltClause {
     pub(crate) fn refusal(self) -> Error {
         let clause = match self {
-            Self::ResultNarrowing => "the result narrowing `narrowTo`",
             Self::TemporalSelection => "the Temporal Selection `temporal`",
-            Self::PredicateNarrowing => "the predicate node `narrow`",
-            Self::SourceGuard => "the Include Path guard `appliesTo`",
-            Self::SegmentNarrowing => "the Include Path segment narrowing `narrowTo`",
         };
         Error::new(
             ErrorKind::Usage,
@@ -64,6 +56,7 @@ impl ObjectQuery {
             predicate,
             order_by: Vec::new(),
             limit: None,
+            narrow_to: None,
             includes: Vec::new(),
             unbuilt: None,
         }
@@ -71,11 +64,31 @@ impl ObjectQuery {
 }
 
 /// An Include Path: the relationship each of its segments follows, from the
-/// queried entity onward. Each segment names one member of the entity the
-/// path has reached.
+/// queried entity onward, and the root objects it follows them from.
 #[derive(Debug, Clone, PartialEq)]
 pub struct IncludePath {
-    pub segments: Vec<Path>,
+    /// The Subtype Selection guarding the path's root: the path is followed
+    /// from the root objects of its concretes alone.
+    pub applies_to: Option<SubtypeSelection>,
+    pub segments: Vec<IncludeSegment>,
+}
+
+/// One relationship an Include Path follows: a member of the entity the
+/// path has reached, and the Subtype Selection narrowing its target into a
+/// view of its own.
+#[derive(Debug, Clone, PartialEq)]
+pub struct IncludeSegment {
+    pub relationship: Path,
+    pub narrow_to: Option<SubtypeSelection>,
+}
+
+impl From<Path> for IncludeSegment {
+    fn from(relationship: Path) -> Self {
+        Self {
+            relationship,
+            narrow_to: None,
+        }
+    }
 }
 
 /// One ordering term: the attribute it orders by, its direction, and where
@@ -93,16 +106,17 @@ pub struct SortKey {
 /// default and both spellings share one statement.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct MemberSortKey {
+    /// The entity whose attributes `member` indexes: the ordered position,
+    /// or a subtype its narrowing selects.
+    pub(crate) entity: EntityId,
     pub(crate) member: MemberPosition,
     pub(crate) direction: SortDirection,
     pub(crate) nulls: NullPlacement,
 }
 
 impl SortKey {
-    pub(crate) fn resolve(self, entity: EntityMetadata<'_>) -> Result<MemberSortKey, Error> {
-        let subject = self
-            .attribute
-            .field(PredicateScope::queried(entity), Reading::Value)?;
+    pub(crate) fn resolve(self, position: &PredicateScope<'_>) -> Result<MemberSortKey, Error> {
+        let subject = self.attribute.field(position, Reading::Value)?;
         if !subject.navigations.is_empty() {
             return Err(Error::new(
                 ErrorKind::Usage,
@@ -115,7 +129,7 @@ impl SortKey {
             ));
         }
         Ok(MemberSortKey::new(
-            entity,
+            subject.entity,
             subject.member,
             self.direction,
             self.nulls,
@@ -132,6 +146,7 @@ impl MemberSortKey {
         nulls: NullPlacement,
     ) -> Self {
         Self {
+            entity: entity.id(),
             member,
             direction,
             nulls: if entity.member(member).nullable() {
@@ -142,9 +157,10 @@ impl MemberSortKey {
         }
     }
 
-    /// The ascending term over `member`, which is never null.
-    pub(crate) fn ascending(member: MemberPosition) -> Self {
+    /// The ascending term over `member` of `entity`, which is never null.
+    pub(crate) fn ascending(entity: EntityId, member: MemberPosition) -> Self {
         Self {
+            entity,
             member,
             direction: SortDirection::Ascending,
             nulls: NullPlacement::default(),
@@ -152,17 +168,17 @@ impl MemberSortKey {
     }
 }
 
-/// The Sort Keys `keys` resolved against `entity`, each attribute once:
-/// rows a key leaves tied agree on its attribute, so a later key over it
-/// could never change the order.
+/// The Sort Keys `keys` resolved at the position their ordered rows
+/// occupy, each attribute once: rows a key leaves tied agree on its
+/// attribute, so a later key over it could never change the order.
 pub(crate) fn ordering(
     keys: Vec<SortKey>,
-    entity: EntityMetadata<'_>,
+    position: &PredicateScope<'_>,
 ) -> Result<Vec<MemberSortKey>, Error> {
     let mut terms: Vec<MemberSortKey> = Vec::with_capacity(keys.len());
     for key in keys {
         let attribute = key.attribute.to_string();
-        let term = key.resolve(entity)?;
+        let term = key.resolve(position)?;
         if terms.iter().any(|earlier| earlier.member == term.member) {
             return Err(Error::new(
                 ErrorKind::Usage,

@@ -242,7 +242,8 @@ pub(crate) struct MappedConcrete {
 }
 
 impl<'m> ConcreteSelectionMapping<'m> {
-    /// The mapping of a read of `entity`'s rows. Concretes sharing one table
+    /// The mapping of a read of the `selected` concretes of `entity`, at
+    /// least one. Concretes sharing one table
     /// read the columns of that table storing a member of at least one of
     /// them, one cell each in table order, and for an abstract position the
     /// tag column besides, so a concrete's read projects neither its tag
@@ -251,16 +252,20 @@ impl<'m> ConcreteSelectionMapping<'m> {
     /// them stores, ordered as a table orders its columns, by tier and then
     /// by the family's declaration sequence, and each table gives a cell its
     /// own column of the attribute or none.
-    pub(crate) fn of(entity: EntityMetadata<'m>) -> Self {
-        let mappings: Vec<(EntityMetadata<'m>, EntityMapping<'m>)> = entity
-            .concretes()
-            .map(|concrete| {
+    pub(crate) fn of(entity: EntityMetadata<'m>, selected: &[EntityId]) -> Self {
+        let mappings: Vec<(EntityMetadata<'m>, EntityMapping<'m>)> = selected
+            .iter()
+            .map(|&concrete| {
+                let concrete = entity.entity_by_id(concrete);
                 #[expect(clippy::expect_used, reason = "a concrete owns rows")]
                 let mapping = concrete.mapping().expect("a concrete owns rows");
                 (concrete, mapping)
             })
             .collect();
-        if entity.reads_one_table() {
+        let shared_table = entity
+            .placement()
+            .is_some_and(|placement| placement.table_per_hierarchy());
+        if shared_table || mappings.len() == 1 {
             Self::shared(entity, &mappings)
         } else {
             Self::per_concrete(entity, &mappings)

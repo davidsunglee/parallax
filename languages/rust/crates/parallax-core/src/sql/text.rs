@@ -8,7 +8,9 @@ use std::fmt::Write as _;
 use super::{Placeholder, ReadInput};
 use crate::database_binding::ResolvedBinding;
 use crate::dialect::{Dialect, NullOrder};
-use crate::model::{DomainModel, EntityMetadata, MemberPosition, NullPlacement, SortDirection};
+use crate::model::{
+    DomainModel, EntityId, EntityMetadata, MemberPosition, NullPlacement, SortDirection,
+};
 use crate::neutral_type::NeutralType;
 use crate::object_query::MemberSortKey;
 use crate::predicate::{Comparison, Field, JoinedPredicate, PredicateShape, Quantifier, Reach};
@@ -138,7 +140,7 @@ pub(super) fn table_reference<'b>(
 }
 
 /// The tag column of the table a table-per-hierarchy family shares, and the
-/// tag of each concrete a statement of one participant's rows reads.
+/// tag of each concrete at or below the participant a write names.
 #[derive(Clone)]
 pub(super) struct FamilyTags<'m> {
     /// The column's place in table order.
@@ -146,9 +148,6 @@ pub(super) struct FamilyTags<'m> {
     pub(super) column: &'m Column,
     /// Each concrete's tag, in canonical order.
     pub(super) tags: Box<[&'m Value]>,
-    /// Whether the statement tests the tag: every participant's does but
-    /// the root's, whose read spans the whole table.
-    pub(super) guarded: bool,
 }
 
 impl<'m> FamilyTags<'m> {
@@ -158,9 +157,8 @@ impl<'m> FamilyTags<'m> {
     }
 }
 
-/// The tags every statement of `entity`'s rows reads and tests, where it
-/// is a participant of a family sharing one table: the one place a
-/// statement learns its tag column and tags.
+/// The tags a write of `entity`'s rows states and tests, where it is a
+/// participant of a family sharing one table.
 pub(super) fn family_tags(entity: EntityMetadata<'_>) -> Option<FamilyTags<'_>> {
     let placement = entity.placement().filter(Placement::table_per_hierarchy)?;
     let table = stored_through(entity)?.table();
@@ -173,8 +171,84 @@ pub(super) fn family_tags(entity: EntityMetadata<'_>) -> Option<FamilyTags<'_>> 
         position: position.index(),
         column: table.column(position),
         tags,
-        guarded: placement.root().id() != entity.id(),
     })
+}
+
+/// The tag column of a family's shared table and the tags of the concretes
+/// a read of it selects, which it tests each row against.
+pub(super) struct TagGuard<'m> {
+    column: &'m Column,
+    tags: Box<[&'m Value]>,
+}
+
+/// The tag test a read of `entity`'s rows states for the `concretes` it
+/// selects, where its family shares one table: none for an unnarrowed read
+/// of the family's root, which spans the table, unless `authored` says a
+/// narrowing chose them, and none where it selects no concrete.
+pub(super) fn tag_guard<'m>(
+    entity: EntityMetadata<'m>,
+    concretes: &[EntityId],
+    authored: bool,
+) -> Option<TagGuard<'m>> {
+    entity.placement().filter(Placement::table_per_hierarchy)?;
+    if concretes.is_empty() || !(authored || entity.family_root().id() != entity.id()) {
+        return None;
+    }
+    let table = stored_through(entity)?.table();
+    let column = table.column(table.tag_column()?);
+    let tags = concretes
+        .iter()
+        .filter_map(|&concrete| entity.entity_by_id(concrete).placement()?.tag())
+        .collect();
+    Some(TagGuard { column, tags })
+}
+
+/// Whether `entity`'s rows are read from a table its family shares, whose
+/// rows a tag tells apart.
+fn shares_table(entity: EntityMetadata<'_>) -> bool {
+    entity
+        .placement()
+        .is_some_and(|placement| placement.table_per_hierarchy())
+}
+
+/// What a row is of a narrowing's concretes: one of them by its table, none
+/// of them by its table, or one of them where its tag passes a test.
+enum Membership<'m> {
+    Always,
+    Never,
+    Tested(TagGuard<'m>),
+}
+
+/// What `row` is of `concretes`: by its tag in a table its family shares,
+/// and otherwise by the one concrete whose table it is read from.
+fn membership<'m>(row: Row<'m>, concretes: &[EntityId]) -> Membership<'m> {
+    let held = |concrete: EntityMetadata<'_>| concretes.contains(&concrete.id());
+    match tag_guard(row.entity, concretes, true) {
+        Some(guard) => Membership::Tested(guard),
+        None if row.entity.concretes().next().is_some_and(held) => Membership::Always,
+        None => Membership::Never,
+    }
+}
+
+/// How many operands `shape` binds, each where its text writes it.
+fn operand_count(shape: &PredicateShape) -> usize {
+    match shape {
+        PredicateShape::Constant(_) | PredicateShape::NullCheck { .. } => 0,
+        PredicateShape::Compare(..) | PredicateShape::Membership { .. } => 1,
+        PredicateShape::Between(_) => 2,
+        PredicateShape::Match { escaped, .. } => 1 + usize::from(*escaped),
+        PredicateShape::And(operands) | PredicateShape::Or(operands) => {
+            operands.iter().map(operand_count).sum()
+        }
+        PredicateShape::Not(operand)
+        | PredicateShape::Group(operand)
+        | PredicateShape::Narrow { operand, .. } => operand_count(operand),
+        PredicateShape::Quantified { condition, .. }
+        | PredicateShape::Presence { condition, .. }
+        | PredicateShape::TargetNarrow { condition, .. } => condition
+            .as_ref()
+            .map_or(0, |condition| operand_count(&condition.predicate)),
+    }
 }
 
 /// The columns of `entity`'s key members, in key order: the identity of
@@ -309,6 +383,74 @@ impl<'t> Text<'t> {
             .map_or_else(String::new, |column| self.qualified(row, column))
     }
 
+    /// The column of `row`'s table storing `member` of `owner`'s
+    /// attributes: read as the row's own concrete declares it, or for a row
+    /// of an abstract position as `owner` does, which a table shared by
+    /// every concrete at or below it stores in one column.
+    pub(super) fn owned_column(
+        &self,
+        row: Row<'t>,
+        owner: EntityId,
+        member: MemberPosition,
+    ) -> String {
+        let entity = if row.entity.is_abstract() {
+            self.model.entity_by_id(owner)
+        } else {
+            row.entity
+        };
+        member_column(entity, member).map_or_else(String::new, |column| self.qualified(row, column))
+    }
+
+    /// The test of `row`'s tag against `guard`'s tags.
+    pub(super) fn tag_test(&self, row: Row<'t>, guard: &TagGuard<'t>) -> String {
+        let column = self.qualified(row, guard.column);
+        let tags: Vec<&str> = guard
+            .tags
+            .iter()
+            .map(|&tag| self.placeholder(Placeholder::Fixed(tag.clone())))
+            .collect();
+        match tags[..] {
+            [tag] => format!("{column} = {tag}"),
+            _ => format!("{column} in ({})", tags.join(", ")),
+        }
+    }
+
+    /// Passes over `count` operands of a term the text leaves out.
+    fn skip(&self, count: usize) {
+        self.operands.set(self.operands.get() + count);
+    }
+
+    /// The rows a statement reads for the target of `navigation`, of the
+    /// concretes `candidates` selects or of every concrete at or below it:
+    /// one row of a table the family shares, with the tag test of what it
+    /// selects where that is not the whole table, or one row of each
+    /// selected concrete's own table. None where it selects no concrete.
+    fn candidates(
+        &self,
+        navigation: RelationshipNavigation,
+        candidates: Option<&[EntityId]>,
+    ) -> Vec<(Row<'t>, Option<TagGuard<'t>>)> {
+        let target = self.model.entity_by_id(navigation.target_entity());
+        let whole: Vec<EntityId>;
+        let concretes = if let Some(candidates) = candidates {
+            candidates
+        } else {
+            whole = target.concretes().map(|concrete| concrete.id()).collect();
+            &whole
+        };
+        if concretes.is_empty() {
+            return Vec::new();
+        }
+        if shares_table(target) || target.placement().is_none() {
+            let guard = tag_guard(target, concretes, candidates.is_some());
+            return vec![(self.row(target), guard)];
+        }
+        concretes
+            .iter()
+            .map(|&concrete| (self.row(self.model.entity_by_id(concrete)), None))
+            .collect()
+    }
+
     /// The `order by` clause sorting `row` by `order`, with its leading
     /// space, or nothing for no term.
     pub(super) fn order_by(&self, row: Row<'t>, order: &[MemberSortKey]) -> String {
@@ -319,9 +461,12 @@ impl<'t> Text<'t> {
             .iter()
             .map(|term| {
                 ordering(
-                    &self.column(row, term.member),
+                    &self.owned_column(row, term.entity, term.member),
                     term,
-                    row.entity.member(term.member).nullable(),
+                    self.model
+                        .entity_by_id(term.entity)
+                        .member(term.member)
+                        .nullable(),
                     self.binding.dialect(),
                 )
             })
@@ -343,7 +488,7 @@ impl<'t> Text<'t> {
     /// it compares binds where it is written.
     pub(super) fn seek(&self, row: Row<'t>, order: &[MemberSortKey], nulls: &[bool]) -> String {
         let dialect = self.binding.dialect();
-        let column = |term: &MemberSortKey| self.column(row, term.member);
+        let column = |term: &MemberSortKey| self.owned_column(row, term.entity, term.member);
         let strict = |term: &MemberSortKey, ranged: bool| match (term.direction, ranged) {
             (SortDirection::Ascending, false) => ">",
             (SortDirection::Ascending, true) => ">=",
@@ -363,7 +508,7 @@ impl<'t> Text<'t> {
         let mut branches = Vec::with_capacity(order.len());
         let mut loose = false;
         for (depth, term) in order.iter().enumerate() {
-            let last = nulls_last(row.entity, term, dialect);
+            let last = nulls_last(self.model, term, dialect);
             if nulls[depth] && last {
                 continue;
             }
@@ -422,7 +567,7 @@ impl<'t> Text<'t> {
         format!(
             "{} = {}",
             self.column(target, navigation.target_member()),
-            self.column(from, navigation.source_member())
+            self.owned_column(from, navigation.source_entity(), navigation.source_member())
         )
     }
 
@@ -437,11 +582,19 @@ impl<'t> Text<'t> {
             let from = rows.reached(join.from);
             let target = self.target(join.navigation);
             rows.joins.push(target);
+            let concretes: Vec<EntityId> = target
+                .entity
+                .concretes()
+                .map(|concrete| concrete.id())
+                .collect();
+            let guard = tag_guard(target.entity, &concretes, false)
+                .map(|guard| format!(" and {}", self.tag_test(target, &guard)));
             let _ = write!(
                 text,
-                " left join {} on {}",
+                " left join {} on {}{}",
                 self.source(target),
-                self.correlation(join.navigation, target, from)
+                self.correlation(join.navigation, target, from),
+                guard.unwrap_or_default()
             );
             text
         });
@@ -494,21 +647,11 @@ impl<'t> Text<'t> {
                 negated,
                 case_insensitive,
                 escaped,
-            } => {
-                let subject = self.subject(field, rows);
-                let pattern = self.operand();
-                let (subject, pattern) = if *case_insensitive {
-                    (format!("lower({subject})"), format!("lower({pattern})"))
-                } else {
-                    (subject, pattern.to_owned())
-                };
-                let operator = if *negated { "not like" } else { "like" };
-                let escape = escaped.then(|| self.operand()).map_or("", |_| " escape ?");
-                format!("{subject} {operator} {pattern}{escape}")
-            }
+            } => self.matched(field, *negated, *case_insensitive, *escaped, rows),
             PredicateShape::Membership { field, negated } => {
                 let neutral_type = self
-                    .reached(field, rows)
+                    .model
+                    .entity_by_id(field.owner)
                     .member(field.member)
                     .neutral_type();
                 let subject = self.subject(field, rows);
@@ -536,8 +679,24 @@ impl<'t> Text<'t> {
                 quantifier,
                 reach,
                 navigation,
+                candidates,
                 condition,
-            } => self.quantified(*quantifier, reach, *navigation, condition.as_deref(), rows),
+            } => self.quantified(
+                *quantifier,
+                reach,
+                (*navigation, candidates.as_deref()),
+                condition.as_deref(),
+                rows,
+            ),
+            PredicateShape::Narrow { concretes, operand } => {
+                self.narrow(concretes, operand, rows, true)
+            }
+            PredicateShape::TargetNarrow {
+                reach,
+                concretes,
+                condition,
+                ..
+            } => self.target_narrow(reach, concretes, condition.as_deref(), rows),
             PredicateShape::Presence {
                 reach,
                 navigation,
@@ -552,15 +711,53 @@ impl<'t> Text<'t> {
                         *negated,
                     );
                 }
-                let present =
-                    |row: Row<'t>| self.exists(*navigation, row, condition.as_deref(), false);
-                let present = self.reaching(reach, rows, &present, Some("false"));
-                if *negated {
-                    format!("not {present}")
-                } else {
-                    present
-                }
+                self.presence(reach, *navigation, condition.as_deref(), *negated, rows)
             }
+        }
+    }
+
+    /// The `like` match of `field` against the pattern bound next, with
+    /// the escape character bound after it where `escaped`.
+    fn matched(
+        &self,
+        field: &Field,
+        negated: bool,
+        case_insensitive: bool,
+        escaped: bool,
+        rows: &Scoped<'_, 't>,
+    ) -> String {
+        let subject = self.subject(field, rows);
+        let pattern = self.operand();
+        let (subject, pattern) = if case_insensitive {
+            (format!("lower({subject})"), format!("lower({pattern})"))
+        } else {
+            (subject, pattern.to_owned())
+        };
+        let operator = if negated { "not like" } else { "like" };
+        let escape = escaped.then(|| self.operand()).map_or("", |_| " escape ?");
+        format!("{subject} {operator} {pattern}{escape}")
+    }
+
+    /// The test that the relationship `navigation` reaches a row from the
+    /// row `reach` leads to, making `condition` true where it states one,
+    /// or, `negated`, that it reaches none.
+    fn presence(
+        &self,
+        reach: &Reach,
+        navigation: RelationshipNavigation,
+        condition: Option<&JoinedPredicate>,
+        negated: bool,
+        rows: &Scoped<'_, 't>,
+    ) -> String {
+        let present = |row: Row<'t>| {
+            let exists = self.exists(navigation, row, None, condition, false);
+            exists.unwrap_or_else(|| "1 = 0".to_owned())
+        };
+        let present = self.reaching(reach, rows, &present, Some("false"));
+        match (negated, present.as_str()) {
+            (true, "1 = 0") => "1 = 1".to_owned(),
+            (true, _) => format!("not {present}"),
+            (false, _) => present,
         }
     }
 
@@ -584,16 +781,23 @@ impl<'t> Text<'t> {
         &self,
         quantifier: Quantifier,
         reach: &Reach,
-        navigation: RelationshipNavigation,
+        (navigation, candidates): (RelationshipNavigation, Option<&[EntityId]>),
         condition: Option<&JoinedPredicate>,
         rows: &Scoped<'_, 't>,
     ) -> String {
         let quantify = |row: Row<'t>| {
-            let exists = self.exists(navigation, row, condition, quantifier == Quantifier::All);
-            if quantifier == Quantifier::Any {
-                exists
-            } else {
-                format!("not {exists}")
+            let exists = self.exists(
+                navigation,
+                row,
+                candidates,
+                condition,
+                quantifier == Quantifier::All,
+            );
+            match (quantifier, exists) {
+                (Quantifier::Any, Some(exists)) => exists,
+                (Quantifier::Any, None) => "1 = 0".to_owned(),
+                (_, Some(exists)) => format!("not {exists}"),
+                (_, None) => "1 = 1".to_owned(),
             }
         };
         let empty = if quantifier == Quantifier::Any {
@@ -602,6 +806,127 @@ impl<'t> Text<'t> {
             "true"
         };
         self.reaching(reach, rows, &quantify, Some(empty))
+    }
+
+    /// The narrowing of the scope's row to `concretes` where `operand`
+    /// holds: in a table its family shares, the operand beside the row's
+    /// tag test, in parentheses where `grouped` keeps it one term; in one
+    /// concrete's table the operand alone, where that concrete is selected,
+    /// and otherwise a term never true.
+    fn narrow(
+        &self,
+        concretes: &[EntityId],
+        operand: &PredicateShape,
+        rows: &Scoped<'_, 't>,
+        grouped: bool,
+    ) -> String {
+        let unconditional = *operand == PredicateShape::Constant(true);
+        match membership(rows.rows.row, concretes) {
+            Membership::Tested(guard) if !unconditional => {
+                let operand = self.conjunct(operand, rows);
+                let narrowed = format!("{operand} and {}", self.tag_test(rows.rows.row, &guard));
+                if grouped {
+                    format!("({narrowed})")
+                } else {
+                    narrowed
+                }
+            }
+            Membership::Tested(guard) => self.tag_test(rows.rows.row, &guard),
+            Membership::Always if unconditional => "1 = 1".to_owned(),
+            Membership::Always if grouped => self.whole(operand, rows),
+            Membership::Always => self.term(operand, rows),
+            Membership::Never => {
+                self.skip(operand_count(operand));
+                "1 = 0".to_owned()
+            }
+        }
+    }
+
+    /// The narrowing of the to-one target `reach` leads to: present, one of
+    /// `concretes`, and making `condition` true where it states one. A
+    /// joined target is tested at its row; otherwise each hop's subquery
+    /// selects the test, which an absent target answers false, and with a
+    /// condition carries it in the Boolean result envelope, so a selected
+    /// target's unknown stays apart from an absent one.
+    fn target_narrow(
+        &self,
+        reach: &Reach,
+        concretes: &[EntityId],
+        condition: Option<&JoinedPredicate>,
+        rows: &Scoped<'_, 't>,
+    ) -> String {
+        let dialect = self.binding.dialect();
+        let operand = |row: Row<'t>, condition: &JoinedPredicate| {
+            let scope = ScopeRows {
+                row,
+                joins: Vec::new(),
+            };
+            let scoped = Scoped {
+                rows: &scope,
+                joined: condition,
+            };
+            self.term(&condition.predicate, &scoped)
+        };
+        if let Reach::Joined(join) = reach {
+            let row = rows.rows.joins[*join];
+            let key = row.entity.key_members().next();
+            let key = key.unwrap_or_else(|| unreachable!());
+            let present = format!("not {} is null", self.column(row, key));
+            // A joined target is one table holding every concrete the
+            // narrowing selects, so its rows are tested by tag or not at all.
+            let selected = match membership(row, concretes) {
+                Membership::Tested(guard) => {
+                    format!("{present} and {}", self.tag_test(row, &guard))
+                }
+                Membership::Always | Membership::Never => present,
+            };
+            return match condition {
+                None => format!("({selected})"),
+                Some(condition) => format!(
+                    "case when {selected} then {} else false end",
+                    operand(row, condition)
+                ),
+            };
+        }
+        let at = |row: Row<'t>| {
+            let membership = membership(row, concretes);
+            let Some(condition) = condition else {
+                return match membership {
+                    Membership::Always => "true".to_owned(),
+                    Membership::Never => "false".to_owned(),
+                    Membership::Tested(guard) => self.tag_test(row, &guard),
+                };
+            };
+            let answer = match membership {
+                Membership::Always => operand(row, condition),
+                Membership::Never => {
+                    self.skip(operand_count(&condition.predicate));
+                    "false".to_owned()
+                }
+                Membership::Tested(guard) => format!(
+                    "case when {} then {} else false end",
+                    self.tag_test(row, &guard),
+                    operand(row, condition)
+                ),
+            };
+            dialect.boolean_envelope(&answer)
+        };
+        if condition.is_none() {
+            return self.reaching(reach, rows, &at, Some("false"));
+        }
+        let absent = dialect.boolean_envelope("false");
+        dialect.boolean_unenveloped(&self.reaching(reach, rows, &at, Some(&absent)))
+    }
+
+    /// `shape` as the whole condition of a select, where a narrowing needs
+    /// no parentheses of its own.
+    pub(super) fn top(&self, shape: &PredicateShape, rows: &Scoped<'_, 't>) -> String {
+        match shape {
+            PredicateShape::Narrow { concretes, operand } => {
+                self.narrow(concretes, operand, rows, false)
+            }
+            shape => self.term(shape, rows),
+        }
     }
 
     /// `shape` as one term that no neighbouring operator re-associates: a
@@ -624,24 +949,12 @@ impl<'t> Text<'t> {
         }
     }
 
-    fn reached(&self, field: &Field, rows: &Scoped<'_, 't>) -> EntityMetadata<'t> {
-        match &field.reach {
-            Reach::Row => rows.rows.row.entity,
-            Reach::Joined(join) => rows.rows.joins[*join].entity,
-            Reach::Navigations { navigations, .. } => self.model.entity_by_id(
-                navigations
-                    .last()
-                    .map_or_else(|| unreachable!(), |navigation| navigation.target_entity()),
-            ),
-        }
-    }
-
     /// The value an operation compares: its member of the row it reaches.
     fn subject(&self, field: &Field, rows: &Scoped<'_, 't>) -> String {
         self.reaching(
             &field.reach,
             rows,
-            &|row| self.column(row, field.member),
+            &|row| self.owned_column(row, field.owner, field.member),
             None,
         )
     }
@@ -662,7 +975,8 @@ impl<'t> Text<'t> {
             Reach::Joined(join) => at(rows.rows.joins[*join]),
             Reach::Navigations { from, navigations } => {
                 let confined = from.map(|join| self.joined_through(rows, join));
-                self.scalar(rows.rows.reached(*from), navigations, confined, at, absent)
+                let from = rows.rows.reached(*from);
+                self.scalar(from, navigations, confined.as_deref(), at, absent)
             }
         }
     }
@@ -674,61 +988,99 @@ impl<'t> Text<'t> {
         &self,
         from: Row<'t>,
         navigations: &[RelationshipNavigation],
-        confined: Option<String>,
+        confined: Option<&str>,
         at: &dyn Fn(Row<'t>) -> String,
         absent: Option<&str>,
     ) -> String {
         let (navigation, rest) = navigations.split_first().unwrap_or_else(|| unreachable!());
-        let target = self.target(*navigation);
-        let value = if rest.is_empty() {
-            at(target)
-        } else {
-            self.scalar(target, rest, None, at, absent)
-        };
-        let correlation = self.correlation(*navigation, target, from);
-        let terms = confined.map_or(correlation.clone(), |confined| {
-            format!("{correlation} and {confined}")
-        });
-        let subquery = format!(
-            "(select {value} from {} where {terms})",
-            self.source(target)
-        );
+        let candidates = self.candidates(*navigation, None);
+        if candidates.is_empty() {
+            return absent.unwrap_or("null").to_owned();
+        }
+        let start = self.operands.get();
+        let mut end = start;
+        let selects: Vec<String> = candidates
+            .into_iter()
+            .map(|(target, guard)| {
+                self.operands.set(start);
+                let value = if rest.is_empty() {
+                    at(target)
+                } else {
+                    self.scalar(target, rest, None, at, absent)
+                };
+                end = end.max(self.operands.get());
+                let terms: Vec<String> =
+                    std::iter::once(self.correlation(*navigation, target, from))
+                        .chain(confined.map(str::to_owned))
+                        .chain(guard.map(|guard| self.tag_test(target, &guard)))
+                        .collect();
+                format!(
+                    "select {value} from {} where {}",
+                    self.source(target),
+                    terms.join(" and ")
+                )
+            })
+            .collect();
+        self.operands.set(end);
+        let subquery = format!("({})", selects.join(" union all "));
         absent.map_or(subquery.clone(), |absent| {
             format!("coalesce({subquery}, {absent})")
         })
     }
 
-    /// A correlated `exists` of a related row of `navigation` from `from`
-    /// making `condition` true, or, `counterexample`, not true.
+    /// A correlated `exists` of a related row of `navigation` from `from`,
+    /// of the concretes `candidates` selects or of any concrete of its
+    /// target, making `condition` true or, `counterexample`, not true: one
+    /// `exists` of a shared table, or the grouped disjunction of one per
+    /// selected concrete's table. None where it selects no concrete.
     fn exists(
         &self,
         navigation: RelationshipNavigation,
         from: Row<'t>,
+        candidates: Option<&[EntityId]>,
         condition: Option<&JoinedPredicate>,
         counterexample: bool,
-    ) -> String {
-        let target = self.target(navigation);
-        let correlation = self.correlation(navigation, target, from);
-        let (joins, interior) = condition.map_or((String::new(), None), |condition| {
-            let (joins, rows) = self.joins(condition, target);
-            let scoped = Scoped {
-                rows: &rows,
-                joined: condition,
-            };
-            let interior = if counterexample {
-                format!("not ({}) is true", self.term(&condition.predicate, &scoped))
-            } else {
-                self.conjunct(&condition.predicate, &scoped)
-            };
-            (joins, Some(interior))
-        });
-        let terms = interior.map_or(correlation.clone(), |interior| {
-            format!("{correlation} and {interior}")
-        });
-        format!(
-            "exists (select 1 from {}{joins} where {terms})",
-            self.source(target)
-        )
+    ) -> Option<String> {
+        let start = self.operands.get();
+        let count = condition.map_or(0, |condition| operand_count(&condition.predicate));
+        let branches: Vec<String> = self
+            .candidates(navigation, candidates)
+            .into_iter()
+            .map(|(target, guard)| {
+                self.operands.set(start);
+                let correlation = self.correlation(navigation, target, from);
+                let (joins, interior) = condition.map_or((String::new(), None), |condition| {
+                    let (joins, rows) = self.joins(condition, target);
+                    let scoped = Scoped {
+                        rows: &rows,
+                        joined: condition,
+                    };
+                    let interior = if counterexample {
+                        format!("not ({}) is true", self.top(&condition.predicate, &scoped))
+                    } else if let PredicateShape::Narrow { .. } = condition.predicate {
+                        self.top(&condition.predicate, &scoped)
+                    } else {
+                        self.conjunct(&condition.predicate, &scoped)
+                    };
+                    (joins, Some(interior))
+                });
+                let terms: Vec<String> = std::iter::once(correlation)
+                    .chain(interior)
+                    .chain(guard.map(|guard| self.tag_test(target, &guard)))
+                    .collect();
+                format!(
+                    "exists (select 1 from {}{joins} where {})",
+                    self.source(target),
+                    terms.join(" and ")
+                )
+            })
+            .collect();
+        self.operands.set(start + count);
+        match &branches[..] {
+            [] => None,
+            [exists] => Some(exists.clone()),
+            _ => Some(format!("({})", branches.join(" or "))),
+        }
     }
 
     /// Presence, or a match, read from its target's joined row: the target
@@ -791,12 +1143,12 @@ fn comparator(operator: Comparison) -> &'static str {
 /// authored placement for a nullable member, whose term states it where it
 /// differs from the dialect's, and the dialect's own for any other member,
 /// whose term states none whatever the storage holds.
-pub(super) fn nulls_last(
-    entity: EntityMetadata<'_>,
-    term: &MemberSortKey,
-    dialect: &Dialect,
-) -> bool {
-    if entity.member(term.member).nullable() {
+pub(super) fn nulls_last(model: &DomainModel, term: &MemberSortKey, dialect: &Dialect) -> bool {
+    if model
+        .entity_by_id(term.entity)
+        .member(term.member)
+        .nullable()
+    {
         return term.nulls == NullPlacement::NullsLast;
     }
     match dialect.null_order() {

@@ -204,7 +204,8 @@ fn following(model: &DomainModel, entity: &EntityIdentity, paths: &[&[&'static s
             includes: paths
                 .iter()
                 .map(|path| IncludePath {
-                    segments: path.iter().map(|name| Path::member(name)).collect(),
+                    applies_to: None,
+                    segments: path.iter().map(|name| Path::member(name).into()).collect(),
                 })
                 .collect(),
             ..ObjectQuery::filtered(Predicate::Constant(true))
@@ -439,7 +440,8 @@ fn a_page_starting_at_its_query_s_cap_issues_no_statement() {
         ObjectQuery {
             limit: Some(2),
             includes: vec![IncludePath {
-                segments: vec![Path::member("items")],
+                applies_to: None,
+                segments: vec![Path::member("items").into()],
             }],
             ..ObjectQuery::filtered(Predicate::Constant(true))
         },

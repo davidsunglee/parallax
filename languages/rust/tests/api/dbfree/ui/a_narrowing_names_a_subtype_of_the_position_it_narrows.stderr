@@ -1,0 +1,109 @@
+error[E0277]: `Owner` is not `Animal` or one of its subtypes
+  --> ui/a_narrowing_names_a_subtype_of_the_position_it_narrows.rs:29:41
+   |
+29 |     let _ = Animal::filter(|a| a.is_a::<Owner>());
+   |                                  ----   ^^^^^ not a `Animal`
+   |                                  |
+   |                                  required by a bound introduced by this call
+   |
+help: the trait `IsA<Animal>` is not implemented for `Owner`
+  --> ui/a_narrowing_names_a_subtype_of_the_position_it_narrows.rs:6:1
+   |
+ 6 | pub struct Owner {
+   | ^^^^^^^^^^^^^^^^
+help: the trait `IsA<A>` is implemented for `Dog`
+  --> ui/a_narrowing_names_a_subtype_of_the_position_it_narrows.rs:20:10
+   |
+20 | #[derive(Entity)]
+   |          ^^^^^^
+note: required by a bound in `AnimalFields::<S>::is_a`
+  --> ui/a_narrowing_names_a_subtype_of_the_position_it_narrows.rs:11:10
+   |
+11 | #[derive(Entity)]
+   |          ^^^^^^ required by this bound in `AnimalFields::<S>::is_a`
+   = note: this error originates in the derive macro `Entity` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: `Animal` is not `Dog` or one of its subtypes
+  --> ui/a_narrowing_names_a_subtype_of_the_position_it_narrows.rs:30:38
+   |
+30 |     let _ = Dog::filter(|d| d.is_a::<Animal>());
+   |                               ----   ^^^^^^ not a `Dog`
+   |                               |
+   |                               required by a bound introduced by this call
+   |
+help: the trait `IsA<Dog>` is not implemented for `Animal`
+  --> ui/a_narrowing_names_a_subtype_of_the_position_it_narrows.rs:14:1
+   |
+14 | pub struct Animal {
+   | ^^^^^^^^^^^^^^^^^
+help: the trait `IsA<A>` is implemented for `Dog`
+  --> ui/a_narrowing_names_a_subtype_of_the_position_it_narrows.rs:20:10
+   |
+20 | #[derive(Entity)]
+   |          ^^^^^^
+   = note: there's an inherent method on `AnimalFields<Dog>` of the same name, which can be auto-dereferenced from `&AnimalFields<S>`
+note: required by a bound in `DogFields::<S>::is_a`
+  --> ui/a_narrowing_names_a_subtype_of_the_position_it_narrows.rs:20:10
+   |
+20 | #[derive(Entity)]
+   |          ^^^^^^ required by this bound in `DogFields::<S>::is_a`
+   = note: this error originates in the derive macro `Entity` (in Nightly builds, run with -Z macro-backtrace for more info)
+help: to access the inherent method on `AnimalFields<Dog>`, use the fully-qualified path
+   |
+30 -     let _ = Dog::filter(|d| d.is_a::<Animal>());
+30 +     let _ = Dog::filter(|d| AnimalFields::is_a(&d));
+   |
+
+error[E0277]: `Owner` is not `Animal` or one of its subtypes
+  --> ui/a_narrowing_names_a_subtype_of_the_position_it_narrows.rs:31:41
+   |
+31 |     let _ = Animal::all().include_for::<Owner>(|o| o.animals());
+   |                           -----------   ^^^^^ not a `Animal`
+   |                           |
+   |                           required by a bound introduced by this call
+   |
+help: the trait `IsA<Animal>` is not implemented for `Owner`
+  --> ui/a_narrowing_names_a_subtype_of_the_position_it_narrows.rs:6:1
+   |
+ 6 | pub struct Owner {
+   | ^^^^^^^^^^^^^^^^
+help: the trait `IsA<A>` is implemented for `Dog`
+  --> ui/a_narrowing_names_a_subtype_of_the_position_it_narrows.rs:20:10
+   |
+20 | #[derive(Entity)]
+   |          ^^^^^^
+note: required by a bound in `TypedQuery::<T>::include_for`
+  --> $WORKSPACE/crates/parallax/src/read.rs
+   |
+   | impl<T: Entity> TypedQuery<T> {
+...
+   |     pub fn include_for<U: IsA<T>>(self, path: impl IncludePathFrom<U>) -> Self {
+   |                           ^^^^^^ required by this bound in `TypedQuery::<T>::include_for`
+   = note: this error originates in the derive macro `Entity` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: `Owner` is not `Animal` or one of its subtypes
+  --> ui/a_narrowing_names_a_subtype_of_the_position_it_narrows.rs:32:59
+   |
+32 |     let _ = Owner::all().include(|o| o.animals().narrow::<Owner>());
+   |                                                  ------   ^^^^^ not a `Animal`
+   |                                                  |
+   |                                                  required by a bound introduced by this call
+   |
+help: the trait `IsA<Animal>` is not implemented for `Owner`
+  --> ui/a_narrowing_names_a_subtype_of_the_position_it_narrows.rs:6:1
+   |
+ 6 | pub struct Owner {
+   | ^^^^^^^^^^^^^^^^
+help: the trait `IsA<A>` is implemented for `Dog`
+  --> ui/a_narrowing_names_a_subtype_of_the_position_it_narrows.rs:20:10
+   |
+20 | #[derive(Entity)]
+   |          ^^^^^^
+note: required by a bound in `ToMany::<S, T>::narrow`
+  --> $WORKSPACE/crates/parallax/src/entity.rs
+   |
+   | impl<S, T: Entity> ToMany<S, T> {
+...
+   |     pub fn narrow<U: IsA<T>>(self) -> ToMany<S, U> {
+   |                      ^^^^^^ required by this bound in `ToMany::<S, T>::narrow`
+   = note: this error originates in the derive macro `Entity` (in Nightly builds, run with -Z macro-backtrace for more info)

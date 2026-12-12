@@ -515,6 +515,12 @@ impl RelationshipNavigation {
         self.source_member
     }
 
+    /// The entity the navigation is taken from, which numbers its source
+    /// member.
+    pub(crate) fn source_entity(self) -> EntityId {
+        self.relationship.entity
+    }
+
     /// The entity the navigation reaches.
     pub(crate) fn target_entity(self) -> EntityId {
         self.target_entity

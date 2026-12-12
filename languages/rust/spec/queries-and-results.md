@@ -89,9 +89,47 @@ core's names:
   relationships and takes no quantifier. The quantifier `.all(..)` sits on a
   to-many path and takes a predicate; `Order::all()` is an associated function
   that takes none and starts the unfiltered query.
-- `.include(..)` takes a closure over the same fields, and
-  `.narrow::<Subtype>()` restricts a query over an inheritance position
-  ([Declarations](declarations.md#inheritance)).
+- `.include(..)` takes a closure over the same fields.
+
+### Narrowing
+
+Core's four consumers of a Subtype Selection have three Typed spellings, each
+naming one subtype `T` bound by `IsA<P>`, where `P` is the entity the narrowed
+position names, so a subtype outside the position does not compile. A query
+narrowed to one subtype is a query of it: `CardPayment::all()`. A list of
+subtypes is two calls joined with `.or(..)`, two `include_for` calls, or their
+shared abstract subtype.
+
+```rust
+Payment::filter(|p| p.is_a_where::<CardPayment>(|c| c.card_last_four.eq("4242"))
+    .or(p.is_a::<BankTransfer>()))
+Owner::filter(|o| o.favorite().is_a::<Dog>())                  // the to-one target
+Owner::filter(|o| o.pets().narrow::<Dog>().any(|d| d.bark.gt(3)))
+Animal::all().include_for::<Dog>(|d| d.trainer())              // from the dogs alone
+Owner::all().include(|o| o.pets().narrow::<Dog>().trainer())   // a view of the dogs
+let dogs: NodeList<Dog> = owner.view(|o| o.pets().narrow::<Dog>())?;
+```
+
+- `is_a::<T>()` and `is_a_where::<T>(|t| ..)`, on the tokens of an
+  inheritance family's member, are core's predicate `narrow`: a filter, which
+  never changes the result's type. On a to-one target's tokens the test is
+  path-targeted, so a missing target fails it. The closure binds a scope of its
+  own, as a relationship's does.
+- `.narrow::<T>()` on a relationship's token reaches the targets that are a `T`
+  alone. A to-one's tokens past it read the narrowed target, and a to-many's
+  quantifiers range over its `T`s alone, so a target that is no `T` is no
+  counterexample to `.all(..)`. A predicate reads past a narrowed to-many only
+  inside its quantifiers, as past any to-many.
+- `.include_for::<T>(..)` takes a closure over `T`'s fields and is core's
+  `appliesTo`: the path is followed from the roots that are a `T` alone, and a
+  relationship only `T` declares is reachable from a query of its root. Another
+  root's accessor answers `Err(Unloaded)` for it.
+- A narrowed navigation in an include is core's segment `narrowTo`. It fills a
+  view of its own, which `node.view(..)` reads with the same path spelling, as
+  a list for a to-many and an `Option` for a to-one, typed as `T`. A view is
+  identified by the concretes it selects, so the broad relationship stays
+  unloaded and its accessor answers `Err(Unloaded)`, as `view` does for a view
+  the read did not include.
 
 ### Scope errors
 

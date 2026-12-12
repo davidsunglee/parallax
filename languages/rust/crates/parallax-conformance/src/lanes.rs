@@ -221,16 +221,46 @@ impl Context<'_> {
     /// The rows of the roots `roots`, each node's Wire value keyed by its
     /// concrete entity's attribute columns, and a family participant's by
     /// `_type` besides, the shape a case states rows in. A row carries null
-    /// in each column another concrete the target selects stores, and what a
-    /// root's included relationships reach is no part of its row.
+    /// in each column another concrete the target selects stores, where the
+    /// query's `narrowTo` keeps it, and what a root's included relationships
+    /// reach is no part of its row.
     fn rows(
         &self,
         target: &str,
         roots: impl Iterator<Item = Node<Wire>>,
     ) -> Result<JsonValue, Unassembled> {
         let entity = self.entity(target)?;
+        let narrowed = match self
+            .case
+            .when()
+            .get("objectQuery")
+            .and_then(|query| match query {
+                JsonValue::Mapping(query) => query.get("narrowTo"),
+                _ => None,
+            }) {
+            None => None,
+            Some(JsonValue::Sequence(spelled)) => Some(
+                spelled
+                    .iter()
+                    .map(|spelled| match spelled {
+                        JsonValue::String(spelled) => self.entity(spelled),
+                        _ => Err("a narrowTo entry is not an entity name".to_owned()),
+                    })
+                    .collect::<Result<Vec<_>, _>>()?,
+            ),
+            Some(_) => return Err("narrowTo is not a list".to_owned()),
+        };
         let columns: BTreeSet<&str> = entity
             .concretes()
+            .filter(|concrete| {
+                narrowed.as_ref().is_none_or(|narrowed| {
+                    narrowed.iter().any(|alternative| {
+                        alternative
+                            .concretes()
+                            .any(|selected| selected.id() == concrete.id())
+                    })
+                })
+            })
             .flat_map(|concrete| concrete.attributes().map(|attribute| attribute.column()))
             .collect();
         let rows = roots

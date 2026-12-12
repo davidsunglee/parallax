@@ -42,8 +42,8 @@ pub use parallax_core::{
 };
 pub use parallax_macros::{Entity, ValueObject};
 pub use read::{
-    Find, FindChecked, FindOne, FindOptional, Page, PageChecked, Predicate, Query, Readable,
-    TypedQuery, WireQuery,
+    Find, FindChecked, FindOne, FindOptional, IncludePathFrom, Page, PageChecked, Predicate, Query,
+    Readable, TypedQuery, WireQuery,
 };
 pub use snapshot::{
     InvalidRoot, Node, NodeIter, NodeList, Representation, Snapshot, SnapshotPage, Unloaded, Wire,
@@ -69,8 +69,8 @@ pub mod prelude {
 pub mod __private {
     pub use crate::entity::{
         Accessed, Elsewhere, Peer, RelationshipToken, Subtype, TokenPath, Tokens, Traversal,
-        Within, abstract_subtype, concrete_subtype, defining, document_storage, peer_key, reverse,
-        table_per_concrete_subtype, table_per_hierarchy,
+        Within, abstract_subtype, concrete_subtype, defining, document_storage, is_a, is_a_where,
+        peer_key, reverse, table_per_concrete_subtype, table_per_hierarchy,
     };
     pub use crate::family::{HasVariant, VariantEntry, VariantListed, VariantOf};
     pub use crate::field_type::{

@@ -552,7 +552,7 @@ async fn a_retained_graph_reads_what_it_fetched_while_a_later_read_sees_the_atte
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_path_past_a_back_reference_or_an_unbuilt_clause_is_refused_before_any_statement() {
+async fn a_path_past_a_back_reference_or_a_temporal_selection_is_refused_before_any_statement() {
     let (database, db) = orders().await;
     database
         .query("drop table px.inc_item, px.inc_order, px.inc_customer cascade")
@@ -564,21 +564,14 @@ async fn a_path_past_a_back_reference_or_an_unbuilt_clause_is_refused_before_any
         ),
         (ErrorKind::Usage, "deep-fetch-past-back-reference")
     );
-    for clause in [
-        json!({ "temporal": { "valid-time": { "asOf": "latest" } } }),
-        json!({ "narrowTo": ["Order"] }),
-        json!({ "includes": [{ "appliesTo": ["Order"], "segments": [{ "rel": "Order.items" }] }] }),
-    ] {
-        let mut document = json!({ "target": "Order", "predicate": { "true": {} } });
-        document
-            .as_object_mut()
-            .unwrap()
-            .extend(clause.as_object().unwrap().clone());
-        let query: WireQuery = serde_json::from_value(document).unwrap();
-        assert_eq!(
-            failure(db.find(query).await),
-            (ErrorKind::Usage, "query-feature-unsupported"),
-            "{clause}"
-        );
-    }
+    let query: WireQuery = serde_json::from_value(json!({
+        "target": "Order",
+        "predicate": { "true": {} },
+        "temporal": { "valid-time": { "asOf": "latest" } },
+    }))
+    .unwrap();
+    assert_eq!(
+        failure(db.find(query).await),
+        (ErrorKind::Usage, "query-feature-unsupported")
+    );
 }

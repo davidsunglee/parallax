@@ -11,6 +11,7 @@ use std::sync::Arc;
 
 use crate::cache::LruCache;
 use crate::database_binding::ResolvedBinding;
+use crate::inheritance::ConcreteSelection;
 use crate::model::{DomainModel, EntityId, MemberPosition};
 use crate::object_query::MemberSortKey;
 use crate::planned_step::{ChangeKind, PlannedStep};
@@ -29,7 +30,7 @@ use write::{Write, render_grouped, render_write};
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) enum StatementShape {
     Read {
-        entity: EntityId,
+        selection: ConcreteSelection,
         predicate: JoinedPredicate,
         /// The member an included position's rows are matched on against
         /// its parent's keys.
@@ -128,19 +129,14 @@ impl StatementShape {
         } else {
             Window::Whole
         };
-        Self::fetch(plan.includes().entity(0), plan.root_fetch(), window, lock)
+        Self::fetch(plan.root_fetch(), window, lock)
     }
 
-    /// The shape of the statement taking `fetch` over `entity`, returning
-    /// `window` of its rows and taking the lock `lock`.
-    pub(crate) fn fetch(
-        entity: EntityId,
-        fetch: &TreePositionFetch,
-        window: Window,
-        lock: ReadLock,
-    ) -> Self {
+    /// The shape of the statement taking `fetch`, returning `window` of its
+    /// rows and taking the lock `lock`.
+    pub(crate) fn fetch(fetch: &TreePositionFetch, window: Window, lock: ReadLock) -> Self {
         Self::Read {
-            entity,
+            selection: fetch.selection.clone(),
             predicate: fetch.predicate.clone(),
             parent_keys: fetch.parent_keys,
             sort_keys: Arc::clone(&fetch.sort_keys),
@@ -279,7 +275,7 @@ fn render(
 ) -> StatementTemplate {
     match shape {
         StatementShape::Read {
-            entity,
+            selection,
             predicate,
             parent_keys,
             sort_keys,
@@ -287,7 +283,7 @@ fn render(
             lock,
         } => render_read(
             model,
-            model.entity_by_id(*entity),
+            selection,
             Clauses {
                 predicate,
                 parent_keys: *parent_keys,

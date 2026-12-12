@@ -318,7 +318,10 @@ fn tokens(entity: &EntityInput, fields_ident: &Ident, paths_ident: &Ident) -> To
     let ident = &entity.ident;
     let vis = &entity.vis;
     let entity_name = ident.unraw().to_string();
-    let members = member_tokens(entity);
+    let members: Vec<Token> = member_tokens(entity)
+        .into_iter()
+        .chain(family::path_token(entity))
+        .collect();
     let (declared, scope, under) = (
         members.iter().map(|token| &token.declared),
         members.iter().map(|token| &token.scope),
@@ -346,6 +349,7 @@ fn tokens(entity: &EntityInput, fields_ident: &Ident, paths_ident: &Ident) -> To
     );
     let inherited = inherited_tokens(entity, fields_ident, paths_ident);
     let relationships = relationship_methods(entity, fields_ident, paths_ident);
+    let narrowing = family::narrowing_methods(entity, fields_ident);
     let fields_doc = format!(
         "The member tokens of [`{entity_name}`], building predicates of the scope `S`: its \
          attributes as fields and its relationships as methods."
@@ -396,6 +400,8 @@ fn tokens(entity: &EntityInput, fields_ident: &Ident, paths_ident: &Ident) -> To
         #inherited
 
         #relationships
+
+        #narrowing
     }
 }
 
@@ -577,9 +583,9 @@ fn token_type(
 /// One member token: its field in the member tokens struct, and its value
 /// in the scope's tokens and under a path.
 struct Token {
-    declared: TokenStream,
-    scope: TokenStream,
-    under: TokenStream,
+    pub(super) declared: TokenStream,
+    pub(super) scope: TokenStream,
+    pub(super) under: TokenStream,
 }
 
 /// A relationship's method on the relationship tokens, and on the member

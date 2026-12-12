@@ -399,7 +399,11 @@ fn including(paths: &[&[&'static str]]) -> Result<ReadPlan, Error> {
         paths
             .iter()
             .map(|segments| IncludePath {
-                segments: segments.iter().copied().map(Path::member).collect(),
+                applies_to: None,
+                segments: segments
+                    .iter()
+                    .map(|name| Path::member(name).into())
+                    .collect(),
             })
             .collect(),
     )
@@ -443,7 +447,8 @@ fn every_include_path_is_diagnosed_before_one_past_a_back_reference_is_refused()
     );
     assert_eq!(code(&[&["id"]]), "path-target-kind-mismatch");
     let address = IncludePath {
-        segments: vec![Path::member("address")],
+        applies_to: None,
+        segments: vec![Path::member("address").into()],
     };
     let model = orders();
     let shipments = ReadPlan::new(
@@ -458,7 +463,8 @@ fn every_include_path_is_diagnosed_before_one_past_a_back_reference_is_refused()
         "deep-fetch-value-object-segment"
     );
     let dotted = IncludePath {
-        segments: vec![Path::through(["items", "order"])],
+        applies_to: None,
+        segments: vec![Path::through(["items", "order"]).into()],
     };
     assert_eq!(
         included(vec![dotted]).map(|_| ()).unwrap_err().code(),
@@ -513,20 +519,9 @@ fn a_clause_parallax_does_not_execute_yet_is_refused_once_the_query_is_diagnosed
         .map(|_| ())
         .unwrap_err()
     };
-    for (clause, named) in [
-        (UnbuiltClause::ResultNarrowing, "`narrowTo`"),
-        (UnbuiltClause::TemporalSelection, "`temporal`"),
-        (UnbuiltClause::PredicateNarrowing, "`narrow`"),
-        (UnbuiltClause::SourceGuard, "`appliesTo`"),
-        (
-            UnbuiltClause::SegmentNarrowing,
-            "segment narrowing `narrowTo`",
-        ),
-    ] {
-        let error = unbuilt(clause, Predicate::Constant(true));
-        assert_eq!(error.code(), "query-feature-unsupported");
-        assert!(error.to_string().contains(named), "{error}");
-    }
+    let error = unbuilt(UnbuiltClause::TemporalSelection, Predicate::Constant(true));
+    assert_eq!(error.code(), "query-feature-unsupported");
+    assert!(error.to_string().contains("`temporal`"), "{error}");
     let undiagnosed = Predicate::NullCheck {
         subject: Path::member("owner"),
         is_null: true,

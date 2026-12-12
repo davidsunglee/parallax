@@ -5,6 +5,7 @@
 
 use std::any::{Any, TypeId};
 use std::borrow::Cow;
+use std::collections::BTreeSet;
 use std::fmt;
 use std::iter::FusedIterator;
 use std::marker::PhantomData;
@@ -12,14 +13,14 @@ use std::ops::Deref;
 use std::sync::Arc;
 
 use parallax_core::{
-    AuthoredMembers, ClassifiedRoot, DomainModel, Edition, EntityId, EntityMetadata, EntityRow,
-    Error, ErrorKind, FetchedConcreteRows, FetchedGraph, IncludeTree, MemberCells, MemberPosition,
-    ObjectLocation, Origin, RootId, StoredDataIssue, TreePositionEntries, Value, Version,
-    WIRE_TYPE_KEY,
+    AuthoredMembers, ClassifiedRoot, DomainModel, Edition, EntityId, EntityIdentity,
+    EntityMetadata, EntityRow, Error, ErrorKind, FetchedConcreteRows, FetchedGraph, IncludeTree,
+    MemberCells, MemberPosition, ObjectLocation, Origin, RootId, StoredDataIssue,
+    TreePositionEntries, Value, Version, WIRE_TYPE_KEY,
 };
 
 use crate::database::Root;
-use crate::entity::Entity;
+use crate::entity::{Accessed, Entity, Tokens};
 use crate::family::AbstractEntity;
 use crate::framework_owned::{FrameworkOwned, Versioned};
 use crate::read::{MemberReader, MemberWriter};
@@ -313,17 +314,26 @@ impl SnapshotGraph {
     }
 
     /// The Wire value of the tree position's entry at `entry`: its
-    /// object's attributes, then each relationship the position includes.
+    /// object's attributes, then each relationship the position includes
+    /// for its object's concrete, under the first name that publishes it.
     fn wire(&self, tree_position: u32, entry: u32) -> WireObject {
         let location = self.location(tree_position, entry);
         let arena = self.arena(location);
         let entity = self.model.entity_by_id(arena.entity);
         let values = arena.objects.wire(location.object, entity);
         let entries = &self.position_entries[tree_position as usize];
+        let mut published = Vec::new();
         let related = self
             .includes
             .included(tree_position)
             .enumerate()
+            .filter(|(_, included)| {
+                included.follows_from(arena.entity) && {
+                    let first = !published.contains(&&included.name);
+                    published.push(&included.name);
+                    first
+                }
+            })
             .map(|(index, included)| {
                 let targets = entries.related_entries(index);
                 let related = if included.to_many {
@@ -743,7 +753,7 @@ impl<R: Representation> Node<R> {
     ) -> Self {
         let arenas = Box::new([AnyObjectArena::of::<R>(entity, vec![object])]);
         let position_entries = Box::new([TreePositionEntries::flat(1)]);
-        let includes = Arc::new(IncludeTree::flat(entity));
+        let includes = Arc::new(IncludeTree::flat(root.model().entity_by_id(entity)));
         let snapshot = SnapshotGraph::new(root, includes, (arenas, position_entries), origin);
         Self {
             snapshot: Arc::new(snapshot),
@@ -844,6 +854,31 @@ impl<R: Representation> Node<R> {
             })
     }
 
+    /// What the to-one relationship `relationship` of `node` reaches in the
+    /// view narrowed to `view`, or in its broad view where none is named.
+    pub(crate) fn viewed_one<T: Entity>(
+        node: &Self,
+        relationship: &'static str,
+        view: Option<&EntityIdentity>,
+    ) -> Result<Option<Node<T>>, Unloaded> {
+        node.view_of::<T>(relationship, view, false)
+            .map(|reached| node.one_at(reached))
+            .ok_or_else(|| Unloaded::viewed(relationship, view))
+    }
+
+    /// What the to-many relationship `relationship` of `node` reaches in
+    /// the view narrowed to `view`, or in its broad view where none is
+    /// named.
+    pub(crate) fn viewed_many<T: Entity>(
+        node: &Self,
+        relationship: &'static str,
+        view: Option<&EntityIdentity>,
+    ) -> Result<NodeList<T>, Unloaded> {
+        node.view_of::<T>(relationship, view, true)
+            .map(|reached| node.many_at(reached))
+            .ok_or_else(|| Unloaded::viewed(relationship, view))
+    }
+
     /// The entry the included relationship at `index` of the node's tree
     /// position reaches at `tree_position`, whose object `T` decoded.
     fn one_at<T: Representation>(&self, (index, tree_position): (usize, u32)) -> Option<Node<T>> {
@@ -874,6 +909,50 @@ impl<R: Representation> Node<R> {
     }
 
     /// The index among the node's tree position's included relationships
+    /// of the view of `relationship` that selects the concretes of `view`,
+    /// or its broad view where `view` names none, and the tree position it
+    /// reaches, whose objects `T` decoded.
+    fn view_of<T: Representation>(
+        &self,
+        relationship: &str,
+        view: Option<&EntityIdentity>,
+        to_many: bool,
+    ) -> Option<(usize, u32)> {
+        let snapshot = &self.snapshot;
+        let concrete = snapshot
+            .arena(snapshot.location(self.tree_position, self.entry))
+            .entity;
+        let selected: Option<BTreeSet<EntityId>> = match view {
+            None => None,
+            Some(view) => Some(
+                snapshot
+                    .model
+                    .entity(view)?
+                    .concretes()
+                    .map(|c| c.id())
+                    .collect(),
+            ),
+        };
+        snapshot
+            .includes
+            .included(self.tree_position)
+            .enumerate()
+            .find(|(_, included)| {
+                &*included.relationship == relationship
+                    && included.follows_from(concrete)
+                    && included
+                        .view
+                        .as_ref()
+                        .map(|view| view.iter().copied().collect())
+                        == selected
+            })
+            .filter(|(_, included)| {
+                included.to_many == to_many && snapshot.decoded_as::<T>(included.tree_position)
+            })
+            .map(|(index, included)| (index, included.tree_position))
+    }
+
+    /// The index among the node's tree position's included relationships
     /// of the one named `relationship`, and the tree position it reaches,
     /// whose objects `T` decoded.
     fn included<T: Representation>(
@@ -882,9 +961,12 @@ impl<R: Representation> Node<R> {
         to_many: bool,
     ) -> Option<(usize, u32)> {
         let snapshot = &self.snapshot;
+        let concrete = snapshot
+            .arena(snapshot.location(self.tree_position, self.entry))
+            .entity;
         snapshot
             .includes
-            .child(self.tree_position, relationship)
+            .child(self.tree_position, relationship, concrete)
             .filter(|(_, included)| {
                 included.to_many == to_many && snapshot.decoded_as::<T>(included.tree_position)
             })
@@ -930,6 +1012,23 @@ impl<R: Representation> Deref for Node<R> {
 }
 
 impl<T: Entity> Node<T> {
+    /// What the relationship `path` names reaches from the node, in the
+    /// view its narrowing names: a to-one's target if it has one, or a
+    /// to-many's list, as structs of the subtype the view narrows to. A
+    /// view is identified by the concretes it selects, and a narrowed view
+    /// is another than the relationship's broad one.
+    ///
+    /// # Errors
+    ///
+    /// [`Unloaded`] when the read did not include the view at the node's
+    /// path, and for a path naming more than one relationship.
+    pub fn view<P: Accessed>(
+        &self,
+        path: impl FnOnce(&T::Paths<T>) -> P,
+    ) -> Result<P::Loaded, Unloaded> {
+        path(&<T::Paths<T> as Tokens>::SCOPE).view(self)
+    }
+
     /// The version the read observed, of an entity whose header declares an
     /// explicit version.
     #[must_use]
@@ -1041,9 +1140,21 @@ pub struct Unloaded {
 }
 
 impl Unloaded {
-    fn named(relationship: &str) -> Self {
+    pub(crate) fn named(relationship: &str) -> Self {
         Self {
             relationship: Cow::Owned(relationship.to_owned()),
+        }
+    }
+
+    /// The refusal of the view of `relationship` narrowed to `view`.
+    fn viewed(relationship: &'static str, view: Option<&EntityIdentity>) -> Self {
+        match view {
+            None => Self {
+                relationship: Cow::Borrowed(relationship),
+            },
+            Some(view) => Self {
+                relationship: Cow::Owned(format!("{relationship} narrowed to {view}")),
+            },
         }
     }
 }

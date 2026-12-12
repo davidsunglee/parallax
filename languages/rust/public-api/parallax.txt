@@ -587,6 +587,7 @@ impl<T: parallax::AbstractEntity> parallax::Node<T>
 pub fn parallax::Node<T>::variant(&self) -> <T as parallax::AbstractEntity>::Variant
 impl<T: parallax::Entity> parallax::Node<T>
 pub fn parallax::Node<T>::version(&self) -> parallax_core::version::Version where <T as parallax::Entity>::FrameworkOwned: Versioned
+pub fn parallax::Node<T>::view<P: Accessed>(&self, impl core::ops::function::FnOnce(&<T as parallax::Entity>::Paths) -> P) -> core::result::Result<<P as >::Loaded, parallax::Unloaded>
 impl<R: parallax::Representation> core::clone::Clone for parallax::Node<R>
 pub fn parallax::Node<R>::clone(&self) -> Self
 impl<R: parallax::Representation> core::fmt::Debug for parallax::Node<R>
@@ -927,6 +928,7 @@ impl<S, T: parallax::Entity> parallax::ToMany<S, T>
 pub fn parallax::ToMany<S, T>::all<O>(&self, impl for<'s> core::ops::function::FnOnce(&parallax::Scope<'s, T>) -> parallax::Predicate<parallax::Bound<'s, T>>) -> parallax::Predicate<O> where S: Within<O>
 pub fn parallax::ToMany<S, T>::any<O>(&self, impl for<'s> core::ops::function::FnOnce(&parallax::Scope<'s, T>) -> parallax::Predicate<parallax::Bound<'s, T>>) -> parallax::Predicate<O> where S: Within<O>
 pub fn parallax::ToMany<S, T>::is_empty<O>(&self) -> parallax::Predicate<O> where S: Within<O>
+pub fn parallax::ToMany<S, T>::narrow<U: parallax::IsA<T>>(self) -> parallax::ToMany<S, U>
 pub fn parallax::ToMany<S, T>::none<O>(&self, impl for<'s> core::ops::function::FnOnce(&parallax::Scope<'s, T>) -> parallax::Predicate<parallax::Bound<'s, T>>) -> parallax::Predicate<O> where S: Within<O>
 pub fn parallax::ToMany<S, T>::not_empty<O>(&self) -> parallax::Predicate<O> where S: Within<O>
 impl<S, T: parallax::Entity> core::convert::From<parallax::ToMany<S, T>> for parallax::IncludePath<S>
@@ -947,6 +949,7 @@ pub struct parallax::ToOne<S, T: parallax::Entity>
 impl<S, T: parallax::Entity> parallax::ToOne<S, T>
 pub fn parallax::ToOne<S, T>::exists<O>(&self) -> parallax::Predicate<O> where S: Within<O>
 pub fn parallax::ToOne<S, T>::exists_where<O>(&self, impl for<'s> core::ops::function::FnOnce(&parallax::Scope<'s, T>) -> parallax::Predicate<parallax::Bound<'s, T>>) -> parallax::Predicate<O> where S: Within<O>
+pub fn parallax::ToOne<S, T>::narrow<U: parallax::IsA<T>>(self) -> parallax::ToOne<S, U>
 pub fn parallax::ToOne<S, T>::not_exists<O>(&self) -> parallax::Predicate<O> where S: Within<O>
 pub fn parallax::ToOne<S, T>::not_exists_where<O>(&self, impl for<'s> core::ops::function::FnOnce(&parallax::Scope<'s, T>) -> parallax::Predicate<parallax::Bound<'s, T>>) -> parallax::Predicate<O> where S: Within<O>
 impl<S, T: parallax::Entity> core::convert::From<parallax::ToOne<S, T>> for parallax::IncludePath<S>
@@ -1018,6 +1021,7 @@ impl<State> core::panic::unwind_safe::UnwindSafe for parallax::TypedModelBuilder
 pub struct parallax::TypedQuery<T>
 impl<T: parallax::Entity> parallax::TypedQuery<T>
 pub fn parallax::TypedQuery<T>::include<P: core::convert::Into<parallax::IncludePath<T>>>(self, impl core::ops::function::FnOnce(&<T as parallax::Entity>::Fields) -> P) -> Self
+pub fn parallax::TypedQuery<T>::include_for<U: parallax::IsA<T>>(self, impl parallax::IncludePathFrom<U>) -> Self
 pub fn parallax::TypedQuery<T>::limit(self, u64) -> Self
 pub fn parallax::TypedQuery<T>::order_by<K: parallax::IntoSortKeys<T>>(self, impl core::ops::function::FnOnce(&<T as parallax::Entity>::Fields) -> K) -> Self
 impl<T: parallax::Entity> parallax::Query for parallax::TypedQuery<T>
@@ -1218,6 +1222,10 @@ impl parallax::FieldType for uuid::Uuid
 impl<T: parallax::ValueObject> parallax::FieldType for T
 impl<T: parallax::ValueObject> parallax::FieldType for alloc::vec::Vec<T>
 impl<T: parallax::ValueObject> parallax::FieldType for core::option::Option<T>
+pub trait parallax::IncludePathFrom<U: parallax::Entity>: core::ops::function::FnOnce(&<U as parallax::Entity>::Fields) -> Self::Path
+pub type parallax::IncludePathFrom::Path: core::convert::Into<parallax::IncludePath<U>>
+impl<U: parallax::Entity, F, P> parallax::IncludePathFrom<U> for F where F: core::ops::function::FnOnce(&<U as parallax::Entity>::Fields) -> P, P: core::convert::Into<parallax::IncludePath<U>>
+pub type F::Path = P
 pub trait parallax::InsertPayload: parallax::write::sealed::InsertPayload + core::marker::Send
 pub type parallax::InsertPayload::Target: parallax::Representation
 impl parallax::InsertPayload for parallax::WireRow

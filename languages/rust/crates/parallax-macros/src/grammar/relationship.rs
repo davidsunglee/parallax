@@ -13,18 +13,19 @@ use super::{member_name, nonempty};
 
 /// The method names a node handle reserves, which a relationship's accessor
 /// would hide.
-const RESERVED: [&str; 6] = [
+const RESERVED: [&str; 7] = [
     "version",
     "edit",
     "to_wire",
     "variant",
+    "view",
     "valid_start",
     "valid_end",
 ];
 
-/// The method names a relationship's token has, which would hide a
-/// relationship of the entity it reaches.
-const TOKEN_METHODS: [&str; 9] = [
+/// The method names a relationship's token or a family member's tokens
+/// have, which would hide a relationship of the entity they reach.
+const TOKEN_METHODS: [&str; 12] = [
     "exists",
     "not_exists",
     "exists_where",
@@ -34,6 +35,9 @@ const TOKEN_METHODS: [&str; 9] = [
     "none",
     "is_empty",
     "not_empty",
+    "narrow",
+    "is_a",
+    "is_a_where",
 ];
 
 pub(crate) struct RelationshipInput {
