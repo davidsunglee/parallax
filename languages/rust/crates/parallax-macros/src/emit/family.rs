@@ -6,7 +6,7 @@ use proc_macro2::TokenStream;
 use quote::{format_ident, quote, quote_spanned};
 use syn::ext::IdentExt;
 
-use super::parent_type;
+use super::{Token, parent_type};
 use crate::grammar::{EntityInput, ParentInput};
 
 /// The entity's place in its family: its marker and, for a subtype, its
@@ -19,6 +19,65 @@ pub(super) fn family(entity: &EntityInput) -> TokenStream {
 
         #ancestry
     }
+}
+
+/// Whether the entity belongs to an inheritance family: its root or a
+/// subtype.
+fn in_family(entity: &EntityInput) -> bool {
+    entity.parent.is_some() || entity.header.strategy.is_some()
+}
+
+/// A family member's member tokens' own path, which its narrowing tests
+/// read.
+pub(super) fn path_token(entity: &EntityInput) -> Option<Token> {
+    in_family(entity).then(|| Token {
+        declared: quote!(__path: ::parallax::__private::TokenPath,),
+        scope: quote!(__path: ::parallax::__private::TokenPath::SCOPE,),
+        under: quote!(__path: ::core::clone::Clone::clone(path),),
+    })
+}
+
+/// A family member's narrowing tests on its member tokens: that the
+/// entity they stand for is one of its subtypes, or the entity itself, and
+/// that a predicate holds of it as one.
+pub(super) fn narrowing_methods(
+    entity: &EntityInput,
+    fields_ident: &syn::Ident,
+) -> Option<TokenStream> {
+    if !in_family(entity) {
+        return None;
+    }
+    let ident = &entity.ident;
+    let entity_name = ident.unraw().to_string();
+    let is_a_doc = format!(
+        "The rows whose [`{entity_name}`] here is a `T`: `{entity_name}` itself or one of its \
+         subtypes."
+    );
+    let is_a_where_doc = format!(
+        "The rows whose [`{entity_name}`] here is a `T` of which the predicate `test` builds \
+         from its own scope holds."
+    );
+    Some(quote! {
+        #[automatically_derived]
+        impl<S> #fields_ident<S> {
+            #[doc = #is_a_doc]
+            #[must_use]
+            pub fn is_a<T: ::parallax::IsA<#ident>>(&self) -> ::parallax::Predicate<S> {
+                ::parallax::__private::is_a::<T, S>(&self.__path)
+            }
+
+            #[doc = #is_a_where_doc]
+            #[must_use]
+            pub fn is_a_where<T: ::parallax::IsA<#ident>>(
+                &self,
+                test: impl for<'s> ::core::ops::FnOnce(
+                    &::parallax::Scope<'s, T>,
+                ) -> ::parallax::Predicate<::parallax::Bound<'s, T>>,
+            ) -> ::parallax::Predicate<S> {
+                ::parallax::__private::is_a_where::<T, S>(&self.__path, test)
+            }
+        }
+    })
 }
 
 /// The marker of whether a write names the entity: an abstract root or

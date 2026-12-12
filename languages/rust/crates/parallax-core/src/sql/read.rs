@@ -6,10 +6,13 @@ use std::borrow::Cow;
 use std::collections::HashSet;
 use std::fmt::Write as _;
 
-use super::text::{Row, Scoped, Text, family_tags, key_columns, key_join, nulls_last, ordering};
+use super::text::{
+    Row, Scoped, TagGuard, Text, key_columns, key_join, nulls_last, ordering, tag_guard,
+};
 use super::{Placeholder, ReadInput, ReadLock, StatementTemplate, Window};
 use crate::database_binding::ResolvedBinding;
 use crate::dialect::Dialect;
+use crate::inheritance::ConcreteSelection;
 use crate::model::{DomainModel, EntityMetadata, MemberPosition};
 use crate::object_query::MemberSortKey;
 use crate::predicate::{JoinedPredicate, PredicateShape};
@@ -179,12 +182,10 @@ impl<'m> SelectList<'_, 'm> {
         };
         cells
             .into_iter()
-            .chain(
-                order
-                    .iter()
-                    .zip(self.capture_aliases)
-                    .map(|(term, alias)| format!("{} {alias}", text.column(row, term.member))),
-            )
+            .chain(order.iter().zip(self.capture_aliases).map(|(term, alias)| {
+                let column = text.owned_column(row, term.entity, term.member);
+                format!("{column} {alias}")
+            }))
             .collect::<Vec<_>>()
             .join(", ")
     }
@@ -273,14 +274,29 @@ impl<'m> SelectList<'_, 'm> {
 ///
 /// A read of concretes stored in tables of their own is a union of one
 /// branch per table, or two where a seek has two parts, each projecting
-/// every cell and the variant spelling of its table's concrete.
+/// every cell and the variant spelling of its table's concrete. A read of
+/// one such concrete reads its table alone, and a read of a family's
+/// shared table tests each row's tag against the concretes it selects,
+/// unless it is the unnarrowed read of the family's root.
 pub(super) fn render_read<'m>(
     model: &'m DomainModel,
-    entity: EntityMetadata<'m>,
+    selection: &ConcreteSelection,
     clauses: Clauses<'_>,
     binding: &'m ResolvedBinding,
 ) -> StatementTemplate {
-    let mapping = ConcreteSelectionMapping::of(entity);
+    let declared = model.entity_by_id(selection.entity);
+    let mapping = ConcreteSelectionMapping::of(declared, &selection.concretes);
+    let guard = tag_guard(declared, &selection.concretes, selection.authored);
+    let entity = match &*selection.concretes {
+        [concrete]
+            if declared
+                .placement()
+                .is_some_and(|placement| !placement.table_per_hierarchy()) =>
+        {
+            model.entity_by_id(*concrete)
+        }
+        _ => declared,
+    };
     let captures = match clauses.window {
         Window::Stream { .. } => capture_aliases(model, clauses.sort_keys.len()),
         Window::Whole | Window::Limit | Window::LimitOffset => Vec::new(),
@@ -292,8 +308,8 @@ pub(super) fn render_read<'m>(
             .then(|| UnionCells::of(model, &mapping, binding.dialect())),
     };
     let (sql, placeholders) = match &select.union {
-        Some(union) => render_union(model, entity, clauses, binding, (&select, union)),
-        None => render_one_table(model, entity, clauses, binding, &select),
+        Some(union) => render_union(model, clauses, binding, (&select, union)),
+        None => render_one_table(model, (entity, guard.as_ref()), clauses, binding, &select),
     };
     let (concretes, capture_cells, variant_cell) = select.template_cells();
     StatementTemplate {
@@ -310,18 +326,18 @@ pub(super) fn render_read<'m>(
 /// where `nulls` says has a second part, reading the nulls of the leading
 /// term that its range leaves out.
 fn two_part_seek(
-    entity: EntityMetadata<'_>,
+    model: &DomainModel,
     clauses: &Clauses<'_>,
     nulls: &[bool],
     dialect: &Dialect,
 ) -> bool {
-    !nulls[0] && nulls_last(entity, &clauses.sort_keys[0], dialect)
+    !nulls[0] && nulls_last(model, &clauses.sort_keys[0], dialect)
 }
 
 /// The statement of a read whose concretes one table stores.
 fn render_one_table<'m>(
     model: &'m DomainModel,
-    entity: EntityMetadata<'m>,
+    (entity, guard): (EntityMetadata<'m>, Option<&TagGuard<'m>>),
     clauses: Clauses<'_>,
     binding: &'m ResolvedBinding,
     select: &SelectList<'_, 'm>,
@@ -333,6 +349,7 @@ fn render_one_table<'m>(
     let branch = |clauses, projection, continued| {
         let branch = Branch {
             entity,
+            guard,
             table: 0,
             projection,
             continued,
@@ -343,7 +360,7 @@ fn render_one_table<'m>(
     let rows = Projection::Rows(select);
     match (clauses.window, clauses.lock) {
         (Window::Stream { seek: Some(nulls) }, lock)
-            if two_part_seek(entity, &clauses, nulls, binding.dialect()) =>
+            if two_part_seek(model, &clauses, nulls, binding.dialect()) =>
         {
             let (ordinary, mut placeholders) = branch(unlocked, rows, Continued::After(nulls));
             let (tail, tail_placeholders) = branch(unlocked, rows, Continued::NullTail);
@@ -358,7 +375,10 @@ fn render_one_table<'m>(
                         .iter()
                         .zip(select.capture_aliases)
                         .map(|(term, alias)| {
-                            let nullable = entity.member(term.member).nullable();
+                            let nullable = model
+                                .entity_by_id(term.entity)
+                                .member(term.member)
+                                .nullable();
                             ordering(&format!("u.{alias}"), term, nullable, dialect)
                         })
                         .collect::<Vec<_>>()
@@ -415,7 +435,6 @@ fn render_one_table<'m>(
 /// is refused before its statement exists.
 fn render_union<'m>(
     model: &'m DomainModel,
-    entity: EntityMetadata<'m>,
     clauses: Clauses<'_>,
     binding: &'m ResolvedBinding,
     (select, union): (&SelectList<'_, 'm>, &UnionCells<'m>),
@@ -423,7 +442,7 @@ fn render_union<'m>(
     debug_assert_eq!(clauses.lock, ReadLock::None, "a union takes no lock");
     let dialect = binding.dialect();
     let parts = match clauses.window {
-        Window::Stream { seek: Some(nulls) } if two_part_seek(entity, &clauses, nulls, dialect) => {
+        Window::Stream { seek: Some(nulls) } if two_part_seek(model, &clauses, nulls, dialect) => {
             vec![Continued::After(nulls), Continued::NullTail]
         }
         Window::Stream { seek: Some(nulls) } => vec![Continued::After(nulls)],
@@ -440,6 +459,7 @@ fn render_union<'m>(
                 .iter()
                 .map(move |concrete| Branch {
                     entity: model.entity_by_id(concrete.entity),
+                    guard: None,
                     table: concrete.table,
                     projection: Projection::Rows(select),
                     continued,
@@ -464,7 +484,10 @@ fn render_union<'m>(
         .iter()
         .map(|term| {
             let alias = select.union_alias(term.member, union, dialect);
-            let nullable = entity.member(term.member).nullable();
+            let nullable = model
+                .entity_by_id(term.entity)
+                .member(term.member)
+                .nullable();
             ordering(&format!("u.{alias}"), term, nullable, dialect)
         })
         .collect::<Vec<_>>();
@@ -500,6 +523,9 @@ struct Branch<'s, 'a, 'm> {
     /// The entity whose rows it reads: the read's, or in a union the
     /// concrete its table stores.
     entity: EntityMetadata<'m>,
+    /// The tag test of the concretes it selects of a table its family
+    /// shares.
+    guard: Option<&'s TagGuard<'m>>,
     /// Its table's place among the select list's mapped tables.
     table: usize,
     projection: Projection<'s, 'a, 'm>,
@@ -561,6 +587,7 @@ fn render_branch<'m>(
 ) -> (String, Vec<Placeholder<ReadInput>>) {
     let Branch {
         entity,
+        guard,
         table,
         projection,
         continued,
@@ -574,13 +601,12 @@ fn render_branch<'m>(
         Projection::Identity => SelectList::identity(&text, root),
     };
     let mut sql = format!("select {cells} from {}{joins}", text.source(root));
-    let guard = family_tags(entity).filter(|tags| tags.guarded);
     let condition = (clauses.predicate.predicate != PredicateShape::Constant(true)).then(|| {
         let scoped = Scoped {
             rows: &rows,
             joined: clauses.predicate,
         };
-        let condition = text.term(&clauses.predicate.predicate, &scoped);
+        let condition = text.top(&clauses.predicate.predicate, &scoped);
         let conjoined =
             guard.is_some() || matches!(continued, Continued::After(_) | Continued::NullTail);
         if conjoined && disjunctive(&clauses.predicate.predicate) {
@@ -597,23 +623,15 @@ fn render_branch<'m>(
     let seek = match continued {
         Continued::Start => None,
         Continued::After(nulls) => Some(text.seek(root, clauses.sort_keys, nulls)),
-        Continued::NullTail => Some(format!(
-            "{} is null",
-            text.column(root, clauses.sort_keys[0].member)
-        )),
-    };
-    let guard = guard.map(|guard| {
-        let column = text.qualified(root, guard.column);
-        let tags: Vec<&str> = guard
-            .tags
-            .iter()
-            .map(|&tag| text.placeholder(Placeholder::Fixed(tag.clone())))
-            .collect();
-        match tags[..] {
-            [tag] => format!("{column} = {tag}"),
-            _ => format!("{column} in ({})", tags.join(", ")),
+        Continued::NullTail => {
+            let first = &clauses.sort_keys[0];
+            Some(format!(
+                "{} is null",
+                text.owned_column(root, first.entity, first.member)
+            ))
         }
-    });
+    };
+    let guard = guard.map(|guard| text.tag_test(root, guard));
     let conditions: Vec<String> = condition
         .into_iter()
         .chain(parent_keys)

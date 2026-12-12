@@ -186,6 +186,7 @@ fn card_payment_fields() -> proc_macro2::TokenStream {
             pub last_four: ::parallax::Field<S, <CardPayment as __CardPaymentTypes<0>>::Type>,
             #[doc = "The member tokens of the parent field `payment`, of type `Payment`."]
             pub payment: < <CardPayment as ::parallax::__private::Subtype>::Parent as ::parallax::Entity>::Fields<S>,
+            __path: ::parallax::__private::TokenPath,
         }
 
         #[doc = "The relationship tokens of [`CardPayment`], building predicates of the scope `S`."]
@@ -198,11 +199,13 @@ fn card_payment_fields() -> proc_macro2::TokenStream {
         impl<S> ::parallax::__private::Tokens for CardPaymentFields<S> {
             const SCOPE: Self = Self {
                 last_four: ::parallax::Field::new("lastFour"), payment: ::parallax::__private::Tokens::SCOPE,
+                __path: ::parallax::__private::TokenPath::SCOPE,
             };
 
             fn under(path: &::parallax::__private::TokenPath) -> Self {
                 Self {
                     last_four: ::parallax::Field::under(path, "lastFour"), payment: ::parallax::__private::Tokens::under(path),
+                    __path: ::core::clone::Clone::clone(path),
                 }
             }
         }
@@ -242,6 +245,24 @@ fn card_payment_fields() -> proc_macro2::TokenStream {
 
             fn deref(&self) -> &Self::Target {
                 &self.parent
+            }
+        }
+
+        #[automatically_derived]
+        impl<S> CardPaymentFields<S> {
+            #[doc = "The rows whose [`CardPayment`] here is a `T`: `CardPayment` itself or one of its subtypes."]
+            #[must_use]
+            pub fn is_a<T: ::parallax::IsA<CardPayment>>(&self) -> ::parallax::Predicate<S> {
+                ::parallax::__private::is_a::<T, S>(&self.__path)
+            }
+
+            #[doc = "The rows whose [`CardPayment`] here is a `T` of which the predicate `test` builds from its own scope holds."]
+            #[must_use]
+            pub fn is_a_where<T: ::parallax::IsA<CardPayment>>(
+                &self,
+                test: impl for<'s> ::core::ops::FnOnce(&::parallax::Scope<'s, T>,) -> ::parallax::Predicate<::parallax::Bound<'s, T>>,
+            ) -> ::parallax::Predicate<S> {
+                ::parallax::__private::is_a_where::<T, S>(&self.__path, test)
             }
         }
 

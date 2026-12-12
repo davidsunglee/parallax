@@ -7,13 +7,14 @@ use std::pin::Pin;
 use parallax_core::{
     AuthoredMembers, Comparison, ConversionError, EntityMetadata, EntityRow, Error, ErrorKind,
     FetchedGraph, IncludePath, MemberCells, MemberPosition, ObjectQuery, Operand, Origin, Path,
-    ReadPlan, Value,
+    ReadPlan, SubtypeSelection, Value,
 };
 
 use crate::checked::{CheckedSnapshot, CheckedSnapshotPage};
 use crate::database::{EntityReference, Root};
 use crate::entity::IncludePath as TypedIncludePath;
 use crate::entity::{Entity, IntoSortKeys};
+use crate::family::IsA;
 use crate::field_type::FieldType;
 use crate::framework_owned::FrameworkOwned;
 use crate::snapshot::{Node, Representation, Snapshot, SnapshotPage, Wire};
@@ -355,6 +356,20 @@ fn disjunction(
         .collect())
 }
 
+/// What `include_for` takes: a closure from the field tokens of the subtype
+/// `U` to an Include Path over it.
+pub trait IncludePathFrom<U: Entity>: FnOnce(&U::Fields<U>) -> Self::Path {
+    type Path: Into<TypedIncludePath<U>>;
+}
+
+impl<U: Entity, F, P> IncludePathFrom<U> for F
+where
+    F: FnOnce(&U::Fields<U>) -> P,
+    P: Into<TypedIncludePath<U>>,
+{
+    type Path = P;
+}
+
 /// A Typed query over the entity `T`, which reads its structs.
 pub struct TypedQuery<T> {
     predicate: Predicate<T>,
@@ -395,6 +410,20 @@ impl<T: Entity> TypedQuery<T> {
     ) -> Self {
         let mut includes = self.includes;
         includes.push(path(&T::FIELDS).into().into_path());
+        Self { includes, ..self }
+    }
+
+    /// The query that also fetches what the Include Path `path` builds from
+    /// the field tokens of the subtype `U` reaches, from the roots that are
+    /// a `U` alone.
+    #[must_use]
+    pub fn include_for<U: IsA<T>>(self, path: impl IncludePathFrom<U>) -> Self {
+        let mut guarded = path(&U::FIELDS).into().into_path();
+        guarded.applies_to = Some(SubtypeSelection {
+            alternatives: vec![U::IDENTITY.to_string()],
+        });
+        let mut includes = self.includes;
+        includes.push(guarded);
         Self { includes, ..self }
     }
 
@@ -527,6 +556,7 @@ impl<T: Entity> sealed::IntoReadPlan for TypedQuery<T> {
             predicate: self.predicate.into_tree()?,
             order_by: self.order_by,
             limit: self.limit,
+            narrow_to: None,
             includes: self.includes,
             unbuilt: None,
         };

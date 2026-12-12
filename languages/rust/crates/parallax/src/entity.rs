@@ -6,10 +6,12 @@ use std::sync::Arc;
 
 use parallax_core::{
     Cardinality, Comparison, ConversionError, EntityDeclaration, EntityIdentity, EntityReference,
-    Error, Inheritance, InheritanceStrategy, NullPlacement, Operand, Path, Quantifier,
-    RelationshipDeclaration, SortDirection, StorageLayout, StringMatch,
+    Error, IncludeSegment, Inheritance, InheritanceStrategy, NullPlacement, Operand, Path,
+    Quantifier, RelationshipDeclaration, SortDirection, StorageLayout, StringMatch,
+    SubtypeSelection,
 };
 
+use crate::family::IsA;
 use crate::field_type::{CarriedScalar, Comparable, Nullable, Textual};
 use crate::framework_owned::FrameworkOwned;
 use crate::key_generation::KeyGeneration;
@@ -97,10 +99,17 @@ pub trait Entity: Sized + Send + Sync + 'static {
 }
 
 /// The relationships a token follows from the scope whose predicates it
-/// builds, by canonical name.
+/// builds, by canonical name, each with the subtype a narrowing of its
+/// target names.
 #[doc(hidden)]
 #[derive(Clone)]
-pub struct TokenPath(Option<Arc<[&'static str]>>);
+pub struct TokenPath(Option<Arc<[Hop]>>);
+
+#[derive(Clone)]
+struct Hop {
+    relationship: &'static str,
+    narrow_to: Option<EntityIdentity>,
+}
 
 impl TokenPath {
     /// The scope itself.
@@ -109,31 +118,184 @@ impl TokenPath {
     /// This path, then the relationship `name`.
     #[must_use]
     pub fn then(&self, name: &'static str) -> Self {
-        Self(Some(
-            self.segments().iter().copied().chain([name]).collect(),
-        ))
+        self.extended(Hop {
+            relationship: name,
+            narrow_to: None,
+        })
     }
 
-    fn segments(&self) -> &[&'static str] {
+    /// This path with its last relationship's target narrowed to `to`.
+    fn narrowed(&self, to: EntityIdentity) -> Self {
+        let (last, before) = self.hops().split_last().unwrap_or_else(|| unreachable!());
+        Self(Some(before.into())).extended(Hop {
+            relationship: last.relationship,
+            narrow_to: Some(to),
+        })
+    }
+
+    fn extended(&self, hop: Hop) -> Self {
+        Self(Some(self.hops().iter().cloned().chain([hop]).collect()))
+    }
+
+    fn hops(&self) -> &[Hop] {
         self.0.as_deref().unwrap_or_default()
     }
 
-    /// The path to the member `name` past these relationships.
+    /// The path to the member `name` past these relationships, as a Sort
+    /// Key names it.
     fn to(&self, name: &'static str) -> Path {
-        Path::through(self.segments().iter().copied().chain([name]))
+        Path::through(relationships(self.hops()).chain([name]))
     }
 
-    /// The path these relationships name.
-    fn whole(&self) -> Path {
-        Path::through(self.segments().iter().copied())
-    }
-
-    /// The Include Path following these relationships.
+    /// The Include Path following these relationships, each narrowed as
+    /// its token was.
     fn included(&self) -> parallax_core::IncludePath {
         parallax_core::IncludePath {
-            segments: self.segments().iter().copied().map(Path::member).collect(),
+            applies_to: None,
+            segments: self
+                .hops()
+                .iter()
+                .map(|hop| IncludeSegment {
+                    relationship: Path::member(hop.relationship),
+                    narrow_to: hop.narrow_to.as_ref().map(selection),
+                })
+                .collect(),
         }
     }
+
+    /// The one relationship the path follows, and the subtype its
+    /// narrowing names.
+    fn viewed(&self) -> Result<(&'static str, Option<&EntityIdentity>), Unloaded> {
+        match self.hops() {
+            [hop] => Ok((hop.relationship, hop.narrow_to.as_ref())),
+            hops => Err(Unloaded::named(
+                &relationships(hops).collect::<Vec<_>>().join("."),
+            )),
+        }
+    }
+
+    /// The predicate `build` states over the path to `tail` past these
+    /// relationships, read where the last narrowed relationship's target
+    /// stands, inside the narrowing of each narrowed relationship.
+    fn lowered(
+        &self,
+        tail: &[&'static str],
+        build: impl FnOnce(Path) -> parallax_core::Predicate,
+    ) -> parallax_core::Predicate {
+        let hops = self.hops();
+        match hops.iter().rposition(|hop| hop.narrow_to.is_some()) {
+            None => build(Path::through(
+                relationships(hops).chain(tail.iter().copied()),
+            )),
+            Some(narrowed) => {
+                let relative = relationships(&hops[narrowed + 1..]).chain(tail.iter().copied());
+                narrowing(&hops[..=narrowed], build(Path::through(relative)))
+            }
+        }
+    }
+
+    /// The predicate `build` states over the path's last relationship,
+    /// read where the last narrowed relationship before it reaches, and
+    /// the subtype the last relationship's own narrowing names.
+    fn related(
+        &self,
+        build: impl FnOnce(Path, Option<EntityIdentity>) -> parallax_core::Predicate,
+    ) -> parallax_core::Predicate {
+        let (last, before) = self.hops().split_last().unwrap_or_else(|| unreachable!());
+        Self(Some(before.into())).lowered(&[last.relationship], |relationship| {
+            build(relationship, last.narrow_to.clone())
+        })
+    }
+
+    /// The test that the path's target, or the scope itself, is a `to`
+    /// where `operand` holds, which the narrowed position reads.
+    fn tested(
+        &self,
+        to: EntityIdentity,
+        operand: parallax_core::Predicate,
+    ) -> parallax_core::Predicate {
+        if self.hops().is_empty() {
+            return narrow(None, &to, operand);
+        }
+        let narrowed = self.narrowed(to);
+        narrowing(narrowed.hops(), operand)
+    }
+}
+
+/// `operand`, read at the target of `hops`' last relationship, which is
+/// narrowed, inside the narrowing of it and of each narrowed
+/// relationship before it.
+fn narrowing(hops: &[Hop], operand: parallax_core::Predicate) -> parallax_core::Predicate {
+    let Some((
+        Hop {
+            narrow_to: Some(to),
+            ..
+        },
+        before,
+    )) = hops.split_last()
+    else {
+        return operand;
+    };
+    let start = before
+        .iter()
+        .rposition(|hop| hop.narrow_to.is_some())
+        .map_or(0, |narrowed| narrowed + 1);
+    let path = Path::through(relationships(&hops[start..]));
+    narrowing(&hops[..start], narrow(Some(path), to, operand))
+}
+
+fn relationships(hops: &[Hop]) -> impl Iterator<Item = &'static str> + '_ {
+    hops.iter().map(|hop| hop.relationship)
+}
+
+/// The Subtype Selection naming the entity `to` alone.
+fn selection(to: &EntityIdentity) -> SubtypeSelection {
+    SubtypeSelection {
+        alternatives: vec![to.to_string()],
+    }
+}
+
+/// The narrowing of the position `path` reaches, or of the scope's own
+/// where it names none, to `to`, where `operand` holds.
+fn narrow(
+    path: Option<Path>,
+    to: &EntityIdentity,
+    operand: parallax_core::Predicate,
+) -> parallax_core::Predicate {
+    parallax_core::Predicate::Narrow {
+        path,
+        selection: selection(to),
+        operand: Box::new(operand),
+    }
+}
+
+/// The test that the entity the tokens under `path` stand for is a `T`,
+/// shared by every `is_a` the derive generates.
+#[doc(hidden)]
+#[must_use]
+pub fn is_a<T: Entity, S>(path: &TokenPath) -> Predicate<S> {
+    Predicate::related(None::<Predicate<S>>, |_| {
+        path.tested(T::IDENTITY, parallax_core::Predicate::Constant(true))
+    })
+}
+
+/// The test that the entity the tokens under `path` stand for is a `T` of
+/// which the predicate `test` builds from its own scope holds, shared by
+/// every `is_a_where` the derive generates.
+#[doc(hidden)]
+#[must_use]
+pub fn is_a_where<T: Entity, S>(
+    path: &TokenPath,
+    test: impl for<'s> FnOnce(&Scope<'s, T>) -> Predicate<Bound<'s, T>>,
+) -> Predicate<S> {
+    Predicate::related(Some(test(&Scope::new())), |condition| {
+        path.tested(
+            T::IDENTITY,
+            condition.map_or(parallax_core::Predicate::Constant(true), |condition| {
+                *condition
+            }),
+        )
+    })
 }
 
 /// The tokens of one entity, generated by its derive: those of the scope
@@ -184,8 +346,18 @@ impl<S, T> Field<S, T> {
         self.name
     }
 
+    /// The path to the member, as a Sort Key and a refusal name it.
     fn subject(&self) -> Path {
         self.path.to(self.name)
+    }
+
+    /// The operation `build` states over the member, read past each
+    /// narrowing the path to it takes.
+    fn lowered(
+        &self,
+        build: impl FnOnce(Path) -> parallax_core::Predicate,
+    ) -> parallax_core::Predicate {
+        self.path.lowered(&[self.name], build)
     }
 
     /// The rows whose member equals `value`, which is never null.
@@ -267,10 +439,12 @@ impl<S, T> Field<S, T> {
             .and_then(|low| high.into().managed().map(|high| (low, high)));
         Predicate::operation(
             self.subject(),
-            bounds.map(|(low, high)| parallax_core::Predicate::Between {
-                subject: self.subject(),
-                lower: Operand::Managed(low),
-                upper: Operand::Managed(high),
+            bounds.map(|(low, high)| {
+                self.lowered(|subject| parallax_core::Predicate::Between {
+                    subject,
+                    lower: Operand::Managed(low),
+                    upper: Operand::Managed(high),
+                })
             }),
         )
     }
@@ -327,7 +501,7 @@ impl<S, T> Field<S, T> {
         T: Textual,
         S: Within<O>,
     {
-        matching(self.subject(), StringMatch::Like, pattern, false)
+        matching(&self.path, self.name, StringMatch::Like, pattern, false)
     }
 
     /// The rows whose string member does not match the SQL pattern
@@ -338,7 +512,7 @@ impl<S, T> Field<S, T> {
         T: Textual,
         S: Within<O>,
     {
-        matching(self.subject(), StringMatch::NotLike, pattern, false)
+        matching(&self.path, self.name, StringMatch::NotLike, pattern, false)
     }
 
     /// The rows whose string member starts with the text `prefix`.
@@ -348,7 +522,13 @@ impl<S, T> Field<S, T> {
         T: Textual,
         S: Within<O>,
     {
-        matching(self.subject(), StringMatch::StartsWith, prefix, false)
+        matching(
+            &self.path,
+            self.name,
+            StringMatch::StartsWith,
+            prefix,
+            false,
+        )
     }
 
     /// The rows whose string member ends with the text `suffix`.
@@ -358,7 +538,7 @@ impl<S, T> Field<S, T> {
         T: Textual,
         S: Within<O>,
     {
-        matching(self.subject(), StringMatch::EndsWith, suffix, false)
+        matching(&self.path, self.name, StringMatch::EndsWith, suffix, false)
     }
 
     /// The rows whose string member contains the text `infix`.
@@ -368,7 +548,7 @@ impl<S, T> Field<S, T> {
         T: Textual,
         S: Within<O>,
     {
-        matching(self.subject(), StringMatch::Contains, infix, false)
+        matching(&self.path, self.name, StringMatch::Contains, infix, false)
     }
 
     /// The string operators of this member, matching without regard to
@@ -379,7 +559,8 @@ impl<S, T> Field<S, T> {
         T: Textual,
     {
         IgnoringCase {
-            subject: self.subject(),
+            path: self.path.clone(),
+            name: self.name,
             scope: PhantomData,
         }
     }
@@ -408,14 +589,13 @@ impl<S, T> Field<S, T> {
     {
         Predicate::operation(
             self.subject(),
-            value
-                .into()
-                .managed()
-                .map(|value| parallax_core::Predicate::Compare {
+            value.into().managed().map(|value| {
+                self.lowered(|subject| parallax_core::Predicate::Compare {
                     operator,
-                    subject: self.subject(),
+                    subject,
                     operand: Operand::Managed(value),
-                }),
+                })
+            }),
         )
     }
 
@@ -433,10 +613,12 @@ impl<S, T> Field<S, T> {
             .collect();
         Predicate::operation(
             self.subject(),
-            operands.map(|operands| parallax_core::Predicate::Membership {
-                subject: self.subject(),
-                operands,
-                negated,
+            operands.map(|operands| {
+                self.lowered(|subject| parallax_core::Predicate::Membership {
+                    subject,
+                    operands,
+                    negated,
+                })
             }),
         )
     }
@@ -444,10 +626,7 @@ impl<S, T> Field<S, T> {
     fn null_check<O>(&self, is_null: bool) -> Predicate<O> {
         Predicate::operation(
             self.subject(),
-            Ok(parallax_core::Predicate::NullCheck {
-                subject: self.subject(),
-                is_null,
-            }),
+            Ok(self.lowered(|subject| parallax_core::Predicate::NullCheck { subject, is_null })),
         )
     }
 }
@@ -455,7 +634,8 @@ impl<S, T> Field<S, T> {
 /// The string operators of one string member that the scope `S` reaches,
 /// matching without regard to case.
 pub struct IgnoringCase<S> {
-    subject: Path,
+    path: TokenPath,
+    name: &'static str,
     scope: PhantomData<fn() -> S>,
 }
 
@@ -466,7 +646,7 @@ impl<S> IgnoringCase<S> {
     where
         S: Within<O>,
     {
-        matching(self.subject.clone(), StringMatch::Like, pattern, true)
+        matching(&self.path, self.name, StringMatch::Like, pattern, true)
     }
 
     /// The rows whose member does not match the SQL pattern `pattern`.
@@ -475,7 +655,7 @@ impl<S> IgnoringCase<S> {
     where
         S: Within<O>,
     {
-        matching(self.subject.clone(), StringMatch::NotLike, pattern, true)
+        matching(&self.path, self.name, StringMatch::NotLike, pattern, true)
     }
 
     /// The rows whose member starts with the text `prefix`.
@@ -484,7 +664,7 @@ impl<S> IgnoringCase<S> {
     where
         S: Within<O>,
     {
-        matching(self.subject.clone(), StringMatch::StartsWith, prefix, true)
+        matching(&self.path, self.name, StringMatch::StartsWith, prefix, true)
     }
 
     /// The rows whose member ends with the text `suffix`.
@@ -493,7 +673,7 @@ impl<S> IgnoringCase<S> {
     where
         S: Within<O>,
     {
-        matching(self.subject.clone(), StringMatch::EndsWith, suffix, true)
+        matching(&self.path, self.name, StringMatch::EndsWith, suffix, true)
     }
 
     /// The rows whose member contains the text `infix`.
@@ -502,24 +682,27 @@ impl<S> IgnoringCase<S> {
     where
         S: Within<O>,
     {
-        matching(self.subject.clone(), StringMatch::Contains, infix, true)
+        matching(&self.path, self.name, StringMatch::Contains, infix, true)
     }
 }
 
 fn matching<S>(
-    subject: Path,
+    path: &TokenPath,
+    name: &'static str,
     operator: StringMatch,
     text: impl Into<String>,
     case_insensitive: bool,
 ) -> Predicate<S> {
     Predicate::operation(
-        subject.clone(),
-        Ok(parallax_core::Predicate::Match {
-            operator,
-            subject,
-            pattern: text.into(),
-            case_insensitive,
-        }),
+        path.to(name),
+        Ok(
+            path.lowered(&[name], |subject| parallax_core::Predicate::Match {
+                operator,
+                subject,
+                pattern: text.into(),
+                case_insensitive,
+            }),
+        ),
     )
 }
 
@@ -711,12 +894,42 @@ impl<S, T: Entity> ToOne<S, T> {
         self.presence(Some(condition(&Scope::new())), true)
     }
 
+    /// The token reaching the target only where it is a `U`, whose
+    /// predicates test that it is one and whose include fetches a view of
+    /// such targets alone.
+    #[must_use]
+    pub fn narrow<U: IsA<T>>(self) -> ToOne<S, U> {
+        Traversal::new(self.path.narrowed(U::IDENTITY))
+    }
+
     fn presence<C, O>(&self, condition: Option<Predicate<C>>, negated: bool) -> Predicate<O> {
-        Predicate::related(condition, |condition| parallax_core::Predicate::Presence {
-            relationship: self.path.whole(),
-            condition,
-            negated,
+        Predicate::related(condition, |condition| {
+            self.path.related(
+                |relationship, narrow_to| parallax_core::Predicate::Presence {
+                    relationship,
+                    condition: narrowed(narrow_to, condition),
+                    negated,
+                },
+            )
         })
+    }
+}
+
+/// `condition`, or `true` where it states none, of a related entity that
+/// is a `narrow_to` where the relationship narrows to one.
+fn narrowed(
+    narrow_to: Option<EntityIdentity>,
+    condition: Option<Box<parallax_core::Predicate>>,
+) -> Option<Box<parallax_core::Predicate>> {
+    match narrow_to {
+        None => condition,
+        Some(to) => Some(Box::new(narrow(
+            None,
+            &to,
+            condition.map_or(parallax_core::Predicate::Constant(true), |condition| {
+                *condition
+            }),
+        ))),
     }
 }
 
@@ -796,17 +1009,38 @@ impl<S, T: Entity> ToMany<S, T> {
         self.quantified::<T, O>(Quantifier::Any, None)
     }
 
+    /// The token reaching only the related entities that are a `U`, whose
+    /// quantifiers range over them alone and whose include fetches a view
+    /// of them alone.
+    #[must_use]
+    pub fn narrow<U: IsA<T>>(self) -> ToMany<S, U> {
+        Traversal::new(self.path.narrowed(U::IDENTITY))
+    }
+
     fn quantified<C, O>(
         &self,
         quantifier: Quantifier,
         condition: Option<Predicate<C>>,
     ) -> Predicate<O> {
         Predicate::related(condition, |condition| {
-            parallax_core::Predicate::Quantified {
-                quantifier,
-                relationship: self.path.whole(),
-                condition,
-            }
+            self.path.related(|relationship, narrow_to| {
+                let condition = match (quantifier, narrow_to) {
+                    (Quantifier::All, Some(to)) => {
+                        let always = parallax_core::Predicate::Constant(true);
+                        let holds = condition.map_or(always.clone(), |condition| *condition);
+                        Some(Box::new(parallax_core::Predicate::Or(vec![
+                            parallax_core::Predicate::Not(Box::new(narrow(None, &to, always))),
+                            narrow(None, &to, holds),
+                        ])))
+                    }
+                    (_, narrow_to) => narrowed(narrow_to, condition),
+                };
+                parallax_core::Predicate::Quantified {
+                    quantifier,
+                    relationship,
+                    condition,
+                }
+            })
         })
     }
 }
@@ -890,6 +1124,15 @@ pub trait Accessed {
         node: &Node<R>,
         relationship: &'static str,
     ) -> Result<Self::Loaded, Unloaded>;
+
+    /// What the token's one relationship reaches from `node`, in the view
+    /// its narrowing names.
+    ///
+    /// # Errors
+    ///
+    /// [`Unloaded`] when the read did not include the view at the node's
+    /// path, or the token follows more than one relationship.
+    fn view<R: Representation>(&self, node: &Node<R>) -> Result<Self::Loaded, Unloaded>;
 }
 
 impl<S, T: Entity> Accessed for ToOne<S, T> {
@@ -901,6 +1144,11 @@ impl<S, T: Entity> Accessed for ToOne<S, T> {
     ) -> Result<Self::Loaded, Unloaded> {
         Node::to_one(node, relationship)
     }
+
+    fn view<R: Representation>(&self, node: &Node<R>) -> Result<Self::Loaded, Unloaded> {
+        let (relationship, view) = self.path.viewed()?;
+        Node::viewed_one(node, relationship, view)
+    }
 }
 
 impl<S, T: Entity> Accessed for ToMany<S, T> {
@@ -911,6 +1159,11 @@ impl<S, T: Entity> Accessed for ToMany<S, T> {
         relationship: &'static str,
     ) -> Result<Self::Loaded, Unloaded> {
         Node::to_many(node, relationship)
+    }
+
+    fn view<R: Representation>(&self, node: &Node<R>) -> Result<Self::Loaded, Unloaded> {
+        let (relationship, view) = self.path.viewed()?;
+        Node::viewed_many(node, relationship, view)
     }
 }
 

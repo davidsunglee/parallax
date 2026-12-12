@@ -723,6 +723,10 @@ pub parallax_core::Predicate::Membership
 pub parallax_core::Predicate::Membership::negated: bool
 pub parallax_core::Predicate::Membership::operands: alloc::vec::Vec<parallax_core::Operand>
 pub parallax_core::Predicate::Membership::subject: parallax_core::Path
+pub parallax_core::Predicate::Narrow
+pub parallax_core::Predicate::Narrow::operand: alloc::boxed::Box<parallax_core::Predicate>
+pub parallax_core::Predicate::Narrow::path: core::option::Option<parallax_core::Path>
+pub parallax_core::Predicate::Narrow::selection: parallax_core::SubtypeSelection
 pub parallax_core::Predicate::Not(alloc::boxed::Box<parallax_core::Predicate>)
 pub parallax_core::Predicate::NullCheck
 pub parallax_core::Predicate::NullCheck::is_null: bool
@@ -1048,10 +1052,6 @@ impl core::marker::UnsafeUnpin for parallax_core::TransactionEnd
 impl core::panic::unwind_safe::RefUnwindSafe for parallax_core::TransactionEnd
 impl core::panic::unwind_safe::UnwindSafe for parallax_core::TransactionEnd
 pub enum parallax_core::UnbuiltClause
-pub parallax_core::UnbuiltClause::PredicateNarrowing
-pub parallax_core::UnbuiltClause::ResultNarrowing
-pub parallax_core::UnbuiltClause::SegmentNarrowing
-pub parallax_core::UnbuiltClause::SourceGuard
 pub parallax_core::UnbuiltClause::TemporalSelection
 impl core::clone::Clone for parallax_core::UnbuiltClause
 pub fn parallax_core::UnbuiltClause::clone(&self) -> Self
@@ -1694,8 +1694,12 @@ pub struct parallax_core::EntityId(_)
 impl core::clone::Clone for parallax_core::EntityId
 pub fn parallax_core::EntityId::clone(&self) -> Self
 impl core::cmp::Eq for parallax_core::EntityId
+impl core::cmp::Ord for parallax_core::EntityId
+pub fn parallax_core::EntityId::cmp(&self, &Self) -> core::cmp::Ordering
 impl core::cmp::PartialEq for parallax_core::EntityId
 pub fn parallax_core::EntityId::eq(&self, &Self) -> bool
+impl core::cmp::PartialOrd for parallax_core::EntityId
+pub fn parallax_core::EntityId::partial_cmp(&self, &Self) -> core::option::Option<core::cmp::Ordering>
 impl core::fmt::Debug for parallax_core::EntityId
 pub fn parallax_core::EntityId::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::hash::Hash for parallax_core::EntityId
@@ -1906,7 +1910,8 @@ impl core::marker::UnsafeUnpin for parallax_core::FetchedGraph
 impl !core::panic::unwind_safe::RefUnwindSafe for parallax_core::FetchedGraph
 impl !core::panic::unwind_safe::UnwindSafe for parallax_core::FetchedGraph
 pub struct parallax_core::IncludePath
-pub parallax_core::IncludePath::segments: alloc::vec::Vec<parallax_core::Path>
+pub parallax_core::IncludePath::applies_to: core::option::Option<parallax_core::SubtypeSelection>
+pub parallax_core::IncludePath::segments: alloc::vec::Vec<parallax_core::IncludeSegment>
 impl core::clone::Clone for parallax_core::IncludePath
 pub fn parallax_core::IncludePath::clone(&self) -> Self
 impl core::cmp::PartialEq for parallax_core::IncludePath
@@ -1923,11 +1928,32 @@ impl core::marker::Unpin for parallax_core::IncludePath
 impl core::marker::UnsafeUnpin for parallax_core::IncludePath
 impl core::panic::unwind_safe::RefUnwindSafe for parallax_core::IncludePath
 impl core::panic::unwind_safe::UnwindSafe for parallax_core::IncludePath
+pub struct parallax_core::IncludeSegment
+pub parallax_core::IncludeSegment::narrow_to: core::option::Option<parallax_core::SubtypeSelection>
+pub parallax_core::IncludeSegment::relationship: parallax_core::Path
+impl core::clone::Clone for parallax_core::IncludeSegment
+pub fn parallax_core::IncludeSegment::clone(&self) -> Self
+impl core::cmp::PartialEq for parallax_core::IncludeSegment
+pub fn parallax_core::IncludeSegment::eq(&self, &Self) -> bool
+impl core::convert::From<parallax_core::Path> for parallax_core::IncludeSegment
+pub fn parallax_core::IncludeSegment::from(parallax_core::Path) -> Self
+impl core::fmt::Debug for parallax_core::IncludeSegment
+pub fn parallax_core::IncludeSegment::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for parallax_core::IncludeSegment
+impl core::marker::Forget for parallax_core::IncludeSegment
+impl core::marker::Freeze for parallax_core::IncludeSegment
+impl core::marker::Move for parallax_core::IncludeSegment
+impl core::marker::Send for parallax_core::IncludeSegment
+impl core::marker::Sync for parallax_core::IncludeSegment
+impl core::marker::Unpin for parallax_core::IncludeSegment
+impl core::marker::UnsafeUnpin for parallax_core::IncludeSegment
+impl core::panic::unwind_safe::RefUnwindSafe for parallax_core::IncludeSegment
+impl core::panic::unwind_safe::UnwindSafe for parallax_core::IncludeSegment
 pub struct parallax_core::IncludeTree(_)
 impl parallax_core::IncludeTree
-pub fn parallax_core::IncludeTree::child(&self, u32, &str) -> core::option::Option<(usize, &parallax_core::IncludedRelationship)>
+pub fn parallax_core::IncludeTree::child(&self, u32, &str, parallax_core::EntityId) -> core::option::Option<(usize, &parallax_core::IncludedRelationship)>
 pub fn parallax_core::IncludeTree::entity(&self, u32) -> parallax_core::EntityId
-pub fn parallax_core::IncludeTree::flat(parallax_core::EntityId) -> Self
+pub fn parallax_core::IncludeTree::flat(parallax_core::EntityMetadata<'_>) -> Self
 pub fn parallax_core::IncludeTree::included(&self, u32) -> impl core::iter::traits::exact_size::ExactSizeIterator<Item = &parallax_core::IncludedRelationship>
 impl core::cmp::Eq for parallax_core::IncludeTree
 impl core::cmp::PartialEq for parallax_core::IncludeTree
@@ -1945,9 +1971,14 @@ impl core::marker::UnsafeUnpin for parallax_core::IncludeTree
 impl core::panic::unwind_safe::RefUnwindSafe for parallax_core::IncludeTree
 impl core::panic::unwind_safe::UnwindSafe for parallax_core::IncludeTree
 pub struct parallax_core::IncludedRelationship
+pub parallax_core::IncludedRelationship::guard: core::option::Option<alloc::rcs::arc::Arc<[parallax_core::EntityId]>>
 pub parallax_core::IncludedRelationship::name: alloc::rcs::arc::Arc<str>
+pub parallax_core::IncludedRelationship::relationship: alloc::rcs::arc::Arc<str>
 pub parallax_core::IncludedRelationship::to_many: bool
 pub parallax_core::IncludedRelationship::tree_position: u32
+pub parallax_core::IncludedRelationship::view: core::option::Option<alloc::rcs::arc::Arc<[parallax_core::EntityId]>>
+impl parallax_core::IncludedRelationship
+pub fn parallax_core::IncludedRelationship::follows_from(&self, parallax_core::EntityId) -> bool
 impl core::clone::Clone for parallax_core::IncludedRelationship
 pub fn parallax_core::IncludedRelationship::clone(&self) -> Self
 impl core::cmp::Eq for parallax_core::IncludedRelationship
@@ -2351,6 +2382,7 @@ impl core::panic::unwind_safe::UnwindSafe for parallax_core::ObjectLocation
 pub struct parallax_core::ObjectQuery
 pub parallax_core::ObjectQuery::includes: alloc::vec::Vec<parallax_core::IncludePath>
 pub parallax_core::ObjectQuery::limit: core::option::Option<u64>
+pub parallax_core::ObjectQuery::narrow_to: core::option::Option<parallax_core::SubtypeSelection>
 pub parallax_core::ObjectQuery::order_by: alloc::vec::Vec<parallax_core::SortKey>
 pub parallax_core::ObjectQuery::predicate: parallax_core::Predicate
 pub parallax_core::ObjectQuery::unbuilt: core::option::Option<parallax_core::UnbuiltClause>
@@ -2420,6 +2452,8 @@ pub fn parallax_core::Path::clone(&self) -> Self
 impl core::cmp::Eq for parallax_core::Path
 impl core::cmp::PartialEq for parallax_core::Path
 pub fn parallax_core::Path::eq(&self, &Self) -> bool
+impl core::convert::From<parallax_core::Path> for parallax_core::IncludeSegment
+pub fn parallax_core::IncludeSegment::from(parallax_core::Path) -> Self
 impl core::fmt::Debug for parallax_core::Path
 pub fn parallax_core::Path::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::fmt::Display for parallax_core::Path
@@ -2829,6 +2863,25 @@ impl core::marker::Unpin for parallax_core::StoredDataIssue
 impl core::marker::UnsafeUnpin for parallax_core::StoredDataIssue
 impl core::panic::unwind_safe::RefUnwindSafe for parallax_core::StoredDataIssue
 impl core::panic::unwind_safe::UnwindSafe for parallax_core::StoredDataIssue
+pub struct parallax_core::SubtypeSelection
+pub parallax_core::SubtypeSelection::alternatives: alloc::vec::Vec<alloc::string::String>
+impl core::clone::Clone for parallax_core::SubtypeSelection
+pub fn parallax_core::SubtypeSelection::clone(&self) -> Self
+impl core::cmp::Eq for parallax_core::SubtypeSelection
+impl core::cmp::PartialEq for parallax_core::SubtypeSelection
+pub fn parallax_core::SubtypeSelection::eq(&self, &Self) -> bool
+impl core::fmt::Debug for parallax_core::SubtypeSelection
+pub fn parallax_core::SubtypeSelection::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for parallax_core::SubtypeSelection
+impl core::marker::Forget for parallax_core::SubtypeSelection
+impl core::marker::Freeze for parallax_core::SubtypeSelection
+impl core::marker::Move for parallax_core::SubtypeSelection
+impl core::marker::Send for parallax_core::SubtypeSelection
+impl core::marker::Sync for parallax_core::SubtypeSelection
+impl core::marker::Unpin for parallax_core::SubtypeSelection
+impl core::marker::UnsafeUnpin for parallax_core::SubtypeSelection
+impl core::panic::unwind_safe::RefUnwindSafe for parallax_core::SubtypeSelection
+impl core::panic::unwind_safe::UnwindSafe for parallax_core::SubtypeSelection
 pub struct parallax_core::Table
 impl parallax_core::Table
 pub fn parallax_core::Table::column(&self, parallax_core::ColumnPosition) -> &parallax_core::Column

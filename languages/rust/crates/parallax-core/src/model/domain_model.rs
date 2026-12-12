@@ -159,7 +159,7 @@ pub(crate) struct NestedData {
 
 /// An entity's handle in the model that holds it: opaque, and meaningful
 /// only to that model.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct EntityId(pub(crate) usize);
 
 impl EntityId {

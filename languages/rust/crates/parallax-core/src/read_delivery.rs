@@ -14,7 +14,9 @@ use crate::concurrency::Concurrency;
 use crate::database_binding::ResolvedBinding;
 use crate::database_call::{Pace, call};
 use crate::error::{Error, ErrorKind};
-use crate::model::{DomainModel, EntityId, EntityIdentity, EntityMetadata, MemberPosition};
+use crate::model::{
+    AttributeMetadata, DomainModel, EntityId, EntityIdentity, EntityMetadata, MemberPosition,
+};
 use crate::neutral_type::NeutralType;
 use crate::port::{Bind, PortConnection, PortError, ResultSet, ResultSetRow, Statement};
 use crate::read_planning::{Continuation, IncludeTree, ReadPlan};
@@ -79,15 +81,14 @@ impl Answer {
     /// capturing them as each member's type reads and never admitted.
     fn coordinate(
         &self,
-        entity: EntityMetadata<'_>,
-        ordered: &[MemberPosition],
+        ordered: &[AttributeMetadata<'_>],
         row: usize,
     ) -> Result<Box<[Value]>, Error> {
         let row = self.rows.row(row);
         ordered
             .iter()
             .zip(self.template.capture_cells())
-            .map(|(&member, &cell)| read_cell(row, cell, entity.member(member).neutral_type()))
+            .map(|(attribute, &cell)| read_cell(row, cell, attribute.neutral_type()))
             .collect()
     }
 }
@@ -157,16 +158,30 @@ impl TreePositionRows {
         Ok((Self(Some(statement)), classified))
     }
 
-    /// Every row of `answer`, the fetch of an included position, whose
-    /// entity reads one concrete.
-    fn whole(model: &DomainModel, answer: Answer) -> Result<Self, Error> {
+    /// Every row of `answer`, the fetch of an included position, and the
+    /// classification of each whose tag names no concrete it selects, by
+    /// its index in the result set.
+    fn whole(model: &DomainModel, answer: Answer) -> Result<(Self, Vec<ClassifiedRoot>), Error> {
         let kept = answer.len();
-        let (rows, classified) = Self::answered(model, answer, kept)?;
-        debug_assert!(
-            classified.is_empty(),
-            "an included position reads a plain entity, whose rows no tag classifies"
-        );
-        Ok(rows)
+        Self::answered(model, answer, kept)
+    }
+
+    /// The value of `member`, which the tree position's entity declares, in
+    /// the fetched row at `fetched`, whichever concrete it is.
+    fn fetched_value(
+        &self,
+        model: &DomainModel,
+        fetched: usize,
+        member: MemberPosition,
+    ) -> Result<Value, Error> {
+        let statement = self.statement();
+        let concrete = &statement.template.concretes()[0];
+        cell(
+            statement.rows.row(fetched),
+            model.entity_by_id(concrete.entity),
+            &concrete.member_cells,
+            member,
+        )
     }
 
     fn statement(&self) -> &FetchedStatement {
@@ -185,10 +200,10 @@ impl TreePositionRows {
 
     /// The concrete every row is, where the position's statement names one
     /// or ran none: then `position_entity`, the entity the tree position
-    /// reads.
-    fn single_concrete(&self, position_entity: EntityId) -> Option<EntityId> {
+    /// reads, where it is no abstract position.
+    fn single_concrete(&self, position_entity: EntityMetadata<'_>) -> Option<EntityId> {
         match &self.0 {
-            None => Some(position_entity),
+            None => (!position_entity.is_abstract()).then(|| position_entity.id()),
             Some(statement) => matches!(statement.kept, KeptRows::First(_))
                 .then(|| statement.template.concretes()[0].entity),
         }
@@ -834,7 +849,7 @@ pub(crate) async fn read(
     let answer = if plan.reads_roots() {
         let lock = reading.lock(tree.entity(0));
         if lock == ReadLock::Shared {
-            locking_read(model.entity_by_id(tree.entity(0)))?;
+            locking_read(model, &plan.root_fetch().selection)?;
         }
         let shape = StatementShape::read(plan, lock);
         let template = reading.template(&shape);
@@ -868,16 +883,17 @@ pub(crate) async fn read(
         None => (TreePositionRows(None), Vec::new()),
     };
     let has_next = kept < returned;
+    let root_entries = read_index(root.len());
     let mut builder = FetchedGraphBuilder {
         model,
         plan,
-        entry_sources: vec![EntrySources::FetchedRows(IndexList::First(read_index(
-            root.len(),
-        )))],
+        entry_sources: vec![EntrySources::FetchedRows(IndexList::First(root_entries))],
         position_rows: vec![root],
         related_entries: (0..tree.len())
             .map(|tree_position| tree.included(tree_position).map(|_| None).collect())
             .collect(),
+        roots: vec![(0..root_entries).collect()],
+        invalidated: Vec::new(),
     };
     for depth in tree.depths() {
         builder.fetch_depth(&mut reading, depth).await?;
@@ -897,15 +913,14 @@ fn streamed(
     root: &Answer,
     preceding: u64,
 ) -> Result<(usize, StreamAfterPage<Continuation>), Error> {
-    let entity = model.entity_by_id(plan.includes().entity(0));
-    let ordered: Vec<MemberPosition> = plan
+    let ordered: Vec<AttributeMetadata<'_>> = plan
         .root_fetch()
         .sort_keys
         .iter()
-        .map(|key| key.member)
+        .map(|key| model.entity_by_id(key.entity).member(key.member))
         .collect();
     let coordinates = (0..root.len())
-        .map(|row| root.coordinate(entity, &ordered, row))
+        .map(|row| root.coordinate(&ordered, row))
         .collect::<Result<Vec<_>, _>>()?;
     let delivered = |kept: usize| preceding.saturating_add(u64::try_from(kept).unwrap_or(u64::MAX));
     if let Some(tied) = (1..coordinates.len()).find(|&row| coordinates[row] == coordinates[row - 1])
@@ -913,7 +928,7 @@ fn streamed(
         let kept = tied - 1;
         let order = ordered
             .iter()
-            .map(|&member| format!("{}.{}", entity.identity(), entity.member(member).name()))
+            .map(|attribute| format!("{}.{}", attribute.entity(), attribute.name()))
             .collect::<Vec<_>>()
             .join(", ");
         let refusal = Error::new(
@@ -950,6 +965,11 @@ struct FetchedGraphBuilder<'p> {
     position_rows: Vec<TreePositionRows>,
     entry_sources: Vec<EntrySources>,
     related_entries: Vec<Vec<Option<RelatedEntries>>>,
+    /// Each tree position's entries' root entries, by tree position.
+    roots: Vec<Vec<u32>>,
+    /// Each root entry an included row its stored data classifies is
+    /// reached from, and what that row was found to be.
+    invalidated: Vec<(u32, StoredDataIssue)>,
 }
 
 impl FetchedGraphBuilder<'_> {
@@ -966,6 +986,7 @@ impl FetchedGraphBuilder<'_> {
             .clone()
             .filter(|&tree_position| self.plan.fetch(tree_position).is_some())
             .collect();
+        // A position selecting no concrete issues no statement.
         let gathered = fetching
             .iter()
             .map(|&tree_position| self.gather(tree_position))
@@ -978,8 +999,7 @@ impl FetchedGraphBuilder<'_> {
                 let entity = tree.entity(tree_position);
                 let fetch = self.plan.fetch(tree_position);
                 let fetch = fetch.unwrap_or_else(|| unreachable!());
-                let shape =
-                    StatementShape::fetch(entity, fetch, Window::Whole, reading.lock(entity));
+                let shape = StatementShape::fetch(fetch, Window::Whole, reading.lock(entity));
                 let template = reading.template(&shape);
                 let inputs = ReadInputs {
                     plan: self.plan,
@@ -997,12 +1017,19 @@ impl FetchedGraphBuilder<'_> {
                 let navigation = tree.arrived_by(tree_position);
                 let navigation = navigation.unwrap_or_else(|| unreachable!());
                 let (joined, keys) = gathered.next().unwrap_or_else(|| unreachable!());
-                let rows = if keys.is_empty() {
-                    TreePositionRows(None)
+                let (rows, classified) = if keys.is_empty() {
+                    (TreePositionRows(None), Vec::new())
                 } else {
                     let answer = answers.next().unwrap_or_else(|| unreachable!());
                     TreePositionRows::whole(self.model, answer)?
                 };
+                self.invalidate(
+                    parent,
+                    &joined,
+                    &rows,
+                    navigation.target_member(),
+                    classified,
+                )?;
                 let (picked, related) = attached(
                     &joined,
                     &rows,
@@ -1011,9 +1038,18 @@ impl FetchedGraphBuilder<'_> {
                 )?;
                 (rows, EntrySources::FetchedRows(picked), related)
             } else {
-                let (sources, related) = self.back_reference(parent);
+                let (sources, related) = self.back_reference(tree_position);
                 (TreePositionRows(None), sources, related)
             };
+            let parent_roots = &self.roots[parent as usize];
+            let roots = (0..related.sources())
+                .flat_map(|entry| {
+                    related
+                        .many(entry)
+                        .map(move |_| parent_roots[entry as usize])
+                })
+                .collect();
+            self.roots.push(roots);
             self.related_entries[parent as usize][included] = Some(related);
             self.position_rows.push(rows);
             self.entry_sources.push(sources);
@@ -1021,12 +1057,38 @@ impl FetchedGraphBuilder<'_> {
         Ok(())
     }
 
+    /// Charges the issues of each row `rows` classified to every root whose
+    /// entry of the parent position joins on that row's `target_member`.
+    fn invalidate(
+        &mut self,
+        parent: u32,
+        joined: &[Option<KeyValue>],
+        rows: &TreePositionRows,
+        target_member: MemberPosition,
+        classified: Vec<ClassifiedRoot>,
+    ) -> Result<(), Error> {
+        for row in classified {
+            let key = rows.fetched_value(self.model, row.ordinal as usize, target_member)?;
+            let key = Some(KeyValue(key));
+            for (entry, _) in joined.iter().enumerate().filter(|(_, held)| **held == key) {
+                let root = self.roots[parent as usize][entry];
+                self.invalidated
+                    .extend(row.issues.iter().map(|issue| (root, issue.clone())));
+            }
+        }
+        Ok(())
+    }
+
     /// The value each entry of `tree_position`'s parent joins on, none
-    /// where it holds a null, and the distinct values among them in
-    /// first-seen order.
+    /// where it holds a null or is of a concrete the relationship is not
+    /// followed from, and the distinct values among them in first-seen
+    /// order: none for a position selecting no concrete.
     fn gather(&self, tree_position: u32) -> Result<(Vec<Option<KeyValue>>, Vec<Value>), Error> {
         let tree = self.plan.includes();
-        let (parent, _) = tree.parent(tree_position).unwrap_or_else(|| unreachable!());
+        let (parent, included) = tree.parent(tree_position).unwrap_or_else(|| unreachable!());
+        let included = tree.included(parent).nth(included);
+        let included = included.unwrap_or_else(|| unreachable!());
+        let dormant = tree.selection(tree_position).concretes.is_empty();
         let navigation = tree.arrived_by(tree_position);
         let navigation = navigation.unwrap_or_else(|| unreachable!());
         let sources = &self.entry_sources[parent as usize];
@@ -1035,10 +1097,15 @@ impl FetchedGraphBuilder<'_> {
             "an Include Path ends at a back reference, so nothing is fetched below one"
         );
         let rows = sources.indices();
+        let parent_rows = &self.position_rows[parent as usize];
         let joined: Vec<Option<KeyValue>> = rows
             .iter()
             .map(|row| {
-                self.position_rows[parent as usize]
+                let concrete = parent_rows.concrete(row as usize).entity;
+                if dormant || !included.follows_from(concrete) {
+                    return Ok(None);
+                }
+                parent_rows
                     .value(self.model, row as usize, navigation.source_member())
                     .map(|value| (value != Value::Null).then_some(KeyValue(value)))
             })
@@ -1053,21 +1120,38 @@ impl FetchedGraphBuilder<'_> {
         Ok((joined, keys))
     }
 
-    /// What the entries of a back reference below `parent` are, and its
-    /// related entries from `parent`: for each entry of `parent`, the
-    /// entry of `parent`'s own parent that reached it.
-    fn back_reference(&self, parent: u32) -> (EntrySources, RelatedEntries) {
+    /// What the entries of the back reference `tree_position` are, and its
+    /// related entries from its parent: for each entry of the parent, the
+    /// entry of the parent's own parent that reached it, where the back
+    /// reference's view selects that entry's concrete.
+    fn back_reference(&self, tree_position: u32) -> (EntrySources, RelatedEntries) {
         let tree = self.plan.includes();
+        let (parent, _) = tree.parent(tree_position).unwrap_or_else(|| unreachable!());
         let (grandparent, through) = tree.parent(parent).unwrap_or_else(|| unreachable!());
         let arrived = &self.related_entries[grandparent as usize][through];
         let arrived = arrived.as_ref().unwrap_or_else(|| unreachable!());
-        let reached: Box<[u32]> = (0..arrived.sources())
+        let selection = tree.selection(tree_position);
+        let grandparent_rows = &self.position_rows[grandparent as usize];
+        let grandparent_sources = self.entry_sources[grandparent as usize].indices();
+        let selected = |entry: u32| {
+            let row = grandparent_sources.at(entry) as usize;
+            selection.admits(grandparent_rows.concrete(row).entity)
+        };
+        let reached: Vec<Option<u32>> = (0..arrived.sources())
             .flat_map(|entry| arrived.many(entry).map(move |_| entry))
+            .map(|entry| selected(entry).then_some(entry))
             .collect();
-        let related = RelatedEntries((0..=read_index(reached.len())).collect());
+        let starts = std::iter::once(0)
+            .chain(reached.iter().scan(0, |held, entry| {
+                *held += u32::from(entry.is_some());
+                Some(*held)
+            }))
+            .collect();
         (
-            EntrySources::GrandparentEntries(IndexList::At(reached)),
-            related,
+            EntrySources::GrandparentEntries(IndexList::At(
+                reached.into_iter().flatten().collect(),
+            )),
+            RelatedEntries(starts),
         )
     }
 
@@ -1082,6 +1166,19 @@ impl FetchedGraphBuilder<'_> {
         after_page: StreamAfterPage<Continuation>,
         classified_roots: Box<[ClassifiedRoot]>,
     ) -> Result<FetchedGraph, Error> {
+        let mut invalid: Vec<(u32, Vec<StoredDataIssue>)> = Vec::new();
+        for (root, issue) in self.invalidated {
+            match invalid.iter_mut().find(|(entry, _)| *entry == root) {
+                Some((_, issues)) => issues.push(issue),
+                None => invalid.push((root, vec![issue])),
+            }
+        }
+        let mut classified_roots = classified_roots.into_vec();
+        classified_roots.extend(invalid.iter().map(|(root, issues)| ClassifiedRoot {
+            ordinal: read_index(self.position_rows[0].located(*root as usize).0),
+            issues: issues.clone().into(),
+        }));
+        classified_roots.sort_by_key(|root| root.ordinal);
         let GroupedRows {
             concrete_rows,
             position_locations,
@@ -1118,19 +1215,59 @@ impl FetchedGraphBuilder<'_> {
                     .collect(),
             });
         }
+        if !invalid.is_empty() {
+            let kept: Vec<bool> = (0..position_entries[0].len())
+                .map(|entry| invalid.iter().all(|(root, _)| *root != entry))
+                .collect();
+            prune(&mut position_entries, tree, 0, &kept);
+        }
         let graph = FetchedGraph {
             model: self.model.clone(),
             includes: Arc::clone(self.plan.includes()),
             position_rows: self.position_rows,
             concrete_rows,
             position_entries,
-            classified_roots,
+            classified_roots: classified_roots.into(),
             has_next,
             after_page,
         };
         graph.refuse_conflicts(&conflicts)?;
         Ok(graph)
     }
+}
+
+/// `entries` with only the entries of `tree_position` that `kept` says,
+/// and below them only the entries they reach: a root whose stored data
+/// is classified takes no part in the graph its read publishes.
+fn prune(
+    entries: &mut [TreePositionEntries],
+    tree: &IncludeTree,
+    tree_position: u32,
+    kept: &[bool],
+) {
+    for (index, included) in tree.included(tree_position).enumerate() {
+        let related = &entries[tree_position as usize].related_entries[index];
+        let mut reached = vec![false; entries[included.tree_position as usize].len() as usize];
+        let mut starts = vec![0];
+        for (entry, _) in kept.iter().enumerate().filter(|(_, kept)| **kept) {
+            let targets = related.many(read_index(entry));
+            for target in targets.clone() {
+                reached[target as usize] = true;
+            }
+            starts.push(starts[starts.len() - 1] + read_index(targets.len()));
+        }
+        entries[tree_position as usize].related_entries[index] = RelatedEntries(starts.into());
+        prune(entries, tree, included.tree_position, &reached);
+    }
+    let picked = IndexList::At(
+        kept.iter()
+            .enumerate()
+            .filter(|(_, kept)| **kept)
+            .map(|(entry, _)| read_index(entry))
+            .collect(),
+    );
+    let entries = &mut entries[tree_position as usize];
+    entries.object_locations = entries.object_locations.picked(&picked);
 }
 
 /// The rows of a fetch that its tree position's entries are, and the
@@ -1226,7 +1363,8 @@ fn group_by_concrete(
     let mut conflicts = Vec::new();
     for (family, positions) in families {
         let single = |tree_position: u32| {
-            position_rows[tree_position as usize].single_concrete(tree.entity(tree_position))
+            position_rows[tree_position as usize]
+                .single_concrete(model.entity_by_id(tree.entity(tree_position)))
         };
         if let [tree_position] = positions[..]
             && let Some(entity) = single(tree_position)

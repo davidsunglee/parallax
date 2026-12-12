@@ -2,7 +2,9 @@ mod common;
 
 use common::{AppError, TestDatabase, adapter, binding, failure, log_writes, logged_writes};
 use parallax::prelude::*;
-use parallax::{Concurrency, Database, ErrorKind, ScopedDatabase, Snapshot, Wire, WireMember};
+use parallax::{
+    Concurrency, Database, ErrorKind, ScopedDatabase, Snapshot, Wire, WireMember, WireQuery,
+};
 use parallax_fixture_db::{PINNED_POSTGRES, provisioner};
 
 #[derive(Entity, Debug, Clone, PartialEq)]
@@ -48,6 +50,14 @@ pub struct Memo {
 }
 
 #[derive(Entity, Debug, Clone, PartialEq)]
+#[parallax(table = "folder")]
+#[parallax(one_to_many(documents: Document, join(id = folder), order_by(id)))]
+pub struct Folder {
+    #[parallax(primary_key)]
+    pub id: i64,
+}
+
+#[derive(Entity, Debug, Clone, PartialEq)]
 #[parallax(strategy = table_per_concrete_subtype, variants(Circle))]
 pub struct Shape {
     #[parallax(primary_key)]
@@ -69,6 +79,7 @@ fn model() -> TypedModel {
         .entity::<Invoice>()
         .entity::<Receipt>()
         .entity::<Memo>()
+        .entity::<Folder>()
         .entity::<Shape>()
         .entity::<Circle>()
         .build()
@@ -76,7 +87,8 @@ fn model() -> TypedModel {
 }
 
 /// A database holding, at version 1, invoices 1 and 3, receipt 2 and memo 4
-/// in tables of their own, and circle 1, whose writes are logged.
+/// in tables of their own, the folders 10 and 20 the first two are filed
+/// in, and circle 1, whose writes are logged.
 async fn database() -> TestDatabase {
     let database = provisioner().provision(&PINNED_POSTGRES).await;
     database
@@ -90,6 +102,7 @@ async fn database() -> TestDatabase {
              (2, 'lunch', 20, 1, 'USD', 12); \
              insert into px.memo (id, title, folder, version, body) values \
              (4, 'note', null, 1, 'hi'); \
+             insert into px.folder (id) values (10), (20); \
              insert into px.circle (id, radius) values (1, 5)",
         )
         .await;
@@ -343,4 +356,131 @@ async fn a_locking_read_spanning_several_concrete_tables_is_refused_and_one_tabl
         4,
         "a read outside a writable transaction takes no lock"
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_subtype_test_reads_the_tables_of_the_concretes_it_selects_and_answers_false_elsewhere() {
+    let database = database().await;
+    let db = scope(&database).await;
+    let find = async |predicate: fn(&DocumentFields) -> parallax::Predicate<Document>| {
+        let documents = db.find(Document::filter(predicate)).await.unwrap();
+        let mut ids: Vec<i64> = documents.iter().map(|document| document.id).collect();
+        ids.sort_unstable();
+        ids
+    };
+    assert_eq!(find(DocumentFields::is_a::<Financial>).await, [1, 2, 3]);
+    assert_eq!(
+        find(|d| d
+            .is_a_where::<Invoice>(|i| i.due.gt(100))
+            .or(d.is_a::<Memo>()))
+        .await,
+        [1, 4]
+    );
+    assert_eq!(
+        find(|d| d
+            .title
+            .eq("note")
+            .or(d.is_a_where::<Receipt>(|r| r.paid.eq(12))))
+        .await,
+        [2, 4],
+        "each table's branch binds what its own text writes"
+    );
+    assert_eq!(find(|d| d.is_a::<Financial>().not()).await, [4]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_narrowed_navigation_over_concrete_tables_quantifies_and_includes_its_selection_alone() {
+    let database = database().await;
+    let db = scope(&database).await;
+    let folders = async |predicate: fn(&FolderFields) -> parallax::Predicate<Folder>| {
+        let folders = db.find(Folder::filter(predicate)).await.unwrap();
+        let mut ids: Vec<i64> = folders.iter().map(|folder| folder.id).collect();
+        ids.sort_unstable();
+        ids
+    };
+    assert_eq!(
+        folders(|f| f.documents().narrow::<Invoice>().any(|i| i.due.gt(100))).await,
+        [10]
+    );
+    assert_eq!(
+        folders(|f| f.documents().narrow::<Financial>().not_empty()).await,
+        [10, 20]
+    );
+    assert_eq!(
+        folders(|f| f.documents().narrow::<Memo>().is_empty()).await,
+        [10, 20]
+    );
+    assert_eq!(
+        folders(|f| f.documents().narrow::<Invoice>().all(|i| i.due.gt(100))).await,
+        [10, 20],
+        "a folder whose documents hold no invoice satisfies what every invoice satisfies"
+    );
+    let snapshot = db
+        .find(Folder::all().include(|f| f.documents().narrow::<Receipt>()))
+        .await
+        .unwrap();
+    let receipts: Vec<(i64, Vec<i64>)> = snapshot
+        .iter()
+        .map(|folder| {
+            let receipts = folder.view(|f| f.documents().narrow::<Receipt>()).unwrap();
+            (
+                folder.id,
+                receipts.iter().map(|receipt| receipt.id).collect(),
+            )
+        })
+        .collect();
+    assert_eq!(receipts, [(10, vec![]), (20, vec![2])]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_result_narrowed_to_one_concrete_reads_and_locks_its_table_alone() {
+    let database = database().await;
+    let db = scope(&database).await;
+    let narrowed = |to: serde_json::Value| -> WireQuery {
+        serde_json::from_value(serde_json::json!({
+            "target": "Document",
+            "predicate": { "true": {} },
+            "narrowTo": to,
+            "orderBy": [{ "attr": "Document.title", "direction": "asc" }],
+        }))
+        .unwrap()
+    };
+    let titles = |snapshot: Snapshot<Wire>| -> Vec<String> {
+        snapshot
+            .iter()
+            .map(|node| match node.to_wire().member("title") {
+                Some(WireMember::Value(value)) => format!("{value:?}"),
+                other => format!("{other:?}"),
+            })
+            .collect()
+    };
+    assert_eq!(
+        titles(
+            db.find(narrowed(serde_json::json!(["Invoice", "Memo"])))
+                .await
+                .unwrap()
+        ),
+        [
+            r#"String("note")"#,
+            r#"String("power")"#,
+            r#"String("rent")"#
+        ]
+    );
+    db.with_concurrency_preference(Concurrency::Locking)
+        .transact(async |tx| {
+            assert_eq!(
+                titles(tx.find(narrowed(serde_json::json!(["Memo"]))).await?),
+                [r#"String("note")"#]
+            );
+            assert_eq!(
+                failure(
+                    tx.find(narrowed(serde_json::json!(["Invoice", "Memo"])))
+                        .await
+                ),
+                (ErrorKind::Usage, "inheritance-locking-read-unsupported")
+            );
+            Ok::<_, AppError>(())
+        })
+        .await
+        .unwrap();
 }

@@ -48,8 +48,8 @@ pub use database_binding::{
 };
 pub use error::{Error, ErrorKind, WriteEffect};
 pub use execution::{Edition, Runtime, TxnAttempt, TxnOptions};
-pub use inheritance::WIRE_TYPE_KEY;
-pub use object_query::{IncludePath, ObjectQuery, SortKey, UnbuiltClause};
+pub use inheritance::{SubtypeSelection, WIRE_TYPE_KEY};
+pub use object_query::{IncludePath, IncludeSegment, ObjectQuery, SortKey, UnbuiltClause};
 pub use predicate::{
     Comparison, NodeKind, Operand, Path, Predicate, Quantifier, StringMatch, is_entity_spelling,
 };

@@ -155,6 +155,22 @@ impl Dialect {
         format!("cast(null as {target})")
     }
 
+    /// The Boolean result envelope holding `boolean`: what a scalar
+    /// subquery selects where it must keep an unknown answer apart from an
+    /// absent row, which its default stands for.
+    pub(crate) fn boolean_envelope(&self, boolean: &str) -> String {
+        match self.array_cast {
+            ArrayCast::Postgres => format!("array [ {boolean} ]"),
+        }
+    }
+
+    /// The Boolean answer the envelope `enveloped` holds.
+    pub(crate) fn boolean_unenveloped(&self, enveloped: &str) -> String {
+        match self.array_cast {
+            ArrayCast::Postgres => format!("({enveloped}) [ 1 ]"),
+        }
+    }
+
     /// The clause a select ends with to take a shared row lock, held until
     /// the transaction ends, on the rows of the table source `alias` names
     /// alone.

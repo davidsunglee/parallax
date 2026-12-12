@@ -7,6 +7,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use crate::error::{Error, ErrorKind};
+use crate::inheritance::{Narrowing, SubtypeSelection, covering, resolve};
 use crate::model::{
     EntityId, EntityMetadata, MemberPosition, Multiplicity, RelationshipMetadata, Spelled,
 };
@@ -74,6 +75,14 @@ pub enum Predicate {
         condition: Option<Box<Predicate>>,
         negated: bool,
     },
+    /// `narrow`: the active position, or the to-one target `path` reaches
+    /// from it, is one of the concretes `selection` resolves to, and
+    /// `operand`, read over that narrower position, holds.
+    Narrow {
+        path: Option<Path>,
+        selection: SubtypeSelection,
+        operand: Box<Predicate>,
+    },
 }
 
 /// What a quantifier asks of the related entities its condition reads.
@@ -126,8 +135,7 @@ pub enum NodeKind {
     Presence {
         negated: bool,
     },
-    /// `narrow`, a Subtype Selection of a polymorphic position, which a
-    /// query records as a clause Parallax does not execute yet.
+    /// `narrow`, a Subtype Selection of a polymorphic position.
     Narrow,
 }
 
@@ -288,20 +296,20 @@ impl Path {
 
     /// The to-one relationships the path follows from `position`, the
     /// entity they reach, and the name of the member it ends on there.
-    fn walk<'m>(&self, position: PredicateScope<'m>) -> Result<Walked<'m, '_>, Error> {
-        self.anchored(position)?;
+    fn walk<'m>(&self, position: &PredicateScope<'m>) -> Result<Walked<'m, '_>, Error> {
+        let start = self.anchored(position)?;
         let (last, crossed) = self
             .members
             .split_last()
             .map_or(("", &[][..]), |(last, crossed)| (last.as_ref(), crossed));
-        let mut entity = position.entity;
+        let mut entity = start;
         let mut navigations = Vec::with_capacity(crossed.len());
         for name in crossed {
             let Some(relationship) = entity.relationship(name) else {
                 return Err(if entity.value_object(name).is_some() {
                     unsupported(entity)
                 } else {
-                    self.unknown(entity, name)
+                    self.unknown(entity, name, navigations.is_empty())
                 });
             };
             let navigation = relationship.navigation();
@@ -325,8 +333,11 @@ impl Path {
         })
     }
 
+    /// The entity the path's first member is a member of at `position`:
+    /// the entity an Entity-qualified path spells, which must cover every
+    /// concrete the position selects, and otherwise the position's own.
     /// Refuses a path spelled for another scope than `position`.
-    fn anchored(&self, position: PredicateScope<'_>) -> Result<(), Error> {
+    fn anchored<'m>(&self, position: &PredicateScope<'m>) -> Result<EntityMetadata<'m>, Error> {
         let outside = |why: String| {
             Err(Error::new(
                 ErrorKind::Usage,
@@ -339,7 +350,7 @@ impl Path {
             Anchor::BoundObject if position.queried => outside(format!(
                 "{self} is a relative path, which no scope binds at the queried position"
             )),
-            Anchor::EnclosingScope | Anchor::BoundObject => Ok(()),
+            Anchor::EnclosingScope | Anchor::BoundObject => Ok(entity),
             Anchor::BoundElement => outside(
                 "an operation without a path reads the scalar element a quantifier binds, \
                  and none encloses it"
@@ -351,12 +362,28 @@ impl Path {
                 entity.identity()
             )),
             Anchor::QueriedEntity(spelling) => match entity.spelled(spelling) {
-                Spelled::One(spelled) if spelled.id() == entity.id() => Ok(()),
+                Spelled::One(spelled) if spelled.id() == entity.id() => Ok(spelled),
+                Spelled::One(spelled)
+                    if spelled.family_root().id() != entity.family_root().id() =>
+                {
+                    Err(Error::new(
+                        ErrorKind::Usage,
+                        "attribute-outside-active-position",
+                        format!(
+                            "{self} names {}, which shares no inheritance family with the active \
+                             position {}",
+                            spelled.identity(),
+                            entity.identity()
+                        ),
+                    ))
+                }
+                Spelled::One(spelled) if position.covered_by(spelled) => Ok(spelled),
                 Spelled::One(spelled) => Err(Error::new(
                     ErrorKind::Usage,
-                    "attribute-outside-active-position",
+                    "subtype-attribute-outside-narrow-scope",
                     format!(
-                        "{self} names {}, which is not the queried entity {}",
+                        "{self} names {}, which does not cover every concrete subtype the active \
+                         position {} selects",
                         spelled.identity(),
                         entity.identity()
                     ),
@@ -375,7 +402,28 @@ impl Path {
         }
     }
 
-    fn unknown(&self, entity: EntityMetadata<'_>, name: &str) -> Error {
+    /// The refusal of `name`, which `entity` has as no member the path can
+    /// follow: where the path's first member is read at the active
+    /// position, one a subtype outside its selection declares is out of
+    /// its narrowing's scope.
+    fn unknown(&self, entity: EntityMetadata<'_>, name: &str, first: bool) -> Error {
+        let declared_below = first
+            && entity.placement().is_some_and(|placement| {
+                placement.family().any(|member| {
+                    member.attribute(name).is_some() || member.relationship(name).is_some()
+                })
+            });
+        if declared_below {
+            return Error::new(
+                ErrorKind::Usage,
+                "subtype-attribute-outside-narrow-scope",
+                format!(
+                    "{self} follows {name}, which a subtype declares that does not cover every \
+                     concrete subtype the active position {} selects",
+                    entity.identity()
+                ),
+            );
+        }
         Error::new(
             ErrorKind::Usage,
             "path-unknown-member",
@@ -398,7 +446,7 @@ impl Path {
     /// `reading` of it addresses.
     pub(crate) fn field<'m>(
         &self,
-        position: PredicateScope<'m>,
+        position: &PredicateScope<'m>,
         reading: Reading,
     ) -> Result<Subject<'m>, Error> {
         let Walked {
@@ -412,7 +460,7 @@ impl Path {
             } else if entity.relationship(last).is_some() {
                 self.mismatched("names a relationship, and the operation reads a field")
             } else {
-                self.unknown(entity, last)
+                self.unknown(entity, last, navigations.is_empty())
             });
         };
         let attribute = entity.member(member);
@@ -446,7 +494,7 @@ impl Path {
     /// which reaches many where `to_many`.
     fn relationship<'m>(
         &self,
-        position: PredicateScope<'m>,
+        position: &PredicateScope<'m>,
         to_many: bool,
     ) -> Result<
         (
@@ -473,7 +521,7 @@ impl Path {
                 }
                 Some(_) => self.mismatched(&format!("names a field, and {addressed}")),
                 None if entity.value_object(last).is_some() => unsupported(entity),
-                None => self.unknown(entity, last),
+                None => self.unknown(entity, last, navigations.is_empty()),
             });
         };
         let navigation = relationship.navigation();
@@ -488,13 +536,13 @@ impl Path {
 }
 
 impl Path {
-    /// The relationship this segment of an Include Path names from `source`,
-    /// the entity the path has reached.
+    /// The relationship this segment of an Include Path names from
+    /// `source`, the position the path has reached.
     pub(crate) fn segment<'m>(
         &self,
-        source: EntityMetadata<'m>,
+        source: &PredicateScope<'m>,
     ) -> Result<RelationshipMetadata<'m>, Error> {
-        self.anchored(PredicateScope::queried(source))?;
+        let source = self.anchored(source)?;
         let name = match self.members.as_slice() {
             [name] => name.as_ref(),
             _ => return Err(self.mismatched("is no single relationship an Include Path follows")),
@@ -509,7 +557,7 @@ impl Path {
             } else if source.attribute(name).is_some() {
                 self.mismatched("names a field, and an Include Path follows relationships")
             } else {
-                self.unknown(source, name)
+                self.unknown(source, name, true)
             }
         })
     }
@@ -530,28 +578,61 @@ pub(crate) struct Subject<'m> {
     pub(crate) member: MemberPosition,
 }
 
-/// Where a predicate's operations read: the entity whose rows they test, and
-/// whether that is the queried position or a scope a quantifier or a match
-/// binds.
-#[derive(Clone, Copy)]
+/// Where a predicate's operations read: the active position, whether that
+/// is the queried position or a scope a quantifier or a match binds, and
+/// the concretes it selects.
+#[derive(Clone)]
 pub(crate) struct PredicateScope<'m> {
+    /// The entity whose members the scope's paths name: the most specific
+    /// one at or above every concrete it selects.
     entity: EntityMetadata<'m>,
+    concretes: Arc<[EntityId]>,
     queried: bool,
 }
 
 impl<'m> PredicateScope<'m> {
-    pub(crate) fn queried(entity: EntityMetadata<'m>) -> Self {
+    /// The queried position over `entity`, selecting `concretes`.
+    pub(crate) fn queried(entity: EntityMetadata<'m>, concretes: Arc<[EntityId]>) -> Self {
         Self {
-            entity,
+            entity: covering(entity, &concretes),
+            concretes,
             queried: true,
         }
     }
 
-    fn bound(entity: EntityMetadata<'m>) -> Self {
+    /// The scope a quantifier or a match binds over `entity`, selecting
+    /// `concretes`.
+    fn bound(entity: EntityMetadata<'m>, concretes: Arc<[EntityId]>) -> Self {
         Self {
-            entity,
+            entity: covering(entity, &concretes),
+            concretes,
             queried: false,
         }
+    }
+
+    /// The scope a quantifier or a match binds over every concrete at or
+    /// below `entity`.
+    fn bound_whole(entity: EntityMetadata<'m>) -> Self {
+        Self::bound(
+            entity,
+            entity.concretes().map(|concrete| concrete.id()).collect(),
+        )
+    }
+
+    /// The same scope, narrowed to `concretes`.
+    fn narrowed(&self, concretes: Arc<[EntityId]>) -> Self {
+        Self {
+            entity: covering(self.entity, &concretes),
+            concretes,
+            queried: self.queried,
+        }
+    }
+
+    /// Whether every concrete the scope selects is at or below `entity`.
+    fn covered_by(&self, entity: EntityMetadata<'_>) -> bool {
+        self.concretes
+            .iter()
+            .all(|&concrete| entity.concretes().any(|held| held.id() == concrete))
     }
 }
 
@@ -726,6 +807,9 @@ pub(crate) enum Reach {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct Field {
     pub(crate) reach: Reach,
+    /// The entity whose attributes `member` indexes: the reached row's
+    /// position, or an entity covering every concrete it selects.
+    pub(crate) owner: EntityId,
     pub(crate) member: MemberPosition,
 }
 
@@ -758,11 +842,15 @@ pub(crate) enum PredicateShape {
     Not(Arc<PredicateShape>),
     Group(Arc<PredicateShape>),
     /// A quantifier over the to-many relationship `navigation` of the row
-    /// `reach` reaches, whose condition reads each related row.
+    /// `reach` reaches, whose condition reads each related row: of the
+    /// concretes a narrowing of its whole condition selects, where
+    /// `candidates` names them, and otherwise of every concrete of the
+    /// target.
     Quantified {
         quantifier: Quantifier,
         reach: Reach,
         navigation: RelationshipNavigation,
+        candidates: Option<Arc<[EntityId]>>,
         condition: Option<Arc<JoinedPredicate>>,
     },
     /// A presence test of the to-one relationship `navigation` of the row
@@ -774,6 +862,20 @@ pub(crate) enum PredicateShape {
         condition: Option<Arc<JoinedPredicate>>,
         negated: bool,
         joined: Option<usize>,
+    },
+    /// The scope's row is one of `concretes`, and `operand` holds of it.
+    Narrow {
+        concretes: Arc<[EntityId]>,
+        operand: Arc<PredicateShape>,
+    },
+    /// The to-one target, an entity `target`, the navigations of `reach`
+    /// lead to is present and one of `concretes`, and `condition`, read at
+    /// that target where it states one, holds of it.
+    TargetNarrow {
+        reach: Reach,
+        target: EntityId,
+        concretes: Arc<[EntityId]>,
+        condition: Option<Arc<JoinedPredicate>>,
     },
 }
 
@@ -812,6 +914,7 @@ impl Resolution {
     fn field(&mut self, subject: Subject<'_>) -> Field {
         Field {
             reach: self.reach(subject.navigations),
+            owner: subject.entity.id(),
             member: subject.member,
         }
     }
@@ -822,7 +925,7 @@ impl Predicate {
     /// value it binds pushed onto the resolution in the shape's bind order.
     pub(crate) fn resolve(
         self,
-        position: PredicateScope<'_>,
+        position: &PredicateScope<'_>,
         resolution: &mut Resolution,
     ) -> Result<PredicateShape, Error> {
         Ok(match self {
@@ -901,27 +1004,113 @@ impl Predicate {
                 quantifier,
                 relationship,
                 condition,
-            } => {
-                let (navigations, navigation, target) =
-                    relationship.relationship(position, true)?;
-                // `all` always states its condition; the bare one asks nothing of an element.
-                let condition = condition.or_else(|| {
-                    (quantifier == Quantifier::All).then(|| Box::new(Self::Constant(true)))
-                });
-                PredicateShape::Quantified {
-                    quantifier,
-                    reach: resolution.reach(navigations),
-                    navigation,
-                    condition: bound(condition, target, resolution)?,
-                }
-            }
+            } => quantified(quantifier, &relationship, condition, position, resolution)?,
             Self::Presence {
                 relationship,
                 condition,
                 negated,
             } => presence(&relationship, condition, negated, position, resolution)?,
+            Self::Narrow {
+                path,
+                selection,
+                operand,
+            } => narrow(path.as_ref(), &selection, *operand, position, resolution)?,
         })
     }
+}
+
+/// A narrowing of the active position, or with `path` of the to-one target
+/// it reaches, to `selection`, where `operand` holds.
+fn narrow(
+    path: Option<&Path>,
+    selection: &SubtypeSelection,
+    operand: Predicate,
+    position: &PredicateScope<'_>,
+    resolution: &mut Resolution,
+) -> Result<PredicateShape, Error> {
+    let Some(path) = path else {
+        let narrowing = if position.queried {
+            Narrowing::Position
+        } else {
+            Narrowing::RelationshipTarget
+        };
+        let concretes = resolve(selection, position.entity, &position.concretes, narrowing)?;
+        let operand = operand.resolve(&position.narrowed(Arc::clone(&concretes)), resolution)?;
+        return Ok(PredicateShape::Narrow {
+            concretes,
+            operand: Arc::new(operand),
+        });
+    };
+    let (mut navigations, navigation, target) = path.relationship(position, false)?;
+    let active: Arc<[EntityId]> = target.concretes().map(|concrete| concrete.id()).collect();
+    let concretes = resolve(selection, target, &active, Narrowing::RelationshipTarget)?;
+    navigations.push(navigation);
+    let reach = resolution.reach(navigations);
+    let condition = match operand {
+        Predicate::Constant(true) => None,
+        operand => Some(Arc::new(JoinedPredicate::unjoined(operand.resolve(
+            &PredicateScope::bound(target, Arc::clone(&concretes)),
+            resolution,
+        )?))),
+    };
+    Ok(PredicateShape::TargetNarrow {
+        reach,
+        target: target.id(),
+        concretes,
+        condition,
+    })
+}
+
+/// A quantifier over the to-many relationship `relationship` names. An
+/// `any` or a `none` whose whole condition narrows the element ranges over
+/// the concretes that narrowing selects alone, and tests its operand.
+fn quantified(
+    quantifier: Quantifier,
+    relationship: &Path,
+    condition: Option<Box<Predicate>>,
+    position: &PredicateScope<'_>,
+    resolution: &mut Resolution,
+) -> Result<PredicateShape, Error> {
+    let (navigations, navigation, target) = relationship.relationship(position, true)?;
+    let reach = resolution.reach(navigations);
+    if quantifier != Quantifier::All
+        && let Some(narrow) = condition.as_deref()
+        && let Predicate::Narrow {
+            path: None,
+            selection,
+            operand,
+        } = narrow
+    {
+        let active: Arc<[EntityId]> = target.concretes().map(|concrete| concrete.id()).collect();
+        let concretes = resolve(selection, target, &active, Narrowing::RelationshipTarget)?;
+        resolution.reached.push(target.id());
+        let condition = match operand.as_ref() {
+            Predicate::Constant(true) => None,
+            operand => Some(Arc::new(JoinedPredicate::unjoined(
+                operand.clone().resolve(
+                    &PredicateScope::bound(target, Arc::clone(&concretes)),
+                    resolution,
+                )?,
+            ))),
+        };
+        return Ok(PredicateShape::Quantified {
+            quantifier,
+            reach,
+            navigation,
+            candidates: Some(concretes),
+            condition,
+        });
+    }
+    // `all` always states its condition; the bare one asks nothing of an element.
+    let condition = condition
+        .or_else(|| (quantifier == Quantifier::All).then(|| Box::new(Predicate::Constant(true))));
+    Ok(PredicateShape::Quantified {
+        quantifier,
+        reach,
+        navigation,
+        candidates: None,
+        condition: bound(condition, target, resolution)?,
+    })
 }
 
 /// A membership of the field `subject` names in `operands`, which is not
@@ -930,7 +1119,7 @@ fn membership(
     subject: &Path,
     operands: Vec<Operand>,
     negated: bool,
-    position: PredicateScope<'_>,
+    position: &PredicateScope<'_>,
     resolution: &mut Resolution,
 ) -> Result<PredicateShape, Error> {
     let field = subject.field(position, Reading::Value)?;
@@ -958,7 +1147,7 @@ fn presence(
     relationship: &Path,
     condition: Option<Box<Predicate>>,
     negated: bool,
-    position: PredicateScope<'_>,
+    position: &PredicateScope<'_>,
     resolution: &mut Resolution,
 ) -> Result<PredicateShape, Error> {
     let (navigations, navigation, target) = relationship.relationship(position, false)?;
@@ -982,7 +1171,7 @@ fn bound(
     condition
         .map(|condition| {
             condition
-                .resolve(PredicateScope::bound(target), resolution)
+                .resolve(&PredicateScope::bound_whole(target), resolution)
                 .map(|condition| Arc::new(JoinedPredicate::unjoined(condition)))
         })
         .transpose()
@@ -990,7 +1179,7 @@ fn bound(
 
 fn resolve_each(
     operands: Vec<Predicate>,
-    position: PredicateScope<'_>,
+    position: &PredicateScope<'_>,
     resolution: &mut Resolution,
 ) -> Result<Arc<[PredicateShape]>, Error> {
     operands

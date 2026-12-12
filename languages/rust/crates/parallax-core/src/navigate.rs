@@ -48,8 +48,8 @@ impl<'m> Scope<'m> {
 
     fn place(&mut self, shape: PredicateShape) -> PredicateShape {
         use PredicateShape::{
-            And, Between, Compare, Group, Match, Membership, Not, NullCheck, Or, Presence,
-            Quantified,
+            And, Between, Compare, Group, Match, Membership, Narrow, Not, NullCheck, Or, Presence,
+            Quantified, TargetNarrow,
         };
         match shape {
             Compare(operator, field) => Compare(operator, self.field(field)),
@@ -81,6 +81,7 @@ impl<'m> Scope<'m> {
                 quantifier,
                 reach,
                 navigation,
+                candidates,
                 condition,
             } => {
                 let reach = self.share(reach, condition.as_deref());
@@ -95,8 +96,27 @@ impl<'m> Scope<'m> {
                     }),
                     reach,
                     navigation,
+                    candidates,
                 }
             }
+            Narrow { concretes, operand } => Narrow {
+                concretes,
+                operand: Arc::new(self.place(operand.as_ref().clone())),
+            },
+            TargetNarrow {
+                reach,
+                target,
+                concretes,
+                condition,
+            } => TargetNarrow {
+                reach: self.share(reach, condition.as_deref()),
+                condition: condition.map(|condition| {
+                    let target = self.entity.entity_by_id(target);
+                    Arc::new(Scope::new(target, false).planned(condition.predicate.clone()))
+                }),
+                target,
+                concretes,
+            },
             Presence {
                 reach,
                 navigation,
@@ -119,7 +139,7 @@ impl<'m> Scope<'m> {
     /// and its condition reads that row alone, and otherwise tested with a
     /// correlated `exists` of its own.
     fn present(&self, shape: PredicateShape) -> PredicateShape {
-        use PredicateShape::{And, Group, Not, Or, Presence};
+        use PredicateShape::{And, Group, Narrow, Not, Or, Presence};
         match shape {
             And(operands) => And(operands
                 .iter()
@@ -133,6 +153,10 @@ impl<'m> Scope<'m> {
                 .collect()),
             Not(operand) => Not(Arc::new(self.present(operand.as_ref().clone()))),
             Group(operand) => Group(Arc::new(self.present(operand.as_ref().clone()))),
+            Narrow { concretes, operand } => Narrow {
+                concretes,
+                operand: Arc::new(self.present(operand.as_ref().clone())),
+            },
             Presence {
                 reach,
                 navigation,
@@ -169,7 +193,7 @@ impl<'m> Scope<'m> {
     fn field(&mut self, field: Field) -> Field {
         Field {
             reach: self.share(field.reach, None),
-            member: field.member,
+            ..field
         }
     }
 
@@ -238,13 +262,16 @@ impl<'m> Scope<'m> {
             .position(|join| join.from == from && join.navigation == navigation)
     }
 
-    /// Whether `navigation` reaches at most one row: its correlation fixes
-    /// every column of a unique key of the target's one table, which a strict
-    /// equality never matches with a null.
+    /// Whether `navigation` reaches at most one row: its target's rows are
+    /// one table's, and its correlation fixes every column of a unique key
+    /// of that table, which a strict equality never matches with a null.
     fn proven(&self, navigation: RelationshipNavigation) -> bool {
         let target = self.target(navigation);
+        if !target.reads_one_table() || target.concretes().next().is_none() {
+            return false;
+        }
         let correlated = target.member(navigation.target_member()).name();
-        target.indices().any(|index| {
+        target.family_root().indices().any(|index| {
             index.unique() && {
                 let mut attributes = index.attributes();
                 attributes
@@ -282,10 +309,11 @@ fn reads_its_row(condition: &JoinedPredicate) -> bool {
                 operands.iter().all(reads)
             }
             PredicateShape::Not(operand) | PredicateShape::Group(operand) => reads(operand),
+            PredicateShape::Narrow { operand, .. } => **operand == PredicateShape::Constant(true),
             PredicateShape::Presence {
                 reach, condition, ..
             } => *reach == Reach::Row && condition.is_none(),
-            PredicateShape::Quantified { .. } => false,
+            PredicateShape::Quantified { .. } | PredicateShape::TargetNarrow { .. } => false,
         }
     }
     reads(&condition.predicate)

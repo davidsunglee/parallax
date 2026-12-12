@@ -218,11 +218,11 @@ fn a_node_or_clause_outside_its_shape_fails_as_the_deserializers_error() {
 }
 
 #[test]
-fn a_clause_parallax_does_not_execute_yet_fails_as_the_deserializers_error_when_malformed() {
+fn a_malformed_narrowing_or_temporal_clause_fails_as_the_deserializers_error() {
     for (document, message) in [
         (
-            r#"{ "target": "Order", "predicate": { "true": {} }, "includes": [{ "appliesTo": ["Order", "Order"], "segments": [{ "rel": "Order.items" }] }] }"#,
-            "names `Order` twice",
+            r#"{ "target": "Order", "predicate": { "true": {} }, "narrowTo": [] }"#,
+            "names no entity",
         ),
         (
             r#"{ "target": "Animal", "predicate": { "true": {} }, "narrowTo": ["dog"] }"#,
@@ -290,40 +290,36 @@ fn a_clause_parallax_does_not_execute_yet_fails_as_the_deserializers_error_when_
 }
 
 #[test]
-fn a_clause_parallax_does_not_execute_yet_reads_and_is_recorded_first_in_clause_order() {
-    for (document, clause) in [
-        (
-            r#"{ "target": "Animal", "predicate": { "true": {} }, "narrowTo": ["zoo.Dog", "Cat"] }"#,
-            "ResultNarrowing",
-        ),
-        (
-            r#"{ "target": "Price", "predicate": { "true": {} }, "temporal": { "valid-time": { "asOf": "latest" }, "transaction-time": { "history": {} } }, "narrowTo": ["Price"] }"#,
-            "ResultNarrowing",
-        ),
-        (
-            r#"{ "target": "Price", "predicate": { "true": {} }, "temporal": { "valid-time": { "asOfRange": { "start": "2024-01-01T00:00:00Z", "end": "2025-01-01T00:00:00Z" } } } }"#,
-            "TemporalSelection",
-        ),
-        (
-            r#"{ "target": "Animal", "predicate": { "and": { "operands": [{ "true": {} }, { "not": { "operand": { "narrow": { "to": ["Dog"], "operand": { "true": {} } } } } }] } } }"#,
-            "PredicateNarrowing",
-        ),
-        (
-            r#"{ "target": "Person", "predicate": { "any": { "path": "Person.pets", "where": { "narrow": { "path": "owner", "to": ["Person"], "operand": { "true": {} } } } } } }"#,
-            "PredicateNarrowing",
-        ),
-        (
-            r#"{ "target": "Animal", "predicate": { "true": {} }, "includes": [{ "segments": [{ "rel": "Animal.owner" }] }, { "appliesTo": ["Dog"], "segments": [{ "rel": "Animal.owner", "narrowTo": ["Staff"] }] }] }"#,
-            "SourceGuard",
-        ),
-        (
-            r#"{ "target": "Person", "predicate": { "true": {} }, "includes": [{ "segments": [{ "rel": "Person.pets", "narrowTo": ["Dog"] }] }] }"#,
-            "SegmentNarrowing",
-        ),
+fn a_narrowing_reads_into_the_query_and_a_temporal_selection_is_recorded_unbuilt() {
+    for document in [
+        r#"{ "target": "Animal", "predicate": { "true": {} }, "narrowTo": ["zoo.Dog", "Cat", "Cat"] }"#,
+        r#"{ "target": "Animal", "predicate": { "and": { "operands": [{ "true": {} }, { "not": { "operand": { "narrow": { "to": ["Dog"], "operand": { "true": {} } } } } }] } } }"#,
+        r#"{ "target": "Person", "predicate": { "any": { "path": "Person.pets", "where": { "narrow": { "path": "owner", "to": ["Person"], "operand": { "true": {} } } } } } }"#,
+        r#"{ "target": "Animal", "predicate": { "true": {} }, "includes": [{ "segments": [{ "rel": "Animal.owner" }] }, { "appliesTo": ["Dog"], "segments": [{ "rel": "Animal.owner", "narrowTo": ["Staff"] }] }] }"#,
     ] {
         let query = read(document).unwrap_or_else(|error| panic!("{document}: {error}"));
         assert!(
-            format!("{query:?}").contains(&format!("unbuilt: Some({clause})")),
+            format!("{query:?}").contains("unbuilt: None"),
+            "{document}: {query:?}"
+        );
+    }
+    let narrowed = read(
+        r#"{ "target": "Person", "predicate": { "true": {} }, "includes": [{ "appliesTo": ["Staff"], "segments": [{ "rel": "Person.pets", "narrowTo": ["Dog"] }] }] }"#,
+    )
+    .unwrap();
+    let narrowed = format!("{narrowed:?}");
+    assert!(
+        narrowed.contains(r#"applies_to: Some(SubtypeSelection { alternatives: ["Staff"] })"#)
+            && narrowed.contains(r#"narrow_to: Some(SubtypeSelection { alternatives: ["Dog"] })"#),
+        "{narrowed}"
+    );
+    for document in [
+        r#"{ "target": "Price", "predicate": { "true": {} }, "temporal": { "valid-time": { "asOfRange": { "start": "2024-01-01T00:00:00Z", "end": "2025-01-01T00:00:00Z" } } } }"#,
+        r#"{ "target": "Price", "predicate": { "true": {} }, "temporal": { "valid-time": { "asOf": "latest" }, "transaction-time": { "history": {} } }, "narrowTo": ["Price"] }"#,
+    ] {
+        let query = read(document).unwrap_or_else(|error| panic!("{document}: {error}"));
+        assert!(
+            format!("{query:?}").contains("unbuilt: Some(TemporalSelection)"),
             "{document}: {query:?}"
         );
     }
