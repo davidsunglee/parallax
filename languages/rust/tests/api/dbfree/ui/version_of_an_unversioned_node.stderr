@@ -1,4 +1,4 @@
-error[E0277]: `version()` reads an explicit version, and this entity's header declares none
+error[E0277]: `version()` and `if_version` read an explicit version, and this entity's header declares none
   --> ui/version_of_an_unversioned_node.rs:13:20
    |
 13 |     let _ = wallet.version();

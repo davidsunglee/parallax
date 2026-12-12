@@ -1,7 +1,7 @@
 use parallax::prelude::*;
 use parallax::{
-    AttributeMetadata, DomainModel, EntityIdentity, EntityMetadata, InheritanceMetadata,
-    InheritanceStrategy, PersistenceMode, TemporalDimension, Temporality,
+    AbstractEntity, AttributeMetadata, ConcreteEntity, DomainModel, EntityIdentity, EntityMetadata,
+    InheritanceMetadata, InheritanceStrategy, IsA, PersistenceMode, TemporalDimension, Temporality,
 };
 use parallax_descriptor::{LoadError, check_drift, from_json, from_yaml, to_json, to_yaml};
 
@@ -293,6 +293,47 @@ fn a_subtype_s_field_tokens_reach_each_ancestor_s_through_its_parent_field() {
     assert_eq!(CardPayment::FIELDS.online.payment.id.name(), "id");
     assert_eq!(VoucherPayment::FIELDS.amount.name(), "voucherAmount");
     assert_eq!(VoucherPayment::FIELDS.payment.amount.name(), "amount");
+}
+
+fn card() -> CardPayment {
+    CardPayment {
+        online: OnlinePayment {
+            payment: Payment { id: 7, amount: 40 },
+            gateway: "stripe".to_owned(),
+        },
+        last_four: "4242".to_owned(),
+    }
+}
+
+fn amount<T: AsRef<Payment>>(payment: &T) -> i64 {
+    payment.as_ref().amount
+}
+
+fn is_a<T: IsA<P>, P: Entity>() {}
+
+fn concrete<T: ConcreteEntity>() {}
+
+fn abstract_position<T: AbstractEntity>() {}
+
+#[test]
+fn a_subtype_struct_reads_each_ancestor_s_members_flat_and_is_each_ancestor() {
+    let mut card = card();
+    assert_eq!((card.id, card.gateway.as_str()), (7, "stripe"));
+    card.amount = 45;
+    assert_eq!(card.online.payment.amount, 45);
+    assert_eq!(amount(&card), 45);
+    assert_eq!(amount(&card.online), 45);
+    assert_eq!(AsRef::<OnlinePayment>::as_ref(&card).gateway, "stripe");
+    assert_eq!(AsRef::<CardPayment>::as_ref(&card).last_four, "4242");
+    is_a::<CardPayment, Payment>();
+    is_a::<CardPayment, OnlinePayment>();
+    is_a::<CardPayment, CardPayment>();
+    is_a::<Payment, Payment>();
+    concrete::<CardPayment>();
+    concrete::<Credit>();
+    abstract_position::<Payment>();
+    abstract_position::<OnlinePayment>();
+    abstract_position::<Entry>();
 }
 
 #[derive(Entity)]

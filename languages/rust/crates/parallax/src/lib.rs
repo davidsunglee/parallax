@@ -3,6 +3,7 @@
 
 mod database;
 mod entity;
+mod family;
 mod field_type;
 mod framework_owned;
 mod key_generation;
@@ -22,6 +23,7 @@ pub use database::{
 pub use entity::{
     Bound, Entity, Field, IgnoringCase, IncludePath, IntoSortKeys, Scope, SortKey, ToMany, ToOne,
 };
+pub use family::{AbstractEntity, ConcreteEntity, IsA, StatedTargets};
 pub use field_type::FieldType;
 pub use parallax_core::{
     AdaptiveBackoff, AsOfAxisMetadata, AttributeMetadata, Binding, BindingIssue, BindingPhase,
@@ -54,7 +56,7 @@ pub use write::{
 /// What a call site needs, less every name another crate a Parallax
 /// application uses also exports.
 pub mod prelude {
-    pub use crate::{Entity, Readable, TypedModel, ValueObject};
+    pub use crate::{Entity, Readable, StatedTargets, TypedModel, ValueObject};
 }
 
 #[doc(hidden)]

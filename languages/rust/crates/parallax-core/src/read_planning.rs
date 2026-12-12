@@ -19,7 +19,7 @@ use crate::predicate::{
     Resolution,
 };
 use crate::relationship::RelationshipNavigation;
-use crate::supported::plain;
+use crate::supported::{plain, read_root};
 use crate::value::Value;
 
 /// An object query over one entity, resolved: its include tree, what each
@@ -114,7 +114,7 @@ impl ReadPlan {
         if let Some(clause) = query.unbuilt {
             return Err(clause.refusal());
         }
-        plain(entity)?;
+        read_root(entity)?;
         resolution
             .reached
             .iter()

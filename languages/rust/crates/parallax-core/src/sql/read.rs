@@ -6,7 +6,7 @@ use std::borrow::Cow;
 use std::collections::HashSet;
 use std::fmt::Write as _;
 
-use super::text::{Row, Scoped, Text, key_columns, key_join, nulls_last, ordering};
+use super::text::{Row, Scoped, Text, key_columns, key_join, nulls_last, ordering, tag_guard};
 use super::{Placeholder, ReadInput, ReadLock, StatementTemplate, Window};
 use crate::database_binding::ResolvedBinding;
 use crate::dialect::Dialect;
@@ -290,15 +290,16 @@ fn render_branch<'m>(
         Projection::Identity => SelectList::identity(&text, root),
     };
     let mut sql = format!("select {cells} from {}{joins}", text.source(root));
+    let guard = tag_guard(entity);
     let condition = (clauses.predicate.predicate != PredicateShape::Constant(true)).then(|| {
         let scoped = Scoped {
             rows: &rows,
             joined: clauses.predicate,
         };
         let condition = text.term(&clauses.predicate.predicate, &scoped);
-        if matches!(continued, Continued::After(_) | Continued::NullTail)
-            && disjunctive(&clauses.predicate.predicate)
-        {
+        let conjoined =
+            guard.is_some() || matches!(continued, Continued::After(_) | Continued::NullTail);
+        if conjoined && disjunctive(&clauses.predicate.predicate) {
             format!("({condition})")
         } else {
             condition
@@ -317,10 +318,18 @@ fn render_branch<'m>(
             text.column(root, clauses.sort_keys[0].member)
         )),
     };
+    let guard = guard.map(|guard| {
+        format!(
+            "{} = {}",
+            text.qualified(root, guard.column),
+            text.placeholder(Placeholder::Fixed(guard.tag.clone()))
+        )
+    });
     let conditions: Vec<String> = condition
         .into_iter()
         .chain(parent_keys)
         .chain(seek)
+        .chain(guard)
         .collect();
     if !conditions.is_empty() {
         let _ = write!(sql, " where {}", conditions.join(" and "));

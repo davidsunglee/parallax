@@ -7,7 +7,7 @@ use crate::value::{EntityRow, Inadmissible, MemberMask, ObjectKey, Value};
 use crate::value_types::ConversionError;
 use crate::version::Version;
 
-use super::{Payload, StatedKey};
+use super::{AuthoredMembers, StatedKey};
 
 /// A member's stated value, or why Parallax cannot store the value it was
 /// given.
@@ -23,10 +23,10 @@ enum Ingress {
 }
 
 impl Ingress {
-    fn of(payload: &Payload) -> Self {
+    fn of(payload: &AuthoredMembers) -> Self {
         match payload {
-            Payload::Positioned(_) => Self::Typed,
-            Payload::Named(_) => Self::Wire,
+            AuthoredMembers::ByPosition(_) => Self::Typed,
+            AuthoredMembers::ByName(_) => Self::Wire,
         }
     }
 }
@@ -40,7 +40,7 @@ impl Ingress {
 /// its member was stated and never by its value.
 pub(super) fn opening(
     entity: EntityMetadata<'_>,
-    payload: Payload,
+    payload: AuthoredMembers,
 ) -> Result<(EntityRow, MemberMask), Error> {
     let ingress = Ingress::of(&payload);
     let stated = by_member(entity, stated(entity, payload, |_| Ok(()))?);
@@ -77,7 +77,7 @@ pub(super) fn opening(
 /// stated it, with every other member absent.
 pub(super) fn assignments(
     entity: EntityMetadata<'_>,
-    payload: Payload,
+    payload: AuthoredMembers,
 ) -> Result<EntityRow, Error> {
     let ingress = Ingress::of(&payload);
     stated(entity, payload, |attribute| {
@@ -121,7 +121,7 @@ pub(super) fn address(entity: EntityMetadata<'_>, key: StatedKey) -> Result<Obje
 pub(super) fn replacement(
     entity: EntityMetadata<'_>,
     key: &ObjectKey,
-    payload: Payload,
+    payload: AuthoredMembers,
 ) -> Result<EntityRow, Error> {
     let ingress = Ingress::of(&payload);
     let stated = by_member(
@@ -196,12 +196,12 @@ fn not_assignable(
 /// stated them; a named payload's names are resolved by [`named`].
 fn stated(
     entity: EntityMetadata<'_>,
-    payload: Payload,
+    payload: AuthoredMembers,
     assignable: impl Fn(AttributeMetadata<'_>) -> Result<(), Error>,
 ) -> Result<Vec<(MemberPosition, Stated)>, Error> {
     match payload {
-        Payload::Positioned(members) => Ok(members),
-        Payload::Named(members) => named(entity, members, assignable),
+        AuthoredMembers::ByPosition(members) => Ok(members),
+        AuthoredMembers::ByName(members) => named(entity, members, assignable),
     }
 }
 

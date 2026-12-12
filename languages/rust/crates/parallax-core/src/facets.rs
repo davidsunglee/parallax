@@ -2,6 +2,7 @@
 //! model's cursors read.
 
 use crate::concurrency::ConcurrencyFacet;
+use crate::inheritance::InheritanceFacet;
 use crate::relationship::RelationshipFacet;
 use crate::storage_layout::StorageLayoutFacet;
 
@@ -11,4 +12,5 @@ pub struct Facets {
     pub(crate) layout: StorageLayoutFacet,
     pub(crate) concurrency: ConcurrencyFacet,
     pub(crate) relationship: RelationshipFacet,
+    pub(crate) inheritance: InheritanceFacet,
 }

@@ -10,8 +10,8 @@
 //! then buffers its writes through the Wire API and commits.
 
 use parallax::{
-    AttributeMetadata, DomainModel, EntityMetadata, Inserted, Node, Readable, TxnContext, Value,
-    Version, Wire, WireDraft, WireRow,
+    AttributeMetadata, DomainModel, EntityMetadata, InheritanceMetadata, Inserted, Node, Readable,
+    TxnContext, Value, Version, Wire, WireDraft, WireRow,
 };
 use parallax_yaml_json::{JsonValue, Mapping};
 
@@ -136,14 +136,20 @@ impl Write {
             .collect()
     }
 
-    /// A bare row: an insertion of the model's default write root, its
-    /// first entity where the model declares no inheritance family
-    /// (`m-case-format` *Rejected write inputs*).
+    /// A bare row: an insertion of the model's default write root, the root
+    /// of its one inheritance family, or its first entity where it declares
+    /// none (`m-case-format` *Rejected write inputs*).
     fn bare(model: &DomainModel, row: &Mapping) -> Result<Self, Unassembled> {
-        let entity = model
+        let roots: Vec<_> = model
             .entities()
-            .next()
-            .ok_or_else(|| "the model declares no entity".to_owned())?;
+            .filter(|entity| matches!(entity.inheritance(), Some(InheritanceMetadata::Root(_))))
+            .collect();
+        let entity = match roots[..] {
+            [root] => Some(root),
+            [] => model.entities().next(),
+            _ => None,
+        }
+        .ok_or_else(|| "the model names no default write root".to_owned())?;
         let (row, observed) = submitted(entity, row)?;
         Ok(Self {
             mutation: Mutation::Insert,

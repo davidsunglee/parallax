@@ -11,13 +11,50 @@ use std::sync::Arc;
 use parallax_core::{
     AccessMode, Binding, Concurrency, DatabaseAdapter, DomainModel, Edition, EntityId,
     EntityIdentity, EntityMetadata, Error, ErrorKind, IsolationLevel, Origin, ReadPlan,
-    RetryPolicy, RootId, Runtime, TaskId, TxnAttempt, TxnOptions,
+    RetryPolicy, RootId, Runtime, TaskId, TxnAttempt, TxnOptions, entity_named,
 };
+
+use crate::entity::Entity;
 
 use crate::read::Query;
 use crate::read::sealed::{Fetching, ReadSource};
 use crate::stream::{SnapshotStream, Source};
 use crate::typed_model::{Decoder, TypedModel, Types};
+
+/// The entity a request names: the one a derived struct declares, which the
+/// model must serve through that struct, or the one a canonical name spells.
+pub(crate) enum EntityReference {
+    Typed(TypeId, EntityIdentity),
+    Named(String),
+}
+
+impl EntityReference {
+    /// The entity `T` declares.
+    pub(crate) fn of<T: Entity>() -> Self {
+        Self::Typed(TypeId::of::<T>(), T::IDENTITY)
+    }
+
+    /// The entity of `root`'s model the reference names.
+    pub(crate) fn resolve(self, root: &Root) -> Result<EntityMetadata<'_>, Error> {
+        match self {
+            Self::Typed(type_id, identity) => root
+                .types
+                .entities
+                .get(&type_id)
+                .map(|&entity| root.model().entity_by_id(entity))
+                .ok_or_else(|| {
+                    Error::new(
+                        ErrorKind::Usage,
+                        "entity-type-not-in-model",
+                        format!(
+                            "the database's model does not serve {identity} through this struct"
+                        ),
+                    )
+                }),
+            Self::Named(name) => entity_named(root.model(), &name),
+        }
+    }
+}
 
 /// The statement cache's capacity when the builder sets none.
 const STATEMENT_CACHE_CAPACITY: usize = 1024;
@@ -45,26 +82,6 @@ impl Root {
 
     pub(crate) fn edition(&self) -> Edition {
         self.runtime.edition()
-    }
-
-    /// The entity the struct of type `type_id` declares, which the model
-    /// must serve through that struct.
-    pub(crate) fn entity_of(
-        &self,
-        type_id: TypeId,
-        identity: &EntityIdentity,
-    ) -> Result<EntityMetadata<'_>, Error> {
-        self.types
-            .entities
-            .get(&type_id)
-            .map(|&entity| self.model().entity_by_id(entity))
-            .ok_or_else(|| {
-                Error::new(
-                    ErrorKind::Usage,
-                    "entity-type-not-in-model",
-                    format!("the database's model does not serve {identity} through this struct"),
-                )
-            })
     }
 
     /// What decodes `entity`'s rows into the struct the model serves it

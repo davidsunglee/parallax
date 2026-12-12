@@ -9,13 +9,19 @@ use crate::read_planning::ReadPlan;
 use crate::value::Value;
 
 /// What one `?` binds.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Placeholder<Input> {
     /// One value the submitter supplies.
     Scalar(Input),
     /// One array of elements of this type, cast as the text spells it, with
     /// a value for each row the submitter supplies.
     Array(NeutralType, Input),
+    /// One value the statement itself holds: a concrete subtype's tag.
+    Fixed(Value),
+    /// One array of elements of this type, cast as the text spells it,
+    /// holding the value the statement itself holds once for each row the
+    /// submitter supplies to the input.
+    Repeated(NeutralType, Value, Input),
 }
 
 /// What a read's submitter supplies.
@@ -69,6 +75,10 @@ pub(crate) fn binds<Input>(
                     .map(|row| supplier.value(input, row))
                     .collect(),
             ),
+            Placeholder::Fixed(value) => Bind::Scalar(value.clone()),
+            Placeholder::Repeated(element, value, input) => {
+                Bind::Array(*element, vec![value.clone(); supplier.rows(input)])
+            }
         })
         .collect()
 }

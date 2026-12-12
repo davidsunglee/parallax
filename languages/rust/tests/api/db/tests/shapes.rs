@@ -24,6 +24,20 @@ pub struct CardPayment {
 }
 
 #[derive(Entity)]
+#[parallax(namespace = "billing", strategy = table_per_concrete_subtype)]
+pub struct Vehicle {
+    #[parallax(primary_key)]
+    pub id: i64,
+}
+
+#[derive(Entity)]
+#[parallax(namespace = "billing", table = "vans")]
+pub struct Van {
+    #[parallax(parent)]
+    pub vehicle: Vehicle,
+}
+
+#[derive(Entity)]
 #[parallax(namespace = "billing", table = "fees")]
 pub struct Fee {
     #[parallax(primary_key)]
@@ -43,6 +57,8 @@ fn model() -> TypedModel {
     TypedModel::builder()
         .entity::<Payment>()
         .entity::<CardPayment>()
+        .entity::<Vehicle>()
+        .entity::<Van>()
         .entity::<Fee>()
         .entity::<Levy>()
         .build()
@@ -87,7 +103,7 @@ async fn a_read_refuses_an_entity_that_is_not_plain() {
     .using_database_login();
     let unsupported = (ErrorKind::Usage, "entity-shape-unsupported");
     assert_eq!(failure(db.find(Payment::all()).await), unsupported);
-    assert_eq!(failure(db.find(CardPayment::all()).await), unsupported);
+    assert_eq!(failure(db.find(Van::all()).await), unsupported);
     assert_eq!(
         failure(db.find(Wire::query("billing.Fee")).await),
         unsupported
@@ -108,7 +124,16 @@ async fn a_write_refuses_an_entity_that_is_not_plain_before_reading_its_payload(
     db.transact(async |tx| {
         let unsupported = (ErrorKind::Usage, "entity-shape-unsupported");
         assert_eq!(
-            failure(tx.insert(Payment { id: 1, amount: 2 }).await),
+            failure(
+                tx.insert(Van {
+                    vehicle: Vehicle { id: 1 }
+                })
+                .await
+            ),
+            unsupported
+        );
+        assert_eq!(
+            failure(tx.insert(Wire::row("billing.Van").set("id", 1_i64)).await),
             unsupported
         );
         assert_eq!(

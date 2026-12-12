@@ -13,7 +13,8 @@ use crate::neutral_type::NeutralType;
 use crate::object_query::MemberSortKey;
 use crate::predicate::{Comparison, Field, JoinedPredicate, PredicateShape, Quantifier, Reach};
 use crate::relationship::RelationshipNavigation;
-use crate::storage_layout::Column;
+use crate::storage_layout::{Column, ColumnTier};
+use crate::value::Value;
 
 /// The marker opening a table alias where its table source introduces it.
 const SOURCE: char = '\u{1}';
@@ -119,6 +120,32 @@ pub(super) fn table_reference<'b>(
         .mapping()
         .and_then(|mapping| binding.table(model.entity_by_id(mapping.table().mapping_owner())))
         .map_or("", |table| table.sql_reference())
+}
+
+/// The tag column of the table a table-per-hierarchy family's concrete
+/// subtype shares, and the tag its rows carry there.
+#[derive(Clone, Copy)]
+pub(super) struct TagGuard<'m> {
+    /// The column's place in table order.
+    pub(super) position: usize,
+    pub(super) column: &'m Column,
+    pub(super) tag: &'m Value,
+}
+
+/// The tag guard every statement of `entity`'s rows carries, where it is a
+/// concrete subtype sharing its family's table: the one place a statement
+/// learns its tag column and tag.
+pub(super) fn tag_guard(entity: EntityMetadata<'_>) -> Option<TagGuard<'_>> {
+    let tag = entity.placement()?.tag()?;
+    let columns = entity.mapping()?.table().columns();
+    let position = columns
+        .iter()
+        .position(|column| column.tier() == ColumnTier::Discriminator)?;
+    Some(TagGuard {
+        position,
+        column: &columns[position],
+        tag,
+    })
 }
 
 /// The columns of `entity`'s key members, in key order: the identity of

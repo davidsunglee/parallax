@@ -329,8 +329,10 @@ tx.terminate(CreditLimit::if_tx_start(customer_id, seen_at)).await?;
 ```
 
 `.edit(..)` on a stated target assigns members and `.with(row)` states a whole
-replacement. `if_version` exists only on an entity whose header declares an
-explicit version, so a subtype, which inherits its root's, has none, and
+replacement. `if_version` comes from the prelude's `StatedTargets` trait,
+which every concrete entity has and no abstract one does, and is callable only
+where the entity's header, or its family root's, declares an explicit version,
+so a concrete subtype of a versioned root takes its root's key and version.
 `if_tx_start` exists only on a temporal entity
 ([Rust binding](rust.md#compile-time-refusals)).
 
@@ -345,8 +347,9 @@ tx.replace(Wire::if_version("Order", 42_i64, seen).with(Wire::row("Order").set("
 
 - A Wire target is judged when the write is awaited: an unknown entity is
   `entity-not-in-model`, a key of another type or a null key is refused as a
-  Wire row's value is, and an entity without an explicit version is
-  `write-instruction-invalid`.
+  Wire row's value is, an entity without an explicit version is
+  `write-instruction-invalid`, and an abstract position of an inheritance
+  family is `abstract-write-target`.
 - Where Target writes fails a stated target for a missing or revised row, the
   failure is `write-precondition-failed`, of kind `Precondition`, and the
   closure does not run again. Under the Optimistic strategy the write gates

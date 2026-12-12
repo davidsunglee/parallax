@@ -1,11 +1,20 @@
-error[E0599]: no associated function or constant named `if_version` found for struct `Wallet` in the current scope
-  --> ui/a_stated_target_names_a_versioned_entity_s_key_then_its_version.rs:20:21
+error[E0277]: `version()` and `if_version` read an explicit version, and this entity's header declares none
+  --> ui/a_stated_target_names_a_versioned_entity_s_key_then_its_version.rs:20:13
    |
- 6 | pub struct Wallet {
-   | ----------------- associated function or constant `if_version` not found for this struct
-...
 20 |     let _ = Wallet::if_version(1, seen);
-   |                     ^^^^^^^^^^ associated function or constant not found in `Wallet`
+   |             ^^^^^^ an entity without `optimistic_locking(..)`
+   |
+   = help: the trait `parallax::__private::Versioned` is not implemented for `parallax::__private::Unversioned`
+   = note: an entity declares its version in its header: `optimistic_locking(version: i64)`
+note: required by a bound in `if_version`
+  --> $WORKSPACE/crates/parallax/src/family.rs
+   |
+   | pub trait StatedTargets: ConcreteEntity {
+...
+   |     fn if_version(key: Self::Key, version: Version) -> StatedTarget<Self>
+   |     where
+   |         Self::FrameworkOwned: Versioned,
+   |                               ^^^^^^^^^ required by this bound in `StatedTargets::if_version`
 
 error[E0308]: arguments to this function are incorrect
   --> ui/a_stated_target_names_a_versioned_entity_s_key_then_its_version.rs:21:13
@@ -16,11 +25,10 @@ error[E0308]: arguments to this function are incorrect
    |                               expected `i64`, found `Version`
    |
 note: associated function defined here
-  --> ui/a_stated_target_names_a_versioned_entity_s_key_then_its_version.rs:12:10
+  --> $WORKSPACE/crates/parallax/src/family.rs
    |
-12 | #[derive(Entity)]
-   |          ^^^^^^
-   = note: this error originates in the derive macro `Entity` (in Nightly builds, run with -Z macro-backtrace for more info)
+   |     fn if_version(key: Self::Key, version: Version) -> StatedTarget<Self>
+   |        ^^^^^^^^^^
 help: swap these arguments
    |
 21 -     let _ = Order::if_version(seen, 1);

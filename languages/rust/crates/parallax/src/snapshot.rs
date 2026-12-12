@@ -12,9 +12,9 @@ use std::ops::Deref;
 use std::sync::Arc;
 
 use parallax_core::{
-    DomainModel, Edition, EntityId, EntityMetadata, EntityRow, Error, ErrorKind,
+    AuthoredMembers, DomainModel, Edition, EntityId, EntityMetadata, EntityRow, Error, ErrorKind,
     FetchedConcreteRows, FetchedGraph, IncludeTree, MemberCells, MemberPosition, ObjectLocation,
-    Origin, Payload, RootId, TreePositionEntries, Value, Version,
+    Origin, RootId, TreePositionEntries, Value, Version, WIRE_TYPE_KEY,
 };
 
 use crate::database::Root;
@@ -72,7 +72,7 @@ pub trait Representation: sealed::Sealed + Send + Sync + 'static {
     ) -> Cow<'r, EntityRow>;
 
     #[doc(hidden)]
-    fn assignments(draft: Self::Draft, entity: EntityMetadata<'_>) -> Payload;
+    fn assignments(draft: Self::Draft, entity: EntityMetadata<'_>) -> AuthoredMembers;
 }
 
 impl<T: Entity> Representation for T {
@@ -83,7 +83,7 @@ impl<T: Entity> Representation for T {
     fn decode(cells: MemberCells<'_>) -> Result<Self::SnapshotObject, Error> {
         let mut reader = MemberReader::new(cells);
         let fields = T::decode(&mut reader)?;
-        Ok((fields, T::FrameworkOwned::read(&mut reader)?))
+        Ok((fields, reader.framework_owned()?))
     }
 
     /// A Typed read decodes every entity it reaches with the struct its
@@ -107,7 +107,7 @@ impl<T: Entity> Representation for T {
         Cow::Owned(written(object, MemberWriter::source(entity)).row())
     }
 
-    fn assignments(draft: T::Draft, entity: EntityMetadata<'_>) -> Payload {
+    fn assignments(draft: T::Draft, entity: EntityMetadata<'_>) -> AuthoredMembers {
         let mut writer = MemberWriter::all(entity);
         T::encode_draft(&draft, &mut writer);
         writer.stated()
@@ -118,10 +118,10 @@ impl<T: Entity> Representation for T {
 /// it.
 fn written<'m, T: Entity>(
     (fields, framework_owned): &(T, T::FrameworkOwned),
-    mut writer: MemberWriter<'m>,
+    writer: MemberWriter<'m>,
 ) -> MemberWriter<'m> {
+    let mut writer = writer.owning(framework_owned.values());
     fields.encode(&mut writer);
-    framework_owned.write(&mut writer);
     writer
 }
 
@@ -153,8 +153,8 @@ impl Representation for Wire {
         Cow::Borrowed(row)
     }
 
-    fn assignments(draft: WireDraft, _: EntityMetadata<'_>) -> Payload {
-        Payload::Named(draft.into_members())
+    fn assignments(draft: WireDraft, _: EntityMetadata<'_>) -> AuthoredMembers {
+        AuthoredMembers::ByName(draft.into_members())
     }
 }
 
@@ -994,14 +994,17 @@ impl WireObject {
     }
 
     /// Each member's name and value: the attributes in member order, then
-    /// the included relationships.
+    /// the concrete entity's canonical name under `_type` on a node of an
+    /// inheritance family, then the included relationships.
     pub fn iter(&self) -> impl Iterator<Item = (&str, WireMember<'_>)> {
-        let attributes = self
-            .model
-            .entity_by_id(self.entity)
+        let entity = self.model.entity_by_id(self.entity);
+        let attributes = entity
             .attributes()
             .zip(&self.values)
             .map(|(attribute, value)| (attribute.name(), WireMember::Value(value)));
+        let wire_type = entity
+            .wire_type()
+            .map(|wire_type| (WIRE_TYPE_KEY, WireMember::Value(wire_type)));
         let related = self.related.iter().map(|(name, related)| {
             let member = match related {
                 Related::One(target) => WireMember::Object(target.as_deref()),
@@ -1009,7 +1012,7 @@ impl WireObject {
             };
             (&**name, member)
         });
-        attributes.chain(related)
+        attributes.chain(wire_type).chain(related)
     }
 }
 

@@ -1,5 +1,7 @@
 //! The items `#[derive(Entity)]` generates beside the struct.
 
+mod family;
+
 use std::collections::BTreeSet;
 use std::iter;
 
@@ -38,20 +40,7 @@ pub(crate) fn entity(entity: &EntityInput) -> TokenStream {
         let version = version(header);
         quote!(.attributes([#version]))
     });
-    let relationships = (!entity.header.relationships.is_empty()).then(|| {
-        let relationships =
-            entity
-                .header
-                .relationships
-                .iter()
-                .enumerate()
-                .map(|(position, relationship)| {
-                    let target =
-                        named_type(ident, entity.fields.len() + position, &relationship.target);
-                    self::relationship(relationship, &target)
-                });
-        quote!(.relationships([#(#relationships),*]))
-    });
+    let relationships = declared_relationships(entity);
     let indices = (!entity.header.indices.is_empty()).then(|| {
         let indices = entity.header.indices.iter().map(index);
         quote!(.indices([#(#indices),*]))
@@ -59,7 +48,8 @@ pub(crate) fn entity(entity: &EntityInput) -> TokenStream {
     let inheritance = inheritance(entity);
     let peers = peers(entity);
     let accessors = accessors(entity);
-    let stated_target = stated_target(entity);
+    let family = family::family(entity);
+    let key = family::key(entity);
     let named_types = named_types(ident, authored_types(entity));
     let (decode, encode) = codec(entity);
     let framework_owned = framework_owned(entity);
@@ -76,7 +66,7 @@ pub(crate) fn entity(entity: &EntityInput) -> TokenStream {
 
         #accessors
 
-        #stated_target
+        #family
 
         #draft
 
@@ -95,6 +85,7 @@ pub(crate) fn entity(entity: &EntityInput) -> TokenStream {
             type Draft = #draft_ident;
             type FrameworkOwned = #framework_owned;
             type KeyGeneration = #key_generation;
+            type Key = #key;
 
             fn declaration() -> ::parallax::__private::EntityDeclaration {
                 ::parallax::__private::with_members(
@@ -126,6 +117,26 @@ pub(crate) fn entity(entity: &EntityInput) -> TokenStream {
             }
         }
     }
+}
+
+/// The relationship declarations of `entity`'s header, each target named
+/// through the struct's position after its fields.
+fn declared_relationships(entity: &EntityInput) -> Option<TokenStream> {
+    let ident = &entity.ident;
+    (!entity.header.relationships.is_empty()).then(|| {
+        let relationships =
+            entity
+                .header
+                .relationships
+                .iter()
+                .enumerate()
+                .map(|(position, relationship)| {
+                    let target =
+                        named_type(ident, entity.fields.len() + position, &relationship.target);
+                    self::relationship(relationship, &target)
+                });
+        quote!(.relationships([#(#relationships),*]))
+    })
 }
 
 /// The draft struct with what it inherits, and the body of `encode_draft`.
@@ -637,41 +648,6 @@ fn accessors(entity: &EntityInput) -> Option<TokenStream> {
             #[automatically_derived]
             impl #trait_ident for ::parallax::Node<#ident> {
                 #(#bodies)*
-            }
-        }
-    })
-}
-
-/// `if_version`, the stated target of a root whose header declares an
-/// explicit version, keyed by its one key field's type as authored.
-fn stated_target(entity: &EntityInput) -> Option<TokenStream> {
-    entity.header.version.as_ref()?;
-    let [key] = entity
-        .fields
-        .iter()
-        .filter(|field| field.primary_key)
-        .collect::<Vec<_>>()[..]
-    else {
-        return None;
-    };
-    let ident = &entity.ident;
-    let vis = &entity.vis;
-    let ty = &key.ty;
-    let doc = format!(
-        "The [`{}`] whose key is `key`, under the `version` its caller last observed: a stated \
-         target, which a write takes in place of an object this transaction read.",
-        ident.unraw()
-    );
-    Some(quote! {
-        #[automatically_derived]
-        impl #ident {
-            #[doc = #doc]
-            #[must_use]
-            #vis fn if_version(
-                key: #ty,
-                version: ::parallax::Version,
-            ) -> ::parallax::StatedTarget<Self> {
-                ::parallax::StatedTarget::typed(&key, version)
             }
         }
     })

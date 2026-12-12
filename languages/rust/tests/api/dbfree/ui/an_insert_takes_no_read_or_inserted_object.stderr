@@ -2,11 +2,11 @@ error[E0277]: the trait bound `Node<Wallet>: InsertPayload` is not satisfied
   --> ui/an_insert_takes_no_read_or_inserted_object.rs:16:19
    |
 16 |         tx.insert(ours).await?;
-   |            ------ ^^^^ the trait `parallax::Entity` is not implemented for `Node<Wallet>`
+   |            ------ ^^^^ the trait `ConcreteEntity` is not implemented for `Node<Wallet>`
    |            |
    |            required by a bound introduced by this call
    |
-help: the trait `parallax::Entity` is implemented for `Wallet`
+help: the trait `ConcreteEntity` is implemented for `Wallet`
   --> ui/an_insert_takes_no_read_or_inserted_object.rs:4:10
    |
  4 | #[derive(Entity)]
@@ -46,11 +46,11 @@ error[E0277]: the trait bound `Node<Wallet>: InsertPayload` is not satisfied
   --> ui/an_insert_takes_no_read_or_inserted_object.rs:17:19
    |
 17 |         tx.insert(theirs.clone()).await?;
-   |            ------ ^^^^^^^^^^^^^^ the trait `parallax::Entity` is not implemented for `Node<Wallet>`
+   |            ------ ^^^^^^^^^^^^^^ the trait `ConcreteEntity` is not implemented for `Node<Wallet>`
    |            |
    |            required by a bound introduced by this call
    |
-help: the trait `parallax::Entity` is implemented for `Wallet`
+help: the trait `ConcreteEntity` is implemented for `Wallet`
   --> ui/an_insert_takes_no_read_or_inserted_object.rs:4:10
    |
  4 | #[derive(Entity)]
@@ -90,11 +90,11 @@ error[E0277]: the trait bound `Inserted<Wallet>: InsertPayload` is not satisfied
   --> ui/an_insert_takes_no_read_or_inserted_object.rs:19:19
    |
 19 |         tx.insert(inserted).await?;
-   |            ------ ^^^^^^^^ the trait `parallax::Entity` is not implemented for `Inserted<Wallet>`
+   |            ------ ^^^^^^^^ the trait `ConcreteEntity` is not implemented for `Inserted<Wallet>`
    |            |
    |            required by a bound introduced by this call
    |
-help: the trait `parallax::Entity` is implemented for `Wallet`
+help: the trait `ConcreteEntity` is implemented for `Wallet`
   --> ui/an_insert_takes_no_read_or_inserted_object.rs:4:10
    |
  4 | #[derive(Entity)]

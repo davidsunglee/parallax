@@ -276,7 +276,10 @@ takes. A query document's `includes` plan what a Typed query's `.include(..)`
 plans. A Typed node projects to its Wire value with `to_wire()`
 ([Declarations](declarations.md#json)), which a `WireObject` holds: `get`
 reads an attribute, and `member` and `iter` also reach the included
-relationships, as `WireMember::Value`, `Object` or `List`.
+relationships, as `WireMember::Value`, `Object` or `List`. The Wire value of
+an inheritance family's concrete entity also holds `_type`, its canonical
+entity name, after its attributes
+([Inheritance](../../../core/spec/m-inheritance.md#materialized-field-keys)).
 A `Node<Wire>` reaches an included relationship by its name, as a Typed
 node's generated accessor does: `node.one("customer")` answers an
 `Option<Node<Wire>>` and `node.many("items")` a `NodeList<Wire>`. Each
