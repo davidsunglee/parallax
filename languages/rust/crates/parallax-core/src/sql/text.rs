@@ -121,6 +121,14 @@ pub(super) fn table_reference<'b>(
         .map_or("", |table| table.sql_reference())
 }
 
+/// The columns of `entity`'s key members, in key order: the identity of
+/// each of its rows, which a locking read and a grouped effect both match.
+pub(super) fn key_columns(entity: EntityMetadata<'_>) -> impl Iterator<Item = &Column> + '_ {
+    entity
+        .key_members()
+        .filter_map(move |member| member_column(entity, member))
+}
+
 /// The equality of each key column of `entity`, quoted, joining its rows to
 /// another relation, in key order: the one join a locking read and a grouped
 /// effect take on the whole key. `equate` renders each from its place in the
@@ -130,9 +138,7 @@ pub(super) fn key_join<'c>(
     dialect: &Dialect,
     mut equate: impl FnMut(usize, Cow<'c, str>) -> String,
 ) -> String {
-    entity
-        .key_members()
-        .filter_map(|member| member_column(entity, member))
+    key_columns(entity)
         .enumerate()
         .map(|(place, column)| equate(place, dialect.quote(column.name())))
         .collect::<Vec<_>>()

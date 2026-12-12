@@ -135,7 +135,7 @@ fn a_page_reads_one_root_past_its_size_unless_the_cap_leaves_less() {
     assert_eq!(
         window(None, u64::MAX, u64::MAX),
         ([u64::MAX, u64::MAX], true, usize::MAX),
-        "a window past what a statement binds reads every root there is"
+        "a window past every count reads every root there is"
     );
     assert_eq!(
         page(None, 0, 0).unwrap_err().code(),

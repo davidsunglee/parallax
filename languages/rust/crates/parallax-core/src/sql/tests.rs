@@ -250,6 +250,11 @@ fn a_page_orders_by_its_continuation_order_and_binds_its_window_after_its_operan
         "the cap leaves one root past the offset, and no lookahead"
     );
     assert_eq!(
+        binds(&model, &paged(Vec::new(), None, (u64::MAX, u64::MAX))),
+        [1, i64::MAX, i64::MAX].map(|value| Bind::Scalar(Value::Int64(value))),
+        "a window past what a statement binds binds the largest count instead"
+    );
+    assert_eq!(
         sql(&model, &paged(vec![note], None, (2, 0))),
         sql(&model, &by_note),
         "every page of a query shares one statement text"

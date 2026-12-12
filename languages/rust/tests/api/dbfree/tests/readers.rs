@@ -3,8 +3,8 @@ use std::future::Future;
 use futures_core::{FusedStream, Stream};
 use parallax::prelude::*;
 use parallax::{
-    Error, Node, NodeIter, NodeList, ReadOnlyTxnContext, Readable, ScopedDatabase, Snapshot,
-    SnapshotPage, SnapshotStream, TxnContext, Wire,
+    EntityRow, Error, Node, NodeIter, NodeList, ReadOnlyTxnContext, Readable, ScopedDatabase,
+    Snapshot, SnapshotPage, SnapshotStream, TxnContext, Value, Wire,
 };
 
 /// No `Debug`: a node prints without it.
@@ -111,4 +111,16 @@ fn every_reader_shares_one_read_path_and_its_futures_are_send() {
     let _ = spawnable_page;
     let _ = spawnable_stream;
     let _ = spawnable_transaction_stream;
+}
+
+#[test]
+fn a_wire_row_collected_from_options_spans_every_member_it_was_given() {
+    let row: EntityRow = [Some(Value::Int32(1)), None].into_iter().collect();
+    assert_eq!(
+        row.values().collect::<Vec<_>>(),
+        [Some(&Value::Int32(1)), None]
+    );
+    assert_ne!(row, [Some(Value::Int32(1))].into_iter().collect());
+    let absent: EntityRow = [None].into_iter().collect();
+    assert_eq!(absent.values().count(), 1);
 }

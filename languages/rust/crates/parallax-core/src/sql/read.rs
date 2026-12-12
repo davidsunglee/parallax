@@ -6,7 +6,7 @@ use std::borrow::Cow;
 use std::collections::HashSet;
 use std::fmt::Write as _;
 
-use super::text::{Row, Scoped, Text, nulls_last, ordering};
+use super::text::{Row, Scoped, Text, key_columns, key_join, nulls_last, ordering};
 use super::{Placeholder, ReadInput, ReadLock, StatementTemplate, Window};
 use crate::database_binding::ResolvedBinding;
 use crate::dialect::Dialect;
@@ -83,25 +83,10 @@ impl<'m> SelectList<'_, 'm> {
             .join(", ")
     }
 
-    /// The columns of the identity cells, which identify each row: the key
-    /// members' columns, in key order.
-    fn identity_columns(
-        &self,
-        entity: EntityMetadata<'m>,
-    ) -> impl Iterator<Item = &'m Column> + '_ {
-        let table = &self.mapping.tables()[0];
-        let member_cells = &self.mapping.concretes()[0].member_cells;
-        entity.key_members().map(move |member| {
-            table
-                .table
-                .column(table.cell_columns[member_cells[member.index()]])
-        })
-    }
-
     /// The cells a candidate relation projects over `row`: the identity
-    /// cells alone.
-    fn identity(&self, text: &Text<'m>, row: Row<'m>) -> String {
-        self.identity_columns(row.entity)
+    /// cells alone, its key columns.
+    fn identity(text: &Text<'m>, row: Row<'m>) -> String {
+        key_columns(row.entity)
             .map(|column| text.qualified(row, column))
             .collect::<Vec<_>>()
             .join(", ")
@@ -110,14 +95,11 @@ impl<'m> SelectList<'_, 'm> {
     /// The match of `row` to the candidate relation `candidates` names on
     /// every identity cell, which the relation projects under its column's
     /// own name.
-    fn join_back(&self, text: &Text<'m>, row: Row<'m>, candidates: &str) -> String {
-        self.identity_columns(row.entity)
-            .map(|column| {
-                let column = text.verbatim(text.dialect().quote(column.name()));
-                format!("{candidates}.{column} = {}.{column}", row.alias)
-            })
-            .collect::<Vec<_>>()
-            .join(" and ")
+    fn join_back(text: &Text<'m>, row: Row<'m>, candidates: &str) -> String {
+        key_join(row.entity, text.dialect(), |_, column| {
+            let column = text.verbatim(column);
+            format!("{candidates}.{column} = {}.{column}", row.alias)
+        })
     }
 
     /// Each member's cell, in member order, and each capture's cell, in
@@ -213,8 +195,7 @@ pub(super) fn render_read<'m>(
         }
         (Window::Stream { seek: Some(nulls) }, _) => branch(clauses, rows, Continued::After(nulls)),
         (Window::LimitOffset, ReadLock::Shared) => {
-            let (window, placeholders) =
-                branch(unlocked, Projection::Identity(&select), Continued::Start);
+            let (window, placeholders) = branch(unlocked, Projection::Identity, Continued::Start);
             let candidates = CandidateRelation {
                 relation: format!("({window})"),
                 alias: "p",
@@ -246,8 +227,8 @@ pub(super) fn render_read<'m>(
 enum Projection<'s, 'a, 'm> {
     /// The select list's cells.
     Rows(&'s SelectList<'a, 'm>),
-    /// The select list's identity cells alone: a candidate relation's.
-    Identity(&'s SelectList<'a, 'm>),
+    /// The identity cells alone: a candidate relation's.
+    Identity,
 }
 
 /// The unlocked relation, already rendered, selecting the rows a locking
@@ -282,7 +263,7 @@ fn render_join_back<'m>(
         "select {} from {relation} {alias} join {} on {}{}",
         select.branch(&text, root, order),
         text.source(root),
-        select.join_back(&text, root, alias),
+        SelectList::join_back(&text, root, alias),
         text.order_by(root, order),
     );
     if capped {
@@ -306,7 +287,7 @@ fn render_branch<'m>(
     let (joins, rows) = text.joins(clauses.predicate, root);
     let cells = match projection {
         Projection::Rows(select) => select.branch(&text, root, clauses.sort_keys),
-        Projection::Identity(select) => select.identity(&text, root),
+        Projection::Identity => SelectList::identity(&text, root),
     };
     let mut sql = format!("select {cells} from {}{joins}", text.source(root));
     let condition = (clauses.predicate.predicate != PredicateShape::Constant(true)).then(|| {
