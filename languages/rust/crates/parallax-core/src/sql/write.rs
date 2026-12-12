@@ -355,7 +355,7 @@ pub(super) fn render_grouped(
             .collect::<Vec<_>>()
             .join(", "),
     );
-    let mut predicate = key_join(entity, dialect, |place, column| {
+    let mut predicate = key_join(entity, dialect, |place, _, column| {
         format!("t.{column} = v.c{}", place + 1)
     });
     let tag = WrittenColumns::guard(dialect, family_tags(entity));

@@ -1,7 +1,3 @@
-# A capped locking union read cannot lock in its branches, which would lock every row
-# each one selects. It selects the capped window unlocked in the candidate relation
-# `p`, and each branch joins its own table back to `p` on the key and its variant
-# spelling and locks only the rows it matches (m-sql *Locking union read*).
 model: models/vessel.yaml
 tags: [m-inheritance, m-concurrency, m-sql, m-dialect, table-per-concrete-subtype, union-all, root, type-key, locking-mode, orderBy, ordering, limit, slice-snapshot-1]
 shape: read

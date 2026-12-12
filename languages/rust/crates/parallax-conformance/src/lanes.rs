@@ -189,7 +189,14 @@ impl Context<'_> {
                 .map_err(|invalid| {
                     format!("a row-form read delivered an invalid root: {invalid}")
                 })?;
-            return Ok(vec![("rows", self.rows(target, nodes.into_iter())?)]);
+            return Ok(vec![(
+                "rows",
+                self.rows(
+                    target,
+                    self.case.when().get("objectQuery"),
+                    nodes.into_iter(),
+                )?,
+            )]);
         }
         let issues = stored_data_issues(&roots);
         Ok(std::iter::once(("graph", self.graph(target, &roots)?))
@@ -218,26 +225,18 @@ impl Context<'_> {
         Ok(object(vec![(name, JsonValue::Sequence(roots))]))
     }
 
-    /// The rows of the roots `roots`, each node's Wire value keyed by its
-    /// concrete entity's attribute columns, and a family participant's by
-    /// `_type` besides, the shape a case states rows in. A row carries null
-    /// in each column another concrete the target selects stores, where the
-    /// query's `narrowTo` keeps it, and what a root's included relationships
-    /// reach is no part of its row.
-    fn rows(
+    /// The concretes of `entity` an Object Query document `query` over it
+    /// selects, in canonical order: every one, or those its `narrowTo`
+    /// keeps.
+    fn selected<'m>(
         &self,
-        target: &str,
-        roots: impl Iterator<Item = Node<Wire>>,
-    ) -> Result<JsonValue, Unassembled> {
-        let entity = self.entity(target)?;
-        let narrowed = match self
-            .case
-            .when()
-            .get("objectQuery")
-            .and_then(|query| match query {
-                JsonValue::Mapping(query) => query.get("narrowTo"),
-                _ => None,
-            }) {
+        entity: EntityMetadata<'m>,
+        query: Option<&JsonValue>,
+    ) -> Result<Vec<EntityMetadata<'m>>, Unassembled> {
+        let narrowed = match query.and_then(|query| match query {
+            JsonValue::Mapping(query) => query.get("narrowTo"),
+            _ => None,
+        }) {
             None => None,
             Some(JsonValue::Sequence(spelled)) => Some(
                 spelled
@@ -250,7 +249,7 @@ impl Context<'_> {
             ),
             Some(_) => return Err("narrowTo is not a list".to_owned()),
         };
-        let columns: BTreeSet<&str> = entity
+        Ok(entity
             .concretes()
             .filter(|concrete| {
                 narrowed.as_ref().is_none_or(|narrowed| {
@@ -261,6 +260,25 @@ impl Context<'_> {
                     })
                 })
             })
+            .collect())
+    }
+
+    /// The rows of the roots `roots` of `query`, a read of `target`, each
+    /// node's Wire value keyed by its concrete entity's attribute columns,
+    /// and a family participant's by `_type` besides, the shape a case
+    /// states rows in. A row carries null in each column another concrete
+    /// the query selects stores, and what a root's included relationships
+    /// reach is no part of its row.
+    fn rows(
+        &self,
+        target: &str,
+        query: Option<&JsonValue>,
+        roots: impl Iterator<Item = Node<Wire>>,
+    ) -> Result<JsonValue, Unassembled> {
+        let entity = self.entity(target)?;
+        let columns: BTreeSet<&str> = self
+            .selected(entity, query)?
+            .into_iter()
             .flat_map(|concrete| concrete.attributes().map(|attribute| attribute.column()))
             .collect();
         let rows = roots

@@ -318,6 +318,7 @@ fn expect_rows(context: &Context<'_>, fields: &Mapping) -> Result<(), Unassemble
         return Ok(());
     }
     let entity = context.entity(target(query))?;
+    let selected = context.selected(entity, Some(query))?;
     let rows = rows
         .iter()
         .map(|row| {
@@ -326,7 +327,7 @@ fn expect_rows(context: &Context<'_>, fields: &Mapping) -> Result<(), Unassemble
             };
             let concrete = concrete_of(entity, members)?;
             let mut refused = None;
-            let cells = entity.read_cells(concrete, |column| {
+            let cells = entity.read_cells(&selected, concrete, |column| {
                 let (Some(literal), ColumnType::Scalar { neutral_type, .. }) =
                     (member(row, column.name()), column.data_type())
                 else {
@@ -620,7 +621,10 @@ fn observed(
             let graph = graphed
                 .then(|| context.graph(target, &roots.iter().cloned().map(Ok).collect::<Vec<_>>()))
                 .transpose()?;
-            Ok((Some(context.rows(target, roots.iter().cloned())?), graph))
+            Ok((
+                Some(context.rows(target, Some(query), roots.iter().cloned())?),
+                graph,
+            ))
         }
         _ => Ok((None, accessed.filter(|_| graphed))),
     }

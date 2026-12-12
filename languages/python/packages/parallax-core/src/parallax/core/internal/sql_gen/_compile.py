@@ -643,20 +643,10 @@ def _join_back_locking(
     _emit_coordinates(outer_list, terms, scope.subject_for, query.paging)
     for fragment in derived.fragments:
         ctx.append_fragment(fragment)
-    join_terms: list[str] = []
-    for slot in layout.physical_primary_key:
-        if not isinstance(slot.contributor, AttributeIdentity):  # pragma: no cover
-            raise InternalError(
-                SQL_GENERATION_FAILED, "a physical primary-key column must be Attribute-owned"
-            )
-        alias, neutral_type = derived.cells.selected_scalar(slot.contributor)
-        base = dialect.render_scalar(scope.alias, slot.column.name, neutral_type)
-        ctx.bind_structural_all(base.binds)
-        join_terms.append(f"{dialect.qualified(derived.alias, alias)} = {base.expression_sql}")
     parts = [
         f"select {outer_list.sql}",
         f"from {derived.source} join {ctx.table_sql(layout)} {scope.alias}",
-        "on " + " and ".join(join_terms),
+        "on " + _key_join(scope, derived),
         _order_clause(terms, scope.subject_for, dialect),
     ]
     if outer_cap:
@@ -664,6 +654,33 @@ def _join_back_locking(
         _bind_limit(ctx, query.limit, deferred=deferred)
     parts.append(dialect.shared_lock_suffix(scope.alias))
     return _normalize(ctx.finish(" ".join(part for part in parts if part))), outer_list
+
+
+def _physical_key(layout: _TableLayout) -> tuple[AttributeIdentity, ...]:
+    """The contributors of ``layout``'s physical key Columns, in key order."""
+    key: list[AttributeIdentity] = []
+    for slot in layout.physical_primary_key:
+        if not isinstance(slot.contributor, AttributeIdentity):  # pragma: no cover
+            raise InternalError(
+                SQL_GENERATION_FAILED, "a physical primary-key column must be Attribute-owned"
+            )
+        key.append(slot.contributor)
+    return tuple(key)
+
+
+def _key_join(scope: _EntityRowScope, derived: _DerivedRelation) -> str:
+    """The match of ``scope``'s row to ``derived``'s on every physical key
+    Column, each compared through the encoding ``derived`` carries it in."""
+    dialect = scope.dialect
+    terms: list[str] = []
+    for slot, contributor in zip(
+        scope.layout.physical_primary_key, _physical_key(scope.layout), strict=True
+    ):
+        alias, neutral_type = derived.cells.selected_scalar(contributor)
+        base = dialect.render_scalar(scope.alias, slot.column.name, neutral_type)
+        scope.ctx.bind_structural_all(base.binds)
+        terms.append(f"{dialect.qualified(derived.alias, alias)} = {base.expression_sql}")
+    return " and ".join(terms)
 
 
 def _locking_offset_page(
@@ -1270,7 +1287,7 @@ def _render_tpcs_union_read(
     *,
     deferred: bool,
     lock: bool = False,
-    candidates: str | None = None,
+    candidates: _DerivedRelation | None = None,
     identities: bool = False,
 ) -> tuple[LoweredStatement, _SelectListBuilder]:
     """Render a table-per-concrete-subtype `union all` read (m-sql "Inheritance —
@@ -1352,7 +1369,9 @@ def _render_tpcs_union_read(
     outer_scope = _EntityRowScope(tail_ctx, entity, outer_layout, alias="u")
     tail_subject = _tpcs_subject(plan, outer_scope)
     if identities:
-        select_list = union_list.identity_through(outer_scope.alias, _union_key(plan))
+        select_list = union_list.identity_through(
+            outer_scope.alias, _physical_key(plan.layout.branches[0].layout)
+        )
     else:
         select_list = union_list.select_through(outer_scope.alias)
         _emit_coordinates(select_list, terms, _tpcs_subject(plan, capture_scope), paging)
@@ -1394,15 +1413,19 @@ def _append_branch_rows(
     statement_plan: _StatementPlan,
     branch: _TpcsUnionBranchPlan,
     scope: _EntityRowScope,
-    candidates: str | None,
+    candidates: _DerivedRelation | None,
     parts: list[str],
 ) -> None:
     """Append what selects one union branch's rows: its Table under the
-    caller's predicate, or its Table joined to the ``candidates`` relation."""
+    caller's predicate, or its Table joined to the ``candidates`` relation on
+    the physical key and then on the candidate's `family_variant` against this
+    branch's own variant literal, so a key another concrete's Table stores is
+    never matched."""
     table = f"{scope.table_sql(branch.table)} {scope.alias}"
     if candidates is not None:
-        parts.append(f"from {candidates} join {table}")
-        parts.append("on " + _candidate_match(plan, scope, candidates, branch.variant))
+        variant = scope.dialect.qualified(candidates.alias, "family_variant")
+        parts.append(f"from {candidates.source} join {table}")
+        parts.append(f"on {_key_join(scope, candidates)} and {variant} = '{branch.variant}'")
         return
     parts.append(f"from {table}")
     where_sql = _render_selection(
@@ -1410,40 +1433,6 @@ def _append_branch_rows(
     )
     if where_sql:
         parts.append(f"where {where_sql}")
-
-
-def _union_key(plan: _TpcsUnionReadPlan) -> tuple[AttributeIdentity, ...]:
-    """The contributors of the physical key every branch's Table shares."""
-    key: list[AttributeIdentity] = []
-    for slot in plan.layout.branches[0].layout.physical_primary_key:
-        if not isinstance(slot.contributor, AttributeIdentity):  # pragma: no cover
-            raise InternalError(
-                SQL_GENERATION_FAILED, "a physical primary-key column must be Attribute-owned"
-            )
-        key.append(slot.contributor)
-    return tuple(key)
-
-
-def _candidate_match(
-    plan: _TpcsUnionReadPlan, scope: _EntityRowScope, candidates: str, variant: str
-) -> str:
-    """The join of ``scope``'s Table to the candidate identities: every physical
-    key Column, compared through the encoding the union's result alias carries
-    it in, then the candidate's `family_variant` against this branch's own
-    variant literal, so a key another concrete's Table stores is never matched."""
-    dialect = scope.dialect
-    terms: list[str] = []
-    types = {column.contributor: column.type for column in plan.branches[0].columns}
-    for slot, contributor in zip(scope.layout.physical_primary_key, _union_key(plan), strict=True):
-        neutral_type = types[contributor]
-        if neutral_type is None:  # pragma: no cover - formation types every key Attribute
-            raise InternalError(SQL_GENERATION_FAILED, "a physical key Column has no type")
-        base = dialect.render_scalar(scope.alias, slot.column.name, neutral_type)
-        scope.ctx.bind_structural_all(base.binds)
-        alias = plan.column_of(contributor).result_alias
-        terms.append(f"{dialect.qualified(candidates, alias)} = {base.expression_sql}")
-    terms.append(f"{dialect.qualified(candidates, 'family_variant')} = '{variant}'")
-    return " and ".join(terms)
 
 
 def _locking_tpcs_union(
@@ -1474,7 +1463,7 @@ def _locking_tpcs_union(
         *,
         null_tail: bool = False,
         lock: bool = False,
-        candidates: str | None = None,
+        candidates: _DerivedRelation | None = None,
         identities: bool = False,
     ) -> tuple[LoweredStatement, _SelectListBuilder]:
         return _render_tpcs_union_read(
@@ -1501,7 +1490,7 @@ def _locking_tpcs_union(
         ordinary, ordinary_list = render()
         null_tail, tail_list = render(null_tail=True)
         ordinary_list.require_agreement(tail_list)
-        candidate, _ = _union_null_tail(
+        candidate, candidate_list = _union_null_tail(
             ordinary,
             null_tail,
             ordinary_list,
@@ -1514,12 +1503,14 @@ def _locking_tpcs_union(
             dialect,
             shared_lock=False,
             deferred=deferred,
-            identities=_union_key(plan),
+            identities=_physical_key(plan.layout.branches[0].layout),
         )
     else:
-        candidate, _ = render(identities=True)
+        candidate, candidate_list = render(identities=True)
     alias = "p"
-    body, select_list = render(lock=True, candidates=alias)
+    body, select_list = render(
+        lock=True, candidates=_DerivedRelation((candidate,), alias, alias, candidate_list)
+    )
     ctx: StatementBuilder[_EntityRowScope] = StatementBuilder(resolved, facet, storage, dialect)
     ctx.append_fragment(candidate)
     ctx.append_fragment(body)

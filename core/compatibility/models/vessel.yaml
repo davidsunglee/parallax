@@ -1,9 +1,8 @@
 # An unversioned table-per-concrete-subtype family. A writable unit of work reads it
 # under the Locking strategy (m-concurrency), so a read of the abstract root is a
-# locking `union all` over both concrete tables (m-sql). Barge and Ferry store the
-# same primary keys, so a row one branch locks leaves the same key in the other
-# table writable. Harbor owns vessels through the inherited harborId, so an include
-# level reaching Vessel is a locking union as well.
+# locking `union all` over both concrete tables (m-sql). Harbor owns vessels through
+# the inherited harborId, so an include level reaching Vessel is a locking union as
+# well.
 entities:
   - name: Harbor
     namespace: parallax.compatibility

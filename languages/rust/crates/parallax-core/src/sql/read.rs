@@ -7,8 +7,7 @@ use std::collections::HashSet;
 use std::fmt::Write as _;
 
 use super::text::{
-    FamilyTags, Row, Scoped, Text, key_columns, key_join, member_column, nulls_last, ordering,
-    tag_guard,
+    FamilyTags, Row, Scoped, Text, key_columns, key_join, nulls_last, ordering, tag_guard,
 };
 use super::{Placeholder, ReadInput, ReadLock, StatementTemplate, Window};
 use crate::database_binding::ResolvedBinding;
@@ -238,10 +237,8 @@ impl<'m> SelectList<'_, 'm> {
         dialect: &Dialect,
     ) -> String {
         let concrete = &self.mapping.concretes()[0];
-        model
-            .entity_by_id(concrete.entity)
-            .key_members()
-            .map(|member| {
+        key_columns(model.entity_by_id(concrete.entity))
+            .map(|(member, _)| {
                 dialect
                     .quote(&union.aliases[concrete.member_cells[member.index()]])
                     .into_owned()
@@ -294,30 +291,26 @@ impl<'m> SelectList<'_, 'm> {
             text.verbatim(Cow::Owned(name))
         };
         let variant = union.variants[mapped.table].replace('\'', "''");
-        row.entity
-            .key_members()
-            .map(|member| {
-                let column = member_column(row.entity, member).unwrap_or_else(|| unreachable!());
-                let cell = &union.aliases[mapped.member_cells[member.index()]];
-                format!(
-                    "{CANDIDATES}.{} = {}",
-                    quoted(cell),
-                    text.qualified(row, column)
-                )
-            })
-            .chain(std::iter::once(format!(
-                "{CANDIDATES}.{FAMILY_VARIANT} = '{}'",
-                text.verbatim(Cow::Owned(variant))
-            )))
-            .collect::<Vec<_>>()
-            .join(" and ")
+        let keys = key_join(row.entity, text.dialect(), |_, member, column| {
+            let cell = &union.aliases[mapped.member_cells[member.index()]];
+            format!(
+                "{CANDIDATES}.{} = {}.{}",
+                quoted(cell),
+                row.alias,
+                text.verbatim(column)
+            )
+        });
+        format!(
+            "{keys} and {CANDIDATES}.{FAMILY_VARIANT} = '{}'",
+            text.verbatim(Cow::Owned(variant))
+        )
     }
 
     /// The cells a candidate relation projects over `row`: the identity
     /// cells alone, its key columns.
     fn identity(text: &Text<'m>, row: Row<'m>) -> String {
         key_columns(row.entity)
-            .map(|column| text.qualified(row, column))
+            .map(|(_, column)| text.qualified(row, column))
             .collect::<Vec<_>>()
             .join(", ")
     }
@@ -326,7 +319,7 @@ impl<'m> SelectList<'_, 'm> {
     /// every identity cell, which the relation projects under its column's
     /// own name.
     fn join_back(text: &Text<'m>, row: Row<'m>, candidates: &str) -> String {
-        key_join(row.entity, text.dialect(), |_, column| {
+        key_join(row.entity, text.dialect(), |_, _, column| {
             let column = text.verbatim(column);
             format!("{candidates}.{column} = {}.{column}", row.alias)
         })
