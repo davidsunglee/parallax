@@ -1,0 +1,36 @@
+# An unversioned table-per-concrete-subtype family. A writable unit of work reads it
+# under the Locking strategy (m-concurrency), so a read of the abstract root is a
+# locking `union all` over both concrete tables (m-sql). Barge and Ferry store the
+# same primary keys, so a row one branch locks leaves the same key in the other
+# table writable. Harbor owns vessels through the inherited harborId, so an include
+# level reaching Vessel is a locking union as well.
+entities:
+  - name: Harbor
+    namespace: parallax.compatibility
+    table: harbor
+    attributes:
+      - {name: id, type: int64, primaryKey: true}
+      - {name: name, type: string, maxLength: 32}
+    relationships:
+      - name: vessels
+        cardinality: one-to-many
+        join: {source: id, target: {entity: parallax.compatibility.Vessel, attribute: harborId}}
+  - name: Vessel
+    namespace: parallax.compatibility
+    inheritance: {role: root, strategy: table-per-concrete-subtype}
+    attributes:
+      - {name: id, type: int64, primaryKey: true}
+      - {name: name, type: string, maxLength: 32}
+      - {name: harborId, type: int64, nullable: true}
+  - name: Barge
+    namespace: parallax.compatibility
+    table: vessel_barge
+    inheritance: {role: concrete-subtype, parent: parallax.compatibility.Vessel}
+    attributes:
+      - {name: cargoTons, type: int32, nullable: true}
+  - name: Ferry
+    namespace: parallax.compatibility
+    table: vessel_ferry
+    inheritance: {role: concrete-subtype, parent: parallax.compatibility.Vessel}
+    attributes:
+      - {name: seats, type: int32, nullable: true}

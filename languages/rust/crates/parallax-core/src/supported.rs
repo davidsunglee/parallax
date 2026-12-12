@@ -3,8 +3,7 @@
 //! concrete subtypes' rows so.
 
 use crate::error::{Error, ErrorKind};
-use crate::inheritance::ConcreteSelection;
-use crate::model::{DomainModel, EntityMetadata, Multiplicity, StorageLayout, Temporality};
+use crate::model::{EntityMetadata, Multiplicity, StorageLayout, Temporality};
 
 /// Refuses an entity a read cannot reach, itself or through a concrete
 /// whose rows it decodes: a temporal entity, or one with value objects,
@@ -21,32 +20,6 @@ pub(crate) fn read_root(entity: EntityMetadata<'_>) -> Result<(), Error> {
 /// A family member's writes the family's own protocol judges.
 pub(crate) fn write_target(entity: EntityMetadata<'_>) -> Result<(), Error> {
     admitted(entity)
-}
-
-/// Refuses a read of `selection` that must take a shared row lock where
-/// the concretes it selects are stored in tables of their own: a database
-/// takes no lock on the union that reads them, and the lock cannot be left
-/// out, since it is what licenses a later write of a row it reads.
-pub(crate) fn locking_read(
-    model: &DomainModel,
-    selection: &ConcreteSelection,
-) -> Result<(), Error> {
-    let entity = model.entity_by_id(selection.entity);
-    let one_table = selection.concretes.len() <= 1
-        || entity
-            .placement()
-            .is_none_or(|placement| placement.table_per_hierarchy());
-    one_table.then_some(()).ok_or_else(|| {
-        Error::new(
-            ErrorKind::Usage,
-            "inheritance-locking-read-unsupported",
-            format!(
-                "a read of {} under a shared row lock spans the tables of several concrete \
-                 subtypes, whose union this build cannot lock",
-                entity.identity()
-            ),
-        )
-    })
 }
 
 /// Refuses an entity whose rows are not one table's columns of scalar

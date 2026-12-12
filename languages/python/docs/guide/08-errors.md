@@ -318,10 +318,6 @@ names the gap:
   history or range read that includes relationships. The message names the feature.
 - `subtype-write-set-based-unsupported`: a [predicate write](04-writing.md#predicate-writes)
   over an inheritance family such as `Payment`.
-- `inheritance-locking-read-unsupported`: a read under
-  [locking](05-transactions.md#optimistic-and-locking-concurrency) of a family stored
-  table per concrete subtype, through a type that spans several of its tables, such as
-  `Delivery` in [Modeling](02-modeling.md#inheritance-families).
 - `schema-evolution-unsupported`: `schema_delta` or `coordinated_migration` was asked
   for a schema change the Dialect can't render. That refusal is an `UnsupportedSchemaEvolutionError`, whose
   `dialect_identity` names the Dialect and whose `operations` lists every operation it

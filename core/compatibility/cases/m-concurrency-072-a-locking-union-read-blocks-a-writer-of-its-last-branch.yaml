@@ -1,0 +1,33 @@
+# Transaction A's locking union read holds the shared row lock its last branch took
+# inside its enclosure (m-sql *Locking union read*). Transaction B's update of a row
+# that branch returned waits on it and raises lockWaitTimeout.
+model: models/vessel.yaml
+tags: [m-concurrency, m-inheritance, m-sql, m-dialect, m-db-error, table-per-concrete-subtype, union-all, concurrency, locking-mode, lockWaitTimeout, slice-snapshot-1]
+shape: error
+compileEligibility:
+  mode: run-only
+  reason: single-connection
+  note: "two-session proof that each union branch locks its own rows"
+given:
+  fixtures: true
+when:
+  concurrency:
+    rounds:
+      - A:
+          statements:
+            - sql:
+                postgres: select * from (select t0.id, t0.name, t0.harbor_id, t0.cargo_tons, cast(null as int) seats, 'Barge' family_variant from px.vessel_barge t0 where t0.id < ? for share of t0) p1 union all select * from (select t0.id, t0.name, t0.harbor_id, cast(null as int) cargo_tons, t0.seats, 'Ferry' family_variant from px.vessel_ferry t0 where t0.id < ? for share of t0) p2
+                mariadb: select * from (select t0.id, t0.name, t0.harbor_id, t0.cargo_tons, cast(null as signed) seats, 'Barge' family_variant from px.vessel_barge t0 where t0.id < ? lock in share mode) p1 union all select * from (select t0.id, t0.name, t0.harbor_id, cast(null as signed) cargo_tons, t0.seats, 'Ferry' family_variant from px.vessel_ferry t0 where t0.id < ? lock in share mode) p2
+              binds: [5, 5]
+      - B:
+          raises: true
+          statements:
+            - sql:
+                postgres: update px.vessel_ferry set name = name where id = ?
+                mariadb: update px.vessel_ferry set name = name where id = ?
+              binds: [4]
+then:
+  errorClass: lockWaitTimeout
+  nativeCode:
+    postgres: "55P03"
+    mariadb: 1205

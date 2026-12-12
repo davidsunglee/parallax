@@ -1619,6 +1619,12 @@ _TPCS_ROW_SIBLING_REASON: Final[str] = (
     "mechanism, over a different subtype combination — no distinct developer-facing "
     "spelling to add"
 )
+_LOCKING_UNION_READ_REASON: Final[str] = (
+    "the developer spelling is an ordinary find, page, or include inside a locking "
+    "transaction, which the read-lock stories already show; asked of an abstract "
+    "table-per-concrete-subtype target only the emitted statement differs, locking inside "
+    "each union branch, which the compile/run sweeps grade against the authored goldens"
+)
 _TPCS_UNION_RESULT_SHAPE_REASON: Final[str] = (
     "the developer-facing spelling is `order_by(...)` / `.limit(...)`, already exercised "
     "as an idiomatic example (`m-object-query-003`), asked here of an abstract "
@@ -2594,6 +2600,17 @@ CASE_SKIP_REASONS: Final[dict[str, str]] = {
     "m-inheritance-053": _TPCS_ROW_SIBLING_REASON,
     "m-inheritance-134": _TPCS_UNION_RESULT_SHAPE_REASON,
     "m-inheritance-135": _TPCS_UNION_RESULT_SHAPE_REASON,
+    **dict.fromkeys(
+        (
+            "m-inheritance-180",
+            "m-inheritance-181",
+            "m-inheritance-182",
+            "m-inheritance-183",
+            "m-inheritance-184",
+            "m-read-delivery-019",
+        ),
+        _LOCKING_UNION_READ_REASON,
+    ),
     "m-inheritance-060": _TPH_POLYMORPHIC_EXISTS_SIBLING_REASON,
     "m-inheritance-061": _TPH_POLYMORPHIC_EXISTS_SIBLING_REASON,
     "m-inheritance-062": _TPH_POLYMORPHIC_EXISTS_SIBLING_REASON,

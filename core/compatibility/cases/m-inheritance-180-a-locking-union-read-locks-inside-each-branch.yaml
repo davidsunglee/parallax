@@ -1,0 +1,28 @@
+# A read of an unversioned table-per-concrete-subtype root inside a writable unit of
+# work falls back to the Locking strategy, so it takes the shared row lock. Neither
+# dialect locks a union, so each branch selects from a lock enclosure holding its own
+# select and lock (m-sql *Locking union read*); the predicate stays in each branch.
+model: models/vessel.yaml
+tags: [m-inheritance, m-concurrency, m-sql, m-dialect, table-per-concrete-subtype, union-all, root, type-key, locking-mode, predicate, slice-snapshot-1]
+shape: read
+when:
+  uow: {}
+  objectQuery:
+    target: parallax.compatibility.Vessel
+    predicate:
+      lessThan:
+        path: parallax.compatibility.Vessel.id
+        value: 5
+then:
+  statements:
+    - sql:
+        postgres: select * from (select t0.id, t0.name, t0.harbor_id, t0.cargo_tons, cast(null as int) seats, 'Barge' family_variant from px.vessel_barge t0 where t0.id < ? for share of t0) p1 union all select * from (select t0.id, t0.name, t0.harbor_id, cast(null as int) cargo_tons, t0.seats, 'Ferry' family_variant from px.vessel_ferry t0 where t0.id < ? for share of t0) p2
+        mariadb: select * from (select t0.id, t0.name, t0.harbor_id, t0.cargo_tons, cast(null as signed) seats, 'Barge' family_variant from px.vessel_barge t0 where t0.id < ? lock in share mode) p1 union all select * from (select t0.id, t0.name, t0.harbor_id, cast(null as signed) cargo_tons, t0.seats, 'Ferry' family_variant from px.vessel_ferry t0 where t0.id < ? lock in share mode) p2
+      binds: [5, 5]
+  referenceSql: select id, name, harbor_id, cargo_tons, seats, family_variant from (select id, name, harbor_id, cargo_tons, null as seats, 'Barge' as family_variant from px.vessel_barge union all select id, name, harbor_id, null as cargo_tons, seats, 'Ferry' as family_variant from px.vessel_ferry) vessels where id < 5
+  rows:
+    - { id: 1, name: Ada, harbor_id: 10, cargo_tons: 500, seats: null, _type: parallax.compatibility.Barge }
+    - { id: 2, name: Cleo, harbor_id: 11, cargo_tons: 300, seats: null, _type: parallax.compatibility.Barge }
+    - { id: 3, name: Eve, harbor_id: null, cargo_tons: null, seats: null, _type: parallax.compatibility.Barge }
+    - { id: 4, name: Bea, harbor_id: 10, cargo_tons: null, seats: 120, _type: parallax.compatibility.Ferry }
+  databaseCalls: 1

@@ -980,6 +980,10 @@ UNMIRRORED: Mapping[str, str] = MappingProxyType(
             "no mirror authored; it composes the mirrored `payment`'s table-per-hierarchy with "
             "the root-owned optimistic-lock version `account` proves"
         ),
+        "vessel": (
+            "no mirror authored; it is the mirrored `document`'s table-per-concrete-subtype "
+            "family under an unversioned root, related from an owner as `workshop` relates one"
+        ),
         "workshop": (
             "no mirror authored; a model composes any number of classes and the mirrored "
             "`document` "

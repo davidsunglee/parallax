@@ -13,7 +13,7 @@ use parallax::{
     AttributeMetadata, DomainModel, EntityMetadata, InheritanceMetadata, Inserted, Node, Readable,
     TxnContext, Value, Version, Wire, WireDraft, WireRow,
 };
-use parallax_yaml_json::{JsonValue, Mapping};
+use parallax_yaml_json::{JsonValue, Mapping, to_value};
 
 use super::recording::Purpose;
 use super::{Context, Emission, Failure, Ran, count};
@@ -507,10 +507,17 @@ impl Evidence {
 }
 
 /// Pushes `node`, an object of `entity`, onto `reached` under its entity's
-/// name, then each object a relationship its read included at its path
+/// name and, a family member's, its concrete's besides, then each object a relationship its read included at its path
 /// reaches.
 fn reach(entity: EntityMetadata<'_>, node: &Node<Wire>, reached: &mut Vec<Reached>) {
     reached.push((entity.identity().to_string(), node.clone()));
+    let concrete = match to_value(&node.to_wire()) {
+        Ok(JsonValue::Mapping(members)) => super::concrete_of(entity, &members).ok(),
+        _ => None,
+    };
+    if let Some(concrete) = concrete.filter(|concrete| concrete.id() != entity.id()) {
+        reached.push((concrete.identity().to_string(), node.clone()));
+    }
     for relationship in entity.relationships() {
         let target = relationship.target();
         if super::reaches_many(relationship) {

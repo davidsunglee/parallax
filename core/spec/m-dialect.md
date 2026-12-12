@@ -974,7 +974,9 @@ placement-free spelling `m-read-planning-012` already witnesses).
   its shared-row-lock form after every other clause — **Postgres**
   `for share of t0` (the alias-qualified `for share`), **MariaDB** the unaliased
   **`lock in share mode`** (no `for share` keyword; MDEV-17514). An object find
-  requesting no lock is returned unchanged.
+  requesting no lock is returned unchanged. A table-per-concrete-subtype union
+  appends the form to each branch's select inside its lock enclosure instead, since
+  neither dialect locks a union (`m-sql` *Locking union read*).
 
   Only the root alias's rows are locked. Postgres's qualified form names the root
   alias, so a locking read may join shared to-one targets and their owner results

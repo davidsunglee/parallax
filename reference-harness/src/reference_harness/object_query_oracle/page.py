@@ -26,6 +26,7 @@ from ..case_assertions import CaseFailure
 from ..inheritance import STRATEGY_TPCS, query_position
 from ..sql_canonical import NonCanonicalError, page_order, sqlglot_dialect
 from ..sql_join_back import join_back_candidate
+from ..sql_locked_union import candidate_relation
 from ..sql_wrapped_union import WrapOrderKey, assert_page_order
 from . import execute, graph, includes, materialize, row, seek
 from .executor import ReadExecutor
@@ -229,9 +230,16 @@ def _assert_window(
         raise CaseFailure(f"{where} is no select; a page reads in its Continuation Order.")
     positions = _bind_positions(tree, dialect)
     _refuse_capture_cells(case, tree, where)
-    locked = bool(tree.args.get("locks"))
     try:
-        window_select = join_back_candidate(tree, dialect, case) if locked else tree
+        # A capped locking union selects its window in the candidate relation `p` it
+        # declares, and the branches joining back to it carry the lock (m-sql
+        # *Locking union read*).
+        declared = candidate_relation(tree)
+        locked = bool(tree.args.get("locks")) or declared is not None
+        if declared is not None:
+            window_select = declared
+        else:
+            window_select = join_back_candidate(tree, dialect, case) if locked else tree
         if window_select is not None:
             _assert_continuation_order(case, dialect, tree, window_select, positions, binds)
     except NonCanonicalError as error:

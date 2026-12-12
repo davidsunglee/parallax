@@ -1,0 +1,61 @@
+# Transaction A reads the second page of Vessel ordered by name, one root and its
+# lookahead (Bea and Cleo), under the shared row lock. The window is selected in the
+# unlocked candidate relation, so only the rows the page returns are locked (m-sql
+# *Locking union read*). Transaction B updates the row the offset skipped (Barge 1)
+# and a row past the window (Ferry 5); each proceeds. B's update of Bea then waits for
+# A, and finishes once A commits. PostgreSQL alone: MariaDB also locks the rows its
+# plan scans to find the window's rows.
+model: models/vessel.yaml
+tags: [m-concurrency, m-inheritance, m-read-delivery, m-sql, table-per-concrete-subtype, union-all, paged-delivery, concurrency, locking-mode, slice-snapshot-1]
+shape: concurrencySuccess
+compileEligibility:
+  mode: run-only
+  reason: single-connection
+  note: "two-session proof of a capped locking union's lock footprint"
+given:
+  fixtures: true
+when:
+  concurrency:
+    rounds:
+      - A:
+          kind: read
+          statements:
+            - sql:
+                postgres: with p as (select u.id, u.family_variant from (select t0.id, t0.name, t0.harbor_id, t0.cargo_tons, cast(null as int) seats, 'Barge' family_variant from px.vessel_barge t0 union all select t0.id, t0.name, t0.harbor_id, cast(null as int) cargo_tons, t0.seats, 'Ferry' family_variant from px.vessel_ferry t0) u order by u.name asc, u.id asc limit ? offset ?) select u.id, u.name, u.harbor_id, u.cargo_tons, u.seats, u.family_variant from (select * from (select t0.id, t0.name, t0.harbor_id, t0.cargo_tons, cast(null as int) seats, 'Barge' family_variant from p join px.vessel_barge t0 on p.id = t0.id and p.family_variant = 'Barge' for share of t0) p1 union all select * from (select t0.id, t0.name, t0.harbor_id, cast(null as int) cargo_tons, t0.seats, 'Ferry' family_variant from p join px.vessel_ferry t0 on p.id = t0.id and p.family_variant = 'Ferry' for share of t0) p2) u order by u.name asc, u.id asc
+              binds: [2, 1]
+          expectRows:
+            - { id: 4, name: Bea, harbor_id: 10, cargo_tons: null, seats: 120, family_variant: Ferry }
+            - { id: 2, name: Cleo, harbor_id: 11, cargo_tons: 300, seats: null, family_variant: Barge }
+      - B:
+          kind: write
+          statements:
+            - sql:
+                postgres: update px.vessel_barge set name = ? where id = ?
+              binds: [Abby, 1]
+            - sql:
+                postgres: update px.vessel_ferry set name = ? where id = ?
+              binds: [Dora, 5]
+          affectedRows: [1, 1]
+      - B:
+          kind: write
+          blocks: true
+          statements:
+            - sql:
+                postgres: update px.vessel_ferry set name = ? where id = ?
+              binds: [Beth, 4]
+          affectedRows: [1]
+      - A:
+          kind: commit
+      - B:
+          kind: commit
+then:
+  tableState:
+    px:
+      vessel_barge:
+        - { id: 1, name: Abby, harbor_id: 10, cargo_tons: 500 }
+        - { id: 2, name: Cleo, harbor_id: 11, cargo_tons: 300 }
+        - { id: 3, name: Eve, harbor_id: null, cargo_tons: null }
+      vessel_ferry:
+        - { id: 4, name: Beth, harbor_id: 10, seats: 120 }
+        - { id: 5, name: Dora, harbor_id: 11, seats: 80 }
+        - { id: 6, name: Fay, harbor_id: null, seats: null }

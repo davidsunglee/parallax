@@ -13,13 +13,15 @@ use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use parallax::{DomainModel, Node, ScopedDatabase, TxnContext, Value, Wire, WireQuery};
+use parallax::{ColumnType, DomainModel, Node, ScopedDatabase, TxnContext, Value, Wire, WireQuery};
 use parallax_yaml_json::{JsonValue, Mapping, to_value};
 use tokio::sync::{Mutex, mpsc, oneshot};
 
 use super::recording::Purpose;
 use super::writes::{self, Evidence, Write};
-use super::{Call, Context, Delivered, Delivery, Emission, Failure, Ran, count, object};
+use super::{
+    Call, Context, Delivered, Delivery, Emission, Failure, Ran, concrete_of, count, object,
+};
 use crate::corpus::{self, Unassembled};
 use crate::wire;
 
@@ -319,14 +321,23 @@ fn expect_rows(context: &Context<'_>, fields: &Mapping) -> Result<(), Unassemble
     let rows = rows
         .iter()
         .map(|row| {
-            entity
-                .attributes()
-                .map(|attribute| match member(row, attribute.column()) {
-                    None => Ok(Value::Null),
-                    Some(literal) => wire::value(attribute.neutral_type(), literal)
-                        .ok_or_else(|| format!("{literal:?} is no {}", attribute.name())),
+            let JsonValue::Mapping(members) = row else {
+                return Err(format!("{row:?} is no row"));
+            };
+            let concrete = concrete_of(entity, members)?;
+            let mut refused = None;
+            let cells = entity.read_cells(concrete, |column| {
+                let (Some(literal), ColumnType::Scalar { neutral_type, .. }) =
+                    (member(row, column.name()), column.data_type())
+                else {
+                    return Value::Null;
+                };
+                wire::value(neutral_type, literal).unwrap_or_else(|| {
+                    refused = Some(format!("{literal:?} is no {}", column.name()));
+                    Value::Null
                 })
-                .collect()
+            });
+            refused.map_or(Ok(cells), Err)
         })
         .collect::<Result<_, _>>()?;
     context.answer(rows);

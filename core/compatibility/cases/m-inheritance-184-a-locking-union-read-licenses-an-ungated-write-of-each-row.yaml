@@ -1,0 +1,59 @@
+# The shared lock a locking union read takes in each branch licenses an ungated
+# write of every row it publishes (m-unit-work *What licenses a Locking write*): the
+# read observes Barge 2 and Ferry 5, the two vessels of harbor 11, and the unit of
+# work updates each through its own table.
+model: models/vessel.yaml
+tags: [m-inheritance, m-concurrency, m-sql, m-dialect, table-per-concrete-subtype, union-all, root, type-key, locking-mode, m-unit-work, scenario, update, slice-snapshot-1]
+shape: scenario
+given:
+  fixtures: true
+when:
+  scenario:
+    - uow: locked
+      objectQuery:
+        target: parallax.compatibility.Vessel
+        predicate:
+          eq:
+            path: parallax.compatibility.Vessel.harborId
+            value: 11
+      databaseCalls: 1
+      note: the unversioned family resolves to Locking, so each branch locks the row it returns
+      statements:
+        - sql:
+            postgres: select * from (select t0.id, t0.name, t0.harbor_id, t0.cargo_tons, cast(null as int) seats, 'Barge' family_variant from px.vessel_barge t0 where t0.harbor_id = ? for share of t0) p1 union all select * from (select t0.id, t0.name, t0.harbor_id, cast(null as int) cargo_tons, t0.seats, 'Ferry' family_variant from px.vessel_ferry t0 where t0.harbor_id = ? for share of t0) p2
+            mariadb: select * from (select t0.id, t0.name, t0.harbor_id, t0.cargo_tons, cast(null as signed) seats, 'Barge' family_variant from px.vessel_barge t0 where t0.harbor_id = ? lock in share mode) p1 union all select * from (select t0.id, t0.name, t0.harbor_id, cast(null as signed) cargo_tons, t0.seats, 'Ferry' family_variant from px.vessel_ferry t0 where t0.harbor_id = ? lock in share mode) p2
+          binds: [11, 11]
+      expectRows:
+        - { id: 2, name: Cleo, harbor_id: 11, cargo_tons: 300, seats: null, _type: parallax.compatibility.Barge }
+        - { id: 5, name: Dot, harbor_id: 11, cargo_tons: null, seats: 80, _type: parallax.compatibility.Ferry }
+    - uow: locked
+      write:
+        - mutation: amend
+          entity: parallax.compatibility.Barge
+          row: { id: 2, name: Clara }
+        - mutation: amend
+          entity: parallax.compatibility.Ferry
+          row: { id: 5, name: Dora }
+      databaseCalls: 2
+      note: each update is ungated and addresses its concrete's own table; the group commits after this step
+      statements:
+        - sql:
+            postgres: update px.vessel_barge set name = ? where id = ?
+            mariadb: update px.vessel_barge set name = ? where id = ?
+          binds: [Clara, 2]
+        - sql:
+            postgres: update px.vessel_ferry set name = ? where id = ?
+            mariadb: update px.vessel_ferry set name = ? where id = ?
+          binds: [Dora, 5]
+then:
+  databaseCalls: 3
+  tableState:
+    px:
+      vessel_barge:
+        - { id: 1, name: Ada, harbor_id: 10, cargo_tons: 500 }
+        - { id: 2, name: Clara, harbor_id: 11, cargo_tons: 300 }
+        - { id: 3, name: Eve, harbor_id: null, cargo_tons: null }
+      vessel_ferry:
+        - { id: 4, name: Bea, harbor_id: 10, seats: 120 }
+        - { id: 5, name: Dora, harbor_id: 11, seats: 80 }
+        - { id: 6, name: Fay, harbor_id: null, seats: null }

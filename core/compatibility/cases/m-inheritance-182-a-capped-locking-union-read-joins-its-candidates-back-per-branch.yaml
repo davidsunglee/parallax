@@ -1,0 +1,29 @@
+# A capped locking union read cannot lock in its branches, which would lock every row
+# each one selects. It selects the capped window unlocked in the candidate relation
+# `p`, and each branch joins its own table back to `p` on the key and its variant
+# spelling and locks only the rows it matches (m-sql *Locking union read*).
+model: models/vessel.yaml
+tags: [m-inheritance, m-concurrency, m-sql, m-dialect, table-per-concrete-subtype, union-all, root, type-key, locking-mode, orderBy, ordering, limit, slice-snapshot-1]
+shape: read
+when:
+  uow: {}
+  objectQuery:
+    target: parallax.compatibility.Vessel
+    predicate:
+      "true": {}
+    orderBy:
+      - attr: parallax.compatibility.Vessel.name
+        direction: asc
+    limit: 3
+then:
+  statements:
+    - sql:
+        postgres: with p as (select u.id, u.family_variant from (select t0.id, t0.name, t0.harbor_id, t0.cargo_tons, cast(null as int) seats, 'Barge' family_variant from px.vessel_barge t0 union all select t0.id, t0.name, t0.harbor_id, cast(null as int) cargo_tons, t0.seats, 'Ferry' family_variant from px.vessel_ferry t0) u order by u.name asc limit ?) select u.id, u.name, u.harbor_id, u.cargo_tons, u.seats, u.family_variant from (select * from (select t0.id, t0.name, t0.harbor_id, t0.cargo_tons, cast(null as int) seats, 'Barge' family_variant from p join px.vessel_barge t0 on p.id = t0.id and p.family_variant = 'Barge' for share of t0) p1 union all select * from (select t0.id, t0.name, t0.harbor_id, cast(null as int) cargo_tons, t0.seats, 'Ferry' family_variant from p join px.vessel_ferry t0 on p.id = t0.id and p.family_variant = 'Ferry' for share of t0) p2) u order by u.name asc
+        mariadb: with p as (select u.id, u.family_variant from (select t0.id, t0.name, t0.harbor_id, t0.cargo_tons, cast(null as signed) seats, 'Barge' family_variant from px.vessel_barge t0 union all select t0.id, t0.name, t0.harbor_id, cast(null as signed) cargo_tons, t0.seats, 'Ferry' family_variant from px.vessel_ferry t0) u order by u.name asc limit ?) select u.id, u.name, u.harbor_id, u.cargo_tons, u.seats, u.family_variant from (select * from (select t0.id, t0.name, t0.harbor_id, t0.cargo_tons, cast(null as signed) seats, 'Barge' family_variant from p join px.vessel_barge t0 on p.id = t0.id and p.family_variant = 'Barge' lock in share mode) p1 union all select * from (select t0.id, t0.name, t0.harbor_id, cast(null as signed) cargo_tons, t0.seats, 'Ferry' family_variant from p join px.vessel_ferry t0 on p.id = t0.id and p.family_variant = 'Ferry' lock in share mode) p2) u order by u.name asc
+      binds: [3]
+  referenceSql: select id, name, harbor_id, cargo_tons, seats, family_variant from (select id, name, harbor_id, cargo_tons, null as seats, 'Barge' as family_variant from px.vessel_barge union all select id, name, harbor_id, null as cargo_tons, seats, 'Ferry' as family_variant from px.vessel_ferry) vessels order by name asc limit 3
+  rows:
+    - { id: 1, name: Ada, harbor_id: 10, cargo_tons: 500, seats: null, _type: parallax.compatibility.Barge }
+    - { id: 4, name: Bea, harbor_id: 10, cargo_tons: null, seats: 120, _type: parallax.compatibility.Ferry }
+    - { id: 2, name: Cleo, harbor_id: 11, cargo_tons: 300, seats: null, _type: parallax.compatibility.Barge }
+  databaseCalls: 1

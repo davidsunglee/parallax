@@ -25,7 +25,6 @@ use crate::sql::{
     MappedConcrete, ReadInputs, ReadLock, StatementCache, StatementShape, StatementTemplate,
     Window, binds,
 };
-use crate::supported::locking_read;
 use crate::value::{EntityRow, KeyValue, ObjectKey, Value};
 use crate::value_types::ConversionError;
 
@@ -885,9 +884,6 @@ pub(crate) async fn read(
     let tree = plan.includes();
     let answer = if plan.reads_roots() {
         let lock = reading.lock(tree.entity(0));
-        if lock == ReadLock::Shared {
-            locking_read(model, &plan.root_fetch().selection)?;
-        }
         let shape = StatementShape::read(plan, lock);
         let template = reading.template(&shape);
         let inputs = ReadInputs {

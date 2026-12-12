@@ -33,6 +33,7 @@ from ..case_assertions import CaseFailure
 from ..ddl_builder import declared_contributors, placeholder_cast_type
 from ..inheritance import Family
 from ..sql_canonical import NonCanonicalError, sqlglot_dialect
+from ..sql_locked_union import candidate_relation, join_back_base, join_back_keys
 from ..sql_wrapped_union import (
     WrapFacts,
     WrapOrderKey,
@@ -386,7 +387,14 @@ def assert_union_shape(
             continue
         tree = sqlglot.parse_one(statements[0], read=sqlglot_dialect(dialect))
         assert_union_all_only(case, tree)
-        dialect_facts = replace(facts, binds=tuple(case.statement_binds(0, dialect)))
+        binds = tuple(case.statement_binds(0, dialect))
+        dialect_facts = replace(facts, binds=binds)
+        candidates = _candidate_relation(case, tree)
+        if candidates is not None:
+            _assert_capped_locking_union(
+                case, tree, candidates, view, branch_variants, dialect, dialect_facts
+            )
+            continue
         _assert_union_branches(
             case,
             union_branch_selects(_union_all_body(case, tree, dialect, dialect_facts)),
@@ -394,6 +402,91 @@ def assert_union_shape(
             branch_variants,
             dialect,
         )
+
+
+def _candidate_relation(case: Case, tree: Any) -> exp.Select | None:
+    try:
+        return candidate_relation(tree)
+    except NonCanonicalError as error:
+        raise CaseFailure(f"{case.path.name}: {error}") from error
+
+
+def _assert_capped_locking_union(
+    case: Case,
+    tree: Any,
+    candidates: exp.Select,
+    view: PositionLayoutView,
+    branch_variants: list[tuple[PositionBranch, str]],
+    dialect: str,
+    facts: WrapFacts,
+) -> None:
+    """Assert a capped locking union read (m-sql *Locking union read*).
+
+    Its candidate relation is the unlocked read of the same query, projecting only the
+    identity cells through its wrap and carrying the window, so its branches and tail
+    are graded as an unlocked read's, against the binds that precede the statement's
+    body. The body then reads one join-back branch per Table: each joins its Table to
+    the candidates on the complete physical key and its own variant, and the union is
+    wrapped only to order, never to cap.
+    """
+    width = sum(1 for _ in candidates.find_all(exp.Placeholder))
+    window = replace(facts, binds=None if facts.binds is None else facts.binds[:width])
+    try:
+        union = wrapped_union_source(candidates, dialect, window, identity_only=True)
+    except NonCanonicalError as error:
+        raise CaseFailure(
+            f"{case.path.name}: the candidate relation of a capped locking union does not "
+            f"wrap its `union all` as the unlocked read does: {error}"
+        ) from error
+    if union is None:
+        raise CaseFailure(
+            f"{case.path.name}: the candidate relation of a capped locking union is the "
+            f"unlocked read's wrapped `union all` (m-sql)."
+        )
+    aliases = result_aliases(list(view.column_spellings))
+    keys = _key_aliases(view, branch_variants, aliases)
+    identity = [cell.alias_or_name for cell in candidates.expressions]
+    if identity != [alias for alias, _ in keys] + [VARIANT_COLUMN]:
+        raise CaseFailure(
+            f"{case.path.name}: the candidate relation projects {identity}, not the key cells "
+            f"{[alias for alias, _ in keys]} then {VARIANT_COLUMN!r} (m-sql)."
+        )
+    _assert_union_branches(case, union_branch_selects(union), view, branch_variants, dialect)
+    body = tree.copy()
+    body.set("with_", None)
+    unlimited = replace(facts, limit=None, offset=None)
+    branches = union_branch_selects(_union_all_body(case, body, dialect, unlimited))
+    _assert_union_branches(case, branches, view, branch_variants, dialect)
+    for position, (branch, (position_branch, name)) in enumerate(
+        zip(branches, branch_variants, strict=True)
+    ):
+        expected = [
+            (alias, slot.column)
+            for slot in position_branch.layout.physical_primary_key
+            for alias, contributor in keys
+            if contributor == slot.contributor
+        ]
+        if join_back_base(branch) is None or join_back_keys(branch) != expected:
+            raise CaseFailure(
+                f"{case.path.name}: `union all` branch {position} ({name!r}) of a capped "
+                f"locking union joins its Table back to the candidates on {expected} and its "
+                f"variant (m-sql)."
+            )
+
+
+def _key_aliases(
+    view: PositionLayoutView,
+    branch_variants: list[tuple[PositionBranch, str]],
+    aliases: list[str],
+) -> list[tuple[str, Any]]:
+    """The result alias and contributor of each primary-key cell, in key order."""
+    layout = branch_variants[0][0].layout
+    by_contributor = {
+        column.contributor: alias for alias, column in zip(aliases, view.columns, strict=True)
+    }
+    return [
+        (by_contributor[slot.contributor], slot.contributor) for slot in layout.physical_primary_key
+    ]
 
 
 def _assert_union_branches(
@@ -422,7 +515,12 @@ def _assert_union_branches(
         zip(branches, branch_variants, strict=True)
     ):
         table = position_branch.layout.table
-        branch_tables = [source.name for source in branch.find_all(exp.Table)]
+        base = join_back_base(branch)
+        branch_tables = (
+            [base.name]
+            if base is not None
+            else [source.name for source in branch.find_all(exp.Table)]
+        )
         if not branch_tables or branch_tables[0] != table:
             raise CaseFailure(
                 f"{case.path.name}: `union all` branch {position} must read from "

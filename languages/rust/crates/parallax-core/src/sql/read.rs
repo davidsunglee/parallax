@@ -1,13 +1,14 @@
 //! The read renderer: a read's select list, its stream-page seek branches,
-//! and the locking select that joins an unlocked candidate relation back to
-//! its table.
+//! the locking select that joins an unlocked candidate relation back to its
+//! table, and the locking union that encloses each branch's lock.
 
 use std::borrow::Cow;
 use std::collections::HashSet;
 use std::fmt::Write as _;
 
 use super::text::{
-    FamilyTags, Row, Scoped, Text, key_columns, key_join, nulls_last, ordering, tag_guard,
+    FamilyTags, Row, Scoped, Text, key_columns, key_join, member_column, nulls_last, ordering,
+    tag_guard,
 };
 use super::{Placeholder, ReadInput, ReadLock, StatementTemplate, Window};
 use crate::database_binding::ResolvedBinding;
@@ -47,6 +48,9 @@ const ATTRIBUTE: &str = "parallax_attr_";
 /// The result alias of the variant spelling each branch of a union
 /// projects.
 const FAMILY_VARIANT: &str = "family_variant";
+/// The name of the unlocked candidate relation a capped locking union
+/// declares ahead of its statement.
+const CANDIDATES: &str = "p";
 
 /// What a read projects: the cells of its concrete selection's mapping, the
 /// variant spelling of a union's branch, then the sort-key values a stream
@@ -224,6 +228,91 @@ impl<'m> SelectList<'_, 'm> {
         dialect.quote(&union.aliases[cell]).into_owned()
     }
 
+    /// The cells a union's candidate relation projects through its
+    /// enclosing select: the result alias of each key cell, in key order,
+    /// then the variant spelling.
+    fn union_identity(
+        &self,
+        union: &UnionCells<'_>,
+        model: &DomainModel,
+        dialect: &Dialect,
+    ) -> String {
+        let concrete = &self.mapping.concretes()[0];
+        model
+            .entity_by_id(concrete.entity)
+            .key_members()
+            .map(|member| {
+                dialect
+                    .quote(&union.aliases[concrete.member_cells[member.index()]])
+                    .into_owned()
+            })
+            .chain(std::iter::once(FAMILY_VARIANT.to_owned()))
+            .map(|cell| format!("u.{cell}"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+
+    /// The cells read through the enclosing select `u` of a union: each
+    /// cell's result alias and the variant spelling, then each sort key of
+    /// `order` captured from its cell under its capture alias.
+    fn union_through(
+        &self,
+        union: &UnionCells<'_>,
+        order: &[MemberSortKey],
+        dialect: &Dialect,
+    ) -> String {
+        union
+            .aliases
+            .iter()
+            .map(|cell| format!("u.{}", dialect.quote(cell)))
+            .chain(std::iter::once(format!("u.{FAMILY_VARIANT}")))
+            .chain(order.iter().zip(self.capture_aliases).map(|(term, alias)| {
+                format!(
+                    "u.{} {alias}",
+                    self.union_alias(term.member, union, dialect)
+                )
+            }))
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+
+    /// The match of `row`, which reads the table of the mapping's concrete
+    /// at `concrete`, to the union's candidate relation: each key column to
+    /// the candidate's cell for it, in key order, then the candidate's
+    /// variant spelling to the concrete's own, so a key another concrete's
+    /// table also stores is never matched.
+    fn union_join_back(
+        &self,
+        text: &Text<'m>,
+        row: Row<'m>,
+        concrete: usize,
+        union: &UnionCells<'m>,
+    ) -> String {
+        let mapped = &self.mapping.concretes()[concrete];
+        let quoted = |name: &str| {
+            let name = text.dialect().quote(name).into_owned();
+            text.verbatim(Cow::Owned(name))
+        };
+        let variant = union.variants[mapped.table].replace('\'', "''");
+        row.entity
+            .key_members()
+            .map(|member| {
+                let column = member_column(row.entity, member).unwrap_or_else(|| unreachable!());
+                let cell = &union.aliases[mapped.member_cells[member.index()]];
+                format!(
+                    "{CANDIDATES}.{} = {}",
+                    quoted(cell),
+                    text.qualified(row, column)
+                )
+            })
+            .chain(std::iter::once(format!(
+                "{CANDIDATES}.{FAMILY_VARIANT} = '{}'",
+                text.verbatim(Cow::Owned(variant))
+            )))
+            .collect::<Vec<_>>()
+            .join(" and ")
+    }
+
     /// The cells a candidate relation projects over `row`: the identity
     /// cells alone, its key columns.
     fn identity(text: &Text<'m>, row: Row<'m>) -> String {
@@ -268,13 +357,14 @@ impl<'m> SelectList<'_, 'm> {
 /// branches are ordered and capped as one.
 ///
 /// A database locks every row a locking select scans, and accepts no lock
-/// on a union's branches, so a locking read with an offset, or with two
-/// branches, selects its rows unlocked and locks them in an outer select
-/// that joins them back to the table.
+/// on a union's branches, so a locking read of one table with an offset, or
+/// with two branches, selects its rows unlocked and locks them in an outer
+/// select that joins them back to the table.
 ///
 /// A read of concretes stored in tables of their own is a union of one
 /// branch per table, or two where a seek has two parts, each projecting
-/// every cell and the variant spelling of its table's concrete. A read of
+/// every cell and the variant spelling of its table's concrete, and each
+/// locking inside an enclosure of its own where the read locks. A read of
 /// one such concrete reads its table alone, and a read of a family's
 /// shared table tests each row's tag against the concretes it selects,
 /// unless it is the unnarrowed read of the family's root.
@@ -431,16 +521,46 @@ fn render_one_table<'m>(
 /// has two parts, each restarting its aliases at `t0` and binding in text
 /// order. A read that orders or caps encloses the union in an outer select
 /// that orders by the cells' result aliases and caps it, binding the cap
-/// after every branch. It takes no lock: a locking read of such concretes
-/// is refused before its statement exists.
+/// after every branch.
+///
+/// A database takes no lock on a union, so a locking read locks inside its
+/// branches, each enclosed in a derived table of its own. An uncapped one
+/// locks each branch as it stands. A capped one would lock every row a
+/// branch selects, not only those the cap keeps, so it first selects the
+/// keys and variant spelling of the rows it keeps in an unlocked candidate
+/// relation, and each table's branch joins it back and locks the rows it
+/// matches.
 fn render_union<'m>(
     model: &'m DomainModel,
     clauses: Clauses<'_>,
     binding: &'m ResolvedBinding,
     (select, union): (&SelectList<'_, 'm>, &UnionCells<'m>),
 ) -> (String, Vec<Placeholder<ReadInput>>) {
-    debug_assert_eq!(clauses.lock, ReadLock::None, "a union takes no lock");
     let dialect = binding.dialect();
+    let window: &[ReadInput] = match clauses.window {
+        Window::Whole => &[],
+        Window::Limit | Window::Stream { .. } => &[ReadInput::RowCount],
+        Window::LimitOffset => &[ReadInput::RowCount, ReadInput::Offset],
+    };
+    let order = union_order(model, clauses.sort_keys, (select, union), dialect);
+    if clauses.lock == ReadLock::Shared && !window.is_empty() {
+        let (candidates, placeholders) =
+            render_union_candidates(model, clauses, binding, (select, union), &order);
+        let joined: Vec<String> = (0..select.mapping.concretes().len())
+            .map(|concrete| render_union_join_back(model, binding, (select, union), concrete))
+            .collect();
+        let rows = enclosed(joined);
+        let body = if order.is_empty() {
+            rows
+        } else {
+            let cells = select.union_through(union, clauses.sort_keys, dialect);
+            wrapped(&cells, &rows, None, &order, "")
+        };
+        return (
+            format!("with {CANDIDATES} as ({candidates}) {body}"),
+            placeholders,
+        );
+    }
     let parts = match clauses.window {
         Window::Stream { seek: Some(nulls) } if two_part_seek(model, &clauses, nulls, dialect) => {
             vec![Continued::After(nulls), Continued::NullTail]
@@ -452,35 +572,62 @@ fn render_union<'m>(
     };
     let (branches, placeholders): (Vec<String>, Vec<_>) = parts
         .into_iter()
-        .flat_map(|continued| {
-            select
-                .mapping
-                .concretes()
-                .iter()
-                .map(move |concrete| Branch {
-                    entity: model.entity_by_id(concrete.entity),
-                    guard: None,
-                    table: concrete.table,
-                    projection: Projection::Rows(select),
-                    continued,
-                    own_tail: false,
-                })
-        })
+        .flat_map(|continued| union_branches(model, select, continued))
         .map(|branch| render_branch(model, clauses, binding, branch))
         .unzip();
     let mut placeholders: Vec<Placeholder<ReadInput>> =
         placeholders.into_iter().flatten().collect();
-    let union_all = branches.join(" union all ");
-    let window: &[ReadInput] = match clauses.window {
-        Window::Whole => &[],
-        Window::Limit | Window::Stream { .. } => &[ReadInput::RowCount],
-        Window::LimitOffset => &[ReadInput::RowCount, ReadInput::Offset],
+    let union_all = if clauses.lock == ReadLock::Shared {
+        enclosed(branches)
+    } else {
+        branches.join(" union all ")
     };
-    if clauses.sort_keys.is_empty() && window.is_empty() {
+    placeholders.extend(window.iter().map(|&input| Placeholder::Scalar(input)));
+    if order.is_empty() && window.is_empty() {
         return (union_all, placeholders);
     }
-    let order = clauses
-        .sort_keys
+    (
+        wrapped(
+            &select.through("u", dialect),
+            &union_all,
+            None,
+            &order,
+            window_tail(window),
+        ),
+        placeholders,
+    )
+}
+
+/// One branch per table of the mapping's concretes, each starting where
+/// `continued` says.
+fn union_branches<'s, 'a, 'm>(
+    model: &'m DomainModel,
+    select: &'s SelectList<'a, 'm>,
+    continued: Continued<'s>,
+) -> impl Iterator<Item = Branch<'s, 'a, 'm>> {
+    select
+        .mapping
+        .concretes()
+        .iter()
+        .map(move |concrete| Branch {
+            entity: model.entity_by_id(concrete.entity),
+            guard: None,
+            table: concrete.table,
+            projection: Projection::Rows(select),
+            continued,
+            own_tail: false,
+        })
+}
+
+/// The `order by` terms of a union's enclosing select: each sort key over
+/// its cell's result alias.
+fn union_order(
+    model: &DomainModel,
+    order: &[MemberSortKey],
+    (select, union): (&SelectList<'_, '_>, &UnionCells<'_>),
+    dialect: &Dialect,
+) -> Vec<String> {
+    order
         .iter()
         .map(|term| {
             let alias = select.union_alias(term.member, union, dialect);
@@ -490,22 +637,168 @@ fn render_union<'m>(
                 .nullable();
             ordering(&format!("u.{alias}"), term, nullable, dialect)
         })
-        .collect::<Vec<_>>();
-    let mut sql = format!(
-        "select {} from ({union_all}) u",
-        select.through("u", dialect)
-    );
-    if !order.is_empty() {
-        let _ = write!(sql, " order by {}", order.join(", "));
-    }
-    let tail = match window {
+        .collect()
+}
+
+/// The cap and offset clauses binding `window`, with their leading space.
+fn window_tail(window: &[ReadInput]) -> &'static str {
+    match window {
         [] => "",
         [_] => " limit ?",
         _ => " limit ? offset ?",
+    }
+}
+
+/// The unlocked candidate relation of a capped locking union: the unlocked
+/// union of a branch per table, projecting no capture, enclosed as `u`,
+/// conditioned by a stream page's seek over the cells' result aliases,
+/// ordered by `order` and capped, and projecting the identity cells alone.
+/// Where the seek has two parts, each is such an enclosing select capturing
+/// its sort keys and capped of its own, and the union of the two is ordered
+/// by those captures and capped again.
+fn render_union_candidates<'m>(
+    model: &'m DomainModel,
+    clauses: Clauses<'_>,
+    binding: &'m ResolvedBinding,
+    (select, union): (&SelectList<'_, 'm>, &UnionCells<'m>),
+    order: &[String],
+) -> (String, Vec<Placeholder<ReadInput>>) {
+    let dialect = binding.dialect();
+    let uncaptured = Clauses {
+        lock: ReadLock::None,
+        sort_keys: &[],
+        ..clauses
     };
+    let mut placeholders = Vec::new();
+    let union_all = |placeholders: &mut Vec<Placeholder<ReadInput>>| {
+        let (branches, bound): (Vec<String>, Vec<_>) =
+            union_branches(model, select, Continued::Start)
+                .map(|branch| render_branch(model, uncaptured, binding, branch))
+                .unzip();
+        placeholders.extend(bound.into_iter().flatten());
+        branches.join(" union all ")
+    };
+    let column =
+        |term: &MemberSortKey| format!("u.{}", select.union_alias(term.member, union, dialect));
+    let condition = |continued, placeholders: &mut Vec<Placeholder<ReadInput>>| {
+        let text = Text::new(model, binding);
+        let condition = match continued {
+            Continued::After(nulls) => text.seek_over(column, clauses.sort_keys, nulls),
+            Continued::Start | Continued::NullTail => {
+                format!("{} is null", column(&clauses.sort_keys[0]))
+            }
+        };
+        placeholders.extend(text.finish("").1);
+        condition
+    };
+    let identity = select.union_identity(union, model, dialect);
+    let row_count = || Placeholder::Scalar(ReadInput::RowCount);
+    let relation = match clauses.window {
+        Window::Stream { seek: Some(nulls) } if two_part_seek(model, &clauses, nulls, dialect) => {
+            let captured = select.union_through(union, clauses.sort_keys, dialect);
+            let mut arm = |continued| {
+                let rows = union_all(&mut placeholders);
+                let seek = condition(continued, &mut placeholders);
+                placeholders.push(row_count());
+                format!(
+                    "({})",
+                    wrapped(&captured, &rows, Some(&seek), order, " limit ?")
+                )
+            };
+            let arms = format!(
+                "{} union all {}",
+                arm(Continued::After(nulls)),
+                arm(Continued::NullTail)
+            );
+            let by_capture: Vec<String> = clauses
+                .sort_keys
+                .iter()
+                .zip(select.capture_aliases)
+                .map(|(term, alias)| {
+                    let nullable = model
+                        .entity_by_id(term.entity)
+                        .member(term.member)
+                        .nullable();
+                    ordering(&format!("u.{alias}"), term, nullable, dialect)
+                })
+                .collect();
+            placeholders.push(row_count());
+            wrapped(&identity, &arms, None, &by_capture, " limit ?")
+        }
+        Window::Stream { seek: Some(nulls) } => {
+            let rows = union_all(&mut placeholders);
+            let seek = condition(Continued::After(nulls), &mut placeholders);
+            placeholders.push(row_count());
+            wrapped(&identity, &rows, Some(&seek), order, " limit ?")
+        }
+        Window::Whole | Window::Limit | Window::LimitOffset | Window::Stream { seek: None } => {
+            let rows = union_all(&mut placeholders);
+            let window: &[ReadInput] = match clauses.window {
+                Window::LimitOffset => &[ReadInput::RowCount, ReadInput::Offset],
+                _ => &[ReadInput::RowCount],
+            };
+            placeholders.extend(window.iter().map(|&input| Placeholder::Scalar(input)));
+            wrapped(&identity, &rows, None, order, window_tail(window))
+        }
+    };
+    (relation, placeholders)
+}
+
+/// The select enclosing `union` as `u`, projecting `cells` from it,
+/// conditioned by `condition`, ordered by `order` and ending with `tail`.
+fn wrapped(
+    cells: &str,
+    union: &str,
+    condition: Option<&str>,
+    order: &[String],
+    tail: &str,
+) -> String {
+    let mut sql = format!("select {cells} from ({union}) u");
+    if let Some(condition) = condition {
+        let _ = write!(sql, " where {condition}");
+    }
+    if !order.is_empty() {
+        let _ = write!(sql, " order by {}", order.join(", "));
+    }
     sql.push_str(tail);
-    placeholders.extend(window.iter().map(|&input| Placeholder::Scalar(input)));
-    (sql, placeholders)
+    sql
+}
+
+/// The `union all` of `branches`, each a locking select, every one enclosed
+/// in a derived table of its own, `p1`, `p2`, … in branch order: no database
+/// takes a lock on a union's branches themselves.
+fn enclosed(branches: Vec<String>) -> String {
+    branches
+        .into_iter()
+        .enumerate()
+        .map(|(index, branch)| format!("select * from ({branch}) p{}", index + 1))
+        .collect::<Vec<_>>()
+        .join(" union all ")
+}
+
+/// The locking branch of the mapping's concrete at `concrete` in a capped
+/// union: it reads the candidate relation, joins its own table to it on
+/// the key and the variant spelling, projects the table's rows as the
+/// unlocked branch does, without capturing, and takes the shared lock on
+/// them. It binds nothing, and restarts the alias sequence, as every branch
+/// does.
+fn render_union_join_back<'m>(
+    model: &'m DomainModel,
+    binding: &'m ResolvedBinding,
+    (select, union): (&SelectList<'_, 'm>, &UnionCells<'m>),
+    concrete: usize,
+) -> String {
+    let mapped = &select.mapping.concretes()[concrete];
+    let text = Text::new(model, binding);
+    let root = text.row(model.entity_by_id(mapped.entity));
+    let sql = format!(
+        "select {} from {CANDIDATES} join {} on {} {}",
+        select.branch(&text, root, mapped.table, &[]),
+        text.source(root),
+        select.union_join_back(&text, root, concrete, union),
+        binding.dialect().shared_lock_clause(root.alias),
+    );
+    text.finish(&sql).0
 }
 
 /// What a branch's select projects.
@@ -530,8 +823,9 @@ struct Branch<'s, 'a, 'm> {
     table: usize,
     projection: Projection<'s, 'a, 'm>,
     continued: Continued<'s>,
-    /// Whether it orders, caps and locks its own rows, or leaves that to
-    /// the select enclosing the union it is a branch of.
+    /// Whether it orders and caps its own rows, or leaves that to the
+    /// select enclosing the union it is a branch of. A union branch still
+    /// locks its own rows, for its enclosure.
     own_tail: bool,
 }
 
@@ -642,6 +936,9 @@ fn render_branch<'m>(
         let _ = write!(sql, " where {}", conditions.join(" and "));
     }
     if !own_tail {
+        if clauses.lock == ReadLock::Shared {
+            let _ = write!(sql, " {}", binding.dialect().shared_lock_clause(root.alias));
+        }
         return text.finish(&sql);
     }
     sql.push_str(&text.order_by(root, clauses.sort_keys));

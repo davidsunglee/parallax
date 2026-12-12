@@ -28,6 +28,7 @@ from .. import portable_literal
 from ..case import Case, Entity, Model
 from ..case_assertions import CaseFailure, scalars_equal
 from ..sql_canonical import sqlglot_dialect
+from ..sql_locked_union import enclosed_branch
 from ..sql_normalize import detach_read_lock, is_union_all
 from ..storage_layout import ColumnTier
 from .executor import ReadExecutor
@@ -53,11 +54,12 @@ def union_branch_selects(tree: Any) -> list[Any]:
 
     A plain SELECT is a single branch; a `SetOperation` yields its arms left to
     right (``A union all B union all C`` nests left, so the walk restores authored
-    branch order). Callers assert `union all`-only separately
+    branch order). A locking union's branch is the select its lock enclosure holds
+    (m-sql *Locking union read*). Callers assert `union all`-only separately
     (:func:`assert_union_all_only`).
     """
     if isinstance(tree, exp.Select):
-        return [tree]
+        return [enclosed_branch(tree) or tree]
     if isinstance(tree, exp.SetOperation):
         return union_branch_selects(tree.this) + union_branch_selects(tree.expression)
     return []
