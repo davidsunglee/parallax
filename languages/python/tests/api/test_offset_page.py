@@ -48,7 +48,6 @@ from parallax.core import (
     Entity,
     ExecutionLifecycleProvider,
     ObjectQuery,
-    UnsupportedError,
     UsageError,
     attr,
 )
@@ -479,8 +478,13 @@ def test_a_page_over_a_hierarchy_or_concrete_tables_publishes_each_roots_own_typ
     ]
     assert page.has_next is True
 
-    with raises_code(UnsupportedError, "inheritance-locking-read-unsupported"):
-        tables.transact(lambda tx: tx.page(titled, size=2, offset=1), concurrency="locking")
+    locked = tables.transact(
+        lambda tx: tx.page(titled, size=2, offset=1).results(), concurrency="locking"
+    )
+    assert [(type(document), document.title) for document in locked] == [
+        (Invoice, "Invoice-B"),
+        (Memo, "Memo-A"),
+    ]
 
 
 def test_a_retried_attempt_flushes_and_rereads_its_page_rather_than_reusing_it(

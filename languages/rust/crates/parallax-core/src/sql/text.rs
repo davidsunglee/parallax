@@ -505,8 +505,22 @@ impl<'t> Text<'t> {
     /// is left out, and a seek left with none admits no row. Each carrier
     /// it compares binds where it is written.
     pub(super) fn seek(&self, row: Row<'t>, order: &[MemberSortKey], nulls: &[bool]) -> String {
+        self.seek_over(
+            |term| self.owned_column(row, term.entity, term.member),
+            order,
+            nulls,
+        )
+    }
+
+    /// The seek [`Self::seek`] writes, comparing the value `column` spells
+    /// for each term.
+    pub(super) fn seek_over(
+        &self,
+        column: impl Fn(&MemberSortKey) -> String,
+        order: &[MemberSortKey],
+        nulls: &[bool],
+    ) -> String {
         let dialect = self.binding.dialect();
-        let column = |term: &MemberSortKey| self.owned_column(row, term.entity, term.member);
         let strict = |term: &MemberSortKey, ranged: bool| match (term.direction, ranged) {
             (SortDirection::Ascending, false) => ">",
             (SortDirection::Ascending, true) => ">=",

@@ -81,8 +81,10 @@ makes the comparison deterministic and language-neutral. The rules:
    the first sub-select's table is `t1`) and **sibling** sub-selects do **not**
    restart — two independent `EXISTS` in one predicate alias `t1` and `t2`, a
    sub-select nested inside `t1` aliases `t2`. (The per-branch restart to `t0`
-   applies only across the independent branches of a `union all`, below, and to
-   the candidate relation a locking offset page joins back from, *Offset pages*.) Column
+   applies only across the independent branches of a `union all`, below, to
+   the candidate relation a locking offset page joins back from, *Offset pages*,
+   and to the lock enclosure and candidate relation of a locking union read,
+   *Locking union read*.) Column
    references are always qualified by alias (`t0.id`, never bare `id`). Because
    `and` / `or` are associative, a grouped predicate is stored in its **left-deep**
    spine — `a or b or c`, never the right-nested `a or (b or c)` — so a chain has
@@ -100,7 +102,9 @@ makes the comparison deterministic and language-neutral. The rules:
    [offset …]`. Two reads emit `offset`: an offset page's window binds it as
    `offset ?` directly after its `limit ?` (*Offset pages*), and the
    optimizer-fence form's dialect-owned fenced branch ends in the literal clause
-   `offset 0`.
+   `offset 0`. One read prefixes the order: a capped locking union read declares
+   its candidate relation as `with p as (…)` before its `select` (*Locking union
+   read*).
 
 These rules are normative and define the comparison every runner applies; where
 a runner's comparator and these rules disagree, the disagreement is resolved
@@ -582,8 +586,9 @@ uses its shared or concrete Table's complete key. A key projected through an
 encoded result alias compares the base key through that same lossless projection.
 The form remains one statement and one atomic shared-lock acquisition, so every
 published unversioned row retains the pessimistic authority `m-unit-work`
-requires (*What licenses a Locking write*). It does not make a table-per-concrete-subtype union lockable: that read
-has multiple base Tables and remains refused below.
+requires (*What licenses a Locking write*). A table-per-concrete-subtype union has
+one base Table per branch, so it locks inside its branches instead (*Locking union
+read*).
 
 Nothing is hoisted where the leading term is **document-resident**. Its extraction
 evaluates to `NULL` for a missing member, an explicit JSON null, or a parent document
@@ -692,7 +697,8 @@ component, a table-per-hierarchy or single-concrete read joins its shared or
 concrete Table's complete key, an encoded key compares the base key through the
 same lossless projection, and a variant-partitioned read's tag-filtered branches
 and the window both sit inside the candidate relation. A table-per-concrete-subtype
-union has no single base Table and remains refused for locking.
+union has one base Table per branch, so its candidate relation is joined back by
+each branch in turn (*Locking union read*).
 
 A locking page's binds follow its text: any outer projection binds first, then the
 candidate relation's predicate and temporal binds, its ordering path binds, the
@@ -1897,13 +1903,82 @@ in the read's position, so an ordering key is owned by every branch and never me
 a typed `NULL` placeholder; its Null Placement term follows its declared nullability
 exactly as for a single-table read.
 
-A **read-lock suffix** is the one part of the tail the wrap does not rescue.
-PostgreSQL forbids a locking clause over a `UNION` result and over every input of
-one, and the suffix cannot be silently dropped, because that lock is what licenses a
-later ungated write (`m-unit-work` *What licenses a Locking write*). A
-table-per-concrete-subtype union read that must take the shared row lock is
-therefore **refused**. A union read requesting no lock is ordered, capped, and
-executed like any other.
+A **read-lock suffix** is the one part of the tail the wrap does not carry. A union
+read requesting no lock is ordered, capped, and executed as above; one that must
+take the shared row lock takes the form below.
+
+#### Locking union read
+
+A table-per-concrete-subtype union read that must take the shared row lock
+(*Read-lock suffix*) locks inside its branches. Neither dialect locks the union
+itself: PostgreSQL forbids a locking clause over a `UNION` result and over every
+input of one, and MariaDB applies a trailing lock to the last branch alone. The lock
+cannot be dropped either, because it is what licenses a later ungated write
+(`m-unit-work` *What licenses a Locking write*). So each branch selects every cell
+from a **lock enclosure**: a derived table holding the branch's own select, which
+ends with the dialect's shared-row-lock suffix on that select's `t0`. The enclosures
+are named `p1`, `p2`, … in branch order. The read remains one statement and one
+atomic shared-lock acquisition, and each branch locks the rows it returns.
+
+**An uncapped read** — an eager read with no `limit`, ordered or not, and a deep-fetch
+level — encloses each branch exactly as the unlocked union renders it, with its
+projection, predicate, and gathered-key membership, and adds the suffix inside:
+
+```yaml
+# target: Vessel (abstract root over Barge / Ferry), where t0.id < 3, locking:
+- sql:
+    postgres: select * from (select t0.id, t0.name, t0.harbor_id, t0.cargo_tons, cast(null as int) seats, 'Barge' family_variant from px.vessel_barge t0 where t0.id < ? for share of t0) p1 union all select * from (select t0.id, t0.name, t0.harbor_id, cast(null as int) cargo_tons, t0.seats, 'Ferry' family_variant from px.vessel_ferry t0 where t0.id < ? for share of t0) p2
+    mariadb: select * from (select t0.id, t0.name, t0.harbor_id, t0.cargo_tons, cast(null as signed) seats, 'Barge' family_variant from px.vessel_barge t0 where t0.id < ? lock in share mode) p1 union all select * from (select t0.id, t0.name, t0.harbor_id, cast(null as signed) cargo_tons, t0.seats, 'Ferry' family_variant from px.vessel_ferry t0 where t0.id < ? lock in share mode) p2
+  binds: [3, 3]
+```
+
+An ordered read wraps that union as `u` and orders it as above, each enclosure
+holding the branch as a wrapped union projects it. Its binds are each branch's in
+branch order, then the outer ordering's path binds.
+
+**A capped read** — a `limit`, an offset page, a stream page — cannot lock in its
+branches as they stand, because each branch would lock every row it selects, not
+only those the outer cap keeps. It selects the window first, in an **unlocked
+candidate relation** `p` declared ahead of the statement as `with p as (…)`. The
+candidate relation is the unlocked read of the same query — its branches, its wrap
+with a stream page's seek and both parts of a continuing page's NULL tail
+(*Continuation coordinates*), its ordering, cap, and offset — whose outermost
+select projects only the identity cells: the result alias of every primary-key cell
+in canonical key order, then `family_variant`. Each branch of the statement then
+reads `p` and joins its own Table to it as `t0`, matching every column of that
+Table's primary key to the candidate's cell, in canonical key order, and then the
+candidate's `family_variant` to the branch's own variant spelling, so a key another
+concrete's Table also stores is never matched. The spelling is the literal the branch
+projects, not a bind:
+
+```yaml
+# target: Vessel, ordered by name and capped, locking:
+- sql:
+    postgres: with p as (select u.id, u.family_variant from (select t0.id, t0.name, t0.harbor_id, t0.cargo_tons, cast(null as int) seats, 'Barge' family_variant from px.vessel_barge t0 union all select t0.id, t0.name, t0.harbor_id, cast(null as int) cargo_tons, t0.seats, 'Ferry' family_variant from px.vessel_ferry t0) u order by u.name asc limit ?) select u.id, u.name, u.harbor_id, u.cargo_tons, u.seats, u.family_variant from (select * from (select t0.id, t0.name, t0.harbor_id, t0.cargo_tons, cast(null as int) seats, 'Barge' family_variant from p join px.vessel_barge t0 on p.id = t0.id and p.family_variant = 'Barge' for share of t0) p1 union all select * from (select t0.id, t0.name, t0.harbor_id, cast(null as int) cargo_tons, t0.seats, 'Ferry' family_variant from p join px.vessel_ferry t0 on p.id = t0.id and p.family_variant = 'Ferry' for share of t0) p2) u order by u.name asc
+  binds: [3]
+```
+
+A join-back branch projects what the branch projects in the unlocked read — cells,
+typed placeholders, and the variant literal — from the locked row, and carries no
+predicate, seek, cap, or offset: the candidate relation applied them. The join-back
+branches form one per Table, whatever parts a continuing page's candidate relation
+holds, and their union is wrapped and ordered as the unlocked read's is, a stream
+page's capture cells included, without its cap and offset; a read with no ordering
+leaves it bare. As for a locking page of one Table (*Offset pages*), the
+statement returns no value of the candidate relation, only the state the lock
+protects (`m-unit-work` *What a locking read observes*), and a row the read waited
+on is ordered by its committed state.
+
+The candidate relation, each of its branches, and each join-back branch restart
+rule 1's alias sequence. A capped locking union binds in text order: every bind of
+the candidate relation first — its branches', its seek's, its ordering's path binds,
+the cap, and the offset — then the outer select's capture-path binds, then the outer
+ordering's path binds.
+
+Each branch's lock covers the rows that branch's select reads in its Table. On
+PostgreSQL those are the rows it returns. MariaDB, as for any locking select, also
+locks the rows its plan scans to find them, so a plan that scans a Table rather than
+reading `p` first locks that Table's scanned rows as well.
 
 ### Inheritance — a position with no concrete subtype
 

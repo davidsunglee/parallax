@@ -16,27 +16,35 @@ from typing import Any, Literal
 
 import pytest
 
-from parallax.core import UnsupportedError
 from parallax.core.internal import continuation, inheritance, read_planning, storage_layout
 from parallax.core.internal import object_query as oq
 from parallax.core.internal import predicate as oa
-from parallax.core.internal.base import StructuredDocument, UsageError
+from parallax.core.internal.base import INT64, StructuredDocument, UsageError
+from parallax.core.internal.db_port import ArrayBind
 from parallax.core.internal.dialect import POSTGRES
 from parallax.core.internal.entity._model import model_of
 from parallax.core.internal.metamodel import AttributeMetadata, EntityIdentity, Metamodel
 from parallax.core.internal.object_query._nodes import TemporalDimension
+from parallax.core.internal.object_query._resolved import ContinuationCoordinate
+from parallax.core.internal.predicate._resolved import deferred_membership
 from parallax.core.internal.read_delivery._page import MISSING_STORED_VALUE
 from parallax.core.internal.read_planning import ResolvedReadProjection
 from parallax.core.internal.sql_gen import _compile as sql_compile
 from parallax.core.internal.sql_gen._inheritance import (
-    INHERITANCE_LOCKING_READ_UNSUPPORTED,
     ReadResultContract,
     plan_document_reads,
 )
 from parallax.core.internal.sql_gen._predicate import render_predicate
 from tests._support.bindings import bound_model
 from tests._support.errors import raises_code
-from tests._support.sql import compile_nonempty_read, compile_projected_read, compile_read
+from tests._support.sql import (
+    compile_nonempty_read,
+    compile_nonempty_template,
+    compile_projected_read,
+    compile_read,
+    read_position,
+    resolved_as_stated,
+)
 from tests.unit import _family_predecessor_support as family
 from tests.unit import _read_projection_support as support
 from tests.unit._corpus_model_support import formed, model, target
@@ -1383,12 +1391,10 @@ def test_family_attribute_resolution_spans_the_roots_projection_superset() -> No
 # these pin the seams a golden over `document.yaml` cannot reach, because that #
 # family's contributors neither collide nor live inside a document.            #
 # --------------------------------------------------------------------------- #
-def test_tpcs_union_refuses_only_a_requested_shared_lock() -> None:
+def test_tpcs_union_locks_only_where_a_shared_lock_is_requested() -> None:
     # A participating read of a versioned family requests no shared lock, so its
-    # union compiles. A requested lock refuses: PostgreSQL grants one over neither
-    # a `UNION` result nor any input of one, and it cannot be silently dropped
-    # because it is what licenses a later ungated write. An unversioned family
-    # requests it under either preference.
+    # union carries none; an unversioned family requests it under either
+    # preference, and each branch takes it inside its own enclosure.
     compiled = compile_read(
         oa.TrueNode(),
         bound_model(APPLIANCE),
@@ -1399,19 +1405,193 @@ def test_tpcs_union_refuses_only_a_requested_shared_lock() -> None:
     assert " union all " in compiled.statement.sql
     assert compiled.result_contract.may_repeat_row_keys
     assert "for share" not in compiled.statement.sql
-    with raises_code(UnsupportedError, INHERITANCE_LOCKING_READ_UNSUPPORTED) as refused:
-        compile_read(
-            oa.TrueNode(),
-            bound_model(DOCUMENT),
-            POSTGRES,
-            target(DOCUMENT, "Document"),
-            preference="locking",
-        )
-    # The refusal names a current limitation and the ways around it, never a defect.
-    assert "this version of Parallax cannot lock" in str(refused.value)
-    assert "Version the family root, read one concrete subtype, or read without the lock" in str(
-        refused.value
+    locked = compile_read(
+        oa.TrueNode(),
+        bound_model(DOCUMENT),
+        POSTGRES,
+        target(DOCUMENT, "Document"),
+        preference="locking",
     )
+    assert [
+        part.endswith(f" for share of t0) p{index}")
+        for index, part in enumerate(locked.statement.sql.split(" union all "), 1)
+    ] == [True, True, True]
+    assert locked.result_contract.may_repeat_row_keys
+
+
+VESSEL = model("vessel")
+_VESSEL_PROJECTION = read_planning.ReadProjectionRequest("all", True)
+_BARGE_CELLS = (
+    "select t0.id, t0.name, t0.harbor_id, t0.cargo_tons, cast(null as int) seats, "
+    "'Barge' family_variant"
+)
+_FERRY_CELLS = (
+    "select t0.id, t0.name, t0.harbor_id, cast(null as int) cargo_tons, t0.seats, "
+    "'Ferry' family_variant"
+)
+_VESSEL_UNION = (
+    f"{_BARGE_CELLS} from px.vessel_barge t0 union all {_FERRY_CELLS} from px.vessel_ferry t0"
+)
+_VESSEL_OUTER = "select u.id, u.name, u.harbor_id, u.cargo_tons, u.seats, u.family_variant"
+_VESSEL_JOIN_BACK = (
+    f"(select * from ({_BARGE_CELLS} from p join px.vessel_barge t0 on p.id = t0.id "
+    "and p.family_variant = 'Barge' for share of t0) p1 union all "
+    f"select * from ({_FERRY_CELLS} from p join px.vessel_ferry t0 on p.id = t0.id "
+    "and p.family_variant = 'Ferry' for share of t0) p2) u"
+)
+_BY_NAME = (oq.OrderKey(attr="Vessel.name"),)
+
+
+def _locked_vessels(
+    predicate: oa.PredicateNode | None = None, **options: Any
+) -> sql_compile.CompiledRead:
+    return compile_read(
+        predicate or oa.TrueNode(),
+        bound_model(VESSEL),
+        POSTGRES,
+        target(VESSEL, "Vessel"),
+        preference="locking",
+        **options,
+    )
+
+
+def _locked_continuation(
+    meta: Metamodel, name: str, keys: tuple[oq.OrderKey, ...], after: tuple[object, ...] | None
+) -> sql_compile.CompiledRead:
+    entity = target(meta, name)
+    query = oq.validate_object_query(
+        entity, oq.object_query(entity.identity, oa.TrueNode(), order_by=keys), meta
+    )
+    page = continuation.plan(query, meta).stream_page(
+        after=None if after is None else ContinuationCoordinate(after), limit=2
+    )
+    return compile_nonempty_read(
+        read_planning.plan_root(page, meta, projection=_VESSEL_PROJECTION),
+        bound_model(meta),
+        POSTGRES,
+        result_form="instance",
+        shared_lock=True,
+    )
+
+
+def test_a_locking_union_read_locks_inside_each_branch_enclosure() -> None:
+    compiled = _locked_vessels(
+        oa.Comparison(op="lessThan", subject=oa.FieldSubject("Vessel.id"), value=3)
+    )
+    assert compiled.statement.sql == (
+        f"select * from ({_BARGE_CELLS} from px.vessel_barge t0 where t0.id < ? "
+        f"for share of t0) p1 union all select * from ({_FERRY_CELLS} from px.vessel_ferry t0 "
+        "where t0.id < ? for share of t0) p2"
+    )
+    assert compiled.statement.binds == (3, 3)
+
+
+def test_a_locking_ordered_union_read_orders_its_enclosed_branches() -> None:
+    compiled = _locked_vessels(order_by=(oq.OrderKey(attr="Vessel.name", direction="desc"),))
+    assert compiled.statement.sql == (
+        f"{_VESSEL_OUTER} from (select * from ({_BARGE_CELLS} from px.vessel_barge t0 "
+        f"for share of t0) p1 union all select * from ({_FERRY_CELLS} from px.vessel_ferry t0 "
+        "for share of t0) p2) u order by u.name desc"
+    )
+    assert compiled.statement.binds == ()
+
+
+def test_a_capped_locking_union_read_joins_its_candidates_back_per_branch() -> None:
+    # The cap stays in the unlocked candidate relation, so no branch locks a row
+    # the cap discards; the join-back is ordered again but neither capped nor offset.
+    compiled = _locked_vessels(order_by=_BY_NAME, limit=3)
+    assert compiled.statement.sql == (
+        f"with p as (select u.id, u.family_variant from ({_VESSEL_UNION}) u "
+        f"order by u.name asc limit ?) {_VESSEL_OUTER} from {_VESSEL_JOIN_BACK} "
+        "order by u.name asc"
+    )
+    assert compiled.statement.binds == (3,)
+
+
+def test_a_locking_union_page_windows_its_candidates() -> None:
+    entity = target(VESSEL, "Vessel")
+    query = oq.validate_object_query(
+        entity, oq.object_query(entity.identity, oa.TrueNode(), order_by=_BY_NAME), VESSEL
+    )
+    page = continuation.plan(query, VESSEL).offset_page(1, limit=2)
+    compiled = compile_nonempty_read(
+        read_planning.plan_root(page, VESSEL, projection=_VESSEL_PROJECTION),
+        bound_model(VESSEL),
+        POSTGRES,
+        result_form="instance",
+        shared_lock=True,
+    )
+    assert compiled.statement.sql == (
+        f"with p as (select u.id, u.family_variant from ({_VESSEL_UNION}) u "
+        f"order by u.name asc, u.id asc limit ? offset ?) {_VESSEL_OUTER} "
+        f"from {_VESSEL_JOIN_BACK} order by u.name asc, u.id asc"
+    )
+    assert compiled.statement.binds == (2, 1)
+
+
+def test_a_locking_union_stream_captures_its_coordinates_from_the_locked_rows() -> None:
+    # The ordering key is document-resident, so its path binds show the text
+    # order: the candidate relation's ordering and cap, then the join-back's
+    # capture cell, then its ordering. The document pair is still expanded on the
+    # outer select, over the locked row's single aliased cell.
+    compiled = _locked_continuation(
+        DOCUMENT_LAYOUT,
+        "Publication",
+        (oq.OrderKey(attr="parallax.compatibility.Publication.title", direction="desc"),),
+        None,
+    )
+    title = "jsonb_extract_path_text(u.payload, ?)"
+    assert compiled.statement.sql == (
+        "with p as (select u.id, u.family_variant from ("
+        "select t0.id, t0.payload, 'Book' family_variant from px.publication_book t0 union all "
+        "select t0.id, t0.payload, 'Film' family_variant from px.publication_film t0) u "
+        f"order by {title} desc, u.id asc limit ?) select u.id, not u.payload is null, "
+        f"u.payload, u.family_variant, {title} parallax_seek_0, u.id parallax_seek_1 from ("
+        "select * from (select t0.id, t0.payload, 'Book' family_variant from p join "
+        "px.publication_book t0 on p.id = t0.id and p.family_variant = 'Book' for share of t0) "
+        "p1 union all select * from (select t0.id, t0.payload, 'Film' family_variant from p "
+        "join px.publication_film t0 on p.id = t0.id and p.family_variant = 'Film' "
+        f"for share of t0) p2) u order by {title} desc, u.id asc"
+    )
+    assert compiled.statement.binds == ("title", 2, "title", "title")
+    assert compiled.document_reads == ((1, 2),)
+    assert compiled.result_contract.may_repeat_row_keys
+
+
+def test_a_locking_union_continuation_keeps_its_null_tail_in_the_candidates() -> None:
+    compiled = _locked_continuation(VESSEL, "Vessel", _BY_NAME, ("Cleo", 2))
+    captured = f"{_VESSEL_OUTER}, u.name parallax_seek_0, u.id parallax_seek_1"
+    ordered = "order by u.name asc, u.id asc"
+    assert compiled.statement.sql == (
+        f"with p as (select u.id, u.family_variant from (("
+        f"{captured} from ({_VESSEL_UNION}) u where u.name >= ? and (u.name > ? or "
+        f"u.name is null or (u.name = ? and (u.id > ? or u.id is null))) {ordered} limit ?) "
+        f"union all ({captured} from ({_VESSEL_UNION}) u where u.name is null {ordered} "
+        "limit ?)) u order by u.parallax_seek_0 asc, u.parallax_seek_1 asc limit ?) "
+        f"{captured} from {_VESSEL_JOIN_BACK} {ordered}"
+    )
+    assert compiled.statement.binds == ("Cleo", "Cleo", "Cleo", 2, 2, 2, 2)
+
+
+def test_a_locking_union_include_level_locks_in_each_branch() -> None:
+    entity = target(VESSEL, "Vessel")
+    member = entity.attribute("harborId")
+    assert member is not None
+    level = read_planning.PlannedEntityQuery(
+        target=entity.identity,
+        entity=entity,
+        position=read_position(VESSEL, entity),
+        predicate=resolved_as_stated(deferred_membership(member=member), VESSEL, entity),
+        projection=ResolvedReadProjection((), False),
+    )
+    template = compile_nonempty_template(level, bound_model(VESSEL), POSTGRES, shared_lock=True)
+    statement = template.render([10, 11]).statement
+    keys = "where t0.harbor_id = any(cast(? as bigint[])) for share of t0"
+    assert statement.sql == (
+        f"select * from ({_BARGE_CELLS} from px.vessel_barge t0 {keys}) p1 union all "
+        f"select * from ({_FERRY_CELLS} from px.vessel_ferry t0 {keys}) p2"
+    )
+    assert statement.binds == (ArrayBind(INT64, [10, 11]), ArrayBind(INT64, [10, 11]))
 
 
 def test_tpcs_union_orders_by_the_collision_safe_result_alias() -> None:

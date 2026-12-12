@@ -29,6 +29,7 @@ from sqlglot.expressions.core import Expr
 from .database_binding import PhysicalTable
 from .ddl_builder import quote_identifier
 from .sql_canonical import NonCanonicalError, page_order, sqlglot_dialect
+from .sql_locked_union import result_names
 from .sql_tables import physical_table_of
 
 # The alias m-sql gives the derived table a result-shaping or locking read wraps its
@@ -703,7 +704,7 @@ def _assert_wrap_order_shape(terms: list[Expr], union: exp.SetOperation, dialect
     """
     seam = _DIALECT_SEAM.get(dialect)
     ranked = seam is not None and not seam.placement_suffix
-    aliases = set(union.named_selects)
+    aliases = set(result_names(union))
     position = 0
     while position < len(terms):
         rank = _wrap_rank_term(_ordered_term(terms[position]), dialect) if ranked else None
@@ -956,8 +957,8 @@ def _assert_wrap_output(
         _assert_locked_tail(select, arm, dialect, facts)
         return
     if not identity_only:
-        _assert_wrap_projection(select, union.named_selects, facts)
-    elif any(_wrap_column(cell) not in union.named_selects for cell in select.expressions):
+        _assert_wrap_projection(select, result_names(union), facts)
+    elif any(_wrap_column(cell) not in result_names(union) for cell in select.expressions):
         raise NonCanonicalError(
             "wrapped `union all`: a locking page candidate selects its identity through `u`"
         )

@@ -1,0 +1,14 @@
+# Fixture rows for models/vessel.yaml. The names interleave the two tables in
+# alphabetical order, so an ordered page over Vessel alternates its branches. Keys
+# are unique across the family, since a row key names one node (m-snapshot-read).
+parallax.compatibility.Harbor:
+  - {id: 10, name: North}
+  - {id: 11, name: South}
+parallax.compatibility.Barge:
+  - {id: 1, name: Ada, harborId: 10, cargoTons: 500}
+  - {id: 2, name: Cleo, harborId: 11, cargoTons: 300}
+  - {id: 3, name: Eve, harborId: null, cargoTons: null}
+parallax.compatibility.Ferry:
+  - {id: 4, name: Bea, harborId: 10, seats: 120}
+  - {id: 5, name: Dot, harborId: 11, seats: 80}
+  - {id: 6, name: Fay, harborId: null, seats: null}

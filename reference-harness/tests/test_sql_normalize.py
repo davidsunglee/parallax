@@ -1407,3 +1407,94 @@ def test_locking_projection_preserves_an_encoded_alias_from_a_derived_arm() -> N
             for column in branch.this.args[clause].find_all(exp.Column):
                 column.set("table", exp.to_identifier("u"))
     assert wrapped_union_source(tree, "postgres") is not None
+
+
+# A locking union read encloses each branch with its own lock; a capped one selects its
+# window in the unlocked candidate relation `p` each branch joins back to.
+
+_ENCLOSURE_LOCK = {"postgres": "for share of t0", "mariadb": "lock in share mode"}
+
+
+def _vessel_branch(variant: str, table: str, source: str, dialect: str) -> str:
+    null = "int" if dialect == "postgres" else "signed"
+    cells = (
+        f"t0.id, t0.name, t0.cargo_tons, cast(null as {null}) seats"
+        if variant == "Barge"
+        else f"t0.id, t0.name, cast(null as {null}) cargo_tons, t0.seats"
+    )
+    return f"select {cells}, '{variant}' family_variant from {source.format(table=table)}"
+
+
+def _locking_union(dialect: str, source: str) -> str:
+    lock = _ENCLOSURE_LOCK[dialect]
+    return " union all ".join(
+        f"select * from ({_vessel_branch(variant, table, source, dialect)} {lock}) p{index}"
+        for index, (variant, table) in enumerate(
+            (("Barge", "px.vessel_barge"), ("Ferry", "px.vessel_ferry")), 1
+        )
+    )
+
+
+def _capped_locking_union(dialect: str) -> str:
+    plain = " union all ".join(
+        _vessel_branch(variant, table, "{table} t0", dialect)
+        for variant, table in (("Barge", "px.vessel_barge"), ("Ferry", "px.vessel_ferry"))
+    )
+    joined = "p join {table} t0 on p.id = t0.id and p.family_variant = '{variant}'"
+    lock = _ENCLOSURE_LOCK[dialect]
+    body = " union all ".join(
+        "select * from ("
+        f"{_vessel_branch(variant, table, joined.replace('{variant}', variant), dialect)} "
+        f"{lock}) p{index}"
+        for index, (variant, table) in enumerate(
+            (("Barge", "px.vessel_barge"), ("Ferry", "px.vessel_ferry")), 1
+        )
+    )
+    return (
+        f"with p as (select u.id, u.family_variant from ({plain}) u order by u.name asc limit ?) "
+        f"select u.id, u.name, u.cargo_tons, u.seats, u.family_variant from ({body}) u "
+        "order by u.name asc"
+    )
+
+
+@pytest.mark.parametrize("dialect", ["postgres", "mariadb"])
+def test_a_locking_union_read_is_a_normalization_fixed_point(dialect: str) -> None:
+    uncapped = _locking_union(dialect, "{table} t0 where t0.id < ?")
+    capped = _capped_locking_union(dialect)
+    assert normalize(uncapped, dialect) == uncapped
+    assert normalize(capped, dialect) == capped
+
+
+@pytest.mark.parametrize("dialect", ["postgres", "mariadb"])
+@pytest.mark.parametrize(
+    ("was", "now"),
+    [
+        pytest.param(") p2", ") p3", id="enclosure-alias"),
+        pytest.param("with p as", "with q as", id="candidate-name"),
+        pytest.param("and p.family_variant = 'Ferry'", "", id="variant-unmatched"),
+        pytest.param("p.family_variant = 'Ferry'", "p.family_variant = 'Barge'", id="sibling"),
+        pytest.param("p.family_variant = 'Ferry'", "p.family_variant = ?", id="variant-bind"),
+        pytest.param("p join px.vessel_ferry t0", "p left join px.vessel_ferry t0", id="outer"),
+        pytest.param("p join px.vessel_ferry t0", "p join px.vessel_ferry t1", id="base-alias"),
+        pytest.param(
+            "and p.family_variant = 'Ferry'",
+            "and p.family_variant = 'Ferry' where t0.id < ?",
+            id="join-back-predicate",
+        ),
+    ],
+)
+def test_a_malformed_capped_locking_union_is_not_canonical(
+    dialect: str, was: str, now: str
+) -> None:
+    head, found, tail = _capped_locking_union(dialect).rpartition(was)
+    assert found
+    assert not is_canonical(head + now + tail, dialect)
+
+
+def test_a_union_enclosing_only_some_branches_is_not_canonical() -> None:
+    sql = _locking_union("postgres", "{table} t0")
+    second = sql.index(" union all ") + len(" union all ")
+    enclosed = sql[second:]
+    bare = enclosed.removeprefix("select * from (").removesuffix(" for share of t0) p2")
+    assert bare != enclosed
+    assert not is_canonical(sql[:second] + bare, "postgres")

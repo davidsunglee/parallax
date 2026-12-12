@@ -1,0 +1,41 @@
+# Transaction A changes Ferry 4's seats and holds the change. Transaction B's capped
+# locking union read selects Ada, Bea and Cleo in its unlocked candidate relation,
+# waits on A's lock where the Ferry branch joins Bea back, and once A commits returns
+# the committed seats from the locked row, never a value of the candidate relation
+# (m-unit-work *What a locking read observes*, m-sql *Locking union read*).
+model: models/vessel.yaml
+tags: [m-concurrency, m-inheritance, m-unit-work, m-sql, m-dialect, table-per-concrete-subtype, union-all, limit, concurrency, locking-mode, slice-snapshot-1]
+shape: concurrencySuccess
+compileEligibility:
+  mode: run-only
+  reason: single-connection
+  note: "two-session proof that a blocked capped locking union read returns the committed state"
+given:
+  fixtures: true
+when:
+  concurrency:
+    rounds:
+      - A:
+          kind: write
+          statements:
+            - sql:
+                postgres: update px.vessel_ferry set seats = ? where id = ?
+                mariadb: update px.vessel_ferry set seats = ? where id = ?
+              binds: [150, 4]
+          affectedRows: [1]
+      - B:
+          kind: read
+          blocks: true
+          statements:
+            - sql:
+                postgres: with p as (select u.id, u.family_variant from (select t0.id, t0.name, t0.harbor_id, t0.cargo_tons, cast(null as int) seats, 'Barge' family_variant from px.vessel_barge t0 union all select t0.id, t0.name, t0.harbor_id, cast(null as int) cargo_tons, t0.seats, 'Ferry' family_variant from px.vessel_ferry t0) u order by u.name asc limit ?) select u.id, u.name, u.harbor_id, u.cargo_tons, u.seats, u.family_variant from (select * from (select t0.id, t0.name, t0.harbor_id, t0.cargo_tons, cast(null as int) seats, 'Barge' family_variant from p join px.vessel_barge t0 on p.id = t0.id and p.family_variant = 'Barge' for share of t0) p1 union all select * from (select t0.id, t0.name, t0.harbor_id, cast(null as int) cargo_tons, t0.seats, 'Ferry' family_variant from p join px.vessel_ferry t0 on p.id = t0.id and p.family_variant = 'Ferry' for share of t0) p2) u order by u.name asc
+                mariadb: with p as (select u.id, u.family_variant from (select t0.id, t0.name, t0.harbor_id, t0.cargo_tons, cast(null as signed) seats, 'Barge' family_variant from px.vessel_barge t0 union all select t0.id, t0.name, t0.harbor_id, cast(null as signed) cargo_tons, t0.seats, 'Ferry' family_variant from px.vessel_ferry t0) u order by u.name asc limit ?) select u.id, u.name, u.harbor_id, u.cargo_tons, u.seats, u.family_variant from (select * from (select t0.id, t0.name, t0.harbor_id, t0.cargo_tons, cast(null as signed) seats, 'Barge' family_variant from p join px.vessel_barge t0 on p.id = t0.id and p.family_variant = 'Barge' lock in share mode) p1 union all select * from (select t0.id, t0.name, t0.harbor_id, cast(null as signed) cargo_tons, t0.seats, 'Ferry' family_variant from p join px.vessel_ferry t0 on p.id = t0.id and p.family_variant = 'Ferry' lock in share mode) p2) u order by u.name asc
+              binds: [3]
+          expectRows:
+            - { id: 1, name: Ada, harbor_id: 10, cargo_tons: 500, seats: null, family_variant: Barge }
+            - { id: 4, name: Bea, harbor_id: 10, cargo_tons: null, seats: 150, family_variant: Ferry }
+            - { id: 2, name: Cleo, harbor_id: 11, cargo_tons: 300, seats: null, family_variant: Barge }
+      - A:
+          kind: commit
+      - B:
+          kind: commit

@@ -658,3 +658,75 @@ def test_a_read_of_another_owners_qualified_table_is_outside_the_query(tmp_path:
     errors = _lock_errors(tmp_path)
     assert len(errors) == 2
     assert all("outside the authored root/includes" in error for error in errors)
+
+
+_LOCKED_UNIONS = {
+    "uncapped": "m-inheritance-180-a-locking-union-read-locks-inside-each-branch.yaml",
+    "capped": (
+        "m-inheritance-182-a-capped-locking-union-read-joins-its-candidates-back-per-branch.yaml"
+    ),
+}
+
+
+def _locked_union_errors(tmp_path: Path, form: str, dialect: str, mutate: Any) -> list[str]:
+    raw = _borrow(tmp_path, _LOCKED_UNIONS[form])
+    sql = raw["then"]["statements"][0]["sql"]
+    sql[dialect] = mutate(sql[dialect])
+    (tmp_path / "cases" / "union.yaml").write_text(yaml.safe_dump(raw))
+    return [error for error in lint_tree(tmp_path) if "lock consistency:" in error]
+
+
+@pytest.mark.parametrize("form", ["uncapped", "capped"])
+@pytest.mark.parametrize("dialect", ["postgres", "mariadb"])
+def test_a_locking_union_locks_inside_each_branch_enclosure(
+    tmp_path: Path, form: str, dialect: str
+) -> None:
+    assert _locked_union_errors(tmp_path, form, dialect, lambda sql: sql) == []
+
+
+@pytest.mark.parametrize("form", ["uncapped", "capped"])
+@pytest.mark.parametrize("dialect", ["postgres", "mariadb"])
+def test_a_locking_union_missing_one_branch_lock_is_rejected(
+    tmp_path: Path, form: str, dialect: str
+) -> None:
+    lock = f" {_SHARED[dialect]}) p2"
+    errors = _locked_union_errors(tmp_path, form, dialect, lambda sql: sql.replace(lock, ") p2"))
+    assert len(errors) == 1
+
+
+def test_a_union_locked_at_its_end_is_rejected(tmp_path: Path) -> None:
+    def trailing(sql: str) -> str:
+        branches = [
+            branch.removeprefix("select * from (").rsplit(" lock in share mode)", 1)[0]
+            for branch in sql.split(" union all ")
+        ]
+        return " union all ".join(branches) + " lock in share mode"
+
+    assert _locked_union_errors(tmp_path, "uncapped", "mariadb", trailing)
+
+
+@pytest.mark.parametrize("dialect", ["postgres", "mariadb"])
+def test_a_locking_candidate_relation_takes_no_lock(tmp_path: Path, dialect: str) -> None:
+    def locked_candidates(sql: str) -> str:
+        return sql.replace(
+            ") u order by u.name asc limit ?)",
+            f") u order by u.name asc limit ? {_SHARED[dialect]})",
+            1,
+        )
+
+    errors = _locked_union_errors(tmp_path, "capped", dialect, locked_candidates)
+    assert errors and "nowhere else" in errors[0]
+
+
+@pytest.mark.parametrize("dialect", ["postgres", "mariadb"])
+def test_a_capped_locking_union_branch_reads_its_rows_through_the_candidates(
+    tmp_path: Path, dialect: str
+) -> None:
+    def unjoined(sql: str) -> str:
+        return sql.replace(
+            "from p join px.vessel_ferry t0 on p.id = t0.id and p.family_variant = 'Ferry'",
+            "from px.vessel_ferry t0",
+        )
+
+    errors = _locked_union_errors(tmp_path, "capped", dialect, unjoined)
+    assert errors and "join back to" in errors[0]

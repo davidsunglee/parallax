@@ -9,7 +9,6 @@ from parallax.core.internal.base import (
     InternalError,
     NeutralType,
     UnknownFamilyTag,
-    UnsupportedError,
 )
 from parallax.core.internal.dialect import ScalarResult
 from parallax.core.internal.document_codec import MemberShape
@@ -875,7 +874,6 @@ def plan_read_shape(
     facet: InheritanceFacet,
     storage: StorageLayoutFacet,
     instance_form: bool,
-    shared_lock: bool,
 ) -> SingleTableReadPlan | TpcsUnionReadPlan | EmptyReadShape:
     """Plan the physical read of ``query``'s position, whatever its Entity's
     inheritance shape.
@@ -889,11 +887,9 @@ def plan_read_shape(
     both document planning and column selection read that one answer.
 
     ``instance_form`` is the object lane (`result_form == "instance"`), which
-    decides only which branch-owned fields a row publishes.
-    ``shared_lock`` is here rather than at the rendering site because the union
-    lane must REFUSE a requested shared row lock before any branch is rendered;
-    ordering and the cap are the renderer's, since a union applies them to its
-    own outer select rather than to any branch.
+    decides only which branch-owned fields a row publishes. Ordering, the cap,
+    and a shared row lock are the renderer's, since a union applies them to its
+    own outer select or inside its branches rather than to the plan.
     """
     entity = query.entity
     view = entity_view(facet, entity.identity)
@@ -908,7 +904,6 @@ def plan_read_shape(
             facet,
             storage,
             query.projection,
-            shared_lock,
             instance_form=instance_form,
         )
     return _plan_single_table_read(
@@ -1024,21 +1019,12 @@ def _projects_document_slot(
     return isinstance(contributor, RelationalDocument) and shared_document
 
 
-INHERITANCE_LOCKING_READ_UNSUPPORTED: Final = "inheritance-locking-read-unsupported"
-"""The code of the :class:`~parallax.core.internal.base.UnsupportedError` a
-table-per-concrete-subtype union read that must take the shared row lock is
-refused by: PostgreSQL grants a locking clause over neither a `UNION` result
-nor any input of one, and the lock cannot be dropped, because it is what
-licenses a later ungated write (`m-sql`)."""
-
-
 def _plan_tpcs_union_read(
     position: InheritancePositionView,
     layout: PositionLayoutView,
     facet: InheritanceFacet,
     storage: StorageLayoutFacet,
     projection: ResolvedReadProjection,
-    shared_lock: bool,
     *,
     instance_form: bool,
 ) -> TpcsUnionReadPlan:
@@ -1056,18 +1042,6 @@ def _plan_tpcs_union_read(
     position resolves to several concretes, and it has no container of its own to
     reach for.
     """
-    if shared_lock:
-        # A shared row lock is the one clause a derived-table wrap cannot rescue.
-        # Ordering and limiting have an outer select to land on, so only a
-        # requested lock refuses.
-        concretes = ", ".join(sorted(concrete.canonical for concrete in position.concrete_subtypes))
-        raise UnsupportedError(
-            INHERITANCE_LOCKING_READ_UNSUPPORTED,
-            f"a read of the table-per-concrete-subtype union over {concretes} under a shared "
-            "row lock: this version of Parallax cannot lock a union read's rows. Version the "
-            "family root, read one concrete subtype, or read without the lock, outside the "
-            "transaction",
-        )
     # A branch storing no document of its own still reads the shared column the
     # union aliased for all of them.
     shared, direct = plan_document_reads(layout, facet, storage, projection)

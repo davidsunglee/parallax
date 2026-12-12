@@ -77,6 +77,9 @@ _READ_LOCK_READS: Final[frozenset[str]] = frozenset(
         "m-concurrency-070",
     }
 )
+_LOCKING_UNION_READS: Final[frozenset[str]] = frozenset(
+    f"m-inheritance-{n:03d}" for n in (180, 181, 182)
+)
 _DESCRIPTOR_DEFAULT_COLUMN_READS: Final[frozenset[str]] = frozenset({"m-descriptor-002"})
 _MATERIALIZATION_KEY_COMPATIBILITY_READS: Final[frozenset[str]] = frozenset(
     {"m-inheritance-120", "m-inheritance-164", "m-inheritance-170"}
@@ -116,7 +119,7 @@ _EXECUTION_LIFECYCLE_READS: Final[frozenset[str]] = frozenset(
     {"m-execution-lifecycle-001", "m-read-delivery-001"}
 )
 _PAGED_READS: Final[frozenset[str]] = frozenset(
-    f"m-read-delivery-{n:03d}" for n in (*range(2, 12), *range(13, 19))
+    f"m-read-delivery-{n:03d}" for n in (*range(2, 12), *range(13, 20))
 )
 _CORRUPT_STORED_STATE_READS: Final[frozenset[str]] = frozenset({"m-snapshot-read-049"})
 _PARTIAL_COMPOSITION_READS: Final[frozenset[str]] = frozenset(
@@ -144,6 +147,7 @@ COMPILE_EXERCISED: Final[frozenset[str]] = (
     | _SNAPSHOT_READ_MILESTONE_SET_READS
     | _INHERITANCE_INSTANCE_FORM_GRAPH_READS
     | _READ_LOCK_READS
+    | _LOCKING_UNION_READS
     | _DESCRIPTOR_DEFAULT_COLUMN_READS
     | _MATERIALIZATION_KEY_COMPATIBILITY_READS
     | _STORAGE_LAYOUT_READS
@@ -187,7 +191,9 @@ _READLESS_PREDICATE_WRITE_SCENARIOS: Final[frozenset[str]] = frozenset(
 _GROUPED_PREDICATE_WRITE_SCENARIOS: Final[frozenset[str]] = frozenset({"m-predicate-write-011"})
 _WRITE_GROUP_SCENARIOS: Final[frozenset[str]] = frozenset({"m-unit-work-058"})
 _PAGED_READ_STEP_SCENARIOS: Final[frozenset[str]] = frozenset({"m-unit-work-100"})
-_LOCKING_FALLBACK_SCENARIOS: Final[frozenset[str]] = frozenset({"m-concurrency-023"})
+_LOCKING_FALLBACK_SCENARIOS: Final[frozenset[str]] = frozenset(
+    {"m-concurrency-023", "m-inheritance-184"}
+)
 _NULL_VALUE_OBJECT_SCENARIOS: Final[frozenset[str]] = frozenset(
     f"m-value-object-{n:03d}" for n in (76, 77, 78)
 )

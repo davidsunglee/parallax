@@ -13,7 +13,14 @@ from .case import Case, Model, load_model_metadata
 from .database_binding import PhysicalTable
 from .inheritance import Family, resolve_clamped_narrow
 from .references import split_reference
+from .sql_canonical import NonCanonicalError
 from .sql_join_back import join_back_candidate
+from .sql_locked_union import (
+    candidate_relation,
+    enclosures,
+    is_candidate_reference,
+    join_back_base,
+)
 from .sql_tables import physical_table_of
 from .temporality import temporal_axes
 
@@ -189,6 +196,9 @@ class ReadLocks:
         expected = exp.Lock(update=False)
         if dialect == "postgres":
             expected.set("expressions", [exp.Table(this=exp.Identifier(this="t0", quoted=False))])
+        enclosed = _locked_union(tree)
+        if enclosed is not None:
+            return _check_locked_union(tree, enclosed, locks, expected, dialect, tables)
         if (
             len(locks) != 1
             or tree.args.get("locks") != [expected]
@@ -198,23 +208,96 @@ class ReadLocks:
                 f"lock consistency: expected only outer suffix {suffix!r} "
                 "(flavor, target, placement, spelling)"
             )
-        if isinstance(tree, exp.Select):
-            if tree.args.get("offset"):
-                return (
-                    "lock consistency: a locking select skips no rows with `offset`, because "
-                    "its lock would cover them; select the page window in an unlocked "
-                    "candidate relation and join back to t0"
-                )
-            sources = _direct_tables(tree)
-            if dialect == "mariadb" and len(sources) != 1:
-                return "lock consistency: MariaDB shared lock must cover only the physical root"
-            if not any(
-                table.alias == "t0" and physical_table_of(table) in tables for table in sources
-            ):
-                return "lock consistency: required lock must target the outer physical root t0"
-        else:
-            return "lock consistency: a UNION read cannot carry the required shared lock"
+        return _check_outer_lock(tree, dialect, tables)
+
+
+def _check_outer_lock(tree: Expr, dialect: str, tables: set[PhysicalTable]) -> str | None:
+    """The one outer lock of a read that is not a locking union locks its physical root."""
+    if not isinstance(tree, exp.Select):
+        return (
+            "lock consistency: a UNION read takes the shared lock inside each branch's "
+            "lock enclosure, never on the union (m-sql)"
+        )
+    if tree.args.get("offset"):
+        return (
+            "lock consistency: a locking select skips no rows with `offset`, because "
+            "its lock would cover them; select the page window in an unlocked "
+            "candidate relation and join back to t0"
+        )
+    sources = _direct_tables(tree)
+    if dialect == "mariadb" and len(sources) != 1:
+        return "lock consistency: MariaDB shared lock must cover only the physical root"
+    if not any(table.alias == "t0" and physical_table_of(table) in tables for table in sources):
+        return "lock consistency: required lock must target the outer physical root t0"
+    return None
+
+
+def _locked_union(tree: Expr) -> list[tuple[exp.Select, exp.Select]] | None:
+    """The lock enclosures and their branches of a locking union read, else ``None``.
+
+    The union is the statement itself, or the derived table ``u`` an ordered one wraps.
+    """
+    try:
+        if isinstance(tree, exp.Union):
+            return enclosures(tree)
+        source = tree.args.get("from_")
+        relation = source.this if isinstance(source, exp.From) else None
+        if (
+            isinstance(tree, exp.Select)
+            and not tree.args.get("joins")
+            and isinstance(relation, exp.Subquery)
+            and isinstance(relation.this, exp.Union)
+        ):
+            return enclosures(relation.this)
+    except NonCanonicalError:
         return None
+    return None
+
+
+def _check_locked_union(
+    tree: Expr,
+    enclosed: list[tuple[exp.Select, exp.Select]],
+    locks: list[exp.Lock],
+    expected: exp.Lock,
+    dialect: str,
+    tables: set[PhysicalTable],
+) -> str | None:
+    """Each branch locks its own rows inside its enclosure, and nothing else locks.
+
+    m-sql *Locking union read*: neither dialect locks a union, so every branch's
+    select ends with the shared-row lock on its own ``t0``, and an unlocked candidate
+    relation selects a capped read's window, which each branch joins back to.
+    """
+    branches = [branch for _, branch in enclosed]
+    if len(locks) != len(branches) or any(
+        branch.args.get("locks") != [expected] for branch in branches
+    ):
+        return (
+            "lock consistency: a locking union takes the shared lock once inside each "
+            "branch's enclosure and nowhere else (m-sql)"
+        )
+    candidate = candidate_relation(tree)
+    for index, branch in enumerate(branches):
+        if branch.args.get("offset") or branch.args.get("limit"):
+            return (
+                f"lock consistency: branch {index} caps the rows it locks; a capped locking "
+                "union selects its window in the unlocked candidate relation `p` (m-sql)"
+            )
+        joined_back = join_back_base(branch) is not None
+        if joined_back is not (candidate is not None):
+            return (
+                f"lock consistency: branch {index} must "
+                f"{'join back to' if candidate is not None else 'read its rows without'} "
+                "the candidate relation `p` the statement declares (m-sql)"
+            )
+        sources = [
+            table for table in _direct_tables(branch) if not is_candidate_reference(table, tree)
+        ]
+        if dialect == "mariadb" and len(sources) != 1:
+            return "lock consistency: MariaDB shared lock must cover only the branch's own Table"
+        if not any(table.alias == "t0" and physical_table_of(table) in tables for table in sources):
+            return f"lock consistency: branch {index} must lock its own physical Table as t0"
+    return None
 
 
 def _direct_tables(select: exp.Select) -> list[exp.Table]:
@@ -236,10 +319,16 @@ def _read_tables(
     """
     if isinstance(tree, exp.Subquery):
         return _read_tables(tree.this, branch=branch)
+    declared = candidate_relation(tree) if tree.parent is None else None
+    if declared is not None:
+        return _declared_candidate_tables(tree, declared)
     if isinstance(tree, exp.Union) and not tree.args.get("distinct"):
         return _read_tables(tree.this, branch=True) | _read_tables(tree.expression, branch=True)
     if isinstance(tree, exp.Select):
         source = tree.args.get("from_")
+        base = join_back_base(tree)
+        if base is not None:
+            return {physical_table_of(base)}
         if source is not None and isinstance(source.this, exp.Table):
             return {physical_table_of(source.this)}
         if source is not None and isinstance(source.this, exp.Subquery):
@@ -250,6 +339,16 @@ def _read_tables(
             if derived is not None:
                 return _derived_root_tables(tree, derived)
     raise ValueError(f"unsupported read source {tree.key!r}")
+
+
+def _declared_candidate_tables(tree: Expr, declared: exp.Select) -> set[PhysicalTable]:
+    """The Tables a capped locking union reads, which its candidate relation repeats."""
+    body = tree.copy()
+    body.set("with_", None)
+    tables = _read_tables(body)
+    if _read_tables(declared) != tables:
+        raise ValueError("a candidate relation reads other Tables than its branches lock")
+    return tables
 
 
 def _derived_root_tables(select: exp.Select, derived: Expr) -> set[PhysicalTable]:

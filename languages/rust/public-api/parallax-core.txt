@@ -1804,6 +1804,7 @@ impl<'m> parallax_core::EntityMetadata<'m, parallax_core::model::metadata::stage
 pub fn parallax_core::EntityMetadata<'m, parallax_core::model::metadata::stage::Accepted>::mapping(&self) -> core::option::Option<parallax_core::EntityMapping<'m>>
 pub fn parallax_core::EntityMetadata<'m, parallax_core::model::metadata::stage::Accepted>::owned_table(&self) -> core::option::Option<&'m parallax_core::Table>
 pub fn parallax_core::EntityMetadata<'m, parallax_core::model::metadata::stage::Accepted>::owns_table(&self) -> bool
+pub fn parallax_core::EntityMetadata<'m, parallax_core::model::metadata::stage::Accepted>::read_cells(&self, parallax_core::EntityMetadata<'m>, impl core::ops::function::FnMut(&'m parallax_core::Column) -> parallax_core::Value) -> alloc::vec::Vec<parallax_core::Value>
 impl<'m> parallax_core::EntityMetadata<'m>
 pub fn parallax_core::EntityMetadata<'m>::concretes(&self) -> impl core::iter::traits::iterator::Iterator<Item = parallax_core::EntityMetadata<'m>> + use<'m>
 pub fn parallax_core::EntityMetadata<'m>::wire_type(&self) -> core::option::Option<&'m parallax_core::Value>

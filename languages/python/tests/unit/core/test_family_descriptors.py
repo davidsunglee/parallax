@@ -105,6 +105,7 @@ _FAMILIES: Final[tuple[str, ...]] = (
     "storage-layout",
     "vehicle",
     "versioned-payment-document",
+    "vessel",
     "workshop",
 )
 

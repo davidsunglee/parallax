@@ -2366,3 +2366,382 @@ fn a_branch_pads_each_cell_its_table_stores_no_column_for_with_a_null_of_the_col
          cast(null as uuid) token, 'Bare' family_variant from px.bare t0"
     );
 }
+
+const VESSEL: EntityIdentity = EntityIdentity::new(Some("fleet"), "Vessel");
+const HARBOR: EntityIdentity = EntityIdentity::new(Some("fleet"), "Harbor");
+
+/// An unversioned family of barges and ferries in tables of their own,
+/// storing the same keys, and the harbors holding them.
+fn vessels() -> DomainModel {
+    let name = || AttributeDeclaration::new("name", NeutralType::String, None).max_length(Some(32));
+    let id = || {
+        AttributeDeclaration::new("id", NeutralType::Int64, None)
+            .primary_key(Some(PrimaryKeyGeneration::ApplicationAssigned))
+    };
+    let concrete = |entity, table, attribute| {
+        EntityDeclaration::new(EntityIdentity::new(Some("fleet"), entity))
+            .table(Some(table))
+            .attributes([
+                AttributeDeclaration::new(attribute, NeutralType::Int32, None).nullable(true),
+            ])
+            .inheritance(Some(Inheritance::ConcreteSubtype {
+                parent: EntityReference::Exact(VESSEL),
+                tag_value: None,
+            }))
+    };
+    form_model(vec![
+        EntityDeclaration::new(HARBOR)
+            .table(Some("harbor"))
+            .attributes([id(), name()])
+            .relationships([RelationshipDeclaration::defining(
+                "vessels",
+                Cardinality::OneToMany,
+                "id",
+                EntityReference::Exact(VESSEL),
+                "harborId",
+                false,
+            )]),
+        EntityDeclaration::new(VESSEL)
+            .attributes([
+                id(),
+                name(),
+                AttributeDeclaration::new("harborId", NeutralType::Int64, None).nullable(true),
+            ])
+            .inheritance(Some(Inheritance::Root(
+                InheritanceStrategy::TablePerConcreteSubtype,
+            ))),
+        concrete("Barge", "vessel_barge", "cargoTons"),
+        concrete("Ferry", "vessel_ferry", "seats"),
+    ])
+    .unwrap()
+}
+
+fn vessels_read(query: ObjectQuery) -> (DomainModel, ReadPlan) {
+    let model = vessels();
+    let plan = ReadPlan::new(model.entity(&VESSEL).unwrap(), query).unwrap();
+    (model, plan)
+}
+
+fn by_name() -> SortKey {
+    SortKey {
+        attribute: Path::member("name"),
+        direction: SortDirection::Ascending,
+        nulls: NullPlacement::NullsLast,
+    }
+}
+
+/// A vessel branch's select up to its `from`.
+fn vessel_cells(variant: &str) -> &'static str {
+    match variant {
+        "Barge" => {
+            "select t0.id, t0.name, t0.harbor_id, t0.cargo_tons, cast(null as int) seats, \
+             'Barge' family_variant from"
+        }
+        _ => {
+            "select t0.id, t0.name, t0.harbor_id, cast(null as int) cargo_tons, t0.seats, \
+             'Ferry' family_variant from"
+        }
+    }
+}
+
+const VESSEL_THROUGH: &str =
+    "select u.id, u.name, u.harbor_id, u.cargo_tons, u.seats, u.family_variant";
+
+/// The join-back branches of a capped locking read of vessels, each in its
+/// enclosure.
+fn vessel_join_back() -> String {
+    let branch = |index, variant, table| {
+        format!(
+            "select * from ({} p join px.{table} t0 on p.id = t0.id and p.family_variant = \
+             '{variant}' for share of t0) p{index}",
+            vessel_cells(variant)
+        )
+    };
+    format!(
+        "{} union all {}",
+        branch(1, "Barge", "vessel_barge"),
+        branch(2, "Ferry", "vessel_ferry")
+    )
+}
+
+fn int(value: i64) -> Bind {
+    Bind::Scalar(Value::Int64(value))
+}
+
+#[test]
+fn an_uncapped_locking_union_locks_each_branch_inside_an_enclosure_of_its_own() {
+    let (model, below) = vessels_read(ObjectQuery::filtered(Predicate::Compare {
+        operator: Comparison::LessThan,
+        subject: Path::member("id"),
+        operand: Operand::Managed(Value::Int64(3)),
+    }));
+    let enclosed = format!(
+        "select * from ({} px.vessel_barge t0 where t0.id < ? for share of t0) p1 union all \
+         select * from ({} px.vessel_ferry t0 where t0.id < ? for share of t0) p2",
+        vessel_cells("Barge"),
+        vessel_cells("Ferry")
+    );
+    assert_eq!(
+        locked(&model, &below),
+        (enclosed, vec![int(3), int(3)]),
+        "each branch keeps its condition and locks the rows it returns"
+    );
+    let (model, ordered) = vessels_read(ObjectQuery {
+        order_by: vec![SortKey {
+            direction: SortDirection::Descending,
+            ..by_name()
+        }],
+        ..ObjectQuery::filtered(Predicate::Constant(true))
+    });
+    assert_eq!(
+        locked(&model, &ordered),
+        (
+            format!(
+                "{VESSEL_THROUGH} from (select * from ({} px.vessel_barge t0 for share of t0) p1 \
+                 union all select * from ({} px.vessel_ferry t0 for share of t0) p2) u \
+                 order by u.name desc",
+                vessel_cells("Barge"),
+                vessel_cells("Ferry")
+            ),
+            vec![]
+        ),
+        "an ordered read orders the enclosed branches outside them"
+    );
+}
+
+#[test]
+fn a_capped_locking_union_joins_its_unlocked_candidates_back_to_each_table() {
+    let unlocked = format!(
+        "{} px.vessel_barge t0 union all {} px.vessel_ferry t0",
+        vessel_cells("Barge"),
+        vessel_cells("Ferry")
+    );
+    let (model, capped) = vessels_read(ObjectQuery {
+        order_by: vec![by_name()],
+        limit: Some(3),
+        ..ObjectQuery::filtered(Predicate::Constant(true))
+    });
+    assert_eq!(
+        locked(&model, &capped),
+        (
+            format!(
+                "with p as (select u.id, u.family_variant from ({}) u order by u.name asc \
+                 limit ?) {VESSEL_THROUGH} from ({}) u order by u.name asc",
+                unlocked,
+                vessel_join_back()
+            ),
+            vec![int(3)]
+        ),
+        "the cap selects candidate keys unlocked, and each table locks only the rows it matches"
+    );
+    let (model, page) = vessels_read(ObjectQuery {
+        order_by: vec![by_name()],
+        ..ObjectQuery::filtered(Predicate::Constant(true))
+    });
+    let page = page.paged(1, 1).unwrap();
+    assert_eq!(
+        locked(&model, &page),
+        (
+            format!(
+                "with p as (select u.id, u.family_variant from ({}) u order by u.name asc, \
+                 u.id asc limit ? offset ?) {VESSEL_THROUGH} from ({}) u order by u.name asc, \
+                 u.id asc",
+                unlocked,
+                vessel_join_back()
+            ),
+            vec![int(2), int(1)]
+        ),
+        "an offset page skips rows only in its candidate relation"
+    );
+    let (model, unordered) = vessels_read(ObjectQuery {
+        limit: Some(2),
+        ..ObjectQuery::filtered(Predicate::Constant(true))
+    });
+    assert_eq!(
+        locked(&model, &unordered).0,
+        format!(
+            "with p as (select u.id, u.family_variant from ({}) u limit ?) {}",
+            unlocked,
+            vessel_join_back()
+        ),
+        "an unordered cap leaves the join-back branches bare"
+    );
+}
+
+#[test]
+fn a_locking_union_stream_page_seeks_in_its_candidates_and_captures_over_the_locked_rows() {
+    let captured = format!("{VESSEL_THROUGH}, u.name parallax_seek_0, u.id parallax_seek_1");
+    let order = "order by u.name asc, u.id asc";
+    let union = format!(
+        "{} px.vessel_barge t0 union all {} px.vessel_ferry t0",
+        vessel_cells("Barge"),
+        vessel_cells("Ferry")
+    );
+    let body = format!("{captured} from ({}) u {order}", vessel_join_back());
+    let (model, plan) = vessels_read(ObjectQuery {
+        order_by: vec![by_name()],
+        ..ObjectQuery::filtered(Predicate::Constant(true))
+    });
+    let first = plan.streamed(3).unwrap();
+    assert_eq!(
+        locked(&model, &first),
+        (
+            format!(
+                "with p as (select u.id, u.family_variant from ({union}) u {order} limit ?) {body}"
+            ),
+            vec![int(4)]
+        ),
+        "the candidates capture nothing, and the outer select captures from the locked rows"
+    );
+    let after = first.continued(Continuation {
+        delivered: 3,
+        coordinate: [Value::String("Cleo".into()), Value::Int64(2)].into(),
+    });
+    let seek = "u.name >= ? and (u.name > ? or u.name is null or \
+         (u.name = ? and (u.id > ? or u.id is null)))";
+    let arm = |condition: &str| {
+        format!("({captured} from ({union}) u where {condition} {order} limit ?)")
+    };
+    let cleo = || text("Cleo");
+    assert_eq!(
+        locked(&model, &after),
+        (
+            format!(
+                "with p as (select u.id, u.family_variant from ({} union all {}) u order by \
+                 u.parallax_seek_0 asc, u.parallax_seek_1 asc limit ?) {body}",
+                arm(seek),
+                arm("u.name is null")
+            ),
+            vec![cleo(), cleo(), cleo(), int(2), int(4), int(4), int(4)]
+        ),
+        "the candidates seek over the union as the unlocked page does, and one branch per \
+         table locks the rows they keep"
+    );
+    let (model, descending) = vessels_read(ObjectQuery {
+        order_by: vec![SortKey {
+            direction: SortDirection::Descending,
+            ..by_name()
+        }],
+        ..ObjectQuery::filtered(Predicate::Constant(true))
+    });
+    let after = descending.streamed(3).unwrap().continued(Continuation {
+        delivered: 3,
+        coordinate: [Value::String("Dot".into()), Value::Int64(5)].into(),
+    });
+    let (sql, binds) = locked(&model, &after);
+    assert!(
+        sql.starts_with(&format!(
+            "with p as (select u.id, u.family_variant from ({union}) u where u.name <= ?"
+        )),
+        "a seek of one part conditions the enclosed union directly: {sql}"
+    );
+    assert_eq!(binds.last(), Some(&int(4)));
+}
+
+#[test]
+fn a_locking_include_over_tables_of_their_own_locks_each_branch_of_its_union() {
+    let model = vessels();
+    let plan = ReadPlan::new(
+        model.entity(&HARBOR).unwrap(),
+        ObjectQuery {
+            includes: vec![IncludePath {
+                applies_to: None,
+                segments: vec![IncludeSegment {
+                    relationship: Path::member("vessels"),
+                    narrow_to: None,
+                }],
+            }],
+            ..ObjectQuery::filtered(Predicate::Constant(true))
+        },
+    )
+    .unwrap();
+    let binding = Binding::new(
+        &Dialect::POSTGRES,
+        "schema",
+        Some(Location::new(vec!["px".to_owned()])),
+        [],
+        [],
+        [],
+    );
+    let resolved = resolve(&binding, &model).unwrap();
+    let request = plan.fetch(1).request.as_ref().unwrap();
+    let template = StatementCache::new(NonZeroUsize::MIN).template(
+        &StatementShape::fetch(request, super::Window::Whole, ReadLock::Shared),
+        &model,
+        &resolved,
+    );
+    let keys = [Value::Int64(10), Value::Int64(11)];
+    let inputs = ReadInputs {
+        plan: &plan,
+        parent_keys: &keys,
+    };
+    let membership = "t0.harbor_id = any(cast(? as bigint[]))";
+    assert_eq!(
+        (
+            template.sql().to_string(),
+            super::binds(template.read_placeholders(), &inputs)
+        ),
+        (
+            format!(
+                "select * from ({} px.vessel_barge t0 where {membership} for share of t0) p1 \
+                 union all select * from ({} px.vessel_ferry t0 where {membership} for share of \
+                 t0) p2",
+                vessel_cells("Barge"),
+                vessel_cells("Ferry")
+            ),
+            vec![Bind::Array(NeutralType::Int64, keys.to_vec()); 2]
+        ),
+        "every branch matches the gathered keys and locks the rows it returns"
+    );
+}
+
+#[test]
+fn a_family_read_answers_each_concrete_s_stored_row_in_its_result_cells() {
+    let named = |column: &crate::Column| Value::String(column.name().to_owned());
+    let text = |name: &str| Value::String(name.to_owned());
+    let model = vessels();
+    let vessel = model.entity(&VESSEL).unwrap();
+    let barge = model
+        .entity(&EntityIdentity::new(Some("fleet"), "Barge"))
+        .unwrap();
+    assert_eq!(
+        vessel.read_cells(barge, named),
+        [
+            text("id"),
+            text("name"),
+            text("harbor_id"),
+            text("cargo_tons"),
+            Value::Null,
+            text("Barge")
+        ],
+        "a union reads null where the table stores no column, then the variant spelling"
+    );
+    assert_eq!(
+        barge.read_cells(barge, named),
+        ["id", "name", "harbor_id", "cargo_tons"].map(text),
+        "a concrete's own read is its table's"
+    );
+    assert_eq!(
+        model.entity(&HARBOR).unwrap().read_cells(barge, named),
+        [],
+        "a read that selects no such concrete answers no cell"
+    );
+    let model = billing();
+    let card = model
+        .entity(&EntityIdentity::new(Some("billing"), "CardPayment"))
+        .unwrap();
+    assert_eq!(
+        model.entity(&PAYMENT).unwrap().read_cells(card, named),
+        [
+            text("id"),
+            text("card"),
+            text("amount"),
+            text("gateway"),
+            text("till"),
+            text("network"),
+            text("tendered"),
+            text("provider")
+        ],
+        "a shared table's abstract read carries the concrete's tag in its tag cell"
+    );
+}

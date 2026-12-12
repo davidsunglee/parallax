@@ -224,7 +224,6 @@ def _planned_shape(
         facet,
         storage,
         False,
-        False,
     )
     plan = plan_statement(
         predicate,

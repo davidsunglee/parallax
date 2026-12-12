@@ -31,32 +31,6 @@ Entry numbering is continuous and never reused. The next new number is **D-99**.
 
 ## Entries
 
-### D-56 — A table-per-concrete-subtype union-all read cannot run inside a transaction whose target resolves to the Locking strategy
-
-*Low — one concurrency mode of a legal read shape is unreachable from
-`TxnContext.find`.* Relates to `parallax.core.internal.sql_gen._inheritance._plan_tpcs_union_read`,
-`m-sql` *Ordered or limited abstract read*.
-
-**What.** `_plan_tpcs_union_read` refuses a union-all read that requests a shared row
-lock. PostgreSQL grants a locking clause over neither a `UNION` result nor any
-input of one, and the suffix cannot be silently dropped because that lock is what
-licenses a later ungated write. So a TPCS family — the corpus's `Rate` — is
-readable inside a transaction whose target resolves to `optimistic`, and not
-inside one that falls back to `locking` (an unversioned Non-Temporal or
-Valid-Time-only target, or an explicit `concurrency="locking"`).
-
-**Why it is deferred rather than fixed.** It is a database restriction rather than
-a lowering gap: no spelling of the union acquires the lock the caller asked for.
-Closing it means either locking the concrete rows through a second statement per
-branch — which is a new statement-count contract — or refusing the fallback where
-the read's owner decides its lock instead, where the caller can see it. Both are design choices
-with cross-language reach, so neither belongs in an incidental fix.
-
-*(The wider half of this entry — every mode refused, including `optimistic`, and
-`orderBy` / `limit` refused with them — is closed. The guard now tests
-`lock == "locking"`, matching the append site's own check, and an ordered or
-limited union wraps as a derived table: `m-inheritance-134` / `-135`.)*
-
 ### D-69 — A run-lane skip reason states by hand which story spells its verb, so its prose can drift from its members
 
 *Should-fix — misleading to a reader; no grade and no coverage partition moves.*
@@ -578,6 +552,7 @@ an unrelated obligation.
 
 ## Forwarding pointers
 
+- **D-56** → closed. A table-per-concrete-subtype union read under the shared row lock locks inside each branch's enclosure, and a capped one joins its unlocked candidate window back to each concrete's Table (`core/spec/m-sql.md` *Locking union read*).
 - **D-94** → retired with the lifecycle-overhead cost member by [COR-314](https://linear.app/flimflam/issue/COR-314). Its timing-only report and recipe are deleted, so no instrument remains to take the quiet-machine baseline the entry asked for.
 - **D-78** → closed by COR-177. Native key reservations run through public inserts in the ordinary Execution Lifecycle, the framework-marker write lane and its `{increment}` / `{computed}` markers are retired, and no public verb reads a one-key document at a scalar member as anything but a type mismatch.
 - **D-72** → closed by [COR-223](https://linear.app/flimflam/issue/COR-223/make-predicate-writes-readless-only-and-add-replace-where). A predicate write is one readless statement and preparation refuses every target that would need its rows read (`core/spec/m-predicate-write.md`), so no write stages a read that could meet an issue-bearing row.

@@ -217,6 +217,16 @@ class SelectListBuilder:
                 outer._append(reference, cell)
         return outer
 
+    def identity_through(self, alias: str, key: Sequence[ColumnContributor]) -> SelectListBuilder:
+        """An enclosing select over this union list as the derived table
+        ``alias``, projecting ``key``'s cells and then the `family_variant`
+        cell: what identifies one row of one concrete's Table."""
+        outer = self.select_through(alias, only=key)
+        for cell in self._cells:
+            if cell.role == _VARIANT_LITERAL:
+                outer._append(self._dialect.qualified(alias, cell.alias), cell)
+        return outer
+
     def require_agreement(self, other: SelectListBuilder) -> None:
         """Refuse ``other`` unless it yields the same cells as this list.
 

@@ -1,11 +1,11 @@
 mod common;
 
-use common::{AppError, TestDatabase, adapter, binding, failure, log_writes, logged_writes};
+use common::{AppError, TestDatabase, adapter, binding, log_writes, logged_writes};
 use parallax::prelude::*;
-use parallax::{
-    Concurrency, Database, ErrorKind, ScopedDatabase, Snapshot, Wire, WireMember, WireQuery,
-};
+use parallax::{Concurrency, Database, ScopedDatabase, Snapshot, Wire, WireMember, WireQuery};
 use parallax_fixture_db::{PINNED_POSTGRES, provisioner};
+use std::time::Duration;
+use tokio::time::sleep;
 
 #[derive(Entity, Debug, Clone, PartialEq)]
 #[parallax(strategy = table_per_concrete_subtype, optimistic_locking(version: i32))]
@@ -58,7 +58,7 @@ pub struct Folder {
 }
 
 #[derive(Entity, Debug, Clone, PartialEq)]
-#[parallax(strategy = table_per_concrete_subtype, variants(Circle))]
+#[parallax(strategy = table_per_concrete_subtype, variants(Circle, Square))]
 pub struct Shape {
     #[parallax(primary_key)]
     pub id: i64,
@@ -72,6 +72,14 @@ pub struct Circle {
     pub radius: i32,
 }
 
+#[derive(Entity, Debug, Clone, PartialEq)]
+#[parallax(table = "square")]
+pub struct Square {
+    #[parallax(parent)]
+    pub shape: Shape,
+    pub side: i32,
+}
+
 fn model() -> TypedModel {
     TypedModel::builder()
         .entity::<Document>()
@@ -82,13 +90,15 @@ fn model() -> TypedModel {
         .entity::<Folder>()
         .entity::<Shape>()
         .entity::<Circle>()
+        .entity::<Square>()
         .build()
         .unwrap()
 }
 
 /// A database holding, at version 1, invoices 1 and 3, receipt 2 and memo 4
 /// in tables of their own, the folders 10 and 20 the first two are filed
-/// in, and circle 1, whose writes are logged.
+/// in, and circle 1 and square 2 of the unversioned shapes, whose writes
+/// are logged.
 async fn database() -> TestDatabase {
     let database = provisioner().provision(&PINNED_POSTGRES).await;
     database
@@ -103,7 +113,8 @@ async fn database() -> TestDatabase {
              insert into px.memo (id, title, folder, version, body) values \
              (4, 'note', null, 1, 'hi'); \
              insert into px.folder (id) values (10), (20); \
-             insert into px.circle (id, radius) values (1, 5)",
+             insert into px.circle (id, radius) values (1, 5); \
+             insert into px.square (id, side) values (2, 2)",
         )
         .await;
     for table in ["px.invoice", "px.receipt", "px.memo"] {
@@ -329,33 +340,192 @@ async fn an_abstract_page_and_stream_window_the_union_of_every_concrete_table() 
     assert_eq!(financial, [3, 1, 2]);
 }
 
+/// Installs `px.writable`, which runs a statement on the control connection
+/// under a short lock timeout and answers whether it ran rather than waited
+/// on a lock another session holds.
+async fn install_writable(database: &TestDatabase) {
+    database
+        .query(
+            "create function px.writable(statement text) returns boolean language plpgsql as \
+             $$ begin perform set_config('lock_timeout', '200ms', true); execute statement; \
+             return true; exception when lock_not_available then return false; end $$",
+        )
+        .await;
+}
+
+/// Whether the control connection can update the row of `table` keyed `id`
+/// while the sessions reading it hold their locks.
+async fn writable(database: &TestDatabase, table: &str, id: i64) -> bool {
+    let answer = database
+        .query(&format!(
+            "select px.writable('update px.{table} set id = id where id = {id}')"
+        ))
+        .await;
+    answer[0][0].as_deref() == Some("t")
+}
+
+/// Waits until a session waits on a lock, failing the test after ten
+/// seconds.
+async fn a_statement_waits(database: &TestDatabase) {
+    for _ in 0..200 {
+        let waiting = database
+            .query(
+                "select count(*) from pg_stat_activity \
+                 where datname = current_database() and wait_event_type = 'Lock'",
+            )
+            .await;
+        if waiting[0][0].as_deref() != Some("0") {
+            return;
+        }
+        sleep(Duration::from_millis(50)).await;
+    }
+    panic!("no statement waited on the uncommitted write");
+}
+
+/// The text of the last statement the session idle in its transaction ran.
+async fn last_statement(database: &TestDatabase) -> String {
+    let rows = database
+        .query(
+            "select query from pg_stat_activity where datname = current_database() \
+             and state = 'idle in transaction'",
+        )
+        .await;
+    rows[0][0].clone().unwrap()
+}
+
 #[tokio::test(flavor = "multi_thread")]
-async fn a_locking_read_spanning_several_concrete_tables_is_refused_and_one_table_is_locked() {
+async fn a_locking_read_over_several_concrete_tables_locks_exactly_the_rows_it_returns() {
     let database = database().await;
+    install_writable(&database).await;
+    database
+        .query("insert into px.memo (id, title, folder, version, body) values (5, 'aside', null, 1, null)")
+        .await;
     let db = scope(&database).await;
-    db.with_concurrency_preference(Concurrency::Locking)
+    let locking = db.with_concurrency_preference(Concurrency::Locking);
+    locking
         .transact(async |tx| {
+            let filed = tx.find(Document::filter(|d| d.folder.gt(0))).await?;
+            let mut ids: Vec<i64> = filed.iter().map(|document| document.id).collect();
+            ids.sort_unstable();
+            assert_eq!(ids, [1, 2]);
             assert_eq!(
-                failure(tx.find(Document::all()).await),
-                (ErrorKind::Usage, "inheritance-locking-read-unsupported")
+                [
+                    writable(&database, "invoice", 1).await,
+                    writable(&database, "receipt", 2).await,
+                    writable(&database, "invoice", 3).await,
+                    writable(&database, "memo", 5).await,
+                ],
+                [false, false, true, true],
+                "each branch locks its selected rows and leaves the rows it skips writable"
             );
-            assert_eq!(
-                failure(tx.find(Wire::query("Financial")).await),
-                (ErrorKind::Usage, "inheritance-locking-read-unsupported")
-            );
-            assert_eq!(tx.find(Invoice::all()).await?.len(), 2);
-            let circle = tx.find(Shape::all()).one().await?;
-            let ShapeVariant::Circle(circle) = circle.variant();
-            assert_eq!(circle.radius, 5);
             Ok::<_, AppError>(())
         })
         .await
         .unwrap();
-    assert_eq!(
-        db.find(Document::all()).await.unwrap().len(),
-        4,
-        "a read outside a writable transaction takes no lock"
+    locking
+        .transact(async |tx| {
+            let page = tx
+                .page(Document::all().order_by(|d| d.title.asc()), 1)
+                .offset(1)
+                .await?;
+            let titles: Vec<String> = page.iter().map(|d| d.title.clone()).collect();
+            assert_eq!((titles, page.has_next()), (vec!["lunch".to_owned()], true));
+            assert_eq!(
+                [
+                    writable(&database, "receipt", 2).await,
+                    writable(&database, "memo", 4).await,
+                    writable(&database, "memo", 5).await,
+                    writable(&database, "invoice", 1).await,
+                ],
+                [false, false, true, true],
+                "a page locks the rows it delivers and its lookahead, never a skipped or later row"
+            );
+            let capped = tx
+                .find(Document::all().order_by(|d| d.title.desc()).limit(2))
+                .await?;
+            let titles: Vec<String> = capped.iter().map(|d| d.title.clone()).collect();
+            assert_eq!(titles, ["rent", "power"]);
+            assert!(!writable(&database, "invoice", 3).await);
+            let wire = tx.find(Wire::query("Financial")).await?;
+            assert_eq!(wire.len(), 3);
+            let mut stream = tx
+                .stream(Document::all().order_by(|d| d.title.asc()))
+                .page_size(2);
+            let mut streamed = Vec::new();
+            while let Some(document) = stream.try_next().await? {
+                streamed.push(document.id);
+            }
+            assert_eq!(streamed, [5, 2, 4, 3, 1]);
+            Ok::<_, AppError>(())
+        })
+        .await
+        .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_locking_union_read_waits_for_a_writer_returns_its_commit_and_licenses_a_write() {
+    let database = database().await;
+    let db = scope(&database).await;
+    let locking = db.with_concurrency_preference(Concurrency::Locking);
+    database
+        .query("begin; update px.memo set body = 'later' where id = 4")
+        .await;
+    let (uncapped, ()) = tokio::join!(
+        locking.transact(async |tx| {
+            let documents = tx.find(Document::all()).await?;
+            Ok::<_, AppError>(variants(&documents))
+        }),
+        async {
+            a_statement_waits(&database).await;
+            database.query("commit").await;
+        }
     );
+    assert!(
+        uncapped
+            .unwrap()
+            .contains(&(4, r#"memo Some("later")"#.to_owned())),
+        "a branch that waited reads the committed row"
+    );
+    database
+        .query("begin; update px.receipt set paid = 99 where id = 2")
+        .await;
+    let (capped, ()) = tokio::join!(
+        locking.transact(async |tx| {
+            let documents = tx
+                .find(Document::all().order_by(|d| d.id.asc()).limit(3))
+                .await?;
+            let read = last_statement(&database).await;
+            let receipt = documents.iter().find(|d| d.id == 2).unwrap();
+            let DocumentVariant::Receipt(receipt) = receipt.variant() else {
+                return Err(AppError::Declined);
+            };
+            let paid = receipt.paid;
+            database.query("delete from px.write_log").await;
+            tx.amend(receipt.edit(|r| r.paid.set(Some(7)))).await?;
+            Ok::<_, AppError>((variants(&documents), paid, read))
+        }),
+        async {
+            a_statement_waits(&database).await;
+            database.query("commit").await;
+        }
+    );
+    let (documents, paid, read) = capped.unwrap();
+    assert_eq!(
+        (documents.len(), paid),
+        (3, Some(99)),
+        "the capped read returns the locked row's committed state"
+    );
+    assert!(
+        read.starts_with("with p as (") && read.contains("for share of t0) p1"),
+        "the read is one statement, selecting its candidates and locking in its branches: \
+         {read}"
+    );
+    assert_eq!(
+        logged_writes(&database).await,
+        ["update px.receipt set version = $1, paid = $2 where id = $3"],
+        "the row the read locked takes an ungated write"
+    );
+    assert_eq!(rows(&database, "receipt").await, ["2 lunch 20 2 USD 7"]);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -433,7 +603,7 @@ async fn a_narrowed_navigation_over_concrete_tables_quantifies_and_includes_its_
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_result_narrowed_to_one_concrete_reads_and_locks_its_table_alone() {
+async fn a_locking_result_narrowed_to_one_concrete_reads_its_table_alone_and_two_their_union() {
     let database = database().await;
     let db = scope(&database).await;
     let narrowed = |to: serde_json::Value| -> WireQuery {
@@ -473,14 +643,42 @@ async fn a_result_narrowed_to_one_concrete_reads_and_locks_its_table_alone() {
                 [r#"String("note")"#]
             );
             assert_eq!(
-                failure(
+                titles(
                     tx.find(narrowed(serde_json::json!(["Invoice", "Memo"])))
-                        .await
+                        .await?
                 ),
-                (ErrorKind::Usage, "inheritance-locking-read-unsupported")
+                [
+                    r#"String("note")"#,
+                    r#"String("power")"#,
+                    r#"String("rent")"#
+                ],
+                "a narrowing to two tables locks its union"
             );
             Ok::<_, AppError>(())
         })
         .await
         .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unversioned_family_over_concrete_tables_reads_locked_in_any_writable_transaction() {
+    let database = database().await;
+    install_writable(&database).await;
+    let db = scope(&database).await;
+    db.transact(async |tx| {
+        let shapes = tx.find(Shape::all()).await?;
+        assert_eq!(shapes.len(), 2);
+        assert!(!writable(&database, "circle", 1).await);
+        let square = shapes.iter().find_map(|shape| match shape.variant() {
+            ShapeVariant::Square(square) => Some(square),
+            ShapeVariant::Circle(_) => None,
+        });
+        let square = square.ok_or(AppError::Declined)?;
+        tx.amend(square.edit(|s| s.side.set(3))).await?;
+        Ok::<_, AppError>(())
+    })
+    .await
+    .unwrap();
+    assert_eq!(rows(&database, "square").await, ["2 3"]);
+    assert_eq!(rows(&database, "circle").await, ["1 5"]);
 }

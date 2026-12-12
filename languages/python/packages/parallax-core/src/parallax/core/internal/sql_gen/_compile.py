@@ -56,6 +56,9 @@ from parallax.core.internal.sql_gen._inheritance import EmptyReadShape as _Empty
 from parallax.core.internal.sql_gen._inheritance import ReadResultContract as _ReadResultContract
 from parallax.core.internal.sql_gen._inheritance import SingleTableReadPlan as _SingleTableReadPlan
 from parallax.core.internal.sql_gen._inheritance import TagPredicate as _TagPredicate
+from parallax.core.internal.sql_gen._inheritance import (
+    TpcsUnionBranchPlan as _TpcsUnionBranchPlan,
+)
 from parallax.core.internal.sql_gen._inheritance import TpcsUnionReadPlan as _TpcsUnionReadPlan
 from parallax.core.internal.sql_gen._inheritance import entity_view as _entity_view
 from parallax.core.internal.sql_gen._inheritance import plan_read_shape as _plan_read_shape
@@ -410,7 +413,7 @@ def _compile_read(
     )
     outer_lock = two_branches and shared_lock and dialect.shared_lock_on_outer_seek_read()
     branch_lock = shared_lock and not outer_lock
-    read_shape = _plan_read_shape(query, facet, storage, result_form == "instance", shared_lock)
+    read_shape = _plan_read_shape(query, facet, storage, result_form == "instance")
     if isinstance(read_shape, _EmptyReadShape):
         return EMPTY_READ
     statement_plan = _plan_statement(
@@ -426,6 +429,28 @@ def _compile_read(
     )
     read_shape = statement_plan.read_shape
     assert isinstance(read_shape, (_SingleTableReadPlan, _TpcsUnionReadPlan))
+    if shared_lock and isinstance(read_shape, _TpcsUnionReadPlan):
+        statement, select_list = _locking_tpcs_union(
+            query,
+            read_shape,
+            statement_plan,
+            terms,
+            resolved,
+            facet,
+            storage,
+            dialect,
+            two_branches=two_branches,
+            deferred=page_deferred,
+        )
+        return CompiledRead(
+            statement,
+            query.entity.identity,
+            query.projection,
+            select_list.document_reads,
+            select_list.result_contract(
+                read_shape, facet, query.projection, terms if captures else ()
+            ),
+        )
     if shared_lock and isinstance(query.paging, OffsetPaging):
         statement, select_list = _locking_offset_page(
             query,
@@ -510,10 +535,13 @@ def _union_null_tail(
     *,
     shared_lock: bool,
     deferred: bool,
+    identities: Sequence[AttributeIdentity] | None = None,
 ) -> tuple[LoweredStatement, _SelectListBuilder]:
     """The ordered, capped `union all` of a continuing page's ordinary and
     NULL-tail branches. A ``shared_lock`` union selects payload and coordinates
-    from the physical row it locks, which can have changed while it waited."""
+    from the physical row it locks, which can have changed while it waited. A
+    union over concrete Tables projecting only ``identities`` and its
+    `family_variant` cells is a locking union's candidate relation."""
     statement_ctx: StatementBuilder[_EntityRowScope] = StatementBuilder(
         resolved, facet, storage, dialect
     )
@@ -533,7 +561,11 @@ def _union_null_tail(
             deferred=deferred,
             outer_cap=True,
         )
-    outer_list = select_list.select_through(outer_alias)
+    outer_list = (
+        select_list.select_through(outer_alias)
+        if identities is None
+        else select_list.identity_through(outer_alias, identities)
+    )
     ordering = ", ".join(
         dialect.null_order(
             dialect.qualified(outer_alias, term.alias), term.term.direction, term.term.nulls
@@ -649,7 +681,7 @@ def _locking_offset_page(
     """A locking offset page (m-sql *Offset pages*): the page's own unlocked
     read, projecting only the physical key, as the candidate relation ``p`` its
     locking select joins back from."""
-    if not isinstance(plan, _SingleTableReadPlan):  # pragma: no cover - refused while planning
+    if not isinstance(plan, _SingleTableReadPlan):  # pragma: no cover - a union locks apart
         raise InternalError(
             SQL_GENERATION_FAILED, "a locking offset page requires a single physical table"
         )
@@ -1237,6 +1269,9 @@ def _render_tpcs_union_read(
     null_tail: bool,
     *,
     deferred: bool,
+    lock: bool = False,
+    candidates: str | None = None,
+    identities: bool = False,
 ) -> tuple[LoweredStatement, _SelectListBuilder]:
     """Render a table-per-concrete-subtype `union all` read (m-sql "Inheritance —
     table-per-concrete-subtype lowering").
@@ -1253,12 +1288,22 @@ def _render_tpcs_union_read(
     capture cells, and the seek all move outward together, because a coordinate
     is measured against the very expression the union is ORDERED by. An
     unordered, uncapped read emits the bare union, unchanged.
+
+    A ``lock`` encloses each branch in a derived table ``p1``, ``p2``, … whose
+    select ends with the shared-row lock, since no dialect locks a union (m-sql
+    *Locking union read*). A read over the ``candidates`` relation is the
+    join-back of a capped locking union: each branch matches its Table's rows to
+    the candidate identities instead of lowering the predicate, and the union is
+    ordered but neither seeks nor caps, which the candidates did. An
+    ``identities`` read projects only the key and `family_variant` cells, as
+    such a candidate relation does.
     """
-    wrapped = bool(terms) or limit is not None
+    capped = limit is not None and candidates is None
+    wrapped = bool(terms) or capped
     branch_sqls: list[str] = []
     branch_statements: list[LoweredStatement] = []
     union_list: _SelectListBuilder | None = None
-    for branch in plan.branches:
+    for index, branch in enumerate(plan.branches, 1):
         branch_ctx: StatementBuilder[_EntityRowScope] = StatementBuilder(
             resolved, facet, storage, dialect
         )
@@ -1271,16 +1316,12 @@ def _render_tpcs_union_read(
         branch_list.emit_variant(branch.variant)
         union_list = _agreed(union_list, branch_list)
         branch_ctx.bind_structural_all(branch_list.binds)
-        parts = [
-            f"select {branch_list.sql}",
-            f"from {branch_ctx.table_sql(branch.table)} {branch_scope.alias}",
-        ]
-        where_sql = _render_selection(
-            statement_plan, statement_plan.root_scopes[branch.identity], branch_scope, parts
-        )
-        if where_sql:
-            parts.append(f"where {where_sql}")
+        parts = [f"select {branch_list.sql}"]
+        _append_branch_rows(plan, statement_plan, branch, branch_scope, candidates, parts)
         branch_sql = " ".join(parts)
+        if lock:
+            lock_sql = dialect.shared_lock_suffix(branch_scope.alias)
+            branch_sql = f"select * from ({branch_sql} {lock_sql}) p{index}"
         branch_sqls.append(branch_sql)
         branch_statements.append(branch_ctx.finish(branch_sql))
     if union_list is None:  # pragma: no cover - a union position has several concretes
@@ -1309,28 +1350,32 @@ def _render_tpcs_union_read(
         resolved, facet, storage, dialect
     )
     outer_scope = _EntityRowScope(tail_ctx, entity, outer_layout, alias="u")
-    select_list = union_list.select_through(outer_scope.alias)
     tail_subject = _tpcs_subject(plan, outer_scope)
-    _emit_coordinates(select_list, terms, _tpcs_subject(plan, capture_scope), paging)
+    if identities:
+        select_list = union_list.identity_through(outer_scope.alias, _union_key(plan))
+    else:
+        select_list = union_list.select_through(outer_scope.alias)
+        _emit_coordinates(select_list, terms, _tpcs_subject(plan, capture_scope), paging)
     outer_parts = [f"select {select_list.sql}", f"from ({union}) {outer_scope.alias}"]
-    _append_where(
-        outer_parts,
-        _render_seek(
-            terms,
-            outer_scope,
-            tail_subject,
-            paging,
-            tail_ctx,
-            null_tail=null_tail,
-            deferred=deferred,
-        ),
-    )
+    if candidates is None:
+        _append_where(
+            outer_parts,
+            _render_seek(
+                terms,
+                outer_scope,
+                tail_subject,
+                paging,
+                tail_ctx,
+                null_tail=null_tail,
+                deferred=deferred,
+            ),
+        )
     _append_read_tail(
         outer_parts,
         outer_scope,
         terms,
         tail_subject,
-        limit,
+        limit if capped else None,
         False,
         deferred=deferred,
         paging=paging,
@@ -1342,6 +1387,143 @@ def _render_tpcs_union_read(
     statement_ctx.append_fragment(tail_ctx.finish(""))
     statement = _normalize(statement_ctx.finish(" ".join(outer_parts)))
     return statement, select_list
+
+
+def _append_branch_rows(
+    plan: _TpcsUnionReadPlan,
+    statement_plan: _StatementPlan,
+    branch: _TpcsUnionBranchPlan,
+    scope: _EntityRowScope,
+    candidates: str | None,
+    parts: list[str],
+) -> None:
+    """Append what selects one union branch's rows: its Table under the
+    caller's predicate, or its Table joined to the ``candidates`` relation."""
+    table = f"{scope.table_sql(branch.table)} {scope.alias}"
+    if candidates is not None:
+        parts.append(f"from {candidates} join {table}")
+        parts.append("on " + _candidate_match(plan, scope, candidates, branch.variant))
+        return
+    parts.append(f"from {table}")
+    where_sql = _render_selection(
+        statement_plan, statement_plan.root_scopes[branch.identity], scope, parts
+    )
+    if where_sql:
+        parts.append(f"where {where_sql}")
+
+
+def _union_key(plan: _TpcsUnionReadPlan) -> tuple[AttributeIdentity, ...]:
+    """The contributors of the physical key every branch's Table shares."""
+    key: list[AttributeIdentity] = []
+    for slot in plan.layout.branches[0].layout.physical_primary_key:
+        if not isinstance(slot.contributor, AttributeIdentity):  # pragma: no cover
+            raise InternalError(
+                SQL_GENERATION_FAILED, "a physical primary-key column must be Attribute-owned"
+            )
+        key.append(slot.contributor)
+    return tuple(key)
+
+
+def _candidate_match(
+    plan: _TpcsUnionReadPlan, scope: _EntityRowScope, candidates: str, variant: str
+) -> str:
+    """The join of ``scope``'s Table to the candidate identities: every physical
+    key Column, compared through the encoding the union's result alias carries
+    it in, then the candidate's `family_variant` against this branch's own
+    variant literal, so a key another concrete's Table stores is never matched."""
+    dialect = scope.dialect
+    terms: list[str] = []
+    types = {column.contributor: column.type for column in plan.branches[0].columns}
+    for slot, contributor in zip(scope.layout.physical_primary_key, _union_key(plan), strict=True):
+        neutral_type = types[contributor]
+        if neutral_type is None:  # pragma: no cover - formation types every key Attribute
+            raise InternalError(SQL_GENERATION_FAILED, "a physical key Column has no type")
+        base = dialect.render_scalar(scope.alias, slot.column.name, neutral_type)
+        scope.ctx.bind_structural_all(base.binds)
+        alias = plan.column_of(contributor).result_alias
+        terms.append(f"{dialect.qualified(candidates, alias)} = {base.expression_sql}")
+    terms.append(f"{dialect.qualified(candidates, 'family_variant')} = '{variant}'")
+    return " and ".join(terms)
+
+
+def _locking_tpcs_union(
+    query: PlannedEntityQuery,
+    plan: _TpcsUnionReadPlan,
+    statement_plan: _StatementPlan,
+    terms: tuple[_LoweredTerm, ...],
+    resolved: ResolvedBinding,
+    facet: InheritanceFacet,
+    storage: _StorageLayoutFacet,
+    dialect: Dialect,
+    *,
+    two_branches: bool,
+    deferred: bool,
+) -> tuple[LoweredStatement, _SelectListBuilder]:
+    """A table-per-concrete-subtype union read under the shared row lock (m-sql
+    *Locking union read*).
+
+    An uncapped read locks inside each branch's enclosure. A capped read cannot,
+    since each branch would lock every row it selects rather than those the cap
+    keeps: it selects its window in the unlocked candidate relation ``p``, the
+    read's own unlocked statement projecting only identities, and each branch
+    joins its Table back to it and locks what it matches. The candidates bind
+    first, because ``with p as (…)`` opens the statement.
+    """
+
+    def render(
+        *,
+        null_tail: bool = False,
+        lock: bool = False,
+        candidates: str | None = None,
+        identities: bool = False,
+    ) -> tuple[LoweredStatement, _SelectListBuilder]:
+        return _render_tpcs_union_read(
+            plan,
+            statement_plan,
+            query.entity,
+            terms,
+            query.paging,
+            query.limit,
+            resolved,
+            facet,
+            storage,
+            dialect,
+            null_tail,
+            deferred=deferred,
+            lock=lock,
+            candidates=candidates,
+            identities=identities,
+        )
+
+    if query.limit is None:
+        return render(lock=True)
+    if two_branches:
+        ordinary, ordinary_list = render()
+        null_tail, tail_list = render(null_tail=True)
+        ordinary_list.require_agreement(tail_list)
+        candidate, _ = _union_null_tail(
+            ordinary,
+            null_tail,
+            ordinary_list,
+            query,
+            plan,
+            terms,
+            resolved,
+            facet,
+            storage,
+            dialect,
+            shared_lock=False,
+            deferred=deferred,
+            identities=_union_key(plan),
+        )
+    else:
+        candidate, _ = render(identities=True)
+    alias = "p"
+    body, select_list = render(lock=True, candidates=alias)
+    ctx: StatementBuilder[_EntityRowScope] = StatementBuilder(resolved, facet, storage, dialect)
+    ctx.append_fragment(candidate)
+    ctx.append_fragment(body)
+    return _normalize(ctx.finish(f"with {alias} as ({candidate.sql}) {body.sql}")), select_list
 
 
 def _tpcs_subject(plan: _TpcsUnionReadPlan, scope: _EntityRowScope) -> _TermSubject:

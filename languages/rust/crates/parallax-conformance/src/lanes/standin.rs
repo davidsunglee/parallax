@@ -191,7 +191,8 @@ impl PortConnection for StandinConnection {
     }
 
     fn execute_rows<'a>(&'a self, statement: &'a Statement) -> PortFuture<'a, Box<dyn ResultSet>> {
-        let rows = if statement.sql().starts_with("select") {
+        let sql = statement.sql();
+        let rows = if sql.starts_with("select") || sql.starts_with("with ") {
             self.0.next_answer()
         } else {
             (1..=carried(statement))

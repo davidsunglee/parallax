@@ -133,7 +133,7 @@ def _statement_plan(family: Metamodel, root: str, node: oa.PredicateNode) -> Sta
         inheritance.inheritance_facet_of(family),
         storage_layout.storage_layout_facet_of(family),
     )
-    read = plan_read_shape(_planned_read(family, entity), facet, storage, False, False)
+    read = plan_read_shape(_planned_read(family, entity), facet, storage, False)
     return plan_statement(
         resolved_as_stated(oa.validate_predicate(entity, node, family), family, entity),
         evaluation_context=EvaluationContext.SHARING_ALLOWED,
@@ -187,7 +187,7 @@ def test_each_union_branch_builder_finishes_its_own_root_alone() -> None:
         inheritance.inheritance_facet_of(TRAVERSAL),
         storage_layout.storage_layout_facet_of(TRAVERSAL),
     )
-    read = plan_read_shape(_planned_read(TRAVERSAL, vehicle), facet, storage, False, False)
+    read = plan_read_shape(_planned_read(TRAVERSAL, vehicle), facet, storage, False)
     assert isinstance(read, TpcsUnionReadPlan)
     assert list(plan.root_scopes) == [branch.identity for branch in read.branches]
     union = _row_builder(TRAVERSAL)

@@ -17,7 +17,6 @@ from typing import Final
 
 import pytest
 
-from parallax.core import UnsupportedError
 from parallax.core.internal import continuation, read_planning
 from parallax.core.internal.base import (
     INFINITY,
@@ -38,7 +37,6 @@ from parallax.core.internal.predicate import Comparison, FieldSubject, Or, Predi
 from parallax.core.internal.read_delivery._row_decoding import row_coordinates
 from parallax.core.internal.sql_gen._context import SQL_GENERATION_FAILED, LoweredStatement
 from parallax.core.internal.sql_gen._inheritance import (
-    INHERITANCE_LOCKING_READ_UNSUPPORTED,
     SingleTableReadPlan,
     TpcsUnionReadPlan,
 )
@@ -331,14 +329,6 @@ def test_a_postgres_locking_continuation_joins_the_inheritance_physical_identity
     assert statement.sql.count("for share") == 1
     assert ")) u join px.payment t0 on u.id = t0.id order by t0.id asc" in statement.sql
     assert statement.binds == (1, 1, "card", 2, "card", 2, 2)
-
-
-def test_a_postgres_locking_continuation_refuses_multiple_concrete_tables() -> None:
-    page = _planned(
-        TRAVERSAL, "Vehicle", OrderKey(attr="parallax.compatibility.Vehicle.dealerId")
-    ).stream_page(after=ContinuationCoordinate((3, 1)), limit=2)
-    with raises_code(UnsupportedError, INHERITANCE_LOCKING_READ_UNSUPPORTED):
-        _lowered(TRAVERSAL, page, shared_lock=True)
 
 
 @pytest.mark.parametrize("target", ["Vehicle", "Car"])

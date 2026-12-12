@@ -8,8 +8,9 @@ The rules (m-sql, ``core/spec/m-sql.md``):
    textual order table sources first appear, reading the statement as written —
    including correlated ``EXISTS`` subquery tables, which continue the outer
    numbering and do NOT restart per subquery); columns always alias-qualified. A
-   wrapped ``union all``'s branches and a locking offset page's candidate relation
-   are scopes of their own, each restarting the sequence.
+   wrapped ``union all``'s branches, a locking offset page's candidate relation,
+   and a locking union's lock enclosures and candidate relation are scopes of their
+   own, each restarting the sequence.
    ``and`` / ``or`` chains are reassociated to a left-deep spine (they are
    associative) so a grouped predicate has one canonical shape.
 2. Lowercase keywords and unquoted identifiers.
@@ -35,6 +36,7 @@ are lowercased on the AST before rendering; quoted identifiers are left intact.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable
 from typing import Any
 
@@ -47,6 +49,14 @@ from sqlglot.tokenizer_core import Token, TokenType
 
 from .sql_canonical import NonCanonicalError, page_order, sqlglot_dialect
 from .sql_join_back import join_back_candidate
+from .sql_locked_union import (
+    candidate_relation,
+    enclosed_branch,
+    enclosures,
+    is_candidate_reference,
+    join_back_base,
+    variant_match,
+)
 from .sql_wrapped_union import assert_union_tail_wrapped, wrapped_union_source
 
 # Token types that carry a value / identifier and MUST keep their original case
@@ -233,9 +243,16 @@ def _render_tokens(tokens: list[Token], dialect: str) -> str:
         elif token.token_type is TokenType.R_PAREN and cast_paren_stack:
             cast_paren_stack.pop()
         if token.token_type in _DROP_TOKENS:
-            # Keep the `AS` when the innermost open paren is a cast's; drop it
-            # (an alias introducer) everywhere else.
-            if not (cast_paren_stack and cast_paren_stack[-1]):
+            # Keep the `AS` when the innermost open paren is a cast's, and the one a
+            # `with p as (…)` declaration requires; drop it (an alias introducer)
+            # everywhere else.
+            declares = (
+                index >= 2
+                and tokens[index - 2].token_type is TokenType.WITH
+                and index + 1 < len(tokens)
+                and tokens[index + 1].token_type is TokenType.L_PAREN
+            )
+            if not (cast_paren_stack and cast_paren_stack[-1]) and not declares:
                 continue
         text = token.text
         # A quoted identifier (reserved word / non-simple name) tokenizes to an
@@ -350,6 +367,10 @@ def _column_against_literal(a: Expr, b: Expr) -> bool:
 
 
 def _compared_parameter(node: exp.Binary) -> bool:
+    if variant_match(node) is not None and node.find_ancestor(exp.Join) is not None:
+        # A join-back branch matches its candidates to the variant spelling it projects
+        # (m-sql *Locking union read*), a constant of the branch rather than a parameter.
+        return False
     return _column_against_literal(node.left, node.right) or _column_against_literal(
         node.right, node.left
     )
@@ -417,8 +438,8 @@ def is_union_all(node: exp.SetOperation) -> bool:
 
 
 def _canonical_select_scopes(
-    tree: Expr, dialect: str, *, page_candidate: bool = False
-) -> list[tuple[exp.Select, Expr | None]]:
+    tree: Expr, dialect: str, *, page_candidate: bool = False, declaring: bool = True
+) -> list[tuple[exp.Select, tuple[Expr, ...]]]:
     """The independent SELECT scopes rule 1 applies to, in first-appearance order.
 
     A plain read is one scope (itself). A ``union all`` is lowered by the
@@ -431,38 +452,63 @@ def _canonical_select_scopes(
     ``union``, or ``intersect`` / ``except``) is non-canonical and rejected — it never
     appears in canonical m-sql. DML (Insert / Update / Delete) is not a SELECT and
     keeps its own canonical shape, so it contributes no scope.
+
+    A locking union's lock enclosure holds its branch as a scope of its own, and a
+    capped locking union declares its candidate relation ``p`` as one more, which the
+    statement's other scopes own nothing of.
     """
+    declared = candidate_relation(tree) if declaring else None
+    if declared is not None:
+        return [
+            *_canonical_select_scopes(declared, dialect, page_candidate=True),
+            *(
+                (select, (*nested, declared))
+                for select, nested in _canonical_select_scopes(tree, dialect, declaring=False)
+            ),
+        ]
     if isinstance(tree, exp.Select):
+        branch = enclosed_branch(tree)
+        if branch is not None:
+            join_back_base(branch)
+            return [(tree, (branch,)), *_canonical_select_scopes(branch, dialect)]
         wrapped = wrapped_union_source(tree, dialect, identity_only=page_candidate)
         if wrapped is not None:
-            return [(tree, wrapped), *_canonical_select_scopes(wrapped, dialect)]
+            return [(tree, (wrapped,)), *_canonical_select_scopes(wrapped, dialect)]
         candidate = join_back_candidate(tree, dialect)
         if candidate is not None:
             return [
-                (tree, candidate),
+                (tree, (candidate,)),
                 *_canonical_select_scopes(candidate, dialect, page_candidate=True),
             ]
         offset = tree.args.get("offset")
         if isinstance(offset, exp.Offset) and isinstance(offset.expression, exp.Placeholder):
             page_order(tree)
-        return [(tree, None)]
+        return [(tree, ())]
     if isinstance(tree, exp.SetOperation):
-        if not is_union_all(tree):
-            raise NonCanonicalError(
-                f"set operation {tree.key!r} is not `union all`; the only canonical "
-                f"m-sql set operation is `union all` (the table-per-concrete-subtype "
-                f"abstract-read lowering) — a plain `union` de-duplicates rows and "
-                f"`intersect` / `except` are not emitted"
-            )
-        assert_union_tail_wrapped(tree)
-        scopes: list[tuple[exp.Select, Expr | None]] = []
-        for side in (tree.this, tree.expression):
-            scopes.extend(_canonical_select_scopes(side, dialect))
-        return scopes
+        return _union_scopes(tree, dialect)
     return []
 
 
-def _assert_select_canonical(select: exp.Select, scope: Expr | None) -> None:
+def _union_scopes(
+    tree: exp.SetOperation, dialect: str
+) -> list[tuple[exp.Select, tuple[Expr, ...]]]:
+    if not is_union_all(tree):
+        raise NonCanonicalError(
+            f"set operation {tree.key!r} is not `union all`; the only canonical "
+            f"m-sql set operation is `union all` (the table-per-concrete-subtype "
+            f"abstract-read lowering) — a plain `union` de-duplicates rows and "
+            f"`intersect` / `except` are not emitted"
+        )
+    assert_union_tail_wrapped(tree)
+    if not isinstance(tree.parent, exp.SetOperation):
+        enclosures(tree)
+    scopes: list[tuple[exp.Select, tuple[Expr, ...]]] = []
+    for side in (tree.this, tree.expression):
+        scopes.extend(_canonical_select_scopes(side, dialect))
+    return scopes
+
+
+def _assert_select_canonical(select: exp.Select, scope: tuple[Expr, ...]) -> None:
     """Enforce m-sql rule 1 over one SELECT scope (a read or one union branch).
 
     Aliases must be ``t0, t1, …`` in **source order** — the left-to-right textual
@@ -478,20 +524,23 @@ def _assert_select_canonical(select: exp.Select, scope: Expr | None) -> None:
     exactly the false negative that used to force such a chain to be hand-folded
     right-nested.
     """
-    # A wrapped `union all` and a join-back candidate relation are scored as scopes of
-    # their own, so the outer select owns nothing inside them.
-    nested = (
-        set()
-        if scope is None
-        else {id(node) for node in (*scope.find_all(exp.Table), *scope.find_all(exp.Column))}
-    )
+    # A wrapped `union all`, a join-back candidate relation, a lock enclosure's branch,
+    # and a locking union's candidate relation are scored as scopes of their own, so the
+    # outer select owns nothing inside them.
+    nested = {
+        id(node)
+        for inner in scope
+        for node in (*inner.find_all(exp.Table), *inner.find_all(exp.Column))
+    }
     # A row-lock suffix (`for share of t0`) references an existing alias and
     # sqlglot models that reference as its own Table node; it is not a FROM
     # source, so exclude it from the alias sequence.
     aliases = [
         table.alias
         for table in select.find_all(exp.Table, bfs=False)
-        if table.find_ancestor(exp.Lock) is None and id(table) not in nested
+        if table.find_ancestor(exp.Lock) is None
+        and id(table) not in nested
+        and not is_candidate_reference(table, select)
     ]
     expected = [f"t{index}" for index in range(len(aliases))]
     if aliases != expected:
@@ -529,6 +578,7 @@ def _assert_canonical(tree: Expr, dialect: str) -> None:
 # (``lock in share mode``, never ``of t0``), unlike Postgres' ``for share of t0``
 # — exactly the read-lock divergence exercised through the seam.
 _MARIADB_READ_LOCK = "lock in share mode"
+_ENCLOSED_SHARE_LOCK = re.compile(r" FOR SHARE(?=\))")
 
 
 def detach_read_lock(tree: Expr, dialect: str) -> str:
@@ -571,6 +621,10 @@ def normalize(sql: str, dialect: str = "postgres") -> str:
     lock_suffix = detach_read_lock(tree, dialect)
     _lowercase_unquoted_identifiers(tree)
     rendered = tree.sql(dialect=engine, normalize=True, pretty=False)
+    if dialect == "mariadb":
+        # A lock enclosure's branch keeps its lock inside the statement, where sqlglot
+        # renders MariaDB's spelling as `for share` too (see `detach_read_lock`).
+        rendered = _ENCLOSED_SHARE_LOCK.sub(" " + _MARIADB_READ_LOCK, rendered)
     # Tokenize through the dialect (not the base Tokenizer) so a quoted identifier
     # — double-quoted on Postgres, backtick-quoted on MariaDB/MySQL — tokenizes as
     # a single IDENTIFIER token the renderer can re-quote, rather than being

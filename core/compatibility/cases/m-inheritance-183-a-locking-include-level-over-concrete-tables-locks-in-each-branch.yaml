@@ -1,0 +1,42 @@
+# A locking read's include level reaching a table-per-concrete-subtype position is a
+# union too, so each branch locks inside its own enclosure and compares the same
+# gathered keys (m-sql *Locking union read*, m-read-planning).
+model: models/vessel.yaml
+tags: [m-inheritance, m-concurrency, m-sql, m-dialect, table-per-concrete-subtype, union-all, root, type-key, locking-mode, m-read-planning, deep-fetch, relationship, graph, slice-snapshot-1]
+shape: read
+compileEligibility:
+  mode: run-only
+  reason: query-result-dependent
+  note: "the include level binds the Harbor keys the root statement returned"
+when:
+  uow: {}
+  objectQuery:
+    target: parallax.compatibility.Harbor
+    predicate:
+      "true": {}
+    includes:
+      - segments:
+          - rel: parallax.compatibility.Harbor.vessels
+then:
+  statements:
+    - sql:
+        postgres: select t0.id, t0.name from px.harbor t0 for share of t0
+        mariadb: select t0.id, t0.name from px.harbor t0 lock in share mode
+    - sql:
+        postgres: select * from (select t0.id, t0.name, t0.harbor_id, t0.cargo_tons, cast(null as int) seats, 'Barge' family_variant from px.vessel_barge t0 where t0.harbor_id = any(cast(? as bigint[])) for share of t0) p1 union all select * from (select t0.id, t0.name, t0.harbor_id, cast(null as int) cargo_tons, t0.seats, 'Ferry' family_variant from px.vessel_ferry t0 where t0.harbor_id = any(cast(? as bigint[])) for share of t0) p2
+        mariadb: select * from (select t0.id, t0.name, t0.harbor_id, t0.cargo_tons, cast(null as signed) seats, 'Barge' family_variant from px.vessel_barge t0 where t0.harbor_id in (?, ?) lock in share mode) p1 union all select * from (select t0.id, t0.name, t0.harbor_id, cast(null as signed) cargo_tons, t0.seats, 'Ferry' family_variant from px.vessel_ferry t0 where t0.harbor_id in (?, ?) lock in share mode) p2
+      binds: { postgres: [[10, 11], [10, 11]], mariadb: [10, 11, 10, 11] }
+  referenceSql: select id, name from px.harbor
+  graph:
+    Harbor:
+      - id: 10
+        name: North
+        vessels:
+          - { id: 1, name: Ada, harborId: 10, cargoTons: 500, _type: parallax.compatibility.Barge }
+          - { id: 4, name: Bea, harborId: 10, seats: 120, _type: parallax.compatibility.Ferry }
+      - id: 11
+        name: South
+        vessels:
+          - { id: 2, name: Cleo, harborId: 11, cargoTons: 300, _type: parallax.compatibility.Barge }
+          - { id: 5, name: Dot, harborId: 11, seats: 80, _type: parallax.compatibility.Ferry }
+  databaseCalls: 2
