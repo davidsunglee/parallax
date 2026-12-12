@@ -9,6 +9,7 @@ use std::task::{Poll, Waker};
 use crate::concurrency::Concurrency;
 use crate::edit::follow;
 use crate::error::{Error, ErrorKind, WriteEffect};
+use crate::inheritance::judge_write;
 use crate::model::{
     DomainModel, EntityMetadata, IndexMetadata, MemberPosition, PersistenceMode, SequencedKey,
 };
@@ -16,7 +17,7 @@ use crate::planned_step::{
     ChangeKind, EffectShape, EffectSpan, ObjectStateKey, PlannedStep, Shortfall,
 };
 use crate::provenance::{AttemptId, InsertionAuthority, Origin, RootId, Stamp};
-use crate::supported::plain;
+use crate::supported::write_target;
 use crate::value::{EntityRow, MemberMask, ObjectKey, Value};
 use crate::value_types::ConversionError;
 use crate::version::Version;
@@ -59,9 +60,9 @@ impl<'s> Source<'s> {
 /// value it was given in place of the value, which preparation refuses
 /// where it judges that member.
 #[derive(Debug, Clone)]
-pub enum Payload {
-    Positioned(Vec<(MemberPosition, Result<Value, ConversionError>)>),
-    Named(Vec<(String, Value)>),
+pub enum AuthoredMembers {
+    ByPosition(Vec<(MemberPosition, Result<Value, ConversionError>)>),
+    ByName(Vec<(String, Value)>),
 }
 
 /// What a write of an existing object presents as its license.
@@ -130,7 +131,7 @@ impl Opening {
 }
 
 pub type DeferredPayload<'p> =
-    Box<dyn FnOnce(EntityMetadata<'_>) -> Result<Payload, Error> + Send + 'p>;
+    Box<dyn FnOnce(EntityMetadata<'_>) -> Result<AuthoredMembers, Error> + Send + 'p>;
 
 /// What licenses a buffered write, with the version a versioned object's
 /// write starts from.
@@ -362,13 +363,17 @@ impl UnitOfWork {
     }
 
     /// Judges an insertion of `payload` into `entity`: its target, then the
-    /// row it opens.
+    /// row it opens, a key its key sequence allocates named among its
+    /// members.
     pub(crate) fn open(
         entity: EntityMetadata<'_>,
-        payload: impl FnOnce() -> Payload,
+        payload: impl FnOnce() -> AuthoredMembers,
     ) -> Result<Opening, Error> {
         target(entity)?;
-        let (row, written) = opening(entity, payload())?;
+        let payload = payload();
+        let allocated = entity.sequenced_key().map(|key| key.attribute().name());
+        family_judged(entity, Some(&payload), allocated)?;
+        let (row, written) = opening(entity, payload)?;
         Ok(Opening { row, written })
     }
 
@@ -449,19 +454,26 @@ impl UnitOfWork {
                 (entity, key, WriteAuthority::VersionConditioned(version))
             }
         };
+        let key_name = Some(entity.primary_key().name());
         let (change, row) = match intent {
             WriteIntent::Amend(payload) => {
-                let assigned = assignments(entity, payload(entity)?)?;
+                let payload = payload(entity)?;
+                family_judged(entity, Some(&payload), key_name)?;
+                let assigned = assignments(entity, payload)?;
                 if assigned.present().next().is_none() {
                     return Ok(None);
                 }
                 (ChangeKind::Update, assigned)
             }
-            WriteIntent::Replace(payload) => (
-                ChangeKind::Update,
-                replacement(entity, &key, payload(entity)?)?,
-            ),
-            WriteIntent::Delete => (ChangeKind::Delete, EntityRow::default()),
+            WriteIntent::Replace(payload) => {
+                let payload = payload(entity)?;
+                family_judged(entity, Some(&payload), key_name)?;
+                (ChangeKind::Update, replacement(entity, &key, payload)?)
+            }
+            WriteIntent::Delete => {
+                family_judged(entity, None, key_name)?;
+                (ChangeKind::Delete, EntityRow::default())
+            }
         };
         let gate = gate(entity, preference);
         Ok(Some(Prepared {
@@ -759,11 +771,14 @@ impl UnitOfWork {
     /// memberships, ordered into mutation phases, grouped phase by phase.
     pub(crate) fn plan(&mut self, model: &DomainModel) -> WritePlan {
         let units = memberships(self.pending.drain(..));
-        let groups: Vec<WriteGroup> = phases(units, |unit| {
-            model.entity_by_id(unit[0].key.entity()).referential_rank()
-        })
+        let same_row = |left: &ObjectKey, right: &ObjectKey| same_row(model, left, right);
+        let groups: Vec<WriteGroup> = phases(
+            units,
+            |unit| model.entity_by_id(unit[0].key.entity()).referential_rank(),
+            same_row,
+        )
         .into_iter()
-        .flat_map(groups)
+        .flat_map(|phase| groups(phase, same_row))
         .map(WriteGroup::of)
         .collect();
         self.planned += groups
@@ -897,7 +912,11 @@ fn memberships(writes: impl Iterator<Item = PendingWrite>) -> Vec<Unit> {
 /// descending rank, each a phase unless empty. An insertion of an object
 /// whose deletion its run still holds opens a later run of phases, so that
 /// deletion precedes it while what follows it orders with it.
-fn phases(units: Vec<Unit>, rank: impl Fn(&Unit) -> u32) -> Vec<Vec<Unit>> {
+fn phases(
+    units: Vec<Unit>,
+    rank: impl Fn(&Unit) -> u32,
+    same_row: impl Fn(&ObjectKey, &ObjectKey) -> bool,
+) -> Vec<Vec<Unit>> {
     let mut phases = Vec::new();
     let mut close = |[mut inserts, updates, mut deletes]: [Vec<Unit>; 3]| {
         inserts.sort_by_key(&rank);
@@ -915,7 +934,7 @@ fn phases(units: Vec<Unit>, rank: impl Fn(&Unit) -> u32) -> Vec<Vec<Unit>> {
                 if region[2]
                     .iter()
                     .flatten()
-                    .any(|removal| removal.key == unit[0].key) =>
+                    .any(|removal| same_row(&removal.key, &unit[0].key)) =>
             {
                 close(std::mem::take(&mut region));
                 0
@@ -931,9 +950,9 @@ fn phases(units: Vec<Unit>, rank: impl Fn(&Unit) -> u32) -> Vec<Vec<Unit>> {
 }
 
 /// `phase`'s units as the units of its Write Groups, in order: a group ends
-/// where it holds as many writes as it may, or where the next unit writes an
-/// object it already writes.
-fn groups(phase: Vec<Unit>) -> Vec<Vec<Unit>> {
+/// where it holds as many writes as it may, or where the next unit writes a
+/// row it already writes.
+fn groups(phase: Vec<Unit>, same_row: impl Fn(&ObjectKey, &ObjectKey) -> bool) -> Vec<Vec<Unit>> {
     phase
         .into_iter()
         .fold(Vec::<Vec<Unit>>::new(), |mut groups, unit| {
@@ -942,7 +961,7 @@ fn groups(phase: Vec<Unit>) -> Vec<Vec<Unit>> {
                     && !group
                         .iter()
                         .flatten()
-                        .any(|held| unit.iter().any(|write| write.key == held.key))
+                        .any(|held| unit.iter().any(|write| same_row(&write.key, &held.key)))
             });
             match groups.last_mut() {
                 Some(group) if joins => group.push(unit),
@@ -986,10 +1005,9 @@ fn gate(entity: EntityMetadata<'_>, preference: Concurrency) -> Option<MemberPos
     entity.version_member().filter(|_| entity.gates(preference))
 }
 
-/// Refuses a write to an entity this build does not write or whose
-/// persistence mode admits no write.
+/// Refuses a write to an entity whose persistence mode admits no write, and
+/// then one this build does not write.
 fn target(entity: EntityMetadata<'_>) -> Result<(), Error> {
-    plain(entity)?;
     if entity.persistence() == PersistenceMode::ReadOnly {
         return Err(Error::new(
             ErrorKind::Usage,
@@ -997,7 +1015,35 @@ fn target(entity: EntityMetadata<'_>) -> Result<(), Error> {
             format!("{} is read-only and admits no write", entity.identity()),
         ));
     }
-    Ok(())
+    write_target(entity)
+}
+
+/// Judges a write of `members` to `entity` under its family's write
+/// protocol: their names, where they are named, with `key` beside them
+/// where the write states its key apart from them.
+fn family_judged(
+    entity: EntityMetadata<'_>,
+    members: Option<&AuthoredMembers>,
+    key: Option<&str>,
+) -> Result<(), Error> {
+    let names: Option<Vec<&str>> = match members {
+        Some(AuthoredMembers::ByName(members)) => Some(
+            members
+                .iter()
+                .map(|(name, _)| name.as_str())
+                .chain(key)
+                .collect(),
+        ),
+        _ => None,
+    };
+    judge_write(entity, names.as_deref())
+}
+
+/// Whether `left` and `right` key one stored row: the same key of one
+/// family, whose members' rows share its key space.
+fn same_row(model: &DomainModel, left: &ObjectKey, right: &ObjectKey) -> bool {
+    let root = |key: &ObjectKey| model.entity_by_id(key.entity()).family_root().id();
+    left.values() == right.values() && root(left) == root(right)
 }
 
 /// `write` stating a versioned object's version member advanced past the

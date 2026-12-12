@@ -46,6 +46,11 @@ pub trait Entity: Sized + Send + Sync + 'static {
     #[doc(hidden)]
     type KeyGeneration: KeyGeneration;
 
+    /// The type of the entity's one key field, which a subtype takes from
+    /// its family's root; `()` where the entity has no single key field.
+    #[doc(hidden)]
+    type Key;
+
     #[doc(hidden)]
     fn declaration() -> EntityDeclaration;
 

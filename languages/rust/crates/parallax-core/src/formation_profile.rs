@@ -59,6 +59,7 @@ pub fn form_model(declarations: Vec<EntityDeclaration>) -> Result<DomainModel, M
         layout: storage_layout::compile(&candidate, &analyses.families, &analyses.endpoints),
         concurrency: concurrency::compile(&candidate),
         relationship: relationship::compile(&candidate),
+        inheritance: inheritance::compile(&candidate, &analyses.families),
     };
     drop(analyses);
     Ok(candidate.accept(facets))

@@ -87,7 +87,6 @@ impl TreePositionRows {
             row: rows.row(row),
             entity,
             cells: template.member_cells(),
-            next: 0,
         }
     }
 
@@ -402,26 +401,29 @@ impl RelatedEntries {
     }
 }
 
-/// One fetched row's members, read in member order.
+/// One fetched row's members, each read by its position.
 pub struct MemberCells<'f> {
     row: &'f dyn ResultSetRow,
     entity: EntityMetadata<'f>,
     /// Each member's cell, in member order.
     cells: &'f [usize],
-    next: usize,
 }
 
-impl MemberCells<'_> {
-    /// The next member's value, read as its declared type.
+impl<'f> MemberCells<'f> {
+    /// The entity whose members the row holds.
+    #[must_use]
+    pub fn entity(&self) -> EntityMetadata<'f> {
+        self.entity
+    }
+
+    /// The value of `member`, read as its declared type.
     ///
     /// # Errors
     ///
     /// An [`ErrorKind::InvalidData`] error when the stored value is not one
     /// the member admits, such as a null in a member that is not nullable,
     /// a float that is not finite, or a numeric wider than its declaration.
-    pub fn next_value(&mut self) -> Result<Value, Error> {
-        let member = MemberPosition::new(self.next);
-        self.next += 1;
+    pub fn value(&self, member: MemberPosition) -> Result<Value, Error> {
         cell(self.row, self.entity, self.cells, member)
     }
 
@@ -431,43 +433,34 @@ impl MemberCells<'_> {
     ///
     /// An [`ErrorKind::InvalidData`] error when a stored value is not one
     /// its member admits.
-    pub fn entity_row(mut self) -> Result<EntityRow, Error> {
+    pub fn entity_row(self) -> Result<EntityRow, Error> {
         (0..self.cells.len())
-            .map(|_| self.next_value().map(Some))
+            .map(|member| self.value(MemberPosition::new(member)).map(Some))
             .collect()
     }
 
-    /// The next member's value, decoded by `decode`, which answers
-    /// `Err(None)` for a value of another type and the conversion's failure
-    /// for a value its type cannot hold.
+    /// The value of `member`, decoded by `decode`, which answers `Err(None)`
+    /// for a value of another type and the conversion's failure for a value
+    /// its type cannot hold.
     ///
     /// # Errors
     ///
     /// An [`ErrorKind::InvalidData`] error when the stored value is not one
     /// the member or `decode` admits, and an [`ErrorKind::Usage`] error when
     /// `decode`'s type cannot hold the member's value.
-    pub fn next_decoded<T>(
-        &mut self,
+    pub fn decoded<T>(
+        &self,
+        member: MemberPosition,
         decode: impl FnOnce(Value) -> Result<T, Option<ConversionError>>,
     ) -> Result<T, Error> {
-        let value = self.next_value()?;
-        decode(value).map_err(|failure| match failure {
-            None => invalid(self.last_name(), "a value of another type"),
+        let name = self.entity.member(member).name();
+        decode(self.value(member)?).map_err(|failure| match failure {
+            None => invalid(name, "a value of another type"),
             Some(failure) => Error::new(
                 ErrorKind::Usage,
                 "field-value-out-of-range",
-                format!(
-                    "the member {} holds a value its field's type cannot hold: {failure}",
-                    self.last_name()
-                ),
+                format!("the member {name} holds a value its field's type cannot hold: {failure}"),
             ),
-        })
-    }
-
-    /// The name of the member last read.
-    fn last_name(&self) -> &str {
-        self.next.checked_sub(1).map_or("", |member| {
-            self.entity.member(MemberPosition::new(member)).name()
         })
     }
 }

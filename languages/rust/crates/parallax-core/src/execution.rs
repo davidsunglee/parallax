@@ -27,7 +27,7 @@ use crate::read_delivery::{self, FetchedGraph};
 use crate::read_planning::ReadPlan;
 use crate::sql::{InputSupplier, StatementCache, StatementShape, WriteInput, binds};
 use crate::unit_work::{
-    Buffered, Opening, Payload, UnitOfWork, WriteEvidence, WriteIntent, WritePlan, enforce,
+    AuthoredMembers, Buffered, Opening, UnitOfWork, WriteEvidence, WriteIntent, WritePlan, enforce,
 };
 use crate::value::{EntityRow, Value};
 use crate::version::Version;
@@ -537,7 +537,7 @@ impl TxnAttempt {
     pub fn open(
         &self,
         entity: EntityMetadata<'_>,
-        payload: impl FnOnce() -> Payload,
+        payload: impl FnOnce() -> AuthoredMembers,
     ) -> Result<Opening, Error> {
         if let Some(doomed) = self.doomed() {
             return Err(doomed);

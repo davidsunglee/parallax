@@ -303,8 +303,13 @@ fn total<P: IsA<Payment>>(payments: &[Node<P>]) -> Decimal { .. }
 - A generated `Deref` chain makes inherited members read flat at any depth, on
   structs, on the field tokens of a query and on the draft of an edit.
 - `IsA<Parent>` types narrowing, widening and generic bounds, and every
-  subtype implements `AsRef<Ancestor>` for each ancestor. Generic code bounds
-  on these and never on `Deref`.
+  subtype implements `AsRef<Ancestor>` for each ancestor, its parent's
+  ancestors included, and for itself. Generic code bounds on these and never
+  on `Deref`.
+- A concrete subtype, like an entity outside any family, is a
+  `ConcreteEntity`, which `insert`, a replacement and `if_version` require;
+  the root and each abstract subtype are `AbstractEntity`, which no write
+  names. A subtype takes its root's key type, key sequence and version.
 - Each abstract position has a generated enum of its concrete subtypes, so a
   `match` on `variant()` is exhaustive.
 - The derive refuses what the descriptor schema refuses of one entity's

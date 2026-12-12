@@ -1,5 +1,6 @@
-//! What this build reads and writes: an entity whose rows are one plain
-//! table's columns of scalar values.
+//! What this build reads and writes: an entity whose rows are one table's
+//! columns of scalar values, which a table-per-hierarchy family shares
+//! among its concrete subtypes.
 
 use crate::error::{Error, ErrorKind};
 use crate::model::{EntityMetadata, Multiplicity, StorageLayout, Temporality};
@@ -8,14 +9,44 @@ use crate::model::{EntityMetadata, Multiplicity, StorageLayout, Temporality};
 /// scalar values: a family member, a temporal entity, or one with value
 /// objects, scalar collections or a document storage policy.
 pub(crate) fn plain(entity: EntityMetadata<'_>) -> Result<(), Error> {
-    let plain = entity.inheritance().is_none()
+    admitted(entity, |_| false)
+}
+
+/// Refuses an entity a read cannot start from: one [`plain`] refuses, but
+/// for a concrete subtype of a table-per-hierarchy family.
+pub(crate) fn read_root(entity: EntityMetadata<'_>) -> Result<(), Error> {
+    admitted(entity, |entity| {
+        entity
+            .placement()
+            .is_some_and(|placement| placement.table_per_hierarchy() && placement.is_concrete())
+    })
+}
+
+/// Refuses an entity a write cannot name: one [`plain`] refuses, but for a
+/// member of a table-per-hierarchy family, whose writes the family's own
+/// protocol judges.
+pub(crate) fn write_target(entity: EntityMetadata<'_>) -> Result<(), Error> {
+    admitted(entity, |entity| {
+        entity
+            .placement()
+            .is_some_and(|placement| placement.table_per_hierarchy())
+    })
+}
+
+/// Refuses an entity whose rows are not one table's columns of scalar
+/// values, or that belongs to a family `family` does not admit.
+fn admitted(
+    entity: EntityMetadata<'_>,
+    family: impl FnOnce(EntityMetadata<'_>) -> bool,
+) -> Result<(), Error> {
+    let admitted = (entity.inheritance().is_none() || family(entity))
         && entity.temporality() == Temporality::Nontemporal
         && entity.value_objects().next().is_none()
         && *entity.storage() == StorageLayout::Columns
         && entity
             .attributes()
             .all(|attribute| attribute.multiplicity() == Multiplicity::One);
-    plain.then_some(()).ok_or_else(|| unsupported(entity))
+    admitted.then_some(()).ok_or_else(|| unsupported(entity))
 }
 
 /// The refusal of `entity`, whose rows are not one plain table's columns of

@@ -48,6 +48,7 @@ pub use database_binding::{
 };
 pub use error::{Error, ErrorKind, WriteEffect};
 pub use execution::{Edition, Runtime, TxnAttempt, TxnOptions};
+pub use inheritance::WIRE_TYPE_KEY;
 pub use object_query::{IncludePath, ObjectQuery, SortKey, UnbuiltClause};
 pub use predicate::{
     Comparison, NodeKind, Operand, Path, Predicate, Quantifier, StringMatch, is_entity_spelling,
@@ -60,7 +61,7 @@ pub use read_delivery::{
 pub use read_planning::{IncludeTree, IncludedRelationship, ReadPlan, entity_named};
 pub use storage_layout::{Column, ColumnPosition, ColumnTier, ColumnType, EntityMapping, Table};
 pub use unit_work::{
-    DeferredPayload, Opening, Payload, Source, StatedKey, WriteEvidence, WriteIntent,
+    AuthoredMembers, DeferredPayload, Opening, Source, StatedKey, WriteEvidence, WriteIntent,
 };
 
 pub use credentials::{CredentialError, CredentialSource, Credentials, DriverManaged, Password};

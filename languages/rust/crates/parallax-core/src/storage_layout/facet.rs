@@ -209,22 +209,33 @@ pub(crate) struct MappedConcrete {
 }
 
 impl<'m> ConcreteSelectionMapping<'m> {
-    /// The mapping of a read of `entity`'s rows alone: its table's columns,
-    /// one cell each in table order.
+    /// The mapping of a read of `entity`'s rows alone: the columns of its
+    /// table that store its members, one cell each in table order, so a
+    /// table its family shares contributes neither its tag column nor a
+    /// sibling's columns.
     pub(crate) fn of(entity: EntityMetadata<'m>) -> Self {
         #[expect(clippy::expect_used, reason = "only a row-owning entity is selected")]
         let mapping = entity
             .mapping()
             .expect("a read selects a row-owning entity");
-        let table = mapping.table();
-        let member_cells = (0..entity.attributes().count())
+        let member_columns: Vec<ColumnPosition> = (0..entity.attributes().count())
             .map(|member| mapping.column_of(MemberPosition::new(member)))
-            .map(|column| column.map_or_else(|| unreachable!(), ColumnPosition::index))
+            .map(|column| column.unwrap_or_else(|| unreachable!()))
             .collect();
+        let mut by_column: Vec<usize> = (0..member_columns.len()).collect();
+        by_column.sort_by_key(|&member| member_columns[member].0);
+        let cell_columns: Vec<ColumnPosition> = by_column
+            .iter()
+            .map(|&member| member_columns[member])
+            .collect();
+        let mut member_cells = vec![0; member_columns.len()].into_boxed_slice();
+        for (cell, &member) in by_column.iter().enumerate() {
+            member_cells[member] = cell;
+        }
         Self {
             tables: Box::new([MappedTable {
-                table,
-                cell_columns: (0..table.columns.len()).map(ColumnPosition).collect(),
+                table: mapping.table(),
+                cell_columns: cell_columns.into(),
             }]),
             concretes: Box::new([MappedConcrete { member_cells }]),
         }

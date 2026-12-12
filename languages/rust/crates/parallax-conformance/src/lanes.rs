@@ -16,10 +16,10 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use parallax::{
-    Cardinality, Database, DomainModel, EntityMetadata, Node, Readable, RelationshipKind,
-    RelationshipMetadata, ScopedDatabase, Wire, WireQuery,
+    Cardinality, ColumnTier, Database, DomainModel, EntityMetadata, InheritanceMetadata, Node,
+    Readable, RelationshipKind, RelationshipMetadata, ScopedDatabase, Wire, WireQuery,
 };
-use parallax_core::{AccessMode, Bind, Binding, DatabaseAdapter, ResolvedBinding};
+use parallax_core::{AccessMode, Bind, Binding, DatabaseAdapter, ResolvedBinding, WIRE_TYPE_KEY};
 use parallax_fixture_db::{PINNED_POSTGRES, Provisioner, TestDatabase};
 use parallax_postgres::{PostgresAdapter, PostgresBinding};
 use parallax_yaml_json::{Integer, JsonValue, Mapping, from_value, to_value};
@@ -199,8 +199,9 @@ impl Context<'_> {
     }
 
     /// The rows of the roots `roots`, each node's Wire value keyed by its
-    /// attributes' columns, the shape a case states rows in; what a root's
-    /// included relationships reach is no part of its row.
+    /// attributes' columns, and a family participant's by `_type` besides,
+    /// the shape a case states rows in; what a root's included
+    /// relationships reach is no part of its row.
     fn rows(
         &self,
         target: &str,
@@ -218,6 +219,9 @@ impl Context<'_> {
                     .iter()
                     .filter(|(name, _)| entity.relationship(name).is_none())
                     .map(|(name, literal)| {
+                        if name == WIRE_TYPE_KEY {
+                            return Ok((name.to_owned(), literal.clone()));
+                        }
                         entity
                             .attribute(name)
                             .map(|attribute| (attribute.column().to_owned(), literal.clone()))
@@ -805,7 +809,8 @@ fn reaches_many(relationship: RelationshipMetadata<'_>) -> bool {
 
 /// Loads `fixtures` over the control connection: each row's cells resolved
 /// through its entity's attributes and inserted, in table order, into the
-/// table the binding places its entity in.
+/// table the binding places its entity's rows in, a shared table's tag
+/// column holding the entity's tag.
 async fn seed(
     database: &TestDatabase,
     model: &DomainModel,
@@ -815,9 +820,29 @@ async fn seed(
     let quote = |identifier: &str| parallax_postgres::DIALECT.quote(identifier).into_owned();
     for (name, rows) in fixtures.iter() {
         let entity = corpus::entity(model, name)?;
+        let mapping = entity
+            .mapping()
+            .ok_or_else(|| format!("{name} stores no rows a fixture could load"))?;
         let table = resolved
-            .table(entity)
+            .table(model.entity_by_id(mapping.table().mapping_owner()))
             .ok_or_else(|| format!("{name} owns no table its rows could load into"))?;
+        let tag = match entity.inheritance() {
+            Some(InheritanceMetadata::ConcreteSubtype {
+                tag_value: Some(tag),
+                ..
+            }) => mapping
+                .table()
+                .columns()
+                .iter()
+                .find(|column| column.tier() == ColumnTier::Discriminator)
+                .map(|column| {
+                    (
+                        quote(column.name()),
+                        sql_literal(&parallax::Value::from(tag)),
+                    )
+                }),
+            _ => None,
+        };
         let JsonValue::Sequence(rows) = rows else {
             return Err(format!("the fixtures of {name} are not a list"));
         };
@@ -827,7 +852,8 @@ async fn seed(
             };
             let cells = writes::values(entity, row)?
                 .into_iter()
-                .map(|(attribute, value)| (quote(attribute.column()), sql_literal(&value)));
+                .map(|(attribute, value)| (quote(attribute.column()), sql_literal(&value)))
+                .chain(tag.clone());
             let (columns, values): (Vec<String>, Vec<String>) = cells.unzip();
             database
                 .query(&format!(

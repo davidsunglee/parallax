@@ -48,6 +48,22 @@ impl core::marker::Unpin for parallax_core::AcquisitionReason
 impl core::marker::UnsafeUnpin for parallax_core::AcquisitionReason
 impl core::panic::unwind_safe::RefUnwindSafe for parallax_core::AcquisitionReason
 impl core::panic::unwind_safe::UnwindSafe for parallax_core::AcquisitionReason
+pub enum parallax_core::AuthoredMembers
+pub parallax_core::AuthoredMembers::ByName(alloc::vec::Vec<(alloc::string::String, parallax_core::Value)>)
+pub parallax_core::AuthoredMembers::ByPosition(alloc::vec::Vec<(parallax_core::MemberPosition, core::result::Result<parallax_core::Value, parallax_core::ConversionError>)>)
+impl core::clone::Clone for parallax_core::AuthoredMembers
+pub fn parallax_core::AuthoredMembers::clone(&self) -> Self
+impl core::fmt::Debug for parallax_core::AuthoredMembers
+pub fn parallax_core::AuthoredMembers::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Forget for parallax_core::AuthoredMembers
+impl core::marker::Freeze for parallax_core::AuthoredMembers
+impl core::marker::Move for parallax_core::AuthoredMembers
+impl core::marker::Send for parallax_core::AuthoredMembers
+impl core::marker::Sync for parallax_core::AuthoredMembers
+impl core::marker::Unpin for parallax_core::AuthoredMembers
+impl core::marker::UnsafeUnpin for parallax_core::AuthoredMembers
+impl core::panic::unwind_safe::RefUnwindSafe for parallax_core::AuthoredMembers
+impl core::panic::unwind_safe::UnwindSafe for parallax_core::AuthoredMembers
 pub enum parallax_core::Bind
 pub parallax_core::Bind::Array(parallax_core::NeutralType, alloc::vec::Vec<parallax_core::Value>)
 pub parallax_core::Bind::Scalar(parallax_core::Value)
@@ -636,22 +652,6 @@ impl core::marker::Unpin for parallax_core::Origin
 impl core::marker::UnsafeUnpin for parallax_core::Origin
 impl core::panic::unwind_safe::RefUnwindSafe for parallax_core::Origin
 impl core::panic::unwind_safe::UnwindSafe for parallax_core::Origin
-pub enum parallax_core::Payload
-pub parallax_core::Payload::Named(alloc::vec::Vec<(alloc::string::String, parallax_core::Value)>)
-pub parallax_core::Payload::Positioned(alloc::vec::Vec<(parallax_core::MemberPosition, core::result::Result<parallax_core::Value, parallax_core::ConversionError>)>)
-impl core::clone::Clone for parallax_core::Payload
-pub fn parallax_core::Payload::clone(&self) -> Self
-impl core::fmt::Debug for parallax_core::Payload
-pub fn parallax_core::Payload::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl core::marker::Forget for parallax_core::Payload
-impl core::marker::Freeze for parallax_core::Payload
-impl core::marker::Move for parallax_core::Payload
-impl core::marker::Send for parallax_core::Payload
-impl core::marker::Sync for parallax_core::Payload
-impl core::marker::Unpin for parallax_core::Payload
-impl core::marker::UnsafeUnpin for parallax_core::Payload
-impl core::panic::unwind_safe::RefUnwindSafe for parallax_core::Payload
-impl core::panic::unwind_safe::UnwindSafe for parallax_core::Payload
 pub enum parallax_core::PersistenceMode
 pub parallax_core::PersistenceMode::ReadOnly
 pub parallax_core::PersistenceMode::ReadWrite
@@ -1784,6 +1784,8 @@ impl<'m> parallax_core::EntityMetadata<'m, parallax_core::model::metadata::stage
 pub fn parallax_core::EntityMetadata<'m, parallax_core::model::metadata::stage::Accepted>::mapping(&self) -> core::option::Option<parallax_core::EntityMapping<'m>>
 pub fn parallax_core::EntityMetadata<'m, parallax_core::model::metadata::stage::Accepted>::owned_table(&self) -> core::option::Option<&'m parallax_core::Table>
 pub fn parallax_core::EntityMetadata<'m, parallax_core::model::metadata::stage::Accepted>::owns_table(&self) -> bool
+impl<'m> parallax_core::EntityMetadata<'m>
+pub fn parallax_core::EntityMetadata<'m>::wire_type(&self) -> core::option::Option<&'m parallax_core::Value>
 impl<'m, S: core::clone::Clone + parallax_core::model::metadata::stage::Stage> core::clone::Clone for parallax_core::EntityMetadata<'m, S> where <S as parallax_core::model::metadata::stage::Stage>::Facets: core::clone::Clone
 pub fn parallax_core::EntityMetadata<'m, S>::clone(&self) -> Self
 impl<'m, S: core::fmt::Debug + parallax_core::model::metadata::stage::Stage> core::fmt::Debug for parallax_core::EntityMetadata<'m, S> where <S as parallax_core::model::metadata::stage::Stage>::Facets: core::fmt::Debug
@@ -2090,10 +2092,11 @@ impl<K, V> core::marker::UnsafeUnpin for parallax_core::LruCache<K, V>
 impl<K, V> core::panic::unwind_safe::RefUnwindSafe for parallax_core::LruCache<K, V>
 impl<K, V> core::panic::unwind_safe::UnwindSafe for parallax_core::LruCache<K, V>
 pub struct parallax_core::MemberCells<'f>
-impl parallax_core::MemberCells<'_>
-pub fn parallax_core::MemberCells<'_>::entity_row(self) -> core::result::Result<parallax_core::EntityRow, parallax_core::Error>
-pub fn parallax_core::MemberCells<'_>::next_decoded<T>(&mut self, impl core::ops::function::FnOnce(parallax_core::Value) -> core::result::Result<T, core::option::Option<parallax_core::ConversionError>>) -> core::result::Result<T, parallax_core::Error>
-pub fn parallax_core::MemberCells<'_>::next_value(&mut self) -> core::result::Result<parallax_core::Value, parallax_core::Error>
+impl<'f> parallax_core::MemberCells<'f>
+pub fn parallax_core::MemberCells<'f>::decoded<T>(&self, parallax_core::MemberPosition, impl core::ops::function::FnOnce(parallax_core::Value) -> core::result::Result<T, core::option::Option<parallax_core::ConversionError>>) -> core::result::Result<T, parallax_core::Error>
+pub fn parallax_core::MemberCells<'f>::entity(&self) -> parallax_core::EntityMetadata<'f>
+pub fn parallax_core::MemberCells<'f>::entity_row(self) -> core::result::Result<parallax_core::EntityRow, parallax_core::Error>
+pub fn parallax_core::MemberCells<'f>::value(&self, parallax_core::MemberPosition) -> core::result::Result<parallax_core::Value, parallax_core::Error>
 impl<'f> core::marker::Forget for parallax_core::MemberCells<'f>
 impl<'f> core::marker::Freeze for parallax_core::MemberCells<'f>
 impl<'f> core::marker::Move for parallax_core::MemberCells<'f>
@@ -2967,7 +2970,7 @@ pub struct parallax_core::TxnAttempt
 impl parallax_core::TxnAttempt
 pub async fn parallax_core::TxnAttempt::insert(&self, &parallax_core::Runtime, parallax_core::EntityMetadata<'_>, parallax_core::Opening) -> core::result::Result<(parallax_core::EntityRow, parallax_core::Origin), parallax_core::Error>
 pub async fn parallax_core::TxnAttempt::next_key(&self, &parallax_core::Runtime, parallax_core::SequencedKey<'_>) -> core::result::Result<parallax_core::Value, parallax_core::Error>
-pub fn parallax_core::TxnAttempt::open(&self, parallax_core::EntityMetadata<'_>, impl core::ops::function::FnOnce() -> parallax_core::Payload) -> core::result::Result<parallax_core::Opening, parallax_core::Error>
+pub fn parallax_core::TxnAttempt::open(&self, parallax_core::EntityMetadata<'_>, impl core::ops::function::FnOnce() -> parallax_core::AuthoredMembers) -> core::result::Result<parallax_core::Opening, parallax_core::Error>
 pub fn parallax_core::TxnAttempt::options(&self) -> &parallax_core::TxnOptions
 pub async fn parallax_core::TxnAttempt::read(&self, &parallax_core::Runtime, &parallax_core::ReadPlan) -> core::result::Result<(parallax_core::FetchedGraph, parallax_core::Origin), parallax_core::Error>
 pub async fn parallax_core::TxnAttempt::write(&self, &parallax_core::Runtime, parallax_core::WriteEvidence<'_>, parallax_core::WriteIntent<'_>) -> core::result::Result<(), parallax_core::Error>
@@ -3177,6 +3180,7 @@ impl core::marker::Unpin for parallax_core::WriteEffect
 impl core::marker::UnsafeUnpin for parallax_core::WriteEffect
 impl core::panic::unwind_safe::RefUnwindSafe for parallax_core::WriteEffect
 impl core::panic::unwind_safe::UnwindSafe for parallax_core::WriteEffect
+pub const parallax_core::WIRE_TYPE_KEY: &str
 pub trait parallax_core::CredentialSource: core::marker::Send + core::marker::Sync + 'static
 pub fn parallax_core::CredentialSource::password(&self) -> impl core::future::future::Future<Output = core::result::Result<parallax_core::Password, alloc::boxed::Box<(dyn core::error::Error + core::marker::Send + core::marker::Sync)>>> + core::marker::Send
 pub trait parallax_core::DatabaseAdapter: core::marker::Send + core::marker::Sync
@@ -3205,5 +3209,5 @@ pub fn parallax_core::ResultSetRow::width(&self) -> usize
 pub fn parallax_core::entity_named<'m>(&'m parallax_core::DomainModel, &str) -> core::result::Result<parallax_core::EntityMetadata<'m>, parallax_core::Error>
 pub fn parallax_core::is_entity_spelling(&str) -> bool
 pub fn parallax_core::resolve(&parallax_core::Binding, &parallax_core::DomainModel) -> core::result::Result<parallax_core::ResolvedBinding, parallax_core::BindingRefusal>
-pub type parallax_core::DeferredPayload<'p> = alloc::boxed::Box<(dyn core::ops::function::FnOnce(parallax_core::EntityMetadata<'_>) -> core::result::Result<parallax_core::Payload, parallax_core::Error> + core::marker::Send + 'p)>
+pub type parallax_core::DeferredPayload<'p> = alloc::boxed::Box<(dyn core::ops::function::FnOnce(parallax_core::EntityMetadata<'_>) -> core::result::Result<parallax_core::AuthoredMembers, parallax_core::Error> + core::marker::Send + 'p)>
 pub type parallax_core::PortFuture<'a, T> = core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<T, parallax_core::PortError>> + core::marker::Send + 'a)>>

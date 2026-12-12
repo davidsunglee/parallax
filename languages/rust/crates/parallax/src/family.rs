@@ -1,0 +1,62 @@
+//! What an entity's place in its inheritance family decides about its
+//! type: whether a write names it, and which entities it is.
+
+use parallax_core::Version;
+
+use crate::entity::Entity;
+use crate::field_type::KeyFieldType;
+use crate::framework_owned::Versioned;
+use crate::write::StatedTarget;
+
+/// An entity whose rows a write names: one outside any inheritance family,
+/// or a concrete subtype.
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` is abstract, so no write names it",
+    label = "an abstract entity of its inheritance family",
+    note = "an insertion, a replacement and a stated target each name a concrete subtype"
+)]
+pub trait ConcreteEntity: Entity {}
+
+/// An inheritance family's root, or one of its abstract subtypes: a
+/// position a read may take but no write names.
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` is not an abstract entity of an inheritance family",
+    label = "an entity a write names"
+)]
+pub trait AbstractEntity: Entity {}
+
+/// `Self` is the entity `P` or one of its subtypes, at any depth, so a
+/// value of `Self` reads as a `P`.
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` is not `{P}` or one of its subtypes",
+    label = "not a `{P}`"
+)]
+pub trait IsA<P: Entity>: Entity {
+    /// The `P` the value is.
+    #[doc(hidden)]
+    fn upcast(&self) -> &P;
+}
+
+impl<T: Entity> IsA<T> for T {
+    fn upcast(&self) -> &T {
+        self
+    }
+}
+
+/// The stated targets of a concrete entity whose header declares an
+/// explicit version, which every such entity takes from this trait.
+pub trait StatedTargets: ConcreteEntity {
+    /// The object whose key is `key`, under the `version` its caller last
+    /// observed: a stated target, which a write takes in place of an object
+    /// this transaction read.
+    #[must_use]
+    fn if_version(key: Self::Key, version: Version) -> StatedTarget<Self>
+    where
+        Self::FrameworkOwned: Versioned,
+        Self::Key: KeyFieldType,
+    {
+        StatedTarget::typed(&key, version)
+    }
+}
+
+impl<T: ConcreteEntity> StatedTargets for T {}

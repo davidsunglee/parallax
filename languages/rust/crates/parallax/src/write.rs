@@ -1,7 +1,6 @@
 //! What a writable transaction's verbs take, and the handles an insertion
 //! answers.
 
-use std::any::TypeId;
 use std::fmt;
 use std::future::{Future, IntoFuture};
 use std::marker::PhantomData;
@@ -10,12 +9,13 @@ use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use parallax_core::{
-    EntityIdentity, EntityMetadata, EntityRow, Error, ErrorKind, Payload, Source, StatedKey, Value,
-    Version, WriteEvidence, WriteIntent, entity_named,
+    AuthoredMembers, EntityMetadata, EntityRow, Error, ErrorKind, Source, StatedKey, Value,
+    Version, WriteEvidence, WriteIntent,
 };
 
-use crate::database::{Root, TxnContext};
+use crate::database::{EntityReference, Root, TxnContext};
 use crate::entity::Entity;
+use crate::family::ConcreteEntity;
 use crate::field_type::{CarriedScalar, FieldType, KeyFieldType};
 use crate::framework_owned::FrameworkOwned;
 use crate::key_generation::Sequenced;
@@ -165,7 +165,7 @@ pub trait InsertPayload: sealed::InsertPayload + Send {
     fn entity<'r>(&self, root: &'r Root) -> Result<EntityMetadata<'r>, Error>;
 
     #[doc(hidden)]
-    fn payload(&self, entity: EntityMetadata<'_>) -> Payload;
+    fn payload(&self, entity: EntityMetadata<'_>) -> AuthoredMembers;
 
     /// What the inserted object holds, given the row the insertion opened.
     #[doc(hidden)]
@@ -173,27 +173,33 @@ pub trait InsertPayload: sealed::InsertPayload + Send {
         self,
         entity: EntityMetadata<'_>,
         opened: EntityRow,
-    ) -> <Self::Target as Representation>::SnapshotObject;
+    ) -> Result<<Self::Target as Representation>::SnapshotObject, Error>;
 }
 
-impl<T: Entity> sealed::InsertPayload for T {}
+impl<T: ConcreteEntity> sealed::InsertPayload for T {}
 
-impl<T: Entity> InsertPayload for T {
+impl<T: ConcreteEntity> InsertPayload for T {
     type Target = T;
 
     fn entity<'r>(&self, root: &'r Root) -> Result<EntityMetadata<'r>, Error> {
-        root.entity_of(TypeId::of::<T>(), &T::IDENTITY)
+        EntityReference::of::<T>().resolve(root)
     }
 
-    fn payload(&self, entity: EntityMetadata<'_>) -> Payload {
+    fn payload(&self, entity: EntityMetadata<'_>) -> AuthoredMembers {
         let mut writer = MemberWriter::all(entity);
         self.encode(&mut writer);
         writer.stated()
     }
 
-    fn inserted(self, entity: EntityMetadata<'_>, opened: EntityRow) -> (T, T::FrameworkOwned) {
-        let framework_owned = T::FrameworkOwned::opened(entity, &opened);
-        (self, framework_owned)
+    fn inserted(
+        self,
+        entity: EntityMetadata<'_>,
+        opened: EntityRow,
+    ) -> Result<(T, T::FrameworkOwned), Error> {
+        let framework_owned = T::FrameworkOwned::of(entity, |member| {
+            Ok(opened.get(member).cloned().unwrap_or(Value::Null))
+        })?;
+        Ok((self, framework_owned))
     }
 }
 
@@ -203,15 +209,15 @@ impl InsertPayload for WireRow {
     type Target = Wire;
 
     fn entity<'r>(&self, root: &'r Root) -> Result<EntityMetadata<'r>, Error> {
-        entity_named(root.model(), &self.entity)
+        EntityReference::Named(self.entity.clone()).resolve(root)
     }
 
-    fn payload(&self, _: EntityMetadata<'_>) -> Payload {
-        Payload::Named(self.members.clone())
+    fn payload(&self, _: EntityMetadata<'_>) -> AuthoredMembers {
+        AuthoredMembers::ByName(self.members.clone())
     }
 
-    fn inserted(self, _: EntityMetadata<'_>, opened: EntityRow) -> EntityRow {
-        opened
+    fn inserted(self, _: EntityMetadata<'_>, opened: EntityRow) -> Result<EntityRow, Error> {
+        Ok(opened)
     }
 }
 
@@ -304,36 +310,18 @@ impl<R: Representation> WriteLicense<R> {
 /// observed, which this transaction need not have read: what `edit` and
 /// `with` build a write from, and what `delete` takes.
 pub struct StatedTarget<R: Representation> {
-    entity: Addressed,
+    entity: EntityReference,
     key: StatedKey,
     version: Version,
     representation: PhantomData<fn() -> R>,
 }
 
-/// The entity a stated target addresses: a derived struct's, or the one of
-/// a canonical name.
-enum Addressed {
-    Typed(TypeId, EntityIdentity),
-    Named(String),
-}
-
-impl Addressed {
-    fn resolve(self, root: &Root) -> Result<EntityMetadata<'_>, Error> {
-        match self {
-            Self::Typed(type_id, identity) => root.entity_of(type_id, &identity),
-            Self::Named(name) => entity_named(root.model(), &name),
-        }
-    }
-}
-
-impl<T: Entity> StatedTarget<T> {
+impl<T: ConcreteEntity> StatedTarget<T> {
     /// The object of `T` whose key is `key`, under `version`.
-    #[doc(hidden)]
-    #[must_use]
-    pub fn typed<K: KeyFieldType>(key: &K, version: Version) -> Self {
+    pub(crate) fn typed<K: KeyFieldType>(key: &K, version: Version) -> Self {
         let codec = K::CODEC.unwrap_or_else(|| unreachable!("a key type crosses the port"));
         Self {
-            entity: Addressed::Typed(TypeId::of::<T>(), T::IDENTITY),
+            entity: EntityReference::of::<T>(),
             key: StatedKey::Typed(codec.encode(key)),
             version,
             representation: PhantomData,
@@ -393,7 +381,7 @@ impl Wire {
         version: Version,
     ) -> StatedTarget<Wire> {
         StatedTarget {
-            entity: Addressed::Named(entity.into()),
+            entity: EntityReference::Named(entity.into()),
             key: StatedKey::Wire(key.into().0),
             version,
             representation: PhantomData,
@@ -464,12 +452,24 @@ pub struct Replacement<R: Representation> {
 }
 
 type ReplacementRow =
-    dyn FnOnce(&Root, EntityMetadata<'_>) -> Result<Payload, Error> + Send + 'static;
+    dyn FnOnce(&Root, EntityMetadata<'_>) -> Result<AuthoredMembers, Error> + Send + 'static;
 
 /// An edit replaces with what its draft assigns, and resets every writable
 /// member the draft leaves unassigned.
-impl<R: Representation> From<Edit<R>> for Replacement<R> {
-    fn from(Edit { license, draft }: Edit<R>) -> Self {
+impl<T: ConcreteEntity> From<Edit<T>> for Replacement<T> {
+    fn from(edit: Edit<T>) -> Self {
+        Self::of(edit)
+    }
+}
+
+impl From<Edit<Wire>> for Replacement<Wire> {
+    fn from(edit: Edit<Wire>) -> Self {
+        Self::of(edit)
+    }
+}
+
+impl<R: Representation> Replacement<R> {
+    fn of(Edit { license, draft }: Edit<R>) -> Self {
         Self {
             license,
             row: Box::new(move |_, entity| Ok(R::assignments(draft, entity))),
@@ -581,7 +581,7 @@ impl<'t, P: InsertPayload + 't> IntoFuture for Insert<'t, P> {
                 .attempt()
                 .insert(root.runtime(), entity, opening)
                 .await?;
-            let object = payload.inserted(entity, opened);
+            let object = payload.inserted(entity, opened)?;
             Ok(Inserted(Node::alone(root, entity.id(), object, origin)))
         })
     }
@@ -597,7 +597,7 @@ where
     fn into_future(self) -> Self::IntoFuture {
         Box::pin(async move {
             let root = self.context.root();
-            let entity = root.entity_of(TypeId::of::<T>(), &T::IDENTITY)?;
+            let entity = EntityReference::of::<T>().resolve(root)?;
             #[expect(
                 clippy::expect_used,
                 reason = "`T::KeyGeneration: Sequenced` holds only for a key that declares a key sequence"

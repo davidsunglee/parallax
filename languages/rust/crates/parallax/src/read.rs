@@ -1,59 +1,74 @@
 //! What a reader asks for, and the one read path every reader shares.
 
-use std::any::TypeId;
 use std::future::{Future, IntoFuture};
 use std::marker::PhantomData;
 use std::pin::Pin;
 
 use parallax_core::{
-    Comparison, ConversionError, EntityMetadata, EntityRow, Error, ErrorKind, FetchedGraph,
-    IncludePath, MemberCells, MemberPosition, ObjectQuery, Operand, Origin, Path, Payload,
-    ReadPlan, Value, entity_named,
+    AuthoredMembers, Comparison, ConversionError, EntityMetadata, EntityRow, Error, ErrorKind,
+    FetchedGraph, IncludePath, MemberCells, MemberPosition, ObjectQuery, Operand, Origin, Path,
+    ReadPlan, Value,
 };
 
-use crate::database::Root;
+use crate::database::{EntityReference, Root};
 use crate::entity::IncludePath as TypedIncludePath;
 use crate::entity::{Entity, IntoSortKeys};
 use crate::field_type::FieldType;
+use crate::framework_owned::FrameworkOwned;
 use crate::snapshot::{Node, Representation, Snapshot, SnapshotPage, Wire};
 use crate::stream::SnapshotStream;
 use crate::write::Assignment;
 
 /// One fetched row's members, which a derived struct reads in declaration
-/// order.
+/// order, passing over each framework-owned member.
 #[doc(hidden)]
-pub struct MemberReader<'f>(MemberCells<'f>);
+pub struct MemberReader<'f> {
+    cells: MemberCells<'f>,
+    next: usize,
+}
 
 impl<'f> MemberReader<'f> {
     pub(crate) fn new(cells: MemberCells<'f>) -> Self {
-        Self(cells)
+        Self { cells, next: 0 }
     }
 
-    /// The next member's value, as the field's type.
+    /// The next field's value, as the field's type.
     ///
     /// # Errors
     ///
     /// When the stored value is not one the member admits.
     pub fn read<T: FieldType>(&mut self) -> Result<T, Error> {
-        self.0
-            .next_decoded(|value| T::CODEC.map_or(Err(None), |codec| codec.decode(value)))
+        let entity = self.cells.entity();
+        while entity
+            .member(MemberPosition::new(self.next))
+            .framework_owned()
+        {
+            self.next += 1;
+        }
+        let member = MemberPosition::new(self.next);
+        self.next += 1;
+        self.cells.decoded(member, |value| {
+            T::CODEC.map_or(Err(None), |codec| codec.decode(value))
+        })
     }
 
-    /// The next member's managed value.
-    pub(crate) fn value(&mut self) -> Result<Value, Error> {
-        self.0.next_value()
+    /// The values of the row's framework-owned members.
+    pub(crate) fn framework_owned<F: FrameworkOwned>(&self) -> Result<F, Error> {
+        F::of(self.cells.entity(), |member| self.cells.value(member))
     }
 }
 
 /// The managed values of a struct's fields and the framework-owned values
 /// beside it, or the members a draft assigns, written in member order into a
-/// row of every member of the entity. A writer of what a write source
-/// carries passes over every member but the key and the framework-owned
-/// ones.
+/// row of every member of the entity, each framework-owned member's at its
+/// own position. A writer of what a write source carries passes over every
+/// member but the key and the framework-owned ones.
 #[doc(hidden)]
 pub struct MemberWriter<'m> {
     entity: EntityMetadata<'m>,
     kept: Kept,
+    /// The framework-owned values not yet written, in member order.
+    owned: std::vec::IntoIter<Value>,
     /// Each member's value, or why Parallax cannot store the value it was
     /// given, beside the place its author stated it: a draft's assignment
     /// where it was first made, and a struct's every field at once, so its
@@ -75,7 +90,17 @@ impl<'m> MemberWriter<'m> {
         Self {
             entity,
             kept: Kept::Every,
+            owned: Vec::new().into_iter(),
             values: Vec::new(),
+        }
+    }
+
+    /// The writer writing `owned`, the framework-owned values beside a
+    /// struct, at their members' positions.
+    pub(crate) fn owning(self, owned: &[Value]) -> Self {
+        Self {
+            owned: Vec::from(owned).into_iter(),
+            ..self
         }
     }
 
@@ -98,13 +123,23 @@ impl<'m> MemberWriter<'m> {
 
     /// Passes over a member a draft does not hold.
     pub fn skip(&mut self) {
+        self.pass_owned();
         self.values.push(None);
     }
 
-    /// Writes a framework-owned member's managed value.
-    pub(crate) fn put(&mut self, value: Value) {
-        let kept = self.kept();
-        self.values.push(kept.then_some((0, Ok(value))));
+    /// Writes each framework-owned member next with the value the writer
+    /// holds for it, or passes over it where it holds none.
+    fn pass_owned(&mut self) {
+        while self
+            .entity
+            .attributes()
+            .nth(self.values.len())
+            .is_some_and(|attribute| attribute.framework_owned())
+        {
+            let kept = self.kept();
+            let value = self.owned.next().filter(|_| kept);
+            self.values.push(value.map(|value| (0, Ok(value))));
+        }
     }
 
     /// Whether the writer keeps the member it writes next.
@@ -119,6 +154,7 @@ impl<'m> MemberWriter<'m> {
     }
 
     fn push<'v, T: FieldType + 'v>(&mut self, value: impl FnOnce() -> Option<(u64, &'v T)>) {
+        self.pass_owned();
         let encoded = self.kept().then(value).flatten().map(|(stated, value)| {
             let codec = T::CODEC.unwrap_or_else(|| unreachable!());
             (stated, codec.encode(value))
@@ -142,7 +178,8 @@ impl<'m> MemberWriter<'m> {
             .collect()
     }
 
-    fn canonical(self) -> impl Iterator<Item = Option<Value>> + use<'m> {
+    fn canonical(mut self) -> impl Iterator<Item = Option<Value>> + use<'m> {
+        self.pass_owned();
         self.values
             .into_iter()
             .map(Some)
@@ -157,7 +194,8 @@ impl<'m> MemberWriter<'m> {
     }
 
     /// Each member written, in the order its author stated it.
-    pub(crate) fn stated(self) -> Payload {
+    pub(crate) fn stated(mut self) -> AuthoredMembers {
+        self.pass_owned();
         let mut stated: Vec<_> = self
             .values
             .into_iter()
@@ -167,7 +205,7 @@ impl<'m> MemberWriter<'m> {
             })
             .collect();
         stated.sort_by_key(|(stated, ..)| *stated);
-        Payload::Positioned(
+        AuthoredMembers::ByPosition(
             stated
                 .into_iter()
                 .map(|(_, member, value)| (member, value))
@@ -483,7 +521,7 @@ pub trait Query: sealed::IntoReadPlan + Send {
 
 impl<T: Entity> sealed::IntoReadPlan for TypedQuery<T> {
     fn into_read_plan(self, root: &Root) -> Result<ReadPlan, Error> {
-        let entity = root.entity_of(TypeId::of::<T>(), &T::IDENTITY)?;
+        let entity = EntityReference::of::<T>().resolve(root)?;
         let query = ObjectQuery {
             predicate: self.predicate.into_tree()?,
             order_by: self.order_by,
@@ -501,7 +539,10 @@ impl<T: Entity> Query for TypedQuery<T> {
 
 impl sealed::IntoReadPlan for WireQuery {
     fn into_read_plan(self, root: &Root) -> Result<ReadPlan, Error> {
-        ReadPlan::new(entity_named(root.model(), &self.entity)?, self.query)
+        ReadPlan::new(
+            EntityReference::Named(self.entity).resolve(root)?,
+            self.query,
+        )
     }
 }
 

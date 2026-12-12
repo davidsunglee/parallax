@@ -1,5 +1,6 @@
 use super::MemberCells;
 use crate::error::ErrorKind;
+use crate::model::MemberPosition;
 use crate::neutral_type::NeutralType;
 use crate::port::{CellError, ResultSetRow};
 use crate::value::Value;
@@ -32,13 +33,14 @@ fn a_value_the_decoder_refuses_is_invalid_data_naming_its_member() {
     ])
     .unwrap();
     let row = Row(Value::Int64(7));
-    let mut cells = MemberCells {
+    let cells = MemberCells {
         row: &row,
         entity: model.entity(&identity).unwrap(),
         cells: &[0],
-        next: 0,
     };
-    let error = cells.next_decoded(|_| Err::<i64, _>(None)).unwrap_err();
+    let error = cells
+        .decoded(MemberPosition::new(0), |_| Err::<i64, _>(None))
+        .unwrap_err();
     assert_eq!(
         (error.kind(), error.code()),
         (ErrorKind::InvalidData, "stored-value-invalid")

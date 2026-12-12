@@ -354,6 +354,9 @@ fn a_plain_entity_expands_to_its_declaration_and_field_tokens() {
     let expected = quote! {
         #fields
 
+        #[automatically_derived]
+        impl ::parallax::ConcreteEntity for Product {}
+
         #draft
 
         #[doc(hidden)]
@@ -393,6 +396,7 @@ fn a_plain_entity_expands_to_its_declaration_and_field_tokens() {
             type Draft = ProductDraft;
             type FrameworkOwned = ::parallax::__private::Unversioned;
             type KeyGeneration = ::parallax::__private::ApplicationAssigned;
+            type Key = i64;
 
             fn declaration() -> ::parallax::__private::EntityDeclaration {
                 ::parallax::__private::with_members(
@@ -514,31 +518,79 @@ fn keys_versions_temporality_and_numerics_expand_to_their_declarations() {
 }
 
 #[test]
-fn only_a_versioned_entity_with_one_key_field_takes_a_stated_target() {
-    let stated = |input| entity(input).to_string().contains("fn if_version");
-    assert!(stated(quote! {
-        #[parallax(table = "orders", optimistic_locking(version: i64))]
-        struct Order {
-            #[parallax(primary_key)]
-            id: i64,
-        }
-    }));
-    assert!(!stated(quote! {
-        #[parallax(table = "orders")]
-        struct Order {
-            #[parallax(primary_key)]
-            id: i64,
-        }
-    }));
-    assert!(!stated(quote! {
-        #[parallax(table = "lines", optimistic_locking(version: i64))]
-        struct Line {
-            #[parallax(primary_key)]
-            order: i64,
-            #[parallax(primary_key)]
-            position: i32,
-        }
-    }));
+fn an_entity_without_one_key_field_takes_no_key_type() {
+    let key = |input| {
+        let output = entity(input).to_string();
+        [
+            quote!(
+                type Key = i64;
+            ),
+            quote!(
+                type Key = ();
+            ),
+        ]
+        .map(|key| output.contains(&key.to_string()))
+    };
+    assert_eq!(
+        key(quote! {
+            #[parallax(table = "orders", optimistic_locking(version: i64))]
+            struct Order {
+                #[parallax(primary_key)]
+                id: i64,
+            }
+        }),
+        [true, false]
+    );
+    assert_eq!(
+        key(quote! {
+            #[parallax(table = "lines", optimistic_locking(version: i64))]
+            struct Line {
+                #[parallax(primary_key)]
+                order: i64,
+                #[parallax(primary_key)]
+                position: i32,
+            }
+        }),
+        [false, true]
+    );
+}
+
+#[test]
+fn an_abstract_root_or_subtype_is_abstract_and_every_other_entity_concrete() {
+    let marker = |input| {
+        let output = entity(input).to_string();
+        ["AbstractEntity", "ConcreteEntity"].map(|marker| output.contains(marker))
+    };
+    assert_eq!(
+        marker(quote! {
+            #[parallax(table = "payments", strategy = table_per_hierarchy, tag(column = "kind"))]
+            struct Payment {
+                #[parallax(primary_key)]
+                id: i64,
+            }
+        }),
+        [true, false]
+    );
+    assert_eq!(
+        marker(quote! {
+            #[parallax(role = abstract_subtype)]
+            struct OnlinePayment {
+                #[parallax(parent)]
+                payment: Payment,
+            }
+        }),
+        [true, false]
+    );
+    assert_eq!(
+        marker(quote! {
+            #[parallax(tag_value = "card")]
+            struct CardPayment {
+                #[parallax(parent)]
+                online: OnlinePayment,
+            }
+        }),
+        [false, true]
+    );
 }
 
 #[test]
@@ -878,6 +930,45 @@ fn a_concrete_subtype_expands_to_its_parent_and_inherited_field_tokens() {
     let expected = quote! {
         #fields
 
+        #[automatically_derived]
+        impl ::parallax::ConcreteEntity for CardPayment {}
+
+        #[automatically_derived]
+        impl ::core::ops::Deref for CardPayment {
+            type Target = <CardPayment as ::parallax::__private::Subtype>::Parent;
+
+            fn deref(&self) -> &Self::Target {
+                &self.payment
+            }
+        }
+
+        #[automatically_derived]
+        impl ::core::ops::DerefMut for CardPayment {
+            fn deref_mut(&mut self) -> &mut Self::Target {
+                &mut self.payment
+            }
+        }
+
+        #[automatically_derived]
+        impl<A: ::parallax::Entity> ::parallax::IsA<A> for CardPayment
+        where
+            <CardPayment as ::parallax::__private::Subtype>::Parent: ::parallax::IsA<A>,
+        {
+            fn upcast(&self) -> &A {
+                ::parallax::IsA::<A>::upcast(&self.payment)
+            }
+        }
+
+        #[automatically_derived]
+        impl<A: ::parallax::Entity> ::core::convert::AsRef<A> for CardPayment
+        where
+            CardPayment: ::parallax::IsA<A>,
+        {
+            fn as_ref(&self) -> &A {
+                ::parallax::IsA::<A>::upcast(self)
+            }
+        }
+
         #draft
 
         #[doc(hidden)]
@@ -906,6 +997,7 @@ fn a_concrete_subtype_expands_to_its_parent_and_inherited_field_tokens() {
             type Draft = CardPaymentDraft;
             type FrameworkOwned = < <CardPayment as ::parallax::__private::Subtype>::Parent as ::parallax::Entity>::FrameworkOwned;
             type KeyGeneration = < <CardPayment as ::parallax::__private::Subtype>::Parent as ::parallax::Entity>::KeyGeneration;
+            type Key = < <CardPayment as ::parallax::__private::Subtype>::Parent as ::parallax::Entity>::Key;
 
             fn declaration() -> ::parallax::__private::EntityDeclaration {
                 ::parallax::__private::with_members(
@@ -1135,8 +1227,8 @@ fn the_family_grammar_refuses_what_it_cannot_read() {
     }
 }
 
-/// The accessor trait `Order`'s relationships expand to: its `customer`
-/// reverse and its `order_lines`.
+/// The accessor trait `Order`'s relationships expand to, its `customer`
+/// reverse and its `order_lines`, and then its concrete marker.
 fn order_accessors() -> proc_macro2::TokenStream {
     let customer = quote! {
         <Customer as ::parallax::__private::Peer<{ ::parallax::__private::peer_key("orders") }>>::Reverse<Order>
@@ -1160,6 +1252,9 @@ fn order_accessors() -> proc_macro2::TokenStream {
                 <#lines as ::parallax::__private::Accessed>::load(self, "orderLines")
             }
         }
+
+        #[automatically_derived]
+        impl ::parallax::ConcreteEntity for Order {}
     }
 }
 
@@ -1219,6 +1314,7 @@ fn relationships_and_a_storage_policy_expand_to_tokens_accessors_and_declaration
             type Draft = OrderDraft;
             type FrameworkOwned = ::parallax::__private::Unversioned;
             type KeyGeneration = ::parallax::__private::ApplicationAssigned;
+            type Key = i64;
 
             fn declaration() -> ::parallax::__private::EntityDeclaration {
                 ::parallax::__private::with_members(
