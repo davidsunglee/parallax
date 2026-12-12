@@ -128,6 +128,27 @@ mod spelled_like_the_path {
     }
 }
 
+mod spelled_like_the_position {
+    use parallax::prelude::*;
+
+    #[derive(Entity)]
+    #[parallax(table = "ps", strategy = table_per_hierarchy, tag(column = "kind"))]
+    #[parallax(variants(Q))]
+    #[parallax(many_to_one(next: P, join(next_id = id)))]
+    pub struct P {
+        #[parallax(primary_key)]
+        pub id: i64,
+        pub next_id: i64,
+    }
+
+    #[derive(Entity)]
+    #[parallax(tag_value = "q")]
+    pub struct Q {
+        #[parallax(parent)]
+        pub p: P,
+    }
+}
+
 const SHARED_YAML: &str = "\
 entities:
   - name: CardPayment
@@ -330,6 +351,15 @@ fn a_family_member_s_tokens_hold_their_own_path_apart_from_every_declared_member
     let _ = Hike::filter(HikeFields::is_a::<Hike>);
 }
 
+#[test]
+fn a_family_member_s_tokens_name_their_position_apart_from_the_entity_and_its_targets() {
+    use spelled_like_the_position::{P, PFields, Q};
+    let _: &PFields<Q, Q> = &Q::FIELDS.p;
+    let _ = P::filter(PFields::is_a::<Q>);
+    let _ = Q::filter(|q| q.p.is_a::<Q>());
+    let _ = Q::filter(|q| q.next().narrow::<Q>().is_a::<Q>());
+}
+
 fn card() -> CardPayment {
     CardPayment {
         online: OnlinePayment {
@@ -398,7 +428,7 @@ impl Lineage for Glider {
 
 #[test]
 fn a_parent_type_spelled_through_self_reads_self_as_its_entity() {
-    let _: &CraftFields<Glider> = &Glider::FIELDS.craft;
+    let _: &CraftFields<Glider, Glider> = &Glider::FIELDS.craft;
     assert_eq!(Glider::FIELDS.id.name(), "id");
     let model = TypedModel::builder()
         .entity::<Craft>()

@@ -16,11 +16,11 @@ help: the trait `IsA<A>` is implemented for `Dog`
    |
 20 | #[derive(Entity)]
    |          ^^^^^^
-note: required by a bound in `AnimalFields::<S>::is_a`
+note: required by a bound in `AnimalFields::<S, P>::is_a`
   --> ui/a_narrowing_names_a_subtype_of_the_position_it_narrows.rs:11:10
    |
 11 | #[derive(Entity)]
-   |          ^^^^^^ required by this bound in `AnimalFields::<S>::is_a`
+   |          ^^^^^^ required by this bound in `AnimalFields::<S, P>::is_a`
    = note: this error originates in the derive macro `Entity` (in Nightly builds, run with -Z macro-backtrace for more info)
 
 error[E0277]: `Animal` is not `Dog` or one of its subtypes
@@ -41,14 +41,14 @@ help: the trait `IsA<A>` is implemented for `Dog`
    |
 20 | #[derive(Entity)]
    |          ^^^^^^
-   = note: there's an inherent method on `AnimalFields<Dog>` of the same name, which can be auto-dereferenced from `&AnimalFields<S>`
-note: required by a bound in `DogFields::<S>::is_a`
+   = note: there's an inherent method on `AnimalFields<Dog, Dog>` of the same name, which can be auto-dereferenced from `&AnimalFields<S, P>`
+note: required by a bound in `DogFields::<S, P>::is_a`
   --> ui/a_narrowing_names_a_subtype_of_the_position_it_narrows.rs:20:10
    |
 20 | #[derive(Entity)]
-   |          ^^^^^^ required by this bound in `DogFields::<S>::is_a`
+   |          ^^^^^^ required by this bound in `DogFields::<S, P>::is_a`
    = note: this error originates in the derive macro `Entity` (in Nightly builds, run with -Z macro-backtrace for more info)
-help: to access the inherent method on `AnimalFields<Dog>`, use the fully-qualified path
+help: to access the inherent method on `AnimalFields<Dog, Dog>`, use the fully-qualified path
    |
 30 -     let _ = Dog::filter(|d| d.is_a::<Animal>());
 30 +     let _ = Dog::filter(|d| AnimalFields::is_a(&d));

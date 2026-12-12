@@ -28,6 +28,12 @@ pub trait Entity: Sized + Send + Sync + 'static {
     /// its attributes as fields and its relationships as methods.
     type Fields<S>: Tokens;
 
+    /// The member tokens a subtype's tokens embed for their parent field:
+    /// the struct's, standing at the position of that subtype `P`, which
+    /// bounds the subtype their narrowing tests name.
+    #[doc(hidden)]
+    type FieldsAt<S, P>: Tokens;
+
     /// The struct's relationship tokens alone, building predicates of the
     /// scope `S`, which a to-many relationship's token dereferences to.
     type Paths<S>: Tokens;
@@ -103,10 +109,10 @@ pub trait Entity: Sized + Send + Sync + 'static {
 /// target names.
 #[doc(hidden)]
 #[derive(Clone)]
-pub struct TokenPath(Option<Arc<[Hop]>>);
+pub struct TokenPath(Option<Arc<[Navigation]>>);
 
 #[derive(Clone)]
-struct Hop {
+struct Navigation {
     relationship: &'static str,
     narrow_to: Option<EntityIdentity>,
 }
@@ -118,7 +124,7 @@ impl TokenPath {
     /// This path, then the relationship `name`.
     #[must_use]
     pub fn then(&self, name: &'static str) -> Self {
-        self.extended(Hop {
+        self.extended(Navigation {
             relationship: name,
             narrow_to: None,
         })
@@ -126,25 +132,27 @@ impl TokenPath {
 
     /// This path with its last relationship's target narrowed to `to`.
     fn narrowed(&self, to: EntityIdentity) -> Self {
-        let (last, before) = self.hops().split_last().unwrap_or_else(|| unreachable!());
-        Self(Some(before.into())).extended(Hop {
+        let (last, before) = self.steps().split_last().unwrap_or_else(|| unreachable!());
+        Self(Some(before.into())).extended(Navigation {
             relationship: last.relationship,
             narrow_to: Some(to),
         })
     }
 
-    fn extended(&self, hop: Hop) -> Self {
-        Self(Some(self.hops().iter().cloned().chain([hop]).collect()))
+    fn extended(&self, navigation: Navigation) -> Self {
+        Self(Some(
+            self.steps().iter().cloned().chain([navigation]).collect(),
+        ))
     }
 
-    fn hops(&self) -> &[Hop] {
+    fn steps(&self) -> &[Navigation] {
         self.0.as_deref().unwrap_or_default()
     }
 
     /// The path to the member `name` past these relationships, as a Sort
     /// Key names it.
     fn to(&self, name: &'static str) -> Path {
-        Path::through(relationships(self.hops()).chain([name]))
+        Path::through(relationships(self.steps()).chain([name]))
     }
 
     /// The Include Path following these relationships, each narrowed as
@@ -153,11 +161,11 @@ impl TokenPath {
         parallax_core::IncludePath {
             applies_to: None,
             segments: self
-                .hops()
+                .steps()
                 .iter()
-                .map(|hop| IncludeSegment {
-                    relationship: Path::member(hop.relationship),
-                    narrow_to: hop.narrow_to.as_ref().map(selection),
+                .map(|navigation| IncludeSegment {
+                    relationship: Path::member(navigation.relationship),
+                    narrow_to: navigation.narrow_to.as_ref().map(selection),
                 })
                 .collect(),
         }
@@ -166,10 +174,10 @@ impl TokenPath {
     /// The one relationship the path follows, and the subtype its
     /// narrowing names.
     fn viewed(&self) -> Result<(&'static str, Option<&EntityIdentity>), Unloaded> {
-        match self.hops() {
-            [hop] => Ok((hop.relationship, hop.narrow_to.as_ref())),
-            hops => Err(Unloaded::named(
-                &relationships(hops).collect::<Vec<_>>().join("."),
+        match self.steps() {
+            [navigation] => Ok((navigation.relationship, navigation.narrow_to.as_ref())),
+            navigations => Err(Unloaded::named(
+                &relationships(navigations).collect::<Vec<_>>().join("."),
             )),
         }
     }
@@ -182,14 +190,18 @@ impl TokenPath {
         tail: &[&'static str],
         build: impl FnOnce(Path) -> parallax_core::Predicate,
     ) -> parallax_core::Predicate {
-        let hops = self.hops();
-        match hops.iter().rposition(|hop| hop.narrow_to.is_some()) {
+        let navigations = self.steps();
+        match navigations
+            .iter()
+            .rposition(|navigation| navigation.narrow_to.is_some())
+        {
             None => build(Path::through(
-                relationships(hops).chain(tail.iter().copied()),
+                relationships(navigations).chain(tail.iter().copied()),
             )),
             Some(narrowed) => {
-                let relative = relationships(&hops[narrowed + 1..]).chain(tail.iter().copied());
-                narrowing(&hops[..=narrowed], build(Path::through(relative)))
+                let relative =
+                    relationships(&navigations[narrowed + 1..]).chain(tail.iter().copied());
+                narrowing(&navigations[..=narrowed], build(Path::through(relative)))
             }
         }
     }
@@ -201,7 +213,7 @@ impl TokenPath {
         &self,
         build: impl FnOnce(Path, Option<EntityIdentity>) -> parallax_core::Predicate,
     ) -> parallax_core::Predicate {
-        let (last, before) = self.hops().split_last().unwrap_or_else(|| unreachable!());
+        let (last, before) = self.steps().split_last().unwrap_or_else(|| unreachable!());
         Self(Some(before.into())).lowered(&[last.relationship], |relationship| {
             build(relationship, last.narrow_to.clone())
         })
@@ -216,47 +228,75 @@ impl TokenPath {
         to: EntityIdentity,
         operand: parallax_core::Predicate,
     ) -> parallax_core::Predicate {
-        match self.hops().last() {
+        match self.steps().last() {
             None => narrow(None, &to, operand),
-            Some(Hop {
+            Some(Navigation {
                 narrow_to: Some(narrowed),
                 ..
-            }) if *narrowed != to => narrowing(self.hops(), narrow(None, &to, operand)),
-            Some(_) => narrowing(self.narrowed(to).hops(), operand),
+            }) if *narrowed != to => narrowing(self.steps(), narrow(None, &to, operand)),
+            Some(_) => narrowing(self.narrowed(to).steps(), operand),
         }
     }
 }
 
-/// `operand`, read at the target of `hops`' last relationship, which is
+/// `operand`, read at the target of `navigations`' last relationship, which is
 /// narrowed, inside the narrowing of it and of each narrowed
 /// relationship before it.
-fn narrowing(hops: &[Hop], operand: parallax_core::Predicate) -> parallax_core::Predicate {
+fn narrowing(
+    navigations: &[Navigation],
+    operand: parallax_core::Predicate,
+) -> parallax_core::Predicate {
     let Some((
-        Hop {
+        Navigation {
             narrow_to: Some(to),
             ..
         },
         before,
-    )) = hops.split_last()
+    )) = navigations.split_last()
     else {
         return operand;
     };
     let start = before
         .iter()
-        .rposition(|hop| hop.narrow_to.is_some())
+        .rposition(|navigation| navigation.narrow_to.is_some())
         .map_or(0, |narrowed| narrowed + 1);
-    let path = Path::through(relationships(&hops[start..]));
-    narrowing(&hops[..start], narrow(Some(path), to, operand))
+    let path = Path::through(relationships(&navigations[start..]));
+    narrowing(&navigations[..start], narrow(Some(path), to, operand))
 }
 
-fn relationships(hops: &[Hop]) -> impl Iterator<Item = &'static str> + '_ {
-    hops.iter().map(|hop| hop.relationship)
+fn relationships(navigations: &[Navigation]) -> impl Iterator<Item = &'static str> + '_ {
+    navigations.iter().map(|navigation| navigation.relationship)
 }
 
 /// The Subtype Selection naming the entity `to` alone.
 fn selection(to: &EntityIdentity) -> SubtypeSelection {
     SubtypeSelection {
         alternatives: vec![to.to_string()],
+    }
+}
+
+/// The path of a family member's tokens standing at the position of the
+/// entity `P`, the member itself or the subtype whose tokens embed them.
+#[doc(hidden)]
+pub struct PositionPath<P> {
+    path: TokenPath,
+    position: PhantomData<fn() -> P>,
+}
+
+impl<P> PositionPath<P> {
+    /// The scope itself.
+    pub const SCOPE: Self = Self {
+        path: TokenPath::SCOPE,
+        position: PhantomData,
+    };
+
+    /// The tokens' path `path`.
+    #[must_use]
+    pub fn under(path: &TokenPath) -> Self {
+        Self {
+            path: path.clone(),
+            position: PhantomData,
+        }
     }
 }
 
@@ -278,9 +318,10 @@ fn narrow(
 /// shared by every `is_a` the derive generates.
 #[doc(hidden)]
 #[must_use]
-pub fn is_a<T: Entity, S>(path: &TokenPath) -> Predicate<S> {
+pub fn is_a<T: IsA<P>, P: Entity, S>(path: &PositionPath<P>) -> Predicate<S> {
     Predicate::related(None::<Predicate<S>>, |_| {
-        path.tested(T::IDENTITY, parallax_core::Predicate::Constant(true))
+        path.path
+            .tested(T::IDENTITY, parallax_core::Predicate::Constant(true))
     })
 }
 
@@ -289,12 +330,12 @@ pub fn is_a<T: Entity, S>(path: &TokenPath) -> Predicate<S> {
 /// every `is_a_where` the derive generates.
 #[doc(hidden)]
 #[must_use]
-pub fn is_a_where<T: Entity, S>(
-    path: &TokenPath,
+pub fn is_a_where<T: IsA<P>, P: Entity, S>(
+    path: &PositionPath<P>,
     test: impl for<'s> FnOnce(&Scope<'s, T>) -> Predicate<Bound<'s, T>>,
 ) -> Predicate<S> {
     Predicate::related(Some(test(&Scope::new())), |condition| {
-        path.tested(
+        path.path.tested(
             T::IDENTITY,
             condition.map_or(parallax_core::Predicate::Constant(true), |condition| {
                 *condition
