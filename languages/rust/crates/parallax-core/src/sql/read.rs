@@ -9,16 +9,16 @@ use super::text::{Scoped, Text, nulls_last, numbered, ordering};
 use super::{ReadLock, StatementTemplate, Window};
 use crate::database_binding::ResolvedBinding;
 use crate::model::{DomainModel, EntityMetadata, MemberPosition};
-use crate::object_query::OrderTerm;
-use crate::predicate::{PredicateShape, Selection};
+use crate::object_query::MemberSortKey;
+use crate::predicate::{JoinedPredicate, PredicateShape};
 use crate::read_planning::RootBind;
 use crate::storage_layout::{ColumnSlot, SlotPosition};
 
 /// What a read's statement says past its select list.
 #[derive(Clone, Copy)]
 pub(super) struct Clauses<'s> {
-    pub(super) select: &'s Selection,
-    pub(super) order: &'s [OrderTerm],
+    pub(super) predicate: &'s JoinedPredicate,
+    pub(super) sort_keys: &'s [MemberSortKey],
     pub(super) window: &'s Window,
     pub(super) lock: ReadLock,
 }
@@ -70,7 +70,7 @@ pub(super) fn render_read<'m>(
     let layout = entity.layout();
     let columns = layout.map_or(&[][..], |layout| layout.columns());
     let captures = match clauses.window {
-        Window::Stream { .. } => capture_aliases(model, clauses.order.len()),
+        Window::Stream { .. } => capture_aliases(model, clauses.sort_keys.len()),
         Window::Whole | Window::Limit | Window::LimitOffset => Vec::new(),
     };
     let unlocked = Clauses {
@@ -83,7 +83,7 @@ pub(super) fn render_read<'m>(
     let rows = Projection::Rows(&captures);
     let (sql, read_binds) = match (clauses.window, clauses.lock) {
         (Window::Stream { seek: Some(nulls) }, lock)
-            if !nulls[0] && nulls_last(entity, &clauses.order[0], binding.dialect()) =>
+            if !nulls[0] && nulls_last(entity, &clauses.sort_keys[0], binding.dialect()) =>
         {
             let (ordinary, mut binds) = arm(unlocked, rows, Continued::After(nulls));
             let (tail, tail_binds) = arm(unlocked, rows, Continued::NullTail);
@@ -101,7 +101,7 @@ pub(super) fn render_read<'m>(
                         .collect::<Vec<_>>()
                         .join(", ");
                     let order = clauses
-                        .order
+                        .sort_keys
                         .iter()
                         .zip(&captures)
                         .map(|(term, alias)| {
@@ -121,7 +121,7 @@ pub(super) fn render_read<'m>(
                     render_locked(
                         model,
                         entity,
-                        clauses.order,
+                        clauses.sort_keys,
                         binding,
                         (candidates, &captures),
                     )
@@ -137,7 +137,7 @@ pub(super) fn render_read<'m>(
                 alias: "p",
                 capped: false,
             };
-            let sql = render_locked(model, entity, clauses.order, binding, (candidates, &[]));
+            let sql = render_locked(model, entity, clauses.sort_keys, binding, (candidates, &[]));
             (sql, binds)
         }
         _ => arm(clauses, rows, Continued::Start),
@@ -175,7 +175,7 @@ struct Candidates {
 fn render_locked<'m>(
     model: &'m DomainModel,
     entity: EntityMetadata<'m>,
-    order: &[OrderTerm],
+    order: &[MemberSortKey],
     binding: &'m ResolvedBinding,
     (candidates, captures): (Candidates, &[String]),
 ) -> String {
@@ -212,9 +212,9 @@ fn render_arm<'m>(
 ) -> (String, Vec<RootBind>) {
     let text = Text::new(model, binding);
     let root = text.row(entity);
-    let (joins, rows) = text.joins(clauses.select, root);
+    let (joins, rows) = text.joins(clauses.predicate, root);
     let cells = match projection {
-        Projection::Rows(captures) => text.cells(root, clauses.order, captures),
+        Projection::Rows(captures) => text.cells(root, clauses.sort_keys, captures),
         Projection::Keys => entity
             .key_members()
             .map(|member| text.column(root, member))
@@ -225,19 +225,19 @@ fn render_arm<'m>(
     let mut binds = vec![RootBind::Operands];
     let seek = match continued {
         Continued::Start => None,
-        Continued::After(nulls) => Some(text.seek(root, clauses.order, nulls, &mut binds)),
+        Continued::After(nulls) => Some(text.seek(root, clauses.sort_keys, nulls, &mut binds)),
         Continued::NullTail => Some(format!(
             "{} is null",
-            text.column(root, clauses.order[0].member)
+            text.column(root, clauses.sort_keys[0].member)
         )),
     };
-    let condition = (clauses.select.condition != PredicateShape::Constant(true)).then(|| {
+    let condition = (clauses.predicate.predicate != PredicateShape::Constant(true)).then(|| {
         let scoped = Scoped {
             rows: &rows,
-            selection: clauses.select,
+            joined: clauses.predicate,
         };
-        let condition = text.term(&clauses.select.condition, &scoped);
-        if seek.is_some() && disjunctive(&clauses.select.condition) {
+        let condition = text.term(&clauses.predicate.predicate, &scoped);
+        if seek.is_some() && disjunctive(&clauses.predicate.predicate) {
             format!("({condition})")
         } else {
             condition
@@ -247,7 +247,7 @@ fn render_arm<'m>(
     if !conditions.is_empty() {
         let _ = write!(sql, " where {}", conditions.join(" and "));
     }
-    sql.push_str(&text.order_by(root, clauses.order));
+    sql.push_str(&text.order_by(root, clauses.sort_keys));
     match clauses.window {
         Window::Whole => {}
         Window::Limit | Window::Stream { .. } => {

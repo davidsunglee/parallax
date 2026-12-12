@@ -29,52 +29,55 @@ rejected. Value objects have no identity, no correlation columns, and no
 deep-fetch statement — they materialize *with* their owning entity in the owner's
 own read (`m-value-object`, "Materialization and navigation contract").
 
-## Deep fetch: one query per non-empty relationship level
+## Deep fetch: one query per non-empty include position
 
 A query's `includes` clause resolves the root query first, then eagerly
 fetches the canonical include-path set owned by `m-object-query`. That module owns
 the path and segment grammar, canonical ordering, duplicate collapse, maximal-
 path rule, and the distinction between broad and narrowed paths. This module
-consumes that canonical set and owns its level planning. The normative guarantee:
+consumes that canonical set and plans it as an **include tree**: the root
+position, and below it one **include position** for each distinct relationship
+hop, each with the **fetch** that reads it. The normative guarantee:
 
 > The number of SQL statements is **at most `1 + L`**, where `L` is the number
-> of **distinct relationship hops** across all declared paths. A level whose
-> parent-key set is empty or whose target position has no concrete subtype
-> issues **no** child SQL. Neither does a **back-reference level**, a to-one
-> level that is the reverse direction of the hop it arrived on: its target is
-> the already-fetched object that hop started from, attached without a read.
-> Every other level issues **one** child statement — **never** one query per
-> parent row.
+> of **distinct relationship hops** across all declared paths. An include
+> position whose parent-key set is empty or whose target position has no
+> concrete subtype issues **no** child SQL. Neither does a **back reference**,
+> a to-one include position that is the reverse direction of the hop it arrived
+> on: it has no fetch, and its target is the already-fetched object that hop
+> started from, attached without a read. Every other include position's fetch
+> issues **one** child statement — **never** one query per parent row.
 
-Concretely, for each relationship level:
+Concretely, for each include position:
 
 1. Gather the **distinct key values** of the already-fetched parent rows for that
    relationship's correlation column — of the root objects a path-root guard
-   admits, when the level is a guarded path's first one.
-2. If the gathered set is empty, or the level's target position resolves to no
+   admits, when the position is a guarded path's first one.
+2. If the gathered set is empty, or the position's target resolves to no
    concrete subtype (`m-inheritance` *Positions with no composed concrete
-   subtype*), issue **no** child query for that level; attach the empty/null
-   relationship result to each admitted parent and let downstream levels see an
-   empty parent set. The two causes are distinct — an empty target attaches
+   subtype*), issue **no** child query for that position; attach the empty/null
+   relationship result to each admitted parent and let the positions below see
+   an empty parent set. The two causes are distinct — an empty target attaches
    empty however many keys its parents carry — but load the view the same way:
    a to-many view is loaded empty and a to-one view loaded null, never left
-   unloaded. A back-reference level issues **no** child query either, and
-   attaches to each admitted parent the already-fetched object its arriving hop
-   started from.
+   unloaded. A back reference issues **no** child query either, and attaches
+   to each admitted parent the already-fetched object its arriving hop started
+   from.
 3. Otherwise, issue **one** query against the child entity constrained by
    `fk in (…)` over those distinct keys.
 4. Fan the returned child rows back to their parents **in memory**, attaching
    each child set under the relationship name (a list for a to-many relationship,
    a single object or null for a to-one).
 
-Every retained path materializes its prefixes as levels. Thus the canonical
+Every retained path materializes its prefixes as include positions. Thus the canonical
 maximal path `{ segments: [{ rel: Order.items }, { rel:
 OrderItem.statuses }] }` fetches both `items` and `statuses`; separately spelling
 the exact `Order.items` prefix changes neither the canonical include set nor the
 plan. Paths whose retained branches share a segment prefix fetch that shared hop
-**once** — the hop is de-duplicated, so it counts as a single level.
+**once** — the hop is de-duplicated, so it counts as a single include
+position.
 
-A back-reference level ends its path. A path continuing past one, such as
+A back reference ends its path. A path continuing past one, such as
 `Order.items`, `OrderItem.order`, `Order.items`, **MUST** be rejected before any
 SQL with `deep-fetch-past-back-reference` (`m-case-format`).
 
@@ -93,7 +96,7 @@ inspection.
 A to-many relationship MAY declare an `orderBy` — a non-empty list of
 `{ attribute, direction?, nulls? }` keys (`direction ∈ {asc, desc}`, default
 `asc`; `nulls ∈ {first, last}`, default `last`). When it
-does, the per-level child query for that relationship **MUST** emit `ORDER BY`
+does, the child query of that relationship's include position **MUST** emit `ORDER BY`
 over the declared keys, in declared sequence, each rendered with its declared
 direction, and the in-memory-assembled to-many list **MUST** preserve that
 order. A relationship with no declared `orderBy` leaves child order
@@ -145,7 +148,7 @@ mark the broad relationship loaded, and a **broad** hop keeps the ordinary
 relationship key. A view's child objects carry `_type` as every inheritance
 participant's nodes do (`m-inheritance`), a single-concrete narrowed view's included.
 
-A back-reference level fills a narrowed view without a read, under either
+A back reference fills a narrowed view without a read, under either
 inheritance strategy: the narrow selects among the already-fetched objects by
 concrete type.
 
@@ -239,11 +242,12 @@ narrowing-dependent and weaken every `databaseCalls` assertion.
 
 A deep fetch as of an instant yields a **point-in-time-consistent object graph**.
 The per-hop as-of propagation rule (matched by axis, defaulting unpinned axes to
-latest) is owned by `m-navigate` and applies inside each per-level child query.
+latest) is owned by `m-navigate` and applies inside each include position's child
+query.
 
 ## Child reads over gathered keys
 
-A child level's read is built from already-resolved metadata and the managed key
+An include position's fetch is built from already-resolved metadata and the managed key
 values gathered from materialized parents, so it raises no authored-name,
 type-inference, or literal failure of its own (`m-object-query`). Every gathered key
 satisfies the correlation Attribute's neutral type; a key that does not is an
@@ -253,12 +257,13 @@ internal framework error, never a `neutral-literal-*` rejection.
 
 For each deep-fetch case the compatibility harness (`m-case-format`) asserts, in
 addition to the standard layers: the golden SQL statement count equals the
-declared `then.databaseCalls`; each non-empty child level executes keyed by the parents
-gathered from the previous level (with the authored `IN` binds matching the
-gathered keys); empty parent-key levels, levels whose target position has no
-concrete subtype, and back-reference levels execute no child SQL; and the
-in-memory-assembled object graph equals the case's `then.graph`. Additionally,
-for each to-many level whose relationship declares `orderBy`, the harness derives
+declared `then.databaseCalls`; each non-empty include position's fetch executes
+keyed by the parents gathered from its parent position (with the authored `IN`
+binds matching the gathered keys); include positions with an empty parent-key
+set or a target position with no concrete subtype, and back references, execute
+no child SQL; and the in-memory-assembled object graph equals the case's
+`then.graph`. Additionally, for each to-many include position whose relationship
+declares `orderBy`, the harness derives
 the expected child order from the declared keys/directions (an independent oracle)
 and asserts the rows the golden SQL returned obey it, so a dropped or wrong
 `ORDER BY` fails the case.

@@ -63,7 +63,7 @@ impl std::fmt::Debug for Runtime {
 }
 
 impl Runtime {
-    /// Runs `plan` on `connection`, each level locking where its entity's
+    /// Runs `plan` on `connection`, each fetch locking where its entity's
     /// strategy under `preference` is Locking. Only a writable attempt's
     /// read carries a preference.
     ///
@@ -697,10 +697,10 @@ impl TxnAttempt {
             )
             .await?;
         let mut rows = fetched
-            .tables()
+            .concrete_rows()
             .next()
             .into_iter()
-            .flat_map(|table| table.rows());
+            .flat_map(|concrete_rows| concrete_rows.rows());
         let Some(row) = rows.next() else {
             return Ok(None);
         };

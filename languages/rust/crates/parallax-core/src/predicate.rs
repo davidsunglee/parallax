@@ -12,7 +12,7 @@ use crate::model::{
 };
 use crate::neutral_type::NeutralType;
 use crate::port::Bind;
-use crate::relationship::Direction;
+use crate::relationship::RelationshipNavigation;
 use crate::supported::unsupported;
 use crate::value::{Inadmissible, Value};
 use crate::wire::Literal;
@@ -288,14 +288,14 @@ impl Path {
 
     /// The to-one relationships the path follows from `position`, the
     /// entity they reach, and the name of the member it ends on there.
-    fn walk<'m>(&self, position: Position<'m>) -> Result<Walked<'m, '_>, Error> {
+    fn walk<'m>(&self, position: PredicateScope<'m>) -> Result<Walked<'m, '_>, Error> {
         self.anchored(position)?;
         let (last, crossed) = self
             .members
             .split_last()
             .map_or(("", &[][..]), |(last, crossed)| (last.as_ref(), crossed));
         let mut entity = position.entity;
-        let mut hops = Vec::with_capacity(crossed.len());
+        let mut navigations = Vec::with_capacity(crossed.len());
         for name in crossed {
             let Some(relationship) = entity.relationship(name) else {
                 return Err(if entity.value_object(name).is_some() {
@@ -304,8 +304,8 @@ impl Path {
                     self.unknown(entity, name)
                 });
             };
-            let hop = relationship.direction();
-            if hop.to_many() {
+            let navigation = relationship.navigation();
+            if navigation.to_many() {
                 return Err(Error::new(
                     ErrorKind::Usage,
                     "path-crosses-many",
@@ -315,14 +315,18 @@ impl Path {
                     ),
                 ));
             }
-            hops.push(hop);
+            navigations.push(navigation);
             entity = relationship.target();
         }
-        Ok(Walked { hops, entity, last })
+        Ok(Walked {
+            navigations,
+            entity,
+            last,
+        })
     }
 
     /// Refuses a path spelled for another scope than `position`.
-    fn anchored(&self, position: Position<'_>) -> Result<(), Error> {
+    fn anchored(&self, position: PredicateScope<'_>) -> Result<(), Error> {
         let outside = |why: String| {
             Err(Error::new(
                 ErrorKind::Usage,
@@ -394,10 +398,14 @@ impl Path {
     /// `reading` of it addresses.
     pub(crate) fn field<'m>(
         &self,
-        position: Position<'m>,
+        position: PredicateScope<'m>,
         reading: Reading,
     ) -> Result<Subject<'m>, Error> {
-        let Walked { hops, entity, last } = self.walk(position)?;
+        let Walked {
+            navigations,
+            entity,
+            last,
+        } = self.walk(position)?;
         let Some(member) = entity.member_named(last) else {
             return Err(if entity.value_object(last).is_some() {
                 unsupported(entity)
@@ -411,7 +419,7 @@ impl Path {
         let refused =
             |code, why: &str| Err(Error::new(ErrorKind::Usage, code, format!("{self} {why}")));
         let subject = Subject {
-            hops,
+            navigations,
             entity,
             member,
         };
@@ -438,10 +446,21 @@ impl Path {
     /// which reaches many where `to_many`.
     fn relationship<'m>(
         &self,
-        position: Position<'m>,
+        position: PredicateScope<'m>,
         to_many: bool,
-    ) -> Result<(Vec<Direction>, Direction, EntityMetadata<'m>), Error> {
-        let Walked { hops, entity, last } = self.walk(position)?;
+    ) -> Result<
+        (
+            Vec<RelationshipNavigation>,
+            RelationshipNavigation,
+            EntityMetadata<'m>,
+        ),
+        Error,
+    > {
+        let Walked {
+            navigations,
+            entity,
+            last,
+        } = self.walk(position)?;
         let addressed = if to_many {
             "a quantifier ranges over a collection"
         } else {
@@ -457,14 +476,14 @@ impl Path {
                 None => self.unknown(entity, last),
             });
         };
-        let hop = relationship.direction();
-        if hop.to_many() != to_many {
+        let navigation = relationship.navigation();
+        if navigation.to_many() != to_many {
             return Err(self.mismatched(&format!(
                 "names a relationship reaching {}, and {addressed}",
-                if hop.to_many() { "many" } else { "one" }
+                if navigation.to_many() { "many" } else { "one" }
             )));
         }
-        Ok((hops, hop, relationship.target()))
+        Ok((navigations, navigation, relationship.target()))
     }
 }
 
@@ -475,7 +494,7 @@ impl Path {
         &self,
         source: EntityMetadata<'m>,
     ) -> Result<RelationshipMetadata<'m>, Error> {
-        self.anchored(Position::queried(source))?;
+        self.anchored(PredicateScope::queried(source))?;
         let name = match self.members.as_slice() {
             [name] => name.as_ref(),
             _ => return Err(self.mismatched("is no single relationship an Include Path follows")),
@@ -498,15 +517,15 @@ impl Path {
 
 /// What a path follows from the scope it is read in.
 struct Walked<'m, 'p> {
-    hops: Vec<Direction>,
+    navigations: Vec<RelationshipNavigation>,
     entity: EntityMetadata<'m>,
     last: &'p str,
 }
 
-/// The field an operation reads: the member of the entity its to-one hops
-/// reach from the operation's scope.
+/// The field an operation reads: the member of the entity its to-one
+/// navigations reach from the operation's scope.
 pub(crate) struct Subject<'m> {
-    pub(crate) hops: Vec<Direction>,
+    pub(crate) navigations: Vec<RelationshipNavigation>,
     pub(crate) entity: EntityMetadata<'m>,
     pub(crate) member: MemberPosition,
 }
@@ -515,12 +534,12 @@ pub(crate) struct Subject<'m> {
 /// whether that is the queried position or a scope a quantifier or a match
 /// binds.
 #[derive(Clone, Copy)]
-pub(crate) struct Position<'m> {
+pub(crate) struct PredicateScope<'m> {
     entity: EntityMetadata<'m>,
     queried: bool,
 }
 
-impl<'m> Position<'m> {
+impl<'m> PredicateScope<'m> {
     pub(crate) fn queried(entity: EntityMetadata<'m>) -> Self {
         Self {
             entity,
@@ -660,20 +679,21 @@ impl Operand {
 }
 
 /// A predicate resolved at one scope's row, as its statement reads it: the
-/// to-one relationships its scope joins and shares, then the condition. It
-/// holds what the statement's text depends on and no operand value.
+/// to-one relationships its scope joins and shares, then the predicate's
+/// shape. It holds what the statement's text depends on and no operand
+/// value.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub(crate) struct Selection {
+pub(crate) struct JoinedPredicate {
     pub(crate) joins: Arc<[Join]>,
-    pub(crate) condition: PredicateShape,
+    pub(crate) predicate: PredicateShape,
 }
 
-impl Selection {
-    /// The selection reading `condition` with no join of its own.
-    pub(crate) fn unjoined(condition: PredicateShape) -> Self {
+impl JoinedPredicate {
+    /// `predicate`, read with no join of its own.
+    pub(crate) fn unjoined(predicate: PredicateShape) -> Self {
         Self {
             joins: Arc::new([]),
-            condition,
+            predicate,
         }
     }
 }
@@ -684,7 +704,7 @@ impl Selection {
 pub(crate) struct Join {
     /// The earlier join it continues from, or the scope's own row.
     pub(crate) from: Option<usize>,
-    pub(crate) hop: Direction,
+    pub(crate) navigation: RelationshipNavigation,
 }
 
 /// How an operation reaches the row it reads from its scope's row.
@@ -694,11 +714,11 @@ pub(crate) enum Reach {
     Row,
     /// It reads the row a join of its scope reaches.
     Joined(usize),
-    /// It reads through a correlated scalar subquery per hop, from the
+    /// It reads through a correlated scalar subquery per navigation, from the
     /// scope's row or, confined to it, from the row a join reaches.
-    Hops {
+    Navigations {
         from: Option<usize>,
-        hops: Arc<[Direction]>,
+        navigations: Arc<[RelationshipNavigation]>,
     },
 }
 
@@ -737,21 +757,21 @@ pub(crate) enum PredicateShape {
     Or(Arc<[PredicateShape]>),
     Not(Arc<PredicateShape>),
     Group(Arc<PredicateShape>),
-    /// A quantifier over the to-many relationship `hop` of the row `reach`
-    /// reaches, whose condition reads each related row.
+    /// A quantifier over the to-many relationship `navigation` of the row
+    /// `reach` reaches, whose condition reads each related row.
     Quantified {
         quantifier: Quantifier,
         reach: Reach,
-        hop: Direction,
-        condition: Option<Arc<Selection>>,
+        navigation: RelationshipNavigation,
+        condition: Option<Arc<JoinedPredicate>>,
     },
-    /// A presence test of the to-one relationship `hop` of the row `reach`
-    /// reaches, read from the scope's join of that target where `joined`
-    /// names one.
+    /// A presence test of the to-one relationship `navigation` of the row
+    /// `reach` reaches, read from the scope's join of that target where
+    /// `joined` names one.
     Presence {
         reach: Reach,
-        hop: Direction,
-        condition: Option<Arc<Selection>>,
+        navigation: RelationshipNavigation,
+        condition: Option<Arc<JoinedPredicate>>,
         negated: bool,
         joined: Option<usize>,
     },
@@ -771,23 +791,27 @@ pub(crate) struct Resolution {
 }
 
 impl Resolution {
-    /// How an operation reaches the row `hops` lead to, each of whose
+    /// How an operation reaches the row `navigations` lead to, each of whose
     /// targets the query reaches.
-    fn reach(&mut self, hops: Vec<Direction>) -> Reach {
-        self.reached.extend(hops.iter().map(|hop| hop.target()));
-        if hops.is_empty() {
+    fn reach(&mut self, navigations: Vec<RelationshipNavigation>) -> Reach {
+        self.reached.extend(
+            navigations
+                .iter()
+                .map(|navigation| navigation.target_entity()),
+        );
+        if navigations.is_empty() {
             Reach::Row
         } else {
-            Reach::Hops {
+            Reach::Navigations {
                 from: None,
-                hops: hops.into(),
+                navigations: navigations.into(),
             }
         }
     }
 
     fn field(&mut self, subject: Subject<'_>) -> Field {
         Field {
-            reach: self.reach(subject.hops),
+            reach: self.reach(subject.navigations),
             member: subject.member,
         }
     }
@@ -798,7 +822,7 @@ impl Predicate {
     /// value it binds pushed onto the resolution in the shape's bind order.
     pub(crate) fn resolve(
         self,
-        position: Position<'_>,
+        position: PredicateScope<'_>,
         resolution: &mut Resolution,
     ) -> Result<PredicateShape, Error> {
         Ok(match self {
@@ -878,15 +902,16 @@ impl Predicate {
                 relationship,
                 condition,
             } => {
-                let (hops, hop, target) = relationship.relationship(position, true)?;
+                let (navigations, navigation, target) =
+                    relationship.relationship(position, true)?;
                 // `all` always states its condition; the bare one asks nothing of an element.
                 let condition = condition.or_else(|| {
                     (quantifier == Quantifier::All).then(|| Box::new(Self::Constant(true)))
                 });
                 PredicateShape::Quantified {
                     quantifier,
-                    reach: resolution.reach(hops),
-                    hop,
+                    reach: resolution.reach(navigations),
+                    navigation,
                     condition: bound(condition, target, resolution)?,
                 }
             }
@@ -905,7 +930,7 @@ fn membership(
     subject: &Path,
     operands: Vec<Operand>,
     negated: bool,
-    position: Position<'_>,
+    position: PredicateScope<'_>,
     resolution: &mut Resolution,
 ) -> Result<PredicateShape, Error> {
     let field = subject.field(position, Reading::Value)?;
@@ -933,13 +958,13 @@ fn presence(
     relationship: &Path,
     condition: Option<Box<Predicate>>,
     negated: bool,
-    position: Position<'_>,
+    position: PredicateScope<'_>,
     resolution: &mut Resolution,
 ) -> Result<PredicateShape, Error> {
-    let (hops, hop, target) = relationship.relationship(position, false)?;
+    let (navigations, navigation, target) = relationship.relationship(position, false)?;
     Ok(PredicateShape::Presence {
-        reach: resolution.reach(hops),
-        hop,
+        reach: resolution.reach(navigations),
+        navigation,
         condition: bound(condition, target, resolution)?,
         negated,
         joined: None,
@@ -952,20 +977,20 @@ fn bound(
     condition: Option<Box<Predicate>>,
     target: EntityMetadata<'_>,
     resolution: &mut Resolution,
-) -> Result<Option<Arc<Selection>>, Error> {
+) -> Result<Option<Arc<JoinedPredicate>>, Error> {
     resolution.reached.push(target.id());
     condition
         .map(|condition| {
             condition
-                .resolve(Position::bound(target), resolution)
-                .map(|condition| Arc::new(Selection::unjoined(condition)))
+                .resolve(PredicateScope::bound(target), resolution)
+                .map(|condition| Arc::new(JoinedPredicate::unjoined(condition)))
         })
         .transpose()
 }
 
 fn resolve_each(
     operands: Vec<Predicate>,
-    position: Position<'_>,
+    position: PredicateScope<'_>,
     resolution: &mut Resolution,
 ) -> Result<Arc<[PredicateShape]>, Error> {
     operands

@@ -8,10 +8,10 @@ use std::fmt::Write as _;
 use crate::database_binding::ResolvedBinding;
 use crate::dialect::{Dialect, NullOrder};
 use crate::model::{DomainModel, EntityMetadata, MemberPosition, NullPlacement, SortDirection};
-use crate::object_query::OrderTerm;
-use crate::predicate::{Comparison, Field, PredicateShape, Quantifier, Reach, Selection};
+use crate::object_query::MemberSortKey;
+use crate::predicate::{Comparison, Field, JoinedPredicate, PredicateShape, Quantifier, Reach};
 use crate::read_planning::RootBind;
-use crate::relationship::Direction;
+use crate::relationship::RelationshipNavigation;
 use crate::storage_layout::SlotPosition;
 
 /// The marker opening a table alias where its table source introduces it.
@@ -167,8 +167,8 @@ impl<'t> Text<'t> {
         }
     }
 
-    fn target(&self, hop: Direction) -> Row<'t> {
-        self.row(self.model.entity_by_id(hop.target()))
+    fn target(&self, navigation: RelationshipNavigation) -> Row<'t> {
+        self.row(self.model.entity_by_id(navigation.target_entity()))
     }
 
     pub(super) fn verbatim(&self, text: Cow<'t, str>) -> Verbatim {
@@ -205,7 +205,12 @@ impl<'t> Text<'t> {
 
     /// Every column of `row`'s layout in table order, then the coordinate of
     /// each term of `order` under the alias `captures` gives it.
-    pub(super) fn cells(&self, row: Row<'t>, order: &[OrderTerm], captures: &[String]) -> String {
+    pub(super) fn cells(
+        &self,
+        row: Row<'t>,
+        order: &[MemberSortKey],
+        captures: &[String],
+    ) -> String {
         let columns = row
             .entity
             .layout()
@@ -224,7 +229,7 @@ impl<'t> Text<'t> {
 
     /// The `order by` clause sorting `row` by `order`, with its leading
     /// space, or nothing for no term.
-    pub(super) fn order_by(&self, row: Row<'t>, order: &[OrderTerm]) -> String {
+    pub(super) fn order_by(&self, row: Row<'t>, order: &[MemberSortKey]) -> String {
         if order.is_empty() {
             return String::new();
         }
@@ -263,13 +268,13 @@ impl<'t> Text<'t> {
     pub(super) fn seek(
         &self,
         row: Row<'t>,
-        order: &[OrderTerm],
+        order: &[MemberSortKey],
         nulls: &[bool],
         binds: &mut Vec<RootBind>,
     ) -> String {
         let dialect = self.binding.dialect();
-        let column = |term: &OrderTerm| self.column(row, term.member);
-        let strict = |term: &OrderTerm, ranged: bool| match (term.direction, ranged) {
+        let column = |term: &MemberSortKey| self.column(row, term.member);
+        let strict = |term: &MemberSortKey, ranged: bool| match (term.direction, ranged) {
             (SortDirection::Ascending, false) => ">",
             (SortDirection::Ascending, true) => ">=",
             (SortDirection::Descending, false) => "<",
@@ -332,38 +337,40 @@ impl<'t> Text<'t> {
         parts.join(" and ")
     }
 
-    /// The correlation of the row `hop` reaches, `target`, with the row it
-    /// starts from.
-    fn correlation(&self, hop: Direction, target: Row<'t>, from: Row<'t>) -> String {
+    /// The correlation of the row `navigation` reaches, `target`, with the row
+    /// it starts from.
+    fn correlation(
+        &self,
+        navigation: RelationshipNavigation,
+        target: Row<'t>,
+        from: Row<'t>,
+    ) -> String {
         format!(
             "{} = {}",
-            self.column(target, hop.target_member()),
-            self.column(from, hop.source())
+            self.column(target, navigation.target_member()),
+            self.column(from, navigation.source_member())
         )
     }
 
-    /// The `left join`s of `selection` from its scope's row `row`, and the
-    /// rows of the scope.
-    pub(super) fn joins(&self, selection: &Selection, row: Row<'t>) -> (String, ScopeRows<'t>) {
+    /// The `left join`s of the joined predicate `joined` from its scope's row
+    /// `row`, and the rows of the scope.
+    pub(super) fn joins(&self, joined: &JoinedPredicate, row: Row<'t>) -> (String, ScopeRows<'t>) {
         let mut rows = ScopeRows {
             row,
-            joins: Vec::with_capacity(selection.joins.len()),
+            joins: Vec::with_capacity(joined.joins.len()),
         };
-        let text = selection
-            .joins
-            .iter()
-            .fold(String::new(), |mut text, join| {
-                let from = rows.reached(join.from);
-                let target = self.target(join.hop);
-                rows.joins.push(target);
-                let _ = write!(
-                    text,
-                    " left join {} on {}",
-                    self.source(target),
-                    self.correlation(join.hop, target, from)
-                );
-                text
-            });
+        let text = joined.joins.iter().fold(String::new(), |mut text, join| {
+            let from = rows.reached(join.from);
+            let target = self.target(join.navigation);
+            rows.joins.push(target);
+            let _ = write!(
+                text,
+                " left join {} on {}",
+                self.source(target),
+                self.correlation(join.navigation, target, from)
+            );
+            text
+        });
         (text, rows)
     }
 
@@ -373,9 +380,9 @@ impl<'t> Text<'t> {
         let mut chain = Vec::new();
         let mut next = Some(join);
         while let Some(index) = next {
-            let join = scoped.selection.joins[index];
+            let join = scoped.joined.joins[index];
             chain.push(self.correlation(
-                join.hop,
+                join.navigation,
                 scoped.rows.joins[index],
                 scoped.rows.reached(join.from),
             ));
@@ -452,12 +459,12 @@ impl<'t> Text<'t> {
             PredicateShape::Quantified {
                 quantifier,
                 reach,
-                hop,
+                navigation,
                 condition,
-            } => self.quantified(*quantifier, reach, *hop, condition.as_deref(), rows),
+            } => self.quantified(*quantifier, reach, *navigation, condition.as_deref(), rows),
             PredicateShape::Presence {
                 reach,
-                hop,
+                navigation,
                 condition,
                 negated,
                 joined,
@@ -469,7 +476,8 @@ impl<'t> Text<'t> {
                         *negated,
                     );
                 }
-                let present = |row: Row<'t>| self.exists(*hop, row, condition.as_deref(), false);
+                let present =
+                    |row: Row<'t>| self.exists(*navigation, row, condition.as_deref(), false);
                 let present = self.reaching(reach, rows, &present, Some("false"));
                 if *negated {
                     format!("not {present}")
@@ -482,17 +490,17 @@ impl<'t> Text<'t> {
 
     /// A quantifier: `any` asks for a related row making its condition
     /// true, `none` for none, and `all` for none leaving it false or
-    /// unknown. Through a hop reaching no row, no related row exists.
+    /// unknown. Through a navigation reaching no row, no related row exists.
     fn quantified(
         &self,
         quantifier: Quantifier,
         reach: &Reach,
-        hop: Direction,
-        condition: Option<&Selection>,
+        navigation: RelationshipNavigation,
+        condition: Option<&JoinedPredicate>,
         rows: &Scoped<'_, 't>,
     ) -> String {
         let quantify = |row: Row<'t>| {
-            let exists = self.exists(hop, row, condition, quantifier == Quantifier::All);
+            let exists = self.exists(navigation, row, condition, quantifier == Quantifier::All);
             if quantifier == Quantifier::Any {
                 exists
             } else {
@@ -531,9 +539,10 @@ impl<'t> Text<'t> {
         match &field.reach {
             Reach::Row => rows.rows.row.entity,
             Reach::Joined(join) => rows.rows.joins[*join].entity,
-            Reach::Hops { hops, .. } => self.model.entity_by_id(
-                hops.last()
-                    .map_or_else(|| unreachable!(), |hop| hop.target()),
+            Reach::Navigations { navigations, .. } => self.model.entity_by_id(
+                navigations
+                    .last()
+                    .map_or_else(|| unreachable!(), |navigation| navigation.target_entity()),
             ),
         }
     }
@@ -548,10 +557,10 @@ impl<'t> Text<'t> {
         )
     }
 
-    /// What `at` answers at the row `reach` reaches. Through hops each is a
-    /// correlated scalar subquery selecting the next, so it asserts its own
-    /// cardinality where it is evaluated, and a Boolean answer takes
-    /// `absent` where a hop reaches no row.
+    /// What `at` answers at the row `reach` reaches. Through navigations each
+    /// is a correlated scalar subquery selecting the next, so it asserts its
+    /// own cardinality where it is evaluated, and a Boolean answer takes
+    /// `absent` where a navigation reaches no row.
     fn reaching(
         &self,
         reach: &Reach,
@@ -562,32 +571,32 @@ impl<'t> Text<'t> {
         match reach {
             Reach::Row => at(rows.rows.row),
             Reach::Joined(join) => at(rows.rows.joins[*join]),
-            Reach::Hops { from, hops } => {
+            Reach::Navigations { from, navigations } => {
                 let confined = from.map(|join| self.joined_through(rows, join));
-                self.scalar(rows.rows.reached(*from), hops, confined, at, absent)
+                self.scalar(rows.rows.reached(*from), navigations, confined, at, absent)
             }
         }
     }
 
-    /// The correlated scalar subquery of the first of `hops` from `from`,
-    /// selecting what the rest answer at the row the last reaches. A
+    /// The correlated scalar subquery of the first of `navigations` from
+    /// `from`, selecting what the rest answer at the row the last reaches. A
     /// subquery confined to a join repeats the join's terms after its own.
     fn scalar(
         &self,
         from: Row<'t>,
-        hops: &[Direction],
+        navigations: &[RelationshipNavigation],
         confined: Option<String>,
         at: &dyn Fn(Row<'t>) -> String,
         absent: Option<&str>,
     ) -> String {
-        let (hop, rest) = hops.split_first().unwrap_or_else(|| unreachable!());
-        let target = self.target(*hop);
+        let (navigation, rest) = navigations.split_first().unwrap_or_else(|| unreachable!());
+        let target = self.target(*navigation);
         let value = if rest.is_empty() {
             at(target)
         } else {
             self.scalar(target, rest, None, at, absent)
         };
-        let correlation = self.correlation(*hop, target, from);
+        let correlation = self.correlation(*navigation, target, from);
         let terms = confined.map_or(correlation.clone(), |confined| {
             format!("{correlation} and {confined}")
         });
@@ -600,27 +609,27 @@ impl<'t> Text<'t> {
         })
     }
 
-    /// A correlated `exists` of a related row of `hop` from `from` making
-    /// `condition` true, or, `counterexample`, not true.
+    /// A correlated `exists` of a related row of `navigation` from `from`
+    /// making `condition` true, or, `counterexample`, not true.
     fn exists(
         &self,
-        hop: Direction,
+        navigation: RelationshipNavigation,
         from: Row<'t>,
-        condition: Option<&Selection>,
+        condition: Option<&JoinedPredicate>,
         counterexample: bool,
     ) -> String {
-        let target = self.target(hop);
-        let correlation = self.correlation(hop, target, from);
+        let target = self.target(navigation);
+        let correlation = self.correlation(navigation, target, from);
         let (joins, interior) = condition.map_or((String::new(), None), |condition| {
             let (joins, rows) = self.joins(condition, target);
             let scoped = Scoped {
                 rows: &rows,
-                selection: condition,
+                joined: condition,
             };
             let interior = if counterexample {
-                format!("not ({}) is true", self.term(&condition.condition, &scoped))
+                format!("not ({}) is true", self.term(&condition.predicate, &scoped))
             } else {
-                self.conjunct(&condition.condition, &scoped)
+                self.conjunct(&condition.predicate, &scoped)
             };
             (joins, Some(interior))
         });
@@ -639,7 +648,7 @@ impl<'t> Text<'t> {
     fn joined_presence(
         &self,
         target: Row<'t>,
-        condition: Option<&Selection>,
+        condition: Option<&JoinedPredicate>,
         negated: bool,
     ) -> String {
         let key = target.entity.key_members().next();
@@ -658,11 +667,11 @@ impl<'t> Text<'t> {
         };
         let scoped = Scoped {
             rows: &rows,
-            selection: condition,
+            joined: condition,
         };
         let present = format!(
             "case when {absent} then false else ({}) is true end",
-            self.term(&condition.condition, &scoped)
+            self.term(&condition.predicate, &scoped)
         );
         if negated {
             format!("not {present}")
@@ -672,10 +681,10 @@ impl<'t> Text<'t> {
     }
 }
 
-/// A scope's rows beside the selection whose joins reach them.
+/// A scope's rows beside the joined predicate whose joins reach them.
 pub(super) struct Scoped<'r, 'm> {
     pub(super) rows: &'r ScopeRows<'m>,
-    pub(super) selection: &'r Selection,
+    pub(super) joined: &'r JoinedPredicate,
 }
 
 fn comparator(operator: Comparison) -> &'static str {
@@ -693,7 +702,11 @@ fn comparator(operator: Comparison) -> &'static str {
 /// authored placement for a nullable member, whose term states it where it
 /// differs from the dialect's, and the dialect's own for any other member,
 /// whose term states none whatever the storage holds.
-pub(super) fn nulls_last(entity: EntityMetadata<'_>, term: &OrderTerm, dialect: &Dialect) -> bool {
+pub(super) fn nulls_last(
+    entity: EntityMetadata<'_>,
+    term: &MemberSortKey,
+    dialect: &Dialect,
+) -> bool {
     if entity.member(term.member).nullable() {
         return term.nulls == NullPlacement::NullsLast;
     }
@@ -707,7 +720,7 @@ pub(super) fn nulls_last(entity: EntityMetadata<'_>, term: &OrderTerm, dialect: 
 /// placement differs.
 pub(super) fn ordering(
     column: &str,
-    term: &OrderTerm,
+    term: &MemberSortKey,
     nullable: bool,
     dialect: &Dialect,
 ) -> String {

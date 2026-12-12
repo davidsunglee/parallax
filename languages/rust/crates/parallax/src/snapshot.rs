@@ -1,6 +1,7 @@
-//! What a read publishes: one store holding each row the read fetched and
-//! the edges of each include position, the handles and lists into it, and
-//! the snapshot container for both representations.
+//! What a read publishes: one graph holding each object the read decoded,
+//! once, in its concrete entity's arena, and each tree position's entries,
+//! the handles and lists into it, and the snapshot container for both
+//! representations.
 
 use std::any::Any;
 use std::borrow::Cow;
@@ -11,8 +12,9 @@ use std::ops::Deref;
 use std::sync::Arc;
 
 use parallax_core::{
-    DomainModel, Edition, EntityId, EntityMetadata, EntityRow, Error, ErrorKind, FetchedGraph,
-    FetchedTable, IncludeTree, MemberCells, Origin, Payload, PositionRows, RootId, Value, Version,
+    DomainModel, Edition, EntityId, EntityMetadata, EntityRow, Error, ErrorKind,
+    FetchedConcreteRows, FetchedGraph, IncludeTree, MemberCells, ObjectLocation, Origin, Payload,
+    RootId, TreePositionEntries, Value, Version,
 };
 
 use crate::database::Root;
@@ -41,30 +43,33 @@ pub trait Representation: sealed::Sealed + Send + Sync + 'static {
     /// [`WireDraft`].
     type Draft: Default + Send + Sync + 'static;
 
-    /// What a snapshot holds for one row: the row, and for a struct the
+    /// What a snapshot holds for one object: the row, and for a struct the
     /// framework-owned values beside it.
     #[doc(hidden)]
-    type Stored: Send + Sync + 'static;
+    type SnapshotObject: Send + Sync + 'static;
 
     #[doc(hidden)]
-    fn decode(cells: MemberCells<'_>) -> Result<Self::Stored, Error>;
+    fn decode(cells: MemberCells<'_>) -> Result<Self::SnapshotObject, Error>;
 
-    /// The table holding the rows `rows` holds, each decoded as the
-    /// representation reads its entity.
+    /// The arena holding an object for each row `rows` holds, each decoded
+    /// as the representation reads its entity.
     #[doc(hidden)]
-    fn table(root: &Root, rows: FetchedTable<'_>) -> Result<Table, Error>;
+    fn arena(root: &Root, rows: FetchedConcreteRows<'_>) -> Result<AnyObjectArena, Error>;
 
     #[doc(hidden)]
-    fn row(stored: &Self::Stored) -> &Self::Row;
+    fn row(object: &Self::SnapshotObject) -> &Self::Row;
 
     /// Each member's canonical Wire value, in member order.
     #[doc(hidden)]
-    fn wire(stored: &Self::Stored, entity: EntityMetadata<'_>) -> Box<[Value]>;
+    fn wire(object: &Self::SnapshotObject, entity: EntityMetadata<'_>) -> Box<[Value]>;
 
-    /// A row holding at least what a write through `stored` carries: its key
-    /// members and its framework-owned ones.
+    /// A row holding at least what a write through `object` carries: its
+    /// key members and its framework-owned ones.
     #[doc(hidden)]
-    fn source<'r>(stored: &'r Self::Stored, entity: EntityMetadata<'_>) -> Cow<'r, EntityRow>;
+    fn source<'r>(
+        object: &'r Self::SnapshotObject,
+        entity: EntityMetadata<'_>,
+    ) -> Cow<'r, EntityRow>;
 
     #[doc(hidden)]
     fn assignments(draft: Self::Draft, entity: EntityMetadata<'_>) -> Payload;
@@ -73,9 +78,9 @@ pub trait Representation: sealed::Sealed + Send + Sync + 'static {
 impl<T: Entity> Representation for T {
     type Row = T;
     type Draft = T::Draft;
-    type Stored = (T, T::FrameworkOwned);
+    type SnapshotObject = (T, T::FrameworkOwned);
 
-    fn decode(cells: MemberCells<'_>) -> Result<Self::Stored, Error> {
+    fn decode(cells: MemberCells<'_>) -> Result<Self::SnapshotObject, Error> {
         let mut reader = MemberReader::new(cells);
         let fields = T::decode(&mut reader)?;
         Ok((fields, T::FrameworkOwned::read(&mut reader)?))
@@ -83,20 +88,23 @@ impl<T: Entity> Representation for T {
 
     /// A Typed read decodes every entity it reaches with the struct its
     /// model registers for it.
-    fn table(root: &Root, rows: FetchedTable<'_>) -> Result<Table, Error> {
+    fn arena(root: &Root, rows: FetchedConcreteRows<'_>) -> Result<AnyObjectArena, Error> {
         root.decoder(rows.entity())(rows)
     }
 
-    fn row((fields, _): &Self::Stored) -> &T {
+    fn row((fields, _): &Self::SnapshotObject) -> &T {
         fields
     }
 
-    fn wire(stored: &Self::Stored, entity: EntityMetadata<'_>) -> Box<[Value]> {
-        written(stored, MemberWriter::all(entity)).wire()
+    fn wire(object: &Self::SnapshotObject, entity: EntityMetadata<'_>) -> Box<[Value]> {
+        written(object, MemberWriter::all(entity)).wire()
     }
 
-    fn source<'r>(stored: &'r Self::Stored, entity: EntityMetadata<'_>) -> Cow<'r, EntityRow> {
-        Cow::Owned(written(stored, MemberWriter::source(entity)).row())
+    fn source<'r>(
+        object: &'r Self::SnapshotObject,
+        entity: EntityMetadata<'_>,
+    ) -> Cow<'r, EntityRow> {
+        Cow::Owned(written(object, MemberWriter::source(entity)).row())
     }
 
     fn assignments(draft: T::Draft, entity: EntityMetadata<'_>) -> Payload {
@@ -120,18 +128,18 @@ fn written<'m, T: Entity>(
 impl Representation for Wire {
     type Row = EntityRow;
     type Draft = WireDraft;
-    type Stored = EntityRow;
+    type SnapshotObject = EntityRow;
 
     fn decode(cells: MemberCells<'_>) -> Result<EntityRow, Error> {
         cells.entity_row()
     }
 
-    fn table(_: &Root, rows: FetchedTable<'_>) -> Result<Table, Error> {
-        Table::decoded::<Self>(rows)
+    fn arena(_: &Root, rows: FetchedConcreteRows<'_>) -> Result<AnyObjectArena, Error> {
+        AnyObjectArena::decoded::<Self>(rows)
     }
 
-    fn row(stored: &EntityRow) -> &EntityRow {
-        stored
+    fn row(row: &EntityRow) -> &EntityRow {
+        row
     }
 
     fn wire(row: &EntityRow, _: EntityMetadata<'_>) -> Box<[Value]> {
@@ -149,119 +157,162 @@ impl Representation for Wire {
     }
 }
 
-/// One entity's rows a read published, each decoded once, whatever
-/// positions hold it. Public only so that the representation's hidden items
-/// can name it; the module is private.
-pub struct Table(Box<dyn Rows>);
-
-/// A table's rows, as one representation decoded them.
-trait Rows: Any + Send + Sync {
-    /// Each member's canonical Wire value in the row at `row`.
-    fn wire(&self, row: u32, entity: EntityMetadata<'_>) -> Box<[Value]>;
+/// One concrete entity's objects a read published, each decoded once,
+/// whatever tree positions hold entries for it, as one representation
+/// decoded them. Public only so that the representation's hidden items can
+/// name it; the module is private.
+pub struct AnyObjectArena {
+    entity: EntityId,
+    objects: Box<dyn UntypedArena>,
 }
 
-struct Stored<R: Representation>(Vec<R::Stored>);
+/// An arena's objects, whatever representation decoded them.
+trait UntypedArena: Any + Send + Sync {
+    /// Each member's canonical Wire value of the object at `object`.
+    fn wire(&self, object: u32, entity: EntityMetadata<'_>) -> Box<[Value]>;
+}
 
-impl<R: Representation> Rows for Stored<R> {
-    fn wire(&self, row: u32, entity: EntityMetadata<'_>) -> Box<[Value]> {
-        R::wire(&self.0[row as usize], entity)
+struct ObjectArena<R: Representation>(Vec<R::SnapshotObject>);
+
+impl<R: Representation> UntypedArena for ObjectArena<R> {
+    fn wire(&self, object: u32, entity: EntityMetadata<'_>) -> Box<[Value]> {
+        R::wire(&self.0[object as usize], entity)
     }
 }
 
-impl Table {
-    /// The rows `rows` holds, each decoded as `R`.
-    pub(crate) fn decoded<R: Representation>(rows: FetchedTable<'_>) -> Result<Self, Error> {
-        let rows = rows.rows().map(R::decode).collect::<Result<_, _>>()?;
-        Ok(Self(Box::new(Stored::<R>(rows))))
+impl AnyObjectArena {
+    /// The arena of an object for each row `rows` holds, each decoded as
+    /// `R`.
+    pub(crate) fn decoded<R: Representation>(rows: FetchedConcreteRows<'_>) -> Result<Self, Error> {
+        let objects = rows.rows().map(R::decode).collect::<Result<_, _>>()?;
+        Ok(Self::of::<R>(rows.entity(), objects))
     }
 
-    /// The rows, where they are `R`'s.
-    fn stored<R: Representation>(&self) -> Option<&[R::Stored]> {
-        let rows: &dyn Any = &*self.0;
-        rows.downcast_ref::<Stored<R>>().map(|stored| &stored.0[..])
+    fn of<R: Representation>(entity: EntityId, objects: Vec<R::SnapshotObject>) -> Self {
+        Self {
+            entity,
+            objects: Box::new(ObjectArena::<R>(objects)),
+        }
+    }
+
+    /// The objects, where `R` decoded them.
+    fn objects<R: Representation>(&self) -> Option<&[R::SnapshotObject]> {
+        let objects: &dyn Any = &*self.objects;
+        objects
+            .downcast_ref::<ObjectArena<R>>()
+            .map(|arena| &arena.0[..])
     }
 }
 
-/// Every row one read published, and the edges of each include position
-/// between them.
-struct PublishedGraph {
+/// Every object one read published, each in its concrete entity's arena,
+/// and the entries of each tree position, which locate them.
+struct SnapshotGraph {
     includes: Arc<IncludeTree>,
-    tables: Box<[Table]>,
-    positions: Box<[PositionRows]>,
+    arenas: Box<[AnyObjectArena]>,
+    position_entries: Box<[TreePositionEntries]>,
     model: DomainModel,
     root: RootId,
     origin: Origin,
     edition: Edition,
 }
 
-impl PublishedGraph {
+impl SnapshotGraph {
+    fn new(
+        root: &Root,
+        includes: Arc<IncludeTree>,
+        (arenas, position_entries): (Box<[AnyObjectArena]>, Box<[TreePositionEntries]>),
+        origin: Origin,
+    ) -> Self {
+        Self {
+            includes,
+            arenas,
+            position_entries,
+            model: root.model().clone(),
+            root: root.id(),
+            origin,
+            edition: root.edition(),
+        }
+    }
+
     fn publish<R: Representation>(
         root: &Root,
         fetched: FetchedGraph,
         origin: Origin,
     ) -> Result<Self, Error> {
-        let tables = fetched
-            .tables()
-            .map(|rows| R::table(root, rows))
+        let arenas = fetched
+            .concrete_rows()
+            .map(|rows| R::arena(root, rows))
             .collect::<Result<_, _>>()?;
-        Ok(Self {
-            includes: Arc::clone(fetched.includes()),
-            tables,
-            positions: fetched.into_positions(),
-            model: root.model().clone(),
-            root: root.id(),
+        let includes = Arc::clone(fetched.includes());
+        let position_entries = fetched.into_position_entries();
+        Ok(Self::new(
+            root,
+            includes,
+            (arenas, position_entries),
             origin,
-            edition: root.edition(),
-        })
+        ))
     }
 
-    fn table(&self, position: u32) -> &Table {
-        &self.tables[self.positions[position as usize].table()]
+    /// Where the object of the tree position's entry at `entry` is.
+    fn location(&self, tree_position: u32, entry: u32) -> ObjectLocation {
+        self.position_entries[tree_position as usize].location(entry)
     }
 
-    /// The entity whose rows the position holds.
-    fn entity(&self, position: u32) -> EntityMetadata<'_> {
-        self.model.entity_by_id(self.includes.entity(position))
+    fn arena(&self, location: ObjectLocation) -> &AnyObjectArena {
+        &self.arenas[location.arena as usize]
     }
 
-    /// The position's row at `row`, as its table holds it.
-    fn row(&self, position: u32, row: u32) -> u32 {
-        self.positions[position as usize].row(row)
+    /// The entity whose objects the tree position holds entries for.
+    fn position_entity(&self, tree_position: u32) -> EntityMetadata<'_> {
+        self.model.entity_by_id(self.includes.entity(tree_position))
     }
 
-    /// The position's row at `row`, which `R` decoded.
-    fn stored<R: Representation>(&self, position: u32, row: u32) -> &R::Stored {
-        let rows = self.table(position).stored::<R>();
-        &rows.unwrap_or_else(|| unreachable!())[self.row(position, row) as usize]
+    /// The tree position's entry at `entry`'s object, which `R` decoded.
+    fn object<R: Representation>(&self, tree_position: u32, entry: u32) -> &R::SnapshotObject {
+        let location = self.location(tree_position, entry);
+        let objects = self.arena(location).objects::<R>();
+        &objects.unwrap_or_else(|| unreachable!())[location.object as usize]
     }
 
-    /// The Wire value of the position's row at `row`: its attributes, then
-    /// each relationship the position includes.
-    fn wire(&self, position: u32, row: u32) -> WireObject {
-        let entity = self.entity(position);
-        let values = self.table(position).0.wire(self.row(position, row), entity);
-        let edges = &self.positions[position as usize];
+    /// Whether `R` decoded the objects of the entity the tree position
+    /// holds entries for.
+    fn decoded_as<R: Representation>(&self, tree_position: u32) -> bool {
+        let entity = self.includes.entity(tree_position);
+        self.arenas
+            .iter()
+            .find(|arena| arena.entity == entity)
+            .is_some_and(|arena| arena.objects::<R>().is_some())
+    }
+
+    /// The Wire value of the tree position's entry at `entry`: its
+    /// object's attributes, then each relationship the position includes.
+    fn wire(&self, tree_position: u32, entry: u32) -> WireObject {
+        let location = self.location(tree_position, entry);
+        let arena = self.arena(location);
+        let entity = self.model.entity_by_id(arena.entity);
+        let values = arena.objects.wire(location.object, entity);
+        let entries = &self.position_entries[tree_position as usize];
         let related = self
             .includes
-            .included(position)
+            .included(tree_position)
             .enumerate()
             .map(|(index, included)| {
-                let edges = edges.edges(index);
+                let targets = entries.related_entries(index);
                 let related = if included.to_many {
                     Related::Many(
-                        edges
-                            .many(row)
-                            .map(|target| self.wire(included.position, target))
+                        targets
+                            .many(entry)
+                            .map(|target| self.wire(included.tree_position, target))
                             .collect(),
                     )
                 } else {
                     Related::One(
-                        edges
-                            .one(row)
-                            .map(|target| Box::new(self.wire(included.position, target))),
+                        targets
+                            .one(entry)
+                            .map(|target| Box::new(self.wire(included.tree_position, target))),
                     )
                 };
-                (Arc::clone(included.name), related)
+                (Arc::clone(&included.name), related)
             })
             .collect();
         WireObject {
@@ -273,15 +324,16 @@ impl PublishedGraph {
     }
 }
 
-/// The handles a list holds: one position's rows from `start` to `end`.
-struct Span {
-    snapshot: Arc<PublishedGraph>,
-    position: u32,
+/// The handles a list holds: one tree position's entries from `start` to
+/// `end`.
+struct TreePositionEntrySpan {
+    snapshot: Arc<SnapshotGraph>,
+    tree_position: u32,
     start: u32,
     end: u32,
 }
 
-impl Clone for Span {
+impl Clone for TreePositionEntrySpan {
     fn clone(&self) -> Self {
         Self {
             snapshot: Arc::clone(&self.snapshot),
@@ -290,7 +342,7 @@ impl Clone for Span {
     }
 }
 
-impl Span {
+impl TreePositionEntrySpan {
     fn len(&self) -> usize {
         (self.end - self.start) as usize
     }
@@ -306,11 +358,11 @@ impl<R: Representation> Snapshot<R> {
         fetched: FetchedGraph,
         origin: Origin,
     ) -> Result<Self, Error> {
-        let graph = PublishedGraph::publish::<R>(root, fetched, origin)?;
-        let end = graph.positions[0].len();
-        Ok(Self(NodeList::new(Span {
+        let graph = SnapshotGraph::publish::<R>(root, fetched, origin)?;
+        let end = graph.position_entries[0].len();
+        Ok(Self(NodeList::new(TreePositionEntrySpan {
             snapshot: Arc::new(graph),
-            position: 0,
+            tree_position: 0,
             start: 0,
             end,
         })))
@@ -360,7 +412,7 @@ impl<R: Representation> fmt::Debug for Snapshot<R> {
         let snapshot = &self.0.span.snapshot;
         formatter
             .debug_struct("Snapshot")
-            .field("entity", snapshot.entity(0).identity())
+            .field("entity", snapshot.position_entity(0).identity())
             .field("len", &self.len())
             .field("origin", &snapshot.origin)
             .field("edition", &snapshot.edition)
@@ -450,7 +502,7 @@ impl<R: Representation> fmt::Debug for SnapshotPage<R> {
         let snapshot = &self.roots.0.span.snapshot;
         formatter
             .debug_struct("SnapshotPage")
-            .field("entity", snapshot.entity(0).identity())
+            .field("entity", snapshot.position_entity(0).identity())
             .field("len", &self.len())
             .field("has_next", &self.has_next)
             .field("origin", &snapshot.origin)
@@ -472,12 +524,12 @@ impl<R: Representation> IntoIterator for &SnapshotPage<R> {
 /// relationship's declared order. It holds its snapshot, so it outlives the
 /// node it came from.
 pub struct NodeList<R: Representation> {
-    span: Span,
+    span: TreePositionEntrySpan,
     representation: PhantomData<fn() -> R>,
 }
 
 impl<R: Representation> NodeList<R> {
-    fn new(span: Span) -> Self {
+    fn new(span: TreePositionEntrySpan) -> Self {
         Self {
             span,
             representation: PhantomData,
@@ -529,7 +581,10 @@ impl<R: Representation> fmt::Debug for NodeList<R> {
             .debug_struct("NodeList")
             .field(
                 "entity",
-                self.span.snapshot.entity(self.span.position).identity(),
+                self.span
+                    .snapshot
+                    .position_entity(self.span.tree_position)
+                    .identity(),
             )
             .field("len", &self.len())
             .finish()
@@ -560,7 +615,7 @@ impl<R: Representation> IntoIterator for &NodeList<R> {
 /// The nodes of a snapshot or a list, in order. It holds its snapshot, so
 /// it outlives what it iterates.
 pub struct NodeIter<R: Representation> {
-    span: Span,
+    span: TreePositionEntrySpan,
     representation: PhantomData<fn() -> R>,
 }
 
@@ -611,49 +666,54 @@ impl<R: Representation> fmt::Debug for NodeIter<R> {
     }
 }
 
-/// A handle to one row of a snapshot, which dereferences to the row: the
-/// application's struct, or a Wire row. It answers for the relationships
-/// its read included at the path that reached it.
+/// A handle to one entry of a snapshot, which dereferences to its object's
+/// row: the application's struct, or a Wire row. It answers for the
+/// relationships its read included at the path that reached it, which are
+/// its entry's tree position's.
 pub struct Node<R: Representation> {
-    snapshot: Arc<PublishedGraph>,
-    position: u32,
-    row: u32,
+    snapshot: Arc<SnapshotGraph>,
+    tree_position: u32,
+    entry: u32,
     representation: PhantomData<fn() -> R>,
 }
 
 impl<R: Representation> Node<R> {
-    /// The node of the row at `row` of the position `span` lists.
-    fn at(span: &Span, row: u32) -> Self {
+    /// The node of the entry at `entry` of the tree position `span` lists.
+    fn at(span: &TreePositionEntrySpan, entry: u32) -> Self {
         Self {
             snapshot: Arc::clone(&span.snapshot),
-            position: span.position,
-            row,
+            tree_position: span.tree_position,
+            entry,
             representation: PhantomData,
         }
     }
 
-    /// A node of its own, holding the one row `origin` published.
-    pub(crate) fn alone(root: &Root, entity: EntityId, row: R::Stored, origin: Origin) -> Self {
+    /// A node of its own, holding the one object `origin` published.
+    pub(crate) fn alone(
+        root: &Root,
+        entity: EntityId,
+        object: R::SnapshotObject,
+        origin: Origin,
+    ) -> Self {
+        let arenas = Box::new([AnyObjectArena::of::<R>(entity, vec![object])]);
+        let position_entries = Box::new([TreePositionEntries::flat(1)]);
+        let includes = Arc::new(IncludeTree::flat(entity));
+        let snapshot = SnapshotGraph::new(root, includes, (arenas, position_entries), origin);
         Self {
-            snapshot: Arc::new(PublishedGraph {
-                includes: Arc::new(IncludeTree::flat(entity)),
-                tables: Box::new([Table(Box::new(Stored::<R>(vec![row])))]),
-                positions: Box::new([PositionRows::flat(1)]),
-                model: root.model().clone(),
-                root: root.id(),
-                origin,
-                edition: root.edition(),
-            }),
-            position: 0,
-            row: 0,
+            snapshot: Arc::new(snapshot),
+            tree_position: 0,
+            entry: 0,
             representation: PhantomData,
         }
     }
 
-    /// The entity the row is of, in the model of the root that published
-    /// it.
+    /// The concrete entity the node's object is of, in the model of the
+    /// root that published it.
     pub(crate) fn entity(&self) -> EntityMetadata<'_> {
-        self.snapshot.entity(self.position)
+        let location = self.snapshot.location(self.tree_position, self.entry);
+        self.snapshot
+            .model
+            .entity_by_id(self.snapshot.arena(location).entity)
     }
 
     pub(crate) fn root(&self) -> RootId {
@@ -664,26 +724,26 @@ impl<R: Representation> Node<R> {
         self.snapshot.origin
     }
 
-    fn stored(&self) -> &R::Stored {
-        self.snapshot.stored::<R>(self.position, self.row)
+    fn object(&self) -> &R::SnapshotObject {
+        self.snapshot.object::<R>(self.tree_position, self.entry)
     }
 
     /// A row holding what a write through the node carries.
     pub(crate) fn source(&self) -> Cow<'_, EntityRow> {
-        R::source(self.stored(), self.entity())
+        R::source(self.object(), self.entity())
     }
 
-    /// An edit of the row: what `assign` assigns to a draft, which amending
-    /// writes. The row itself is never changed.
+    /// An edit of the node's object: what `assign` assigns to a draft,
+    /// which amending writes. The object itself is never changed.
     pub fn edit(&self, assign: impl FnOnce(&mut R::Draft)) -> Edit<R> {
         Edit::new(WriteLicense::SourceBacked(self.clone()), assign)
     }
 
-    /// The row's canonical Wire value, with each relationship its read
+    /// The object's canonical Wire value, with each relationship its read
     /// included at the node's path nested under the relationship's name.
     #[must_use]
     pub fn to_wire(&self) -> WireObject {
-        self.snapshot.wire(self.position, self.row)
+        self.snapshot.wire(self.tree_position, self.entry)
     }
 
     /// What the to-one relationship `relationship` of `node` reaches, a
@@ -724,38 +784,38 @@ impl<R: Representation> Node<R> {
             })
     }
 
-    /// The target the included relationship at `index` of the node's
-    /// position reaches at `position`, a row of `T`.
-    fn one_at<T: Representation>(&self, (index, position): (usize, u32)) -> Option<Node<T>> {
-        let target = self.snapshot.positions[self.position as usize]
-            .edges(index)
-            .one(self.row);
-        target.map(|row| Node {
+    /// The entry the included relationship at `index` of the node's tree
+    /// position reaches at `tree_position`, whose object `T` decoded.
+    fn one_at<T: Representation>(&self, (index, tree_position): (usize, u32)) -> Option<Node<T>> {
+        let target = self.snapshot.position_entries[self.tree_position as usize]
+            .related_entries(index)
+            .one(self.entry);
+        target.map(|entry| Node {
             snapshot: Arc::clone(&self.snapshot),
-            position,
-            row,
+            tree_position,
+            entry,
             representation: PhantomData,
         })
     }
 
-    /// The targets the included relationship at `index` of the node's
-    /// position reaches at `position`, rows of `T` in the relationship's
-    /// declared order.
-    fn many_at<T: Representation>(&self, (index, position): (usize, u32)) -> NodeList<T> {
-        let rows = self.snapshot.positions[self.position as usize]
-            .edges(index)
-            .many(self.row);
-        NodeList::new(Span {
+    /// The entries the included relationship at `index` of the node's tree
+    /// position reaches at `tree_position`, whose objects `T` decoded, in
+    /// the relationship's declared order.
+    fn many_at<T: Representation>(&self, (index, tree_position): (usize, u32)) -> NodeList<T> {
+        let entries = self.snapshot.position_entries[self.tree_position as usize]
+            .related_entries(index)
+            .many(self.entry);
+        NodeList::new(TreePositionEntrySpan {
             snapshot: Arc::clone(&self.snapshot),
-            position,
-            start: rows.start,
-            end: rows.end,
+            tree_position,
+            start: entries.start,
+            end: entries.end,
         })
     }
 
-    /// The index among the node's position's included relationships of the
-    /// one named `relationship`, and the position it reaches, which holds
-    /// rows of `T`.
+    /// The index among the node's tree position's included relationships
+    /// of the one named `relationship`, and the tree position it reaches,
+    /// whose objects `T` decoded.
     fn included<T: Representation>(
         &self,
         relationship: &str,
@@ -764,12 +824,11 @@ impl<R: Representation> Node<R> {
         let snapshot = &self.snapshot;
         snapshot
             .includes
-            .child(self.position, relationship)
+            .child(self.tree_position, relationship)
             .filter(|(_, included)| {
-                included.to_many == to_many
-                    && snapshot.table(included.position).stored::<T>().is_some()
+                included.to_many == to_many && snapshot.decoded_as::<T>(included.tree_position)
             })
-            .map(|(index, included)| (index, included.position))
+            .map(|(index, included)| (index, included.tree_position))
     }
 }
 
@@ -805,7 +864,7 @@ impl<R: Representation> Deref for Node<R> {
     type Target = R::Row;
 
     fn deref(&self) -> &R::Row {
-        R::row(self.stored())
+        R::row(self.object())
     }
 }
 
@@ -817,7 +876,7 @@ impl<T: Entity> Node<T> {
     where
         T::FrameworkOwned: Versioned,
     {
-        self.stored().1.version()
+        self.object().1.version()
     }
 }
 
@@ -836,7 +895,7 @@ impl<R: Representation> Clone for Node<R> {
 impl<R: Representation> fmt::Debug for Node<R> {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         let entity = self.entity();
-        let values = R::wire(self.stored(), entity);
+        let values = R::wire(self.object(), entity);
         entity
             .attributes()
             .zip(&values)
