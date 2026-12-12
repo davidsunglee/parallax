@@ -3,7 +3,7 @@
 `m-read-delivery` turns a validated, adopted read into a judged, identity-first
 **Page** of Entity States and delivers it — whole, as one counted page, or
 streamed one bounded Page at a time — to the lifecycle **Publication** that turns
-Page states into that lifecycle's values. It owns each level's shared-lock
+Page states into that lifecycle's values. It owns each fetch's shared-lock
 decision, statement execution and Page assembly, stored-data judgement, and
 whole-result, paged, and streamed delivery.
 Per the dependency graph it depends on `m-read-planning` for pure flat-read and
@@ -201,9 +201,10 @@ other root's relationship view. A node a page-scope read shares across roots
 (`m-snapshot-read` *Node sharing*) may hold relationships another root loaded, and
 it still retains no Page, Root View, or raw provider row.
 
-Each **fetched row** — one database row as one statement returned it, at one
-level — has a **row identity**: its resolved concrete Entity, its
-family-normalized row key, and the level and row ordinal where it was fetched.
+Each **fetched row** — one database row as one statement returned it, for one
+include position's fetch — has a **row identity**: its resolved concrete
+Entity, its family-normalized row key, and the include position and row ordinal
+where it was fetched.
 The **row key** is **(entity family, primary key, lowered as-of coordinate per
 declared axis)**, degrading to (family, primary key) for a non-temporal entity.
 Every fetched row on a Page with one row key forms one **logical row**. An
@@ -235,11 +236,12 @@ fetched row; every other member's payload is judged only where a root requests i
 
 ## The shared-lock decision
 
-Delivery decides whether the root and each fetch level take the shared row lock
-before it executes the read's first statement, and hands `m-sql` that request.
-A level takes the lock exactly when its read carries a Concurrency Preference and
-that level's Entity resolves to Locking (`m-concurrency`), so one read may lock an
-unversioned level beside a versioned one. A read no writable unit of work owns
+Delivery decides whether the root's fetch and each include position's fetch take
+the shared row lock before it executes the read's first statement, and hands
+`m-sql` that request. A fetch takes the lock exactly when its read carries a
+Concurrency Preference and that position's Entity resolves to Locking
+(`m-concurrency`), so one read may lock an unversioned position's rows beside a
+versioned one's. A read no writable unit of work owns
 carries no preference and takes no lock (`m-execution`).
 
 ## Whole-result delivery
@@ -343,7 +345,7 @@ boundary: page size can change which roots share a node and what a shared node
 holds beyond what its position requested, and nothing a position requested.
 
 Each page is an ordinary read of a bounded root query, so `m-read-planning`'s
-**`1 + L` ceiling applies once per page** and a page's child levels are the same
+**`1 + L` ceiling applies once per page** and a page's include positions' fetches are the same
 `IN (gathered keys)` lookups any read issues.
 
 A page reads one root MORE than it may deliver — a **lookahead** root, read
@@ -656,7 +658,7 @@ A page is an ordinary read of a bounded root query, so `m-read-planning`'s
 whole-result delivery's atomicity (*Whole-result delivery*). It runs under the
 conditions, and keeps the obligations, a whole-result read of the same query has:
 one acquisition when standalone, the attempt's connection when participating
-(*The connection a delivery holds*), the shared-lock decision per level (*The
+(*The connection a delivery holds*), the shared-lock decision per fetch (*The
 shared-lock decision*), and in a writable attempt a forced flush before it reads
 and the write evidence of a single-instant page's roots, retained from the page's
 own statement in that attempt. The position grants nothing: it selects which rows
@@ -710,8 +712,9 @@ page of a query.
 
 Delivery is `m-read-planning`'s contract observed through the Page: **at most
 `1 + L` statements** for `L` distinct relationship hops, one statement per
-non-empty level, empty parent-key levels, levels at a position with no concrete
-subtype, and back-reference levels issuing no child SQL. A read whose root position has no concrete
+non-empty include position, with include positions whose parent-key set is
+empty or whose position has no concrete subtype, and back references, issuing
+no child SQL. A read whose root position has no concrete
 subtype issues none at all and delivers a Page with no roots, and so does a page
 starting at or past its declared `limit`. Constructing the
 query is side-effect-free; the single explicit execution is the only moment the

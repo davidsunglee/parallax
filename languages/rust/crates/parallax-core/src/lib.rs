@@ -53,8 +53,11 @@ pub use predicate::{
     Comparison, NodeKind, Operand, Path, Predicate, Quantifier, StringMatch, is_entity_spelling,
 };
 pub use provenance::{AttemptId, InsertionAuthority, Origin, ReadEvidence, RootId};
-pub use read_delivery::{Edges, FetchedGraph, FetchedTable, Following, MemberCells, PositionRows};
-pub use read_planning::{IncludeTree, Included, ReadPlan, entity_named};
+pub use read_delivery::{
+    FetchedConcreteRows, FetchedGraph, MemberCells, ObjectLocation, RelatedEntries,
+    StreamAfterPage, TreePositionEntries,
+};
+pub use read_planning::{IncludeTree, IncludedRelationship, ReadPlan, entity_named};
 pub use storage_layout::{ColumnSlot, ColumnTier, EntityLayout, SlotContributor, SlotPosition};
 pub use unit_work::{
     DeferredPayload, Opening, Payload, Source, StatedKey, WriteEvidence, WriteIntent,

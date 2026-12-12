@@ -1,18 +1,18 @@
 //! Navigation: how each operation of a predicate reads the related rows it
-//! reaches. A to-one hop proven to reach at most one row is read through a
-//! `left join` its scope shares; every other hop keeps a correlated scalar
-//! subquery of its own, and a quantifier or a match tests its related rows
-//! with a correlated `exists`.
+//! reaches. A to-one navigation proven to reach at most one row is read through
+//! a `left join` its scope shares; every other navigation keeps a correlated
+//! scalar subquery of its own, and a quantifier or a match tests its related
+//! rows with a correlated `exists`.
 
 use std::sync::Arc;
 
 use crate::model::EntityMetadata;
-use crate::predicate::{Field, Join, PredicateShape, Reach, Selection};
-use crate::relationship::Direction;
+use crate::predicate::{Field, Join, JoinedPredicate, PredicateShape, Reach};
+use crate::relationship::RelationshipNavigation;
 
-/// `condition`, resolved at the row of `entity`, with each to-one hop it
+/// `condition`, resolved at the row of `entity`, with each to-one navigation it
 /// reads there shared as a join wherever navigation may share it.
-pub(crate) fn navigated(condition: PredicateShape, entity: EntityMetadata<'_>) -> Selection {
+pub(crate) fn navigated(condition: PredicateShape, entity: EntityMetadata<'_>) -> JoinedPredicate {
     Scope::new(entity, true).planned(condition)
 }
 
@@ -37,12 +37,12 @@ impl<'m> Scope<'m> {
 
     /// `condition` planned at this scope's row. A presence is placed after
     /// every other operation, so it can read a join a later one opens.
-    fn planned(mut self, condition: PredicateShape) -> Selection {
+    fn planned(mut self, condition: PredicateShape) -> JoinedPredicate {
         let placed = self.place(condition);
         let condition = self.present(placed);
-        Selection {
+        JoinedPredicate {
             joins: self.joins.into(),
-            condition,
+            predicate: condition,
         }
     }
 
@@ -80,7 +80,7 @@ impl<'m> Scope<'m> {
             Quantified {
                 quantifier,
                 reach,
-                hop,
+                navigation,
                 condition,
             } => {
                 let reach = self.share(reach, condition.as_deref());
@@ -89,23 +89,23 @@ impl<'m> Scope<'m> {
                     quantifier,
                     condition: condition.map(|condition| {
                         Arc::new(
-                            Scope::new(self.target(hop), sharing)
-                                .planned(condition.condition.clone()),
+                            Scope::new(self.target(navigation), sharing)
+                                .planned(condition.predicate.clone()),
                         )
                     }),
                     reach,
-                    hop,
+                    navigation,
                 }
             }
             Presence {
                 reach,
-                hop,
+                navigation,
                 condition,
                 negated,
                 joined,
             } => Presence {
                 reach: self.share(reach, condition.as_deref()),
-                hop,
+                navigation,
                 condition,
                 negated,
                 joined,
@@ -135,7 +135,7 @@ impl<'m> Scope<'m> {
             Group(operand) => Group(Arc::new(self.present(operand.as_ref().clone()))),
             Presence {
                 reach,
-                hop,
+                navigation,
                 condition,
                 negated,
                 ..
@@ -143,21 +143,21 @@ impl<'m> Scope<'m> {
                 let from = match reach {
                     Reach::Row => Some(None),
                     Reach::Joined(join) => Some(Some(join)),
-                    Reach::Hops { .. } => None,
+                    Reach::Navigations { .. } => None,
                 };
                 let joined = from
-                    .and_then(|from| self.found(from, hop))
+                    .and_then(|from| self.found(from, navigation))
                     .filter(|_| condition.as_deref().is_none_or(reads_its_row));
                 let sharing = self.sharing && joined.is_none() && at_row(&reach);
                 Presence {
                     condition: condition.map(|condition| {
                         Arc::new(
-                            Scope::new(self.target(hop), sharing)
-                                .planned(condition.condition.clone()),
+                            Scope::new(self.target(navigation), sharing)
+                                .planned(condition.predicate.clone()),
                         )
                     }),
                     reach,
-                    hop,
+                    navigation,
                     negated,
                     joined,
                 }
@@ -173,63 +173,77 @@ impl<'m> Scope<'m> {
         }
     }
 
-    /// `reach` with its leading proven hops shared as joins of this scope.
+    /// `reach` with its leading proven navigations shared as joins of this
+    /// scope.
     ///
-    /// Where every hop is proven and the operation reads nothing past the
-    /// last target's row, it reads that row's join. Otherwise every proven
-    /// hop it starts with is shared, but never its last, and it continues
-    /// through scalar subqueries confined to the last join. Past no proven
-    /// hop it keeps its own scalar subqueries.
-    fn share(&mut self, reach: Reach, condition: Option<&Selection>) -> Reach {
-        let Reach::Hops { from: None, hops } = reach else {
+    /// Where every navigation is proven and the operation reads nothing past
+    /// the last target's row, it reads that row's join. Otherwise every proven
+    /// navigation it starts with is shared, but never its last, and it
+    /// continues through scalar subqueries confined to the last join. Past no
+    /// proven navigation it keeps its own scalar subqueries.
+    fn share(&mut self, reach: Reach, condition: Option<&JoinedPredicate>) -> Reach {
+        let Reach::Navigations {
+            from: None,
+            navigations,
+        } = reach
+        else {
             return reach;
         };
         if !self.sharing {
-            return Reach::Hops { from: None, hops };
+            return Reach::Navigations {
+                from: None,
+                navigations,
+            };
         }
-        let proven = hops.iter().take_while(|hop| self.proven(**hop)).count();
-        let shared = if proven == hops.len() && condition.is_none_or(reads_its_row) {
-            hops.len()
-        } else {
-            proven.min(hops.len() - 1)
-        };
-        let Some(last) = hops[..shared]
+        let proven = navigations
             .iter()
-            .fold(None, |from, hop| Some(self.adopt(from, *hop)))
-        else {
-            return Reach::Hops { from: None, hops };
+            .take_while(|navigation| self.proven(**navigation))
+            .count();
+        let shared = if proven == navigations.len() && condition.is_none_or(reads_its_row) {
+            navigations.len()
+        } else {
+            proven.min(navigations.len() - 1)
         };
-        if shared == hops.len() {
+        let Some(last) = navigations[..shared]
+            .iter()
+            .fold(None, |from, navigation| Some(self.adopt(from, *navigation)))
+        else {
+            return Reach::Navigations {
+                from: None,
+                navigations,
+            };
+        };
+        if shared == navigations.len() {
             Reach::Joined(last)
         } else {
-            Reach::Hops {
+            Reach::Navigations {
                 from: Some(last),
-                hops: hops[shared..].into(),
+                navigations: navigations[shared..].into(),
             }
         }
     }
 
-    /// The join reaching `hop` from `from`, opened after every earlier one
-    /// if no operation shares it yet.
-    fn adopt(&mut self, from: Option<usize>, hop: Direction) -> usize {
-        self.found(from, hop).unwrap_or_else(|| {
-            self.joins.push(Join { from, hop });
+    /// The join reaching `navigation` from `from`, opened after every earlier
+    /// one if no operation shares it yet.
+    fn adopt(&mut self, from: Option<usize>, navigation: RelationshipNavigation) -> usize {
+        self.found(from, navigation).unwrap_or_else(|| {
+            self.joins.push(Join { from, navigation });
             self.joins.len() - 1
         })
     }
 
-    fn found(&self, from: Option<usize>, hop: Direction) -> Option<usize> {
+    fn found(&self, from: Option<usize>, navigation: RelationshipNavigation) -> Option<usize> {
         self.joins
             .iter()
-            .position(|join| join.from == from && join.hop == hop)
+            .position(|join| join.from == from && join.navigation == navigation)
     }
 
-    /// Whether `hop` reaches at most one row: its correlation fixes every
-    /// column of a unique key of the target's one table, which a strict
+    /// Whether `navigation` reaches at most one row: its correlation fixes
+    /// every column of a unique key of the target's one table, which a strict
     /// equality never matches with a null.
-    fn proven(&self, hop: Direction) -> bool {
-        let target = self.target(hop);
-        let correlated = target.member(hop.target_member()).name();
+    fn proven(&self, navigation: RelationshipNavigation) -> bool {
+        let target = self.target(navigation);
+        let correlated = target.member(navigation.target_member()).name();
         target.indices().any(|index| {
             index.unique() && {
                 let mut attributes = index.attributes();
@@ -241,8 +255,8 @@ impl<'m> Scope<'m> {
         })
     }
 
-    fn target(&self, hop: Direction) -> EntityMetadata<'m> {
-        self.entity.entity_by_id(hop.target())
+    fn target(&self, navigation: RelationshipNavigation) -> EntityMetadata<'m> {
+        self.entity.entity_by_id(navigation.target_entity())
     }
 }
 
@@ -252,10 +266,10 @@ fn at_row(reach: &Reach) -> bool {
     matches!(reach, Reach::Row | Reach::Joined(_))
 }
 
-/// Whether a quantifier's or a match's condition reads only the related row
-/// it tests: no further hop, quantifier or match, each of which evaluates
+/// Whether a quantifier's or a match's condition reads only the related row it
+/// tests: no further navigation, quantifier or match, each of which evaluates
 /// other rows.
-fn reads_its_row(condition: &Selection) -> bool {
+fn reads_its_row(condition: &JoinedPredicate) -> bool {
     fn reads(shape: &PredicateShape) -> bool {
         match shape {
             PredicateShape::Constant(_) => true,
@@ -274,5 +288,5 @@ fn reads_its_row(condition: &Selection) -> bool {
             PredicateShape::Quantified { .. } => false,
         }
     }
-    reads(&condition.condition)
+    reads(&condition.predicate)
 }

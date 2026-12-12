@@ -11,10 +11,10 @@ use std::sync::Arc;
 use crate::cache::LruCache;
 use crate::database_binding::ResolvedBinding;
 use crate::model::{DomainModel, EntityId, MemberPosition};
-use crate::object_query::OrderTerm;
+use crate::object_query::MemberSortKey;
 use crate::planned_step::{Bound, ChangeKind, PlannedStep};
-use crate::predicate::Selection;
-use crate::read_planning::{Level, ReadPlan, RootBind};
+use crate::predicate::JoinedPredicate;
+use crate::read_planning::{ReadPlan, RootBind, TreePositionFetch};
 use crate::value::{MemberMask, Value};
 use read::{Clauses, render_read};
 use write::{Write, render_grouped, render_write};
@@ -25,8 +25,8 @@ use write::{Write, render_grouped, render_write};
 pub(crate) enum StatementShape {
     Read {
         entity: EntityId,
-        select: Selection,
-        order: Arc<[OrderTerm]>,
+        predicate: JoinedPredicate,
+        sort_keys: Arc<[MemberSortKey]>,
         window: Window,
         lock: ReadLock,
     },
@@ -120,16 +120,21 @@ impl StatementShape {
         } else {
             Window::Whole
         };
-        Self::level(&plan.levels()[0], window, lock)
+        Self::fetch(plan.includes().entity(0), plan.root_fetch(), window, lock)
     }
 
-    /// The shape of the statement reading `level`, returning `window` of its
-    /// rows and taking the lock `lock`.
-    pub(crate) fn level(level: &Level, window: Window, lock: ReadLock) -> Self {
+    /// The shape of the statement taking `fetch` over `entity`, returning
+    /// `window` of its rows and taking the lock `lock`.
+    pub(crate) fn fetch(
+        entity: EntityId,
+        fetch: &TreePositionFetch,
+        window: Window,
+        lock: ReadLock,
+    ) -> Self {
         Self::Read {
-            entity: level.entity,
-            select: level.select.clone(),
-            order: Arc::clone(&level.order),
+            entity,
+            predicate: fetch.predicate.clone(),
+            sort_keys: Arc::clone(&fetch.sort_keys),
             window,
             lock,
         }
@@ -248,16 +253,16 @@ fn render(
     match shape {
         StatementShape::Read {
             entity,
-            select,
-            order,
+            predicate,
+            sort_keys,
             window,
             lock,
         } => render_read(
             model,
             model.entity_by_id(*entity),
             Clauses {
-                select,
-                order,
+                predicate,
+                sort_keys,
                 window,
                 lock: *lock,
             },

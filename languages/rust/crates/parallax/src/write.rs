@@ -173,7 +173,7 @@ pub trait InsertPayload: sealed::InsertPayload + Send {
         self,
         entity: EntityMetadata<'_>,
         opened: EntityRow,
-    ) -> <Self::Target as Representation>::Stored;
+    ) -> <Self::Target as Representation>::SnapshotObject;
 }
 
 impl<T: Entity> sealed::InsertPayload for T {}
@@ -581,8 +581,8 @@ impl<'t, P: InsertPayload + 't> IntoFuture for Insert<'t, P> {
                 .attempt()
                 .insert(root.runtime(), entity, opening)
                 .await?;
-            let stored = payload.inserted(entity, opened);
-            Ok(Inserted(Node::alone(root, entity.id(), stored, origin)))
+            let object = payload.inserted(entity, opened);
+            Ok(Inserted(Node::alone(root, entity.id(), object, origin)))
         })
     }
 }

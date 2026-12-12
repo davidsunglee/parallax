@@ -1,6 +1,6 @@
-//! A read's include levels against a scripted connection: the statements
-//! each level issues and the edges it attaches, which neither a real
-//! database nor the public API can count.
+//! A read's included tree positions against a scripted connection: the
+//! statements each fetch issues and the related entries it attaches, which
+//! neither a real database nor the public API can count.
 
 use std::collections::VecDeque;
 use std::future::poll_fn;
@@ -14,9 +14,9 @@ use parallax_core::{
     AttributeDeclaration, Bind, Binding, Cardinality, CellError, DatabaseAdapter, DatabasePort,
     Dialect, DomainModel, EntityDeclaration, EntityIdentity, EntityReference, Error, ErrorKind,
     FetchedGraph, IncludePath, Location, NeutralType, ObjectQuery, Path, PortConnection,
-    PortFuture, PositionRows, Predicate, PrimaryKeyGeneration, ReadPlan, RelationshipDeclaration,
-    Release, ResultSet, ResultSetRow, Runtime, Statement, TaskId, TransactionEnd, TxnMode, Value,
-    form_model,
+    PortFuture, Predicate, PrimaryKeyGeneration, ReadPlan, RelationshipDeclaration, Release,
+    ResultSet, ResultSetRow, Runtime, Statement, TaskId, TransactionEnd, TreePositionEntries,
+    TxnMode, Value, form_model,
 };
 
 const ORDER: EntityIdentity = EntityIdentity::new(Some("sales"), "Order");
@@ -318,7 +318,7 @@ fn int64s(values: &[i64]) -> Vec<Bind> {
 }
 
 #[test]
-fn a_to_many_level_fetches_the_targets_of_every_parent_in_one_statement() {
+fn a_to_many_tree_position_fetches_the_targets_of_every_parent_in_one_statement() {
     let model = sales();
     let plan = including(&model, &ORDER, "items");
     let connection = Scripted::answering([
@@ -335,18 +335,18 @@ fn a_to_many_level_fetches_the_targets_of_every_parent_in_one_statement() {
             vec![Value::Int64(1), Value::Int64(2), Value::Int64(3)]
         )]
     );
-    let positions = graph.into_positions();
-    let edges = positions[0].edges(0);
+    let entries = graph.into_position_entries();
+    let related = entries[0].related_entries(0);
     assert_eq!(
-        (edges.many(0), edges.many(1), edges.many(2)),
+        (related.many(0), related.many(1), related.many(2)),
         (0..2, 2..3, 3..3)
     );
-    let held: Vec<u32> = (0..3).map(|row| positions[1].row(row)).collect();
+    let held: Vec<u32> = (0..3).map(|row| entries[1].location(row).object).collect();
     assert_eq!(held, [0, 2, 1], "each parent's targets in fetched order");
 }
 
 #[test]
-fn a_to_one_level_binds_each_distinct_value_once_and_attaches_its_target_to_every_parent() {
+fn a_to_one_tree_position_binds_each_distinct_value_once_and_attaches_its_target_to_every_parent() {
     let model = sales();
     let plan = including(&model, &ITEM, "order");
     let connection = Scripted::answering([
@@ -361,10 +361,14 @@ fn a_to_one_level_binds_each_distinct_value_once_and_attaches_its_target_to_ever
             vec![Value::Int64(2), Value::Int64(1)]
         )]
     );
-    let positions = graph.into_positions();
-    let edges = positions[0].edges(0);
+    let entries = graph.into_position_entries();
+    let related = entries[0].related_entries(0);
     let targets: Vec<Option<u32>> = (0..4)
-        .map(|row| edges.one(row).map(|target| positions[1].row(target)))
+        .map(|row| {
+            related
+                .one(row)
+                .map(|target| entries[1].location(target).object)
+        })
         .collect();
     assert_eq!(targets, [Some(1), None, Some(0), Some(1)]);
 }
@@ -376,15 +380,20 @@ fn a_parent_set_joining_on_no_value_issues_no_child_statement() {
     let connection = Scripted::answering([items(&[(101, None)])]);
     let graph = fetched(&model, &plan, &connection).unwrap();
     assert_eq!(connection.presented().len(), 1);
-    let positions = graph.into_positions();
-    assert_eq!(positions[0].edges(0).one(0), None);
-    assert!(positions[1].is_empty());
+    let entries = graph.into_position_entries();
+    assert_eq!(entries[0].related_entries(0).one(0), None);
+    assert!(entries[1].is_empty());
 
     let plan = including(&model, &ORDER, "items");
     let connection = Scripted::answering([]);
     let graph = fetched(&model, &plan, &connection).unwrap();
     assert_eq!(connection.presented().len(), 1);
-    assert!(graph.into_positions().iter().all(PositionRows::is_empty));
+    assert!(
+        graph
+            .into_position_entries()
+            .iter()
+            .all(TreePositionEntries::is_empty)
+    );
 }
 
 #[test]
@@ -411,8 +420,8 @@ fn a_page_drops_its_lookahead_root_before_fetching_what_its_roots_include() {
     let presented = connection.presented();
     assert_eq!(presented[1].binds(), int64s(&[1, 2]));
     assert!(graph.has_next());
-    let positions = graph.into_positions();
-    assert_eq!((positions[0].len(), positions[1].len()), (2, 1));
+    let entries = graph.into_position_entries();
+    assert_eq!((entries[0].len(), entries[1].len()), (2, 1));
 
     let connection = Scripted::answering([ids(&[1, 2])]);
     let graph = fetched(&model, &plan, &connection).unwrap();
@@ -442,7 +451,12 @@ fn a_page_starting_at_its_query_s_cap_issues_no_statement() {
     let graph = fetched(&model, &plan, &connection).unwrap();
     assert_eq!(connection.presented(), []);
     assert!(!graph.has_next());
-    assert!(graph.into_positions().iter().all(PositionRows::is_empty));
+    assert!(
+        graph
+            .into_position_entries()
+            .iter()
+            .all(TreePositionEntries::is_empty)
+    );
 }
 
 #[test]
@@ -459,7 +473,7 @@ fn a_read_fetching_more_rows_than_a_snapshot_indexes_is_refused() {
 }
 
 #[test]
-fn a_join_value_a_level_cannot_read_fails_the_read_as_invalid_stored_data() {
+fn a_join_value_a_fetch_cannot_read_fails_the_read_as_invalid_stored_data() {
     let model = sales();
     let invalid = |plan: &ReadPlan, answers: Vec<Vec<Vec<Value>>>| {
         let connection = Scripted::answering(answers);
@@ -503,14 +517,14 @@ fn a_multi_parent_one_to_many_to_many_graph_costs_three_statements_however_its_p
     let presented = connection.presented();
     assert_eq!(presented.len(), 3);
     assert_eq!(presented[2].binds(), int64s(&[10, 11, 20]));
-    let positions = graph.into_positions();
-    let items = positions[0].edges(0);
+    let entries = graph.into_position_entries();
+    let items = entries[0].related_entries(0);
     assert_eq!((items.many(0), items.many(1)), (0..2, 2..3));
-    let parts = positions[1].edges(0);
+    let parts = entries[1].related_entries(0);
     let reached = |item: u32| -> Vec<u32> {
         parts
             .many(item)
-            .map(|part| positions[2].row(part))
+            .map(|part| entries[2].location(part).object)
             .collect()
     };
     assert_eq!(
@@ -521,7 +535,7 @@ fn a_multi_parent_one_to_many_to_many_graph_costs_three_statements_however_its_p
 }
 
 #[test]
-fn ready_sibling_levels_are_polled_together_on_the_one_connection_in_plan_order() {
+fn ready_sibling_fetches_are_polled_together_on_the_one_connection_in_plan_order() {
     let model = sales();
     let plan = following(&model, &ORDER, &[&["notes"], &["items", "parts"]]);
     let connection = Scripted::answering([
@@ -539,9 +553,13 @@ fn ready_sibling_levels_are_polled_together_on_the_one_connection_in_plan_order(
         int64s(&[10]),
         "items is presented before notes, and parts joins what items answered"
     );
-    let positions = graph.into_positions();
+    let entries = graph.into_position_entries();
     assert_eq!(
-        (positions[1].row(0), positions[2].row(0), positions[3].len()),
+        (
+            entries[1].location(0).object,
+            entries[2].location(0).object,
+            entries[3].len()
+        ),
         (0, 1, 1)
     );
 }
@@ -556,17 +574,21 @@ fn a_back_reference_reaches_the_row_its_path_arrived_from_without_a_statement() 
     ]);
     let graph = fetched(&model, &plan, &connection).unwrap();
     assert_eq!(connection.presented().len(), 2);
-    let positions = graph.into_positions();
-    assert_eq!(positions[2].table(), positions[0].table());
-    let order = positions[1].edges(0);
-    let reached: Vec<Option<u32>> = (0..positions[1].len())
-        .map(|item| order.one(item).map(|order| positions[2].row(order)))
+    let entries = graph.into_position_entries();
+    assert_eq!(entries[2].location(0).arena, entries[0].location(0).arena);
+    let order = entries[1].related_entries(0);
+    let reached: Vec<Option<u32>> = (0..entries[1].len())
+        .map(|item| {
+            order
+                .one(item)
+                .map(|order| entries[2].location(order).object)
+        })
         .collect();
     assert_eq!(reached, [Some(0), Some(0), Some(1)]);
 }
 
 #[test]
-fn equal_observations_of_one_row_at_two_levels_are_one_table_row() {
+fn equal_observations_of_one_row_at_two_tree_positions_are_one_object() {
     let model = sales();
     let plan = following(&model, &ORDER, &[&["items"], &["notes"]]);
     let connection = Scripted::answering([
@@ -575,11 +597,14 @@ fn equal_observations_of_one_row_at_two_levels_are_one_table_row() {
         labelled(&[(11, 1, "b"), (10, 1, "a")]),
     ]);
     let graph = fetched(&model, &plan, &connection).unwrap();
-    let held: Vec<usize> = graph.tables().map(|table| table.rows().count()).collect();
+    let held: Vec<usize> = graph
+        .concrete_rows()
+        .map(|rows| rows.rows().count())
+        .collect();
     assert_eq!(held, [1, 2]);
-    let positions = graph.into_positions();
-    assert_eq!(positions[1].row(0), positions[2].row(1));
-    assert_eq!(positions[2].row(0), 1);
+    let entries = graph.into_position_entries();
+    assert_eq!(entries[1].location(0).object, entries[2].location(1).object);
+    assert_eq!(entries[2].location(0).object, 1);
 }
 
 #[test]
@@ -639,18 +664,24 @@ fn unequal_observations_only_separate_roots_reach_each_stand_in_their_own_roots_
         labelled(&[(10, 2, "b")]),
     ]);
     let graph = fetched(&model, &plan, &connection).unwrap();
-    let held: Vec<usize> = graph.tables().map(|table| table.rows().count()).collect();
+    let held: Vec<usize> = graph
+        .concrete_rows()
+        .map(|rows| rows.rows().count())
+        .collect();
     assert_eq!(held, [2, 2]);
-    let positions = graph.into_positions();
+    let entries = graph.into_position_entries();
     assert_eq!(
-        (positions[0].edges(0).many(0), positions[0].edges(1).many(1)),
+        (
+            entries[0].related_entries(0).many(0),
+            entries[0].related_entries(1).many(1)
+        ),
         (0..1, 0..1)
     );
-    assert_ne!(positions[1].row(0), positions[2].row(0));
+    assert_ne!(entries[1].location(0).object, entries[2].location(0).object);
 }
 
 #[test]
-fn a_row_a_level_shares_with_another_fails_the_read_where_a_value_it_compares_is_unreadable() {
+fn a_row_a_fetch_shares_with_another_fails_the_read_where_a_value_it_compares_is_unreadable() {
     let model = sales();
     let plan = following(&model, &ORDER, &[&["items"], &["notes"]]);
     for notes in [

@@ -6,7 +6,7 @@ use std::future::{Future, poll_fn};
 use std::pin::Pin;
 use std::task::{Context, Poll};
 
-use parallax_core::{Error, ErrorKind, FetchedGraph, Following, Origin, ReadPlan};
+use parallax_core::{Error, ErrorKind, FetchedGraph, Origin, ReadPlan, StreamAfterPage};
 
 use crate::database::{Root, ScopedDatabase};
 use crate::read::Query;
@@ -80,7 +80,7 @@ enum State<'r, R: Representation> {
     /// A page whose roots are being handed out, and what follows it.
     Ready {
         roots: NodeIter<R>,
-        following: Following,
+        after_page: StreamAfterPage<ReadPlan>,
     },
     /// A page being read.
     Fetching(PageFuture<'r>),
@@ -139,19 +139,21 @@ impl<'r, R: Representation> SnapshotStream<'r, R> {
                 }
                 State::Ready {
                     mut roots,
-                    following,
+                    after_page,
                 } => {
                     if let Some(node) = roots.next() {
-                        self.state = State::Ready { roots, following };
+                        self.state = State::Ready { roots, after_page };
                         return Poll::Ready(Ok(Some(node)));
                     }
                     drop(roots);
-                    match following {
-                        Following::Page(plan) => {
+                    match after_page {
+                        StreamAfterPage::Continues(plan) => {
                             self.state = State::Fetching(self.source.page(plan));
                         }
-                        Following::End => return Poll::Ready(Ok(None)),
-                        Following::Refused(refusal) => return Poll::Ready(Err(refusal)),
+                        StreamAfterPage::Exhausted => return Poll::Ready(Ok(None)),
+                        StreamAfterPage::StoppedAtTie(refusal) => {
+                            return Poll::Ready(Err(refusal));
+                        }
                     }
                 }
                 State::Fetching(mut page) => {
@@ -160,15 +162,15 @@ impl<'r, R: Representation> SnapshotStream<'r, R> {
                         return Poll::Pending;
                     };
                     let published = fetched.and_then(|(fetched, origin)| {
-                        let following = fetched.following(plan);
+                        let after_page = fetched.after_page(plan);
                         Snapshot::<R>::publish(self.source.root(), fetched, origin)
-                            .map(|page| (page, following))
+                            .map(|page| (page, after_page))
                     });
                     match published {
-                        Ok((page, following)) => {
+                        Ok((page, after_page)) => {
                             self.state = State::Ready {
                                 roots: page.iter(),
-                                following,
+                                after_page,
                             };
                         }
                         Err(failure) => return Poll::Ready(Err(failure)),

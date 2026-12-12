@@ -577,9 +577,9 @@ async fn lane(context: &Context<'_>) -> Result<Ran, Failure> {
 /// `when.stream` states, standalone or in the transaction `when.uow` puts
 /// it in, and the same read of each equivalent encoding the case states,
 /// which must present the same statements and publish the same rows or
-/// graph. A child level's binds are the keys it gathered, a set whose order
-/// is no part of the statement (`m-case-format`), so they compare in any
-/// order.
+/// graph. An included tree position's binds are the keys its fetch
+/// gathered, a set whose order is no part of the statement
+/// (`m-case-format`), so they compare in any order.
 async fn read(context: &Context<'_>) -> Result<Ran, Failure> {
     let when = context.case.when();
     let delivery = Delivery::of(when)?;

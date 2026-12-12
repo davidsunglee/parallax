@@ -3,7 +3,7 @@
 
 use crate::error::{Error, ErrorKind};
 use crate::model::{EntityMetadata, MemberPosition, NullPlacement, SortDirection};
-use crate::predicate::{Path, Position, Predicate, Reading};
+use crate::predicate::{Path, Predicate, PredicateScope, Reading};
 
 /// The query a reader states, clause by clause, before it is resolved
 /// against a model.
@@ -92,18 +92,18 @@ pub struct SortKey {
 /// placement of a member that is never null orders nothing, so it takes the
 /// default and both spellings share one statement.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(crate) struct OrderTerm {
+pub(crate) struct MemberSortKey {
     pub(crate) member: MemberPosition,
     pub(crate) direction: SortDirection,
     pub(crate) nulls: NullPlacement,
 }
 
 impl SortKey {
-    pub(crate) fn resolve(self, entity: EntityMetadata<'_>) -> Result<OrderTerm, Error> {
+    pub(crate) fn resolve(self, entity: EntityMetadata<'_>) -> Result<MemberSortKey, Error> {
         let subject = self
             .attribute
-            .field(Position::queried(entity), Reading::Value)?;
-        if !subject.hops.is_empty() {
+            .field(PredicateScope::queried(entity), Reading::Value)?;
+        if !subject.navigations.is_empty() {
             return Err(Error::new(
                 ErrorKind::Usage,
                 "query-clause-invalid",
@@ -114,7 +114,7 @@ impl SortKey {
                 ),
             ));
         }
-        Ok(OrderTerm::new(
+        Ok(MemberSortKey::new(
             entity,
             subject.member,
             self.direction,
@@ -123,7 +123,7 @@ impl SortKey {
     }
 }
 
-impl OrderTerm {
+impl MemberSortKey {
     /// The term ordering `entity`'s rows by `member`.
     pub(crate) fn new(
         entity: EntityMetadata<'_>,
@@ -158,8 +158,8 @@ impl OrderTerm {
 pub(crate) fn ordering(
     keys: Vec<SortKey>,
     entity: EntityMetadata<'_>,
-) -> Result<Vec<OrderTerm>, Error> {
-    let mut terms: Vec<OrderTerm> = Vec::with_capacity(keys.len());
+) -> Result<Vec<MemberSortKey>, Error> {
+    let mut terms: Vec<MemberSortKey> = Vec::with_capacity(keys.len());
     for key in keys {
         let attribute = key.attribute.to_string();
         let term = key.resolve(entity)?;

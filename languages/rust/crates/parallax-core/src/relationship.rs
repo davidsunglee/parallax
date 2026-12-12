@@ -1,7 +1,7 @@
 //! Relationship: the join endpoints of the defining relationships, the Rule
 //! Set that judges every relationship's join, pairing and ordering, and the
-//! facet an accepted model compiles: each relationship's directional value
-//! and each entity's referential rank.
+//! facet an accepted model compiles: each relationship's navigation from the
+//! entity declaring it and each entity's referential rank.
 
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BinaryHeap, HashMap, HashSet};
@@ -343,19 +343,20 @@ fn duplicate_claims(candidate: &CandidateDomainModel) -> Vec<RelationshipIssue> 
         .collect()
 }
 
-/// Every relationship's directional value, by its declaring entity and its
-/// place there, and every entity's referential rank, by entity.
+/// Every relationship's navigation from the entity declaring it, by that
+/// entity and its place there, and every entity's referential rank, by
+/// entity.
 #[derive(Debug)]
 pub(crate) struct RelationshipFacet {
-    directions: Vec<Box<[Direction]>>,
+    navigations: Vec<Box<[RelationshipNavigation]>>,
     ranks: Box<[u32]>,
 }
 
 /// The facet of an accepted candidate.
 pub(crate) fn compile(candidate: &CandidateDomainModel) -> RelationshipFacet {
-    let directions = candidate
+    let navigations = candidate
         .entities()
-        .map(|entity| entity.declared_relationships().map(direction).collect())
+        .map(|entity| entity.declared_relationships().map(navigation).collect())
         .collect();
     let mut dependents = vec![Vec::new(); candidate.entities().len()];
     for (holder, held) in candidate
@@ -366,16 +367,16 @@ pub(crate) fn compile(candidate: &CandidateDomainModel) -> RelationshipFacet {
         dependents[held.index()].push(holder.index());
     }
     RelationshipFacet {
-        directions,
+        navigations,
         ranks: referential_ranks(&dependents),
     }
 }
 
-/// The direction an accepted declaration takes from the entity declaring
-/// it. A reverse declaration takes its defining peer's join with the sides
+/// The navigation of an accepted declaration from the entity declaring it.
+/// A reverse declaration takes its defining peer's join with the sides
 /// swapped and the cardinality inverted.
-fn direction(relationship: Relationship<'_>) -> Direction {
-    let (association, to_many, source, target_member) = match defining(relationship) {
+fn navigation(relationship: Relationship<'_>) -> RelationshipNavigation {
+    let (defined_by, to_many, source, target_member) = match defining(relationship) {
         Ok((cardinality, join)) => (
             relationship.id(),
             cardinality.target() == Multiplicity::Many,
@@ -397,11 +398,11 @@ fn direction(relationship: Relationship<'_>) -> Direction {
         member.unwrap_or_else(|| unreachable!())
     };
     let (entity, target) = (relationship.entity(), relationship.target());
-    Direction {
+    RelationshipNavigation {
         relationship: relationship.id(),
-        association,
-        source: position(entity, source),
-        target: target.id(),
+        defined_by,
+        source_member: position(entity, source),
+        target_entity: target.id(),
         target_member: position(target, target_member),
         to_many,
     }
@@ -476,10 +477,10 @@ fn referential_ranks(dependents: &[Vec<usize>]) -> Box<[u32]> {
 }
 
 impl RelationshipMetadata<'_> {
-    /// The direction the relationship takes from any entity that has it.
-    pub(crate) fn direction(&self) -> Direction {
+    /// The relationship taken from any entity that has it.
+    pub(crate) fn navigation(&self) -> RelationshipNavigation {
         let RelationshipId { entity, position } = self.id();
-        self.facets().relationship.directions[entity.index()][position]
+        self.facets().relationship.navigations[entity.index()][position]
     }
 }
 
@@ -492,31 +493,31 @@ impl EntityMetadata<'_> {
     }
 }
 
-/// One direction of a relationship of an accepted model, as the facet
-/// answers it: its identity, the defining relationship of its association,
-/// the members its join correlates, and whether it reaches many entities. A
-/// reverse direction has its defining join's sides swapped and its
-/// cardinality inverted, so either direction is read alike.
+/// One relationship of an accepted model taken from one of its ends, as the
+/// facet answers it: the declaration navigated, the defining declaration it
+/// is or reverses, the members its join correlates, and whether it reaches
+/// many entities. A reverse declaration has its defining join's sides
+/// swapped and its cardinality inverted, so either end is navigated alike.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(crate) struct Direction {
+pub(crate) struct RelationshipNavigation {
     relationship: RelationshipId,
-    association: RelationshipId,
-    source: MemberPosition,
-    target: EntityId,
+    defined_by: RelationshipId,
+    source_member: MemberPosition,
+    target_entity: EntityId,
     target_member: MemberPosition,
     to_many: bool,
 }
 
-impl Direction {
-    /// The member of the entity the direction starts from that the join
+impl RelationshipNavigation {
+    /// The member of the entity the navigation starts from that the join
     /// correlates.
-    pub(crate) fn source(self) -> MemberPosition {
-        self.source
+    pub(crate) fn source_member(self) -> MemberPosition {
+        self.source_member
     }
 
-    /// The entity the direction reaches.
-    pub(crate) fn target(self) -> EntityId {
-        self.target
+    /// The entity the navigation reaches.
+    pub(crate) fn target_entity(self) -> EntityId {
+        self.target_entity
     }
 
     /// The member of the target the join correlates.
@@ -528,14 +529,14 @@ impl Direction {
         self.to_many
     }
 
-    /// Whether the direction, taken from the entity `arrival` reached,
+    /// Whether the navigation, taken from the entity `arrival` reached,
     /// leads back to the object `arrival` started from: it reaches one
-    /// entity, and it and `arrival` are the two directions of one
-    /// association, so the arrived-at row's join member holds the arrival's
-    /// own source value.
+    /// entity, and it and `arrival` navigate one defining declaration from
+    /// its two ends, so the arrived-at row's join member holds the
+    /// arrival's own source value.
     pub(crate) fn returns_along(self, arrival: Self) -> bool {
         !self.to_many
-            && self.association == arrival.association
+            && self.defined_by == arrival.defined_by
             && self.relationship != arrival.relationship
     }
 }

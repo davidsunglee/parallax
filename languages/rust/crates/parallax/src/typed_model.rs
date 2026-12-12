@@ -4,14 +4,15 @@ use std::marker::PhantomData;
 use std::sync::Arc;
 
 use parallax_core::{
-    DomainModel, EntityDeclaration, EntityId, EntityIdentity, Error, FetchedTable, ModelIssues,
+    DomainModel, EntityDeclaration, EntityId, EntityIdentity, Error, FetchedConcreteRows,
+    ModelIssues,
 };
 
 use crate::Entity;
-use crate::snapshot::Table;
+use crate::snapshot::AnyObjectArena;
 
-/// What reads an entity's fetched rows into a table of its struct.
-pub(crate) type Decoder = fn(FetchedTable<'_>) -> Result<Table, Error>;
+/// What decodes an entity's fetched rows into an arena of its struct.
+pub(crate) type Decoder = fn(FetchedConcreteRows<'_>) -> Result<AnyObjectArena, Error>;
 
 /// The entity each derived struct declares, and how a read decodes each
 /// entity's rows into its struct. Public only so that a root model's
@@ -95,7 +96,7 @@ impl<State> TypedModelBuilder<State> {
         types.push((
             TypeId::of::<T>(),
             T::IDENTITY,
-            Table::decoded::<T> as Decoder,
+            AnyObjectArena::decoded::<T> as Decoder,
         ));
         TypedModelBuilder {
             declarations,

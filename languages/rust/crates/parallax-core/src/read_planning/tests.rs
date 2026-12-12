@@ -1,4 +1,4 @@
-use super::{Continuation, ReadPlan, RootBind, Source};
+use super::{Continuation, ReadPlan, RootBind};
 use crate::error::Error;
 use crate::neutral_type::NeutralType;
 use crate::object_query::{IncludePath, ObjectQuery, SortKey, UnbuiltClause};
@@ -69,7 +69,7 @@ fn every_surface_reaches_one_shape_and_binds_its_operand_apart_from_it() {
         Path::parse("sales.Wallet.id").unwrap(),
         Operand::Serialized(Literal::Number(LiteralNumber::binary64(2.0))),
     );
-    assert_eq!(typed.levels(), built.levels());
+    assert_eq!(typed.root_fetch(), built.root_fetch());
     assert_eq!(
         typed.binds(&[RootBind::Operands]),
         [Bind::Scalar(Value::Int64(1))],
@@ -423,10 +423,17 @@ fn included(includes: Vec<IncludePath>) -> Result<ReadPlan, Error> {
     )
 }
 
+/// How many of the plan's tree positions take a fetch.
+fn fetches(plan: &ReadPlan) -> usize {
+    (0..plan.includes().len())
+        .filter(|&tree_position| plan.fetch(tree_position).is_some())
+        .count()
+}
+
 #[test]
-fn a_repeated_include_path_plans_one_level() {
+fn a_repeated_include_path_plans_one_tree_position() {
     let plan = including(&[&["items"], &["items"]]).unwrap();
-    assert_eq!(plan.levels().len(), 2);
+    assert_eq!(fetches(&plan), 2);
     assert_eq!(plan.includes().included(0).len(), 1);
 }
 
@@ -468,12 +475,12 @@ fn every_include_path_is_diagnosed_before_one_past_a_back_reference_is_refused()
 }
 
 #[test]
-fn a_back_reference_ends_its_path_at_a_position_no_level_reads() {
+fn a_back_reference_ends_its_path_at_a_tree_position_with_no_fetch() {
     let plan = including(&[&["items", "order"]]).unwrap();
-    assert_eq!(plan.levels().len(), 2, "the back reference reads nothing");
+    assert_eq!(fetches(&plan), 2, "the back reference fetches nothing");
     let tree = plan.includes();
     assert_eq!(tree.len(), 3);
-    assert_eq!(tree.source(2), Source::BackReference);
+    assert!(plan.fetch(2).is_none());
     assert_eq!(tree.parent(2), Some((1, 0)));
     assert_eq!(tree.entity(2), tree.entity(0));
     assert_eq!(tree.included(2).len(), 0);
@@ -490,7 +497,7 @@ fn an_include_path_set_plans_alike_however_it_is_ordered_repeated_or_prefixed() 
         assert_eq!(including(spelled).unwrap(), canonical, "{spelled:?}");
     }
     let tree = canonical.includes();
-    let names: Vec<&str> = tree.included(0).map(|included| &**included.name).collect();
+    let names: Vec<&str> = tree.included(0).map(|included| &*included.name).collect();
     assert_eq!(names, ["items", "notes"], "in Relationship Identity order");
     assert_eq!(
         tree.depths().collect::<Vec<_>>(),
