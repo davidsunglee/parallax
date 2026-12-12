@@ -13,8 +13,8 @@ use std::sync::Arc;
 
 use parallax_core::{
     DomainModel, Edition, EntityId, EntityMetadata, EntityRow, Error, ErrorKind,
-    FetchedConcreteRows, FetchedGraph, IncludeTree, MemberCells, ObjectLocation, Origin, Payload,
-    RootId, TreePositionEntries, Value, Version,
+    FetchedConcreteRows, FetchedGraph, IncludeTree, MemberCells, MemberPosition, ObjectLocation,
+    Origin, Payload, RootId, TreePositionEntries, Value, Version,
 };
 
 use crate::database::Root;
@@ -142,9 +142,10 @@ impl Representation for Wire {
         row
     }
 
-    fn wire(row: &EntityRow, _: EntityMetadata<'_>) -> Box<[Value]> {
-        row.values()
-            .map(|value| value.cloned().unwrap_or(Value::Null))
+    fn wire(row: &EntityRow, entity: EntityMetadata<'_>) -> Box<[Value]> {
+        (0..entity.attributes().count())
+            .map(|member| row.get(MemberPosition::new(member)).cloned())
+            .map(|value| value.unwrap_or(Value::Null))
             .collect()
     }
 

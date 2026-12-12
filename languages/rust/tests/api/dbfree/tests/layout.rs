@@ -1,5 +1,5 @@
 use parallax::prelude::*;
-use parallax::{ColumnTier, EntityMetadata, SlotContributor, ValueObject};
+use parallax::{ColumnType, EntityMetadata, MemberPosition, ValueObject};
 
 #[derive(ValueObject)]
 pub struct Address {
@@ -63,27 +63,41 @@ fn model() -> TypedModel {
         .unwrap()
 }
 
-/// Each column of the entity's layout in table order: its name, tier,
-/// nullability, and what contributes it, an attribute by name.
-fn columns(entity: EntityMetadata<'_>) -> Vec<(String, ColumnTier, bool, String)> {
+/// Each column of the table the entity's declaration supplies, in table
+/// order: its name, data type, nullability (`?`) and tier.
+fn columns(entity: EntityMetadata<'_>) -> Vec<String> {
     entity
-        .layout()
+        .owned_table()
         .unwrap()
         .columns()
         .iter()
-        .map(|slot| {
-            let contributor = match slot.contributor() {
-                SlotContributor::Attribute(member) => entity.member(*member).name().to_owned(),
-                SlotContributor::ValueObject(name) => format!("value object {name}"),
-                SlotContributor::Discriminator => "discriminator".to_owned(),
-                SlotContributor::Document => "document".to_owned(),
+        .map(|column| {
+            let data_type = match column.data_type() {
+                ColumnType::Scalar { neutral_type, .. } => format!("{neutral_type:?}"),
+                ColumnType::Document => "document".to_owned(),
             };
-            (
-                slot.column().to_owned(),
-                slot.tier(),
-                slot.nullable(),
-                contributor,
+            let nullable = if column.nullable() { "?" } else { "" };
+            format!(
+                "{} {data_type}{nullable} {:?}",
+                column.name(),
+                column.tier()
             )
+        })
+        .collect()
+}
+
+/// Each member of the entity and the name of the column its mapping stores
+/// it in, if it has one of its own.
+fn mapping(entity: EntityMetadata<'_>) -> Vec<(String, Option<String>)> {
+    let mapping = entity.mapping().unwrap();
+    entity
+        .attributes()
+        .enumerate()
+        .map(|(position, attribute)| {
+            let column = mapping
+                .column_of(MemberPosition::new(position))
+                .map(|column| mapping.table().column(column).name().to_owned());
+            (attribute.name().to_owned(), column)
         })
         .collect()
 }
@@ -97,60 +111,69 @@ fn entity<'m>(typed: &'m TypedModel, name: &str) -> EntityMetadata<'m> {
 }
 
 #[test]
-fn a_layout_lists_its_columns_in_table_order_by_tier() {
+fn a_table_lists_its_columns_in_table_order_by_tier() {
     let typed = model();
-    let named = |(column, tier, nullable, contributor): (&str, ColumnTier, bool, &str)| {
-        (column.to_owned(), tier, nullable, contributor.to_owned())
-    };
     assert_eq!(
         columns(entity(&typed, "Account")),
         [
-            ("id", ColumnTier::Identity, false, "id"),
-            ("owner", ColumnTier::Domain, false, "owner"),
-            ("balance", ColumnTier::Domain, true, "balance"),
-            ("in_z", ColumnTier::Temporal, false, "txStart"),
-            ("out_z", ColumnTier::Temporal, false, "txEnd"),
-            ("home", ColumnTier::Document, true, "value object home"),
+            "id Int64 Identity",
+            "owner String Domain",
+            "balance Int64? Domain",
+            "in_z Timestamp Temporal",
+            "out_z Timestamp Temporal",
+            "home document? Document",
         ]
-        .map(named)
     );
     assert_eq!(
-        columns(entity(&typed, "CardPayment")),
+        columns(entity(&typed, "Payment")),
         [
-            ("id", ColumnTier::Identity, false, "id"),
-            ("kind", ColumnTier::Discriminator, false, "discriminator"),
-            ("amount", ColumnTier::Domain, false, "amount"),
-            ("last_four", ColumnTier::Domain, true, "lastFour"),
-            (
-                "card_billing",
-                ColumnTier::Document,
-                true,
-                "value object billing"
-            ),
-        ]
-        .map(named)
-    );
-    assert_eq!(
-        columns(entity(&typed, "CashPayment")),
-        [
-            ("id", ColumnTier::Identity, false, "id"),
-            ("kind", ColumnTier::Discriminator, false, "discriminator"),
-            ("amount", ColumnTier::Domain, false, "amount"),
-            (
-                "cash_billing",
-                ColumnTier::Document,
-                true,
-                "value object billing"
-            ),
-        ]
-        .map(named)
+            "id Int64 Identity",
+            "kind String Discriminator",
+            "amount Int64 Domain",
+            "last_four String? Domain",
+            "card_billing document? Document",
+            "cash_billing document? Document",
+        ],
+        "a shared table holds every concrete's columns, nullable where a sibling's rows leave one empty"
     );
     assert_eq!(
         columns(entity(&typed, "Note")),
-        [
-            ("id", ColumnTier::Identity, false, "id"),
-            ("body", ColumnTier::Document, false, "document"),
-        ]
-        .map(named)
+        ["id Int64 Identity", "body document Document"]
+    );
+    assert!(
+        entity(&typed, "CardPayment").owned_table().is_none(),
+        "a concrete subtype of a shared table supplies no table of its own"
+    );
+}
+
+#[test]
+fn a_mapping_places_each_member_in_its_owners_table() {
+    let typed = model();
+    let placed = |pairs: &[(&str, Option<&str>)]| {
+        pairs
+            .iter()
+            .map(|(member, column)| ((*member).to_owned(), column.map(str::to_owned)))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        mapping(entity(&typed, "CardPayment")),
+        placed(&[
+            ("amount", Some("amount")),
+            ("id", Some("id")),
+            ("lastFour", Some("last_four")),
+        ])
+    );
+    assert_eq!(
+        mapping(entity(&typed, "CashPayment")),
+        placed(&[("amount", Some("amount")), ("id", Some("id"))])
+    );
+    assert_eq!(
+        mapping(entity(&typed, "Note")),
+        placed(&[("id", Some("id")), ("text", None)]),
+        "a member its document carries has no column of its own"
+    );
+    assert!(
+        entity(&typed, "Payment").mapping().is_none(),
+        "an abstract position owns no rows"
     );
 }

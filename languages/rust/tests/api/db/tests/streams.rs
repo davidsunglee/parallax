@@ -426,7 +426,7 @@ async fn each_page_of_a_locking_stream_locks_its_roots_and_lookahead_and_nothing
         unversioned,
         [vec![10, 11], vec![10, 11, 20], vec![10, 11, 20, 30]],
         "an unversioned root locks under the default preference, its first page in one \
-         select and each later page through the two arms of its seek"
+         select and each later page through the two branches of its seek"
     );
 
     let locking = db.with_concurrency_preference(Concurrency::Locking);
@@ -454,7 +454,7 @@ async fn each_page_of_a_locking_stream_locks_its_roots_and_lookahead_and_nothing
     assert_eq!(
         descending,
         [vec![4, 5], vec![3, 4, 5], vec![2, 3, 4, 5]],
-        "a seek of one arm locks in its one select"
+        "a seek of one branch locks in its one select"
     );
     let optimistic = db
         .transact(async |tx| {

@@ -79,7 +79,7 @@ impl FrameworkOwned for ExplicitVersion {
     fn opened(entity: EntityMetadata<'_>, row: &EntityRow) -> Self {
         let version = entity
             .version_member()
-            .and_then(|version| row.values().nth(version.index()).flatten().cloned());
+            .and_then(|version| row.get(version).cloned());
         Self(version.unwrap_or_else(|| unreachable!("an opened row holds its version")))
     }
 }

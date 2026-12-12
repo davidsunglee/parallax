@@ -1,26 +1,23 @@
-//! The Storage Layout facet: each row-owning entity's columns in table order,
-//! each naming what it holds, and the join from a member to its column.
+//! The Storage Layout facet in three layers: each mapping owner's table and
+//! its columns, each row-owning entity's mapping from member to column, and
+//! the mapping one read statement builds from both.
 
 use std::collections::HashMap;
 
 use super::{Owner, owners};
 use crate::inheritance::Families;
 use crate::model::{
-    Accepted, AttributeId, Candidate, CandidateDomainModel, EntityId, EntityMetadata,
-    InheritanceMetadata, MemberPosition, Multiplicity, Name, ValueObjectId,
+    Accepted, AttributeId, AttributeMetadata, Candidate, CandidateDomainModel, EntityId,
+    EntityMetadata, InheritanceMetadata, MemberPosition, Multiplicity, Name, ValueObjectId,
 };
+use crate::neutral_type::NeutralType;
 use crate::relationship::Endpoints;
 
-/// A column's position in its entity's [`EntityLayout::columns`], which is
-/// the position of its cell in every statement that reads the entity.
+/// A column's position in its table's [`Table::columns`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct SlotPosition(usize);
+pub struct ColumnPosition(usize);
 
-impl SlotPosition {
-    pub(crate) fn new(position: usize) -> Self {
-        Self(position)
-    }
-
+impl ColumnPosition {
     #[must_use]
     pub fn index(self) -> usize {
         self.0
@@ -38,42 +35,38 @@ pub enum ColumnTier {
     Document,
 }
 
-/// What a column holds.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum SlotContributor {
-    /// The member at this position, in its own column.
-    Attribute(MemberPosition),
-    /// The top-level value object occurrence of this name, as a document.
-    ValueObject(Name),
-    /// The table-per-hierarchy tag.
-    Discriminator,
-    /// The structured column of a document storage policy.
+/// What a column stores.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ColumnType {
+    /// A scalar of this type, a string at most `max_length` characters
+    /// where one is declared.
+    Scalar {
+        neutral_type: NeutralType,
+        max_length: Option<u32>,
+    },
+    /// A structured document: a value object, a scalar collection, or the
+    /// column a document storage policy lays rows out in.
     Document,
 }
 
-/// One physical column of an entity's table.
+/// One physical column of a table.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ColumnSlot {
-    column: Name,
-    tier: ColumnTier,
-    contributor: SlotContributor,
+pub struct Column {
+    name: Name,
+    data_type: ColumnType,
     nullable: bool,
+    tier: ColumnTier,
 }
 
-impl ColumnSlot {
+impl Column {
     #[must_use]
-    pub fn column(&self) -> &str {
-        &self.column
+    pub fn name(&self) -> &str {
+        &self.name
     }
 
     #[must_use]
-    pub fn tier(&self) -> ColumnTier {
-        self.tier
-    }
-
-    #[must_use]
-    pub fn contributor(&self) -> &SlotContributor {
-        &self.contributor
+    pub fn data_type(&self) -> ColumnType {
+        self.data_type
     }
 
     /// Whether the column admits null: the effective physical nullability
@@ -82,61 +75,172 @@ impl ColumnSlot {
     pub fn nullable(&self) -> bool {
         self.nullable
     }
-}
 
-/// Every row-owning entity's layout, by entity.
-#[derive(Debug)]
-pub(crate) struct StorageLayoutFacet {
-    entities: Vec<Option<EntityLayoutData>>,
-    /// Whether each entity is a mapping owner, whose declaration supplies a
-    /// table.
-    owners: Vec<bool>,
-}
-
-#[derive(Debug)]
-struct EntityLayoutData {
-    columns: Vec<ColumnSlot>,
-    /// Each member's column, by member position; a document-resident member
-    /// has none.
-    slots: Vec<Option<SlotPosition>>,
-}
-
-/// One row-owning entity's columns in table order, as a `Copy` cursor over
-/// the accepted model.
-#[derive(Debug, Clone, Copy)]
-pub struct EntityLayout<'m> {
-    data: &'m EntityLayoutData,
-}
-
-impl<'m> EntityLayout<'m> {
-    /// The columns the entity's rows carry, in table order.
     #[must_use]
-    pub fn columns(&self) -> &'m [ColumnSlot] {
-        &self.data.columns
+    pub fn tier(&self) -> ColumnTier {
+        self.tier
+    }
+}
+
+/// The physical table a mapping owner's declaration supplies.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Table {
+    mapping_owner: EntityId,
+    columns: Box<[Column]>,
+}
+
+impl Table {
+    /// The entity whose declaration supplies the table.
+    #[must_use]
+    pub fn mapping_owner(&self) -> EntityId {
+        self.mapping_owner
     }
 
-    /// The column that holds `member`, if it has one of its own.
+    /// The table's columns, in table order.
     #[must_use]
-    pub fn slot_of(&self, member: MemberPosition) -> Option<SlotPosition> {
-        self.data.slots.get(member.index()).copied().flatten()
+    pub fn columns(&self) -> &[Column] {
+        &self.columns
+    }
+
+    #[must_use]
+    pub fn column(&self, position: ColumnPosition) -> &Column {
+        &self.columns[position.index()]
+    }
+}
+
+/// Every mapping owner's table and every row-owning entity's mapping, by
+/// entity.
+#[derive(Debug)]
+pub(crate) struct StorageLayoutFacet {
+    tables: Vec<Option<Table>>,
+    mappings: Vec<Option<EntityMappingData>>,
+}
+
+#[derive(Debug)]
+struct EntityMappingData {
+    mapping_owner: EntityId,
+    /// Each member's column, by member position; a document-resident member
+    /// has none.
+    member_columns: Box<[Option<ColumnPosition>]>,
+}
+
+/// How one row-owning entity's members are stored in its mapping owner's
+/// table, as a `Copy` cursor over the accepted model.
+#[derive(Debug, Clone, Copy)]
+pub struct EntityMapping<'m> {
+    data: &'m EntityMappingData,
+    facet: &'m StorageLayoutFacet,
+}
+
+impl<'m> EntityMapping<'m> {
+    /// The table the entity's rows are stored in.
+    #[must_use]
+    #[expect(
+        clippy::missing_panics_doc,
+        reason = "compilation gives every mapping owner its table"
+    )]
+    pub fn table(&self) -> &'m Table {
+        #[expect(
+            clippy::expect_used,
+            reason = "compilation gives every mapping owner its table"
+        )]
+        self.facet.tables[self.data.mapping_owner.index()]
+            .as_ref()
+            .expect("a mapping names a mapping owner's table")
+    }
+
+    /// The column that stores `member`, if it has one of its own.
+    #[must_use]
+    pub fn column_of(&self, member: MemberPosition) -> Option<ColumnPosition> {
+        self.data
+            .member_columns
+            .get(member.index())
+            .copied()
+            .flatten()
     }
 }
 
 impl<'m> EntityMetadata<'m, Accepted> {
-    /// How the entity's rows are laid out, if it owns rows: absent for an
+    /// How the entity's rows are stored, if it owns rows: absent for an
     /// abstract position of an inheritance family.
     #[must_use]
-    pub fn layout(&self) -> Option<EntityLayout<'m>> {
-        self.facets().layout.entities[self.id().index()]
+    pub fn mapping(&self) -> Option<EntityMapping<'m>> {
+        let facet = &self.facets().layout;
+        facet.mappings[self.id().index()]
             .as_ref()
-            .map(|data| EntityLayout { data })
+            .map(|data| EntityMapping { data, facet })
     }
 
-    /// Whether the entity is a mapping owner: its declaration supplies a
-    /// physical table, which a binding places.
+    /// The physical table the entity's declaration supplies, if it is a
+    /// mapping owner, which a binding places.
+    #[must_use]
+    pub fn owned_table(&self) -> Option<&'m Table> {
+        self.facets().layout.tables[self.id().index()].as_ref()
+    }
+
+    /// Whether the entity is a mapping owner.
     #[must_use]
     pub fn owns_table(&self) -> bool {
-        self.facets().layout.owners[self.id().index()]
+        self.owned_table().is_some()
+    }
+}
+
+/// How the rows of the concretes one read statement selects line up in its
+/// result: each table it reads, with the column each result cell takes from
+/// it, and where each concrete's members land among those cells.
+#[derive(Debug)]
+pub(crate) struct ConcreteSelectionMapping<'m> {
+    tables: Box<[MappedTable<'m>]>,
+    concretes: Box<[MappedConcrete]>,
+}
+
+/// One table a read statement selects from, and the column each result cell
+/// takes from it.
+#[derive(Debug)]
+pub(crate) struct MappedTable<'m> {
+    pub(crate) table: &'m Table,
+    pub(crate) cell_columns: Box<[ColumnPosition]>,
+}
+
+/// Each of a concrete's members' result cell, by member position.
+#[derive(Debug)]
+pub(crate) struct MappedConcrete {
+    pub(crate) member_cells: Box<[usize]>,
+}
+
+impl<'m> ConcreteSelectionMapping<'m> {
+    /// The mapping of a read of `entity`'s rows alone: its table's columns,
+    /// one cell each in table order.
+    pub(crate) fn of(entity: EntityMetadata<'m>) -> Self {
+        #[expect(clippy::expect_used, reason = "only a row-owning entity is selected")]
+        let mapping = entity
+            .mapping()
+            .expect("a read selects a row-owning entity");
+        let table = mapping.table();
+        let member_cells = (0..entity.attributes().count())
+            .map(|member| mapping.column_of(MemberPosition::new(member)))
+            .map(|column| column.map_or_else(|| unreachable!(), ColumnPosition::index))
+            .collect();
+        Self {
+            tables: Box::new([MappedTable {
+                table,
+                cell_columns: (0..table.columns.len()).map(ColumnPosition).collect(),
+            }]),
+            concretes: Box::new([MappedConcrete { member_cells }]),
+        }
+    }
+
+    pub(crate) fn tables(&self) -> &[MappedTable<'m>] {
+        &self.tables
+    }
+
+    pub(crate) fn concretes(&self) -> &[MappedConcrete] {
+        &self.concretes
+    }
+
+    /// How many cells each table's rows take in the result.
+    pub(crate) fn cells(&self) -> usize {
+        self.tables[0].cell_columns.len()
     }
 }
 
@@ -144,11 +248,13 @@ impl<'m> EntityMetadata<'m, Accepted> {
 struct Claim {
     column: Name,
     tier: ColumnTier,
+    data_type: ColumnType,
     contributor: Contributor,
     nullable: bool,
 }
 
-/// A claim's contributor, before it is expressed in one entity's members.
+/// What a claim's column stores, before it is expressed in one entity's
+/// members: formation's classification, which the accepted model drops.
 #[derive(Clone)]
 enum Contributor {
     Attribute(AttributeId),
@@ -166,36 +272,52 @@ pub(crate) fn compile<'m>(
     endpoints: &Endpoints<'m>,
 ) -> StorageLayoutFacet {
     let groups = owners(candidate, families, endpoints);
-    let mut layouts: HashMap<EntityId, EntityLayoutData> = groups
-        .iter()
-        .flat_map(|owner| {
-            let claims = owner.ordered_claims();
-            let row_owners: Vec<RowOwner<'_>> = owner
-                .group
-                .declarations
-                .iter()
-                .filter(|entity| owns_rows(entity))
-                .map(|&entity| RowOwner::of(entity))
-                .collect();
-            row_owners
-                .iter()
-                .map(|row_owner| {
-                    (
-                        row_owner.entity.id(),
-                        row_owner.layout(&claims, &row_owners),
-                    )
-                })
-                .collect::<Vec<_>>()
-        })
-        .collect();
+    let mut tables = HashMap::new();
+    let mut mappings = HashMap::new();
+    for owner in &groups {
+        let claims = owner.ordered_claims();
+        let row_owners: Vec<RowOwner<'_>> = owner
+            .group
+            .declarations
+            .iter()
+            .filter(|entity| owns_rows(entity))
+            .map(|&entity| RowOwner::of(entity))
+            .collect();
+        let mapping_owner = owner.group.owner.id();
+        mappings.extend(row_owners.iter().map(|row_owner| {
+            (
+                row_owner.entity.id(),
+                row_owner.mapping(mapping_owner, &claims),
+            )
+        }));
+        let columns = claims
+            .into_iter()
+            .map(|claim| Column {
+                nullable: claim.nullable
+                    || !row_owners
+                        .iter()
+                        .all(|other| other.holds(&claim.contributor)),
+                name: claim.column,
+                data_type: claim.data_type,
+                tier: claim.tier,
+            })
+            .collect();
+        tables.insert(
+            mapping_owner,
+            Table {
+                mapping_owner,
+                columns,
+            },
+        );
+    }
     StorageLayoutFacet {
-        entities: candidate
+        tables: candidate
             .entities()
-            .map(|entity| layouts.remove(&entity.id()))
+            .map(|entity| tables.remove(&entity.id()))
             .collect(),
-        owners: candidate
+        mappings: candidate
             .entities()
-            .map(|entity| groups.iter().any(|owner| owner.group.owner.is(&entity)))
+            .map(|entity| mappings.remove(&entity.id()))
             .collect(),
     }
 }
@@ -209,6 +331,17 @@ fn owns_rows(entity: &Entity<'_>) -> bool {
         entity.inheritance(),
         None | Some(InheritanceMetadata::ConcreteSubtype { .. })
     )
+}
+
+/// What an attribute's own column stores.
+fn attribute_type(attribute: &AttributeMetadata<'_>) -> ColumnType {
+    match attribute.multiplicity() {
+        Multiplicity::One => ColumnType::Scalar {
+            neutral_type: attribute.neutral_type(),
+            max_length: attribute.max_length(),
+        },
+        Multiplicity::Many => ColumnType::Document,
+    }
 }
 
 impl Owner<'_> {
@@ -237,6 +370,7 @@ impl Owner<'_> {
             Claim {
                 column: attribute.column().to_owned().into(),
                 tier,
+                data_type: attribute_type(attribute),
                 contributor: Contributor::Attribute(id),
                 nullable: attribute.nullable() && !in_key,
             }
@@ -248,6 +382,7 @@ impl Owner<'_> {
             .map(|value_object| Claim {
                 column: value_object.column().to_owned().into(),
                 tier: ColumnTier::Document,
+                data_type: ColumnType::Document,
                 contributor: Contributor::ValueObject(
                     value_object.id(),
                     value_object.name().to_owned().into(),
@@ -257,12 +392,17 @@ impl Owner<'_> {
         let tag = self.group.tag_column.map(|column| Claim {
             column: column.to_owned().into(),
             tier: ColumnTier::Discriminator,
+            data_type: ColumnType::Scalar {
+                neutral_type: NeutralType::String,
+                max_length: None,
+            },
             contributor: Contributor::Discriminator,
             nullable: false,
         });
         let document = self.document.map(|column| Claim {
             column: column.to_owned().into(),
             tier: ColumnTier::Document,
+            data_type: ColumnType::Document,
             contributor: Contributor::Document,
             nullable: false,
         });
@@ -288,6 +428,7 @@ impl<'m> RowOwner<'m> {
         Self { entity, members }
     }
 
+    /// Whether the entity's rows fill the claim's column.
     fn holds(&self, contributor: &Contributor) -> bool {
         match contributor {
             Contributor::Attribute(id) => self.members.contains_key(id),
@@ -299,37 +440,19 @@ impl<'m> RowOwner<'m> {
         }
     }
 
-    /// The entity's columns: the claims that apply to it, in table order,
-    /// each nullable where another row owner's rows leave it empty.
-    fn layout(&self, claims: &[Claim], row_owners: &[RowOwner<'_>]) -> EntityLayoutData {
-        let columns: Vec<ColumnSlot> = claims
-            .iter()
-            .filter(|claim| self.holds(&claim.contributor))
-            .map(|claim| {
-                let shared = row_owners
-                    .iter()
-                    .all(|other| other.holds(&claim.contributor));
-                ColumnSlot {
-                    column: claim.column.clone(),
-                    tier: claim.tier,
-                    contributor: match &claim.contributor {
-                        Contributor::Attribute(id) => SlotContributor::Attribute(self.members[id]),
-                        Contributor::ValueObject(_, name) => {
-                            SlotContributor::ValueObject(name.clone())
-                        }
-                        Contributor::Discriminator => SlotContributor::Discriminator,
-                        Contributor::Document => SlotContributor::Document,
-                    },
-                    nullable: claim.nullable || !shared,
-                }
-            })
-            .collect();
-        let mut slots = vec![None; self.members.len()];
-        columns.iter().enumerate().for_each(|(position, slot)| {
-            if let SlotContributor::Attribute(member) = slot.contributor {
-                slots[member.index()] = Some(SlotPosition::new(position));
+    /// Each of the entity's members' column among `claims`, in table order.
+    fn mapping(&self, mapping_owner: EntityId, claims: &[Claim]) -> EntityMappingData {
+        let mut member_columns = vec![None; self.members.len()];
+        claims.iter().enumerate().for_each(|(position, claim)| {
+            if let Contributor::Attribute(id) = &claim.contributor
+                && let Some(member) = self.members.get(id)
+            {
+                member_columns[member.index()] = Some(ColumnPosition(position));
             }
         });
-        EntityLayoutData { columns, slots }
+        EntityMappingData {
+            mapping_owner,
+            member_columns: member_columns.into(),
+        }
     }
 }

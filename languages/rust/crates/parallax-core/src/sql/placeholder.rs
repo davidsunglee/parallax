@@ -1,0 +1,119 @@
+//! Placeholders: what each `?` of a statement binds, pushed where the text
+//! writes it, and the one loop that resolves them against what the
+//! statement's submitter supplies.
+
+use crate::model::MemberPosition;
+use crate::neutral_type::NeutralType;
+use crate::port::Bind;
+use crate::read_planning::ReadPlan;
+use crate::value::Value;
+
+/// What one `?` binds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Placeholder<Input> {
+    /// One value the submitter supplies.
+    Scalar(Input),
+    /// One array of elements of this type, cast as the text spells it, with
+    /// a value for each row the submitter supplies.
+    Array(NeutralType, Input),
+}
+
+/// What a read's submitter supplies.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ReadInput {
+    /// The predicate's operand at this index, as resolving the query formed
+    /// it: one for each placeholder its text writes, in text order.
+    Operand(usize),
+    /// How many roots the statement reads: the cap, or a page's window.
+    RowCount,
+    /// How many roots an offset page passes over.
+    Offset,
+    /// The carrier of a continuation's coordinate for the term at this
+    /// index.
+    Carrier(usize),
+    /// The distinct values the parent's objects of an included tree
+    /// position hold for the member its rows are matched on.
+    ParentKey,
+}
+
+/// What a write's submitter supplies, from the steps the statement submits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WriteInput {
+    /// The value a step holds for the member: its key's, for a key member.
+    Member(MemberPosition),
+    /// The version a step's gate compares, in the version member's type.
+    ObservedVersion,
+}
+
+/// The values a statement's submitter holds for its inputs.
+pub(crate) trait InputSupplier<Input> {
+    /// How many values `input` supplies to an array.
+    fn rows(&self, input: &Input) -> usize;
+
+    /// The value `input` supplies at `row`: the first for a scalar.
+    fn value(&self, input: &Input, row: usize) -> Value;
+}
+
+/// The bind of each of `placeholders`, in order.
+pub(crate) fn binds<Input>(
+    placeholders: &[Placeholder<Input>],
+    supplier: &impl InputSupplier<Input>,
+) -> Vec<Bind> {
+    placeholders
+        .iter()
+        .map(|placeholder| match placeholder {
+            Placeholder::Scalar(input) => Bind::Scalar(supplier.value(input, 0)),
+            Placeholder::Array(element, input) => Bind::Array(
+                *element,
+                (0..supplier.rows(input))
+                    .map(|row| supplier.value(input, row))
+                    .collect(),
+            ),
+        })
+        .collect()
+}
+
+/// What a read's statements bind: its plan's operands, window and
+/// continuation, and, for an included tree position's fetch, the values its
+/// parent's entries hold.
+pub(crate) struct ReadInputs<'p> {
+    pub(crate) plan: &'p ReadPlan,
+    pub(crate) parent_keys: &'p [Value],
+}
+
+impl InputSupplier<ReadInput> for ReadInputs<'_> {
+    fn rows(&self, input: &ReadInput) -> usize {
+        match *input {
+            ReadInput::Operand(operand) => operand_values(&self.plan.operands()[operand]).len(),
+            _ => self.parent_keys.len(),
+        }
+    }
+
+    fn value(&self, input: &ReadInput, row: usize) -> Value {
+        let count = |count: u64| Value::Int64(i64::try_from(count).unwrap_or(i64::MAX));
+        match *input {
+            ReadInput::Operand(operand) => {
+                operand_values(&self.plan.operands()[operand])[row].clone()
+            }
+            ReadInput::RowCount => count(self.plan.root_rows()),
+            ReadInput::Offset => count(self.plan.root_offset()),
+            ReadInput::Carrier(term) => {
+                #[expect(clippy::expect_used, reason = "only a continuing page renders a seek")]
+                let after = self
+                    .plan
+                    .continuation()
+                    .expect("a seek follows a continuation");
+                after.coordinate[term].clone()
+            }
+            ReadInput::ParentKey => self.parent_keys[row].clone(),
+        }
+    }
+}
+
+/// The values a predicate operand binds: one, or its array's.
+fn operand_values(operand: &Bind) -> &[Value] {
+    match operand {
+        Bind::Scalar(value) => std::slice::from_ref(value),
+        Bind::Array(_, values) => values,
+    }
+}

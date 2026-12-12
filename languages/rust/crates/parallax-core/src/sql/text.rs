@@ -5,14 +5,15 @@ use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::fmt::Write as _;
 
+use super::{Placeholder, ReadInput};
 use crate::database_binding::ResolvedBinding;
 use crate::dialect::{Dialect, NullOrder};
 use crate::model::{DomainModel, EntityMetadata, MemberPosition, NullPlacement, SortDirection};
+use crate::neutral_type::NeutralType;
 use crate::object_query::MemberSortKey;
 use crate::predicate::{Comparison, Field, JoinedPredicate, PredicateShape, Quantifier, Reach};
-use crate::read_planning::RootBind;
 use crate::relationship::RelationshipNavigation;
-use crate::storage_layout::SlotPosition;
+use crate::storage_layout::Column;
 
 /// The marker opening a table alias where its table source introduces it.
 const SOURCE: char = '\u{1}';
@@ -58,7 +59,7 @@ enum Piece<'s> {
 
 /// `sql` with each alias marker replaced by its number in source order, and
 /// each verbatim place by its text.
-pub(super) fn numbered(sql: &str, verbatim: &[Cow<'_, str>]) -> String {
+fn numbered(sql: &str, verbatim: &[Cow<'_, str>]) -> String {
     let mut pieces = Vec::new();
     let mut rest = sql;
     while let Some(start) = rest.find([SOURCE, REFERENCE, VERBATIM]) {
@@ -99,6 +100,27 @@ pub(super) fn numbered(sql: &str, verbatim: &[Cow<'_, str>]) -> String {
     numbered
 }
 
+/// The column that stores `member` of `entity`, if it has one of its own.
+pub(super) fn member_column(entity: EntityMetadata<'_>, member: MemberPosition) -> Option<&Column> {
+    let mapping = entity.mapping()?;
+    mapping
+        .column_of(member)
+        .map(|position| mapping.table().column(position))
+}
+
+/// The physical table that stores `entity`'s rows, as the binding places
+/// it, or nothing where it stores none.
+pub(super) fn table_reference<'b>(
+    model: &DomainModel,
+    entity: EntityMetadata<'_>,
+    binding: &'b ResolvedBinding,
+) -> &'b str {
+    entity
+        .mapping()
+        .and_then(|mapping| binding.table(model.entity_by_id(mapping.table().mapping_owner())))
+        .map_or("", |table| table.sql_reference())
+}
+
 /// The equality of each key column of `entity`, quoted, joining its rows to
 /// another relation, in key order: the one join a locking read and a grouped
 /// effect take on the whole key. `equate` renders each from its place in the
@@ -108,13 +130,11 @@ pub(super) fn key_join<'c>(
     dialect: &Dialect,
     mut equate: impl FnMut(usize, Cow<'c, str>) -> String,
 ) -> String {
-    let layout = entity.layout();
-    let columns = layout.map_or(&[][..], |layout| layout.columns());
     entity
         .key_members()
-        .filter_map(|member| layout?.slot_of(member))
+        .filter_map(|member| member_column(entity, member))
         .enumerate()
-        .map(|(place, slot)| equate(place, dialect.quote(columns[slot.index()].column())))
+        .map(|(place, column)| equate(place, dialect.quote(column.name())))
         .collect::<Vec<_>>()
         .join(" and ")
 }
@@ -123,7 +143,7 @@ pub(super) fn key_join<'c>(
 #[derive(Clone, Copy)]
 pub(super) struct Row<'m> {
     pub(super) alias: Alias,
-    entity: EntityMetadata<'m>,
+    pub(super) entity: EntityMetadata<'m>,
 }
 
 /// The rows one lexical scope's operations read: its own, and those its
@@ -140,12 +160,15 @@ impl<'m> ScopeRows<'m> {
 }
 
 /// What a read's text is written from: the model, its binding, the aliases
-/// handed out so far, and the text it joins verbatim.
+/// handed out so far, the text it joins verbatim, and the placeholder of
+/// each `?` written so far, the predicate's operands counted among them.
 pub(super) struct Text<'t> {
     model: &'t DomainModel,
     binding: &'t ResolvedBinding,
     aliases: Cell<usize>,
-    pub(super) verbatim: RefCell<Vec<Cow<'t, str>>>,
+    verbatim: RefCell<Vec<Cow<'t, str>>>,
+    placeholders: RefCell<Vec<Placeholder<ReadInput>>>,
+    operands: Cell<usize>,
 }
 
 impl<'t> Text<'t> {
@@ -155,7 +178,36 @@ impl<'t> Text<'t> {
             binding,
             aliases: Cell::new(0),
             verbatim: RefCell::default(),
+            placeholders: RefCell::default(),
+            operands: Cell::new(0),
         }
+    }
+
+    /// The `?` of `placeholder`, which this text binds next.
+    pub(super) fn placeholder(&self, placeholder: Placeholder<ReadInput>) -> &'static str {
+        self.placeholders.borrow_mut().push(placeholder);
+        "?"
+    }
+
+    /// The predicate's next operand.
+    fn next_operand(&self) -> ReadInput {
+        let operand = self.operands.get();
+        self.operands.set(operand + 1);
+        ReadInput::Operand(operand)
+    }
+
+    /// The `?` of the predicate's next operand, a scalar.
+    fn operand(&self) -> &'static str {
+        self.placeholder(Placeholder::Scalar(self.next_operand()))
+    }
+
+    /// The text written, its aliases numbered, and the placeholder of each
+    /// `?` in it.
+    pub(super) fn finish(self, sql: &str) -> (String, Vec<Placeholder<ReadInput>>) {
+        (
+            numbered(sql, &self.verbatim.borrow()),
+            self.placeholders.into_inner(),
+        )
     }
 
     pub(super) fn row(&self, entity: EntityMetadata<'t>) -> Row<'t> {
@@ -179,52 +231,20 @@ impl<'t> Text<'t> {
 
     /// The table source introducing `row`.
     pub(super) fn source(&self, row: Row<'_>) -> String {
-        let table = self
-            .binding
-            .table(row.entity)
-            .map_or("", |table| table.sql_reference());
+        let table = table_reference(self.model, row.entity, self.binding);
         let table = self.verbatim(Cow::Borrowed(table));
         format!("{table} {SOURCE}{}{CLOSE}", row.alias.0)
     }
 
-    fn slot(&self, row: Row<'t>, slot: SlotPosition) -> String {
-        let columns = row
-            .entity
-            .layout()
-            .map_or(&[][..], |layout| layout.columns());
-        let column = self.binding.dialect().quote(columns[slot.index()].column());
+    /// `column` of `row`'s table, qualified by its alias.
+    pub(super) fn qualified(&self, row: Row<'t>, column: &'t Column) -> String {
+        let column = self.binding.dialect().quote(column.name());
         format!("{}.{}", row.alias, self.verbatim(column))
     }
 
     pub(super) fn column(&self, row: Row<'t>, member: MemberPosition) -> String {
-        row.entity
-            .layout()
-            .and_then(|layout| layout.slot_of(member))
-            .map_or_else(String::new, |slot| self.slot(row, slot))
-    }
-
-    /// Every column of `row`'s layout in table order, then the coordinate of
-    /// each term of `order` under the alias `captures` gives it.
-    pub(super) fn cells(
-        &self,
-        row: Row<'t>,
-        order: &[MemberSortKey],
-        captures: &[String],
-    ) -> String {
-        let columns = row
-            .entity
-            .layout()
-            .map_or(&[][..], |layout| layout.columns());
-        (0..columns.len())
-            .map(|slot| self.slot(row, SlotPosition::new(slot)))
-            .chain(
-                order
-                    .iter()
-                    .zip(captures)
-                    .map(|(term, alias)| format!("{} {alias}", self.column(row, term.member))),
-            )
-            .collect::<Vec<_>>()
-            .join(", ")
+        member_column(row.entity, member)
+            .map_or_else(String::new, |column| self.qualified(row, column))
     }
 
     /// The `order by` clause sorting `row` by `order`, with its leading
@@ -248,14 +268,8 @@ impl<'t> Text<'t> {
         format!(" order by {terms}")
     }
 
-    /// The join of the relation `source` names to `row` on every key
-    /// column, where the relation projects each key column under its own
-    /// name.
-    pub(super) fn key_join(&self, row: Row<'t>, source: &str) -> String {
-        key_join(row.entity, self.binding.dialect(), |_, column| {
-            let column = self.verbatim(column);
-            format!("{source}.{column} = {}.{column}", row.alias)
-        })
+    pub(super) fn dialect(&self) -> &'t Dialect {
+        self.binding.dialect()
     }
 
     /// The seek admitting the rows `order` places after a coordinate whose
@@ -264,14 +278,8 @@ impl<'t> Text<'t> {
     /// with every term before it and passing its own, each measured against
     /// where the emitted ordering placed nulls. A branch admitting nothing
     /// is left out, and a seek left with none admits no row. Each carrier
-    /// it compares is pushed onto `binds` in text order.
-    pub(super) fn seek(
-        &self,
-        row: Row<'t>,
-        order: &[MemberSortKey],
-        nulls: &[bool],
-        binds: &mut Vec<RootBind>,
-    ) -> String {
+    /// it compares binds where it is written.
+    pub(super) fn seek(&self, row: Row<'t>, order: &[MemberSortKey], nulls: &[bool]) -> String {
         let dialect = self.binding.dialect();
         let column = |term: &MemberSortKey| self.column(row, term.member);
         let strict = |term: &MemberSortKey, ranged: bool| match (term.direction, ranged) {
@@ -280,14 +288,15 @@ impl<'t> Text<'t> {
             (SortDirection::Descending, false) => "<",
             (SortDirection::Descending, true) => "<=",
         };
+        let carrier = |term| self.placeholder(Placeholder::Scalar(ReadInput::Carrier(term)));
         let mut parts = Vec::with_capacity(2);
         if !nulls[0] {
             parts.push(format!(
-                "{} {} ?",
+                "{} {} {}",
                 column(&order[0]),
-                strict(&order[0], true)
+                strict(&order[0], true),
+                carrier(0)
             ));
-            binds.push(RootBind::Carrier(0));
         }
         let mut branches = Vec::with_capacity(order.len());
         let mut loose = false;
@@ -301,16 +310,19 @@ impl<'t> Text<'t> {
                 if nulls[at] {
                     conjuncts.push(format!("{} is null", column(tied)));
                 } else {
-                    conjuncts.push(format!("{} = ?", column(tied)));
-                    binds.push(RootBind::Carrier(at));
+                    conjuncts.push(format!("{} = {}", column(tied), carrier(at)));
                 }
             }
             let spans = !nulls[depth] && last;
             let after = if nulls[depth] {
                 format!("{} is not null", column(term))
             } else {
-                binds.push(RootBind::Carrier(depth));
-                let passed = format!("{} {} ?", column(term), strict(term, false));
+                let passed = format!(
+                    "{} {} {}",
+                    column(term),
+                    strict(term, false),
+                    carrier(depth)
+                );
                 if spans {
                     format!("{passed} or {} is null", column(term))
                 } else {
@@ -399,10 +411,13 @@ impl<'t> Text<'t> {
             PredicateShape::Constant(true) => "1 = 1".to_owned(),
             PredicateShape::Constant(false) => "1 = 0".to_owned(),
             PredicateShape::Compare(operator, field) => {
-                format!("{} {} ?", self.subject(field, rows), comparator(*operator))
+                let subject = self.subject(field, rows);
+                format!("{subject} {} {}", comparator(*operator), self.operand())
             }
             PredicateShape::Between(field) => {
-                format!("{} between ? and ?", self.subject(field, rows))
+                let subject = self.subject(field, rows);
+                let lower = self.operand();
+                format!("{subject} between {lower} and {}", self.operand())
             }
             PredicateShape::NullCheck { field, is_null } => {
                 let check = format!("{} is null", self.subject(field, rows));
@@ -419,13 +434,14 @@ impl<'t> Text<'t> {
                 escaped,
             } => {
                 let subject = self.subject(field, rows);
+                let pattern = self.operand();
                 let (subject, pattern) = if *case_insensitive {
-                    (format!("lower({subject})"), "lower(?)")
+                    (format!("lower({subject})"), format!("lower({pattern})"))
                 } else {
-                    (subject, "?")
+                    (subject, pattern.to_owned())
                 };
                 let operator = if *negated { "not like" } else { "like" };
-                let escape = if *escaped { " escape ?" } else { "" };
+                let escape = escaped.then(|| self.operand()).map_or("", |_| " escape ?");
                 format!("{subject} {operator} {pattern}{escape}")
             }
             PredicateShape::Membership { field, negated } => {
@@ -433,11 +449,9 @@ impl<'t> Text<'t> {
                     .reached(field, rows)
                     .member(field.member)
                     .neutral_type();
-                let membership = format!(
-                    "{} = any({})",
-                    self.subject(field, rows),
-                    self.binding.dialect().array_parameter(neutral_type)
-                );
+                let subject = self.subject(field, rows);
+                let operand = Placeholder::Array(neutral_type, self.next_operand());
+                let membership = self.membership(&subject, neutral_type, operand);
                 if *negated {
                     format!("not {membership}")
                 } else {
@@ -486,6 +500,19 @@ impl<'t> Text<'t> {
                 }
             }
         }
+    }
+
+    /// `subject` among the values of an array of `element`s that
+    /// `placeholder` binds.
+    pub(super) fn membership(
+        &self,
+        subject: &str,
+        element: NeutralType,
+        placeholder: Placeholder<ReadInput>,
+    ) -> String {
+        self.placeholder(placeholder);
+        let parameter = self.binding.dialect().array_parameter(element);
+        format!("{subject} = any({parameter})")
     }
 
     /// A quantifier: `any` asks for a related row making its condition

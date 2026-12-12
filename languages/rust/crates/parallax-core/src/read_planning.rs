@@ -15,8 +15,8 @@ use crate::navigate::navigated;
 use crate::object_query::{IncludePath, MemberSortKey, ObjectQuery, cap, ordering};
 use crate::port::Bind;
 use crate::predicate::{
-    Comparison, Field, JoinedPredicate, Operand, Path, Predicate, PredicateScope, PredicateShape,
-    Reach, Resolution,
+    Comparison, JoinedPredicate, Operand, Path, Predicate, PredicateScope, PredicateShape,
+    Resolution,
 };
 use crate::relationship::RelationshipNavigation;
 use crate::supported::plain;
@@ -68,21 +68,6 @@ pub(crate) struct Continuation {
     pub(crate) coordinate: Box<[Value]>,
 }
 
-/// What one placeholder run of a root statement binds from its plan, in
-/// the order the statement's text places them.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(crate) enum RootBind {
-    /// The predicate's operands.
-    Operands,
-    /// How many roots the statement reads: the cap, or a page's window.
-    Rows,
-    /// How many roots an offset page passes over.
-    Offset,
-    /// The carrier of a continuation's coordinate for the term at this
-    /// index.
-    Carrier(usize),
-}
-
 /// The window a page's root statement reads: `rows` roots after the first
 /// `offset`, or for a stream page after its seek, of which it keeps at most
 /// `kept`. A lookahead root past `kept` says another root follows the page.
@@ -94,12 +79,14 @@ struct PageRequest {
 }
 
 /// What a read asks the database for one tree position, apart from the
-/// position's entity: the predicate its rows satisfy and the order they
-/// come in. An included position's predicate is membership of its
-/// navigation's target member among the values its parent's objects hold.
+/// position's entity: the predicate its rows satisfy, for an included
+/// position the member whose value must be among the values its parent's
+/// objects hold, and the order its rows come in.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct TreePositionFetch {
     pub(crate) predicate: JoinedPredicate,
+    /// The navigation's target member, for an included position.
+    pub(crate) parent_keys: Option<MemberPosition>,
     pub(crate) sort_keys: Arc<[MemberSortKey]>,
 }
 
@@ -138,6 +125,7 @@ impl ReadPlan {
             .try_for_each(|navigation| plain(navigation.relationship.target()))?;
         let root = TreePositionFetch {
             predicate: navigated(predicate, entity),
+            parent_keys: None,
             sort_keys,
         };
         let (position_fetches, includes) = planned(entity, root, &paths);
@@ -344,29 +332,22 @@ impl ReadPlan {
         })
     }
 
-    /// The root statement's binds, as its text places them: `runs` names
-    /// what each run of its placeholders binds.
-    pub(crate) fn binds(&self, runs: &[RootBind]) -> Vec<Bind> {
-        let count =
-            |count: u64| Bind::Scalar(Value::Int64(i64::try_from(count).unwrap_or(i64::MAX)));
-        let request = self.page_request();
-        let mut binds = Vec::with_capacity(self.operands.len() + runs.len());
-        for run in runs {
-            match *run {
-                RootBind::Operands => binds.extend(self.operands.iter().cloned()),
-                RootBind::Rows => binds.push(count(
-                    request.map_or(self.limit.unwrap_or(u64::MAX), |request| request.rows),
-                )),
-                RootBind::Offset => binds.push(count(request.map_or(0, |request| request.offset))),
-                RootBind::Carrier(term) => {
-                    let carrier = self
-                        .continuation()
-                        .map(|after| after.coordinate[term].clone());
-                    binds.push(Bind::Scalar(carrier.unwrap_or_else(|| unreachable!())));
-                }
-            }
-        }
-        binds
+    /// The predicate's operands, one for each placeholder its text writes,
+    /// in text order.
+    pub(crate) fn operands(&self) -> &[Bind] {
+        &self.operands
+    }
+
+    /// How many roots the root statement reads: the cap, or a page's
+    /// window.
+    pub(crate) fn root_rows(&self) -> u64 {
+        self.page_request()
+            .map_or(self.limit.unwrap_or(u64::MAX), |request| request.rows)
+    }
+
+    /// How many roots an offset page's root statement passes over.
+    pub(crate) fn root_offset(&self) -> u64 {
+        self.page_request().map_or(0, |request| request.offset)
     }
 }
 
@@ -603,13 +584,8 @@ fn included_fetch(navigation: PathNavigation<'_>) -> TreePositionFetch {
         })
         .collect();
     TreePositionFetch {
-        predicate: JoinedPredicate::unjoined(PredicateShape::Membership {
-            field: Field {
-                reach: Reach::Row,
-                member: navigation.target_member(),
-            },
-            negated: false,
-        }),
+        predicate: JoinedPredicate::unjoined(PredicateShape::Constant(true)),
+        parent_keys: Some(navigation.target_member()),
         sort_keys,
     }
 }

@@ -173,6 +173,31 @@ impl core::marker::Unpin for parallax_core::ColumnTier
 impl core::marker::UnsafeUnpin for parallax_core::ColumnTier
 impl core::panic::unwind_safe::RefUnwindSafe for parallax_core::ColumnTier
 impl core::panic::unwind_safe::UnwindSafe for parallax_core::ColumnTier
+pub enum parallax_core::ColumnType
+pub parallax_core::ColumnType::Document
+pub parallax_core::ColumnType::Scalar
+pub parallax_core::ColumnType::Scalar::max_length: core::option::Option<u32>
+pub parallax_core::ColumnType::Scalar::neutral_type: parallax_core::NeutralType
+impl core::clone::Clone for parallax_core::ColumnType
+pub fn parallax_core::ColumnType::clone(&self) -> Self
+impl core::cmp::Eq for parallax_core::ColumnType
+impl core::cmp::PartialEq for parallax_core::ColumnType
+pub fn parallax_core::ColumnType::eq(&self, &Self) -> bool
+impl core::fmt::Debug for parallax_core::ColumnType
+pub fn parallax_core::ColumnType::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for parallax_core::ColumnType
+pub fn parallax_core::ColumnType::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::Copy for parallax_core::ColumnType
+impl core::marker::StructuralPartialEq for parallax_core::ColumnType
+impl core::marker::Forget for parallax_core::ColumnType
+impl core::marker::Freeze for parallax_core::ColumnType
+impl core::marker::Move for parallax_core::ColumnType
+impl core::marker::Send for parallax_core::ColumnType
+impl core::marker::Sync for parallax_core::ColumnType
+impl core::marker::Unpin for parallax_core::ColumnType
+impl core::marker::UnsafeUnpin for parallax_core::ColumnType
+impl core::panic::unwind_safe::RefUnwindSafe for parallax_core::ColumnType
+impl core::panic::unwind_safe::UnwindSafe for parallax_core::ColumnType
 pub enum parallax_core::Comparison
 pub parallax_core::Comparison::Eq
 pub parallax_core::Comparison::GreaterThan
@@ -817,28 +842,6 @@ impl core::marker::Unpin for parallax_core::Release
 impl core::marker::UnsafeUnpin for parallax_core::Release
 impl core::panic::unwind_safe::RefUnwindSafe for parallax_core::Release
 impl core::panic::unwind_safe::UnwindSafe for parallax_core::Release
-pub enum parallax_core::SlotContributor
-pub parallax_core::SlotContributor::Attribute(parallax_core::MemberPosition)
-pub parallax_core::SlotContributor::Discriminator
-pub parallax_core::SlotContributor::Document
-pub parallax_core::SlotContributor::ValueObject(alloc::borrow::Cow<'static, str>)
-impl core::clone::Clone for parallax_core::SlotContributor
-pub fn parallax_core::SlotContributor::clone(&self) -> Self
-impl core::cmp::Eq for parallax_core::SlotContributor
-impl core::cmp::PartialEq for parallax_core::SlotContributor
-pub fn parallax_core::SlotContributor::eq(&self, &Self) -> bool
-impl core::fmt::Debug for parallax_core::SlotContributor
-pub fn parallax_core::SlotContributor::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl core::marker::StructuralPartialEq for parallax_core::SlotContributor
-impl core::marker::Forget for parallax_core::SlotContributor
-impl core::marker::Freeze for parallax_core::SlotContributor
-impl core::marker::Move for parallax_core::SlotContributor
-impl core::marker::Send for parallax_core::SlotContributor
-impl core::marker::Sync for parallax_core::SlotContributor
-impl core::marker::Unpin for parallax_core::SlotContributor
-impl core::marker::UnsafeUnpin for parallax_core::SlotContributor
-impl core::panic::unwind_safe::RefUnwindSafe for parallax_core::SlotContributor
-impl core::panic::unwind_safe::UnwindSafe for parallax_core::SlotContributor
 pub enum parallax_core::SortDirection
 pub parallax_core::SortDirection::Ascending
 pub parallax_core::SortDirection::Descending
@@ -1375,29 +1378,52 @@ impl core::marker::Unpin for parallax_core::CellError
 impl core::marker::UnsafeUnpin for parallax_core::CellError
 impl core::panic::unwind_safe::RefUnwindSafe for parallax_core::CellError
 impl core::panic::unwind_safe::UnwindSafe for parallax_core::CellError
-pub struct parallax_core::ColumnSlot
-impl parallax_core::ColumnSlot
-pub fn parallax_core::ColumnSlot::column(&self) -> &str
-pub fn parallax_core::ColumnSlot::contributor(&self) -> &parallax_core::SlotContributor
-pub fn parallax_core::ColumnSlot::nullable(&self) -> bool
-pub fn parallax_core::ColumnSlot::tier(&self) -> parallax_core::ColumnTier
-impl core::clone::Clone for parallax_core::ColumnSlot
-pub fn parallax_core::ColumnSlot::clone(&self) -> Self
-impl core::cmp::Eq for parallax_core::ColumnSlot
-impl core::cmp::PartialEq for parallax_core::ColumnSlot
-pub fn parallax_core::ColumnSlot::eq(&self, &Self) -> bool
-impl core::fmt::Debug for parallax_core::ColumnSlot
-pub fn parallax_core::ColumnSlot::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl core::marker::StructuralPartialEq for parallax_core::ColumnSlot
-impl core::marker::Forget for parallax_core::ColumnSlot
-impl core::marker::Freeze for parallax_core::ColumnSlot
-impl core::marker::Move for parallax_core::ColumnSlot
-impl core::marker::Send for parallax_core::ColumnSlot
-impl core::marker::Sync for parallax_core::ColumnSlot
-impl core::marker::Unpin for parallax_core::ColumnSlot
-impl core::marker::UnsafeUnpin for parallax_core::ColumnSlot
-impl core::panic::unwind_safe::RefUnwindSafe for parallax_core::ColumnSlot
-impl core::panic::unwind_safe::UnwindSafe for parallax_core::ColumnSlot
+pub struct parallax_core::Column
+impl parallax_core::Column
+pub fn parallax_core::Column::data_type(&self) -> parallax_core::ColumnType
+pub fn parallax_core::Column::name(&self) -> &str
+pub fn parallax_core::Column::nullable(&self) -> bool
+pub fn parallax_core::Column::tier(&self) -> parallax_core::ColumnTier
+impl core::clone::Clone for parallax_core::Column
+pub fn parallax_core::Column::clone(&self) -> Self
+impl core::cmp::Eq for parallax_core::Column
+impl core::cmp::PartialEq for parallax_core::Column
+pub fn parallax_core::Column::eq(&self, &Self) -> bool
+impl core::fmt::Debug for parallax_core::Column
+pub fn parallax_core::Column::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for parallax_core::Column
+impl core::marker::Forget for parallax_core::Column
+impl core::marker::Freeze for parallax_core::Column
+impl core::marker::Move for parallax_core::Column
+impl core::marker::Send for parallax_core::Column
+impl core::marker::Sync for parallax_core::Column
+impl core::marker::Unpin for parallax_core::Column
+impl core::marker::UnsafeUnpin for parallax_core::Column
+impl core::panic::unwind_safe::RefUnwindSafe for parallax_core::Column
+impl core::panic::unwind_safe::UnwindSafe for parallax_core::Column
+pub struct parallax_core::ColumnPosition(_)
+impl parallax_core::ColumnPosition
+pub fn parallax_core::ColumnPosition::index(self) -> usize
+impl core::clone::Clone for parallax_core::ColumnPosition
+pub fn parallax_core::ColumnPosition::clone(&self) -> Self
+impl core::cmp::Eq for parallax_core::ColumnPosition
+impl core::cmp::PartialEq for parallax_core::ColumnPosition
+pub fn parallax_core::ColumnPosition::eq(&self, &Self) -> bool
+impl core::fmt::Debug for parallax_core::ColumnPosition
+pub fn parallax_core::ColumnPosition::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for parallax_core::ColumnPosition
+pub fn parallax_core::ColumnPosition::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::Copy for parallax_core::ColumnPosition
+impl core::marker::StructuralPartialEq for parallax_core::ColumnPosition
+impl core::marker::Forget for parallax_core::ColumnPosition
+impl core::marker::Freeze for parallax_core::ColumnPosition
+impl core::marker::Move for parallax_core::ColumnPosition
+impl core::marker::Send for parallax_core::ColumnPosition
+impl core::marker::Sync for parallax_core::ColumnPosition
+impl core::marker::Unpin for parallax_core::ColumnPosition
+impl core::marker::UnsafeUnpin for parallax_core::ColumnPosition
+impl core::panic::unwind_safe::RefUnwindSafe for parallax_core::ColumnPosition
+impl core::panic::unwind_safe::UnwindSafe for parallax_core::ColumnPosition
 pub struct parallax_core::ConfigurationError(_)
 impl parallax_core::ConfigurationError
 pub const fn parallax_core::ConfigurationError::new(&'static str) -> Self
@@ -1700,24 +1726,24 @@ impl core::marker::Unpin for parallax_core::EntityIdentity
 impl core::marker::UnsafeUnpin for parallax_core::EntityIdentity
 impl core::panic::unwind_safe::RefUnwindSafe for parallax_core::EntityIdentity
 impl core::panic::unwind_safe::UnwindSafe for parallax_core::EntityIdentity
-pub struct parallax_core::EntityLayout<'m>
-impl<'m> parallax_core::EntityLayout<'m>
-pub fn parallax_core::EntityLayout<'m>::columns(&self) -> &'m [parallax_core::ColumnSlot]
-pub fn parallax_core::EntityLayout<'m>::slot_of(&self, parallax_core::MemberPosition) -> core::option::Option<parallax_core::SlotPosition>
-impl<'m> core::clone::Clone for parallax_core::EntityLayout<'m>
-pub fn parallax_core::EntityLayout<'m>::clone(&self) -> Self
-impl<'m> core::fmt::Debug for parallax_core::EntityLayout<'m>
-pub fn parallax_core::EntityLayout<'m>::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl<'m> core::marker::Copy for parallax_core::EntityLayout<'m>
-impl<'m> core::marker::Forget for parallax_core::EntityLayout<'m>
-impl<'m> core::marker::Freeze for parallax_core::EntityLayout<'m>
-impl<'m> core::marker::Move for parallax_core::EntityLayout<'m>
-impl<'m> core::marker::Send for parallax_core::EntityLayout<'m>
-impl<'m> core::marker::Sync for parallax_core::EntityLayout<'m>
-impl<'m> core::marker::Unpin for parallax_core::EntityLayout<'m>
-impl<'m> core::marker::UnsafeUnpin for parallax_core::EntityLayout<'m>
-impl<'m> core::panic::unwind_safe::RefUnwindSafe for parallax_core::EntityLayout<'m>
-impl<'m> core::panic::unwind_safe::UnwindSafe for parallax_core::EntityLayout<'m>
+pub struct parallax_core::EntityMapping<'m>
+impl<'m> parallax_core::EntityMapping<'m>
+pub fn parallax_core::EntityMapping<'m>::column_of(&self, parallax_core::MemberPosition) -> core::option::Option<parallax_core::ColumnPosition>
+pub fn parallax_core::EntityMapping<'m>::table(&self) -> &'m parallax_core::Table
+impl<'m> core::clone::Clone for parallax_core::EntityMapping<'m>
+pub fn parallax_core::EntityMapping<'m>::clone(&self) -> Self
+impl<'m> core::fmt::Debug for parallax_core::EntityMapping<'m>
+pub fn parallax_core::EntityMapping<'m>::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl<'m> core::marker::Copy for parallax_core::EntityMapping<'m>
+impl<'m> core::marker::Forget for parallax_core::EntityMapping<'m>
+impl<'m> core::marker::Freeze for parallax_core::EntityMapping<'m>
+impl<'m> core::marker::Move for parallax_core::EntityMapping<'m>
+impl<'m> core::marker::Send for parallax_core::EntityMapping<'m>
+impl<'m> core::marker::Sync for parallax_core::EntityMapping<'m>
+impl<'m> core::marker::Unpin for parallax_core::EntityMapping<'m>
+impl<'m> core::marker::UnsafeUnpin for parallax_core::EntityMapping<'m>
+impl<'m> core::panic::unwind_safe::RefUnwindSafe for parallax_core::EntityMapping<'m>
+impl<'m> core::panic::unwind_safe::UnwindSafe for parallax_core::EntityMapping<'m>
 pub struct parallax_core::EntityMetadata<'m, S: parallax_core::model::metadata::stage::Stage>
 impl parallax_core::EntityMetadata<'_, parallax_core::model::metadata::stage::Accepted>
 pub fn parallax_core::EntityMetadata<'_, parallax_core::model::metadata::stage::Accepted>::version_member(&self) -> core::option::Option<parallax_core::MemberPosition>
@@ -1755,7 +1781,8 @@ pub fn parallax_core::EntityMetadata<'m, parallax_core::model::metadata::stage::
 pub fn parallax_core::EntityMetadata<'m, parallax_core::model::metadata::stage::Accepted>::primary_key(&self) -> parallax_core::AttributeMetadata<'m>
 pub fn parallax_core::EntityMetadata<'m, parallax_core::model::metadata::stage::Accepted>::sequenced_key(&self) -> core::option::Option<parallax_core::SequencedKey<'m>>
 impl<'m> parallax_core::EntityMetadata<'m, parallax_core::model::metadata::stage::Accepted>
-pub fn parallax_core::EntityMetadata<'m, parallax_core::model::metadata::stage::Accepted>::layout(&self) -> core::option::Option<parallax_core::EntityLayout<'m>>
+pub fn parallax_core::EntityMetadata<'m, parallax_core::model::metadata::stage::Accepted>::mapping(&self) -> core::option::Option<parallax_core::EntityMapping<'m>>
+pub fn parallax_core::EntityMetadata<'m, parallax_core::model::metadata::stage::Accepted>::owned_table(&self) -> core::option::Option<&'m parallax_core::Table>
 pub fn parallax_core::EntityMetadata<'m, parallax_core::model::metadata::stage::Accepted>::owns_table(&self) -> bool
 impl<'m, S: core::clone::Clone + parallax_core::model::metadata::stage::Stage> core::clone::Clone for parallax_core::EntityMetadata<'m, S> where <S as parallax_core::model::metadata::stage::Stage>::Facets: core::clone::Clone
 pub fn parallax_core::EntityMetadata<'m, S>::clone(&self) -> Self
@@ -1771,15 +1798,20 @@ impl<'m, S> core::marker::Unpin for parallax_core::EntityMetadata<'m, S> where <
 impl<'m, S> core::marker::UnsafeUnpin for parallax_core::EntityMetadata<'m, S> where <S as parallax_core::model::metadata::stage::Stage>::Facets: core::marker::UnsafeUnpin
 impl<'m, S> core::panic::unwind_safe::RefUnwindSafe for parallax_core::EntityMetadata<'m, S> where <S as parallax_core::model::metadata::stage::Stage>::Facets: core::panic::unwind_safe::RefUnwindSafe
 impl<'m, S> core::panic::unwind_safe::UnwindSafe for parallax_core::EntityMetadata<'m, S> where <S as parallax_core::model::metadata::stage::Stage>::Facets: core::panic::unwind_safe::UnwindSafe
-pub struct parallax_core::EntityRow(_)
+pub struct parallax_core::EntityRow
 impl parallax_core::EntityRow
+pub fn parallax_core::EntityRow::get(&self, parallax_core::MemberPosition) -> core::option::Option<&parallax_core::Value>
 pub fn parallax_core::EntityRow::values(&self) -> impl core::iter::traits::exact_size::ExactSizeIterator<Item = core::option::Option<&parallax_core::Value>>
 impl core::clone::Clone for parallax_core::EntityRow
 pub fn parallax_core::EntityRow::clone(&self) -> Self
 impl core::cmp::PartialEq for parallax_core::EntityRow
 pub fn parallax_core::EntityRow::eq(&self, &Self) -> bool
+impl core::default::Default for parallax_core::EntityRow
+pub fn parallax_core::EntityRow::default() -> Self
 impl core::fmt::Debug for parallax_core::EntityRow
 pub fn parallax_core::EntityRow::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::iter::traits::collect::FromIterator<(parallax_core::MemberPosition, parallax_core::Value)> for parallax_core::EntityRow
+pub fn parallax_core::EntityRow::from_iter<I: core::iter::traits::collect::IntoIterator<Item = (parallax_core::MemberPosition, parallax_core::Value)>>(I) -> Self
 impl core::iter::traits::collect::FromIterator<core::option::Option<parallax_core::Value>> for parallax_core::EntityRow
 pub fn parallax_core::EntityRow::from_iter<I: core::iter::traits::collect::IntoIterator<Item = core::option::Option<parallax_core::Value>>>(I) -> Self
 impl core::marker::StructuralPartialEq for parallax_core::EntityRow
@@ -2672,29 +2704,6 @@ impl<'m> core::marker::Unpin for parallax_core::SequencedKey<'m>
 impl<'m> core::marker::UnsafeUnpin for parallax_core::SequencedKey<'m>
 impl<'m> core::panic::unwind_safe::RefUnwindSafe for parallax_core::SequencedKey<'m>
 impl<'m> core::panic::unwind_safe::UnwindSafe for parallax_core::SequencedKey<'m>
-pub struct parallax_core::SlotPosition(_)
-impl parallax_core::SlotPosition
-pub fn parallax_core::SlotPosition::index(self) -> usize
-impl core::clone::Clone for parallax_core::SlotPosition
-pub fn parallax_core::SlotPosition::clone(&self) -> Self
-impl core::cmp::Eq for parallax_core::SlotPosition
-impl core::cmp::PartialEq for parallax_core::SlotPosition
-pub fn parallax_core::SlotPosition::eq(&self, &Self) -> bool
-impl core::fmt::Debug for parallax_core::SlotPosition
-pub fn parallax_core::SlotPosition::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl core::hash::Hash for parallax_core::SlotPosition
-pub fn parallax_core::SlotPosition::hash<__H: core::hash::Hasher>(&self, &mut __H)
-impl core::marker::Copy for parallax_core::SlotPosition
-impl core::marker::StructuralPartialEq for parallax_core::SlotPosition
-impl core::marker::Forget for parallax_core::SlotPosition
-impl core::marker::Freeze for parallax_core::SlotPosition
-impl core::marker::Move for parallax_core::SlotPosition
-impl core::marker::Send for parallax_core::SlotPosition
-impl core::marker::Sync for parallax_core::SlotPosition
-impl core::marker::Unpin for parallax_core::SlotPosition
-impl core::marker::UnsafeUnpin for parallax_core::SlotPosition
-impl core::panic::unwind_safe::RefUnwindSafe for parallax_core::SlotPosition
-impl core::panic::unwind_safe::UnwindSafe for parallax_core::SlotPosition
 pub struct parallax_core::SortKey
 pub parallax_core::SortKey::attribute: parallax_core::Path
 pub parallax_core::SortKey::direction: parallax_core::SortDirection
@@ -2776,6 +2785,28 @@ impl core::marker::Unpin for parallax_core::Statement
 impl core::marker::UnsafeUnpin for parallax_core::Statement
 impl core::panic::unwind_safe::RefUnwindSafe for parallax_core::Statement
 impl core::panic::unwind_safe::UnwindSafe for parallax_core::Statement
+pub struct parallax_core::Table
+impl parallax_core::Table
+pub fn parallax_core::Table::column(&self, parallax_core::ColumnPosition) -> &parallax_core::Column
+pub fn parallax_core::Table::columns(&self) -> &[parallax_core::Column]
+pub fn parallax_core::Table::mapping_owner(&self) -> parallax_core::EntityId
+impl core::clone::Clone for parallax_core::Table
+pub fn parallax_core::Table::clone(&self) -> Self
+impl core::cmp::Eq for parallax_core::Table
+impl core::cmp::PartialEq for parallax_core::Table
+pub fn parallax_core::Table::eq(&self, &Self) -> bool
+impl core::fmt::Debug for parallax_core::Table
+pub fn parallax_core::Table::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for parallax_core::Table
+impl core::marker::Forget for parallax_core::Table
+impl core::marker::Freeze for parallax_core::Table
+impl core::marker::Move for parallax_core::Table
+impl core::marker::Send for parallax_core::Table
+impl core::marker::Sync for parallax_core::Table
+impl core::marker::Unpin for parallax_core::Table
+impl core::marker::UnsafeUnpin for parallax_core::Table
+impl core::panic::unwind_safe::RefUnwindSafe for parallax_core::Table
+impl core::panic::unwind_safe::UnwindSafe for parallax_core::Table
 pub struct parallax_core::TableOverride
 impl parallax_core::TableOverride
 pub fn parallax_core::TableOverride::new(core::option::Option<parallax_core::Location>, core::option::Option<alloc::string::String>) -> Self

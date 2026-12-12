@@ -1,6 +1,6 @@
 use std::num::NonZeroUsize;
 
-use super::{ReadLock, StatementCache, StatementShape};
+use super::{ReadInputs, ReadLock, StatementCache, StatementShape};
 use crate::database_binding::{Binding, Location, resolve};
 use crate::dialect::Dialect;
 use crate::form_model;
@@ -78,9 +78,13 @@ fn rendered_with(model: &DomainModel, plan: &ReadPlan, lock: ReadLock) -> (Strin
         model,
         &resolved,
     );
+    let inputs = ReadInputs {
+        plan,
+        parent_keys: &[],
+    };
     (
         template.sql().to_string(),
-        plan.binds(template.read_binds()),
+        super::binds(template.read_placeholders(), &inputs),
     )
 }
 
@@ -339,7 +343,7 @@ fn a_stream_page_captures_each_coordinate_and_seeks_after_the_last_root_kept() {
 }
 
 #[test]
-fn a_seek_whose_leading_nulls_come_last_reads_them_in_an_arm_of_their_own() {
+fn a_seek_whose_leading_nulls_come_last_reads_them_in_a_branch_of_their_own() {
     let model = model();
     let after = |predicate, coordinate| {
         streamed(
@@ -358,7 +362,7 @@ fn a_seek_whose_leading_nulls_come_last_reads_them_in_an_arm_of_their_own() {
     };
     let either = Predicate::Or(vec![id_is(1), id_is(2)]);
     let page = after(either, vec![Value::String("b".into()), Value::Int64(4)]);
-    let arm = |condition: &str| {
+    let branch = |condition: &str| {
         format!(
             "select t0.id, t0.note, t0.note parallax_seek_0, t0.id parallax_seek_1 \
              from px.wallet t0 where (t0.id = ? or t0.id = ?) and {condition} \
@@ -370,11 +374,11 @@ fn a_seek_whose_leading_nulls_come_last_reads_them_in_an_arm_of_their_own() {
         format!(
             "select u.id, u.note, u.parallax_seek_0, u.parallax_seek_1 from (({}) union all \
              ({})) u order by u.parallax_seek_0 asc, u.parallax_seek_1 asc limit ?",
-            arm(
+            branch(
                 "t0.note >= ? and (t0.note > ? or t0.note is null or (t0.note = ? and \
                  (t0.id > ? or t0.id is null)))"
             ),
-            arm("t0.note is null"),
+            branch("t0.note is null"),
         ),
         "the query's disjunction is grouped beside the seek"
     );
@@ -395,7 +399,7 @@ fn a_seek_whose_leading_nulls_come_last_reads_them_in_an_arm_of_their_own() {
             int(1),
             int(1)
         ],
-        "each arm binds the query's operands, the second arm after the first, and \
+        "each branch binds the query's operands, the second branch after the first, and \
          every cap reads what the limit leaves after the two roots delivered"
     );
     let nested = after(
@@ -421,7 +425,7 @@ fn a_seek_whose_leading_nulls_come_last_reads_them_in_an_arm_of_their_own() {
 }
 
 #[test]
-fn a_locking_page_or_two_arm_seek_locks_only_the_rows_it_joins_back_on_the_whole_key() {
+fn a_locking_page_or_two_branch_seek_locks_only_the_rows_it_joins_back_on_the_whole_key() {
     let model = model();
     let int = |value| Bind::Scalar(Value::Int64(value));
     let page = planned(&model, ObjectQuery::filtered(id_is(1)))
@@ -455,14 +459,14 @@ fn a_locking_page_or_two_arm_seek_locks_only_the_rows_it_joins_back_on_the_whole
             Some(vec![Value::String("b".into()), Value::Int64(4)]),
         )
     };
-    let one_arm = by_note(SortDirection::Descending, NullPlacement::NullsFirst);
+    let one_branch = by_note(SortDirection::Descending, NullPlacement::NullsFirst);
     assert_eq!(
-        locked(&model, &one_arm).0,
-        format!("{} for share of t0", sql(&model, &one_arm)),
-        "a one-arm seek locks its one select"
+        locked(&model, &one_branch).0,
+        format!("{} for share of t0", sql(&model, &one_branch)),
+        "a one-branch seek locks its one select"
     );
-    let two_arms = by_note(SortDirection::Ascending, NullPlacement::NullsLast);
-    let (unlocked, unlocked_binds) = rendered(&model, &two_arms);
+    let two_branches = by_note(SortDirection::Ascending, NullPlacement::NullsLast);
+    let (unlocked, unlocked_binds) = rendered(&model, &two_branches);
     let union = unlocked
         .strip_prefix("select u.id, u.note, u.parallax_seek_0, u.parallax_seek_1 from ")
         .and_then(|rest| {
@@ -470,7 +474,7 @@ fn a_locking_page_or_two_arm_seek_locks_only_the_rows_it_joins_back_on_the_whole
         })
         .unwrap();
     assert_eq!(
-        locked(&model, &two_arms),
+        locked(&model, &two_branches),
         (
             format!(
                 "select t0.id, t0.note, t0.note parallax_seek_0, t0.id parallax_seek_1 \
@@ -479,7 +483,7 @@ fn a_locking_page_or_two_arm_seek_locks_only_the_rows_it_joins_back_on_the_whole
             ),
             unlocked_binds
         ),
-        "both arms stay unlocked, and the outer select reads, orders and caps the table's rows"
+        "both branches stay unlocked, and the outer select reads, orders and caps the table's rows"
     );
 }
 

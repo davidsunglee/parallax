@@ -1,4 +1,4 @@
-use super::{Continuation, ReadPlan, RootBind};
+use super::{Continuation, ReadPlan};
 use crate::error::Error;
 use crate::neutral_type::NeutralType;
 use crate::object_query::{IncludePath, ObjectQuery, SortKey, UnbuiltClause};
@@ -71,7 +71,7 @@ fn every_surface_reaches_one_shape_and_binds_its_operand_apart_from_it() {
     );
     assert_eq!(typed.root_fetch(), built.root_fetch());
     assert_eq!(
-        typed.binds(&[RootBind::Operands]),
+        typed.operands(),
         [Bind::Scalar(Value::Int64(1))],
         "the shape holds no operand"
     );
@@ -92,11 +92,11 @@ fn a_read_of_at_most_one_root_keeps_a_tighter_authored_cap() {
         )
         .unwrap()
         .at_most_one()
-        .binds(&[RootBind::Rows])
+        .root_rows()
     };
-    assert_eq!(capped(None), [Bind::Scalar(Value::Int64(2))]);
-    assert_eq!(capped(Some(1)), [Bind::Scalar(Value::Int64(1))]);
-    assert_eq!(capped(Some(9)), [Bind::Scalar(Value::Int64(2))]);
+    assert_eq!(capped(None), 2);
+    assert_eq!(capped(Some(1)), 1);
+    assert_eq!(capped(Some(9)), 2);
     let refused = planned(
         &model,
         ObjectQuery {
@@ -123,24 +123,18 @@ fn a_page_reads_one_root_past_its_size_unless_the_cap_leaves_less() {
     };
     let window = |limit, size, offset| {
         let plan = page(limit, size, offset).unwrap();
-        let binds = plan.binds(&[RootBind::Operands, RootBind::Rows, RootBind::Offset]);
-        let reads = plan.reads_roots();
-        (binds, reads, plan.kept(usize::MAX))
+        let counts = [plan.root_rows(), plan.root_offset()];
+        (counts, plan.reads_roots(), plan.kept(usize::MAX))
     };
-    let counts = |counts: [i64; 2]| {
-        counts
-            .map(|count| Bind::Scalar(Value::Int64(count)))
-            .to_vec()
-    };
-    assert_eq!(window(None, 2, 0), (counts([3, 0]), true, 2));
-    assert_eq!(window(None, 2, 7), (counts([3, 7]), true, 2));
-    assert_eq!(window(Some(5), 2, 1), (counts([3, 1]), true, 2));
-    assert_eq!(window(Some(5), 2, 3), (counts([2, 3]), true, 2));
-    assert_eq!(window(Some(5), 2, 5), (counts([0, 5]), false, 2));
-    assert_eq!(window(Some(5), 2, 9), (counts([0, 9]), false, 2));
+    assert_eq!(window(None, 2, 0), ([3, 0], true, 2));
+    assert_eq!(window(None, 2, 7), ([3, 7], true, 2));
+    assert_eq!(window(Some(5), 2, 1), ([3, 1], true, 2));
+    assert_eq!(window(Some(5), 2, 3), ([2, 3], true, 2));
+    assert_eq!(window(Some(5), 2, 5), ([0, 5], false, 2));
+    assert_eq!(window(Some(5), 2, 9), ([0, 9], false, 2));
     assert_eq!(
         window(None, u64::MAX, u64::MAX),
-        (counts([i64::MAX, i64::MAX]), true, usize::MAX),
+        ([u64::MAX, u64::MAX], true, usize::MAX),
         "a window past what a statement binds reads every root there is"
     );
     assert_eq!(
@@ -173,15 +167,13 @@ fn a_stream_page_reads_one_root_past_its_size_unless_the_cap_leaves_less() {
                 coordinate: Box::new([Value::Int64(9)]),
             }),
         };
-        let rows = plan.binds(&[RootBind::Rows]);
-        (rows, plan.reads_roots(), plan.kept(usize::MAX))
+        (plan.root_rows(), plan.reads_roots(), plan.kept(usize::MAX))
     };
-    let rows = |rows: i64| vec![Bind::Scalar(Value::Int64(rows))];
-    assert_eq!(window(None, 2, 0), (rows(3), true, 2));
-    assert_eq!(window(None, 2, 6), (rows(3), true, 2));
-    assert_eq!(window(Some(5), 2, 2), (rows(3), true, 2));
-    assert_eq!(window(Some(5), 2, 4), (rows(1), true, 2));
-    assert_eq!(window(Some(4), 2, 4), (rows(0), false, 2));
+    assert_eq!(window(None, 2, 0), (3, true, 2));
+    assert_eq!(window(None, 2, 6), (3, true, 2));
+    assert_eq!(window(Some(5), 2, 2), (3, true, 2));
+    assert_eq!(window(Some(5), 2, 4), (1, true, 2));
+    assert_eq!(window(Some(4), 2, 4), (0, false, 2));
     assert_eq!(
         stream(None, 2)
             .unwrap()
@@ -189,8 +181,9 @@ fn a_stream_page_reads_one_root_past_its_size_unless_the_cap_leaves_less() {
                 delivered: 2,
                 coordinate: Box::new([Value::Int64(9)]),
             })
-            .binds(&[RootBind::Carrier(0)]),
-        [Bind::Scalar(Value::Int64(9))],
+            .continuation()
+            .map(|after| after.coordinate.clone()),
+        Some(Box::from([Value::Int64(9)])),
         "a carrier binds back as it was read"
     );
     assert_eq!(

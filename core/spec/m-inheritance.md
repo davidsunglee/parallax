@@ -129,7 +129,7 @@ is **not supported**: it would leave the family's root-owned as-of coordinate
 system, root-result identity, and relationship-propagation target ill-defined
 (see *Family invariants* below and the family-wide rejection rule there). Every
 physical Table in a temporal family uses the root's axes when Storage Layout
-selects its temporal-end physical primary-key slots (`m-storage-layout`);
+selects its temporal-end physical primary-key Columns (`m-storage-layout`);
 reads through the
 root, an intermediate abstract position, or a concrete subtype all resolve and
 inject the same root-owned axes (`m-temporal-read`, `m-navigate`).
@@ -154,7 +154,7 @@ attribute, and no descendant may declare one) or **entirely versioned together**
 mode, gates on — that same inherited column, `m-concurrency`). Physically this needs
 no new machinery: table-per-hierarchy already lands the root's version column in
 the one shared table every concrete subtype's rows occupy, and table-per-concrete-
-subtype Storage Layout includes the root's version Attribute slot in every
+subtype Storage Layout includes the root's version Attribute's Column in every
 concrete subtype's own table — the same composition that places the primary key
 and every ordinary inherited Attribute. Combining an explicit
 `optimisticLocking` Attribute with a temporal
@@ -180,12 +180,12 @@ in direct Columns, and where the others live, is composed once by
 
 **Table-per-hierarchy.** The whole family maps to **one shared table** declared
 by the root; descendants never repeat it. The root's `tag` column distinguishes
-rows. The shared Table's contributors are the family's complete declaration
+rows. The shared Table's Columns store the family's complete declaration
 sequence (*The family declaration sequence*); `m-storage-layout` composes their
-semantic tier order and effective physical nullability. A contributor
-applicable only to one concrete branch is
+semantic tier order and effective physical nullability. A Column storing a
+declaration applicable only to one concrete branch is
 physically nullable so sibling rows can omit it, while Entity-level validation
-retains its declared nullability. The `tag` column is **framework-owned
+retains the declaration's nullability. The `tag` column is **framework-owned
 metadata, not a declared attribute**: a concrete-subtype read injects
 `t0.<tag> = ?` (its `tagValue`); an abstract-target read projects the tag column
 raw so `_type` can be materialized (`m-sql` / `m-case-format`). `m-sql`
@@ -203,9 +203,9 @@ layout by `m-storage-layout`.
 Inheritance supplies a pure, total **table-group projection** of Candidate
 Metamodel family facts for `m-storage-layout`'s validation. It reads only the
 Candidate Metamodel, reports no Issue, and assumes no Rule Set has run. Each group
-names its Table, its mapping owner, its mapping provenance, its row owners, and its
-declaration contributors: Attribute, top-level Value Object, and table-per-hierarchy
-tag declarations.
+names its Table, its mapping owner, its mapping provenance, its row owners, and the
+declarations its Table stores: Attribute, top-level Value Object, and
+table-per-hierarchy tag declarations.
 
 The projection returns one mapping-owner group per standalone Entity, one per
 unambiguous table-per-hierarchy family, and one per unambiguous table-per-
@@ -235,7 +235,7 @@ provenance through four stable category passes: model primary-key Attributes,
 the optional root-owned
 TPH tag, remaining Attributes, then top-level Value Objects. Within an Attribute
 or Value Object pass, a concrete-table group visits root-to-concrete ancestry,
-and a shared-table group visits its family's contributors in the family
+and a shared-table group visits its family's declarations in the family
 declaration sequence order (*The family declaration sequence*), dormant participants
 included; a candidate family with no concrete subtype visits its root first,
 then its other participants in canonical Entity Identity order. Every local
@@ -245,22 +245,24 @@ diagnostic encounter order does not define accepted physical order. The
 projection supplies mapping-owner boundaries and declaration sequences only.
 `m-storage-layout` owns structural Table-owner uniqueness, physical-column
 uniqueness within an owner, semantic tiers, final table order, effective
-nullability, applicability sets, and physical primary keys.
+nullability, Entity Mappings, and physical primary keys.
 
 Disjoint table-per-concrete-subtype branches that declare structurally distinct
 Tables may therefore reuse a physical Column spelling because they remain
 different owner groups. An abstract union preserves per-branch declaration
 provenance even when two
 branch-local columns share that spelling; it never infers one declaration from
-the raw key. Sibling contributors in one shared table occupy one group and are
+the raw key. Sibling declarations in one shared table occupy one group and are
 subject to Storage Layout's physical collision rule.
 
 ### Materialized field keys
 
 Physical row keys and materialized graph keys are related but not identical. A
-materialized Entity node has four provenance-bearing contributor categories:
+materialized Entity node has four provenance-bearing key categories:
 
-1. scalar Attributes render under their physical column names;
+1. scalar Attributes render under their declared member names, never the
+   physical Columns that store them (`m-case-format`
+   [*Graph keys and back-reference cycles*](m-case-format.md#graph-keys-and-back-reference-cycles));
 2. top-level Value Objects render under their canonical occurrence names, even
    when their document storage columns differ;
 3. loaded relationships render under their canonical local relationship names,
@@ -280,23 +282,28 @@ Those categories stay distinct in the rendered node. In
 particular, a Value Object document column whose physical name equals a
 relationship name is legal when the Value Object's canonical occurrence name is
 different: attaching the relationship MUST neither overwrite the document nor
-cause the relationship to be renamed as the Value Object. The physical document
-key is an input-row key, not the occurrence's rendered graph key.
+cause the relationship to be renamed as the Value Object. Every physical Column
+spelling, a document's included, is an input-row key, never a rendered graph key.
 
-Every key that can coexist on one concrete node MUST nevertheless be distinct in
-the rendered mapping. Formation rejects an Attribute physical column that equals
-an applicable Value Object occurrence name or broad relationship name. It also
-reserves every `<relationshipName>[` prefix from applicable Attribute physical
-columns because narrowed views occupy that derived-key namespace. A member name
-begins with a lowercase letter (`m-metamodel`), so no member can spell `_type`. No
-Entity, inheritance participant or not, may store an Attribute or a Value Object in
-a Column spelled `_type`, and no family may name its tag column `_type`. That key
-therefore always means the node's concrete Entity; whether a node carries it still
-depends on participation. These ambiguities
-are `inheritance-materialization-key-collision`; a materializer MUST NOT choose a
-winner. Foundational canonical member-name collisions remain
-`metamodel-local-member-collision`, and duplicate physical contributors remain
-`storage-layout-column-collision` (`m-storage-layout`).
+Every key that can coexist on one concrete node MUST be distinct in the
+rendered mapping, and declared names already make it so. Declared member names
+are distinct across a node's members (`metamodel-local-member-collision`,
+`inheritance-member-shadowing`), a narrowed-view key contains `[`, which no
+member name does, and a member name begins with a lowercase letter
+(`m-metamodel`), so no member can spell `_type`. That key therefore always means
+the node's concrete Entity; whether a node carries it still depends on
+participation.
+
+Formation additionally constrains physical Column spellings against those key
+categories. This is a rule over physical Columns, not a guard against a rendered
+key collision. Formation rejects an Attribute physical column that equals an
+applicable Value Object occurrence name or broad relationship name. It also
+reserves every `<relationshipName>[` prefix, the derived narrowed-view key
+spelling, from applicable Attribute physical columns. No Entity, inheritance
+participant or not, may store an Attribute or a Value Object in a Column spelled
+`_type`, and no family may name its tag column `_type`. These rejections are
+`inheritance-materialization-key-collision`; duplicate physical Column claims
+remain `storage-layout-column-collision` (`m-storage-layout`).
 
 ## Subtype Selection
 
@@ -526,8 +533,8 @@ enumerate a family's concretes:
   relationship quantifier, and the `union all` branch order of a to-one hop
   (`m-navigate`, `m-sql`);
 - the derived **narrowed view key** `<rel>[<Concrete>,<Concrete>]` (`m-read-planning`);
-- the per-subtype contributor visitation order used by Storage Layout's shared
-  Table and cross-table position composition (`m-storage-layout`).
+- the per-subtype declaration visitation order used by Storage Layout's shared
+  Table and cross-table Concrete Selection Mappings (`m-storage-layout`).
 
 Three orderings are deliberately **not** this alphabetical sibling order and are
 specified elsewhere:
@@ -643,13 +650,14 @@ owns the complete code-set declaration; this module owns each code's meaning.
   each independent mapping owner; `m-storage-layout` rejects a second owner of
   one structural Table, then checks every physical Column claim within the
   uniquely owned boundary.
-- **Materialized field keys do not collide** — the scalar-column, canonical
-  Value Object, relationship/narrowed-view, and synthetic `_type`
-  keyspaces described under *Materialized field keys* remain unambiguous on
-  every concrete node (`inheritance-materialization-key-collision`). Value Object
-  storage keys retain provenance and therefore do not collide merely because a
-  relationship has the same local name; only `_type` is refused to them, on every
-  Entity.
+- **Physical Columns stay apart from materialized field keys** — an Attribute
+  physical column may not equal an applicable Value Object occurrence name or
+  broad relationship name, nor begin with a reserved `<relationshipName>[`
+  prefix, and no Column may be spelled `_type`, as described under
+  *Materialized field keys* (`inheritance-materialization-key-collision`). Value
+  Object storage keys retain provenance and therefore do not collide merely
+  because a relationship has the same local name; only `_type` is refused to
+  them, on every Entity.
 
 ## The Inheritance Facet
 
@@ -745,8 +753,8 @@ sequences rather than absence so the validator can classify the empty selection.
   Entity contributes exactly once, its members in declaration order, so every
   Attribute and Value Object appears exactly once with its declaring identity
   preserved. The framework-owned tag column is not a declared Attribute and
-  is never in these sequences; Storage Layout supplies its physical slot and
-  `m-sql` retains the semantics for when that slot is projected or filtered.
+  is never in these sequences; Storage Layout supplies its physical Column and
+  `m-sql` retains the semantics for when that Column is projected or filtered.
 
 `position(...)` resolves over per-Entity formation output, never a repeated
 whole-model walk, and every returned sequence is immutable.
@@ -754,8 +762,8 @@ whole-model walk, and every returned sequence is immutable.
 ### The family declaration sequence
 
 A family's **complete declaration sequence** holds every family participant's
-declared Attributes and top-level Value Objects, in the contributor order below.
-`m-storage-layout` composes shared Tables and position views from it.
+declared Attributes and top-level Value Objects, in the order below.
+`m-storage-layout` composes shared Tables and Concrete Selection Mappings from it.
 
 1. The root's projection over its effective concrete-subtype set, exactly as
    `superset_attributes` and `superset_value_objects` order it above.
@@ -777,7 +785,7 @@ declared members.
 
 `family(root)` answers the two complete sequences for a family root, including
 every standalone Entity, and is absent for any other identity. The sequences are
-the accepted declaration values, and reading them never recomputes contributor
+the accepted declaration values, and reading them never recomputes their
 order.
 
 ## Prior art (Reladomo)

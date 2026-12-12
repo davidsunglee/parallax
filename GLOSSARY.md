@@ -13,8 +13,11 @@ contract owners; this index does not add requirements.
 | Neutral Type / Neutral Value | Portable logical types and their managed values | [Core](core/spec/m-core.md) |
 | Model Formation | Validation and composition of model declarations | [Formation](core/spec/m-model-formation.md) |
 | Inheritance Family | One closed tree of entity declarations | [Inheritance](core/spec/m-inheritance.md) |
-| Storage Layout | Mapping from logical members to physical storage | [Storage](core/spec/m-storage-layout.md) |
+| Storage Layout | Mapping from logical members to physical storage: Tables and Columns that name no member, and the mappings that place each member on them | [Storage](core/spec/m-storage-layout.md#layout-values) |
 | Mapping Owner | The one Entity whose declaration owns a table: a standalone Entity, a table-per-hierarchy root, or a table-per-concrete-subtype concrete subtype | [Storage](core/spec/m-storage-layout.md) |
+| Table / Table Layout / Column | A Mapping Owner's physical table, the value stating its Columns in table order, and one Column: its name, data type, nullability, and tier, which names the discriminator and shared document Columns | [Storage](core/spec/m-storage-layout.md#tables-and-columns) |
+| Entity Mapping / Member Placement | One row-owning Entity's placement of each member on its Table — a Column, or a Document Path inside one — and so the only statement of which Column stores which member and which rows store it | [Storage](core/spec/m-storage-layout.md#entity-mappings) |
+| Concrete Selection / Concrete Selection Mapping | The canonical concrete Entities a read's position resolves to, and how they line up in one result: one shared table, or one table per concrete with absent Columns padded | [Storage](core/spec/m-storage-layout.md#entity-and-selection-views) |
 | Logical Allocator | A model-wide key-generation identity that equal keys share deliberately, placed apart from the tables drawing keys from it | [Key generation](core/spec/m-pk-gen.md#logical-allocators) |
 | Database Binding | One deployment's placement of a model's tables and sequences, distinct from Entity identity, the model's declared names, and adapter connectivity | [Database binding](core/spec/m-database-binding.md) |
 | Resolved Binding / Physical Table / Physical Sequence | A Database Binding resolved against one model, and the qualifier and raw local name it gives each Mapping Owner's table and each Logical Allocator's sequence | [Database binding](core/spec/m-database-binding.md#resolving-a-binding-against-a-model) |

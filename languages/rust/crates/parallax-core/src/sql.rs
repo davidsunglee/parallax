@@ -1,6 +1,7 @@
 //! SQL: the one renderer of every statement's text from its shape and the
 //! model, and the bounded cache that renders each shape once per root.
 
+mod placeholder;
 mod read;
 mod text;
 mod write;
@@ -12,10 +13,13 @@ use crate::cache::LruCache;
 use crate::database_binding::ResolvedBinding;
 use crate::model::{DomainModel, EntityId, MemberPosition};
 use crate::object_query::MemberSortKey;
-use crate::planned_step::{Bound, ChangeKind, PlannedStep};
+use crate::planned_step::{ChangeKind, PlannedStep};
 use crate::predicate::JoinedPredicate;
-use crate::read_planning::{ReadPlan, RootBind, TreePositionFetch};
+use crate::read_planning::{ReadPlan, TreePositionFetch};
 use crate::value::{MemberMask, Value};
+pub(crate) use placeholder::{
+    InputSupplier, Placeholder, ReadInput, ReadInputs, WriteInput, binds,
+};
 use read::{Clauses, render_read};
 use write::{Write, render_grouped, render_write};
 
@@ -26,6 +30,9 @@ pub(crate) enum StatementShape {
     Read {
         entity: EntityId,
         predicate: JoinedPredicate,
+        /// The member an included position's rows are matched on against
+        /// its parent's keys.
+        parent_keys: Option<MemberPosition>,
         sort_keys: Arc<[MemberSortKey]>,
         window: Window,
         lock: ReadLock,
@@ -134,6 +141,7 @@ impl StatementShape {
         Self::Read {
             entity,
             predicate: fetch.predicate.clone(),
+            parent_keys: fetch.parent_keys,
             sort_keys: Arc::clone(&fetch.sort_keys),
             window,
             lock,
@@ -182,43 +190,41 @@ impl StatementShape {
 }
 
 /// A shape's text, the cell of each member of the entity a read returns and
-/// of each coordinate a stream page captures, and what each placeholder
-/// binds.
+/// of each sort-key value a stream page captures, and what each of its
+/// placeholders binds, in text order.
 #[derive(Debug)]
 pub(crate) struct StatementTemplate {
     sql: Arc<str>,
-    /// Each member's cell, in member order: the member's slot taken through
-    /// the inverse of the select list, which projects slots in its own order.
+    /// Each member's cell, in member order.
     member_cells: Box<[usize]>,
-    /// The cell capturing each Continuation Order term's coordinate, in
+    /// The cell capturing each Continuation Order term's sort-key value, in
     /// term order; none but a stream page's.
-    coordinate_cells: Box<[usize]>,
-    /// What each of a write's placeholders binds, in order.
-    bound: Box<[Bound]>,
-    /// What each run of a root read's placeholders binds from its plan, in
-    /// order.
-    read_binds: Box<[RootBind]>,
+    capture_cells: Box<[usize]>,
+    /// A read's placeholders; none for a write.
+    read_placeholders: Box<[Placeholder<ReadInput>]>,
+    /// A write's placeholders; none for a read.
+    write_placeholders: Box<[Placeholder<WriteInput>]>,
 }
 
 impl StatementTemplate {
-    pub(crate) fn bound(&self) -> &[Bound] {
-        &self.bound
-    }
-
-    pub(crate) fn read_binds(&self) -> &[RootBind] {
-        &self.read_binds
-    }
-
-    pub(crate) fn coordinate_cells(&self) -> &[usize] {
-        &self.coordinate_cells
-    }
-
     pub(crate) fn sql(&self) -> &Arc<str> {
         &self.sql
     }
 
     pub(crate) fn member_cells(&self) -> &[usize] {
         &self.member_cells
+    }
+
+    pub(crate) fn capture_cells(&self) -> &[usize] {
+        &self.capture_cells
+    }
+
+    pub(crate) fn read_placeholders(&self) -> &[Placeholder<ReadInput>] {
+        &self.read_placeholders
+    }
+
+    pub(crate) fn write_placeholders(&self) -> &[Placeholder<WriteInput>] {
+        &self.write_placeholders
     }
 }
 
@@ -254,6 +260,7 @@ fn render(
         StatementShape::Read {
             entity,
             predicate,
+            parent_keys,
             sort_keys,
             window,
             lock,
@@ -262,6 +269,7 @@ fn render(
             model.entity_by_id(*entity),
             Clauses {
                 predicate,
+                parent_keys: *parent_keys,
                 sort_keys,
                 window,
                 lock: *lock,
@@ -274,6 +282,7 @@ fn render(
             rows,
         } => render_write(
             Write::Insert(stated, *rows),
+            model,
             model.entity_by_id(*entity),
             binding,
         ),
@@ -283,11 +292,13 @@ fn render(
             address,
         } => render_write(
             Write::Update(stated, *address),
+            model,
             model.entity_by_id(*entity),
             binding,
         ),
         StatementShape::Delete { entity, address } => render_write(
             Write::Delete(*address),
+            model,
             model.entity_by_id(*entity),
             binding,
         ),
@@ -296,6 +307,7 @@ fn render(
             assigned,
             gate,
         } => render_grouped(
+            model,
             model.entity_by_id(*entity),
             binding,
             assigned.as_ref(),

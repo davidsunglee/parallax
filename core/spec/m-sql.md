@@ -176,8 +176,9 @@ a proper subset of the derived list. The `orderBy` and `limit` clauses never
 change the list.
 
 Inheritance first resolves the target and every narrowing to one canonical
-effective concrete-Entity sequence, which fixes one logical contributor order and,
-for each physical Table, the contributors that Table supplies (`m-storage-layout`).
+effective concrete-Entity sequence, its Concrete Selection, whose mapping fixes
+one logical cell order and, for each physical Table, the Columns that Table
+supplies (`m-storage-layout`).
 
 For each physical branch, SQL selects from the layout values as follows:
 
@@ -201,8 +202,8 @@ For each physical branch, SQL selects from the layout values as follows:
 4. A table-per-concrete-subtype abstract read appends the SQL-owned
    `family_variant` literal to each branch. It is not a layout slot. Typed `NULL`
    placeholders and collision-safe aliases are likewise SQL renderings over a
-   branch's absent slot entries.
-5. Under Relational Document Layout, the shared Structured Column slot is
+   branch's padded cells.
+5. Under Relational Document Layout, the shared Structured Column is
    projected **once** for a branch that needs it, and not at all for a branch
    that does not. Two independent needs reach it. A read whose requested members
    include one placed at a Document Path needs it to produce that member. An
@@ -221,10 +222,10 @@ For each physical branch, SQL selects from the layout values as follows:
 Within one Table, selected physical slots retain `TableLayout.columns` order:
 `Identity`, `Discriminator`, `Domain`, `Temporal`, `Audit`, then `Document`, with
 stable declaration order inside each tier. A cross-table
-table-per-concrete-subtype union uses the Position Layout's one logical
-contributor sequence and aligns each branch through its slot-or-absence map.
-Duplicate removal is by structural contributor identity, never by a Column or
-result-key spelling. Per-type rendering seams — the `bytes`
+table-per-concrete-subtype union uses the Concrete Selection Mapping's one
+logical cell sequence and aligns each branch through its mapped table's
+Column-or-absence entries. Duplicate removal is by declaration identity, never by
+a Column or result-key spelling. Per-type rendering seams — the `bytes`
 `encode(t0.payload, ?) payload_hex` form (`m-dialect` *Bytes cell*) or reserved-word
 quoting `t0."order"` — render a selected slot without changing its position.
 
@@ -245,11 +246,11 @@ dialects. Repeating the slot expression is required: no driver-decoded value may
 stand in for the SQL-level discriminator.
 
 Pairs appear in slot order. The presence cell is execution metadata, not a result
-alias or an observable result field. A branch that has no applicable Document
-contributor projects `false` as its presence cell and the existing typed `NULL`
-placeholder as its document cell. The pair occupies the Document contributor's one
+alias or an observable result field. A branch whose Table stores no Column for a
+`Document` cell projects `false` as its presence cell and the existing typed `NULL`
+placeholder as its document cell. The pair occupies the `Document` cell's one
 position in layout ordering; the presence cell does not become a second logical
-contributor.
+cell.
 
 Each pair crosses the port as one `m-core` `DocumentRead` under the document cell's
 ordinary result key, with the presence cell gone (`m-db-port`). Consequently no row
@@ -549,22 +550,22 @@ conforming. A coordinate the emitted ordering placed last leaves every branch
 dropped; the seek then admits nothing (`1 = 0`) and the page is an ordinary
 statement returning no root.
 
-**A continuing page over a direct leading Column has two arms where its NULLs come
-last.** For any non-null leading carrier, regardless of the term's declared
-nullability or the number of terms, the first arm hoists the redundant non-strict
+**A continuing page over a direct leading Column has two branches where its NULLs
+come last.** For any non-null leading carrier, regardless of the term's declared
+nullability or the number of terms, the first branch hoists the redundant non-strict
 range `col >=|<= ?` as its own top-level conjunct. The disjunction alone offers a
 planner nothing to push down, so the hoist is the range the planner can seek on. It
 also excludes `NULL`; where the emitted placement ranks `NULL` after the coordinate,
-a second disjoint arm applies the caller's predicate with `col is null` and no seek
-ties, so it admits the whole NULL tail. Each arm carries the continuing page's order
+a second disjoint branch applies the caller's predicate with `col is null` and no seek
+ties, so it admits the whole NULL tail. Each branch carries the continuing page's order
 and limit. They join with `union all` under an outer order by the capture aliases and
-an outer limit of the same size. The non-NULL arm therefore keeps the seekable range
+an outer limit of the same size. The non-NULL branch therefore keeps the seekable range
 without omitting a root from the ordered result, including a stored `NULL` under a
-dropped `NOT NULL` constraint. Where placement ranks `NULL` first, the range arm alone
+dropped `NOT NULL` constraint. Where placement ranks `NULL` first, the range branch alone
 is complete because the NULL region is already behind the coordinate.
 
 When a read must take the shared row lock on PostgreSQL, the
-two-arm form keeps both union inputs unlocked: PostgreSQL permits no locking
+two-branch form keeps both union inputs unlocked: PostgreSQL permits no locking
 clause on a `UNION` result or either input. The outer SELECT joins the derived
 relation back to the read's one physical base Table as `t0`, equating EVERY
 column of that Table Layout's `physical_primary_key` in canonical key order,
@@ -620,13 +621,13 @@ Continuation Order names and still author the pages that continue past it
 
 Seek binds append after the caller's authored predicate binds, so bind order stays
 caller-first; the ordering clause's own path binds follow them, and the cap last.
-In a two-arm continuing page all binds of the non-NULL range arm precede all binds of
-the NULL-tail arm. In PostgreSQL's locking form, the outer projection's scalar
-encoding and capture-path binds precede both arms. Encoded base-key expressions in
-the identity join follow both arms in physical-key order, followed by the outer
+In a two-branch continuing page all binds of the non-NULL range branch precede all
+binds of the NULL-tail branch. In PostgreSQL's locking form, the outer projection's scalar
+encoding and capture-path binds precede both branches. Encoded base-key expressions in
+the identity join follow both branches in physical-key order, followed by the outer
 physical ordering's path binds and the cap. All three cap binds carry the same requested page size. A capture cell's path
-binds precede every bind below them in its arm — a wrapped `union all`'s branch binds
-included — because the cell's holes precede them in the text. A statement whose
+binds precede every bind below them in the select projecting the cell — a wrapped
+`union all`'s branch binds included — because the cell's holes precede them in the text. A statement whose
 fragments are assembled in any other order sends one fragment's data to another's
 placeholder.
 
@@ -670,7 +671,7 @@ It selects the window in an **unlocked candidate relation** `p` instead — the
 query's predicate, the Continuation Order, and `limit ? offset ?` over the read's
 physical base Table, projecting the candidate identities — and joins it back to
 that Table as `t0` on EVERY column of its `physical_primary_key`, in canonical key
-order, exactly as the two-arm locking continuation does (*Continuation
+order, exactly as the two-branch locking continuation does (*Continuation
 coordinates*). The outer select projects payload and revision evidence from `t0`,
 orders by the Continuation Order over `t0`, carries no predicate, cap, or offset
 of its own, and ends with the dialect's shared-row-lock suffix:
@@ -686,7 +687,7 @@ The candidate relation restarts rule 1's alias sequence, as a wrapped union's
 branches do. It returns no state the page publishes, and the predicate is not
 re-applied outside it. The form is one statement and one atomic shared-lock
 acquisition covering exactly the delivered roots and the lookahead. The key rules
-of the two-arm form carry over: a temporal key includes every physical edge
+of the two-branch form carry over: a temporal key includes every physical edge
 component, a table-per-hierarchy or single-concrete read joins its shared or
 concrete Table's complete key, an encoded key compares the base key through the
 same lossless projection, and a variant-partitioned read's tag-filtered branches
@@ -1741,7 +1742,7 @@ binds `[5, 'dog']`.
 #### Abstract-read projection and `_type`
 
 An **abstract-target** read must materialize complete concrete instances, so its
-projection selects the complete Position Layout superset reachable from the
+projection selects the complete Concrete Selection Mapping superset reachable from the
 position plus the raw discriminator slot (resolved Q6). The slot sequence follows
 the shared Table Layout's semantic tiers; canonical concrete order from
 `m-inheritance` remains the stable encounter order within a tier. A subtype slot
@@ -1781,7 +1782,7 @@ Storage Layout.
 A read whose queried position resolves to a **single** concrete subtype is an
 **ordinary single-table read** of that subtype's table — no tag predicate, no
 `union all`. The subtype is selected by *which* table is queried. The projection is
-the applicable slots from its Entity Layout view, and it projects **no
+the Columns its Entity Layout lists, and it projects **no
 `family_variant` literal**, because the queried concrete Entity supplies the result's
 `_type`:
 
@@ -1802,28 +1803,28 @@ table (each branch's alias scheme restarts at `t0`, and the branch order is
 preserved). A sibling branch outside the effective set contributes no branch — an
 abstract-subtype read `union all`s only that subtype's concrete descendants.
 
-Every branch projects the **same stable Position Layout sequence**. Declaration-
-backed contributors follow `Identity`, `Domain`, `Temporal`, `Audit`, then
-`Document` tier order (there is no physical discriminator), with root-first
-ancestry, local declaration order, and canonical concrete order stable within
-each tier. The SQL-owned **`family_variant`** literal follows those contributors.
+Every branch projects the **same stable Concrete Selection Mapping cell
+sequence**. Declaration-backed cells follow `Identity`, `Domain`, `Temporal`,
+`Audit`, then `Document` tier order (there is no physical discriminator), with
+root-first ancestry, local declaration order, and canonical concrete order stable
+within each tier. The SQL-owned **`family_variant`** literal follows those cells.
 
-Result aliases for the declaration-backed contributors are allocated
-hygienically in that Position Layout order. Before allocation, the complete
-reservation set is every contributor's physical column spelling plus the synthetic
-`family_variant` carrier. A contributor retains its physical spelling as the result
+Result aliases for the declaration-backed cells are allocated
+hygienically in that cell order. Before allocation, the complete
+reservation set is every cell's physical column spelling plus the synthetic
+`family_variant` carrier. A cell retains its physical spelling as the result
 alias only when that spelling occurs once in the superset and is not
-`family_variant`. Every other contributor receives the first unallocated
+`family_variant`. Every other cell receives the first unallocated
 `parallax_attr_N`, starting at `N = 0`; allocation skips candidates in the complete
 reservation set and aliases already allocated. Thus an authored physical
-`parallax_attr_0` remains reserved even when another contributor needs an internal
+`parallax_attr_0` remains reserved even when another cell needs an internal
 alias, and a physical `family_variant` never collides with the synthetic carrier.
-The same allocated alias occupies that contributor's slot in every branch, whether
+The same allocated alias occupies that cell's position in every branch, whether
 the branch projects its column or a typed `NULL` placeholder.
 
 After execution, materialization uses the selected branch's exact concrete identity
-to remap each applicable result alias back to that contributor's physical column
-spelling and discards non-applicable duplicate-spelling slots. Internal aliases are
+to remap each applicable result alias back to that cell's physical column
+spelling and discards non-applicable duplicate-spelling cells. Internal aliases are
 never member names and never appear in the materialized graph unless an authored
 physical column itself has that spelling.
 
@@ -1871,7 +1872,7 @@ result-shape tail (*Clause order*) against that alias:
 ```
 
 Every clause but the tail stays where the unordered read puts it: the caller's
-predicate keeps lowering **inside** each branch, where that branch's own Table Layout
+predicate keeps lowering **inside** each branch, where that branch's own Entity Mapping
 resolves each member's Column, and each branch keeps restarting its own `t0, t1, …`
 sequence (rule 1 scopes per branch, and the wrap adds one table-less outer scope). A
 cap therefore applies to the union's rows rather than to each branch's, and its `?`
@@ -1886,8 +1887,8 @@ and the outer select expands the pair over that alias. That relocation is the on
 respect in which a wrapped branch's projection differs from the same branch's
 unwrapped: where the pair is assembled moves, and nothing a branch reads does.
 
-An `order by` key names the **result alias** its contributor was allocated above,
-never a branch's physical spelling, so a contributor holding an internal
+An `order by` key names the **result alias** its cell was allocated above,
+never a branch's physical spelling, so a cell holding an internal
 `parallax_attr_N` alias is ordered by that alias. A key over a member the layout
 placed inside a Structured Column lowers to the same extraction and typed cast a
 predicate over it does, taken against the union alias. The positional rule

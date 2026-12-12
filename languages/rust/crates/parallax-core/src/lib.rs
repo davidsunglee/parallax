@@ -58,7 +58,7 @@ pub use read_delivery::{
     StreamAfterPage, TreePositionEntries,
 };
 pub use read_planning::{IncludeTree, IncludedRelationship, ReadPlan, entity_named};
-pub use storage_layout::{ColumnSlot, ColumnTier, EntityLayout, SlotContributor, SlotPosition};
+pub use storage_layout::{Column, ColumnPosition, ColumnTier, ColumnType, EntityMapping, Table};
 pub use unit_work::{
     DeferredPayload, Opening, Payload, Source, StatedKey, WriteEvidence, WriteIntent,
 };

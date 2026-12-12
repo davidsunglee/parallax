@@ -14,10 +14,11 @@ use crate::database_binding::ResolvedBinding;
 use crate::database_call::{Pace, call};
 use crate::error::{Error, ErrorKind};
 use crate::model::{DomainModel, EntityId, EntityMetadata, MemberPosition};
-use crate::neutral_type::NeutralType;
 use crate::port::{Bind, PortConnection, PortError, ResultSet, ResultSetRow, Statement};
 use crate::read_planning::{Continuation, IncludeTree, ReadPlan};
-use crate::sql::{ReadLock, StatementCache, StatementShape, StatementTemplate, Window};
+use crate::sql::{
+    ReadInputs, ReadLock, StatementCache, StatementShape, StatementTemplate, Window, binds,
+};
 use crate::value::{EntityRow, KeyValue, ObjectKey, Value};
 use crate::value_types::ConversionError;
 
@@ -103,7 +104,7 @@ impl TreePositionRows {
         let row = rows.row(row);
         ordered
             .iter()
-            .zip(template.coordinate_cells())
+            .zip(template.capture_cells())
             .map(|(&member, &cell)| {
                 row.value(cell, entity.member(member).neutral_type())
                     .map_err(|error| Error::from(PortError::Cell(error)))
@@ -617,7 +618,11 @@ pub(crate) async fn read(
     let root = if plan.reads_roots() {
         let shape = StatementShape::read(plan, reading.lock(tree.entity(0)));
         let template = reading.template(&shape);
-        let binds = plan.binds(template.read_binds());
+        let inputs = ReadInputs {
+            plan,
+            parent_keys: &[],
+        };
+        let binds = binds(template.read_placeholders(), &inputs);
         let mut answers = reading.run(vec![(template, binds)]).await?;
         answers.pop().unwrap_or_else(|| unreachable!())
     } else {
@@ -751,10 +756,13 @@ impl FetchedGraphBuilder<'_> {
                 let fetch = fetch.unwrap_or_else(|| unreachable!());
                 let shape =
                     StatementShape::fetch(entity, fetch, Window::Whole, reading.lock(entity));
-                (
-                    reading.template(&shape),
-                    vec![Bind::Array(self.key_type(tree_position), keys.clone())],
-                )
+                let template = reading.template(&shape);
+                let inputs = ReadInputs {
+                    plan: self.plan,
+                    parent_keys: keys,
+                };
+                let binds = binds(template.read_placeholders(), &inputs);
+                (template, binds)
             })
             .collect();
         let mut answers = reading.run(requests).await?.into_iter();
@@ -822,19 +830,6 @@ impl FetchedGraphBuilder<'_> {
             .map(|key| key.0.clone())
             .collect();
         Ok((joined, keys))
-    }
-
-    /// The type of the parent member whose distinct values `tree_position`'s
-    /// fetch binds as one array.
-    fn key_type(&self, tree_position: u32) -> NeutralType {
-        let tree = self.plan.includes();
-        let (parent, _) = tree.parent(tree_position).unwrap_or_else(|| unreachable!());
-        let navigation = tree.arrived_by(tree_position);
-        let navigation = navigation.unwrap_or_else(|| unreachable!());
-        self.model
-            .entity_by_id(tree.entity(parent))
-            .member(navigation.source_member())
-            .neutral_type()
     }
 
     /// What the entries of a back reference below `parent` are, and its

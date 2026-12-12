@@ -7,8 +7,10 @@ pub use parallax::BindingIssue
 pub use parallax::BindingPhase
 pub use parallax::BindingRefusal
 pub use parallax::Cardinality
-pub use parallax::ColumnSlot
+pub use parallax::Column
+pub use parallax::ColumnPosition
 pub use parallax::ColumnTier
+pub use parallax::ColumnType
 pub use parallax::Concurrency
 pub use parallax::ConversionError
 pub use parallax::DatabaseError
@@ -17,7 +19,7 @@ pub use parallax::DomainModel
 pub use parallax::Edition
 pub use parallax::Entity
 pub use parallax::EntityIdentity
-pub use parallax::EntityLayout
+pub use parallax::EntityMapping
 pub use parallax::EntityMetadata
 pub use parallax::EntityRow
 pub use parallax::Error
@@ -28,6 +30,7 @@ pub use parallax::InheritanceStrategy
 pub use parallax::IsolationLevel
 pub use parallax::JoinMetadata
 pub use parallax::KeySequence
+pub use parallax::MemberPosition
 pub use parallax::ModelIssue
 pub use parallax::ModelIssues
 pub use parallax::ModelLocation
@@ -43,10 +46,9 @@ pub use parallax::RelationshipKind
 pub use parallax::RelationshipMetadata
 pub use parallax::RelationshipOrderMetadata
 pub use parallax::RetryPolicy
-pub use parallax::SlotContributor
-pub use parallax::SlotPosition
 pub use parallax::SortDirection
 pub use parallax::StorageLayout
+pub use parallax::Table
 pub use parallax::TemporalDimension
 pub use parallax::Temporality
 pub use parallax::Time

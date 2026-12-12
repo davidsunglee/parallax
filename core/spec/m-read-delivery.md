@@ -433,7 +433,7 @@ missing member, a JSON null, and a wrong-kind parent all do to a document-reside
 term — the emitted clause still ranks that `NULL` somewhere, and the seek's branches
 are measured against where it ranked it, so the root is still admitted. For a direct
 leading Column, a continuing page whose placement leaves NULLs ahead joins a
-NULL-tail arm to its seekable non-NULL range, so even a stored `NULL` under a dropped
+NULL-tail branch to its seekable non-NULL range, so even a stored `NULL` under a dropped
 `NOT NULL` constraint is admitted. A coordinate missing after execution is a
 violation of the `m-sql` / `m-db-port` contract rather than a stream state.
 
