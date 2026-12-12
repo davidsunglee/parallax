@@ -132,6 +132,16 @@ while let Some(order) = orders.try_next().await? { .. }
 - **`.checked()`** hands back roots whose stored data is invalid as values in
   place of failing the read
   ([Invalid stored data](../../../core/spec/m-read-delivery.md#invalid-stored-data)).
+  It is the last setting of a `find`, a `page` or a stream, and each root it
+  delivers is a `Result<Node<T>, InvalidRoot>`, in result order. An
+  `InvalidRoot` lists its issues: each a code, the entity it is reported at,
+  and the rejected stored value, which only `rejected_value()` returns and
+  which no printing of the issue or the root shows. Unchecked, a `find` or a
+  `page` fails at its `?` with the kind `InvalidData` and the first invalid
+  root's code once every root is read, and a stream fails at the invalid
+  root after every root before it. The `InvalidRoot` converts into that
+  error, so `root?` inside a loop over a checked result is the unchecked
+  read's behavior.
 - **`page(query, size)`** reads one page
   ([Paged delivery](../../../core/spec/m-read-delivery.md#paged-delivery));
   `.offset(n)` counts results, and a page starts at the first unless it is
@@ -173,6 +183,7 @@ while let Some(order) = orders.try_next().await? { .. }
 | A to-many accessor, or `many(name)` of a `Node<Wire>` | `NodeList<T>` | One node's targets. Iterates as `Node<T>`; `len()`, `first()`, `get(i)` |
 | `page(q, n)` | `SnapshotPage<T>` | One page. Iterates as `Node<T>`; `len()`, `first()`, `get(i)`, `edition()`, `has_next()` |
 | `stream(q)` | `SnapshotStream<T>` | Results, page by page |
+| `find(q).checked()`, `page(q, n).checked()`, `stream(q).checked()` | `CheckedSnapshot<T>`, `CheckedSnapshotPage<T>`, `CheckedSnapshotStream<T>` | The same, each root a `Result<Node<T>, InvalidRoot>` |
 
 A `Snapshot<T>` and a `SnapshotPage<T>` are frozen values and no database
 snapshot. An empty `Snapshot<T>` still carries the edition it was read under.

@@ -12,9 +12,10 @@ use std::ops::Deref;
 use std::sync::Arc;
 
 use parallax_core::{
-    AuthoredMembers, DomainModel, Edition, EntityId, EntityMetadata, EntityRow, Error, ErrorKind,
-    FetchedConcreteRows, FetchedGraph, IncludeTree, MemberCells, MemberPosition, ObjectLocation,
-    Origin, RootId, TreePositionEntries, Value, Version, WIRE_TYPE_KEY,
+    AuthoredMembers, ClassifiedRoot, DomainModel, Edition, EntityId, EntityMetadata, EntityRow,
+    Error, ErrorKind, FetchedConcreteRows, FetchedGraph, IncludeTree, MemberCells, MemberPosition,
+    ObjectLocation, Origin, RootId, StoredDataIssue, TreePositionEntries, Value, Version,
+    WIRE_TYPE_KEY,
 };
 
 use crate::database::Root;
@@ -380,19 +381,37 @@ impl TreePositionEntrySpan {
 pub struct Snapshot<R: Representation>(NodeList<R>);
 
 impl<R: Representation> Snapshot<R> {
+    /// Every root the read refuses none of: it fails at the first root its
+    /// stored data classifies, once every root is prepared.
     pub(crate) fn publish(
         root: &Root,
         fetched: FetchedGraph,
         origin: Origin,
     ) -> Result<Self, Error> {
+        let (snapshot, classified) = Self::classified(root, fetched, origin)?;
+        match classified.first() {
+            Some(root) => Err(InvalidRoot::of(root).into()),
+            None => Ok(snapshot),
+        }
+    }
+
+    /// The roots an object stands for, and the classification of each
+    /// other root, in result order.
+    pub(crate) fn classified(
+        root: &Root,
+        fetched: FetchedGraph,
+        origin: Origin,
+    ) -> Result<(Self, Box<[ClassifiedRoot]>), Error> {
+        let classified = fetched.classified_roots().into();
         let graph = SnapshotGraph::publish::<R>(root, fetched, origin)?;
         let end = graph.position_entries[0].len();
-        Ok(Self(NodeList::new(TreePositionEntrySpan {
+        let snapshot = Self(NodeList::new(TreePositionEntrySpan {
             snapshot: Arc::new(graph),
             tree_position: 0,
             start: 0,
             end,
-        })))
+        }));
+        Ok((snapshot, classified))
     }
 
     #[must_use]
@@ -973,6 +992,44 @@ impl<R: Representation> fmt::Debug for Node<R> {
                 |node, (attribute, value)| node.field(attribute.name(), value),
             )
             .finish_non_exhaustive()
+    }
+}
+
+/// A root of a checked read whose stored data contradicts the model, in
+/// place of the node it could not be. It converts into the
+/// [`ErrorKind::InvalidData`] error the read fails with unchecked, coded as
+/// its first issue is.
+#[derive(Debug, Clone)]
+pub struct InvalidRoot(Arc<[StoredDataIssue]>);
+
+impl InvalidRoot {
+    pub(crate) fn of(root: &ClassifiedRoot) -> Self {
+        Self(root.issues.iter().cloned().collect())
+    }
+
+    /// What the root's stored data was found to be.
+    #[must_use]
+    pub fn issues(&self) -> &[StoredDataIssue] {
+        &self.0
+    }
+}
+
+impl fmt::Display for InvalidRoot {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let issues: Vec<String> = self.0.iter().map(ToString::to_string).collect();
+        formatter.write_str(&issues.join("; "))
+    }
+}
+
+impl std::error::Error for InvalidRoot {}
+
+impl From<InvalidRoot> for Error {
+    fn from(invalid: InvalidRoot) -> Self {
+        Self::new(
+            ErrorKind::InvalidData,
+            invalid.0[0].code(),
+            invalid.to_string(),
+        )
     }
 }
 

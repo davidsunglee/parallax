@@ -19,7 +19,7 @@ use tokio::sync::{Mutex, mpsc, oneshot};
 
 use super::recording::Purpose;
 use super::writes::{self, Evidence, Write};
-use super::{Call, Context, Delivery, Emission, Failure, Ran, count, object};
+use super::{Call, Context, Delivered, Delivery, Emission, Failure, Ran, count, object};
 use crate::corpus::{self, Unassembled};
 use crate::wire;
 
@@ -364,7 +364,8 @@ async fn alone(
 ) -> Result<Answer, Failure> {
     let writes = match command {
         Command::Find(_, query, delivery) => {
-            return Ok(Some(delivery.read(&context.scoped, *query).await?.roots).into());
+            let delivered = delivery.read(&context.scoped, *query).await?;
+            return Ok(Some(delivered.nodes()?).into());
         }
         Command::Write(writes) => writes,
     };
@@ -534,8 +535,8 @@ async fn perform(
 ) -> Result<Answer, Halt> {
     match command {
         Command::Find(target, query, delivery) => {
-            let roots = match delivery.read(tx, *query).await {
-                Ok(delivered) => delivered.roots,
+            let roots = match delivery.read(tx, *query).await.and_then(Delivered::nodes) {
+                Ok(roots) => roots,
                 Err(error) if error.as_write_effect().is_some() => return Err(Halt::Flush(error)),
                 Err(error) => return Err(Halt::Broken(format!("{error} ({})", error.code()))),
             };
@@ -606,7 +607,7 @@ fn observed(
         (Some(roots), Some(query)) => {
             let target = target(query);
             let graph = graphed
-                .then(|| context.graph(target, roots.iter().cloned()))
+                .then(|| context.graph(target, &roots.iter().cloned().map(Ok).collect::<Vec<_>>()))
                 .transpose()?;
             Ok((Some(context.rows(target, roots.iter().cloned())?), graph))
         }

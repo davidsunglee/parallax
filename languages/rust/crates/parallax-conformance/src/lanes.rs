@@ -17,8 +17,9 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use parallax::{
-    Cardinality, ColumnTier, Database, DomainModel, EntityMetadata, InheritanceMetadata, Node,
-    Readable, RelationshipKind, RelationshipMetadata, ScopedDatabase, Value, Wire, WireQuery,
+    Cardinality, ColumnTier, Database, DomainModel, EntityMetadata, InheritanceMetadata,
+    InvalidRoot, Node, Readable, RelationshipKind, RelationshipMetadata, ScopedDatabase, Value,
+    Wire, WireQuery,
 };
 use parallax_core::{AccessMode, Bind, Binding, DatabaseAdapter, ResolvedBinding, WIRE_TYPE_KEY};
 use parallax_fixture_db::{PINNED_POSTGRES, Provisioner, TestDatabase};
@@ -173,27 +174,45 @@ impl Context<'_> {
 
     /// What a read published of the roots `roots`, in the shape the case
     /// states it: the graph of each root's Wire value under the queried
-    /// entity's local name where the case states a graph, else its rows.
+    /// entity's local name where the case states a graph, and the issues of
+    /// each invalid root where there is one; else its rows, where every
+    /// root is valid.
     fn published(
         &self,
         target: &str,
-        roots: impl Iterator<Item = Node<Wire>>,
-    ) -> Result<(&'static str, JsonValue), Unassembled> {
+        roots: Vec<Result<Node<Wire>, InvalidRoot>>,
+    ) -> Result<Vec<(&'static str, JsonValue)>, Unassembled> {
         if self.case.then().get("graph").is_none() {
-            return Ok(("rows", self.rows(target, roots)?));
+            let nodes = roots
+                .into_iter()
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|invalid| {
+                    format!("a row-form read delivered an invalid root: {invalid}")
+                })?;
+            return Ok(vec![("rows", self.rows(target, nodes.into_iter())?)]);
         }
-        Ok(("graph", self.graph(target, roots)?))
+        let issues = stored_data_issues(&roots);
+        Ok(std::iter::once(("graph", self.graph(target, &roots)?))
+            .chain(
+                (!issues.is_empty()).then_some(("storedDataIssues", JsonValue::Sequence(issues))),
+            )
+            .collect())
     }
 
-    /// The graph of the roots `roots`: each root's Wire value, under the
-    /// local name of the queried entity.
+    /// The graph of the roots `roots`: each root's Wire value, and null in
+    /// each invalid root's place, under the local name of the queried
+    /// entity.
     fn graph(
         &self,
         target: &str,
-        roots: impl Iterator<Item = Node<Wire>>,
+        roots: &[Result<Node<Wire>, InvalidRoot>],
     ) -> Result<JsonValue, Unassembled> {
         let roots = roots
-            .map(|node| to_value(&node.to_wire()).map_err(|error| error.to_string()))
+            .iter()
+            .map(|root| match root {
+                Ok(node) => to_value(&node.to_wire()).map_err(|error| error.to_string()),
+                Err(_) => Ok(JsonValue::Null),
+            })
             .collect::<Result<_, _>>()?;
         let name = self.entity(target)?.identity().name().to_owned();
         Ok(object(vec![(name, JsonValue::Sequence(roots))]))
@@ -405,19 +424,60 @@ pub(crate) fn replay(root: &Path, case: &Case, provisioner: &Provisioner) -> Res
 }
 
 /// A database `provisioner` makes on `pg-full`'s server, holding the tables
-/// the case's binding places its model in and the rows it starts from.
+/// the case's binding places its setup model in and the rows it starts
+/// from, and the model, binding and placement the case reads through.
 async fn provisioned(
     root: &Path,
     case: &Case,
     provisioner: &Provisioner,
 ) -> Result<(TestDatabase, DomainModel, PostgresBinding, ResolvedBinding), Failure> {
     let database = provisioner.provision(&PINNED_POSTGRES).await;
-    let (model, binding, resolved) = placed(root, case)?;
-    database.create_tables(&model, binding.clone()).await;
+    let placement = placed(root, case)?;
+    let setup = setup(root, case, &placement)?;
+    let (model, binding, resolved) = placement;
+    database.create_tables(&setup.model, binding.clone()).await;
     if loads_fixtures(case) {
-        seed(&database, &model, &resolved, &fixtures(root, case)?).await?;
+        let fixtures = corpus::fixtures(root, &setup.path)?;
+        seed(&database, &setup.model, &setup.resolved, &fixtures).await?;
     }
     Ok((database, model, binding, resolved))
+}
+
+/// What a case's database is provisioned from: its setup model, that
+/// model's placement by the case's binding, and the path naming the model
+/// and its fixtures.
+struct Setup {
+    model: DomainModel,
+    resolved: ResolvedBinding,
+    path: String,
+}
+
+/// The setup of `case`, whose reading model, binding and placement are
+/// `placement`: the model `given.provisioningModel` names, else the reading
+/// model (`m-case-format` *Provisioning through another model*).
+fn setup(
+    root: &Path,
+    case: &Case,
+    (model, binding, resolved): &(DomainModel, PostgresBinding, ResolvedBinding),
+) -> Result<Setup, Unassembled> {
+    let Some(provisioning) = case.given().get("provisioningModel") else {
+        return Ok(Setup {
+            model: model.clone(),
+            resolved: resolved.clone(),
+            path: case.model().unwrap_or_default().to_owned(),
+        });
+    };
+    let JsonValue::String(path) = provisioning else {
+        return Err("given.provisioningModel is not a path".to_owned());
+    };
+    let model = corpus::model(root, path)?;
+    let resolved = parallax_core::resolve(&Binding::from(binding.clone()), &model)
+        .map_err(|refusal| format!("the case binding does not place the setup model: {refusal}"))?;
+    Ok(Setup {
+        model,
+        resolved,
+        path: path.clone(),
+    })
 }
 
 /// Compiles the modeled case `case`: the statements the shipped API
@@ -517,17 +577,15 @@ fn loads_fixtures(case: &Case) -> bool {
         || matches!(case.given().get("fixtures"), Some(JsonValue::Bool(true)))
 }
 
-fn fixtures(root: &Path, case: &Case) -> Result<Mapping, Unassembled> {
-    corpus::fixtures(root, case.model().unwrap_or_default())
-}
-
 /// The case connected to the stand-in, which holds its starting rows.
 async fn offline<'c>(root: &Path, case: &'c Case) -> Result<Context<'c>, Failure> {
-    let (model, binding, resolved) = placed(root, case)?;
+    let placement = placed(root, case)?;
+    let setup = setup(root, case, &placement)?;
+    let (model, binding, resolved) = placement;
     let standin = Arc::new(Standin::default());
     if loads_fixtures(case) {
-        for (name, rows) in fixtures(root, case)?.iter() {
-            let entity = corpus::entity(&model, name)?;
+        for (name, rows) in corpus::fixtures(root, &setup.path)?.iter() {
+            let entity = corpus::entity(&setup.model, name)?;
             let rows = match rows {
                 JsonValue::Sequence(rows) => rows
                     .iter()
@@ -695,8 +753,9 @@ async fn read_once(
                 .await?
         }
     };
-    let roots = context.published(target, delivered.roots.into_iter())?;
-    let published = std::iter::once(roots)
+    let published = context
+        .published(target, delivered.roots)?
+        .into_iter()
         .chain(
             delivered
                 .has_next
@@ -753,11 +812,22 @@ pub(crate) enum Delivery {
     Stream(usize),
 }
 
-/// The roots a read delivered, and for a page whether another root follows
-/// it.
+/// The roots a read delivered, each a node or an invalid root in its place,
+/// and for a page whether another root follows it.
 pub(crate) struct Delivered {
-    pub(crate) roots: Vec<Node<Wire>>,
+    pub(crate) roots: Vec<Result<Node<Wire>, InvalidRoot>>,
     pub(crate) has_next: Option<bool>,
+}
+
+impl Delivered {
+    /// The nodes delivered, refused at the first invalid root as a read's
+    /// unchecked delivery refuses it.
+    pub(crate) fn nodes(self) -> Result<Vec<Node<Wire>>, parallax::Error> {
+        self.roots
+            .into_iter()
+            .map(|root| root.map_err(parallax::Error::from))
+            .collect()
+    }
 }
 
 impl Delivery {
@@ -775,7 +845,8 @@ impl Delivery {
         }
     }
 
-    /// What `reader` delivers of `query`: every root it selects, the page
+    /// What `reader` delivers of `query` through the checked surface, which
+    /// delivers invalid roots in place: every root it selects, the page
     /// this delivery sizes and offsets, or every root a stream of pages of
     /// the size it states delivers.
     pub(crate) async fn read<R: Readable>(
@@ -785,18 +856,18 @@ impl Delivery {
     ) -> Result<Delivered, parallax::Error> {
         Ok(match self {
             Self::Whole => Delivered {
-                roots: reader.find(query).await?.iter().collect(),
+                roots: reader.find(query).checked().await?.iter().collect(),
                 has_next: None,
             },
             Self::Page { size, offset } => {
-                let page = reader.page(query, size).offset(offset).await?;
+                let page = reader.page(query, size).offset(offset).checked().await?;
                 Delivered {
                     roots: page.iter().collect(),
                     has_next: Some(page.has_next()),
                 }
             }
             Self::Stream(size) => {
-                let mut stream = reader.stream(query).page_size(size);
+                let mut stream = reader.stream(query).page_size(size).checked();
                 let mut roots = Vec::new();
                 while let Some(root) = stream.try_next().await? {
                     roots.push(root);
@@ -808,6 +879,34 @@ impl Delivery {
             }
         })
     }
+}
+
+/// The `storedDataIssues` observation of `roots`: for each invalid root, its
+/// ordinal, that no value of it was published, and its issues' codes and
+/// entities.
+fn stored_data_issues(roots: &[Result<Node<Wire>, InvalidRoot>]) -> Vec<JsonValue> {
+    roots
+        .iter()
+        .enumerate()
+        .filter_map(|(ordinal, root)| root.as_ref().err().map(|invalid| (ordinal, invalid)))
+        .map(|(ordinal, invalid)| {
+            let issues = invalid
+                .issues()
+                .iter()
+                .map(|issue| {
+                    object([
+                        ("code", JsonValue::String(issue.code().to_owned())),
+                        ("entity", JsonValue::String(issue.entity().to_string())),
+                    ])
+                })
+                .collect();
+            object([
+                ("ordinal", count(ordinal)),
+                ("hydrated", JsonValue::Bool(false)),
+                ("issues", JsonValue::Sequence(issues)),
+            ])
+        })
+        .collect()
 }
 
 /// Whether `relationship` reaches many entities from one.
