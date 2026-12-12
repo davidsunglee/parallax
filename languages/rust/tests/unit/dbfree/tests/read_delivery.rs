@@ -340,7 +340,7 @@ fn a_to_many_tree_position_fetches_the_targets_of_every_parent_in_one_statement(
     let related = entries[0].related_entries(0);
     assert_eq!(
         (related.many(0), related.many(1), related.many(2)),
-        (0..2, 2..3, 3..3)
+        (&[0, 1][..], &[2][..], &[][..])
     );
     let held: Vec<u32> = (0..3).map(|row| entries[1].location(row).object).collect();
     assert_eq!(held, [0, 2, 1], "each parent's targets in fetched order");
@@ -521,12 +521,13 @@ fn a_multi_parent_one_to_many_to_many_graph_costs_three_statements_however_its_p
     assert_eq!(presented[2].binds(), int64s(&[10, 11, 20]));
     let entries = graph.into_position_entries();
     let items = entries[0].related_entries(0);
-    assert_eq!((items.many(0), items.many(1)), (0..2, 2..3));
+    assert_eq!((items.many(0), items.many(1)), (&[0, 1][..], &[2][..]));
     let parts = entries[1].related_entries(0);
     let reached = |item: u32| -> Vec<u32> {
         parts
             .many(item)
-            .map(|part| entries[2].location(part).object)
+            .iter()
+            .map(|&part| entries[2].location(part).object)
             .collect()
     };
     assert_eq!(
@@ -677,7 +678,7 @@ fn unequal_observations_only_separate_roots_reach_each_stand_in_their_own_roots_
             entries[0].related_entries(0).many(0),
             entries[0].related_entries(1).many(1)
         ),
-        (0..1, 0..1)
+        (&[0][..], &[0][..])
     );
     assert_ne!(entries[1].location(0).object, entries[2].location(0).object);
 }

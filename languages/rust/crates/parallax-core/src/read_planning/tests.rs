@@ -420,10 +420,11 @@ fn included(includes: Vec<IncludePath>) -> Result<ReadPlan, Error> {
     )
 }
 
-/// How many of the plan's tree positions take a fetch.
+/// How many of the plan's fetches issue a statement.
 fn fetches(plan: &ReadPlan) -> usize {
-    (0..plan.includes().len())
-        .filter(|&tree_position| plan.fetch(tree_position).is_some())
+    plan.fetches()
+        .iter()
+        .filter(|fetch| fetch.request.is_some())
         .count()
 }
 
@@ -479,7 +480,7 @@ fn a_back_reference_ends_its_path_at_a_tree_position_with_no_fetch() {
     assert_eq!(fetches(&plan), 2, "the back reference fetches nothing");
     let tree = plan.includes();
     assert_eq!(tree.len(), 3);
-    assert!(plan.fetch(2).is_none());
+    assert!(plan.fetch(2).request.is_none());
     assert_eq!(tree.parent(2), Some((1, 0)));
     assert_eq!(tree.entity(2), tree.entity(0));
     assert_eq!(tree.included(2).len(), 0);
@@ -499,7 +500,7 @@ fn an_include_path_set_plans_alike_however_it_is_ordered_repeated_or_prefixed() 
     let names: Vec<&str> = tree.included(0).map(|included| &*included.name).collect();
     assert_eq!(names, ["items", "notes"], "in Relationship Identity order");
     assert_eq!(
-        tree.depths().collect::<Vec<_>>(),
+        canonical.fetch_depths().collect::<Vec<_>>(),
         [1..3, 3..4],
         "breadth first"
     );
