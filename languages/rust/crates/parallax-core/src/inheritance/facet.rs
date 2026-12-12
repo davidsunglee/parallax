@@ -18,10 +18,14 @@ pub const WIRE_TYPE_KEY: &str = "_type";
 #[derive(Debug)]
 pub(crate) struct InheritanceFacet {
     placements: Box<[Option<PlacementData>]>,
+    /// Each family's members, in canonical order.
+    families: Box<[Box<[EntityId]>]>,
 }
 
 #[derive(Debug)]
 struct PlacementData {
+    /// The family's place in [`InheritanceFacet::families`].
+    family: usize,
     root: EntityId,
     /// The tag column of the table a table-per-hierarchy family shares.
     tag_column: Option<Name>,
@@ -44,6 +48,14 @@ pub(crate) struct Placement<'m> {
 impl<'m> Placement<'m> {
     pub(crate) fn root(&self) -> EntityMetadata<'m> {
         self.entity.entity_by_id(self.data.root)
+    }
+
+    /// Every member of the family, in canonical order.
+    pub(crate) fn family(&self) -> impl Iterator<Item = EntityMetadata<'m>> + use<'m> {
+        let entity = self.entity;
+        entity.facets().inheritance.families[self.data.family]
+            .iter()
+            .map(move |&member| entity.entity_by_id(member))
     }
 
     /// Whether the family stores every member's rows in its root's table.
@@ -110,18 +122,33 @@ pub(crate) fn compile(
     candidate: &CandidateDomainModel,
     families: &Families<'_>,
 ) -> InheritanceFacet {
-    let mut placements: HashMap<EntityId, PlacementData> =
-        families.families.iter().flat_map(placements).collect();
+    let mut placements: HashMap<EntityId, PlacementData> = families
+        .families
+        .iter()
+        .enumerate()
+        .flat_map(|(index, family)| placements(index, family))
+        .collect();
     InheritanceFacet {
         placements: candidate
             .entities()
             .map(|entity| placements.remove(&entity.id()))
             .collect(),
+        families: families
+            .families
+            .iter()
+            .map(|family| {
+                family
+                    .members
+                    .iter()
+                    .map(|member| member.entity.id())
+                    .collect()
+            })
+            .collect(),
     }
 }
 
-/// Every member's placement in `family`.
-fn placements(family: &Family<'_>) -> Vec<(EntityId, PlacementData)> {
+/// Every member's placement in `family`, the facet's family at `index`.
+fn placements(index: usize, family: &Family<'_>) -> Vec<(EntityId, PlacementData)> {
     let tag_column = match family.strategy {
         InheritanceStrategy::TablePerHierarchy { tag_column } => Some(tag_column.clone()),
         InheritanceStrategy::TablePerConcreteSubtype => None,
@@ -146,6 +173,7 @@ fn placements(family: &Family<'_>) -> Vec<(EntityId, PlacementData)> {
                 .is_concrete()
                 .then(|| Value::String(member.entity.identity().to_string()));
             let data = PlacementData {
+                family: index,
                 root: family.root.id(),
                 tag_column: tag_column.clone(),
                 concretes: concretes

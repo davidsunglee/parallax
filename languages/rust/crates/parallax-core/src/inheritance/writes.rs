@@ -12,7 +12,7 @@ use crate::model::EntityMetadata;
 const METADATA_NAMES: [&str; 3] = ["tag", "tagValue", WIRE_TYPE_KEY];
 
 /// Judges a write to `entity` as a family member: the names `stated` gives,
-/// where its author gave them by name, keyless, then metadata, then sibling
+/// where the write states members, keyless, then metadata, then sibling
 /// members, and then whether `entity` is concrete. A name the family
 /// declares nowhere is left for member resolution to refuse. An entity
 /// outside a family passes.
@@ -56,12 +56,7 @@ pub(crate) fn judge_write(
                 ),
             ));
         }
-        let declared: BTreeSet<&str> = placement
-            .root()
-            .placement()
-            .map_or_else(BTreeSet::new, |root| {
-                root.concretes().flat_map(names).collect()
-            });
+        let declared: BTreeSet<&str> = placement.family().flat_map(names).collect();
         let candidates: BTreeSet<&str> = stated
             .iter()
             .copied()
@@ -89,10 +84,16 @@ pub(crate) fn judge_write(
     Ok(())
 }
 
-/// The names a write to `concrete` may carry: its ancestry's members.
-fn names(concrete: EntityMetadata<'_>) -> BTreeSet<&str> {
-    concrete
+/// The names a write to `entity` may carry where it is concrete: its
+/// ancestry's attributes and value objects.
+fn names(entity: EntityMetadata<'_>) -> BTreeSet<&str> {
+    entity
         .attributes()
         .map(|attribute| attribute.name())
+        .chain(
+            entity
+                .value_objects()
+                .map(|value_object| value_object.name()),
+        )
         .collect()
 }

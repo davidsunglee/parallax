@@ -65,17 +65,15 @@ impl<'c> WrittenColumns<'c> {
             .mapping()
             .expect("a write addresses a row-owning entity");
         let table = mapping.table();
-        let mut columns: Vec<_> = (0..entity.attributes().count())
-            .map(MemberPosition::new)
-            .filter(|&member| written(member))
-            .filter_map(|member| {
-                mapping
-                    .column_of(member)
-                    .map(|column| (column.index(), table.column(column), Cell::Member(member)))
-            })
-            .chain(guard.map(|guard| (guard.position, guard.column, Cell::Tag(guard.tag))))
+        let mut columns: Vec<_> = mapping
+            .stored_members()
+            .filter(|&(member, _)| written(member))
+            .map(|(member, column)| (column.index(), table.column(column), Cell::Member(member)))
             .collect();
-        columns.sort_by_key(|(position, _, _)| *position);
+        if let Some(guard) = guard {
+            let place = columns.partition_point(|&(position, _, _)| position < guard.position);
+            columns.insert(place, (guard.position, guard.column, Cell::Tag(guard.tag)));
+        }
         WrittenColumns(
             columns
                 .into_iter()
