@@ -653,8 +653,9 @@ owns the complete code-set declaration; this module owns each code's meaning.
 - **Physical Columns stay apart from materialized field keys** — an Attribute
   physical column may not equal an applicable Value Object occurrence name or
   broad relationship name, nor begin with a reserved `<relationshipName>[`
-  prefix, and no Column may be spelled `_type`, as described under
-  *Materialized field keys* (`inheritance-materialization-key-collision`). Value
+  prefix, and no Attribute, Value Object or tag Column may be spelled `_type`,
+  as described under *Materialized field keys*
+  (`inheritance-materialization-key-collision`). Value
   Object storage keys retain provenance and therefore do not collide merely
   because a relationship has the same local name; only `_type` is refused to
   them, on every Entity.

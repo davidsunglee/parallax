@@ -253,19 +253,18 @@ fn hash_key<H: Hasher>(value: &Value, state: &mut H) {
 pub struct EntityRow {
     present: MemberMask,
     values: Box<[Value]>,
+    /// How many members the row spans: as many as it was collected from
+    /// positionally, else up to its last present member.
+    span: usize,
 }
 
 impl EntityRow {
-    /// Each member's value up to the last present one, absent ones as
-    /// `None`, in member order: every member's, for a row a read or an
-    /// insertion answered.
+    /// Each member's value, absent ones as `None`, in member order: as many
+    /// as a row collected from `Option`s was given, or up to the last
+    /// present member of a row collected from members. A row a read or an
+    /// insertion answered holds every member's.
     pub fn values(&self) -> impl ExactSizeIterator<Item = Option<&Value>> {
-        let members = self
-            .present
-            .members()
-            .last()
-            .map_or(0, |last| last.index() + 1);
-        (0..members).map(|member| self.get(MemberPosition::new(member)))
+        (0..self.span).map(|member| self.get(MemberPosition::new(member)))
     }
 
     /// The value of `member`, if it is present.
@@ -301,7 +300,12 @@ impl EntityRow {
             .map(|member| over.get(member).or_else(|| self.get(member)).cloned())
             .map(|value| value.unwrap_or_else(|| unreachable!()))
             .collect();
-        *self = Self { present, values };
+        let span = self.span.max(over.span);
+        *self = Self {
+            present,
+            values,
+            span,
+        };
     }
 
     /// This row without each member `drop` names.
@@ -317,13 +321,17 @@ impl EntityRow {
 /// The row of each member's value, absent ones as `None`, in member order.
 impl FromIterator<Option<Value>> for EntityRow {
     fn from_iter<I: IntoIterator<Item = Option<Value>>>(values: I) -> Self {
-        values
-            .into_iter()
-            .enumerate()
-            .filter_map(|(position, value)| {
-                value.map(|value| (MemberPosition::new(position), value))
-            })
-            .collect()
+        let values: Vec<Option<Value>> = values.into_iter().collect();
+        Self {
+            span: values.len(),
+            ..values
+                .into_iter()
+                .enumerate()
+                .filter_map(|(position, value)| {
+                    value.map(|value| (MemberPosition::new(position), value))
+                })
+                .collect()
+        }
     }
 }
 
@@ -337,6 +345,7 @@ impl FromIterator<(MemberPosition, Value)> for EntityRow {
             .collect();
         Self {
             present: members.values().map(|(member, _)| *member).collect(),
+            span: members.keys().next_back().map_or(0, |last| last + 1),
             values: members.into_values().map(|(_, value)| value).collect(),
         }
     }
