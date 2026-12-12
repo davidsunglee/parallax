@@ -9,7 +9,7 @@ use parallax_postgres::{PostgresAdapter, PostgresBinding, PostgresTable};
 #[derive(Entity)]
 #[parallax(namespace = "billing", table = "payments")]
 #[parallax(strategy = table_per_hierarchy, tag(column = "kind"))]
-#[parallax(variants(CardPayment))]
+#[parallax(variants(CardPayment, VoucherPayment))]
 pub struct Payment {
     #[parallax(primary_key)]
     pub id: i64,
@@ -22,6 +22,14 @@ pub struct CardPayment {
     #[parallax(parent)]
     pub payment: Payment,
     pub last_four: String,
+}
+
+#[derive(Entity)]
+#[parallax(namespace = "billing", tag_value = "voucher")]
+pub struct VoucherPayment {
+    #[parallax(parent)]
+    pub payment: Payment,
+    pub codes: Vec<String>,
 }
 
 #[derive(Entity)]
@@ -59,6 +67,7 @@ fn model() -> TypedModel {
     TypedModel::builder()
         .entity::<Payment>()
         .entity::<CardPayment>()
+        .entity::<VoucherPayment>()
         .entity::<Vehicle>()
         .entity::<Van>()
         .entity::<Fee>()
@@ -105,6 +114,7 @@ async fn a_read_refuses_an_entity_that_is_not_plain() {
     .using_database_login();
     let unsupported = (ErrorKind::Usage, "entity-shape-unsupported");
     assert_eq!(failure(db.find(Vehicle::all()).await), unsupported);
+    assert_eq!(failure(db.find(Payment::all()).await), unsupported);
     assert_eq!(failure(db.find(Van::all()).await), unsupported);
     assert_eq!(
         failure(db.find(Wire::query("billing.Fee")).await),

@@ -57,55 +57,89 @@ pub enum StreamAfterPage<Next> {
     StoppedAtTie(Error),
 }
 
-/// The rows one tree position's fetch returned: the statement's template,
-/// which says which concretes its rows may be and where each member's cell
-/// is, its result set, each row's concrete, and how many of its leading
-/// rows the read keeps; none where the position ran no statement, as a back
-/// reference never does and an included position whose parents hold no key
-/// to look up does not.
+/// What one statement returned: its template, which says which concretes
+/// its rows may be and where each cell is, and its result set, before the
+/// read decides how many of its rows it keeps.
+struct Answer {
+    template: Arc<StatementTemplate>,
+    rows: Box<dyn ResultSet>,
+}
+
+impl Answer {
+    fn len(&self) -> usize {
+        self.rows.len()
+    }
+
+    /// The coordinate the database evaluated for the row at `row`, one
+    /// carrier for each member `ordered` names, read from the cells
+    /// capturing them as each member's type reads and never admitted.
+    fn coordinate(
+        &self,
+        entity: EntityMetadata<'_>,
+        ordered: &[MemberPosition],
+        row: usize,
+    ) -> Result<Box<[Value]>, Error> {
+        let row = self.rows.row(row);
+        ordered
+            .iter()
+            .zip(self.template.capture_cells())
+            .map(|(&member, &cell)| read_cell(row, cell, entity.member(member).neutral_type()))
+            .collect()
+    }
+}
+
+/// The rows one tree position's fetch returned that the read keeps: the
+/// statement's template and result set, each kept row's concrete, and how
+/// many of its leading rows the read keeps; none where the position ran no
+/// statement, as a back reference never does and an included position
+/// whose parents hold no key to look up does not.
 struct TreePositionRows(Option<FetchedStatement>);
 
 struct FetchedStatement {
     template: Arc<StatementTemplate>,
     rows: Box<dyn ResultSet>,
-    /// Each row's concrete, by its index among the template's; none where
-    /// the template names one concrete, which every row is.
+    /// Each kept row's concrete, by its index among the template's; none
+    /// where the template names one concrete, which every row is.
     concretes: Option<Box<[u32]>>,
     kept: usize,
 }
 
 impl TreePositionRows {
-    /// The rows `template`'s statement returned, each filed under the
-    /// concrete its variant cell names.
+    /// The first `kept` rows of `answer`, each filed under the concrete its
+    /// variant cell names. No row past them is classified, decoded,
+    /// published or followed below.
     ///
-    /// A row whose tag names no concrete the read selects is refused, so
-    /// the read publishes nothing.
-    fn answered(
-        model: &DomainModel,
-        template: Arc<StatementTemplate>,
-        rows: Box<dyn ResultSet>,
-    ) -> Result<Self, Error> {
+    /// A kept row whose tag names no concrete the read selects is refused,
+    /// so the read publishes nothing.
+    fn answered(model: &DomainModel, answer: Answer, kept: usize) -> Result<Self, Error> {
+        let Answer { template, rows } = answer;
+        let kept = kept.min(rows.len());
         let concretes = template
             .variant_cell()
-            .map(|variant| {
-                (0..rows.len())
+            .map(|cell| {
+                (0..kept)
                     .map(|row| {
-                        let name = read_cell(rows.row(row), variant.cell, NeutralType::String)?;
-                        variant
-                            .concrete(&name)
+                        let tag = read_cell(rows.row(row), cell, NeutralType::String)?;
+                        template
+                            .concrete_tagged(model, &tag)
                             .map(read_index)
                             .ok_or_else(|| unknown_tag(model, &template))
                     })
                     .collect::<Result<_, _>>()
             })
             .transpose()?;
-        let kept = rows.len();
         Ok(Self(Some(FetchedStatement {
             template,
             rows,
             concretes,
             kept,
         })))
+    }
+
+    /// Every row of `answer`.
+    fn whole(model: &DomainModel, answer: Answer) -> Result<Self, Error> {
+        let kept = answer.len();
+        Self::answered(model, answer, kept)
     }
 
     fn statement(&self) -> &FetchedStatement {
@@ -115,15 +149,6 @@ impl TreePositionRows {
     /// The rows the read keeps.
     fn len(&self) -> usize {
         self.0.as_ref().map_or(0, |statement| statement.kept)
-    }
-
-    /// The rows keeping only the first `kept`, so that no row past them is
-    /// decoded, published or followed below.
-    fn keep(self, kept: usize) -> Self {
-        Self(self.0.map(|statement| FetchedStatement {
-            kept: statement.kept.min(kept),
-            ..statement
-        }))
     }
 
     /// The concrete every row is, where the position's statement names one
@@ -156,24 +181,6 @@ impl TreePositionRows {
             entity: model.entity_by_id(concrete.entity),
             cells: &concrete.member_cells,
         }
-    }
-
-    /// The coordinate the database evaluated for the row at `row`, one
-    /// carrier for each member `ordered` names, read from the cells
-    /// capturing them as each member's type reads and never admitted.
-    fn coordinate(
-        &self,
-        entity: EntityMetadata<'_>,
-        ordered: &[MemberPosition],
-        row: usize,
-    ) -> Result<Box<[Value]>, Error> {
-        let statement = self.statement();
-        let row = statement.rows.row(row);
-        ordered
-            .iter()
-            .zip(statement.template.capture_cells())
-            .map(|(&member, &cell)| read_cell(row, cell, entity.member(member).neutral_type()))
-            .collect()
     }
 
     /// The value of `member` in the row at `row`, read as its concrete
@@ -642,7 +649,7 @@ impl Reading<'_> {
     async fn run(
         &mut self,
         requests: Vec<(Arc<StatementTemplate>, Vec<Bind>)>,
-    ) -> Result<Vec<TreePositionRows>, Error> {
+    ) -> Result<Vec<Answer>, Error> {
         let (templates, statements): (Vec<_>, Vec<_>) = requests
             .into_iter()
             .map(|(template, binds)| {
@@ -664,7 +671,7 @@ impl Reading<'_> {
                         "a read fetched more rows than a snapshot holds",
                     ));
                 }
-                TreePositionRows::answered(self.model, template, rows)
+                Ok(Answer { template, rows })
             })
             .collect()
     }
@@ -724,7 +731,7 @@ pub(crate) async fn read(
         fetched: 0,
     };
     let tree = plan.includes();
-    let root = if plan.reads_roots() {
+    let answer = if plan.reads_roots() {
         let shape = StatementShape::read(plan, reading.lock(tree.entity(0)));
         let template = reading.template(&shape);
         let inputs = ReadInputs {
@@ -733,25 +740,29 @@ pub(crate) async fn read(
         };
         let binds = binds(template.read_placeholders(), &inputs);
         let mut answers = reading.run(vec![(template, binds)]).await?;
-        answers.pop().unwrap_or_else(|| unreachable!())
+        answers.pop()
     } else {
-        TreePositionRows(None)
+        None
     };
-    if plan.single() && root.len() > 1 {
+    let returned = answer.as_ref().map_or(0, Answer::len);
+    if plan.single() && returned > 1 {
         return Err(Error::new(
             ErrorKind::TooManyResults,
             "too-many-results-found",
             "the query selected more than one row where it asked for one",
         ));
     }
-    let returned = root.len();
-    let (kept, after_page) = if plan.streamed_delivery() {
-        let preceding = plan.continuation().map_or(0, |after| after.delivered);
-        streamed(model, plan, &root, preceding)?
-    } else {
-        (plan.kept(returned), StreamAfterPage::Exhausted)
+    let (kept, after_page) = match &answer {
+        Some(answer) if plan.streamed_delivery() => {
+            let preceding = plan.continuation().map_or(0, |after| after.delivered);
+            streamed(model, plan, answer, preceding)?
+        }
+        _ => (plan.kept(returned), StreamAfterPage::Exhausted),
     };
-    let root = root.keep(kept);
+    let root = match answer {
+        Some(answer) => TreePositionRows::answered(model, answer, kept)?,
+        None => TreePositionRows(None),
+    };
     let has_next = root.len() < returned;
     let mut builder = FetchedGraphBuilder {
         model,
@@ -779,7 +790,7 @@ pub(crate) async fn read(
 fn streamed(
     model: &DomainModel,
     plan: &ReadPlan,
-    root: &TreePositionRows,
+    root: &Answer,
     preceding: u64,
 ) -> Result<(usize, StreamAfterPage<Continuation>), Error> {
     let entity = model.entity_by_id(plan.includes().entity(0));
@@ -885,7 +896,8 @@ impl FetchedGraphBuilder<'_> {
                 let rows = if keys.is_empty() {
                     TreePositionRows(None)
                 } else {
-                    answers.next().unwrap_or_else(|| unreachable!())
+                    let answer = answers.next().unwrap_or_else(|| unreachable!());
+                    TreePositionRows::whole(self.model, answer)?
                 };
                 let (picked, related) = attached(
                     &joined,

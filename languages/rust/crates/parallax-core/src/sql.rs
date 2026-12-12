@@ -200,9 +200,9 @@ pub(crate) struct StatementTemplate {
     /// Each concrete a read's rows may be, in canonical order, with each of
     /// its members' cells; none for a write.
     concretes: Box<[MappedConcrete]>,
-    /// The cell naming each row's concrete; none where every row is the one
+    /// The cell holding each row's tag; none where every row is the one
     /// concrete a read selects, and for a write.
-    variant_cell: Option<VariantCell>,
+    variant_cell: Option<usize>,
     /// The cell capturing each Continuation Order term's sort-key value, in
     /// term order; none but a stream page's.
     capture_cells: Box<[usize]>,
@@ -210,22 +210,6 @@ pub(crate) struct StatementTemplate {
     read_placeholders: Box<[Placeholder<ReadInput>]>,
     /// A write's placeholders; none for a read.
     write_placeholders: Box<[Placeholder<WriteInput>]>,
-}
-
-/// A result cell whose value names a row's concrete, and the value naming
-/// each concrete a read selects, in the order its template lists them.
-#[derive(Debug)]
-pub(crate) struct VariantCell {
-    pub(crate) cell: usize,
-    names: Box<[Value]>,
-}
-
-impl VariantCell {
-    /// The index among its template's concretes of the one `name` names;
-    /// none where it names none of them.
-    pub(crate) fn concrete(&self, name: &Value) -> Option<usize> {
-        self.names.iter().position(|named| named == name)
-    }
 }
 
 impl StatementTemplate {
@@ -237,8 +221,17 @@ impl StatementTemplate {
         &self.concretes
     }
 
-    pub(crate) fn variant_cell(&self) -> Option<&VariantCell> {
-        self.variant_cell.as_ref()
+    pub(crate) fn variant_cell(&self) -> Option<usize> {
+        self.variant_cell
+    }
+
+    /// The index among the template's concretes of the one whose tag is
+    /// `tag`; none where it is none of theirs.
+    pub(crate) fn concrete_tagged(&self, model: &DomainModel, tag: &Value) -> Option<usize> {
+        self.concretes.iter().position(|concrete| {
+            let placement = model.entity_by_id(concrete.entity).placement();
+            placement.and_then(|placement| placement.tag()) == Some(tag)
+        })
     }
 
     pub(crate) fn capture_cells(&self) -> &[usize] {
