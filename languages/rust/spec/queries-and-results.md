@@ -128,7 +128,10 @@ let dogs: NodeList<Dog> = owner.view(|o| o.pets().narrow::<Dog>())?;
 - `.include_for::<T>(..)` takes a closure over `T`'s fields and is core's
   `appliesTo`: the path is followed from the roots that are a `T` alone, and a
   relationship only `T` declares is reachable from a query of its root. Another
-  root's accessor answers `Err(Unloaded)` for it.
+  root's accessor answers `Err(Unloaded)` for it. A guard creates no view, so
+  past the root a guarded path fills the position its unguarded spelling
+  would: a relationship continuing it is loaded at each object the path
+  reached, however else the node holding that object was reached.
 - A narrowed navigation in an include is core's segment `narrowTo`. It fills a
   view of its own, which `node.view(..)` reads with the same path spelling, as
   a list for a to-many and an `Option` for a to-one, typed as `T`. A view is

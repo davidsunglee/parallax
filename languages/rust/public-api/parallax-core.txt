@@ -1951,7 +1951,6 @@ impl core::panic::unwind_safe::RefUnwindSafe for parallax_core::IncludeSegment
 impl core::panic::unwind_safe::UnwindSafe for parallax_core::IncludeSegment
 pub struct parallax_core::IncludeTree(_)
 impl parallax_core::IncludeTree
-pub fn parallax_core::IncludeTree::child(&self, u32, &str, parallax_core::EntityId) -> core::option::Option<(usize, &parallax_core::IncludedRelationship)>
 pub fn parallax_core::IncludeTree::entity(&self, u32) -> parallax_core::EntityId
 pub fn parallax_core::IncludeTree::flat(parallax_core::EntityMetadata<'_>) -> Self
 pub fn parallax_core::IncludeTree::included(&self, u32) -> impl core::iter::traits::exact_size::ExactSizeIterator<Item = &parallax_core::IncludedRelationship>
@@ -1971,14 +1970,11 @@ impl core::marker::UnsafeUnpin for parallax_core::IncludeTree
 impl core::panic::unwind_safe::RefUnwindSafe for parallax_core::IncludeTree
 impl core::panic::unwind_safe::UnwindSafe for parallax_core::IncludeTree
 pub struct parallax_core::IncludedRelationship
-pub parallax_core::IncludedRelationship::guard: core::option::Option<alloc::rcs::arc::Arc<[parallax_core::EntityId]>>
 pub parallax_core::IncludedRelationship::name: alloc::rcs::arc::Arc<str>
 pub parallax_core::IncludedRelationship::relationship: alloc::rcs::arc::Arc<str>
 pub parallax_core::IncludedRelationship::to_many: bool
 pub parallax_core::IncludedRelationship::tree_position: u32
 pub parallax_core::IncludedRelationship::view: core::option::Option<alloc::rcs::arc::Arc<[parallax_core::EntityId]>>
-impl parallax_core::IncludedRelationship
-pub fn parallax_core::IncludedRelationship::follows_from(&self, parallax_core::EntityId) -> bool
 impl core::clone::Clone for parallax_core::IncludedRelationship
 pub fn parallax_core::IncludedRelationship::clone(&self) -> Self
 impl core::cmp::Eq for parallax_core::IncludedRelationship
@@ -2535,10 +2531,13 @@ impl core::marker::Unpin for parallax_core::ReadPlan
 impl core::marker::UnsafeUnpin for parallax_core::ReadPlan
 impl core::panic::unwind_safe::RefUnwindSafe for parallax_core::ReadPlan
 impl core::panic::unwind_safe::UnwindSafe for parallax_core::ReadPlan
-pub struct parallax_core::RelatedEntries(_)
+pub struct parallax_core::RelatedEntries
 impl parallax_core::RelatedEntries
-pub fn parallax_core::RelatedEntries::many(&self, u32) -> core::ops::range::Range<u32>
+pub fn parallax_core::RelatedEntries::loaded(&self, u32) -> bool
+pub fn parallax_core::RelatedEntries::many(&self, u32) -> &[u32]
 pub fn parallax_core::RelatedEntries::one(&self, u32) -> core::option::Option<u32>
+pub fn parallax_core::RelatedEntries::span(&self, u32) -> core::ops::range::Range<u32>
+pub fn parallax_core::RelatedEntries::target(&self, u32) -> u32
 impl core::fmt::Debug for parallax_core::RelatedEntries
 pub fn parallax_core::RelatedEntries::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::marker::Forget for parallax_core::RelatedEntries

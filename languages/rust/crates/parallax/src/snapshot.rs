@@ -315,32 +315,26 @@ impl SnapshotGraph {
 
     /// The Wire value of the tree position's entry at `entry`: its
     /// object's attributes, then each relationship the position includes
-    /// for its object's concrete, under the first name that publishes it.
+    /// that is loaded at the entry.
     fn wire(&self, tree_position: u32, entry: u32) -> WireObject {
         let location = self.location(tree_position, entry);
         let arena = self.arena(location);
         let entity = self.model.entity_by_id(arena.entity);
         let values = arena.objects.wire(location.object, entity);
         let entries = &self.position_entries[tree_position as usize];
-        let mut published = Vec::new();
         let related = self
             .includes
             .included(tree_position)
             .enumerate()
-            .filter(|(_, included)| {
-                included.follows_from(arena.entity) && {
-                    let first = !published.contains(&&included.name);
-                    published.push(&included.name);
-                    first
-                }
-            })
+            .filter(|(index, _)| entries.related_entries(*index).loaded(entry))
             .map(|(index, included)| {
                 let targets = entries.related_entries(index);
                 let related = if included.to_many {
                     Related::Many(
                         targets
                             .many(entry)
-                            .map(|target| self.wire(included.tree_position, target))
+                            .iter()
+                            .map(|&target| self.wire(included.tree_position, target))
                             .collect(),
                     )
                 } else {
@@ -363,10 +357,15 @@ impl SnapshotGraph {
 }
 
 /// The handles a list holds: one tree position's entries from `start` to
-/// `end`.
+/// `end`, or where an included relationship reaches them, its targets from
+/// `start` to `end` among those it reaches from every entry.
 struct TreePositionEntrySpan {
     snapshot: Arc<SnapshotGraph>,
     tree_position: u32,
+    /// The tree position including the relationship whose targets the span
+    /// lists, and the relationship's index among those it includes; none
+    /// for the root position's entries.
+    reached: Option<(u32, usize)>,
     start: u32,
     end: u32,
 }
@@ -383,6 +382,17 @@ impl Clone for TreePositionEntrySpan {
 impl TreePositionEntrySpan {
     fn len(&self) -> usize {
         (self.end - self.start) as usize
+    }
+
+    /// The entry of the tree position that the span lists at `index`,
+    /// counted from where the span's list begins rather than from `start`.
+    fn entry(&self, index: u32) -> u32 {
+        match self.reached {
+            None => index,
+            Some((parent, included)) => self.snapshot.position_entries[parent as usize]
+                .related_entries(included)
+                .target(index),
+        }
     }
 }
 
@@ -418,6 +428,7 @@ impl<R: Representation> Snapshot<R> {
         let snapshot = Self(NodeList::new(TreePositionEntrySpan {
             snapshot: Arc::new(graph),
             tree_position: 0,
+            reached: None,
             start: 0,
             end,
         }));
@@ -724,8 +735,8 @@ impl<R: Representation> fmt::Debug for NodeIter<R> {
 
 /// A handle to one entry of a snapshot, which dereferences to its object's
 /// row: the application's struct, or a Wire row. It answers for the
-/// relationships its read included at the path that reached it, which are
-/// its entry's tree position's.
+/// relationships its read loaded at its entry: those of its tree position
+/// that some fetch read for its object.
 pub struct Node<R: Representation> {
     snapshot: Arc<SnapshotGraph>,
     tree_position: u32,
@@ -734,12 +745,13 @@ pub struct Node<R: Representation> {
 }
 
 impl<R: Representation> Node<R> {
-    /// The node of the entry at `entry` of the tree position `span` lists.
-    fn at(span: &TreePositionEntrySpan, entry: u32) -> Self {
+    /// The node of the entry `span` lists at `index`, counted from where
+    /// its list begins.
+    fn at(span: &TreePositionEntrySpan, index: u32) -> Self {
         Self {
             snapshot: Arc::clone(&span.snapshot),
             tree_position: span.tree_position,
-            entry,
+            entry: span.entry(index),
             representation: PhantomData,
         }
     }
@@ -897,21 +909,22 @@ impl<R: Representation> Node<R> {
     /// position reaches at `tree_position`, whose objects `T` decoded, in
     /// the relationship's declared order.
     fn many_at<T: Representation>(&self, (index, tree_position): (usize, u32)) -> NodeList<T> {
-        let entries = self.snapshot.position_entries[self.tree_position as usize]
+        let targets = self.snapshot.position_entries[self.tree_position as usize]
             .related_entries(index)
-            .many(self.entry);
+            .span(self.entry);
         NodeList::new(TreePositionEntrySpan {
             snapshot: Arc::clone(&self.snapshot),
             tree_position,
-            start: entries.start,
-            end: entries.end,
+            reached: Some((self.tree_position, index)),
+            start: targets.start,
+            end: targets.end,
         })
     }
 
     /// The index among the node's tree position's included relationships
     /// of the view of `relationship` that selects the concretes of `view`,
-    /// or its broad view where `view` names none, and the tree position it
-    /// reaches, whose objects `T` decoded.
+    /// or its broad view where `view` names none, loaded at the node's
+    /// entry, and the tree position it reaches, whose objects `T` decoded.
     fn view_of<T: Representation>(
         &self,
         relationship: &str,
@@ -919,9 +932,6 @@ impl<R: Representation> Node<R> {
         to_many: bool,
     ) -> Option<(usize, u32)> {
         let snapshot = &self.snapshot;
-        let concrete = snapshot
-            .arena(snapshot.location(self.tree_position, self.entry))
-            .entity;
         let selected: Option<BTreeSet<EntityId>> = match view {
             None => None,
             Some(view) => Some(
@@ -937,14 +947,14 @@ impl<R: Representation> Node<R> {
             .includes
             .included(self.tree_position)
             .enumerate()
-            .find(|(_, included)| {
+            .find(|(index, included)| {
                 &*included.relationship == relationship
-                    && included.follows_from(concrete)
                     && included
                         .view
                         .as_ref()
                         .map(|view| view.iter().copied().collect())
                         == selected
+                    && self.loaded(*index)
             })
             .filter(|(_, included)| {
                 included.to_many == to_many && snapshot.decoded_as::<T>(included.tree_position)
@@ -953,24 +963,31 @@ impl<R: Representation> Node<R> {
     }
 
     /// The index among the node's tree position's included relationships
-    /// of the one named `relationship`, and the tree position it reaches,
-    /// whose objects `T` decoded.
+    /// of the one published as `relationship` that is loaded at the node's
+    /// entry, and the tree position it reaches, whose objects `T` decoded.
     fn included<T: Representation>(
         &self,
         relationship: &str,
         to_many: bool,
     ) -> Option<(usize, u32)> {
         let snapshot = &self.snapshot;
-        let concrete = snapshot
-            .arena(snapshot.location(self.tree_position, self.entry))
-            .entity;
         snapshot
             .includes
-            .child(self.tree_position, relationship, concrete)
+            .included(self.tree_position)
+            .enumerate()
+            .find(|(index, included)| &*included.name == relationship && self.loaded(*index))
             .filter(|(_, included)| {
                 included.to_many == to_many && snapshot.decoded_as::<T>(included.tree_position)
             })
             .map(|(index, included)| (index, included.tree_position))
+    }
+
+    /// Whether the included relationship at `index` of the node's tree
+    /// position is loaded at the node's entry.
+    fn loaded(&self, index: usize) -> bool {
+        self.snapshot.position_entries[self.tree_position as usize]
+            .related_entries(index)
+            .loaded(self.entry)
     }
 }
 

@@ -1,6 +1,6 @@
 //! Read planning: an object query resolved against the model into its
-//! include tree, the fetch each tree position takes, and the values its
-//! root statement binds.
+//! include tree, the fetches that fill each tree position, and the values
+//! its root statement binds.
 
 use std::num::NonZeroU64;
 use std::ops::Range;
@@ -23,15 +23,15 @@ use crate::relationship::RelationshipNavigation;
 use crate::supported::read_root;
 use crate::value::Value;
 
-/// An object query over one entity, resolved: its include tree, what each
-/// tree position's fetch depends on, and the values its root statement
-/// binds apart from it.
+/// An object query over one entity, resolved: its include tree, the
+/// fetches that fill it, and the values its root statement binds apart from
+/// them.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ReadPlan {
     includes: Arc<IncludeTree>,
-    /// Each tree position's fetch, by tree position; none for a back
-    /// reference, whose objects are in hand once its parent is fetched.
-    position_fetches: Arc<[Option<TreePositionFetch>]>,
+    /// Each fetch, numbered breadth first: the root's first, each after its
+    /// parent, and the fetches of one depth together.
+    fetches: Arc<[Fetch]>,
     limit: Option<u64>,
     operands: Vec<Bind>,
     delivered_roots: DeliveredRoots,
@@ -82,10 +82,11 @@ struct PageRequest {
     kept: u64,
 }
 
-/// What a read asks the database for one tree position: the concretes it
-/// selects, the predicate its rows satisfy, for an included position the
-/// member whose value must be among the values its parent's objects hold,
-/// and the order its rows come in.
+/// What a read asks the database for one tree position, which each fetch
+/// of the position asks over its own parent keys: the concretes it selects,
+/// the predicate its rows satisfy, for an included position the member
+/// whose value must be among the values its parent's objects hold, and the
+/// order its rows come in.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct TreePositionFetch {
     pub(crate) selection: ConcreteSelection,
@@ -93,6 +94,37 @@ pub(crate) struct TreePositionFetch {
     /// The navigation's target member, for an included position.
     pub(crate) parent_keys: Option<MemberPosition>,
     pub(crate) sort_keys: Arc<[MemberSortKey]>,
+}
+
+/// One fetch filling a tree position: the statement reading what one
+/// guarded path's navigation reaches from the entries its parent fetch
+/// delivered. Paths of different guards reaching one view each take a
+/// fetch of its shared position, and each fetch reads keys from the parent
+/// entries its own path reached alone.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Fetch {
+    pub(crate) tree_position: u32,
+    /// The fetch whose entries this one reads keys from; none for the
+    /// root's.
+    pub(crate) parent: Option<u32>,
+    /// The root concretes the fetch reads keys from, where its path's guard
+    /// names fewer than the read selects. Only a fetch whose parent is the
+    /// root's holds one: a deeper fetch's parent entries are already the
+    /// guarded ones.
+    pub(crate) guard: Option<Arc<[EntityId]>>,
+    /// What the fetch asks the database; none at a back reference, whose
+    /// objects are in hand once its parent is fetched, so it issues no
+    /// statement.
+    pub(crate) request: Option<TreePositionFetch>,
+}
+
+impl Fetch {
+    /// Whether the fetch reads keys from a parent entry of `concrete`.
+    pub(crate) fn follows_from(&self, concrete: EntityId) -> bool {
+        self.guard
+            .as_ref()
+            .is_none_or(|guard| guard.contains(&concrete))
+    }
 }
 
 impl ReadPlan {
@@ -133,8 +165,8 @@ impl ReadPlan {
             .try_for_each(|&reached| read_root(entity.entity_by_id(reached)))?;
         paths
             .iter()
-            .flat_map(|path| &path.hops)
-            .try_for_each(|hop| read_root(hop.navigation.relationship.target()))?;
+            .flat_map(|path| &path.navigations)
+            .try_for_each(|navigation| read_root(navigation.followed.relationship.target()))?;
         let dormant = selection.concretes.is_empty();
         let root = TreePositionFetch {
             selection,
@@ -142,11 +174,11 @@ impl ReadPlan {
             parent_keys: None,
             sort_keys,
         };
-        let (position_fetches, includes) = planned(root, &paths);
+        let (fetches, includes) = planned(root, &paths);
         let key = entity.key_members().next();
         Ok(Self {
             includes: Arc::new(includes),
-            position_fetches: position_fetches.into(),
+            fetches: fetches.into(),
             limit,
             operands: resolution.binds,
             delivered_roots: DeliveredRoots::All,
@@ -251,16 +283,16 @@ impl ReadPlan {
                 .chain([MemberSortKey::ascending(self.includes.entity(0), self.key)])
                 .collect()
         };
-        let position_fetches = std::iter::once(Some(TreePositionFetch {
-            sort_keys,
-            ..root.clone()
-        }))
-        .chain(self.position_fetches[1..].iter().cloned())
+        let fetches = std::iter::once(Fetch {
+            request: Some(TreePositionFetch {
+                sort_keys,
+                ..root.clone()
+            }),
+            ..self.fetches[0].clone()
+        })
+        .chain(self.fetches[1..].iter().cloned())
         .collect();
-        Self {
-            position_fetches,
-            ..self
-        }
+        Self { fetches, ..self }
     }
 
     /// The tree positions the read publishes, of which the root's is the
@@ -270,15 +302,37 @@ impl ReadPlan {
         &self.includes
     }
 
-    /// The fetch of the tree position `tree_position`; none for a back
-    /// reference.
-    pub(crate) fn fetch(&self, tree_position: u32) -> Option<&TreePositionFetch> {
-        self.position_fetches[tree_position as usize].as_ref()
+    /// Each fetch, the root's first, each after its parent, and the
+    /// fetches of one depth together.
+    pub(crate) fn fetches(&self) -> &[Fetch] {
+        &self.fetches
     }
 
-    /// The root's fetch, which every read has.
+    pub(crate) fn fetch(&self, fetch: u32) -> &Fetch {
+        &self.fetches[fetch as usize]
+    }
+
+    /// What the root's fetch, which every read has, asks the database.
     pub(crate) fn root_fetch(&self) -> &TreePositionFetch {
-        self.fetch(0).unwrap_or_else(|| unreachable!())
+        let root = self.fetches[0].request.as_ref();
+        root.unwrap_or_else(|| unreachable!())
+    }
+
+    /// The fetches below the root's, one depth at a time.
+    pub(crate) fn fetch_depths(&self) -> impl Iterator<Item = Range<u32>> + '_ {
+        let len = plan_index(self.fetches.len());
+        let depth = |fetch: u32| self.includes.depth(self.fetch(fetch).tree_position);
+        let mut start = 1;
+        std::iter::from_fn(move || {
+            (start < len).then(|| {
+                let end = (start..len)
+                    .find(|&fetch| depth(fetch) != depth(start))
+                    .unwrap_or(len);
+                let range = start..end;
+                start = end;
+                range
+            })
+        })
     }
 
     /// Whether the root statement caps its roots, with a bind of its own.
@@ -390,49 +444,50 @@ impl PathNavigation<'_> {
 /// One relationship a resolved Include Path follows, and the concretes a
 /// narrowing of its segment selects of the relationship's target.
 #[derive(Clone)]
-struct Hop<'m> {
-    navigation: PathNavigation<'m>,
+struct SegmentNavigation<'m> {
+    followed: PathNavigation<'m>,
     view: Option<Arc<[EntityId]>>,
 }
 
-impl Hop<'_> {
-    /// What tells the hop apart from another from the same position: its
-    /// relationship's identity, then its view's concretes.
+impl SegmentNavigation<'_> {
+    /// What tells the navigation apart from another from the same position:
+    /// its relationship's identity, then its view's concretes.
     fn identity(&self) -> ((&EntityIdentity, &str), Option<&[EntityId]>) {
-        (self.navigation.identity(), self.view.as_deref())
+        (self.followed.identity(), self.view.as_deref())
     }
 
+    /// Whether the two reach one view: one relationship, narrowed alike.
     fn same(&self, other: &Self) -> bool {
-        self.navigation.relationship.id() == other.navigation.relationship.id()
+        self.followed.relationship.id() == other.followed.relationship.id()
             && self.view == other.view
     }
 }
 
 /// An Include Path resolved from the queried position: the root concretes
 /// it is followed from, where a guard names fewer than the read selects,
-/// and its hops.
+/// and its navigations.
 #[derive(Clone)]
 struct ResolvedPath<'m> {
     guard: Option<Arc<[EntityId]>>,
-    hops: Vec<Hop<'m>>,
+    navigations: Vec<SegmentNavigation<'m>>,
 }
 
 impl ResolvedPath<'_> {
     fn same(&self, other: &Self) -> bool {
-        self.guard == other.guard && self.prefixed_by(other, self.hops.len())
+        self.guard == other.guard && self.prefixed_by(other, self.navigations.len())
     }
 
-    /// Whether `other`'s first `len` hops, from the same guard, are this
-    /// path's.
+    /// Whether `other`'s first `len` navigations, from the same guard, are
+    /// this path's.
     fn prefixed_by(&self, other: &Self, len: usize) -> bool {
         self.guard == other.guard
-            && other.hops.len() == len
-            && self.hops.len() >= len
+            && other.navigations.len() == len
+            && self.navigations.len() >= len
             && self
-                .hops
+                .navigations
                 .iter()
-                .zip(&other.hops)
-                .all(|(hop, other)| hop.same(other))
+                .zip(&other.navigations)
+                .all(|(navigation, other)| navigation.same(other))
     }
 }
 
@@ -459,7 +514,7 @@ fn canonical<'m>(
                     .clone()
                     .unwrap_or_else(|| Arc::clone(&selection.concretes)),
             );
-            let hops = path
+            let navigations = path
                 .segments
                 .iter()
                 .map(|segment| {
@@ -475,8 +530,8 @@ fn canonical<'m>(
                         })
                         .transpose()?;
                     source = PredicateScope::queried(target, view.clone().unwrap_or(whole));
-                    Ok(Hop {
-                        navigation: PathNavigation {
+                    Ok(SegmentNavigation {
+                        followed: PathNavigation {
                             relationship,
                             navigation: relationship.navigation(),
                         },
@@ -485,11 +540,11 @@ fn canonical<'m>(
                 })
                 .collect::<Result<Vec<_>, Error>>()?;
             let guard = guard.filter(|guard| **guard != *selection.concretes);
-            Ok(ResolvedPath { guard, hops })
+            Ok(ResolvedPath { guard, navigations })
         })
         .collect::<Result<Vec<_>, Error>>()?;
     for (path, resolved) in includes.iter().zip(&resolved) {
-        let navigations = &resolved.hops;
+        let navigations = &resolved.navigations;
         if navigations.is_empty() {
             return Err(Error::new(
                 ErrorKind::Usage,
@@ -499,9 +554,9 @@ fn canonical<'m>(
         }
         let past = navigations.windows(2).position(|pair| {
             pair[1]
+                .followed
                 .navigation
-                .navigation
-                .returns_along(pair[0].navigation.navigation)
+                .returns_along(pair[0].followed.navigation)
         });
         if past.is_some_and(|back| back + 2 < navigations.len()) {
             return Err(Error::new(
@@ -517,16 +572,17 @@ fn canonical<'m>(
     }
     let mut paths = resolved;
     paths.sort_by(|left, right| {
-        left.hops
+        left.navigations
             .iter()
-            .map(Hop::identity)
-            .cmp(right.hops.iter().map(Hop::identity))
+            .map(SegmentNavigation::identity)
+            .cmp(right.navigations.iter().map(SegmentNavigation::identity))
             .then_with(|| left.guard.cmp(&right.guard))
     });
     paths.dedup_by(|later, earlier| later.same(earlier));
     let extended = |path: &ResolvedPath<'m>| {
         paths.iter().any(|longer| {
-            longer.hops.len() > path.hops.len() && longer.prefixed_by(path, path.hops.len())
+            longer.navigations.len() > path.navigations.len()
+                && longer.prefixed_by(path, path.navigations.len())
         })
     };
     let maximal = paths.iter().map(|path| !extended(path)).collect::<Vec<_>>();
@@ -546,97 +602,158 @@ fn spelled(path: &IncludePath) -> String {
         .join(" / ")
 }
 
-/// One tree position while the include tree is assembled: the hop that
-/// reaches it from its parent, the root concretes it is followed from, how
-/// deep it is, and the positions below it.
-struct PendingTreePosition<'m> {
-    arrival: Option<(usize, Hop<'m>)>,
+/// One fetch while the include tree is assembled: the navigation reaching
+/// it from its parent fetch, the root concretes it is followed from, how
+/// deep it is, whether its navigation leads back to the object its parent's
+/// came from, and the fetches below it.
+struct PendingFetch<'m> {
+    arrival: Option<(usize, SegmentNavigation<'m>)>,
     guard: Option<Arc<[EntityId]>>,
     depth: u32,
     back_reference: bool,
     children: Vec<usize>,
 }
 
-/// The fetch of each tree position and the include tree of the canonical
-/// `paths` from the root position `root` fetches. Paths sharing
-/// a prefix and a guard share its positions, and a navigation leading back
-/// to the object its path came from is a position with no fetch. Positions
-/// are numbered breadth first, so each position's parent comes before it
-/// and the positions one navigation deeper than another's follow it
-/// together.
-fn planned(
-    root: TreePositionFetch,
-    paths: &[ResolvedPath<'_>],
-) -> (Vec<Option<TreePositionFetch>>, IncludeTree) {
+/// One tree position while the include tree is assembled: its parent and
+/// the navigation reaching it from there, how deep it is, and the positions
+/// below it.
+struct PendingTreePosition<'m> {
+    arrival: Option<(u32, SegmentNavigation<'m>)>,
+    depth: u32,
+    children: Vec<u32>,
+}
+
+/// The fetches and the include tree of the canonical `paths` from the root
+/// position `root` fetches. Paths sharing a prefix and a guard share its
+/// fetches, and fetches reaching one view from one tree position share that
+/// position whatever their guards, so a guard creates no view. A navigation
+/// leading back to the object its path came from issues no statement.
+/// Fetches and positions are each numbered breadth first, so each comes
+/// after its parent and those one navigation deeper than another's follow
+/// it together.
+fn planned(root: TreePositionFetch, paths: &[ResolvedPath<'_>]) -> (Vec<Fetch>, IncludeTree) {
     let pending = pending(paths);
     let mut order: Vec<usize> = (0..pending.len()).collect();
-    order.sort_by_key(|&position| pending[position].depth);
+    order.sort_by_key(|&fetch| pending[fetch].depth);
     let mut numbered = vec![0; pending.len()];
-    for (tree_position, &position) in order.iter().enumerate() {
-        numbered[position] = tree_position_id(tree_position);
+    for (fetch, &pending_fetch) in order.iter().enumerate() {
+        numbered[pending_fetch] = plan_index(fetch);
+    }
+    let mut positions = vec![PendingTreePosition {
+        arrival: None,
+        depth: 0,
+        children: Vec::new(),
+    }];
+    let mut placed = vec![0; pending.len()];
+    for &fetch in &order[1..] {
+        let arrival = pending[fetch].arrival.as_ref();
+        let (parent, navigation) = arrival.unwrap_or_else(|| unreachable!());
+        let parent = placed[*parent];
+        let existing = positions[parent as usize]
+            .children
+            .iter()
+            .copied()
+            .find(|&child| {
+                positions[child as usize]
+                    .arrival
+                    .as_ref()
+                    .is_some_and(|(_, reached)| reached.same(navigation))
+            });
+        placed[fetch] = existing.unwrap_or_else(|| {
+            let position = plan_index(positions.len());
+            positions.push(PendingTreePosition {
+                arrival: Some((parent, navigation.clone())),
+                depth: pending[fetch].depth,
+                children: Vec::new(),
+            });
+            positions[parent as usize].children.push(position);
+            position
+        });
     }
     let root_selection = root.selection.clone();
     let mut root = Some(root);
-    let (fetches, tree_positions) = order
+    let fetches = order
         .iter()
-        .map(|&position| {
-            let PendingTreePosition {
+        .map(|&fetch| {
+            let PendingFetch {
                 arrival,
-                depth,
+                guard,
                 back_reference,
-                children,
                 ..
-            } = &pending[position];
-            let children = children
+            } = &pending[fetch];
+            let request = match arrival {
+                None => root.take(),
+                Some((_, navigation)) => (!back_reference)
+                    .then(|| included_fetch(navigation, navigation_selection(navigation))),
+            };
+            Fetch {
+                tree_position: placed[fetch],
+                parent: arrival.as_ref().map(|(parent, _)| numbered[*parent]),
+                guard: guard.clone(),
+                request,
+            }
+        })
+        .collect();
+    (fetches, assembled(&positions, &root_selection))
+}
+
+/// The include tree of the pending `positions`, whose root reads
+/// `root_selection`.
+fn assembled(
+    positions: &[PendingTreePosition<'_>],
+    root_selection: &ConcreteSelection,
+) -> IncludeTree {
+    let tree_positions = positions
+        .iter()
+        .enumerate()
+        .map(|(tree_position, position)| {
+            let children = position
+                .children
                 .iter()
                 .map(|&child| {
-                    let arrival = pending[child].arrival.as_ref();
-                    let (_, hop) = arrival.unwrap_or_else(|| unreachable!());
+                    let arrival = positions[child as usize].arrival.as_ref();
+                    let (_, navigation) = arrival.unwrap_or_else(|| unreachable!());
                     IncludedRelationship {
-                        name: view_key(hop).into(),
-                        relationship: hop.navigation.relationship.name().into(),
-                        view: hop.view.clone(),
-                        guard: pending[child].guard.clone(),
-                        tree_position: numbered[child],
-                        to_many: hop.navigation.navigation.to_many(),
+                        name: view_key(navigation).into(),
+                        relationship: navigation.followed.relationship.name().into(),
+                        view: navigation.view.clone(),
+                        tree_position: child,
+                        to_many: navigation.followed.navigation.to_many(),
                     }
                 })
                 .collect();
-            let (selection, parent, arrived_by, fetch) = match arrival {
-                None => (root_selection.clone(), None, None, root.take()),
-                Some((parent, hop)) => {
-                    let siblings = &pending[*parent].children;
-                    let included = siblings.iter().position(|&child| child == position);
-                    let included = included.unwrap_or_else(|| unreachable!());
-                    let selection = hop_selection(hop);
-                    let fetch = (!back_reference).then(|| included_fetch(hop, selection.clone()));
+            let (selection, parent, arrived_by) = match &position.arrival {
+                None => (root_selection.clone(), None, None),
+                Some((parent, navigation)) => {
+                    let siblings = &positions[*parent as usize].children;
+                    let included = siblings
+                        .iter()
+                        .position(|&child| child == plan_index(tree_position));
                     (
-                        selection,
-                        Some((numbered[*parent], included)),
-                        Some(hop.navigation.navigation),
-                        fetch,
+                        navigation_selection(navigation),
+                        Some((*parent, included.unwrap_or_else(|| unreachable!()))),
+                        Some(navigation.followed.navigation),
                     )
                 }
             };
-            let tree_position = TreePosition {
+            TreePosition {
                 entity: selection.entity,
                 selection,
-                depth: *depth,
+                depth: position.depth,
                 parent,
                 arrived_by,
                 children,
-            };
-            (fetch, tree_position)
+            }
         })
-        .unzip::<_, _, Vec<_>, Vec<_>>();
-    (fetches, IncludeTree(tree_positions.into()))
+        .collect::<Vec<_>>();
+    IncludeTree(tree_positions.into())
 }
 
-/// The positions `paths` share from the root, each with the hop arriving
-/// at it from its parent, unnumbered: a hop extends the position its
-/// parent already reached it by under the same guard.
-fn pending<'m>(paths: &[ResolvedPath<'m>]) -> Vec<PendingTreePosition<'m>> {
-    let mut pending = vec![PendingTreePosition {
+/// The fetches `paths` share from the root's, each with the navigation
+/// arriving at it from its parent fetch, unnumbered: a navigation extends
+/// the fetch its parent already reached it by under the same guard.
+fn pending<'m>(paths: &[ResolvedPath<'m>]) -> Vec<PendingFetch<'m>> {
+    let mut pending = vec![PendingFetch {
         arrival: None,
         guard: None,
         depth: 0,
@@ -644,7 +761,7 @@ fn pending<'m>(paths: &[ResolvedPath<'m>]) -> Vec<PendingTreePosition<'m>> {
         children: Vec::new(),
     }];
     for path in paths {
-        path.hops.iter().fold(0, |parent, hop| {
+        path.navigations.iter().fold(0, |parent, navigation| {
             let guard = if parent == 0 {
                 path.guard.clone()
             } else {
@@ -655,7 +772,7 @@ fn pending<'m>(paths: &[ResolvedPath<'m>]) -> Vec<PendingTreePosition<'m>> {
                     && pending[child]
                         .arrival
                         .as_ref()
-                        .is_some_and(|(_, reached)| reached.same(hop))
+                        .is_some_and(|(_, reached)| reached.same(navigation))
             });
             existing.unwrap_or_else(|| {
                 let back_reference =
@@ -663,32 +780,33 @@ fn pending<'m>(paths: &[ResolvedPath<'m>]) -> Vec<PendingTreePosition<'m>> {
                         .arrival
                         .as_ref()
                         .is_some_and(|(_, arrival)| {
-                            hop.navigation
+                            navigation
+                                .followed
                                 .navigation
-                                .returns_along(arrival.navigation.navigation)
+                                .returns_along(arrival.followed.navigation)
                         });
-                let position = pending.len();
-                pending.push(PendingTreePosition {
-                    arrival: Some((parent, hop.clone())),
+                let fetch = pending.len();
+                pending.push(PendingFetch {
+                    arrival: Some((parent, navigation.clone())),
                     guard,
                     depth: pending[parent].depth + 1,
                     back_reference,
                     children: Vec::new(),
                 });
-                pending[parent].children.push(position);
-                position
+                pending[parent].children.push(fetch);
+                fetch
             })
         });
     }
     pending
 }
 
-/// What a hop's view selects: every concrete of its relationship's target,
-/// or the concretes its narrowing names, read as their one concrete where
-/// it names one.
-fn hop_selection(hop: &Hop<'_>) -> ConcreteSelection {
-    let target = hop.navigation.relationship.target();
-    match hop.view.as_deref() {
+/// What a navigation's view selects: every concrete of its relationship's
+/// target, or the concretes its narrowing names, read as their one concrete
+/// where it names one.
+fn navigation_selection(navigation: &SegmentNavigation<'_>) -> ConcreteSelection {
+    let target = navigation.followed.relationship.target();
+    match navigation.view.as_deref() {
         None => ConcreteSelection::whole(target),
         Some(&[concrete]) => {
             ConcreteSelection::authored(target.entity_by_id(concrete), Arc::from([concrete]))
@@ -697,15 +815,15 @@ fn hop_selection(hop: &Hop<'_>) -> ConcreteSelection {
     }
 }
 
-/// The key a hop's objects are published under: its relationship's name,
-/// and for a narrowed view each selected concrete's variant spelling, in
-/// canonical order.
-fn view_key(hop: &Hop<'_>) -> String {
-    let name = hop.navigation.relationship.name();
-    let Some(view) = hop.view.as_deref() else {
+/// The key a navigation's objects are published under: its relationship's
+/// name, and for a narrowed view each selected concrete's variant spelling,
+/// in canonical order.
+fn view_key(navigation: &SegmentNavigation<'_>) -> String {
+    let name = navigation.followed.relationship.name();
+    let Some(view) = navigation.view.as_deref() else {
         return name.to_owned();
     };
-    let target = hop.navigation.relationship.target();
+    let target = navigation.followed.relationship.target();
     let variants = view
         .iter()
         .filter_map(|&concrete| target.entity_by_id(concrete).placement()?.variant())
@@ -714,15 +832,18 @@ fn view_key(hop: &Hop<'_>) -> String {
     format!("{name}[{variants}]")
 }
 
-/// The fetch of what `hop` reaches from its parent position's objects, of
-/// the concretes `selection` names: the rows whose target member holds one
-/// of the values the parent objects' source member holds, ordered as the
-/// relationship declares.
-fn included_fetch(hop: &Hop<'_>, selection: ConcreteSelection) -> TreePositionFetch {
+/// What a fetch asks for what `navigation` reaches from its parent fetch's
+/// entries, of the concretes `selection` names: the rows whose target member
+/// holds one of the values the parent objects' source member holds, ordered
+/// as the relationship declares.
+fn included_fetch(
+    navigation: &SegmentNavigation<'_>,
+    selection: ConcreteSelection,
+) -> TreePositionFetch {
     let PathNavigation {
         relationship,
         navigation,
-    } = hop.navigation;
+    } = navigation.followed;
     let target = relationship.target();
     let sort_keys = relationship
         .order_by()
@@ -744,17 +865,18 @@ fn included_fetch(hop: &Hop<'_>, selection: ConcreteSelection) -> TreePositionFe
     }
 }
 
-/// A tree position's index, which a read's tree holds far fewer of than
-/// `u32` counts.
-fn tree_position_id(tree_position: usize) -> u32 {
-    u32::try_from(tree_position).unwrap_or(u32::MAX)
+/// An index among a read's tree positions or fetches, which a read holds
+/// far fewer of than `u32` counts.
+fn plan_index(index: usize) -> u32 {
+    u32::try_from(index).unwrap_or(u32::MAX)
 }
 
 /// The graph a read publishes: the queried entity's tree position, first,
-/// and a tree position for each relationship an Include Path follows from
-/// one, each position after its parent and the positions of one depth
-/// together. A relationship the tree holds no position for at a position
-/// is unloaded there.
+/// and a tree position for each view an Include Path fills from one, each
+/// position after its parent and the positions of one depth together.
+/// Paths of different guards filling one view share its position. A
+/// relationship is loaded at an entry where some fetch of the position it
+/// reaches read keys from that entry, and unloaded elsewhere.
 #[derive(Debug, PartialEq, Eq)]
 pub struct IncludeTree(Box<[TreePosition]>);
 
@@ -775,8 +897,8 @@ struct TreePosition {
 
 /// One relationship a tree position includes: the key its objects are
 /// published under, the relationship it follows, the concretes a narrowing
-/// of its view and a guard of its sources select, the tree position it
-/// reaches, and whether it reaches many entities there.
+/// of its view selects, the tree position it reaches, and whether it
+/// reaches many entities there.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IncludedRelationship {
     /// The relationship's name, followed for a narrowed view by its
@@ -785,21 +907,8 @@ pub struct IncludedRelationship {
     pub relationship: Arc<str>,
     /// The concretes a narrowed view selects of the relationship's target.
     pub view: Option<Arc<[EntityId]>>,
-    /// The concretes of the parent position whose objects the relationship
-    /// is followed from, where it is not followed from every one of them.
-    pub guard: Option<Arc<[EntityId]>>,
     pub tree_position: u32,
     pub to_many: bool,
-}
-
-impl IncludedRelationship {
-    /// Whether the relationship is followed from an object of `concrete`.
-    #[must_use]
-    pub fn follows_from(&self, concrete: EntityId) -> bool {
-        self.guard
-            .as_ref()
-            .is_none_or(|guard| guard.contains(&concrete))
-    }
 }
 
 impl IncludeTree {
@@ -831,22 +940,6 @@ impl IncludeTree {
         self.tree_position(tree_position).children.iter()
     }
 
-    /// The relationship published as `name` that the tree position
-    /// includes for its objects of `concrete`, and its index among the
-    /// position's included relationships; none where the position leaves
-    /// it unloaded for them.
-    #[must_use]
-    pub fn child(
-        &self,
-        tree_position: u32,
-        name: &str,
-        concrete: EntityId,
-    ) -> Option<(usize, &IncludedRelationship)> {
-        self.included(tree_position)
-            .enumerate()
-            .find(|(_, included)| &*included.name == name && included.follows_from(concrete))
-    }
-
     /// The concretes the tree position's objects may be.
     pub(crate) fn selection(&self, tree_position: u32) -> &ConcreteSelection {
         &self.tree_position(tree_position).selection
@@ -854,23 +947,12 @@ impl IncludeTree {
 
     /// How many tree positions the tree holds.
     pub(crate) fn len(&self) -> u32 {
-        tree_position_id(self.0.len())
+        plan_index(self.0.len())
     }
 
-    /// The tree positions below the root, one depth at a time.
-    pub(crate) fn depths(&self) -> impl Iterator<Item = Range<u32>> + '_ {
-        let mut start = 1;
-        std::iter::from_fn(move || {
-            (start < self.len()).then(|| {
-                let depth = self.tree_position(start).depth;
-                let end = (start..self.len())
-                    .find(|&position| self.tree_position(position).depth != depth)
-                    .unwrap_or(self.len());
-                let range = start..end;
-                start = end;
-                range
-            })
-        })
+    /// How many navigations below the root the tree position is.
+    pub(crate) fn depth(&self, tree_position: u32) -> u32 {
+        self.tree_position(tree_position).depth
     }
 
     /// The tree position above `tree_position` and `tree_position`'s
