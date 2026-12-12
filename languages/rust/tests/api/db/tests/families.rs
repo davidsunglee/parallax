@@ -3,7 +3,8 @@ mod common;
 use common::{AppError, TestDatabase, adapter, app_failure, binding, failure, log_writes};
 use parallax::prelude::*;
 use parallax::{
-    Concurrency, Database, ErrorKind, ScopedDatabase, Snapshot, Value, Version, Wire, WireMember,
+    Concurrency, Database, ErrorKind, InvalidRoot, ScopedDatabase, Snapshot, Value, Version, Wire,
+    WireMember,
 };
 use parallax_fixture_db::{PINNED_POSTGRES, provisioner};
 
@@ -31,6 +32,15 @@ pub struct Commercial {
     #[parallax(parent)]
     pub vehicle: Vehicle,
     pub fleet: Option<i64>,
+}
+
+/// A position the model composes no concrete subtype below.
+#[derive(Entity, Debug, Clone, PartialEq)]
+#[parallax(role = abstract_subtype)]
+pub struct Service {
+    #[parallax(parent)]
+    pub vehicle: Vehicle,
+    pub route: Option<i64>,
 }
 
 #[derive(Entity, Debug, Clone, PartialEq)]
@@ -89,6 +99,7 @@ fn model() -> TypedModel {
         .entity::<Car>()
         .entity::<Truck>()
         .entity::<Commercial>()
+        .entity::<Service>()
         .entity::<Pet>()
         .entity::<Dog>()
         .entity::<Cat>()
@@ -309,6 +320,230 @@ async fn a_row_whose_tag_names_no_concrete_fails_an_abstract_read_and_no_concret
     assert_eq!(failure(db.page(Vehicle::all(), 2).offset(2).await), unknown);
     assert_eq!(db.find(Car::all()).await.unwrap().len(), 1);
     assert_eq!(db.find(Commercial::all()).await.unwrap().len(), 1);
+}
+
+/// A database holding, by id, a car, a truck, a bus, whose tag names no
+/// concrete subtype, and a second car.
+async fn with_a_bus() -> TestDatabase {
+    let database = database().await;
+    database
+        .query(
+            "insert into px.vehicle (id, kind, name, version, doors) values \
+             (3, 'bus', 'shuttle', 1, null), (4, 'car', 'sedan', 1, 4)",
+        )
+        .await;
+    database
+}
+
+/// Each root's id, or the issues of the invalid root in its place.
+fn checked_ids<R: std::ops::Deref<Target = Vehicle>>(
+    roots: impl IntoIterator<Item = Result<R, InvalidRoot>>,
+) -> Vec<Result<i64, Vec<(&'static str, String)>>> {
+    roots
+        .into_iter()
+        .map(|root| {
+            root.map(|vehicle| vehicle.id).map_err(|invalid| {
+                invalid
+                    .issues()
+                    .iter()
+                    .map(|issue| (issue.code(), issue.entity().to_string()))
+                    .collect()
+            })
+        })
+        .collect()
+}
+
+fn unknown_tag() -> Vec<(&'static str, String)> {
+    vec![("stored-data-family-tag-unknown", "Vehicle".to_owned())]
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_checked_find_puts_each_root_whose_tag_names_no_concrete_in_its_place() {
+    let database = with_a_bus().await;
+    let db = scope(&database).await;
+    let unchecked = failure(db.find(Vehicle::all().order_by(|v| v.id.asc())).await);
+    assert_eq!(
+        unchecked,
+        (ErrorKind::InvalidData, "stored-data-family-tag-unknown")
+    );
+    let checked = db
+        .find(Vehicle::all().order_by(|v| v.id.asc()))
+        .checked()
+        .await
+        .unwrap();
+    assert_eq!(
+        checked_ids(&checked),
+        [Ok(1), Ok(2), Err(unknown_tag()), Ok(4)]
+    );
+    assert_eq!((checked.len(), checked.is_empty()), (4, false));
+    assert_eq!(
+        checked.edition(),
+        db.find(Car::all()).await.unwrap().edition()
+    );
+    assert_eq!(checked_ids(checked.first()), [Ok(1)]);
+    assert_eq!(checked_ids(checked.get(4)), []);
+    let invalid = checked.get(2).unwrap().unwrap_err();
+    let issue = &invalid.issues()[0];
+    assert_eq!(issue.rejected_value(), &Value::String("bus".to_owned()));
+    for printed in [
+        format!("{invalid}"),
+        format!("{invalid:?}"),
+        format!("{checked:?}"),
+    ] {
+        assert!(!printed.contains("bus"), "{printed}");
+    }
+    let refusal = parallax::Error::from(invalid);
+    assert_eq!(
+        (refusal.kind(), refusal.code()),
+        (ErrorKind::InvalidData, "stored-data-family-tag-unknown")
+    );
+    let mut roots = checked.clone().iter();
+    assert_eq!(roots.len(), 4);
+    roots.next();
+    assert_eq!(format!("{roots:?}"), "CheckedIter { remaining: 3, .. }");
+    assert_eq!(
+        checked_ids(roots.clone().skip(1)),
+        [Err(unknown_tag()), Ok(4)]
+    );
+    let VehicleVariant::Car(sedan) = checked.get(3).unwrap().unwrap().variant() else {
+        panic!("the last root is a car");
+    };
+    assert_eq!(sedan.doors, Some(4));
+    let rows = db.find(Wire::query("Vehicle")).checked().await.unwrap();
+    assert_eq!(
+        rows.iter()
+            .map(|root| root.map(|row| row.to_wire().get("_type").cloned()).is_ok())
+            .collect::<Vec<_>>(),
+        [true, true, false, true]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_checked_page_counts_an_invalid_root_among_its_roots_and_its_offset() {
+    let database = with_a_bus().await;
+    let db = scope(&database).await;
+    let first = db.page(Vehicle::all(), 3).checked().await.unwrap();
+    assert_eq!(
+        (
+            checked_ids(&first),
+            first.has_next(),
+            first.len(),
+            first.is_empty()
+        ),
+        (vec![Ok(1), Ok(2), Err(unknown_tag())], true, 3, false)
+    );
+    assert_eq!(checked_ids(first.clone().first()), [Ok(1)]);
+    assert_eq!(checked_ids(first.get(2)), [Err(unknown_tag())]);
+    assert_eq!(
+        first.edition(),
+        db.find(Car::all()).await.unwrap().edition()
+    );
+    assert!(format!("{first:?}").starts_with("CheckedSnapshotPage { roots: CheckedSnapshot {"));
+    let rest = db
+        .page(Vehicle::all(), 3)
+        .offset(3)
+        .checked()
+        .await
+        .unwrap();
+    assert_eq!(
+        (checked_ids(rest.iter()), rest.has_next()),
+        (vec![Ok(4)], false)
+    );
+    assert_eq!(
+        failure(db.page(Vehicle::all(), 3).await),
+        (ErrorKind::InvalidData, "stored-data-family-tag-unknown")
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stream_ends_at_a_root_whose_tag_names_no_concrete_and_a_checked_one_carries_on() {
+    use futures_util::StreamExt;
+    use futures_util::stream::FusedStream;
+
+    let database = with_a_bus().await;
+    let db = scope(&database).await;
+    let mut unchecked = db.stream(Vehicle::all()).page_size(2);
+    let mut delivered = Vec::new();
+    let refusal = loop {
+        match unchecked.try_next().await {
+            Ok(Some(vehicle)) => delivered.push(vehicle.id),
+            Ok(None) => panic!("the stream ended without its refusal"),
+            Err(refusal) => break refusal,
+        }
+    };
+    assert_eq!(
+        (delivered, refusal.kind(), refusal.code()),
+        (
+            vec![1, 2],
+            ErrorKind::InvalidData,
+            "stored-data-family-tag-unknown"
+        )
+    );
+    assert!(unchecked.try_next().await.unwrap().is_none());
+    assert!(unchecked.is_terminated());
+    let polled: Vec<_> = db.stream(Vehicle::all()).page_size(2).collect().await;
+    assert_eq!(
+        polled
+            .iter()
+            .map(|root| root
+                .as_ref()
+                .map(|vehicle| vehicle.id)
+                .map_err(parallax::Error::code))
+            .collect::<Vec<_>>(),
+        [Ok(1), Ok(2), Err("stored-data-family-tag-unknown")]
+    );
+    let mut checked = db.stream(Vehicle::all()).page_size(2).checked();
+    assert_eq!(
+        format!("{checked:?}"),
+        "CheckedSnapshotStream { page_size: 2, state: \"unread\" }"
+    );
+    let mut roots = Vec::new();
+    while let Some(root) = checked.try_next().await.unwrap() {
+        roots.push(root);
+    }
+    assert_eq!(
+        checked_ids(roots),
+        [Ok(1), Ok(2), Err(unknown_tag()), Ok(4)]
+    );
+    assert!(checked.is_terminated());
+    let polled: Vec<_> = db
+        .stream(Vehicle::all())
+        .page_size(3)
+        .checked()
+        .collect()
+        .await;
+    assert_eq!(
+        checked_ids(polled.into_iter().map(Result::unwrap)),
+        [Ok(1), Ok(2), Err(unknown_tag()), Ok(4)]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_position_no_concrete_is_composed_below_reads_empty_without_a_statement() {
+    let database = database().await;
+    let db = scope(&database).await;
+    database.query("drop table px.vehicle").await;
+    assert!(db.find(Service::all()).await.unwrap().is_empty());
+    assert!(db.find(Service::all()).checked().await.unwrap().is_empty());
+    assert!(db.find(Wire::query("Service")).await.unwrap().is_empty());
+    let page = db.page(Service::all(), 2).offset(1).await.unwrap();
+    assert_eq!((page.len(), page.has_next()), (0, false));
+    assert!(
+        db.stream(Service::all())
+            .try_next()
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        failure(db.find(Service::all()).one().await),
+        (ErrorKind::NoResult, "no-result-found")
+    );
+    assert_eq!(
+        failure(db.find(Vehicle::all()).await),
+        (ErrorKind::Database, "database-statement-failed"),
+        "a read of a composed position reaches the dropped table"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

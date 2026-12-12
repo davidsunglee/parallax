@@ -10,6 +10,7 @@ use parallax_core::{
     ReadPlan, Value,
 };
 
+use crate::checked::{CheckedSnapshot, CheckedSnapshotPage};
 use crate::database::{EntityReference, Root};
 use crate::entity::IncludePath as TypedIncludePath;
 use crate::entity::{Entity, IntoSortKeys};
@@ -637,6 +638,13 @@ impl<'r, S: sealed::ReadSource, Q: Query + 'r> Find<'r, S, Q> {
         FindOptional(self)
     }
 
+    /// Every row the query selects, a root whose stored data contradicts
+    /// the model as an [`InvalidRoot`](crate::InvalidRoot) in its place
+    /// rather than failing the read.
+    pub fn checked(self) -> FindChecked<'r, S, Q> {
+        FindChecked(self)
+    }
+
     async fn snapshot(self) -> Result<Snapshot<Q::Target>, Error> {
         read(self.reader, self.query, Ok, Snapshot::publish).await
     }
@@ -656,6 +664,20 @@ impl<'r, S: sealed::ReadSource, Q: Query + 'r> IntoFuture for Find<'r, S, Q> {
 
     fn into_future(self) -> Self::IntoFuture {
         Box::pin(self.snapshot())
+    }
+}
+
+/// A read of every row, invalid roots in place, not yet sent.
+#[must_use = "a read runs only when it is awaited"]
+pub struct FindChecked<'r, S, Q>(Find<'r, S, Q>);
+
+impl<'r, S: sealed::ReadSource, Q: Query + 'r> IntoFuture for FindChecked<'r, S, Q> {
+    type Output = Result<CheckedSnapshot<Q::Target>, Error>;
+    type IntoFuture = Pending<'r, CheckedSnapshot<Q::Target>>;
+
+    fn into_future(self) -> Self::IntoFuture {
+        let Find { reader, query } = self.0;
+        Box::pin(read(reader, query, Ok, CheckedSnapshot::publish))
     }
 }
 
@@ -713,11 +735,19 @@ impl<S, Q> Page<'_, S, Q> {
     }
 }
 
-impl<'r, S: sealed::ReadSource, Q: Query + 'r> IntoFuture for Page<'r, S, Q> {
-    type Output = Result<SnapshotPage<Q::Target>, Error>;
-    type IntoFuture = Pending<'r, SnapshotPage<Q::Target>>;
+impl<'r, S: sealed::ReadSource, Q: Query + 'r> Page<'r, S, Q> {
+    /// The page, a root whose stored data contradicts the model as an
+    /// [`InvalidRoot`](crate::InvalidRoot) in its place rather than failing
+    /// the read. The offset counts invalid roots as it counts the others.
+    pub fn checked(self) -> PageChecked<'r, S, Q> {
+        PageChecked(self)
+    }
 
-    fn into_future(self) -> Self::IntoFuture {
+    /// The page read, published as `published` does.
+    fn read<T: 'r>(
+        self,
+        published: impl FnOnce(&Root, FetchedGraph, Origin) -> Result<T, Error> + Send + 'r,
+    ) -> Pending<'r, T> {
         let Self {
             reader,
             query,
@@ -726,6 +756,28 @@ impl<'r, S: sealed::ReadSource, Q: Query + 'r> IntoFuture for Page<'r, S, Q> {
         } = self;
         let count = |count: usize| u64::try_from(count).unwrap_or(u64::MAX);
         let delivery = move |plan: ReadPlan| plan.paged(count(size), count(offset));
-        Box::pin(read(reader, query, delivery, SnapshotPage::publish))
+        Box::pin(read(reader, query, delivery, published))
+    }
+}
+
+impl<'r, S: sealed::ReadSource, Q: Query + 'r> IntoFuture for Page<'r, S, Q> {
+    type Output = Result<SnapshotPage<Q::Target>, Error>;
+    type IntoFuture = Pending<'r, SnapshotPage<Q::Target>>;
+
+    fn into_future(self) -> Self::IntoFuture {
+        self.read(SnapshotPage::publish)
+    }
+}
+
+/// A page not yet read, invalid roots in place, which awaiting runs.
+#[must_use = "a read runs only when it is awaited"]
+pub struct PageChecked<'r, S, Q>(Page<'r, S, Q>);
+
+impl<'r, S: sealed::ReadSource, Q: Query + 'r> IntoFuture for PageChecked<'r, S, Q> {
+    type Output = Result<CheckedSnapshotPage<Q::Target>, Error>;
+    type IntoFuture = Pending<'r, CheckedSnapshotPage<Q::Target>>;
+
+    fn into_future(self) -> Self::IntoFuture {
+        self.0.read(CheckedSnapshotPage::publish)
     }
 }

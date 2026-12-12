@@ -1378,6 +1378,22 @@ impl core::marker::Unpin for parallax_core::CellError
 impl core::marker::UnsafeUnpin for parallax_core::CellError
 impl core::panic::unwind_safe::RefUnwindSafe for parallax_core::CellError
 impl core::panic::unwind_safe::UnwindSafe for parallax_core::CellError
+pub struct parallax_core::ClassifiedRoot
+pub parallax_core::ClassifiedRoot::issues: alloc::boxed::Box<[parallax_core::StoredDataIssue]>
+pub parallax_core::ClassifiedRoot::ordinal: u32
+impl core::clone::Clone for parallax_core::ClassifiedRoot
+pub fn parallax_core::ClassifiedRoot::clone(&self) -> Self
+impl core::fmt::Debug for parallax_core::ClassifiedRoot
+pub fn parallax_core::ClassifiedRoot::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Forget for parallax_core::ClassifiedRoot
+impl core::marker::Freeze for parallax_core::ClassifiedRoot
+impl core::marker::Move for parallax_core::ClassifiedRoot
+impl core::marker::Send for parallax_core::ClassifiedRoot
+impl core::marker::Sync for parallax_core::ClassifiedRoot
+impl core::marker::Unpin for parallax_core::ClassifiedRoot
+impl core::marker::UnsafeUnpin for parallax_core::ClassifiedRoot
+impl core::panic::unwind_safe::RefUnwindSafe for parallax_core::ClassifiedRoot
+impl core::panic::unwind_safe::UnwindSafe for parallax_core::ClassifiedRoot
 pub struct parallax_core::Column
 impl parallax_core::Column
 pub fn parallax_core::Column::data_type(&self) -> parallax_core::ColumnType
@@ -1875,6 +1891,7 @@ impl<'f> !core::panic::unwind_safe::UnwindSafe for parallax_core::FetchedConcret
 pub struct parallax_core::FetchedGraph
 impl parallax_core::FetchedGraph
 pub fn parallax_core::FetchedGraph::after_page(&self, parallax_core::ReadPlan) -> parallax_core::StreamAfterPage<parallax_core::ReadPlan>
+pub fn parallax_core::FetchedGraph::classified_roots(&self) -> &[parallax_core::ClassifiedRoot]
 pub fn parallax_core::FetchedGraph::concrete_rows(&self) -> impl core::iter::traits::exact_size::ExactSizeIterator<Item = parallax_core::FetchedConcreteRows<'_>>
 pub fn parallax_core::FetchedGraph::has_next(&self) -> bool
 pub fn parallax_core::FetchedGraph::includes(&self) -> &alloc::rcs::arc::Arc<parallax_core::IncludeTree>
@@ -2789,6 +2806,29 @@ impl core::marker::Unpin for parallax_core::Statement
 impl core::marker::UnsafeUnpin for parallax_core::Statement
 impl core::panic::unwind_safe::RefUnwindSafe for parallax_core::Statement
 impl core::panic::unwind_safe::UnwindSafe for parallax_core::Statement
+pub struct parallax_core::StoredDataIssue
+impl parallax_core::StoredDataIssue
+pub fn parallax_core::StoredDataIssue::code(&self) -> &'static str
+pub fn parallax_core::StoredDataIssue::entity(&self) -> &parallax_core::EntityIdentity
+pub fn parallax_core::StoredDataIssue::rejected_value(&self) -> &parallax_core::Value
+impl core::clone::Clone for parallax_core::StoredDataIssue
+pub fn parallax_core::StoredDataIssue::clone(&self) -> Self
+impl core::cmp::PartialEq for parallax_core::StoredDataIssue
+pub fn parallax_core::StoredDataIssue::eq(&self, &Self) -> bool
+impl core::fmt::Debug for parallax_core::StoredDataIssue
+pub fn parallax_core::StoredDataIssue::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for parallax_core::StoredDataIssue
+pub fn parallax_core::StoredDataIssue::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for parallax_core::StoredDataIssue
+impl core::marker::Forget for parallax_core::StoredDataIssue
+impl core::marker::Freeze for parallax_core::StoredDataIssue
+impl core::marker::Move for parallax_core::StoredDataIssue
+impl core::marker::Send for parallax_core::StoredDataIssue
+impl core::marker::Sync for parallax_core::StoredDataIssue
+impl core::marker::Unpin for parallax_core::StoredDataIssue
+impl core::marker::UnsafeUnpin for parallax_core::StoredDataIssue
+impl core::panic::unwind_safe::RefUnwindSafe for parallax_core::StoredDataIssue
+impl core::panic::unwind_safe::UnwindSafe for parallax_core::StoredDataIssue
 pub struct parallax_core::Table
 impl parallax_core::Table
 pub fn parallax_core::Table::column(&self, parallax_core::ColumnPosition) -> &parallax_core::Column

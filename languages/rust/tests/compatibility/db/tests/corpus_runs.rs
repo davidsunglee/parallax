@@ -515,6 +515,14 @@ fn disagreements(path: &Path, case: &JsonValue, envelope: &JsonValue) -> Vec<Str
             &format!("graph: observed {:?}", observed("graph")),
         );
     }
+    let issues = |stated: Option<&JsonValue>| stated.map(canonical);
+    check(
+        issues(observed("storedDataIssues")) == issues(get(&then, "storedDataIssues")),
+        &format!(
+            "storedDataIssues: observed {:?}",
+            observed("storedDataIssues")
+        ),
+    );
     if let Some(page) = get(&then, "page") {
         check(
             observed("page") == Some(page),

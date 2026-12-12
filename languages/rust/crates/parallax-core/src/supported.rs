@@ -14,18 +14,19 @@ pub(crate) fn plain(entity: EntityMetadata<'_>) -> Result<(), Error> {
 
 /// Refuses an entity a read cannot start from, itself or through a concrete
 /// whose rows it decodes: one [`plain`] refuses, but for a member of a
-/// table-per-hierarchy family the model composes a concrete subtype at or
-/// below.
+/// table-per-hierarchy family, and a dormant family member, at or below
+/// which the model composes no concrete subtype, so that its read issues no
+/// statement.
 pub(crate) fn read_root(entity: EntityMetadata<'_>) -> Result<(), Error> {
-    let composed = |member: EntityMetadata<'_>| {
+    let readable = |member: EntityMetadata<'_>| {
         member.placement().is_some_and(|placement| {
-            placement.table_per_hierarchy() && placement.concretes().next().is_some()
+            placement.table_per_hierarchy() || placement.concretes().next().is_none()
         })
     };
-    admitted(entity, composed)?;
+    admitted(entity, readable)?;
     entity
         .concretes()
-        .try_for_each(|concrete| admitted(concrete, composed))
+        .try_for_each(|concrete| admitted(concrete, readable))
         .map_err(|_| unsupported(entity))
 }
 

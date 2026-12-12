@@ -14,7 +14,7 @@ use crate::concurrency::Concurrency;
 use crate::database_binding::ResolvedBinding;
 use crate::database_call::{Pace, call};
 use crate::error::{Error, ErrorKind};
-use crate::model::{DomainModel, EntityId, EntityMetadata, MemberPosition};
+use crate::model::{DomainModel, EntityId, EntityIdentity, EntityMetadata, MemberPosition};
 use crate::neutral_type::NeutralType;
 use crate::port::{Bind, PortConnection, PortError, ResultSet, ResultSetRow, Statement};
 use crate::read_planning::{Continuation, IncludeTree, ReadPlan};
@@ -39,6 +39,9 @@ pub struct FetchedGraph {
     concrete_rows: Vec<ConcreteRows>,
     /// Each tree position's entries, by tree position.
     position_entries: Vec<TreePositionEntries>,
+    /// Each root the read kept that its stored data classifies, in result
+    /// order.
+    classified_roots: Box<[ClassifiedRoot]>,
     /// Whether a root follows the page the read delivered.
     has_next: bool,
     after_page: StreamAfterPage<Continuation>,
@@ -88,67 +91,95 @@ impl Answer {
     }
 }
 
-/// The rows one tree position's fetch returned that the read keeps: the
-/// statement's template and result set, each kept row's concrete, and how
-/// many of its leading rows the read keeps; none where the position ran no
-/// statement, as a back reference never does and an included position
-/// whose parents hold no key to look up does not.
+/// The rows one tree position's fetch returned that the read keeps and
+/// classified as a concrete's: the statement's template and result set,
+/// and each such row's place in it and concrete; none where the position
+/// ran no statement, as a back reference never does and an included
+/// position whose parents hold no key to look up does not. A kept row its
+/// stored data classifies is no row of the position: it is decoded,
+/// grouped and followed nowhere.
 struct TreePositionRows(Option<FetchedStatement>);
 
 struct FetchedStatement {
     template: Arc<StatementTemplate>,
     rows: Box<dyn ResultSet>,
-    /// Each kept row's concrete, by its index among the template's; none
-    /// where the template names one concrete, which every row is.
-    concretes: Option<Box<[u32]>>,
-    kept: usize,
+    kept: KeptRows,
+}
+
+/// The rows of a statement the read keeps as a concrete's, in fetched
+/// order.
+enum KeptRows {
+    /// Its first rows, each of the template's one concrete.
+    First(usize),
+    /// Each row's index in the result set and its concrete's index among
+    /// the template's.
+    Tagged(Box<[(u32, u32)]>),
 }
 
 impl TreePositionRows {
     /// The first `kept` rows of `answer`, each filed under the concrete its
-    /// variant cell names. No row past them is classified, decoded,
-    /// published or followed below.
-    ///
-    /// A kept row whose tag names no concrete the read selects is refused,
-    /// so the read publishes nothing.
-    fn answered(model: &DomainModel, answer: Answer, kept: usize) -> Result<Self, Error> {
+    /// variant cell names, and the classification of each whose tag names
+    /// no concrete the read selects, by its index among the `kept`. No row
+    /// past them is classified, decoded, published or followed below.
+    fn answered(
+        model: &DomainModel,
+        answer: Answer,
+        kept: usize,
+    ) -> Result<(Self, Vec<ClassifiedRoot>), Error> {
         let Answer { template, rows } = answer;
         let kept = kept.min(rows.len());
-        let concretes = template
-            .variant_cell()
-            .map(|cell| {
-                (0..kept)
-                    .map(|row| {
-                        let tag = read_cell(rows.row(row), cell, NeutralType::String)?;
-                        template
-                            .concrete_tagged(model, &tag)
-                            .map(read_index)
-                            .ok_or_else(|| unknown_tag(model, &template))
-                    })
-                    .collect::<Result<_, _>>()
-            })
-            .transpose()?;
-        Ok(Self(Some(FetchedStatement {
+        let (kept, classified) = match template.variant_cell() {
+            None => (KeptRows::First(kept), Vec::new()),
+            Some(cell) => {
+                let mut tagged = Vec::with_capacity(kept);
+                let mut classified = Vec::new();
+                for row in 0..kept {
+                    let tag = read_cell(rows.row(row), cell, NeutralType::String)?;
+                    match template.concrete_tagged(model, &tag) {
+                        Some(concrete) => tagged.push((read_index(row), read_index(concrete))),
+                        None => classified.push(ClassifiedRoot {
+                            ordinal: read_index(row),
+                            issues: Box::new([StoredDataIssue::family_tag_unknown(
+                                model, &template, tag,
+                            )]),
+                        }),
+                    }
+                }
+                (KeptRows::Tagged(tagged.into()), classified)
+            }
+        };
+        let statement = FetchedStatement {
             template,
             rows,
-            concretes,
             kept,
-        })))
+        };
+        Ok((Self(Some(statement)), classified))
     }
 
-    /// Every row of `answer`.
+    /// Every row of `answer`, the fetch of an included position, whose
+    /// entity reads one concrete.
     fn whole(model: &DomainModel, answer: Answer) -> Result<Self, Error> {
         let kept = answer.len();
-        Self::answered(model, answer, kept)
+        let (rows, classified) = Self::answered(model, answer, kept)?;
+        debug_assert!(
+            classified.is_empty(),
+            "an included position reads a plain entity, whose rows no tag classifies"
+        );
+        Ok(rows)
     }
 
     fn statement(&self) -> &FetchedStatement {
         self.0.as_ref().unwrap_or_else(|| unreachable!())
     }
 
-    /// The rows the read keeps.
+    /// The rows the read keeps as a concrete's.
     fn len(&self) -> usize {
-        self.0.as_ref().map_or(0, |statement| statement.kept)
+        self.0
+            .as_ref()
+            .map_or(0, |statement| match &statement.kept {
+                KeptRows::First(kept) => *kept,
+                KeptRows::Tagged(rows) => rows.len(),
+            })
     }
 
     /// The concrete every row is, where the position's statement names one
@@ -157,27 +188,31 @@ impl TreePositionRows {
     fn single_concrete(&self, position_entity: EntityId) -> Option<EntityId> {
         match &self.0 {
             None => Some(position_entity),
-            Some(statement) => statement
-                .concretes
-                .is_none()
+            Some(statement) => matches!(statement.kept, KeptRows::First(_))
                 .then(|| statement.template.concretes()[0].entity),
         }
     }
 
+    /// The index in the result set of the row at `row`, and its concrete
+    /// with each of its members' cells.
+    fn located(&self, row: usize) -> (usize, &MappedConcrete) {
+        let statement = self.statement();
+        let (fetched, concrete) = match &statement.kept {
+            KeptRows::First(_) => (row, 0),
+            KeptRows::Tagged(rows) => (rows[row].0 as usize, rows[row].1 as usize),
+        };
+        (fetched, &statement.template.concretes()[concrete])
+    }
+
     /// The concrete the row at `row` is, and each of its members' cells.
     fn concrete(&self, row: usize) -> &MappedConcrete {
-        let statement = self.statement();
-        let index = statement
-            .concretes
-            .as_ref()
-            .map_or(0, |concretes| concretes[row] as usize);
-        &statement.template.concretes()[index]
+        self.located(row).1
     }
 
     fn members<'f>(&'f self, model: &'f DomainModel, row: usize) -> MemberCells<'f> {
-        let concrete = self.concrete(row);
+        let (fetched, concrete) = self.located(row);
         MemberCells {
-            row: self.statement().rows.row(row),
+            row: self.statement().rows.row(fetched),
             entity: model.entity_by_id(concrete.entity),
             cells: &concrete.member_cells,
         }
@@ -196,20 +231,77 @@ impl TreePositionRows {
     }
 }
 
-/// The refusal of a row of `template`'s statement whose tag names no
-/// concrete the read selects. Its stored tag is not spelled.
-fn unknown_tag(model: &DomainModel, template: &StatementTemplate) -> Error {
-    let family = model
-        .entity_by_id(template.concretes()[0].entity)
-        .family_root();
-    Error::new(
-        ErrorKind::InvalidData,
-        "stored-data-family-tag-unknown",
-        format!(
+/// A root a read kept whose stored data contradicts the model, which no
+/// object stands for: its index among the roots the read kept, and what
+/// its stored data was found to be.
+#[derive(Debug, Clone)]
+pub struct ClassifiedRoot {
+    pub ordinal: u32,
+    pub issues: Box<[StoredDataIssue]>,
+}
+
+/// One diagnosis of stored data that contradicts the model: its code, the
+/// entity it is reported at and the stored value it rejected. The rejected
+/// value is reached only by asking for it, and `Debug` leaves it out.
+#[derive(Clone, PartialEq)]
+pub struct StoredDataIssue {
+    code: &'static str,
+    entity: EntityIdentity,
+    rejected: Value,
+}
+
+impl StoredDataIssue {
+    /// The issue of a row of `template`'s statement whose tag, `tag`, names
+    /// no concrete the read selects, reported at its family's root.
+    fn family_tag_unknown(model: &DomainModel, template: &StatementTemplate, tag: Value) -> Self {
+        let family = model
+            .entity_by_id(template.concretes()[0].entity)
+            .family_root();
+        Self {
+            code: "stored-data-family-tag-unknown",
+            entity: family.identity().clone(),
+            rejected: tag,
+        }
+    }
+
+    /// The issue's code, one of core's stored-data issue codes.
+    #[must_use]
+    pub fn code(&self) -> &'static str {
+        self.code
+    }
+
+    /// The entity the issue is reported at.
+    #[must_use]
+    pub fn entity(&self) -> &EntityIdentity {
+        &self.entity
+    }
+
+    /// The stored value the issue rejected, which is diagnosis only.
+    #[must_use]
+    pub fn rejected_value(&self) -> &Value {
+        &self.rejected
+    }
+}
+
+/// What the issue found, spelling no stored value.
+impl std::fmt::Display for StoredDataIssue {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            formatter,
             "a row of the {} family holds a tag that names no concrete subtype the read selects",
-            family.identity()
-        ),
-    )
+            self.entity
+        )
+    }
+}
+
+impl std::fmt::Debug for StoredDataIssue {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("StoredDataIssue")
+            .field("code", &self.code)
+            .field("entity", &self.entity)
+            .finish_non_exhaustive()
+    }
 }
 
 /// Where a fetched row is before it is decoded: the tree position whose
@@ -323,6 +415,13 @@ impl FetchedGraph {
                 StreamAfterPage::StoppedAtTie(refusal.clone())
             }
         }
+    }
+
+    /// Each root the read kept that its stored data classifies, in result
+    /// order. The root position has no entry for one.
+    #[must_use]
+    pub fn classified_roots(&self) -> &[ClassifiedRoot] {
+        &self.classified_roots
     }
 
     /// The entries of each tree position, by tree position.
@@ -759,11 +858,11 @@ pub(crate) async fn read(
         }
         _ => (plan.kept(returned), StreamAfterPage::Exhausted),
     };
-    let root = match answer {
+    let (root, classified_roots) = match answer {
         Some(answer) => TreePositionRows::answered(model, answer, kept)?,
-        None => TreePositionRows(None),
+        None => (TreePositionRows(None), Vec::new()),
     };
-    let has_next = root.len() < returned;
+    let has_next = kept < returned;
     let mut builder = FetchedGraphBuilder {
         model,
         plan,
@@ -778,7 +877,7 @@ pub(crate) async fn read(
     for depth in tree.depths() {
         builder.fetch_depth(&mut reading, depth).await?;
     }
-    builder.finish(has_next, after_page)
+    builder.finish(has_next, after_page, classified_roots.into())
 }
 
 /// How many of the roots a stream page's statement returned, `root`, the
@@ -970,11 +1069,13 @@ impl FetchedGraphBuilder<'_> {
     /// The graph the read fetched, each tree position's entries located in
     /// its concrete's arena, refused where one root reaches unequal
     /// observations of one logical row; `has_next` says whether a root
-    /// follows its page, and `after_page` what a stream does after it.
+    /// follows its page, `after_page` what a stream does after it, and
+    /// `classified_roots` which of its roots no object stands for.
     fn finish(
         self,
         has_next: bool,
         after_page: StreamAfterPage<Continuation>,
+        classified_roots: Box<[ClassifiedRoot]>,
     ) -> Result<FetchedGraph, Error> {
         let GroupedRows {
             concrete_rows,
@@ -1018,6 +1119,7 @@ impl FetchedGraphBuilder<'_> {
             position_rows: self.position_rows,
             concrete_rows,
             position_entries,
+            classified_roots,
             has_next,
             after_page,
         };

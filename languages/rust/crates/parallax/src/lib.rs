@@ -1,6 +1,7 @@
 //! The snapshot lifecycle extension: the API an application depends on. An
 //! application names its database adapter crate beside this one.
 
+mod checked;
 mod database;
 mod entity;
 mod family;
@@ -16,6 +17,7 @@ mod typed_model;
 mod value_object;
 mod write;
 
+pub use checked::{CheckedIter, CheckedSnapshot, CheckedSnapshotPage};
 pub use database::{
     Database, DatabaseBuilder, ReadOnlyTxnContext, ReadOnlyTxnOptions, RootModel, ScopedDatabase,
     TxnContext,
@@ -34,18 +36,20 @@ pub use parallax_core::{
     ModelIssues, ModelLocation, Multiplicity, NestedValueObjectMetadata, NeutralType,
     NullPlacement, Numeric, NumericParameters, PersistenceMode, PrimaryKeyGeneration,
     RelationshipKind, RelationshipMetadata, RelationshipOrderMetadata, RetryPolicy, SortDirection,
-    StorageLayout, Table, TemporalDimension, Temporality, Time, Timestamp, TxnOptions, Uuid, Value,
-    ValueObjectAttributeMetadata, ValueObjectMetadata, Version, WriteEffect,
+    StorageLayout, StoredDataIssue, Table, TemporalDimension, Temporality, Time, Timestamp,
+    TxnOptions, Uuid, Value, ValueObjectAttributeMetadata, ValueObjectMetadata, Version,
+    WriteEffect,
 };
 pub use parallax_macros::{Entity, ValueObject};
 pub use read::{
-    Find, FindOne, FindOptional, Page, Predicate, Query, Readable, TypedQuery, WireQuery,
+    Find, FindChecked, FindOne, FindOptional, Page, PageChecked, Predicate, Query, Readable,
+    TypedQuery, WireQuery,
 };
 pub use snapshot::{
-    Node, NodeIter, NodeList, Representation, Snapshot, SnapshotPage, Unloaded, Wire, WireMember,
-    WireObject,
+    InvalidRoot, Node, NodeIter, NodeList, Representation, Snapshot, SnapshotPage, Unloaded, Wire,
+    WireMember, WireObject,
 };
-pub use stream::SnapshotStream;
+pub use stream::{CheckedSnapshotStream, SnapshotStream};
 pub use typed_model::{
     BuildError, Composed, Empty, RegistrationIssue, TypedModel, TypedModelBuilder,
 };

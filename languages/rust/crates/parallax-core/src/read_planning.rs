@@ -37,6 +37,9 @@ pub struct ReadPlan {
     /// The queried entity's primary key member, the Continuation Order's
     /// last term.
     key: MemberPosition,
+    /// Whether the queried position is dormant: the model composes no
+    /// concrete subtype at or below it, so no row can be one of its roots.
+    dormant: bool,
 }
 
 /// Which of the roots its query selects a read delivers.
@@ -137,6 +140,7 @@ impl ReadPlan {
             operands: resolution.binds,
             delivered_roots: DeliveredRoots::All,
             key: key.unwrap_or_else(|| unreachable!()),
+            dormant: entity.concretes().next().is_none(),
         })
     }
 
@@ -295,10 +299,11 @@ impl ReadPlan {
         }
     }
 
-    /// Whether the read issues its root statement: a page starting at or
-    /// past the query's cap reads nothing.
+    /// Whether the read issues its root statement: a read of a dormant
+    /// position, and a page starting at or past the query's cap, read
+    /// nothing.
     pub(crate) fn reads_roots(&self) -> bool {
-        self.page_request().is_none_or(|request| request.rows > 0)
+        !self.dormant && self.page_request().is_none_or(|request| request.rows > 0)
     }
 
     /// How many of the `fetched` roots the root statement returned the read
