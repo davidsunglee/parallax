@@ -480,7 +480,7 @@ is the entity itself.
 model-aware harness cross-checks the query against ITSELF — every queried-entity
 `Class.attribute` / `Class.relationship` reference it carries (the class part of
 each top-level predicate, Sort Key, nested-value-object path, navigation
-relationship, and Include Path root hop) MUST be **consistent** with `target`; a
+relationship, and the relationship of each Include Path's first segment) MUST be **consistent** with `target`; a
 navigation's inner predicate resolves against the *related* entity and is not
 cross-checked. The
 cross-check is **family-aware**: a reference class `C` is consistent with the
@@ -541,11 +541,11 @@ member** (*Read result form*, below), so what ELSE a leaf carries beyond
   pair: one read, stated both ways.
 
 A **deep-fetch `then.graph`** keys each eager-fetched related set under the
-**relationship name** — or, for a **narrowed polymorphic hop** (`m-read-planning`,
+**relationship name** — or, for a **narrowed polymorphic navigation** (`m-read-planning`,
 `m-inheritance`), under the **derived narrowed view key** `<rel>[<Concrete>,
 <Concrete>]` (the local relationship name, the effective concrete-subtype set in
 canonical alphabetical order by entity name, no spaces). Equivalent authored
-narrowings (`narrowTo: [Pet]` vs `[Cat, Dog]`) key the same view; a broad and a narrowed hop over one relationship
+narrowings (`narrowTo: [Pet]` vs `[Cat, Dog]`) key the same view; a broad and a narrowed navigation over one relationship
 key **different** views. A segment `narrowTo` escaping the relationship target's effective set is a
 `rejected` case (`narrow-outside-relationship-target`).
 
@@ -1160,10 +1160,10 @@ inferred. Its level's authored `IN` binds must equal the keys gathered from the
 implementation ignores fails on the bind comparison rather than passing quietly.
 And per-path statement counts follow the guard's **resolved source set**, so
 `then.databaseCalls` must be derived under the new shape rather than carried over:
-two paths whose guards resolve to the same set are **one** hop, while every other
+two paths whose guards resolve to the same set are **one** navigation, while every other
 relation between two guards — disjoint, overlapping, or one containing the other
 — is two, even where the second fetches nothing the first did not
-(`m-read-planning`). Since a guard creates no view key, a case whose extra hop is
+(`m-read-planning`). Since a guard creates no view key, a case whose extra navigation is
 subsumed observes it in `databaseCalls` and nowhere else: its `then.graph` is
 identical to the covering path's alone, and a root object outside every guard
 carries **no** entry for that path's relationship rather than an empty one.
@@ -2281,15 +2281,15 @@ while one asking what a write left behind reaches for the read placement.
 A read step declaring no `includes` admits no `expectGraph`: it materializes root
 rows and no relationship, which is exactly what `expectRows` already states.
 
-An access's multi-hop `path` is walked hop by hop over the materialized view, and a branch
+An access `path` of several navigations is walked one navigation at a time over the materialized view, and a branch
 that reached **no row** contributes what the fetch left behind: such a branch
 hands its deeper levels an **empty parent set** (`m-read-planning`), so nothing
-below it was ever materialized to state. A path with **any to-many hop** reaches
+below it was ever materialized to state. A path with **any to-many navigation** reaches
 a set of terminals, and the contents are its **non-null** ones — a null or empty
-branch drops out at the hop it appears on, the **terminal** hop included, because
+branch drops out at the navigation it appears on, the **terminal** navigation included, because
 a fanned-out position carries the rows the fetch attached and a null is not one
-of them. A path whose hops are **all to-one** reaches one terminal per object the
-source read produced, and that terminal is the node or the `null` the last hop
+of them. A path whose navigations are **all to-one** reaches one terminal per object the
+source read produced, and that terminal is the node or the `null` the last navigation
 holds — the "single node or null" the shape gives a to-one member. An access over
 `statuses.orderItem` therefore states the order items its statuses reach and no
 null among them, while one over `orderItem` states `null` for a status that

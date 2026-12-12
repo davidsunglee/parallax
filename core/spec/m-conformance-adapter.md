@@ -752,8 +752,8 @@ value a whole-read `graph` observation carries, reported per step because a
 scenario has many reads. An adapter answering a read step from some earlier
 step's retained view would report the same confusion from the other side.
 
-A multi-hop access `path` is walked under the null-branch rule `m-case-format` states:
-a path fanning out through any to-many hop reports its **non-null** terminals,
+An access `path` of several navigations is walked under the null-branch rule `m-case-format` states:
+a path fanning out through any to-many navigation reports its **non-null** terminals,
 and an all-to-one path reports one terminal per root, `null` where its branch
 reached no row. That rule belongs to the observable rather than to any one
 language's traversal API, so every adapter reports the contents the case states

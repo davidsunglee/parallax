@@ -466,13 +466,13 @@ nullable Boolean cannot tell an absent target's empty result from a selected
 target's unknown, so Postgres carries the Boolean in a one-element array:
 `(coalesce((select array [ <boolean> ] from … ), array [ false ])) [ 1 ]`. An absent
 target yields no array and takes the `array [ false ]` default; a selected target's
-`array [ null ]` is non-null and survives every enclosing hop's default, and the
-element is extracted only after the outermost hop.
+`array [ null ]` is non-null and survives every enclosing navigation's default, and the
+element is extracted only after the outermost navigation.
 
 ### The MariaDB lane
 
 MariaDB executes an exact bounded subset of the algebra: scalar operations through
-any number of single value-object and to-one relationship hops (the nested
+any number of single value-object steps and to-one navigations (the nested
 extraction and typed cast forms above, inside the shared joins and scalar
 subqueries `m-sql` emits),
 to-one relationship presence and matching whose `where` holds only forms this lane
@@ -484,7 +484,7 @@ scalar quantifier (`any` / `none` with a `where`), every `all`, a path-targeted
 `narrow` with an operand, a `where` outside the containment golden's scope, and a
 predicate that nests any of them inside an otherwise supported expression — never
 lowering an approximation. MariaDB's native cardinality failure (errno `1242`) for
-a to-one hop reaching several candidates follows the execution error route as
+a to-one navigation reaching several candidates follows the execution error route as
 Postgres's `21000` does (`m-db-error`).
 
 A readless write's key selection (`m-sql` *Shared to-one joins*) reads the very

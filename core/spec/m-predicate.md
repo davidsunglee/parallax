@@ -130,7 +130,7 @@ The refusal is a property of the **reference site**, not of the model. Both
 Entities remain declarable, remain materializable under their exact qualified
 identities, and remain readable through any position that names them
 unambiguously — the canonical spelling, a family root, or a relationship target a
-hop resolves through a declaration rather than through the predicate's own
+navigation resolves through a declaration rather than through the predicate's own
 spelling. A position carried **beside** a predicate rather than inside it — the
 queried position a read names, or the target entity of a predicate-selected
 write — admits the same two spellings and resolves by the same rule; the surface
@@ -532,7 +532,7 @@ relationship is a single member: dotted paths continue through it, `exists` /
 `notExists` test its presence or match its target against a `where` resolved
 **against the related Entity**, and a path-targeted `narrow` tests its subtype.
 `m-navigate` owns relationship behavior over the compiled `m-relationship` facet,
-and `m-sql` lowers quantifiers to correlated sub-selects and to-one hops to scalar
+and `m-sql` lowers quantifiers to correlated sub-selects and to-one navigations to scalar
 subqueries or, where a target is proven unique, shared joins, so no traversal
 multiplies the queried entity's rows.
 

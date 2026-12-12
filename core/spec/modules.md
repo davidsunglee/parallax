@@ -342,7 +342,7 @@ construction it may reference any behavioral module it harnesses.
   `m-sql --> m-object-query`.** The three modules that REALIZE a clause depend on
   the query that states it, never the reverse: **a clause's value belongs to the
   query; the behavior realizing it belongs to its own module.** Temporal Selection
-  is a query clause while injection, `Pin`/`Edge`, and per-hop propagation are
+  is a query clause while injection, `Pin`/`Edge`, and per-navigation propagation are
   `m-temporal-read`'s; Includes is a query clause while trie and level planning
   are `m-read-planning`'s; ordering, the row cap, and the normalized per-Entity query
   value are query-owned while their SQL is `m-sql`'s. Reversing any of these would
@@ -398,7 +398,7 @@ construction it may reference any behavioral module it harnesses.
   equality as document containment — the containment candidate. The direction is
   one-way: the codec knows nothing about SQL, extraction, or casting, and the cast
   decision itself stays a `m-dialect` one.
-- **`m-sql --> m-relationship`.** A relationship hop lowers to a correlated
+- **`m-sql --> m-relationship`.** Each navigation of a relationship lowers to a correlated
   sub-select, scalar subquery, or shared join whose columns come from the
   relationship's join predicate. The
   Relationship Facet is the one place a reverse direction's swapped join exists,
@@ -412,7 +412,7 @@ construction it may reference any behavioral module it harnesses.
   position** (`m-inheritance`): navigation resolves it to its effective
   concrete-subtype set (single-`EXISTS` interior tag predicate under
   table-per-hierarchy, grouped-`OR` per-branch `EXISTS` under
-  table-per-concrete-subtype, and every declared candidate for a to-one hop), and a
+  table-per-concrete-subtype, and every declared candidate for a to-one relationship), and a
   relationship-scope `narrow` must stay within it. Navigation therefore references the inheritance family model directly.
 - **`m-read-planning --> m-inheritance`.** Deep fetch owns narrowed relationship
   views and their derived keys, so it resolves an Include Segment's Subtype
@@ -429,7 +429,8 @@ construction it may reference any behavioral module it harnesses.
   so neither it nor `m-navigate` depends on `m-unit-work`; the lifecycle surfaces
   running their plans do.
 - **`m-navigate --> m-temporal-read`.** Navigation is temporal-aware: a pinned
-  as-of value propagates per hop to every temporal entity in the path. As-of
+  as-of value propagates along each relationship of the path to every temporal
+  entity it reaches. As-of
   *reads* are algebra-level, so navigation references `m-temporal-read`, not the
   write modules.
 - **`m-db-port --> m-dialect`.** A port is the thing that holds a connection, so
