@@ -202,7 +202,9 @@ Composition is explicit. Nothing registers at link time or at start-up, so one
 struct can sit in several models. Value objects are reached through the fields
 that hold them and are not added. `build()` runs
 [Model Formation](../../../core/spec/m-model-formation.md#invocation-and-ordering),
-and its error carries the issues formation raises.
+and its `BuildError` keeps two refusals apart: the issues formation raises in
+one arm, and in the other the registered structs that disagree with the model
+formation accepted ([Rust binding](rust.md#refusals-of-composition)).
 
 A model is whole-model Typed or descriptor-only. A Typed model is a
 `TypedModel`, composed of derived structs, and offers Typed and Wire access. A

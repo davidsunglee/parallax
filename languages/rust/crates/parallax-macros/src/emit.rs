@@ -50,7 +50,7 @@ pub(crate) fn entity(entity: &EntityInput) -> TokenStream {
     let accessors = accessors(entity);
     let family = family::family(entity);
     let key = family::key(entity);
-    let as_ancestor = family::as_ancestor(entity);
+    let runtime_ancestry = family::runtime_ancestry(entity);
     let named_types = named_types(ident, authored_types(entity));
     let (decode, encode) = codec(entity);
     let framework_owned = framework_owned(entity);
@@ -117,7 +117,7 @@ pub(crate) fn entity(entity: &EntityInput) -> TokenStream {
                 #encode_draft
             }
 
-            #as_ancestor
+            #runtime_ancestry
         }
     }
 }

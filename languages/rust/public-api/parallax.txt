@@ -103,6 +103,26 @@ pub fn parallax::prelude::StatedTargets::if_version(Self::Key, parallax_core::ve
 impl<T: parallax::ConcreteEntity> parallax::StatedTargets for T
 pub fn T::if_version(Self::Key, parallax_core::version::Version) -> parallax::StatedTarget<Self> where Self::FrameworkOwned: Versioned, Self::Key: parallax::field_type::KeyFieldType
 pub trait parallax::prelude::ValueObject: core::marker::Sized + 'static
+#[non_exhaustive] pub enum parallax::BuildError
+pub parallax::BuildError::Model(parallax_core::formation::ModelIssues)
+pub parallax::BuildError::Registration(alloc::vec::Vec<parallax::RegistrationIssue>)
+impl core::convert::From<parallax_core::formation::ModelIssues> for parallax::BuildError
+pub fn parallax::BuildError::from(parallax_core::formation::ModelIssues) -> Self
+impl core::error::Error for parallax::BuildError
+pub fn parallax::BuildError::source(&self) -> core::option::Option<&(dyn core::error::Error + 'static)>
+impl core::fmt::Debug for parallax::BuildError
+pub fn parallax::BuildError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for parallax::BuildError
+pub fn parallax::BuildError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Forget for parallax::BuildError
+impl core::marker::Freeze for parallax::BuildError
+impl core::marker::Move for parallax::BuildError
+impl core::marker::Send for parallax::BuildError
+impl core::marker::Sync for parallax::BuildError
+impl core::marker::Unpin for parallax::BuildError
+impl core::marker::UnsafeUnpin for parallax::BuildError
+impl core::panic::unwind_safe::RefUnwindSafe for parallax::BuildError
+impl core::panic::unwind_safe::UnwindSafe for parallax::BuildError
 pub enum parallax::Composed
 impl core::fmt::Debug for parallax::Composed
 pub fn parallax::Composed::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
@@ -570,6 +590,32 @@ impl<'t> core::marker::Unpin for parallax::ReadOnlyTxnOptions<'t>
 impl<'t> core::marker::UnsafeUnpin for parallax::ReadOnlyTxnOptions<'t>
 impl<'t> core::panic::unwind_safe::RefUnwindSafe for parallax::ReadOnlyTxnOptions<'t>
 impl<'t> core::panic::unwind_safe::UnwindSafe for parallax::ReadOnlyTxnOptions<'t>
+pub struct parallax::RegistrationIssue
+impl parallax::RegistrationIssue
+pub fn parallax::RegistrationIssue::code(&self) -> &'static str
+pub fn parallax::RegistrationIssue::declared_parent(&self) -> &'static str
+pub fn parallax::RegistrationIssue::parent_entity(&self) -> &parallax_core::model::identity::EntityIdentity
+pub fn parallax::RegistrationIssue::registered_parent(&self) -> &'static str
+pub fn parallax::RegistrationIssue::subtype(&self) -> &'static str
+impl core::clone::Clone for parallax::RegistrationIssue
+pub fn parallax::RegistrationIssue::clone(&self) -> Self
+impl core::cmp::Eq for parallax::RegistrationIssue
+impl core::cmp::PartialEq for parallax::RegistrationIssue
+pub fn parallax::RegistrationIssue::eq(&self, &Self) -> bool
+impl core::fmt::Debug for parallax::RegistrationIssue
+pub fn parallax::RegistrationIssue::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for parallax::RegistrationIssue
+pub fn parallax::RegistrationIssue::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for parallax::RegistrationIssue
+impl core::marker::Forget for parallax::RegistrationIssue
+impl core::marker::Freeze for parallax::RegistrationIssue
+impl core::marker::Move for parallax::RegistrationIssue
+impl core::marker::Send for parallax::RegistrationIssue
+impl core::marker::Sync for parallax::RegistrationIssue
+impl core::marker::Unpin for parallax::RegistrationIssue
+impl core::marker::UnsafeUnpin for parallax::RegistrationIssue
+impl core::panic::unwind_safe::RefUnwindSafe for parallax::RegistrationIssue
+impl core::panic::unwind_safe::UnwindSafe for parallax::RegistrationIssue
 pub struct parallax::Replace<'t, R: parallax::Representation>
 impl<'t, R: parallax::Representation> core::future::into_future::IntoFuture for parallax::Replace<'t, R>
 pub type parallax::Replace<'t, R>::IntoFuture = core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<(), parallax_core::error::Error>> + core::marker::Send + 't)>>
@@ -811,7 +857,7 @@ impl core::panic::unwind_safe::RefUnwindSafe for parallax::TypedModel
 impl core::panic::unwind_safe::UnwindSafe for parallax::TypedModel
 pub struct parallax::TypedModelBuilder<State>
 impl parallax::TypedModelBuilder<parallax::Composed>
-pub fn parallax::TypedModelBuilder<parallax::Composed>::build(self) -> core::result::Result<parallax::TypedModel, parallax_core::formation::ModelIssues>
+pub fn parallax::TypedModelBuilder<parallax::Composed>::build(self) -> core::result::Result<parallax::TypedModel, parallax::BuildError>
 impl<State> parallax::TypedModelBuilder<State>
 pub fn parallax::TypedModelBuilder<State>::entity<T: parallax::Entity>(self) -> parallax::TypedModelBuilder<parallax::Composed>
 impl<State: core::fmt::Debug> core::fmt::Debug for parallax::TypedModelBuilder<State>

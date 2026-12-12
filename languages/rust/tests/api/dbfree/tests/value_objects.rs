@@ -1,5 +1,5 @@
 use parallax::prelude::*;
-use parallax::{DomainModel, EntityIdentity, ModelIssues, Multiplicity, NeutralType};
+use parallax::{BuildError, DomainModel, EntityIdentity, ModelIssues, Multiplicity, NeutralType};
 use parallax_descriptor::{DriftError, LoadError, check_drift, from_yaml, to_yaml};
 #[expect(
     dead_code,
@@ -276,8 +276,11 @@ fn spelled(issues: &ModelIssues) -> Vec<(String, &'static str, Vec<String>)> {
         .collect()
 }
 
-fn refused(model: Result<TypedModel, ModelIssues>) -> Vec<(String, &'static str, Vec<String>)> {
-    spelled(&model.err().unwrap())
+fn refused(model: Result<TypedModel, BuildError>) -> Vec<(String, &'static str, Vec<String>)> {
+    let Err(BuildError::Model(issues)) = model else {
+        panic!("formation accepted the model");
+    };
+    spelled(&issues)
 }
 
 #[test]

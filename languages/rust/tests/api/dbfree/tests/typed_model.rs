@@ -1,5 +1,8 @@
 use parallax::prelude::*;
-use parallax::{EntityIdentity, ModelIssues, ModelLocation, NeutralType, PersistenceMode};
+use parallax::{
+    BuildError, EntityIdentity, ModelIssues, ModelLocation, NeutralType, PersistenceMode,
+    RegistrationIssue,
+};
 
 #[derive(Entity)]
 #[parallax(namespace = "sales", table = "products")]
@@ -18,6 +21,13 @@ pub struct Product {
 pub struct Rate {
     #[parallax(primary_key)]
     pub code: String,
+}
+
+fn formation_issues(model: Result<TypedModel, BuildError>) -> ModelIssues {
+    match model {
+        Err(BuildError::Model(issues)) => issues,
+        other => panic!("formation did not refuse the model: {other:?}"),
+    }
 }
 
 fn issues(issues: &ModelIssues) -> Vec<(String, &'static str)> {
@@ -147,12 +157,13 @@ pub struct Line {
 
 #[test]
 fn build_reports_every_formation_issue_in_canonical_order() {
-    let refused = TypedModel::builder()
-        .entity::<Order>()
-        .entity::<Line>()
-        .entity::<Line>()
-        .build()
-        .unwrap_err();
+    let refused = formation_issues(
+        TypedModel::builder()
+            .entity::<Order>()
+            .entity::<Line>()
+            .entity::<Line>()
+            .build(),
+    );
     assert_eq!(
         issues(&refused),
         [
@@ -188,11 +199,12 @@ fn build_reports_every_formation_issue_in_canonical_order() {
 
 #[test]
 fn a_single_issue_reads_in_the_singular() {
-    let refused = TypedModel::builder()
-        .entity::<Rate>()
-        .entity::<Rate>()
-        .build()
-        .unwrap_err();
+    let refused = formation_issues(
+        TypedModel::builder()
+            .entity::<Rate>()
+            .entity::<Rate>()
+            .build(),
+    );
     assert_eq!(
         issues(&refused),
         [("Rate".to_owned(), "metamodel-duplicate-entity-identity")]
@@ -200,6 +212,160 @@ fn a_single_issue_reads_in_the_singular() {
     assert!(refused.to_string().starts_with("model refused, 1 issue:\n"));
     let error: &dyn std::error::Error = &refused;
     assert!(error.source().is_none());
+
+    let refused = TypedModel::builder()
+        .entity::<Rate>()
+        .entity::<Rate>()
+        .build()
+        .unwrap_err();
+    assert!(refused.to_string().starts_with("model refused, 1 issue:\n"));
+    let error: &dyn std::error::Error = &refused;
+    assert!(error.source().is_some());
+}
+
+mod first {
+    use parallax::prelude::*;
+
+    #[derive(Entity)]
+    #[parallax(namespace = "fleet", table = "roots")]
+    #[parallax(strategy = table_per_hierarchy, tag(column = "kind"))]
+    #[parallax(variants(Leaf, Low))]
+    pub struct Root {
+        #[parallax(primary_key)]
+        pub id: i64,
+    }
+
+    #[derive(Entity)]
+    #[parallax(namespace = "fleet", tag_value = "leaf")]
+    pub struct Leaf {
+        #[parallax(parent)]
+        pub root: Root,
+    }
+
+    #[derive(Entity)]
+    #[parallax(namespace = "fleet", role = abstract_subtype)]
+    #[parallax(variants(Low))]
+    pub struct Mid {
+        #[parallax(parent)]
+        pub root: Root,
+        pub grade: i32,
+    }
+
+    #[derive(Entity)]
+    #[parallax(namespace = "fleet", tag_value = "low")]
+    pub struct Low {
+        #[parallax(parent)]
+        pub mid: Mid,
+    }
+}
+
+mod second {
+    use parallax::prelude::*;
+
+    #[derive(Entity)]
+    #[parallax(namespace = "fleet", table = "roots")]
+    #[parallax(strategy = table_per_hierarchy, tag(column = "kind"))]
+    pub struct Root {
+        #[parallax(primary_key)]
+        pub id: i64,
+    }
+
+    #[derive(Entity)]
+    #[parallax(namespace = "fleet", role = abstract_subtype)]
+    pub struct Mid {
+        #[parallax(parent)]
+        pub root: super::first::Root,
+        pub grade: i32,
+    }
+}
+
+fn registration_issues(model: Result<TypedModel, BuildError>) -> Vec<RegistrationIssue> {
+    match model {
+        Err(BuildError::Registration(issues)) => issues,
+        other => panic!("build did not refuse a registration: {other:?}"),
+    }
+}
+
+#[test]
+fn a_subtype_whose_parent_struct_is_not_the_one_registered_for_its_parent_is_refused() {
+    TypedModel::builder()
+        .entity::<first::Root>()
+        .entity::<first::Leaf>()
+        .entity::<first::Mid>()
+        .entity::<first::Low>()
+        .build()
+        .unwrap();
+
+    let refused = registration_issues(
+        TypedModel::builder()
+            .entity::<second::Root>()
+            .entity::<first::Leaf>()
+            .build(),
+    );
+    let [issue] = &refused[..] else {
+        panic!("one issue, not {refused:?}");
+    };
+    assert_eq!(issue.code(), "entity-type-parent-mismatch");
+    assert!(issue.subtype().ends_with("::first::Leaf"));
+    assert_eq!(
+        issue.parent_entity(),
+        &EntityIdentity::new(Some("fleet"), "Root")
+    );
+    assert!(issue.registered_parent().ends_with("::second::Root"));
+    assert!(issue.declared_parent().ends_with("::first::Root"));
+    let report = BuildError::Registration(refused.clone()).to_string();
+    assert!(report.starts_with("typed model refused, 1 registration issue:\n  "));
+
+    let refused = TypedModel::builder()
+        .entity::<second::Root>()
+        .entity::<first::Leaf>()
+        .entity::<second::Mid>()
+        .build()
+        .unwrap_err();
+    let BuildError::Registration(issues) = &refused else {
+        panic!("a registration refusal, not {refused:?}");
+    };
+    let [leaf, mid] = &issues[..] else {
+        panic!("two issues, not {issues:?}");
+    };
+    assert!(leaf.subtype().ends_with("::first::Leaf"));
+    assert!(mid.subtype().ends_with("::second::Mid"));
+    let report = refused.to_string();
+    assert!(report.starts_with("typed model refused, 2 registration issues:\n  "));
+    assert!(report.contains("  entity-type-parent-mismatch  "));
+    let error: &dyn std::error::Error = &refused;
+    assert!(error.source().is_none());
+}
+
+#[test]
+fn a_subtype_below_an_intermediate_struct_registered_from_elsewhere_is_refused() {
+    let refused = registration_issues(
+        TypedModel::builder()
+            .entity::<first::Root>()
+            .entity::<second::Mid>()
+            .entity::<first::Low>()
+            .build(),
+    );
+    let found: Vec<_> = refused
+        .iter()
+        .map(|issue| {
+            (
+                issue.code(),
+                issue.parent_entity().to_string(),
+                issue.registered_parent().ends_with("::second::Mid"),
+                issue.declared_parent().ends_with("::first::Mid"),
+            )
+        })
+        .collect();
+    assert_eq!(
+        found,
+        [(
+            "entity-type-parent-mismatch",
+            "fleet.Mid".to_owned(),
+            true,
+            true
+        )]
+    );
 }
 
 #[derive(Entity)]

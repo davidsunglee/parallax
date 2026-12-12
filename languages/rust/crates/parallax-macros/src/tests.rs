@@ -297,8 +297,8 @@ fn order_draft() -> (proc_macro2::TokenStream, proc_macro2::TokenStream) {
     )
 }
 
-/// A subtype's ancestry beside the struct, and its way to each ancestor's
-/// struct at runtime.
+/// A subtype's ancestry beside the struct, and its parent struct and way to
+/// each ancestor's struct at runtime.
 fn card_payment_ancestry() -> (proc_macro2::TokenStream, proc_macro2::TokenStream) {
     let ancestry = quote! {
         #[automatically_derived]
@@ -337,7 +337,11 @@ fn card_payment_ancestry() -> (proc_macro2::TokenStream, proc_macro2::TokenStrea
             }
         }
     };
-    let as_ancestor = quote! {
+    let runtime_ancestry = quote! {
+        fn parent_type() -> ::core::option::Option<::parallax::__private::StructType> {
+            ::core::option::Option::Some(::parallax::__private::StructType::of::< <CardPayment as ::parallax::__private::Subtype>::Parent>())
+        }
+
         fn as_ancestor(
             &self,
             ancestor: ::core::any::TypeId,
@@ -349,7 +353,7 @@ fn card_payment_ancestry() -> (proc_macro2::TokenStream, proc_macro2::TokenStrea
             }
         }
     };
-    (ancestry, as_ancestor)
+    (ancestry, runtime_ancestry)
 }
 
 /// The draft of a subtype, which holds and dereferences to its parent's.
@@ -974,7 +978,7 @@ fn a_max_length_beyond_the_largest_i32_is_a_compile_error() {
 fn a_concrete_subtype_expands_to_its_parent_and_inherited_field_tokens() {
     let fields = card_payment_fields();
     let (draft, encode_draft) = card_payment_draft();
-    let (ancestry, as_ancestor) = card_payment_ancestry();
+    let (ancestry, runtime_ancestry) = card_payment_ancestry();
     let output = entity(quote! {
         #[parallax(tag_value = "card")]
         pub struct CardPayment {
@@ -1058,7 +1062,7 @@ fn a_concrete_subtype_expands_to_its_parent_and_inherited_field_tokens() {
 
             #encode_draft
 
-            #as_ancestor
+            #runtime_ancestry
         }
     };
     assert_eq!(output.to_string(), expected.to_string());
