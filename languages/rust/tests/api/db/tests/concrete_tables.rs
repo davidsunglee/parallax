@@ -1,0 +1,346 @@
+mod common;
+
+use common::{AppError, TestDatabase, adapter, binding, failure, log_writes, logged_writes};
+use parallax::prelude::*;
+use parallax::{Concurrency, Database, ErrorKind, ScopedDatabase, Snapshot, Wire, WireMember};
+use parallax_fixture_db::{PINNED_POSTGRES, provisioner};
+
+#[derive(Entity, Debug, Clone, PartialEq)]
+#[parallax(strategy = table_per_concrete_subtype, optimistic_locking(version: i32))]
+#[parallax(variants(Invoice, Memo, Receipt))]
+pub struct Document {
+    #[parallax(primary_key)]
+    pub id: i64,
+    pub title: String,
+    pub folder: Option<i64>,
+}
+
+#[derive(Entity, Debug, Clone, PartialEq)]
+#[parallax(role = abstract_subtype, variants(Invoice, Receipt))]
+pub struct Financial {
+    #[parallax(parent)]
+    pub document: Document,
+    pub currency: String,
+}
+
+#[derive(Entity, Debug, Clone, PartialEq)]
+#[parallax(table = "invoice")]
+pub struct Invoice {
+    #[parallax(parent)]
+    pub financial: Financial,
+    pub due: Option<i64>,
+}
+
+#[derive(Entity, Debug, Clone, PartialEq)]
+#[parallax(table = "receipt")]
+pub struct Receipt {
+    #[parallax(parent)]
+    pub financial: Financial,
+    pub paid: Option<i64>,
+}
+
+#[derive(Entity, Debug, Clone, PartialEq)]
+#[parallax(table = "memo")]
+pub struct Memo {
+    #[parallax(parent)]
+    pub document: Document,
+    pub body: Option<String>,
+}
+
+#[derive(Entity, Debug, Clone, PartialEq)]
+#[parallax(strategy = table_per_concrete_subtype, variants(Circle))]
+pub struct Shape {
+    #[parallax(primary_key)]
+    pub id: i64,
+}
+
+#[derive(Entity, Debug, Clone, PartialEq)]
+#[parallax(table = "circle")]
+pub struct Circle {
+    #[parallax(parent)]
+    pub shape: Shape,
+    pub radius: i32,
+}
+
+fn model() -> TypedModel {
+    TypedModel::builder()
+        .entity::<Document>()
+        .entity::<Financial>()
+        .entity::<Invoice>()
+        .entity::<Receipt>()
+        .entity::<Memo>()
+        .entity::<Shape>()
+        .entity::<Circle>()
+        .build()
+        .unwrap()
+}
+
+/// A database holding, at version 1, invoices 1 and 3, receipt 2 and memo 4
+/// in tables of their own, and circle 1, whose writes are logged.
+async fn database() -> TestDatabase {
+    let database = provisioner().provision(&PINNED_POSTGRES).await;
+    database
+        .create_tables(model().domain_model(), binding())
+        .await;
+    database
+        .query(
+            "insert into px.invoice (id, title, folder, version, currency, due) values \
+             (1, 'rent', 10, 1, 'EUR', 500), (3, 'power', null, 1, 'EUR', 80); \
+             insert into px.receipt (id, title, folder, version, currency, paid) values \
+             (2, 'lunch', 20, 1, 'USD', 12); \
+             insert into px.memo (id, title, folder, version, body) values \
+             (4, 'note', null, 1, 'hi'); \
+             insert into px.circle (id, radius) values (1, 5)",
+        )
+        .await;
+    for table in ["px.invoice", "px.receipt", "px.memo"] {
+        log_writes(&database, table).await;
+    }
+    database
+}
+
+async fn scope(database: &TestDatabase) -> ScopedDatabase {
+    Database::connect(adapter(database), model(), binding())
+        .await
+        .unwrap()
+        .using_database_login()
+}
+
+/// Each row of `table`, its columns joined in table order.
+async fn rows(database: &TestDatabase, table: &str) -> Vec<String> {
+    database
+        .query(&format!(
+            "select concat_ws(' ', variadic array(select coalesce(value, '-') from \
+             json_each_text(row_to_json(t)))) from px.{table} t order by id"
+        ))
+        .await
+        .into_iter()
+        .filter_map(|row| row.into_iter().next().flatten())
+        .collect()
+}
+
+/// Each node's variant, with the member only that variant holds.
+fn variants(nodes: &Snapshot<Document>) -> Vec<(i64, String)> {
+    nodes
+        .iter()
+        .map(|document| match document.variant() {
+            DocumentVariant::Invoice(invoice) => {
+                (invoice.id, format!("invoice due {:?}", invoice.due))
+            }
+            DocumentVariant::Memo(memo) => (memo.id, format!("memo {:?}", memo.body)),
+            DocumentVariant::Receipt(receipt) => {
+                (receipt.id, format!("receipt paid {:?}", receipt.paid))
+            }
+        })
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_concrete_subtype_writes_its_own_table_and_leaves_a_sibling_row_of_its_key() {
+    let database = database().await;
+    database
+        .query(
+            "insert into px.memo (id, title, version, body) values (1, 'aside', 1, null); \
+             delete from px.write_log",
+        )
+        .await;
+    let db = scope(&database).await;
+    db.transact(async |tx| {
+        let rent = tx.find(Invoice::filter(|i| i.id.eq(1))).one().await?;
+        tx.delete(&rent).await?;
+        let aside = tx.find(Memo::filter(|m| m.id.eq(1))).one().await?;
+        tx.amend(aside.edit(|m| m.body.set(Some("kept".to_owned()))))
+            .await?;
+        tx.insert(Receipt {
+            financial: Financial {
+                document: Document {
+                    id: 5,
+                    title: "taxi".to_owned(),
+                    folder: None,
+                },
+                currency: "EUR".to_owned(),
+            },
+            paid: Some(30),
+        })
+        .await?;
+        Ok::<_, AppError>(())
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        logged_writes(&database).await,
+        [
+            "delete from px.invoice where id = $1 and version = $2",
+            "insert into px.receipt(id, title, folder, version, currency, paid) values \
+             ($1, $2, $3, $4, $5, $6)",
+            "update px.memo set version = $1, body = $2 where id = $3 and version = $4",
+        ],
+        "no write names a tag"
+    );
+    assert_eq!(rows(&database, "invoice").await, ["3 power - 1 EUR 80"]);
+    assert_eq!(
+        rows(&database, "memo").await,
+        ["1 aside - 2 kept", "4 note - 1 hi"]
+    );
+    assert_eq!(
+        rows(&database, "receipt").await,
+        ["2 lunch 20 1 USD 12", "5 taxi - 1 EUR 30"]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_abstract_position_reads_each_concrete_table_as_nodes_of_its_variants() {
+    let database = database().await;
+    let db = scope(&database).await;
+    let documents = db
+        .find(Document::all().order_by(|d| d.id.asc()))
+        .await
+        .unwrap();
+    assert_eq!(
+        variants(&documents),
+        [
+            (1, "invoice due Some(500)".to_owned()),
+            (2, "receipt paid Some(12)".to_owned()),
+            (3, "invoice due Some(80)".to_owned()),
+            (4, r#"memo Some("hi")"#.to_owned()),
+        ]
+    );
+    assert!(
+        documents
+            .iter()
+            .all(|document| document.version() == "1".parse().unwrap())
+    );
+    let euros = db
+        .find(Financial::filter(|f| f.currency.eq("EUR")).order_by(|f| f.id.desc()))
+        .await
+        .unwrap();
+    assert_eq!(
+        euros
+            .iter()
+            .map(|financial| match financial.variant() {
+                FinancialVariant::Invoice(invoice) => (invoice.title.clone(), invoice.due),
+                FinancialVariant::Receipt(receipt) => (receipt.title.clone(), receipt.paid),
+            })
+            .collect::<Vec<_>>(),
+        [
+            ("power".to_owned(), Some(80)),
+            ("rent".to_owned(), Some(500))
+        ]
+    );
+    let wire = db.find(Wire::query("Document")).await.unwrap();
+    let mut shown = wire
+        .iter()
+        .map(|node| {
+            let wire = node.to_wire();
+            [
+                "id",
+                "_type",
+                "currency",
+                "due",
+                "paid",
+                "body",
+                "family_variant",
+            ]
+            .map(|name| match wire.member(name) {
+                Some(WireMember::Value(value)) => format!("{value:?}"),
+                _ => "absent".to_owned(),
+            })
+        })
+        .collect::<Vec<_>>();
+    shown.sort();
+    assert_eq!(
+        shown[1],
+        [
+            "Int64(2)",
+            r#"String("Receipt")"#,
+            r#"String("USD")"#,
+            "absent",
+            "Int64(12)",
+            "absent",
+            "absent"
+        ]
+    );
+    assert_eq!(
+        shown[3],
+        [
+            "Int64(4)",
+            r#"String("Memo")"#,
+            "absent",
+            "absent",
+            "absent",
+            r#"String("hi")"#,
+            "absent"
+        ]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_abstract_page_and_stream_window_the_union_of_every_concrete_table() {
+    let database = database().await;
+    let db = scope(&database).await;
+    let page = db
+        .page(Document::all().order_by(|d| d.title.asc()), 2)
+        .offset(1)
+        .await
+        .unwrap();
+    assert_eq!(
+        (
+            page.iter()
+                .map(|document| document.title.clone())
+                .collect::<Vec<_>>(),
+            page.has_next()
+        ),
+        (vec!["note".to_owned(), "power".to_owned()], true)
+    );
+    for size in [1, 2, 3] {
+        let mut stream = db
+            .stream(Document::all().order_by(|d| d.folder.asc()))
+            .page_size(size);
+        let mut streamed = Vec::new();
+        while let Some(document) = stream.try_next().await.unwrap() {
+            streamed.push(document.id);
+        }
+        assert_eq!(
+            streamed,
+            [1, 2, 3, 4],
+            "pages of {size} read the nulls each seek past a folder leaves out"
+        );
+    }
+    let mut stream = db
+        .stream(Financial::all().order_by(|f| f.folder.asc().nulls_first()))
+        .page_size(1);
+    let mut financial = Vec::new();
+    while let Some(document) = stream.try_next().await.unwrap() {
+        financial.push(document.id);
+    }
+    assert_eq!(financial, [3, 1, 2]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_locking_read_spanning_several_concrete_tables_is_refused_and_one_table_is_locked() {
+    let database = database().await;
+    let db = scope(&database).await;
+    db.with_concurrency_preference(Concurrency::Locking)
+        .transact(async |tx| {
+            assert_eq!(
+                failure(tx.find(Document::all()).await),
+                (ErrorKind::Usage, "inheritance-locking-read-unsupported")
+            );
+            assert_eq!(
+                failure(tx.find(Wire::query("Financial")).await),
+                (ErrorKind::Usage, "inheritance-locking-read-unsupported")
+            );
+            assert_eq!(tx.find(Invoice::all()).await?.len(), 2);
+            let circle = tx.find(Shape::all()).one().await?;
+            let ShapeVariant::Circle(circle) = circle.variant();
+            assert_eq!(circle.radius, 5);
+            Ok::<_, AppError>(())
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        db.find(Document::all()).await.unwrap().len(),
+        4,
+        "a read outside a writable transaction takes no lock"
+    );
+}

@@ -45,6 +45,7 @@ pub struct Vehicle {
 pub struct Van {
     #[parallax(parent)]
     pub vehicle: Vehicle,
+    pub plates: Vec<String>,
 }
 
 #[derive(Entity)]
@@ -138,7 +139,8 @@ async fn a_write_refuses_an_entity_that_is_not_plain_before_reading_its_payload(
         assert_eq!(
             failure(
                 tx.insert(Van {
-                    vehicle: Vehicle { id: 1 }
+                    vehicle: Vehicle { id: 1 },
+                    plates: Vec::new(),
                 })
                 .await
             ),

@@ -200,8 +200,9 @@ pub(crate) struct StatementTemplate {
     /// Each concrete a read's rows may be, in canonical order, with each of
     /// its members' cells; none for a write.
     concretes: Box<[MappedConcrete]>,
-    /// The cell holding each row's tag; none where every row is the one
-    /// concrete a read selects, and for a write.
+    /// The cell naming each row's concrete, its tag or a union branch's
+    /// variant spelling; none where every row is the one concrete a read
+    /// selects, and for a write.
     variant_cell: Option<usize>,
     /// The cell capturing each Continuation Order term's sort-key value, in
     /// term order; none but a stream page's.
@@ -225,12 +226,13 @@ impl StatementTemplate {
         self.variant_cell
     }
 
-    /// The index among the template's concretes of the one whose tag is
-    /// `tag`; none where it is none of theirs.
-    pub(crate) fn concrete_tagged(&self, model: &DomainModel, tag: &Value) -> Option<usize> {
+    /// The index among the template's concretes of the one its variant
+    /// cell names `name`, its tag or its variant spelling; none where it
+    /// names none of theirs.
+    pub(crate) fn concrete_named(&self, model: &DomainModel, name: &Value) -> Option<usize> {
         self.concretes.iter().position(|concrete| {
             let placement = model.entity_by_id(concrete.entity).placement();
-            placement.and_then(|placement| placement.tag()) == Some(tag)
+            placement.is_some_and(|placement| placement.named(name))
         })
     }
 

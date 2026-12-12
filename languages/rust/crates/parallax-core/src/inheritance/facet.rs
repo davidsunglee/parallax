@@ -18,8 +18,16 @@ pub const WIRE_TYPE_KEY: &str = "_type";
 #[derive(Debug)]
 pub(crate) struct InheritanceFacet {
     placements: Box<[Option<PlacementData>]>,
-    /// Each family's members, in canonical order.
-    families: Box<[Box<[EntityId]>]>,
+    families: Box<[FamilyData]>,
+}
+
+#[derive(Debug)]
+struct FamilyData {
+    /// The family's members, in canonical order.
+    members: Box<[EntityId]>,
+    /// The family's members in its declaration sequence: the order its
+    /// members' columns take within a tier.
+    declarations: Box<[EntityId]>,
 }
 
 #[derive(Debug)]
@@ -36,6 +44,10 @@ struct PlacementData {
     tag: Option<Value>,
     /// A concrete subtype's canonical name, which its Wire nodes carry.
     wire_type: Option<Value>,
+    /// A concrete subtype's variant spelling: its local name, or its
+    /// canonical name where another concrete subtype of the family shares
+    /// its local name.
+    variant: Option<Name>,
 }
 
 /// An inheritance participant's place in its family.
@@ -54,8 +66,23 @@ impl<'m> Placement<'m> {
     pub(crate) fn family(&self) -> impl Iterator<Item = EntityMetadata<'m>> + use<'m> {
         let entity = self.entity;
         entity.facets().inheritance.families[self.data.family]
+            .members
             .iter()
             .map(move |&member| entity.entity_by_id(member))
+    }
+
+    /// The place of `declaring`, a member of the family, in its declaration
+    /// sequence.
+    #[expect(
+        clippy::expect_used,
+        reason = "every member of a family is in its declaration sequence"
+    )]
+    pub(crate) fn declaration_rank(&self, declaring: EntityId) -> usize {
+        self.entity.facets().inheritance.families[self.data.family]
+            .declarations
+            .iter()
+            .position(|&member| member == declaring)
+            .expect("a family member is in its declaration sequence")
     }
 
     /// Whether the family stores every member's rows in its root's table.
@@ -87,6 +114,23 @@ impl<'m> Placement<'m> {
     pub(crate) fn tag(&self) -> Option<&'m Value> {
         self.data.tag.as_ref()
     }
+
+    /// A concrete subtype's variant spelling, which names it where a
+    /// statement states it.
+    pub(crate) fn variant(&self) -> Option<&'m str> {
+        self.data.variant.as_deref()
+    }
+
+    /// Whether a read's variant cell holding `name` names this concrete
+    /// subtype: its tag, in the table its family shares, and otherwise its
+    /// variant spelling, which each branch of a union over the family's
+    /// tables projects.
+    pub(crate) fn named(&self, name: &Value) -> bool {
+        match &self.data.tag {
+            Some(tag) => tag == name,
+            None => matches!(name, Value::String(text) if self.variant() == Some(text.as_str())),
+        }
+    }
 }
 
 impl<'m> EntityMetadata<'m> {
@@ -110,6 +154,15 @@ impl<'m> EntityMetadata<'m> {
             .into_iter()
             .flat_map(|placement| placement.concretes())
             .chain(standalone)
+    }
+
+    /// Whether one table stores the rows of every concrete a read of the
+    /// entity selects: it is standalone, its family shares one table, or it
+    /// selects one concrete at most.
+    pub(crate) fn reads_one_table(&self) -> bool {
+        self.placement().is_none_or(|placement| {
+            placement.table_per_hierarchy() || placement.concretes().nth(1).is_none()
+        })
     }
 
     /// Whether the entity is an abstract position of an inheritance family:
@@ -155,12 +208,17 @@ pub(crate) fn compile(
         families: families
             .families
             .iter()
-            .map(|family| {
-                family
+            .map(|family| FamilyData {
+                members: family
                     .members
                     .iter()
                     .map(|member| member.entity.id())
-                    .collect()
+                    .collect(),
+                declarations: families
+                    .declarations(family)
+                    .iter()
+                    .map(EntityMetadata::id)
+                    .collect(),
             })
             .collect(),
     }
@@ -178,6 +236,13 @@ fn placements(index: usize, family: &Family<'_>) -> Vec<(EntityId, PlacementData
         .filter(|member| member.is_concrete())
         .map(|member| member.entity)
         .collect();
+    let shared_local_name = |concrete: EntityMetadata<'_, Candidate>| {
+        concretes
+            .iter()
+            .filter(|other| other.identity().name() == concrete.identity().name())
+            .nth(1)
+            .is_some()
+    };
     family
         .members
         .iter()
@@ -191,6 +256,14 @@ fn placements(index: usize, family: &Family<'_>) -> Vec<(EntityId, PlacementData
             let wire_type = member
                 .is_concrete()
                 .then(|| Value::String(member.entity.identity().to_string()));
+            let variant = member.is_concrete().then(|| {
+                let identity = member.entity.identity();
+                Name::from(if shared_local_name(member.entity) {
+                    identity.to_string()
+                } else {
+                    identity.name().to_owned()
+                })
+            });
             let data = PlacementData {
                 family: index,
                 root: family.root.id(),
@@ -202,6 +275,7 @@ fn placements(index: usize, family: &Family<'_>) -> Vec<(EntityId, PlacementData
                     .collect(),
                 tag,
                 wire_type,
+                variant,
             };
             (member.entity.id(), data)
         })

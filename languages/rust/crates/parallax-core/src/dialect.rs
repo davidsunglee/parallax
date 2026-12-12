@@ -126,6 +126,35 @@ impl Dialect {
         format!("cast(? as {element}[])")
     }
 
+    /// A null cast to the type a column of `neutral_type` is declared in,
+    /// a string column at most `max_length` characters long where one is
+    /// given: what a branch of a union projects for a column its table does
+    /// not store, so the union's column takes a type of its own.
+    pub(crate) fn typed_null(&self, neutral_type: NeutralType, max_length: Option<u32>) -> String {
+        let target = match self.array_cast {
+            ArrayCast::Postgres => match (neutral_type, max_length) {
+                (NeutralType::Boolean, _) => Cow::Borrowed("boolean"),
+                (NeutralType::Int32, _) => Cow::Borrowed("int"),
+                (NeutralType::Int64, _) => Cow::Borrowed("bigint"),
+                (NeutralType::Float32, _) => Cow::Borrowed("real"),
+                (NeutralType::Float64, _) => Cow::Borrowed("double precision"),
+                (NeutralType::Numeric(numeric), _) => Cow::Owned(format!(
+                    "decimal({}, {})",
+                    numeric.precision(),
+                    numeric.scale()
+                )),
+                (NeutralType::String, Some(length)) => Cow::Owned(format!("varchar({length})")),
+                (NeutralType::String, None) => Cow::Borrowed("text"),
+                (NeutralType::Bytes, _) => Cow::Borrowed("bytea"),
+                (NeutralType::Date, _) => Cow::Borrowed("date"),
+                (NeutralType::Time, _) => Cow::Borrowed("time"),
+                (NeutralType::Timestamp, _) => Cow::Borrowed("timestamptz"),
+                (NeutralType::Uuid, _) => Cow::Borrowed("uuid"),
+            },
+        };
+        format!("cast(null as {target})")
+    }
+
     /// The clause a select ends with to take a shared row lock, held until
     /// the transaction ends, on the rows of the table source `alias` names
     /// alone.

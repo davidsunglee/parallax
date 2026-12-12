@@ -1139,3 +1139,345 @@ fn an_abstract_read_projects_its_concretes_columns_and_the_tag_and_guards_below_
         )
     );
 }
+
+const DOCUMENT: EntityIdentity = EntityIdentity::new(Some("docs"), "Document");
+const FINANCIAL: EntityIdentity = EntityIdentity::new(Some("docs"), "FinancialDocument");
+const INVOICE: EntityIdentity = EntityIdentity::new(Some("docs"), "Invoice");
+
+/// Documents in tables of their own: invoices and receipts under the
+/// abstract financial document, and memos directly under the root.
+fn documents() -> DomainModel {
+    let text = |name, length| {
+        AttributeDeclaration::new(name, NeutralType::String, None).max_length(Some(length))
+    };
+    let amount = |name| {
+        AttributeDeclaration::new(name, NeutralType::numeric(18, 2).unwrap(), None).nullable(true)
+    };
+    let concrete = |name, table, parent, attribute| {
+        EntityDeclaration::new(EntityIdentity::new(Some("docs"), name))
+            .table(Some(table))
+            .attributes([attribute])
+            .inheritance(Some(Inheritance::ConcreteSubtype {
+                parent: EntityReference::Exact(parent),
+                tag_value: None,
+            }))
+    };
+    form_model(vec![
+        EntityDeclaration::new(DOCUMENT)
+            .attributes([
+                AttributeDeclaration::new("id", NeutralType::Int64, None)
+                    .primary_key(Some(PrimaryKeyGeneration::ApplicationAssigned)),
+                text("title", 64),
+                AttributeDeclaration::new("folderId", NeutralType::Int64, None).nullable(true),
+            ])
+            .inheritance(Some(Inheritance::Root(
+                InheritanceStrategy::TablePerConcreteSubtype,
+            ))),
+        EntityDeclaration::new(FINANCIAL)
+            .attributes([text("currency", 3)])
+            .inheritance(Some(Inheritance::AbstractSubtype {
+                parent: EntityReference::Exact(DOCUMENT),
+            })),
+        concrete("Invoice", "invoice", FINANCIAL, amount("amountDue")),
+        concrete("Receipt", "receipt", FINANCIAL, amount("paidAmount")),
+        concrete("Memo", "memo", DOCUMENT, text("body", 64).nullable(true)),
+    ])
+    .unwrap()
+}
+
+fn documents_read(entity: &EntityIdentity, query: ObjectQuery) -> (DomainModel, ReadPlan) {
+    let model = documents();
+    let plan = ReadPlan::new(model.entity(entity).unwrap(), query).unwrap();
+    (model, plan)
+}
+
+const INVOICE_CELLS: &str = "t0.id, t0.title, t0.folder_id, t0.currency, t0.amount_due, \
+     cast(null as varchar(64)) body, cast(null as decimal(18, 2)) paid_amount, \
+     'Invoice' family_variant from px.invoice t0";
+const MEMO_CELLS: &str = "t0.id, t0.title, t0.folder_id, cast(null as varchar(3)) currency, \
+     cast(null as decimal(18, 2)) amount_due, t0.body, cast(null as decimal(18, 2)) paid_amount, \
+     'Memo' family_variant from px.memo t0";
+const RECEIPT_CELLS: &str = "t0.id, t0.title, t0.folder_id, t0.currency, \
+     cast(null as decimal(18, 2)) amount_due, cast(null as varchar(64)) body, t0.paid_amount, \
+     'Receipt' family_variant from px.receipt t0";
+
+#[test]
+fn a_read_of_concretes_in_tables_of_their_own_unions_one_padded_branch_per_table() {
+    let everything = || ObjectQuery::filtered(Predicate::Constant(true));
+    let (model, root) = documents_read(&DOCUMENT, everything());
+    assert_eq!(
+        rendered(&model, &root),
+        (
+            format!(
+                "select {INVOICE_CELLS} union all select {MEMO_CELLS} union all select \
+                 {RECEIPT_CELLS}"
+            ),
+            vec![]
+        ),
+        "each branch projects every cell in tier and declaration order, a typed null where \
+         its table stores none, and its concrete's variant spelling"
+    );
+    let (model, financial) = documents_read(
+        &FINANCIAL,
+        ObjectQuery::filtered(Predicate::Compare {
+            operator: Comparison::Eq,
+            subject: Path::member("currency"),
+            operand: Operand::Managed(Value::String("EUR".into())),
+        }),
+    );
+    assert_eq!(
+        rendered(&model, &financial),
+        (
+            "select t0.id, t0.title, t0.folder_id, t0.currency, t0.amount_due, \
+             cast(null as decimal(18, 2)) paid_amount, 'Invoice' family_variant from px.invoice \
+             t0 where t0.currency = ? union all select t0.id, t0.title, t0.folder_id, \
+             t0.currency, cast(null as decimal(18, 2)) amount_due, t0.paid_amount, 'Receipt' \
+             family_variant from px.receipt t0 where t0.currency = ?"
+                .to_owned(),
+            vec![text("EUR"), text("EUR")]
+        ),
+        "an abstract subtype reads its own concretes' tables, each binding the condition"
+    );
+    let (model, invoice) = documents_read(&INVOICE, everything());
+    assert_eq!(
+        sql(&model, &invoice),
+        "select t0.id, t0.title, t0.folder_id, t0.currency, t0.amount_due from px.invoice t0",
+        "a concrete reads its own table alone"
+    );
+}
+
+#[test]
+fn an_ordered_or_capped_union_is_ordered_and_capped_outside_its_branches() {
+    let title = SortKey {
+        attribute: Path::member("title"),
+        direction: SortDirection::Descending,
+        nulls: NullPlacement::NullsFirst,
+    };
+    let union = format!(
+        "(select {INVOICE_CELLS} union all select {MEMO_CELLS} union all select \
+         {RECEIPT_CELLS}) u"
+    );
+    let through = "select u.id, u.title, u.folder_id, u.currency, u.amount_due, u.body, \
+         u.paid_amount, u.family_variant from";
+    let (model, capped) = documents_read(
+        &DOCUMENT,
+        ObjectQuery {
+            order_by: vec![title.clone()],
+            limit: Some(2),
+            ..ObjectQuery::filtered(Predicate::Constant(true))
+        },
+    );
+    assert_eq!(
+        rendered(&model, &capped),
+        (
+            format!("{through} {union} order by u.title desc limit ?"),
+            vec![Bind::Scalar(Value::Int64(2))]
+        )
+    );
+    let (model, limited) = documents_read(
+        &DOCUMENT,
+        ObjectQuery {
+            limit: Some(2),
+            ..ObjectQuery::filtered(Predicate::Constant(true))
+        },
+    );
+    assert_eq!(
+        sql(&model, &limited),
+        format!("{through} {union} limit ?"),
+        "an unordered cap caps the union whole"
+    );
+    let (model, ordered) = documents_read(
+        &DOCUMENT,
+        ObjectQuery {
+            order_by: vec![title.clone()],
+            ..ObjectQuery::filtered(Predicate::Constant(true))
+        },
+    );
+    assert_eq!(
+        sql(&model, &ordered),
+        format!("{through} {union} order by u.title desc")
+    );
+    let (model, page) = documents_read(
+        &DOCUMENT,
+        ObjectQuery {
+            order_by: vec![title],
+            ..ObjectQuery::filtered(Predicate::Constant(true))
+        },
+    );
+    let page = page.paged(1, 1).unwrap();
+    assert_eq!(
+        rendered(&model, &page),
+        (
+            format!("{through} {union} order by u.title desc, u.id asc limit ? offset ?"),
+            [2, 1].map(|value| Bind::Scalar(Value::Int64(value))).into()
+        ),
+        "a page windows the union, and its count and offset bind after every branch"
+    );
+}
+
+#[test]
+fn a_union_stream_page_seeks_in_each_branch_and_reads_the_null_tail_in_a_branch_per_table() {
+    let (model, plan) = documents_read(
+        &FINANCIAL,
+        ObjectQuery {
+            order_by: vec![sort(
+                "folderId",
+                SortDirection::Ascending,
+                NullPlacement::NullsLast,
+            )],
+            ..ObjectQuery::filtered(Predicate::Constant(true))
+        },
+    );
+    let first = plan.streamed(2).unwrap();
+    let invoice = "t0.id, t0.title, t0.folder_id, t0.currency, t0.amount_due, \
+         cast(null as decimal(18, 2)) paid_amount, 'Invoice' family_variant, \
+         t0.folder_id parallax_seek_0, t0.id parallax_seek_1 from px.invoice t0";
+    let receipt = "t0.id, t0.title, t0.folder_id, t0.currency, \
+         cast(null as decimal(18, 2)) amount_due, t0.paid_amount, 'Receipt' family_variant, \
+         t0.folder_id parallax_seek_0, t0.id parallax_seek_1 from px.receipt t0";
+    let outer = "select u.id, u.title, u.folder_id, u.currency, u.amount_due, u.paid_amount, \
+         u.family_variant, u.parallax_seek_0, u.parallax_seek_1 from";
+    let order = "order by u.folder_id asc, u.id asc limit ?";
+    assert_eq!(
+        sql(&model, &first),
+        format!("{outer} (select {invoice} union all select {receipt}) u {order}")
+    );
+    let after = first.continued(Continuation {
+        delivered: 2,
+        coordinate: [Value::Int64(100), Value::Int64(4)].into(),
+    });
+    let seek = "t0.folder_id >= ? and (t0.folder_id > ? or t0.folder_id is null or \
+         (t0.folder_id = ? and (t0.id > ? or t0.id is null)))";
+    let (text, binds) = rendered(&model, &after);
+    assert_eq!(
+        text,
+        format!(
+            "{outer} (select {invoice} where {seek} union all select {receipt} where {seek} \
+             union all select {invoice} where t0.folder_id is null union all select {receipt} \
+             where t0.folder_id is null) u {order}"
+        ),
+        "each table's branch seeks, and each reads the nulls its range leaves out after them"
+    );
+    let int = |value| Bind::Scalar(Value::Int64(value));
+    assert_eq!(
+        binds,
+        [100, 100, 100, 4, 100, 100, 100, 4, 3].map(int),
+        "every branch binds its own carriers, and the cap binds last"
+    );
+}
+
+#[test]
+fn a_union_cell_keeps_its_column_name_only_where_no_other_cell_spells_it() {
+    const RECORD: EntityIdentity = EntityIdentity::new(Some("catalog"), "Record");
+    let shared = |namespace, table, attribute| {
+        EntityDeclaration::new(EntityIdentity::new(Some(namespace), "SharedVariant"))
+            .table(Some(table))
+            .attributes([AttributeDeclaration::new(
+                attribute,
+                NeutralType::String,
+                Some(Cow::Borrowed("parallax_attr_0")),
+            )
+            .max_length(Some(64))])
+            .inheritance(Some(Inheritance::ConcreteSubtype {
+                parent: EntityReference::Exact(RECORD),
+                tag_value: None,
+            }))
+    };
+    let model = form_model(vec![
+        EntityDeclaration::new(RECORD)
+            .attributes([
+                AttributeDeclaration::new("id", NeutralType::Int64, None)
+                    .primary_key(Some(PrimaryKeyGeneration::ApplicationAssigned)),
+                AttributeDeclaration::new(
+                    "variantMarker",
+                    NeutralType::String,
+                    Some(Cow::Borrowed("family_variant")),
+                )
+                .max_length(Some(64)),
+            ])
+            .inheritance(Some(Inheritance::Root(
+                InheritanceStrategy::TablePerConcreteSubtype,
+            ))),
+        shared("archive", "archive_shared", "archiveLabel"),
+        shared("catalog", "catalog_shared", "catalogLabel"),
+    ])
+    .unwrap();
+    let plan = ReadPlan::new(
+        model.entity(&RECORD).unwrap(),
+        ObjectQuery::filtered(Predicate::Constant(true)),
+    )
+    .unwrap();
+    assert_eq!(
+        sql(&model, &plan),
+        "select t0.id, t0.family_variant parallax_attr_1, t0.parallax_attr_0 parallax_attr_2, \
+         cast(null as varchar(64)) parallax_attr_3, 'archive.SharedVariant' family_variant \
+         from px.archive_shared t0 union all select t0.id, t0.family_variant parallax_attr_1, \
+         cast(null as varchar(64)) parallax_attr_2, t0.parallax_attr_0 parallax_attr_3, \
+         'catalog.SharedVariant' family_variant from px.catalog_shared t0",
+        "concretes sharing a local name are spelled by their canonical names"
+    );
+}
+
+#[test]
+fn a_branch_pads_each_cell_its_table_stores_no_column_for_with_a_null_of_the_column_s_type() {
+    const SAMPLE: EntityIdentity = EntityIdentity::new(None, "Sample");
+    let typed = [
+        ("flag", NeutralType::Boolean, None),
+        ("small", NeutralType::Int32, None),
+        ("large", NeutralType::Int64, None),
+        ("single", NeutralType::Float32, None),
+        ("double", NeutralType::Float64, None),
+        ("bounded", NeutralType::String, Some(8)),
+        ("unbounded", NeutralType::String, None),
+        ("blob", NeutralType::Bytes, None),
+        ("day", NeutralType::Date, None),
+        ("clock", NeutralType::Time, None),
+        ("instant", NeutralType::Timestamp, None),
+        ("token", NeutralType::Uuid, None),
+    ];
+    let concrete = |name, table, attributes: Vec<AttributeDeclaration>| {
+        EntityDeclaration::new(EntityIdentity::new(None, name))
+            .table(Some(table))
+            .attributes(attributes)
+            .inheritance(Some(Inheritance::ConcreteSubtype {
+                parent: EntityReference::Exact(SAMPLE),
+                tag_value: None,
+            }))
+    };
+    let model = form_model(vec![
+        EntityDeclaration::new(SAMPLE)
+            .attributes([AttributeDeclaration::new("id", NeutralType::Int64, None)
+                .primary_key(Some(PrimaryKeyGeneration::ApplicationAssigned))])
+            .inheritance(Some(Inheritance::Root(
+                InheritanceStrategy::TablePerConcreteSubtype,
+            ))),
+        concrete(
+            "Full",
+            "full",
+            typed
+                .iter()
+                .map(|&(name, neutral_type, length)| {
+                    AttributeDeclaration::new(name, neutral_type, None).max_length(length)
+                })
+                .collect(),
+        ),
+        concrete("Bare", "bare", Vec::new()),
+    ])
+    .unwrap();
+    let plan = ReadPlan::new(
+        model.entity(&SAMPLE).unwrap(),
+        ObjectQuery::filtered(Predicate::Constant(true)),
+    )
+    .unwrap();
+    let text = sql(&model, &plan);
+    let bare = &text[..text.find(" union all ").unwrap()];
+    assert_eq!(
+        bare,
+        "select t0.id, cast(null as boolean) flag, cast(null as int) small, \
+         cast(null as bigint) large, cast(null as real) single, \
+         cast(null as double precision) double, cast(null as varchar(8)) bounded, \
+         cast(null as text) unbounded, cast(null as bytea) blob, cast(null as date) day, \
+         cast(null as time) clock, cast(null as timestamptz) instant, \
+         cast(null as uuid) token, 'Bare' family_variant from px.bare t0"
+    );
+}

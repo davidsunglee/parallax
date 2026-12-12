@@ -164,16 +164,7 @@ impl<'m> Families<'m> {
     /// missing table is the Inheritance Rule Set's to report, so it forms no
     /// group.
     pub(crate) fn table_groups(&self, candidate: &'m CandidateDomainModel) -> Vec<TableGroup<'m>> {
-        let chains: HashMap<&EntityIdentity, &[Entity<'m>]> = self
-            .participants
-            .iter()
-            .filter_map(|participant| match &participant.ancestry {
-                Ancestry::Rooted(chain, _) => {
-                    Some((participant.member.entity.identity(), chain.as_slice()))
-                }
-                Ancestry::Cyclic(_) | Ancestry::Unrooted => None,
-            })
-            .collect();
+        let chains = self.chains();
         let standalone = candidate
             .entities()
             .filter(|entity| entity.inheritance().is_none())
@@ -194,6 +185,25 @@ impl<'m> Families<'m> {
         groups.sort_by(|left, right| left.owner.identity().cmp(right.owner.identity()));
         groups
     }
+
+    /// `family`'s declaration sequence over the root-first chains of its
+    /// concrete subtypes.
+    pub(super) fn declarations(&self, family: &Family<'m>) -> Vec<Entity<'m>> {
+        declaration_sequence(family, &self.chains())
+    }
+
+    /// Each rooted participant's ancestry, root first and ending at it.
+    fn chains(&self) -> HashMap<&EntityIdentity, &[Entity<'m>]> {
+        self.participants
+            .iter()
+            .filter_map(|participant| match &participant.ancestry {
+                Ancestry::Rooted(chain, _) => {
+                    Some((participant.member.entity.identity(), chain.as_slice()))
+                }
+                Ancestry::Cyclic(_) | Ancestry::Unrooted => None,
+            })
+            .collect()
+    }
 }
 
 fn family_groups<'m>(
@@ -210,12 +220,7 @@ fn family_groups<'m>(
                 root: family.root,
                 table,
                 tag_column: Some(tag_column),
-                declarations: declaration_sequence(
-                    family,
-                    &concretes
-                        .filter_map(|member| chains.get(member.entity.identity()).copied())
-                        .collect::<Vec<_>>(),
-                ),
+                declarations: declaration_sequence(family, chains),
             })
             .into_iter()
             .collect(),
@@ -234,10 +239,20 @@ fn family_groups<'m>(
     }
 }
 
-/// The family declaration sequence over the concretes' root-first chains:
-/// each ancestor at its first encounter, then the concretes, then every
-/// dormant member, the root first and the rest in canonical order.
-fn declaration_sequence<'m>(family: &Family<'m>, chains: &[&[Entity<'m>]]) -> Vec<Entity<'m>> {
+/// The family declaration sequence over its concretes' root-first chains,
+/// in canonical order, among `chains`: each ancestor at its first
+/// encounter, then the concretes, then every dormant member, the root first
+/// and the rest in canonical order.
+fn declaration_sequence<'m>(
+    family: &Family<'m>,
+    chains: &HashMap<&EntityIdentity, &[Entity<'m>]>,
+) -> Vec<Entity<'m>> {
+    let chains: Vec<&[Entity<'m>]> = family
+        .members
+        .iter()
+        .filter(|member| member.is_concrete())
+        .filter_map(|member| chains.get(member.entity.identity()).copied())
+        .collect();
     let mut encountered: HashSet<&EntityIdentity> = chains
         .iter()
         .filter_map(|chain| chain.last().map(EntityMetadata::identity))

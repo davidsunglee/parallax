@@ -104,15 +104,15 @@ fn numbered(sql: &str, verbatim: &[Cow<'_, str>]) -> String {
 }
 
 /// The mapping a statement reads `entity`'s members through: its own, or
-/// for an abstract position of a table-per-hierarchy family its first
+/// for an abstract position whose concretes one table stores its first
 /// concrete's, which stores each member the position declares in the column
-/// every concrete of the shared table stores it in.
+/// every concrete of the table stores it in.
 fn stored_through(entity: EntityMetadata<'_>) -> Option<EntityMapping<'_>> {
     entity.mapping().or_else(|| {
         entity
-            .placement()
-            .filter(Placement::table_per_hierarchy)
-            .and_then(|placement| placement.concretes().next())
+            .reads_one_table()
+            .then(|| entity.concretes().next())
+            .flatten()
             .and_then(|concrete| concrete.mapping())
     })
 }
