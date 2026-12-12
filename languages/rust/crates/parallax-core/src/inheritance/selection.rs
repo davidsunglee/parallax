@@ -7,11 +7,26 @@ use crate::error::{Error, ErrorKind};
 use crate::model::{EntityId, EntityMetadata, Spelled};
 
 /// A Subtype Selection as a query states it: the entities its alternatives
-/// spell, bare or canonical, in any order. Resolution against the position
-/// it narrows refuses a repeated, overlapping or escaping alternative.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// spell, bare or canonical, in any order, which its equality ignores.
+/// Resolution against the position it narrows refuses a repeated,
+/// overlapping or escaping alternative.
+#[derive(Debug, Clone, Eq)]
 pub struct SubtypeSelection {
     pub alternatives: Vec<String>,
+}
+
+impl PartialEq for SubtypeSelection {
+    fn eq(&self, other: &Self) -> bool {
+        self.sorted() == other.sorted()
+    }
+}
+
+impl SubtypeSelection {
+    fn sorted(&self) -> Vec<&str> {
+        let mut alternatives: Vec<&str> = self.alternatives.iter().map(String::as_str).collect();
+        alternatives.sort_unstable();
+        alternatives
+    }
 }
 
 /// The concretes a read of one position selects: every concrete at or
@@ -73,11 +88,35 @@ pub(crate) fn resolve(
     active: &[EntityId],
     narrowing: Narrowing,
 ) -> Result<Arc<[EntityId]>, Error> {
+    if let Some(repeated) = selection
+        .alternatives
+        .iter()
+        .enumerate()
+        .find_map(|(at, spelling)| {
+            selection.alternatives[..at]
+                .contains(spelling)
+                .then_some(spelling)
+        })
+    {
+        return Err(duplicate(repeated));
+    }
     let alternatives = selection
         .alternatives
         .iter()
         .map(|spelling| spelled(position, spelling))
         .collect::<Result<Vec<_>, _>>()?;
+    if let Some(repeated) = alternatives
+        .iter()
+        .enumerate()
+        .find_map(|(at, alternative)| {
+            alternatives[..at]
+                .iter()
+                .any(|earlier| earlier.id() == alternative.id())
+                .then_some(alternative)
+        })
+    {
+        return Err(duplicate(&repeated.identity().to_string()));
+    }
     let resolved: Vec<Vec<EntityId>> = alternatives
         .iter()
         .map(|alternative| {
@@ -91,10 +130,7 @@ pub(crate) fn resolve(
         let overlapping = alternatives[..at]
             .iter()
             .zip(&resolved)
-            .find(|(earlier, set)| {
-                earlier.id() != alternative.id()
-                    && set.iter().any(|concrete| resolved[at].contains(concrete))
-            });
+            .find(|(_, set)| set.iter().any(|concrete| resolved[at].contains(concrete)));
         if let Some((earlier, _)) = overlapping {
             return Err(Error::new(
                 ErrorKind::Usage,
@@ -102,21 +138,6 @@ pub(crate) fn resolve(
                 format!(
                     "the Subtype Selection names {} and {}, whose concrete subtypes overlap",
                     earlier.identity(),
-                    alternative.identity()
-                ),
-            ));
-        }
-    }
-    for (at, alternative) in alternatives.iter().enumerate() {
-        if alternatives[..at]
-            .iter()
-            .any(|earlier| earlier.id() == alternative.id())
-        {
-            return Err(Error::new(
-                ErrorKind::Usage,
-                "subtype-selection-duplicate-alternative",
-                format!(
-                    "the Subtype Selection names {} more than once",
                     alternative.identity()
                 ),
             ));
@@ -175,6 +196,15 @@ pub(crate) fn covering<'m>(
             .all(|&concrete| candidate.concretes().any(|held| held.id() == concrete))
     })
     .unwrap_or(position)
+}
+
+/// The refusal of a Subtype Selection that names `entity` twice.
+fn duplicate(entity: &str) -> Error {
+    Error::new(
+        ErrorKind::Usage,
+        "subtype-selection-duplicate-alternative",
+        format!("the Subtype Selection names {entity} more than once"),
+    )
 }
 
 /// The entity `spelling` names, which a Subtype Selection's alternative

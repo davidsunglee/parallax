@@ -169,6 +169,24 @@ async fn a_to_one_target_is_tested_and_read_as_the_subtype_it_narrows_to() {
         [3],
         "a narrowing past another relationship reads the target that relationship reaches"
     );
+    let favours_a_dog_again = db
+        .find(Owner::filter(|o| {
+            o.favorite().narrow::<Dog>().is_a::<Dog>()
+        }))
+        .await
+        .unwrap();
+    assert_eq!(owners(&favours_a_dog_again), ["Bob"]);
+    let error = db
+        .find(Owner::filter(|o| {
+            o.favorite().narrow::<Dog>().animal.is_a::<Cat>()
+        }))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        (error.kind(), error.code()),
+        (ErrorKind::Usage, "narrow-outside-relationship-target"),
+        "a test through the ancestor's tokens stays inside the narrowing it reaches past"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -208,17 +208,22 @@ impl TokenPath {
     }
 
     /// The test that the path's target, or the scope itself, is a `to`
-    /// where `operand` holds, which the narrowed position reads.
+    /// where `operand` holds, which the narrowed position reads. A target
+    /// the path already narrows to another subtype is tested inside that
+    /// narrowing, which core refuses where `to` lies outside it.
     fn tested(
         &self,
         to: EntityIdentity,
         operand: parallax_core::Predicate,
     ) -> parallax_core::Predicate {
-        if self.hops().is_empty() {
-            return narrow(None, &to, operand);
+        match self.hops().last() {
+            None => narrow(None, &to, operand),
+            Some(Hop {
+                narrow_to: Some(narrowed),
+                ..
+            }) if *narrowed != to => narrowing(self.hops(), narrow(None, &to, operand)),
+            Some(_) => narrowing(self.narrowed(to).hops(), operand),
         }
-        let narrowed = self.narrowed(to);
-        narrowing(narrowed.hops(), operand)
     }
 }
 

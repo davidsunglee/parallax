@@ -318,9 +318,10 @@ fn tokens(entity: &EntityInput, fields_ident: &Ident, paths_ident: &Ident) -> To
     let ident = &entity.ident;
     let vis = &entity.vis;
     let entity_name = ident.unraw().to_string();
+    let path_field = family::path_field(entity);
     let members: Vec<Token> = member_tokens(entity)
         .into_iter()
-        .chain(family::path_token(entity))
+        .chain(path_field.as_ref().map(family::path_token))
         .collect();
     let (declared, scope, under) = (
         members.iter().map(|token| &token.declared),
@@ -349,7 +350,9 @@ fn tokens(entity: &EntityInput, fields_ident: &Ident, paths_ident: &Ident) -> To
     );
     let inherited = inherited_tokens(entity, fields_ident, paths_ident);
     let relationships = relationship_methods(entity, fields_ident, paths_ident);
-    let narrowing = family::narrowing_methods(entity, fields_ident);
+    let narrowing = path_field
+        .as_ref()
+        .and_then(|field| family::narrowing_methods(entity, fields_ident, field));
     let fields_doc = format!(
         "The member tokens of [`{entity_name}`], building predicates of the scope `S`: its \
          attributes as fields and its relationships as methods."
