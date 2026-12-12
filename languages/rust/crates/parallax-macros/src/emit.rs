@@ -3,7 +3,6 @@
 mod family;
 
 use std::collections::BTreeSet;
-use std::iter;
 
 use proc_macro2::{Group, Ident, Literal, TokenStream, TokenTree};
 use quote::{ToTokens, format_ident, quote, quote_spanned};
@@ -21,7 +20,9 @@ pub(crate) fn entity(entity: &EntityInput) -> TokenStream {
     let entity_name = ident.unraw().to_string();
     let fields_ident = format_ident!("{entity_name}Fields");
     let paths_ident = format_ident!("{entity_name}Paths");
-    let tokens = tokens(entity, &fields_ident, &paths_ident);
+    let parameters = token_parameters(entity);
+    let tokens = tokens(entity, &fields_ident, &paths_ident, &parameters);
+    let fields_at = parameters.fields_at(&fields_ident);
     let namespace = optional_text(entity.header.namespace.as_ref());
     let policies = policies(entity);
     let (facts, members): (Vec<_>, Vec<_>) = entity
@@ -78,6 +79,7 @@ pub(crate) fn entity(entity: &EntityInput) -> TokenStream {
         #[automatically_derived]
         impl ::parallax::Entity for #ident {
             type Fields<S> = #fields_ident<S>;
+            #fields_at
             type Paths<S> = #paths_ident<S>;
             const FIELDS: Self::Fields<Self> =
                 <Self::Fields<Self> as ::parallax::__private::Tokens>::SCOPE;
@@ -314,14 +316,25 @@ fn codec(entity: &EntityInput) -> (TokenStream, TokenStream) {
 /// declaration reads among the members, and the parent's member tokens; and
 /// the relationship tokens. Both offer each relationship as a method, and a
 /// subtype's dereference to its parent's.
-fn tokens(entity: &EntityInput, fields_ident: &Ident, paths_ident: &Ident) -> TokenStream {
+fn tokens(
+    entity: &EntityInput,
+    fields_ident: &Ident,
+    paths_ident: &Ident,
+    parameters: &TokenParameters,
+) -> TokenStream {
     let ident = &entity.ident;
     let vis = &entity.vis;
     let entity_name = ident.unraw().to_string();
+    let position = parameters.position.as_ref();
     let path_field = family::path_field(entity);
-    let members: Vec<Token> = member_tokens(entity)
+    let members: Vec<Token> = member_tokens(entity, position)
         .into_iter()
-        .chain(path_field.as_ref().map(family::path_token))
+        .chain(
+            path_field
+                .as_ref()
+                .zip(position)
+                .map(|(field, position)| family::path_token(field, position)),
+        )
         .collect();
     let (declared, scope, under) = (
         members.iter().map(|token| &token.declared),
@@ -348,21 +361,23 @@ fn tokens(entity: &EntityInput, fields_ident: &Ident, paths_ident: &Ident) -> To
             )
         },
     );
-    let inherited = inherited_tokens(entity, fields_ident, paths_ident);
-    let relationships = relationship_methods(entity, fields_ident, paths_ident);
+    let inherited = inherited_tokens(entity, fields_ident, paths_ident, position);
+    let relationships = relationship_methods(entity, fields_ident, paths_ident, parameters);
     let narrowing = path_field
         .as_ref()
-        .and_then(|field| family::narrowing_methods(entity, fields_ident, field));
-    let fields_doc = format!(
-        "The member tokens of [`{entity_name}`], building predicates of the scope `S`: its \
-         attributes as fields and its relationships as methods."
-    );
+        .zip(position)
+        .and_then(|(field, position)| {
+            family::narrowing_methods(entity, fields_ident, field, position)
+        });
+    let fields_doc = fields_doc(&entity_name, position);
+    let fields_generics = parameters.fields_generics(ident);
+    let fields_arguments = parameters.fields_arguments();
     let paths_doc = format!(
         "The relationship tokens of [`{entity_name}`], building predicates of the scope `S`."
     );
     quote! {
         #[doc = #fields_doc]
-        #vis struct #fields_ident<S = #ident> {
+        #vis struct #fields_ident #fields_generics {
             #(#declared)*
         }
 
@@ -373,7 +388,7 @@ fn tokens(entity: &EntityInput, fields_ident: &Ident, paths_ident: &Ident) -> To
         }
 
         #[automatically_derived]
-        impl<S> ::parallax::__private::Tokens for #fields_ident<S> {
+        impl #fields_arguments ::parallax::__private::Tokens for #fields_ident #fields_arguments {
             const SCOPE: Self = Self {
                 #(#scope)*
             };
@@ -408,10 +423,27 @@ fn tokens(entity: &EntityInput, fields_ident: &Ident, paths_ident: &Ident) -> To
     }
 }
 
+/// The member tokens struct's documentation, which names the position
+/// `position` of a family member's tokens.
+fn fields_doc(entity_name: &str, position: Option<&Ident>) -> String {
+    let members = format!(
+        "The member tokens of [`{entity_name}`], building predicates of the scope `S`: its \
+         attributes as fields and its relationships as methods."
+    );
+    match position {
+        None => members,
+        Some(position) => format!(
+            "{members} They stand at the position of `{position}`: `{entity_name}` itself, or \
+             the subtype whose tokens embed these, which bounds the subtype a narrowing test \
+             names."
+        ),
+    }
+}
+
 /// The member tokens struct's fields: the attributes' tokens, each
 /// relationship's, which its method traverses, and the parent's member
 /// tokens.
-fn member_tokens(entity: &EntityInput) -> Vec<Token> {
+fn member_tokens(entity: &EntityInput, position: Option<&Ident>) -> Vec<Token> {
     let ident = &entity.ident;
     let attributes = entity.fields.iter().enumerate().map(
         |(
@@ -455,7 +487,7 @@ fn member_tokens(entity: &EntityInput) -> Vec<Token> {
         );
         let parent = parent_type(entity, ty);
         Token {
-            declared: quote!(#[doc = #doc] pub #field: <#parent as ::parallax::Entity>::Fields<S>,),
+            declared: quote!(#[doc = #doc] pub #field: <#parent as ::parallax::Entity>::FieldsAt<S, #position>,),
             scope: quote!(#field: ::parallax::__private::Tokens::SCOPE,),
             under: quote!(#field: ::parallax::__private::Tokens::under(path),),
         }
@@ -469,6 +501,7 @@ fn inherited_tokens(
     entity: &EntityInput,
     fields_ident: &Ident,
     paths_ident: &Ident,
+    position: Option<&Ident>,
 ) -> Option<TokenStream> {
     let ident = &entity.ident;
     entity
@@ -483,8 +516,8 @@ fn inherited_tokens(
                 }
 
                 #[automatically_derived]
-                impl<S> ::core::ops::Deref for #fields_ident<S> {
-                    type Target = <#parent as ::parallax::Entity>::Fields<S>;
+                impl<S, #position> ::core::ops::Deref for #fields_ident<S, #position> {
+                    type Target = <#parent as ::parallax::Entity>::FieldsAt<S, #position>;
 
                     fn deref(&self) -> &Self::Target {
                         &self.#field
@@ -503,40 +536,71 @@ fn inherited_tokens(
         })
 }
 
+/// The type parameters of the token structs' impls, named apart from
+/// every relationship target as authored, which their signatures spell:
+/// the scope, and for a family member the position its member tokens
+/// stand at.
+struct TokenParameters {
+    scope: Ident,
+    position: Option<Ident>,
+}
+
+impl TokenParameters {
+    /// The member tokens struct's parameters as declared, each defaulting
+    /// to the entity `ident`.
+    fn fields_generics(&self, ident: &Ident) -> TokenStream {
+        let position = self.position.as_slice();
+        quote!(<S = #ident #(, #position = #ident)*>)
+    }
+
+    /// The member tokens struct's parameters, as an impl names them.
+    fn fields_arguments(&self) -> TokenStream {
+        let position = self.position.as_slice();
+        quote!(<S #(, #position)*>)
+    }
+
+    /// The entity's member tokens at the position of a subtype `P`: a
+    /// family member's stand there, and every other entity's ignore it.
+    fn fields_at(&self, fields_ident: &Ident) -> TokenStream {
+        if let Some(position) = &self.position {
+            quote!(type FieldsAt<S, #position> = #fields_ident<S, #position>;)
+        } else {
+            quote!(type FieldsAt<S, P> = #fields_ident<S>;)
+        }
+    }
+}
+
+fn token_parameters(entity: &EntityInput) -> TokenParameters {
+    let mut spelled = BTreeSet::new();
+    for relationship in &entity.header.relationships {
+        collect_idents(&target(relationship, &entity.ident), &mut spelled);
+    }
+    let spelled: Vec<String> = spelled.into_iter().collect();
+    let scope = family::unspelled("S", &spelled).unwrap_or_else(|| unreachable!());
+    let position = family::position_parameter(entity, &scope, &spelled);
+    TokenParameters { scope, position }
+}
+
 /// Each relationship's method on both token structs, naming its target as
-/// authored, as every generated signature does (see `named_types`). The
-/// scope parameter takes a name no target spells, so it captures none.
+/// authored, as every generated signature does (see `named_types`).
 fn relationship_methods(
     entity: &EntityInput,
     fields_ident: &Ident,
     paths_ident: &Ident,
+    TokenParameters { scope, position }: &TokenParameters,
 ) -> Option<TokenStream> {
     let ident = &entity.ident;
-    let targets: Vec<TokenStream> = entity
-        .header
-        .relationships
-        .iter()
-        .map(|relationship| target(relationship, ident))
-        .collect();
-    let mut spelled = BTreeSet::new();
-    for target in &targets {
-        collect_idents(target, &mut spelled);
-    }
-    let scope = iter::once("S".to_owned())
-        .chain((1..=spelled.len()).map(|suffix| format!("S{suffix}")))
-        .find(|scope| !spelled.contains(scope))
-        .map(|scope| format_ident!("{scope}"))?;
     let (methods, delegations): (Vec<_>, Vec<_>) = entity
         .header
         .relationships
         .iter()
-        .zip(&targets)
-        .map(|(relationship, target)| relationship_method(relationship, target, &scope))
+        .map(|relationship| relationship_method(relationship, &target(relationship, ident), scope))
         .unzip();
+    let position = position.as_slice();
     (!methods.is_empty()).then(|| {
         quote! {
             #[automatically_derived]
-            impl<#scope> #fields_ident<#scope> {
+            impl<#scope #(, #position)*> #fields_ident<#scope #(, #position)*> {
                 #(#delegations)*
             }
 

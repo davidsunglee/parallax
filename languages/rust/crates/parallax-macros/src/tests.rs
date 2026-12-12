@@ -180,13 +180,13 @@ fn order_fields() -> proc_macro2::TokenStream {
 /// its parent's, and the reverse of each of its own members.
 fn card_payment_fields() -> proc_macro2::TokenStream {
     quote! {
-        #[doc = "The member tokens of [`CardPayment`], building predicates of the scope `S`: its attributes as fields and its relationships as methods."]
-        pub struct CardPaymentFields<S = CardPayment> {
+        #[doc = "The member tokens of [`CardPayment`], building predicates of the scope `S`: its attributes as fields and its relationships as methods. They stand at the position of `P`: `CardPayment` itself, or the subtype whose tokens embed these, which bounds the subtype a narrowing test names."]
+        pub struct CardPaymentFields<S = CardPayment, P = CardPayment> {
             #[doc = "The token of the `last_four` field, of type `String`."]
             pub last_four: ::parallax::Field<S, <CardPayment as __CardPaymentTypes<0>>::Type>,
             #[doc = "The member tokens of the parent field `payment`, of type `Payment`."]
-            pub payment: < <CardPayment as ::parallax::__private::Subtype>::Parent as ::parallax::Entity>::Fields<S>,
-            __path: ::parallax::__private::TokenPath,
+            pub payment: < <CardPayment as ::parallax::__private::Subtype>::Parent as ::parallax::Entity>::FieldsAt<S, P>,
+            __path: ::parallax::__private::PositionPath<P>,
         }
 
         #[doc = "The relationship tokens of [`CardPayment`], building predicates of the scope `S`."]
@@ -196,16 +196,16 @@ fn card_payment_fields() -> proc_macro2::TokenStream {
         }
 
         #[automatically_derived]
-        impl<S> ::parallax::__private::Tokens for CardPaymentFields<S> {
+        impl<S, P> ::parallax::__private::Tokens for CardPaymentFields<S, P> {
             const SCOPE: Self = Self {
                 last_four: ::parallax::Field::new("lastFour"), payment: ::parallax::__private::Tokens::SCOPE,
-                __path: ::parallax::__private::TokenPath::SCOPE,
+                __path: ::parallax::__private::PositionPath::SCOPE,
             };
 
             fn under(path: &::parallax::__private::TokenPath) -> Self {
                 Self {
                     last_four: ::parallax::Field::under(path, "lastFour"), payment: ::parallax::__private::Tokens::under(path),
-                    __path: ::core::clone::Clone::clone(path),
+                    __path: ::parallax::__private::PositionPath::under(path),
                 }
             }
         }
@@ -231,8 +231,8 @@ fn card_payment_fields() -> proc_macro2::TokenStream {
         }
 
         #[automatically_derived]
-        impl<S> ::core::ops::Deref for CardPaymentFields<S> {
-            type Target = < <CardPayment as ::parallax::__private::Subtype>::Parent as ::parallax::Entity>::Fields<S>;
+        impl<S, P> ::core::ops::Deref for CardPaymentFields<S, P> {
+            type Target = < <CardPayment as ::parallax::__private::Subtype>::Parent as ::parallax::Entity>::FieldsAt<S, P>;
 
             fn deref(&self) -> &Self::Target {
                 &self.payment
@@ -249,20 +249,20 @@ fn card_payment_fields() -> proc_macro2::TokenStream {
         }
 
         #[automatically_derived]
-        impl<S> CardPaymentFields<S> {
-            #[doc = "The rows whose [`CardPayment`] here is a `T`: `CardPayment` itself or one of its subtypes."]
+        impl<S, P: ::parallax::Entity> CardPaymentFields<S, P> {
+            #[doc = "The rows whose [`CardPayment`] here is a `T`: `P`, the position the tokens stand at, or one of its subtypes."]
             #[must_use]
-            pub fn is_a<T: ::parallax::IsA<CardPayment>>(&self) -> ::parallax::Predicate<S> {
-                ::parallax::__private::is_a::<T, S>(&self.__path)
+            pub fn is_a<T: ::parallax::IsA<P>>(&self) -> ::parallax::Predicate<S> {
+                ::parallax::__private::is_a::<T, P, S>(&self.__path)
             }
 
-            #[doc = "The rows whose [`CardPayment`] here is a `T` of which the predicate `test` builds from its own scope holds."]
+            #[doc = "The rows whose [`CardPayment`] here is a `T`, `P` or one of its subtypes, of which the predicate `test` builds from its own scope holds."]
             #[must_use]
-            pub fn is_a_where<T: ::parallax::IsA<CardPayment>>(
+            pub fn is_a_where<T: ::parallax::IsA<P>>(
                 &self,
                 test: impl for<'s> ::core::ops::FnOnce(&::parallax::Scope<'s, T>,) -> ::parallax::Predicate<::parallax::Bound<'s, T>>,
             ) -> ::parallax::Predicate<S> {
-                ::parallax::__private::is_a_where::<T, S>(&self.__path, test)
+                ::parallax::__private::is_a_where::<T, P, S>(&self.__path, test)
             }
         }
 
@@ -468,6 +468,7 @@ fn a_plain_entity_expands_to_its_declaration_and_field_tokens() {
         #[automatically_derived]
         impl ::parallax::Entity for Product {
             type Fields<S> = ProductFields<S>;
+            type FieldsAt<S, P> = ProductFields<S>;
             type Paths<S> = ProductPaths<S>;
             const FIELDS: Self::Fields<Self> =
                 <Self::Fields<Self> as ::parallax::__private::Tokens>::SCOPE;
@@ -1041,6 +1042,7 @@ fn a_concrete_subtype_expands_to_its_parent_and_inherited_field_tokens() {
         #[automatically_derived]
         impl ::parallax::Entity for CardPayment {
             type Fields<S> = CardPaymentFields<S>;
+            type FieldsAt<S, P> = CardPaymentFields<S, P>;
             type Paths<S> = CardPaymentPaths<S>;
             const FIELDS: Self::Fields<Self> =
                 <Self::Fields<Self> as ::parallax::__private::Tokens>::SCOPE;
@@ -1314,7 +1316,7 @@ fn order_accessors() -> proc_macro2::TokenStream {
 
 #[test]
 fn relationships_and_a_storage_policy_expand_to_tokens_accessors_and_declarations() {
-    let fields = order_fields();
+    let (fields, accessors) = (order_fields(), order_accessors());
     let (draft, encode_draft) = order_draft();
     let output = entity(quote! {
         #[parallax(table = "orders", storage(document(column = "body")))]
@@ -1325,7 +1327,6 @@ fn relationships_and_a_storage_policy_expand_to_tokens_accessors_and_declaration
             pub id: i64,
         }
     });
-    let accessors = order_accessors();
     let expected = quote! {
         #fields
 
@@ -1360,6 +1361,7 @@ fn relationships_and_a_storage_policy_expand_to_tokens_accessors_and_declaration
         #[automatically_derived]
         impl ::parallax::Entity for Order {
             type Fields<S> = OrderFields<S>;
+            type FieldsAt<S, P> = OrderFields<S>;
             type Paths<S> = OrderPaths<S>;
             const FIELDS: Self::Fields<Self> =
                 <Self::Fields<Self> as ::parallax::__private::Tokens>::SCOPE;

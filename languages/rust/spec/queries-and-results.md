@@ -115,6 +115,11 @@ let dogs: NodeList<Dog> = owner.view(|o| o.pets().narrow::<Dog>())?;
   never changes the result's type. On a to-one target's tokens the test is
   path-targeted, so a missing target fails it. The closure binds a scope of its
   own, as a relationship's does.
+- A family member's member tokens take a second parameter, the position they
+  stand at: `AnimalFields<S = Animal, P = Animal>`. A subtype's tokens embed
+  their parent's at the subtype's own position, so `d.animal` on `DogFields`
+  is an `AnimalFields<S, Dog>`: it reaches every inherited member, and its
+  `is_a` names `Dog` or one of its subtypes, never a sibling such as `Cat`.
 - `.narrow::<T>()` on a relationship's token reaches the targets that are a `T`
   alone. A to-one's tokens past it read the narrowed target, and a to-many's
   quantifiers range over its `T`s alone, so a target that is no `T` is no

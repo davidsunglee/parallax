@@ -68,9 +68,9 @@ pub mod prelude {
 #[doc(hidden)]
 pub mod __private {
     pub use crate::entity::{
-        Accessed, Elsewhere, Peer, RelationshipToken, Subtype, TokenPath, Tokens, Traversal,
-        Within, abstract_subtype, concrete_subtype, defining, document_storage, is_a, is_a_where,
-        peer_key, reverse, table_per_concrete_subtype, table_per_hierarchy,
+        Accessed, Elsewhere, Peer, PositionPath, RelationshipToken, Subtype, TokenPath, Tokens,
+        Traversal, Within, abstract_subtype, concrete_subtype, defining, document_storage, is_a,
+        is_a_where, peer_key, reverse, table_per_concrete_subtype, table_per_hierarchy,
     };
     pub use crate::family::{HasVariant, VariantEntry, VariantListed, VariantOf};
     pub use crate::field_type::{
