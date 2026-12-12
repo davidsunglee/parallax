@@ -22,6 +22,7 @@ use crate::sql::{
     MappedConcrete, ReadInputs, ReadLock, StatementCache, StatementShape, StatementTemplate,
     Window, binds,
 };
+use crate::supported::locking_read;
 use crate::value::{EntityRow, KeyValue, ObjectKey, Value};
 use crate::value_types::ConversionError;
 
@@ -135,7 +136,7 @@ impl TreePositionRows {
                 let mut classified = Vec::new();
                 for row in 0..kept {
                     let tag = read_cell(rows.row(row), cell, NeutralType::String)?;
-                    match template.concrete_tagged(model, &tag) {
+                    match template.concrete_named(model, &tag) {
                         Some(concrete) => tagged.push((read_index(row), read_index(concrete))),
                         None => classified.push(ClassifiedRoot {
                             ordinal: read_index(row),
@@ -831,7 +832,11 @@ pub(crate) async fn read(
     };
     let tree = plan.includes();
     let answer = if plan.reads_roots() {
-        let shape = StatementShape::read(plan, reading.lock(tree.entity(0)));
+        let lock = reading.lock(tree.entity(0));
+        if lock == ReadLock::Shared {
+            locking_read(model.entity_by_id(tree.entity(0)))?;
+        }
+        let shape = StatementShape::read(plan, lock);
         let template = reading.template(&shape);
         let inputs = ReadInputs {
             plan,

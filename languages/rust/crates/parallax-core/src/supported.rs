@@ -1,6 +1,6 @@
 //! What this build reads and writes: an entity whose rows are one table's
-//! columns of scalar values, which a table-per-hierarchy family shares
-//! among its concrete subtypes.
+//! columns of scalar values, a member of an inheritance family storing its
+//! concrete subtypes' rows so.
 
 use crate::error::{Error, ErrorKind};
 use crate::model::{EntityMetadata, Multiplicity, StorageLayout, Temporality};
@@ -9,45 +9,47 @@ use crate::model::{EntityMetadata, Multiplicity, StorageLayout, Temporality};
 /// scalar values: a family member, a temporal entity, or one with value
 /// objects, scalar collections or a document storage policy.
 pub(crate) fn plain(entity: EntityMetadata<'_>) -> Result<(), Error> {
-    admitted(entity, |_| false)
+    admitted(entity, false)
 }
 
 /// Refuses an entity a read cannot start from, itself or through a concrete
-/// whose rows it decodes: one [`plain`] refuses, but for a member of a
-/// table-per-hierarchy family, and a dormant family member, at or below
-/// which the model composes no concrete subtype, so that its read issues no
-/// statement.
+/// whose rows it decodes: one [`plain`] refuses, but for a family member.
 pub(crate) fn read_root(entity: EntityMetadata<'_>) -> Result<(), Error> {
-    let readable = |member: EntityMetadata<'_>| {
-        member.placement().is_some_and(|placement| {
-            placement.table_per_hierarchy() || placement.concretes().next().is_none()
-        })
-    };
-    admitted(entity, readable)?;
+    admitted(entity, true)?;
     entity
         .concretes()
-        .try_for_each(|concrete| admitted(concrete, readable))
+        .try_for_each(|concrete| admitted(concrete, true))
         .map_err(|_| unsupported(entity))
 }
 
 /// Refuses an entity a write cannot name: one [`plain`] refuses, but for a
-/// member of a table-per-hierarchy family, whose writes the family's own
-/// protocol judges.
+/// family member, whose writes the family's own protocol judges.
 pub(crate) fn write_target(entity: EntityMetadata<'_>) -> Result<(), Error> {
-    admitted(entity, |entity| {
-        entity
-            .placement()
-            .is_some_and(|placement| placement.table_per_hierarchy())
+    admitted(entity, true)
+}
+
+/// Refuses a read of `entity` that must take a shared row lock where its
+/// concretes are stored in tables of their own: a database takes no lock on
+/// the union that reads them, and the lock cannot be left out, since it is
+/// what licenses a later write of a row it reads.
+pub(crate) fn locking_read(entity: EntityMetadata<'_>) -> Result<(), Error> {
+    entity.reads_one_table().then_some(()).ok_or_else(|| {
+        Error::new(
+            ErrorKind::Usage,
+            "inheritance-locking-read-unsupported",
+            format!(
+                "a read of {} under a shared row lock spans the tables of several concrete \
+                 subtypes, whose union this build cannot lock",
+                entity.identity()
+            ),
+        )
     })
 }
 
 /// Refuses an entity whose rows are not one table's columns of scalar
-/// values, or that belongs to a family `family` does not admit.
-fn admitted(
-    entity: EntityMetadata<'_>,
-    family: impl FnOnce(EntityMetadata<'_>) -> bool,
-) -> Result<(), Error> {
-    let admitted = (entity.inheritance().is_none() || family(entity))
+/// values, or that belongs to a family where `family` is false.
+fn admitted(entity: EntityMetadata<'_>, family: bool) -> Result<(), Error> {
+    let admitted = (entity.inheritance().is_none() || family)
         && entity.temporality() == Temporality::Nontemporal
         && entity.value_objects().next().is_none()
         && *entity.storage() == StorageLayout::Columns
