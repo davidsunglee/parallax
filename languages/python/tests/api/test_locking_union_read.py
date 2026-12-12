@@ -23,6 +23,7 @@ _NAMESPACE = "locking.union"
 class Craft(Entity, namespace=_NAMESPACE, inheritance=AbstractRoot(TablePerConcreteSubtype())):
     id: Attr[int] = attr(primary_key=True)
     rank: Attr[int]
+    berth: Attr[int | None]
 
 
 class Raft(Craft, table="lu_raft", namespace=_NAMESPACE, inheritance=ConcreteSubtype()):
@@ -35,6 +36,7 @@ class Kayak(Craft, table="lu_kayak", namespace=_NAMESPACE, inheritance=ConcreteS
 
 _MODEL = DomainModel(Craft, Raft, Kayak)
 _TABLES = {1: "lu_raft", 2: "lu_kayak", 3: "lu_raft", 4: "lu_kayak", 5: "lu_raft", 6: "lu_kayak"}
+_BERTHS = {1: 10, 2: 20, 3: 30, 4: 40, 5: None, 6: None}
 _BY_RANK = Craft.where(Craft.all).order_by(Craft.rank.asc())
 
 
@@ -42,8 +44,13 @@ def _seeded(profile_run: Any, provider: RecordingLifecycleProvider | None = None
     profile_run.reset(
         model_of(_MODEL),
         {
-            "Raft": [{"id": key, "rank": key * 10, "logs": 4} for key in (1, 3, 5)],
-            "Kayak": [{"id": key, "rank": key * 10, "paddles": 2} for key in (2, 4, 6)],
+            "Raft": [
+                {"id": key, "rank": key * 10, "berth": _BERTHS[key], "logs": 4} for key in (1, 3, 5)
+            ],
+            "Kayak": [
+                {"id": key, "rank": key * 10, "berth": _BERTHS[key], "paddles": 2}
+                for key in (2, 4, 6)
+            ],
         },
         TEST_BINDING,
     )
@@ -98,6 +105,32 @@ def test_a_capped_locking_union_read_leaves_skipped_and_unselected_rows_writable
 
     # Craft 1 is skipped, 2 and 3 are delivered, and 4 is the lookahead.
     assert db.transact(page_then_probe) == _locked(2, 3, 4)
+
+
+@pytest.mark.parametrize("locking", [False, True], ids=["unlocked", "locking"])
+def test_a_union_stream_seeks_in_each_table_through_both_null_tails(
+    profile_run: Any, locking: bool
+) -> None:
+    db = _seeded(profile_run)
+    query = Craft.where(Craft.all).order_by(Craft.berth.asc())
+
+    def stream(source: ScopedDatabase | TxnContext) -> tuple[list[int], dict[int, object]]:
+        delivered: list[int] = []
+        probed: dict[int, object] = {}
+        with source.stream(query, page_size=2) as crafts:
+            for craft in crafts:
+                delivered.append(craft.id)
+                if len(delivered) == 2:
+                    probed = _writable_from_a_peer(profile_run)
+        return delivered, probed
+
+    delivered, probed = db.transact(stream) if locking else stream(db)
+
+    # Each Table's NULL berths follow every berth, in key order, across pages
+    # whose continuations read the NULL tail of both Tables. The first page
+    # locks its delivered rows and its lookahead, craft 3.
+    assert delivered == [1, 2, 3, 4, 5, 6]
+    assert probed == (_locked(1, 2, 3) if locking else _locked())
 
 
 def _behind_updater(profile_run: Any, update: str, operation: Callable[[], object]) -> object:

@@ -57,7 +57,11 @@ from .sql_locked_union import (
     join_back_base,
     variant_match,
 )
-from .sql_wrapped_union import assert_union_tail_wrapped, wrapped_union_source
+from .sql_wrapped_union import (
+    assert_union_tail_wrapped,
+    assert_union_unbounded,
+    wrapped_union_source,
+)
 
 # Token types that carry a value / identifier and MUST keep their original case
 # (identifiers are lowercased separately on the AST when unquoted).
@@ -473,7 +477,7 @@ def _canonical_select_scopes(
             return [(tree, (branch,)), *_canonical_select_scopes(branch, dialect)]
         wrapped = wrapped_union_source(tree, dialect, identity_only=page_candidate)
         if wrapped is not None:
-            return [(tree, (wrapped,)), *_canonical_select_scopes(wrapped, dialect)]
+            return [(tree, (wrapped,)), *_union_scopes(wrapped, dialect, wrapped=True)]
         candidate = join_back_candidate(tree, dialect)
         if candidate is not None:
             return [
@@ -490,8 +494,13 @@ def _canonical_select_scopes(
 
 
 def _union_scopes(
-    tree: exp.SetOperation, dialect: str
+    tree: exp.SetOperation, dialect: str, *, wrapped: bool = False
 ) -> list[tuple[exp.Select, tuple[Expr, ...]]]:
+    """Each branch of a ``union all`` as a scope of its own, in branch order.
+
+    A *wrapped* union's bounded branch is parenthesized, and its select is the scope;
+    any other union bounds no branch.
+    """
     if not is_union_all(tree):
         raise NonCanonicalError(
             f"set operation {tree.key!r} is not `union all`; the only canonical "
@@ -502,9 +511,16 @@ def _union_scopes(
     assert_union_tail_wrapped(tree)
     if not isinstance(tree.parent, exp.SetOperation):
         enclosures(tree)
+        if not wrapped:
+            assert_union_unbounded(tree)
     scopes: list[tuple[exp.Select, tuple[Expr, ...]]] = []
     for side in (tree.this, tree.expression):
-        scopes.extend(_canonical_select_scopes(side, dialect))
+        if isinstance(side, exp.SetOperation):
+            scopes.extend(_union_scopes(side, dialect, wrapped=wrapped))
+        elif isinstance(side, exp.Subquery):
+            scopes.extend(_canonical_select_scopes(side.this, dialect))
+        else:
+            scopes.extend(_canonical_select_scopes(side, dialect))
     return scopes
 
 

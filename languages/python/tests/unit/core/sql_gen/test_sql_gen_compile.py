@@ -716,8 +716,14 @@ def test_tpcs_child_template_renders_each_occurrence_without_recompilation(
             else tuple(keys)
         )
         key_wires: tuple[object, ...] = (keys,) if dialect.name == "postgres" else tuple(keys)
-        assert rendered.statement.binds == ("before", *key_binds, "after") * branches + (7,)
-        assert rendered.statement.wire_binds() == ("before", *key_wires, "after") * branches + (7,)
+        bound: tuple[object, ...] = () if narrow else (7,)
+        assert rendered.statement.binds == ("before", *key_binds, "after", *bound) * branches + (7,)
+        assert rendered.statement.wire_binds() == (
+            "before",
+            *key_wires,
+            "after",
+            *bound,
+        ) * branches + (7,)
         membership = (
             "t0.folder_id = any(cast(? as bigint[]))"
             if dialect.name == "postgres"
@@ -732,7 +738,8 @@ def test_tpcs_child_template_renders_each_occurrence_without_recompilation(
         assert rendered.statement.sql.endswith("limit ?")
         if dialect.name == "postgres":
             assert all(
-                cast("ArrayBind", rendered.statement.binds[1 + 3 * index]).values is keys
+                cast("ArrayBind", rendered.statement.binds[1 + (3 + len(bound)) * index]).values
+                is keys
                 for index in range(branches)
             )
             assert rendered.statement.typed_bind_spans is original.typed_bind_spans

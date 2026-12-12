@@ -110,16 +110,30 @@ def test_a_locking_page_binds_its_text_order_through_document_ordering_paths() -
     assert statement.binds == ("rank", 5, "rank", 3, 4, "rank")
 
 
-def test_an_unlocked_union_page_carries_its_window_on_the_outer_select_alone() -> None:
+def test_an_unlocked_union_page_bounds_each_branch_and_skips_on_the_outer_select_alone() -> None:
+    # Each branch keeps its first count-plus-offset rows; only the wrap skips.
     statement = _lowered(TRAVERSAL, _page(TRAVERSAL, "Vehicle"), shared_lock=False)
     assert statement.sql == (
-        "select u.id, u.maker, u.dealer_id, u.gears, u.seats, u.family_variant from ("
+        "select u.id, u.maker, u.dealer_id, u.gears, u.seats, u.family_variant from (("
         "select t0.id, t0.maker, t0.dealer_id, t0.gears, cast(null as int) seats, "
-        "'Bike' family_variant from px.traversal_bike t0 union all "
+        "'Bike' family_variant from px.traversal_bike t0 order by t0.id asc limit ?) union all ("
         "select t0.id, t0.maker, t0.dealer_id, cast(null as int) gears, t0.seats, "
-        "'Car' family_variant from px.traversal_car t0) u order by u.id asc limit ? offset ?"
+        "'Car' family_variant from px.traversal_car t0 order by t0.id asc limit ?)) u "
+        "order by u.id asc limit ? offset ?"
     )
-    assert statement.binds == (3, 4)
+    assert statement.binds == (7, 7, 3, 4)
+
+
+def test_a_union_page_template_renders_each_branch_bound_from_the_current_window() -> None:
+    cold = _page(TRAVERSAL, "Vehicle", offset=40, limit=6)
+    current = _page(TRAVERSAL, "Vehicle", offset=2, limit=3)
+    planned = read_planning.plan(cold, TRAVERSAL, projection=_PROJECTION).root
+    for shared_lock in (False, True):
+        template = compile_nonempty_template(planned, TRAVERSAL, POSTGRES, shared_lock=shared_lock)
+        direct = _lowered(TRAVERSAL, current, shared_lock=shared_lock)
+        rendered = template.render(query=current).statement
+        assert (rendered.sql, rendered.binds) == (direct.sql, direct.binds)
+        assert rendered.binds == (5, 5, 3, 2)
 
 
 def test_a_rendered_page_template_equals_its_direct_compilation() -> None:

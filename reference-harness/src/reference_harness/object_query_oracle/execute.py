@@ -54,10 +54,13 @@ def union_branch_selects(tree: Any) -> list[Any]:
 
     A plain SELECT is a single branch; a `SetOperation` yields its arms left to
     right (``A union all B union all C`` nests left, so the walk restores authored
-    branch order). A locking union's branch is the select its lock enclosure holds
-    (m-sql *Locking union read*). Callers assert `union all`-only separately
-    (:func:`assert_union_all_only`).
+    branch order). A bounded branch is parenthesized, so its select is the one its
+    parentheses hold, and a locking union's branch is the select its lock enclosure
+    holds (m-sql *Ordered or limited abstract read*, *Locking union read*). Callers
+    assert `union all`-only separately (:func:`assert_union_all_only`).
     """
+    if isinstance(tree, exp.Subquery) and isinstance(tree.parent, exp.SetOperation):
+        return union_branch_selects(tree.this)
     if isinstance(tree, exp.Select):
         return [enclosed_branch(tree) or tree]
     if isinstance(tree, exp.SetOperation):

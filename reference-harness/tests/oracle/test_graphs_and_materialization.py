@@ -2545,6 +2545,38 @@ def test_an_unordered_level_carrying_a_wrap_is_refused(
         assert_case_read(case, _ranked_reads(dialect))
 
 
+def _bounded_branches(union: str) -> str:
+    return " union all ".join(
+        f"({branch} order by t0.id asc limit ?)" for branch in union.split(" union all ")
+    )
+
+
+@pytest.mark.parametrize("dialect", _DIALECTS)
+def test_an_ordered_level_bounding_its_branches_is_refused(
+    damaged_case: CaseLoader, dialect: str
+) -> None:
+    case = damaged_case(_ORDERED_UNION)
+    sql = _sheet_level(case)["sql"]
+    head, _, rest = sql[dialect].partition(" from (")
+    union, _, tail = rest.rpartition(") u order by ")
+    sql[dialect] = f"{head} from ({_bounded_branches(union)}) u order by {tail}"
+
+    with pytest.raises(CaseFailure, match="bounds no branch"):
+        assert_case_read(case, _ranked_reads(dialect))
+
+
+@pytest.mark.parametrize("dialect", _DIALECTS)
+def test_an_unordered_level_bounding_its_branches_is_refused(
+    damaged_case: CaseLoader, dialect: str
+) -> None:
+    case = damaged_case(_TEMPORAL_UNION)
+    sql = _sheet_level(case)["sql"]
+    sql[dialect] = _bounded_branches(sql[dialect])
+
+    with pytest.raises(CaseFailure, match="bounds no branch"):
+        assert_case_read(case, _ranked_reads(dialect))
+
+
 @pytest.mark.parametrize(
     ("dialect", "authored"),
     [("postgres", ["tier", "priority"]), ("mariadb", ["$.priority", "$.tier", "$.priority"])],

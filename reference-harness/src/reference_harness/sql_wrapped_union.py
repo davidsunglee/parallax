@@ -4,12 +4,13 @@ wraps its ``union all`` as (m-sql).
 A ``union all`` carries no clause tail of its own, so the table-per-concrete-subtype
 lowering of a read that authored Sort Keys or a cap wraps the whole union as the
 derived table ``u`` and applies the result-shape tail against that alias. An
-unlocked offset page's tail is the same one plus its ``offset ?``. PostgreSQL's
+unlocked offset page's tail is the same one plus its ``offset ?``, and a capped read
+also bounds each parenthesized branch by its own ordering and ``limit ?``. PostgreSQL's
 two-arm locking continuation additionally joins ``u`` back to its one physical base
 Table and locks that Table alias. This module holds what recognizing and grading both
 forms takes: the model and query facts no statement carries (:class:`WrapFacts`,
 :class:`WrapOrderKey`), the m-dialect decisions the tail turns on, and the projection,
-ordering, cap, physical-identity, and lock verifiers.
+ordering, cap, branch-bound, physical-identity, and lock verifiers.
 
 :func:`wrapped_union_source` is the entry point. Called with facts it grades the wrap
 against the read it lowers; called without them — as ``sql_normalize`` does, holding no
@@ -19,6 +20,7 @@ not.
 
 from __future__ import annotations
 
+import itertools
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
 
@@ -44,13 +46,15 @@ _WRAP_FORBIDDEN = ("where", "group", "having", "distinct")
 
 @dataclass(frozen=True, slots=True)
 class WrapOrderKey:
-    """One authored Sort Key as the wrap's ``order by`` must render it.
+    """One authored Sort Key as an ``order by`` must render it.
 
-    ``alias`` is the union result alias the key reaches: its contributor's own where
-    the layout gave the member a Column, and the Structured Column's where it did not.
-    ``document_path`` is empty in the first case and the member's Document Path in the
-    second, where the key lowers to that dialect's extraction under the ``neutral_type``
-    cast the same member's predicate takes (``m-dialect`` *Typed cast form*).
+    ``alias`` is the column the key reaches: its contributor's own where the layout
+    gave the member a Column, and the Structured Column's where it did not — the union
+    result alias in the wrap's ordering, and the branch's physical Column in a bounded
+    branch's ordering. ``document_path`` is empty in the first case and the member's
+    Document Path in the second, where the key lowers to that dialect's extraction
+    under the ``neutral_type`` cast the same member's predicate takes (``m-dialect``
+    *Typed cast form*).
 
     ``nullable`` is the key's DECLARED nullability: the positional rule
     (``m-object-query``) admits a Sort Key only over a member applicable to every
@@ -88,6 +92,12 @@ class WrapFacts:
     each identity pair is the derived result alias and base Column, in the Table
     Layout's physical-key order. ``identity_binds`` carries the structural binds those
     key expressions require in the same order.
+
+    ``branch_order_keys`` is each branch's ordering over its own Table, in branch
+    order, for a table-per-concrete-subtype union: a capped read bounds every branch
+    by exactly that ordering and ``limit ?`` binding ``limit`` plus any ``offset``,
+    and an uncapped one bounds none. ``None`` leaves the branches' tails to the shape
+    a statement alone settles.
     """
 
     document_aliases: frozenset[str]
@@ -98,6 +108,7 @@ class WrapFacts:
     lock_table: str | None = None
     physical_identity: tuple[tuple[str, str], ...] = ()
     identity_binds: tuple[object, ...] = ()
+    branch_order_keys: tuple[tuple[WrapOrderKey, ...], ...] | None = None
 
 
 def _conjuncts(expression: Expr | None) -> list[Expr]:
@@ -588,7 +599,10 @@ _DIRECTION_IS_DESC: Mapping[str | None, bool | None] = {None: None, "asc": False
 
 
 def _assert_authored_wrap_order(
-    terms: list[Expr], dialect: str, expected: list[_OrderTerm]
+    terms: list[Expr],
+    dialect: str,
+    expected: list[_OrderTerm],
+    subject: str = "the outer `order by`",
 ) -> None:
     """The wrap orders by exactly the authored Sort Keys, as *dialect* renders them.
 
@@ -601,7 +615,7 @@ def _assert_authored_wrap_order(
     engine = sqlglot_dialect(dialect)
     if len(terms) != len(expected):
         raise NonCanonicalError(
-            f"wrapped `union all`: the outer `order by` has {len(terms)} term(s), but the "
+            f"wrapped `union all`: {subject} has {len(terms)} term(s), but the "
             f"read's Sort Keys lower to {[term.spelling for term in expected]} in "
             f"{dialect} (m-sql / m-dialect)"
         )
@@ -617,7 +631,7 @@ def _assert_authored_wrap_order(
             )
         ):
             raise NonCanonicalError(
-                f"wrapped `union all`: `order by` term {position} must be "
+                f"wrapped `union all`: {subject} term {position} must be "
                 f"{term.spelling!r} in {dialect} — got {found.sql()!r} (m-sql / m-dialect)"
             )
 
@@ -777,6 +791,213 @@ def _assert_wrap_cap_shape(select: exp.Select) -> None:
     page_order(select)
 
 
+def _union_inputs(node: Expr) -> list[Expr]:
+    """The inputs of a (possibly nested) ``union all``, in branch order, unopened."""
+    if isinstance(node, exp.SetOperation):
+        return [*_union_inputs(node.this), *_union_inputs(node.expression)]
+    return [node]
+
+
+def _bounded_branch(node: Expr, position: int) -> exp.Select | None:
+    """The select a parenthesized union input bounds, else ``None`` for a bare one.
+
+    A branch carries a tail only to bound itself, and a tail on an unparenthesized
+    input would bind to the union instead, so the parentheses and the bound come
+    together: one select ending ``limit ?``, never ``offset``, which applies only
+    outside (m-sql *Ordered or limited abstract read*).
+    """
+    if not isinstance(node, exp.Subquery):
+        return None
+    branch = node.this
+    if node.alias or not isinstance(branch, exp.Select):
+        raise NonCanonicalError(
+            f"wrapped `union all`: parenthesized input {position} must hold one unaliased "
+            f"branch select (m-sql)"
+        )
+    limit = branch.args.get("limit")
+    if limit is None or not isinstance(limit.expression, exp.Placeholder):
+        raise NonCanonicalError(
+            f"wrapped `union all`: branch {position} is parenthesized only to bound itself, "
+            f"so it ends with `limit ?` — got {limit.sql() if limit is not None else None!r} "
+            f"(m-sql)"
+        )
+    if branch.args.get("offset"):
+        raise NonCanonicalError(
+            f"wrapped `union all`: branch {position} carries an `offset`; a branch bound "
+            f"already counts the skipped rows, and the offset applies only outside (m-sql)"
+        )
+    return branch
+
+
+def _branch_values(branch: exp.Select) -> dict[str, list[Expr]]:
+    """What each result alias *branch* projects can be ordered by inside the branch.
+
+    The projected expression itself, and for a hex-encoded projection also the
+    Column it encodes, whose octets order as the hex text does (m-dialect).
+    """
+    values: dict[str, list[Expr]] = {}
+    for cell in branch.expressions:
+        value = cell.this if isinstance(cell, exp.Alias) else cell
+        candidates = [value]
+        if isinstance(value, (exp.Encode, exp.Hex)) and isinstance(value.this, exp.Column):
+            candidates.append(value.this)
+        values.setdefault(cell.alias_or_name, candidates)
+    return values
+
+
+def _substituted(term: Expr, chosen: Mapping[str, Expr]) -> Expr:
+    def substitute(node: Expr) -> Expr:
+        alias = _wrap_column(node)
+        return chosen[alias].copy() if alias is not None and alias in chosen else node
+
+    return term.transform(substitute)
+
+
+def _resolved_against_branch(term: Expr | None, values: dict[str, list[Expr]]) -> list[Expr]:
+    """*term* with every wrap-alias reference replaced by what the branch projects."""
+    if term is None:
+        return []
+    names = sorted(
+        {alias for column in term.find_all(exp.Column) if (alias := _wrap_column(column))}
+    )
+    return [
+        _substituted(term, dict(zip(names, choice, strict=True)))
+        for choice in itertools.product(*(values.get(name, []) for name in names))
+    ]
+
+
+def _assert_branch_mirrors_outer(
+    outer_terms: list[Expr], branch: exp.Select, position: int
+) -> None:
+    """A bounded branch orders as the outer select does, against its own Table.
+
+    m-sql takes the branch's ordering against the branch's own Table, so each term is
+    the outer term with every union result alias read as the value the branch projects
+    under it — the same direction and Null Placement, the same rank term, the same
+    extraction — which is all a statement alone settles about it.
+    """
+    order = branch.args.get("order")
+    terms: list[Expr] = list(order.expressions) if order is not None else []
+    values = _branch_values(branch)
+    if len(terms) != len(outer_terms):
+        raise NonCanonicalError(
+            f"wrapped `union all`: branch {position} orders by {len(terms)} term(s), but a "
+            f"bounded branch takes the outer select's {len(outer_terms)} against its own "
+            f"Table (m-sql)"
+        )
+    for index, (outer, found) in enumerate(zip(outer_terms, terms, strict=True)):
+        if (
+            type(found) is not type(outer)
+            or _ordered_term(found) not in _resolved_against_branch(_ordered_term(outer), values)
+            or found.args.get("desc") != outer.args.get("desc")
+            or bool(found.args.get("nulls_first")) != bool(outer.args.get("nulls_first"))
+        ):
+            raise NonCanonicalError(
+                f"wrapped `union all`: branch {position}'s `order by` term {index} must be "
+                f"the outer {outer.sql()!r} taken against the branch's own Table — got "
+                f"{found.sql()!r} (m-sql)"
+            )
+
+
+def _assert_branch_bounds_shape(
+    select: exp.Select, union: exp.SetOperation, *, mirrored: bool
+) -> list[exp.Select | None]:
+    """What the statement alone settles about its branches' bounds.
+
+    A capped read bounds every branch or none of them — a table-per-concrete-subtype
+    union every one, a variant-partitioned union none — and an uncapped read none
+    (m-sql). Where the outer ordering reads the union's result aliases, each bounded
+    branch mirrors it against its own Table.
+    """
+    bounded = [
+        _bounded_branch(node, position) for position, node in enumerate(_union_inputs(union))
+    ]
+    if not any(bounded):
+        return bounded
+    if not all(bounded):
+        raise NonCanonicalError(
+            "wrapped `union all`: a capped read bounds every branch or none of them (m-sql)"
+        )
+    if select.args.get("limit") is None:
+        raise NonCanonicalError(
+            "wrapped `union all`: an uncapped read bounds no branch, but its branches end "
+            "with `limit ?` (m-sql)"
+        )
+    if mirrored:
+        order = select.args.get("order")
+        outer_terms: list[Expr] = list(order.expressions) if order is not None else []
+        for position, branch in enumerate(bounded):
+            if branch is not None:
+                _assert_branch_mirrors_outer(outer_terms, branch, position)
+    return bounded
+
+
+def _placeholder_count(nodes: list[Expr]) -> int:
+    return sum(1 for node in nodes for _ in node.find_all(exp.Placeholder))
+
+
+def _assert_branch_bounds(
+    select: exp.Select,
+    union: exp.SetOperation,
+    dialect: str,
+    facts: WrapFacts,
+    bounded: list[exp.Select | None],
+) -> None:
+    """Each branch's bound is the one the read behind it takes (m-sql).
+
+    A capped table-per-concrete-subtype read bounds every branch by the read's
+    ordering over that branch's own Table — its physical Column, or the extraction
+    over its own Structured Column, never the union result alias — then ``limit ?``
+    binding the cap plus an offset page's offset; an uncapped read bounds none. A
+    branch binds in its own text order, so its ordering's path binds and then its
+    bound are the last binds of its own run, which follows the outer projection's.
+    """
+    branch_keys = facts.branch_order_keys
+    if branch_keys is None:
+        return
+    if len(branch_keys) != len(bounded):
+        raise NonCanonicalError(
+            f"wrapped `union all`: the read lowers to {len(branch_keys)} branch(es), but "
+            f"the union has {len(bounded)} (m-sql)"
+        )
+    if facts.limit is None:
+        if any(bounded):
+            raise NonCanonicalError(
+                "wrapped `union all`: the read declares no cap, so it bounds no branch (m-sql)"
+            )
+        return
+    bound = facts.limit + (facts.offset or 0)
+    cursor = _placeholder_count(list(select.expressions))
+    for position, (node, branch, keys) in enumerate(
+        zip(_union_inputs(union), bounded, branch_keys, strict=True)
+    ):
+        if branch is None:
+            raise NonCanonicalError(
+                f"wrapped `union all`: a capped read bounds each branch, but branch "
+                f"{position} is not parenthesized with its own ordering and `limit ?` (m-sql)"
+            )
+        order = branch.args.get("order")
+        expected = [term for key in keys for term in _expected_order_terms(key, dialect, "t0")]
+        _assert_authored_wrap_order(
+            list(order.expressions) if order is not None else [],
+            dialect,
+            expected,
+            subject=f"branch {position}'s `order by`",
+        )
+        width = _placeholder_count([node])
+        if facts.binds is not None:
+            values = [*(bind for term in expected for bind in term.binds), bound]
+            run = list(facts.binds[cursor : cursor + width])
+            if width < len(values) or run[len(run) - len(values) :] != values:
+                raise NonCanonicalError(
+                    f"wrapped `union all`: branch {position} ends its binds with {values!r} "
+                    f"in {dialect} — the Document path(s) its `order by` extracts under, "
+                    f"then its bound, the read's cap plus any offset — got {run!r} "
+                    f"(m-sql / m-dialect)"
+                )
+        cursor += width
+
+
 def _assert_wrap_tail(
     select: exp.Select, union: exp.SetOperation, dialect: str, facts: WrapFacts | None
 ) -> None:
@@ -894,8 +1115,9 @@ def wrapped_union_source(
     the outer scope's alias sequence. Anything that DOES take one is judged as the
     wrap and raises :class:`NonCanonicalError` unless it is one recognized wrap in
     full: aliased ``u``, carrying the tail that is the only reason to wrap and no
-    unrelated clause, projecting each union result alias through exactly once, and
-    carrying a tail *dialect* renders that way. The TPCS form is joined to nothing;
+    unrelated clause, projecting each union result alias through exactly once,
+    carrying a tail *dialect* renders that way, and bounding its branches as its cap
+    requires. The TPCS form is joined to nothing;
     only the PostgreSQL locking-continuation form carries the exact join and lock above.
     Refusing here is what keeps a malformed wrapper from falling through to be scored
     as an ordinary select whose branch aliases happen to run ``t0, t1, …`` globally.
@@ -952,10 +1174,13 @@ def _assert_wrap_output(
     locked: bool,
     identity_only: bool,
 ) -> None:
+    bounded = _assert_branch_bounds_shape(select, union, mirrored=not locked)
     if locked:
         arm = _assert_locked_projection(select, union, facts)
         _assert_locked_tail(select, arm, dialect, facts)
         return
+    if facts is not None:
+        _assert_branch_bounds(select, union, dialect, facts, bounded)
     if not identity_only:
         _assert_wrap_projection(select, result_names(union), facts)
     elif any(_wrap_column(cell) not in result_names(union) for cell in select.expressions):
@@ -978,4 +1203,18 @@ def assert_union_tail_wrapped(union: exp.SetOperation) -> None:
             f"a `union all` carrying {tail} must wrap the whole union as the derived "
             f"table `{_WRAP_ALIAS}` and apply the result-shape tail against that alias "
             f"(m-sql); the set operation itself carries no tail"
+        )
+
+
+def assert_union_unbounded(union: exp.SetOperation) -> None:
+    """A ``union all`` that is not a wrap's source bounds none of its branches.
+
+    Only a capped read bounds its branches, and a capped read wraps its union (m-sql),
+    so a parenthesized input of any other union is a bound no read asks for or a
+    second spelling of a bare branch.
+    """
+    if any(isinstance(node, exp.Subquery) for node in _union_inputs(union)):
+        raise NonCanonicalError(
+            "a `union all` no wrap caps bounds no branch, so none of its inputs is "
+            "parenthesized (m-sql)"
         )

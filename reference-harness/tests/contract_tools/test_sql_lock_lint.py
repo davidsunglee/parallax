@@ -730,3 +730,14 @@ def test_a_capped_locking_union_branch_reads_its_rows_through_the_candidates(
 
     errors = _locked_union_errors(tmp_path, "capped", dialect, unjoined)
     assert errors and "join back to" in errors[0]
+
+
+@pytest.mark.parametrize("dialect", ["postgres", "mariadb"])
+def test_a_bounded_candidate_branch_takes_no_lock(tmp_path: Path, dialect: str) -> None:
+    def locked_candidate_branch(sql: str) -> str:
+        bound = "px.vessel_barge t0 order by t0.name asc limit ?)"
+        assert bound in sql
+        return sql.replace(bound, f"{bound.removesuffix(')')} {_SHARED[dialect]})", 1)
+
+    errors = _locked_union_errors(tmp_path, "capped", dialect, locked_candidate_branch)
+    assert errors and "nowhere else" in errors[0]

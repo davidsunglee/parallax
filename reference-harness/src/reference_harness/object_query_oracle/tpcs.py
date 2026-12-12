@@ -8,8 +8,9 @@ branch reads, the one logical contributor sequence every branch aligns to, and e
 branch's slot-or-absence entry per contributor. What this module asserts is the SQL
 layered over them: the collision-safe result aliases, a real column reference where a
 branch owns the slot and a `cast(null as <declared type>)` placeholder in that dialect's
-type where it does not, each branch's `family_variant` literal, and the derived-table
-wrap an ordered or limited read applies its tail against.
+type where it does not, each branch's `family_variant` literal, the derived-table
+wrap an ordered or limited read applies its tail against, and the bound a capped read
+puts on each branch.
 
 Every assertion is read from the golden text rather than from a sample row, so a
 zero-row abstract read still witnesses a mis-ordered branch, a dropped superset column,
@@ -37,6 +38,7 @@ from ..sql_locked_union import candidate_relation, join_back_base, join_back_key
 from ..sql_wrapped_union import (
     WrapFacts,
     WrapOrderKey,
+    assert_union_unbounded,
     order_key_binds,
     wrapped_union_source,
 )
@@ -238,19 +240,22 @@ def _order_keys(
     branch_variants: list[tuple[PositionBranch, str]],
     aliases: list[str],
     sort_keys: Sequence[dict[str, Any]],
-) -> tuple[WrapOrderKey, ...]:
-    """*sort_keys* as the wrap's `order by` must render them.
+) -> tuple[tuple[WrapOrderKey, ...], tuple[tuple[WrapOrderKey, ...], ...]]:
+    """*sort_keys* as the wrap's `order by` and each branch's must render them.
 
-    An ordered abstract read applies its tail against the union alias, so each key
-    names the result alias its member reaches rather than any branch's own spelling
-    (m-sql). The positional rule (m-object-query) admits a Sort Key only over a member
-    applicable to every concrete in the position, so every branch places it and the
-    branches agree on how: in a Column of its own, or at one path inside the Structured
-    Column, which is what decides whether the key is the alias or the extraction over
-    it. The nullability that selects its Null Placement term (m-dialect) is the
-    DECLARED one, which is why the key never meets a branch's typed `NULL` placeholder.
+    An ordered abstract read applies its tail against the union alias, so each outer
+    key names the result alias its member reaches rather than any branch's own
+    spelling, while a bounded branch takes the same key against its own Table, naming
+    that branch's physical Column (m-sql). The positional rule (m-object-query) admits
+    a Sort Key only over a member applicable to every concrete in the position, so
+    every branch places it and the branches agree on how: in a Column of its own, or at
+    one path inside the Structured Column, which is what decides whether the key is the
+    column or the extraction over it. The nullability that selects its Null Placement
+    term (m-dialect) is the DECLARED one, which is why the key never meets a branch's
+    typed `NULL` placeholder.
     """
     keys: list[WrapOrderKey] = []
+    branch_keys: list[list[WrapOrderKey]] = [[] for _ in branch_variants]
     for sort_key in sort_keys:
         attr = sort_key.get("attr")
         member = str(attr).rpartition(".")[2]
@@ -294,17 +299,19 @@ def _order_keys(
         declared = next(
             item for item in case.model.entity(address.owner).attributes if item["name"] == member
         )
-        keys.append(
-            WrapOrderKey(
-                alias=alias,
-                descending=sort_key.get("direction", "asc") == "desc",
-                nulls_first=sort_key.get("nulls", "last") == "first",
-                nullable=bool(declared.get("nullable", False)),
-                document_path=document_path,
-                neutral_type=declared["type"],
-            )
+        key = WrapOrderKey(
+            alias=alias,
+            descending=sort_key.get("direction", "asc") == "desc",
+            nulls_first=sort_key.get("nulls", "last") == "first",
+            nullable=bool(declared.get("nullable", False)),
+            document_path=document_path,
+            neutral_type=declared["type"],
         )
-    return tuple(keys)
+        keys.append(key)
+        for ordering, placement in zip(branch_keys, placements, strict=True):
+            if placement is not None:
+                ordering.append(replace(key, alias=placement.slot.column))
+    return tuple(keys), tuple(tuple(ordering) for ordering in branch_keys)
 
 
 def _wrap_facts(
@@ -316,14 +323,16 @@ def _wrap_facts(
 ) -> WrapFacts:
     """What a statement over the position cannot say about its own wrap."""
     aliases = result_aliases(list(view.column_spellings))
+    order_keys, branch_order_keys = _order_keys(case, view, branch_variants, aliases, sort_keys)
     return WrapFacts(
         document_aliases=frozenset(
             alias
             for alias, column in zip(aliases, view.columns, strict=True)
             if column.tier is ColumnTier.DOCUMENT
         ),
-        order_keys=_order_keys(case, view, branch_variants, aliases, sort_keys),
+        order_keys=order_keys,
         limit=limit,
+        branch_order_keys=branch_order_keys,
     )
 
 
@@ -376,8 +385,9 @@ def assert_union_shape(
     asserts it, so a position holding a Value Object slot is graded on carrying it.
 
     An ordered, limited, or paged read additionally wraps its union, and the wrap's own
-    shape is graded against the same facts: which result alias holds a `Document`, and
-    the tail :func:`_read_tail` derives, each rendered as the dialect under test spells it.
+    shape is graded against the same facts: which result alias holds a `Document`, the
+    tail :func:`_read_tail` derives, and — for a capped read — each branch's bound over
+    its own Table, each rendered as the dialect under test spells it.
     """
     sort_keys, limit, offset = _read_tail(case)
     facts = replace(_wrap_facts(case, view, branch_variants, sort_keys, limit), offset=offset)
@@ -423,11 +433,11 @@ def _assert_capped_locking_union(
     """Assert a capped locking union read (m-sql *Locking union read*).
 
     Its candidate relation is the unlocked read of the same query, projecting only the
-    identity cells through its wrap and carrying the window, so its branches and tail
-    are graded as an unlocked read's, against the binds that precede the statement's
-    body. The body then reads one join-back branch per Table: each joins its Table to
+    identity cells through its wrap and carrying the window, so its bounded branches
+    and tail are graded as an unlocked read's, against the binds that precede the
+    statement's body. The body then reads one join-back branch per Table: each joins its Table to
     the candidates on the complete physical key and its own variant, and the union is
-    wrapped only to order, never to cap.
+    wrapped only to order, never to cap or bound.
     """
     width = sum(1 for _ in candidates.find_all(exp.Placeholder))
     window = replace(facts, binds=None if facts.binds is None else facts.binds[:width])
@@ -617,7 +627,8 @@ def _level_union_body(case: Case, tree: Any, level: LevelUnion, facts: WrapFacts
     """The `union all` of a level's parsed statement, once its outer form is graded.
 
     Only a declared `orderBy` wraps a level, so an unordered level is one bare union
-    and an ordered one is the wrap its keys render to (m-sql).
+    and an ordered one is the wrap its keys render to (m-sql). A level is never
+    capped, so neither form bounds a branch.
     """
     if not level.order_by:
         if not isinstance(tree, exp.Union):
@@ -625,6 +636,13 @@ def _level_union_body(case: Case, tree: Any, level: LevelUnion, facts: WrapFacts
                 f"{case.path.name}: a deep-fetch level over {level.concretes} reads one bare "
                 f"`union all`, one branch per concrete (m-sql / m-read-planning)."
             )
+        try:
+            assert_union_unbounded(tree)
+        except NonCanonicalError as error:
+            raise CaseFailure(
+                f"{case.path.name}: a deep-fetch level is never capped, so its bare "
+                f"`union all` bounds no branch: {error}"
+            ) from error
         return tree
     body = _union_all_body(case, tree, level.dialect, facts)
     if body is tree:

@@ -780,10 +780,11 @@ def test_both_continuing_branches_of_a_union_render_its_branch_roots_through_fre
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     # A table-per-concrete-subtype page over a nullable direct leading term
-    # renders each of its two seek branches as its own union, and every union
-    # branch of either restarts its aliases at `t0`, joins the shared dealer
-    # itself, and binds only its own branch root's sources; the two seek branches
-    # finish one read.
+    # renders a run of branches seeking past the coordinate and a run reading
+    # the NULL tail, under one wrap. Every branch of either run restarts its
+    # aliases at `t0`, joins the shared dealer itself, and binds only its own
+    # branch root's sources, then its seek, then its bound; every bind of the
+    # first run precedes every bind of the second.
     entity = entity_of(TRAVERSAL, "Vehicle")
     query = object_query(
         entity.identity,
@@ -801,8 +802,11 @@ def test_both_continuing_branches_of_a_union_render_its_branch_roots_through_fre
             "where t1.name = ?"
         )
         assert statement.sql.count(branch) == 2
-    assert "u where u.dealer_id is null order by" in statement.sql
-    assert statement.binds == ("Ada", "Ada", 3, 3, 3, 1, 2, "Ada", "Ada", 2, 2)
+    assert statement.sql.count("where t1.name = ? and t0.dealer_id is null order by") == 2
+    assert statement.sql.endswith(
+        ") u order by u.parallax_seek_0 asc, u.parallax_seek_1 asc limit ?"
+    )
+    assert statement.binds == (*("Ada", 3, 3, 3, 1, 2) * 2, *("Ada", 2) * 2, 2)
 
     (plan,) = reuse.plans
     assert isinstance(assert_planned_once(reuse), TpcsUnionReadPlan)
@@ -822,6 +826,7 @@ _MARIADB: Final = replace(
 _ORDER_SHIPPED = "parallax.compatibility.OrderItem.shippedOn"
 _ORDER_ORDERED_ON = "parallax.compatibility.Order.orderedOn"
 _POSITION_VALUE = "parallax.compatibility.Position.value"
+_VEHICLE_DEALER = "parallax.compatibility.Vehicle.dealerId"
 
 
 def _page_query(
@@ -919,6 +924,16 @@ def _template_pages() -> list[object]:
             TRAVERSAL,
             False,
             id="union-branches",
+        ),
+        pytest.param(
+            *after(
+                _page_query(TRAVERSAL, "Vehicle", TrueNode(), OrderKey(attr=_VEHICLE_DEALER)),
+                (3, 1),
+                (8, 5),
+            ),
+            TRAVERSAL,
+            True,
+            id="locking-union-candidates",
         ),
         pytest.param(
             *after(
