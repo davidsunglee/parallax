@@ -1,7 +1,8 @@
 use parallax::prelude::*;
 use parallax::{
-    AbstractEntity, AttributeMetadata, ConcreteEntity, DomainModel, EntityIdentity, EntityMetadata,
-    InheritanceMetadata, InheritanceStrategy, IsA, PersistenceMode, TemporalDimension, Temporality,
+    AbstractEntity, AttributeMetadata, BuildError, ConcreteEntity, DomainModel, EntityIdentity,
+    EntityMetadata, InheritanceMetadata, InheritanceStrategy, IsA, ModelIssues, PersistenceMode,
+    TemporalDimension, Temporality,
 };
 use parallax_descriptor::{LoadError, check_drift, from_json, from_yaml, to_json, to_yaml};
 
@@ -461,13 +462,21 @@ entities:
     assert_eq!(codes, ["metamodel-temporal-member-reserved"]);
 }
 
+fn formation_issues(model: Result<TypedModel, BuildError>) -> ModelIssues {
+    match model {
+        Err(BuildError::Model(issues)) => issues,
+        other => panic!("formation did not refuse the model: {other:?}"),
+    }
+}
+
 #[test]
 fn a_subtype_that_declares_a_key_sequence_is_refused() {
-    let issues = TypedModel::builder()
-        .entity::<Payment>()
-        .entity::<Refund>()
-        .build()
-        .unwrap_err();
+    let issues = formation_issues(
+        TypedModel::builder()
+            .entity::<Payment>()
+            .entity::<Refund>()
+            .build(),
+    );
     let found: Vec<(String, &str)> = issues
         .iter()
         .map(|issue| (issue.location().to_string(), issue.code()))
@@ -485,11 +494,12 @@ fn a_subtype_that_declares_a_key_sequence_is_refused() {
 /// claims the inherited column in the family's one table.
 #[test]
 fn a_subtype_member_rendered_under_an_inherited_column_is_refused_twice() {
-    let issues = TypedModel::builder()
-        .entity::<Payment>()
-        .entity::<ChequePayment>()
-        .build()
-        .unwrap_err();
+    let issues = formation_issues(
+        TypedModel::builder()
+            .entity::<Payment>()
+            .entity::<ChequePayment>()
+            .build(),
+    );
     let found: Vec<(String, &str, Vec<String>)> = issues
         .iter()
         .map(|issue| {
@@ -519,11 +529,12 @@ fn a_subtype_member_rendered_under_an_inherited_column_is_refused_twice() {
 
 #[test]
 fn a_namespaced_subtype_of_an_ownerless_parent_is_refused_because_no_descriptor_spells_it() {
-    let issues = TypedModel::builder()
-        .entity::<Vehicle>()
-        .entity::<Truck>()
-        .build()
-        .unwrap_err();
+    let issues = formation_issues(
+        TypedModel::builder()
+            .entity::<Vehicle>()
+            .entity::<Truck>()
+            .build(),
+    );
     let found: Vec<(String, &str, Vec<String>)> = issues
         .iter()
         .map(|issue| {

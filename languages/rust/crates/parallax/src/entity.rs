@@ -15,6 +15,7 @@ use crate::framework_owned::FrameworkOwned;
 use crate::key_generation::KeyGeneration;
 use crate::read::{MemberReader, MemberWriter, Predicate, TypedQuery};
 use crate::snapshot::{Node, NodeList, Representation, Unloaded};
+use crate::typed_model::StructType;
 
 /// A struct that `#[derive(Entity)]` declares as an entity.
 ///
@@ -66,6 +67,13 @@ pub trait Entity: Sized + Send + Sync + 'static {
     /// Writes each field the draft assigns, in declaration order.
     #[doc(hidden)]
     fn encode_draft(draft: &Self::Draft, writer: &mut MemberWriter<'_>);
+
+    /// The struct its parent field holds, where the entity is a subtype.
+    #[doc(hidden)]
+    #[must_use]
+    fn parent_type() -> Option<StructType> {
+        None
+    }
 
     /// The struct of the entity whose type is `ancestor`, where it is this
     /// entity or one of its ancestors: the struct itself, or the parent it

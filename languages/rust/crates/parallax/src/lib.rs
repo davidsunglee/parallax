@@ -46,7 +46,9 @@ pub use snapshot::{
     WireObject,
 };
 pub use stream::SnapshotStream;
-pub use typed_model::{Composed, Empty, TypedModel, TypedModelBuilder};
+pub use typed_model::{
+    BuildError, Composed, Empty, RegistrationIssue, TypedModel, TypedModelBuilder,
+};
 pub use value_object::ValueObject;
 pub use write::{
     Amend, Assignable, Assignment, Delete, Edit, Insert, InsertPayload, Inserted, IntoWriteLicense,
@@ -79,6 +81,7 @@ pub mod __private {
         ApplicationAssigned, KeyGeneration, SequenceAllocated, Sequenced,
     };
     pub use crate::read::{MemberReader, MemberWriter};
+    pub use crate::typed_model::StructType;
     pub use parallax_core::{
         AttributeDeclaration, EntityDeclaration, IndexDeclaration, OrderDeclaration,
         ValueObjectDeclaration,

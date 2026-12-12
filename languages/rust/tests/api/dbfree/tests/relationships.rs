@@ -1,7 +1,7 @@
 use parallax::prelude::*;
 use parallax::{
-    Cardinality, DomainModel, EntityIdentity, EntityMetadata, ModelIssues, Node, NullPlacement,
-    RelationshipKind, SortDirection, StorageLayout, Unloaded,
+    BuildError, Cardinality, DomainModel, EntityIdentity, EntityMetadata, ModelIssues, Node,
+    NullPlacement, RelationshipKind, SortDirection, StorageLayout, Unloaded,
 };
 use parallax_descriptor::{
     DriftError, LoadError, check_drift, from_json, from_yaml, to_json, to_yaml,
@@ -153,6 +153,13 @@ fn entity<'m>(model: &'m DomainModel, name: &'static str) -> EntityMetadata<'m> 
 }
 
 /// Each issue's location, code and related locations.
+fn formation_issues(model: Result<TypedModel, BuildError>) -> ModelIssues {
+    match model {
+        Err(BuildError::Model(issues)) => issues,
+        other => panic!("formation did not refuse the model: {other:?}"),
+    }
+}
+
 fn found(issues: &ModelIssues) -> Vec<(String, &str, Vec<String>)> {
     issues
         .iter()
@@ -368,11 +375,12 @@ pub struct StockLine {
 
 #[test]
 fn a_join_target_the_descriptor_cannot_spell_is_refused() {
-    let issues = TypedModel::builder()
-        .entity::<Product>()
-        .entity::<StockLine>()
-        .build()
-        .unwrap_err();
+    let issues = formation_issues(
+        TypedModel::builder()
+            .entity::<Product>()
+            .entity::<StockLine>()
+            .build(),
+    );
     assert_eq!(
         found(&issues),
         [(
@@ -409,12 +417,13 @@ pub struct Listing {
 
 #[test]
 fn a_reverse_peer_the_descriptor_cannot_spell_is_refused() {
-    let issues = TypedModel::builder()
-        .entity::<Catalog>()
-        .entity::<CatalogEntry>()
-        .entity::<Listing>()
-        .build()
-        .unwrap_err();
+    let issues = formation_issues(
+        TypedModel::builder()
+            .entity::<Catalog>()
+            .entity::<CatalogEntry>()
+            .entity::<Listing>()
+            .build(),
+    );
     assert_eq!(
         found(&issues),
         [(
@@ -469,14 +478,15 @@ pub struct RackReturn {
 
 #[test]
 fn a_member_of_the_wrong_kind_reaches_resolution() {
-    let issues = TypedModel::builder()
-        .entity::<Shelf>()
-        .entity::<Slot>()
-        .entity::<Rack>()
-        .entity::<Peg>()
-        .entity::<RackReturn>()
-        .build()
-        .unwrap_err();
+    let issues = formation_issues(
+        TypedModel::builder()
+            .entity::<Shelf>()
+            .entity::<Slot>()
+            .entity::<Rack>()
+            .entity::<Peg>()
+            .entity::<RackReturn>()
+            .build(),
+    );
     assert_eq!(
         found(&issues),
         [
@@ -501,11 +511,12 @@ fn a_member_of_the_wrong_kind_reaches_resolution() {
 
 #[test]
 fn a_join_source_of_the_wrong_kind_reaches_the_relationship_rule_set() {
-    let issues = TypedModel::builder()
-        .entity::<Rack>()
-        .entity::<Peg>()
-        .build()
-        .unwrap_err();
+    let issues = formation_issues(
+        TypedModel::builder()
+            .entity::<Rack>()
+            .entity::<Peg>()
+            .build(),
+    );
     assert_eq!(
         found(&issues),
         [(
@@ -554,13 +565,14 @@ pub struct Bus {
 
 #[test]
 fn a_concrete_table_claims_its_inherited_columns_and_siblings_do_not_share_one() {
-    let issues = TypedModel::builder()
-        .entity::<Vehicle>()
-        .entity::<Van>()
-        .entity::<Truck>()
-        .entity::<Bus>()
-        .build()
-        .unwrap_err();
+    let issues = formation_issues(
+        TypedModel::builder()
+            .entity::<Vehicle>()
+            .entity::<Van>()
+            .entity::<Truck>()
+            .entity::<Bus>()
+            .build(),
+    );
     assert_eq!(
         found(&issues),
         [
@@ -595,11 +607,12 @@ pub struct Memo {
 
 #[test]
 fn a_descendant_s_layout_is_refused_at_the_descendant() {
-    let issues = TypedModel::builder()
-        .entity::<Document>()
-        .entity::<Memo>()
-        .build()
-        .unwrap_err();
+    let issues = formation_issues(
+        TypedModel::builder()
+            .entity::<Document>()
+            .entity::<Memo>()
+            .build(),
+    );
     assert_eq!(
         found(&issues),
         [(

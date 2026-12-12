@@ -138,14 +138,19 @@ pub(super) fn key(entity: &EntityInput) -> TokenStream {
     }
 }
 
-/// A subtype's way to each ancestor's struct at runtime: itself, or what its
-/// parent field reaches.
-pub(super) fn as_ancestor(entity: &EntityInput) -> Option<TokenStream> {
+/// A subtype's parent struct, and its way to each ancestor's struct at
+/// runtime: itself, or what its parent field reaches.
+pub(super) fn runtime_ancestry(entity: &EntityInput) -> Option<TokenStream> {
     entity
         .parent
         .as_ref()
-        .map(|ParentInput { ident: field, .. }| {
+        .map(|ParentInput { ident: field, ty }| {
+            let parent = parent_type(entity, ty);
             quote! {
+                fn parent_type() -> ::core::option::Option<::parallax::__private::StructType> {
+                    ::core::option::Option::Some(::parallax::__private::StructType::of::<#parent>())
+                }
+
                 fn as_ancestor(
                     &self,
                     ancestor: ::core::any::TypeId,

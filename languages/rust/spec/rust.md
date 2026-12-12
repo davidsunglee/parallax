@@ -116,6 +116,17 @@ run-time refusal on the Typed surface too: a model issue, a range whose start
 is not before its end, an instant finer than a microsecond, a nested
 transaction, and a write backed by a value another attempt read or inserted.
 
+### Refusals of composition
+
+A rule that spans structs, which no one derive sees, is refused by
+`TypedModelBuilder::build` once formation accepts the model, as
+`BuildError::Registration` with one issue per offending struct in registration
+order.
+
+| Code | Refuses |
+|---|---|
+| `entity-type-parent-mismatch` | A registered subtype whose parent field holds a struct other than the one registered for the parent entity formation resolved, which two structs of one Entity Identity allow. |
+
 ## Where Rust differs from core and from Python
 
 - **Rust names the whole slice and lists what it has not built**, in the

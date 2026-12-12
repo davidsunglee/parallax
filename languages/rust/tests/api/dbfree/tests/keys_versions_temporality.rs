@@ -2,8 +2,8 @@ use jiff::Timestamp;
 use jiff::civil::{Date, Time};
 use parallax::prelude::*;
 use parallax::{
-    AttributeMetadata, DomainModel, EntityIdentity, EntityMetadata, ModelIssues, ModelLocation,
-    Multiplicity, NeutralType, PrimaryKeyGeneration, TemporalDimension, Temporality,
+    AttributeMetadata, BuildError, DomainModel, EntityIdentity, EntityMetadata, ModelIssues,
+    ModelLocation, Multiplicity, NeutralType, PrimaryKeyGeneration, TemporalDimension, Temporality,
 };
 use parallax_descriptor::{
     DescriptorError, LoadError, PathSegment, check_drift, from_json, from_yaml, to_json, to_yaml,
@@ -343,6 +343,13 @@ fn a_temporality_derives_its_axes_endpoints_and_key_index() {
     assert_eq!(index(credit_limit, "credit_limits_pk"), ["id", "txEnd"]);
 }
 
+fn formation_issues(model: Result<TypedModel, BuildError>) -> ModelIssues {
+    match model {
+        Err(BuildError::Model(issues)) => issues,
+        other => panic!("formation did not refuse the model: {other:?}"),
+    }
+}
+
 fn issues(issues: &ModelIssues) -> Vec<(String, &'static str, Vec<String>)> {
     issues
         .iter()
@@ -387,12 +394,13 @@ pub struct Rate {
 
 #[test]
 fn derived_declarations_reach_every_rule_set() {
-    let refused = TypedModel::builder()
-        .entity::<Order>()
-        .entity::<Invoice>()
-        .entity::<Balance>()
-        .build()
-        .unwrap_err();
+    let refused = formation_issues(
+        TypedModel::builder()
+            .entity::<Order>()
+            .entity::<Invoice>()
+            .entity::<Balance>()
+            .build(),
+    );
     let related = |location: &str| vec![location.to_owned()];
     assert_eq!(
         issues(&refused),
@@ -413,12 +421,13 @@ fn derived_declarations_reach_every_rule_set() {
 
 #[test]
 fn an_authored_endpoint_name_is_refused_before_the_rule_sets_run() {
-    let refused = TypedModel::builder()
-        .entity::<Invoice>()
-        .entity::<Order>()
-        .entity::<Rate>()
-        .build()
-        .unwrap_err();
+    let refused = formation_issues(
+        TypedModel::builder()
+            .entity::<Invoice>()
+            .entity::<Order>()
+            .entity::<Rate>()
+            .build(),
+    );
     let related = |location: &str| vec![location.to_owned()];
     assert_eq!(
         issues(&refused),

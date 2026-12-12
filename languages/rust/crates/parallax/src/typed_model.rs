@@ -1,5 +1,6 @@
 use std::any::TypeId;
 use std::collections::HashMap;
+use std::fmt;
 use std::marker::PhantomData;
 use std::sync::Arc;
 
@@ -36,7 +37,7 @@ pub struct Types {
 ///     pub sku: String,
 /// }
 ///
-/// # fn main() -> Result<(), parallax::ModelIssues> {
+/// # fn main() -> Result<(), parallax::BuildError> {
 /// let typed = TypedModel::builder().entity::<Product>().build()?;
 /// assert_eq!(typed.domain_model().entities().len(), 1);
 /// # Ok(())
@@ -53,8 +54,36 @@ pub struct TypedModel {
 #[derive(Debug)]
 pub struct TypedModelBuilder<State = Composed> {
     declarations: Vec<EntityDeclaration>,
-    types: Vec<(TypeId, EntityIdentity, Decoder)>,
+    types: Vec<Registration>,
     state: PhantomData<State>,
+}
+
+/// A struct the builder was given, with what `build` checks it against.
+#[derive(Debug)]
+struct Registration {
+    struct_type: StructType,
+    identity: EntityIdentity,
+    decoder: Decoder,
+    parent: Option<StructType>,
+}
+
+/// A struct's type, named for diagnostics. Public only so that a derived
+/// struct's hidden item can name it.
+#[doc(hidden)]
+#[derive(Debug, Clone, Copy)]
+pub struct StructType {
+    id: TypeId,
+    name: &'static str,
+}
+
+impl StructType {
+    #[must_use]
+    pub fn of<T: 'static>() -> Self {
+        Self {
+            id: TypeId::of::<T>(),
+            name: std::any::type_name::<T>(),
+        }
+    }
 }
 
 /// A [`TypedModelBuilder`] that holds no entity yet.
@@ -93,11 +122,12 @@ impl<State> TypedModelBuilder<State> {
         let mut declarations = self.declarations;
         declarations.push(T::declaration());
         let mut types = self.types;
-        types.push((
-            TypeId::of::<T>(),
-            T::IDENTITY,
-            AnyObjectArena::decoded::<T> as Decoder,
-        ));
+        types.push(Registration {
+            struct_type: StructType::of::<T>(),
+            identity: T::IDENTITY,
+            decoder: AnyObjectArena::decoded::<T>,
+            parent: T::parent_type(),
+        });
         TypedModelBuilder {
             declarations,
             types,
@@ -107,35 +137,165 @@ impl<State> TypedModelBuilder<State> {
 }
 
 impl TypedModelBuilder<Composed> {
-    /// Runs Model Formation over the entities.
+    /// Runs Model Formation over the entities, then checks that each
+    /// registered subtype's parent struct is the struct registered for the
+    /// parent entity formation resolved.
     ///
     /// # Errors
     ///
-    /// [`ModelIssues`] holds every issue formation raises.
-    pub fn build(self) -> Result<TypedModel, ModelIssues> {
+    /// [`BuildError::Model`] holds every issue formation raises, and
+    /// [`BuildError::Registration`], once formation accepts the model, each
+    /// subtype whose parent struct is another.
+    pub fn build(self) -> Result<TypedModel, BuildError> {
         let model = parallax_core::form_model(self.declarations)?;
-        let registered: Vec<(TypeId, EntityId, Decoder)> = self
+        let registered: Vec<(&Registration, EntityId)> = self
             .types
             .iter()
-            .filter_map(|&(type_id, ref identity, decoder)| {
+            .filter_map(|registration| {
                 model
-                    .entity(identity)
-                    .map(|entity| (type_id, entity.id(), decoder))
+                    .entity(&registration.identity)
+                    .map(|entity| (registration, entity.id()))
             })
             .collect();
+        let structs: HashMap<EntityId, StructType> = registered
+            .iter()
+            .map(|&(registration, entity)| (entity, registration.struct_type))
+            .collect();
+        let issues: Vec<RegistrationIssue> = registered
+            .iter()
+            .filter_map(|&(registration, entity)| {
+                let declared = registration.parent?;
+                let parent = model.entity_by_id(entity).inheritance()?.parent()?;
+                let held = *structs.get(&parent.id())?;
+                (held.id != declared.id).then(|| RegistrationIssue {
+                    code: PARENT_MISMATCH,
+                    subtype: registration.struct_type.name,
+                    parent_entity: parent.identity().clone(),
+                    registered_parent: held.name,
+                    declared_parent: declared.name,
+                })
+            })
+            .collect();
+        if !issues.is_empty() {
+            return Err(BuildError::Registration(issues));
+        }
         let types = Types {
             entities: registered
                 .iter()
-                .map(|&(type_id, entity, _)| (type_id, entity))
+                .map(|&(registration, entity)| (registration.struct_type.id, entity))
                 .collect(),
             decoders: registered
                 .iter()
-                .map(|&(_, entity, decoder)| (entity, decoder))
+                .map(|&(registration, entity)| (entity, registration.decoder))
                 .collect(),
         };
         Ok(TypedModel {
             model,
             types: Arc::new(types),
         })
+    }
+}
+
+const PARENT_MISMATCH: &str = "entity-type-parent-mismatch";
+
+/// Why [`TypedModelBuilder::build`] refused its structs.
+#[derive(Debug)]
+#[non_exhaustive]
+pub enum BuildError {
+    /// Model Formation refused the declarations.
+    Model(ModelIssues),
+    /// Formation accepted the model, and these registered structs, in
+    /// registration order, disagree with it. Never empty.
+    Registration(Vec<RegistrationIssue>),
+}
+
+impl From<ModelIssues> for BuildError {
+    fn from(issues: ModelIssues) -> Self {
+        Self::Model(issues)
+    }
+}
+
+impl fmt::Display for BuildError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Model(issues) => issues.fmt(formatter),
+            Self::Registration(issues) => {
+                let count = issues.len();
+                let noun = if count == 1 {
+                    "registration issue"
+                } else {
+                    "registration issues"
+                };
+                write!(formatter, "typed model refused, {count} {noun}:")?;
+                issues
+                    .iter()
+                    .try_for_each(|issue| write!(formatter, "\n  {issue}"))
+            }
+        }
+    }
+}
+
+impl std::error::Error for BuildError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Model(issues) => Some(issues),
+            Self::Registration(_) => None,
+        }
+    }
+}
+
+/// A registered subtype whose `#[parallax(parent)]` struct is not the struct
+/// registered for the parent entity formation resolved, which two structs of
+/// one Entity Identity allow. Struct names are as `std::any::type_name`
+/// gives them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RegistrationIssue {
+    code: &'static str,
+    subtype: &'static str,
+    parent_entity: EntityIdentity,
+    registered_parent: &'static str,
+    declared_parent: &'static str,
+}
+
+impl RegistrationIssue {
+    #[must_use]
+    pub fn code(&self) -> &'static str {
+        self.code
+    }
+
+    #[must_use]
+    pub fn subtype(&self) -> &'static str {
+        self.subtype
+    }
+
+    #[must_use]
+    pub fn parent_entity(&self) -> &EntityIdentity {
+        &self.parent_entity
+    }
+
+    /// The struct registered for the parent entity.
+    #[must_use]
+    pub fn registered_parent(&self) -> &'static str {
+        self.registered_parent
+    }
+
+    /// The struct the subtype's parent field holds.
+    #[must_use]
+    pub fn declared_parent(&self) -> &'static str {
+        self.declared_parent
+    }
+}
+
+impl fmt::Display for RegistrationIssue {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            formatter,
+            "{}  {}  its parent field holds {}, but {} is registered for {}",
+            self.subtype,
+            self.code,
+            self.declared_parent,
+            self.registered_parent,
+            self.parent_entity
+        )
     }
 }
