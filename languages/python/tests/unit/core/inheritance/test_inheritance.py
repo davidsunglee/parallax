@@ -96,6 +96,7 @@ from tests._support.write_preparation import prepare_instruction, write_preparat
 from tests.unit._corpus_model_support import formed
 from tests.unit._corpus_model_support import model as corpus_model
 from tests.unit._metamodel_support import Declaration, accepted, attribute, identity, key, source
+from tests.unit.core._dormant_family_support import LIVE, dormant_family
 
 _REPO = case_format.find_repo_root()
 _CASES = _REPO / "core" / "compatibility" / "cases"
@@ -190,6 +191,15 @@ def test_a_keyless_subtype_write_is_refused_by_the_formed_family_key(stem: str, 
     with raises_code(UnsupportedError, "subtype-write-set-based-unsupported") as caught:
         inheritance.validate_subtype_write(model, entity, {"name": "Rex"})
     assert "primary-key attribute(s) ['id']" in str(caught.value)
+
+
+def test_subtype_write_distinguishes_a_dormant_value_object_from_an_unknown_name() -> None:
+    model = form_metamodel(dormant_family("tph"))
+    live = model.entity(LIVE)
+    assert live is not None
+    inheritance.validate_subtype_write(model, live, {"id": 1, "unknown": None})
+    with raises_code(UsageError, "subtype-write-sibling-attribute"):
+        inheritance.validate_subtype_write(model, live, {"id": 1, "childDetail": None})
 
 
 # --------------------------------------------------------------------------- #

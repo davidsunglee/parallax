@@ -871,6 +871,13 @@ def test_subtype_write_rejects_sibling_attribute() -> None:
     assert exc.value.rule == SUBTYPE_WRITE_SIBLING_ATTRIBUTE
 
 
+def test_subtype_write_leaves_names_outside_the_family_to_member_validation() -> None:
+    model = load_model(_COMPATIBILITY_ROOT, "models/dormant-position-layout-twin-columns.yaml")
+    validate_subtype_write(
+        model.entity("Widget"), model.entity_defs, {"id": 1, "sketch": "other family", "unknown": 1}
+    )
+
+
 def test_subtype_write_rejects_metadata_field() -> None:
     with pytest.raises(RejectionError) as exc:
         _subtype_write({"id": 10, "amount": 200.00, "tagValue": "card"})
