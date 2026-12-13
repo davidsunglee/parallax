@@ -134,8 +134,10 @@ impl<'r, R: Representation> SnapshotStream<'r, R> {
     ///
     /// # Errors
     ///
-    /// The failure of the page being read, after every root before it. An
-    /// [`ErrorKind::InvalidData`] error at a root whose stored data
+    /// The failure of a page's read, after every root of the pages before
+    /// it. The failure of the first root that fails, such as one reaching
+    /// unequal observations of one logical row, after every root before it.
+    /// An [`ErrorKind::InvalidData`] error at a root whose stored data
     /// contradicts the model, after every root before it. An
     /// [`ErrorKind::InvalidData`] error coded
     /// `snapshot-stream-continuation-order-not-total` where two roots stand
@@ -215,10 +217,11 @@ impl<R: Representation> PagedRoots<'_, R> {
                         self.state = State::Fetching(page);
                         return Poll::Pending;
                     };
-                    let published = fetched.and_then(|(fetched, origin)| {
+                    let published = fetched.map(|(fetched, origin)| {
                         let after_page = fetched.after_page(plan);
-                        CheckedSnapshot::<R>::publish(self.source.root(), fetched, origin)
-                            .map(|page| (page, after_page))
+                        let (page, failure) =
+                            CheckedSnapshot::<R>::prefix(self.source.root(), fetched, origin);
+                        (page, failure.map_or(after_page, StreamAfterPage::Fails))
                     });
                     match published {
                         Ok((page, after_page)) => {

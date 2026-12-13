@@ -2,6 +2,7 @@
 //! statements each fetch issues and the related entries it attaches, which
 //! neither a real database nor the public API can count.
 
+use std::borrow::Cow;
 use std::collections::VecDeque;
 use std::future::poll_fn;
 use std::num::NonZeroUsize;
@@ -13,15 +14,18 @@ use std::time::Duration;
 use parallax_core::{
     AttributeDeclaration, Bind, Binding, Cardinality, CellError, DatabaseAdapter, DatabasePort,
     Dialect, DomainModel, EntityDeclaration, EntityIdentity, EntityReference, Error, ErrorKind,
-    FetchedGraph, IncludePath, Location, NeutralType, ObjectQuery, Path, PortConnection,
-    PortFuture, Predicate, PrimaryKeyGeneration, ReadPlan, RelationshipDeclaration, Release,
-    ResultSet, ResultSetRow, Runtime, Statement, TaskId, TransactionEnd, TreePositionEntries,
-    TxnMode, Value, form_model,
+    FetchedGraph, IncludePath, Inheritance, InheritanceStrategy, Location, NeutralType,
+    ObjectLocation, ObjectQuery, Path, PortConnection, PortFuture, Predicate, PrimaryKeyGeneration,
+    ReadPlan, RelationshipDeclaration, Release, ResultSet, ResultSetRow, RootOutcomes, Runtime,
+    Statement, StoredDataIssue, TaskId, TransactionEnd, TreePositionEntries, TxnMode, Value,
+    form_model,
 };
 
 const ORDER: EntityIdentity = EntityIdentity::new(Some("sales"), "Order");
 const ITEM: EntityIdentity = EntityIdentity::new(Some("sales"), "Item");
 const PART: EntityIdentity = EntityIdentity::new(Some("sales"), "Part");
+const GADGET: EntityIdentity = EntityIdentity::new(Some("sales"), "Gadget");
+const WIDGET: EntityIdentity = EntityIdentity::new(Some("sales"), "Widget");
 
 fn key() -> AttributeDeclaration {
     AttributeDeclaration::new("id", NeutralType::Int64, None)
@@ -89,6 +93,41 @@ fn weighed() -> DomainModel {
                 AttributeDeclaration::new("orderId", NeutralType::Int64, None),
                 AttributeDeclaration::new("weight", NeutralType::Float64, None),
             ]),
+    ])
+    .unwrap()
+}
+
+/// Orders holding items and notes, as [`sales`] does, each item a gadget
+/// or a widget its family tag names.
+fn tagged() -> DomainModel {
+    let concrete = |identity, tag| {
+        EntityDeclaration::new(identity).inheritance(Some(Inheritance::ConcreteSubtype {
+            parent: EntityReference::Exact(ITEM),
+            tag_value: Some(Cow::Borrowed(tag)),
+        }))
+    };
+    form_model(vec![
+        EntityDeclaration::new(ORDER)
+            .table(Some("orders"))
+            .attributes([key()])
+            .relationships([
+                held("items", ITEM, "orderId"),
+                held("notes", ITEM, "orderId"),
+            ]),
+        EntityDeclaration::new(ITEM)
+            .table(Some("item"))
+            .attributes([
+                key(),
+                AttributeDeclaration::new("orderId", NeutralType::Int64, None),
+                AttributeDeclaration::new("label", NeutralType::String, None),
+            ])
+            .inheritance(Some(Inheritance::Root(
+                InheritanceStrategy::TablePerHierarchy {
+                    tag_column: Cow::Borrowed("kind"),
+                },
+            ))),
+        concrete(GADGET, "gadget"),
+        concrete(WIDGET, "widget"),
     ])
     .unwrap()
 }
@@ -644,12 +683,13 @@ fn equal_observations_of_one_row_at_two_tree_positions_are_one_object() {
 }
 
 #[test]
-fn unequal_observations_one_root_reaches_refuse_the_read_naming_no_stored_value() {
+fn unequal_observations_one_root_reaches_fail_that_root_naming_no_stored_value() {
     let model = sales();
     let refusal = |paths: &[&[&'static str]], answers: [Vec<Vec<Value>>; 3]| {
         let plan = following(&model, &ORDER, paths);
-        let Err(error) = fetched(&model, &plan, &Scripted::answering(answers)) else {
-            panic!("unequal observations one root reaches are refused");
+        let mut graph = fetched(&model, &plan, &Scripted::answering(answers)).unwrap();
+        let Some(error) = graph.charge_to_roots(Vec::new()).failure else {
+            panic!("unequal observations one root reaches fail it");
         };
         assert_eq!(
             (error.kind(), error.code()),
@@ -755,4 +795,146 @@ fn equal_observations_of_one_row_holding_a_float_that_is_not_a_number_are_one_ob
     let graph = fetched(&model, &plan, &connection).unwrap();
     let entries = graph.into_position_entries();
     assert_eq!(entries[1].location(0), entries[2].location(0));
+}
+
+/// The ordinal and issue codes of each root `outcomes` classifies, and the
+/// code its failure carries.
+fn charged(outcomes: &RootOutcomes) -> (Vec<(u32, Vec<&'static str>)>, Option<&'static str>) {
+    let classified = outcomes
+        .classified
+        .iter()
+        .map(|root| {
+            (
+                root.ordinal,
+                root.issues.iter().map(StoredDataIssue::code).collect(),
+            )
+        })
+        .collect();
+    (classified, outcomes.failure.as_ref().map(Error::code))
+}
+
+/// A decoding failure the binding reports for an object whose row holds
+/// nothing its members do not admit.
+fn out_of_range() -> Error {
+    Error::new(
+        ErrorKind::Usage,
+        "field-value-out-of-range",
+        "a field's type cannot hold the value",
+    )
+}
+
+#[test]
+fn the_first_root_reaching_unequal_observations_fails_after_the_roots_before_it() {
+    let model = sales();
+    let plan = following(&model, &ORDER, &[&["items"], &["notes"]]);
+    let connection = Scripted::answering([
+        ids(&[1, 2, 3]),
+        labelled(&[(10, 1, "a"), (20, 2, "b"), (30, 3, "c")]),
+        labelled(&[(20, 2, "other"), (31, 3, "d")]),
+    ]);
+    let mut graph = fetched(&model, &plan, &connection).unwrap();
+    let outcomes = graph.charge_to_roots(Vec::new());
+    assert_eq!(
+        charged(&outcomes),
+        (vec![], Some("snapshot-fetched-row-conflict"))
+    );
+    let entries = graph.into_position_entries();
+    assert_eq!(entries[0].len(), 1, "only order 1 precedes the conflict");
+    assert_eq!(entries[0].related_entries(0).many(0).len(), 1);
+}
+
+#[test]
+fn a_root_reaching_unequal_observations_and_a_stored_data_issue_fails_with_the_conflict() {
+    let model = weighed();
+    let plan = following(&model, &ORDER, &[&["items"], &["notes"]]);
+    let item =
+        |id: i64, weight: f64| vec![Value::Int64(id), Value::Int64(1), Value::Float64(weight)];
+    let outcomes = |note_weight: f64| {
+        let connection = Scripted::answering([
+            ids(&[1]),
+            vec![item(10, f64::NAN), item(11, 1.0)],
+            vec![item(11, note_weight)],
+        ]);
+        let mut graph = fetched(&model, &plan, &connection).unwrap();
+        let not_a_number = ObjectLocation {
+            arena: 1,
+            object: 0,
+        };
+        charged(&graph.charge_to_roots(vec![(not_a_number, out_of_range())]))
+    };
+    assert_eq!(
+        outcomes(2.0),
+        (vec![], Some("snapshot-fetched-row-conflict"))
+    );
+    assert_eq!(
+        outcomes(1.0),
+        (vec![(0, vec!["stored-data-leaf-undecodable"])], None),
+        "with equal observations the issue classifies the root"
+    );
+}
+
+#[test]
+fn a_root_reaching_an_issue_and_another_decode_failure_is_classified_and_the_next_one_fails() {
+    let model = sales();
+    let plan = including(&model, &ITEM, "order");
+    let connection = Scripted::answering([
+        vec![
+            vec![Value::Int64(100), Value::Int64(1), Value::Boolean(true)],
+            vec![Value::Int64(101), Value::Int64(1), Value::Null],
+        ],
+        ids(&[1]),
+    ]);
+    let mut graph = fetched(&model, &plan, &connection).unwrap();
+    let [unreadable_label, order] =
+        [(0, 0), (1, 0)].map(|(arena, object)| ObjectLocation { arena, object });
+    let outcomes = graph.charge_to_roots(vec![
+        (order, out_of_range()),
+        (unreadable_label, out_of_range()),
+    ]);
+    assert_eq!(
+        charged(&outcomes),
+        (
+            vec![(0, vec!["stored-data-leaf-undecodable"])],
+            Some("field-value-out-of-range")
+        ),
+        "item 100 reaches its own issue and order 1; item 101 reaches order 1 alone"
+    );
+    assert!(graph.into_position_entries()[0].is_empty());
+}
+
+#[test]
+fn a_root_reaching_unequal_observations_and_an_unknown_tag_fails_with_the_conflict() {
+    let model = tagged();
+    let plan = following(&model, &ORDER, &[&["items"], &["notes"]]);
+    let item = |id: i64, kind: &str, order: i64, label: &str| {
+        vec![
+            Value::Int64(id),
+            Value::String(kind.into()),
+            Value::Int64(order),
+            Value::String(label.into()),
+        ]
+    };
+    let outcomes = |note: &str| {
+        let connection = Scripted::answering([
+            ids(&[1, 2]),
+            vec![
+                item(10, "gadget", 1, "a"),
+                item(20, "gadget", 2, "b"),
+                item(21, "bus", 2, "c"),
+            ],
+            vec![item(20, "gadget", 2, note)],
+        ]);
+        let mut graph = fetched(&model, &plan, &connection).unwrap();
+        let outcomes = graph.charge_to_roots(Vec::new());
+        (charged(&outcomes), graph.into_position_entries()[0].len())
+    };
+    assert_eq!(
+        outcomes("other"),
+        ((vec![], Some("snapshot-fetched-row-conflict")), 1)
+    );
+    assert_eq!(
+        outcomes("b"),
+        ((vec![(1, vec!["stored-data-family-tag-unknown"])], None), 1),
+        "with equal observations the tag classifies order 2"
+    );
 }

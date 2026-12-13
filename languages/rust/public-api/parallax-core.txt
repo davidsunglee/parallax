@@ -1379,7 +1379,7 @@ impl core::marker::UnsafeUnpin for parallax_core::CellError
 impl core::panic::unwind_safe::RefUnwindSafe for parallax_core::CellError
 impl core::panic::unwind_safe::UnwindSafe for parallax_core::CellError
 pub struct parallax_core::ClassifiedRoot
-pub parallax_core::ClassifiedRoot::issues: alloc::boxed::Box<[parallax_core::StoredDataIssue]>
+pub parallax_core::ClassifiedRoot::issues: alloc::rcs::arc::Arc<[parallax_core::StoredDataIssue]>
 pub parallax_core::ClassifiedRoot::ordinal: u32
 impl core::clone::Clone for parallax_core::ClassifiedRoot
 pub fn parallax_core::ClassifiedRoot::clone(&self) -> Self

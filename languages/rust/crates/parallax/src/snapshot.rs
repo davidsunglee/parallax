@@ -491,9 +491,8 @@ impl TreePositionEntrySpan {
 pub struct Snapshot<R: Representation>(NodeList<R>);
 
 impl<R: Representation> Snapshot<R> {
-    /// Every root the read refuses none of: it fails at the first root its
-    /// stored data classifies, or else with the failure of the first root
-    /// that fails to decode, once every root is prepared.
+    /// Every root `fetched` holds, refused whole at the first root that
+    /// fails or that its stored data classifies.
     pub(crate) fn publish(
         root: &Root,
         fetched: FetchedGraph,
@@ -507,9 +506,9 @@ impl<R: Representation> Snapshot<R> {
         }
     }
 
-    /// The roots an object stands for, and what the other roots come to:
-    /// the classification of each in result order, and the failure of the
-    /// first that fails to decode, before which they are classified.
+    /// The roots an object stands for before the first root that fails, and
+    /// what the other roots come to: the classification of each before it,
+    /// in result order, and its failure.
     pub(crate) fn classified(
         root: &Root,
         fetched: FetchedGraph,
@@ -1212,8 +1211,10 @@ impl<R: Representation> fmt::Debug for Node<R> {
 pub struct InvalidRoot(Arc<[StoredDataIssue]>);
 
 impl InvalidRoot {
+    /// The invalid root in place of `root`, sharing the issues its read
+    /// recorded.
     pub(crate) fn of(root: &ClassifiedRoot) -> Self {
-        Self(root.issues.iter().cloned().collect())
+        Self(Arc::clone(&root.issues))
     }
 
     /// What the root's stored data was found to be.
