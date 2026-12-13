@@ -1330,30 +1330,24 @@ def resolve_clamped_narrow(
     return to_set
 
 
-def resolve_root_source_set(
-    family: Family, position: str | None, path: Any
-) -> tuple[str, ...] | None:
-    """The concrete source set ONE deep-fetch path starts from, or ``None``.
+def resolve_query_result(family: Family, query: dict[str, Any]) -> list[str]:
+    """The concrete types left by result narrowing, before predicates filter rows."""
+    position = family.effective_concrete_set(query["target"])
+    narrow_to = query.get("narrowTo")
+    if isinstance(narrow_to, list):
+        return resolve_clamped_narrow(family, position, narrow_to)
+    return position
 
-    A path's root position is the read's own queried position: absent an
-    ``appliesTo`` selection the path starts from every root object, so the source
-    set is *position*'s whole effective concrete set; a source guard narrows it
-    down to the guard's resolved set. ``None`` is a non-polymorphic root, which has no
-    source set to distinguish hops by. The returned set is in the family's
-    canonical sibling-set order, so two guards resolving to the same concretes
-    yield the SAME tuple and therefore the same hop — which is what makes a
-    full-set guard indistinguishable from a broad path (m-read-planning).
-    """
-    if position is None or inheritance_of(family.defs.get(position, {})) is None:
+
+def resolve_root_source_set(
+    family: Family, result: list[str] | None, path: dict[str, Any]
+) -> tuple[str, ...] | None:
+    """Canonical source identity for a hop. A full guard shares the unguarded hop."""
+    if result is None:
         return None
-    applies_to = path.get("appliesTo") if isinstance(path, dict) else None
-    if isinstance(applies_to, list):
-        resolved = resolve_clamped_narrow(
-            family, family.effective_concrete_set(position), applies_to
-        )
-    else:
-        resolved = family.effective_concrete_set(position)
-    return tuple(family.canonical_concrete_order(resolved))
+    guard = path.get("appliesTo")
+    source = resolve_clamped_narrow(family, result, guard) if isinstance(guard, list) else result
+    return tuple(family.canonical_concrete_order(source))
 
 
 def validate_query_inheritance(entity_defs: list[dict[str, Any]], query: Any) -> None:
@@ -1366,12 +1360,7 @@ def validate_query_inheritance(entity_defs: list[dict[str, Any]], query: Any) ->
     the same subset test rejects a reference naming an unrelated entity
     (``attribute-outside-active-position``) with no special case.
 
-    The query's own ``target`` is the polymorphic position it starts from. Result
-    narrowing resolves inside it and moves the position every Sort Key is measured
-    at. Each Include Path's source guard resolves at the UNNARROWED queried
-    position, because narrowing decides which objects come back rather than which
-    sources a path may start from. The predicate's positional rules belong to the
-    predicate walk (:mod:`predicate_validate`), at the narrowed position.
+    Sort keys and Include guards share the predicate's result position.
     """
     family = Family(entity_defs)
     if not isinstance(query, dict):
@@ -1379,33 +1368,19 @@ def validate_query_inheritance(entity_defs: list[dict[str, Any]], query: Any) ->
     target = query.get("target")
     if not isinstance(target, str) or target not in family.defs:
         return
-    queried = family.effective_concrete_set(target)
-    narrow_to = query.get("narrowTo")
-    result = (
-        resolve_clamped_narrow(family, queried, narrow_to)
-        if isinstance(narrow_to, list)
-        else queried
-    )
+    result = resolve_query_result(family, query)
     for key in query.get("orderBy", []) or []:
         if isinstance(key, dict):
             _check_attribute_position(family, result, key.get("attr"))
-    _check_includes(family, queried, query.get("includes", []) or [])
+    _check_includes(family, result, query.get("includes", []) or [])
 
 
-def _check_includes(family: Family, queried: list[str], paths: Any) -> None:
-    """Judge each Include Path's two selection positions with their own rules.
-
-    A path's ``appliesTo`` guard resolves inside the QUERIED position exactly as a
-    Predicate-scoped ``narrow`` resolves inside its own (``narrow-outside-position``).
-    Each segment's ``narrowTo`` narrows that hop's (polymorphic) relationship target
-    and must resolve within it (``narrow-outside-relationship-target``).
-    """
+def _check_includes(family: Family, result: list[str], paths: Any) -> None:
+    """A guard narrows result roots. A segment narrows its relationship target."""
     for path in paths:
         if not isinstance(path, dict):
             continue
-        applies_to = path.get("appliesTo")
-        if isinstance(applies_to, list):
-            resolve_clamped_narrow(family, queried, applies_to)
+        resolve_root_source_set(family, result, path)
         segments = path.get("segments")
         for segment in segments if isinstance(segments, list) else []:
             rel = segment.get("rel") if isinstance(segment, dict) else None

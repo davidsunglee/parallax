@@ -18,6 +18,7 @@ from .inheritance import (
     NARROW_OUTSIDE_RELATIONSHIP_TARGET,
     Family,
     resolve_clamped_narrow,
+    resolve_query_result,
 )
 from .predicate_paths import (
     ElementScope,
@@ -236,10 +237,7 @@ def validate_query_predicate(entity_defs: list[dict[str, Any]], query: Any) -> N
     if not isinstance(target, str) or target not in family.defs:
         return
     key = family.defs.canonical_key(target)
-    position = family.effective_concrete_set(key)
-    narrow_to = query.get("narrowTo")
-    if isinstance(narrow_to, list):
-        position = resolve_clamped_narrow(family, position, narrow_to)
+    position = resolve_query_result(family, query)
     validate_predicate(
         family, EntityScope(key, tuple(position), bound=False), query.get("predicate")
     )

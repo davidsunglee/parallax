@@ -160,7 +160,7 @@ def assemble_classified_graph(
     root_entity = includes.deepfetch_root_entity(case.model, query)
     assembly = _GraphAssembly(case, steps, children_by_step, root_entity, root_rows)
     family = Family(case.model.entity_defs)
-    root_position = includes.deepfetch_root_position(query)
+    root_position = includes.deepfetch_root_position(family, query)
     for path in includes.deepfetch_paths_raw(query):
         assembly.walk(family, resolve_root_source_set(family, root_position, path), path)
     return ClassifiedGraph({root_entity.name: assembly.published()}, assembly.issues)

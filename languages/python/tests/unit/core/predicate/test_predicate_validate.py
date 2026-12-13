@@ -725,10 +725,10 @@ def test_include_source_guard_broadening_past_the_position_rejects() -> None:
     assert exc.code == "narrow-outside-position"
 
 
-def test_include_source_guard_reads_the_queried_position_not_the_narrowed_result() -> None:
-    # Result narrowing decides which objects come back, not which sources a path
-    # may start from, so a guard naming a sibling of the narrowed result is legal.
-    _validate_query("Animal", _ANIMAL, narrow_to=("Dog",), includes=_guarded(("Cat",)))
+def test_include_source_guard_cannot_escape_the_narrowed_result() -> None:
+    for guard in (("Cat",), ("Cat", "Dog")):
+        exc = _query_rejects("Animal", _ANIMAL, narrow_to=("Dog",), includes=_guarded(guard))
+        assert exc.code == "narrow-outside-position"
 
 
 def test_include_source_guard_empty_effective_set_rejects() -> None:

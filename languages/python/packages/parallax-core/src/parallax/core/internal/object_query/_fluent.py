@@ -86,11 +86,7 @@ _DimensionName = Literal["valid_time", "tx_time"]
 class ObjectQuery[E, S]:
     """An immutable, side-effect-free query over one target Entity.
 
-    ``E`` is the Entity QUERIED and ``S`` the Entity the result RETURNS, which
-    ``narrow`` — and only ``narrow`` — moves. The split is what makes
-    ``include`` and ``order_by`` measure different things: an include path's
-    source is legal against the queried position, while a sort key addresses the
-    rows the query actually returns.
+    ``E`` is the query target and ``S`` the result type after narrowing.
 
     Every field is private authoring state: the authored predicate and Include
     paths, the other clauses in their canonical spellings, and no canonical Object
@@ -123,18 +119,10 @@ class ObjectQuery[E, S]:
         include set: sorted, deduplicated, and stripped of exact prefixes a
         retained extension already materializes.
 
-        Legality is measured against the QUERIED Entity, never against the
-        narrowed result: a result narrowing constrains which objects come back,
-        not which sources a path may start from, so a path rooted at a subtype
-        the narrowing excludes is legal and populates nowhere. Every hop's own
-        legality — an undeclared relationship, a value-object segment, an illegal
-        hop narrow — is a whole-model question and is settled at execution
-        preflight.
-
-        A path seeded through a subtype (``include(Dog.owner, Cat.owner)``)
-        carries that class's source guard, so the two are one relationship
-        fetched for disjoint sets of queried objects — never two relationships,
-        and never two views.
+        A path accessed through the query target applies to every result.
+        A subtype path such as ``Dog.owner`` applies only to that subtype.
+        Preflight checks that every subtype the guard admits is within the
+        final result position, regardless of clause order.
         """
         if not paths:
             raise UsageError(QUERY_CLAUSE_INVALID, "include requires at least one path")
@@ -218,11 +206,8 @@ class ObjectQuery[E, S]:
         temporal dimension. It narrows the result, unlike the ``is_a`` predicate,
         which filters, and it narrows before the predicate is measured.
 
-        The RESULT parameter moves and the queried one does not, so a later sort
-        key addresses the narrowed subtypes while a later include path is still
-        measured against the queried Entity. Arities one through three answer the
-        union of what they name; a longer list leaves the result parameter where
-        it was, which is the widest honest answer a fixed overload set can give.
+        Arities one through three return a query typed over the union of the
+        named types. Longer lists preserve the original result type.
 
         Whether the named classes are subtypes of the narrowed position at all is
         NOT stated statically: a type parameter's bound may not itself be

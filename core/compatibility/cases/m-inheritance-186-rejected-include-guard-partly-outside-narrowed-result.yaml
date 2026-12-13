@@ -1,0 +1,13 @@
+model: models/animal.yaml
+tags: [m-inheritance, m-object-query, rejected, narrow, deep-fetch, slice-snapshot-1]
+shape: rejected
+when:
+  objectQuery:
+    target: parallax.compatibility.Animal
+    predicate: { "true": {} }
+    narrowTo: [parallax.compatibility.Cat]
+    includes:
+      - appliesTo: [parallax.compatibility.Pet]
+        segments: [{ rel: parallax.compatibility.Animal.owner }]
+then:
+  rejectedRule: narrow-outside-position

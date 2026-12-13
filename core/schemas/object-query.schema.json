@@ -11,7 +11,7 @@
       "required": ["target", "predicate"],
       "properties": {
         "target": {
-          "description": "The queried Entity — the position the predicate, ordering, narrowing, and include paths are written against. It names the whole family for an abstract root, its concrete descendants for an abstract subtype, and itself for a concrete subtype (m-inheritance). Living inside the query is what lets a read envelope carry ONE document instead of pairing a query with a sibling entity field.",
+          "description": "The Entity whose effective concrete set supplies the initial query position (m-inheritance).",
           "$ref": "identity.schema.json#/$defs/entityName"
         },
         "predicate": {
@@ -19,7 +19,7 @@
           "$ref": "predicate.schema.json#/$defs/predicate"
         },
         "narrowTo": {
-          "description": "Constrain the RESULT position to a Subtype Selection (m-inheritance). It narrows which objects come back and nothing else — it creates no relationship view and never restates `target`. Predicate-scoped narrowing stays inside `predicate`; include-path source applicability and segment narrowing stay inside `includes`.",
+          "description": "Restrict the result position within `target` (m-object-query).",
           "$ref": "subtype-selection.schema.json#/$defs/subtypeSelection"
         },
         "temporal": {
@@ -130,13 +130,13 @@
     },
 
     "includePath": {
-      "description": "ONE path to eager-fetch: the ordered navigations it traverses under `segments`, plus the OPTIONAL `appliesTo` Subtype Selection restricting which root source variants the path starts from. `segments` is read left to right from the queried Entity and is NON-EMPTY. An Include Path requests the COMPLETE relationship view: it carries no predicate, no Sort Keys, no limit, no pagination, and no nested Object Query — child ordering comes from Relationship Metadata (m-read-planning). The two narrowing positions are deliberately OPPOSITE: `appliesTo` guards SOURCE objects and creates no view key, while a segment's `narrowTo` narrows one navigation's TARGET and creates a distinct narrowed view.",
+      "description": "A non-empty sequence of relationship segments with an optional guard on its root sources (m-object-query).",
       "type": "object",
       "additionalProperties": false,
       "required": ["segments"],
       "properties": {
         "appliesTo": {
-          "description": "Restrict the path to queried objects in the resolved Subtype Selection, without changing the read's own result set (m-inheritance, m-read-planning). The root position is supplied by the query's `target`; a selection resolving outside it is `narrow-outside-position` and one resolving to nothing is `narrow-empty-effective-set`. A source guard creates NO view key: every navigation populates the same ordinary (or segment-narrowed) view on fewer root objects, so navigation identity at the root position keys on the resolved source set alone.",
+          "description": "Select source types within the result position after any query-level `narrowTo` (m-inheritance).",
           "$ref": "subtype-selection.schema.json#/$defs/subtypeSelection"
         },
         "segments": {

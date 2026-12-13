@@ -42,6 +42,7 @@ from ..inheritance import (
     is_abstract,
     narrowed_view_key,
     resolve_hop_effective_set,
+    resolve_query_result,
     resolve_root_source_set,
     tag_value_to_subtype,
 )
@@ -83,14 +84,12 @@ def deepfetch_paths_raw(query: dict[str, Any]) -> list[dict[str, Any]]:
     return list(query["includes"])
 
 
-def deepfetch_root_position(query: dict[str, Any]) -> str | None:
-    """The polymorphic position a deep fetch's paths are rooted at.
-
-    The query's own ``target`` when it names an entity of the model, which is what
-    a source guard clamps against.
-    """
+def deepfetch_root_position(family: Family, query: dict[str, Any]) -> list[str] | None:
+    """Only inheritance families distinguish root hops by their source set."""
     target = query.get("target")
-    return target if isinstance(target, str) else None
+    if not isinstance(target, str) or inheritance_of(family.defs.get(target, {})) is None:
+        return None
+    return resolve_query_result(family, query)
 
 
 def deepfetch_root_entity(model: Model, query: dict[str, Any]) -> Entity:
@@ -336,7 +335,7 @@ def fetch_steps(model: Model, query: dict[str, Any]) -> list[FetchStep]:
     """
     family = Family(model.entity_defs)
     type_map = tag_value_to_subtype(model.entity_defs)
-    root_position = deepfetch_root_position(query)
+    root_position = deepfetch_root_position(family, query)
     root_full_set = resolve_root_source_set(family, root_position, {})
     steps: list[FetchStep] = []
     seen: set[HopKey] = set()

@@ -185,10 +185,7 @@ Construction is model-independent:
 Model-aware validation then resolves one selection inside one active
 polymorphic position. It runs before SQL and applies these steps:
 
-1. Take the active position from context: a query's `target`, the related
-   Entity a relationship quantifier binds, a path-targeted narrow's reached
-   target, a deep-fetch navigation's relationship target, or an enclosing narrow's
-   resolved position.
+1. Take the active position from the consumer in the table below.
 2. Resolve every alternative to its effective concrete-subtype set: a concrete
    subtype resolves to itself and an abstract position to its concrete
    descendants.
@@ -210,9 +207,9 @@ The four consumers add only their own surrounding behavior:
 
 | Position | Shape | Active position supplied by | Produces |
 |---|---|---|---|
-| query result (`narrowTo`) | the bare selection | the query's `target` | the result position, which the predicate and Sort Keys resolve over |
+| query result (`narrowTo`) | the bare selection | the query's `target` | the result position for predicates, Sort Keys and Includes |
 | predicate (`narrow`) | `{ path?, to, operand }` | the current predicate position, or the to-one target `path` reaches | the position `operand` evaluates over |
-| Include Path guard (`appliesTo`) | the bare selection | the queried root position | a source guard, with no view key |
+| Include Path guard (`appliesTo`) | the bare selection | the query's result position | a source guard, with no view key |
 | Include Path segment (`narrowTo`) | the bare selection | the navigation's relationship target | a distinct narrowed view key |
 
 ## Abstract-position reads
@@ -261,9 +258,8 @@ uses the absent-candidate rules in `m-sql` (*Correlated scalar subqueries*).
 
 ### The path root as a resolvable position
 
-Resolve a path's `appliesTo` guard as a [Subtype Selection](#subtype-selection)
-inside the queried position. It restricts which roots the path traverses,
-leaving the read's effective set, projection and tagging unchanged.
+A path's `appliesTo` restricts traversal without changing the read's
+effective set, projection or tagging.
 Inherited relationships keep the declaring ancestor's identity.
 `m-read-planning` defines navigation identity and views.
 

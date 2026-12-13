@@ -10,7 +10,7 @@ violated rule:
 * an **Include Path** segment aimed at a value object — value objects are
   reached only by value through their owner, never navigated to
   (m-value-object contract 4, m-read-planning);
-* a **Sort Key** or a **Subtype Selection** at the queried position rooted at a
+* a **Sort Key** or a **Subtype Selection** rooted at a
   value object — a value object is not a queryable root entity (m-value-object
   contract 5);
 * a **Sort Key** over a scalar collection, which is not one scalar value;
@@ -122,15 +122,7 @@ def _check_includes(entity: Entity, paths: Any) -> None:
 
 
 def _check_source_guard(entity: Entity, selection: Any) -> None:
-    """Reject a Subtype Selection at the QUERIED position aimed at a value object.
-
-    Whole-result narrowing and an Include Path's source guard both resolve at the
-    queried position, so every alternative names an Entity. The subtype-position
-    rules themselves (the empty and outside-position rejections) belong to the
-    inheritance walk; what belongs here is the value-object rule the queried root
-    already carries — a value object has no identity, no position, and no concrete
-    subtypes, so it is no more selectable than it is queryable.
-    """
+    """Reject value objects in result or guard selections. Inheritance checks scope."""
     if not isinstance(selection, list):
         return
     for name in selection:

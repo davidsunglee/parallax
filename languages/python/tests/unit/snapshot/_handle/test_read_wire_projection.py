@@ -592,6 +592,24 @@ def test_whole_result_projection_accepts_no_position_override() -> None:
             cast("Any", snapshot).wire(at=supplied)
 
 
+def test_projection_matches_an_unguarded_path_to_the_whole_narrowed_result() -> None:
+    root = Database.connect(
+        ScriptedAdapter(
+            Read(rows=[{"id": 2, "kind": "dog", "keeper_id": 1, "vet_id": None}]),
+            Read(rows=[{"id": 1}]),
+        ),
+        deep.FAMILY,
+        binding=TEST_BINDING,
+    )
+    snapshot = root.using_database_login().find(
+        deep.Animal.where(deep.Animal.all).narrow(deep.Dog).include(deep.Dog.keeper)
+    )
+    root.close()
+    keeper = snapshot.result().keeper
+    assert keeper is not None
+    assert snapshot.wire(keeper, at=deep.Animal.keeper)["id"] == 1
+
+
 def test_projection_uses_the_retained_model_for_equivalent_positions() -> None:
     old = prepare_model(ANIMAL_MODEL, edition="old", binding=TEST_BINDING)
     current = prepare_model(_EXPANDED_ANIMAL_MODEL, edition="current", binding=TEST_BINDING)
