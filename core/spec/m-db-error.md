@@ -1,11 +1,7 @@
 # m-db-error — Database Error Classification
 
-`m-db-error` maps a raised database error to a neutral **category** so
-language-neutral code can react without dialect knowledge. Per the dependency
-graph, `m-db-error` depends on `m-db-port` (errors are raised at the execution
-boundary) and `m-dialect` (the per-dialect native code source). This is the
-**only** place native error codes are interpreted; everything above the seam
-reasons in categories.
+`m-db-error` alone interprets native codes for database error
+classification. Higher layers use neutral categories.
 
 ## Neutral categories
 
@@ -15,35 +11,19 @@ constraint), `deadlock` (a true deadlock **or** a serialization failure — both
 retriable), `lockWaitTimeout` (blocked past the lock-wait budget), plus
 `connectionDead` (reserved).
 
-A failure to ACQUIRE a connection is outside this closed set entirely. Nothing
-was classified because no modeled statement ran: `m-db-port` states the
-acquisition reasons and the readiness phases separately, and no category here
-answers for them. An implementation MUST NOT map one into a category, and the
-retry loop MUST NOT read one.
+Never map acquisition failures to these categories or pass them to
+retry classification (`m-db-port`). The insert path recognizes
+`uniqueViolation` and the lock path `lockWaitTimeout`.
 
-Code above the seam reacts to categories, never to native codes: `deadlock` is the
-database failure the retry loop treats as transient (`m-auto-retry` owns the whole
-retriable set), the insert path recognizes `uniqueViolation`, and the lock path
-recognizes `lockWaitTimeout`.
-
-`constraintViolation` is none of those: the category is not retriable, and a
-database recognizing one of these codes says nothing about which constraint
-refused the row or why. Such a failure stays the original error; this module
-translates no constraint into a semantic outcome. Execution may still recognize
-one particular failure of the category — a temporal table's own exclusion,
-refused by the statement that wrote it — as a recoverable conflict
-(`m-auto-retry`); that verdict is execution's, made from the statement it
-attributes the failure to, and changes neither the category nor the error.
+`m-auto-retry` defines retriability. A `constraintViolation` alone never
+qualifies. Execution can recognize a temporal exclusion conflict at the
+failing statement without changing the error or category.
 
 ## The violated constraint name
 
-A classified error additionally carries the name of the constraint the failure
-violated, or nothing. The name is read from the driver's own **structured
-diagnostics**, whatever the category, and no implementation parses the error
-message. A concrete adapter forwards whatever name those diagnostics hold and
-interprets nothing; this module owns the rules below. A driver whose
-diagnostics carry no name, or whose detecting path named none, yields no name at
-all — which is an ordinary outcome, not a defect. An empty name is no name.
+For every category, forward the violated constraint name from structured
+driver diagnostics without interpretation. Absent or empty means no
+name. Never parse messages.
 
 The error likewise carries the **constraint's physical table** — its schema or
 database and its local name, as structured components — when those diagnostics
@@ -51,34 +31,15 @@ report both, and nothing otherwise. The pair `(physical table, constraint name)`
 is what identifies a violated constraint: equal names on tables in different
 locations are different constraints.
 
-The **violated Physical Index Name** is that same name read as an Index. It is
-present only when the category is `uniqueViolation` and a name is: a check,
-exclusion, or foreign-key constraint reports its own name through the same driver
-field and is not an Index, so no other category carries one.
-
-The value is a Physical Index Name as `m-dialect` defines it: any nonempty
-physical identifier. A name the database itself derived for a primary key's
-backing index is as legitimate as one `m-schema-delta` generated, and matching
-nothing a rollout created is an ordinary negative correlation. Deciding whether a
-name corresponds to an index a rollout created, and what to do about it, is the
-host's question: it holds its own Schema Delta's created-index provenance and
-compares the pair `(physical table, name)` with it. Nothing in this module or below it consults a rollout.
-
-A `constraintViolation`'s name may be one a resolved binding derived for a
-temporal table's interval check or exclusion (`m-database-binding`). The error
-carries it as reported and is not otherwise distinguished from any other check
-or exclusion failure.
+Expose that name as the **violated Physical Index Name** only on
+`uniqueViolation`. Any nonempty physical identifier qualifies, including
+database-generated names. Only the host correlates the table and name
+with its Schema Delta's created-index provenance. No match is ordinary.
 
 ## Per-dialect native codes
 
-The native code source **diverges**: Postgres keys on the **`SQLSTATE` string**,
-MariaDB on the **vendor errno**. This is load-bearing: `SQLSTATE 40001` is a
-*serialization failure* on Postgres (distinct from deadlock `40P01`) but the
-*deadlock* state on MariaDB (whose errno `1213` is what the seam matches) — so a
-naive cross-dialect `SQLSTATE` compare would misclassify. It is load-bearing
-within MariaDB too, where the state is not discriminating: every duplicate-key
-errno below reports `23000`, and both `1020` and `1205` report the catch-all
-`HY000`, so only the errno separates the categories. The mapping:
+Match Postgres `SQLSTATE` strings and MariaDB vendor errnos.
+MariaDB SQLSTATE alone cannot distinguish categories.
 
 | Category | Postgres (`SQLSTATE`) | MariaDB (errno) |
 |---|---|---|
@@ -87,42 +48,14 @@ errno below reports `23000`, and both `1020` and `1205` report the catch-all
 | `deadlock` | `40P01`, `40001` | `1213`, `1020` |
 | `lockWaitTimeout` | `55P03` | `1205` |
 
-Postgres reports a check failure as `23514` and an exclusion failure as `23P01`.
-MariaDB reports a check failure as `4025` (`ER_CONSTRAINT_FAILED`) under the
-shared state `23000`, so only the errno separates it from a duplicate key.
-Recognizing a code installs no constraint: which constraints a generated table
-carries is `m-schema-delta`'s and `m-dialect`'s question.
+Postgres `23514` and MariaDB `4025` identify checks. Postgres
+`23P01` identifies exclusions. Snapshot conflicts (Postgres `40001`,
+MariaDB `1020`) classify like deadlocks.
 
-MariaDB reports a duplicate on a table's own unique index under four errnos,
-chosen by which path detected it: `1062` (`ER_DUP_ENTRY`) when the offending key
-is identified, `1022` (`ER_DUP_KEY`) when the engine names no usable key,
-`1169` (`ER_DUP_UNIQUE`) when the engine reports the collision against a unique
-constraint and names only the table,
-and `1859` (`ER_DUP_UNKNOWN_IN_INDEX`) when an index built online is committed
-after a concurrent duplicate reached it. All four are the same neutral category,
-so all four are listed: a lookup keyed on the errno classifies only what it
-names, and an unnamed one would surface as unclassified rather than as the
-violation it is. `1586` (`ER_DUP_ENTRY_WITH_KEY_NAME`) is deliberately absent:
-it is the message template MariaDB formats a named-index duplicate with while
-still reporting errno `1062`, so no client ever receives it as a code. So are
-`1761`/`1762`, which report a duplicate a foreign-key action would cause in
-another table — a different failure from the writing statement colliding on its
-own index, and not what `uniqueViolation` answers for.
-
-MariaDB's `1020` (`ER_CHECKREAD`) is the write/write conflict InnoDB raises under
-`innodb_snapshot_isolation` when a transaction tries to lock a row that changed
-since its read view was taken. The server rolls that transaction back exactly as
-it does a deadlock, so it classifies and retries on the same terms — the MariaDB
-counterpart of the Postgres `40001` a snapshot conflict raises. Its neighbour
-`1205` stays out of the category for the same reason `1020` is in it: the server
-discards the whole transaction for a snapshot conflict, while a lock-wait timeout
-by default ends only the blocked statement, which is not the retriable failure
-`deadlock` names.
+MariaDB `1586` is a message template for `1062`. Exclude `1761` and
+`1762`, duplicates a foreign-key action would cause on another table.
 
 ## What the suite pins down
 
-MariaDB's duplicate-key errnos other than `1062` are graded by no case and need
-none: every duplicate the corpus authors is detected on the path that raises
-`1062`, so listing the others changes nothing a case observes — it changes only
-what the seam answers if a deployment ever meets one, which is the violation
-rather than an unclassified error.
+MariaDB duplicate cases exercise `1062`. The remaining duplicate errnos
+require the same classification without dedicated compatibility cases.

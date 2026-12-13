@@ -1,22 +1,10 @@
 # m-descriptor — Domain Model & Metamodel
 
-The descriptor is the **portable serialized description of a domain**: the
-language-neutral replacement for Reladomo's `mithraobject.xsd` and the
-compatibility suite's model-fixture format. It is not the runtime metamodel
-protocol. Descriptor adapters normalize schema-valid documents to the
-`m-metamodel` Unresolved Metamodel seam and export accepted Metamodels back to
-this canonical form.
+A [model descriptor](../schemas/metamodel.schema.json) serializes a domain.
+Adapters normalize valid documents to the Unresolved Metamodel
+(`m-metamodel`) and export accepted Metamodels in canonical form.
 
-The canonical schema is
-[`core/schemas/metamodel.schema.json`](../schemas/metamodel.schema.json); a model
-descriptor (e.g. `core/compatibility/models/orders.yaml`) is an instance of it.
-
-The descriptor also declares the elements owned by finer model modules:
-`pkGeneration` (`m-pk-gen`), `inheritance` (`m-inheritance`), and `valueObject`
-(`m-value-object`). Their metamodel surface is summarized here; their behavior is
-specified in those modules.
-
-## Naming conventions (DQ16)
+## Naming conventions
 
 - Element-type and property **names** are `camelCase`.
 - Neutral data-type **names** are lowercase (e.g. `int64`, `string`,
@@ -53,21 +41,14 @@ authoritative vectors are:
 | `already_snake` | `already_snake` |
 | `legacy_ID` | `legacy__i_d` |
 
-Where a member claims a Column, an explicit name wins. A model that intends acronym-friendly storage
-such as `taxID -> tax_id`, or that intends to retain the former camelCase
-storage `personId -> personId`, declares that column explicitly.
+Use an explicit Column to map `taxID` to `tax_id` or retain `personId` verbatim.
 
 ## Type spellings
 
-`m-descriptor` alone owns the serialized spelling of the `m-core` `NeutralType`
-algebra. The table below is the whole spelling vocabulary — one spelling per
-`NeutralType` variant — not the set a member may declare. An `attribute.type`
-or Value Object Attribute `type` carries a **scalar** spelling: every spelling
-below EXCEPT `json`, which is derived for storage (`m-core`).
-The schema draws both `type` positions from `$defs/scalarType` (the `neutralType`
-vocabulary minus `json`). The structured variant a spelling denotes never
-crosses the `m-metamodel` interface as text, and no behavioral module parses a
-type string.
+The adapter maps each spelling to a structured `NeutralType` (`m-core`).
+Entity and Value Object Attributes accept only `$defs/scalarType`, which
+excludes the derived storage type `json`. Behavioral modules consume the
+structured type and never parse these spellings.
 
 | `NeutralType` variant (`m-core`) | `type` spelling |
 |---|---|
@@ -85,32 +66,19 @@ type string.
 | `Uuid` | `uuid` |
 | `Json` | `json` |
 
-Every spelling is a single lowercase token. `numeric` is the sole parameterized
-spelling: `numeric(` + precision + `,` + scale + `)` with both decimal-integer
-parameters REQUIRED and no interior whitespace — e.g. `numeric(18,2)`. Each
-parameter is spelled as unsigned canonical decimal digits (no sign, no leading
-zeros), and the pair MUST satisfy the `m-core` bounds (`precision >= 1`,
-`0 <= scale <= precision`). The schema admits any digit string, so a spelling
-whose parameters break the bounds or carry non-canonical digits — e.g.
-`numeric(0,9)`, `numeric(2,5)`, or `numeric(09,2)` — is schema-valid text the
-adapter rejects in the semantic phase; every in-bounds spelling round-trips to
-and from the structured `Numeric(precision, scale)` variant.
-Reladomo's per-attribute `timezoneConversion` is intentionally absent
-(timestamps are UTC-normalized globally, per `m-core`).
+Only `numeric` takes parameters. Both are REQUIRED, without whitespace,
+signs or leading zeros, and MUST satisfy `precision >= 1` and
+`0 <= scale <= precision`. The schema accepts digit strings. Phase 3
+rejects noncanonical or out-of-bounds parameters. In-bounds spellings
+round-trip through `Numeric(precision, scale)`.
 
-The descriptor carries no serialized `NeutralValue`: no descriptor position
-holds a typed domain value, so these type spellings are the module's entire
-wire vocabulary for the full `m-core` `NeutralType` algebra — every variant,
-including the `json` storage spelling, not just the scalar subset a member may
-declare.
+Descriptors carry no `NeutralValue` or per-attribute `timezoneConversion`.
+`m-core` governs UTC normalization.
 
 ## One or many entities per descriptor
 
-A descriptor declares **either** a single top-level `entity` (a one-entity
-model) **or** a top-level `entities` array (a multi-entity model whose
-relationships traverse between siblings). The two forms are mutually exclusive.
-The single-`entity` form is exactly the one-element case of `entities`; an
-implementation **MUST** accept both.
+Implementations MUST accept either a top-level `entity` or an `entities`
+array, never both. A single Entity is equivalent to a one-element array.
 
 ## `entity` — the unit of mapping
 
@@ -124,22 +92,12 @@ implementation **MUST** accept both.
 | `temporality` | the root-owned Temporality Profile: `nontemporal` (default) \| `transaction-time` \| `bitemporal`; descendants omit and inherit |
 | children | `attributes` (**conditionally** required, non-empty); `relationships`, `indices`, `valueObjects`, `inheritance` (optional) |
 
-`layout` selects how the Entity's members are placed physically
-(`m-storage-layout`). Its sole spelling is the closed one-member object
-`{document: {column: <name>}}`, whose `column` is REQUIRED: the canonical
-descriptor always carries the resolved Structured Column name, so no consumer,
-schema position, or diagnostic ever handles an unresolved one. A frontend that
-supplies a conventional name the author omitted resolves it during
-normalization, before export. There is no `columns` spelling and no `path`
-authoring form — a Document Path is derived from canonical member names and
-Value Object containment, never written.
+A frontend supplying a conventional Structured Column name resolves it
+before export. The descriptor requires that name for Document layout.
+Columns layout has no explicit spelling. Document Paths are derived.
 
-Like `persistence`, `layout` is family-wide and root-owned: a descendant MUST
-omit it even when repeating the root's value, which whole-model formation
-reports as `inheritance-layout-not-root-owned`. The schema places the property
-at the same entity position for every family participant rather than
-structurally forbidding it on a descendant, because the family rule is not
-expressible per entity.
+Descendants MUST omit `layout` even when repeating the root's value.
+Formation reports `inheritance-layout-not-root-owned` after schema validation.
 
 A document-resident Attribute or top-level Value Object may restate
 `defaultColumn(name)`. A different `column` passes schema validation but fails
@@ -153,41 +111,16 @@ of `read-only` are invalid.
 
 ### Conditional `table` / `attributes` requirements (inheritance)
 
-`table` and `attributes` are required **except** where the `inheritance` role
-(`m-inheritance`) makes them meaningless:
+A standalone Entity requires `table` and a nonempty `attributes` array.
+Within a family, declare `table` on each mapping owner and nowhere else
+(the TPH root or each TPCS concrete subtype). Abstract positions own no
+rows. A family member declares only its own Attributes and may omit
+`attributes` when it introduces none.
 
-| Entity kind | `table` | `attributes` |
-|---|---|---|
-| no `inheritance` | REQUIRED | REQUIRED (non-empty) |
-| TPH `role: root` | REQUIRED (owns the family's shared table mapping) | optional — its attributes are inherited by descendants |
-| TPH descendant | FORBIDDEN | optional — a subtype declaring only inherited attributes has none of its own |
-| TPCS `role: concrete-subtype` | REQUIRED (owns its physical table) | optional — a subtype declaring only inherited attributes has none of its own |
-| TPCS `role: root` / `abstract-subtype` | FORBIDDEN — abstract nodes are tableless and rowless | optional — its attributes are inherited by descendants |
-
-The full inherited attribute/column set of a concrete subtype is **derived from
-its ancestry chain** (root → … → self), so a concrete subtype never repeats
-inherited attributes (`m-inheritance`). An abstract root or subtype still declares
-the attributes it *introduces* (inherited by descendants) but owns no table and no
-rows.
-
-Every entity **MUST** have exactly one **primary key** — for a concrete subtype it
-may be inherited from an abstract ancestor rather than declared locally.
-
-Temporal classification is derived from `temporality` and is not repeated as a
-second Entity property. The supported shapes are Non-Temporal,
-Transaction-Time-Only, and Bitemporal. An authored `temporal` classification is
-invalid.
-
-**For an inheritance participant, "the `temporality` an entity declares" means
-the family's — not necessarily this entity's own local — profile.** Temporality
-is family-wide metadata declared only on the root (`m-inheritance` "Inherited
-members"); an abstract-subtype or concrete-subtype declares none of its own, so
-its **derived temporal classification** is the root's, inherited unchanged, never
-re-derived from an absent local `temporality`. A model-aware reader that does not
-flatten inheritance (a per-entity introspection view) MAY still surface a
-non-root participant's own, absent profile for structural inspection; every OTHER
-consumer — reads, writes, provisioning, identity, propagation — MUST use the
-entity's **effective inherited classification** within its family.
+Every Entity MUST have exactly one primary key, possibly inherited.
+Structural inspection MAY expose the absence of a descendant's local
+profile. All other consumers MUST use the root's effective temporal
+classification. A separate `temporal` property is invalid.
 
 ## `attribute` — a typed, mapped scalar field
 
@@ -204,48 +137,17 @@ entity's **effective inherited classification** within its family.
 | `pkGeneration` | optional `application-assigned` \| key-sequence object; legal only when `primaryKey: true`, omission on a primary key means application-assigned |
 | `multiplicity` | `one` (default) \| `many` — `many` declares a scalar collection whose elements are `type` (`m-metamodel`); it admits no `nullable: true`, `primaryKey: true`, `maxLength`, `optimisticLocking: true`, or `pkGeneration` |
 
-The key-sequence object is exactly:
+A [key sequence](../compatibility/models/pk-key-sequence.yaml) requires
+`name`. Populate omitted `batchSize`, `initialValue` and `incrementSize`
+from the schema defaults ([`m-pk-gen`](m-pk-gen.md)). The spellings
+`pkGenerator`, `none` and `sequenceName` are invalid.
 
-```yaml
-pkGeneration:
-  strategy: key-sequence
-  name: order_ids
-  batchSize: 20
-  initialValue: 1
-  incrementSize: 1
-```
-
-`name` is required. `batchSize`, `initialValue`, and `incrementSize` may be
-omitted only when the schema supplies their canonical semantic defaults; the
-adapter always exposes a fully populated Sequence value. The retired
-`pkGenerator`, `none`, and `sequenceName` spellings are invalid.
-
-The `readOnly` and `optimisticLocking` flags are the metamodel surface two
-modules build on. `readOnly` marks an attribute that is immutable after insert
-(an implementation **MUST NOT** emit it in an `UPDATE` `set`).
-`optimisticLocking: true` **names** the entity's **version attribute**
-(`m-concurrency`): at most one per entity, an integer that **every** issued `UPDATE`
-**advances**, and that a write **gates on** only when that entity's Effective
-Concurrency Strategy is Optimistic (`m-concurrency` *Strategy derivation*) — turning a
-stale-version write into a detectable conflict. The flag names the column; it
-does not by itself decide the strategy — the unit of work's one Concurrency
-Preference and the Concurrency Facet this flag feeds derive that strategy per
-entity. The flag
-is purely metamodel here; its conflict-detection semantics are `m-concurrency`, and
-the unit of work decides when an accepted assignment becomes durable
-(`m-unit-work`).
-
-**Composition with `temporality` (temporal entities).** A Transaction-Time Entity
-**derives** its version from the Transaction-Time start Attribute (by
-convention `txStart`, physically `in_z`) and therefore declares **no** version
-Attribute. Combining an explicit `optimisticLocking` Attribute with a
-Transaction-Time axis is invalid. Transaction-Time-Only and Bitemporal are the
-supported temporal shapes, so every writable temporal Entity has that derived
-version. The composition contract is `m-concurrency` over the temporal write shapes
-(`m-temporal-write`).
-
-For an inheritance participant the version attribute is root-owned
-(`m-inheritance` *Family invariants*).
+An UPDATE MUST NOT assign a `readOnly` Attribute. An Entity may declare
+at most one explicit version, an integer marked `optimisticLocking`.
+Only a family root may declare it within a family. A temporal Entity
+uses its Transaction-Time start instead and forbids an explicit version.
+[`m-concurrency`](m-concurrency.md) governs version advancement on every
+update and when to gate on the version.
 
 ## `relationship` — a navigable association
 
@@ -277,23 +179,12 @@ carry `reverseOf`. The retired `relatedEntity`, `reverseName`, and `foreignKey`
 properties are invalid. Direct many-to-many is invalid; use an explicit
 association Entity.
 
-An Entity Reference in `join.target.entity` or `reverseOf` follows
-`m-metamodel`: a bare Entity name is relative to the declaring Entity's
-namespace, while a dot-qualified Entity name is exact. `reverseOf` splits at
-its final dot, so the final segment is the relationship name. Canonical export
-always emits a namespace-qualified Entity spelling when the target is
-namespaced.
-
-Every declaration-site Entity Reference reads and exports the same way,
-`inheritance.parent` (`m-inheritance`) included. A bare `parent` stays legal
-input and resolves relative to the child's own namespace, but canonical export
-spells the resolved Entity Identity exactly: `parent: parallax.compatibility.Animal`
-for a namespaced parent, and the bare local name only when the parent is
-ownerless. Sharing the child's namespace shortens nothing — one canonical
-interface has one spelling for an Entity, and a reference position that resolves
-must be re-readable without knowing which Entity declared it. Formation
-refuses a namespaced Entity's reference to an ownerless one (`m-metamodel`), so
-a bare spelling of an ownerless target is only ever read from an ownerless Entity.
+For `join.target.entity`, `inheritance.parent` and the Entity part of
+`reverseOf`, resolve bare names in the declaring Entity's namespace
+and qualified names exactly. Split `reverseOf` at its final dot.
+Export the resolved Entity Identity with its namespace whenever present,
+even for a reference within that namespace. A namespaced Entity cannot
+reference an ownerless one (`m-metamodel`).
 
 `join.source` is local to the declaring Entity. `join.target.attribute` and
 each `orderBy.attribute` are local to the target Entity. Omitted ordering
@@ -344,25 +235,11 @@ The primary-key index is not authored. A component naming an As-Of Axis
 endpoint the Entity's `temporality` derives resolves to that endpoint, which
 Model Formation refuses (`metamodel-index-temporal-attribute`, `m-metamodel`).
 
-An authored index's `attributes` are what the author wrote, on every profile.
-On a temporal Entity the stored index also ends with each axis's end Attribute,
-which `m-storage-layout` *Physical indices* appends, so `unique` means:
-
-| Profile | A unique authored index refuses |
-|---|---|
-| `nontemporal` | two rows sharing every component |
-| `transaction-time` | two current rows sharing every component, and two closed milestones sharing every component and their Transaction-Time end: uniqueness per current row and milestone end |
-| `bitemporal` | two milestones sharing every component and both axis ends: uniqueness per milestone end |
-
-Neither temporal profile's uniqueness is an overlap guarantee. Two distinct
-Bitemporal objects may share the value over overlapping Valid Time whose ends
-differ. On either temporal profile, an attempt whose Transaction Instant was
-captured before another transaction closed a row holding the value
-(`m-unit-work` *The Transaction Instant*) opens its own row at that earlier
-instant, inside the closed row's Transaction-Time range. A unique authored index
-therefore does not prove at most one row at a finite instant on either axis.
-Ordinary unique-index semantics are otherwise unchanged; in particular, a null
-component never equals another.
+Storage Layout appends the temporal ends to the authored components
+([Physical indices](m-storage-layout.md#physical-indices)). A unique
+index rejects equality across **all** stored components, with nulls
+distinct. Different ends can admit overlapping intervals, so uniqueness
+does not imply a single match at a finite instant on either axis.
 
 ### The derived primary-key index
 
@@ -376,31 +253,13 @@ otherwise its `name` — with its first character lowercased and then folded by
 table `OrderLines` derives `order_lines_pk`, and a tableless
 `table-per-concrete-subtype` root named `Rate` derives `rate_pk`.
 
-The derivation reads one declaration and resolves nothing across the model. It
-triggers on the Entity that *declares* the key rather than the one that owns the
-table because every index component is a distinct local Attribute of the index's
-Entity and indices are not inherited (`m-metamodel`): under
-`table-per-concrete-subtype` the concrete subtype declares neither the key nor
-the axes, both being root-owned. `m-storage-layout` maps each component onto
-every Table carrying it, which reaches a root-declared Attribute from every
-concrete table.
+Derive locally on the key's declaring Entity. Indices are never inherited.
+Storage Layout maps the derived index onto every Table carrying the key,
+including concrete tables under a tableless TPCS root.
 
-`m-storage-layout` defines the Physical Primary Key as this index's slot
-selection, so the emitted key constraint and the index that declares it can
-never disagree. Keying on the axis end Attributes is the shape a Latest
-predicate and a milestone close both pin.
-
-The derived index claims its name: an authored index bearing it is a second
-index of one identity, which Model Formation refuses
-(`metamodel-index-identity-duplicate`). The refusal turns on the name alone,
-because the primary-key index is not authored — authoring the very components
-the derivation would have produced is still authoring it, so the author's
-remedy is a different name. The claim reaches exactly as far as the derivation
-does: an Entity that declares no primary key derives no index and reserves
-nothing, so a `table-per-concrete-subtype` concrete subtype, whose key is
-root-owned, admits an authored index named after its own table.
-
-Canonical export writes only authored facts, so it omits the derived index.
+An authored index with the derived name fails formation even when its
+components match (`metamodel-index-identity-duplicate`). An Entity with
+no local key reserves no name. Export omits the derived index.
 
 ## `temporality` — the temporal profile
 
@@ -415,12 +274,9 @@ it:
 | `transaction-time` | `transaction-time` |
 | `bitemporal` | `valid-time`, then `transaction-time` |
 
-An As-Of Axis is one fixed half-open interval `[start, end)` over two Timestamp
-Attributes. There is no authored axis, axis name, endpoint reference, kind,
-default, inclusivity flag, infinity field, or physical column. Valid-Time-Only
-is not a supported model shape and has no spelling here; the retired `asOfAxes`
-container, which spelled axes and their endpoint references, is invalid. Query
-defaulting belongs to `m-temporal-read`, not model metadata.
+Each axis is a fixed half-open interval `[start, end)`. Authors cannot
+configure axes, endpoints, bounds or defaults. Valid-Time-Only and
+`asOfAxes` are invalid. Query defaults belong to `m-temporal-read`.
 
 The Attribute and physical-column mappings each profile derives are normative:
 
@@ -429,65 +285,28 @@ The Attribute and physical-column mappings each profile derives are normative:
 | `valid-time` | `validStart` / `from_z` | `validEnd` / `thru_z` |
 | `transaction-time` | `txStart` / `in_z` | `txEnd` / `out_z` |
 
-Each derived endpoint is `type: timestamp`, non-nullable, and mapped to the
-column above. Those four columns are **framework-fixed**: they are the only
-names in the model vocabulary a `column` override cannot reach, because the
-Attribute an override would sit on is derived rather than authored, and
-`defaultColumn("txStart")` is `tx_start` rather than `in_z`. An authored
-Attribute bearing a derived endpoint's canonical name is rejected in phase 3 as
-`temporal-attribute-declared`.
+Endpoints are non-null Timestamps with fixed Columns. A declaration
+naming an endpoint the profile derives fails in phase 3
+(`temporal-attribute-declared`). The derived Attributes follow authored
+ones, Valid Time first. The [primary-key index](#the-derived-primary-key-index)
+uses the ends in Transaction-Time-first order.
 
-A temporal Entity's physical primary key is its model primary key plus each
-dimension's end Attribute, in the component order the derived primary-key index
-above fixes. The derived Attributes appear after every authored Attribute,
-with Valid Time before Transaction Time, preserving `from_z, thru_z, in_z,
-out_z` projection order for Bitemporal Entities; that Attribute order is not the
-key's component order.
-
-Like `persistence` and `layout`, `temporality` is family-wide and root-owned: a
-descendant MUST omit it even when repeating the root's value, which whole-model
-formation reports as `inheritance-temporality-not-root-owned`. The schema places
-the property at the same entity position for every family participant rather
-than structurally forbidding it on a descendant, because the family rule is not
-expressible per entity.
+Descendants MUST omit `temporality`, even when repeating the root's
+profile. Formation reports `inheritance-temporality-not-root-owned`.
 
 ## Metamodel serde (protocol seam)
 
-The descriptor is **importable and exportable** through the same
-format-agnostic canonical serde seam as Predicate (`m-predicate`),
-with concrete writers for **JSON and YAML**. **Import** is the three-phase
-ingestion below; **export** is canonical export of the accepted Metamodel;
-their composition is **canonicalization**: `canonicalize(d) =
-export(import(d))`. For every document `d` that ingestion and Model Formation
-accept, the serde law is:
-
-- `export(import(d)) == canonicalize(d)` — export depends only on the
-  accepted Metamodel, never on which spelling of the model was imported;
-- `canonicalize` is idempotent: `canonicalize(canonicalize(d)) ==
-  canonicalize(d)` — a canonical document re-imports and re-exports to
-  itself;
-- byte identity holds exactly where the contract promises it: repeated
-  JSON and YAML exports of one accepted Metamodel are byte-identical
-  ("Canonical export") — a promise over the canonical writer's own outputs.
-  A document authored in canonical form guarantees `export(import(d))`
-  structurally equal to `d`; source comments and formatting are not
-  preserved, so byte identity between an authored input and its re-export is
-  not promised.
-
-A valid but non-canonical document — a conventional fact spelled out
-explicitly — imports to the same accepted Metamodel as its canonical form and
-re-exports minimally; spelling redundancy is never a rejection. The corpus
-models are authored in canonical form, so a frontend's canonical export MUST
-equal each corpus model structurally (comments are not structure) — the
-no-drift baseline. *How* a language populates its in-memory model
-(descriptor files, annotations, decorators, builders) is a per-language
-choice; the serializable canonical form is the portable backbone.
+For every accepted document `d`, `canonicalize(d) = export(import(d))`.
+Canonicalization is idempotent. Explicit defaults import to the same
+model as omitted defaults. Export depends only on the accepted Metamodel.
+A canonical input round-trips structurally, disregarding comments and
+formatting. In particular, canonical export MUST match each corpus model
+structurally. See [Canonical export](#canonical-export) for JSON and YAML
+byte determinism.
 
 ### Canonical form: the omission set
 
-Canonical form is minimal spelling. Canonical export omits exactly the
-properties below and nothing else — each is a fact the adapter re-derives on
-import, so its explicit spelling carries no information:
+Omit exactly these properties on canonical export.
 
 | Omitted property | When |
 |---|---|
@@ -507,15 +326,6 @@ import, so its explicit spelling carries no information:
 A one-Entity model's canonical spelling is the single-`entity` form;
 `entities` is canonical exactly for a multi-Entity model.
 
-Omission is the *only* wire form of Columns layout: `layout` has no `columns`
-spelling to omit, so an Entity mapped conventionally simply carries no `layout`
-property, and import normalizes that absence to Columns in compiled metadata.
-The `layout` property therefore appears exactly where Relational Document Layout
-is actually used. This leans the opposite way from the resolved Structured
-Column name, which is always explicit, and the two are consistent: a resolved
-value a downstream consumer needs is made explicit, while a default selection
-carrying nothing a reader could not derive from its absence is normalized away.
-
 ## Descriptor ingestion
 
 Descriptor ingestion is a fixed three-phase contract. Each phase either passes
@@ -528,7 +338,7 @@ Metamodel for semantic formation.
 |---|---|---|
 | 1 — syntax | the format's grammar (JSON or YAML text) | `descriptor-invalid-syntax` |
 | 2 — schema | [`metamodel.schema.json`](../schemas/metamodel.schema.json) (JSON Schema Draft 2020-12) | `descriptor-schema-invalid` |
-| 3 — value | adapter normalization and the semantic rejections named under "Type spellings" | `descriptor-value-invalid` |
+| 3 — value | normalization, type spellings and derived endpoint names | `descriptor-value-invalid` |
 
 Model Formation is beyond ingestion: every failure past the Unresolved seam
 is a representation-independent `MetamodelValidationError`
@@ -551,13 +361,9 @@ value    code = "descriptor-value-invalid"
 Descriptor Violation(path, rule, message)
 ```
 
-**Phase 1 — syntax.** Text that is not well-formed in its format fails with
-`descriptor-invalid-syntax`, reporting the attempted `format`, optional one-based
-`line`/`column` source coordinates, and the preserved parser `cause`. Source
-coordinates are parser-dependent, so a conforming adapter MAY omit them; the
-code and format are mandatory. Preserving a cause means retaining the original
-failure object where the host language permits, with native exception
-chaining.
+**Phase 1 — syntax.** Preserve the parser failure object with native
+exception chaining where the host permits. A conforming adapter MAY
+omit parser-dependent coordinates.
 
 **Phase 2 — schema.** The decoded document is validated against the complete
 canonical schema. A conforming adapter evaluates the whole document rather
@@ -599,43 +405,23 @@ Model Formation never receives an empty Unresolved Metamodel from this
 adapter. Every failing phase is pinned by the canonical descriptor-error
 fixtures below.
 
-**Phase 3 — value.** Only a schema-valid document reaches the value phase,
-where the adapter — not the schema, and not the fixed resolver — normalizes
-it to the `m-metamodel` Unresolved Metamodel seam: it expands every omitted
-`column` to `defaultColumn(name)` and populates omitted Sequence
-defaults, so candidate and accepted Metadata never expose an absent Storage
-Location or a partially configured Sequence.
+**Phase 3 — value.** Normalize schema-valid documents to the Unresolved
+Metamodel. Resolve omitted Columns and Sequence defaults. Derive temporal
+endpoints and axes from a standalone or root profile and derive the
+primary-key index on the key's declaring Entity. Preserve the presence
+of a descendant's profile for formation to reject, without deriving
+local axes or endpoints from it.
 
-The same phase derives the Entity's temporal structure and its primary-key index
-from `temporality`, by *`temporality` — the temporal profile* and *The derived
-primary-key index*.
-
-Past this seam the profile is fully discharged: an Unresolved Entity Declaration
-carries the complete Attribute list and the resolved axes, exactly as if both had
-been authored, and no consumer of `m-metamodel` reads a profile.
-
-The same phase owns the
-representation-bound semantic rejections this specification names under
-"Type spellings": schema-valid text whose denoted core value is
-unconstructible fails once with `descriptor-value-invalid`, reporting every
-violation. A value-phase Descriptor Violation mirrors the schema phase's
-exactly —
-`path` is the document path to the value the rejection applies to, and
-`message` is explanatory text excluded from identity — except that `rule` is
-drawn from the closed vocabulary this specification owns rather than from
-JSON-Schema keywords:
+Report all representation errors together as `descriptor-value-invalid`.
+Use the schema phase's path and message conventions with these rule names.
 
 | Rule | Meaning |
 |---|---|
 | `type-spelling-invalid` | a `type` spelling whose parameters break the `m-core` bounds or carry non-canonical digits — e.g. `numeric(0,9)`, `numeric(2,5)`, `numeric(09,2)` |
 | `temporal-attribute-declared` | an authored `attribute` bearing the canonical name of an endpoint its Entity's `temporality` derives |
 
-`temporal-attribute-declared` fires once per offending Attribute, at that
-Attribute's own `name` path. The profile derives both endpoints of every axis it
-names, over framework-fixed columns, so authoring one declares a member the
-profile already supplies — and a `column` override on it is the same rejection
-rather than a second one, because the override has no declaration of its own to
-sit on.
+Report `temporal-attribute-declared` once per offending Attribute at its
+`name` path, even when the author also specified a Column.
 
 The vocabulary grows only with a rejection named in this specification. A
 conforming adapter evaluates the whole document, and violation equality,
@@ -677,20 +463,10 @@ identity, so sidecars never carry it.
 
 ## Canonical export
 
-Canonical export is the inverse adapter: an accepted Metamodel is exportable
-to the canonical document, JSON, and YAML forms by contract, with no renewed
-validation and no state change. Export is deterministic and all-or-none:
-
-- repeated document exports of one accepted Metamodel are structurally equal;
-- repeated JSON and YAML exports are byte-identical, and export composes with
-  the canonicalization law above: a model authored in canonical form
-  re-exports to a structurally equal document (source comments and formatting
-  are not preserved, so authored bytes are not reproduced);
-- export returns its complete result or fails with no partial output;
-- export writes only authored facts, so a member phase 3 derives — the
-  primary-key index — is absent from the exported document. Writing it would
-  put a member in the document that re-importing derives a second time.
-
+Export an accepted Metamodel without validation or mutation. Return the
+complete result or fail without partial output. Repeated document exports
+are structurally equal. Repeated exports in the same format (JSON or YAML)
+are byte-identical.
 An unexpected conversion or serialization defect fails with an export defect
 that reports:
 
@@ -700,10 +476,6 @@ target: document | json | yaml
 cause: the original defect, preserved
 ```
 
-An export defect is an adapter-defect boundary like a formation contract failure
-(`m-model-formation`), not a validation error: an accepted Metamodel is
-exportable by contract, so export performs no model validation and can fail only
-through an implementation defect. It leaves the accepted Metamodel unchanged,
-and it is never raised as or translated to a Descriptor Error, whose three
-phases are ingestion failures over documents.
-The reference harness asserts export byte-determinism over every corpus model.
+Export failure is an adapter defect. Never translate it to an ingestion
+Descriptor Error. The harness checks deterministic exports for every
+corpus model.

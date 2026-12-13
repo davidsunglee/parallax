@@ -1,73 +1,30 @@
 # m-predicate-write — Readless Predicate Writes
 
-`m-predicate-write` owns predicate-selected readless writes: which targets they may
-write, when their statement runs, and the affected-row count their verb returns.
-Their canonical instruction belongs to `m-unit-work`; their bare predicate
-belongs to `m-predicate`. Versioning and locking belong to `m-concurrency`,
-conflict abort to `m-unit-work`, and temporal chaining to `m-temporal-write`.
-The canonical golden SQL is fixed by `m-sql`.
-
-Buffered collapse batching belongs to `m-unit-work`'s *Buffered, batched, ordered
-writes*. It is a planner decision over admitted writes, without an injected
-batching strategy. This module's readless-target policy depends only on model
-facts and preparation refusals, never on Unit Work or its instruction types.
+Readless-target policy depends only on model facts and preparation
+refusals. `m-unit-work` owns the instruction and buffered collapse.
 
 ## A predicate-selected write is readless, or refused
 
-A predicate-selected write is **one readless statement**, so its target is an
-**unversioned, non-temporal** Entity. Every write of an existing object of any
-other target is judged against that object's own prior observation: a
-**versioned** target's version, under **both** Effective Concurrency Strategies —
-Optimistic binds it as that row's gate, while Locking needs the read that took
-its shared lock (`m-concurrency`) — and a **temporal** target's current milestone,
-which the write closes and chains from (`m-temporal-write`). One predicate
-statement can neither carry nor acquire such an observation.
-
-A model-aware validator therefore **MUST** refuse a predicate-selected write
-whose target is versioned (any Attribute of its family declares
-`optimisticLocking`) or temporal (Transaction-Time-Only or Bitemporal), with the
-pre-SQL rule `set-based-write-target-unsupported` (`m-case-format` *Rejected
-cases*). It is judged once the target Entity resolves and the Unit of Work's
-persistence admission accepts it (`m-unit-work` *Writes to a ReadOnly family*),
-and before the write's predicate, inheritance family, or payload, because none
-of them could make the write admissible. The refusal is a preparation refusal
-(`m-unit-work`): nothing is read, nothing pending is flushed, and the attempt is
-not doomed. An implementation's refusal **SHOULD** name the writes that reach
-such a target: reading its objects and writing each one by key, or a
-target write stating the revision the caller holds — and, for a
-temporal target, a termination rather than a deletion.
+A predicate-selected statement requires an **unversioned, non-temporal**
+Entity. After target resolution and persistence admission (`m-unit-work`),
+before judging predicate, inheritance family or payload, refuse any
+temporal target or family declaring `optimisticLocking` as
+`set-based-write-target-unsupported` under either strategy. Read and
+flush nothing. The attempt remains usable. The refusal **SHOULD**
+suggest reading and writing each object by key or stating the revision
+in a target write, with termination for temporal deletion.
 
 ## Predicate-selected readless forms
 
-A predicate-selected write is an `amend`, a `replace`, or a `delete`. Its target
-has no history to close and no Valid Time to bound, so the family has no
-milestone verb and states no window. It emits exactly one statement, whatever members it assigns. A Value
-Object occurrence — `one` or `many`, any nested `many` it holds included — and a
-scalar collection are each assigned whole at their own path, exactly as any
-other amendment assigns them (`m-storage-layout`): the statement reads no stored
-value, inspects no authored content to choose its route, and writes no element
-alone. `amend` is:
+The verbs are `amend`, `replace` and `delete`, without windows.
+Assign each Value Object occurrence or scalar collection whole at its
+path, including nested collections. Never read stored values, route by
+authored content or update individual elements.
 
-```text
-update <table> set <column> = ?, … where <predicate>
-```
-
-There is no equality-elimination pass: rows already equal
-to an assigned value are still matched by ordinary SQL set semantics. The
-emitted `set` columns and their assignment-value binds follow `m-sql`'s physical
-DML rule: filter the assigned cells from the target Entity Layout in Table
-Layout order, regardless of the instruction's ordered assignment list.
-Predicate binds come after those assignment binds. `delete` is exactly:
-
-```text
-delete from <table> where <predicate>
-```
-
-A `true` predicate selects every row of the target, exactly as it does in a read
-(`m-predicate`), and needs no further opt-in: the statement then carries no
-`where` clause at all — `update <table> set <column> = ?, …` or `delete from
-<table>` — never `where true`. The target refusal above still applies first, so
-only an unversioned, non-temporal target is ever written whole.
+Apply SQL set semantics without equality elimination. Use `m-sql` Table
+Layout order for assigned columns and corresponding binds, followed by
+predicate binds. A `true` predicate selects every target row without
+further opt-in. Omit the `where` clause.
 
 Where a demand of the predicate reads a shared to-one join (`m-sql` *Shared
 to-one joins*), the `where` instead tests the membership of the target's physical
@@ -89,31 +46,13 @@ that waits for the concurrent commit and then excludes the row. Under
 PostgreSQL's Repeatable Read the same race raises the snapshot conflict
 `m-db-error` classifies as retryable, whichever form the write takes.
 
-`replace` states a whole state rather than changes. Its `row` is completed as
-every replacement's is (`m-unit-work` *Source-authorized replacement*): an
-omitted nullable member is written null, an omitted collection is written
-empty, and an omitted required member is refused before anything executes
-(`write-required-attribute-missing` / `write-required-value-object-missing`).
-The completed state then lowers exactly as an `amend` assigning every one of its
-members does — the same Table Layout order, the same binds ahead of the
-predicate's, and the same key-selecting form through a shared to-one join.
-Its predicate selects the rows, so a primary-key member the row states
-addresses nothing: it is accepted, so a state read or echoed back needs no
-stripping, and it is never written. Under Relational Document Layout a
-completed null is JSON null at the member's own path, never the removal of its
-key, so a document key no member declares survives the replacement as it
-survives any amendment.
+Complete `replace` per `m-unit-work` *Source-authorized replacement*
+and lower as an amendment assigning every writable member. Accept a
+stated primary key as payload without using it to address or update rows.
+Under Relational Document Layout write completed nulls as JSON null at
+the member's path and preserve undeclared document keys.
 
-A readless statement that **matches zero rows succeeds with zero affected rows —
-never an error** — and its verb returns `0`. Ordinary SQL set semantics already make `update … where
-<predicate>` and `delete … where <predicate>` no-ops when nothing matches; a
-predicate-selected write that matches nothing simply wrote nothing. This is
-categorically distinct from the shortfall an
-**observation-backed** per-row write raises (`m-concurrency` / `m-temporal-write`),
-which fires when a row the caller **did** match and observe was concurrently
-changed underneath it. Both effective strategies raise it, and the settled gate
-decides which one it is: a gated shortfall is an Optimistic Conflict, an ungated
-one a Stale Write (`m-unit-work`). Matching nothing is never either.
+Matching zero rows succeeds and returns zero.
 
 An `amend` whose assignment list is empty is the **empty amendment**. It is
 judged exactly as any other predicate-selected write is — its target, including
@@ -128,19 +67,11 @@ stores is not empty.
 
 ### A predicate-selected write executes at its call
 
-Unlike a keyed write, a readless predicate never reveals which rows it touches:
-its read/write set is whatever the predicate matches when its statement runs.
-Its statement therefore runs **at the call**, never from the buffer, and every
-write buffered before it reaches the database first. A nonempty
-predicate-selected write opens one Flush with the `predicate-write` trigger
-(`m-unit-work`, `m-execution-lifecycle`), which executes and completes every
-Write Group the unit of work buffered before it and then the predicate's one
-statement; with nothing buffered, that statement is the Flush's only work. It is
-never buffered, claims nothing, joins no Write Group, and is planned apart from
-every buffered write, so no write is ordered across it and its statement executes
-exactly once. The statements a transaction emits are therefore those of an
-authored order in which every write buffered before the predicate write precedes
-it and every later write follows it.
+At the call, open one `predicate-write` Flush for a nonempty write.
+Execute and complete all earlier buffered Write Groups first, then
+run the predicate statement once. Plan it separately. It is never
+buffered, claims nothing and joins no Write Group. No later write
+may move ahead of it.
 
 The verb returns the **affected-row count** of that one statement as an integer:
 
@@ -167,7 +98,3 @@ the Flush without dooming the attempt or returning the completed writes to the
 buffer, while a failure lowering, executing, or enforcing it dooms the attempt
 (`m-unit-work` *Abort*). A statement error therefore surfaces at the verb; a
 constraint the database defers still fails at commit.
-
-A predicate write starts from an operation, observes nothing, and so writes
-only a target that needs no per-row observation. Buffered collapse instead
-combines already admitted writes under Unit Work’s evidence rules.

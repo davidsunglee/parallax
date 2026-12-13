@@ -1,29 +1,15 @@
 # m-navigate — Relationship Navigation
 
-`m-navigate` specifies how **relationship navigation** turns into joins, and it
-owns **cross-entity as-of propagation**. It consumes the symmetric Relationship
-Facet from `m-relationship`; it never reparses descriptor declarations or pairs
-reverse directions. Per the dependency graph, `m-navigate` also depends on
-`m-predicate` (the quantifiers, presence tests, dotted to-one paths, and
-target-local narrowings it gives behavior **are** algebra vocabulary) and
-`m-temporal-read` (a pinned as-of value propagates per navigation, one
-relationship step of a path). The
-**SQL emission** for these nodes is `m-sql`; this module ties the algebra to
-observable behavior. Deep fetch — eagerly populating an object graph while
-eliminating N+1 — builds on navigation and is `m-read-planning`.
+`m-navigate` owns relationship joins and as-of propagation. Consume
+`m-relationship`'s symmetric Relationship Facet without reparsing or
+pairing reverse declarations. `m-sql` owns SQL emission and
+`m-read-planning` owns deep fetch.
 
 ## Navigation → join semantics
 
-A relationship (`m-relationship`) is a named association whose resolved
-Relationship Metadata carries a structured Attribute-to-Attribute join and
-cardinality. From that accepted facet value two things are derived, and an
-implementation **MUST** derive them mechanically (the user never writes an
-execution-time join):
-
-- the **correlation columns** — the owning-entity key column and the related
-  entity's foreign-key column;
-- the **cardinality** — `one-to-one` / `many-to-one` (to-one) versus
-  `one-to-many` (to-many).
+Derive correlation columns and cardinality mechanically from the
+resolved Attribute-to-Attribute join and Relationship Metadata.
+`one-to-one` and `many-to-one` are to-one, `one-to-many` is to-many.
 
 A **to-many** relationship is reached only through a quantifier (`m-predicate`
 `any` / `all` / `none`), which lowers to a **correlated `EXISTS` sub-select**
@@ -49,51 +35,21 @@ prefix before the matched relationship, or a dotted path inside the operand, is
 still single-valued traversal. No form fetches the related object or marks a
 relationship loaded.
 
-An Include path segment names a **relationship**; a **value-object segment is
-invalid** there and MUST be rejected (`m-read-planning`). A value object has no
-identity to correlate on — its inner fields are read *through* the owner by a
-dotted predicate path, never navigated to (`m-value-object`, "Materialization and
-navigation contract").
-
-The independent `referenceSql` oracle for a relationship predicate is a naive
-`key in (select fk from child where <inner op>)` subquery — an obviously-correct
-different formulation that the harness asserts returns the same rows
-(`m-case-format`).
+Address Value Object fields through their owner. Reject Value Object
+segments in Includes (`m-read-planning`).
 
 ## As-of propagation across relationships
 
-`m-navigate` owns cross-entity as-of propagation. When a read pins an as-of
-value on a temporal source entity (`m-temporal-read`), relationship predicates —
-the quantifiers, presence tests and matches, dotted to-one paths, and
-target-local narrowings that reach a related entity — and eager-loading paths
-(`m-read-planning`) **MUST propagate that value per navigation, matched by axis,
-to every temporal entity reached along the path.** The propagated value is
-auto-injected from the as-of model and **never written by the user**. It is part
-of the SQL for that navigation: inside the correlated sub-select or scalar
-subquery for a relationship predicate and inside the per-level child query for
-deep fetch. A to-one navigation's cardinality is therefore judged over the
-candidates visible at those coordinates — a temporal target's other milestones
-are not candidates. Because one object's milestones never overlap on every axis
-(`m-temporal-write` *Milestones of one object never overlap*), a navigation
-correlated to the target's logical key and selecting one coordinate on each of
-its axes reaches at most one milestone; the coordinates that count are the ones
-propagated to that navigation, not the root's selection. At each temporal target
-the propagated value drives *that entity's own* as-of predicate: **latest**
-lowers to the single equality `to = infinity`; an **as-of instant** lowers to
-the half-open containment `from <= ? and to > ?`. Each axis propagates and
-lowers independently. A temporal query root already carries one canonical
-selection per declared axis. When a reached target declares an axis the query
-root does not carry, that unmatched target axis selects **latest**.
+Propagate the root's pinned coordinates automatically through every
+relationship predicate and Include step, matched by axis. Non-temporal
+entities carry no term and never interrupt propagation. A target axis
+absent at the root selects Latest. Apply each target's own `m-temporal-read`
+predicate inside the navigation or fetch after the correlation or
+gathered keys, binding Valid Time before Transaction Time.
 
-A **non-temporal** entity in the path carries **no** as-of term and does not
-interrupt propagation past it. A **temporal** entity reached from a non-temporal
-root defaults every axis to latest. Because
-each entity reconstructs the milestone whose interval *contains* the propagated
-date, a deep fetch as of an instant yields a **point-in-time-consistent object
-graph** — every entity as it stood at that instant, including now-superseded
-milestones. The propagated as-of term is appended **after** the navigation/IN-list
-predicate (the bind order is the correlation keys, then the per-dimension as-of
-binds, Valid Time first and Transaction Time second).
+Count only candidates visible at the navigation's coordinates. A logical
+key and one coordinate per axis select at most one milestone because
+milestones of one object never overlap (`m-temporal-write`).
 
 The rule extends from the query algebra to **object graphs**: every included
 relationship inside a snapshot graph (`m-snapshot-read`) resolves the target
@@ -128,32 +84,9 @@ relationship target's effective concrete set is rejected
 (`narrow-outside-relationship-target`, `m-case-format`) — narrowing to a concrete
 outside the reachable set, even a **sibling** sharing the family root, is invalid.
 
-The lowering per strategy (fixed by `m-sql`):
-
-- **`table-per-hierarchy`** — one shared child table, so a polymorphic quantifier
-  is a **single correlated `EXISTS`** whose sub-select carries the correlation predicate
-  **plus the interior tag predicate** over the effective set's `tagValue`s
-  (`t1.kind = ?` for one concrete, `t1.kind in (?, …)` for several, in the family's
-  canonical alphabetical order, `m-inheritance`). An abstract-**root** target spans
-  the whole shared table and injects **no** tag predicate; an abstract-**subtype**
-  (or narrowed) target injects the `in`-list so sibling branches in the same table
-  are excluded.
-- **`table-per-concrete-subtype`** — each concrete subtype has its own table, so
-  a polymorphic quantifier is a **grouped `OR` of one correlated `EXISTS` per
-  effective concrete subtype**, in the family's canonical **alphabetical order**
-  (`m-inheritance`): `(exists (select 1 from invoice …) or exists (select 1 from
-  memo …) or exists (select 1 from receipt …))`. The grouped `OR` is a **flat
-  left-deep** chain (`m-sql` rule 1), so each branch's `EXISTS` alias continues
-  the single source-order sequence (`t1`, `t2`, `t3` — the outer query is `t0`);
-  it is never hand-folded right-nested. A single concrete is one `EXISTS` (no
-  grouping). A to-one navigation instead reads every declared concrete table in
-  one scalar subquery, its branches joined by `union all`.
-
-**As-of propagation** (above) is unchanged by polymorphism: the root as-of value
-propagates per navigation, matched by axis, to **every temporal concrete
-branch** reached — evaluated at the root's pinned coordinates, appended after
-each branch's correlation predicate (and, for `table-per-concrete-subtype`, per
-`EXISTS` branch).
+Apply the [polymorphic quantifier rules](m-sql.md#polymorphic-relationship-quantifiers).
+Propagate as-of values to every temporal concrete branch after its
+correlation predicate.
 
 ## Dependent and reverse relationships
 
@@ -167,9 +100,6 @@ each branch's correlation predicate (and, for `table-per-concrete-subtype`, per
 
 ## What the harness verifies
 
-For each relationship-predicate case the compatibility harness (`m-case-format`)
-asserts the standard read layers: the golden SQL returns exactly `then.rows`,
-and the naive `key in (select fk …)` oracle returns the same rows. A to-one
-navigation's refusal of several candidates is asserted against each provider's
-native error. The Database Call and object-graph assertions specific to eager
-loading are `m-read-planning`.
+Read cases compare golden results with `then.rows` and independent
+`referenceSql` (`m-case-format`). Check a multi-candidate scalar
+navigation against the provider's native error.

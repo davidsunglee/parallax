@@ -1,28 +1,15 @@
 # m-planned-step — Planned Steps and State Observations
 
-`m-planned-step` specifies what a finalized write means — its Planned Steps and the
-Write Target, Write Gate, and Affected Rows Policy they are stated in — the State
-Observation a write against existing state retains, including a temporal write's
-Predecessor Row, and the neutral vocabulary of the payload a write persists. Per
-the dependency graph it depends on `m-core`, `m-metamodel`, `m-predicate`,
-`m-inheritance`, `m-document-codec`, and `m-temporal-read`, and on nothing that
-buffers, plans, executes, lowers, or places a write. `m-unit-work` plans buffered
-writes into these steps and carries each observation to the write it settles;
-`m-write-payload` prepares what each write persists; `m-sql` lowers the steps with
-those prepared values (`m-sql` *Compilation boundary*). None depends on another
-for it.
+`m-unit-work` settles writes into Planned Steps using State Observations.
+`m-write-payload` prepares their persisted values. `m-sql` lowers them.
 
 ## Planned Steps
 
-A **Planned Step** is one semantic effect of a write on stored rows: the **Write
-Target** it addresses — a set of keys, a resolved predicate selection, or one
-milestone's complete address — what it assigns or opens, the concurrency condition
-it carries, and the effect it expects, all settled before SQL lowering. One
-statement may carry several steps (`m-execution`). A conforming implementation
-distinguishes these kinds of step, because each has its own statement form and
-expected effect; how it represents them is private. A step is stated in Attribute
-and Value Object identities, never in physical columns, property names, or SQL
-order.
+A **Planned Step** settles one stored effect before SQL lowering:
+its Write Target, assignments or openings, concurrency condition and
+expected effect. State it in Attribute and Value Object identities,
+never columns, property names or SQL order. Distinguish the following
+kinds regardless of representation or shared statement (`m-execution`).
 
 | Step | Meaning | Expected effect |
 |---|---|---|
@@ -36,21 +23,15 @@ order.
 
 ### Write Rows, Row Origin, and Close Cause
 
-A **Write Row** is one represented row's state before settlement decides how it
-is realized — opened, or revised in place where the attempt owns its
-predecessor — and does not imply that every represented row changed: a new
-lineage and carried state are equally Write Rows. It is what a Planned Insert's
-entries are.
+A **Write Row** represents state before settlement chooses opening or
+in-place revision, including carried state. Planned Insert entries
+are Write Rows.
 
-A Write Row's **executed assignments** are the members it states explicitly —
-the authored assignments of the write that produced it, plus any audit value
-finalization added — each holding the value the row holds. Every other member of
-a carried or changed row is its predecessor's own state. An assignment is
-executed whatever value the predecessor already holds there: an equal authored
-value is still an assignment, and nothing infers executed members from value
-inequality or from whether a cell is its predecessor's own object. Rows the same
-assignments reach share one executed set. A new lineage writes every member it
-holds, so it needs none.
+Its **executed assignments** are authored assignments plus audit values
+added by finalization, each with the row's value. Other members come from
+the predecessor. Infer nothing from equality or object identity. Rows
+reached by the same assignments share one executed set. New lineages
+write every member they hold and need no such set.
 
 **Row Origin** says how a Write Row came to be, and each row has its own, so a
 multi-row insert whose rows have different origins keeps that distinction:
@@ -94,22 +75,18 @@ it is one of three meanings:
 
 ### Write Gate and the concurrency decision
 
-A **Write Gate** is the extra equality condition a step's statement carries: a
-**Version Gate** compares one row's version with what was observed, and a
-**Temporal Gate** one milestone's Transaction-Time start. A step with neither is
-**Ungated**, which the effective Locking strategy records as a decision rather
-than as a missing gate. The gate rule itself is uniform across update, delete,
-and close and belongs to `m-concurrency`.
+A **Write Gate** adds an equality condition. A **Version Gate** compares
+a row's version with the write's starting version (`m-unit-work` *Version
+values are framework-owned*). A **Temporal Gate** compares a milestone's
+Transaction-Time start. Record **Ungated** explicitly when neither applies.
+`m-concurrency` governs gate presence uniformly across verbs.
 
 ### Affected Rows Policy
 
-Every surviving non-insert step carries a **fully resolved** Affected Rows
-Policy before lowering. The **target** decides the expected cardinality and the
-**concurrency decision** decides the shortfall classification (ADR 0044). A
-step's expected effect is any count for a predicate-selected step, the number of
-keys for a keyed step, and one for a milestone. A shortfall is classified
-`MissingTarget`, `StaleWrite`, `OptimisticConflict`, or `FailedPrecondition` as
-follows:
+Resolve each non-insert step's Affected Rows Policy before lowering.
+The target expects any count for predicate selection, the key count
+for a keyed step and one for a milestone. The concurrency decision
+classifies shortfalls:
 
 - a **gated** shortfall is `OptimisticConflict`, or `FailedPrecondition` where
   the gate binds a caller's stated revision rather than an observation;
@@ -148,33 +125,19 @@ ObjectStateKey =
   | TemporalObjectStateKey(object, milestone)
 ```
 
-An **Object Key** is Entity Identity plus ordered primary-key values and
-deliberately carries no version and no temporal coordinate: it addresses the
-object **across** its states, which is what write coalescing, cancellation, and
-buffered-insert recognition each ask about. An **Object State Key** addresses
-**one** of those states, which is what observation eligibility and claims
-ask about. Inserts and unversioned Non-Temporal writes observe no state and
-therefore have no Object State Key at all; the absence is the missing arm,
-never a key with an empty coordinate. The two differ in what follows from that
-absence: an insert opens a row and has no prior state for anything to be about,
-while an unversioned Non-Temporal existing-row write does write against a stored
-row and is claimed at that row's **Object Key** (`m-unit-work` *Observed-State
-Coalescing*), whose shared row lock is its evidence. Both keys address **one** object.
+An **Object Key** combines Entity Identity and ordered primary-key
+values across states for coalescing, cancellation and buffered-insert
+recognition. An **Object State Key** identifies one observed state for
+eligibility and claims. Always derive its coordinate from the observation's
+own evidence. Never address observations by identity alone.
 
-An implementation **MUST NOT** address observations by identity alone. Two reads
-of one primary key may observe two different states — two generations of one
-versioned row, or two milestones of one chain — and a slot keyed by identity
-alone would let the second erase the first, after which a write settles against
-a state its own value never came from. The version or milestone coordinate
-**MUST** be derived from the observation's own evidence, so a recorder cannot
-address an observation by a state other than the one it is recording.
+Inserts and unversioned Non-Temporal writes have no Object State Key.
+Only the latter claim the stored object's Object Key under a shared
+lock (`m-unit-work` *Observed-State Coalescing*).
 
-A snapshot graph's resolution key (`m-snapshot-read`) carries the *query's*
-lowered as-of coordinate, because a node's pin drives its relationship
-dereferencing. An Object State Key carries the *observed milestone's own*
-coordinate, so two **distinct** pins that resolve to **one** milestone name
-**one** observed state: an observation records what was read, not the reading,
-and a milestone read twice is one piece of evidence.
+Unlike a snapshot resolution key (`m-snapshot-read`), a temporal state
+key uses the observed milestone, so distinct query pins resolving to one
+milestone give one piece of evidence.
 
 ### Predecessor Row
 
@@ -203,23 +166,11 @@ predecessor to obtain the key, milestone bounds, and complete state; the read
 that observed it projects the Structured Column for that observation anyway, and this rule says only that the observation path carries the value
 forward instead of discarding it once known members are decoded.
 
-The successor is then built by patching that retained document
-(`m-document-codec`) **at its executed assignments' paths alone** rather than by
-re-encoding decoded members (`m-write-payload`). That is what preserves keys a newer application
-version wrote: an application that predates a key it never declares still
-carries that key across a close-and-insert, and so does every member the mutation
-left alone.
-
-An assigned occurrence is where `m-edit`'s carry-forward stops. Assigning one
-replaces the subtree stored at its path, whole and at either cardinality, so an
-omitted declared member is absent in the successor and a key no member declares
-does not survive inside it — the author stated a complete value, and no stored
-member is merged back into it. That holds for an assigned occurrence equal to
-the stored one too: it is executed, so the undeclared keys inside the stored
-subtree are gone. An explicitly null occurrence stores JSON null. Everything
-outside an assigned occurrence — every unassigned occurrence, every unassigned
-document-resident Attribute, and every undeclared key at any position the
-mutation did not name — rides forward exactly as stored.
+Patch the retained document only at executed assignment paths
+(`m-write-payload`). Replace an assigned occurrence's entire subtree at
+either cardinality even for equal values. Omitted members and undeclared
+keys inside that subtree disappear. Explicit null stores JSON null.
+Preserve everything outside the assignments exactly as stored.
 
 ## Write payloads
 

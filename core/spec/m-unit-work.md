@@ -1,76 +1,32 @@
 # m-unit-work — Transactions & Unit of Work
 
-`m-unit-work` is the unit of work: the coordinator of one writable transaction
-attempt that **buffers, finalizes, and flushes** writes, and the automatic
-read-correctness rules that make that attempt's reads safe. It is expressed entirely in terms of **operations
-and object state** (`m-predicate`): it depends on `m-predicate`, on `m-wire` for
-serialized write-literal conversion, on the execution port `m-db-port`, on
-`m-temporal-read` for the coverage it judges, on `m-planned-step` for the Planned
-Steps it produces and the State Observations it carries, on
-`m-temporal-write` for the temporal expansion it drives, on `m-concurrency` for
-each Entity's Effective Concurrency Strategy, version source, and what its writes
-settle against, and on `m-edit`, which distinguishes authored assignments from state carried by
-derivation, but **not** on `m-sql`. The
-dialect-specific SQL the unit of work executes (the read-lock suffix, the
-set-based forms) is produced by `m-sql` and run by the execution runtime
-(`m-execution`) through the step-execution, flush, and row-acquisition
-ports this module declares, so `m-unit-work` takes no direct edge to SQL generation.
-Bounded automatic retry (`m-auto-retry`) coordinates replay of attempts.
-
-`m-unit-work` also owns **write finalization**: the Write Planner and its planning
-order, which settle buffered writes into `m-planned-step`'s Planned Steps;
-the authoritative affected-row enforcer; and the Write Effect Error family that
-enforcer raises (ADR 0041, ADR 0048). Its planner owns collapse batching over
-admitted writes and prepared rows, without an injected batching strategy.
-`m-predicate-write` owns only readless predicate policy, which this module consults
-when preparing a predicate write.
-Concurrency policy is a fact of the accepted model, which this module reads from
-the model's Concurrency Facet and applies to its own attempt state.
+The **unit of work** admits writes, coordinates their evidence, finalizes
+them into Planned Steps and enforces affected rows. Its planner owns collapse
+without an injected batching strategy. `m-execution` supplies step execution,
+flush and row acquisition. See [the module graph](modules.md) for dependencies.
 
 ## The unit of work
 
-A **unit of work** coordinates the writable work of one transaction attempt:
-the scope within which object reads and writes are coherent. It is not the
-transaction. The attempt opens the native transaction and owns its lifetime —
-whether it still admits work, whether it is rollback-only, and the first cause
-that made it so (`m-execution` *Attempts*) — and the unit of work consults and
-dooms that lifetime rather than holding a state of its own. A read-only attempt
-opens a transaction with no unit of work at all. Within one unit of work:
+One writable transaction attempt has one unit of work. The attempt owns
+the native transaction and its lifetime, including rollback-only status
+and first cause. The unit of work consults and can doom that lifetime.
+Read-only attempts have no unit of work. Bindings choose boundary syntax.
 
-- Writes are **buffered** as pending operations, not flushed eagerly. At the
-  unit-of-work boundary they are **finalized** — combined, batched, and ordered
-  to respect foreign-key constraints — then flushed in one pass.
-- A read that depends on a not-yet-flushed write **MUST** observe that write: the
-  unit of work flushes pending writes before serving a dependent read
-  (read-your-own-writes), so a query never returns stale in-transaction state.
-- A predicate-selected write's one readless statement runs **at its call**
-  (`m-predicate-write`): it never enters the buffer, and every write buffered before
-  it is flushed first, in the same flush as that statement.
-- Those three are the **whole** trigger vocabulary: a **read dependency**, a
-  **predicate write**, and the boundary's **pre-commit** flush. There is no size
-  threshold, no periodic flush, and no caller-invoked one — physical write
-  timing stays encapsulated, and a flush that reached the database is therefore
-  attributable to exactly one of the three. The joined (nested) boundary adds no
-  further trigger: it shares the outer unit of work's buffer, and the outer
-  boundary's pre-commit flush is what flushes it. The last trigger is named for
-  when it runs, because **finalization** already names what planning does on
-  every flush of every trigger.
+Buffer writes until one of exactly three **flush triggers**. Every flush
+finalizes pending work, combining, batching and ordering it in one pass.
 
-Where an implementation owns connection lifetimes (`m-db-port`), each **attempt**
-holds one connection. It is acquired after the attempt begins and before the
-physical boundary opens, every read, flush and participating delivery
-inside the attempt runs on it, and it is released **before the attempt
-finishes** — so a retry acquires afresh rather than replaying over what its
-predecessor left, and the same physical connection coming back is the resource's
-own business rather than the loop's. An attempt that cannot acquire one runs no
-callback and opens no boundary: it is a boundary that never opened, with nothing
-to undo and nothing to replay (`m-auto-retry`).
+- **Read dependency** — flush before serving a dependent read, which MUST
+  observe the attempt's own writes.
+- **Predicate write** — execute the nonempty readless write at its call,
+  after all earlier buffered writes in the same flush (`m-predicate-write`).
+  The predicate write itself never enters the buffer.
+- **Pre-commit** — flush at the outer boundary. Joins share its buffer and
+  add no trigger.
 
-> **The transaction boundary is user-specified, per-language.** How a unit of
-> work is opened and committed — a closure, a context manager, a decorator, an
-> explicit `begin`/`commit` pair — is an idiomatic, per-language concern and is
-> pinned down in the per-language spec, **never** in raw SQL terms in core. Core
-> mandates the *observable effects within and at* the boundary, not its syntax.
+Where the implementation owns connections, acquire one per attempt after
+it begins and before opening the boundary. All participating work uses it.
+Release it before the attempt finishes, even on retry. Failed acquisition
+opens no boundary and runs no callback (`m-auto-retry`).
 
 ### No cross-read identity promise
 
@@ -86,30 +42,11 @@ not.
 
 ## Abort
 
-The attempt a unit of work coordinates either **commits** or **aborts** (rolls
-back). A commit makes its writes durable and observable; an **abort discards
-them entirely**. The
-observable contract:
-
-- An abort issues **none of the writes still buffered**: it **MUST** discard
-  them unsent, running no Flush and presenting no statement for them.
-- A write performed inside a unit of work that aborts **MUST NOT** be observable
-  after the abort — whether it was still **buffered** or had been
-  **force-flushed** to serve a dependent read (read-your-own-writes). A find
-  issued after the abort **MUST** re-resolve and observe the **pre-transaction**
-  state.
-- The transaction callback's return value is **withheld on abort**: if the unit
-  of work rolls back — or its commit fails — the operation **fails** rather than
-  returning the callback value as though it were durable (promoting ADR 0006 into
-  normative text).
-
-This reconciles the abort contract with the **read-your-own-writes forced flush**.
-The forced flush is safe precisely *because* it lands **inside the still-open
-atomic scope** the abort discards: the unit of work may push a buffered write to
-the database mid-transaction so a dependent read observes it, yet an abort still
-erases that write — the flush never escapes the transaction it belongs to. An
-implementation **MUST NOT** satisfy read-your-own-writes with a flush that survives
-the abort.
+Commit makes writes durable. Abort MUST discard buffered writes unsent,
+without a Flush, and roll back all executed writes, including those flushed
+for reads. A dependent read before abort sees the writes. A subsequent find
+after abort MUST re-resolve against the pre-transaction state. Abort and
+failed commit both withhold the callback result.
 
 A failure while a flush **executes** its Write Plan — a database error, an
 affected-row shortfall, or a failure applying a completed settled write (*Write
@@ -125,73 +62,28 @@ dooming the attempt and returns none of those writes to the buffer, while a
 failure lowering, executing, or enforcing it dooms the attempt as any execution
 failure does.
 
-The suite proves this with **rollback scenarios** in two forms. In the
-**grouped** form (`m-case-format`'s scenario-step `uow` grouping) the observing
-find, the doomed write, and a find RE-ISSUED INSIDE the still-open transaction
-all share one unit of work, so that re-issued find is the forced-flush
-read-your-own-writes case above: it **MUST** observe the write (the deletion,
-the new value) *before* the group's abort, proving the forced flush lands inside
-the atomic scope the abort erases. In the **ungrouped** form a write step's unit
-of work aborts with its write still buffered, and that write **MUST** issue
-nothing, proving buffered writes are discarded unsent. In both, a find issued
-after the abort, outside the aborted unit of work, **MUST** re-resolve and
-observe the original, pre-transaction rows, never the aborted write.
-
 ## Write instruction vocabulary
 
-Every write a unit of work buffers — from any frontend, of any shape below — is a
-neutral **write instruction**, the write-side analogue of the Object
-Query. The canonical, language-neutral shapes are hosted in
-[`write-instruction.schema.json`](../schemas/write-instruction.schema.json), mirroring
-how `m-predicate` hosts `predicate.schema.json`; `m-case-format` and
-`m-conformance-adapter` reference that shape rather than redefining it. There are three:
+Every buffered write is a neutral **write instruction**. The
+[write instruction schema](../schemas/write-instruction.schema.json)
+defines the three neutral forms.
 
-- a **keyed** instruction — a `mutation` on one `entity` carrying the flat
-  attribute-named neutral write input of one object (`row`), authorized by the
-  source it was stated through: `insert` opens a row, `amend` assigns the members its row
-  names, `replace` states the object's complete writable state
-  (*Source-authorized replacement*), and `delete` / `terminate` end it, each
-  with its bounded `*Until` form where one exists;
-- a **predicate-selected** instruction — an `amend`, `replace`, or `delete` of
-  every row of a `target` (`entity` plus a bare `m-predicate` predicate)
-  matching that predicate, with `assignments` on the amendment and a `row`
-  stating the complete writable state on the replacement, written by one
-  readless statement at its call and so admitted only over an unversioned,
-  non-temporal target, which has no history to close and no Valid Time to bound
-  (`m-predicate-write`);
-- a **target** instruction — an amendment (`amend` /
-  `amendUntil`), a complete replacement (`replace` / `replaceUntil`), a
-  deletion (`delete`), or a termination (`terminate` / `terminateUntil`) of the
-  one existing `entity` object its `row` names by primary key, carrying exactly
-  one caller's starting revision as `ifVersion` or `ifTxStart`
+- **Keyed** — an insert, or a source-authorized amendment, replacement,
+  deletion or termination of one object.
+- **Target** — a caller-conditioned mutation of one existing object
   (*Target writes*).
+- **Predicate-selected** — a readless amendment, replacement or deletion
+  (`m-predicate-write`). Only this form embeds an `m-predicate` node.
 
-The embedded predicate is a canonical `m-predicate` node, legal vocabulary here
-because `m-unit-work` already depends on `m-predicate` (the dependency-graph edge);
-the write instruction is the sole place the write side reaches the algebra.
+**How a write instruction spells the Entity it addresses.** Apply the
+`m-metamodel` parse rule and `m-predicate` reference resolution to `entity`,
+`target.entity` and the Entity prefix of `assignments[].attr`. Accept a
+unique bare local name or the canonical spelling. Serialize all three
+canonically. Each assignment appends one member name. Its owner must resolve
+to the target by identity, so an ambiguous bare name is refused even if it
+matches the target's local name.
 
-**How a write instruction spells the Entity it addresses.** A keyed or
-target instruction's `entity`, a predicate-selected instruction's
-`target.entity`, and the Entity prefix
-of every `assignments[].attr` all carry an Entity spelling, and all three obey
-`m-metamodel`'s identifier constraint and parse rule: an Entity's local name begins
-capitalized, every namespace segment is lowercase, every member identifier is
-lowercase-initial, and the last capitalized segment of a dotted reference is the
-Entity's local name. Each position therefore admits exactly the two spellings a
-reference position admits (`m-predicate`) — the bare local name, legal wherever it
-names one declared Entity, or the canonical `<namespace>.<Entity>` — and resolves by
-the same rule. An `assignments[].attr` is that Entity spelling followed by one
-member identifier: `Account.balance`, `parallax.compatibility.Account.balance`.
-
-Input is permissive and output is exact here exactly as it is in the Predicate
-algebra: a frontend accepts either spelling, and every durable write instruction
-it **serializes** MUST carry the resolved canonical one at all three positions.
-The owner of an `assignments[].attr` is measured by IDENTITY rather than by text,
-so a canonical owner names the write's exact target while a bare one two
-namespaces share resolves nowhere and is refused — never silently matched against
-the target's local name.
-
-Two structural rules keep the instruction framework-honest:
+Two structural rules apply:
 
 - **The instant surface is dimension-explicit.** A Bitemporal write's authored
   Valid-Time lower bound is `validFrom`; bounded writes use `until` for the
@@ -202,16 +94,9 @@ Two structural rules keep the instruction framework-honest:
   instruction field — it is supplied at flush from the Clock Strategy (ADR 0010),
   so no caller-facing shape can smuggle one in. Compatibility-case `at` is harness
   clock context, not an alias or an instruction member.
-- **The transaction observation is not an instruction field.** The framework-owned
-  optimistic version / observed `in_z` a gated write binds (`m-concurrency`) is attached
-  **per materialized row at flush**, never carried on the durable instruction: the
-  reserved `observedVersion` control key and both halves of an observed milestone's own
-  coordinate (`observedTxStart` / `observedValidStart`) are explicitly **forbidden**
-  on a `write-instruction.schema.json` write row, so an observation cannot round-trip
-  as instruction state — the structural guarantee that versions stay framework-owned
-  (ADR 0013). Neither milestone coordinate is a row cell at any location: a
-  temporal write observes a whole predecessor milestone, which no flat row cell can
-  name.
+- **Observations** attach per materialized row at flush. The instruction
+  never carries them. Its rows forbid `observedVersion`, `observedTxStart`
+  and `observedValidStart`. A gate's evidence remains framework-owned.
 
 A conforming implementation **MUST** round-trip every canonical instruction
 document losslessly (`serialize(deserialize(x)) == x`), the write-side of the
@@ -233,10 +118,8 @@ one `Json` value and is not recursively inferred as neutral leaf types.
 
 Wire failures map to `neutral-literal-type-mismatch`,
 `neutral-literal-noncanonical`, or `neutral-literal-out-of-space`, with the
-canonical member identity and document path. The previous
-`write-value-type-mismatch` rule is retired for resolved scalar leaves. Unknown
-members, wrong document carriers, multiplicity violations, missing required
-members, nullability, and other structural failures retain their existing rules.
+canonical member identity and document path. Structural errors retain
+their own rules. Resolved scalar Wire failures do not use `write-value-type-mismatch`.
 
 Every ingress crosses one admissibility judgment. It resolves the target first
 and judges whether it admits the write. A target whose
@@ -309,58 +192,27 @@ destroys follows from its mutation, never from its row.
 
 ### Writes to a ReadOnly family
 
-A family's Persistence Mode states whether Parallax accepts persistence writes to
-it (`m-descriptor`), and the effective mode is the root's, shared by every
-position of the family (`m-inheritance`). A model-aware validator **MUST** refuse
-every write whose resolved target's effective Persistence Mode is `ReadOnly`, with
-the pre-SQL rule `read-only-write-target` (`m-case-format` *Rejected cases*). The
-rule covers every keyed, target, and predicate-selected mutation, at a standalone
-Entity, an abstract root, an abstract subtype, and a concrete subtype alike. It is
-judged against the effective mode, never a local declaration, so a descendant that
-declares nothing is refused when its root is `ReadOnly`.
+After resolving the target, refuse any write to an effectively ReadOnly
+family as `read-only-write-target` before judging anything else. This
+includes empty amendments and all mutations at every family position.
+Use the root's mode (`m-inheritance`). Earlier ingress checks of arguments,
+source shape, provenance and pins, and target resolution failures keep their
+order.
 
-The judgment follows target resolution and precedes every other judgment of the
-write: a keyed or target write's applicability and revision
-arguments, a predicate-selected write's readless-target, predicate, and family
-refusals, and every payload rule, so no verb, window, revision, predicate, or
-payload could make the write admissible and none is weighed. A target spelling
-that names no Entity, or names one ambiguously, keeps its own refusal. Refusals
-an ingress makes before a write reaches preparation — a source's shape,
-provenance, or pin, or an argument parsed without the model — keep their order.
-An empty amendment is judged like any other, so stating nothing never lets a
-write to a ReadOnly family pass as eliminated work.
-
-The refusal is a preparation refusal: nothing is buffered, no Read Evidence is
-admitted, nothing pending is flushed, no SQL is issued for the write, and the
-attempt is not doomed. A caller that catches it may keep writing and commit what
-it buffered before and after. Reads of a ReadOnly family are unaffected, and
-stored state for one is established outside modeled execution.
+This preparation refusal admits no evidence, buffers or flushes nothing,
+issues no SQL and leaves the attempt usable. Reads are unaffected. Stored
+state for these families is established outside modeled execution.
 
 ### Write value provenance
 
-A keyed frontend verb is handed a **value**, not an instruction: the instruction's
-row is derived from that value. Which verbs accept a given value is decided by the
-value's **provenance** — which framework-managed source, if any, produced it from a
-read — and never by whether an author has since changed it. Editedness answers a
-different question: it decides what a write *contains*, not whether the verb the
-author called was the right one.
+Provenance decides which keyed verbs accept a value. Edits determine
+what it assigns. One **framework-managed source** comprises a managed value
+lifecycle over one store, across its connections, scopes and transactions.
 
-A **framework-managed source** is one managed value lifecycle: the machinery that
-materializes values from reads and attaches to each the state by which it later
-recognizes its own. A source is not a connection, an Execution Scope, or a transaction. Any
-number of those sharing one lifecycle over one store are **one** source, and a
-value any of them read is a value that source produced. Provenance therefore
-carries no cross-read guarantee, and none is asked of it: whether a write may
-proceed from a row an earlier read returned is settled by whether the writing unit
-of work **observed** that row, which the observation requirements decide on their
-own and independently of which reader produced the value.
-
-A managed source recognizes a keyed write value as its own through the
-**publication provenance** it records when it publishes the value from valid
-Entity State: the concrete Entity, the source Pin, and whether the result root
-conforms. That provenance needs no write evidence, so a value a standalone read
-or a read-only transaction published is a stored value of its source exactly as
-one a writable attempt's read published.
+**Publication provenance** records the concrete Entity, source Pin and
+result root's conformance at publication. It identifies values a source
+published from valid Entity State, including standalone and read-only
+results. It is independent of write authorization.
 
 **Read Evidence** is the opaque record a read of a **writable transaction
 attempt** attaches beside that provenance, by which a later write finds what that
@@ -380,11 +232,8 @@ root's graph, including a node whose Entity State is also reached by
 a separate valid root. The separate root-local node is a stored value and may
 carry its own Read Evidence; the classified root's node may borrow neither.
 
-Provenance has exactly three answers for a given verb, and they **partition** the
-values that verb can be handed: no valid managed read admitted the value as a
-keyed source, the source this verb writes through did, or a **different** managed
-source did. Each answer is a refusal for one family of verbs, so a refused value
-always has exactly one code:
+Before deriving any row, distinguish values produced by this source, another
+managed source or no valid managed read. The closed neutral refusal set is
 
 ```text
 WriteValueRefusal = NotStored | AlreadyStored | ForeignLifecycle
@@ -408,46 +257,16 @@ WriteValueRefusal = NotStored | AlreadyStored | ForeignLifecycle
   reads the same store: a value's stored counterpart is only the one the writing
   source itself produced, and no verb may treat another source's value as its own.
 
-The set is **closed**, and the tags are **neutral**: each names a class of value a
-verb rejects, never a language's exception type. The one fact an implementation
-**MUST** be able to decide about a value it is handed is *which of those three
-answers holds* — no valid managed read admitted it, this verb's own source did, or
-another managed source did — which any implementation that materializes values
-already knows at the moment it publishes them. How that fact is retained —
-carried on the value, held in an implementation-owned
-registry — is the implementation's own affair, and no conforming behavior depends
-on the choice.
+How a source retains provenance is implementation-defined. Refusal stops
+before row derivation, buffering, planning or database access. An insertion
+does not change provenance. Check its authority on the value itself before
+deriving a row, never by matching keys. Without authority a value no read
+produced remains NotStored even if it cannot supply a row (*Keyless drafts*
+has its own earlier check).
 
-The partition is over **provenance**; whether a given answer *refuses* is the
-verb's question, and NotStored is the one answer whose refusal a second fact can
-lift. The value an insertion was stated through keeps the NotStored provenance —
-no read produced it — but it carries that insertion's authority, and the
-insertion opened a row for the write to address. **Read-your-own-writes** is
-therefore normative: an implementation that refused such a value would refuse the
-developer spelling of *Insert-then-amend coalesces in place*, and its refusal
-would name the `insert` verb the developer had just called. The exemption is the
-**authority the value carries**, never the object it names: a value of an object
-this unit of work inserted that carries no standing authority — one built
-independently with the same key, or derived before the insertion was admitted —
-is refused exactly as any other value no read produced is, and no other unit of
-work's insertion lifts anything.
-
-Three consequences are normative:
-
-- A value this verb's own source produced that no author has changed is **not** a
-  provenance refusal for an `amend` verb. Once its source is admitted
-  (*Current-attempt source admission*) it assigns nothing, so it buffers nothing,
-  claims no state, issues no statement, and raises nothing. Requiring an
-  author to test each value before writing it would defeat the change tracking
-  the framework performs on the author's behalf.
-- Every refusal is decided from provenance **before** the row is derived, so a
-  value a verb does not accept reaches no row derivation, no buffer, no plan, no
-  SQL, and no database. A refusal is never a translation of a lower-level failure
-  raised further down that path.
-- The read-your-own-writes exemption is decided the same way, from the authority
-  the value carries rather than from a row derived for it. A value that can key
-  no row at all carries none, so it reaches the NotStored refusal rather than
-  whatever failure deriving its row would have produced.
+An unchanged source is still eligible for amendment. Once admitted, an
+amendment assigning nothing claims and buffers nothing, issues no statement
+and raises nothing.
 
 The `delete`, `terminate`, and `terminateUntil` verbs derive an identity row alone
 and take no position on provenance; nor do target write verbs, which address
@@ -535,75 +354,50 @@ so it never allocates.
 
 ### Current-attempt source admission
 
-An ordinary source mutation — `amend`, `amendUntil`, `replace`, `replaceUntil`,
-`delete`, `terminate`, and `terminateUntil` handed a value whose provenance the
-verb accepts — is **admitted** only by Read Evidence a read of the **current
-writable transaction attempt** produced, under either Effective Concurrency
-Strategy, or by the standing authority of an insertion that attempt admitted
-(*Insertion authority*). A joined callback shares its attempt, so a value either
-of them read is current for both. A value a standalone read, a read-only
-transaction, or an earlier attempt produced is refused at the verb as a
-write-evidence failure tagged **`write-evidence-unavailable`**, before anything
-is buffered and before any database access, whatever key or revision it shares
-with the stored row: it participated in nothing the writing attempt can stand
-on. The strategy then decides what the participating read must also prove —
-under Locking, the shared lock it holds (*What licenses a Locking write*); under
-Optimistic, the observation the gate binds (`m-concurrency` *What each strategy
-promises*) — and evidence that reaches no state this attempt still protects is
-refused, as a write-evidence failure tagged **`write-evidence-consumed`**, as
-*Observation ownership and lifetime* states.
+After provenance checks, source mutations (amendment, replacement,
+deletion or termination) require the current writable attempt's Read
+Evidence or standing insertion authority under either strategy.
+Joins share the attempt.
 
-An admitted source mutation buffers and answers nothing, as a target write does
-(*Target writes*); an explicit read reports the saved state. Of the keyed verbs,
-only an insert answers a value (*Insertion authority*).
+- Refuse a standalone, read-only or earlier attempt's read at the verb as
+  `write-evidence-unavailable` before buffering or database access. Replay
+  never refreshes a captured value. A caller may state an earlier revision
+  through a target write.
+- Participating reads must also establish the lock or observation required
+  by `m-concurrency`. Evidence reaching no state the attempt still protects
+  fails with `write-evidence-consumed` (*Observation ownership and lifetime*).
 
-Admission precedes the empty amendment's elimination: an amendment that assigns
-nothing is dropped only once its source is admitted, so stating nothing never
-lets an ineligible source pass. Replay re-runs the callback's reads rather than
-refreshing a captured value, so a value an earlier attempt published licenses
-nothing in the attempt that replays it. A caller holding an earlier observation
-states the revision it observed through a target write instead
-(*Target writes*).
+Check admission even for an empty amendment, then drop it. Nonempty
+mutations buffer and return no value. Only inserts answer a keyed value.
+Read explicitly for saved state.
 
 ### Version values are framework-owned
 
-The version a gate binds **MUST** be one this attempt authentically observed for
-that row, under either strategy; under Locking that read is also what acquired
-the shared lock, and under Optimistic the database gate remains the concurrency
-authority. An implementation **MUST NOT** accept a caller-authored or
-reconstructed version value as the gate or as the new version: the new version
-is always computed from the observed one (`m-concurrency` *Version
-arithmetic*). "Caller-driven" refers to conflict *handling* only, never to the
-version *value*; a target write's stated revision is a precondition argument,
-not a version value in a row (*Target writes*).
+A versioned `UPDATE` or `DELETE` requires the starting version licensed
+by its authority:
 
-A keyed `UPDATE` or `DELETE` of a versioned row with no authentic observation is
-a **read-before-write** error under either strategy, refused at settlement before
-any DML: there is nothing from which to advance the version and, under
-Optimistic, nothing to gate on. A `DELETE` writes no version, but still requires
-the same evidence: current lock participation under Locking, or observed-version
-evidence a read of the current attempt retained under Optimistic.
+- For a read source, use the version this attempt observed or the one
+  its completed writes advanced that observation to.
+- For an insertion source after flush, use the version the attempt's
+  own writes left on that row.
+- For a target write, use the caller's stated `ifVersion` precondition
+  (*Target writes*).
+
+Never accept an assigned or reconstructed version in the row. An
+observation-requiring write without authentic evidence fails at
+settlement before DML as a **read-before-write** error. Under Optimistic
+gate on the starting version. Under Locking use the required participation.
+Advance on update under both strategies (`m-concurrency` *Version arithmetic*).
 
 ### What licenses a Locking write
 
-An observation is mandatory for a gated *and* an ungated observation-requiring
-write, and both strategies accept the same observation. The Locking strategy's
-ungated write is licensed by the **shared read lock** the observing read took,
-and it holds that lock on exactly the row it closes, because the two derive from
-one value: the write's address is the milestone its own written value came
-from, and the observation the address comes from is the record of the read that
-locked that milestone (`m-planned-step` *State Observation*). There is no separate
-license to check. A write whose value names a milestone this attempt never
-observed is already refused under both strategies (*Current-attempt source
-admission*), and a write over a view pinned at a finite Transaction-Time instant
-is refused by the pin rule (`m-temporal-write`) before any planning.
-
-The invariant is therefore a property of how the close is constructed rather
-than a precondition validated on the input side. Nothing about the *read* that
-produced an observation survives into it: two reads at different as-of
-coordinates that resolve to one milestone produce one indistinguishable piece
-of evidence, so no observation of a milestone can be less licensing than
-another observation of that same milestone.
+Observation-requiring writes need the same observation under either
+strategy. Under Locking the shared lock taken by the observing read
+licenses the ungated write. The observation itself supplies the address
+of the locked milestone. No separate license or read identity is needed.
+Different as-of coordinates selecting one milestone supply equivalent
+evidence. A finite Transaction-Time pin is refused before planning
+(`m-temporal-write`).
 
 ### What a locking read observes
 
@@ -621,32 +415,15 @@ modification follows the serialization-failure and whole-attempt retry rules
 
 ### What one temporal observation locks
 
-A lock is taken on the **physical rows the read selected** — nothing wider. For a
-temporal entity this bears repeating, because the vocabulary invites a stronger
-reading than the lock supports: locking the current milestone a read selected
-does **not** lock the milestone chain's edge, the Provenance Lineage behind it,
-every row sharing that primary key, or every Valid-Time rectangle current at the
-same Transaction Time. Exactly one physical row per selected milestone is locked.
+Each selected milestone locks exactly its physical row. This grants no
+protection over the rest of the key, chain, edge or Provenance Lineage.
+Observe every rectangle a mutation can change. Read any additional ones
+inside the flush, taking the shared lock on each under Locking
+(`m-temporal-write` *Observed writes span their requested extent*).
 
-Two consequences follow, and `m-planned-step`'s State Observation vocabulary depends
-on both:
-
-- A mutation that can change **several** current rectangles of one key must
-  resolve and observe **every** rectangle it can change, materializing per row.
-  Observing one rectangle licenses closing that rectangle alone. An observed
-  keyed write whose requested extent reaches rectangles no read of it observed
-  therefore reads them inside the flush before changing them (`m-temporal-write`
-  *Observed writes span their requested extent*), and under Locking that read
-  takes this same shared lock on every row it selects.
-- A temporal observation names **one milestone** and records nothing about the
-  read that produced it, so what it says about lock scope is exactly what this
-  section says: the read locked that one row, the row a Locking write closes
-  (*What licenses a Locking write*). A read at a **historical** Transaction-Time
-  coordinate locks a historical row and observes the milestone it actually
-  selected, which no current-milestone close addresses; a write over a view so
-  pinned is refused by the Transaction-Time pin rule (`m-temporal-write`) rather
-  than by any lock-scope claim. A finite **Valid-Time** pin may still select a
-  current Transaction-Time row and so remains writable.
+A historical Transaction-Time read locks the historical row it selects,
+which no current close addresses. A finite Valid-Time pin can still select
+a writable current Transaction-Time row.
 
 ### Source-authorized replacement
 
@@ -686,60 +463,36 @@ and elsewhere it can be left as invalid overlapping coverage (`m-temporal-write`
 
 ### Target writes
 
-A **target write** addresses one existing logical object by primary key under
-the starting revision its caller states, independently of a source value. The
-revision is the version or Transaction-Time start of the milestone an earlier
-query returned; it never comes from a read's evidence or anything the payload
-carries. A predicate write remains predicate-selected even when its predicate
-names a primary key or matches one object.
+A **target write** addresses one existing object by key under a starting
+revision from an earlier query, stated independently of payload and Read
+Evidence. Source-authorized writes state no condition.
+A versioned row requires `ifVersion` and a temporal one `ifTxStart`.
+A replay restates the same revision. Neither a later read nor source authority
+can replace the condition. An unversioned Non-Temporal object has no revision
+and admits no target write. Selection by predicate remains predicate-selected
+even if it identifies a single key.
 
-An **amendment** assigns the members it names and leaves every other member as
-stored; a **replacement** states the object's whole writable state, completed exactly as a
-source-authorized one is (*Source-authorized replacement*); a **deletion**
-removes a Non-Temporal object; and a **termination** ends a temporal object's
-coverage over its window, as a keyed `terminate` does (`m-temporal-write`). None
-creates an object: the state it starts from must exist. Each buffers and
-answers nothing; an explicit read reports the saved state. A versioned target
-requires `ifVersion` and a temporal one `ifTxStart`. The revision a caller
-states never changes: a replayed callback states it again, and nothing an
-attempt reads replaces it. An unversioned Non-Temporal target has no revision a
-caller could state, so no write can detect a change to it since a caller's
-query, and it takes no target write: a caller writes it through a read
-of the writing attempt, whose shared lock protects it (*Strategy selection*). A
-write that states its condition is never admitted under a source's authority
-instead, and a source-authorized write states no condition.
+Amendments assign only named members. Replacements use *Source-authorized
+replacement*'s completion rules. Deletion removes a Non-Temporal object and
+termination ends temporal coverage. None creates an object. Each buffers and
+returns no value.
 
-An amendment that names nothing beside the key is the **empty** write: once it is
-validated it is dropped, with no database work, no existence or revision check,
-and no effect on earlier pending work. Only an amendment can be empty. A deletion
-or termination states nothing beside the key either, yet it keeps its intent
-through planning, so a missing or revised target is its caller's failed
-precondition and never an empty selection that succeeds. A nonempty amendment
-and every replacement carry **revision intent**: a versioned row's version advances even when every
-value it writes equals the stored one, and a later write composing with it keeps
-that intent. A temporal target's milestone is judged as any temporal write's
-instead, and one it leaves exactly as it was is kept, under the guard or lock
-that proves it (`m-temporal-write` *Unchanged milestones*): the stated start
-establishes the write's authority, not a demand for new history.
+Only an amendment naming nothing beside the key is empty. Drop it after
+validation without checking existence or revision, accessing the database
+or affecting pending work. A nonempty amendment or replacement carries
+**revision intent** through composition. Advance a versioned row even on
+equal assignment. Keep unchanged temporal milestones under the required
+guard or lock (`m-temporal-write` *Unchanged milestones*).
 
-A temporal target write also states its **window**: none on a
-Transaction-Time-Only target, whose current row it writes, and `validFrom` with
-an optional exclusive `until` on a Bitemporal one, `validFrom` lying anywhere
-inside a stored rectangle. Its stated Transaction-Time start describes the
-coverage at `validFrom` alone. It is a range over current coverage like an
-observed write's (*deferred settled write*): its flush reads the coverage its
-window reaches that no row its settled write already holds covers, an amendment assigns
-to each existing interval and creates nothing,
-and a replacement also opens its state over every gap of its window
-(`m-temporal-write` *Target writes span their requested extent*). Where
-that read shows no current row at `validFrom`, or one at another
-Transaction-Time start, the write is a failed precondition before any of its
-statements executes. A write that needs no cell of its current row beyond the
-key and Transaction-Time start that address it reads nothing under Optimistic
-on a Transaction-Time-Only target, whose one current row its caller names whole:
-it settles at planning from the milestone its caller states, and the gate on
-that start is what proves it when the write executes (`m-temporal-write` *A
-target write*). A termination, which opens no successor, is such a write.
+A Transaction-Time-Only write has no Valid-Time window. Under Optimistic
+it settles at planning without reading if it needs only the key and stated
+start, as for termination. A Bitemporal write states `validFrom` and
+optionally exclusive `until`. The stated revision applies only at
+`validFrom`, which may be inside a rectangle. Read missing coverage at
+flush and refuse a missing or revised starting row as a failed precondition
+before executing any step of that write. Amendment spans existing coverage and
+replacement also fills gaps
+(`m-temporal-write` *Target writes span their requested extent*).
 
 Submission follows the target Entity's Effective Concurrency Strategy:
 
@@ -1007,27 +760,15 @@ Beyond these rules, the order of effects of distinct objects is not promised.
 
 ### Write Groups complete before later work runs
 
-The unit of work runs a finalized Write Plan entry by entry, in order, Write
-Group by Write Group: a planned group as settlement formed it, and a deferred
-settled write in the group its binding forms (*Shared coverage acquisition*),
-every write of which binds before any step of the group executes. It hands each
-group's Planned Steps to the step-execution port as one sequence, which executes
-every step of the sequence and has its effect enforced. As soon as every step
-of a group has succeeded — at once for a group with no step — and before any
-step of a later group executes or any later write binds, the unit of work
-completes every write of the group synchronously, in
-order. A coverage read is no step:
-within an acquisition span a later write's coverage can be read before an
-earlier group completes, while its binding, steps, and completion still wait
-for its own group's turn (*Shared coverage acquisition*). No write of a group
-depends on another's completion, because their objects are distinct (*Write
-Group formation*).
-
-Once a settled write completes, every later write and read of the attempt is
-judged against what it changed: the observations it invalidated, the sources it
-advanced, continued, or ended (*Observation ownership and lifetime*), and the rows
-the attempt owns (*Rows the attempt opened*). A deferred write binds against every
-completion earlier groups published.
+Execute the Write Plan in order. Bind every deferred write of a Write
+Group before executing any of its steps. Hand the steps to the
+step-execution port as one sequence and enforce each effect. After all
+succeed (immediately for a group with no steps), complete the group's
+writes synchronously in order before binding or executing later groups.
+Every later read and write sees the resulting observation invalidations,
+source continuations, advances and endings, and row ownership. Within an
+acquisition span a later coverage read can precede an earlier group's
+completion (*Shared coverage acquisition*).
 
 A deferred settled write's changed states, removals, and openings are those its
 binding produced. A milestone a settled write kept unchanged (`m-temporal-write`
@@ -1045,9 +786,6 @@ A row removed and reopened at one physical address remains owned, and an inserti
 whose last tagged row the settled write removed still stands when a row the
 settled write opened is tagged with it. A failed group, or a group one of whose
 writes did not bind, dooms the attempt (*Abort*).
-Completion therefore happens per Write Group, not at the end of the flush: a
-later group, and any read the flush serves, observes the earlier groups'
-published effects.
 
 A completed temporal settled write also records, for each predecessor it
 transformed that a temporal source still reaches — an observed state some live
@@ -1087,18 +825,10 @@ Write Group, a deferred write of another Entity or lock requirement, a repeated
 object, a phase boundary, or the bound, which is the implementation's, ends it,
 and the next deferred write starts another.
 
-A span grants acquisition permission; its execution groups follow readiness.
-Whenever the span's first remaining write is ready, the unit of work binds it
-and each consecutive ready write after it, up to the first that is not, as one
-Write Group under *Write Group formation*'s rules; it executes
-and completes that group before binding any later write or reading any further
-statement (*Write Groups complete before later work runs*). No statement is read,
-and no group of ready writes delayed, to enlarge a group. Each write binds against
-the rows read and the Attempt Ownership every earlier group published; the
-writes of one group name distinct objects, so none binds against another's
-completion. A deferred dependency is not coverage: no write's coverage is read
-before an earlier write of its own object completes, because that write ends
-the span first.
+Whenever the first remaining write is ready, bind, execute and complete
+the maximal ready prefix as one Write Group before reading another
+statement. Never delay a ready group to enlarge it or read coverage of
+an object before an earlier write of that object completes.
 
 When the flush reaches a span's first write, the unit of work, before binding
 any write of the span or reading any of its coverage, completes every
@@ -1283,74 +1013,32 @@ editor that races it advances the version itself, so nothing slips through.
 
 ## Buffered, batched, ordered writes
 
-At the unit-of-work boundary the buffered writes are flushed as **set-based** SQL
-wherever possible:
-
-- Multiple inserts or same-column updates of one entity become **one** Planned
-  Step with several rows or keys, lowered as a single multi-row `INSERT` or a
-  batched `UPDATE`. The canonical golden forms belong to `m-sql`.
-- Operations are **ordered** so that a parent row is inserted before a child
-  that references it (and deleted after), honoring foreign-key constraints.
-
-Ordering is otherwise **unconstrained**. No buffered write is ordered against a
-predicate-selected write: that write's one readless statement runs at its call,
-after every write buffered before it, in a flush of its own (`m-predicate-write`
-*A predicate-selected write executes at its call*), and every write buffered
-after it reaches a later flush. Each write is admitted as it always is, against
-what the earlier flushes completed (*Observation ownership and lifetime*,
-*Insertion authority*).
+Insert referenced parents before children and delete them after children.
+Subject to *Write Group formation*, ordering is otherwise unconstrained.
+No batch crosses a predicate-selected write, which flushes all preceding
+work at its call (`m-predicate-write`).
 
 ### Collapse is a membership decision
 
-Batching is expressed by **membership in one Planned Step**, not by a marker on
-several. Compatible inserts become one Planned Insert with several entries;
-compatible uniform keyed updates or deletes become one Planned Update or Planned
-Delete whose Key Target holds several key tuples.
-
-- Two writes either share a step or they do not, and that is the whole of the
-  decision.
-- Execution grouping is a separate fact. A Write Group (`m-unit-work` *Write
-  Group formation*) decides which settled writes execute and complete together,
-  and execution may present their steps in shared calls (`m-execution`), but two
-  writes of one group never share a step: membership in one step stays the
-  planner's decision alone.
-- Incompatible writes remain **separate logical steps**. In particular a
-  **per-row gated** write (`m-concurrency`) can never join another: its gate binds
-  one row's observed version, so each stays its own step even where a driver
-  later transmits several in one batch.
-- Membership does not change semantics. One multi-key Key Target owns **one
-  aggregate** affected-row expectation for the rows it names (`m-unit-work`);
-  collapsing writes together never weakens or discards that expectation.
+The planner combines compatible inserts in one Planned Insert and uniform
+keyed updates or deletes in one Planned Update or Planned Delete with a
+multi-key Key Target and one aggregate expectation. Incompatible writes,
+including per-row gated writes, remain separate logical steps even when
+transmitted together. Write Groups govern execution and completion. Two
+settled writes in one group never share a step.
 
 ### Set-based flush
 
-- Multiple inserts of the same entity stating the same member set collapse into
-  a **single multi-row `INSERT`** rather than one statement per row, spelled in
-  the dialect's multi-row insert form (`m-sql` *Batched insert / update*,
-  `m-dialect`). Inserts differing in it stay
-  separate steps.
-- Multiple updates of the same entity that set the same columns collapse into a
-  single statement over a membership of their keys when the new value is
-  uniform across the keys. Otherwise each key stays its own step, and a dialect
-  with array parameters applies the steps setting one member set as one grouped
-  effect (`m-sql` *Grouped effects*), where a dialect without them runs one
-  statement per key.
-- Multiple deletes of the same **non-versioned** entity collapse into a **single
-  `DELETE`** over a membership of their keys rather than one statement per row —
-  the delete analogue of the multi-row `INSERT`. A **versioned** entity's
-  deletes cannot collapse: each key stays its own step, under its own
-  observation and exactly-one expectation, however its steps are then
-  presented. A dialect with array parameters applies them as one grouped effect
-  (`m-sql` *Grouped effects*), and a dialect without them runs one statement per
-  key.
-- A collapsed update or delete stays one step and one statement however many
-  keys it holds. A dialect with array parameters binds its membership as one
-  array per key Column, so its bind count follows its key Columns rather than
-  its keys; a dialect without them binds one placeholder per key value (`m-sql`
-  *Batched insert / update*).
+For eligible runs of one Entity:
 
-The suite proves the batched forms against real data by applying the golden DML
-and asserting the resulting table state (`m-case-format`).
+- Collapse inserts stating the same member set into one multi-row `INSERT`.
+- Collapse unversioned deletes, and updates assigning uniform values to
+  the same columns, into one statement over the target keys. Bind one
+  array per key Column on array dialects, one placeholder per key value
+  otherwise (`m-sql` *Batched insert / update*).
+- Keep separate steps for versioned deletes and nonuniform updates. Apply
+  the deletes or updates of one member set as one grouped effect on array
+  dialects (`m-sql` *Grouped effects*), one statement per key otherwise.
 
 The planner decides eligibility, statement identity, member-presence shape,
 and whole-run value uniformity together, using the admitted writes and their
@@ -1371,40 +1059,23 @@ shape even when several members share one physical document column.
 
 ### Readless writes identify no target
 
-A readless predicate write never reveals which rows it matched, so its
-completion publishes nothing about any object: it changes no observed state,
-advances or ends no source, and leaves no fact a later write is judged against.
-An unversioned Non-Temporal source of the attempt stays usable after one, its
-shared lock standing. A later amendment through such a source writes only the
-members it assigns, so a member the predicate write assigned and the amendment
-does not keeps the predicate write's value, while a replacement writes its
-source's complete literal state, the predicate write's assignments included. A
-source whose row a predicate deletion removed is still admitted; its keyed write
-then fails its own affected-row expectation (*Affected-row enforcement*) — unlike
-a completed keyed deletion, which ends the source at the verb. Nothing reads the
-rows a predicate write reached, re-evaluates its predicate, or records them.
+Never read back, re-evaluate or record which rows a predicate write
+matched. Its completion publishes no observation change or source
+continuation. Existing unversioned sources retain their locks and remain
+admissible. A later amendment overwrites only assigned members, a
+replacement the whole writable state. After predicate deletion a keyed
+write still reaches affected-row enforcement. Keyed deletion instead
+ends the source.
 
 ## Same-transaction write coalescing
 
-Buffered writes of the **same object within one unit of work** combine before flush —
-they annihilate or merge rather than each producing durable SQL, because a state a
-transaction never durably exposed to any other reader is never separately recorded.
-This follows Reladomo's transaction write queue (`TxOperations` /
-`GenericBiTemporalDirector` same-transaction handling): a same-transaction
-insert-then-amend writes the final value in place, and a delete cancels a matching
-pending insert.
+Coalesce pending writes to one object before flush.
 
-- **Insert-then-amend coalesces in place.** A row inserted and then amended or
-  replaced in the same unit of work flushes as a **single** write carrying the
-  **final** value; no intermediate milestone is fabricated. A **non-temporal**
-  insert-then-amend emits one `INSERT` with the final values (never `INSERT` +
-  `UPDATE`); an **Transaction-Time-Only** insert-then-amend opens a single current
-  milestone with the final value — no close-and-chain, in contrast to the
-  cross-transaction chaining of `m-temporal-write`; a **bitemporal**
-  insert-then-amend covering the whole
-  opening opens a single fully-current rectangle with the final value — no
-  inactivation / head-tail split, in contrast to its cross-transaction rectangle
-  split.
+- **Insert-then-amend coalesces in place.** An amendment or replacement
+  covering a pending insertion writes only the final state. Emit a single
+  insert for Non-Temporal and Transaction-Time-Only rows and for a
+  Bitemporal opening edited as a whole. Never fabricate an intermediate
+  milestone.
 - **A pending Bitemporal opening takes each edit over its own coverage.** An edit
   of a still-pending opening is a temporal edit, composed with the opening as
   observed writes compose over stored coverage (*Observed-State Coalescing*): an
@@ -1431,21 +1102,13 @@ pending insert.
   *Observed-State Coalescing* composes it, and the opening keeps its own
   coverage and edits. Nothing reconciles such a write with an opening whose
   coverage it reaches.
-- **Insert-then-delete cancels.** A row inserted and then deleted in the same unit of
-  work **cancels**: the two buffered writes annihilate and the flush emits **no** DML
-  for that object — the net-zero effective-change-set elision, extended across two
-  verbs. A bounded termination of part of a Bitemporal opening removes only its
-  own window; the pair does not cancel, and the flush opens what survives.
+- **Insert-then-delete cancels.** Emit no DML for the cancelled pair.
+  A bounded termination removes only its window from a pending Bitemporal
+  opening. Open what survives.
 
-A predicate-selected write's flush executes a pending insert, so a write of the
-object buffered after it revises or removes the row that insert opened, through
-the insertion's authority (*Insertion authority*), rather than combining with it.
-
-Coalescing is a property of **one** unit of work; across two committed transactions
-the milestone modules chain and split as usual. The rule is centralized here because
-it is a buffering decision, not a per-verb one — `m-temporal-write` describes the
-durable cross-transaction shapes and defers the same-transaction combination to
-this scope.
+A flush, including a predicate write's, ends coalescing with a pending
+insertion. Later edits revise or remove what it opened (*Insertion
+authority*). Across committed transactions apply `m-temporal-write`.
 
 ### Observed-State Coalescing
 
@@ -1507,21 +1170,14 @@ member, and a member set back to the value its source observed is still
 assigned. A superseded or coalesced write's source condition is kept by the
 survivor, which claims the same scope.
 
-**A target write claims the state its revision names** — the object at
-its stated version — so it composes with observed writes of that same state by
-the table above: an amendment and an observed assignment merge member by
-member, a replacement replaces what came before it and is overlaid by what
-follows, and a destruction — an observed one, or the caller's own deletion —
-supersedes both while keeping the caller's condition, which the destruction's
-own gate then binds.
-One object's writes start from one state: a target write is refused
-where any other write of the object pending — another stated revision, or an
-observation of another state — stands at another scope, and so is an observed
-write of another state while a target write of the object is pending.
-The survivor of a composition keeps the caller's condition, its revision intent,
-and every source the composed writes were admitted through; a shortfall against
-its gate is the caller's failed precondition, ahead of any observed write's own
-classification.
+A versioned Non-Temporal **target write** claims the state named by
+its stated version. While one is pending every write of that object must
+share its scope. Refuse a target write if any other pending write of the
+object stands at another scope, and vice versa. Apply the table above.
+Replacement supersedes earlier assignments and takes later overlays.
+Through every composition, including destruction, retain the caller's
+condition, revision intent and every admitted source. A shortfall against
+the resulting gate is the caller's failed precondition.
 
 A target write of a **temporal** object joins that object's
 composition (next paragraph), judged against every write of the object still
@@ -1572,70 +1228,37 @@ over one window are an ordinary pair of the table above. Stale and current
 observations of one object compose without a refusal of their own; their
 conditions are validated when the composition executes (`m-temporal-write`).
 
-An incompatible intent is refused **synchronously at the verb**, before buffering
-and before any database access, and the refusal is a write-evidence failure naming
-the object it addressed, tagged **`write-evidence-already-claimed`**: what the
-write would settle against is already claimed by pending work it cannot join. The
-remedy is the ordinary one: a participating read force-flushes the buffered intent
-and returns fresh state, which nothing claims.
+Refuse incompatible intent synchronously at the verb before buffering
+or database access, naming the object in `write-evidence-already-claimed`.
+A participating read flushes pending claims and returns fresh state.
 
-A readless predicate write claims nothing: it observes no state and is never
-buffered, and the flush it executes in ends every claim pending before it
-(*Buffered, batched, ordered writes*).
-
-Coalescing is witnessed from ordered buffered instructions (`m-case-format`
-*Buffered keyed write instructions*), so an adapter exercises it from the
-requested operations, never from the golden SQL.
+Predicate writes claim nothing and their flush ends all earlier claims.
+Exercise coalescing from ordered buffered instructions (`m-case-format`),
+never from golden SQL.
 
 ## The Transaction Instant
 
-Each outermost unit-of-work attempt owns exactly one **lazy** Transaction
-Instant. Constructing it does **not** consult the Clock Strategy; the first
-surviving write that needs a Transaction-Time boundary or an Audit Provenance
-timestamp captures, normalizes, and memoizes it (ADR 0010).
-
-The observable contract:
-
-- An **empty** flush, a **canceled** buffer, a buffer that **coalesces away**,
-  and a nonempty flush whose surviving work requires **no timestamp** all
-  consult the Clock Strategy **zero** times.
-- Every timestamp-requiring write in **one attempt** shares **one** instant,
-  including across a forced read-your-own-writes flush and the commit flush, so
-  temporal boundaries and audit values in that attempt are coherent.
-- A **retry** is a new attempt with its own uncaptured lazy instant. It captures
-  a **fresh** value only if it independently reaches timestamp-requiring work,
-  and it never reuses the previous attempt's value.
-
-The Transaction Instant is planning and flush context. It **MUST NOT** become a
-durable Write Instruction field.
+Each outer attempt owns one lazy **Transaction Instant**. Capture, normalize
+and memoize it on first surviving work requiring a Transaction-Time boundary
+or Audit Provenance timestamp. Share it across all flushes. Empty, cancelled,
+coalesced-away and timestamp-free work consult the Clock Strategy zero
+times. A retry starts uncaptured and obtains a fresh instant if needed.
+The instant **MUST NOT** become a durable Write Instruction field.
 
 ### Rows the attempt opened
 
-Because every flush of one attempt stamps one instant, a later write in the same
-attempt can address a current temporal row an earlier flush of that attempt
-opened. Such a row has no history to preserve, and closing it would leave an
-empty `[T, T)` interval whose physical address collides with the row the
-earlier flush closed. The attempt therefore records, by complete physical
-address, every current row its successful settled writes open — keyed inserts,
-and temporal successors alike — and retires a row from that record when a settled write removes it. Reads record nothing.
-Every admitted insertion stays recorded until the attempt ends, even once
-everything it opened was removed or a pending removal cancelled it, because a
-target write of the object is refused on that admission alone
-(*Target writes*).
-The record survives flushes and joined scopes, ends at commit or rollback, and
-starts empty on retry. The row an admitted insertion's own insert opens is
-tagged with that insertion in the record, and so is every successor of the part
-of a row the insertion contributed, over that part; a successor of a row that
-existed before the attempt, or of any other untagged coverage, is untagged, so
-rewriting other coverage of the object beside an insertion adds nothing to what
-the insertion opened. A row merged from an insertion's coverage and other
-coverage (`m-temporal-write` *Merging produced successors*) is tagged over the
-insertion's parts alone, and a row revised in place takes the tag its new
-extent leaves. The insertion's coverage is completely removed once no part of
-any row tagged with it remains (*Insertion authority*).
-Address and instant carry no tag: a reinsertion's row opened where a removed row
-stood is tagged with the reinsertion, never with the insertion that row was
-tagged with.
+Record every current row a successful settled write opens by complete
+physical address, including keyed inserts and temporal successors. Retire
+rows when removed. Reads record nothing. Keep every insertion admission
+even after cancellation or removal (*Target writes*). The attempt shares
+these records across flushes and joins and discards them at commit or
+rollback. A retry starts empty.
+
+Tag rows opened by an insertion with that insertion. Carry the tag through
+successors, merges and in-place revisions only over the surviving parts
+that insertion contributed. Other coverage stays untagged. Removal is
+complete when no tagged part remains (*Insertion authority*). Reinsertion
+at the same address and instant takes only the new insertion's tag.
 
 Temporal expansion disposes of each predecessor by this record: a row that
 existed before the attempt is closed, and one the attempt opened is revised in
@@ -1705,36 +1328,20 @@ comparison belong to Execution Authority, not to this module.
 
 ## Affected-row enforcement
 
-The unit of work owns the **authoritative** interpretation of every non-insert
-execution result:
-
-An execution result reports the driver's affected-row count; this module alone
-says what it means. SQL lowering and database adapters **report** counts and never
-classify them. Inserts expect nothing.
-
-Enforcement raises the closed, module-owned **Write Effect Error** family, four
-classifications:
+Only the unit of work interprets affected-row counts. SQL lowering and
+adapters report them. Inserts expect nothing. Enforcement owns four
+**Write Effect Error** classifications:
 
 ```text
 Missing Target | Stale Write
 Optimistic Lock Conflict | Cardinality Corruption
 ```
 
-Each classification reports the same facts — the Entity Identity, the Write
-Target, the expected count, and the actual count — and **nothing else**: no SQL, statement index, driver exception, whole Planned Step,
-assignments, or observation. That keeps the diagnostic stable across dialects and
-lets `m-auto-retry` recognize the canonical Optimistic Lock Conflict Error over
-its own edge to this module.
-
-Classification follows the step's **gate**, never its verb. A **gated** shortfall
-is the retriable Optimistic Lock Conflict Error. An **ungated** shortfall on a
-write that still required a prior observation — a versioned keyed `UPDATE`, a
-versioned keyed `DELETE`, or a milestone close — is the non-retriable Stale Write
-Error: no gate could have caused it, so it is no detected lost update a re-read
-could resolve. An implementation **MUST NOT** classify by verb: an
-effective-Locking `UPDATE` whose shortfall surfaced as the retriable conflict
-would be retried against an unchanged cause, since re-reading cannot supply a
-gate the strategy never rendered.
+Report only Entity Identity, Write Target and expected and actual counts.
+Classify shortfalls by gate, never verb, subject to `FailedPrecondition`
+below. A gated shortfall is an Optimistic Lock Conflict Error. An ungated
+shortfall requiring prior observation (versioned keyed update or deletion,
+milestone close) is a Stale Write Error.
 
 A `FailedPrecondition` shortfall raises the **Write Precondition Error**
 instead, carrying the Entity Identity, the object's key, and the revision the
@@ -1742,17 +1349,10 @@ caller stated — no count, because what failed is the caller's condition rather
 than an effect (*Target writes*). It is the same error a Locking
 submission raises when its acquisition finds the condition already false.
 
-Retriability follows the classification, not the raising site: an Optimistic Lock
-Conflict Error is a recoverable conflict the bounded retry loop replays
-(`m-auto-retry`), while a Missing Target Error, a Stale Write Error, a
-Cardinality Corruption Error, and a Write Precondition Error are **never**
-retriable. A Temporal Conflict Error (*Closes the instant cannot follow*) is
-owned by `m-temporal-write`, raised by temporal expansion rather than by
-enforcement, exposed here beside the Write Effect Error family, and recoverable.
-A statement a flush executes that the exclusion of the table it writes refuses
-surfaces as the original database error; execution recognizes it as a
-recoverable conflict (`m-auto-retry`), and it dooms the attempt like any other
-flush failure.
+`m-auto-retry` owns retriability by classification. Temporal expansion
+raises the Temporal Conflict Error owned by `m-temporal-write` and exposed
+here alongside the Write Effect Errors. A recognized exclusion conflict
+dooms the attempt and surfaces as the original database error.
 
 ### When several steps share a driver batch
 
@@ -1777,86 +1377,37 @@ and a failure or interruption propagates as itself (`m-execution`).
 
 ## Strategy selection — one preference, an effective strategy per Entity
 
-An outer unit of work resolves one **Concurrency Preference**, `locking` or
-`optimistic`, from its boundary options; an omitted preference, and a joining
-boundary's, resolve as `m-execution` *Option resolution* states. The unit of
-work reads each Entity's **Effective Concurrency Strategy** for that preference
-from the accepted model's Concurrency Facet (`m-concurrency` *Strategy
-derivation*), and applies it to its own state; it re-derives the strategy
-nowhere.
+Resolve the **Concurrency Preference** (`locking` or `optimistic`) per
+`m-execution` *Option resolution*. Use the accepted model's Concurrency
+Facet for each Entity materialized, independently at each deep-fetch
+level, and for each keyed write's evidence. Never rederive the Effective
+Concurrency Strategy (`m-concurrency`). A current attempt read supplies
+Locking participation or Optimistic gate evidence (*Current-attempt
+source admission*).
 
-An object read resolves the strategy of the Entity it materializes, and each
-deep-fetch level resolves its own. The strategy also decides write evidence.
-Both strategies require a read of the current attempt (*Current-attempt source
-admission*): under Locking that read's participation proves the lock is held
-(*What licenses a Locking write*), while under Optimistic the version or
-milestone evidence it retained becomes the gate.
-
-Write admission asks the same Facet what each keyed write settles against and
-applies that answer to its own state — the participation its reads stamp, what
-its completed writes left of the states its sources observed, and the claims
-its buffer holds — and buffering is the one operation that admits a write's
-claim and buffers the write, all or nothing. The Write Planner settles each
-Planned Step's gate or explicit `Ungated` decision from the same strategy.
+Admit a claim and buffer its write atomically using participation,
+completed changes and pending claims. The Write Planner settles each
+gate or explicit `Ungated` decision from the same strategy.
 
 ### The Isolation Level beside it — what the transaction READS
 
-A unit of work resolves a second, independent boundary option: the **Isolation
-Level** (`m-db-port`), which the port carries and each adapter maps. The two are
-not alternatives and neither substitutes for the other. The Concurrency
-Preference decides what a participating read LOCKS and what a write GATES on —
-mechanisms `m-concurrency` defines and this module applies, per Entity. The
-level decides what a read SEES, uniformly for the whole boundary, and is graded
-by the anomalies it forbids:
-
-| Level | Forbidden | Still permitted |
-|---|---|---|
-| Read Committed | dirty reads | nonrepeatable reads, phantoms, serialization anomalies |
-| Repeatable Read | dirty reads, nonrepeatable reads | phantoms, serialization anomalies such as write skew |
-| Serializable | all of the above | a retryable failure rather than eventual success |
-
-**Permitted is not required.** A stronger engine forbids more than the level
-promises, and neither a caller nor a compatibility case may require an anomaly to
-occur merely because the level allows it. Serializable protects the committed
-outcome only among transactions that ALL request it, and promises neither
-identical blocking behavior across engines nor eventual success.
-
-The forbidden anomalies are forbidden for every read form the boundary runs —
-a plain object find, a deep fetch's own included levels, and a streamed
-delivery's pages — because the guarantee belongs to the transaction rather than
-to a statement. A read taking the shared lock is no exception: the lock and the
-level compose, so a Locking read inside a Repeatable Read boundary both holds its
-lock and reads at the level (*What a locking read observes*).
-
-An omitted level, and a joining boundary's, resolve as `m-execution` *Option
-resolution* states: the boundary requests a concrete level on every attempt
-rather than falling back to the adapter's own default (`m-db-port` *Mapping
-obligations*), and a join never renegotiates the level its boundary opened at,
-because an isolation is a property of a boundary only at the moment it opens.
+[Isolation Level](m-db-port.md#the-portable-isolation-vocabulary) governs
+visibility throughout the boundary, independently of the locks and gates
+selected per Entity. Its guarantees apply to every read, including shared
+locking reads, deep-fetch levels and stream pages. Request the resolved
+level on every attempt (`m-execution` *Option resolution*).
 
 ## What the suite pins down
 
-Each isolation scenario declares `when.uow.isolation` and holds TWO units of work
-open at once, labelled `reader` and `writer`, so that what the reading one
-observes is graded WHILE the writing one is live. Each closes with an ungrouped
-find stating only what both engines have committed: what the level permits is not
-what it requires, so no step may assert a phantom or a write skew.
+Isolation scenarios declare `when.uow.isolation`, grade `reader` while
+`writer` is live and finish with an ungrouped find of committed state.
+Never require a permitted anomaly.
 
-A scenario's declared Database Call counts **MUST** be internally consistent with
-the golden SQL it lists: each step's `databaseCalls` counts the calls that step
-presents, a group's Flush listed at the step whose call ran it (`m-case-format`
-*Which step a statement belongs to*). A scenario whose groups compose submissions
-into a flush whose statements *Write Group formation* leaves to the implementation
-in a way its golden cannot pin is graded on the state it states instead
-(`m-case-format` *State-graded scenarios*). The harness asserts this consistency without ever
-compiling a query to SQL — proving the Database Call contract from the fixture
-itself — and executes the listed golden SQL against the real database to confirm
-result-correctness.
+Check per-step `databaseCalls` against golden SQL directly from the fixture
+and execute the golden SQL against a real database to confirm results. See
+`m-case-format` for Flush attribution and state grading where grouping
+admits no unique golden.
 
-Two contracts above are deliberately **not** witnessed by golden SQL, because no
-emitted statement can carry them: how many times an attempt consulted the Clock
-Strategy, and that an Actor Identity left no trace. Both are observable only
-from inside an implementation, so each language target proves them in its own
-suite — clock access through a counting Clock Strategy, and audit neutrality by
-running one flush twice under different Actor Identities and comparing its SQL
-and binds.
+Each implementation proves clock access with a counting Clock Strategy
+and audit neutrality by comparing SQL and binds for the same flush under
+two Actor Identities.

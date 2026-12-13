@@ -1,29 +1,10 @@
 # m-execution — Execution Runtime
 
-`m-execution` is the lifecycle-neutral runtime over the database port: the
-**Database Root** that owns one runtime's resources, the **Execution Scopes**
-derived from it, the resolution of transaction options, the serving and adoption
-of Model Editions, and the **Attempts**, writable or read-only, that run each
-physical transaction attempt. It executes reads by handing them to `m-read-delivery` under the
-conditions it establishes, and executes writes by running each sequence of Planned
-Steps the unit of work hands it from the Write Plan `m-unit-work` finalizes and
-acquiring the rows a write needs to read. Per the dependency graph it depends on `m-unit-work`
-for admission, evidence, finalization, and effects; `m-read-delivery` for every
-read it executes; `m-planned-step` for the Planned Steps it runs;
-`m-write-payload` for the payload preparer model preparation wires into the
-Write Planner and every statement stores; `m-sql` for the statements it lowers; `m-read-planning` for the row reads acquisition plans;
-`m-execution-authority` for the authority a scope captures; `m-auto-retry` for
-the attempt loop's bound and classification; `m-execution-lifecycle` for the
-activities it opens; and
-`m-db-port` for the runtime, connections, and boundaries it drives.
-
-Execution decides the conditions an operation runs under — the authority, the
-adopted model, the resolved options, the activity, the connection, and the
-transaction — while read delivery and the unit of work carry the operation out
-under them. It does not depend on snapshot publication (`m-snapshot-read`): a
-lifecycle supplies the Publication its reads publish through (`m-read-delivery`)
-and the transaction surface it hands to an application callback, and turns its
-values into write instructions before they reach the unit of work.
+Execution selects the authority, model, options, activity, connection and
+transaction for each operation. It delegates reads to `m-read-delivery`,
+acquires rows and executes Planned Steps for `m-unit-work`. The managed
+value lifecycle supplies the Publication, exposes the transaction surface
+and converts values to write instructions.
 
 ## Database Root
 
@@ -40,101 +21,63 @@ an Execution Scope (`m-execution-authority` *Scope creation and use*).
 
 ### Options a root is configured with
 
-A root is connected with one complete, immutable record of the three
-**transaction options**: the Retry Policy (`m-auto-retry`), the Concurrency
-Preference (`m-unit-work` *Strategy selection*), and the Isolation Level
-(`m-db-port`). A root connected without a record carries the built-in record:
-the built-in Retry Policy, the **`optimistic`** preference, and **Read Committed**.
-Read Committed is a concrete level the runtime requests on every attempt, not
-the absence of a request (`m-db-port` *Mapping obligations*).
+A root carries a complete immutable record of **transaction options**.
+Defaults are the built-in Retry Policy (`m-auto-retry`), `optimistic`
+Concurrency Preference (`m-unit-work`) and Read Committed, requested
+explicitly (`m-db-port`).
 
-A derived Execution Scope carries one complete effective record: its root's,
-with any scope-level patch applied field by field. A patch names only the fields
-it changes; omission alone inherits, and no field accepts an absent value as a
-second spelling of omission. Deriving a scope or selecting its authority never
-changes the record, and options never select, clear, or replace authority.
+Each scope inherits that record with any patches applied field by field.
+Only omission inherits. No field accepts an absent value. Authority
+selection and option derivation preserve each other.
 
 ### Option resolution
 
-An outer transaction resolves each option as its explicit argument, else its
-invoking scope's effective value. Every physical attempt of that invocation, and
-every call joining it, observes that one resolved record, and the transaction
-exposes it as a value of the same shape the root and scope carry. A read-only
-transaction (*Read-only transactions*, below) resolves the Retry Policy and the
-Isolation Level the same way and nothing else: it has no Concurrency Preference,
-whatever the scope's effective record names, and the record it exposes carries
-none. A Retry Policy is a single option, so these rules apply to it whole: an
-explicit policy replaces the inherited one rather than merging with it.
+An outer transaction resolves each explicit option over its scope's
+effective value. A Retry Policy replaces the inherited policy whole.
+Expose the resolved record with the same shape for every attempt and
+join. Read-only transactions resolve and expose only Retry Policy and
+Isolation Level. Standalone reads and streams use no transaction options.
 
-A joining call never renegotiates, and it compares only the options its own
-entrypoint takes. An omitted option inherits the active transaction's resolved
-value; an explicit option equal to that value is
-accepted; an explicit option different from it is an **option conflict**,
-refused before the joined callback runs. Neither the joining scope's effective
-record nor its root's enters that comparison on its own, so under an outer call
-that overrode its default, a join naming that default conflicts. Options are
-exact values rather than an ordered substitution rule: a join naming Read
-Committed under a Serializable boundary conflicts rather than weakening what the
-boundary already satisfies. The order of the join refusals — ownership, then
-rollback-only, then authority, then access mode, then explicit options — is
-`m-execution-authority`'s *Join authority*.
-
-A standalone read or stream opens no transaction, so no transaction option
-applies to it: a scope whose effective preference is `locking` does not make a
-standalone read take the shared lock (`m-concurrency`).
+A join inherits omitted options from the active transaction. Compare
+only its entrypoint's explicit options for exact equality with the active
+record, ignoring scope and root defaults. Any difference is an **option
+conflict**, refused before the callback. See `m-execution-authority`
+*Join authority* for precedence.
 
 ### Read routing
 
-Read routing is a dimension of its own, carried beside the transaction options
-rather than among them: it is neither a transaction default nor something a join
-compares. A root and every scope carry one **read policy** naming how new read
-execution requests a Route (`m-db-port`): `writer-only`, `reader-only`,
-or `reader-preferred`. A root connected without one carries `reader-only` where
-its runtime declares a reader and `writer-only` otherwise. Deriving a different
-policy from a root or a scope composes with authority selection and option
-derivation in any order, preserves captured authority and the option record, and
-acquires nothing. A policy naming a route the runtime does not
-declare is refused where it is named — at connection or derivation, before any
-acquisition — because no acquisition could honor it; the runtime's declared
-routes are immutable, so that check needs no I/O.
+Each root and scope carries one **read policy** separate from transaction
+options: `writer-only`, `reader-only` or `reader-preferred`. Default to
+`reader-only` when the runtime declares a reader and `writer-only` otherwise.
+Policy derivation composes in any order with option and authority selection,
+preserves both and acquires nothing. Refuse undeclared routes at connection
+or derivation, before acquisition (`m-db-port`).
 
-The policy applies only where an operation starts NEW execution:
+Requests for new execution:
 
 | Operation | Requests |
 |---|---|
 | A standalone read, and every page of a standalone stream | the scope's read policy |
 | An outer read-only transaction, on every attempt | the scope's read policy |
 | An outer writable transaction, on every attempt | `writer-only`, whatever the scope's policy |
-| A read, stream, or joining call inside an active transaction | nothing: it runs on the attempt's connection |
+| A participating read, stream or join | none, use the attempt's connection |
 
-A join neither consults nor compares the joining scope's read policy: the join
-refusals of *Option resolution* are unchanged, and routing can never conflict
-with an active transaction. A standalone read made inside a callback stays
-standalone and requests its own scope's policy.
+Joins ignore the joining scope's policy. A standalone read inside a
+callback still requests its own scope's policy.
 
-A new outer read-only invocation is also checked against what its route can
-serve. Once its isolation is resolved, a strict policy whose route declares no
-read-only transaction at that level (`m-db-port` *Route Capabilities*) is
-refused before the invocation is observed or anything is acquired, naming
-`writer-only` as the remedy where the route was the reader; no attempt would
-ever be able to begin there. Under `reader-preferred`, a reader that declares
-no read-only transaction at that level makes the invocation request
-`writer-only` instead, because preferring the reader already means the writer
-wherever the reader cannot serve. That is a choice made before acquiring, not a
-fallback from a failure: it reports no fallback reason and spends nothing of the
-reader's share. A join never reaches this check.
+Check the resolved isolation of an outer read-only invocation against
+Route Capabilities (`m-db-port`) before observing or acquiring. Refuse
+unsupported strict requests, naming `writer-only` as the remedy for a
+reader request. Under `reader-preferred`, if the reader cannot begin at
+that level, request `writer-only` without spending the reader's share or
+reporting fallback.
 
-Fallback adds no permission to replay. It happens only before the callback or
-any modeled statement of the acquisition begins (`m-db-port` *A preferred
-acquisition*), never moves an active transaction, and adds no retry rule: the
-retry classifier and its bound are unchanged.
-
-Within one operation — one eager read, one stream across every page, one outer
-invocation across every retry — once any acquisition reports a fallback to the
-writer (`m-db-port`), every later acquisition requests `writer-only`: a later
-page or a permitted retry stays where the operation was served rather than
-returning to the route that just failed it, and each such retry still begins a
-new attempt and a new snapshot.
+Fallback is limited to setup before callbacks or modeled work (`m-db-port`
+*A preferred acquisition*). It never moves an active transaction or
+authorizes replay. Once an acquisition reports fallback, request
+`writer-only` for all later acquisitions of that operation, including
+stream pages and retries. Each retry still starts a fresh attempt and
+snapshot.
 
 ## Model Editions
 
@@ -171,38 +114,21 @@ A root's key reservations (`m-pk-gen`) are keyed by physical sequence and
 allocation settings alone, so a publication that changes neither keeps them. Holding a root
 confers no authority to change the model it serves.
 
-Every execution **adopts** a selection once and keeps it to completion:
-
-- a standalone eager read adopts before it starts, and the whole result is
-  served under that one selection;
-- a stream adopts at entry, and every page it reads and every root it publishes
-  stays on that edition;
-- each transaction attempt adopts before its physical boundary begins; a joining
-  call inherits the attempt's selection and never renegotiates it, and a retry
-  adopts afresh.
-
-A publication landing after adoption revises nothing already adopted. A result
-retains the edition it was read under, and a delayed refusal of its invalid
-stored data, like a failure raised during execution, reports that same edition.
-How the edition is exposed — on a result, an entered stream, a transaction, or a
-failure — is a language-surface concern; that there is exactly one per
-execution, fixed at adoption, is this contract's.
+Adopt one selection to completion: before a standalone eager read,
+at stream entry for all pages, or before each attempt's physical
+boundary. Joins inherit that selection. Retries adopt afresh. Publication
+never revises an adoption. Results and failures, including delayed
+invalid-data refusals, report the adopted edition as the binding specifies.
 
 ## Attempts
 
-An **Attempt** is one physical transaction attempt of an invocation. A
-**writable** attempt has a unit of work; a **read-only** attempt has none. Every
-attempt has one **lifetime**: whether it still admits work, whether it is
-rollback-only, and the first failure that made it so. The lifetime is the one
-state the attempt's handles and streams, the calls joining it, its
-commit, and a writable attempt's unit of work all consult; a failure escaping a
-joined callback, and one escaping a writable flush, doom that same lifetime.
-Neither the lifecycle's transaction surface nor the application callback can
-observe an Attempt whose unit of work is not ready. A retry runs in a fresh
-Attempt; a joining call runs in the active one, under the lifecycle surface the
-outer attempt was handed. The port owns the physical begin, commit, and rollback
-(`m-db-port`), the lifetime owns rollback-only state, and a writable attempt's
-unit of work owns buffering and the pre-commit flush (`m-unit-work`).
+Each physical **Attempt** owns one **lifetime** tracking admission,
+rollback-only status and first cause, consulted by its handles, streams,
+joins, commit and writable unit of work. A failure escaping a joined
+callback dooms it. See `m-unit-work` *Abort* for flush failures.
+A writable attempt must have its unit of work ready before exposure
+to the lifecycle or callback. Read-only attempts have none. Joins use
+the active attempt and its lifecycle surface. Retries start fresh.
 
 Once the callback returns, an attempt refuses to commit a rollback-only
 lifetime, then — writable only — flushes what its unit of work still buffers
@@ -213,31 +139,18 @@ attempt, and the port rolls back.
 
 ### Read-only transactions
 
-A **read-only transaction** is an invocation made through the read-only
-entrypoint, which hands its callback a surface with reads and no modeled
-mutation. Its access mode is the entrypoint's, fixed for the whole invocation —
-never by an option, a join, or a read:
+The entrypoint fixes access mode for the invocation. Request an explicit
+read-only or read/write boundary at the resolved level on every attempt.
+Refuse joins across modes as **access-mode mismatch** before the callback.
 
-- every attempt asks the port for a read-only boundary at the resolved level,
-  and every attempt of a writable invocation asks for a read/write one
-  (`m-db-port`), so neither mode is inherited from a native default;
-- its reads take no participation lock — the unversioned fallback a writable
-  read takes included (`m-concurrency`) — stamp no participation on what they
-  publish, and force no flush, since nothing is buffered; the surface offers no
-  mutation, so the runtime refuses one before native enforcement could;
-- a joining call is admitted only in the same mode: a writable call while a
-  read-only transaction is active, or a read-only call while a writable one is,
-  is an **access-mode mismatch**, refused before its callback runs;
-- immutable results remain readable after commit, while a live stream cannot
-  outlive its attempt; no result licenses a source mutation in a later writable
-  attempt, though the revisions it carries can state a target write's
-  condition (`m-unit-work` *Current-attempt source admission*).
+A **read-only transaction** exposes reads only, refusing modeled mutations
+before native enforcement. Its reads take no participation lock, stamp no
+participation and force no flush. Immutable results remain readable after
+commit. Live streams end with the attempt. Revisions may condition a target
+write but results cannot authorize later source mutations (`m-unit-work`).
 
-Read-only prohibits modeled mutations. It promises nothing about external
-effects of the callback's own code, and what the native transaction refuses or
-locks implicitly is the provider's. A standalone read made while a transaction
-of either mode is active stays standalone: it leases its own connection and is
-never redirected into the active attempt.
+External callback effects and implicit native locks or refusals lie outside
+this guarantee. In either mode standalone reads lease their own connection.
 
 ### Reads under an Attempt or a scope
 
@@ -281,20 +194,19 @@ row alone, with the judgement and refusal the read would have applied to them.
 
 ### Flush execution
 
-The unit of work runs the Write Plan a flush finalizes Write Group by Write
-Group, binding every deferred settled write of a group before the group
-executes and completing every write of a group before a later group executes
-(`m-unit-work` *Write Groups complete before later work runs*). Execution
-implements the step-execution port: it runs the Planned Steps of a Write Group
-inside the Flush the unit of work opened. It prepares what a statement stores
-when that statement is about to run, renders it through `m-sql`, executes it
-through the database port, and has the unit of work enforce each step's affected
-rows. No later group's Planned Step is prepared or lowered before
-the earlier group completes, so a later step's lowering failure cannot overtake
-it. A shared coverage read for a later
-write of an acquisition span is row acquisition, not a step, and may run
-before an earlier group completes (`m-unit-work` *Shared coverage acquisition*). A failed execution completes
-no settled write, and the failure dooms the attempt.
+Within a Flush execute one Write Group at a time (`m-unit-work` *Write
+Groups complete before later work runs*). Prepare stored payloads as
+needed, lower through `m-sql`, execute through the port and have the
+unit of work enforce each step. Finish the group before preparing or
+lowering later groups. Shared coverage reads are row acquisition.
+
+For grouped effects, ordered transport and grouped inserts below, decide
+eligibility before demanding payloads. An ordinary failure preparing,
+lowering or appending a later step requires submitting and enforcing the
+prepared prefix as selected, even one step alone. Never prepare again,
+replay or split it. Propagate that failure only if the prefix succeeds.
+A first-step failure submits nothing. A control-flow or fatal exception
+submits no prefix.
 
 Where the dialect has the array parameter cast form (`m-dialect`), execution
 applies the like effects of a Write Group (`m-unit-work` *Write Group formation*)
@@ -315,13 +227,8 @@ is enforced before any later step is prepared or lowered, and no ordered run
 takes the step opening one. On a dialect without the array parameter cast form,
 and where the effects' fixed columns and shared scalars would exceed the
 dialect's bind limit, no grouped effect forms and each effect runs as it would
-otherwise. Preparing a later effect of a grouped effect may fail ordinarily; the
-effects before it are then applied and enforced as the one statement they were
-selected as, even one alone, and that failure propagates only where they succeed.
-A failure preparing its first effect applies nothing, and a control-flow or fatal
-exception applies none of it. A grouped effect's statement failure is the
-statement's own, as a grouped insert's is below; every effect of it shares one
-Entity, which is the Entity a temporal exclusion refusal is recognized against.
+otherwise. Recognize temporal exclusion failures against the effects'
+shared Entity.
 
 Where the connection holds ordered write transport (`m-db-port`), a run of two
 or more contiguous count-only non-insert steps on one row each — temporal closes,
@@ -342,67 +249,25 @@ shortfall outranks a later statement failure or interruption, a statement
 failure propagates as itself, and an interruption no earlier outcome overtook
 propagates last. Nothing after the run is lowered before the run is enforced.
 
-Preparing or lowering a later step of a run may fail ordinarily after earlier
-steps were lowered. The run's lowered prefix is then presented and enforced as
-it was selected — never lowered again, replayed, or split into calls of its own
-— and that failure propagates only where the prefix succeeds. A failure lowering
-the run's first step presents nothing, and a control-flow or fatal exception
-presents none of the prefix.
+Later steps of the run may be lowered before prefix submission and may
+execute and take locks before enforcement detects an earlier shortfall.
+Rollback, retry and cancellation or fatal exception precedence are unchanged.
 
-Ordered transport departs from running each step alone in exactly two ways.
-Later steps of the current run can execute, and take locks, before an earlier
-step's shortfall is enforced, because a zero-row count is a successful
-statement to the database; the failed Write Group still publishes nothing and
-its attempt rolls back. And a later step can be lowered before the prefix it
-follows is submitted. Rollback, rollback-only state, retry classification of
-the failure that propagates, and the precedence of cancellation and fatal
-exceptions are unchanged.
+On every connection combine contiguous single-entry inserts of one
+Entity and member set within a Write Group in one multi-row statement
+(`m-sql` *Requested ranges* and *Batched insert / update*). Each remains
+a distinct Planned Step. The statement is one Database Call. Bind one
+array per Column on array dialects without limiting run length. Otherwise
+stop before the next row would exceed the bind limit. Run the statement
+before preparing or lowering anything beyond it. A logical multi-entry
+insert always runs alone, split only as required by the bind limit on
+non-array dialects (`m-dialect`). Other inserts run individually.
 
-Execution inserts a run of contiguous single-entry inserts of one Entity naming
-the same members — a range's temporal openings,
-or inserts of distinct objects one Write Group lays out together — with one
-multi-row statement (`m-sql` *Requested ranges* and *Batched insert / update*),
-on every connection, whatever the Entity's temporality. Each insert remains its
-own Planned Step, and the statement is one ordinary Database Call. Whether an
-insert may join is decided from the step before its payload is demanded. Where
-the dialect has the array parameter cast form (`m-dialect`), the statement
-binds one array per Column however many inserts join, so no entry count or
-bind limit ends the run. Elsewhere a run ends when its statement has no room for
-one more row within the dialect's bind limit. Otherwise it ends at the first
-step that cannot join, or where the steps run out. A step the run ended before
-is neither prepared nor lowered until the statement has run. A run never crosses
-a Write Group or a non-insert step, so no insert moves ahead of a
-non-insert step before it. A logical multi-entry insert, which batching formed
-by membership (`m-unit-work` *Collapse is a membership decision*), runs alone
-and is never joined; where the dialect has the array parameter cast form it is
-never split either, and
-elsewhere it spans as many statements as its dialect's bind limit requires
-(`m-dialect` *Bind parameter limit*). Any other insert runs alone as before.
-
-Preparing or appending a later insert of a run may fail ordinarily.
-The inserts appended before it are then inserted as the one statement they were
-selected as — never prepared again or inserted one at a time — and that failure
-propagates only where the statement succeeds. A failure preparing the run's
-first insert inserts nothing, and a control-flow or fatal exception inserts
-none of the run.
-
-A grouped statement — a grouped effect or a grouped insert — succeeds or fails
-as a whole, however many objects its rows belong to. Its failure is the statement's own database error, classified and
-judged for retry as any statement's is; it can name another constraint,
-message, or category than the error the earliest failing row would raise alone,
-and it is neither attributed to a row or an object nor explained by replaying or
-reading anything. A Write Group whose statement fails completes none of its
-settled writes, and its attempt rolls back and becomes rollback-only exactly as
-for any other failure.
-
-A Write Group presents every non-insert step before any insert, and its effects
-of distinct objects need not keep their authored order (`m-unit-work` *Write
-Group formation*), so where two of its writes would each fail, the failure
-presented first is the one that propagates: a later write's affected-row shortfall can precede an earlier
-write's insert violation, a grouped effect's statement failure can overtake
-another effect's refused gate, and the two can differ in retry eligibility. Every deferred write of a group binds before the
-group's steps reach execution, so a later write's binding failure likewise
-precedes an earlier write's statement failure (`m-unit-work` *Shared coverage
-acquisition*). Either way the group completes none of its writes and its
-attempt is doomed; which of two independent failures is reported is not
-promised to match executing each write alone.
+A grouped effect or insert succeeds or fails as a whole. Classify the
+statement's own error for retry without attributing it to a row or object,
+reading or replaying to diagnose it. Propagate the first failure in
+presentation order: all deferred binding precedes execution, non-inserts
+precede inserts, and effects of distinct objects may reorder (`m-unit-work`
+*Write Group formation*). Failure completes no write of the group and
+dooms the attempt, even if individual execution would have reported a
+different failure.

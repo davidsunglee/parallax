@@ -1,18 +1,7 @@
 # m-concurrency — Concurrency Policy
 
-`m-concurrency` decides which **Effective Concurrency Strategy** each Entity
-participates under, and states what each strategy promises. It owns the
-Concurrency Preference and strategy vocabulary, each family's **version
-source**, the derivation that combines the two, what an existing-row write
-settles against, and the version arithmetic that runs under both strategies.
-
-These are facts of the accepted model. The module holds no transaction state and
-applies nothing: `m-read-delivery` decides each find level's lock from them;
-`m-unit-work` applies the strategy to an attempt's acquisition reads, admission,
-claims, and settlement; `m-planned-step`, `m-temporal-write`, and `m-sql` state and
-render the gates; `m-auto-retry` replays a recoverable conflict. `m-concurrency` depends on `m-metamodel`, `m-model-formation`,
-`m-inheritance`, and `m-temporal-read`, and names no attempt, Planned Step, or SQL
-construct.
+Concurrency policy is an accepted-model fact. This module holds no
+transaction state and neither plans nor executes writes.
 
 ## Model-formation contribution
 
@@ -51,41 +40,22 @@ A family has exactly one version source: **explicit version**,
 - **Unversioned** is the remaining case: a Non-Temporal family with no version
   Attribute.
 
-The two versioned variants are mutually exclusive, because a Transaction-Time
-Entity declaring an explicit version is refused
-(`concurrency-temporal-explicit-version`), and every supported temporal
-formation contains Transaction Time.
+Every supported temporal formation contains Transaction Time.
 
 ## Strategy derivation
 
-A unit of work resolves one Concurrency Preference (`m-execution` *Option
-resolution*). The preference is a request, not the correctness mechanism: it is
-combined with each Entity's version source to derive that Entity's Effective
-Concurrency Strategy.
+Combine the unit of work's single Concurrency Preference (`m-execution`
+*Option resolution*) with each Entity's version source.
 
 | Concurrency Preference | Version source | Effective Concurrency Strategy |
 |---|---|---|
 | `locking` | any | **Locking** |
-| `optimistic` | explicit version | **Optimistic** — gates on the observed version |
+| `optimistic` | explicit version | **Optimistic** — gates on the starting version |
 | `optimistic` | Transaction-Time version | **Optimistic** — gates on the observed `txStart` |
 | `optimistic` | Unversioned | **Locking** — the fallback |
 
-`optimistic` therefore means **use optimistic concurrency wherever the model
-supplies a version, with a locking fallback where it does not**. It never means
-that a heterogeneous transaction is universally lock-free. An explicit `locking`
-preference is the workflow-level override that makes every lockable Entity
-participate pessimistically, so the same versioned or temporal Entity can be
-gated in one workflow and locked in another.
-
-The strategy belongs to the Entity a read or write addresses. An object read
-resolves the strategy of the Entity it materializes, and separate deep-fetch
-levels resolve independently, so one transaction may read a versioned root
-optimistically and an unversioned included Entity under a shared lock.
-
-Reladomo is prior art for mixed participation, but exposes the choice per
-transaction and object portal or class. Parallax deliberately keeps one ergonomic
-preference and derives the safe per-Entity result instead of exposing per-Entity
-overrides.
+Use the addressed Entity's strategy independently per read, deep-fetch
+level and write. There are no per-Entity overrides.
 
 ## What each strategy promises
 
@@ -100,10 +70,9 @@ overrides.
 - **Optimistic.** A participating object find takes no lock. An
   observation-requiring write gates on the version or `txStart` its observation
   carries, so the database detects an intervening write.
-- **Both.** An observation-requiring write — a versioned keyed `UPDATE`, a
-  versioned keyed `DELETE`, and a temporal milestone close — must hold its
-  observation under either strategy, and an explicit version advances on every
-  `UPDATE` issued against it.
+- **Both.** Observation-requiring writes retain their observations.
+  See `m-unit-work` *Version values are framework-owned* for the
+  starting versions licensed by each authority.
 
 Which reads participate, and that standalone and read-only reads take no lock,
 belongs to `m-unit-work` and `m-execution`. Whether a participating read takes
@@ -113,43 +82,24 @@ attaches belongs to `m-dialect` and `m-sql`.
 
 ### Effective Concurrency Strategy determines the gate uniformly
 
-Whether a write carries its observation-bound gate is decided by the target
-Entity's Effective Concurrency Strategy **alone**, never by the mutation kind:
-Optimistic gates every observation-requiring write, and Locking gates none of
-them. Only what the statement renders differs; the observation requirement does
-not.
-
-An implementation **MUST NOT** make gate presence depend on the verb. A keyed
-`DELETE` that retained its observed-version predicate under Locking would give
-the gate two meanings under one strategy and let a Locking shortfall surface as
-an optimistic conflict. The uniform goldens are `m-sql`'s (*Versioned UPDATE and
-DELETE*); the gate shapes are `m-planned-step`'s
-([Write Gate](m-planned-step.md#write-gate-and-the-concurrency-decision)).
+The target's Effective Concurrency Strategy alone determines presence
+of an observation-bound [Write Gate](m-planned-step.md#write-gate-and-the-concurrency-decision).
+Apply it uniformly across verbs. Observation requirements do not change.
 
 ## What a write settles against
 
-An existing-row write of a family settles against, and therefore claims
-(`m-unit-work` *Observed-State Coalescing*):
-
-- a versioned or temporal family's write settles against the state its source
-  **observed**, because two writes of one key that observed two different states
-  are two independent intents;
-- an Unversioned family's write settles against its **object**: the shared row
-  lock its evidence is held on the object and covers every state the row can be
-  in, so two such writes can never have observed two different states.
-
-An insert opens a row rather than writing against one, so it settles against
-nothing whatever the family; that distinction is the unit of work's, from the
-write's own mutation.
+Under *Observed-State Coalescing* (`m-unit-work`), versioned and temporal
+source writes claim the observed state. Distinct states of one key are
+independent intents. Unversioned writes claim the object protected by
+the shared row lock. Inserts settle against nothing.
 
 ## Version arithmetic
 
-Versions are framework-owned (`m-unit-work` *Version values are
-framework-owned*). Every explicitly versioned insert opens at version **1**.
-A write that authors the version member is refused whatever its value
-(`m-unit-work` *Serialized write elaboration*), and a version an internally
-carried row holds is overwritten. Every successful `UPDATE` stores the
-observed version **plus one**, under both strategies.
+The framework sets an explicit version to **1** on insert. Refuse
+authored version members regardless of value and overwrite internally
+carried versions (`m-unit-work` *Serialized write elaboration*).
+Every successful `UPDATE` stores the starting version **plus one**
+under either strategy.
 
 ## What the suite pins down
 

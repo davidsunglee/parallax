@@ -5,9 +5,7 @@ repository's contract for its verification commands and CI (§1, §2, §6–§9)
 no test framework and no runner mechanism. A target maintained outside this
 repository owes §3–§5's outcomes under its own command spelling.
 
-Rationale for these rules lives here and only here, in
-[Why this shape](#why-this-shape). Executable tool configuration owns quality
-thresholds and exclusions; CI configuration owns its matrices. An implementation's
+Executable configuration owns quality thresholds, exclusions and CI matrices. An implementation's
 testing map explains test placement, fixtures, and how to select checks. It links
 to the command graph and CI workflow rather than maintaining their inventories.
 
@@ -26,20 +24,11 @@ Every public verification command MUST read:
   semantic surface ([§3](#3-primary-semantic-surfaces)), or the subject the
   operation acts on.
 
-A scope is either a **language scope** — one language implementation, which
-ships a test suite under a published contract — or a **tooling scope**, which
-validates a shared artifact or maintains the repository's own tooling. `core`,
-`harness`, and `infra` — the infrastructure the provider-hosted test
-environments are provisioned from — are tooling scopes. The unscoped repository-wide commands compose
-both kinds and are themselves governed by
-[§7](#7-command-roles-and-composition). Every rule below binds every scope
-unless it names a kind.
+Language scopes ship implementations. Tooling scopes (`core`, `harness`,
+`infra`) validate shared artifacts or maintain tooling. Unscoped commands
+compose both. Rules apply to all scopes unless qualified.
 
-A renamed command MUST NOT keep an alias under its former name. Two spellings of
-one gate defeat the point of a scannable interface, and the stale one outlives
-every document that would have explained it.
-
-In this repository these commands are the root `justfile`'s public recipes.
+Public commands are root `justfile` recipes. Renames MUST NOT retain aliases.
 
 ## 2. Operation vocabulary
 
@@ -60,37 +49,14 @@ defined meaning and MUST NOT be introduced.
 | `report` | Non-blocking diagnostic output |
 | `show` | Resolved configuration or graph display |
 
-`format` is the only operation that rewrites tracked sources; no other operation
-may modify them. `build` and `test` additionally produce untracked output —
-artifacts and coverage data. A command's effect therefore follows from its name,
-which is what lets tooling and permission policy reason about safety
-syntactically.
+Only `format` may rewrite tracked sources. `build` and `test` also
+produce untracked artifacts and coverage data.
 
-An operation is **blocking** when its purpose is a verdict: `check`, `test`,
-`coverage`, `lint`, `typecheck`, `format-check`, `build`, and `audit` each fail
-when what they examine is wrong. `format`, `report`, and `show` are
-**non-blocking**: they rewrite, describe, or display, and pass no judgement
-**about the subject they examine**.
-
-Passing no judgement is a rule about what a command DECIDES, not about what it
-prints. A non-blocking command MAY fail when it cannot produce the output it
-exists to produce — a source it cannot rewrite, a matrix cell it has no reading
-for, a graph it cannot resolve — because such an exit says *there is nothing here
-to read*, which is the one thing a diagnostic command must be able to say. It MAY
-also display a measurement beside the limit stated for it and say which side of
-that limit the measurement fell on: that hands a reader a comparison to act on,
-where withholding it would leave the same judgement to whoever happened to notice
-the number. What a non-blocking command MUST NOT do is decide anything on what
-its output says — exit on a number too large, a comparison it dislikes, or a
-shape it would have refused. One whose own outcome turns on a comparison it makes
-about its subject is a gate under another name, and MUST be spelled as one.
-
-Only blocking commands are gates. An aggregate's verdict is its blocking
-dependencies', so it may depend on a non-blocking command for that command's
-output without acquiring a second verdict. The consequence of the rule above is
-that such a dependency can still fail the aggregate, by failing to produce that
-output at all — the aggregate losing a part of what it prints, never a second
-verdict about what it validated.
+`format`, `report` and `show` are **non-blocking**. They MAY compare
+measurements against limits but MUST NOT decide success from what they
+find. They MAY fail if unable to produce their output, which can also fail
+a dependent aggregate. All other operations are **blocking** gates that
+fail on defects in their subject. Only these contribute verdicts.
 
 ## 3. Primary semantic surfaces
 
@@ -107,9 +73,6 @@ scope MUST provide these six surfaces under its test root:
 | Provider integration contract | `provider_contract/` | `<language>-test-provider-contract` |
 | Shipped and installed output | `distribution/` | `<language>-test-distribution` |
 
-`dialect/` is mandatory for every implementation: `m-dialect` is an active core
-module, not one language's local concern.
-
 A language whose privacy rules let only code compiled into a unit reach that
 unit's private items MAY compile unit tests into the unit they test. Such a test
 belongs to the `unit` surface, and `<language>-test-unit` selects it together
@@ -119,15 +82,9 @@ An additional surface is permitted only for a distinct contract. Update its
 test placement, command selection, and enforcement; update CI only when execution
 ownership changes. A language binding needs no edit for a test-layout change.
 
-A tooling scope declares no semantic surface. It proves one subject rather than
-a portfolio of contracts, so the six-way split has nothing to classify, and the
-`test-<surface>` commands do not apply to it.
-
-Focused test commands exist for iteration — a surface command in a language
-scope, or any command selecting part of a tooling scope's suite. They MUST NOT
-be dependencies of any aggregate. Such selections cross-cut scheduling classes
-([§5](#5-scheduling-classification)), so a gate composed out of them selects some
-tests more than once.
+Tooling scopes have no semantic surfaces or `test-<surface>` commands.
+Focused commands (language surface commands and partial tooling suite
+selectors) are for iteration and MUST NOT be dependencies of any aggregate.
 
 ## 4. Test-root structure
 
@@ -140,61 +97,29 @@ Anything else MUST fail enforcement.
   directory.
 - `_support/` is not a semantic surface and gets no `test-*` command.
 
-A tooling scope has no canonical surface set, so it has no closed entry list to
-enforce. Its test root MAY stay flat, and it MAY group a coherent subject into
-its own directory when that directory is exactly what one focused test command
-selects. Which directories exist is its testing map's fact to record, not this
-contract's to fix.
+Tooling roots MAY be flat or group a subject into a directory selected
+exactly by one focused test command. Record directories in the testing map.
 
-In every test root, a test module MUST NOT import a sibling test module. Shared
-symbols belong in a module that exists to be imported — `_support/` where a
-language scope has one — so their audience is explicit and collection order is
-irrelevant.
+Test modules MUST NOT import sibling test modules. Put shared symbols in
+importable support modules.
 
 ## 5. Scheduling classification
 
-A scheduling class is *when and where a test executes*. It is orthogonal to the
-semantic surface: one surface may hold tests of several classes, and one class
-spans several surfaces.
+Scheduling classes govern execution requirements independently of semantic
+surface. Every scope running tests MUST partition all collected tests
+into exactly one class each. Scopes without tests declare no class.
 
-Every scope that runs tests MUST declare a partition, tooling scopes included: a
-repository class aggregate that omits one scope's tests does not gate what its
-name claims. A scope that runs no tests declares no class.
-
-Each scope that declares a partition MUST:
-
-- declare an exhaustive, mutually exclusive partition of scheduling classes;
-- assign every collected test to exactly one class;
-- fail mechanically when a test carries no class or more than one;
-- define how a file whose items have differing requirements is handled —
-  classified per item, or split so each file is uniform;
-- keep the selections of its aggregates disjoint and collectively complete; and
-- give every logical gate exactly one execution owner inside the complete
-  aggregate ([§7](#7-command-roles-and-composition)).
-
-"Mechanically" excludes review and prose: the scope's enforcement point — the
-runner's collection, or a blocking command — MUST enforce it. Deriving each
-test's class from the resources the test itself requires satisfies this by
-construction, because neither zero nor two classes is then representable. The
-requirement may be read where the test reaches it at run time, as collection
-sees it, or where the test is built against it, as a dependency declaration
-states it. A class authored onto a test instead MUST be checked against those
-requirements.
-
-A command that owns a scheduling class's execution MUST declare that class as
-structured data on itself, in the carrier [§6](#6-runtime-classification) fixes
-for the runtime class. The declaration, not the name, is what separates the two
-kinds of test command: a scheduling command and a focused one
-([§3](#3-primary-semantic-surfaces)) are the same shape, and only the first
-declares a class. Graph inspection therefore decides which test commands
-[§7](#7-command-roles-and-composition) requires an aggregate to compose, and
-which [§3](#3-primary-semantic-surfaces) forbids it from composing, without
-reading names.
-
-The resource that defines a class MUST be reachable only through the entry points
-the scope designates for it, and that restriction MUST itself be a blocking
-check. Otherwise a test can acquire the resource by another route, and its class
-silently understates what it needs.
+- Classify mixed files per item or split them into uniform files.
+- Collection or a blocking check MUST reject missing or multiple classes.
+  Derivation from required resources (at collection or build time) suffices.
+  Check authored classifications against actual requirements.
+- Keep aggregate selections disjoint and complete. Each logical gate MUST
+  have exactly one execution owner within the complete aggregate.
+- Each class execution owner MUST declare its class as structured
+  data in the [runtime carrier](#6-runtime-classification). Focused
+  selectors MUST NOT declare one.
+- A blocking check MUST confine each class's defining resource to the
+  scope's designated entry points.
 
 ### The classes
 
@@ -209,65 +134,21 @@ has no defined meaning and MUST NOT be declared.
 | `cost` | Running it requires a measurement process no other test shares, or its verdict depends on committed cost evidence |
 | `dbfree` | Running it requires none of these |
 
-Every class but `dbfree` names its own resource, and `dbfree` is the complement
-of their union. That is what the derived classification above rests on: a test
-is classified by the resources it reaches, so neither zero nor two classes is
-representable — reaching none is `dbfree`, and reaching two classes' resources is
-a contradiction the enforcement point MUST fail on rather than an order of
-precedence a reader has to remember.
+Declare exactly the populated classes. Reject tests requiring resources
+of two classes. Extending the vocabulary requires changing this contract
+and the graph check.
 
-`cost`'s resource is a measurement process whose memory the test controls. A
-reading taken over the whole process — every allocation, every live object, every
-collection walking all of them — is a reading of whatever else the runner loaded
-as much as of its own subject: it costs what that process holds, and the floor it
-is read against moves with it. Such a measurement is meaningful only in a process
-it does not share, which is a requirement on the environment in the same sense a
-live database is, and is confined the same way.
+`cost` confines whole-process memory measurements to a dedicated process
+and uses a separate entry point for committed cost captures and their derivatives, including
+limits used for verdicts. `cloud` credentials must stay out of local runs.
+Both `cloud` and `db` may open the same kind of connection through their
+own entry points. Only `db` provisions locally and only `cloud` reaches
+the hosted environment.
 
-`cost`'s resource is also the committed cost evidence: the captures of its
-measurements the repository retains, and what is derived from them, such as the
-gates a reading is held to. A verdict on that evidence holds only while the
-evidence is current, and only a recapture makes stale evidence current again. A
-test whose verdict depends on it therefore belongs to `cost`: in any other class,
-a change to an input the evidence covers would fail that class's gate until a
-capture lands, binding a gate kept cheap enough to run after every change
-([§7](#7-command-roles-and-composition)) to the slowest work the repository
-does. It is confined through an entry point of its own, as the process is.
-
-`cloud`'s resource is an environment a provider hosts — a managed database
-cluster, the network around it, and the credentials that reach it. A database is
-not what separates it from `db`: a test of a hosted cluster and a test of a local
-container may open the same kind of connection. What separates them is where the
-resource comes from. A `db` test's run starts what it needs, so any host able to
-run containers can grade it; a `cloud` test needs an environment someone deployed
-and an identity entitled to it, which a local run does not and must not hold. The
-class therefore names the kind of resource rather than a vendor: a provider is a
-matrix dimension ([§9](#9-continuous-integration-contract)), not a class. A
-connection both classes open is admitted through either class's entry point;
-provisioning a local server is `db`'s alone, and reaching the provider is
-`cloud`'s alone.
-
-Each resource-bearing class is confined by a blocking check, and one of the
-scope's class aggregates ([§7](#7-command-roles-and-composition)) MUST run it:
-`<scope>-check-database-access` for `db`, `<scope>-check-cloud-access` for
-`cloud`, and `<scope>-check-instrument-access` for `cost`. `dbfree` is defined by
-those resources' absence and owes no such check, because an absence has no entry
-point to confine.
-
-A scope declares the classes its own tests populate: both where its tests divide,
-and one where the other would hold nothing and the commands
-[§7](#7-command-roles-and-composition) derives for it would select no test.
-
-Fixing the vocabulary here, rather than leaving each scope to name its own, is
-what makes the entry-point restriction enforceable at all. Which resource a class is
-about is not readable from a command graph, so a scope free to invent a class is
-a scope whose defining resource nothing can confine, and the restriction binds
-only the classes the blocking check [§8](#8-graph-inspection) requires was
-already told about. A distinction a scope needs beyond this one is therefore a
-change to this section and to that check, not a class declared locally. A
-selection that is not about a required resource is no scheduling class in the
-first place: it is a focused selector ([§3](#3-primary-semantic-surfaces)), which
-cross-cuts the partition and stays out of the gate graph.
+For each resource-bearing class one of the scope's class aggregates MUST
+run its blocking check: `<scope>-check-database-access` (`db`),
+`<scope>-check-cloud-access` (`cloud`) or `<scope>-check-instrument-access`
+(`cost`). `dbfree` needs none.
 
 ## 6. Runtime classification
 
@@ -278,18 +159,13 @@ scheduling class — a class that needs no database is not necessarily fast.
 - Every public execution command MUST declare exactly one runtime class.
 - A command's effective runtime class is the slowest one in its transitive
   dependency closure. Any command that declares a class MUST NOT declare one
-  faster than its effective class. An aggregate and an execution command with
-  prerequisites understate the cost of running them the same way, so the rule
-  binds both roles.
+  faster than its effective class.
 - Graph inspection ([§8](#8-graph-inspection)) MUST report the effective class,
   and MUST signal a declaration that understates it.
 - The declaration MUST be structured data on the command itself, readable by
   machine from the orchestrator's own output rather than from a separate table.
   Its carrier MUST NOT be one the orchestrator also uses to organize the command
-  listing it presents to a reader. A classification and a menu answer different
-  questions, so overloading one channel for both degrades the listing exactly as
-  the classification approaches complete coverage. The same carrier holds the
-  scheduling-class declaration ([§5](#5-scheduling-classification)).
+  listing it presents to a reader. Use the same carrier for scheduling classes.
 
 Measured durations are supporting evidence, never an acceptance threshold.
 
@@ -313,23 +189,18 @@ For each scheduling class `<class>` a scope declares:
 - `<scope>-check-<class>` is a dependency-only aggregate over that test command
   plus the quality execution commands assigned to the class.
 
-A language scope whose toolchain compiles and runs documentation examples as
-tests, through a command its test runner cannot stand in for, MAY add exactly one
-invocation of that command to `<scope>-test-dbfree`. The examples are a selection
-the runner cannot reach, so the two invocations select disjoint tests and nothing
-runs twice. No other class command runs documentation examples.
+Only `<scope>-test-dbfree` may add a documentation test invocation.
+A language MAY add exactly one if its toolchain requires a separate
+command and the runner cannot reach those examples.
 
-A language scope MUST additionally expose `<scope>-check`, its merge gate: what
-`check` is to the repository, for a change confined to the language's directory.
-It is a dependency-only aggregate over the scope's aggregates for the classes
-`check` composes, the coverage commands reading them, and every other blocking
-command such a change can fail, which is each one reading the language's files.
-It composes no class `check` excludes. A language scope declaring such a class
-MUST also expose `<scope>-check-all`, its complete aggregate: a dependency-only
-aggregate over `<scope>-check` and those classes' aggregates. No
-repository-wide aggregate composes either: those reach the scope's classes
-through its class aggregates, and own the other commands its merge gate
-repeats. Any other scope MAY expose `<scope>-check`.
+A language MUST expose `<scope>-check` as its merge gate for changes confined to its
+directory. Aggregate the same local classes as `check`, their coverage
+commands and all other blocking checks reading the language's files,
+excluding the classes `check` omits. If the scope declares any excluded
+class, it MUST expose the aggregate `<scope>-check-all` composing `<scope>-check` and
+those class aggregates. Repository aggregates reach language classes
+through class aggregates, never through either language gate.
+Other scopes MAY expose `<scope>-check`.
 
 A `coverage` command reading more than one class's test output belongs to no
 class. It composes none of their test commands, and `<scope>-check` and `check`
@@ -343,59 +214,22 @@ is a dependency-only aggregate over each scope's aggregate for that class, the
 complete check aggregate of each scope that declares no class, and the
 repository-wide execution commands assigned to the class.
 
-Two aggregates stand over those. `check-all` is a dependency-only aggregate over
-every class aggregate plus the repository-wide blocking commands belonging to no
-single class: it is the COMPLETE aggregate, and every rule elsewhere in this
-contract quantifying over the complete aggregate means it. `check` is a
-dependency-only aggregate over the same commands less the class aggregates this
-section excludes, and is what a merge gates on.
+`check-all` is the complete aggregate over every class aggregate plus
+repository-wide blocking commands outside any single class. The merge
+gate `check` composes the same commands except `cost` and `cloud`.
+Only this contract may exclude classes. CI covers both under
+[its own rules](#9-continuous-integration-contract).
 
-`check` excludes two classes, `cost` and `cloud`, for different reasons.
+Never describe a gate omitting classes as complete. Explain the distinction
+once in the repository testing map. Other documents may link there.
 
-A gate is worth what the frequency it is actually run at makes it worth, and
-`cost` is the slowest class by a wide margin, paid by every local verification of
-every change including those that could not move a byte. Excluding it keeps the
-command a reader runs after each change fast enough to keep running, and forfeits
-no coverage: the class stays in `check-all`, and
-[§9](#9-continuous-integration-contract)'s job union gates it on every proposed
-change like any other. This is the one place this contract weighs elapsed time,
-and it weighs it against how often a gate is run rather than as a threshold
-anything passes ([§6](#6-runtime-classification)).
-
-`cloud` is excluded because a local run cannot satisfy it and must not try: its
-resource is reached only with credentials and a deployed environment that belong
-to CI, so a local merge gate composing it would either fail on every host or
-invite the credentials onto hosts that should never hold them. The class stays in
-`check-all`, and [§9](#9-continuous-integration-contract) requires it through a
-verdict that fails rather than passes when its environment is missing.
-
-Excluding a class is therefore a change to this section, never a local decision.
-
-`check` is consequently NOT complete, nor is the `<scope>-check` of a scope
-declaring an excluded class, and nothing may describe them as though they were.
-The repository testing map explains that distinction once. Other documents may
-link to that map without repeating the explanation.
-
-Every composition rule above quantifies over blocking commands
-([§2](#2-operation-vocabulary)). A non-blocking command belongs to no gate, and a
-repository that exposes one reachable from nothing is conforming. An aggregate
-MAY nonetheless depend on a non-blocking command for its output — a success
-summary as a terminal dependency, say — which makes that command neither a gate
-nor a second verdict. It can still fail the aggregate by failing to produce that
-output, which [§2](#2-operation-vocabulary) permits and which is not a verdict
-about anything the aggregate validated.
-
-An ordering constraint between two commands MUST be expressed as a dependency,
-never as adjacency inside one body. A constraint that exists only as line order
-is invisible to the graph and is not enforced when either command runs alone.
+Composition rules cover blocking commands. Non-blocking commands may be
+unreachable or supply output to aggregates. Express ordering constraints
+as dependencies, never as adjacent lines in a body.
 
 ### Declaration order
 
-The file declaring these commands MUST declare them in one fixed order, and that
-order MUST be enforced ([§8](#8-graph-inspection)). Order is the only structure a
-reader gets before opening a command, so an enforced one is what lets the file be
-scanned rather than read; an unenforced one decays into the order each command
-happened to be added in.
+Enforce this declaration order in the command file:
 
 - **Top level.** The repository-wide blocking commands
   ([§2](#2-operation-vocabulary)), then the repository-wide non-blocking ones,
@@ -406,12 +240,8 @@ happened to be added in.
   ([§3](#3-primary-semantic-surfaces)), the remaining focused selectors, the
   remaining execution commands, then the mutating helpers.
 
-Both orders run from what composes the most to what composes the least: the top
-level from the commands spanning every scope down to one scope's own, and each
-section from its aggregates down to the single-purpose commands, ending with the
-one operation that rewrites tracked sources. A command the orchestrator requires
-but the grammar does not govern — its own default entry point — is not part of
-the public interface and sits outside this order.
+The orchestrator's own default entry point sits outside this order and
+the public interface.
 
 ## 8. Graph inspection
 
@@ -423,15 +253,11 @@ verification runs. A second gate manifest MUST NOT be introduced.
 - The repository MUST provide a `show` command that displays the resolved
   graph: dependencies, execution owners, scheduling classes, prerequisites, and
   runtime classes.
-- Where the graph violates this contract in a way the display would otherwise
-  render as ordinary output — a command composing nothing, a declaration its own
-  closure outruns — the display MUST say so. Failing on it stays the blocking
-  command's job; describing the graph as it is stays the display's.
-- The repository MUST provide a blocking `check` command over that graph,
-  failing on naming, declaration-order, role, scheduling-composition,
-  declared-metadata, test-layout, runner-configuration, documentation, and CI
-  drift. `check` MUST depend on it: a graph that has drifted is a gate that has
-  drifted, and a merge is what that costs.
+- Display MUST flag violations that otherwise look ordinary, including
+  empty aggregates and understated runtime. It does not gate them.
+- `check` MUST depend on a blocking graph `check` command that fails on naming,
+  declaration-order, role, scheduling-composition, declared-metadata,
+  test-layout, runner-configuration, documentation and CI drift.
 
 Documentation checks validate commands that navigation and binding documents
 actually cite. They MUST NOT require those documents to enumerate commands, CI
@@ -492,45 +318,6 @@ a scheduled compatibility check.
 
 ## Why this shape
 
-**Duplicate execution is a selection problem, not a text problem.** Two commands
-with distinct text still run the same tests twice when their selections overlap,
-and nothing in the output says so. A classification that is a cross-cutting
-property rather than a partition is the usual cause: it becomes a superset of
-selections that are also run separately, and the intersection executes once per
-selection. Partitioning the scheduling classes and keeping the cross-cutting
-surfaces out of the gate graph removes the overlap by construction instead of by
-vigilance.
-
-**What a test proves and when it can run are independent.** Collapsing them onto
-one axis forces false choices — a surface that must be split because half of it
-needs a database, or a class that must be widened because a surface straddles it.
-Two orthogonal classifications, one from the directory and one from the
-requirements, keep both questions answerable.
-
-**Derived classification makes the bad state unrepresentable.** A class computed
-from what a test requires cannot be absent, cannot be doubled, and cannot
-disagree with the test. A class authored beside the test can do all three, which
-is why authoring it obliges a separate check that it still matches.
-
-**Roles exist so the graph can be reasoned about mechanically.** A body that
-inlines unrelated operations hides its steps from the graph, so no tool can tell
-which gates ran or find their owner. An aggregate that also carries a body cannot
-be composed without re-running that body.
-
-**One authoritative graph.** Any second description of the gates — a table, a
-manifest, a job list — drifts from the graph it describes. Deriving inspection
-from the orchestrator's own output makes drift between description and behavior
-impossible, and reduces the remaining checks to comparing the other
-representations against that one source.
-
-**A language-only change needs a gate of its own.** Most work on one
-implementation touches nothing another implementation or the shared contract
-reads, and running every scope's lanes after each such step spends the slowest
-local wait on what the step could not have moved. A language merge gate that runs
-every check such a change can fail lets that work complete against one scope,
-while `check` remains the gate for a change to anything shared.
-
-**A grammar makes an unfamiliar command legible.** Scope, effect, and safety are
-readable from the name, without opening the orchestrator's file, and a permission
-policy can then be written against operations rather than against an enumerated
-list that ages every time a command is added.
+Surface selectors can overlap even with distinct commands. Scheduling
+partitions give each test one owner, and the orchestrator graph makes
+that ownership inspectable without a second inventory.

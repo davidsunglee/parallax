@@ -1,8 +1,6 @@
 # Execution Authority Contract (`m-execution-authority`)
 
-This module defines which actor a database operation executes as, how that authority is scoped, and how a joining call proves that it belongs to the active transaction. It does not define provider role syntax, session-reset SQL, authorization policy, or application authentication.
-
-The keywords MUST, MUST NOT, REQUIRED, SHALL, SHALL NOT, SHOULD, SHOULD NOT, and MAY are normative.
+Execution Authority governs actor selection, scope, capture and joins.
 
 ## Terms
 
@@ -17,13 +15,13 @@ The keywords MUST, MUST NOT, REQUIRED, SHALL, SHALL NOT, SHOULD, SHOULD NOT, and
 
 ## Principal contract
 
-A Principal MUST carry one nonempty subject string and one Database Authorization value. Implementations MUST preserve the subject string verbatim for identity equality; they MUST NOT trim, case-fold, normalize, parse, or reinterpret it.
+Read each Principal component once at scope creation. Capture immutable
+values without retaining the Principal. Compare subjects by exact string
+equality without trimming, folding, normalizing, parsing or reinterpretation.
 
-The exact `db-login:` prefix is reserved for Database Login Identity audit projections. A public subject-construction operation MUST reject any supplied subject beginning with that prefix. A Database Login Identity MUST be constructed only from provider-authenticated runtime information; application input MUST NOT choose its value or claim database-login mode by supplying a prefixed subject.
-
-Two Subject Identities are equal exactly when their preserved strings are equal. A subject actor is never equal to a database-login actor, including when an application subject text resembles the login's audit projection.
-
-Scope creation MUST read each Principal component once and retain the captured immutable values rather than the Principal object. Principal object identity MUST NOT be observable in actor equality.
+Reject public subjects beginning with the exact `db-login:` prefix.
+Construct login identities exclusively from provider-authenticated
+runtime information.
 
 ## Database Authorization contract
 
@@ -42,19 +40,14 @@ An Execution Actor is equal to another exactly when:
 1. their identity modes and identity values are equal; and
 2. both use database-login mode, or both carry equal Database Authorization values.
 
-Subject Identity equality alone is insufficient. The same subject operating under two different Database Authorization values is two different Execution Actors. Conversely, two independently created scopes with equal Subject Identities and equal Database Authorization values carry equal actors.
-
 Equality MUST NOT consult mutable session state, ambient process state, thread locals, task locals, or callback nesting.
 
 ## Scope creation and use
 
-Every database operation MUST be invoked through an explicit Execution Scope. The API MUST NOT infer a Principal from ambient thread-local, task-local, request-global, or process-global state.
-
-Application callers select subject mode by supplying a Principal when deriving a scope from an opened Database runtime. Its Subject Identity and provider-created Database Authorization are REQUIRED together.
-
-Infrastructure callers MAY explicitly select database-login mode when deriving a scope. The opened runtime supplies the Database Login Identity; the caller supplies neither its identity nor a Database Authorization value.
-
-Omitting a subject does not implicitly mean database-login mode in production. A caller must choose a scope-creation operation or argument that makes the mode explicit.
+Require an explicit Execution Scope for every database operation.
+Never infer a Principal from ambient state. Derive a scope from an opened
+runtime by supplying a complete Principal or, for infrastructure callers,
+explicitly selecting database-login mode. Omission selects neither.
 
 An Execution Scope is affine to the opened Database runtime that created it. Using it with another runtime MUST be refused before checkout or callback entry. A scope captures immutable values at creation and MUST NOT observe later mutation of caller-owned inputs. Deriving a scope's transaction options or read policy (`m-execution` *Read routing*) preserves its captured authority and acquires nothing.
 
@@ -89,9 +82,9 @@ The mandatory join refusal order is:
 5. compare the transaction options that entrypoint takes and apply the existing option-conflict rule; and
 6. enter the joined body.
 
-Authority mismatch MUST therefore win over access-mode mismatch, and access-mode mismatch over option conflict, when more than one differs. It MUST be detected before the joined body starts and before any database operation for that body. The active transaction remains the enclosing caller's transaction; refusing the nested body does not itself replace its actor or invent a second transaction.
-
-Switching Principal or Database Authorization inside an active transaction is forbidden. A caller that needs different authority must use a non-joining outer boundary after the current transaction settles.
+Refusal precedes all database work for the joined body and leaves the
+enclosing transaction and actor in place. Changing Principal or Database
+Authorization requires a new outer boundary after this one settles.
 
 ## Provider binding and revocation
 
@@ -101,13 +94,11 @@ On every exit path, the provider MUST attempt to revoke subject authorization be
 
 A key reservation (`m-pk-gen`) is the one operation that runs under the Database Login Identity whatever Execution Actor the execution that needed keys captured. Accepting a model whose keys a KeySequence generates authorizes exactly that narrowly defined statement, on the runtime's reservation capacity (`m-db-port`), outside the application's transaction and committed on its own; it installs no subject authorization, elevates nothing the application's transaction runs, and offers no general privileged-execution interface. The application's own statements keep the captured authorization and whatever row-level policies apply to it, so an application role needs no privilege on the sequence.
 
-Cleanup has exactly the portable terminal results defined by `m-db-port`:
-
-- **returned** — revocation and ordinary cleanup completed and the connection was returned;
-- **invalidated** — safe reuse was not established and the connection was deliberately discarded; or
-- **release-unconfirmed** — release was attempted but at least one cleanup condition prevented the runtime from confirming return or invalidation.
-
-An authorization-revocation failure MUST prevent an ordinary return. The provider SHOULD invalidate the connection; if invalidation also cannot be confirmed, the result is release-unconfirmed. Cleanup failure does not rewrite an already settled application outcome, but it is observable through lifecycle diagnostics.
+Apply `m-db-port` cleanup outcomes. Failed authorization revocation
+**MUST** prevent ordinary return. The provider **SHOULD** invalidate
+the connection. Report `release-unconfirmed` if invalidation cannot be
+confirmed. Cleanup failures appear in lifecycle diagnostics without
+changing settled outcomes.
 
 ## Diagnostics and confidentiality
 

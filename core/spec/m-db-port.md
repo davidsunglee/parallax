@@ -1,50 +1,29 @@
 # m-db-port — Database Execution Port
 
-`m-db-port` is the **abstract runtime database port**: the execution interface the
-layers above the seam call to run compiled SQL and demarcate transactions, and
-the **lifetime** interface a composition root opens that execution from. Each
-language supplies **N concrete adapter artifacts** (one per supported database
-type) that implement this behavioral contract. The module depends on `m-core`
-and on `m-dialect`, whose value it exposes. It is the one **contract-covered** module — no compatibility fixture
-maps to it; the port is proven by each language's
-[database-provider test contract](database-provider-test-contract.md).
-
-The operations and outcome values below name behaviors and the distinctions an
-adapter must preserve. A language spells them in its own public port; parameter
-lists, whether an outcome is returned or raised, and how a compiled statement is
-passed are that language's decisions.
+The database port exposes execution of compiled SQL and transaction
+boundaries to callers, and resource lifetime to a composition root.
+Language ports choose signatures, statement carriers and how to return
+or raise outcomes while preserving the distinctions below.
 
 ## The port contract
 
-The port names a
-`dialect` /
-`execute` → rows /
-`executePipeline` → row batches /
-`executeWrite` → affected-row count /
-optional `orderedWriteTransport` → ordered write result /
-`transaction` contract. `execute` and
-`executePipeline` are row/result oriented;
-all four submission operations receive canonical SQL with the dialect's `?`
-placeholders. The concrete adapter converts each submitted statement to its
-driver's form once and adapts its binds before submitting it. A replacement
-connection resubmits that same prepared SQL and binds without repeating either
-conversion or bind preparation.
+The port exposes `dialect`, `transaction` and four submission operations:
+`execute` (rows), `executePipeline` (row batches), `executeWrite`
+(affected count) and optional `orderedWriteTransport` (ordered write
+result). Each receives canonical SQL with `?` placeholders. Convert SQL
+and adapt binds once per statement. Resubmit prepared SQL and binds
+unchanged on replacement.
 
-DML that needs write-outcome classification uses `executeWrite` and **MUST NOT**
-append dialect-specific row-returning clauses merely to infer an affected count.
-**Row-producing DML** — a statement that answers facts no plan holds, such as
-the source ordinal of each row a grouped effect changed or removed
-(`m-execution`) — runs through `execute`
-instead, which returns its one result set as positional managed rows exactly as
-it returns a read's. The distinction is the result's shape, not the statement's
-verb: the rows are the statement's answer, never its affected-row count, and
-interpreting them is the caller's (`m-unit-work`). An adapter closes the result
-before returning and translates a failing statement as it translates any other.
-A selected structured document crosses as one managed `DocumentRead`, decided by the
-SQL presence cell `m-sql` projects and never by a driver's null sentinel; the
-presence cell is not a result cell, and no consumer reconstructs the tag from a raw
-document value. A presence cell that is not that SQL boolean is an
-implementation-contract violation, not stored-data classification.
+Use `executeWrite` for count-only DML. Never add a row-returning clause
+merely to infer a count. Row-producing DML such as a grouped effect uses
+`execute` like a read. Return the result set for the caller to interpret
+and close the native result before returning. Translate failures as for
+other statements.
+
+A selected structured document crosses as one managed `DocumentRead`.
+Use the SQL presence cell projected by `m-sql`, never a driver null
+sentinel or raw document value. Omit that cell from the result.
+A non-boolean presence cell violates the implementation contract.
 
 Every returned row is **positional**, with one managed cell in the statement's
 select-list order after each document pair has been folded. Column names
@@ -98,26 +77,15 @@ than once; whether it ever resubmits a designated one is its own documented
 behavior, not a requirement of this port, and any resubmission stays inside the
 invocation's own acquisition (see physical replacement below).
 
-`dialect` is the concrete `m-dialect` strategy every statement crossing this
-port is spelled in — read-only, and answerable at any time. The port is the
-thing that holds the connection, so it is the only thing that knows which
-spelling its statements must use; a caller that reaches a port therefore reads
-the dialect off it rather than choosing a second value beside it and requiring
-the two to agree. The mapping runs **adapter → dialect only**: two adapters MAY
-report the same dialect, and nothing selects a port, an adapter, or a connection
-*from* a dialect.
+Read `dialect` from the port. It is read-only, always available and
+governs every statement. Multiple adapters can share a dialect. Never
+infer a port, adapter or connection from one.
 
-The port **depends on nothing application-specific** (beyond the neutral `m-core`
-types its contract names, and the driver-free `m-dialect` value it exposes) — no
-driver, no concrete database, no harness — so any layer may hold the port without
-acquiring a database dependency. It carries the
-**normalize-at-boundary contract**: an adapter behind it returns rows whose cells
-are already **managed values**, never raw driver representations. Nothing above the
-seam ever sees a driver's `Date`, a binary-float `numeric`, a raw byte buffer, or a
-raw structured-document value. A `bytes` cell is the one exception: the port carries
-no per-cell type, so an adapter cannot tell it from a string, and it crosses as the
-projected hexadecimal text (`m-dialect` *Bytes cell*) that code above the port
-decodes. A caller always receives decoded bytes. `executeWrite`
+The port depends only on neutral `m-core` types and driver-free `m-dialect`.
+Under its **normalize-at-boundary contract**, return managed values without
+exposing raw driver representations. A `bytes` cell alone crosses as
+projected hexadecimal text (`m-dialect` *Bytes cell*) decoded above the
+port before reaching the caller. `executeWrite`
 returns the concrete driver's native affected-row count and no rows; whether that
 count includes rows an `UPDATE` matched and left unchanged is the dialect's
 declared fact (`m-dialect` *Unchanged-row count*), and an adapter reports counts
@@ -210,11 +178,8 @@ operation itself.
 
 ## Configuration, runtime, and one connection at a time
 
-The port has a second half, used by a different caller. Query code receives
-EXECUTION alone — the verbs above — and can neither acquire nor release;
-composition receives the LIFETIME and never executes. That split is what lets a
-connection be held for exactly one operation without any statement being able to
-take or give one back.
+Query code receives execution alone and cannot acquire or release.
+Composition receives lifetime alone and cannot execute.
 
 ```text
 adapter configuration          immutable, resource-free; opens an independent runtime
@@ -223,56 +188,33 @@ adapter configuration          immutable, resource-free; opens an independent ru
       connection context       one single-use acquisition, yielding scoped execution
 ```
 
-**Configuration owns nothing.** Constructing it MUST open no connection, no
-pool, and no background worker, and MUST validate what it can locally, so it is
-safe to build before a process forks and to share between threads. It is
-immutable: settings change by constructing another value, never by mutating one
-a runtime was opened from. Every open produces an **independent** runtime — two
-Database Roots built from one configuration own two runtimes, and closing either leaves
-the other working. External inputs a connection string refers to (environment,
-service files, credentials, server defaults) resolve when each physical
-connection is created rather than being frozen at construction.
+**Configuration owns nothing.** It is immutable, validates locally where
+possible, opens no connections, pools or workers and is safe before fork
+and across threads. Each open creates an independent runtime. Resolve
+external connection-string inputs on physical connection creation.
 
 **Configuration carries where, and a Credential Source carries how.**
-Configuration MUST NOT accept a connection string that carries a login password,
-whatever credential it was given: a secret has exactly one home. The refusal is
-a configuration error, and — like every construction-time refusal that would
-quote the caller's own input — it states fixed text and neither echoes the
-string nor chains a parser's message that would.
+Reject login passwords in connection strings as configuration errors
+regardless of the credential option.
+Construction errors that might reveal input must use
+fixed text without echoing input or chaining messages that do.
 
-Configuration names a **Credential Source** or declares **Driver-Managed
-Credentials**; there is no third state and no absence. A source produces one
-**Credential** — today, one login password — and it is asked EVERY time an
-implementation ATTEMPTS to establish a physical connection, and never for an
-acquisition that reuses one already open. The credential is an input to
-connecting rather than a product of it, so an attempt that never reaches a
-connection — a host that does not resolve, a refused or timed-out dial, a login
-the server rejects — has already asked, and a retried attempt asks again.
-Initial capacity, growth, replacement after a drop, retirement by a maximum
-lifetime, and on-demand establishment each ask; a connection already open is
-never disturbed because the credential that opened it has expired, so the seam
-has no refresh operation and no expiry field. A source MAY perform I/O and MUST
-bound it, because it runs where nothing above it can interrupt it: on a pooling
-runtime's own background path, or on an acquiring caller's thread ahead of the
-driver's own establishment limit. That bound covers the I/O the source itself
-performs; a program an operator configured it to run is the operator's to bound,
-and a source that delegates to one MUST say so where that configuration is made.
-Nothing it raises may carry the secret. An
-implementation MUST report any other failure a source raises as a credential
-resolution failure with fixed text, with the original as its cause, so
-classification does not depend on a provider's discipline.
+Require exactly one credential option:
 
-Driver-Managed Credentials is a declaration that the implementation supplies no
-secret at all and the driver and the server settle authentication between
-themselves — peer or trust authentication, a client certificate, Kerberos, or
-the driver's own environment and credential files. It resolves nothing, so it is
-not a source and is never asked. An implementation is not required to detect a
-password reachable through such a driver-owned mechanism, and the refusal above
-does not extend to one.
+- A **Credential Source** supplies one **Credential** (a login password)
+  before every attempt to establish a physical connection, including
+  failures and retries. Never consult it on reuse or disturb an open
+  connection on credential expiry. There is no refresh or expiry field.
+  A source MUST bound its own I/O and disclose any operator-configured
+  program the operator must bound. Source errors must never contain the
+  secret. Report other source failures as credential resolution failures
+  with fixed text and the original cause.
+- **Driver-Managed Credentials** leaves authentication to driver and server.
+  The implementation resolves and supplies nothing. It need not detect
+  passwords in driver-owned mechanisms.
 
-The credential authenticates the **Database Login Identity**. It is not a
-Database Authorization: one proves who the login is before a connection exists,
-the other is bound to an acquisition afterwards.
+The credential authenticates the **Database Login Identity**. Database
+Authorization binds separately to an acquisition.
 
 **A runtime binds before it acquires.** Its `Authorization` parameter is an
 opaque provider value. The runtime captures the actual authenticated login
@@ -366,18 +308,12 @@ checkout fails as *unavailable*. Any connection the route hands over ends that
 knowledge. No route is skipped for good, and a `reader-only` acquisition always
 waits on the reader for its whole budget and recovers as soon as the reader does.
 
-**A runtime is ready or it is not.** Opening returns only a runtime that has
-proved it can execute: waiting for retained capacity, where a mode retains any,
-is not that proof — with no minimum to wait for it proves nothing at all, and
-even with one it establishes that a connection exists rather than that a
-statement works. Readiness therefore acquires a real connection, proves the
-decoding the read path depends on through it, and requires it back. Readiness
-runs under ONE cooperative budget that is checked between phases and never
-restarted; a budget stops the next phase from starting and makes no claim about
-interrupting a call already in flight. An open that fails publishes nothing and
-releases what it took on the way out, under the release rule below: what
-it reports is what that release ESTABLISHED, never a promise of reclamation a
-native disposal or accounting that itself failed cannot make.
+**A runtime is ready or it is not.** Before publication, acquire a real
+connection, prove read-path decoding and require the connection back.
+Check one cooperative budget between phases. On expiry start no new phase,
+without promising interruption of in-flight calls. A failed open publishes
+nothing, releases acquired resources under the release rule below and
+reports only the cleanup established.
 
 **Every declared route proves the same login.** A runtime declaring a reader
 proves the writer first and then the reader, within the same one budget, and
@@ -625,49 +561,17 @@ pool that instruments something new is still readable.
 
 ## The dialect is preserved through every port that stands in for another
 
-A port a caller holds MAY be a decorator over another port, or the
-transaction-scoped port `transaction` hands `body`. Every such port reports the
-dialect of the port it stands in for; none authors one of its own. Otherwise the
-dialect a caller reads would depend on which port in a chain it happened to
-hold, and a statement compiled inside a boundary could be spelled for a database
-other than the one about to execute it.
+Decorators and transaction-scoped ports report the wrapped port's
+dialect. Concrete adapters expose it without a connection. Adapter,
+driver and configuration identity stay with the composition root,
+outside the port and harness envelopes.
 
-A concrete adapter states its dialect as **metadata reachable without a
-connection**, so a composition root can resolve which spelling an adapter
-executes in — to report it, or to compile against it — before opening anything.
-
-What the port does **not** carry is **adapter identity**. Which adapter, driver,
-or configuration is behind a port is the composition root's own knowledge and
-appears neither on the port nor in any envelope a harness publishes; the dialect
-is a fact about the SQL, not a name for the thing executing it.
-
-`isolation` is optional and, when present, is the **Isolation Level** the caller
-asked **this** boundary to open at, named in the portable vocabulary the next
-section defines. The port carries the requested value to the adapter unchanged,
-and an adapter maps it to whatever its database needs. Two rules make the option
-meaningful rather than advisory. It is **boundary-scoped**, never
-connection-scoped — a session default would outlive the transaction that asked
-for it and silently govern the next one — and an adapter that cannot open a
-boundary at the requested isolation **reports a boundary failure** rather than
-opening one at a different level, because a request silently downgraded is
-indistinguishable from one honored. Absence at the port asks for nothing and
-leaves whatever the adapter or its driver already defaults to. A modeled outer
-transaction never uses that form: an omitted isolation resolves as `m-execution`
-*Option resolution* states, to Read Committed on a root carrying the built-in
-record, and the port is asked for that concrete level on every attempt. Absence
-remains the port's own lower-level capability for a caller below the root.
-
-`accessMode` is optional and, when present, is the **Access Mode** the caller
-asked this boundary to open in: `read-only`, which admits no write the database
-can refuse, or `read-write`. It is requested independently of the level —
-naming one selects nothing about the other — and is carried, applied, and
-refused on the same terms: boundary-scoped, mapped for exactly one attempt, and
-reported as a boundary failure where the adapter cannot open the boundary in
-that mode rather than opened in another. Absence leaves the adapter's own
-default. A modeled transaction never uses that form either: its entrypoint
-fixes the mode (`m-execution` *Read-only transactions*), so every attempt asks
-for `read-only` or `read-write` explicitly, and a writable transaction cannot
-inherit a read-only default.
+The port carries two independent optional requests unchanged for one
+boundary: `isolation` (Isolation Level) and `accessMode` (Access Mode,
+`read-only` prohibiting writes the database can refuse, or `read-write`).
+Report a boundary failure if either cannot be honored exactly. Omission
+leaves the adapter's default. Modeled transactions always supply both
+explicitly (`m-execution`).
 
 A freshly parsed document transfers to the read consumer as owned input; the adapter does not
 freeze every ordinary read. A predecessor or evidence owner MAY retain the
@@ -686,86 +590,39 @@ are `read-committed`, `repeatable-read`, and `serializable`.
 | Repeatable Read | dirty reads, nonrepeatable reads | phantoms, serialization anomalies such as write skew |
 | Serializable | all of the above; committed participating transactions are equivalent to some serial order | a retryable failure rather than eventual success |
 
-Read Uncommitted and vendor-specific levels are **not** part of the vocabulary
-and cannot be requested. A level is exact, never an ordered substitution rule: an
-adapter asked for Repeatable Read that can only open Serializable **reports a
-boundary failure**, because a caller that named a level named the guarantee it
-budgeted for on both sides.
+No other level or substitution is allowed. Never require a permitted
+anomaly. Where phantoms are permitted, a deep fetch or paged stream has
+no portable cross-statement predicate consistency guarantee.
 
-What a level permits, it does not require. Nothing may depend on a phantom or a
-write skew occurring merely because the requested level allows one, so the
-contract promises no coherent predicate result across the several statements of a
-deep fetch or a paged stream even where an engine happens to give one — that is
-adapter-profile information, below.
-
-**Serializable protects the committed outcome only among transactions that all
-request it.** A transaction at a weaker level participating in the same
-interleaving is outside the guarantee. Serializable promises neither identical
-blocking behavior across engines nor eventual success: an engine may refuse a
-participant with a retryable failure instead of ordering it, and that refusal is
-the guarantee being kept.
+Serializable protects committed outcomes only among transactions that all
+request it. Engines may differ in blocking and may refuse a participant
+with a retryable failure.
 
 ### Mapping obligations
 
-An adapter maps the requested level to whatever its database needs to forbid that
-level's anomalies for exactly **one Transaction Attempt**, and repeats that work
-for every attempt of an invocation, because an attempt is where the guarantee has
-to hold. It applies a requested access mode the same way, before the callback,
-for the same one attempt. Applying either acquires no snapshot of its own: an
-adapter **MUST NOT** issue a query merely to force one, since when a snapshot is
-taken is the database's own business and a forced one changes what the boundary
-observes.
+Apply both requests before the callback on each physical attempt.
+Never issue a query to force snapshot acquisition.
 
-A port request naming no level keeps the adapter's own default, **provided that
-default is at least Read Committed**. An adapter checks this **once per
-connection, when it takes the connection** — not per boundary and not per attempt
-— and refuses a connection whose default is weaker as a connection error rather
-than silently upgrading it, because a connection whose configured default is
-below the vocabulary's floor is a misconfiguration the deployment owns, whatever
-level a later boundary goes on to request. The floor is therefore independent
-of root resolution: a Database Root's transactions request a concrete level on
-every attempt, and the intake check still judges the connection before any of
-them asks it for anything. Where the
-adapter owns the connection's whole life, "when it takes the connection" is that
-connection's own initialization, and the refusal is an acquisition that failed
-preparation rather than a statement that failed. A default at
-or above the floor is kept as it is; an engine that executes Read Uncommitted as
-Read Committed meets the floor.
+Check the connection default once at intake, even when a concrete level
+will be requested. Preserve a default effectively at least Read Committed.
+Refuse a weaker default as a connection error. Where the adapter owns the
+connection this check runs at initialization and refusal is an acquisition
+preparation failure.
 
-Where a level needs session state rather than a boundary keyword, the adapter
-owns that state's whole life, because `m-db-port` makes the option
-boundary-scoped and an adapter may be handed a connection the application also
-uses. MariaDB's `innodb_snapshot_isolation` is such state, and two levels need
-opposite values of it. Repeatable Read forbids the lost update only with it on.
-Read Committed needs it off: with it on, a write that waited on a row another
-transaction changed is refused with `1020` against the statement's read view
-instead of proceeding against that row's committed version, a snapshot conflict
-the level does not call for.
+Manage any required session state for the attempt only. On MariaDB set
+`innodb_snapshot_isolation` to `ON` throughout Repeatable Read and `OFF`
+throughout Read Committed, regardless of defaults. Never set it for
+Serializable.
 
-For those two levels the session holds `ON` for Repeatable Read and `OFF` for Read
-Committed for the whole of every **physical attempt**, whatever the server defaults
-to, and Serializable, whose shared locking reads and range protection forbid the lost
-update without it, never sets it. Session state a mapping changes, for the level or
-for an access mode, does not outlive the attempt: whatever next uses the connection
-observes the state it would have observed had the attempt not run.
-
-Session setup that fails before the callback — for the level or for the access
-mode — **fails the boundary**: the callback does not run, and the outcome is a
-boundary that never opened. Restoration, where an adapter performs one, that fails
-after commit or rollback **preserves the outcome already reached** — the work
-committed or did not, and a failed restore does not change that — and **discards
-the connection** rather than returning it, since what it would run next would run
-under session state nothing states.
+Setup failure means the boundary never opened and no callback runs.
+Leave subsequent users the session state they would have had without
+the attempt. Failed restoration after commit or rollback preserves that
+outcome and requires discarding the connection.
 
 ### Adapter profile — nonportable, per engine
 
-What each engine does with a level is stated here so it is documented rather than
-promised. None of it is a portable guarantee: no case may assert any of it as
-portable behavior, and nothing above the adapter seam may depend on it. A case
-may still assert these facts **dialect-keyed**, where the assertion names the
-engine it holds for and claims nothing about any other — `m-db-error`'s
-per-dialect `nativeCode` is exactly that, and a conflict case asserts the codes
-this table lists.
+These profiles support dialect-keyed assertions only. Nothing above
+the adapter may depend on them as portable behavior.
 
 | Decision point | Postgres | MariaDB |
 |---|---|---|
@@ -774,113 +631,48 @@ this table lists.
 | Serializable / conflict behavior | SSI; conflict raises `40001`, which retries | shared locking reads and range protection; conflict raises `1213`, which retries |
 | Read-only transactions on a reader route | a hot standby begins Read Committed and Repeatable Read and refuses Serializable with `0A000`, so a reader route declares only the first two | no reader route is declared |
 
-The Read Committed and Repeatable Read rows are **qualified provider profiles**:
-two-session compatibility cases witness them per dialect, and they are stronger
-than the portable minimum without strengthening it. At Repeatable Read, a stable
-snapshot still does not make a predicate true at commit, prevent write skew,
-validate a revision the caller read before the snapshot was taken, or coordinate
-concurrent creation in a temporal gap.
+Two-session compatibility cases qualify Read Committed and Repeatable
+Read per dialect. A stable snapshot neither validates a caller's earlier
+revision nor coordinates concurrent gap creation, prevents write skew
+or guarantees a predicate at commit.
 
-The graded MariaDB floor is **12.3.2+**, one floor for every supported release
-rather than one per series. Carrying `innodb_snapshot_isolation` is not enough:
-before [MDEV-36639](https://jira.mariadb.org/browse/MDEV-36639) a locking read or
-write of a row that a still-active transaction had modified raised `1020` at
-once rather than waiting for that transaction to finish, and before
-[MDEV-39263](https://jira.mariadb.org/browse/MDEV-39263) the wait that replaced
-it could let the write succeed over a change committed during the wait — the
-lost update Repeatable Read forbids. 12.3.2 carries both fixes; below it no
-conforming Repeatable Read mapping is graded. Both engines' native codes classify
-through `m-db-error`'s per-dialect table into the neutral categories, so a
-snapshot conflict is a `deadlock` on either engine and retries on the same terms.
+Grade MariaDB **12.3.2+** only, requiring both
+[MDEV-36639](https://jira.mariadb.org/browse/MDEV-36639) and
+[MDEV-39263](https://jira.mariadb.org/browse/MDEV-39263). Snapshot
+conflicts classify as `deadlock` on both engines (`m-db-error`).
 
 ## One error instance per failed invocation
 
-An error the port itself produces — raised by `execute`, `executePipeline`, or `executeWrite`,
-carried by an ordered write result as a statement failure or an interruption,
-or carried by a `transaction` outcome for begin, commit, or rollback failure —
-is an instance **shared with no other invocation** or statement. An implementation MUST build
-that error where the failure occurs and MUST NOT report a cached, pooled, or
-otherwise reused error object, however identical two failures' category, native
-code, and message are (`m-db-error` constrains what an error carries; this
-constrains its identity).
+Create a fresh error at each port failure site. Never share an instance
+across statements or invocations, including pipeline failures, ordered
+statement failures and interruptions, and transaction begin, commit or
+rollback failures. Call attribution depends on identity. `CallbackRaised`
+preserves the caller's original object.
 
-The rule exists because the port hands back no call handle a statement failure
-could be tied to: the error is the whole of what a caller learns about which
-invocation failed. A caller MAY catch one failed call and keep working — so
-several failures can occur in one transaction and only one of them unwinds — and
-a consumer that must name the failing call, as `m-execution-lifecycle` does for an
-attempt failure, therefore has only the raised object to distinguish them. One
-instance raised twice makes those occurrences indistinguishable, and the failure
-is recorded against a sibling invocation's call. A boundary failure names no
-call — while begin and rollback failures are boundary outcomes rather than calls —
-but a reused instance would let one resurface carrying the identity of the
-failed call it stood for earlier, so the rule covers every error the port makes.
-
-The rule reaches exactly the errors the port makes. An exception raised by the
-caller's own `transaction` body is not one of them: `CallbackRaised` carries the
-same object, and the port could only govern its identity by replacing the
-caller's failure with an error of its own. Nothing needs that — such an
-exception is a callback failure, which `m-execution-lifecycle` attributes to no
-Database Call — and two bodies that raise one shared object are two occurrences
-the caller chose not to distinguish.
-
-The rule binds the failure site alone, and an adapter that classifies each
-port-owned failure into a fresh error there satisfies it structurally. Enforcing
-it is an obligation of the adapter's proof, not of the port's consumers: no
-consumer is required to check, and one that does learns of a reuse only by
-retaining the failures it caught earlier and comparing each new one against them
-by identity, since the caught error carries nothing of its own marking it as a
-reuse. Enforcement is therefore a **conformance proof** every adapter owes: the
-[database-provider test contract](database-provider-test-contract.md) states it,
-driving each raise site repeatedly over a driver that reuses one exception
-object and comparing the collected errors by identity.
+Every adapter proves this under the [database-provider test contract](database-provider-test-contract.md).
+Consumers need not retain past errors to detect reuse.
 
 ## Concrete adapter artifacts — one per database type
 
-Each adapter implements the port over exactly one driver. Its only Parallax
-dependencies are the port and the pure dialect layer (`m-dialect`), and its only
-database-specific external runtime dependency is that driver. It owns driver
-setup, connection and pool acquisition, and the conversion of driver results into
-managed values under the `m-dialect` rules for that database. Adding a database
-type is a **new
-independently deployable adapter artifact and source enforcement scope**, not a
-new behavioral-module node or a change to the port, dialect layer, or anything
-above the seam. Which production manifests may declare that driver is fixed by
-the [required artifact topology](modules.md#required-production-artifact-topology).
+Each independently deployable adapter implements the port over one
+driver, its only database-specific external runtime dependency. Its
+only Parallax dependencies are the port and pure dialect layer. It owns
+driver setup, connection and pool acquisition and result conversion
+under `m-dialect`. Only the composition root selects and injects the
+concrete adapter. Runtime layers above it depend solely on the port for
+database access.
 
-Two structural rules make the decomposition load-bearing:
-
-- **Only the composition root may depend on a *concrete* adapter.** Every runtime
-  layer above the seam depends on the **port**, never on a specific adapter; a
-  concrete adapter is selected and injected once, at the top. This is what lets
-  one program target the production database and a test target a different one
-  without recompiling the layers between.
-- **The port depends on nothing application-specific, and the pure dialect layer
-  performs no I/O.** The port's dependency on `m-dialect` costs it neither
-  property: the dialect layer opens no socket and imports no driver, so a layer
-  holding a port still acquires no database dependency. A wrong-direction
-  dependency here — the port reaching for a driver, an above-seam module
-  importing a concrete adapter, or the dialect layer reaching back for the port —
-  is the same class of spec violation the module-dependency graph forbids.
+Adding a database adds an artifact and enforcement scope, leaving the
+behavioral graph and port unchanged. See the
+[required artifact topology](modules.md#required-production-artifact-topology).
 
 ## Managed at the boundary, wire at the grader
 
-The normalize-at-boundary contract fixes **where** a raw database value becomes a
-first-class typed value: at the adapter boundary, **once**. An adapter returns
-positional rows of **managed** scalars — the language's exact-decimal type, big-integer type,
-UTC-instant type, byte-array type — so every consumer above the seam reasons in
-managed types and none re-parses driver text. A `bytes` cell alone is decoded above
-the seam, as *The port contract* states.
-
-The compatibility harness (`m-case-format`) grades in a **different** domain and
-must not be conflated with the runtime path. Its result envelope holds canonical Wire
-values (`m-conformance-adapter`, `m-wire`), rendered above the port from managed
-values through explicit Metadata, and it grades by exact Wire structural equality
-except where the case authors an explicit tolerance (`m-case-format`). Grading is
-therefore cross-language-consistent and independent of any one language's managed
-representation. **Rendering a result into Wire is never an adapter concern:** a
-concrete adapter emits managed types only and contains **no** result-rendering or
-grading logic.
+Normalize raw cells once at the boundary (*The port contract*).
+Adapters contain no result rendering or grading. Above the port the
+harness uses explicit Metadata to render managed values to canonical
+Wire (`m-conformance-adapter`, `m-wire`). Grade by exact structural
+equality except for explicit case tolerances (`m-case-format`).
 
 `DocumentRead` is likewise a managed transport value, but never a developer or
 grader result cell. The compiled row transform consumes it to preserve or
@@ -890,43 +682,19 @@ the `DocumentRead` tag or its SQL presence discriminator.
 
 ## Deployable packaging contract
 
-This decomposition mandates one pure dialect layer (`m-dialect`), one abstract
-port, and N concrete adapter artifacts under the dependency rules above. The port
-and dialect layer MAY ship together in the common runtime or as further
-driver-free artifacts. Every concrete adapter, however, MUST be independently
-installable: adapters MUST NOT be combined in a mandatory umbrella artifact, and
-installing one adapter MUST NOT install, initialize, or load another adapter or
-driver. What every ecosystem MUST preserve is the **direction**: above-seam code
-binds to the port, and concrete adapters are leaf production artifacts selected
-by the composition root.
+The abstract port and pure dialect strategies may ship together or in
+separate driver-free artifacts. Each adapter depends on its matching
+strategy, never the reverse. Keep SQL dialect rules outside adapters.
+Installing an adapter must not install, initialize or load any other
+adapter or driver.
 
-A **credential-provider artifact** — one identity integration's Credential
-Source, such as a cloud provider's database IAM tokens — is a **leaf beside the
-adapters**, never a layer above the seam: it produces configuration the
-composition root hands to an adapter, and it MUST NOT be required by the port,
-by an adapter, or by anything above them. Its engine-independent part MUST NOT
-depend on any adapter; an engine-specific surface of it MAY depend on that one
-concrete adapter, because what such a surface produces is that adapter's
-configuration rather than a runtime layer above the seam.
-
-A **concrete dialect strategy** — one database's pure SQL strings and rules — is a
-**different thing** from a **concrete adapter** — that database's
-driver-bound port implementation — even though both are per-database. Only the
-adapter carries a driver. The concrete dialect strategies MAY ship as a single
-catalog or be split one pure module per database; either way they stay
-**driver-free**, and each adapter depends on its matching dialect strategy (never
-the reverse). Folding a database's dialect strings *into* its adapter is
-**forbidden**: `m-sql` (SQL generation) and `m-unit-work` (transactions) depend on
-the dialect layer to emit compiled SQL, so co-locating dialect strings with a
-driver would pull that driver into modules that MUST stay database-free —
-defeating the driver-free compile/golden path.
+A **credential-provider artifact** supplies configuration at the
+composition root. Neither the port, adapters nor runtime layers above
+them may require it. Its engine-independent part depends on no adapter.
+An engine-specific surface may depend on the one adapter it configures.
 
 ## Test obligation
 
-The test obligation is split the same way as the decomposition: the pure dialect
-layer is proved by a database-free contract suite covering every supported
-database, while each concrete adapter is proved by a small real-database smoke
-suite, and the
-`m-case-format` provider is proved by a provider-contract suite. The portable
-checklist lives in
-[`database-provider-test-contract.md`](database-provider-test-contract.md).
+The [database-provider test contract](database-provider-test-contract.md)
+covers the database-free dialect suite, real-database smoke tests per
+adapter and the `m-case-format` provider contract.

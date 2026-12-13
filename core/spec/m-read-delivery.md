@@ -1,25 +1,10 @@
 # m-read-delivery — Read Delivery
 
-`m-read-delivery` turns a validated, adopted read into a judged, identity-first
-**Page** of Entity States and delivers it — whole, as one counted page, or
-streamed one bounded Page at a time — to the lifecycle **Publication** that turns
-Page states into that lifecycle's values. It owns each fetch's shared-lock
-decision, statement execution and Page assembly, stored-data judgement, and
-whole-result, paged, and streamed delivery.
-Per the dependency graph it depends on `m-read-planning` for pure flat-read and
-include planning, `m-sql` for the statements it
-executes, `m-document-codec` for stored-document judgement, `m-db-port` for the
-calls it makes, `m-temporal-read` for the pins a fetch propagates,
-`m-concurrency` for the lock each fetch takes, and `m-execution-lifecycle` for
-the activities it opens. Delivery does not depend on snapshot publication
-(`m-snapshot-read`): an Entity State is independent of any published
-representation.
-
-Delivery runs inside the conditions `m-execution` establishes: the adopted Model
-Edition, the resolved options and captured authority, the connection, and the
-enclosing Read or Stream activity. Execution decides under which conditions a
-read runs; delivery carries the read out under them, its database calls
-included.
+Under `m-execution`'s adopted model, options, authority, connection
+and activity, read delivery decides shared locks, executes statements,
+judges stored data and assembles a representation-independent **Page**
+of Entity States. It passes one Page or a bounded sequence of Pages
+to the lifecycle's **Publication**.
 
 ## Publication
 
@@ -54,13 +39,9 @@ stored-data-primary-key-null
 stored-data-primary-key-undecodable
 ```
 
-A raw non-object Entity document under Relational Document Layout does not add a
-tenth issue code. The Structured Column is a physical carrier with no logical
-member identity, so each requested document-resident Entity member reads as
-missing and takes that member's existing classification (`m-document-codec`).
-Translation uses the existing member code, if any; nullable missing members and
-accepted absent `Many` values remain conforming. An unrequested member never
-acquires an issue merely because it shared that carrier.
+A non-object Entity document counts as missing at each requested
+document-resident member (`m-document-codec`). The physical carrier
+adds no issue.
 
 The hydration rule is equally closed:
 
@@ -94,18 +75,10 @@ or constraint, a temporal end whose native infinity is admitted only as an open
 upper bound, an encoded Column whose selected cell is canonical Wire, and every
 document occurrence.
 
-Consequently, physical layouts need not classify a physically impossible carrier
-the same way. For a non-nullable top-level Entity Attribute, an absent or JSON-null
-Entity-document member under `Document` translates to
-`stored-data-attribute-null` and makes hydration unavailable. The codec's local
-required-member finding remains evidence for that route; public translation is
-fixed by the logical Entity member. Under `Columns`, the database constraint owns
-the same invariant and a provider-returned cell is trusted. For a non-object
-Entity document, each requested member follows this same translation and
-hydration rule: a requested non-nullable Entity Attribute makes hydration
-unavailable as `stored-data-attribute-null`, while requested occurrences and
-nullable members retain their existing absence behavior. The carrier itself is
-never substituted into the result graph.
+Under `Document` translate an absent or JSON-null non-nullable
+top-level Entity Attribute to `stored-data-attribute-null`, retaining
+the local required-member finding as evidence. Under `Columns` trust
+the database constraint.
 
 Detection is demand-driven over `m-document-codec` Logical Judging Roots, which
 are the same under both layouts. A direct `SqlNull` remains distinct from
@@ -264,12 +237,9 @@ own delivery boundary.
 
 ## Streamed delivery
 
-A read may be delivered as a **stream** instead of as a whole
-result. A stream is scope-bound and single-pass: it delivers roots one at a
-time, forward only, and exposes no whole-result accessor. Delivery is the
-distinction and representation is not, so a stream is a peer of the read it
-streams in every representation that read has — one delivery mechanism, never a
-format argument.
+A **stream** is scope-bound, single-pass and forward-only. Deliver
+one root at a time with no whole-result accessor. Support streaming
+in every representation of the corresponding read.
 
 Each root has one atomic publication boundary. Its whole root-local graph and
 classification are prepared before any value for that root reaches the consumer;
@@ -289,52 +259,23 @@ fails at the same root with the same prefix. A classified root publishes when th
 delivery reaches it, so a default view builds no classified root past the one it
 refuses, and the valid roots after that one are built and never delivered.
 
-Roots arrive in the **Continuation Order**: a deterministic total order the
-delivery derives rather than an Object Query clause. It is composed the same way
-for every read — the query's authored Sort Keys, in the precedence the query
-declares, then the primary key **ascending**, and then, for a milestone-set
-(`history` / `asOfRange`) read, the **milestone edge** ascending — each appended
-term omitted where a Sort Key already named it. Every term is an ordinary Sort
-Key resolved at the query's own result position (`m-object-query`), so an
-authored one is carried exactly as authored, absent direction and Null Placement
-included, and the appended key is one Attribute (`m-metamodel` admits no
-composite primary key).
+The **Continuation Order** is a delivery order over the result
+position. Preserve the authored Sort Keys exactly, including omitted
+direction and Null Placement. Append the single primary key ascending.
+For a milestone-set read (`history` or `asOfRange`), then append every
+axis start ascending in canonical rank, Valid Time first, even for
+pinned axes. Skip any appended term already named by a Sort Key.
 
-The primary key alone is total for a single-instant read, where one key stands
-behind one result root. A milestone-set read returns one root per milestone, so
-several roots share one key and the key no longer separates them; what does is
-the milestone each stands at, which is the family's own As-Of Axis starts in
-canonical axis rank — Valid Time before Transaction Time. A milestone's edge is
-unique within its key by construction (`m-temporal-read`: a from-instant lies
-inside its own half-open interval; `m-temporal-write` *Milestones of one object
-never overlap*: two milestones of one key do not overlap on every axis at once),
-so the composed order is total for every read shape and
-no two roots tie in it — over storage the model describes. Where storage has lost
-a constraint the order rests on, two roots may stand at ONE evaluated coordinate,
-and *Ending a delivery at a tie* below settles what a delivery does about it. Every declared axis contributes, whether the query
-scanned it or pinned it: a pin selects one coordinate on that axis and leaves
-the other free to vary across the milestones the scan returns.
+This is total over conforming storage (*Ending a delivery at a tie*).
+Capture each ordering expression's database-evaluated coordinate
+per root. After the first page, conjoin a seek with the query's own
+predicate. Admit exactly roots after the previous page's last **kept**
+coordinate, using the emitted NULL placement (`m-sql`).
 
-A delivery advances on **coordinates the database evaluated**, never on anything
-conversion decoded. Every page captures, per root, what each Continuation
-Order term's own ordering expression produced, and a page after the first carries
-the query's own predicate conjoined with a **seek** admitting exactly the roots the
-Continuation Order places after the one the previous page delivered last. Which
-comparisons that seek expands into is `m-sql`'s (*Continuation coordinates*),
-because it cannot be settled without knowing where the dialect placed a `NULL` in
-the ordering clause that was emitted. What is settled here is the ORDER those
-comparisons are measured against, and the rule that the position a page resumes
-from is the coordinate of the last root that page **kept**.
-
-A coordinate is physical and carries no authority. It is not decoded, revalidated,
-admitted as a managed value, published as a result, or turned back into one by any
-public constructor; it is compared only by its own equality, and a diagnostic copy
-of one is inert. A rejected stored value and a coordinate stay separate in both
-directions: a rejected value is evidence and never becomes a cursor, and a
-coordinate is pagination state and never becomes evidence. They may describe the
-same stored cell and still differ — a document extraction whose cast a codec
-rejects yields evidence of the rejected value while the coordinate carries what the
-`ORDER BY` expression evaluated.
+A coordinate is physical pagination state. Never decode, revalidate,
+publish or admit it as a managed value. Use its own equality. A
+diagnostic copy is inert and no public constructor can restore it.
+Coordinates and rejected-value evidence never substitute for each other.
 
 Delivery is bounded by a **page size** counting root positions. It never bounds
 included relationship rows, and over storage the model describes it is a performance
@@ -344,123 +285,54 @@ carries. A page-scope read is the one exception, because the Page is its sharing
 boundary: page size can change which roots share a node and what a shared node
 holds beyond what its position requested, and nothing a position requested.
 
-Each page is an ordinary read of a bounded root query, so `m-read-planning`'s
-**`1 + L` ceiling applies once per page** and a page's include positions' fetches are the same
-`IN (gathered keys)` lookups any read issues.
+Apply the `1 + L` statement ceiling per Page. Ask for one extra complete
+**lookahead** root unless doing so would exceed the query's `limit`.
+When at most one page remains within the limit, request exactly the
+remainder, including for locks. Otherwise a full response signals
+another page and a short one proves exhaustion.
 
-A page reads one root MORE than it may deliver — a **lookahead** root, read
-complete, used only to decide the page, and then dropped. A page that came back
-short of what it asked for proves exhaustion; one that came back full proves
-another page follows. Exhaustion therefore costs no terminal statement of its own,
-not even where the result fills its final page exactly: the root-statement count is
-`1` where no root is delivered and `ceil(N / B)` for `N` roots at page size `B`.
-A delivery whose root position has no concrete subtype is the one exception: its
-first page proves exhaustion without a statement (`m-sql` *Inheritance — a
-position with no concrete subtype*), so it costs none.
+Drop the lookahead without deep fetch, conversion, classification or
+publication. Gather child keys only from kept roots. The next page
+reads the lookahead again under its own database view. No terminal
+probe is needed. With stable data, `N` roots and page size `B`, issue
+`ceil(N / B)` root statements, one for an empty result and none when
+the root position has no concrete subtype.
 
-The lookahead root is **not** delivered by the page that read it. It is not
-deep-fetched, converted, classified, or published there, and it is never paired
-with children another page fetched: the next page's own root statement returns it
-again, because that page resumes from the last root the page before it KEPT. The
-`1 + L` ceiling is unaffected — a page gathers keys from the roots it kept.
-
-A declared `limit` is a hard database-read and locking boundary rather than a
-filter applied afterwards, so it caps the lookahead too: where no more than a page
-is left of it, the final page asks for exactly that remainder and reads no root the
-limit excludes. That page's result proves nothing about what follows it and needs
-to prove nothing — the limit is already delivered in full. The consequence is
-deliberate: a tie between the last included root and the first excluded one goes
-undetected there, and no later seek exists that could skip it.
-
-Delivery adds no capability and removes none. A query a whole-result read may not
-execute is equally unexecutable streamed, and the reverse holds too: a `history`
-read carrying `includes` is the `snapshot-history-includes` feature
-(`m-snapshot-read` *The whole-graph pin*), whose
-availability is the target's own claim, and whichever way that claim answers it
-answers identically — and at the same point — for a streamed read and a
-whole-result one.
+Apply the same capability checks at the same point as whole-result
+delivery, including `snapshot-history-includes`.
 
 ### Where a stream diverges from a whole-result read
 
-A stream answers the same query over the same data, and four things about its
-answer differ. All four follow from the two facts that make a delivery a
-delivery, and neither fact is representation-specific, so every divergence
-applies identically to every representation. Invalid stored data is not among
-them: it ends no checked delivery, which is stated below the four.
+A stream applies the Continuation Order before `limit`. Even an
+unordered limit therefore selects the first `n` roots of that order.
+An ordinary eager query with no ordering may return an unspecified
+subset.
 
-**Because a stream publishes one root at a time**, it never holds two roots'
-results together, save the roots of one Page's Shared Graph, and three divergences
-follow:
+For milestone sets both deliveries publish the same flat sequence
+in Continuation Order at any positive page size over stable data.
+Never regroup by milestone. Each root has its own milestone pin and
+is read-only through every keyed verb. The delivery reports the empty
+pin and retains no write evidence. An undecodable edge yields in-band
+`InvalidData` without an edge at the database-arrival ordinal in
+either checked view. The default view refuses it normally.
 
-- **A milestone set arrives one root at a time rather than grouped by
-  milestone.** Both whole-result and streamed `history` / `asOfRange` reads use
-  the Continuation Order and publish a flat root sequence; a whole-result caller
-  receives the finite tuple together while a stream receives one root at a time.
-  Each root stands at its **own** milestone pin, and a milestone-set delivery answers
-  the **empty** pin for
-  itself, exactly as the whole result of the same query does, because a scan is
-  not a pin. Exactly as the whole result does, it also retains no write evidence:
-  every milestone root stands at a finite Transaction-Time edge and is read-only
-  through every keyed verb.
-- **A milestone root whose edge did not decode is published in band with no
-  edge.** Every other milestone root stands at its own edge; this one has none to
-  stand at. In both eager and streamed checked views it is an `InvalidData` at
-  its database-arrival ordinal, carrying no edge, and delivery continues past it.
-  A default view refuses it by the ordinary invalid-data rule. No history lane
-  partitions before classification or gives this state a separate refusal.
-
-**Because a stream derives a Continuation Order the query did not declare**, it
-answers in a total order where a whole-result read may answer in none, and one
-more follows:
-
-- **An unordered `limit` becomes specified.** `m-object-query` makes an
-  unordered `limit` a cap rather than pagination, returning an unspecified
-  matching subset. A stream orders by the Continuation Order before capping, so
-  the same query with the same `limit` returns the Continuation Order's own
-  first `n` roots. The stream is strictly more specified — nothing a
-  whole-result read promised is broken — but the two answer differently, and
-  that is a property of the delivery rather than of the query.
-
-Invalid stored data ends **no** checked delivery. Every root the database placed in
-the Continuation Order has an evaluated coordinate by construction, whatever its
-stored data turned out to be, so a root whose sort key, primary key, or milestone
-edge contradicts the model is published exactly as a whole-result read publishes it
-— in band where the reading surface delivers classified roots in band, as a refusal
-where it refuses them — and the delivery carries on. An unknown discriminator, an
-undecodable scalar, a wrong-kind document, and a missing member all reach the caller
-this way. Where such a value leaves an ordering term evaluating to `NULL` — which a
-missing member, a JSON null, and a wrong-kind parent all do to a document-resident
-term — the emitted clause still ranks that `NULL` somewhere, and the seek's branches
-are measured against where it ranked it, so the root is still admitted. For a direct
-leading Column, a continuing page whose placement leaves NULLs ahead joins a
-NULL-tail branch to its seekable non-NULL range, so even a stored `NULL` under a dropped
-`NOT NULL` constraint is admitted. A coordinate missing after execution is a
-violation of the `m-sql` / `m-db-port` contract rather than a stream state.
-
-The two deliver the same roots at the same pins and in the same Continuation Order
-whatever the query and whatever positive page size the delivery uses. A milestone-set
-whole result is the finite form of the same flat delivery: it ranks the leading
-authored term or primary key before the milestone edge and never regroups roots by
-milestone. Across several keys, milestones may therefore interleave exactly as the
-Continuation Order places them in both eager and streamed results.
+Invalid stored data alone never ends checked delivery, even in a sort
+key, primary key or edge. Seek by the evaluated coordinate, including
+any `NULL` under a dropped constraint (`m-sql` *Continuation coordinates*).
+Missing coordinates after execution violate the `m-sql` / `m-db-port`
+contract.
 
 ### Ending a delivery at a tie
 
-Two roots the page statement evaluated to ONE Continuation Order coordinate end the
-delivery. There is no fallback: a delivery never knowingly skips a root, delivers one
-twice, loops, or continues through an identical coordinate, and the strict seek a
-later page would carry steps over the twin of the root it resumed from.
+Two roots with one evaluated Continuation Order coordinate indicate
+a storage contradiction. Both views follow the same rule.
 
-A tie is storage the model does not describe — the composed order is total over
-storage that keeps the constraints it rests on — so this is a diagnosis of the data
-rather than of the query or the caller. A delivery reaching one:
-
-- **publishes the maximal strictly ordered prefix** of the page it was found in, in
-  order, and every root before that page exactly as it published them;
-- **touches neither tied root**: neither is deep-fetched, converted, classified, or
+- **Publish the maximal strictly ordered prefix** of the affected page
+  after all earlier pages, in order.
+- **Leave both tied roots untouched**. Neither is deep-fetched, converted, classified, or
   published, so the stored-data issues they might have carried never compete with the
-  refusal for precedence;
-- then **refuses**, naming the Continuation Order it was measured against, an inert
+  refusal for precedence.
+- Then **refuse**, naming the Continuation Order it was measured against, an inert
   copy of the coordinate both roots stood at, and the ordinal — counted from the
   start of the delivery — of the first root it could not deliver.
 
@@ -472,33 +344,16 @@ provider produced and normalized once at capture, and is deliberately narrow: un
 storage that has lost a constraint a database may treat carriers as tied where this
 comparison does not, and detecting that exhaustively is not attempted.
 
-Because the scan covers the LOOKAHEAD root, a tie spanning a page boundary is caught
-before a seek could step over it. The one boundary it does not cover is a declared
-`limit`'s: the final page that limit caps reads no excluded root, so a tie between
-the last included root and the first excluded one goes undetected, and no later seek
-exists that could skip it.
+Check ties through the lookahead, including across a page boundary.
+Never read beyond a declared `limit` to detect a tie.
 
 ### Stability under concurrent writing
 
-A delivery is stable **per page**, and that is the whole of what it promises.
-Each page is an ordinary read taking its own view of the data, and nothing
-between two pages holds the roots a later one will reach — so a root that
-changed after the page that would have delivered it was read is a change the
-delivery never sees. A unit of work open around the delivery does not widen
-this by itself: what a boundary adds is whatever its Isolation Level adds
-(`m-db-port`), and at an ordinary per-statement default that is nothing, leaving
-a participating delivery exactly as skewed as a standalone one. A participating
-delivery INHERITS the level its transaction was opened at rather than requesting
-one of its own — a standalone delivery has no boundary to name a level for, so
-there is no isolation option on one — and a transaction opened at Repeatable
-Read therefore carries that level's guarantee across every page it pages: the
-nonrepeatable read the level forbids is forbidden for a delivery's rows exactly
-as it is for a find's. Phantoms are permitted at that level, so what a caller
-still does not get is one coherent predicate result across the pages. A shared
-row lock closes no part of it either — it holds roots already read and says
-nothing about roots not yet reached, and locking every root of an unbounded
-delivery is a different problem. This contract states per-page stability; what
-a level adds on top of it is `m-db-port`'s.
+Each page takes its own database view. Standalone delivery has no
+isolation option. Participating delivery inherits its transaction's
+Isolation Level (`m-db-port`). Repeatable Read prevents nonrepeatable
+reads across pages but permits phantoms. Shared locks protect rows
+already read without stabilizing later pages.
 
 That shared lock is nevertheless mandatory authority for every root a
 participating locking page DID read, including its lookahead. The lock is taken
@@ -518,44 +373,21 @@ what the next page seeks from:
 | a root moved from ahead of the position to behind it | skipped entirely |
 | a root moved from behind the position to ahead of it | delivered twice |
 
-**The last two require a Continuation Order term a write can move, so they are
-reachable only where the query authored one.** With no authored `orderBy` the
-Continuation Order is the primary key, followed for a milestone-set read by the
-milestone edge. No write relocates either coordinate: a keyed write addresses a
-row by its primary key rather than changing it, and a milestone's edge is the
-start instant its own interval opened at, which a later write closes or
-supersedes — writing a new milestone at a new start — rather than moving. Nothing
-already delivered can cross the position, so neither a skip nor a duplicate is
-possible at all. The hazard is a property of what the query ordered by, not of
-streaming.
+Only mutable authored Sort Keys allow a write to move an existing
+root across the position. Keyed writes leave primary keys and
+milestone edges fixed. The same rules apply when the reader writes.
+Never deduplicate across a delivery.
 
-**The concurrent writer may be the reader.** A delivery consumed by a loop that
-writes the member its query ordered by moves its own roots across its own
-position, which is the two rows above with one caller on both sides of them. The
-loop is under the same rule everything else is, and the same escape: order by
-nothing, and every term the order is then composed of is one no write moves.
-
-**Nothing de-duplicates across a delivery.** Recognizing a root already
-delivered means retaining every delivered root's identity, which is `O(N)` in
-the result — the whole-result retention a streamed delivery exists to remove —
-and it would still repair no skip, because a skipped root is one nothing ever
-saw.
-
-**Delivery is per attempt.** A boundary that re-executes its closure after a
-retriable failure re-executes what the closure did, and a root already delivered
-cannot be recalled: the re-execution opens a **fresh** delivery, which starts
-from the beginning and delivers those roots again. Nothing is buffered until
-commit. An effect a consumer performs per root therefore owes exactly the
-retry-safety every other effect performed inside such a closure owes.
+**Delivery is per attempt.** A retry starts a fresh delivery from the
+beginning. Nothing waits for commit. Consumer effects must tolerate
+the same retries as the surrounding closure.
 
 ### What a delivery costs
 
-A streamed read exists for one guarantee about memory, and it is the guarantee
-rather than the mechanism that is normative: **the implementation-owned working
-set of a delivery is independent of the number of roots the query matches.**
-Writing `B` for the page size, `P_B` for one page's own converted result, `G_max`
-for the largest single root's published graph, and `N` for the whole result, the
-bound is `O(P_B + G_max)` and contains no term in `N`.
+The implementation-owned working set must be `O(P_B + G_max)`, where
+`P_B` is one converted page of size `B` including its fan-out and
+`G_max` is the largest single root's published graph. The bound has
+no term in total root count `N`.
 
 The bound covers a page's fetched rows and their relationship fan-out, and the
 current root's judgment, classification, and published graph with its cycle and
@@ -566,40 +398,13 @@ Graph holds at most one node per logical row on its Page, so it adds nothing bey
 holds them until it moves past that Page. Of a page's evaluated coordinates, only
 the boundary the next page seeks from outlives it.
 
-The bound is deliberately **not** `O(B)`. `P_B` is a page's whole converted
-result rather than its root count, so a page of roots each carrying a large
-relationship fan-out is priced at what it carries; and `G_max` is one root's own
-graph, so a single root with a hundred thousand children dominates both terms at
-every page size. The page size is the dial over the first term alone, and it
-trades against Database Calls in the ordinary way: a smaller page holds less and
-costs more statements.
+Exclude only consumer-retained values, the unit of work's buffered
+writes and observations, and database or driver state (including
+transaction state, cursors and result sets). Each participating page
+still forces the write buffer out before reading.
 
-Three things are **excluded**, and naming them is part of the contract, because a
-bound that excluded nothing would be a claim about the consumer's program rather
-than about the implementation:
-
-- **Values the consumer retains.** A consumer that keeps every root it was handed
-  has reproduced the whole-result retention on purpose, and nothing is expected
-  to prevent it. This is the same fact *Nothing de-duplicates across a delivery*
-  states from the other side: the implementation retains no delivered root, so
-  the only thing that can be holding one is the caller.
-- **Writes a surrounding unit of work has buffered, and the observations they
-  captured.** These are the unit of work's, not the delivery's. A participating
-  delivery does bound them in one respect — a page forces the buffer out before
-  it reads, so a consuming loop that writes each root holds a page's worth of
-  writes rather than a result's — but what they cost is `m-unit-work`'s subject
-  and grows with what the loop wrote.
-- **State the database holds for the delivery.** Server-side transaction state,
-  cursors, and whatever a driver keeps for a result set are outside this bound
-  entirely. An implementation whose port materialized a whole result set before
-  answering the first page would satisfy every clause above and still allocate
-  `O(N)`; what stops that is the paging itself — each page is a separate bounded
-  query — rather than anything this section can state about the driver.
-
-Nothing here fixes an absolute figure. The constants are per-language
-(`m-perf-bench` *Measurement ownership*); what is portable is that the bound holds,
-that the three exclusions are the only ones, and that a language target can
-demonstrate the independence from `N` rather than assert it.
+Constants are language-specific (`m-perf-bench` *Measurement ownership*).
+Each implementation must demonstrate independence from `N`.
 
 ### The connection a delivery holds
 
@@ -610,12 +415,8 @@ ready, before any root from it is published. Every root and relationship stateme
 one page therefore observes one connection, while no connection is promised or held
 between pages or while caller code processes a published root.
 
-Entering a delivery still does deterministic work and reaches no database, so a
-delivery opened and closed without reading acquires and releases nothing. A later page
-may receive a different connection and a different per-statement database view; that
-is the resource form of the per-page consistency contract above, not transparent
-recovery from a connection lost while a page was running. Such a loss fails that page,
-and the already-published prefix stands.
+Opening and closing without reading performs no acquisition or I/O.
+Connection loss during a page fails it and preserves the published prefix.
 
 Each page's lease is a new acquisition under the delivery's Read Policy
 (`m-execution` *Read routing*), so pages may land on different Routes and, on a
@@ -626,13 +427,9 @@ writer did so before it ran any statement, and every later page of that delivery
 requests the writer; a participating delivery inherits its attempt's route along
 with its connection.
 
-Capacity not occupied by the current page is available to independent work, including
-an operation started inside the consuming loop. A pool with one slot can therefore
-serve that work between page reads without waiting for the delivery's scope to close.
-
-A **participating** delivery — one inside a transaction — acquires nothing at
-all: it runs on the attempt's connection, and it is one more thing running on
-that connection rather than a second borrower of it.
+Release capacity for independent work between standalone pages,
+including in a one-slot pool. A participating delivery never borrows
+a second connection.
 
 A read or page that issues no statement — because its position has no concrete
 subtype, or because a paged read starts at or past its declared `limit` (*Paged
@@ -643,35 +440,15 @@ statement is not connection-free execution.
 
 ## Paged delivery
 
-A read may also be delivered as one **page**: the roots at a counted position in
-the Continuation Order (*Streamed delivery*). A page is stated by a **size**, the
-most roots it delivers, and an **offset**, the number of roots of that order
-before it, and delivers the `[offset, offset + size)` slice of the order together
-with whether another root follows that slice. A count needs a total order to count
-in, which the query's own Sort Keys do not promise, so the position belongs to the
-delivery and the Object Query gains no offset (`m-object-query` *Paging*). Both
-count root positions, never included relationship rows, and a milestone-set page
-counts each milestone as its own root.
+A counted **page** delivers `[offset, offset + size)` in Continuation
+Order together with whether another root follows. Slice within the
+query's `limit`. Count roots, including each milestone, never children.
+Over stable data this is exactly the corresponding slice of a stream.
 
-A page is an ordinary read of a bounded root query, so `m-read-planning`'s
-`1 + L` ceiling applies to it once, and it publishes its one Page with
-whole-result delivery's atomicity (*Whole-result delivery*). It runs under the
-conditions, and keeps the obligations, a whole-result read of the same query has:
-one acquisition when standalone, the attempt's connection when participating
-(*The connection a delivery holds*), the shared-lock decision per fetch (*The
-shared-lock decision*), and in a writable attempt a forced flush before it reads
-and the write evidence of a single-instant page's roots, retained from the page's
-own statement in that attempt. The position grants nothing: it selects which rows
-the statement returns, and every authority comes from what the statement read. A
-milestone-set page answers the empty pin, each root standing at its own milestone
-pin, and retains no write evidence, exactly as the whole result of the same query
-does. Delivery adds no capability and removes none for a page, as for a stream.
-
-**Order and `limit`.** A page follows the Continuation Order, so over stable data
-it is exactly the slice of a stream of the same query its window names, and an
-unordered `limit` becomes specified on a page as it does on a stream (*Where a
-stream diverges from a whole-result read*). A declared `limit` caps the whole
-result, and pages slice within it.
+Apply the whole-result rules for capability checks, atomic publication,
+connections, forced flush, lock decisions and write evidence. Authority
+comes only from the rows the attempt's own statement reads. Milestone
+sets keep their per-root pins, empty delivery pin and no write evidence.
 
 **Lookahead and the next root.** A page asks for its size plus one **lookahead**
 root, or, where the declared `limit` leaves no more than a page after the offset,
@@ -710,15 +487,11 @@ page of a query.
 
 ## Database Calls
 
-Delivery is `m-read-planning`'s contract observed through the Page: **at most
-`1 + L` statements** for `L` distinct navigations, one statement per
-non-empty fetch, with fetches whose parent-key set is empty or whose position
-has no concrete subtype, and back references, issuing
-no child SQL. A read whose root position has no concrete
-subtype issues none at all and delivers a Page with no roots, and so does a page
-starting at or past its declared `limit`. Constructing the
-query is side-effect-free; the single explicit execution is the only moment the
-database is touched.
+Each Page costs at most `1 + L` statements for `L` distinct navigations.
+[Deep fetch](m-read-planning.md#deep-fetch-one-query-per-non-empty-fetch)
+defines the skipped levels. A root with no concrete subtype or an offset
+at or beyond the declared `limit` yields an empty Page with no statements.
+Only explicit execution touches the database.
 
 When an Execution Lifecycle Provider accepts the Root Execution, the read
 publishes one transient Read activity containing its Database Call children

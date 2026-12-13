@@ -7,85 +7,33 @@ answers; how a binding factors them into operations, or delegates spelling to an
 external SQL library inside `m-sql`, is the binding's own.
 `m-dialect` depends only on `m-core`.
 
-This mirrors Reladomo's `DatabaseType` seam — obtained from the connection
-manager at every SQL decision point, never from a global registry.
-
 ## Selection belongs to the adapter that holds the connection
 
-A `Dialect` is **selected by the concrete adapter** (`m-db-port`) that will
-execute the SQL, and every runtime statement is spelled in the dialect of the port
-that executes it. No process-wide dialect registry stands between them, so a caller
-cannot compile for one database while executing against another.
+Every statement takes its `Dialect` from the executing adapter (`m-db-port`).
+No global registry intervenes. Multiple adapters may declare the same
+dialect. Never choose a port, connection or adapter from a dialect.
+Reject an unclaimed requested dialect name before consulting a port.
+The name cannot determine SQL spelling. Pure compilation and lowering
+without a port take the dialect explicitly.
 
-The direction is one-way. An adapter declares its dialect; no code selects an
-adapter, port, or connection *from* a dialect, and two adapters MAY declare the
-same one. So whatever chooses a port has chosen the dialect, with no second
-decision that could disagree with it.
-
-Pure compile and lowering work, which holds no port, is told its dialect explicitly.
-
-The rule binds the `Dialect` a statement is **spelled and executed in**. A
-**requested dialect name** is a different thing and MAY accompany a port: it is
-the caller's target, matched against what an implementation claims so that an
-unclaimed target is refused — a refusal owed *before* any port is consulted,
-which is why the name cannot be read off one. What such a name MUST NOT do is
-decide how a statement is spelled. That `Dialect` comes from the executing port
-alone, so no request can make a caller compile SQL for a database other than the
-one about to run it.
-
-The database seam comprises this **pure dialect / portability layer**
-(`m-dialect`), an **abstract runtime database port** (`m-db-port`) implemented by
-**N independently deployable concrete adapter artifacts**, and **error
-classification** (`m-db-error`). The pure dialect layer performs **no I/O**: it
-holds no connection, opens no socket, and imports no database driver. It is the
-single source of truth for every dialect-specific string — SQL-fragment production
-(SELECT shape, identifier quoting, row-limit clause, read-lock application) and the
-neutral-type → column-type mapping. A dialect also states the portable rule for
-reading a structured-document pair (*Document-read parsing*) and a `bytes` cell
-(*Bytes cell*).
+This layer owns SQL spelling, type mapping and portable cell parsing.
+It performs no I/O. Adapters deploy independently. `m-db-error` owns
+error classification.
 
 ## The decision catalog
 
-A `Dialect` is the abstract authority for every dialect-specific decision. With
-the second concrete dialect (**MariaDB**) added behind the seam, the full
-decision-point catalog covers every construct currently emitted. Two dialects legitimately make *different*
-choices at each point; both are normative for their dialect (`m-sql`). The catalog
-(derived from the research matrix, research §11):
-
-| Decision point | Postgres (first concrete) | MariaDB (second concrete) |
+| Decision point | Postgres | MariaDB |
 |---|---|---|
 | `dialect` identifier | `postgres` | `mariadb` |
 | type mapping (neutral type → column type) | per the `m-core` Postgres column | see MariaDB type mapping below |
 | **bytes projection** (`m-sql`) | `encode(col, ?) col_hex`, binding `hex` — lowercase | `hex(col) col_hex`, no bind — uppercase |
-| **document-read parsing** | SQL-false presence → `SqlNull`; SQL-true presence + parsed `jsonb` datum → `StructuredDocument`, including JSON null | SQL-false presence → `SqlNull`; SQL-true presence + parsed `json` datum → `StructuredDocument`, including JSON null |
-| **nested extraction form** (`m-value-object` / `m-sql`) | `jsonb_extract_path_text(col, ?, …)` — one `?` bind per path segment | `json_value(col, ?)` — one `?` bind for the whole `'$.a.b'` path (see below) |
-| **typed cast form** (`m-value-object` / `m-sql`) | `cast(<extraction> as double precision)` / `… as bigint` (the `<extraction>::type` surface normalizes to the same) | `cast(<extraction> as double)` / `… as signed` (see below) — the numeric family and `boolean`; the six text-compared types compare as the canonical document text on both dialects |
-| **array traversal form** (`m-value-object` / `m-sql`) | correlated `exists (select 1 from jsonb_array_elements(<array-guard>) t1 …)` — a set-returning unnest, the array reached through a `case`/`jsonb_typeof` guard so a non-array yields zero elements | the JSON **containment family** — `json_contains(col, ?, ?)` / `json_length(col, ?)` under a `json_type(json_extract(col, ?)) = 'ARRAY'` guard (see below) |
-| **array parameter cast form** (`m-sql` membership, deferred key set, collapsed key target, multi-row insert, and grouped effect) | `cast(? as <type>[])` — the one list or key-set array cast to the array of the unmodified type its subject compares in, a collapsed update or delete's key membership over one such array per key Column, a multi-row insert's `select * from unnest(…)` over one such array per Column, and a grouped effect's `unnest(…) with ordinality` source over one such array per source column, returning each changed or removed row's ordinal (see below) | none — the list, key set, or collapsed key target expands to one placeholder per element, a multi-row insert is multi-row `VALUES`, and each keyed effect of a grouped effect runs as its own statement |
-| **scalar element projection** (`m-predicate` scalar quantifiers) | `case when jsonb_typeof(t1.value) = ? then <typed projection of t1.value #>> ?> end` — the element's declared JSON kind guards the projection (see below) | none — a filtered scalar quantifier is outside the MariaDB lane and is refused (see below) |
-| **single-object presence** (`m-predicate` `exists` over a value object) | `coalesce(jsonb_typeof(jsonb_extract_path(col, ?, …)) = ?, false)` | none — outside the MariaDB lane |
-| **Boolean result envelope** (`m-sql` target-local narrowing with an operand) | `(coalesce((select array [ <boolean> ] …), array [ false ])) [ 1 ]` — keeps a selected target's unknown apart from an absent target (see below) | none — outside the MariaDB lane |
-| **document mutation-expression form** (`m-storage-layout` / `m-sql`) | **merge** `col \|\| cast(? as jsonb)` — one object bind holding every assigned member, whatever their number | **native N-pair** `json_set(col, ?, json_extract(?, '$'), …)` — one call, one pair per assigned member (see below) |
 | `SELECT` shape (column list, alias scheme) | `select t0.col, … from tbl t0 where …` | identical |
 | identifier quoting | unquoted lowercase; `"…"` quote on demand | unquoted lowercase; **backtick** quote on demand (divergent quote char) |
 | row-limit clause | `limit ?` | `limit ?` |
 | **optimizer-fence form** (`m-sql`) | append `offset 0` to each tag-filtered branch; no bind | append `limit ?` to each tag-filtered branch; bind unsigned maximum `18446744073709551615` immediately after the tag bind |
 | **read-lock application** (`m-sql` *Read-lock suffix*) | an object find that must take the shared row lock: `for share of t0` | an object find that must take the shared row lock: **`lock in share mode`** (no `for share`; MDEV-17514) |
-| **schema DDL primitives** (`m-schema-delta`) | `create extension if not exists …` / `create table` / `alter table … add column` / `alter table … alter column …` / `create [unique] index … on …` / `drop index …`; a created temporal table carries its named key, interval checks, and immediate GiST exclusion inline, behind the `btree_gist` prerequisite; a created Document table carries its named root-object check `jsonb_typeof(<col>) = 'object'` inline | the same Table and Index statements, with `modify` restating a whole column and `drop index … on <table>` naming its Table, and no prerequisite, key name, interval check, or exclusion; a created Document table carries its named root-object check `json_type(<col>) = 'OBJECT'` inline (see below) |
-| **identifier byte limit** (`m-schema-delta`) | 63 | 64 |
-| **bind parameter limit** | 65535 | 65535 |
 | **infinity representation** | native `'infinity'::timestamptz` | **max-sentinel** `datetime` (no native infinity) |
 | error-code classification | SQLSTATE (`m-db-error`) | errno (`m-db-error`) |
-| **unchanged-row count** (`m-unit-work` / `m-db-port`) | yes — an `UPDATE`'s count includes every row it matched | yes — every connection negotiates `CLIENT_FOUND_ROWS`, so an `UPDATE`'s count includes every row it matched (see below) |
-
-The read-lock application and infinity representation are the original two
-decision points the second dialect was chosen to exercise; they are detailed
-below. The catalog also records the dialects' other settled divergences, including
-the optimizer fence that protects tag-disjoint document casts. The divergent **type mappings** are
-round-tripped against real MariaDB by the scalar witness (compatibility case
-`m-core-004`), and the UTC-instant normalization + microsecond precision of
-`datetime(6)` by the timestamp write cases (`m-core-002`/`m-core-003`). Error-code
-classification is `m-db-error`.
 
 ### MariaDB type mapping (the `m-core` table, MariaDB column)
 
@@ -104,68 +52,21 @@ mappings that **differ** from Postgres:
 `int32`/`int64`/`date`/`time`/`numeric(p,s)`/`string` map the same in spirit
 (`int`/`bigint`/`date`/`time`/`decimal(p,s)`/`varchar(n)|text`).
 
-Future dialects with a different document type, such as Snowflake `VARIANT`,
-map the same `m-core` `json` neutral type behind this seam; the metamodel does not
-name the concrete storage type.
-
 ### Nested extraction form (`m-value-object`)
-
-Reading or filtering an inner attribute of a `valueObject` (`m-value-object`,
-a dotted `m-predicate` path through the value object) is a text/value extraction from the
-structured-document column, and its **spelling and bind shape are a dialect
-decision** owned here — the algebra fixes only the path, not the SQL:
 
 | Aspect | Postgres | MariaDB |
 |---|---|---|
 | extraction function | `jsonb_extract_path_text(col, ?, …)` | `json_value(col, ?)` |
 | path binds | one `?` per path segment, in path order (`?, ?` for `geo.country`) | one `?` for the whole JSON-path string (`'$.geo.country'`) |
 
-So the same nested read binds differently per dialect: Postgres carries the path
-segments as *separate* key binds (`['geo', 'country']`), MariaDB carries a *single*
-`'$.a.b'` path bind (`['$.geo.country']`). This is why a nested case's `binds`
-are authored as a **per-dialect map** (`m-case-format`). The comparison value bind
-follows the path binds in both. A future dialect with a different document type —
-Snowflake `VARIANT` — slots its own extraction (`GET_PATH(col, '…')` / the `:`
-path operator) behind this same decision point; nothing above the seam names the
-extraction function.
-
-**Why `json_value`, not `json_unquote(json_extract(…))`.** The MariaDB golden
-extraction is `json_value` precisely because it maps an explicit JSON `null` leaf
-— **and** a missing path, **and** a non-object intermediate descent — to SQL
-`NULL`, exactly as Postgres `jsonb_extract_path_text` does. `json_unquote(json_extract(…))`
-would instead yield the *string* `'null'` for a JSON `null` leaf, so that one
-not-present state would fail to collapse on MariaDB and diverge from Postgres. With
-`json_value` all four not-present states (`m-predicate`'s absence-collapse rule)
-resolve identically on both dialects, so the observable behavior is portable — the
-whole point of localizing the extraction here. `json_value` returns SQL `NULL` for
-a non-scalar (object/array) target as well, but the algebra only ever extracts a
-declared **scalar** leaf, so that is never reached.
-
-The one place the two dialects' extractions return **different characters** for
-one document value is a JSON boolean: `json_value` yields `1` / `0` where
-`jsonb_extract_path_text` yields `true` / `false`. That is why `boolean` compares
-through a cast rather than as text (below), and it is a property of the extraction
-rather than of the encoding — the document still carries a JSON boolean on both
-engines.
+Bind comparison operands after the path. Both functions yield SQL `NULL`
+for absent scalar fields (`m-predicate`). JSON booleans extract as
+`true` / `false` on Postgres and `1` / `0` on MariaDB.
 
 ### Typed cast form (`m-value-object` / `m-storage-layout`)
 
-A document-resident member has a declared `m-core` neutral type — a `valueObject`
-inner attribute (`m-value-object`) or a document-resident Attribute under
-Relational Document Layout (`m-storage-layout`). The document extraction above
-yields **text**, and whether a comparison casts that text is fixed by the declared
-type. Both halves of the answer are owned here, and between them the two tables
-below cover **every declarable neutral type**, so no type is left without a
-comparison form.
-
-**A type casts for one of two reasons.** The **numeric family** casts because its
-document spelling does not compare in value order as text — `'10'` is less than
-`'9'`. **`boolean`** casts because the two extraction forms above do not yield the
-same text for it: `jsonb_extract_path_text` returns `true` / `false` where
-`json_value` returns `1` / `0` — MariaDB's scalar extraction hands back a SQL
-value, and MariaDB has no boolean SQL type, the same absence the `tinyint(1)` row
-of the type mapping records — so no single bound text matches on both engines.
-Either way the cast spelling is a dialect decision:
+The declared Neutral Type determines how to compare an extracted field
+under either layout. Cast numeric and boolean extractions as follows.
 
 | Neutral type | Postgres | MariaDB |
 |---|---|---|
@@ -173,63 +74,21 @@ Either way the cast spelling is a dialect decision:
 | `float32` | `cast(<extraction> as real)` | `cast(<extraction> as float)` |
 | `float64` | `cast(<extraction> as double precision)` | `cast(<extraction> as double)` |
 | `numeric(p,s)` | `cast(<extraction> as decimal(p, s))` | `cast(<extraction> as decimal(p, s))` |
-| `boolean` | `cast(<extraction> as boolean)` | `cast(<extraction> as signed)` — MariaDB's `CAST` grammar admits no `boolean` target, and the extracted `1` / `0` is already the value in that dialect's boolean representation |
+| `boolean` | `cast(<extraction> as boolean)` | `cast(<extraction> as signed)` |
 
-**A cast comparison binds the value, never the document encoding.** The cast moves
-the comparison into the engine's own type system, so the bound operand is the
-managed `m-core` value in the member's declared Neutral Type, exactly what an
-ordinary Column comparison of that type binds. A `numeric(p, s)` therefore binds the **exact decimal**: its document form
-is a digit string precisely because no JSON number carries the type's contract
-(`m-wire`), and binding a JSON number instead compares a binary float,
-which matches stored decimals that are merely near the literal. A `boolean` binds
-the boolean, which each dialect renders for its own cast target.
+A cast comparison binds the declared managed value, including exact
+decimal for `numeric(p, s)`. Compare `string`, `bytes`, `date`, `time`,
+`timestamp` and `uuid` directly as `m-document-codec` comparison text
+on both dialects, preserving `m-wire` spelling. A dialect whose text
+comparison cannot preserve equality or order must supply its own cast.
 
-**Six types compare as the extracted text, with no cast on either dialect**,
-because the canonical Wire spelling `m-wire` defines and `m-document-codec`
-stores already equates and orders correctly as text. `m-document-codec` owns the
-comparison-text projection from those stored leaves, not their spelling.
-Membership is fixed by comparison behavior, not by document form:
-`numeric(p, s)`'s document form is a JSON string as well and it casts with the
-rest of the numeric family, because its integer part has no fixed width, so
-`10.00` sorts below `9.00` as text.
-
-| Neutral type | Canonical leaf spelling (`m-wire`) | Why no cast |
-|---|---|---|
-| `string` | JSON string | the extraction already **is** the text the predicate compares |
-| `bytes` | lowercase hex, two digits per byte | equal texts are equal octet sequences, and text order is octet order |
-| `date` | ISO-8601 `YYYY-MM-DD` | fixed width, most-significant field first — text order is calendar order |
-| `time` | ISO-8601 `hh:mm:ss[.ffffff]` | zero-padded, most-significant field first — text order is clock order |
-| `timestamp` | ISO-8601 UTC `YYYY-MM-DDThh:mm:ss.ffffffZ` | fixed width, already UTC-normalized — text order is instant order |
-| `uuid` | canonical lowercase 8-4-4-4-12 | equal texts are equal 128-bit values |
-
-`json` needs no row: it is the one variant no member may declare (`m-core`), so it
-never reaches a comparison as a leaf.
-
-The no-cast half is a claim about these ASCII spellings under both concrete
-dialects' text comparison, not a general claim that text comparison is enough. A
-future dialect whose text comparison does not equate or order them in value order —
-or whose extraction does not yield those characters at all, which is what moved
-`boolean` into the cast table above — supplies a cast for those types **at this
-decision point**, rather than changing the spelling: the spelling is shared with
-every other consumer of the document and is not a dialect's to move, while the
-cast table is exactly where a dialect's own extraction behavior is allowed to
-surface.
-
-Postgres also admits the `<extraction>::type` surface; it denotes the same
-cast and normalizes to the `cast(… as …)` canonical form (`m-sql`). Because every
-not-present state casts SQL `NULL` (never a spurious value), the numeric predicates
-obey the same absence-collapse rule as the text ones (`m-predicate`). A future
-dialect (Snowflake `VARIANT`) supplies its own cast spelling behind this same
-decision point.
+Postgres `<extraction>::type` normalizes to `cast(… as …)`. Absent
+values cast to SQL `NULL`.
 
 ### Placeholder cast form (`m-sql` inheritance `union all`)
 
-A `table-per-concrete-subtype` abstract read lowers to `union all` over the effective
-concrete tables (`m-sql`); a column not applicable to a branch is a `cast(null as
-<type>)` placeholder in the column's declared type, so the union's result column types
-resolve deterministically. The **CAST target-type spelling is a dialect decision owned
-here**, separate from the DDL column type, and this table covers every declared column
-type:
+For a cell inapplicable to a `union all` branch, use the placeholder
+for its declared type, independently of the DDL spelling.
 
 | Declared column type | Postgres | MariaDB |
 |---|---|---|
@@ -248,22 +107,6 @@ type:
 | `uuid` | `cast(null as uuid)` | `cast(null as char(36))` |
 | `json` (a Structured Column) | `cast(null as jsonb)` | `cast(null as char)` |
 
-MariaDB's `CAST` target grammar accepts `varchar(n)` but rejects bare `varchar`, while
-`char` is legal both bare and with a length. `char` is therefore the one spelling that
-serves every string placeholder, so a bounded-string placeholder casts to `char(n)` even
-though the *column* type is `varchar(n)` on both dialects (the general rule: **string
-types map to `char` under a MariaDB `CAST`**).
-That grammar admits no unbounded character target but `char`, and no document target
-at all — MariaDB's `JSON` is an alias for `LONGTEXT`, and neither spelling is a legal
-`CAST` target — so an unbounded string and a Structured Column both place bare `char`
-there, while Postgres casts each to its own type. The same grammar admits neither
-`bigint`, `boolean`, nor `tinyint`, so every integer and boolean places `signed`, and
-neither `longblob` nor `blob`, so bytes place `binary`. A placeholder need only be a
-legal target the branch's real column unions with: a `boolean` union resolves wider than
-its `tinyint(1)` column, and its values remain `0` and `1`. A future dialect supplies its own
-placeholder-cast spelling behind this same decision point; nothing above the seam
-names the concrete cast type.
-
 ### Array carrier
 
 One array bind is one **array carrier**, which names the Neutral Type its elements
@@ -276,19 +119,10 @@ carriers and `m-db-port` states what an adapter does with one.
 
 ### Array parameter cast form (`m-sql` membership, deferred key set, collapsed key target, multi-row insert, and grouped effect)
 
-Postgres binds an authored membership's list, and a child level's gathered key
-set, as one array parameter (`m-sql`), crossing the port as one array carrier
-(*Array carrier*). The carrier's element type is the subject's declared type, or
-`string` for comparison texts, which need not be the type the subject compares
-in, and a driver without native arrays binds an untyped literal; against a
-wider subject the comparison would then be cross-type, which forgoes hashed
-evaluation of a long array and misleads plan choice. The array is therefore
-cast to the array of the type its subject compares in: a column's own type, or,
-for a document extraction, the type the typed cast form above casts it to, and
-text for one of the six text-compared types. The element type carries **no length or
-precision modifier**: a cast to `varchar(n)` truncates and one to `decimal(p, s)`
-rounds, so either could make an element equal a value it does not equal, while
-comparing against the unmodified type uses the subject's own equality and index.
+Postgres binds a membership list or gathered key set as one array
+carrier of the declared type (`string` for comparison texts). Cast to
+the subject's **comparison** type without length or precision modifiers
+that could truncate or round elements.
 
 | Neutral type | Postgres array cast, column | Postgres array cast, document extraction |
 |---|---|---|
@@ -306,123 +140,33 @@ comparing against the unmodified type uses the subject's own equality and index.
 | `uuid` | `cast(? as uuid[])` | `cast(? as text[])` |
 | `json` | `cast(? as jsonb[])` | — |
 
-A text-compared extraction's array carrier holds the `string` comparison texts
-its elements bind as (`m-sql`). MariaDB has no array parameter and expands the
-list or key set instead.
+Use the Column casts above for each Column of a multi-row insert,
+each key Column of a collapsed Key Target and each source column of
+a grouped effect, in `m-sql` order. Use `jsonb[]` for whole documents
+and encoded document assignments, `text[]` for the discriminator and
+native `infinity` for open Valid-Time ends in timestamp arrays.
 
-A multi-row insert binds one array per Column it lists, in column-list order,
-through the same casts: `insert into <table>(<columns>) select * from
-unnest(cast(? as <type>[]), …)` (`m-sql` *Batched insert / update*). Each
-array's carrier names its Column's Neutral Type: a whole stored document's is
-`json`, cast to `jsonb[]`, and the table-per-hierarchy discriminator's is
-`string`, cast to `text[]`. Because the cast is unmodified, each element
-converts into its Column by assignment exactly as a single bound value does, so
-an over-long string or an out-of-range number fails as it would alone rather
-than being truncated or rounded by the cast. MariaDB has no array parameter and
-spells a multi-row insert as multi-row `VALUES`, one placeholder per cell.
-
-A collapsed update or delete's Key Target (`m-sql` *Batched insert / update*)
-binds one array per key Column through the same casts, each holding that
-Column's values in the target's planner order: `<key> = any(cast(? as
-<type>[]))` for a one-Column key, and `(<key1>, <key2>) in (select * from
-unnest(cast(? as <type1>[]), cast(? as <type2>[])))` for a several-Column key.
-MariaDB has no array parameter and lists one placeholder per key value.
-
-A grouped effect (`m-sql` *Grouped effects*) binds one array per source column
-through the same casts — a key, axis end, gate, or assigned Column's array cast
-as that Column's, an open Valid-Time end as the native `infinity` element, and an assigned document path's encoded values as `jsonb[]` — and
-spells `update <table> t set … from unnest(…) with ordinality v(c1, …, ord) where
-… returning v.ord`, or `delete from <table> t using unnest(…) …` for a delete or
-removal, so PostgreSQL reports which source row each changed or removed target
-row came from. MariaDB has no array parameter, and its joined update reports
-one aggregate count with no multi-table `RETURNING`, so it has no grouped effect
-and runs each keyed effect as its own statement.
+MariaDB expands lists and key sets to one placeholder per element, uses
+multi-row `VALUES` for inserts and runs each keyed effect separately.
 
 ### Array traversal form (`m-value-object`)
 
-A `many` value object and a scalar collection are JSON **arrays** — of documents
-or of scalars — in their structured column or document member. A quantifier over
-one (`m-predicate` `any` / `all` / `none`) requires **traversing the array**, and
-the spelling is a dialect decision owned here. The two concrete dialects pick
-genuinely different function families; both produce the identical observable row
-set wherever both are goldened (the independent `referenceSql` oracle proves it
-per case, `m-case-format`):
-
-Both dialects **guard against a non-array** carrier. A member is a real,
-schema-flexible JSON value, so it may be stored not just as a SQL `NULL` column, a
-missing key, or an empty array, but as an explicit JSON `null`, a JSON **scalar**,
-or a JSON **object**. A quantifier reads every non-array as **zero elements**
-(`m-predicate`), never as an error or a spurious element. On Postgres the array is
-reached through a **`case`/`jsonb_typeof` array guard** (`<array-guard>` below); on
-MariaDB a **`json_type(json_extract(col, ?)) = 'ARRAY'` guard** (`<g>` below)
-precedes the containment / length test. A collection that is its column's whole
+Treat non-arrays as zero elements for both scalar collections and `many`
+value objects. A collection that is its column's whole
 value (a top-level scalar collection under Columns) is guarded over the column
 itself: Postgres `case when jsonb_typeof(col) = ? then col else cast(? as jsonb)
 end`, MariaDB with the root path `'$'`.
 
-| Aspect | Postgres | MariaDB |
-|---|---|---|
-| array guard | `<array-guard>` = `case when jsonb_typeof(jsonb_extract_path(col, ?)) = ? then jsonb_extract_path(col, ?) else cast(? as jsonb) end` — yields the array only when it **is** a JSON array, else an empty `[]`; the path binds **twice**, plus the type name `array` and `[]` | `<g>` = `json_type(json_extract(col, ?)) = ?` — true only when the member **is** a JSON array (bind: the path, then the type name `ARRAY`) |
-| element unnest | `jsonb_array_elements(<array-guard>)` inside a correlated `exists (select 1 from … t1 where <element-predicate>)` — the element alias binds one row per element; `jsonb_array_elements` is **strict** and errors on a non-array, so the guard is required — a NULL column / missing key / JSON `null` / JSON scalar / JSON object all yield **zero** elements | none — MariaDB has no set-returning array unnest usable as golden SQL (see below); the containment family under `<g>` expresses the forms it covers directly |
-| value-object `any` with an equality `where` | `exists (select 1 from jsonb_array_elements(<array-guard>) t1 where <ext>(t1.value, ?) = ?)` | `<g> and json_contains(col, ?, ?)` — bind a candidate JSON **document** (the codec's `{"type": "home"}`, adapted to this dialect's structured-document type at bind time exactly as a written document is) and the array path (`'$.phones'`); containment against an array is **any-element**. The `<g>` guard is required because `json_contains` matches a JSON **object** that contains the candidate |
-| one `where` conjunction | one `exists` with every element predicate on the **same** `t1` alias | one `<g> and json_contains(col, ?, ?)` whose candidate object carries **every** required field, one key per constrained path — a single element must contain all of them |
-| bare `any` | `exists (select 1 from jsonb_array_elements(<array-guard>) t1)` | `<g> and json_length(col, ?) > ?` (`> 0`) — the `<g>` guard is required because `json_length` of a JSON scalar (or JSON `null`) is `1` |
-| bare `none`, and `none` with an equality `where` | `not exists (…)` — `not exists` over zero elements is **true**, so an empty array, a NULL column, and a non-array value all match | wrap the guarded containment / length in `coalesce(<g> and …, ?)` so a NULL column, missing key, non-array value, and empty array all read as the "no match" value the leading `not` then admits |
+For nested arrays use the [canonical guard and quantifier forms](m-sql.md#quantifiers-over-a-many-value-object).
+Postgres unnests the guarded array with `jsonb_array_elements`. MariaDB
+tests guarded length or containment, binding paths and candidates.
 
-`all` lowers on Postgres to the absence of a counterexample — `not exists (select 1
-from jsonb_array_elements(<array-guard>) t1 where not (<where>) is true)` — and has
-no MariaDB form (*The MariaDB lane*).
-
-**The candidate document is not this seam's to spell.** `json_contains` binds a
-candidate document, and its content — each constrained leaf's **document
-encoding**, placed where the stored element places it — is `m-document-codec`'s
-(`encodeCandidate`), not a dialect literal. Containment compares JSON values
-rather than extracted text, so neither of this seam's two comparison forms fits:
-the managed `boolean` this dialect's cast takes is `1`, and `{"flag": 1}` matches
-no element storing a JSON boolean. What this seam owns is the containment
-*spelling* — the function family, the guard, and the bind order — exactly as it
-owns the extraction spelling without owning the text the codec writes. The
-candidate reaches the driver the way a written document does: SQL binds the
-finished `Document`, and **serializing it to this dialect's `json` text happens
-here, below the bind**, so no golden and no lowering ever names a key order or a
-separator (`m-sql`, `m-case-format`).
-
-**Why MariaDB uses the containment family, not `JSON_TABLE`.** The natural
-element-unnest on MariaDB is `JSON_TABLE(col, '$.phones[*]' columns (…))`, and it is
-what a future set-returning dialect (Snowflake `LATERAL FLATTEN`) mirrors. But
-`JSON_TABLE`'s path arguments are **literal syntax that cannot be a `?` bind**, and
-the `m-sql` canonical normalizer does not round-trip the `COLUMNS ( … PATH '…')`
-clause to a stable, re-parseable, executable form. So golden SQL — which MUST be a normalizer fixed point — cannot use
-`JSON_TABLE`. The **containment family** (`json_contains` / `json_length`) expresses
-the equality and occupancy forms as scalar functions that keep their paths and
-candidates as `?` binds and normalize cleanly; it is the MariaDB golden form.
-`JSON_TABLE` still appears — as the **independent `referenceSql` oracle**
-(parse-only, executed against real MariaDB), a deliberately different element-unnest
-formulation that the harness asserts returns the same rows.
-
-**Scope of the containment golden — equality only.** `json_contains` is a
-**containment** predicate: it expresses value-object element predicates that are
-equality against a fixed candidate. It covers exactly `any` and `none` over a `many`
-value object whose `where` is an equality or a conjunction of equalities over
-distinct paths, carried in one candidate object. It **cannot** express:
-
-- a `where` containing any other leaf — a range, `notEq`, a membership, a string
-  predicate, or a null check;
-- a `where` whose combinator is not a plain conjunction — an `or`, a `not`, or a
-  `group` around a disjunction;
-- a `where` whose equalities constrain one element-relative path with two
-  different values — `type = 'home' and type = 'work'` on the same element. A
-  candidate object carries **one value per key**, so the two constraints cannot
-  both ride it, and lowering either one alone produces a `json_contains` that
-  matches elements the predicate excludes. Two equalities on one path that carry
-  the **same** value are one constraint, not two, and the candidate expresses them
-  exactly (`m-sql`);
-- `all`, whose counterexample search needs one row per element.
-
-Each of those requires a **set-returning element unnest** that binds one row per
-element (`JSON_TABLE`), which golden SQL cannot normalize (above). The algebra and
-the Postgres lowering support them; a case exercising one carries a Postgres golden
-only.
+**Scope of the containment golden — equality only.** Filtered containment
+covers `any` and `none` on a `many` value object with an equality or a
+plain conjunction of equalities expressible in one `encodeCandidate`
+document. After collapsing identical constraints, each path must occur
+once. Serialize the document only at the adapter boundary. Postgres
+supports general element predicates and `all`.
 
 ### Scalar element projection (`m-predicate` scalar quantifiers)
 
@@ -494,67 +238,29 @@ membership; its affected-row count keeps the *Unchanged-row count* rule below.
 
 ### Document mutation-expression form (`m-storage-layout`)
 
-A Relational Document Layout `UPDATE` assigns one or more top-level members
-inside one Structured Column and MUST NOT rewrite the column whole
-(`m-storage-layout`). The seam receives those assignments as one ordered mapping
-from each assigned member's name to its complete encoded value — a leaf's
-canonical spelling, a scalar collection's array, an occurrence's complete
-document, or JSON null — in canonical logical placement order, one key per
-assigned member. A leaf and a whole occurrence render identically, because each
-is one already-encoded value under one top-level key. Composing those
-assignments into one `SET` expression is a dialect decision owned here, and the
-two engines take genuinely different shapes:
+Under Relational Document Layout, render all assignments to one
+Structured Column in one `SET` expression. Preserve the canonical logical
+placement order `m-sql` supplies, one top-level key per assigned member.
+Each value arrives completely encoded, including arrays, occurrences
+and JSON null.
 
 | Aspect | Postgres | MariaDB |
 |---|---|---|
 | one assignment | `col \|\| cast(? as jsonb)` | `json_set(col, ?, json_extract(?, '$'))` |
 | N assignments | **merge** — the same term: `col \|\| cast(? as jsonb)` | **native N-pair** — one call: `json_set(col, ?, json_extract(?, '$'), ?, json_extract(?, '$'))` |
 | member key | a key of the bound object (`displayName`) | one `?` carrying the JSON-path string (`$.displayName`) |
-| value bind | one `?` for every assignment: the object of assigned members, crossing as one structured document inside the **value expression** below | one `?` per assignment, the encoded document value, wrapped in the **value expression** below |
+| value bind | one `?` for the entire object of assigned members | one `?` per encoded member value |
 
-```sql
--- two assignments, canonical logical placement order
--- postgres
-set payload = payload || cast(? as jsonb)
--- mariadb
-set payload = json_set(payload, ?, json_extract(?, '$'), ?, json_extract(?, '$'))
-```
-
-Postgres `||` over two objects keeps every key of the stored object the bound
-one does not name and replaces each key it does name with the bound value, whole:
-the merge does not recurse, so an assigned occurrence replaces its subtree and
-nothing inside the stored one survives. Because every assigned member is a
-top-level key (`m-storage-layout`), the shallow merge is exactly "assign these
-members". JSON null and the empty array a replacement completes with are values
-inside the bound object; the object itself is never SQL NULL.
-
-**The value hole needs a per-dialect expression, and a bare `?` works on
-neither engine.** Both spellings are this decision point's own, for reasons that
-are properties of the two engines rather than of the value being written:
-
-- On **Postgres** `||` is overloaded — `jsonb || jsonb` merges while
-  `anynonarray || text` concatenates text — so a bare `?` takes whichever
-  operator the driver's bind type selects, and a text-typed bind turns the term
-  into text concatenation. `cast(? as jsonb)` pins the merge whatever the bind's
-  type, and admits the object adapted to the driver's `jsonb` type.
-- On **MariaDB** a bare `?` in `json_set`'s value position accepts a scalar but
-  **silently escapes a composite** — `json_set(payload, '$.addr', '{"city": "Oslo"}')`
-  stores the *string* `"{\"city\": \"Oslo\"}"` rather than an object — because
-  MariaDB's `json` is a `longtext` alias with no JSON-typed bind. `CAST(… AS JSON)`
-  is a MySQL feature MariaDB does not have, and of the two functions that do
-  unwrap a value only `json_extract(?, '$')` unwraps a scalar as well as a
-  composite, so it is the one expression that serves every assignment.
+Postgres merges shallowly with a bound object that is never SQL NULL.
+The cast selects JSON merge even for a text-typed bind. MariaDB's
+`json_extract(?, '$')` accepts scalars and composites without quoting
+composites as strings.
 
 A grouped effect (`m-sql` *Grouped effects*) reads each effect's object of
 assigned members from a per-row source column that already carries the document
 type rather than from a bind, so on Postgres that column is the merge's right
 operand — `t.payload || v.c4` — and the term binds nothing of its own. MariaDB
 has no grouped effect.
-
-A future dialect supplies its own value expression at this decision point.
-Nothing above this seam wraps, quotes, or type-tags an assigned value: `m-sql`
-hands the seam the encoded members and the seam decides how they reach the
-engine, exactly as it does for the containment candidate.
 
 An encoded value may use `m-core`'s recognized recursively immutable object and
 array carriers, which Postgres binds inside its one structured document without
@@ -564,24 +270,8 @@ which the provider adapts from the plain value (`m-case-format`). The dialect
 neither thaws an immutable composite nor treats an arbitrary mapping as a trusted
 document. Concrete adapter serialization remains below this pure seam.
 
-**Assignments keep canonical logical placement order on both dialects** — the
-first MariaDB pair and the first key of the Postgres object are the first
-assignment. The dialect does not choose that order: it renders the sequence
-`m-sql` hands it. Each assigned member is a distinct top-level key, so one
-assignment never overrides another; the order is what keeps the expression and
-its binds deterministic. A dialect MUST NOT reorder or deduplicate assignments:
-Postgres carries each assigned member as one key of its one object, and MariaDB
-as one pair.
-
-Both forms assign top-level keys only. MariaDB `json_set` creates only the
-**final** path segment, so an assignment whose parent below the root is absent,
-JSON null, or a non-object would silently leave the document unchanged; the
-Postgres merge names no path at all. Neither needs more, because `m-storage-layout`
-gives this seam its bound: every assigned Document Path is one segment, whose
-parent is the Structured Column's own root object. A dialect therefore MUST NOT
-substitute an empty object, type-test the root or a subtree, or write stored
-state back; assigning an occurrence stores the document the mutation supplied,
-and no stored state is read back into it.
+Never reorder or deduplicate assignments, substitute an empty root,
+type-test the root or subtree, or read stored state into a replacement.
 
 Over an object root, the expression replaces or adds each assigned top-level key
 and leaves every other key as stored, which is exactly what applying the same
@@ -602,10 +292,7 @@ established here. A temporal revision that patches a row not known to hold an
 object root is refused before it executes (`m-temporal-write` *Ownership
 disposal*).
 
-Because the bind-hole structure diverges — the same two assignments are one
-object hole on Postgres and four holes inside one MariaDB call — a
-document-mutation case authors its `binds` as a **per-dialect map**
-(`m-case-format`), exactly as nested extraction does.
+Use a per-dialect bind map (`m-case-format`).
 
 ### Document column DDL (`m-storage-layout`)
 
@@ -880,37 +567,10 @@ a deliberate lowering decision recorded here, not an omission.
 
 ### Native placement
 
-Where a dialect places a `NULL` in a given direction when nothing asks is a dialect
-fact that seek lowering depends on: `asc` places `NULL` last on Postgres and first on
-MariaDB, `desc` the mirror. The rendered key term above and
-this fact are one decision rather than two that could drift: the table compensates
-in exactly the cells where the requested placement is not the native one.
-
-A **nullable** key lowers through the compensating form, so its authored placement is
-the effective one, and it renders plain exactly where that placement already is the
-native answer. Every other key lowers to the plain `t0.c [asc|desc]` term in both
-dialects under **either** requested placement — no compensation is emitted for it at
-all — leaving the dialect's own convention in force.
-
-That is not the same as having no consequence. A non-nullable key holds no `NULL`
-under conforming storage, but a continuation seek past such a key is measured against
-the placement the emitted clause actually has, and a stored `NULL` where a `NOT NULL`
-constraint is gone falls on the side this fact names — so the seek's branches admit
-it there, keyed on this answer rather than on what the model declares (`m-sql`
-*Continuation coordinates*). Emitting an explicit placement on every continuation
-term instead would make one placement true on both dialects, at the cost of a
-backward index-ordered scan on Postgres for a descending term and, on MariaDB, a
-leading rank term that defeats index-ordered paging on the appended primary key of
-every Continuation Order — a price paid to relocate a `NULL` conforming storage
-cannot hold, and one this seam declines rather than pays.
-
-The compatibility suite proves the compensating and native
-forms yield the identical observable order (case `m-read-planning-012` for the
-`asc`/`last` default; `m-object-query-004` through `-007` for all four combinations on
-an Object Query Sort Key, and `m-read-planning-021` through `-023` for the three a canonical
-relationship declaration spells distinctly — canonical descriptor form omits a `nulls`
-equal to the default, so an explicit `asc`/`last` on a declaration canonicalizes to the
-placement-free spelling `m-read-planning-012` already witnesses).
+Ascending places `NULL` last on Postgres and first on MariaDB. Descending
+reverses these defaults. Compensate only for nullable keys. A continuation
+seek uses the placement actually emitted, including native placement for a
+non-nullable key encountering a stored `NULL` (`m-sql`).
 
 ## Decision points needed now
 
@@ -940,71 +600,27 @@ placement-free spelling `m-read-planning-012` already witnesses).
 - **Identifier quoting.** Simple lowercase identifiers are unquoted unless they
   belong to the dialect's curated set in
   [`dialect-reserved-words.json`](../schemas/dialect-reserved-words.json).
-  This normative artifact defines the exact canonical Parallax keyword-based
-  quoting sets, not complete vendor keyword catalogs; it does not promise to
-  cover every vendor-reserved identifier. A member of that set or otherwise
-  non-simple name MUST be quoted, for every table, qualifier, and column
-  component. The quote character is per-dialect: Postgres double-quotes
-  (`"order"`), MariaDB backticks (`` `order` ``), and an embedded quote character
-  is doubled. `position` belongs only to the MariaDB set, so the Bitemporal
-  `m-temporal-write` cases quote it on MariaDB and leave it bare on Postgres.
-  `m-descriptor-001` witnesses the shared `order` keyword, and the `m-sql`
-  normalizer preserves quoted identifiers. Implementations derive their sets
-  from the artifact; generated package copies are not independently authored.
-- **Infinity representation.** The open upper bound of a temporal interval
-  (`m-core`) is owned here. **Postgres** uses native `'infinity'::timestamptz`, so
-  the current-row predicate is `to = infinity` and a milestone insert writes
-  `out_z = infinity` directly. **MariaDB's `DATETIME` has no native `'infinity'`**,
-  so the seam maps the open-bound sentinel to a documented **max-sentinel** —
-  `9999-12-31 23:59:59.999999`, the largest `DATETIME(6)`. This is the **only**
-  place the difference is allowed to surface: the suite authors the `infinity`
-  literal once (against native-infinity Postgres), and the MariaDB dialect
-  translates it to the max-sentinel on the way **in** (binds, fixture loads) and
-  back to `infinity` on the way **out** (reads), so the golden SQL (`t0.out_z = ?`),
-  the fixture history, and the asserted table state are all dialect-neutral. The
-  sentinel orders correctly above every finite milestone, preserving the
-  current-row predicate. (The cost relative to native infinity is the Y9999 cliff
-  Postgres avoids — acceptable for a dialect that offers no alternative.) The
-  sentinel is not a `Timestamp` value; it reports as the `infinity` literal wherever
-  a statement reports its binds.
-- **Read-lock application.** *Applying* the in-transaction shared read lock is a
-  dialect decision of **where and how** it attaches, not whether: a read's owner
-  decides that from the Effective Concurrency Strategy (`m-concurrency`). Given a
-  compiled **object find** that must take the shared row lock, the dialect appends
-  its shared-row-lock form after every other clause — **Postgres**
-  `for share of t0` (the alias-qualified `for share`), **MariaDB** the unaliased
-  **`lock in share mode`** (no `for share` keyword; MDEV-17514). An object find
-  requesting no lock is returned unchanged. A table-per-concrete-subtype union
-  appends the form to each branch's select inside its lock enclosure instead, since
-  neither dialect locks a union (`m-sql` *Locking union read*).
-
+  Derive quoting sets from that artifact. Quote each listed or non-simple
+  table, qualifier and column component using the dialect's quote character.
+  Double embedded quotes and preserve quoting through normalization.
+- **Infinity representation.** Postgres uses native infinity. MariaDB
+  maps `infinity` to `9999-12-31 23:59:59.999999` in `datetime(6)` for binds
+  and fixtures. Map the sentinel back to `infinity` on reads and in bind
+  reports. It lies outside finite `Timestamp` values.
+- **Read-lock application.** For object finds only, apply the catalog's
+  shared-lock suffix last when the read's owner requests it. Leave other
+  finds unchanged. For locking unions attach it inside each branch's
+  enclosure (`m-sql`).
   Only the root alias's rows are locked. Postgres's qualified form names the root
   alias, so a locking read may join shared to-one targets and their owner results
   (`m-sql` *Shared to-one joins*); MariaDB's unqualified form would also lock
   every joined row, so a locking MariaDB read joins nothing beside its root and
   keeps its to-one demands in their correlated subqueries.
-
-  This decision point specifies object-find locking only; it defines no lock
-  behavior for any other read shape. Prior art: Reladomo keeps aggregated-data
-  selection never-locking beside object-find `getSelect(isInTransaction)`.
-
-  This divergence is surfaced here and **only** here — the query, the result,
-  and the independent oracle are identical; just the lock spelling differs. Each
-  object-find form is the canonical fixed point of the `m-sql` normalizer for its
-  own dialect (fully lowercase per rule 2).
 - **Error-code classification.** A raised database error is mapped to a neutral
   category via this seam's per-dialect native code source; the category set and
   the per-dialect code tables are `m-db-error`.
 
 ## Two concrete dialects prove the seam, and it stays open
 
-- **Postgres** is the first concrete dialect; **MariaDB** is the second,
-  proving the seam beyond Postgres. Each dialect's golden SQL is normative for
-  that dialect (`m-sql`); the harness boots real Postgres **and** real MariaDB via
-  Testcontainers (`m-case-format`), and the compatibility-matrix report
-  (implementations × databases) shows reference × {postgres, mariadb} green.
-- **The matrix.** A golden statement's `sql` is **keyed by dialect from day one**
-  (a `postgres` key, a `mariadb` key), and the database-provider seam in
-  the harness selects a provider per dialect — so a third database is a new
-  provider + a new per-dialect `sql` key in each statement entry, **not** a
-  redesign.
+Each supported dialect has a database provider and its own normative
+`sql` key in golden statements (`m-case-format`).

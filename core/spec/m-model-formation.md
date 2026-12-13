@@ -1,25 +1,18 @@
 # m-model-formation — Deterministic Model Formation
 
-`m-model-formation` owns deterministic composition of module-owned model rules
-and compilers. It depends only on `m-metamodel`; contributing semantic modules
-depend on both. It imports no contributor implementation, performs no
-discovery, and owns no semantic rule or Issue Code. It knows contributor
-identities, Issue Codes, facet keys, and dependency requirements only through
-the immutable Formation Manifest data supplied to its runner.
+Formation explicitly composes module-owned Rule Sets and compilers.
+The runner depends only on `m-metamodel`, imports no contributors and
+owns no semantic rule or Issue Code. Contributors depend on both modules.
 
-Contributors are composed explicitly, in one of two ways. A binding that
-composes them at run time has an explicit composition root that supplies one
-Formation Manifest and one Formation Profile: the manifest contains contract
-data only, and the profile contains the corresponding contributor
-implementations. A binding may instead fix its composition when it is compiled,
-as [Fixed composition](#fixed-composition) states. Import-time registration,
-decorators, entry points, plugins, ambient registries, and mutable contributor
-lists are forbidden under either.
+All bindings follow the manifest's ownership and invocation order.
+At run time the composition root supplies an immutable Formation Manifest
+(contract data) and a Formation Profile (implementations). The contributor
+interfaces, profile checks and contract failures below apply to this mode.
+[Fixed composition](#fixed-composition) enforces the corresponding
+invariants at compile time.
 
-The authoritative manifest's rows, the ownership of every Issue Code, and the
-invocation order bind every binding. The contributor interfaces, the profile
-drift checks, and the formation contract codes below are the obligations of
-run-time composition.
+Neither mode permits discovery, import-time registration, decorators,
+entry points, plugins, ambient registries or mutable contributor lists.
 
 ## Contributor interfaces
 
@@ -202,22 +195,9 @@ contract failure, which reports:
 code: Formation Contract Code
 owner: ModuleIdentity | absent
 cause: exception | absent
-
-Formation Contract Code =
-    formation-profile-drift
-  | formation-issue-code-invalid
-  | formation-issue-undeclared
-  | formation-issue-duplicate
-  | formation-facet-missing
-  | formation-facet-duplicate
-  | formation-resolver-failed
-  | formation-resolver-result-invalid
-  | formation-rule-set-failed
-  | formation-rule-set-result-invalid
-  | formation-compiler-failed
 ```
 
-The boundaries are exact:
+The Code column below defines the complete set of Formation Contract Codes.
 
 | Failure | Code | Owner | Cause |
 |---|---|---|---|
@@ -246,11 +226,8 @@ the wrong facet type, or a facet under the wrong key is
 
 ## Facet ownership
 
-Each compiling semantic module owns its derived view. A consumer reaches that
-view through its owner, and `m-metamodel` depends on no semantic owner to carry
-it.
-
-Facets are immutable derived semantic views over the sole Compiled Metadata
-graph. They retain declaration identities/provenance, do not mutate local
-Metadata, and do not reproduce the accepted Entity/member graph. A facet MAY
-own indices over its own derived values.
+Each compiler owns its immutable facet over the sole Compiled Metadata
+graph. Preserve declaration identities and provenance without copying
+the graph or modifying local Metadata. A facet MAY index its own derived
+values. Consumers reach facets through their owners. `m-metamodel`
+depends on none of them.

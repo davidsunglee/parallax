@@ -1,65 +1,30 @@
 # m-temporal-write — Temporal Writes
 
-`m-temporal-write` specifies writes to temporal Entities: Transaction-Time-Only
-milestone chaining, the Bitemporal rectangle split, and the **temporal
-expansion** that realizes both — one Coverage Transform of a written object's
-existing coverage, applied by one Predecessor Expansion to each existing
-milestone it reaches. A temporal write chains milestone rows rather than
-mutating a value in place, which is what produces the audit trail. Per the
-dependency graph it depends on `m-planned-step`, whose Planned Steps and
-Predecessor Rows it settles into; on `m-temporal-read`, whose intervals and axes
-it shares with as-of reads; on `m-inheritance`, `m-core`, and `m-metamodel` for
-the family-effective state it carries; and on `m-document-codec` for effective
-comparison. `m-unit-work`'s Write Planner drives the expansion, the SQL emission
-is `m-sql`, conflict classification is `m-unit-work`'s, and the retry contract is
-`m-auto-retry`'s.
+The Write Planner (`m-unit-work`) drives **temporal expansion** for
+Transaction-Time-Only milestone chaining and Bitemporal rectangle splits.
+One Coverage Transform describes the change to an object's coverage.
+Predecessor Expansion applies it to each milestone reached.
 
 ## Milestones of one object never overlap
 
-Distinct milestones of one logical object never overlap on every declared As-Of
-Axis at once. Transaction-Time-Only milestones of one key have disjoint
-Transaction-Time intervals; Bitemporal milestones of one key have disjoint
-`(Valid Time × Transaction Time)` rectangles. Overlap on one axis alone is
-legal — successive Transaction-Time versions share a Valid-Time interval, and
-disjoint Valid-Time slices share a Transaction-Time interval — and so is the
-adjacency of two half-open intervals. The invariant covers history as well as
-current coverage.
+Distinct milestones of one logical object must never overlap on every
+declared As-Of Axis at once, including history. Transaction-Time-Only
+intervals must be disjoint. Bitemporal rectangles may overlap on one
+axis alone. Half-open intervals may be adjacent.
 
-```text
-Same object, current on Transaction Time:
-  valid [January, April) and [April, July)    adjacent, valid
-  valid [January, July) and [April, October)  overlapping, invalid
-
-Same object, successive Transaction-Time versions:
-  valid [January, July), tx [T0, T1)
-  valid [January, July), tx [T1, infinity)    valid history
-```
-
-Every write this module specifies preserves the invariant over the coverage it
-reads, and every statement of one object's flush leaves it intact (*Predecessor
-Expansion*). On a table whose generated constraints include the exclusion
-(`m-storage-layout` *Temporal history constraints*) the database itself refuses
-any statement that would break it, from any writer, and a refusal of a
-framework write is a recoverable conflict the bounded retry loop replays at a
-fresh instant (`m-auto-retry`). Elsewhere — a table generated without the
-exclusion, or one an operator has not migrated — storage that breaks it, through
-the race *Concurrent creation in gaps* describes, a clock behind stored history,
-or a writer outside the framework, is invalid, not another temporal state: no
-read chooses one of the overlapping milestones, and nothing here detects or
-repairs it. Readers rely on the invariant without checking it
-(`m-read-delivery` *Streamed delivery*; `m-sql` *Shared to-one joins*).
+Preserve this invariant over coverage read, after every statement
+(*Predecessor Expansion*). A generated exclusion enforces it against any
+writer (`m-storage-layout` *Temporal history constraints*, `m-auto-retry`).
+Without one, overlapping storage is invalid. Readers rely on disjointness
+without checking it, choosing a winner or repairing overlaps.
 
 ## Transaction-Time-Only milestone-chaining writes
 
-In Transaction-Time-Only mode there is no Valid-Time dimension, so the
-chaining is the simple close-and-open form; the bitemporal *rectangle split*
-follows below. The **MVP mutation surface** is `insert` / `amend` / `replace` /
-`terminate` (DQ11); the `*Until` forms belong to Bitemporal writes. An amendment
-and a replacement chain alike on this axis: a replacement's successor states the
-complete writable state where an amendment's keeps every member it does not
-assign.
-
-Let `txInstant` be the transaction's finite Transaction-Time instant.
+Transaction-Time-Only writes have no Valid-Time bounds or `*Until` forms.
+Let `txInstant` be the attempt's finite Transaction Instant. Replacement
+chains like amendment but states complete writable state. Amendment
+assigns literally, preserving unassigned members. An empty amendment does
+nothing. For changed pre-existing rows and fresh inserts:
 
 | Mutation | Observable SQL sequence |
 |---|---|
@@ -67,63 +32,20 @@ Let `txInstant` be the transaction's finite Transaction-Time instant.
 | **amend** | **close** the current row: `update … set out_z = ? where pk and out_z = ?` (`[txInstant, infinity]`), then **chain** a new current row: `insert … (in_z = txInstant, out_z = infinity)` with the new value |
 | **terminate** | **close** the current row (as in an amendment's first step) and **insert nothing** — the terminated state is the *absence* of any `out_z = infinity` row |
 
-Key invariants the suite pins down:
-
-- The close `UPDATE` is **keyed by the current-row predicate** (`pk and
-  out_z = infinity`), never a blind in-place set — only the open milestone is
-  closed.
-- After an **amend**, the prior value survives as a **closed** milestone
-  (`out_z` finite); the new value is the current row (`out_z = infinity`). The
-  observable state is **two** rows.
-- After a **terminate**, **no** row has `out_z = infinity`.
-- A keyed **amend** assigns literally (`m-unit-work` *Comparing an assigned
-  member with its persisted value*), and an amendment assigning no member writes
-  nothing. An amendment or replacement every assigned value of which the current
-  row already holds leaves that row **unchanged**, whether a read observed the row, an
-  insertion authorized the write, or a caller's condition names the row
-  (*Unchanged milestones*, below): under Optimistic, where the database's
-  write count includes unchanged rows, one guard keeps it —
-  `update … set in_z = in_z where pk and out_z = ? and in_z = ?`
-  (`[infinity, observedTxStart]`) — closing and chaining nothing, so the
-  observable state stays **one** row; under Locking, and for a row the attempt
-  opened, nothing is written at all. Without that proof the row is closed and
-  its equal successor chained, as for a changed value.
-
-This matches `AuditOnlyTemporalDirector` / `GenericBiTemporalDirector`'s
-close-old-insert-new discipline (research §6), restricted to Transaction Time.
+Equal assignments follow *Unchanged milestones* under every authority.
+The address above includes the current-row predicate. Add the gate where
+required by *Address and gate are separate*.
 
 ### The Transaction-Time past is never rewritten
 
-Across the required parity surface, Parallax never rewrites the Transaction-Time
-past. Every write **MUST** reach the new state by appending — closing the current
-milestone and chaining whatever successors the mutation defines (`terminate`
-defines none) — never by editing or removing a milestone that is already
-superseded. A write based on an observation of a *historical* milestone is no
-exception: it still addresses `out_z = infinity` and never copies a finite
-historical end into that address (*The close addresses a Milestone Target*,
-below). So the Transaction-Time past records what the system knew, and a read of
-it is stable under concurrent writing.
+Never edit or remove a superseded milestone. Preserve history by closing
+current rows and opening successors. A stale observation still addresses
+`out_z = infinity`. On every surface, refuse mutation through a finite
+Transaction-Time pin as `transaction-time-pin-read-only` without DML.
 
-The invariant reaches every surface that authors these writes, which is what
-makes a view pinned at a finite Transaction-Time instant **read-only** rather
-than merely inadvisable: mutating one raises the neutral
-`transaction-time-pin-read-only` error and emits no DML.
-
-A current row the **same attempt** opened is not yet part of that past: no
-committed state records it, and closing it at the attempt's one instant would
-leave an empty `[txInstant, txInstant)` milestone whose physical key collides
-with the row the attempt's earlier flush closed. A later write of the attempt
-therefore revises or removes such a row instead of closing it (*A row the
-attempt opened*, below), and the milestone it superseded keeps its closed
-history unchanged.
-
-The administrative operations that would widen this invariant are
-the MAY-tier `insertForRecovery`, `purge`, and
-`inactivateForArchiving` (*MAY-tier mutations*, below) — they write verbatim milestone bounds or physically
-delete a milestone chain, and they sit outside the required parity surface.
-Naming them here is non-normative and licenses nothing: providing one widens the
-invariant deliberately, wherever that operation is specified, rather than taking
-an exception this invariant admits.
+Only uncommitted rows opened by the same attempt can be revised or
+removed (*Ownership disposal*). Administrative operations outside this
+contract require separate specification (*MAY-tier mutations*).
 
 ### A row the attempt opened
 
@@ -137,14 +59,9 @@ addresses the row by the same Milestone Target and keeps its
 | **amend** | revise the row in place: `update … set <changed members> where pk and out_z = ?` (`[infinity]`), chaining nothing |
 | **terminate** | remove the row: `delete from … where pk and out_z = ?` (`[infinity]`) |
 
-Under Optimistic the address is followed by the observed-`in_z` gate exactly as
-a close's is. An amendment every assigned value of which the row already holds
-writes nothing. Ownership is the attempt's record of what it opened, never an
-`in_z` that happens to equal `txInstant`: a row an earlier attempt committed at
-the same instant is not the attempt's, and closing it would leave an empty
-interval, so the write is refused (*A close follows its predecessor's start*,
-below). After the attempt, the Transaction-Time history holds each pre-attempt
-milestone closed once and one current row per key, with no empty interval.
+Under Optimistic append the observed-`in_z` gate as for a close.
+Equal amendments write nothing. Only the attempt's record establishes
+ownership (`m-unit-work` *Rows the attempt opened*).
 
 A write the insertion itself authorized after its insert flushed observed no
 row: the object's current row is read inside the flush that writes it, and is
@@ -197,11 +114,9 @@ interval — a **rectangle** in `(Valid Time × Transaction Time)` space. A row 
 axis when its `to` on that axis equals **infinity**; the **fully-current** row is
 current on *both* (`thru_z = out_z = infinity`).
 
-The signature bitemporal write is the **rectangle split** (research §6). A value
-is changed for a **bounded Valid-Time window** `[validFrom, until)` while the
-audit trail is preserved on the Transaction-Time axis. This is the `amendUntil` /
-`terminateUntil` contract; with `insertUntil` they form the **`*Until` trio**
-(DQ11):
+A **rectangle split** writes a bounded Valid-Time window `[validFrom, until)`.
+For a fresh insert or a change strictly inside a fully-current
+pre-existing rectangle:
 
 | Mutation | Observable SQL sequence |
 |---|---|
@@ -209,92 +124,21 @@ audit trail is preserved on the Transaction-Time axis. This is the `amendUntil` 
 | **amendUntil** | **inactivate** the original current row by closing Transaction Time (`out_z = txInstant`), then chain **three** new rows at fresh Transaction Time `[txInstant, infinity)` — `head` Valid Time `[from_z, validFrom)` (old value), `middle` Valid Time `[validFrom, until)` (new value), `tail` Valid Time `[until, infinity)` (old value) |
 | **terminateUntil** | inactivate the original (as above), then chain only **head** and **tail** — **no** `middle` — so the value is **absent** inside the window |
 
-The split keeps the value unchanged before and after the window and changes it
-**only inside** it (or, for `terminateUntil`, removes it only inside it). The
-original survives as a row closed on Transaction Time — the bitemporal audit
-trail. Key invariants the suite pins down:
-
-- The inactivation `UPDATE` addresses the **one current rectangle** it means to
-  close: the primary key plus one exclusive upper bound per As-Of Axis
-  (`pk and thru_z = ? and out_z = ?`, binding the observed rectangle's own
-  Valid-Time end and the invariant Transaction-Time infinity). The key together
-  with `out_z = infinity` alone would be ambiguous, because several disjoint
-  Valid-Time rectangles of one key may be current on Transaction Time. The three
-  new rows are inserted **after** it.
-- After an `amendUntil`, the observable current-on-Transaction-Time state is exactly
-  the `head` / `middle` / `tail` rectangles; the `middle` carries the new value.
-- After a `terminateUntil`, the window `[validFrom, until)` is covered by **no**
-  current-on-Transaction-Time row.
-- The inactivation `UPDATE` **MUST** affect exactly **one** row; a zero-row
-  inactivation is an error under either strategy (*Affected-row conflict contract for
-  closes*, below). Under Optimistic the inactivation additionally gates on the
-  observed `txStart`, appended **after** the address:
-  `… and thru_z = ? and out_z = ? and in_z = ?`. The observed `in_z` is the
-  version analogue (`m-concurrency`, `m-concurrency --> m-temporal-read`); the chained
-  `head` / `middle` / `tail` rows are ungated `INSERT`s at the fresh `in_z`. On a
-  table-per-hierarchy concrete subtype the tag guard joins the identity
-  predicates immediately after the primary key, before the per-axis upper bounds,
-  exactly as it does for a Transaction-Time-Only close (*Composition with
-  inheritance*, below) — the observed-`in_z` gate still binds last.
-
-This mirrors `GenericBiTemporalDirector.updateUntil` / `splitTailEnd`
-(research §6, the bitemporal rectangle split). The same multi-row physical primary
-key (domain key plus each axis's end column, `m-descriptor`) makes the chained
-rectangles admissible.
+Inactivation closes exactly one Milestone Target per rectangle, under the
+proof below. Chained rows are ungated inserts. The original remains
+visible to historical as-of reads.
 
 ## Plain (unbounded) bitemporal writes
 
-Alongside the bounded `*Until` trio, the Bitemporal surface provides the
-three **plain (unbounded) writes** — `insert`, `amend`, `terminate` — that govern
-a value from a **Valid-Time instant** `V` **through infinity** rather than
-inside a bounded window. Each is the degenerate rectangle split obtained by letting
-the window's Valid-Time upper bound go to infinity: where an `*Until` mutation carries
-an explicit `until`, a plain mutation has none, so it never chains a `tail` back to
-the old value beyond the window. Plain `insert` / `amend` / `terminate` are all
-**required** behavior (ADR 0021). `V` is the mutation input's `validFrom`, and the
-window it governs is `[V, infinity)`.
+The required plain forms omit `until`. They apply the same split and
+proof to `[V, infinity)` where `V = validFrom`. No old value resumes
+after the window.
 
 | Mutation | Observable SQL sequence |
 |---|---|
 | **insert** (plain) | open one row whose Valid-Time interval is `[V, infinity)` at Transaction Time `[txInstant, infinity)`; a single `insert` with no prior row to close, so the row is fully current (`thru_z = out_z = infinity`) |
 | **amend** (plain) | inactivate the original by closing Transaction Time (`out_z = txInstant`), then chain two rows at fresh Transaction Time `[txInstant, infinity)` — `head` Valid Time `[from_z, V)` (old value) and a new `tail` Valid Time `[V, infinity)` (new value) |
 | **terminate** (plain) | inactivate the original, then chain only a `head` over Valid Time `[from_z, V)`; `[V, infinity)` is covered by no current-on-Transaction-Time row |
-
-The three form a natural progression. Plain `insert` establishes the fully-current
-rectangle with no close; plain `amend` and plain `terminate` share the same
-inactivate + `head` prefix that preserves the prior value on Valid Time `[from_z, V)`,
-and differ only in the tail — `amend` chains a new `tail` carrying the new value on
-`[V, infinity)`, whereas `terminate` chains no tail, so the value is **absent** from
-`V` onward. Key invariants the suite pins down:
-
-- Plain `insert` is a **single** `INSERT` of a fully-current row; there is no
-  inactivation and no prior row to close, so the optimistic inactivation gate below
-  does **not** apply to it. It is the unbounded degenerate of `insertUntil` and
-  shares that mutation's canonical `INSERT` shape.
-- For plain `amend` and plain `terminate`, the inactivation `UPDATE` addresses the
-  one current rectangle exactly as the `*Until` inactivation does
-  (`pk and thru_z = ? and out_z = ?`), so only that rectangle is inactivated; the
-  chained rows are inserted **after** it. Under Optimistic the inactivation gains
-  the observed-`txStart` gate after the address, again exactly as the `*Until`
-  inactivation does; the chained `head` / new `tail` are ungated `INSERT`s at the
-  fresh `in_z`.
-- The inactivation `UPDATE` **MUST** affect exactly **one** row; a zero-row
-  inactivation is an error under either strategy (*Affected-row conflict
-  contract for closes*, below).
-- After a plain `amend`, Valid Time `[from_z, V)` is current on Transaction Time
-  through the `head` (old value) and `[V, infinity)` through the new `tail` (new
-  value). After a plain `terminate`, Valid Time `[from_z, V)` remains current
-  through the `head` and `[V, infinity)` is covered by no current-on-Transaction-Time row.
-- For `amend` and `terminate`, the original survives as a row closed on the
-  Transaction-Time axis — the bitemporal audit trail — so both prior Valid-Time
-  history and Transaction-Time history stay observable to as-of reads. (Plain `insert`
-  opens fresh history; there is no prior milestone to preserve.)
-
-Plain `terminate` is a **temporal terminate, not a physical purge** (ADR 0021): no
-milestone is deleted, only closed and chained; physically deleting a milestone chain
-is the separate MAY-tier `purge`. The plain writes mirror `GenericBiTemporalDirector`'s
-unbounded `insert` / `update` / `terminate` (research §6), the open-window / tailless
-companions of the `*Until` trio.
 
 ## Observed writes span their requested extent
 
@@ -493,47 +337,17 @@ and effects on unrelated data are unaffected.
 
 ## A predicate-selected write never reaches a temporal target
 
-A predicate-selected write (`m-predicate-write`) is one readless statement and
-observes no milestone, so it has none to close or chain from: it is refused for a
-Transaction-Time-Only or Bitemporal target before anything is read
-(`set-based-write-target-unsupported`, `m-predicate-write`). A caller writes such a
-target through a read and observed writes, or through a target write
-stating the `tx_start` it holds (*Target writes span their requested
-extent*).
+After persistence admission refuse either temporal profile before
+reading as `set-based-write-target-unsupported` (`m-predicate-write`).
 
 ## Rectangles the attempt opened
 
-The splits above inactivate a rectangle that existed before the attempt. A later
-write of the **same** attempt whose observed rectangle the attempt's own earlier
-flush opened has no history to preserve: closing it at the attempt's one
-`txInstant` would leave an empty Transaction-Time interval whose physical key
-collides with the rectangle that flush closed. Such a rectangle is therefore
-**revised in place or removed** (*Ownership disposal*, below).
-Whatever the predecessor, only **nonempty** successors are opened — a `head`
-whose window starts where the rectangle starts covers no Valid Time and is not
-opened.
-
-When exactly one nonempty successor keeps the rectangle's complete physical
-address — the key and its Valid-Time end, with Transaction-Time `infinity` — the
-rectangle is updated in place into that successor, moving its `from_z` where the
-successor starts later, and the other successors are inserted. Otherwise the
-rectangle is deleted and every successor inserted. Both address the rectangle
-exactly as an inactivation does, with the same observed-`in_z` gate under
-Optimistic, and every resulting row keeps `in_z = txInstant`:
-
-| Mutation of a rectangle `[s, e)` the attempt opened | Effect |
-|---|---|
-| **amend** at `V` with `s < V` | update the rectangle into the changed tail `[V, e)`; insert the `head` `[s, V)` |
-| **amend** at `V = s` | update the rectangle's value in place |
-| **amendUntil** `[V, U)` with `s < V < U < e` | update the rectangle into the carried tail `[U, e)`; insert `head` and `middle` |
-| **terminateUntil** `[V, U)` with `s < V < U < e` | update the rectangle into the carried tail `[U, e)`; insert the `head` |
-| **terminate** at `V` with `s < V` | delete the rectangle; insert the `head` `[s, V)` |
-| **terminate** at `V = s` | delete the rectangle |
-
-An amendment every assigned value of which the rectangle already holds over the
-part it reaches — observed, insertion-authored, or target — writes
-nothing at all: the rectangle is unchanged and is neither split nor revised.
-Ownership is never inferred from `in_z = txInstant`.
+Apply *Ownership disposal* to the nonempty successors. The complete
+address includes the key, Valid-Time end and Transaction-Time infinity.
+Revision and removal use the same address and Optimistic gate as
+inactivation. Resulting rows keep `in_z = txInstant`. An amendment
+assigning values already held throughout the part reached leaves the
+rectangle intact without writing, under every authority.
 
 ## Temporal expansion
 
@@ -591,14 +405,9 @@ facts and the attempt's ownership as it stands then:
   not follow the predecessor's stored Transaction-Time start (*A close follows
   its predecessor's start*, below).
 
-For one authored mutation of a lone row this is the profile tables above: an
-`amend` closes as `Superseded` and opens a `ChangedFrom` successor, plus
-`CarriedFrom` heads and tails on Bitemporal data; a `terminate` closes as
-`Terminated` and opens only carried survivors; `amendUntil` yields a carried
-`head`, a changed `middle`, and a carried `tail`. Each successor is its own
-Planned Insert, opened at the attempt's Transaction Instant over
-`[txInstant, infinity)` on Transaction Time and over its own Valid-Time
-coverage, which stamps the open bound as the managed `infinity`.
+Each opened successor is a separate Planned Insert covering its own
+Valid-Time extent and `[txInstant, infinity)` on Transaction Time,
+using managed `infinity`.
 
 A settled write's steps keep each predecessor's own non-insert step ahead of the
 inserts that open its successors. A lone
@@ -612,32 +421,16 @@ them, then validated observations, then every other predecessor; its successors
 follow, and a replacement's Coverage Gaps come last. A row merged from several
 produced rows opens where the first of them would have.
 
-Within that order every close, guard, and removal of one object runs before any
-revision of a row the attempt opened (*Ownership disposal*, below), and the
-revisions keep that order among themselves. A close or removal only ends
-current coverage, and a revision assigns no axis end or Transaction-Time start,
-so a revision moving its row's Valid-Time start can reach only coverage a close
-or removal of the same write ends, never coverage another revision leaves. No
-statement of the write therefore leaves two current rows of the object
-overlapping in Valid Time, which is what lets a table's exclusion check each
-statement as it runs (`m-storage-layout` *Temporal history constraints*). Where
-several of a range's steps would fail, a lost
-start that a revised row holds therefore fails after every close, guard, and
-removal of the range.
+Run every close, guard and removal of the object before any revision of
+a row the attempt opened. Preserve relative order within each phase.
+A revision may move the Valid-Time start only into coverage already
+vacated, preserving disjointness after every statement.
 
-A grouped effect (`m-sql` *Grouped effects*) keeps this order. It holds effects
-of one kind only and never crosses into the inserts, so every close, guard, and
-removal of an object still runs before its successors open and before any
-revision of a row the attempt opened, and a write's later effect waits for a
-later grouped effect rather than joining one that runs before its earlier
-effect (`m-unit-work` *Write Group formation*). Within one statement the rows
-may be visited in any order: closes, guards, and removals of distinct
-milestones only end coverage or match it unchanged, and revisions of one write
-move only Valid-Time starts into coverage its earlier statement ended, so no
-row of any visiting order leaves two current rows of one object overlapping.
-Each effect is enforced against its own source ordinal's count, under the
-expectation its lone form carries, and a refused exclusion fails the whole
-statement as its own database error (`m-execution`).
+Grouped effects (`m-sql`) preserve this order and contain one effect
+kind. Never move a later effect of a write ahead of an earlier one.
+Rows within a statement may be visited in any order. Enforce each
+ordinal's count under its original expectation. Exclusion failure
+belongs to the whole statement (`m-execution`).
 
 A row opening a **new lineage** — an `insert`'s, each surviving part of a pending
 insert (`m-unit-work` *Same-transaction write coalescing*), and each Coverage
@@ -743,49 +536,21 @@ insert, and a readless predicate update are unaffected.
 
 ### A close follows its predecessor's start
 
-A close ends a predecessor's Transaction-Time interval at the attempt's
-Transaction Instant, so that instant **MUST** be strictly later than the
-predecessor's stored Transaction-Time start. A predecessor whose disposition is
-finally a close — one the attempt did not open, whether it is superseded,
-terminated, or a retired validation — and whose stored start is at or after the
-attempt's instant is not closed: the write is refused as a **Temporal
-Conflict** (`m-unit-work` *Closes the instant cannot follow*) before its close
-is decorated or any of its steps is emitted. Equal instants are refused as
-well as earlier ones, because `[T, T)` is an empty interval and an earlier end
-inverts it.
+After deciding ownership and disposition, require the Transaction
+Instant to be strictly later than the predecessor's stored Transaction-Time
+start for every actual close, including retired validations. Otherwise
+raise **Temporal Conflict** before decorating the close or emitting any
+of its steps. Never clamp the instant.
 
-```text
-stored predecessor [S, infinity), attempt instant T
-  T > S   -> close at T; open the successors at [T, infinity)
-  T <= S  -> Temporal Conflict; nothing is closed or opened
-```
+Compare at expansion, during planning for held predecessors or at binding
+for deferred ones. Use the held start without adding a read, predicate or
+statement. An Optimistic Transaction-Time-Only target termination without
+a read compares its gate's start even if the addressed row is missing.
+See `m-unit-work` *Closes the instant cannot follow* for refusal timing.
 
-The comparison reads the stored start the held predecessor already carries —
-the same value an Optimistic gate binds — so it adds no read, statement, or
-predicate, and it is made wherever the predecessor is expanded: during planning
-for a predecessor planning holds, and while binding inside the flush for one a
-deferred range reads. A gated close of a milestone no row was read for — an
-Optimistic Transaction-Time-Only termination (*A target write*) — compares its
-gate's start, which is the only stored start whose row that close can change;
-where no row stands at it, the close changes nothing and the comparison decides
-only which failure comes first. Made during planning, its refusal leaves the
-write pending and the attempt usable, as any planning refusal does
-(`m-unit-work` *Closes the instant cannot follow*). Ownership decides first, by the attempt's record alone:
-a row the attempt opened is revised or removed in place whatever its start
-(*Ownership disposal*), a predecessor kept unchanged is not closed, and no
-timestamp equality establishes ownership. A Temporal Conflict is never
-clamped: the attempt's one instant is already written by any earlier flush, so
-the attempt ends and a retry plans again with a fresh instant against fresh
-stored history (`m-auto-retry`).
-
-This protects a close only. A new lineage — an insert, a pending insertion's
-surviving part, or a Coverage Gap — opens at the attempt's instant without
-reading the key's closed history. On a table carrying the exclusion, a lineage
-opened after a termination by a clock that is behind would overlap that history,
-so storage refuses it and the retry opens it at a fresh instant; on a table
-without the exclusion it can still overlap that history, and concurrent creation
-in a gap is coordinated only as *Concurrent creation in gaps* describes. No
-portable guard refuses such an opening before it is written.
+New lineages open at the attempt's instant without checking closed
+history. A clock behind history can produce overlap. Storage refuses it
+only where the exclusion applies (*Concurrent creation in gaps*).
 
 ### Merging produced successors
 
@@ -804,19 +569,6 @@ object merge: a kept unchanged milestone, an untouched neighbour, a validated
 observation, another object, and a gap no replacement fills are never part of a
 merge, and nothing is read, closed, or rewritten in order to merge. There is no
 transaction-wide or later normalization of coverage.
-
-```text
-Stored:   P1 [January, April) 100 | P2 [April, July) 200, all else equal
-Amend [February, June) assigning 150
-Final:    [January, February) 100 | [February, June) 150 | [June, July) 200
-History:  P1 and P2 each inactivated under its own proof
-```
-
-Had P1 and P2 differed in a member the amendment does not assign, the two
-changed parts would differ too and four rows would stand. A replacement states
-the same complete state over every part of its extent, so its pieces and gaps
-merge wherever the rest of their stored state — undeclared document content
-outside the replaced members, say — agrees.
 
 Merging changes no proof and no effect order. Every predecessor is still
 inactivated, guarded, revised, or removed under its own gate, in the order
@@ -849,116 +601,40 @@ is removed. Its successors never borrow the later observation's.
 
 ## The close addresses a Milestone Target
 
-A close addresses `m-planned-step`'s **Milestone Target**: the primary key plus one
-write-required **exclusive upper bound per As-Of Axis**. For Transaction-Time-Only
-data that is the single `out_z = infinity` bound; for Bitemporal data it adds the
-observed Valid-Time end (*Address and gate are separate*, below). The target carries no axis
-start, no observation, no gate, and no Effective Concurrency Strategy, and it is
-**identical under both strategies** (ADR 0046) — only the gate differs.
-
-That separation is what makes a **stale** observation safe — one that named the
-current milestone when it was read and that another transaction has since
-superseded. Such a write still targets `out_z = infinity`; it never copies a
-finite historical end into the target, so closed history is never mutated. Under
-Optimistic the stale observed `in_z` rides the gate, matches zero rows against
-the newer current milestone, and reports the conflict. Locking
-renders no gate and needs none: its observing read holds a shared read lock on
-the milestone the observation names, which is the same milestone the close
-addresses, so no concurrent writer can have superseded it (`m-unit-work` *What
-licenses a Locking write*).
+Use the same `m-planned-step` **Milestone Target** under both strategies:
+primary key and one exclusive upper bound per As-Of Axis. It carries no
+axis start, observation, gate or strategy.
 
 ### Address and gate are separate
 
-The address and the gate that detects a lost update are separate facts (ADR
-0046); only the gate differs between strategies. Two axes are exactly why the
-Valid-Time end is required: a key plus the current Transaction-Time bound may
-still select several disjoint current rectangles.
-
-The two ends are not interchangeable. The Transaction-Time end is invariantly
-`Infinity`, but the Valid-Time end is whatever the observed predecessor carries —
-`Infinity` for the rectangle running to the open Valid-Time bound, and a **finite**
-instant for a bounded one, such as the `head` a prior split left behind. Binding a
-constant `Infinity` on both axes would therefore address the open rectangle and
-silently miss every bounded sibling.
-
-The observed `in_z` rides the **gate**, never the address. That is why an
-optimistic write based on a **stale** observation — one that named a current
-rectangle when it was read and that another transaction has since superseded —
-still addresses the current slot rather than copying a finite historical end into
-it: closed history is never mutated, and the stale gate reports the conflict
-instead (*The close addresses a Milestone Target*, above). An observation of a rectangle the Transaction-Time
-past holds never reaches planning at all, under either strategy: it could only come from
-a view pinned at a finite Transaction-Time instant, which is read-only
-(*The Transaction-Time past is never rewritten*).
+Always bind Transaction-Time infinity and, on Bitemporal data, the
+observed predecessor's own Valid-Time end, finite or infinite.
+Under Optimistic append the observed `in_z` as the gate, so a stale
+observation misses the new current row. Locking uses the shared read
+lock of that exact milestone and no gate (`m-unit-work` *What licenses a
+Locking write*). Finite Transaction-Time pins never reach planning.
 
 ## Affected-row conflict contract for closes
 
-The close `UPDATE` **MUST** affect exactly **one** row. A close that affects
-**zero** rows is an **error under either strategy** — it **MUST NOT** silently succeed and
-proceed to chain the replacement row (which would produce a duplicate or an
-orphaned current row). The current-row predicate (`pk and out_z = infinity`) alone
-is **not** a sufficient gate against a concurrent writer: a fully-committed
-concurrent chain leaves a *new* current row that a stale close would silently
-re-close — a lost update — so under Optimistic the close carries an additional
-`and <in_z> = ?` gate on the `txStart` the unit of work **observed**:
+Every close or inactivation **MUST** affect exactly one row before
+successors open. Enforce each separately, using that milestone's
+Transaction-Time start as the Optimistic version analogue. Current
+rows outside the window keep their start. Chained inserts are ungated
+with fresh `in_z = txInstant`. No version column advances.
 
-```text
-update balance set out_z = ? where bal_id = ? and out_z = ? and in_z = ?
-binds: [<txInstant>, <pk>, <infinity>, <observedTxStart>]
-```
-
-The observed `in_z` is the optimistic-lock **version analogue** for a temporal
-entity, which carries no version column (the `m-concurrency` composition,
-`m-concurrency --> m-temporal-read`). A zero-row gated close is a **retriable
-conflict** (`updatedRows != 1`); a zero-row *ungated* (effective-Locking) close is a
-distinct **non-retriable** stale/consistency error — a categorically different
-outcome from the gated conflict, but not a new `m-db-error` category: `then`
-carries no `errorClass` for either shape, since neither is a database error code.
-A case grades the gated conflict as the Shortfall of the losing unit of work's
-flush failure (`m-case-format` *Unit fates*); the ungated one is a
-language-internal claim rather than a corpus observable (`m-case-format`
-*Conflict cases*). On **success** the gate applies
-**per closed/inactivated current row** — one gated `UPDATE` per such row, each
-binding *that row's* observed `in_z`, each affecting exactly one row — while the
-chained replacement rows are plain ungated `INSERT`s whose fresh `in_z = txInstant`
-is the advance a later stale writer then misses. No version column exists or
-advances. Current rows of the same key *outside* the written window keep their
-`in_z`: conflict granularity is the milestone, not the primary key. Conflict
-classification is `m-unit-work`'s and the retry contract `m-auto-retry`'s.
+For observation-backed closes a zero count means retriable conflict
+when gated and non-retriable stale write when ungated (`m-unit-work`
+*Affected-row enforcement*). Neither carries `then.errorClass`.
+Grade the gated shortfall as the losing flush's Shortfall
+(`m-case-format` *Unit fates*) and the ungated one within each language.
 
 ## Composition with inheritance
 
-A milestone-chaining write on an inheritance participant (a concrete subtype of a
-family whose Transaction-Time axis is declared on the abstract root, `m-inheritance`) is
-the **same** close-and-open sequence — `insert` / `amend` / `terminate` are
-unchanged. Routing and tag guards are physical, owned by `m-inheritance` / `m-sql`,
-not restated here. The corpus proves Transaction-Time-Only terminate composed with both strategies
-(`m-inheritance-090` / `-091`).
-
-**Composed predicate order under optimistic mode.** A temporal close on a
-table-per-hierarchy concrete subtype composes the tag guard with the observed-`in_z`
-gate below, the direct extension of `m-sql`'s gate-last invariant (*Version-gate
-composition*) to a milestone close: the tag guard rides the
-**identity predicates** — immediately after the primary key, before the
-current-row predicate — and the observed-`in_z` gate still binds **last**:
-
-```text
-update reading set out_z = ? where id = ? and kind = ? and out_z = ? and in_z = ?
-binds: [<txInstant>, <pk>, <tagValue>, <infinity>, <observedTxStart>]
-```
-
-There is no inheritance exception to *the gate binds last* for a temporal close
-either — one absolute ordering holds whether the write is a keyed update or a
-milestone close. The corpus pins this composed order (`m-inheritance-105`).
-
-A rectangle-split write on an inheritance participant (a concrete subtype of a family
-whose bitemporal axes are declared on the abstract root, `m-inheritance`) is the
-**same** inactivate-and-chain sequence — the plain `terminate` and the windowed
-`terminateUntil`, and their `amend` / `*Until` siblings, are unchanged. Routing and
-tag guards are physical, owned by `m-inheritance` / `m-sql`, not restated here; the
-composed milestone shapes stay identical to the standalone witnesses, differing only
-in table / tag routing. The corpus pins both strategies
-(`m-inheritance-094` / `-095` terminate, `-096` / `-097` `terminateUntil`).
+Concrete subtypes inherit the root's axes. Both temporal profiles keep
+their usual expansion under either strategy. Apply `m-inheritance` and
+`m-sql` routing. For a table-per-hierarchy close, bind the tag guard
+immediately after the primary key, then axis upper bounds and finally
+the Optimistic `in_z` gate when present.
 
 ## MAY-tier mutations
 

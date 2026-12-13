@@ -1,20 +1,12 @@
 # m-model-evolution — Model Evolution
 
-`m-model-evolution` describes the difference between two accepted Metamodels at
-**model altitude**: a total, ordered description of every change, named in the
-terms the model was authored in, classified by whether a live tenant may apply it
-without coordination, and annotated with the behavior that changes behind that
-surface. It applies nothing, coordinates nothing, and reaches nothing: the
-description is a pure function of two accepted models.
+Evolution describes changes between accepted models under their bindings.
+It classifies each change by whether application requires coordination and
+reports the effects on surviving behavior. It never applies the changes.
 
-It depends on `m-metamodel` for the accepted declarations, structured
-identities, and canonical Model Location order it reuses, and on
-`m-inheritance`, `m-relationship`, `m-temporal-read`, and `m-concurrency` for the
-**effective** facts classification and Behavioral Impacts compare. Each of those
-is read through its owner's compiled facet and re-derived nowhere. Physical
-statements are not this module's: a relational consumer lowers a Unilateral
-Evolution against both retained endpoints' Storage Layouts, and what those two
-differ by is that consumer's question rather than one answered here.
+Compare declarations in canonical Model Location order. Read effective
+facts from the Inheritance, Relationship, Temporal and Concurrency Facets.
+[`m-schema-delta`](m-schema-delta.md) owns physical generation.
 
 The decision record is
 [ADR 0063](../../docs/adr/0063-model-evolution-is-described-at-model-altitude-and-applied-by-the-application.md).
@@ -58,18 +50,14 @@ different backends are refused as `evolution-backend-mismatch` before any
 comparison: equal components on two engines are no evidence of one physical
 object, and no cross-backend operation exists.
 
-`ABSENT` is the **explicit fresh-provisioning sentinel**. It is authored, never
-inferred from an accepted model that happens to declare nothing and never from
-inspecting a physical schema. Provisioning is always unilateral: one entity-level
-addition per target Entity — `ConcreteSubtypeAdded` for a concrete subtype and
-`EntityAdded` for every other Entity role — which suppresses that Entity's
-members, and no Behavioral Impact and no Overlap-Visible Operation, because no
-earlier scope survives for one to hold on.
+Only explicit `ABSENT` requests fresh provisioning. It always yields a
+Unilateral Evolution with one addition per target Entity
+(`ConcreteSubtypeAdded` for a concrete subtype, `EntityAdded` otherwise),
+no separate member additions, no Behavioral Impacts and no Overlap-Visible
+Operations.
 
-A Coordinated Evolution is a **complete, valid description**, not a refusal. Each
-requirement associates one exact operation with the structured reasons unilateral
-application is unavailable; the description prescribes no migration procedure of
-its own, and `m-schema-delta`'s coordinated migration derives one from it.
+A Coordinated Evolution is a valid result. Each requirement pairs one
+operation with the structured reasons it needs coordination.
 
 ## Evolution Operations
 
@@ -475,34 +463,15 @@ its requirements.
 
 ## Consumer contract
 
-**`m-schema-delta`.** Its Schema Delta generator consumes a
-`UnilateralEvolution` and nothing else, and its coordinated migration generator a
-`CoordinatedEvolution` and nothing else: each reads the operations, both retained
-endpoints, and — through `m-storage-layout` — their physical shapes. Neither
-re-derives the MODEL difference, re-classifies an operation, or asks whether an
-evolution "should" be applied; all three questions are already answered by the
-value it is handed. What the two physical shapes differ by is a different
-question and the generators' own. A coordination reason never reaches the Schema
-Delta generator; the coordinated generator reads the requirements to decide which
-changes are the deployment's manual steps. A Behavioral Impact is neither one's
-concern: an impact reports what changes behind the surface, which no statement
-expresses.
+Resolve additions and alterations against the retained later endpoint
+and removals against the earlier one. Non-relational consumers can use
+these operations without generating statements.
 
-The generator refusing a Dialect does not travel back here. Renderer support is a
-deployment capability rather than a model-semantic fact, so an unsupported
-physical operation leaves the Evolution unilateral.
-
-**A non-relational consumer.** Consumes the same operations and produces no
-statements at all — a schema-change surface showing a team what it is about to do
-in the words it authored, or an adapter for a store with no tables. That second
-consumer is the reason the description is at model altitude: a column-level change
-set would serve only the relational generator and would duplicate what the Storage
-Layout facet already knows.
-
-**Every consumer.** Resolves the identities an operation names in the endpoint the
-operation belongs to — the later endpoint for an addition or an alteration, the
-earlier one for a removal — using the endpoints the Evolution retains rather than
-a model of its own.
+[`m-schema-delta`](m-schema-delta.md) consumes each variant through its
+own generator. It compares physical layouts without reclassifying the
+Evolution or recomputing logical changes. Only coordinated migration
+uses coordination requirements to select manual steps. Neither generator
+uses Behavioral Impacts. A Dialect refusal leaves the classification intact.
 
 ## Rule Set boundary
 

@@ -1,36 +1,23 @@
 # m-core — Core Conventions
 
-The normative primitives the whole spec rests on: the structured `NeutralType`
-algebra, managed value spaces, developer-input coercion, the timezone/UTC rules,
-and the temporal-infinity representation. `m-core` depends on nothing; every
-other module depends on it, directly or transitively. It owns no serialized-
-literal grammar, canonical spelling, or parser provenance; those belong to
-`m-wire`.
+Core owns neutral types, managed values, input coercion and temporal
+conventions. [Wire](m-wire.md) owns serialized literals and parser provenance.
 
 ## JSON container ownership
 
-`detachJsonContainer(value)` recursively copies JSON-shaped mappings and
-sequences into plain object and array container kinds. It retains scalar values,
-normalizes no leaf spelling, consults no model shape or path, and shares no
-container with its input. Modules use it when an immutable observation or pure
-document operation must break aliases without acquiring document-codec semantics.
+- `detachJsonContainer(value)` recursively copies mappings and sequences
+  into plain objects and arrays, sharing no containers. Preserve scalar
+  values and spellings without consulting model shape or path.
+- `retainDocumentValue(value)` preserves iteration order and returns
+  recursively immutable objects and arrays. Reuse already owned subtrees.
+  A read-only wrapper over mutable external storage does not suffice.
+  Trusted producers MAY transfer private object storage once every
+  descendant is safe and no mutable alias survives. Expose no public
+  trust flag or backing storage.
 
-`retainDocumentValue(value)` establishes recursively immutable ownership of a
-document value for a consumer that must retain it. It owns every mutable object
-and array container, reuses a subtree already carrying this ownership guarantee,
-and preserves object iteration and array element order. The result exposes
-read-only object access and immutable arrays; a read-only wrapper over
-externally mutable storage is not already owned. A conforming implementation MAY
-adopt final private object storage from a trusted producer without another copy,
-provided no mutation-capable alias survives adoption and every descendant is
-already safe to retain. Adoption is an internal producer seam, not a public
-trust flag or a backing-storage accessor.
-
-Ownership says nothing about declared shape, leaf validity, or canonical
-encoding. Those remain the document codec's responsibilities. An ordinary read
-may consume a freshly parsed, ownership-transferred document directly; it need
-not retain an immutable copy unless a predecessor, diagnostic, or other
-long-lived owner requires one.
+The document codec judges shape, leaf validity and encoding independently
+of ownership. A read may consume transferred containers directly unless
+a longer-lived owner requires immutable retention.
 
 ## Provider-neutral documents
 
@@ -52,18 +39,11 @@ DocumentRead =
   | StructuredDocument(document: DocumentValue)
 ```
 
-`SqlNull` means the SQL column itself was `NULL`. `StructuredDocument` means the SQL
-column was not `NULL` and preserves every parsed document kind, including
-`StructuredDocument(document: JSON null)`. The tag is therefore semantically
-required even when a driver represents SQL `NULL` and JSON null with the same
-host-language sentinel.
-
-A read produces `StructuredDocument` inside a `DocumentRead`. A structured-document
-bind (`m-db-port`) is marked as one rather than left to its value, because a driver
-cannot type a document from its value alone, and it keeps SQL `NULL` and the JSON
-null document apart; how a language carries one is that language's.
-`StructuredDocument` and `DocumentRead` are transport values rather than `NeutralValue`s; the no-wrapper rule below applies only where a declaration has
-already fixed one neutral value space.
+Use `SqlNull` only for SQL NULL. Preserve every other parsed kind,
+including JSON null, in `StructuredDocument`, even if the driver uses one
+sentinel for both. Mark document binds explicitly and preserve the same
+distinction (`m-db-port`). These transport values fall outside the
+`NeutralValue` no-wrapper rule.
 
 ## The `NeutralType` algebra
 
@@ -79,13 +59,8 @@ NeutralType =
   | String | Bytes | Date | Time | Timestamp | Uuid | Json
 ```
 
-`Numeric(precision, scale)` is the sole parametric variant: precision and scale
-are REQUIRED integer parameters with no defaults, so an unparameterized Numeric
-type is unconstructible. The parameters satisfy `precision >= 1` and
-`0 <= scale <= precision`; a `Numeric` outside these bounds — a negative
-parameter, a zero precision (e.g. `Numeric(0, 9)`), or a scale exceeding the
-precision — is unconstructible, so every structured `Numeric` value has a
-serializable descriptor spelling (`m-descriptor` "Type spellings").
+Both `Numeric` parameters are REQUIRED integers with no defaults.
+Construction requires `precision >= 1` and `0 <= scale <= precision`.
 
 Descriptor type spellings belong to `m-descriptor` alone (`m-descriptor`
 "Type spellings"): a structured `NeutralType` value carries no spelling, and
@@ -236,54 +211,30 @@ extraction functions.
 
 ## Timezone handling
 
-- The framework **MUST** normalize `Timestamp` values to **UTC** at the
-  boundary. Columns **MUST** preserve the instant using the dialect's
-  [timestamp mapping](m-dialect.md#mariadb-type-mapping-the-m-core-table-mariadb-column).
-- Core `Timestamp` values have **microsecond precision**: every member denotes an
-  instant on an exact microsecond boundary. Developer-input coercion MUST NOT
-  silently round or truncate non-zero sub-microsecond precision. `m-wire` alone
-  defines which serialized fractional widths are admitted and which one is
-  canonical; those grammar choices do not enlarge this managed value space.
-- The `Timestamp` value space is **bounded by what its canonical spelling can
-  carry**: the instants from `0001-01-01T00:00:00.000000Z` through
-  `9999-12-31T23:59:59.999999Z`. An input naming an instant outside that range —
-  which an offset can produce from an in-range local reading, `0001-01-01` east
-  of UTC being the smallest — is **not a member** and MUST be rejected at the
-  framework boundary rather than normalized, stored, or spelled. Every value of
-  a declared type has exactly one Wire Value (`m-wire`), and outside the range
-  there is none to give.
-- `Date` and `Time` are **wall-clock and timezone-naive** by definition; no
-  timezone normalization is applied to them.
-- There is **no per-attribute timezone-conversion knob** (Reladomo's
-  `timezoneConversion` is dropped): timestamps are UTC-normalized globally.
+The framework MUST normalize `Timestamp` values to UTC at the boundary for
+every Attribute. Columns MUST preserve the instant using the dialect's
+[timestamp mapping](m-dialect.md#mariadb-type-mapping-the-m-core-table-mariadb-column).
+The framework MUST reject instants outside
+`0001-01-01T00:00:00.000000Z` through `9999-12-31T23:59:59.999999Z`,
+including those pushed out of range by an offset. Coercion MUST NOT
+silently truncate or round nonzero sub-microsecond precision.
+`m-wire` specifies accepted and canonical fractional widths.
+
+`Date` and `Time` are timezone-naive wall-clock values. Never normalize
+them for timezone.
 
 ## Temporal infinity
 
-The open upper bound of a temporal interval (the `to`/`thru`/`out` column) is
-represented by the **database's native infinity** where one exists, not a
-`9999-12-01` sentinel and not `NULL`. The metamodel declares that a temporal
-dimension *has* an infinity sentinel; the **dialect seam (`m-dialect`) owns the
-concrete representation**:
+The open upper bound of an interval is infinity, never SQL NULL.
+[`m-dialect`](m-dialect.md) maps the portable `infinity` literal to and
+from native infinity where available (`'infinity'::timestamptz` on
+PostgreSQL). Otherwise use a documented maximum sentinel, on MariaDB
+`9999-12-31 23:59:59.999999` in `DATETIME(6)`. The sentinel must sort
+above finite milestones.
 
-- **Postgres** → native `'infinity'::timestamptz`.
-- **MariaDB** (and any dialect without native timestamp infinity) → a documented
-  **max-sentinel**: `9999-12-31 23:59:59.999999`, the largest `DATETIME(6)`. The
-  seam translates the suite's `infinity` literal to the sentinel on writes/binds
-  and back on reads, so the metamodel, golden SQL, fixtures, and asserted table
-  state stay dialect-neutral — the difference is confined to the seam.
-
-The full temporal interval model and milestone-chaining writes are
-`m-temporal-read` / `m-temporal-write`. Those writes only ever
-append: across the required parity surface the Transaction-Time past is never
-rewritten, the invariant `m-temporal-write` states beside the chaining that
-discharges it.
-
-Benefits of native infinity over a `9999` sentinel or `NULL`: correct
-ordering/comparison, no Y9999 cliff, no `NULL`-in-predicate/index complications,
-and a clear current-row predicate (`to = infinity`). Where native infinity is
-unavailable, the max-sentinel preserves the ordering and current-row predicate
-(it sorts above every finite milestone) at the cost of reintroducing the Y9999
-cliff — an acceptable trade for a dialect that offers no alternative.
+[`m-temporal-read`](m-temporal-read.md) defines interval selection.
+[`m-temporal-write`](m-temporal-write.md) defines milestone chaining
+and preservation of the Transaction-Time past.
 
 **Temporal coordinates are UTC `Timestamp` values.** Valid Time and Transaction
 Time both use the `Timestamp` instant type, UTC-normalized like every other

@@ -1,27 +1,8 @@
 # m-object-query — Object Query
 
-`m-object-query` defines the **Object Query**: the non-recursive query value that
-selects and returns **full objects**, optionally with related objects through
-Includes. It is the language-neutral read request every supported entry point
-receives, and the only value a read envelope carries.
-
-An Object Query is **flat**. Every clause is a sibling property of one object, so
-clause authoring order carries no meaning and no clause can nest inside another.
-That is the whole structural point: an ordering or a row cap over an eager fetch
-has **no spelling** here rather than a rejection rule, and the value fixes its own
-semantics without a wrapper position or call sequence deciding them.
-
-`m-object-query` depends on `m-predicate` (it carries one as a clause and invokes
-its semantic elaboration), on `m-wire` (serialized typed-literal conversion
-reached through that elaboration), on `m-metamodel` (each clause names canonical
-Identities), and on `m-inheritance` (the shared Subtype Selection resolves against
-a family's effective concrete-subtype set). The three modules that **realize** a
-clause — `m-temporal-read` for Temporal Selection, `m-read-planning` for Includes,
-`m-sql` for ordering and the cap — depend on this module and never the reverse: a
-clause's *value* belongs to the query, and the *behavior* realizing it belongs to
-its own module.
-
-The canonical schema is
+An **Object Query** requests full objects and optional related objects
+through Includes. Every read envelope carries just this flat value.
+Clauses cannot nest. The canonical schema is
 [`core/schemas/object-query.schema.json`](../schemas/object-query.schema.json).
 
 ## Canonical encoding
@@ -31,29 +12,9 @@ serialization**, as `m-predicate` defines for a Predicate. Every implementation
 MUST provide serde behavior over that document with round-trip tests:
 `serialize(deserialize(query)) == query`.
 
-```yaml
-objectQuery:
-  target: parallax.compatibility.Order
-  predicate: { "true": {} }
-  narrowTo: [parallax.compatibility.PriorityOrder]
-  temporal:
-    transaction-time: { asOf: latest }
-  orderBy:
-    - { attr: parallax.compatibility.Order.name, direction: desc }
-  limit: 2
-  includes:
-    - { segments: [{ rel: parallax.compatibility.Order.items }] }
-```
-
-`target` and `predicate` are **required**; every other clause is optional and
-occurs at most once, which is a property of a JSON object rather than a rule a
-validator restates.
-
-An Object Query carries **no result form**: it always requests full objects.
-There is no `distinct`, and no `offset` or pagination: a page counted in roots is
-a delivery of the query (`m-read-delivery` *Paged delivery*), never a clause of it. It selects no fields and
-computes no aggregate values, and internal SQL row projections stay implementation
-details of object hydration.
+Require `target` and `predicate`. Every other clause is optional and
+occurs at most once. The query carries no projection, result form,
+aggregate, `distinct` or page position (`m-read-delivery`).
 
 ## `target` — the queried position
 
@@ -63,22 +24,15 @@ concrete subtype (`m-inheritance`). It spells the Entity bare or canonically und
 `m-predicate`'s *Entity spellings in a reference position* rule, and everything an
 implementation serializes carries the resolved canonical spelling.
 
-Living **inside** the query is what lets a read envelope carry one document: no
-case, step, or adapter pointer pairs a query with a sibling entity field, and a
-query is therefore self-locating rather than position-relative.
-
-Every queried-entity reference the query carries — its predicate's
-Entity-qualified paths, each Sort Key's `attr`, each Include Path's first
-navigation's `rel` — MUST be **consistent** with `target`: the reference class's
-effective concrete set is a subset of the target's. A quantifier's `where` and a
-path-targeted `narrow`'s operand resolve against the element or target they bind
-and are exempt.
+Resolve predicate paths and Sort Keys at their active positions
+([applicability](m-predicate.md#subtype-narrowing)). The referenced
+Entity must cover every concrete in that position. Resolve each Include
+segment from its source position, starting at `target` with any
+`appliesTo` guard.
 
 ## `predicate` — the selection
 
-`predicate` is a `m-predicate` node and is required. An unfiltered query states
-`{ "true": {} }` explicitly rather than omitting the clause: an unfiltered read is
-a deliberate claim, not an absence.
+An unfiltered query states the `m-predicate` constant `{ "true": {} }`.
 
 The position the predicate is evaluated at is the query's **result** position —
 `target`, narrowed by `narrowTo` when present — so a concrete subtype's attribute
@@ -96,16 +50,9 @@ it is `narrow-outside-position`, and a selection resolving to nothing is
 Redundant narrowing is valid: narrowing a position to itself still lowers to the
 tag/branch selection for those concretes.
 
-Two other narrowing positions exist and are deliberately separate: **Predicate-scoped**
-narrowing (`m-predicate`'s `narrow`, a filter) and an Include Path's own two
-positions below.
-
 ## `temporal` — Temporal Selection per dimension
 
-`temporal` maps each declared **Temporal Dimension** to that dimension's own
-selection. At most one selection per dimension is settled by the map's shape.
-`m-temporal-read` defines the interval model, milestone behavior, and injection;
-`m-sql` fixes the SQL fragments and bind order.
+`temporal` maps declared dimensions to independent selections.
 
 | Selection | Encoding | Meaning |
 |---|---|---|
@@ -113,37 +60,14 @@ selection. At most one selection per dimension is settled by the map's shape.
 | `asOfRange` | `{ "asOfRange": { "start", "end" } }` | return milestones whose interval overlaps the half-open range `[start, end)` |
 | `history` | `{ "history": {} }` | return the full milestone set on that dimension; no as-of predicate is injected for it |
 
-The keys are `valid-time` and `transaction-time`, resolved against the target
-Entity's effective As-Of Axes. An `asOf` coordinate is either the literal `latest`
-or an ISO-8601 UTC instant; Latest lowers to the dimension's physical end column
-equal to the `m-core` / `m-dialect` `infinity` sentinel, while a finite instant —
-including one obtained from the current clock — lowers to interval containment.
-There is no `now` variant or serde alias for Latest. `start` and `end` are finite
-ISO-8601 UTC instants with `start < end`; neither Latest nor infinity is a range
-endpoint, and `history` is how the unbounded scan is spelled.
+Name exactly the target's effective axes (`valid-time` and/or
+`transaction-time`), else `temporal-read-dimension-selection-cardinality`.
+Instants are ISO-8601 UTC. Both range endpoints must be finite with
+`start < end`. There is no `now` variant.
 
-**The canonical document is explicit.** It names a selection for every dimension
-the queried Entity declares, and none for a dimension it does not
-(`temporal-read-dimension-selection-cardinality`). Defaulting happens only on the
-authoring surface, and only for one dimension:
-
-```text
-omitted transaction-time  ->  { "asOf": "latest" }
-omitted valid-time        ->  rejected; never normalized silently
-```
-
-The asymmetry is semantic. Transaction-Time Latest means *current database
-knowledge*, which is the only thing a caller who said nothing can have meant.
-Valid-Time Latest means *the milestone whose valid-through boundary is infinity* —
-a substantive claim about the business timeline that a caller has to make
-deliberately.
-
-Map key order carries no meaning: injection order is the declared axis rank, Valid
-Time first, so user binds precede temporal binds in the same order whatever a
-document's key order was.
-
-Both dimensions compose independently — any selection on either, including a scan
-on both.
+At authoring only, normalize omitted Transaction Time to `asOf: latest`.
+Reject omitted Valid Time on a Bitemporal Entity. `m-temporal-read`
+defines injection in axis order independent of map key order.
 
 ## `orderBy` — Sort Keys
 
@@ -152,17 +76,13 @@ on both.
 (`asc` default / `desc`), and a Null Placement `nulls` (`first` / `last`, default
 `last`).
 
-A Sort Key's Null Placement is where `NULL`s sort on that key, independent of
-`direction`. Omitting it means `last` — the canonical, dialect-independent default
-in both directions — and an authored value survives canonical round-trip
-distinctly from omission. Placement is a property of the key, not of the dialect:
-the two dialects' native placement diverges, so `m-dialect` carries the per-dialect
-lowering that makes the observable order identical everywhere. It is observable
-only on a **nullable** attribute; on a non-nullable one both placements denote the
-same order and lower to the same term.
+Placement is independent of direction. Preserve an authored value
+distinctly from omission. Only nullable keys need compensation for a
+dialect's native placement (`m-dialect`).
 
-**Sorting is exactly as authored.** No primary-key or temporal-edge tiebreaker is
-injected, and equal authored keys leave their rows in unspecified relative order.
+The query itself adds no tiebreaker. Equal keys leave relative order
+unspecified unless [delivery](m-read-delivery.md#streamed-delivery)
+requires Continuation Order.
 
 A Sort Key addresses the RESULT position, so ordering an abstract position by a
 concrete subtype's attribute is rejected while ordering that same position
@@ -172,12 +92,9 @@ A Sort Key orders by one scalar value, so a key naming a scalar collection is
 refused before SQL with the `m-predicate` rule `scalar-collection-unquantified`;
 a collection has no whole-collection ordering.
 
-One resolved attribute occurs **at most once** in `orderBy`, whatever direction
-or Null Placement each occurrence carries: rows a key leaves tied agree on its
-attribute, so a later key over the same attribute can never change the order. A
-repeated attribute is refused before SQL with `sort-key-duplicate-attribute`,
-compared after resolution, so a bare and a canonical spelling of one attribute
-repeat it.
+Reject repeated resolved attributes before SQL with
+`sort-key-duplicate-attribute`, regardless of spelling, direction or
+Null Placement.
 
 ## `limit` — the row cap
 
@@ -191,23 +108,9 @@ An unordered limit is legal and returns an unspecified matching subset: it is a
 milestone counts independently, including several sharing one business primary
 key.
 
-Neither `orderBy` nor `limit` changes the projected column list. The query carries
-**no projection clause** at all: a read's `select` list is a pure function of its
-target and result form, supplied by `m-sql` (its *Read projection* section), never
-chosen by the query.
-
 ## `includes` — the requested graph shape
 
-`includes` is the **Includes** clause: the graph shape a read asks for. **Deep
-Fetch** (`m-read-planning`) is the execution behavior that realizes it — one SQL
-statement per relationship level — and never a query tag of its own.
-
-```yaml
-includes:
-  - segments: [{ rel: parallax.compatibility.Order.items }]
-  - appliesTo: [zoo.Dog]
-    segments: [{ rel: zoo.Animal.owner, narrowTo: [zoo.Staff] }]
-```
+`includes` requests the graph that `m-read-planning` fetches.
 
 ### Include Path grammar
 
@@ -216,34 +119,19 @@ ordered, non-empty chain to fetch, read left to right from the queried position.
 Every segment is itself a closed object carrying the relationship to traverse
 under `rel` (a `Class.relationship` reference) and, for a **polymorphic**
 navigation (a relationship whose target is an abstract position,
-`m-inheritance`), an optional `narrowTo` Subtype Selection. The object path is
-the single structural carrier for a path, keeping what qualifies the path as a
-whole distinguishable from what qualifies one navigation.
-
-An Include Path requests the **complete relationship view**. It carries no
-predicate, no Sort Keys, no limit, no pagination, and no nested Object Query;
-child ordering comes from Relationship Metadata (`m-read-planning`). Filtered,
-sorted, or paginated relationship views are a separate future feature.
+`m-inheritance`), an optional `narrowTo` Subtype Selection.
+A path requests the complete view. Relationship Metadata supplies
+child ordering. Paths cannot filter, sort, cap or page a view.
 
 A path ends at a back-reference level (`m-read-planning`): a segment continuing
 past one is rejected with `deep-fetch-past-back-reference`.
 
 ### The two selection positions narrow opposite things
 
-A path MAY carry an `appliesTo` Subtype Selection beside `segments`. It **guards
-which queried objects the path starts from** without changing the read's own
-result set, so a caller whose `target` is polymorphic can eager-fetch a
-relationship for one branch of the family alone:
+A path may carry an `appliesTo` Subtype Selection beside `segments`.
+It leaves the root result unchanged.
 
-```yaml
-# target: Animal; `owner` is declared on Animal, so Dogs and Cats reach it
-# under the one relationship identity `Animal.owner`:
-includes:
-  - { appliesTo: [Dog], segments: [{ rel: Animal.owner }] }
-  - { appliesTo: [Cat], segments: [{ rel: Animal.owner }] }
-```
-
-- an `appliesTo` guard restricts a navigation's SOURCE objects and creates
+- An `appliesTo` guard restricts a navigation's SOURCE objects and creates
   **no** view key — every navigation of a guarded path populates the view its
   unguarded spelling would, on fewer objects. Identity at the root keys on the
   **resolved source set** alone, so two guards resolving to the same concretes
@@ -251,18 +139,14 @@ includes:
   path. It resolves inside the QUERIED position (`target`), never the narrowed
   result: result narrowing decides which objects come back, not which sources a
   path may start from.
-- a segment's `narrowTo` restricts a navigation's TARGET and creates a distinct
+- A segment's `narrowTo` restricts a navigation's TARGET and creates a distinct
   narrowed view keyed `<rel>[<Concrete>,<Concrete>]`. Identity there keys on
   whether a selection was **authored** as well as on the set it resolves to,
   because the view key is derived from the authoring. It must resolve within the
   relationship target's effective set (`narrow-outside-relationship-target`).
 
-The normative execution guarantee is **one SQL statement per distinct
-navigation** (N+1 elimination): the root query plus one statement for each,
-where navigation identity is the triple **(relationship, whether a selection was
-authored, effective concrete set)**. Paths sharing a navigation fetch it
-**once**. `m-read-planning` specifies this in full, and the Database Call count
-layer of the compatibility harness (`m-case-format`) proves it.
+[Deep fetch](m-read-planning.md#deep-fetch-one-query-per-non-empty-fetch)
+shares common navigations and specifies which require a statement.
 
 ### Includes is an order-insensitive set
 
@@ -313,13 +197,6 @@ observable side effect. Nothing downstream repeats that validation.
 
 ### Paging
 
-A streamed delivery reads one page at a time (`m-read-delivery`). Each page statement
-of a streamed delivery captures one coordinate per Continuation Order term; a
-continuing one additionally admits only the roots after its predecessor's coordinate.
-A read that is no page of a streamed delivery, an eager read included, captures none.
-A paged delivery's page is such a read: it is positioned by a count of Continuation
-Order roots, so it captures no coordinate and seeks nothing. None of these changes
-the base query: a page's seek is not an authored comparison, its offset is no
-clause the query gains, and the query's own Predicate is carried through unchanged.
-Coordinates and positions are `m-read-delivery`'s, and the capture, seek, and offset
-forms are `m-sql`'s.
+`m-read-delivery` positions pages without changing the query or its
+predicate. Only streams capture continuation coordinates. `m-sql` owns
+capture, seek and offset forms.

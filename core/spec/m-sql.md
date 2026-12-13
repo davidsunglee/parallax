@@ -1,14 +1,7 @@
 # m-sql — SQL Generation & Equivalence Contract
 
-`m-sql` is the contract that turns resolved read and planned-step products
-into per-dialect SQL, and the rules that make "equivalent SQL per database"
-**testable**. `m-sql` depends on `m-object-query` and `m-read-planning` (resolved
-flat reads), `m-predicate` (elaborated selections), `m-planned-step` (Planned
-Steps), `m-document-codec` and `m-wire` (canonical document values), and
-`m-dialect` (the dialect that decides concrete SQL).
-It reads canonical model identities from `m-metamodel`, family and
-discriminator semantics from `m-inheritance`, physical Tables and slots from
-`m-storage-layout`, and compiled relationship directions from `m-relationship`.
+`m-sql` lowers resolved reads and Planned Steps to canonical SQL and
+binds for the selected [dialect](m-dialect.md).
 
 ## Compilation boundary
 
@@ -45,58 +38,30 @@ infers a `NeutralType` from a runtime carrier:
 A carrier with no such report is a SQL-generation error rather than a guessed
 encoding.
 
-The core does **not** mandate *how* an implementation produces SQL (a language
-MAY lower the algebra onto an external SQL IR inside `m-sql`). The core mandates
-the **output**: for each case, the SQL an implementation emits, after
-normalization, **MUST** equal the case's golden `then.statements` for that
-dialect, and **MUST** return the case's `then.rows`.
+## The equivalence contract
 
-## The equivalence contract (DQ1)
-
-The contract is layered. For a given dialect, an implementation is correct iff:
-
-1. **Result equivalence.** The query returns exactly `then.rows`. The suite
-   cross-checks this with an independent `then.referenceSql` oracle
-   (`m-case-format`).
-2. **Golden-SQL equivalence.** The SQL the implementation emits, **after
-   normalization**, equals the per-dialect `sql` in `then.statements`.
-
-Golden SQL is per-dialect: a dialect adds a per-dialect `sql` key in each
-`then.statements` entry (e.g. `mariadb`) without changing the rules. **MariaDB**
-is the second concrete dialect (a representative subset of cases carries a
-`mariadb` key in their `then.statements` entries), proving the per-dialect
-contract beyond Postgres.
+Match the case's [read result](m-case-format.md#read-result-form)
+(`then.rows`, `then.graph` or `then.graphs`) and cross-check against
+`then.referenceSql` where `m-case-format` calls for it. Each normalized
+statement must match the dialect's `sql` in `then.statements`.
+The implementation may use any intermediate representation.
 
 ## Canonical normalization rules
 
-Golden SQL is stored in **canonical normalized form**, and an implementation's
-emitted SQL is compared **after applying the same normalization**. Normalization
-makes the comparison deterministic and language-neutral. The rules:
+The same rules normalize emitted SQL and define the required form of golden SQL.
 
-1. **Table-alias scheme `t0, t1, …`.** Every table reference is aliased; aliases
-   are assigned `t0`, `t1`, … in **source order** — the left-to-right textual order
-   the table sources first appear reading the statement as written. This is a
-   **single global sequence** over the whole read: a correlated `EXISTS`
-   sub-select's table **continues** the outer numbering (the outer query is `t0`,
-   the first sub-select's table is `t1`) and **sibling** sub-selects do **not**
-   restart — two independent `EXISTS` in one predicate alias `t1` and `t2`, a
-   sub-select nested inside `t1` aliases `t2`. (The per-branch restart to `t0`
-   applies only across the independent branches of a `union all`, below, to
-   the candidate relation a locking offset page joins back from, *Offset pages*,
-   and to the lock enclosure and candidate relation of a locking union read,
-   *Locking union read*.) Column
-   references are always qualified by alias (`t0.id`, never bare `id`). Because
-   `and` / `or` are associative, a grouped predicate is stored in its **left-deep**
-   spine — `a or b or c`, never the right-nested `a or (b or c)` — so a chain has
-   one canonical shape and the branches number in source order without a hand-fold.
+1. **Read aliases.** Qualify columns by alias. Number table sources
+   `t0, t1, …` in left-to-right textual order, continuing across sibling
+   and nested subqueries. Restart only for independent `union all` branches,
+   a locking offset page's candidate relation, and a locking union's
+   lock enclosures and candidate relation. Reassociate `and` and `or` chains
+   to left-deep spines.
 2. **Lowercase keywords and identifiers.** SQL keywords and unquoted identifiers
    are lowercased.
 3. **Whitespace collapsed.** Runs of whitespace collapse to a single space;
    no leading/trailing whitespace; canonical single-space token separation.
-4. **Bind placeholders, sorted.** Literal parameters are represented as bind
-   placeholders (`?`), and each statement entry's `binds` list is the ordered set
-   of values. The placeholder ordering follows left-to-right appearance in the
-   normalized statement.
+4. **Bind placeholders.** Represent parameters as `?` and list `binds`
+   in left-to-right placeholder order.
 5. **Deterministic clause order.** Clauses appear in the fixed order
    `select … from … [where …] [order by …] [limit …]
    [offset …]`. Two reads emit `offset`: an offset page's window binds it as
@@ -106,122 +71,55 @@ makes the comparison deterministic and language-neutral. The rules:
    its candidate relation as `with p as (…)` before its `select` (*Locking union
    read*).
 
-These rules are normative and define the comparison every runner applies; where
-a runner's comparator and these rules disagree, the disagreement is resolved
-explicitly. A golden statement's `sql` text is valid only if `normalize(sql) == sql` — i.e. the
-stored form is already a fixed point of normalization. The harness asserts this
-per case (`m-case-format`, layer 3).
-
-> **Idempotence is the test.** Because normalization is idempotent, the stored
-> golden SQL being a fixed point is exactly the property the harness checks.
-> A contributor who hand-writes non-canonical golden SQL fails this check
-> immediately, before any database is touched.
-
-The textual rules (2 lowercase, 3 whitespace, 5 clause order) are produced by
-re-rendering, and the left-deep reassociation of `and` / `or` chains (rule 1) is
-applied during re-rendering, so a violation of any of these simply changes the
-string. The remaining structural rules are enforced by **rejection**, since
-re-rendering alone would pass a lowercase-but-non-canonical statement through
-unchanged: a **read** (`select`) whose table aliases are not `t0, t1, …` in source
-order, or whose columns are not alias-qualified (rule 1), and **any** statement
-carrying an inline literal where a `?` bind belongs (rule 4), is not canonical.
-Three literals are *not* parameters and remain canonical: the `1 = 0`
-`none`-identity, the `select 1` `EXISTS` probe, and the optimizer-fence
-`offset 0`; any other offset is a parameter and crosses as `offset ?`. DML keeps its own canonical shape — an **unaliased** target table with
-**bare** columns (`update balance set out_z = ? where bal_id = ?`) — so rule 1
-applies to reads only, the key selection a readless write nests among them.
+Every runner re-renders rules 2, 3, 5 and boolean reassociation, rejecting
+incorrect read aliases, unqualified read columns and inline parameters.
+Golden SQL must already satisfy `normalize(sql) == sql` (`m-case-format`,
+layer 3). Structural literals remain as specified, including `1 = 0`,
+`select 1` and the optimizer fence `offset 0`. Other offsets are binds.
+Rule 1 covers reads, including key selections nested in readless writes.
+DML uses bare columns and an unaliased target unless its template below
+specifies aliases.
 
 ## What is normative vs. dialect-local
 
-- **Normative:** the **result** (`then.rows`) — every dialect MUST return the
-  same logical rows for a query — and, **per dialect**, the golden SQL after
-  normalization. The result is the cross-dialect invariant; the golden SQL is the
-  per-dialect contract.
-- **Dialect-local:** the concrete SQL text itself — chosen by the `m-dialect`
-  layer. Two dialects legitimately emit *different* golden SQL for the same
-  query (different type casts, limit syntax, lock suffixes); both are
-  normative for their dialect and both must return the same logical rows.
+Logical results are invariant across dialects. The [dialect](m-dialect.md)
+chooses physical types, casts and SQL spellings.
 
 ### The cross-dialect cases (Postgres + MariaDB)
 
-The MariaDB dialect (`m-dialect`) exercises two genuine divergences; a
-representative subset of cases carries a `mariadb` key in their `then.statements`
-entries and the harness runs them against **both** databases, proving the result
-invariant while each dialect emits its own optimized SQL:
-
-- **Identical SQL, different physical binds — the infinity fallback.** For most
-  reads (`eq`, `in`, a relationship quantifier, the as-of-Latest read, the
-  milestone insert) Postgres and MariaDB emit the **same** golden SQL text. The
-  temporal cases additionally exercise the **max-sentinel infinity convention**
-  (`m-core` / `m-dialect`): the open upper bound `out_z = ?` is carried as the
-  `infinity` literal bind, which Postgres binds as native `'infinity'::timestamptz`
-  and MariaDB — having no native timestamp infinity — binds as the documented
-  max-sentinel `9999-12-31 23:59:59.999999`, reading it back as `infinity`. The
-  fixture history, golden SQL, and asserted table state are authored once and hold
-  on both. The independent oracle for an infinity-fallback read is
-  **dialect-neutral** by design (`out_z > '9000-01-01'` rather than the
-  Postgres-only `'infinity'::timestamptz` cast), so it runs verbatim on both
-  dialects.
-- **Different SQL — the read-lock divergence.** The shared-row-lock suffix is the
-  one case where the two dialects emit *different* canonical golden SQL for the
-  same query: Postgres `… for share of t0`, MariaDB `… lock in share mode`.
-  Both are normalizer fixed points for their dialect; both return the same rows.
+Cases with both dialect keys run on both databases. Identical SQL can
+bind different physical values (native infinity versus max sentinel).
+Membership and shared locks illustrate different SQL for the same result.
 
 ## Read projection
 
-The predicate fragments in this module fix a read's **`where` clause**; this section
-fixes its **`select` list**. A read's projected column list is a **pure function of
-the model and the read's target (`objectQuery.target`, `m-object-query`) plus its result
-form — never of the predicate**. The internal read a write's row acquisition makes
-(`m-unit-work` *Row acquisition*) is the one exception: it reads what the write
-needs (*Result form*, below). The Object Query deliberately
-carries **no projection clause** (`m-object-query`): no read may project
-a proper subset of the derived list. The `orderBy` and `limit` clauses never
-change the list.
+The model, target, result narrowing and result form determine the
+projected slots. No caller selects a subset. Filtering, ordering and
+limits do not change these slots. Stream captures are additional metadata
+(*Continuation coordinates*). Internal row acquisitions project what the
+write needs (`m-unit-work` *Row acquisition*).
 
-Inheritance first resolves the target and every narrowing to one canonical
-effective concrete-Entity sequence, its Concrete Selection, whose mapping fixes
-one logical cell order and, for each physical Table, the Columns that Table
-supplies (`m-storage-layout`).
+The target's Concrete Selection fixes the logical cells and their mappings
+to each physical Table (`m-storage-layout`).
 
 For each physical branch, SQL selects from the layout values as follows:
 
-1. Every applicable Attribute slot is projected. This includes model identity,
-   optimistic version, ordinary Domain, Temporal start/end, and future Audit
-   slots; a designation changes the slot's tier, not whether the Attribute is
-   readable. A scalar collection's own `Document`-tier slot is projected as the
-   document read pair defined below rather than through a
-   native scalar rendering, and its `DocumentRead` reaches `m-document-codec`'s
-   classified collection decoding exactly as a direct occurrence's does.
-2. A table-per-hierarchy discriminator slot is projected **iff** the read's
-   the queried `target` is abstract, regardless of whether result narrowing reduces the
-   effective set to one concrete. A concrete target uses the same slot for its
-   tag predicate but does not project it.
-3. Every applicable top-level Value Object `Document` slot is projected for an
-   **instance-form** read. Each selected slot expands to the document read pair
-   defined below; it is never projected as one ambiguous raw value. Before any
-   occurrence cursor exists, instance materialization passes the resulting
-   `m-core` `DocumentRead` to `m-document-codec`, which classifies the top-level
-   occurrence.
-4. A table-per-concrete-subtype abstract read appends the SQL-owned
-   `family_variant` literal to each branch. It is not a layout slot. Typed `NULL`
-   placeholders and collision-safe aliases are likewise SQL renderings over a
-   branch's padded cells.
-5. Under Relational Document Layout, the shared Structured Column is
-   projected **once** for a branch that needs it, and not at all for a branch
-   that does not. Two independent needs reach it. A read whose requested members
-   include one placed at a Document Path needs it to produce that member. An
-   instance-form read, and a row acquisition whose observation is a Predecessor
-   Row, needs it whenever the branch's Table carries one at all, because the
-   stored document is itself part of what such a read observes: a Predecessor Row
-   retains the raw document (`m-planned-step`), and an owner declaring no
-   document-resident member still holds whatever keys a newer application version
-   wrote. The
-   Structured Column is never a result field: a row's requested logical members —
-   none, where the read requested none — are classified from its document through
-   `m-document-codec`'s classified decoding, and the raw value is not among them.
-   A document-resident top-level Value Object and the direct slot in step 3 receive
-   the same classification.
+1. Project every applicable Attribute slot regardless of tier. For scalar
+   collections use the document read pair and classified collection decoding.
+2. Project the table-per-hierarchy discriminator iff the queried target
+   is abstract, even when narrowed to one concrete.
+3. Project every applicable top-level Value Object `Document` slot on
+   instance-form reads. The codec classifies the occurrence from its
+   `DocumentRead` before any occurrence cursor exists.
+4. In a table-per-concrete-subtype union append `family_variant` to each
+   branch. This literal, typed `NULL` padding and collision-safe aliases
+   are SQL renderings, not layout slots.
+5. Project a Relational Document Layout's Structured Column exactly once
+   if a requested member uses a Document Path, or the read is instance-form
+   or retains a Predecessor Row. This includes a stored document with no
+   declared resident members. Otherwise omit it. Classify requested members
+   through `m-document-codec` as for direct slots. The raw document belongs
+   to the observation, never to the result fields.
 
 Within one Table, selected physical slots retain `TableLayout.columns` order:
 `Identity`, `Discriminator`, `Domain`, `Temporal`, `Audit`, then `Document`, with
@@ -242,63 +140,29 @@ in this order:
 not <slot expression> is null, <slot expression>
 ```
 
-The first cell is the explicit **SQL presence discriminator**: `false` means the
-slot is SQL `NULL`; `true` means it is not SQL `NULL`. The second is the raw
-structured-document cell. The discriminator introduces no bind. Its `not … is
-null` spelling is the canonical normalizer form of `is not null` on both current
-dialects. Repeating the slot expression is required: no driver-decoded value may
-stand in for the SQL-level discriminator.
+The bind-free **SQL presence discriminator** is false exactly for SQL
+`NULL`. It precedes the raw document even when a driver cannot distinguish
+SQL `NULL` from JSON null. For an absent branch Column project `false` and
+the typed `NULL` placeholder. The pair occupies one logical slot.
 
-Pairs appear in slot order. The presence cell is execution metadata, not a result
-alias or an observable result field. A branch whose Table stores no Column for a
-`Document` cell projects `false` as its presence cell and the existing typed `NULL`
-placeholder as its document cell. The pair occupies the `Document` cell's one
-position in layout ordering; the presence cell does not become a second logical
-cell.
-
-Each pair crosses the port as one `m-core` `DocumentRead` under the document cell's
-ordinary result key, with the presence cell gone (`m-db-port`). Consequently no row
-transform sees a provider value for a document slot, and neither SQL `NULL` nor JSON
-null is inferred from a host-language null sentinel. The row transform receives `SqlNull` or
-`StructuredDocument(document)`, retains the latter's document unchanged when it is
-an observation carrier, and sends the same tagged input to classified
-materialization when the slot is a logical occurrence carrier.
+`m-db-port` returns one `DocumentRead` under the ordinary result key,
+`SqlNull` or `StructuredDocument(document)`. Pass it unchanged to classified
+materialization or retain the document unchanged for observation. The
+discriminator has no alias and is never an observable result field.
 
 ### Result form
 
-Every read a caller or a case makes is **instance-form**: the result materializes
-into instances, a snapshot-graph read or an eager fetch, including its root and
-every child level. It projects Document slots, so a value-object-bearing entity's
-whole document rides the owner's single statement (`m-value-object`). Each child
-level projects its entity's own instance-form list: its scalars plus its declared
-value-object document columns.
-
-A write's row acquisition constructs no instance. Where it retains a Predecessor
-Row (`m-planned-step`) it reads every declared Document slot — the **predecessor
-projection**.
-
-What a case asserts of a read is `m-case-format`'s (*Read result
-form*).
-
-Everything already specified composes with this rule unchanged: a version
-Attribute is an applicable Attribute slot; a TPH abstract read selects its
-discriminator slot; a TPCS abstract read appends its per-branch synthetic
-variant; and a deep-fetch child level includes its declared join-key Attribute
-slots. The whole-value-object projection `t0.address` is a selected Document
-slot on an instance-form read. A `history` read's interval Attributes are
-Temporal slots and are projected automatically.
+Caller and case reads are **instance-form** at the root and every child
+level. Each entity's documents travel in its own statement. See
+`m-case-format` *Read result form* for assertions. A write's row acquisition
+constructs no instance. Its **predecessor projection** includes every
+declared Document slot when retaining a Predecessor Row (`m-planned-step`).
 
 ## Physical DML ordering
 
 An `INSERT` lists the caller-present and framework-derived cells, and an `UPDATE`
 the present assignable cells after excluding semantic keys and gates from the `set`
 clause, each in the concrete Entity's complete Table slot order (`m-storage-layout`).
-
-Accepted Storage Layout ownership guarantees that a concrete Entity's Table belongs
-to exactly one standalone mapping, one complete TPH family, or one TPCS concrete mapping.
-Its physical primary key therefore contains only that owner's model-key and
-temporal-end slots: DML never targets a layout whose key combines independent
-Entity mappings that can supply only disjoint subsets.
 
 The predicate order and bind order specified by each DML template below remain
 normative even when they differ from complete table order. `_type`, SQL
@@ -313,32 +177,11 @@ layout order, unchanged. Every `DocumentPath` assignment instead composes into
 Column's own layout position, rendered through `m-dialect`'s document
 mutation-expression form.
 
-The composition order is **canonical logical placement order** — the order the
-assigned members occupy in the Table's logical placement order — never caller
-mapping order and never a hash or set iteration order. It fixes the order of the
-assigned members inside the expression and its binds, which is what makes a
-golden statement stable to author. Assignments are not deduplicated: each
-executed resident member is exactly one key — one member of the object a
-Postgres merge binds, one path and value of a MariaDB `json_set` — and no key
-appears twice.
-
-A top-level Value Object assignment is one key in this order, at either
-cardinality: it carries that occurrence's complete encoded document — the object
-a `one` holds, the ordered array a `many` holds, or JSON null — and replaces the
-subtree stored there whole, so an omitted declared member and an undeclared key
-inside the occurrence are both gone afterwards. A merge binds the assigned
-members, never a replacement document for the stored column: every key it does
-not assign stands. No ordinary update binds the whole Structured Column, and an
-accepted readless update does not read the row first to rewrite it.
-
-```yaml
-- sql:
-    postgres: update traveler set payload = payload || cast(? as jsonb), version = ? where id = ? and version = ?
-    mariadb: update traveler set payload = json_set(payload, ?, json_extract(?, '$'), ?, json_extract(?, '$')), version = ? where id = ? and version = ?
-  binds:
-    postgres: [{ displayName: Dagny, score: 21 }, <new-version>, <pk>, <observed>]
-    mariadb: ['$.displayName', Dagny, '$.score', 21, <new-version>, <pk>, <observed>]
-```
+Include each executed resident member once in canonical logical placement
+order, including its binds. A top-level Value Object assignment replaces
+one entire subtree with the encoded object, ordered array or JSON null.
+Keys outside the assignments survive. No ordinary update binds the whole
+Structured Column or reads it first for a readless write.
 
 An `INSERT` binds the Structured Column exactly once, as one complete encoded
 document, in its layout position — the same shape a conventional Value Object
@@ -347,17 +190,9 @@ is the one `m-write-payload` prepared by patching the retained raw predecessor
 document at the successor's executed assignments, never re-encoded from decoded
 members.
 
-Assignments to a document-resident member never appear in a primary-key,
-discriminator, optimistic, or temporal gate, because no direct role is
-document-resident.
-
 ## Per-operator SQL emission
 
-The table below fixes the **canonical Postgres golden SQL** each `m-predicate`
-node lowers to. The golden form is what the `m-sql` normalizer (and the harness,
-layer 3) treats as the fixed point; an implementation's emitted SQL must equal it
-after normalization. The `?` placeholders consume the statement entry's `binds`
-left-to-right.
+Canonical Postgres fragments for `m-predicate` follow.
 
 | Predicate | Canonical predicate fragment |
 |---|---|
@@ -409,45 +244,20 @@ standing in for the `narrow` in a concrete table's branch is parenthesized when
 it is an `and` or `or`, so the narrowing stays one term, as its tag-guarded form
 does, and a `not` over it negates it whole.
 
-An authored `in` or `notIn` binds its whole list as **one array parameter** on
-Postgres: `t0.col = any(cast(? as <type>[]))`, under a leading `not` for `notIn`,
-whose bind is the list's values in list order. The cast names the type the
-subject compares in, through the `m-dialect` **array parameter cast form** — the
-column's own type, or, for a document extraction, the type its typed cast form
-casts to and otherwise text — so the comparison stays same-typed however the
-driver types the array. The statement's text and bind arity are therefore
-independent of the list's length. The bind is one array carrier (`m-dialect`)
-whose elements are managed values of the subject's declared type, or, for a
-text-compared extraction, the `string` comparison texts it compares with.
-MariaDB has no array parameter and renders `t0.col in (?, ?, …)` with one
-placeholder and bind per value. A list is never empty (`m-predicate`); no dialect array-binds an empty
-one, since `not t0.col = any(…)` over an empty array is true even for a null
-subject, which `notIn` excludes.
+Authored membership binds values in list order. Child fetches bind the
+**deferred key set** of distinct gathered parent keys where the
+membership appears, preserving surrounding bind order. The authored list
+must be nonempty. An empty gathered set issues no statement.
 
-A framework-generated child-level membership binds the distinct parent keys the
-level gathered, its **deferred key set**. Postgres renders
-`t0.col = any(cast(? as <type>[]))` and binds the complete key set as one array
-carrier of the key's declared type; its SQL text and bind arity are therefore
-constant across pages. The cast names the key's own type through the
-`m-dialect` **array parameter cast form**, so the comparison stays same-typed
-however the driver types the array. MariaDB renders `t0.col in (?, ..., ?)` with
-one placeholder and bind per key. Other predicate
-binds retain their authored order around the rendered key-set bind(s). An empty
-gathered key set issues no child statement, so no dialect renders an empty
-membership list.
+Postgres uses one array carrier and the `m-dialect` array parameter cast
+for the comparison type. Elements are managed values of the declared type,
+except that text-compared document extractions use canonical comparison
+strings. MariaDB uses `t0.col in (?, …)` with one bind per element.
 
 ### Normalization notes (the surprising fixed points)
 
-Three of the `m-sql` normalizer's outputs are worth calling out because the golden
-SQL must match them exactly:
-
-1. **`is not null` → `not t0.col is null`.** The negation normalizes to a leading
-   `not`; golden SQL for `isNotNull` is stored in that form.
-2. **`not in (…)` → `not t0.col in (…)`.** Likewise for negated membership.
-3. **Function names are lowercased and tight.** `LOWER(...)` normalizes to
-   `lower(...)` (rule 2 — lowercase unquoted identifiers; the renderer keeps the
-   function name tight against its `(`). The case-insensitive golden SQL is stored
-   as `lower(t0.col) like lower(?)`.
+Use a leading `not` for `not t0.col is null` and `not t0.col in (…)`.
+Function names are lowercase with no space before `(`.
 
 ### Wildcard / escape rendering
 
@@ -459,71 +269,29 @@ already a pattern, no escape clause). The `escape ?` clause and its second bind
 appear **only** when escaping actually changed the literal: `startsWith 'A-'`
 lowers to the bare `t0.sku like ?` with a single `'A-%'` bind.
 
-A string predicate over a value-object field or a scalar element renders
-identically against the extraction or projection its subject resolved
-(`<extraction> like ?`, and the infix `<extraction> not like ?` for `notLike`), so
-the rule above is stated once and reused rather than restated per scope.
-
 ### `order by` key terms
 
-`orderBy` emits one comma-separated term per key, in the authored key order. A key
-over a **non-nullable** attribute lowers to the plain `t0.col [asc|desc]` term
-under either Null Placement — the placements denote the same order there, so
-neither dialect compensates. A key over a **nullable** attribute delegates its
-whole term to the `m-dialect` Null Placement seam, which owns both the suffix form
-and the leading-rank-term form. The canonical Postgres terms are `t0.col asc`,
-`t0.col asc nulls first`, `t0.col desc nulls last`, and `t0.col desc` for
-`asc`/`last`, `asc`/`first`, `desc`/`last`, and `desc`/`first` respectively;
-`m-dialect`'s table is normative for every dialect.
+Emit comma-separated terms in authored order. Non-nullable keys always
+use `t0.col [asc|desc]`. For nullable keys [Null Placement](m-dialect.md#null-ordering)
+defines the whole term, including any leading rank.
 
 ### Continuation coordinates — capture, seek, rebind
 
-A page of a streamed delivery (`m-read-delivery`) lowers three things from ONE
-resolution RULE for each Continuation Order term: the `order by` term itself, a
-hidden result cell capturing what that term evaluated to, and — on a continuing page
-— the comparisons the next page admits roots through. All three MUST resolve the term the same way,
-which for a document-resident member means the same expression emitted again with
-its own path binds rather than one expression reused. Deriving them independently
-makes their agreement a coincidence of construction, and a coordinate that differs
-from what the database ordered by silently skips or repeats roots.
+Use one resolution rule per Continuation Order term for ordering,
+capture and seek. Repeat each document extraction with its own path binds.
 
-**Capture.** A paging read projects one additional select-list cell per term, in
-term order, under a `parallax_seek_N` result alias, in the alias spelling every
-projected cell uses (`<expression> <alias>`, no `as`), appended after
-every cell the read's own projection decided. Aliases are allocated
-**hygienically**, as a wrapped union's result aliases are: the complete
-reservation set is every result key a read of the model can carry under an
-authored name — every physical Column spelling it declares, and every member
-spelling a Relational Document Layout's fan-out writes a document-resident
-member under, which claims no Column and is therefore free to spell one — and
-each term in turn takes the first unallocated `parallax_seek_N` starting at
-`N = 0`, skipping candidates in that set. So an authored `parallax_seek_0` keeps
-its own result key whether it is a Column or a document-resident member, and the
-coordinate that would have collided with it takes the next index — two cells
-under one result key would be one entry in the row the page returns, a fan-out
-writing that key would overwrite the raw capture cell before the coordinate is
-lifted off, and lifting it off would then take the authored member's value or
-delete the member. The cell's expression is the term's
-own compared expression — the alias-qualified Column for a direct member, the
-dialect's extraction under the declared type's cast for a document-resident one —
-and it is emitted from the same resolution rule as the ordering term, path binds
-included. No projected cell is ever reused as a coordinate, even where it would be
-identical: a `bytes` member projects hex-encoded while its ordering expression does
-not, a document-resident member has no projected cell at all, and casts apply on
-the ordering path but never on projection, so the slice where reuse is provable is
-too thin to be worth being wrong about. A table-per-concrete-subtype union
-captures in each branch, against that branch's own Table (*Ordered or limited
-abstract read*). Where the ordering is instead emitted against a wrapped
-`union all`'s own result aliases — a variant-partitioned read's (*Variant
-partitioning for a non-uniform path*) — so are the capture cells, and a member
-whose branches already rendered it into that alias is named and compared as the
-alias carries it, a `bytes` member being the hex-encoded TEXT the branches
-projected rather than the `bytea` column no branch yields.
+**Capture.** Append one hidden cell per term in order, as
+`<expression> parallax_seek_N`. Allocate from 0, skipping allocated names
+and every authored result key in the model (all physical Column names
+and document-resident member spellings used by fan-out).
 
-A capture cell is not a result member. It is not decoded, admitted as a managed
-value, or published in any result form, so a coordinate holds exactly what the
-ordering expression evaluated to, and it remains usable after the page's connection
-is released (`m-read-delivery`).
+Always emit the compared expression separately, even when already
+projected. Use the qualified Column or the dialect's extraction with
+its declared cast. Capture inside each table-per-concrete-subtype
+branch. When ordering a variant-partitioned union by wrapped aliases,
+capture and compare those aliases as rendered, including hex TEXT for
+`bytes`. Keep the raw coordinate usable after connection release,
+without decoding it, admitting it as a managed value or publishing it.
 
 **Seek.** A continuing page's seek lowers to the lexicographic branch tree,
 conjoined after the caller's own predicate:
@@ -541,35 +309,18 @@ branch(d)  tie(0) and … and tie(d-1) and after(d), grouped where it is a conju
            with after(d) grouped in turn where it is itself a disjunction
 ```
 
-`<strict>` is `>` for an ascending term and `<` for a descending one. The branches
-that survive are disjoined, and the disjunction is grouped wherever it carries a
-top-level `or` — including the case of one surviving branch whose own `after` is a
-disjunction — because the caller conjoins the fragment with `and`, which binds
-tighter.
+`<strict>` is `>` ascending and `<` descending. Disjoin surviving branches
+and group every top-level `or`, even inside a lone branch. Use `1 = 0` if
+none survive. Follow the **emitted** NULL placement even for invalid
+stored data: authored for nullable terms, native for others.
 
-Every one of those rules turns on where the **emitted** clause placed a `NULL`, and
-on nothing else: the authored placement for a nullable term, whose clause
-compensated, and `m-dialect`'s native placement for every other term, whose clause
-went out plain. Declared nullability decides none of them. A term the model says
-cannot hold a `NULL` still ranks one where the emitted clause puts it, so the same
-branch admits it — which is what lets a delivery continue past storage that is not
-conforming. A coordinate the emitted ordering placed last leaves every branch
-dropped; the seek then admits nothing (`1 = 0`) and the page is an ordinary
-statement returning no root.
-
-**A continuing page over a direct leading Column has two branches where its NULLs
-come last.** For any non-null leading carrier, regardless of the term's declared
-nullability or the number of terms, the first branch hoists the redundant non-strict
-range `col >=|<= ?` as its own top-level conjunct. The disjunction alone offers a
-planner nothing to push down, so the hoist is the range the planner can seek on. It
-also excludes `NULL`; where the emitted placement ranks `NULL` after the coordinate,
-a second disjoint branch applies the caller's predicate with `col is null` and no seek
-ties, so it admits the whole NULL tail. Each branch carries the continuing page's order
-and limit. They join with `union all` under an outer order by the capture aliases and
-an outer limit of the same size. The non-NULL branch therefore keeps the seekable range
-without omitting a root from the ordered result, including a stored `NULL` under a
-dropped `NOT NULL` constraint. Where placement ranks `NULL` first, the range branch alone
-is complete because the NULL region is already behind the coordinate.
+**Direct leading Column.** For a non-null leading carrier always hoist
+`col >= ?` (ascending) or `col <= ?` (descending) as a top-level conjunct
+for index seeking. If NULLs sort last, add a disjoint second branch with
+the caller's predicate and `col is null`, without seek ties. Each branch
+carries the page order and limit. Combine with `union all`, ordering by
+the capture aliases outside and applying the same limit again. With
+NULLs first use only the range branch.
 
 When a read must take the shared row lock on PostgreSQL, the
 two-branch form keeps both union inputs unlocked: PostgreSQL permits no locking
@@ -582,24 +333,12 @@ hidden capture cells from `t0`, using the same expressions and result layout
 as an ordinary read of that Table. It MUST NOT return those values from the
 derived relation: a row updated while the statement waits must be observed as
 the state protected by the acquired lock (`m-unit-work` *What a locking read
-observes*). The derived relation
-selects candidate identities; it supplies no returned state. A temporal key
-therefore includes all of its physical edge components, and a TPH or single-concrete inheritance read
-uses its shared or concrete Table's complete key. A key projected through an
-encoded result alias compares the base key through that same lossless projection.
-The form remains one statement and one atomic shared-lock acquisition, so every
-published unversioned row retains the pessimistic authority `m-unit-work`
-requires (*What licenses a Locking write*). A table-per-concrete-subtype union has
-one base Table per branch, so it locks inside its branches instead (*Locking union
-read*).
+observes*). Include temporal edges in the key and compare encoded keys
+through the same lossless projection. Acquire locks atomically in one
+statement. For multiple base Tables see *Locking union read*.
 
-Nothing is hoisted where the leading term is **document-resident**. Its extraction
-evaluates to `NULL` for a missing member, an explicit JSON null, or a parent document
-of the wrong kind — ordinary invalid stored data that `m-read-delivery` guarantees is
-delivered — while a range over an extraction is no index range to buy. Member
-Placement is therefore part of the hoist's own guard, asked of the read's resolution
-scope rather than by resolving the term, since resolving one binds an extraction's
-path segments ahead of text that may not be emitted.
+Never hoist a document-resident leading term. Test its placement without
+binding path segments for expressions that will not be emitted.
 
 **Rebind.** Each comparison binds its carrier in the form its own expression
 compares — a direct Column in the engine's own column type, a document extraction
@@ -611,21 +350,10 @@ is neither: the open upper bound of a temporal interval reads back as the
 crosses as a framework bind whose canonical Wire report is the `infinity`
 literal — the form a written temporal row already binds it in.
 
-**A coordinate bind's reported form is that same split, and it is total over every
-carrier a delivery can reach.** A statement reports its binds in canonical Wire
-(*Binds and their canonical report*), and a carrier is reportable
-exactly where the form it was bound in already answers one: a comparison-text
-bind reports the extracted text as it stands, and a managed bind reports the canonical Wire rendering of a value the
-declared type admits. Both hold for storage the model contradicts, which is the
-point — a text-compared extraction reports whatever text the document held, and a
-casting extraction reports the engine's own cast result, which is a member of the
-declared value space because the engine produced it as one. The single carrier the
-rule does not cover is a **direct Column** holding a value outside its declared
-type: no canonical Wire spelling exists for a value the type does not admit, and
-conforming DDL cannot store one, so a coordinate of that shape is unreachable rather
-than unreported. That is what lets a compatibility case corrupt a member the
-Continuation Order names and still author the pages that continue past it
-(`m-case-format` *Corrupting stored state*).
+Report every reachable coordinate as in *Binds and their canonical
+report*, including extraction text or the engine's cast result for
+nonconforming stored data. A direct Column outside its declared type
+has no canonical report and is unreachable under conforming DDL.
 
 Seek binds append after the caller's authored predicate binds, so bind order stays
 caller-first; the ordering clause's own path binds follow them, and the cap last.
@@ -635,44 +363,22 @@ encoding and capture-path binds precede both branches. Encoded base-key expressi
 the identity join follow both branches in physical-key order, followed by the outer
 physical ordering's path binds and the cap. All three cap binds carry the same requested page size. A capture cell's path
 binds precede every bind below them in the select projecting the cell — a wrapped
-`union all`'s branch binds included — because the cell's holes precede them in the text. A statement whose
-fragments are assembled in any other order sends one fragment's data to another's
-placeholder.
+`union all`'s branch binds included.
 
 ### Clause order
 
-The query's ordering and cap fields lower into the fixed clause order
-(rule 5):
-`select … from … [where …] [order by …] [limit …] [offset …]`. `orderBy` and
-`limit` therefore always follow any predicate. A paging read's capture cells sit
-inside the select list and its seek inside the `where` clause, and an offset page's
-offset follows its cap, so the clause order is the same one every read has.
+Follow rule 5. Stream captures belong in the select list and the
+seek in `where`.
 
 ### Offset pages
 
-A page of a paged delivery (`m-read-delivery` *Paged delivery*) is the ordinary
-read of its query in the Continuation Order, carrying one **window**: `limit ?`
-binding the root count the page requests, then `offset ?` binding the roots it
-skips. Both are always bound, an offset of `0` included, so every page of a query
-is one statement text. The page captures no coordinate and carries no seek, and
-the query's own predicate, ordering, and projection lower exactly as they do for
-any read of it. A page issuing no statement emits nothing.
+An offset page in Continuation Order binds `limit ? offset ?` (requested
+root count, skipped count, including zero), without captures or seek.
+Where `m-read-delivery` requires no statement, emit nothing.
 
-An **unlocked** page carries the window as its outermost tail:
-
-```sql
-select t0.id, t0.owner, t0.balance, t0.version from px.account t0
-where t0.owner = ? order by t0.id asc limit ? offset ?
-```
-
-Its binds follow SQL text order (rule 4), including any projection binds before
-the predicate and temporal binds of a single-table read. The requested count
-and offset follow the ordering clause's path binds. A wrapped `union all`
-(*Ordered or limited abstract read*, *Variant partitioning for a non-uniform
-path*) carries `limit ? offset ?` on its outer select alone, after every branch
-bind, and each Relational Document Layout branch keeps its optimizer fence
-unchanged. A table-per-concrete-subtype union also bounds each branch by the
-requested count plus the offset; the offset itself applies only outside.
+Place an unlocked page's window outermost, retaining each document
+branch's optimizer fence. Also bound each table-per-concrete-subtype
+union branch by count plus offset. Apply the offset only outside.
 
 A **locking** page must not put the window on the locking select: both dialects
 lock what a locking select scans, which includes every row an `offset` skips.
@@ -692,41 +398,17 @@ select t0.id, t0.owner, t0.balance, t0.version from
 order by t0.id asc for share of t0                     -- MariaDB: … lock in share mode
 ```
 
-The candidate relation restarts rule 1's alias sequence, as a wrapped union's
-branches do. It returns no state the page publishes, and the predicate is not
-re-applied outside it. The form is one statement and one atomic shared-lock
-acquisition covering exactly the delivered roots and the lookahead. The key rules
-of the two-branch form carry over: a temporal key includes every physical edge
-component, a table-per-hierarchy or single-concrete read joins its shared or
-concrete Table's complete key, an encoded key compares the base key through the
-same lossless projection, and a variant-partitioned read's tag-filtered branches
-and the window both sit inside the candidate relation. A table-per-concrete-subtype
-union has one base Table per branch, so its candidate relation is joined back by
-each branch in turn (*Locking union read*).
-
-A locking page's binds follow its text: any outer projection binds first, then the
-candidate relation's predicate and temporal binds, its ordering path binds, the
-requested count, and the offset, then the identity join's encoded key binds, then
-the outer ordering's path binds.
+Restart aliases in `p`. As in the locking continuation, compare encoded
+keys through the same lossless projection. Lock only delivered roots
+and lookahead, atomically. For variant partitioning keep all tag-filtered
+branches and the window in `p`. For multiple base Tables see *Locking
+union read*. Rule 4 places outer projection binds before `p`'s, then
+identity-join binds before outer ordering binds.
 
 ## Relationship predicates
 
-A quantifier over a to-many relationship lowers to a **correlated `EXISTS`
-sub-select**, so a to-many traversal never multiplies the queried entity's rows.
-The correlated alias is the next alias after the enclosing ones; the correlation
-predicate joins the related entity's foreign-key column to the queried entity's
-key column, derived from the relationship's `join`. The `where`, its relative paths
-resolved against the related entity, is appended with `and`:
-
-```text
-any(Order.items, eq(sku, 'A-100'))
-  → select t0.id, t0.name, t0.sku, t0.qty, t0.price, t0.active, t0.ordered_on from orders t0
-    where exists (select 1 from order_item t1 where t1.order_id = t0.id and t1.sku = ?)
-
-none(Order.items)
-  → select t0.id, t0.name, t0.sku, t0.qty, t0.price, t0.active, t0.ordered_on from orders t0
-    where not exists (select 1 from order_item t1 where t1.order_id = t0.id)
-```
+Use a correlated `exists` over the compiled relationship join. Append
+the quantifier's relative `where` with `and` in the related entity's scope.
 
 `all` searches for a counterexample and negates its existence: an element where
 the **complete** `where` is not true — false or unknown — fails the quantifier, so
@@ -740,17 +422,8 @@ A relationship match (`exists` / `notExists` of a to-one relationship with a
 target, follows the candidate correlation, and a polymorphic target's branches
 are the grouped `or` of one `exists` each, which `notExists` negates whole. Only
 a target another demand already joins is matched through that join instead
-(*Shared to-one joins*):
-
-```text
-exists(OrderItem.order, eq(name, 'Ada'))
-  → select t0.id, t0.order_id, t0.sku, t0.quantity, t0.shipped_on from order_item t0
-    where exists (select 1 from orders t1 where t1.id = t0.order_id and t1.name = ?)
-```
-
-The independent `then.referenceSql` oracle for a relationship predicate is the
-naive `id in (select fk from child where <where>)` subquery form — a different
-formulation that must return the same rows (`m-case-format`).
+(*Shared to-one joins*). `then.referenceSql` uses an independent
+subquery formulation (`m-case-format`).
 
 ### Single-valued traversal
 
@@ -787,15 +460,7 @@ table-per-concrete-subtype union, one partition of a table-per-hierarchy read, o
 the candidate of a correlated `exists` that tests a relationship match's or a
 relationship quantifier's operand — a field operation, a presence test, a
 path-targeted `narrow`, or a quantifier over a collection reached only through
-proven navigations reads them as `left join`s following that row's own table:
-
-```text
-eq(OrderStatus.orderItem.order.name, 'Ada')
-  → … from order_status t0
-      left join order_item t1 on t1.id = t0.order_item_id
-      left join orders t2 on t2.id = t1.order_id
-      where t2.name = ?
-```
+proven navigations reads them as `left join`s following that row's own table.
 
 A join's `on` is its correlation, then its visibility terms, then its target's tag
 guard. Joins appear in the order their occurrences are first demanded, each after
@@ -803,27 +468,13 @@ the join it is reached from, so they take their aliases (rule 1) and push their
 binds before anything in the `where`. Every demand reaching the same
 **occurrence** — the same relationship direction from the same source, with the
 same target family and visibility, in the same lexical scope — reads the same
-join, so repeated fields and the common prefixes of paths of several navigations share it;
-another relationship to the same Entity, or an operand's own scope, opens its own.
-A `left join` keeps every row and supplies `NULL` for a missing target, so a field
-read past any missing navigation is unknown and a null check over it is true, exactly as
-the scalar form answers, and a proven navigation never multiplies the rows it is joined
-to.
+join, including common prefixes. A missing target supplies SQL `NULL`.
 
 A presence test or relationship match reached through proven navigations tests its own
 target at the joined prefix, without the scalar form's `coalesce`: a missing
-prefix correlates nothing, so the presence or match is false (`… left join
-basket_owner t1 on t1.id = t0.owner_id where not exists (select 1 from
-basket_owner t2 where t2.id = t1.manager_id and t2.name = ?)`). Where a field
-operation already joins the presence's own target, presence reads that join's
-first physical primary-key Column, which a present target never holds null —
-`not t1.id is null`, and `t1.id is null` for absence:
-
-```text
-and(exists(OrderItem.order), eq(OrderItem.order.name, 'Ada'))
-  → … from order_item t0 left join orders t1 on t1.id = t0.order_id
-      where not t1.id is null and t1.name = ?
-```
+prefix correlates nothing. Where another demand joins the target, test
+its first physical primary-key Column for presence (`not t1.id is null`)
+or absence (`t1.id is null`).
 
 A match then tests its complete `where` for truth beneath that presence,
 `case when t1.id is null then false else (<where>) is true end`, which
@@ -855,20 +506,7 @@ every join of the scope, one per joined target in the order its collections are
 first quantified, and aliased `r0`, `r1`, …, a sequence of its own beside rule
 1's table aliases; its table's alias follows the aliases its select list
 declares. A quantifier reads `coalesce(r0.q0, <default>)`, defaulting to the
-absent target's answer — `false` for `any`, `true` for `none` and `all`:
-
-```text
-and(any(Basket.owner.tags, startsWith(n)), any(Basket.owner.tags, endsWith(p)))
-  → … from basket t0
-      left join basket_owner t1 on t1.id = t0.owner_id
-      left join (select t4.id,
-                   exists (select 1 from jsonb_array_elements(<arr over t4.tags>) t2
-                           where <t2 element> like ?) q0,
-                   exists (select 1 from jsonb_array_elements(<arr over t4.tags>) t3
-                           where <t3 element> like ?) q1
-                 from basket_owner t4) r0 on r0.id = t1.id
-      where coalesce(r0.q0, false) and coalesce(r0.q1, false)
-```
+absent target's answer — `false` for `any`, `true` for `none` and `all`.
 
 A term of a scope's `where` may be evaluated over joined target rows that no row
 of the scope reaches, and owner results read every row of their table. So a
@@ -888,18 +526,7 @@ subqueries (*Correlated scalar subqueries*). The first of them repeats, after it
 own candidate terms, the `on` terms of each join it is reached through, in join
 order, so its candidates are those of the joined row the scope's row reaches and
 its select list evaluates exactly what the unshared scalar form evaluates,
-wherever the database evaluates the term:
-
-```text
-eq(Ticket.parking.vehicle.dealer.name, 'Nordic')
-  → … from traversal_ticket t0
-      left join traversal_parking t1 on t1.id = t0.parking_id
-      where (select (select t2.name from traversal_dealer t2 where t2.id = t3.dealer_id)
-             from traversal_bike t3 where t3.id = t1.vehicle_id and t1.id = t0.parking_id
-             union all
-             select (select t4.name from traversal_dealer t4 where t4.id = t5.dealer_id)
-             from traversal_car t5 where t5.id = t1.vehicle_id and t1.id = t0.parking_id) = ?
-```
+wherever the database evaluates the term.
 
 A readless predicate write (`m-predicate-write`) has no `from` of its own to join.
 Where a demand of its predicate reads a shared join at the target's own row, the
@@ -908,13 +535,7 @@ projecting every Column of its physical primary key in key order, followed by
 the joins and `where` a read of the same predicate renders — every demand
 planned, placed, and guarded as there — and the write tests its own key's
 membership in it, the key a parenthesized row where it has several Columns.
-The selection follows the `set` assignments, so its binds follow theirs:
-
-```text
-amend(OrderItem, sku = 'Z') where not(and(exists(OrderItem.order), eq(OrderItem.order.name, 'Ada')))
-  → update order_item set sku = ? where id in (select t0.id from order_item t0
-      left join orders t1 on t1.id = t0.order_id where not (not t1.id is null and t1.name = ?))
-```
+The selection's binds follow the `set` assignments' binds.
 
 A readless write whose demands share nothing keeps its predicate in place,
 unaliased, as the `where` of its `update` or `delete`.
@@ -941,17 +562,6 @@ path-targeted `narrow` selects its subtype test. Each further navigation nests a
 scalar subquery inside the one before it, its select list read through the inner
 navigation, whether or not that navigation is proven: a subquery the database evaluates once per
 row joins nothing of its own, nor does a correlated `exists` nested inside it.
-A readless write rendering its predicate in place reaches past a navigation that is not
-proven so:
-
-```text
-eq(Parking.vehicle.dealer.name, 'Nordic')
-  → … where (select (select t1.name from traversal_dealer t1 where t1.id = t2.dealer_id)
-             from traversal_bike t2 where t2.id = vehicle_id
-             union all
-             select (select t3.name from traversal_dealer t3 where t3.id = t4.dealer_id)
-             from traversal_car t4 where t4.id = vehicle_id) = ?
-```
 
 Aliases follow **source order** (rule 1): the inner navigation's sub-select precedes the
 outer navigation's `from` in the statement text, so it takes the lower alias.
@@ -1012,29 +622,12 @@ target's **effective concrete-subtype set**. The shape depends on the strategy:
   tag no composed subtype carries takes part in the predicate's answer; a
   predicate materializes no candidate and so classifies none. An abstract-**subtype**
   target injects `t1.kind in (?, …)` (or `t1.kind = ?` for one concrete), in the
-  family's canonical alphabetical order (`m-inheritance`), excluding sibling
-  branches:
-
-  ```text
-  any(Person.pets)  # Pet -> {Cat, Dog}, a proper subset of the animal table
-    → select … from person t0
-      where exists (select 1 from animal t1
-                    where t1.owner_id = t0.id and t1.kind in (?, ?))
-      binds: ['cat', 'dog']
-  ```
+  family's canonical Entity Identity order (`m-inheritance`), excluding siblings.
 
 - **`table-per-concrete-subtype`** — each concrete subtype has its own table, so
   the navigation is a **grouped `OR` of one correlated `EXISTS` per effective concrete
-  subtype**, in the family's canonical **alphabetical order** (`m-inheritance`; a
-  single concrete is one ungrouped `EXISTS`):
-
-  ```text
-  any(Folder.documents)  # Document -> {Invoice, Memo, Receipt}
-    → select … from folder t0
-      where (exists (select 1 from invoice t1 where t1.folder_id = t0.id)
-          or exists (select 1 from memo    t2 where t2.folder_id = t0.id)
-          or exists (select 1 from receipt t3 where t3.folder_id = t0.id))
-  ```
+  subtype**, in the family's canonical **Entity Identity order** (`m-inheritance`; a
+  single concrete is one ungrouped `EXISTS`).
 
 An `any` or `none` whose `where` narrows the element may open only the branches the
 selection reaches. `all` never drops a branch: its counterexample may live in any
@@ -1042,74 +635,21 @@ of them, so every branch is searched and `not (… or …)` negates the group.
 
 ## Deep fetch — one statement per navigation
 
-Includes does **not** emit a single joined statement. It emits the **root
-query** followed by **one `IN`-keyed statement per distinct navigation**
-across the declared paths. Each child level selects the related rows whose
-foreign key is `in` the **distinct parent keys gathered from the previous
-level** — so the Database Call count is `1 + L` for `L` distinct navigations,
-never one query per parent (N+1 elimination):
+Emit the root query, then one instance-form child statement per nonempty
+fetch, including correlation keys. [Read planning](m-read-planning.md#deep-fetch-one-query-per-non-empty-fetch)
+owns the `1 + L` upper bound, including empty targets and back references.
+Use deferred key-set membership for the distinct parent keys. A path-root
+guard restricts the first fetch's key gathering only. It emits no SQL
+of its own.
 
-```text
-objectQuery(Order, all, includes = [ { segments: [{ rel: Order.items }] },
-                                { segments: [{ rel: Order.items }, { rel: OrderItem.statuses }] } ])
-  level 0 (root)  : select t0.id, t0.name, t0.sku, t0.qty, t0.price, t0.active, t0.ordered_on from orders t0
-  level 1 (items) : select t0.id, t0.order_id, t0.sku, t0.quantity, t0.shipped_on from order_item t0
-                    where t0.order_id in (?, ?)          -- distinct Order.id values
-  level 2 (statuses):
-                    select t0.id, t0.order_id, t0.order_item_id, t0.code from order_status t0
-                    where t0.order_item_id in (?, ?, ?)  -- distinct OrderItem.id values
-```
-
-This is the **1 → N → N** shape that resolves in exactly **3 statements**, not
-`1 + N + N`. Each child level is **instance-form** (*Read projection*), so it projects
-the child entity's full scalar set; this **subsumes** the join key columns the harness
-needs to fan results back to their parents (the FK that correlates to the parent, and
-the child's own key when it is itself a parent of a deeper level).
-
-A **path-root guard** (`m-object-query`'s `appliesTo` beside `segments`) emits
-**no statement and no clause of its own**. It restricts which already-fetched root
-rows a path's first level gathers its keys from, so it is observable only in that
-level's `IN` list — which carries the guarded roots' keys alone — and, through it,
-in the rows that level returns. The root query itself is unchanged, because the
-guard does not change the read's own result set (`m-inheritance`), and a level
-beneath a guarded one carries no guard term either: its parents are already the
-guarded branch's rows.
-
-```text
-# target: Animal (Dog 1 -> owner 10, Dog 2 -> owner 11, Cat 3 -> owner 10,
-# WildBoar 4 -> owner 12), one path guarded to the Dogs:
-objectQuery(Animal, all, includes = [ { appliesTo: [Dog],
-                                   segments: [{ rel: Animal.owner }] } ])
-  level 0 (root)  : select t0.id, t0.kind, t0.name, t0.owner_id, t0.license_id,
-                    t0.indoor, t0.bark_volume, t0.tusk_length from animal t0
-  level 1 (owner) : select t0.id, t0.name from person t0 where t0.id in (?, ?)
-                    -- the DOG rows' distinct owner_id values, never the Cat's or the WildBoar's
-```
-
-A **polymorphic** navigation (relationship target abstract, optionally narrowed by a
-segment's `narrowTo`, `m-object-query` / `m-read-planning`) stays **one statement
-per level**. Under
-`table-per-hierarchy` the child level is the shared-table `IN` read with the
-effective set's tag predicate appended after the `IN` list (`… where t0.owner_id in
-(?, …) and t0.kind in (?, …)`); a polymorphic view projects the raw tag column so
-`_type` can be materialized, a single-concrete narrowed view projects only
-that concrete's columns. Only an authored narrowing that resolves to one concrete
-subtype makes that subtype the child level's target. An unnarrowed navigation keeps its
-declared target even when its effective set holds a single composed concrete: an
-abstract-root target still injects no tag predicate and projects the raw tag
-column, so the child level admits and classifies exactly the rows a root read of
-that target would. Under `table-per-concrete-subtype` the child level is a
-single **`union all`** statement whose branches — one per effective concrete
-subtype in canonical alphabetical order (`m-inheritance`) — share the **same**
-parent-id `IN` list (the stable superset projection + per-branch `family_variant`
-literal of the abstract-read lowering below); the navigation remains one statement,
-preserving `1 + L`. A navigation over a relationship declaring `orderBy` applies the
-declared keys as *Ordered or limited abstract read* applies Sort Keys: it wraps
-that union as the derived table `u` and orders against the union's result aliases,
-with the gathered keys and any as-of fragment staying inside each branch. A navigation
-whose target position has no concrete subtype issues none (*Inheritance — a position
-with no concrete subtype*), and neither does a back-reference level, narrowed or not
-(`m-read-planning`).
+For a polymorphic navigation use the inheritance rules below. Only
+an authored narrowing resolving to one concrete makes that concrete
+the child target. Otherwise retain the declared target, even for an
+abstract root with one composed concrete. On a shared Table append
+any tag predicate after the membership. In a concrete-table union
+repeat the same gathered keys and any as-of fragment per branch.
+Apply relationship ordering to the union's result aliases through
+`u` (*Ordered or limited abstract read*).
 
 ## Temporal predicates and write sequences
 
@@ -1123,42 +663,16 @@ coordinate `d`, with the exclusive `[in_z, out_z)` closure:
 |---|---|---|
 | Latest | `t0.out_z = ?` | `[infinity]` |
 | finite instant `d` | `t0.in_z <= ? and t0.out_z > ?` | `[d, d]` |
-
-Bind the dialect's infinity (`m-dialect`) for the open end of the interval.
-Append the injected predicate with `and` after any user predicate, so
-[the account bind precedes the as-of bind](../compatibility/cases/m-temporal-read-005-as-of-latest-with-predicate.yaml).
-
-A `history` selection injects **no** as-of predicate for its dimension — it
-returns every milestone — so its golden SQL is just the user predicate; its
-projection **includes** the interval columns automatically — they are declared
-attributes in the layout's Temporal tier — so the caller sees each milestone's
-bounds (the current row's `out_z` reads back as `infinity`).
-
-An `asOfRange(start, end)` selection reads the dimension as **edge points**
-rather than a single pin: it returns every milestone whose `[in_z, out_z)`
-interval **overlaps** the half-open window `[from, to)`. The canonical overlap
-predicate compares the milestone's start to the window **end** and the
-milestone's end to the window **start**, so the two binds are the window bounds
-in `[to, from]` order:
-
-| Read | Canonical predicate fragment | Binds |
-|---|---|---|
+| `history` | no predicate on this dimension | none |
 | `asOfRange(from, to)` | `t0.in_z < ? and t0.out_z > ?` | `[to, from]` |
 
-Unlike a single `asOf` pin (one milestone per key) or `history` (no predicate at
-all), the range can return **several** milestones per key — every one the window
-straddles — while still excluding milestones that closed before, or opened
-after, it.
-
-The independent `then.referenceSql` oracle for a temporal read spells the infinity /
-instant literals inline (`out_z = 'infinity'::timestamptz`) — a different
-formulation the harness asserts returns the same rows (`m-case-format`).
+Bind the dialect's infinity for the open end. Append injected predicates
+with `and` [after the user predicate](../compatibility/cases/m-temporal-read-005-as-of-latest-with-predicate.yaml).
+Project interval bounds as Temporal slots.
 
 ### Milestone-chaining write sequences
 
-A Transaction-Time-Only write is an **ordered DML sequence**, not a single
-statement. Let `txInstant` be the finite Transaction-Time instant supplied by the
-Database Root's Clock Strategy. The canonical Postgres DML:
+Transaction-Time-Only steps use the root's finite `txInstant` in this order:
 
 | Mutation | Golden DML |
 |---|---|
@@ -1167,118 +681,31 @@ Database Root's Clock Strategy. The canonical Postgres DML:
 | **amend** (chain) | `insert into balance(cols…) values (?, …, ?)` — new current row, `in_z = txInstant`, `out_z = infinity` |
 | **terminate** | the close `update` only (no insert) |
 
-> **The canonical `insert` form has no space before the column list** —
-> `insert into balance(bal_id, …)`, not `insert into balance (bal_id, …)`. That
-> is the fixed point of the `m-sql` normalizer (it renders an identifier
-> immediately followed by `(` tight, as it does function names), so golden DML is
-> stored that way and passes the layer-3 idempotence check.
-
-The close `update` is keyed by the **current-row predicate** (`pk and
-out_z = ?` / `infinity`), so only the open milestone is closed. The harness
-**applies** this DML in order to an empty table and asserts the resulting
-`then.tableState` — including the `out_z = infinity` current row — so the
-chaining contract is proven against real data, not merely asserted. The full
-milestone-write semantics are `m-temporal-write`.
-
-**Optimistic-mode close (`m-concurrency` × `m-temporal-write`).** In optimistic mode the
-close `update` gains an `and in_z = ?` gate on the observed `txStart` — the
-version analogue for a temporal entity (`m-concurrency`, `m-concurrency -->
-m-temporal-read`):
-
-| Mutation | Golden DML | Binds |
-|---|---|---|
-| **close** (optimistic) | `update balance set out_z = ? where bal_id = ? and out_z = ? and in_z = ?` | `[txInstant, pk, infinity, observedTxStart]` |
-
-The locking-mode close keeps the ungated form above (`… where bal_id = ? and
-out_z = ?`). A close **MUST** affect exactly one row; a zero-row close is a
-conflict (optimistic) or a stale/consistency error (locking), never silent
-(`m-temporal-write`; `m-unit-work` *Affected-row enforcement*). Each close, guard, revision, and removal
-stays its own step with that expectation; where a Write Group holds several
-alike (`m-unit-work` *Write Group formation*), a dialect with array parameters
-applies them as one grouped effect (*Grouped effects*, below), each still enforced
-against its own source ordinal's count.
+Canonical `insert into balance(…)` has no space before the column list.
+Only Optimistic appends `and in_z = ?` to the close, binding the
+Transaction-Time start last. Each close, guard, revision and removal must
+affect one row (`m-unit-work` *Affected-row enforcement*), counted per
+source ordinal even for *Grouped effects*.
 
 ### Bitemporal as-of reads (both axes)
 
-A Bitemporal Entity is pinned on both dimensions by one `asOf` selection each;
-each dimension lowers to its own injected fragment (Latest equality or finite
-containment), composed with `and`. Injection follows the declared axis rank —
-Valid Time first, then Transaction Time — so binds follow the same order:
-
-| Both-axis read | Golden predicate | Binds |
-|---|---|---|
-| Valid-Time Latest, Transaction-Time Latest | `t0.thru_z = ? and t0.out_z = ?` | `[infinity, infinity]` |
-| Valid-Time finite `v`, Transaction-Time Latest | `t0.from_z <= ? and t0.thru_z > ? and t0.out_z = ?` | `[v, v, infinity]` |
-| Valid-Time finite `v`, Transaction-Time finite `t` | `t0.from_z <= ? and t0.thru_z > ? and t0.in_z <= ? and t0.out_z > ?` | `[v, v, t, t]` |
+Conjoin injected fragments and bind in axis rank order, Valid Time then
+Transaction Time.
 
 ### Bitemporal write sequences — the rectangle split
 
-A Bitemporal write that bounds a change to a Valid-Time window is an ordered DML
-sequence over both dimensions. Let `txInstant` be the Database Root-supplied
-Transaction-Time instant and `[vf, until)` the Valid-Time window. The canonical
-Postgres DML:
+For a close use
+`update position set out_z = ? where pos_id = ? and thru_z = ? and out_z = ?`
+with `[txInstant, pk, observedValidEnd, infinity]`. Address each
+rectangle by the key and every axis end in rank order, including its
+own finite or open Valid-Time end. As above, only Optimistic appends
+`and in_z = ?` with the starting Transaction-Time gate bound last.
 
-| Mutation | Golden DML |
-|---|---|
-| **insertUntil** | one `insert into position(cols…) values (?, …, ?)` with Valid Time `[vf, until)` and Transaction Time `[txInstant, infinity)` |
-| **amendUntil** (inactivate) | `update position set out_z = ? where pos_id = ? and thru_z = ? and out_z = ?` — binds `[txInstant, pk, observedValidEnd, infinity]` (closes Transaction Time of the addressed rectangle) |
-| **amendUntil** (head / middle / tail) | one `insert into position(cols…) select * from unnest(cast(? as bigint[]), …)` at Transaction Time `[txInstant, infinity)`, one array per Column (*Batched insert / update*) — `head` Valid Time `[from_z, vf)` old value, `middle` Valid Time `[vf, until)` new value, `tail` Valid Time `[until, infinity)` old value, one row each (*Requested ranges*) |
-| **terminateUntil** | the inactivate `update` + one `insert` of the `head` and `tail` rows only (**no** `middle`) |
-
-The inactivate `update` **addresses** the one rectangle it closes: the primary key
-plus one exclusive upper bound **per As-Of Axis** — the observed rectangle's own
-`thru_z`, then the invariant `out_z` / `infinity` that keeps the close on a row
-current on Transaction Time. The key and `out_z` alone would be ambiguous, because
-one key may hold several disjoint Valid-Time rectangles current at the same
-Transaction Time. The new rows are inserted **after** it.
-
-The harness **applies** this DML in order to an
-empty table and asserts the resulting `then.tableState` — the inactivated
-original (`out_z` finite) plus the `head` / `middle` / `tail` rectangles current
-on Transaction Time (`out_z = infinity`) — so the rectangle split is proven against real
-data, not merely asserted. The same multi-row physical primary key (domain key
-plus each dimension's end column, `m-descriptor`) makes the chained rectangles
-admissible. The full rectangle-split semantics are `m-temporal-write`.
-
-**Plain (unbounded) writes.** Alongside the bounded `*Until` templates, the plain
-(unbounded) `insert` / `amend` / `terminate` govern a value from an effective
-Valid-Time instant `V` **through infinity** — the degenerate rectangle splits with no
-`until` (`m-temporal-write`). Plain `insert` is a **single** fully-current `INSERT`;
-plain `amend` is the inactivate `update` plus a `head` **and** a new `tail`; plain
-`terminate` is the inactivate `update` plus a **single `head`** (no tail):
-
-| Mutation | Golden DML | Binds |
-|---|---|---|
-| **insert** (plain) | `insert into position(cols…) values (?, …, ?)` — fully-current row, Valid Time `[V, infinity)`, Transaction Time `[txInstant, infinity)` | `[…row…, V, infinity, txInstant, infinity]` |
-| **amend** (inactivate) | `update position set out_z = ? where pos_id = ? and thru_z = ? and out_z = ?` | `[txInstant, pk, observedValidEnd, infinity]` |
-| **amend** (head + new tail) | `insert into position(cols…) select * from unnest(cast(? as bigint[]), …)`, one array per Column (*Batched insert / update*) — `head` old value, Valid Time `[from_z, V)`, then new `tail` new value, Valid Time `[V, infinity)`, both at Transaction Time `[txInstant, infinity)` | `[…[head, tail] per Column…, [from_z, V], [V, infinity], [txInstant, txInstant], [infinity, infinity]]` |
-| **terminate** (inactivate) | `update position set out_z = ? where pos_id = ? and thru_z = ? and out_z = ?` | `[txInstant, pk, observedValidEnd, infinity]` |
-| **terminate** (head) | `insert into position(cols…) values (?, …, ?)` — old value, Valid Time `[from_z, V)`, Transaction Time `[txInstant, infinity)` | `[…row…, from_z, V, txInstant, infinity]` |
-
-Plain `insert` opens a fully-current rectangle (`thru_z = out_z = infinity`) with
-**no** inactivation and no prior row to close — the `until = infinity`
-degenerate of `insertUntil`, sharing that template's `INSERT` shape (so the optimistic
-inactivation gate below does not apply to it). Plain `amend` is **two** statements
-(inactivate + one `insert` of `head` and new `tail`) and plain `terminate` is
-**two** (inactivate + `head`); neither chains a `middle` or an old-`tail`, so a plain `amend` runs the new
-value unbounded to infinity and a plain `terminate` leaves `[V, infinity)` covered by
-no current-on-Transaction-Time row. The inactivate `update` for both addresses its
-rectangle exactly as the `*Until` inactivate above does, so the optimistic gate below
-applies to it verbatim.
-
-**Optimistic-mode inactivation (`m-concurrency` × `m-temporal-write`).** The address above
-is what the inactivate `update` renders in **both** modes; optimistic mode only
-**appends** the observed-`txStart` gate, and that gate binds last:
-
-| Mutation | Golden DML | Binds |
-|---|---|---|
-| **inactivate** (optimistic) | `update position set out_z = ? where pos_id = ? and thru_z = ? and out_z = ? and in_z = ?` | `[txInstant, pk, observedValidEnd, infinity, observedTxStart]` |
-
-`observedValidEnd` is the observed rectangle's own exclusive Valid-Time end and is
-**finite** whenever that rectangle is bounded; only `out_z` is invariantly `infinity`.
-The chained `head` / `middle` / `tail` rows stay ungated `INSERT`s at the fresh
-`in_z`. A zero-row inactivation is a conflict (optimistic) or a stale error
-(locking), never silent.
+Render the openings `m-temporal-write` produces for the requested window
+(through infinity if unbounded) as ungated inserts after the closes.
+Each row binds its own Valid-Time bounds and `[txInstant, infinity)`
+in Transaction Time. An insertion alone closes nothing. See *Requested
+ranges* for successor order and *Batched insert / update* for grouping.
 
 ### Rows the attempt opened — in-place revision and removal
 
@@ -1301,12 +728,8 @@ affect exactly one row, with the same shortfall classification as a close.
 
 ### Requested ranges — coverage read and statement order
 
-An observed write whose requested extent reaches current rectangles no read of
-it observed (`m-temporal-write` *Observed writes span their requested extent*)
-reads those rectangles inside its flush, as a row acquisition of the object's
-current coverage overlapping the part of its extent no row the unit already holds
-covers. One statement selects the object's current milestones that overlap any of
-its uncovered parts.
+At flush an observed write acquires current coverage overlapping the
+parts of its requested extent the unit does not already hold (`m-temporal-write`).
 
 A Bitemporal object's uncovered parts are Valid-Time intervals, disjoint and never
 adjacent, each bounded by its own endpoints. A Transaction-Time-Only object has no
@@ -1321,11 +744,9 @@ it carries the read-lock suffix below. The read belongs to the write step: it is
 counted in that step's Database Calls, once per statement however many objects
 it names, and a case authors no golden for it (`m-case-format`).
 
-The writes of one acquisition span (`m-unit-work` *Shared coverage
-acquisition*) share these reads. One statement names several objects' parts,
-each object's key beside its own parts, and the bound counts the parts of every
-object it names: one per Valid-Time interval, and one per Transaction-Time-Only
-current row.
+Pack parts across objects in an acquisition span (`m-unit-work` *Shared
+coverage acquisition*), counting each interval or current row toward the
+bound. Keep each object's key beside its own parts.
 
 Parts are packed in the span's write order, a Bitemporal object's in Valid-Time
 order, and a Bitemporal object's parts that do not fit continue in the next
@@ -1351,8 +772,6 @@ beside the overlap of its own intervals.
 |---|---|
 | One | `… from px.position t0 where t0.pos_id = ? and ((t0.thru_z > ? and t0.from_z < ?) or t0.thru_z > ?) and t0.out_z = ?` |
 | Several | `… from px.position t0 where ((t0.pos_id = ? and t0.thru_z > ? and t0.from_z < ?) or (t0.pos_id = ? and t0.thru_z > ?)) and t0.out_z = ?` |
-
-Under Locking each carries the read-lock suffix below.
 
 Once a range's rectangles are known, every rectangle's inactivation,
 revision, or removal is emitted before any successor is inserted — rectangles in
@@ -1410,62 +829,18 @@ the predecessor projection and the read-lock suffix.
 
 ## Transactional SQL fragments
 
-The unit-of-work layer (`m-unit-work`) is expressed in operations and object
-state, not SQL — but it executes two dialect-specific SQL fragments through the
-`m-dialect` seam, and their canonical Postgres golden form is fixed here.
-
 ### Read-lock suffix
 
-An in-transaction **object find** that must take the shared row lock carries the
-dialect's shared-row-lock suffix; one requesting no lock carries none. Whether it
-locks is decided by the read's owner (`m-concurrency` *What each strategy
-promises*), not here. The read-lock is an **object-find property**, and the
-`m-dialect` layer **owns applying** the lock (where and how to append it — see
-`m-dialect`'s *Read-lock application*).
-For Postgres the suffix is `for share of t0` — `for share` qualified by the root
-alias — appended **after** every other clause (it is the last thing in the
-statement, after any `where`):
-
-```yaml
-- sql:
-    postgres: select t0.id, t0.owner, t0.balance, t0.version from account t0 where t0.id = ? for share of t0
-  binds: [<pk>]
-```
-
-> Lock-clause keywords are lowercased like any other keyword (rule 2), so the
-> canonical golden SQL is `… for share of t0`.
-
-For **MariaDB** the same in-transaction read appends `lock in share mode` instead
-(MariaDB has no `for share`; `m-dialect`). It is the canonical fixed point for the
-MariaDB dialect:
-
-```yaml
-- sql:
-    mariadb: select t0.id, t0.owner, t0.balance, t0.version from account t0 where t0.id = ? lock in share mode
-  binds: [<pk>]
-```
-
-The lock is a concurrency property; a single-connection harness proves the
-locking read is **well-formed and result-correct** (it executes against real
-Postgres **and** real MariaDB and returns the expected rows) — the observable
-half of the contract.
+Apply the [dialect](m-dialect.md) suffix exactly when the read's owner
+requests a shared lock. It comes last: `for share of t0` on Postgres,
+`lock in share mode` on MariaDB. See *Offset pages* and *Locking union read*
+for the selects that carry it.
 
 ### Batched insert / update
 
-The unit of work flushes buffered writes as set-based SQL (`m-unit-work`). A
-batched **insert** of N rows of one entity is a **single multi-row `INSERT`**,
-not N statements. Its spelling is the dialect's multi-row insert form
-(`m-dialect` **array parameter cast form**). On Postgres it binds **one array
-per Column**, cast to that Column's array element type, and selects its rows
-from them; the text and the bind count therefore follow the column list alone,
-whatever N is:
-
-```yaml
-- sql:
-    postgres: insert into account(id, owner, balance) select * from unnest(cast(? as bigint[]), cast(? as text[]), cast(? as decimal[]))
-  binds: [[<id1>, <id2>, <id3>], [<owner1>, <owner2>, <owner3>], [<balance1>, <balance2>, <balance3>]]
-```
-
+Batch inserts of one Entity in one multi-row `INSERT` subject to dialect
+bind limits. Postgres uses `insert into <table>(…) select * from
+unnest(cast(? as <type>[]), …)`, one array per Column.
 Each array holds its Column's value from every row, in row order, so the arrays
 are equally long and their elements at one index are one row. Each bind is one
 array carrier (`m-dialect`) of the Column's own Neutral Type; a nullable
@@ -1477,13 +852,7 @@ or SQL NULL for a row whose value object is null (`m-value-object`), cast to
 the row's tag. A dialect without array
 parameters spells the same rows as **multi-row `VALUES`**, one value tuple of
 binds per row, and splits them across statements so each stays within its bind
-limit (`m-dialect` *Bind parameter limit*):
-
-```yaml
-- sql:
-    mariadb: insert into account(id, owner, balance) values (?, ?, ?), (?, ?, ?), (?, ?, ?)
-  binds: [<row1…>, <row2…>, <row3…>]
-```
+limit (`m-dialect` *Bind parameter limit*).
 
 A single-row insert keeps `values (?, …)` with one bind per cell on every
 dialect.
@@ -1491,15 +860,7 @@ dialect.
 Separate single-entry inserts of one entity naming the same members — inserts
 of distinct objects one Write Group lays out together (`m-unit-work` *Write
 Group formation*) — take the same multi-row form when they are adjacent, each
-row still its own Planned Step (`m-execution` *Flush execution*). Two keys a
-native reservation handed to two objects (`m-pk-gen-008`) insert in one
-statement:
-
-```yaml
-- sql:
-    postgres: insert into pass(id, zone) select * from unnest(cast(? as bigint[]), cast(? as text[]))
-  binds: [[1, 2], [north, south]]
-```
+row still its own Planned Step (`m-execution` *Flush execution*).
 
 A batched **update** of the same column over several keys is a single statement
 over a membership of its keys when the new value is uniform across the keys, and
@@ -1513,16 +874,7 @@ several-Column key is `(<key1>, <key2>) in (select * from unnest(cast(? as
 <type1>[]), cast(? as <type2>[])))`. A dialect without array parameters lists
 the keys, one placeholder per key value: `<key> in (?, ?)`, or `(<key1>, <key2>)
 in ((?, ?), (?, ?))`. One key keys by equality on every dialect. The
-table-per-hierarchy tag guard follows the membership as it follows a single key:
-
-```yaml
-- sql:
-    postgres: update account set balance = ? where id = any(cast(? as bigint[]))
-    mariadb: update account set balance = ? where id in (?, ?)
-  binds:
-    postgres: [<new-balance>, [<key1>, <key2>]]
-    mariadb: [<new-balance>, <key1>, <key2>]
-```
+table-per-hierarchy tag guard follows the membership as it follows a single key.
 
 Otherwise each key stays its own keyed `UPDATE` (`m-unit-work`), which a dialect
 with array parameters applies together as a grouped effect (*Grouped effects*,
@@ -1539,16 +891,7 @@ columns `c1` onward and the ordinal `ord`, while the target Table is aliased
 returns `v.ord` for every target row it changed or removed. An update, close,
 guard, or revision is `update <table> t set … from <source> where … returning
 v.ord`; a delete or removal is `delete from <table> t using <source> where …
-returning v.ord`:
-
-```yaml
-- sql:
-    postgres: update account t set balance = v.c3, version = v.c4 from unnest(cast(? as bigint[]), cast(? as int[]), cast(? as decimal[]), cast(? as int[])) with ordinality v(c1, c2, c3, c4, ord) where t.id = v.c1 and t.version = v.c2 returning v.ord
-  binds: [[<pk1>, <pk2>], [<observed1>, <observed2>], [<balance1>, <balance2>], [<new-version1>, <new-version2>]]
-- sql:
-    postgres: delete from account t using unnest(cast(? as bigint[]), cast(? as int[])) with ordinality v(c1, c2, ord) where t.id = v.c1 and t.version = v.c2 returning v.ord
-  binds: [[<pk1>, <pk2>], [<observed1>, <observed2>]]
-```
+returning v.ord`.
 
 The source columns are the key Columns in key order, then for a milestone each
 As-Of Axis end its effects bind per row, then the gate's observed value — a
@@ -1570,128 +913,44 @@ assigns its Transaction-Time start to itself as `in_z = t.in_z`, and the shared
 Structured Column takes the dialect's sourced document mutation expression over
 `t.<column>` and its source column, which binds nothing of its own (`m-dialect`
 *Document mutation-expression form*). An assigned member's null is JSON null
-inside its effect's object, so no element of that column is SQL NULL:
-
-```yaml
-- sql:
-    postgres: update tag_ledger t set payload = t.payload || v.c4, version = v.c3 from unnest(cast(? as bigint[]), cast(? as int[]), cast(? as int[]), cast(? as jsonb[])) with ordinality v(c1, c2, c3, c4, ord) where t.id = v.c1 and t.version = v.c2 returning v.ord
-  binds: [[<pk1>, <pk2>], [<observed1>, <observed2>], [<new-version1>, <new-version2>], [{ tags: <tags1> }, { tags: <tags2> }]]
-```
+inside its effect's object, so no element of that column is SQL NULL.
 
 The predicate is the lone statement's, each conjunct qualified by `t` and each
 per-row operand a source column: the key, then the tag guard, then each axis
-end of a milestone address in canonical order, then the gate. A grouped close,
-guard, revision, or removal therefore addresses exactly the milestone its lone
-form does (*Milestone-chaining write sequences*, *Bitemporal write sequences*):
-
-```yaml
-- sql:
-    postgres: update position t set out_z = v.c4 from unnest(cast(? as bigint[]), cast(? as timestamptz[]), cast(? as timestamptz[]), cast(? as timestamptz[])) with ordinality v(c1, c2, c3, c4, ord) where t.pos_id = v.c1 and t.thru_z = v.c2 and t.out_z = ? and t.in_z = v.c3 returning v.ord
-  binds: [[<pk1>, <pk2>], [<thru1>, <thru2>], [<observedTxStart1>, <observedTxStart2>], [<txInstant>, <txInstant>], infinity]
-- sql:
-    postgres: update balance t set in_z = t.in_z from unnest(cast(? as bigint[]), cast(? as timestamptz[])) with ordinality v(c1, c2, ord) where t.bal_id = v.c1 and t.out_z = ? and t.in_z = v.c2 returning v.ord
-  binds: [[<pk1>, <pk2>], [<observedTxStart1>, <observedTxStart2>], infinity]
-```
+end of a milestone address in canonical order, then the gate.
 
 Binds follow the text: the source arrays, then the tag and each shared open
 end. A dialect without array parameters has no grouped effect.
 
-The harness proves the batched forms against real data by **applying** the golden
-DML in order to a loaded table and asserting the resulting table state (the
-write-sequence machinery, `m-case-format`, reused for the non-temporal batched
-case) — so "buffered writes flush as set-based SQL" is verified by the rows it
-leaves behind, not merely asserted.
-
 ## Versioned UPDATE and DELETE
 
-When an entity declares an `optimisticLocking` version attribute (`m-descriptor`),
-an `UPDATE` against it always **bumps the version in the `set`**, and — in
-**optimistic mode** — also **gates** on the version the unit of work observed. The
-golden form is therefore **mode-dependent** (`m-concurrency` *Strategy derivation*).
+For a versioned entity bind the framework's version advance last in
+`set`. An empty update emits no DML (`m-unit-work` *Empty updates issue
+no DML*). A keyed delete assigns nothing.
 
-**Optimistic mode** appends the version check to the primary-key predicate:
-
-```yaml
-- sql:
-    postgres: update account set balance = ?, version = ? where id = ? and version = ?
-  binds: [<new-balance>, <new-version>, <pk>, <observed-version>]
-```
-
-The `where id = ? and version = ?` predicate is the conflict gate: the
-**observed version** is the value the unit of work read before mutating (never a
-caller-authored number, `m-unit-work` *Version values are framework-owned*). If a
-concurrent transaction committed first (incrementing the row's version), the gate
-matches no row and the `UPDATE` affects **zero** rows — the conflict signal
-`updatedRows != 1` (`m-unit-work` *Affected-row enforcement*). On
-success exactly **one** row is affected and its version advances.
-
-**Locking mode** issues the same statement **without** the version gate — the
-shared read lock (`m-unit-work` *What licenses a Locking write*), not the version,
-makes it correct — but still
-advances the version (the `m-concurrency-002` locking-mode shape):
-
-```yaml
-- sql:
-    postgres: update account set balance = ?, version = ? where id = ?
-  binds: [<new-balance>, <new-version>, <pk>]
-```
-
-A keyed `DELETE` of a versioned row follows the same rule: it writes no version,
-and gates on the observed one only in optimistic mode, binding it last
-(`m-concurrency` *Effective Concurrency Strategy determines the gate
-uniformly*):
-
-```yaml
-- sql:
-    postgres: delete from account where id = ? and version = ?
-  binds: [<pk>, <observed-version>]
-- sql:
-    postgres: delete from account where id = ?
-  binds: [<pk>]
-```
-
-In either mode the new version is carried as a `?` bind like every other literal
-(rule 4). A versioned `UPDATE` whose `set` changes **no** attribute issues **no
-DML** at all (`m-unit-work` *Empty updates issue no DML*). The harness proves the optimistic halves — conflict
-(0 rows) and success (1 row) — by **applying** the golden `UPDATE` to a loaded
-table (after an optional out-of-band version mutation) and asserting the
-**affected-row count** (`m-case-format` conflict case), and proves the
-locking-mode advance by applying the ungated golden and asserting the resulting
-table state (`m-case-format` write-sequence case), so both are verified against
-real data.
+Both verbs append `and version = ?` after the key and any tag guard
+only under Optimistic. Bind the version the write starts from, including
+[the caller's precondition](../compatibility/cases/m-concurrency-027-a-target-patch-gates-on-its-callers-version.yaml)
+for a target write. The caller cannot assign the version itself.
+Under Locking omit the gate but keep the update's advance. Enforce
+the affected count per step (`m-unit-work` *Affected-row enforcement*).
 
 ### No versioned set-based update
 
-There is **no** set-based versioned `UPDATE` template — no versioned analogue of
-the batched `where <pk> in (…)` form above — because the gate binds a *per-row*
-observed version a single shared predicate cannot carry. A predicate-selected
-write over a versioned entity is therefore refused (`m-predicate-write`), and a
-versioned entity's buffered keyed writes each lower to one per-object step of the
-gated optimistic form or the ungated locking form above; a grouped effect
-(*Grouped effects*) applies several of them in one statement with each object's
-own observed version and advance as source columns.
+Versioned writes cannot use shared key membership or predicate selection
+(`m-predicate-write`). Each keyed effect stays a per-object step even
+when *Grouped effects* uses one statement with per-row gates and advances.
 
 ### Versioned-read projection
 
-A read of a versioned entity **projects the version column** alongside the row's
-other columns because the `optimisticLocking` version is an applicable declared
-Attribute slot — so the reader observes the
-current version (the value a later optimistic gate binds). The canonical read golden
-lists the version column in its projection like any other:
-
-```text
-select t0.id, t0.owner, t0.balance, t0.version from account t0 where t0.id = ?
-```
+Project the version as an Attribute slot (*Read projection*).
 
 ## Metamodel-extension lowering — inheritance + valueObject
 
 ### Inheritance — table-per-hierarchy lowering
 
-A `table-per-hierarchy` family stores every concrete subtype in one **shared
-table**; rows are told apart by the root's **tag column** (`tag.column`, carrying
-each concrete subtype's `tagValue`, `m-inheritance`). The tag is **framework-owned
-metadata, not a declared attribute**, so it appears in the golden
-SQL only where the lowering puts it, never because a user named it.
+A shared table uses the root's framework-owned `tag.column` to distinguish
+concrete subtypes by `tagValue` (`m-inheritance`).
 
 #### Tag-predicate selection
 
@@ -1705,40 +964,19 @@ user-first then tag):
 |---|---|---|
 | the abstract root, no narrow | *(no tag predicate)* | — |
 | one concrete subtype | `t0.kind = ?` | `[<tagValue>]` |
-| several concrete subtypes (abstract subtype, or a narrow) | `t0.kind in (?, …)` | `[<tagValue>, …]` (canonical alphabetical order) |
+| several concrete subtypes (abstract subtype, or a narrow) | `t0.kind in (?, …)` | `[<tagValue>, …]` (canonical Entity Identity order) |
 
-An unnarrowed abstract **root** read spans the whole shared table, so it injects
-**no** tag predicate; the *absence* is the contract. It holds however many of the
-family's concrete subtypes the model composes, including one: a returned tag no
-composed subtype carries is classified at row construction rather than filtered
-(`m-inheritance` *Partially composed families*). An abstract **subtype** read, a
-concrete read, and any narrow inject the tag predicate of their effective set, in
-the family's canonical alphabetical order (`m-inheritance`), even when that set is
-every composed concrete subtype, so a sibling branch in the same table is
-excluded. A single concrete subtype lowers to `t0.kind = ?`. The rule is the same
-for every position that reads the family: a root read, an Include child level, and
-a relationship candidate under shared to-one traversal, correlated scalar
-fallback, or a quantifier.
+Apply the table at roots, Include levels, shared joins, scalar fallbacks
+and quantifiers. Even with one composed subtype, an unnarrowed abstract
+root leaves unknown tags for row classification (`m-inheritance`).
+An abstract subtype or authored narrow tests the tag even when its set
+includes every composed concrete.
 
 #### Grouped branch predicates
 
-A predicate over a **concrete-subtype-declared** attribute is only meaningful for
-that branch's rows, so it is **guarded by that branch's tag predicate**. The tag
-guard is appended **after** the branch predicate (binds read branch-predicate-first
-then tag), exactly as an injected tag composes after a user predicate above. When a
-read ORs across two concrete branches, each branch is a **grouped** `(branch-
-predicate AND tag)` and the branches are joined by `or`:
-
-```text
-# target: Animal, or( narrow[Dog] & barkVolume>5, narrow[Cat] & indoor=true ):
-  → select … from animal t0
-    where (t0.bark_volume > ? and t0.kind = ?) or (t0.indoor = ? and t0.kind = ?)
-    binds: [5, 'dog', true, 'cat']
-```
-
-A single narrow to one concrete subtype with a branch predicate needs no grouping:
-`narrow[Dog] & barkVolume>5` lowers to `t0.bark_volume > ? and t0.kind = ?` with
-binds `[5, 'dog']`.
+Guard a predicate on a concrete-subtype-declared Attribute by appending
+that branch's tag predicate and binds. Group each `(branch predicate and
+tag)` when combining branches with `or`. A single conjunction needs no group.
 
 #### Abstract-read projection and `_type`
 
@@ -1750,26 +988,14 @@ the shared Table Layout's semantic tiers; canonical concrete order from
 not applicable to a returned row reads back `NULL`. See the
 [Animal projection](../compatibility/cases/m-inheritance-004-tph-abstract-root-read-animal.yaml).
 
-`_type` is **not projected as SQL**. It is materialized from the tag metadata map
-(`tagValue` -> canonical Entity name) at row construction — the same independent,
-metadata-derived recomputation as the as-of and PK-allocation oracles. It is a Wire
-result key (`m-inheritance`), never a statement column. A **concrete-target** read needs no tag
-in its projection, because its target already names the concrete Entity the
-result's `_type` comes from: it projects the concrete instance's own columns
-and injects `t0.kind = ?`.
-
-The independent `then.referenceSql` oracle for a tag-filtered read spells the
-value inline (`where kind = 'card'`); for an abstract-root read it is the plain
-whole-table select. Table-per-concrete-subtype lowering (`union all` over the
-effective concrete tables) is specified next.
+Resolve the Wire key `_type` from the tag map at construction. A concrete
+target supplies its own identity, projects its own columns without the
+tag and filters by tag.
 
 ### Inheritance — table-per-concrete-subtype lowering
 
-A `table-per-concrete-subtype` family maps **each concrete subtype to its own
-table** (`m-inheritance`); there is **no shared table and no tag column**. A
-concrete table physically carries the full inherited attribute chain (root +
-abstract-ancestor columns) plus that subtype's own columns in its canonical
-Storage Layout.
+Each concrete table carries its full inherited chain in canonical Storage
+Layout, without a tag column (`m-inheritance`).
 
 #### Concrete-subtype read
 
@@ -1780,14 +1006,9 @@ omit the tag predicate, `union all` and `family_variant` literal.
 
 #### Abstract read — `union all` over the effective concrete tables
 
-A read whose queried position resolves to **two or more** concrete subtypes — an
-abstract root, an abstract subtype, or a `narrowTo` (`m-object-query`) to multiple
-concretes — lowers to canonical **`union all`**, one branch per concrete subtype in
-that effective set, in the family's canonical **alphabetical order** (by entity name,
-`m-inheritance`). Each branch is an ordinary single-table read of that concrete's
-table (each branch's alias scheme restarts at `t0`, and the branch order is
-preserved). A sibling branch outside the effective set contributes no branch — an
-abstract-subtype read `union all`s only that subtype's concrete descendants.
+For two or more effective concretes emit one `union all` branch per
+selected Table in canonical family order (`m-inheritance`). Restart aliases
+at `t0` per branch.
 
 Every branch projects the **same stable Concrete Selection Mapping cell
 sequence**. Declaration-backed cells follow `Identity`, `Domain`, `Temporal`,
@@ -1831,12 +1052,6 @@ that literal to its branch's concrete Entity, whose canonical name is the result
 for alias allocation when a physical column already uses `family_variant`
 or `parallax_attr_0`.
 
-The equivalent authored spellings of a narrowing collapse to the same lowering: a
-`narrowTo` naming an abstract subtype and one naming that subtype's explicit concrete
-list produce the same effective set and therefore the same branches, in canonical
-alphabetical order, regardless of the authored order. The projected `family_variant`
-literal is the statement's carrier for the result's `_type`.
-
 #### Ordered or limited abstract read
 
 A `union all` has no clause tail of its own, so an abstract read declaring `orderBy`
@@ -1870,59 +1085,23 @@ each reading the leading term's `is null` in place of the seek, after every bran
 of the first run, under the same wrap; every bind of the first run precedes every
 bind of the second.
 
-A seek is a test of each row, so conjoining it inside each branch admits exactly
-the rows a seek over the union's result aliases would. Each branch's terms are the
-values the union carries for it: a direct Column the branch projects unchanged, a
-document-resident member's extraction over the Structured Column the branch
-projects unchanged, and a `bytes` member's octets, whose order is the order of the
-hex text the branch projects (`m-dialect`). A capture therefore holds what a
-single-table read of that Table captures, and rebinds as it does.
+Capture and rebind a `bytes` key as octets within its branch. The hex
+text projected from it has the same order (`m-dialect`).
 
-```yaml
-# target: Vessel (abstract root over Barge / Ferry), a stream page requesting 4 rows
-# after Cleo (id 2), ordered by name asc then id asc; PostgreSQL places NULLs last:
-- sql:
-    postgres: select u.id, u.name, u.harbor_id, u.cargo_tons, u.seats, u.family_variant, u.parallax_seek_0, u.parallax_seek_1 from ((select t0.id, t0.name, t0.harbor_id, t0.cargo_tons, cast(null as int) seats, 'Barge' family_variant, t0.name parallax_seek_0, t0.id parallax_seek_1 from px.vessel_barge t0 where t0.name >= ? and (t0.name > ? or t0.name is null or (t0.name = ? and (t0.id > ? or t0.id is null))) order by t0.name asc, t0.id asc limit ?) union all (select t0.id, t0.name, t0.harbor_id, cast(null as int) cargo_tons, t0.seats, 'Ferry' family_variant, t0.name parallax_seek_0, t0.id parallax_seek_1 from px.vessel_ferry t0 where t0.name >= ? and (t0.name > ? or t0.name is null or (t0.name = ? and (t0.id > ? or t0.id is null))) order by t0.name asc, t0.id asc limit ?) union all (select t0.id, t0.name, t0.harbor_id, t0.cargo_tons, cast(null as int) seats, 'Barge' family_variant, t0.name parallax_seek_0, t0.id parallax_seek_1 from px.vessel_barge t0 where t0.name is null order by t0.name asc, t0.id asc limit ?) union all (select t0.id, t0.name, t0.harbor_id, cast(null as int) cargo_tons, t0.seats, 'Ferry' family_variant, t0.name parallax_seek_0, t0.id parallax_seek_1 from px.vessel_ferry t0 where t0.name is null order by t0.name asc, t0.id asc limit ?)) u order by u.parallax_seek_0 asc, u.parallax_seek_1 asc limit ?
-  binds: [Cleo, Cleo, Cleo, 2, 4, Cleo, Cleo, Cleo, 2, 4, 4, 4, 4]
-```
-
-For this unlocked multi-table read, the outer select projects the union's own
-result aliases through; a `Document` slot
-is the one exception, because a presence cell carries no result alias and so cannot
-be addressed from outside the derived table — each branch projects that slot as a
-single aliased cell **instead of** the *Document read pair* it projects unwrapped,
-and the outer select expands the pair over that alias. That relocation is the one
-respect in which a wrapped branch's projection differs from the same branch's
-unwrapped: where the pair is assembled moves, and nothing a branch reads does.
-
-An outer `order by` key names the **result alias** its cell was allocated above,
-never a branch's physical spelling, so a cell holding an internal
-`parallax_attr_N` alias is ordered by that alias; a stream page's names its term's
-capture alias. A key over a member the layout placed inside a Structured Column
-lowers to the same extraction and typed cast a predicate over it does, taken
-against the union alias, and a branch's ordering takes it against the branch's own
-Structured Column. The positional rule
-(`m-object-query`) admits a Sort Key only over a member applicable to every concrete
-in the read's position, so an ordering key is owned by every branch and never meets
-a typed `NULL` placeholder; its Null Placement term follows its declared nullability
-exactly as for a single-table read.
-
-A **read-lock suffix** is the one part of the tail the wrap does not carry. A union
-read requesting no lock is ordered, capped, and executed as above; one that must
-take the shared row lock takes the form below.
+Project all result aliases through `u`. Each wrapped branch returns a
+`Document` slot as one aliased cell. Expand its read pair only outside.
+Order by allocated result aliases (capture aliases for streams). Apply
+a document key's extraction and typed cast to the Structured Column's
+alias outside and to each branch's own Structured Column inside.
+`m-object-query` requires applicability across the position. Null Placement
+uses declared nullability. The outer wrapper carries no lock.
 
 #### Locking union read
 
-A table-per-concrete-subtype union read that must take the shared row lock
-(*Read-lock suffix*) locks inside its branches. Neither dialect locks the union
-itself: PostgreSQL forbids a locking clause over a `UNION` result and over every
-input of one, and MariaDB applies a trailing lock to the last branch alone. The lock
-cannot be dropped either, because it is what licenses a later ungated write
-(`m-unit-work` *What licenses a Locking write*). So each branch selects every cell
-from a **lock enclosure**: a derived table holding the branch's own select, which
-ends with the dialect's shared-row-lock suffix on that select's `t0`. The enclosures
-are named `p1`, `p2`, … in branch order. The read remains one statement and one
-atomic shared-lock acquisition, and each branch locks the rows it returns.
+For a shared row lock, each branch selects every cell from a **lock
+enclosure**, a derived table holding that branch's own select with the
+dialect's shared-row-lock suffix on its `t0`. Name enclosures `p1`, `p2`, …
+in branch order. This locks the returned rows in one atomic statement.
 
 **An uncapped read** — an eager read with no `limit`, ordered or not, and a deep-fetch
 level — [encloses each branch](../compatibility/cases/m-inheritance-180-a-locking-union-read-locks-inside-each-branch.yaml)
@@ -1974,29 +1153,12 @@ reading `p` first locks that Table's scanned rows as well.
 
 ### Inheritance — a position with no concrete subtype
 
-A read position whose effective concrete-subtype set is empty (`m-inheritance`
-*Positions with no composed concrete subtype*) has no table, `union all`
-branch, or tag list to select from, so it lowers to **no statement**. Nothing
-stands in for one: no `where 1 = 0` read, no probe of the database, and no
-statement with an empty select list or an empty `in ()`.
-
-- A query whose result position is empty issues no root statement and,
-  having no root rows, no child statement either. Streamed, its first page
-  ends the delivery without a page statement.
-- An Include level whose target position is empty issues no child statement
-  even when its admitted parents gathered non-null keys, and attaches the
-  loaded-empty or loaded-null view instead (`m-read-planning`). A level beneath it
-  has no parent rows and issues none. A back-reference level issues none either
-  way (`m-read-planning`). Every other level issues its statement exactly as it
-  would without the empty one.
-
-This is a different fact from a statement that returns nothing. A query whose
-predicate matches no stored row still issues its root statement, and a level
-whose admitted parents gathered no key is skipped by the runtime (*Deep fetch*,
-above); here the position itself is empty, before any statement or key exists.
-A relationship predicate whose navigation reaches an empty target reads no position
-either: it lowers, inside its enclosing statement, to that navigation's absent-candidate
-answer (*Correlated scalar subqueries*).
+An empty effective concrete set emits no statement or probe. At the root
+this skips descendants and ends a stream on the first page. An empty
+Include target loads empty or null even with nonempty parent keys.
+Other branches are unaffected (`m-read-planning`). A predicate matching
+no stored row still executes. Within a relationship predicate use the
+navigation's absent-candidate answer (*Correlated scalar subqueries*).
 
 ### Inheritance — concrete-subtype DML
 
@@ -2008,27 +1170,10 @@ refused pre-SQL, `m-case-format`). The DML shape depends on the strategy.
 
 #### Table-per-hierarchy DML
 
-Every concrete subtype shares one table discriminated by the root's tag column. The
-tag is **framework-owned metadata**: an **insert** sets it from the subtype's
-`tagValue` (slotted at its Entity Layout's `Discriminator` position, after every
-`Identity` slot, so
-the value list carries the derived tag exactly as the versioned insert carries the
-derived initial version); an existing-row statement (**update** / **delete**, and the
-temporal closes of `m-temporal-write`) carries a **tag guard** —
-`and <tag.column> = ?` — so it touches only that subtype's rows in the shared table.
-
-| Mutation | Canonical Postgres DML | Binds |
-|---|---|---|
-| **insert** | `insert into payment(id, kind, amount, card_network) values (?, ?, ?, ?)` | `[<pk>, <tagValue>, …row…]` |
-| **update** | `update payment set amount = ? where id = ? and kind = ?` | `[…set…, <pk>, <tagValue>]` |
-| **delete** | `delete from payment where id = ? and kind = ?` | `[<pk>, <tagValue>]` |
-
-The tag guard is positioned **immediately after the primary-key equality** — it
-joins the **identity predicates**, not the tail of the `where` clause. The insert's
-tag bind sits in layout order; the update/delete's tag bind sits with the
-pk (right after it). DML keeps its canonical DML shape (`m-sql` rule 1): an
-**unaliased** target table with **bare** columns, so the tag guard reads `kind`, not
-`t0.kind`.
+On insert bind the subtype's `tagValue` in the `Discriminator` slot after
+all `Identity` slots. On updates, deletes and temporal closes append the
+**tag guard** `and <tag.column> = ?` immediately after the primary-key
+equality.
 
 **Version-gate composition.** A [versioned optimistic update](../compatibility/cases/m-inheritance-084-tph-optlock-composition.yaml)
 advances the version in the `set`. Bind the assigned values, primary key,
@@ -2037,240 +1182,73 @@ guard and omits the version gate.
 
 #### Table-per-concrete-subtype DML
 
-Each concrete subtype owns its **own table** and carries no tag, so the subtype is
-selected by *which* table the DML targets. An **insert** writes the concrete table
-with the present cells filtered from its Entity Layout; a **delete** removes the keyed row
-from that same table. There is no tag column and therefore **no tag guard**:
-
-| Mutation | Canonical Postgres DML | Binds |
-|---|---|---|
-| **insert** | `insert into invoice(id, title, currency, amount_due) values (?, ?, ?, ?)` | `[…full chain…]` |
-| **delete** | `delete from invoice where id = ?` | `[<pk>]` |
-
-The insert's column list is the target's layout-ordered slots present in the
-payload (a nullable inherited slot the payload omits is simply absent from the
-list, defaulting to `NULL`); a sibling branch's write names *its* table, never a
-shared one (`memo` for a `Memo`, `invoice` for an `Invoice`). A concrete-subtype
-`UPDATE` under table-per-concrete-subtype is the ordinary single-table versioned /
-non-versioned form (`m-concurrency`); no tag guard applies.
+Use ordinary single-table DML on the concrete subtype's own Table
+without a tag guard. Insert present slots in Entity Layout order,
+including inherited slots. Omitted nullable slots default to `NULL`.
 
 ### Inheritance — temporal composition
 
-A temporal inheritance participant composes the milestone-chaining **writes**
-(`m-temporal-write`) and the as-of **reads** (`m-temporal-read`)
-with the strategy's routing and tag guard. The temporal semantics are
-**unchanged** — the close/inactivate keying, the head/middle/tail chaining, and the
-injected as-of predicate are exactly the standalone forms above; only the **table**
-the DML names and the **identity predicates** it carries differ. The temporal axes
-are declared on the family's abstract root and inherited by every concrete subtype
-(`m-inheritance`), so every concrete instance is a milestone-owning row.
+Apply `m-temporal-write` and `m-temporal-read` to the axes inherited
+from the root, with the strategy's table routing and identity predicates.
 
 #### Table-per-hierarchy temporal writes — tag-guarded closes, tag-set chains
 
-Under `table-per-hierarchy` the whole family shares one milestone table. Every
-temporal statement that targets **existing** rows — the Transaction-Time-Only **close**
-and the bitemporal **inactivation** (`m-temporal-write`) — carries
-the **tag guard** among the identity predicates, immediately **after** the
-primary-key equality and **before** the address's per-axis upper bounds; every
-chained **insert** (the Transaction-Time-Only chain, or the bitemporal `head` / `middle` / `tail`)
-sets the tag column from the subtype's `tagValue` in its Entity Layout position,
-exactly as a non-temporal concrete-subtype insert does (above). There is no temporal
-exception to the resolved-Q9 bind order: the tag guard rides with the identity
-predicates; any gate the temporal write already carries (the optimistic
-`txStart` / physical `in_z` gate, `m-temporal-write`) still binds
-**last**.
-
-| Statement | Canonical Postgres DML | Binds |
-|---|---|---|
-| **Transaction-Time-Only insert** | `insert into reading(id, kind, celsius, in_z, out_z) values (?, ?, ?, ?, ?)` | `[<pk>, <tagValue>, …row…, <txInstant>, infinity]` |
-| **Transaction-Time-Only close** (`terminate` / `amend` step 1) | `update reading set out_z = ? where id = ? and kind = ? and out_z = ?` | `[<txInstant>, <pk>, <tagValue>, infinity]` |
-| **bitemporal inactivation** (`terminate` / `terminateUntil` / `amend` / `*Until` step 1) | `update instrument set out_z = ? where id = ? and kind = ? and thru_z = ? and out_z = ?` | `[<txInstant>, <pk>, <tagValue>, <observedValidEnd>, infinity]` |
-| **bitemporal head / middle / tail insert** | `insert into instrument(id, kind, price, coupon, from_z, thru_z, in_z, out_z) values (?, …, ?)` | `[<pk>, <tagValue>, …domain row…, <from_z>, <thru_z>, <txInstant>, infinity]` |
-
-The close / inactivation addresses its milestone exactly as its standalone form does
-(the Transaction-Time-Only / bitemporal write sequences above) — the primary key plus
-one exclusive upper bound per As-Of Axis, which on a single axis is `out_z` /
-`infinity` alone; the tag guard is inserted **between** the primary key and those
-bounds — `… where id = ? and kind = ? and out_z = ?` for a Transaction-Time-Only
-milestone, `… where id = ? and kind = ? and thru_z = ? and out_z = ?` for a
-bitemporal rectangle — so it touches only the subtype's own milestones in the
-shared table. The chained inserts write the full
-physical row (a milestone always writes the whole row) with the tag column slotted
-after the primary key. The corpus witnesses are `m-inheritance-090` (txtime terminate),
-`-094` (bitemporal terminate), `-096` (bitemporal `terminateUntil`).
+Close or inactivate in the shared table. Bind the tag guard between the
+primary key and the per-axis exclusive upper bounds, with any optimistic
+`txStart` gate last. Each chained insert writes the full milestone row,
+including the subtype's `tagValue` in layout order.
 
 #### Table-per-concrete-subtype temporal writes — own-table routing
 
-Under `table-per-concrete-subtype` each concrete subtype owns its milestone table and
-carries no tag, so a temporal write is the ordinary standalone milestone-chaining
-sequence (`m-temporal-write`) targeting **that subtype's own table** —
-no tag guard, no shared table. The close / inactivation is `update <concrete> set
-out_z = ? where <pk> = ? and out_z = ?` for a Transaction-Time-Only milestone and
-`… where <pk> = ? and thru_z = ? and out_z = ?` for a bitemporal rectangle; every
-chained insert writes `<concrete>`.
-The witnesses are `m-inheritance-091` / `-095` / `-097`.
+Close, inactivate and chain on the concrete subtype's own milestone
+table without a tag guard.
 
 #### Temporal abstract reads — per-branch as-of
 
-A temporal **abstract-target** read composes the injected as-of predicate
-(`m-temporal-read`) with the strategy's abstract-read lowering. Under
-`table-per-hierarchy` it is the single shared-table select of the abstract-read
-lowering above with the injected as-of predicate appended after the tag predicate
-(or, for an abstract-**root** read, after the projection with no tag predicate); the
-raw tag column is still projected so `_type` materializes (`m-inheritance-092`).
-Under `table-per-concrete-subtype` it is the `union all` of the abstract-read
-lowering, and the injected as-of predicate is applied **per branch**: every branch
-carries its own as-of `where` fragment over its own alias, in the same
-Valid-Time-first bind order as a single-entity as-of read (`m-temporal-read` /
-`m-navigate` as-of propagation). Because every concrete branch inherits the same axes
-from the root, each branch's as-of fragment is identical, so the union's binds are
-the per-branch as-of binds repeated in **alphabetical branch order**.
+On the shared table, project the raw tag and append the as-of predicate
+after any tag predicate. For concrete tables, apply it within each branch
+on its own alias, binding Valid Time first in each branch.
 The [Rate read](../compatibility/cases/m-inheritance-093-tpcs-temporal-union-read.yaml)
 shows both dialects projecting the inherited interval columns and casting
 the placeholders for branch-specific columns.
 
 ### valueObject — structured-column read and filter
 
-Under the `Columns` layout a top-level `valueObject` owns one Structured
-Column (`m-value-object`). Reading the whole value object — an
-**instance-form** read selecting its layout `Document` slot — projects that backing
-column through its presence/value pair (`not t0.address is null, t0.address`).
-Reading or filtering an **inner
-attribute** uses a dotted `m-predicate` path through the value object and lowers
-through the `m-dialect` **nested-extraction** seam to a per-dialect extraction. The JSON
-path is always carried as `?` bind(s) (rule 4 — never inlined, which keeps the
-golden SQL a normalizer fixed point); the extraction function and the bind shape
-differ per dialect (`m-dialect`):
-
-| Predicate | Postgres canonical fragment | MariaDB canonical fragment |
-|---|---|---|
-| project the whole object | `not t0.address is null, t0.address` (the adjacent document read pair) | identical |
-| `eq(Class.vo.field, v)` | `jsonb_extract_path_text(t0.address, ?) = ?` | `json_value(t0.address, ?) = ?` |
-| `notEq(Class.vo.field, v)` | `not jsonb_extract_path_text(t0.address, ?) = ?` | `not json_value(t0.address, ?) = ?` |
-| deeper (`vo.a.b`) | `jsonb_extract_path_text(t0.address, ?, ?) = ?` | `json_value(t0.address, ?) = ?` |
-| `greaterThan(vo.geo.num, v)` (numeric) | `cast(jsonb_extract_path_text(t0.address, ?, ?) as double precision) > ?` | `cast(json_value(t0.address, ?) as double) > ?` |
-| `greaterThanEquals` / `lessThan` / `lessThanEquals` | as `greaterThan`, with `>=` / `<` / `<=` | as `greaterThan`, with `>=` / `<` / `<=` |
-| `between(vo.geo.num, lo, hi)` (numeric) | `cast(jsonb_extract_path_text(t0.address, ?, ?) as double precision) between ? and ?` | `cast(json_value(t0.address, ?) as double) between ? and ?` |
-| `in(vo.field, [v, …])` | `jsonb_extract_path_text(t0.address, ?) = any(cast(? as text[]))` | `json_value(t0.address, ?) in (?, …)` |
-| `notIn(vo.field, [v, …])` | `not jsonb_extract_path_text(t0.address, ?) = any(cast(? as text[]))` | `not json_value(t0.address, ?) in (?, …)` |
-| `like(vo.field, p)` | `jsonb_extract_path_text(t0.address, ?) like ?` | `json_value(t0.address, ?) like ?` |
-| `notLike(vo.field, p)` | `jsonb_extract_path_text(t0.address, ?) not like ?` | `json_value(t0.address, ?) not like ?` |
-| `startsWith` / `endsWith` / `contains` | as `like`, the affix pattern bound (plus `escape ?` when escaping changed it) | as `like`, identically |
-| `like(vo.field, p)` (case-insensitive) | `lower(jsonb_extract_path_text(t0.address, ?)) like lower(?)` | `lower(json_value(t0.address, ?)) like lower(?)` |
-| `isNull(vo.field)` | `jsonb_extract_path_text(t0.address, ?) is null` | `json_value(t0.address, ?) is null` |
-| `isNotNull(vo.field)` | `not jsonb_extract_path_text(t0.address, ?) is null` | `not json_value(t0.address, ?) is null` |
-| `exists(Class.vo.single)` | `coalesce(jsonb_typeof(jsonb_extract_path(t0.address, ?)) = ?, false)` | outside the MariaDB lane (`m-dialect`) |
-
-The path bind(s) precede the comparison bind. **The bind order and count are
-per-dialect** (`m-dialect`): Postgres carries **one bind per path segment** (in
-`path` order) then the value; MariaDB carries **one `'$.a.b'` path bind** then the
-value — so a deeper path is three binds on Postgres but two on MariaDB. Because the
-hole structure diverges, the `binds` are authored as a **per-dialect map**
-(`m-case-format`).
+Under `Columns`, project the whole object as the Structured Column's
+Document read pair. For inner fields use `m-dialect` nested extraction.
+Bind the path before operands, one bind per segment on Postgres, one
+for the entire path on MariaDB (`m-case-format` per-dialect binds).
 
 Compare the [single-segment](../compatibility/cases/m-value-object-001-nested-eq.yaml)
 and [nested](../compatibility/cases/m-value-object-002-nested-deep-eq.yaml)
 equality cases for both dialects.
 
-The compared `value` is a **typed** `m-predicate` literal, and which form is bound
-follows `m-dialect`'s two typed-cast tables. An attribute in the **cast** table —
-the numeric family and `boolean` — casts the extraction to its declared neutral
-type before comparing (the fragments in the table above show the uncast form; the
-`greaterThan` rows show the cast one) and binds the **managed value** in that type: a
-`numeric(p, s)` field binds the exact decimal rather than a JSON number, and a
-`boolean` field binds the boolean. Each of the six **text-compared** types —
-`string` included — compares the extraction directly against that type's
-**comparison text** (`m-document-codec`): the characters the extraction itself
-returns, which is the stored text as above. That set is fixed by comparison
-behavior rather than by document form, so `numeric(p, s)` — a JSON string in the
-document — is not in it. A `boolean` field cannot join them either, because the
-two extractions disagree on its characters —
-`jsonb_extract_path_text` returns `true` / `false` where `json_value` returns `1` /
-`0` — so one bound text would match on Postgres and silently match nothing on
-MariaDB. A future dialect with a different
-document type — Snowflake `VARIANT` — uses its own extraction (a `VARIANT` path
-expression) behind the same seam while preserving the path order and result
-semantics. The independent `then.referenceSql` oracle spells the extraction a
-**different** way per dialect, authored as a **per-dialect map** — Postgres uses the
-native `->>` operator with an inline bare key (`t0.address ->> 'city'`), MariaDB uses
-`nullif(json_unquote(json_extract(t0.address, '$.city')), 'null')` (a different
-function family from the `json_value` golden; the `nullif(…, 'null')` restores the
-absence collapse the `json_unquote(json_extract(…))` pair would otherwise lose on a
-JSON `null` leaf) — each a different formulation from its golden extraction that the
-harness asserts returns the same rows (`m-case-format`).
+For typed `m-predicate` literals, follow `m-dialect`'s typed-cast tables.
+Cast comparisons bind the managed value in its declared Neutral Type,
+including exact `numeric(p, s)` and `boolean`. Uncast comparisons bind
+`m-document-codec` comparison text.
 
 #### Value-object field operators
 
-The range operators (`greaterThan` / `greaterThanEquals` / `lessThan` /
-`lessThanEquals`) apply
-the **typed cast** (`m-dialect`) to the extraction before the SQL comparison when
-the attribute's declared type is in that seam's cast table, since text order is not
-numeric order; over a type whose canonical spelling already orders as text they
-compare the extraction directly. `between` follows the same rule and lowers to **one**
-`<extraction> between ? and ?` — never a pair of
-comparisons (`m-predicate`) — binding the JSON path first, then `lower`, then
-`upper`. `in` lowers the membership over the extraction — the cast extraction for
-a casting type — to Postgres `<extraction> = any(cast(? as <type>[]))` and MariaDB
-`<extraction> in (?, …)`: the JSON path bind(s) first, then the list in `values`
-order, as one array bind on Postgres and one bind per value on MariaDB. `notIn`
-is the same fragment under a **leading `not`**, adding no bind.
-
-The five string predicates apply **no** cast — their leaf is `String` by the
-non-string-member rule (`m-predicate`), so the extraction is already the text they
-match — and lower to `<extraction> like ?`, `notLike` to
-`<extraction> not like ?` (the **infix** negation the scalar `notLike` renders, not
-the leading `not` the membership and presence forms normalize
-to). The bind order is the JSON path bind(s), then the pattern, then
-the escape character when the affix escaping actually changed the literal; the
-`escape ?` clause and its bind are emitted **only** then, exactly as the scalar
-affix forms do. Under `caseInsensitive` both sides fold —
-`lower(<extraction>) like lower(?)` — which changes no bind count. The worked
-escape example is the scalar one applied to a nested extraction:
-`contains(Customer.address.street, '50%')` binds the path, then `'%50\%%'`,
-then `'\'`.
-
-`isNull` lowers to `<extraction> is null` and `isNotNull` to a
-**leading `not`** (`not <extraction> is null`) — the same negation normalization the
-column `isNotNull`/`notIn`/`notEq` forms use. Because every not-present state casts
-or compares SQL `NULL` (the absence-collapse rule, `m-predicate`), all of these
-exclude the four not-present states identically, and `isNull` matches
-exactly them.
+Apply the scalar operator forms to the extraction, including typed
+casts for ranges and membership. Bind each path before that operator's
+operands. Keep one `between`, membership's dialect-specific list form,
+infix `not like` and leading `not` for `notIn`, `notEq` and `isNotNull`.
+Apply case folding to both sides and bind `escape ?` only where the
+scalar form does. For `exists` on a single occurrence Postgres uses
+`coalesce(jsonb_typeof(jsonb_extract_path(t0.address, ?)) = ?, false)`,
+outside the MariaDB lane.
 
 See the [numeric cast](../compatibility/cases/m-value-object-009-nested-gt-cast.yaml)
 and [absence](../compatibility/cases/m-value-object-013-nested-is-null-collapse.yaml) cases.
 
-The `then.referenceSql` oracle for a numeric predicate coerces a **different** way
-per dialect (Postgres `(t0.address -> 'geo' ->> 'elevation')::double precision`,
-MariaDB `nullif(json_unquote(json_extract(t0.address, '$.geo.elevation')), 'null') + 0`
-— arithmetic coercion of an independent extraction rather than the golden's explicit
-`cast(json_value(…) as double)`), each an independent formulation returning the same
-rows. **All accepted not-present paths collapse identically on both dialects.**
-The MariaDB golden extraction is `json_value` precisely because it maps an
-explicit JSON-null occurrence or leaf — like a missing key and a SQL `NULL`
-column — to SQL `NULL` (as Postgres `jsonb_extract_path_text` does), so every
-accepted not-present state casts or compares SQL `NULL` and the absence-collapse
-rule (`m-predicate`) holds portably. The compatibility corpus pins those paths on
-Postgres **and** MariaDB (`m-value-object-013` asserts them at `geo.country`);
-wrong-kind stored state is covered by classified invalid-data tests.
+Every accepted absence state collapses to SQL `NULL` (`m-predicate`).
 
 #### Quantifiers over a many value object
 
-A `multiplicity: many` value object is an ordered JSON **array** in the same column
-(`m-value-object`). Filtering it lowers through the `m-dialect` **array-traversal**
-seam, which the two dialects spell with **different function families** (Postgres a
-correlated `jsonb_array_elements` unnest, MariaDB the `json_contains` / `json_length`
-containment family — `m-dialect` explains why MariaDB does not use `JSON_TABLE`).
-The path segment(s) reaching the array are `?` binds (rule 4) exactly as for the
-scalar extraction, so the `binds` are a **per-dialect map** (`m-case-format`); the
-element alias is the next alias after the root (`t1`, or `t1`/`t2` for two
-independent quantifiers).
-
-**Both dialects guard against a non-array `many` value.** A quantifier
-(`m-predicate`) reads a member that is a SQL `NULL` column, a missing key, an
-explicit JSON `null`, a JSON scalar, **or a JSON object** as **zero elements**. A member stored as a non-array is a real state (the JSON is
-schema-flexible), and each dialect's traversal MUST read it as zero elements, never
-as an error or a spurious element. So the canonical fragment carries an
-**array-type guard**:
+Bind paths to a `many` array as above. Allocate the next alias per
+Postgres quantifier. Both dialects must guard the traversal so SQL `NULL`,
+missing keys and every non-array JSON value yield zero elements.
 
 - **Postgres** — the strict `jsonb_array_elements` **errors** on a non-array
   argument, so the array is reached through a `case` that yields the extracted
@@ -2296,103 +1274,32 @@ as an error or a spurious element. So the canonical fragment carries an
 | `none(Class.vo.arr, <compound>)` (no element) | `not exists (select 1 from jsonb_array_elements(<arr>) t1 where <compound on t1>)` | `not coalesce(<g> and json_contains(t0.address, ?, ?), ?)` |
 | `all(Class.vo.arr, <compound>)` (every element) | `not exists (select 1 from jsonb_array_elements(<arr>) t1 where not (<compound on t1>) is true)` | — outside the MariaDB lane; reject per `m-dialect` |
 
-On Postgres the array is reached with `jsonb_extract_path` (the **jsonb** sibling of
-the `jsonb_extract_path_text` extraction — it returns the array, not text) inside the
-`<arr>` guard and unnested by the **strict** `jsonb_array_elements`, so a NULL
-column, a missing key, a JSON `null`, a JSON scalar, or a JSON object all yield
-**zero** elements; an element's own field is read with the ordinary
-`jsonb_extract_path_text` over the element alias `t1.value`. On MariaDB the
-`json_contains(col, candidate, path)` predicate binds a candidate JSON document and
-the array path; containment against an array is **any-element**, and a candidate
-object with several fields forces one element to carry **all** of them
-(same-element). The `<g>` guard is required because `json_length` of a JSON scalar
-(or JSON `null`) is `1` and `json_contains` matches a JSON **object** that happens
-to contain the candidate — either would wrongly treat a non-array `phones` as
-present without the guard. The negated forms wrap the guarded containment / length
-in `coalesce(…, 0)` so an empty array, a NULL column, **and** a non-array value all
-fall on the matching side of the leading `not` — all indistinguishable here, exactly
-as `m-predicate`'s quantifier carriers require.
+On Postgres read nested arrays with `jsonb_extract_path` and element
+fields with `jsonb_extract_path_text` on `t1.value`. MariaDB binds
+`json_contains(col, candidate, path)` with one candidate per quantifier.
+All constrained paths must match within one element. Wrap negated
+guarded length and containment in `coalesce(…, 0)` under `not`.
 
-**The candidate document comes from `m-document-codec`, and it is a third bind
-form.** It is that module's `encodeCandidate` over the element's own shape: each
-constrained path placed where the stored element would place it — nesting through a
-`one` occurrence exactly as the document nests — and spelled with that leaf's
-**document encoding**. Neither literal of the scalar split above works here, and
-neither fails loudly: `json_contains` compares **JSON values**, so a `boolean`
-element bound as the managed value its cast comparison takes gives the candidate
-`{"flag": 1}`, which matches no element storing a JSON boolean, and a
-`numeric(p, s)` bound the same way gives `{"amt": 1.50}`, which matches no element
-storing the exact digit string `"1.50"`. A `date`, `uuid`, or `bytes` candidate a
-host serializer produced would miss for the same reason — the stored element
-carries the codec's canonical spelling and containment is exact. So the candidate
-is built through the codec, never assembled around a predicate literal, exactly as
-the atomic document write is; the dialect adapts the finished candidate to its
-structured-document type at bind time.
-
-**The candidate therefore rides the bind list as a document, not as its rendered
-text**, exactly as the atomic value-object write's document does (below): the
-serialized form is what the MariaDB adapter produces *below* this seam, so it is
-neither this lowering's output nor a golden's authored value (`m-case-format`). A
-golden that spelled the candidate as text would fix a key order and a separator
-convention that nothing specifies, and two conforming implementations whose
-serializers differ by one space would then disagree on a document
-`m-document-codec` says is one value.
-
-**One constrained path, one candidate key.** The lowering builds
-`encodeCandidate`'s constraints from the element predicates of the quantifier's
-`where`, one entry per constrained element-relative path. A conjunction that constrains the **same** path twice with the same value is
-one constraint and collapses to one entry; one that constrains it with two
-**different** values has no candidate at all — an object carries one value per key,
-and dropping either constraint yields a candidate that matches elements the
-predicate excludes — so it is outside the containment seam and MariaDB rejects it
-with the capability diagnostic (`m-dialect`, "Scope of the containment golden").
-Postgres, whose element predicates ride one alias rather than one object, lowers it
-unchanged and answers with no rows.
+Bind a document from `m-document-codec` `encodeCandidate` over the
+element shape. The adapter handles serialization. Use each leaf's
+document encoding and nest through `one` occurrences. Collapse equal
+constraints on one path into one key. Different values for one path
+require a MariaDB capability diagnostic. Postgres evaluates both on
+one alias.
 
 Compare the [single equality](../compatibility/cases/m-value-object-017-nested-any-element-eq.yaml)
 and [same-element conjunction](../compatibility/cases/m-value-object-019-nested-exists-scoped-where.yaml).
 
-Two quantifiers joined by `and` — `and(any(phones, eq(type, 'home')), any(phones,
-eq(number, '555-9999')))` — lower to **two independent** checks (Postgres two
-`exists` subqueries with aliases `t1`, `t2`, each with its own `<arr>` guard; MariaDB
-two `<g> and json_contains` conjuncts — each quantifier self-guards), so a row whose
-two fields live in *different* elements matches — the discriminating contrast with
-the one-element form above (`m-predicate`; corpus
-`m-value-object-018` vs `-019`). The independent `then.referenceSql` oracle spells
-the traversal a **different** way per dialect: Postgres the `@>` containment operator
-(`t0.address -> 'phones' @> '[{"type":"home"}]'`, which natively returns false on a
-non-array) and `jsonb_array_length` (under a `jsonb_typeof` guard), MariaDB an
-array-type-guarded `JSON_TABLE(…)` element unnest (parse-only, executed against real
-MariaDB — the element-unnest golden SQL cannot use, since its `COLUMNS ( … PATH '…')`
-paths cannot be `?` binds and do not normalize). Corpus `m-value-object-021` /
-`-022` pin the positive and negated element semantics against valid arrays and
-accepted absence states. The wrong-kind collapse remains a lowering requirement
-so predicates are total over invalid stored state, but invalid fixture rows are
-classified at publication rather than used as ordinary result witnesses.
-
-A range, a negated membership, or a string predicate inside a quantifier's
-`where` composes the same way. The bind order is the guarded unnest's own binds first, then the
-element path segment(s), then the predicate's own binds in authored order — `lower`
-then `upper` for a range, the list for a membership (one array bind on Postgres),
-the pattern (then the
-escape character, when escaping applies) for a string predicate. Because the whole
-range, list, or pattern rides **one** element predicate on **one** alias, a single
-element must satisfy it (`m-predicate`).
+Each quantifier has its own guard and alias or containment test. Bind
+the guarded unnest first, then each element path and its predicate's
+operands in authored order. Wrong-kind collapse applies even over
+invalid stored state. Publication owns classification.
 
 Examples cover a [range](../compatibility/cases/m-value-object-050-nested-any-element-between.yaml),
 a [prefix](../compatibility/cases/m-value-object-058-nested-any-element-starts-with.yaml)
 and [negated membership](../compatibility/cases/m-value-object-051-nested-any-element-not-in.yaml).
 
-The MariaDB `json_contains` golden expresses **equality/containment** element
-predicates only (`any` / `none` whose `where` is an equality or a conjunction of
-equalities **over distinct paths**); every other element predicate — a range,
-`notEq`, a membership, a string predicate, an `or` / `not`, two values for one path
-— and every `all` need a set-returning unnest, which lies **outside what the
-MariaDB containment seam can express**; a MariaDB implementation rejects them with a
-capability diagnostic rather than lowering them (`m-dialect`, *The MariaDB lane*).
-Postgres's `jsonb_array_elements` lowering is fully general; the corpus's
-**dual-dialect** value-object quantifier coverage is equality-based accordingly, so
-these forms carry a Postgres golden only.
+For the containment capability boundary see `m-dialect`, *The MariaDB lane*.
 
 #### Scalar collection quantifiers
 
@@ -2403,15 +1310,7 @@ over its document path), the same correlated `exists` on Postgres, the same
 value `t1.value` rather than a document. An operation over the element reads
 `m-dialect`'s **scalar element projection**: the element's declared JSON kind
 guards a typed projection, so a wrong-kind or JSON-`null` element is an unknown
-candidate rather than a coerced value:
-
-```yaml
-# all(Basket.scores, greaterThan(0)):
-- sql:
-    postgres: … where not exists (select 1 from jsonb_array_elements(case when jsonb_typeof(t0.scores) = ? then t0.scores else cast(? as jsonb) end) t1 where not (case when jsonb_typeof(t1.value) = ? then cast(t1.value #>> ? as bigint) end > ?) is true)
-  binds:
-    postgres: ['array', '[]', 'number', '{}', 0]
-```
+candidate.
 
 The binds run guard first, then each operation's kind and empty-path binds before
 its own operands. A collection read through a single value object or a to-one
@@ -2430,73 +1329,19 @@ for the replacement boundary.
 
 ### Relational Document Layout — document-path predicates and ordering
 
-Under Relational Document Layout a predicate or ordering term over a
-document-resident member lowers through the **same** `m-dialect` extraction and
-typed-cast seams the nested value-object forms above already use. Two things
-change, and nothing else does.
-
-**The extraction target and path come from Member Placement, not from a string.**
-The member's placement (`m-storage-layout`) supplies the Structured Column and
-the complete Document Path; SQL binds that path's segments in the dialect's own
-shape and never re-splits an authored dotted spelling, appends an occurrence name
-by hand, or reconstructs a path from member names. A document-resident top-level
-Attribute is a one-segment path — the ordinary scalar comparison that would have
-been `t0.display_name = ?` under Columns layout becomes an extraction over
-`t0.payload` with one path bind.
-
-**Whether the extraction casts is fixed by the declared Neutral Type.** The
-extraction yields text, and `m-dialect`'s two typed-cast tables say which types do
-what: a member of the **numeric family** — `int32`, `int64`, `float32`, `float64`,
-`numeric(p,s)` — and a `boolean` member cast through the typed-cast form before
-comparing, exactly as a numeric value-object field does; each of the six
-**text-compared** types — `string`, `bytes`, `date`, `time`, `timestamp`, `uuid` —
-compares the extracted text directly, with no cast, because the canonical Wire
-spelling `m-wire` defines and `m-document-codec` stores already equates and
-orders correctly as text. Which family a type falls in is a comparison-behavior
-question, not a document-form one: `numeric(p, s)` encodes as a JSON string and
-casts with the numeric family regardless. Those two tables are closed over the
-declarable types, so no document-resident member is left without a comparison
-form.
-
-**Which literal is bound follows the same split, and the two are not
-interchangeable.** A text comparison binds the type's **comparison text**
-(`m-document-codec`) — the characters the extraction itself returns, which for
-those six spellings is the stored text unquoted. A cast comparison binds the
-**managed value in its declared Neutral Type**, because the cast has already moved
-the comparison into the engine's own type system. Neither side may substitute the member's document
-encoding for the other's answer:
-
-- a `numeric(p, s)` member encodes as an exact digit string, so there is no
-  encoded JSON number to bind; producing one would compare
-  `cast(<extraction> as decimal(p, s))` against a binary float and match every
-  stored decimal that rounds to the same float, not the one that equals the
-  literal;
-- a `boolean` member encodes as a JSON boolean, and the two dialects extract it as
-  different characters — `true` / `false` on Postgres, `1` / `0` on MariaDB — so it
-  has no comparison text at all and compares through its cast instead.
-
-Everything else is unchanged: the absence collapse, the operator-by-operator
-fragments, the negation normalizations, the per-dialect bind-hole divergence that
-makes `binds` a per-dialect map, and the `many` traversal seam with its MariaDB
-containment scope.
+Use Member Placement's Structured Column and complete Document Path
+(`m-storage-layout`). Bind segments in dialect order without rebuilding
+the path from names. A document-resident top-level Attribute has one
+segment. Apply the same extraction, typed casts, comparison binds,
+absence collapse and traversal as for nested fields, including typed
+extraction for ordering.
 
 #### Variant partitioning for a non-uniform path
 
-A shared table-per-hierarchy document is **heterogeneous**: two disjoint sibling
-branches may derive one Document Path (`m-storage-layout`), and a subtype-only
-member's key is simply absent from a sibling variant's document. A cast over such
-a path must therefore never evaluate against a row of the wrong variant.
-
-**When a path is applicable to every concrete variant the statement selects,
-nothing changes**: one statement, one extraction, the tag predicate composed as
-today. Existing uniform-path statement counts, bind order, and golden SQL do not
-move.
-
-**When a path is not applicable to every concrete variant the statement selects,
-the read is partitioned by variant** as one `union all` of tag-filtered branches,
-so each branch's extraction and cast see only rows of its concrete variant. The
-branches retain canonical concrete order and branch-local bind order; the read
-remains one statement and one Database Call.
+Use ordinary shared-table lowering when a path applies to every selected
+concrete variant. Otherwise isolate extraction and casts in a single
+`union all` of tag-filtered branches in canonical concrete order with
+branch-local bind order. This remains one statement and one Database Call.
 
 The branches are exactly the statement's selected composed variants, so a row
 whose stored tag names no composed concrete subtype matches no branch. It never
@@ -2527,18 +1372,6 @@ atomic acquisition. Ordering, limit, projection order, result form, and document
 decoding retain the same outer-read rules as an unpartitioned TPH
 read, save that a locking offset page selects its window inside its candidate
 relation rather than on the locking select (*Offset pages*).
-
-Partitioning is required rather than merely preferred, because the alternative
-was measured not to hold. Wrapping the cast in a tag-aware `case` is not
-sufficient on PostgreSQL, whose documented constant-folding of a `case` branch
-can raise from a branch no row reaches; and placing the tag predicate elsewhere
-in the `where` clause is plan-dependent, since a subquery that becomes an
-optimization barrier evaluates the cast before the filter. MariaDB fails
-differently and worse: a failed `CAST` in a non-data-modifying statement is a
-warning rather than an error under every `SQL_MODE`, so the same query returns a
-**silently coerced** value instead of raising. One engine's hard error and the
-other's wrong answer are not a portable contract, which is why the guard is a
-statement-shape rule rather than an expression-shape rule.
 
 A **broad polymorphic read** resolves the variant tag first and decodes only that
 variant's applicable document shape, so projection needs no partitioning: the
