@@ -2298,12 +2298,8 @@ _READ_ONLY_READ_LOCK_GOLDEN_REASON: Final[str] = (
 )
 
 _WIRE_EDIT_OCCURRENCE_REASON: Final[str] = (
-    "the portable Wire `mutate` adapter's whole-occurrence replacement, graded from the "
-    "case's own `expectRows` by the reference harness and by the Python compatibility "
-    "run test `test_edit_occurrence_run_grades_each_derived_copy`. The idiomatic copy "
-    "verb and its native state witnesses are exercised by "
-    "the edit-shape examples, so repeating this mapping-only adapter spelling in the API "
-    "suite would not add a developer surface"
+    "the compatibility sweep grades Wire mutation against expectRows. "
+    "The edit stories exercise Python's public copy verb."
 )
 
 _TARGET_REPLACEMENT_TWIN_REASON: Final[str] = (
@@ -2738,6 +2734,10 @@ CASE_SKIP_REASONS: Final[dict[str, str]] = {
     # -- m-navigate / m-read-planning: Relational Document Layout traversals ----- #
     "m-navigate-025": _DOCUMENT_LAYOUT_RELATIONSHIP_REASON,
     "m-read-planning-024": _DOCUMENT_LAYOUT_RELATIONSHIP_REASON,
+    **{
+        f"m-read-planning-{number:03d}": _ORDERS_GRAPH_SIBLING_REASON
+        for number in (12, 21, 22, 23, 25, 26, 27)
+    },
     # -- m-read-planning: back-reference levels ---------------------------------- #
     "m-read-planning-031": _ORDERS_GRAPH_SIBLING_REASON,
     "m-read-planning-032": _BACK_REFERENCE_PATH_REFUSAL_REASON,

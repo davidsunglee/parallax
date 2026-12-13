@@ -707,7 +707,7 @@ def test_the_root_as_of_pin_propagates_to_a_temporal_child_level(
     corpus_case: CaseLoader,
 ) -> None:
     case = corpus_case(_TEMPORAL_DEEP_FETCH)
-    reads = ScriptedReads(results=[_POLICIES, _COVERAGES])
+    reads = ScriptedReads(results=[_POLICIES, _COVERAGES, _POLICIES])
 
     assert_case_read(case, reads)
 
@@ -1485,7 +1485,7 @@ def test_a_union_level_decodes_a_document_spelled_like_its_type(
 ) -> None:
     case = _document_column_spelled_type(damaged_case(_DOCUMENT_KEY_UNION))
 
-    assert_case_read(case, ScriptedReads(results=[_SHEETS, _DOCUMENT_RATES]))
+    assert_case_read(case, ScriptedReads(results=[_SHEETS, _DOCUMENT_RATES, _SHEETS]))
 
 
 def _scenario_row_read_of_a_note(case: Case, model: Model, row: dict[str, Any]) -> Case:

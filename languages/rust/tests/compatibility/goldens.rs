@@ -3,7 +3,6 @@
 //! the pointer of the step that authors them, and the emissions an envelope
 //! carries.
 
-use std::fs;
 use std::path::{Path, PathBuf};
 
 use parallax_yaml_json::JsonValue;
@@ -13,19 +12,6 @@ pub fn root() -> PathBuf {
         .join("../../../../..")
         .canonicalize()
         .unwrap()
-}
-
-pub fn cases(root: &Path) -> Vec<PathBuf> {
-    let mut paths: Vec<PathBuf> = fs::read_dir(root.join("core/compatibility/cases"))
-        .unwrap()
-        .map(|entry| entry.unwrap().path())
-        .filter(|path| {
-            path.extension()
-                .is_some_and(|extension| extension == "yaml")
-        })
-        .collect();
-    paths.sort();
-    paths
 }
 
 pub fn get<'v>(value: &'v JsonValue, key: &str) -> Option<&'v JsonValue> {
@@ -49,10 +35,22 @@ pub fn sequence(value: Option<&JsonValue>) -> &[JsonValue] {
     }
 }
 
+/// Dispatch has no dedicated error code. Its diagnostic must name the lane.
+pub fn dispatched(envelope: &JsonValue, command: &str, lane: &str) -> bool {
+    let [diagnostic] = sequence(get(envelope, "diagnostics")) else {
+        return false;
+    };
+    text(get(envelope, "command")) == command
+        && text(get(diagnostic, "code")) == format!("{command}-failed")
+        && text(get(diagnostic, "message"))
+            .split_whitespace()
+            .any(|word| word == lane)
+}
+
 /// A statement as a comparison reads it: the pointer of the step it belongs
 /// to, the purpose it names, its normalized Postgres text and its Postgres
 /// binds.
-pub type Read = (String, String, String, JsonValue);
+pub type Read = (String, Option<JsonValue>, String, JsonValue);
 
 /// The statements a case states, each under the pointer of the step its
 /// golden is authored at; a choreography's, round by round and node by node;
@@ -183,7 +181,7 @@ pub fn statement(entry: &JsonValue) -> (String, JsonValue) {
 /// `entry`, a golden or an emission, read under `pointer`.
 fn read(pointer: String, entry: &JsonValue) -> Read {
     let (sql, binds) = statement(entry);
-    (pointer, text(get(entry, "purpose")).to_owned(), sql, binds)
+    (pointer, get(entry, "purpose").cloned(), sql, binds)
 }
 
 /// The statements an envelope emitted, each under its case pointer, read as

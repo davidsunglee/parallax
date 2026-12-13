@@ -3,8 +3,9 @@
 # proven on BOTH dialects (m-read-planning "Ordered to-many children" + m-dialect NULL
 # ordering).
 model: models/orders.yaml
-tags: [m-read-planning, m-object-query, m-dialect, orderBy, ordering, nulls, nullable, relationship]
+tags: [m-read-planning, m-object-query, m-dialect, orderBy, ordering, nulls, nullable, relationship, slice-snapshot-1]
 shape: read
+compileEligibility: { mode: run-only, reason: query-result-dependent }
 when:
   objectQuery:
     target: parallax.compatibility.Order

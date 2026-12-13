@@ -1,13 +1,4 @@
-"""The graph comparator's collection kinds (`m-case-format` "Graph comparison
-distinguishes collection kinds").
-
-The run sweep and the API-suite story lane share one comparator
-(`_support/corpus.py`), so which array it compares positionally is a grading
-contract of its own: a Value Object `many` occurrence's element order is semantic
-(`m-value-object`), while a root result set and a relationship collection are
-multisets. Both are arrays of objects, and these cases hold the comparator to the
-declaration rather than to the shape of the value.
-"""
+"""Regression checks for the shared graph and row comparators."""
 
 from __future__ import annotations
 
@@ -49,12 +40,28 @@ def test_a_root_result_set_compares_as_a_multiset() -> None:
     compare_graph(observed, expected, kinds)
 
 
-def test_a_relationship_collection_compares_as_a_multiset() -> None:
-    expected, kinds = _authored_graph("m-read-planning-018")
-    observed = copy.deepcopy(expected)
-    customer = cast("dict[str, Any]", observed["Customer"][0])
-    customer["locations"] = list(reversed(cast("list[Any]", customer["locations"])))
-    compare_graph(observed, expected, kinds)
+def test_declared_child_order_is_independent_of_golden_order() -> None:
+    ordered, kinds = _authored_graph("m-read-planning-018")
+    reversed_children = copy.deepcopy(ordered)
+    reversed_children["Customer"][0]["locations"].reverse()
+    compare_graph(ordered, reversed_children, kinds)
+    with pytest.raises(AssertionError, match="locations"):
+        compare_graph(reversed_children, ordered, kinds)
+
+
+@pytest.mark.parametrize(
+    "case_id", ["m-read-planning-021", "m-read-planning-022", "m-read-planning-023"]
+)
+def test_nullable_child_order_checks_placement_and_direction(case_id: str) -> None:
+    expected, kinds = _authored_graph(case_id)
+    relation = next(name for name in expected["Order"][0] if name.startswith("notes"))
+    compare_graph(expected, expected, kinds)
+    for index in (0, 1):
+        changed = copy.deepcopy(expected)
+        children = changed["Order"][0][relation]
+        children[index], children[index + 1] = children[index + 1], children[index]
+        with pytest.raises(AssertionError, match=relation):
+            compare_graph(changed, expected, kinds)
 
 
 def test_a_child_level_value_object_many_compares_positionally() -> None:

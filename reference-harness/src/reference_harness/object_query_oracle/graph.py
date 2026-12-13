@@ -497,7 +497,7 @@ def assert_milestone_partition(
 ) -> None:
     """Assert ``then.graphs`` against milestone rows and the nodes built from them.
 
-    ``nodes`` is positionally aligned with ``root_rows``. For a page, roots
+    ``nodes`` is positionally aligned with ``root_rows``. For a page or stream, roots
     within each pin keep their delivered order and the entries follow chronological
     milestone rank.
     """

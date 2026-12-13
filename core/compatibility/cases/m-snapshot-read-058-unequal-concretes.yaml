@@ -40,6 +40,7 @@ then:
     - sql:
         postgres: select t0.id, t0.title, t0.folder_id, t0.body, not t0.annotation is null, t0.annotation from px.memo t0 where t0.folder_id = any(cast(? as bigint[]))
       binds: [[100, 102]]
+  referenceSql: select id, name from px.folder where id in (100, 102) order by id
   graph:
     Folder:
       - id: 100

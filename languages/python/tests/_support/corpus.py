@@ -17,6 +17,7 @@ if TYPE_CHECKING:
         EntityIdentity,
         Metamodel,
         OccurrenceMetadata,
+        RelationshipOrder,
         ValueObjectMetadata,
     )
     from tests._support.bind_positions import BindPosition
@@ -264,19 +265,7 @@ def wire_value_deep(value: object) -> object:
 
 @dataclass(frozen=True, slots=True)
 class CollectionKinds:
-    """The model a graph observation is graded against, and where it sits in it.
-
-    `m-case-format` ("Graph comparison distinguishes collection kinds") compares a
-    root result set and a relationship collection as MULTISETS. A Value Object
-    `many` occurrence is compared POSITIONALLY, as are a page's roots when
-    ``ordered_roots`` is set. All are arrays of objects in an assembled graph:
-    only the declaration at the key does, and comparison walks the model beside
-    the value.
-
-    ``entity`` names the Entity whose own node the observation IS, for a lane that
-    grades one node at a time; absent, the observation is the root-keyed whole
-    graph, whose keys name the read's own result Entities.
-    """
+    """Pages and streams preserve root order. Ordinary roots form a multiset."""
 
     model: Metamodel
     entity: str | None = None
@@ -298,6 +287,7 @@ class _Key:
 
     ordered: bool | None
     level: _Level | None
+    order_by: tuple[RelationshipOrder, ...] = ()
 
 
 _UNDECLARED: Final = _Key(None, None)
@@ -332,8 +322,7 @@ class _Node:
             return _occurrence_key(self.model, occurrence)
         if self._collection(name):
             return _SCALAR_COLLECTION
-        related = self._related(name)
-        return _UNDECLARED if related is None else _Key(False, related)
+        return self._related(name)
 
     def _collection(self, name: str) -> bool:
         """Whether ``name`` denotes a scalar collection Attribute, family-wide."""
@@ -361,8 +350,7 @@ class _Node:
             None,
         )
 
-    def _related(self, name: str) -> _Node | None:
-        """The node level one relationship view key reaches, broad or narrowed."""
+    def _related(self, name: str) -> _Key:
         from parallax.core.internal.relationship import relationship_facet_of
 
         local = name.split("[", 1)[0]
@@ -375,9 +363,12 @@ class _Node:
             None,
         )
         if declared is None:
-            return None
+            return _UNDECLARED
         direction = relationship_facet_of(self.model).relationship(declared.identity)
-        return None if direction is None else _node_level(self.model, direction.join.target.entity)
+        assert direction is not None
+        return _Key(
+            False, _node_level(self.model, direction.join.target.entity), direction.order_by
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -467,8 +458,38 @@ def _values_equal(observed: object, expected: object, key: _Key, path: str) -> b
                     zip(observed_items, expected_items, strict=True)
                 )
             )
+        if key.order_by:
+            _check_child_order(key, observed_items, path)
         return _unordered_equal(observed_items, expected_items, element, path)
     return _scalar_equal(observed, expected)
+
+
+def _check_child_order(key: _Key, children: list[Any], path: str) -> None:
+    """Only the published list owes the declared order. Tied children can permute."""
+    from itertools import pairwise
+
+    from parallax.core.internal.metamodel import NullPlacement, SortDirection
+    from parallax.core.internal.wire import decode_wire
+
+    assert isinstance(key.level, _Node)
+    for left, right in pairwise(children):
+        for term in key.order_by:
+            name = term.attribute.name
+            a, b = left[name], right[name]
+            if a == b:
+                continue
+            if a is None or b is None:
+                ordered = (a is None) == (term.nulls is NullPlacement.NULLS_FIRST)
+            else:
+                attr = key.level.view.applicable_attribute(name)
+                assert attr is not None
+                first: Any = decode_wire(attr.type, a)
+                second: Any = decode_wire(attr.type, b)
+                if first == second:
+                    continue
+                ordered = (first < second) == (term.direction is SortDirection.ASCENDING)
+            assert ordered, f"{path}: children out of order at {name}: {a!r}, {b!r}"
+            break
 
 
 def _unordered_equal(

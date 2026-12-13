@@ -1,8 +1,9 @@
 # Includes exact deduplication — repeating one literal path is the same include set
 # as spelling it once, so the canonical document and plan retain one child level.
 model: models/orders.yaml
-tags: [m-read-planning, m-object-query, includes-dedup]
+tags: [m-read-planning, m-object-query, includes-dedup, slice-snapshot-1]
 shape: read
+compileEligibility: { mode: run-only, reason: query-result-dependent }
 when:
   objectQuery:
     target: parallax.compatibility.OrderItem

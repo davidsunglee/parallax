@@ -31,6 +31,15 @@
       "allOf": [
         {
           "if": {
+            "properties": {
+              "when": { "properties": { "objectQuery": { "required": ["includes"] } } },
+              "then": { "properties": { "statements": { "minItems": 1 } } }
+            }
+          },
+          "then": { "properties": { "then": { "required": ["referenceSql"] } } }
+        },
+        {
+          "if": {
             "required": ["when"],
             "properties": { "when": { "required": ["stream"] } }
           },

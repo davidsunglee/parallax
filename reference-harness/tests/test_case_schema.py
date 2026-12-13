@@ -1574,6 +1574,17 @@ def test_schema_accepts_a_streamed_read_case() -> None:
     assert _is_valid(_streamed_read_case())
 
 
+def test_a_deep_fetch_requires_a_root_reference_exactly_when_it_issues_sql() -> None:
+    case = _streamed_read_case()
+    assert _is_valid(case)
+    case["when"]["objectQuery"]["includes"] = [{"segments": [{"rel": "Order.items"}]}]
+    assert not _is_valid(case)
+    case["then"]["referenceSql"] = "select id from orders"
+    assert _is_valid(case)
+    case["then"] = {"statements": [], "graph": {"Order": []}, "databaseCalls": 0}
+    assert _is_valid(case)
+
+
 def _corruption() -> dict[str, Any]:
     return {"entity": "Order", "key": 1, "member": ["profile", "city"], "value": 7}
 

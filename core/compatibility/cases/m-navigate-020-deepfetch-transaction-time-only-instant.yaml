@@ -31,6 +31,9 @@ then:
         postgres: select t0.id, t0.invoice_id, t0.amount, t0.in_z, t0.out_z from px.invoice_line t0 where t0.invoice_id = any(cast(? as bigint[])) and t0.in_z <= ? and t0.out_z > ?
         mariadb: select t0.id, t0.invoice_id, t0.amount, t0.in_z, t0.out_z from px.invoice_line t0 where t0.invoice_id in (?) and t0.in_z <= ? and t0.out_z > ?
       binds: { postgres: [[100], "2024-02-01T00:00:00.000000Z", "2024-02-01T00:00:00.000000Z"], mariadb: [100, "2024-02-01T00:00:00.000000Z", "2024-02-01T00:00:00.000000Z"] }
+  referenceSql:
+    postgres: select id, name, in_z, out_z from px.invoice where '2024-02-01T00:00:00Z' >= in_z and '2024-02-01T00:00:00Z' < out_z
+    mariadb: select id, name, in_z, out_z from px.invoice where '2024-02-01' >= in_z and '2024-02-01' < out_z
   graph:
     Invoice:
       - id: 100

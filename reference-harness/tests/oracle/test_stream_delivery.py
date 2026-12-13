@@ -437,6 +437,14 @@ def test_a_result_filling_its_final_page_exactly_costs_no_terminal_statement(
     assert reads.calls[2][1] == ([1, 2, 3, 42], 2, 2, 3, [1, 2, 3, 42], 3, 3)
 
 
+def test_a_stream_refuses_reversed_roots_across_pages(damaged_case: CaseLoader) -> None:
+    case = damaged_case(_EXACT_MULTIPLE)
+    case.then["graph"]["Order"].reverse()
+
+    with pytest.raises(CaseFailure, match="delivered graph"):
+        assert_case_read(case, ScriptedReads(results=_exact_multiple_script()))
+
+
 _BEASTS: dict[int, dict[str, Any]] = {
     1: {"id": 1, "kind": "wolf", "name": "Akela", "keeper_id": 10, "howl": "aroo"},
     2: {"id": 2, "kind": "bear", "name": "Baloo", "keeper_id": 11, "howl": None},
@@ -1270,6 +1278,14 @@ def test_a_milestone_page_continuing_from_another_milestone_is_refused(
 
     with pytest.raises(CaseFailure, match="Continuation Order coordinate"):
         assert_case_read(case, reads)
+
+
+def test_a_stream_refuses_reversed_roots_within_a_milestone(damaged_case: CaseLoader) -> None:
+    case = damaged_case(_HISTORY_BOUNDARY)
+    case.then["graphs"][0]["graph"]["InvoiceLine"].reverse()
+
+    with pytest.raises(CaseFailure, match="assembled graph"):
+        assert_case_read(case, ScriptedReads(results=_history_script()))
 
 
 def test_a_streamed_milestone_graph_claiming_the_wrong_root_is_refused(

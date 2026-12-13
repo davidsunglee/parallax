@@ -29,6 +29,7 @@ then:
     - sql:
         postgres: select t0.id, t0.lease_id, t0.note_text from px.lease_note t0 where t0.lease_id = any(cast(? as bigint[]))
       binds: [[10]]
+  referenceSql: select id, tenant_id, term, in_z, out_z from px.lease where out_z = 'infinity'
   graph:
     Lease:
       - id: 10

@@ -1,44 +1,26 @@
-//! The claimed corpus run against the pinned server through the in-process
-//! adapter: every case the described claim selects is answered, and its run
-//! envelope agrees with what the case states. A case on the
-//! `api-conformance` lane is answered `error`, since the API suite grades
-//! it. A case whose trigger is a `when.concurrency` choreography is answered
-//! `error` too, and graded on the envelope its replay on two held sessions
-//! reports. A conflict case is graded on each attempt's statements, the
-//! final attempt's affected rows, its Database Calls and the tables it
-//! leaves, and a state-graded scenario on its units, refusals, rows and
-//! tables alone.
+//! The run sweep grades claimed cases against the pinned server. It checks
+//! dispatch alone for API cases and replays choreographies on two sessions.
 
 #[path = "../../claim.rs"]
 mod claim;
 #[path = "../../goldens.rs"]
 mod goldens;
 
+use std::cmp::Ordering;
 use std::fs;
 use std::path::Path;
 
-use goldens::{Read, cases, emitted, get, root, sequence, stated, text};
+use goldens::{Read, emitted, get, root, sequence, stated, text};
 use parallax_conformance::Adapter;
-use parallax_core::{DomainModel, EntityMetadata, entity_named};
+use parallax_core::{
+    DomainModel, EntityMetadata, NeutralType, NullPlacement, Numeric, RelationshipMetadata,
+    SortDirection, entity_named,
+};
 use parallax_fixture_db::provisioner;
 use parallax_yaml_json::{Integer, JsonValue, Mapping, parse_json, parse_yaml};
 
-/// What a scenario states of each step: its Database Calls and, for a read,
-/// the rows it publishes.
-fn stated_steps(case: &JsonValue) -> (Vec<JsonValue>, Vec<JsonValue>) {
-    let steps = sequence(get(case, "when").and_then(|when| get(when, "scenario")));
-    let at = |index: usize| JsonValue::String(format!("/scenario/{index}"));
-    let entry = |entries: Vec<(&str, JsonValue)>| {
-        JsonValue::Mapping(
-            Mapping::from_entries(
-                entries
-                    .into_iter()
-                    .map(|(key, value)| (key.to_owned(), value)),
-            )
-            .unwrap(),
-        )
-    };
-    (
+fn stated_calls(steps: &[JsonValue]) -> JsonValue {
+    JsonValue::Sequence(
         steps
             .iter()
             .enumerate()
@@ -46,15 +28,16 @@ fn stated_steps(case: &JsonValue) -> (Vec<JsonValue>, Vec<JsonValue>) {
                 let calls = get(step, "databaseCalls")
                     .cloned()
                     .unwrap_or(JsonValue::Integer(Integer::from(1)));
-                entry(vec![("at", at(index)), ("databaseCalls", calls)])
-            })
-            .collect(),
-        steps
-            .iter()
-            .enumerate()
-            .filter_map(|(index, step)| {
-                get(step, "expectRows")
-                    .map(|rows| entry(vec![("at", at(index)), ("rows", rows.clone())]))
+                JsonValue::Mapping(
+                    Mapping::from_entries([
+                        (
+                            "at".to_owned(),
+                            JsonValue::String(format!("/scenario/{index}")),
+                        ),
+                        ("databaseCalls".to_owned(), calls),
+                    ])
+                    .unwrap(),
+                )
             })
             .collect(),
     )
@@ -91,55 +74,138 @@ fn rows(rows: Option<&JsonValue>) -> Option<Vec<String>> {
     Some(rows)
 }
 
-/// A graph as its comparison reads it, where `graph` keys its one root list
-/// by the local name of `target`, the entity its query resolves: root lists
-/// and relationship collections as multisets, every other list in order,
-/// and each mapping's keys in any order. None where `graph` keys any other
-/// root.
-fn graph(target: EntityMetadata<'_>, graph: Option<&JsonValue>) -> Option<JsonValue> {
-    let Some(JsonValue::Mapping(roots)) = graph else {
-        return None;
-    };
-    let entries = roots
-        .iter()
-        .map(|(name, nodes)| {
-            (name == target.identity().name()).then(|| (name.to_owned(), multiset(target, nodes)))
-        })
-        .collect::<Option<Vec<_>>>()?;
-    Some(canonical(&JsonValue::Mapping(
-        Mapping::from_entries(entries).unwrap(),
-    )))
+fn ordered_roots(read: &JsonValue) -> bool {
+    get(read, "stream").is_some() || get(read, "page").is_some()
 }
 
-/// The nodes of `entity` that `nodes` lists, in a fixed order.
-fn multiset(entity: EntityMetadata<'_>, nodes: &JsonValue) -> JsonValue {
-    let JsonValue::Sequence(nodes) = nodes else {
-        return nodes.clone();
-    };
-    let mut nodes: Vec<JsonValue> = nodes.iter().map(|value| node(entity, value)).collect();
-    nodes.sort_by_cached_key(|node| format!("{node:?}"));
-    JsonValue::Sequence(nodes)
-}
-
-/// A node of `entity` as its comparison reads it.
-fn node(entity: EntityMetadata<'_>, value: &JsonValue) -> JsonValue {
-    let JsonValue::Mapping(members) = value else {
-        return canonical(value);
-    };
-    let entries = members.iter().map(|(name, value)| {
-        let value = match entity.relationship(name) {
-            Some(relationship) => {
-                let target = relationship.target();
-                match value {
-                    JsonValue::Sequence(_) => multiset(target, value),
-                    _ => node(target, value),
-                }
+/// Relationship lists compare as multisets. Independently, the published
+/// children must follow the declared keys, with residual ties free.
+fn child_order(
+    relationship: RelationshipMetadata<'_>,
+    left: &JsonValue,
+    right: &JsonValue,
+) -> Option<Ordering> {
+    for term in relationship.order_by() {
+        let key = term.attribute().name();
+        let (a, b) = (get(left, key)?, get(right, key)?);
+        let order = match (a, b) {
+            _ if a == b => continue,
+            (JsonValue::Null, _) | (_, JsonValue::Null) => {
+                let first = term.nulls() == NullPlacement::NullsFirst;
+                return Some(if matches!(a, JsonValue::Null) == first {
+                    Ordering::Less
+                } else {
+                    Ordering::Greater
+                });
             }
-            None => canonical(value),
+            (JsonValue::String(a), JsonValue::String(b))
+                if matches!(term.attribute().neutral_type(), NeutralType::Numeric(_)) =>
+            {
+                a.parse::<Numeric>().ok()?.cmp(&b.parse().ok()?)
+            }
+            (JsonValue::String(a), JsonValue::String(b)) => a.cmp(b),
+            (JsonValue::Bool(a), JsonValue::Bool(b)) => a.cmp(b),
+            _ => a.numeric_cmp(b)?,
         };
-        (name.to_owned(), value)
-    });
-    canonical(&JsonValue::Mapping(Mapping::from_entries(entries).unwrap()))
+        if order != Ordering::Equal {
+            return Some(if term.direction() == SortDirection::Descending {
+                order.reverse()
+            } else {
+                order
+            });
+        }
+    }
+    Some(Ordering::Equal)
+}
+
+#[derive(Clone, Copy)]
+enum Graph {
+    Stated,
+    Published,
+}
+
+impl Graph {
+    fn nodes(
+        self,
+        entity: EntityMetadata<'_>,
+        nodes: &[JsonValue],
+        ordered: bool,
+    ) -> Option<Vec<JsonValue>> {
+        let mut nodes: Vec<_> = nodes
+            .iter()
+            .map(|value| self.node(entity, value))
+            .collect::<Option<_>>()?;
+        if !ordered {
+            nodes.sort_by_cached_key(|node| format!("{node:?}"));
+        }
+        Some(nodes)
+    }
+
+    fn node(self, entity: EntityMetadata<'_>, value: &JsonValue) -> Option<JsonValue> {
+        let JsonValue::Mapping(members) = value else {
+            return Some(canonical(value));
+        };
+        let entity = match members.get("_type") {
+            Some(JsonValue::String(name)) => entity
+                .concretes()
+                .find(|concrete| concrete.identity().to_string() == *name)?,
+            _ => entity,
+        };
+        let entries = members
+            .iter()
+            .map(|(name, value)| {
+                let key = name.split_once('[').map_or(name, |(base, _)| base);
+                let value = match entity.relationship(key) {
+                    Some(relationship) => self.related(relationship, value)?,
+                    None => canonical(value),
+                };
+                Some((name.to_owned(), value))
+            })
+            .collect::<Option<Vec<_>>>()?;
+        Some(canonical(&JsonValue::Mapping(
+            Mapping::from_entries(entries).unwrap(),
+        )))
+    }
+
+    fn related(
+        self,
+        relationship: RelationshipMetadata<'_>,
+        value: &JsonValue,
+    ) -> Option<JsonValue> {
+        let JsonValue::Sequence(children) = value else {
+            return self.node(relationship.target(), value);
+        };
+        if matches!(self, Self::Published)
+            && !children
+                .is_sorted_by(|a, b| child_order(relationship, a, b).is_some_and(Ordering::is_le))
+        {
+            return None;
+        }
+        self.nodes(relationship.target(), children, false)
+            .map(JsonValue::Sequence)
+    }
+}
+
+fn same_graph(
+    target: EntityMetadata<'_>,
+    read: &JsonValue,
+    observed: Option<&JsonValue>,
+    stated: &JsonValue,
+) -> bool {
+    let roots = |side: Graph, value: &JsonValue| {
+        let JsonValue::Mapping(graph) = value else {
+            return None;
+        };
+        let JsonValue::Sequence(nodes) = graph.get(target.identity().name())? else {
+            return None;
+        };
+        if graph.iter().len() != 1 {
+            return None;
+        }
+        side.nodes(target, nodes, ordered_roots(read))
+    };
+    let expected = roots(Graph::Stated, stated);
+    expected.is_some() && observed.and_then(|graph| roots(Graph::Published, graph)) == expected
 }
 
 /// The model the case at `path` reads.
@@ -169,43 +235,48 @@ fn same_table_state(observed: Option<&JsonValue>, stated: &JsonValue) -> bool {
     })
 }
 
-/// Whether `stepRows` holds an entry for each step owning one and for no
-/// other, in step order, and each step stating rows published the ones it
-/// states, in any order. A read step owns an entry, as does a `mutate`
-/// stating rows.
-fn same_step_rows(steps: &[JsonValue], observed: Option<&JsonValue>, stated: &[JsonValue]) -> bool {
-    let owners: Vec<JsonValue> = steps
+/// Each find and each mutate stating rows owns one entry, in step order.
+fn same_step_rows(steps: &[JsonValue], observed: Option<&JsonValue>) -> bool {
+    let mut entries = sequence(observed).iter();
+    let mut owners = steps
         .iter()
         .enumerate()
         .filter(|(_, step)| match get(step, "action") {
             None => get(step, "objectQuery").is_some(),
             Some(action) => text(Some(action)) == "mutate" && get(step, "expectRows").is_some(),
-        })
-        .map(|(index, _)| JsonValue::String(format!("/scenario/{index}")))
-        .collect();
-    let observed = sequence(observed);
-    observed
-        .iter()
-        .map(|observed| get(observed, "at"))
-        .eq(owners.iter().map(Some))
-        && stated.iter().all(|stated| {
-            observed
-                .iter()
-                .find(|observed| get(observed, "at") == get(stated, "at"))
-                .is_some_and(|observed| rows(get(observed, "rows")) == rows(get(stated, "rows")))
-        })
+        });
+    owners.all(|(index, step)| {
+        let Some(entry) = entries.next() else {
+            return false;
+        };
+        if text(get(entry, "at")) != format!("/scenario/{index}") {
+            return false;
+        }
+        let Some(expected) = get(step, "expectRows") else {
+            return true;
+        };
+        let actual = get(entry, "rows");
+        if ordered_roots(step) {
+            actual.map(canonical) == Some(canonical(expected))
+        } else {
+            rows(actual) == rows(Some(expected))
+        }
+    }) && entries.next().is_none()
 }
 
-/// The statements `statements` lists, each child level's binds in a fixed
-/// order: a read step's statements after its first are levels over keys
-/// gathered from their parents, a set compared in any order
-/// (`m-case-format`).
-fn unordered(statements: Vec<Read>) -> Vec<Read> {
+/// Only child levels gather unordered key sets. Each stream page starts
+/// another root under the same pointer, distinguished by its page bound.
+fn normalize_child_binds(statements: Vec<Read>) -> Vec<Read> {
     let mut previous: Option<String> = None;
     statements
         .into_iter()
         .map(|(pointer, purpose, sql, binds)| {
-            let child = pointer.ends_with("objectQuery") && previous.as_ref() == Some(&pointer);
+            let child = pointer.ends_with("objectQuery")
+                && previous.as_ref() == Some(&pointer)
+                && !sql
+                    .strip_suffix(" for share of t0")
+                    .unwrap_or(&sql)
+                    .ends_with(" limit ?");
             previous = Some(pointer.clone());
             let binds = match binds {
                 JsonValue::Sequence(binds) if child => JsonValue::Sequence(
@@ -273,10 +344,8 @@ fn same_step_graphs(
             .zip(&stated)
             .all(|(observed, (index, stated))| {
                 let entity = graphed(model, steps, *index);
-                let expected = graph(entity, Some(stated));
                 text(get(observed, "at")) == format!("/scenario/{index}")
-                    && expected.is_some()
-                    && graph(entity, get(observed, "graph")) == expected
+                    && same_graph(entity, &steps[*index], get(observed, "graph"), stated)
             })
 }
 
@@ -401,7 +470,6 @@ fn scenario_checks(
     observations: Option<&JsonValue>,
 ) -> Vec<(bool, String)> {
     let observed = |key| observations.and_then(|observations| get(observations, key));
-    let (calls, step_rows) = stated_steps(case);
     let model = model(path, case);
     let steps = sequence(get(case, "when").and_then(|when| get(when, "scenario")));
     let state_graded = text(get(case, "grading")) == "state";
@@ -411,7 +479,7 @@ fn scenario_checks(
                 observed("stepDatabaseCalls").is_none()
             } else {
                 observed("stepDatabaseCalls").map(canonical)
-                    == Some(canonical(&JsonValue::Sequence(calls)))
+                    == Some(canonical(&stated_calls(steps)))
             },
             format!(
                 "stepDatabaseCalls: observed {:?}",
@@ -424,7 +492,7 @@ fn scenario_checks(
             format!("errors: observed {:?}", observed("errors")),
         ),
         (
-            same_step_rows(steps, observed("stepRows"), &step_rows),
+            same_step_rows(steps, observed("stepRows")),
             format!("stepRows: observed {:?}", observed("stepRows")),
         ),
         (
@@ -463,8 +531,8 @@ fn disagreements(path: &Path, case: &JsonValue, envelope: &JsonValue) -> Vec<Str
         );
         return found;
     }
-    let emitted = unordered(emitted(envelope));
-    let stated = unordered(stated(case, &then));
+    let emitted = normalize_child_binds(emitted(envelope));
+    let stated = normalize_child_binds(stated(case, &then));
     check(
         emitted == stated,
         &format!("statements: emitted {emitted:?}, stated {stated:?}"),
@@ -502,16 +570,12 @@ fn disagreements(path: &Path, case: &JsonValue, envelope: &JsonValue) -> Vec<Str
     }
     if let Some(stated_graph) = get(&then, "graph") {
         let model = model(path, case);
-        let target = text(
-            get(case, "when")
-                .and_then(|when| get(when, "objectQuery"))
-                .and_then(|query| get(query, "target")),
-        );
+        let read = get(case, "when").unwrap();
+        let target = text(get(read, "objectQuery").and_then(|query| get(query, "target")));
         let target = entity_named(&model, target)
             .unwrap_or_else(|error| panic!("{}: its target is refused: {error}", path.display()));
-        let stated = graph(target, Some(stated_graph));
         check(
-            stated.is_some() && graph(target, observed("graph")) == stated,
+            same_graph(target, read, observed("graph"), stated_graph),
             &format!("graph: observed {:?}", observed("graph")),
         );
     }
@@ -682,7 +746,7 @@ fn every_claimed_case_runs_as_it_states() {
         .with_provisioner(provisioner());
     let capabilities = claim::capabilities(&adapter);
     let mut graded = 0;
-    let failures: Vec<String> = cases(&root)
+    let failures: Vec<String> = claim::cases(&root)
         .iter()
         .filter_map(|path| {
             let case = parse_yaml(&fs::read_to_string(path).unwrap()).unwrap();
@@ -696,9 +760,10 @@ fn every_claimed_case_runs_as_it_states() {
             let choreographed = get(&case, "when")
                 .and_then(|when| get(when, "concurrency"))
                 .is_some();
-            match text(get(&envelope, "status")) {
-                "error" if on_api_lane => None,
-                "error" if choreographed => {
+            let dispatched = |lane| goldens::dispatched(&envelope, "run", lane);
+            match (text(get(&envelope, "status")), on_api_lane, choreographed) {
+                ("error", true, _) if dispatched("api-conformance") => None,
+                ("error", false, true) if dispatched("when.concurrency") => {
                     let replayed =
                         parse_json(&adapter.replay(path, "pg-full").unwrap().to_json()).unwrap();
                     let found = match text(get(&replayed, "status")) {
@@ -712,11 +777,11 @@ fn every_claimed_case_runs_as_it_states() {
                     };
                     (!found.is_empty()).then(|| format!("{name}: {}", found.join("; ")))
                 }
-                "ok" if !on_api_lane => {
+                ("ok", false, false) => {
                     let found = disagreements(path, &case, &envelope);
                     (!found.is_empty()).then(|| format!("{name}: {}", found.join("; ")))
                 }
-                status => Some(format!(
+                (status, ..) => Some(format!(
                     "{name}: {status} {:?}",
                     sequence(get(&envelope, "diagnostics"))
                         .first()
@@ -738,7 +803,7 @@ fn every_claimed_case_runs_as_it_states() {
 /// `error` under `round` and `node` and every other stated step answering
 /// cleanly.
 fn replay_raising(prefix: &str, round: usize, node: &str, error: &str) -> (JsonValue, JsonValue) {
-    let path = cases(&root())
+    let path = claim::cases(&root())
         .into_iter()
         .find(|path| {
             path.file_name()
@@ -809,4 +874,97 @@ fn a_replay_must_raise_its_error_on_a_step_marked_for_postgres() {
         unmarked(1, "A"),
         "a crossed write is marked for MariaDB alone"
     );
+}
+
+/// A read graded with only the root list changed in its observations.
+fn agrees_on_graph(delivery: &str, stated: &str, observed: &str) -> bool {
+    let case = parse_yaml(&format!(
+        "model: models/orders.yaml
+shape: read
+when:
+  objectQuery: {{target: parallax.compatibility.Order}}
+  {delivery}
+then:
+  graph: {{Order: {stated}}}"
+    ))
+    .unwrap();
+    let envelope = parse_yaml(&format!(
+        "observations: {{databaseCalls: 1, graph: {{Order: {observed}}}}}"
+    ))
+    .unwrap();
+    disagreements(Path::new("read"), &case, &envelope).is_empty()
+}
+
+#[test]
+fn each_stream_root_keeps_its_authored_bind_order() {
+    let read = |sql: &str, binds: &str| {
+        (
+            "/objectQuery".to_owned(),
+            None,
+            sql.to_owned(),
+            parse_json(binds).unwrap(),
+        )
+    };
+    let pages = |child: &str, next: &str| {
+        normalize_child_binds(vec![
+            read("select id from root limit ?", "[2]"),
+            read("select id from child where parent = any(?)", child),
+            read("select id from root where id = any(?) limit ?", next),
+        ])
+    };
+    let stated = pages("[[1,2]]", "[[1,2],2]");
+    assert_eq!(stated, pages("[[2,1]]", "[[1,2],2]"));
+    assert_ne!(stated, pages("[[1,2]]", "[[2,1],2]"));
+}
+
+#[test]
+fn only_pages_and_streams_require_delivery_order_for_roots_and_step_rows() {
+    let roots = "[{id: 1}, {id: 2}]";
+    let reversed = "[{id: 2}, {id: 1}]";
+    for delivery in ["", "page: {size: 2, offset: 0}", "stream: {batchSize: 1}"] {
+        let eager = delivery.is_empty();
+        let step = parse_yaml(&format!(
+            "model: models/orders.yaml
+shape: scenario
+grading: state
+when:
+  scenario:
+    - objectQuery: {{target: parallax.compatibility.Order}}
+      {delivery}
+      expectRows: {roots}"
+        ))
+        .unwrap();
+        for (observed, agrees) in [(roots, true), (reversed, eager)] {
+            let envelope = parse_yaml(&format!(
+                "observations: {{stepRows: [{{at: /scenario/0, rows: {observed}}}]}}"
+            ))
+            .unwrap();
+            assert_eq!(
+                agrees_on_graph(delivery, roots, observed),
+                agrees,
+                "{delivery}"
+            );
+            assert_eq!(
+                disagreements(Path::new("scenario"), &step, &envelope).is_empty(),
+                agrees,
+                "{delivery}"
+            );
+        }
+    }
+}
+
+#[test]
+fn child_order_follows_the_relationship_even_when_the_golden_is_unordered() {
+    let unordered = "[{items: [{id: 1}, {id: 2}], statuses: [{id: 3}, {id: 4}]}]";
+    let ordered = "[{items: [{id: 2}, {id: 1}], statuses: [{id: 4}, {id: 3}]}]";
+    assert!(agrees_on_graph("", unordered, ordered));
+    assert!(!agrees_on_graph("", unordered, unordered));
+
+    let tied = "[{itemsByShipDate: [{id: 1, shippedOn: null}, {id: 2, shippedOn: null}]}]";
+    let swapped = "[{itemsByShipDate: [{id: 2, shippedOn: null}, {id: 1, shippedOn: null}]}]";
+    assert!(agrees_on_graph("", tied, swapped));
+    let last = "[{notesDescNullsFirst: [{resolvedOn: 2024-02-02}, {resolvedOn: null}]}]";
+    let first = "[{notesDescNullsFirst: [{resolvedOn: null}, {resolvedOn: 2024-02-02}]}]";
+    assert!(agrees_on_graph("", last, first));
+    assert!(!agrees_on_graph("", last, last));
 }
