@@ -17,7 +17,7 @@ binding:
     entities:
       parallax.compatibility.Invoice: { database: px_fin }
       parallax.compatibility.Memo: { database: px_notes }
-tags: [m-database-binding, m-navigate, m-inheritance, m-sql, table-per-concrete-subtype, polymorphic, exists, binding, slice-snapshot-1]
+tags: [m-database-binding, m-navigate, m-inheritance, m-value-object, m-sql, table-per-concrete-subtype, polymorphic, exists, binding, slice-snapshot-1]
 shape: read
 when:
   objectQuery:
