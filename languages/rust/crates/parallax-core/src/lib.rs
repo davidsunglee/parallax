@@ -61,7 +61,8 @@ pub use read_delivery::{
 pub use read_planning::{IncludeTree, IncludedRelationship, ReadPlan, entity_named};
 pub use storage_layout::{Column, ColumnPosition, ColumnTier, ColumnType, EntityMapping, Table};
 pub use unit_work::{
-    AuthoredMembers, DeferredPayload, Opening, Source, StatedKey, WriteEvidence, WriteIntent,
+    AuthoredMembers, DeferredPayload, KeyedChange, Opening, Source, StatedKey, WriteEvidence,
+    WriteIntent, judge_keyed,
 };
 
 pub use credentials::{CredentialError, CredentialSource, Credentials, DriverManaged, Password};

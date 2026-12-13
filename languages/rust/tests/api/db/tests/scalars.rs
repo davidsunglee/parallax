@@ -478,11 +478,9 @@ async fn a_value_parallax_cannot_store_is_refused_in_admission_order() {
     };
     let standalone = db.find(Community::all()).one().await.unwrap();
     db.transact(async |tx| {
+        // The value is judged before the evidence a standalone read lacks.
         let unbacked = tx.amend(standalone.edit(|c| c.stamp.set(finer))).await;
-        assert_eq!(
-            unbacked.map_err(|error| error.code()),
-            Err("write-evidence-unavailable")
-        );
+        assert_eq!(refused_member(unbacked.unwrap_err()), "stamp");
         let earlier_invalid = Community {
             id: uuid::Uuid::max(),
             price: too_wide,

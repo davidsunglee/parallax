@@ -414,8 +414,11 @@ impl UnitOfWork {
     }
 
     /// Judges a write of an existing object under the attempt's concurrency
-    /// `preference`: the evidence it presents, then its payload. An
-    /// amendment that assigns nothing comes to nothing once it is judged.
+    /// `preference`: a source's provenance, then the write itself as
+    /// [`judge_keyed`] judges it, a stated target's revision judged between
+    /// its key and its payload, then the evidence a source holds. An
+    /// amendment that assigns nothing comes to nothing once its evidence is
+    /// admitted.
     pub(crate) fn prepare<'e>(
         &self,
         root: RootId,
@@ -427,53 +430,31 @@ impl UnitOfWork {
             WriteIntent::Amend(_) | WriteIntent::Replace(_) => Verb::Amend,
             WriteIntent::Delete => Verb::Delete,
         };
-        let (entity, key, authority) = match evidence {
+        let (entity, key, change, authority) = match evidence {
             WriteEvidence::Source(source) => {
-                let (key, authority) = self.admit(root, source, verb)?;
-                (source.entity, key, authority)
+                let entity = source.entity;
+                let key = ObjectKey::of(entity, source.row).unwrap_or_else(|| unreachable!());
+                self.provenance(root, source, &key, verb)?;
+                let (key, change) = keyed(entity, || Ok(key), intent)?;
+                let authority = self.admit(root, source, &key)?;
+                (entity, key, change, authority)
             }
             WriteEvidence::Stated {
                 entity,
                 key,
                 version,
             } => {
-                target(entity)?;
-                let key = address(entity, key)?;
-                if entity.version_member().is_none() {
-                    return Err(Error::new(
-                        ErrorKind::Usage,
-                        "write-instruction-invalid",
-                        format!(
-                            "{} has no version a caller could state, so no write can tell a \
-                             change since its caller's read: write it through a read of this \
-                             transaction instead",
-                            entity.identity()
-                        ),
-                    ));
-                }
-                (entity, key, WriteAuthority::VersionConditioned(version))
+                let (key, change) = keyed(entity, || conditioned(entity, key), intent)?;
+                (
+                    entity,
+                    key,
+                    change,
+                    WriteAuthority::VersionConditioned(version),
+                )
             }
         };
-        let key_name = Some(entity.primary_key().name());
-        let (change, row) = match intent {
-            WriteIntent::Amend(payload) => {
-                let payload = payload(entity)?;
-                family_judged(entity, Some(&payload), key_name)?;
-                let assigned = assignments(entity, payload)?;
-                if assigned.present().next().is_none() {
-                    return Ok(None);
-                }
-                (ChangeKind::Update, assigned)
-            }
-            WriteIntent::Replace(payload) => {
-                let payload = payload(entity)?;
-                family_judged(entity, Some(&payload), key_name)?;
-                (ChangeKind::Update, replacement(entity, &key, payload)?)
-            }
-            WriteIntent::Delete => {
-                family_judged(entity, None, key_name)?;
-                (ChangeKind::Delete, EntityRow::default())
-            }
+        let Some(KeyedChange { change, row }) = change else {
+            return Ok(None);
         };
         let gate = gate(entity, preference);
         Ok(Some(Prepared {
@@ -553,23 +534,56 @@ impl UnitOfWork {
         })
     }
 
-    /// Judges the source a write was handed: its provenance, then whether
-    /// the current attempt's read or a standing insertion backs it, then
-    /// whether its entity admits writes. Answers the object's key and the
+    /// Refuses a source an amendment or replacement of the object `key` was
+    /// handed for its provenance alone: a value another database read, or an
+    /// inserted one whose insertion no longer stands.
+    fn provenance(
+        &self,
+        root: RootId,
+        source: Source<'_>,
+        key: &ObjectKey,
+        verb: Verb,
+    ) -> Result<(), Error> {
+        if verb != Verb::Amend {
+            return Ok(());
+        }
+        if source.root != root {
+            return Err(refusal(
+                "write-value-foreign-lifecycle",
+                source.entity,
+                key,
+                "was read through another database",
+            ));
+        }
+        match source.origin {
+            Origin::Inserted(authority) if self.standing.get(key) != Some(&authority) => {
+                Err(refusal(
+                    "write-value-not-stored",
+                    source.entity,
+                    key,
+                    "is not stored by any read, and no insertion of it stands: insert it instead",
+                ))
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// Judges the source a write of the object `key` was handed, whose
+    /// provenance [`Self::provenance`] admitted: whether the current
+    /// attempt's read or a standing insertion backs it. Answers the
     /// authority the source grants its write.
     fn admit(
         &self,
         root: RootId,
         source: Source<'_>,
-        verb: Verb,
-    ) -> Result<(ObjectKey, WriteAuthority), Error> {
+        key: &ObjectKey,
+    ) -> Result<WriteAuthority, Error> {
         let entity = source.entity;
-        let key = ObjectKey::of(entity, source.row).unwrap_or_else(|| unreachable!());
         let unavailable = || {
             refusal(
                 "write-evidence-unavailable",
                 entity,
-                &key,
+                key,
                 "was not read or inserted by this attempt of a writable transaction",
             )
         };
@@ -577,20 +591,12 @@ impl UnitOfWork {
             refusal(
                 "write-evidence-consumed",
                 entity,
-                &key,
+                key,
                 "was deleted by this transaction after the value was read or inserted",
             )
         };
         if source.root != root {
-            return Err(match verb {
-                Verb::Amend => refusal(
-                    "write-value-foreign-lifecycle",
-                    entity,
-                    &key,
-                    "was read through another database",
-                ),
-                Verb::Delete => unavailable(),
-            });
+            return Err(unavailable());
         }
         match source.origin {
             Origin::Standalone | Origin::ReadOnlyTxn => Err(unavailable()),
@@ -599,23 +605,16 @@ impl UnitOfWork {
             }
             Origin::TxnAttempt(evidence) => self
                 .deleted
-                .get(&key)
+                .get(key)
                 .is_none_or(|deleted| !evidence.precedes(*deleted))
                 .then_some(())
                 .ok_or_else(consumed),
-            Origin::Inserted(authority) if self.standing.get(&key) == Some(&authority) => Ok(()),
-            Origin::Inserted(_) if verb == Verb::Amend => Err(refusal(
-                "write-value-not-stored",
-                entity,
-                &key,
-                "is not stored by any read, and no insertion of it stands: insert it instead",
-            )),
+            Origin::Inserted(authority) if self.standing.get(key) == Some(&authority) => Ok(()),
             Origin::Inserted(authority) if authority.attempt() != self.attempt => {
                 Err(unavailable())
             }
             Origin::Inserted(_) => Err(consumed()),
         }?;
-        target(entity)?;
         let authority = match (entity.version_member(), source.origin) {
             (None, Origin::Inserted(authority)) => {
                 WriteAuthority::InsertionAuthorized(authority, None)
@@ -623,7 +622,7 @@ impl UnitOfWork {
             (None, _) => WriteAuthority::UnversionedLocked,
             (Some(_), Origin::Inserted(authority)) => WriteAuthority::InsertionAuthorized(
                 authority,
-                Some(self.reached(&key, Version::INITIAL)),
+                Some(self.reached(key, Version::INITIAL)),
             ),
             (Some(version), _) => {
                 let observed = source
@@ -631,10 +630,10 @@ impl UnitOfWork {
                     .get(version)
                     .and_then(Version::of)
                     .ok_or_else(unavailable)?;
-                WriteAuthority::StateObserved(self.reached(&key, observed))
+                WriteAuthority::StateObserved(self.reached(key, observed))
             }
         };
-        Ok((key, authority))
+        Ok(authority)
     }
 
     /// The version a source that observed `observed` reaches: the one this
@@ -1003,6 +1002,91 @@ fn hands_unique_value(entity: EntityMetadata<'_>, shape: EffectShape<'_>) -> boo
 /// under `preference`, where its strategy gates.
 fn gate(entity: EntityMetadata<'_>, preference: Concurrency) -> Option<MemberPosition> {
     entity.version_member().filter(|_| entity.gates(preference))
+}
+
+/// What a judged write of an existing object asks of it: the change it
+/// makes, and the members that change states beside the object's key.
+#[derive(Debug)]
+pub struct KeyedChange {
+    change: ChangeKind,
+    row: EntityRow,
+}
+
+/// Judges a write of the object of `entity` that `key` names against the
+/// model alone. It holds no read, buffer or port, so it issues no statement.
+/// It judges first whether the target admits a write, a read-only family
+/// admitting none, then the key, then the payload's subtype shape and member
+/// names before any of its values. Every write of an existing object the
+/// unit of work prepares crosses this judgment. Answers what the write asks,
+/// or `None` for an amendment that assigns nothing.
+///
+/// # Errors
+///
+/// The first rule the write breaks, in the order above.
+pub fn judge_keyed(
+    entity: EntityMetadata<'_>,
+    key: StatedKey,
+    intent: WriteIntent<'_>,
+) -> Result<Option<KeyedChange>, Error> {
+    keyed(entity, || address(entity, key), intent).map(|(_, change)| change)
+}
+
+/// Judges a write of an existing object of `entity`: its target, then the
+/// object `addressed` names, then what `intent` asks of it.
+fn keyed(
+    entity: EntityMetadata<'_>,
+    addressed: impl FnOnce() -> Result<ObjectKey, Error>,
+    intent: WriteIntent<'_>,
+) -> Result<(ObjectKey, Option<KeyedChange>), Error> {
+    target(entity)?;
+    let key = addressed()?;
+    let key_name = Some(entity.primary_key().name());
+    let change = match intent {
+        WriteIntent::Amend(payload) => {
+            let payload = payload(entity)?;
+            family_judged(entity, Some(&payload), key_name)?;
+            let row = assignments(entity, payload)?;
+            let assigns = row.present().next().is_some();
+            assigns.then_some(KeyedChange {
+                change: ChangeKind::Update,
+                row,
+            })
+        }
+        WriteIntent::Replace(payload) => {
+            let payload = payload(entity)?;
+            family_judged(entity, Some(&payload), key_name)?;
+            Some(KeyedChange {
+                change: ChangeKind::Update,
+                row: replacement(entity, &key, payload)?,
+            })
+        }
+        WriteIntent::Delete => {
+            family_judged(entity, None, key_name)?;
+            Some(KeyedChange {
+                change: ChangeKind::Delete,
+                row: EntityRow::default(),
+            })
+        }
+    };
+    Ok((key, change))
+}
+
+/// The object a stated target of `entity` names by `key`, refused where
+/// `entity` has no version its caller could state.
+fn conditioned(entity: EntityMetadata<'_>, key: StatedKey) -> Result<ObjectKey, Error> {
+    let key = address(entity, key)?;
+    if entity.version_member().is_none() {
+        return Err(Error::new(
+            ErrorKind::Usage,
+            "write-instruction-invalid",
+            format!(
+                "{} has no version a caller could state, so no write can tell a change since \
+                 its caller's read: write it through a read of this transaction instead",
+                entity.identity()
+            ),
+        ));
+    }
+    Ok(key)
 }
 
 /// Refuses a write to an entity whose persistence mode admits no write, and
