@@ -612,7 +612,7 @@ impl FetchedGraph {
     }
 
     /// What the read's roots come to, `undecoded` being each object whose
-    /// row failed to decode and why, judged root by root in result order up
+    /// row failed to decode and why, taken root by root in result order up
     /// to the first root that reaches unequal observations of one logical
     /// row, which fails with their refusal. An object whose row holds a
     /// stored value its member does not admit classifies every root that
@@ -624,7 +624,7 @@ impl FetchedGraph {
     /// nothing classifies, and the classifications of roots the root
     /// position never held merge with these by ordinal. A read where
     /// nothing failed walks no root.
-    pub fn charge_to_roots(&mut self, undecoded: Vec<(ObjectLocation, Error)>) -> RootOutcomes {
+    pub fn resolve_roots(&mut self, undecoded: Vec<(ObjectLocation, Error)>) -> RootOutcomes {
         let fetched = std::mem::take(&mut self.classified_roots);
         let tagged = std::mem::take(&mut self.tagged_entries);
         let conflict = self.first_conflict.take();
@@ -634,7 +634,7 @@ impl FetchedGraph {
                 failure: None,
             };
         }
-        let charged: HashMap<ObjectLocation, Result<Vec<StoredDataIssue>, Error>> = undecoded
+        let undecoded: HashMap<ObjectLocation, Result<Vec<StoredDataIssue>, Error>> = undecoded
             .into_iter()
             .map(|(location, error)| {
                 let issues = self.object_row(location).stored_data_issues();
@@ -647,19 +647,19 @@ impl FetchedGraph {
             })
             .collect();
         let roots = self.position_entries[0].len();
-        let judged = conflict.as_ref().map_or(roots, |(root, _)| *root);
+        let examined = conflict.as_ref().map_or(roots, |(root, _)| *root);
         let mut tagged = tagged.into_iter().peekable();
         let mut kept = Vec::new();
         let mut classified = Vec::new();
         let mut failure = None;
-        for root in 0..judged {
+        for root in 0..examined {
             let mut issues = tagged
                 .next_if(|(entry, _)| *entry == root)
                 .map_or_default(|(_, issues)| issues);
             let mut failed = None;
-            if !charged.is_empty() {
+            if !undecoded.is_empty() {
                 let mut seen = HashSet::new();
-                self.reached(root, |location| match charged.get(&location) {
+                self.reached(root, |location| match undecoded.get(&location) {
                     Some(Ok(found)) if seen.insert(location) => {
                         issues.extend(found.iter().cloned());
                     }
@@ -1512,7 +1512,7 @@ impl FetchedGraphBuilder<'_> {
         Ok(())
     }
 
-    /// Charges the issues of each row `rows` classified to every root whose
+    /// Gives the issues of each row `rows` classified to every root whose
     /// entry of the parent fetch joins on that row's `target_member`.
     fn invalidate(
         &mut self,
@@ -2142,7 +2142,7 @@ fn same_stored(left: &Value, right: &Value) -> bool {
 }
 
 /// The error a fetch fails with for a cell the provider cannot read that
-/// no object's decoding is charged with.
+/// no object's decoding covers.
 fn cell_refusal(cell: CellError) -> Error {
     Error::from(PortError::Cell(cell))
 }

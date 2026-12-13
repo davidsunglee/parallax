@@ -335,8 +335,7 @@ impl SnapshotGraph {
     }
 
     /// The graph `fetched` publishes, and what its roots come to: core
-    /// charges each object whose row did not decode to the roots reaching
-    /// it.
+    /// resolves each root against the objects whose rows did not decode.
     fn publish<R: Representation>(
         root: &Root,
         mut fetched: FetchedGraph,
@@ -360,7 +359,7 @@ impl SnapshotGraph {
                 }
             })
             .unzip();
-        let outcomes = fetched.charge_to_roots(undecoded.into_iter().flatten().collect());
+        let outcomes = fetched.resolve_roots(undecoded.into_iter().flatten().collect());
         let includes = Arc::clone(fetched.includes());
         let position_entries = fetched.into_position_entries();
         let graph = Self::new(root, includes, (arenas.into(), position_entries), origin);
