@@ -397,8 +397,8 @@ async fn scope_of(database: &TestDatabase, model: TypedModel) -> ScopedDatabase 
         .using_database_login()
 }
 
-/// A basket holding entries, which an entry's read of its basket's entries
-/// reads a second time, and stickers.
+/// A basket holding entries and stickers. An entry's read of its basket's
+/// entries reads each entry a second time.
 #[derive(Entity, Debug)]
 #[parallax(table = "baskets")]
 #[parallax(one_to_many(entries: Entry, join(id = basket_id), order_by(id)))]
