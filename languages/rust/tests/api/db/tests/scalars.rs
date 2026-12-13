@@ -557,10 +557,21 @@ async fn the_upper_bound_instant_reads_natively_and_refuses_a_narrower_field() {
         (ErrorKind::Usage, "field-value-out-of-range")
     );
     assert!(error.to_string().contains("the member at"));
+    let checked = db
+        .transact(async |tx| {
+            tx.find(JiffEvent::all()).checked().await?;
+            Ok::<_, AppError>(())
+        })
+        .await;
+    assert_eq!(
+        app_failure(checked),
+        (ErrorKind::Usage, "field-value-out-of-range"),
+        "a value the field's type cannot hold is no stored-data issue"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_stored_value_outside_its_member_s_type_is_invalid_data() {
+async fn a_stored_value_its_field_does_not_admit_is_classified_and_a_numeric_reads_as_stored() {
     let database = database().await;
     database
         .query(
@@ -587,24 +598,25 @@ async fn a_stored_value_outside_its_member_s_type_is_invalid_data() {
             Ok::<_, AppError>(())
         })
         .await;
+    let undecodable = (ErrorKind::InvalidData, "stored-data-leaf-undecodable");
+    assert_eq!(app_failure(infinite), undecodable);
+    let sample = |id: &'static str| {
+        db.transact(async move |tx| {
+            let sample = tx
+                .find(Wire::query("Sample").eq("id", uuid(id)))
+                .one()
+                .await?;
+            Ok::<_, AppError>(sample.to_wire().get("rate").cloned())
+        })
+    };
     assert_eq!(
-        app_failure(infinite),
-        (ErrorKind::InvalidData, "stored-value-invalid")
+        sample("00000000-0000-0000-0000-000000000001")
+            .await
+            .unwrap(),
+        Some(Value::Numeric(numeric("1.2345")))
     );
-    let ids = [
-        "00000000-0000-0000-0000-000000000001",
-        "00000000-0000-0000-0000-000000000002",
-    ];
-    for id in ids {
-        let finer = db
-            .transact(async |tx| {
-                tx.find(Wire::query("Sample").eq("id", uuid(id))).await?;
-                Ok::<_, AppError>(())
-            })
-            .await;
-        assert_eq!(
-            app_failure(finer),
-            (ErrorKind::InvalidData, "stored-value-invalid")
-        );
-    }
+    assert_eq!(
+        app_failure(sample("00000000-0000-0000-0000-000000000002").await),
+        undecodable
+    );
 }

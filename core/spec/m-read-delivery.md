@@ -61,12 +61,18 @@ Classification never repairs, defaults, substitutes, or fabricates. A root is
 hydrated only when every requested value can be produced by an already-normative
 collapse; otherwise its data is unavailable.
 
-Delivery trusts a native scalar Column exactly as the database provider
-normalized it. Its installed SQL type and constraints are the admission boundary;
-the host neither decodes it through the Neutral Wire Codec nor re-judges its type,
-nullability, range, precision, or key status. A value that could exist only after
-those database guarantees were bypassed is outside this read contract rather than
-a source of a host-side stored-data issue.
+Delivery may trust a native scalar Column exactly as the database provider
+normalized it. Its installed SQL type and constraints are then the admission
+boundary: the host neither decodes it through the Neutral Wire Codec nor re-judges
+its type, nullability, range, precision, or key status, and a value that could
+exist only after those database guarantees were bypassed is outside this read
+contract. A host whose representation cannot hold such a value may check the
+Column instead, and reports what it finds in this vocabulary: a null as
+`stored-data-attribute-null`, and a value the Attribute does not admit or a cell
+the provider cannot read as the declared type as `stored-data-leaf-undecodable`.
+At a primary-key Attribute these are `stored-data-primary-key-null` and
+`stored-data-primary-key-undecodable`. Both hosts conform, so no portable case
+states a value that bypassed the database guarantees.
 
 A **host-checked position** is one whose installed SQL type and constraints do not
 by themselves establish the managed value. The set comprises an unconstrained
@@ -77,8 +83,9 @@ document occurrence.
 
 Under `Document` translate an absent or JSON-null non-nullable
 top-level Entity Attribute to `stored-data-attribute-null`, retaining
-the local required-member finding as evidence. Under `Columns` trust
-the database constraint.
+the local required-member finding as evidence. Under `Columns` the
+database constraint owns the same invariant, which a host trusts or
+checks as it does any native scalar Column.
 
 Detection is demand-driven over `m-document-codec` Logical Judging Roots, which
 are the same under both layouts. A direct `SqlNull` remains distinct from
@@ -107,10 +114,10 @@ same stored occurrences; only their findings follow the Attributes' in time.
 
 ### Evidence a public issue carries
 
-Every issue names the value that was judged and the place it was found. The
-**rejected stored value** is the provider-normalized logical value the detecting
-module judged, captured where that verdict was formed — before any collapse
-reduces it — and translated once on the way out:
+Every issue names the value that was judged, where the provider read one, and
+the place it was found. The **rejected stored value** is the provider-normalized
+logical value the detecting module judged, captured where that verdict was formed
+— before any collapse reduces it — and translated once on the way out:
 
 | Stored shape | Evidence |
 |---|---|
@@ -120,6 +127,7 @@ reduces it — and translated once on the way out:
 | stored SQL or JSON null | the ordinary null value |
 | a member genuinely absent from a traversable object | the missing-value marker |
 | wrong-kind, undecodable, or unknown family tag | the actual rejected value |
+| a cell the provider cannot read as its declared type | no rejected value |
 
 The missing-value marker is distinct from a stored null and from every value a
 member could hold. A wrong-kind parent container yields one causal issue at that

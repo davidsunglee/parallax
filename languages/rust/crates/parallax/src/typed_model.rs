@@ -5,15 +5,15 @@ use std::marker::PhantomData;
 use std::sync::Arc;
 
 use parallax_core::{
-    DomainModel, EntityDeclaration, EntityId, EntityIdentity, Error, FetchedConcreteRows,
-    ModelIssues,
+    DomainModel, EntityDeclaration, EntityId, EntityIdentity, FetchedConcreteRows, ModelIssues,
 };
 
 use crate::Entity;
-use crate::snapshot::AnyObjectArena;
+use crate::snapshot::{AnyObjectArena, PartialArena};
 
-/// What decodes an entity's fetched rows into an arena of its struct.
-pub(crate) type Decoder = fn(FetchedConcreteRows<'_>) -> Result<AnyObjectArena, Error>;
+/// What decodes an entity's fetched rows into an arena of its struct, or
+/// where a row does not decode, an arena of each row that does.
+pub(crate) type Decoder = fn(FetchedConcreteRows<'_>) -> Result<AnyObjectArena, PartialArena>;
 
 /// The entity each derived struct declares, and how a read decodes each
 /// entity's rows into its struct. Public only so that a root model's

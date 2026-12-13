@@ -71,14 +71,17 @@ root over its member tree (`m-document-codec`). The root set and member trees ar
 therefore equal under `Columns` and `Document`; neither a physical Structured
 Column boundary nor the depth of a derived Document Path is a judging boundary.
 
-For a requested non-nullable top-level Entity Attribute, SQL NULL under
-`Columns` and an absent or JSON-null member under `Document` both yield
-`stored-data-attribute-null` without hydration. A generated shared Column
-is non-SQL-null and constrained to a root object. In an older table with a
-JSON null, array or scalar root, treat every requested resident as absent.
-Do not diagnose the carrier separately. Judge occurrences and collections
-by the same presence and kind rules under both layouts. A scalar
-collection's Column is never a native scalar.
+For a requested non-nullable top-level Entity Attribute, an absent or
+JSON-null member under `Document` yields `stored-data-attribute-null`
+without hydration. SQL NULL under `Columns` yields the same where the
+host checks the native Column
+([`m-read-delivery`](m-read-delivery.md#invalid-stored-data)). A
+generated shared Column is non-SQL-null and constrained to a root object.
+In an older table with a JSON null, array or scalar root, treat every
+requested resident as absent. Do not diagnose the carrier separately.
+Judge occurrences and collections by the same presence and kind rules
+under both layouts. A scalar collection's Column is never a native
+scalar.
 
 Only a conforming, requested nested carrier advances the existing root's
 Logical Judging Cursor (`m-document-codec`). Decode and judge only requested

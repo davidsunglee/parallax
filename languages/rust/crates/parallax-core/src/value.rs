@@ -211,8 +211,7 @@ impl ObjectKey {
     }
 }
 
-/// Key values are admitted values, and a key holds no float, so equality is
-/// reflexive.
+/// A key holds no float, so equality is reflexive.
 impl Eq for ObjectKey {}
 
 /// A key hashes each of its values as a [`KeyValue`] is hashed.

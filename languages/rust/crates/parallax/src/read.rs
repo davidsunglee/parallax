@@ -49,8 +49,13 @@ impl<'f> MemberReader<'f> {
         }
         let member = MemberPosition::new(self.next);
         self.next += 1;
+        // A read refuses an entity with a field no codec carries, and the
+        // provider reads each cell as its field's declared type.
         self.cells.decoded(member, |value| {
-            T::CODEC.map_or(Err(None), |codec| codec.decode(value))
+            let codec = T::CODEC.unwrap_or_else(|| unreachable!());
+            codec
+                .decode(value)
+                .map_err(|failure| failure.unwrap_or_else(|| unreachable!()))
         })
     }
 

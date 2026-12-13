@@ -156,7 +156,7 @@ async fn opening_a_stream_reaches_nothing_and_a_page_failure_follows_the_roots_b
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_stream_shows_its_progress_and_reads_a_stored_coordinate_as_find_reads_it() {
+async fn a_stream_shows_its_progress_and_fails_at_a_coordinate_it_cannot_read() {
     let database = order_database().await;
     let db = order_scope(&database, 2).await;
     let mut orders = db.stream(Order::all()).page_size(9);
@@ -178,11 +178,15 @@ async fn a_stream_shows_its_progress_and_reads_a_stored_coordinate_as_find_reads
     .await;
     let by_region = || Order::all().order_by(|o| o.region.asc());
     let found = db.find(by_region()).await.unwrap_err();
+    assert_eq!(
+        (found.kind(), found.code()),
+        (ErrorKind::InvalidData, "stored-data-leaf-undecodable")
+    );
     let (roots, ended) = drained(&mut db.stream(by_region())).await;
     let streamed = ended.unwrap();
     assert_eq!(
         (ids(&roots), streamed.kind(), streamed.code()),
-        (vec![], found.kind(), found.code())
+        (vec![], ErrorKind::InvalidData, "stored-value-invalid")
     );
 }
 

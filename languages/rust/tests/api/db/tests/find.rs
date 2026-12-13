@@ -180,7 +180,7 @@ async fn invalid_stored_data_fails_the_read_in_both_representations() {
     let database = database().await;
     store_null(&database, "wallet", "owner", 1).await;
     let db = scope(&database).await;
-    let invalid = (ErrorKind::InvalidData, "stored-value-invalid");
+    let invalid = (ErrorKind::InvalidData, "stored-data-attribute-null");
     assert_eq!(
         failure(db.find(Wallet::filter(|w| w.id.eq(1))).one().await),
         invalid
@@ -199,7 +199,7 @@ async fn a_stored_float_that_is_not_finite_fails_the_read_and_a_negative_zero_re
     store_literal(&database, "reading", "ratio", 7, "'-0'").await;
     store_literal(&database, "reading", "measure", 7, "'NaN'").await;
     let db = scope(&database).await;
-    let invalid = (ErrorKind::InvalidData, "stored-value-invalid");
+    let invalid = (ErrorKind::InvalidData, "stored-data-leaf-undecodable");
     assert_eq!(failure(db.find(Reading::all()).await), invalid);
     assert_eq!(failure(db.find(Wire::query("Reading")).await), invalid);
     store_literal(&database, "reading", "measure", 7, "'-0'").await;
@@ -256,7 +256,7 @@ async fn a_cell_of_another_type_fails_the_read_as_invalid_data() {
     let db = scope(&database).await;
     assert_eq!(
         failure(db.find(Wallet::all()).await),
-        (ErrorKind::InvalidData, "stored-value-invalid")
+        (ErrorKind::InvalidData, "stored-data-leaf-undecodable")
     );
 }
 

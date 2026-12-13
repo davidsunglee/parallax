@@ -19,7 +19,7 @@ use crate::model::{
     AttributeMetadata, DomainModel, EntityId, EntityIdentity, EntityMetadata, MemberPosition,
 };
 use crate::neutral_type::NeutralType;
-use crate::port::{Bind, PortConnection, PortError, ResultSet, ResultSetRow, Statement};
+use crate::port::{Bind, CellError, PortConnection, PortError, ResultSet, ResultSetRow, Statement};
 use crate::read_planning::{Continuation, IncludeTree, ReadPlan};
 use crate::sql::{
     MappedConcrete, ReadInputs, ReadLock, StatementCache, StatementShape, StatementTemplate,
@@ -42,12 +42,22 @@ pub struct FetchedGraph {
     concrete_rows: Vec<ConcreteRows>,
     /// Each tree position's entries, by tree position.
     position_entries: Vec<TreePositionEntries>,
-    /// Each root the read kept that its stored data classifies, in result
-    /// order.
+    /// Each root the read kept that its fetched rows classify, in result
+    /// order: a row's family tag. The root position has no entry for one.
     classified_roots: Box<[ClassifiedRoot]>,
     /// Whether a root follows the page the read delivered.
     has_next: bool,
     after_page: StreamAfterPage<Continuation>,
+}
+
+/// What a read's roots come to once its objects are decoded: each root its
+/// stored data classifies, in result order, and the failure of the first
+/// root that reaches an object that failed to decode for any other reason,
+/// with only the roots before it classified.
+#[derive(Debug)]
+pub struct RootOutcomes {
+    pub classified: Box<[ClassifiedRoot]>,
+    pub failure: Option<Error>,
 }
 
 /// What a stream does after one of its pages.
@@ -97,7 +107,7 @@ impl Answer {
 /// concrete's: the statement's template and result set, and each such
 /// row's place in it and concrete; none where the fetch ran no statement,
 /// as one at a back reference never does and one whose parent entries hold
-/// no key to look up does not. A kept row its stored data classifies is no
+/// no key to look up does not. A kept row its family tag classifies is no
 /// row of the fetch: it is decoded, grouped and followed nowhere.
 struct FetchRows(Option<FetchedStatement>);
 
@@ -120,13 +130,10 @@ enum KeptRows {
 impl FetchRows {
     /// The first `kept` rows of `answer`, each filed under the concrete its
     /// variant cell names, and the classification of each whose tag names
-    /// no concrete the read selects, by its index among the `kept`. No row
-    /// past them is classified, decoded, published or followed below.
-    fn answered(
-        model: &DomainModel,
-        answer: Answer,
-        kept: usize,
-    ) -> Result<(Self, Vec<ClassifiedRoot>), Error> {
+    /// no concrete the read selects or cannot be read, by its index among
+    /// the `kept`. No row past them is classified, decoded, published or
+    /// followed below.
+    fn answered(model: &DomainModel, answer: Answer, kept: usize) -> (Self, Vec<ClassifiedRoot>) {
         let Answer { template, rows } = answer;
         let kept = kept.min(rows.len());
         let (kept, classified) = match template.variant_cell() {
@@ -135,8 +142,11 @@ impl FetchRows {
                 let mut tagged = Vec::with_capacity(kept);
                 let mut classified = Vec::new();
                 for row in 0..kept {
-                    let tag = read_cell(rows.row(row), cell, NeutralType::String)?;
-                    match template.concrete_named(model, &tag) {
+                    let tag = rows.row(row).value(cell, NeutralType::String).ok();
+                    match tag
+                        .as_ref()
+                        .and_then(|tag| template.concrete_named(model, tag))
+                    {
                         Some(concrete) => tagged.push((read_index(row), read_index(concrete))),
                         None => classified.push(ClassifiedRoot {
                             ordinal: read_index(row),
@@ -154,33 +164,34 @@ impl FetchRows {
             rows,
             kept,
         };
-        Ok((Self(Some(statement)), classified))
+        (Self(Some(statement)), classified)
     }
 
     /// Every row of `answer`, an included position's fetch, and the
     /// classification of each whose tag names no concrete it selects, by
     /// its index in the result set.
-    fn whole(model: &DomainModel, answer: Answer) -> Result<(Self, Vec<ClassifiedRoot>), Error> {
+    fn whole(model: &DomainModel, answer: Answer) -> (Self, Vec<ClassifiedRoot>) {
         let kept = answer.len();
         Self::answered(model, answer, kept)
     }
 
     /// The value of `member`, which the fetch's tree position's entity
-    /// declares, in the fetched row at `fetched`, whichever concrete it is.
+    /// declares, in the fetched row at `fetched`, whichever concrete it is,
+    /// as the provider read it.
     fn fetched_value(
         &self,
         model: &DomainModel,
         fetched: usize,
         member: MemberPosition,
-    ) -> Result<Value, Error> {
+    ) -> Result<Value, CellError> {
         let statement = self.statement();
         let concrete = &statement.template.concretes()[0];
-        cell(
-            statement.rows.row(fetched),
-            model.entity_by_id(concrete.entity),
-            &concrete.member_cells,
-            member,
-        )
+        MemberCells {
+            row: statement.rows.row(fetched),
+            entity: model.entity_by_id(concrete.entity),
+            cells: &concrete.member_cells,
+        }
+        .stored(member)
     }
 
     fn statement(&self) -> &FetchedStatement {
@@ -234,15 +245,16 @@ impl FetchRows {
     }
 
     /// The value of `member` in the row at `row`, read as its concrete
-    /// declares it. A member the fetch's tree position's entity declares
-    /// has the same position in every concrete at or below it.
-    fn value(
+    /// declares it and validated no further. A member the fetch's tree
+    /// position's entity declares has the same position in every concrete
+    /// at or below it.
+    fn stored(
         &self,
         model: &DomainModel,
         row: usize,
         member: MemberPosition,
-    ) -> Result<Value, Error> {
-        self.members(model, row).value(member)
+    ) -> Result<Value, CellError> {
+        self.members(model, row).stored(member)
     }
 }
 
@@ -256,46 +268,69 @@ pub struct ClassifiedRoot {
 }
 
 /// One diagnosis of stored data that contradicts the model: its code, the
-/// entity it is reported at and the stored value it rejected. The rejected
-/// value is reached only by asking for it, and `Debug` leaves it out.
+/// entity it is reported at, the field and object it is about where it has
+/// them, and the stored value it rejected where the provider could read one.
+/// The rejected value is reached only by asking for it, and `Debug` and
+/// `Display` leave it out.
 #[derive(Clone, PartialEq)]
 pub struct StoredDataIssue {
     code: StoredDataIssueCode,
     entity: EntityIdentity,
-    rejected: Value,
+    field: Option<Arc<str>>,
+    key: Option<Arc<[Value]>>,
+    rejected: Option<Value>,
 }
 
 /// Each of core's stored-data issue codes a Rust read reports.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum StoredDataIssueCode {
+    AttributeNull,
+    LeafUndecodable,
     FamilyTagUnknown,
+    PrimaryKeyNull,
+    PrimaryKeyUndecodable,
 }
 
 impl StoredDataIssueCode {
     fn as_str(self) -> &'static str {
         match self {
+            Self::AttributeNull => "stored-data-attribute-null",
+            Self::LeafUndecodable => "stored-data-leaf-undecodable",
             Self::FamilyTagUnknown => "stored-data-family-tag-unknown",
+            Self::PrimaryKeyNull => "stored-data-primary-key-null",
+            Self::PrimaryKeyUndecodable => "stored-data-primary-key-undecodable",
         }
     }
 
     /// What the stored row was found to hold, spelling no stored value.
     fn found(self) -> &'static str {
         match self {
+            Self::AttributeNull => "holds a null, which it does not admit",
+            Self::LeafUndecodable => "holds a value outside its declared type",
             Self::FamilyTagUnknown => "holds a tag that names no concrete subtype the read selects",
+            Self::PrimaryKeyNull => "holds a null, which a primary key does not admit",
+            Self::PrimaryKeyUndecodable => "holds a primary key outside its declared type",
         }
     }
 }
 
 impl StoredDataIssue {
     /// The issue of a row of `template`'s statement whose tag, `tag`, names
-    /// no concrete the read selects, reported at its family's root.
-    fn family_tag_unknown(model: &DomainModel, template: &StatementTemplate, tag: Value) -> Self {
+    /// no concrete the read selects, reported at its family's root; none
+    /// where the provider could not read the tag.
+    fn family_tag_unknown(
+        model: &DomainModel,
+        template: &StatementTemplate,
+        tag: Option<Value>,
+    ) -> Self {
         let family = model
             .entity_by_id(template.concretes()[0].entity)
             .family_root();
         Self {
             code: StoredDataIssueCode::FamilyTagUnknown,
             entity: family.identity().clone(),
+            field: None,
+            key: None,
             rejected: tag,
         }
     }
@@ -306,28 +341,60 @@ impl StoredDataIssue {
         self.code.as_str()
     }
 
-    /// The entity the issue is reported at.
+    /// The entity the issue is reported at: the affected object's concrete,
+    /// or for a family tag its family's root.
     #[must_use]
     pub fn entity(&self) -> &EntityIdentity {
         &self.entity
     }
 
-    /// The stored value the issue rejected, which is diagnosis only.
+    /// The field whose stored value the issue is about; none for a family
+    /// tag.
     #[must_use]
-    pub fn rejected_value(&self) -> &Value {
-        &self.rejected
+    pub fn field(&self) -> Option<&str> {
+        self.field.as_deref()
+    }
+
+    /// The key values of the object the issue is about, in key order: an
+    /// included object where a relationship reached it from the root. None
+    /// for a family tag, or where the object's key is what the issue is
+    /// about.
+    #[must_use]
+    pub fn key(&self) -> Option<&[Value]> {
+        self.key.as_deref()
+    }
+
+    /// The stored value the issue rejected, which is diagnosis only; none
+    /// where the provider could not read the cell as its declared type.
+    #[must_use]
+    pub fn rejected_value(&self) -> Option<&Value> {
+        self.rejected.as_ref()
+    }
+
+    /// The [`ErrorKind::InvalidData`] error a read refusing the issue's
+    /// object fails with, coded as the issue is.
+    fn refusal(&self) -> Error {
+        Error::new(ErrorKind::InvalidData, self.code(), self.to_string())
     }
 }
 
 /// What the issue found, spelling no stored value.
 impl std::fmt::Display for StoredDataIssue {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            formatter,
-            "a row of the {} family {}",
-            self.entity,
-            self.code.found()
-        )
+        let found = self.code.found();
+        match (&self.field, &self.key) {
+            (None, _) => write!(formatter, "a row of the {} family {found}", self.entity),
+            (Some(field), Some(key)) => write!(
+                formatter,
+                "{} {:?}: the field {field} {found}",
+                self.entity, key
+            ),
+            (Some(field), None) => write!(
+                formatter,
+                "a row of {}: the field {field} {found}",
+                self.entity
+            ),
+        }
     }
 }
 
@@ -337,7 +404,29 @@ impl std::fmt::Debug for StoredDataIssue {
             .debug_struct("StoredDataIssue")
             .field("code", &self.code.as_str())
             .field("entity", &self.entity)
+            .field("field", &self.field)
+            .field("key", &self.key)
             .finish_non_exhaustive()
+    }
+}
+
+/// Why a stored cell is no value of the field reading it: a null where
+/// the field is not nullable, a float that is not finite, or a cell the
+/// provider could not read as the field's declared type.
+enum InvalidCell {
+    Null,
+    NotFinite(Value),
+    Unreadable(CellError),
+}
+
+impl InvalidCell {
+    /// The stored value the cell was found to hold, where one was read.
+    fn rejected(&self) -> Option<Value> {
+        match self {
+            Self::Null => Some(Value::Null),
+            Self::NotFinite(value) => Some(value.clone()),
+            Self::Unreadable(_) => None,
+        }
     }
 }
 
@@ -448,13 +537,6 @@ impl FetchedGraph {
             }
             StreamAfterPage::Fails(failure) => StreamAfterPage::Fails(failure.clone()),
         }
-    }
-
-    /// Each root the read kept that its stored data classifies, in result
-    /// order. The root position has no entry for one.
-    #[must_use]
-    pub fn classified_roots(&self) -> &[ClassifiedRoot] {
-        &self.classified_roots
     }
 
     /// The entries of each tree position, by tree position.
@@ -580,6 +662,19 @@ impl IndexList {
 }
 
 impl TreePositionEntries {
+    /// The position holding only the entries `kept` names, in its order,
+    /// each reaching what it reached.
+    fn picked(&self, kept: &[u32]) -> Self {
+        Self {
+            object_locations: self.object_locations.picked(&IndexList::At(kept.into())),
+            related_entries: self
+                .related_entries
+                .iter()
+                .map(|related| related.picked(kept))
+                .collect(),
+        }
+    }
+
     /// The root position of a read that includes nothing, whose entries are
     /// the first `objects` objects of the first arena.
     #[must_use]
@@ -632,6 +727,26 @@ pub struct RelatedEntries {
 }
 
 impl RelatedEntries {
+    /// The related entries of only the source entries `kept` names, in its
+    /// order.
+    fn picked(&self, kept: &[u32]) -> Self {
+        let targets: Box<[u32]> = kept
+            .iter()
+            .flat_map(|&entry| self.many(entry).iter().copied())
+            .collect();
+        let starts = std::iter::once(0)
+            .chain(kept.iter().scan(0, |held, &entry| {
+                *held += read_index(self.many(entry).len());
+                Some(*held)
+            }))
+            .collect();
+        Self {
+            starts,
+            targets,
+            loaded: kept.iter().map(|&entry| self.loaded(entry)).collect(),
+        }
+    }
+
     /// Whether the relationship is loaded at the entry at `entry`: a
     /// relationship no fetch read for it is unloaded there, whatever it
     /// reaches from other entries.
@@ -706,48 +821,129 @@ impl<'f> MemberCells<'f> {
     ///
     /// # Errors
     ///
-    /// An [`ErrorKind::InvalidData`] error when the stored value is not one
-    /// the member admits, such as a null in a member that is not nullable,
-    /// a float that is not finite, or a numeric wider than its declaration.
+    /// An [`ErrorKind::InvalidData`] error coded as the stored-data issue
+    /// the stored value raises: a null in a member that is not nullable, a
+    /// float that is not finite, or a cell the provider cannot read as the
+    /// member's declared type.
     pub fn value(&self, member: MemberPosition) -> Result<Value, Error> {
-        cell(self.row, self.entity, self.cells, member)
+        self.validated(member).map_err(|invalid| {
+            let refusal = self.issue(member, &invalid).refusal();
+            match invalid {
+                InvalidCell::Unreadable(cell) => refusal.caused_by(cell),
+                InvalidCell::Null | InvalidCell::NotFinite(_) => refusal,
+            }
+        })
     }
 
     /// The row with every member present.
     ///
     /// # Errors
     ///
-    /// An [`ErrorKind::InvalidData`] error when a stored value is not one
-    /// its member admits.
+    /// An [`ErrorKind::InvalidData`] error coded as the stored-data issue
+    /// the first stored value its member does not admit raises.
     pub fn entity_row(self) -> Result<EntityRow, Error> {
         (0..self.cells.len())
             .map(|member| self.value(MemberPosition::new(member)).map(Some))
             .collect()
     }
 
-    /// The value of `member`, decoded by `decode`, which answers `Err(None)`
-    /// for a value of another type and the conversion's failure for a value
-    /// its type cannot hold.
+    /// The value of `member`, decoded by `decode`, which answers the
+    /// conversion's failure for a value its type cannot hold. The provider
+    /// reads each cell as its member's declared type, which the field's
+    /// type declares, so `decode` meets no value of another type.
     ///
     /// # Errors
     ///
-    /// An [`ErrorKind::InvalidData`] error when the stored value is not one
-    /// the member or `decode` admits, and an [`ErrorKind::Usage`] error when
-    /// `decode`'s type cannot hold the member's value.
+    /// The error [`value`](Self::value) gives for a stored value the member
+    /// does not admit, and an [`ErrorKind::Usage`] error when `decode`'s
+    /// type cannot hold the member's value.
     pub fn decoded<T>(
         &self,
         member: MemberPosition,
-        decode: impl FnOnce(Value) -> Result<T, Option<ConversionError>>,
+        decode: impl FnOnce(Value) -> Result<T, ConversionError>,
     ) -> Result<T, Error> {
-        let name = self.entity.member(member).name();
-        decode(self.value(member)?).map_err(|failure| match failure {
-            None => invalid(name, "a value of another type"),
-            Some(failure) => Error::new(
+        decode(self.value(member)?).map_err(|failure| {
+            let name = self.entity.member(member).name();
+            Error::new(
                 ErrorKind::Usage,
                 "field-value-out-of-range",
                 format!("the member {name} holds a value its field's type cannot hold: {failure}"),
-            ),
+            )
         })
+    }
+
+    /// The value of `member` as the provider read it as its declared type,
+    /// validated no further: what a fetch joins, keys and compares rows by,
+    /// which leaves validating the member to the decoding of its object.
+    fn stored(&self, member: MemberPosition) -> Result<Value, CellError> {
+        let neutral_type = self.entity.member(member).neutral_type();
+        self.row.value(self.cells[member.index()], neutral_type)
+    }
+
+    /// The value of `member`, where it is one of the member's declared
+    /// type: the stored value's type is the column's to keep, and a null or
+    /// a float that is not finite is all a column of that type can hold
+    /// that the member does not admit.
+    fn validated(&self, member: MemberPosition) -> Result<Value, InvalidCell> {
+        match self.stored(member).map_err(InvalidCell::Unreadable)? {
+            Value::Null if self.entity.member(member).nullable() => Ok(Value::Null),
+            Value::Null => Err(InvalidCell::Null),
+            float @ (Value::Float32(_) | Value::Float64(_)) => float
+                .clone()
+                .admitted()
+                .ok_or(InvalidCell::NotFinite(float)),
+            value => Ok(value),
+        }
+    }
+
+    /// The issue each member's stored value raises where the member does
+    /// not admit it, in member order.
+    fn stored_data_issues(&self) -> Vec<StoredDataIssue> {
+        (0..self.cells.len())
+            .map(MemberPosition::new)
+            .filter_map(|member| {
+                let invalid = self.validated(member).err()?;
+                Some(self.issue(member, &invalid))
+            })
+            .collect()
+    }
+
+    /// The issue of `member`, whose stored value `invalid` says the member
+    /// does not admit.
+    fn issue(&self, member: MemberPosition, invalid: &InvalidCell) -> StoredDataIssue {
+        let attribute = self.entity.member(member);
+        let code = match (invalid, attribute.is_primary_key()) {
+            (InvalidCell::Null, false) => StoredDataIssueCode::AttributeNull,
+            (InvalidCell::Null, true) => StoredDataIssueCode::PrimaryKeyNull,
+            (_, false) => StoredDataIssueCode::LeafUndecodable,
+            (_, true) => StoredDataIssueCode::PrimaryKeyUndecodable,
+        };
+        StoredDataIssue {
+            code,
+            entity: self.entity.identity().clone(),
+            field: Some(Arc::from(attribute.name())),
+            key: self.key(),
+            rejected: invalid.rejected(),
+        }
+    }
+
+    /// The row's key values in key order, where each is one a key holds:
+    /// none where the provider cannot read one or a null stands in one.
+    fn key(&self) -> Option<Arc<[Value]>> {
+        self.entity
+            .key_members()
+            .map(|member| {
+                self.stored(member)
+                    .ok()
+                    .filter(|value| *value != Value::Null)
+            })
+            .collect()
+    }
+
+    /// Whether the provider reads every member's stored value, so that the
+    /// row compares with another observation of its logical row.
+    fn readable(&self) -> bool {
+        (0..self.cells.len()).all(|member| self.stored(MemberPosition::new(member)).is_ok())
     }
 }
 
@@ -759,34 +955,6 @@ fn read_cell(
 ) -> Result<Value, Error> {
     row.value(cell, neutral_type)
         .map_err(|error| Error::from(PortError::Cell(error)))
-}
-
-/// The value of `member` of `entity` in `row`, whose member cells are
-/// `cells`, read as the member's declared type.
-fn cell(
-    row: &dyn ResultSetRow,
-    entity: EntityMetadata<'_>,
-    cells: &[usize],
-    member: MemberPosition,
-) -> Result<Value, Error> {
-    let attribute = entity.member(member);
-    let value = read_cell(row, cells[member.index()], attribute.neutral_type())?;
-    match value {
-        Value::Null if attribute.nullable() => Ok(Value::Null),
-        Value::Null => Err(invalid(attribute.name(), "a null")),
-        value => value
-            .admitted_as(attribute.neutral_type())
-            .map_err(|_| invalid(attribute.name(), "a value outside its declared type")),
-    }
-}
-
-/// The refusal of the member `name`, which held `stored`.
-fn invalid(name: &str, stored: &str) -> Error {
-    Error::new(
-        ErrorKind::InvalidData,
-        "stored-value-invalid",
-        format!("the member {name} holds {stored}, which it does not admit"),
-    )
 }
 
 /// An index among a read's rows, objects, entries, fetches or tree
@@ -932,7 +1100,7 @@ pub(crate) async fn read(
         _ => (plan.kept(returned), StreamAfterPage::Exhausted),
     };
     let (root, classified_roots) = match answer {
-        Some(answer) => FetchRows::answered(model, answer, kept)?,
+        Some(answer) => FetchRows::answered(model, answer, kept),
         None => (FetchRows(None), Vec::new()),
     };
     let has_next = kept < returned;
@@ -1018,7 +1186,7 @@ struct FetchedGraphBuilder<'p> {
     arrivals: Vec<Option<EntryRuns>>,
     /// Each fetch's entries' root entries, by fetch.
     roots: Vec<Vec<u32>>,
-    /// Each root entry an included row its stored data classifies is
+    /// Each root entry an included row its family tag classifies is
     /// reached from, and what that row was found to be.
     invalidated: Vec<(u32, StoredDataIssue)>,
 }
@@ -1037,10 +1205,7 @@ impl FetchedGraphBuilder<'_> {
             .filter(|&fetch| self.plan.fetch(fetch).request.is_some())
             .collect();
         // A fetch of a position selecting no concrete issues no statement.
-        let gathered = fetching
-            .iter()
-            .map(|&fetch| self.gather(fetch))
-            .collect::<Result<Vec<_>, _>>()?;
+        let gathered: Vec<_> = fetching.iter().map(|&fetch| self.gather(fetch)).collect();
         let requests = fetching
             .iter()
             .zip(&gathered)
@@ -1072,7 +1237,7 @@ impl FetchedGraphBuilder<'_> {
                     (FetchRows(None), Vec::new())
                 } else {
                     let answer = answers.next().unwrap_or_else(|| unreachable!());
-                    FetchRows::whole(self.model, answer)?
+                    FetchRows::whole(self.model, answer)
                 };
                 self.invalidate(
                     parent,
@@ -1119,7 +1284,9 @@ impl FetchedGraphBuilder<'_> {
         classified: Vec<ClassifiedRoot>,
     ) -> Result<(), Error> {
         for row in classified {
-            let key = rows.fetched_value(self.model, row.ordinal as usize, target_member)?;
+            let key = rows
+                .fetched_value(self.model, row.ordinal as usize, target_member)
+                .map_err(cell_refusal)?;
             let key = Some(KeyValue(key));
             for (entry, _) in joined.iter().enumerate().filter(|(_, held)| **held == key) {
                 let root = self.roots[parent as usize][entry];
@@ -1131,10 +1298,12 @@ impl FetchedGraphBuilder<'_> {
     }
 
     /// The value each entry of `fetch`'s parent fetch joins on, none where
-    /// it holds a null or is of a concrete the fetch is not followed from,
-    /// and the distinct values among them in first-seen order: none for a
-    /// position selecting no concrete.
-    fn gather(&self, fetch: u32) -> Result<(Vec<Option<KeyValue>>, Vec<Value>), Error> {
+    /// it holds a null, the provider cannot read it or it is of a concrete
+    /// the fetch is not followed from, and the distinct values among them
+    /// in first-seen order: none for a position selecting no concrete. An
+    /// entry whose join value cannot be read reaches nothing, and decoding
+    /// its object classifies it.
+    fn gather(&self, fetch: u32) -> (Vec<Option<KeyValue>>, Vec<Value>) {
         let tree = self.plan.includes();
         let planned = self.plan.fetch(fetch);
         let parent = planned.parent.unwrap_or_else(|| unreachable!());
@@ -1153,13 +1322,15 @@ impl FetchedGraphBuilder<'_> {
             .map(|row| {
                 let concrete = parent_rows.concrete(row as usize).entity;
                 if dormant || !planned.follows_from(concrete) {
-                    return Ok(None);
+                    return None;
                 }
                 parent_rows
-                    .value(self.model, row as usize, navigation.source_member())
-                    .map(|value| (value != Value::Null).then_some(KeyValue(value)))
+                    .stored(self.model, row as usize, navigation.source_member())
+                    .ok()
+                    .filter(|value| *value != Value::Null)
+                    .map(KeyValue)
             })
-            .collect::<Result<_, _>>()?;
+            .collect();
         let mut seen = HashSet::new();
         let keys = joined
             .iter()
@@ -1167,7 +1338,7 @@ impl FetchedGraphBuilder<'_> {
             .filter(|key| seen.insert(*key))
             .map(|key| key.0.clone())
             .collect();
-        Ok((joined, keys))
+        (joined, keys)
     }
 
     /// What the entries of `fetch`, at a back reference, are, and the runs
@@ -1500,7 +1671,7 @@ fn attached(
 ) -> Result<(IndexList, EntryRuns), Error> {
     let mut children: HashMap<KeyValue, Vec<u32>> = HashMap::new();
     for row in 0..rows.len() {
-        let key = rows.value(model, row, target)?;
+        let key = rows.stored(model, row, target).map_err(cell_refusal)?;
         children
             .entry(KeyValue(key))
             .or_default()
@@ -1610,12 +1781,10 @@ fn group_by_concrete(
                     fetch,
                     row: read_index(row),
                 };
-                let observed = if keyed_rows {
-                    let key = ObjectKey::read(root, |member| rows.value(model, row, member))?;
-                    Some(keyed.entry(key).or_default())
-                } else {
-                    None
-                };
+                let observed = keyed_rows
+                    .then(|| compared_key(model, root, rows, row))
+                    .flatten()
+                    .map(|key| keyed.entry(key).or_default());
                 locations.push(filed(model, fetch_rows, &mut arenas, observed, fetched)?);
             }
             fetch_locations[fetch as usize] = Some(ObjectLocations::of(locations, declared));
@@ -1643,6 +1812,22 @@ fn group_by_concrete(
         fetch_locations,
         conflicts,
     })
+}
+
+/// The key of the row at `row` among `rows`, keyed as its family's root,
+/// `root`, keys it, where the row is compared with the other observations
+/// of its logical row: none for a row whose key holds a null or one of
+/// whose members the provider cannot read. Such a row is an object of its
+/// own, and decoding it finds what its stored data holds.
+fn compared_key(
+    model: &DomainModel,
+    root: EntityMetadata<'_>,
+    rows: &FetchRows,
+    row: usize,
+) -> Option<ObjectKey> {
+    let members = rows.members(model, row);
+    let key = ObjectKey::read(root, |member| members.stored(member)).ok()?;
+    (!key.values().contains(&Value::Null) && members.readable()).then_some(key)
 }
 
 /// Where the row at `fetched` is as an object: an object of its concrete
@@ -1724,14 +1909,19 @@ fn differing<'m>(
     let entity = model.entity_by_id(concrete(left));
     let unlike = (concrete(left) != concrete(right)).then_some(WIRE_TYPE_KEY);
     let compared = unlike.map_or(entity.attributes().count(), |_| 0);
-    let value =
-        |location: RowLocation, member| rows(location).value(model, location.row as usize, member);
+    let value = |location: RowLocation, member| {
+        rows(location)
+            .stored(model, location.row as usize, member)
+            .map_err(cell_refusal)
+    };
     unlike
         .into_iter()
         .map(Ok)
         .chain((0..compared).map(MemberPosition::new).filter_map(|member| {
             match (value(left, member), value(right, member)) {
-                (Ok(left), Ok(right)) => (left != right).then(|| Ok(entity.member(member).name())),
+                (Ok(left), Ok(right)) => {
+                    (!same_stored(&left, &right)).then(|| Ok(entity.member(member).name()))
+                }
                 (Err(error), _) | (_, Err(error)) => Some(Err(error)),
             }
         }))
@@ -1760,23 +1950,11 @@ impl FetchedGraph {
         for root in 0..self.position_entries[0].len() {
             let mut reached: Vec<Vec<ObjectLocation>> =
                 conflicts.iter().map(|_| Vec::new()).collect();
-            let mut pending = vec![(0, root)];
-            while let Some((tree_position, entry)) = pending.pop() {
-                let entries = &self.position_entries[tree_position as usize];
-                let location = entries.location(entry);
+            self.reached(root, |location| {
                 if let Some(&index) = grouped.get(&location) {
                     reached[index].push(location);
                 }
-                for (index, included) in self.includes.included(tree_position).enumerate() {
-                    pending.extend(
-                        entries
-                            .related_entries(index)
-                            .many(entry)
-                            .iter()
-                            .map(|&target| (included.tree_position, target)),
-                    );
-                }
-            }
+            });
             let conflicting = reached
                 .into_iter()
                 .enumerate()
@@ -1790,6 +1968,110 @@ impl FetchedGraph {
             }
         }
         Ok(())
+    }
+
+    /// Visits the object of every entry the root position's entry at `root`
+    /// reaches: its own, then each included relationship's targets, in the
+    /// order the include tree lists them and the relationship holds them,
+    /// depth first.
+    fn reached(&self, root: u32, mut visit: impl FnMut(ObjectLocation)) {
+        let mut pending = vec![(0, root)];
+        while let Some((tree_position, entry)) = pending.pop() {
+            let entries = &self.position_entries[tree_position as usize];
+            visit(entries.location(entry));
+            let included: Vec<_> = self.includes.included(tree_position).enumerate().collect();
+            for (index, included) in included.into_iter().rev() {
+                pending.extend(
+                    entries
+                        .related_entries(index)
+                        .many(entry)
+                        .iter()
+                        .rev()
+                        .map(|&target| (included.tree_position, target)),
+                );
+            }
+        }
+    }
+
+    /// What the read's roots come to, `undecoded` being each object whose
+    /// row failed to decode and why. An object whose row holds a stored
+    /// value its member does not admit classifies every root that reaches
+    /// it. Any other such object fails the first root, in result order,
+    /// that reaches it and no stored-data issue, with the first such object
+    /// that root's walk meets; no later root comes to anything. The root
+    /// position keeps only the roots before it that nothing classifies, and
+    /// the read's fetch-time classifications before it merge with these by
+    /// ordinal. A read where every object decoded walks no root.
+    pub fn charge_to_roots(&mut self, undecoded: Vec<(ObjectLocation, Error)>) -> RootOutcomes {
+        let fetched = std::mem::take(&mut self.classified_roots);
+        if undecoded.is_empty() {
+            return RootOutcomes {
+                classified: fetched,
+                failure: None,
+            };
+        }
+        let charged: HashMap<ObjectLocation, Result<Vec<StoredDataIssue>, Error>> = undecoded
+            .into_iter()
+            .map(|(location, error)| {
+                let issues = self.object_row(location).stored_data_issues();
+                (
+                    location,
+                    Some(issues)
+                        .filter(|issues| !issues.is_empty())
+                        .ok_or(error),
+                )
+            })
+            .collect();
+        let roots = self.position_entries[0].len();
+        let mut kept = Vec::new();
+        let mut classified = Vec::new();
+        let mut failure = None;
+        for root in 0..roots {
+            let mut issues = Vec::new();
+            let mut failed = None;
+            let mut seen = HashSet::new();
+            self.reached(root, |location| match charged.get(&location) {
+                Some(Ok(found)) if seen.insert(location) => issues.extend(found.iter().cloned()),
+                Some(Err(error)) if failed.is_none() => failed = Some(error),
+                _ => {}
+            });
+            match (issues.is_empty(), failed) {
+                (false, _) => classified.push((root, issues)),
+                (true, Some(error)) => {
+                    failure = Some((root, error.clone()));
+                    break;
+                }
+                (true, None) => kept.push(root),
+            }
+        }
+        if read_index(kept.len()) < roots {
+            self.position_entries[0] = self.position_entries[0].picked(&kept);
+        }
+        let ordinals: Vec<u32> = entry_ordinals(&fetched).take(roots as usize).collect();
+        let failing = failure
+            .as_ref()
+            .map_or(u32::MAX, |(root, _)| ordinals[*root as usize]);
+        let mut classified: Vec<ClassifiedRoot> = fetched
+            .into_vec()
+            .into_iter()
+            .filter(|root| root.ordinal < failing)
+            .chain(classified.into_iter().map(|(root, issues)| ClassifiedRoot {
+                ordinal: ordinals[root as usize],
+                issues: issues.into(),
+            }))
+            .collect();
+        classified.sort_unstable_by_key(|root| root.ordinal);
+        RootOutcomes {
+            classified: classified.into(),
+            failure: failure.map(|(_, error)| error),
+        }
+    }
+
+    /// The row the object at `location` is decoded from.
+    fn object_row(&self, location: ObjectLocation) -> MemberCells<'_> {
+        let RowLocation { fetch, row } =
+            self.concrete_rows[location.arena as usize].at(location.object);
+        self.fetch_rows[fetch as usize].members(&self.model, row as usize)
     }
 
     /// The refusal of a logical row whose unequal observations are decoded
@@ -1811,11 +2093,12 @@ impl FetchedGraph {
             let rows = &self.fetch_rows[fetched.fetch as usize];
             let stored = (0..entity.attributes().count())
                 .map(|member| {
-                    rows.value(
+                    rows.stored(
                         &self.model,
                         fetched.row as usize,
                         MemberPosition::new(member),
                     )
+                    .map_err(cell_refusal)
                 })
                 .collect::<Result<Vec<_>, _>>();
             ordered.push((
@@ -1854,8 +2137,29 @@ impl FetchedGraph {
     }
 }
 
-#[cfg(test)]
-mod tests;
+/// Whether two stored values of one member are the same stored value: a
+/// float that is not a number is the same as another such float.
+fn same_stored(left: &Value, right: &Value) -> bool {
+    let not_a_number = |value: &Value| {
+        matches!(value, Value::Float32(float) if float.is_nan())
+            || matches!(value, Value::Float64(float) if float.is_nan())
+    };
+    left == right || (not_a_number(left) && not_a_number(right))
+}
+
+/// The error a fetch fails with for a cell the provider cannot read that
+/// no object's decoding is charged with.
+fn cell_refusal(cell: CellError) -> Error {
+    Error::from(PortError::Cell(cell))
+}
+
+/// The ordinal of each entry of a root position, in entry order: each
+/// ordinal among the roots a read kept that `classified`, the roots its
+/// fetches classified in result order, does not hold.
+fn entry_ordinals(classified: &[ClassifiedRoot]) -> impl Iterator<Item = u32> + '_ {
+    let mut skipped = classified.iter().map(|root| root.ordinal).peekable();
+    (0..u32::MAX).filter(move |ordinal| skipped.next_if_eq(ordinal).is_none())
+}
 
 /// Where `location` falls in arena order, then object order.
 fn ordinal(location: ObjectLocation) -> (u32, u32) {
