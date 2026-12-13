@@ -2,12 +2,12 @@ mod common;
 
 use common::{
     AppError, TestDatabase, adapter, app_failure, binding, drained, drained_checked, failure,
-    log_writes, store_literal,
+    log_writes, store_literal, store_null,
 };
 use parallax::prelude::*;
 use parallax::{
     Concurrency, Database, ErrorKind, InvalidRoot, ScopedDatabase, Snapshot, Value, Version, Wire,
-    WireMember,
+    WireMember, WireQuery,
 };
 use parallax_fixture_db::{PINNED_POSTGRES, provisioner};
 
@@ -389,7 +389,10 @@ async fn a_checked_find_puts_each_root_whose_tag_names_no_concrete_in_its_place(
     assert_eq!(checked_ids(checked.get(4)), []);
     let invalid = checked.get(2).unwrap().unwrap_err();
     let issue = &invalid.issues()[0];
-    assert_eq!(issue.rejected_value(), &Value::String("bus".to_owned()));
+    assert_eq!(
+        issue.rejected_value(),
+        Some(&Value::String("bus".to_owned()))
+    );
     for printed in [
         format!("{invalid}"),
         format!("{invalid:?}"),
@@ -513,6 +516,66 @@ async fn a_stream_ends_at_a_root_whose_tag_names_no_concrete_and_a_checked_one_c
         checked_ids(polled.into_iter().map(Result::unwrap)),
         [Ok(1), Ok(2), Err(unknown_tag()), Ok(4)]
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unknown_tag_and_a_required_null_classify_beside_valid_roots_in_every_delivery() {
+    let database = with_a_bus().await;
+    store_null(&database, "vehicle", "name", 4).await;
+    let db = scope(&database).await;
+    let ordered = || Vehicle::all().order_by(|v| v.id.asc());
+    let null = || Err(vec![("stored-data-attribute-null", "Car".to_owned())]);
+    let expected = vec![Ok(1), Ok(2), Err(unknown_tag()), null()];
+    let unknown = (ErrorKind::InvalidData, "stored-data-family-tag-unknown");
+
+    let checked = db.find(ordered()).checked().await.unwrap();
+    assert_eq!(checked_ids(&checked), expected);
+    let invalid = checked.get(3).unwrap().unwrap_err();
+    let issue = &invalid.issues()[0];
+    assert_eq!(
+        (issue.field(), issue.key()),
+        (Some("name"), Some(&[Value::Int64(4)][..]))
+    );
+    assert_eq!(failure(db.find(ordered()).await), unknown);
+    let wire: WireQuery = serde_json::from_value(serde_json::json!({
+        "target": "Vehicle",
+        "predicate": { "true": {} },
+        "orderBy": [{ "attr": "Vehicle.id" }],
+    }))
+    .unwrap();
+    let wire = db.find(wire).checked().await.unwrap();
+    let wire: Vec<_> = wire
+        .iter()
+        .map(|root| {
+            root.map(|node| node.to_wire().get("id").cloned())
+                .map_err(|invalid| invalid.issues()[0].code())
+        })
+        .collect();
+    assert_eq!(
+        wire,
+        [
+            Ok(Some(Value::Int64(1))),
+            Ok(Some(Value::Int64(2))),
+            Err("stored-data-family-tag-unknown"),
+            Err("stored-data-attribute-null"),
+        ]
+    );
+
+    let page = db.page(ordered(), 4).checked().await.unwrap();
+    assert_eq!(
+        (checked_ids(page.iter()), page.has_next()),
+        (expected.clone(), false)
+    );
+    assert_eq!(failure(db.page(ordered(), 4).await), unknown);
+
+    let (roots, ended) = drained(&mut db.stream(ordered()).page_size(9)).await;
+    let delivered: Vec<i64> = roots.iter().map(|vehicle| vehicle.id).collect();
+    assert_eq!(
+        (delivered, ended.map(|error| (error.kind(), error.code()))),
+        (vec![1, 2], Some(unknown))
+    );
+    let (roots, ended) = drained_checked(&mut db.stream(ordered()).page_size(9).checked()).await;
+    assert_eq!((checked_ids(roots), ended.is_none()), (expected, true));
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -23,23 +23,25 @@ const ORDER: EntityIdentity = EntityIdentity::new(Some("sales"), "Order");
 const ITEM: EntityIdentity = EntityIdentity::new(Some("sales"), "Item");
 const PART: EntityIdentity = EntityIdentity::new(Some("sales"), "Part");
 
+fn key() -> AttributeDeclaration {
+    AttributeDeclaration::new("id", NeutralType::Int64, None)
+        .primary_key(Some(PrimaryKeyGeneration::ApplicationAssigned))
+}
+
+fn held(name: &'static str, target: EntityIdentity, by: &'static str) -> RelationshipDeclaration {
+    RelationshipDeclaration::defining(
+        name,
+        Cardinality::OneToMany,
+        "id",
+        EntityReference::Exact(target),
+        by,
+        false,
+    )
+}
+
 /// Orders, each holding items, which reach their order by a reference that
 /// may be null, and notes, which are items too; and items holding parts.
 fn sales() -> DomainModel {
-    let key = || {
-        AttributeDeclaration::new("id", NeutralType::Int64, None)
-            .primary_key(Some(PrimaryKeyGeneration::ApplicationAssigned))
-    };
-    let held = |name, target, by| {
-        RelationshipDeclaration::defining(
-            name,
-            Cardinality::OneToMany,
-            "id",
-            EntityReference::Exact(target),
-            by,
-            false,
-        )
-    };
     form_model(vec![
         EntityDeclaration::new(ORDER)
             .table(Some("orders"))
@@ -69,7 +71,30 @@ fn sales() -> DomainModel {
     .unwrap()
 }
 
-/// A row of values in projection order.
+/// Orders holding items and notes, as [`sales`] does, each item weighed by
+/// a float.
+fn weighed() -> DomainModel {
+    form_model(vec![
+        EntityDeclaration::new(ORDER)
+            .table(Some("orders"))
+            .attributes([key()])
+            .relationships([
+                held("items", ITEM, "orderId"),
+                held("notes", ITEM, "orderId"),
+            ]),
+        EntityDeclaration::new(ITEM)
+            .table(Some("item"))
+            .attributes([
+                key(),
+                AttributeDeclaration::new("orderId", NeutralType::Int64, None),
+                AttributeDeclaration::new("weight", NeutralType::Float64, None),
+            ]),
+    ])
+    .unwrap()
+}
+
+/// A row of values in projection order, each read as a provider reads a
+/// cell: a value of another type than the one asked for cannot be read.
 struct Cells(Vec<Value>);
 
 impl ResultSetRow for Cells {
@@ -77,8 +102,18 @@ impl ResultSetRow for Cells {
         self.0.len()
     }
 
-    fn value(&self, column: usize, _: NeutralType) -> Result<Value, CellError> {
-        Ok(self.0[column].clone())
+    fn value(&self, column: usize, neutral_type: NeutralType) -> Result<Value, CellError> {
+        let value = &self.0[column];
+        let readable = matches!(
+            (value, neutral_type),
+            (Value::Null, _)
+                | (Value::Int64(_), NeutralType::Int64)
+                | (Value::Float64(_), NeutralType::Float64)
+                | (Value::String(_), NeutralType::String)
+        );
+        readable
+            .then(|| value.clone())
+            .ok_or_else(|| CellError::new(column, neutral_type, "not a value of the type"))
     }
 }
 
@@ -475,31 +510,29 @@ fn a_read_fetching_more_rows_than_a_snapshot_indexes_is_refused() {
 }
 
 #[test]
-fn a_join_value_a_fetch_cannot_read_fails_the_read_as_invalid_stored_data() {
+fn a_related_row_s_join_value_a_fetch_cannot_read_fails_the_read_as_invalid_stored_data() {
     let model = sales();
-    let invalid = |plan: &ReadPlan, answers: Vec<Vec<Vec<Value>>>| {
-        let connection = Scripted::answering(answers);
-        let Err(error) = fetched(&model, plan, &connection) else {
-            panic!("a null key is refused");
-        };
-        (error.kind(), error.code(), connection.presented().len())
-    };
-    let refused = (ErrorKind::InvalidData, "stored-value-invalid");
-    let parents = including(&model, &ORDER, "items");
-    assert_eq!(
-        invalid(&parents, vec![vec![vec![Value::Null]]]),
-        (refused.0, refused.1, 1),
-        "a parent's join value"
-    );
     let targets = including(&model, &ITEM, "order");
+    let connection =
+        Scripted::answering([items(&[(100, Some(1))]), vec![vec![Value::Boolean(true)]]]);
+    let Err(error) = fetched(&model, &targets, &connection) else {
+        panic!("an unreadable join value no object is charged with is refused");
+    };
     assert_eq!(
-        invalid(
-            &targets,
-            vec![items(&[(100, Some(1))]), vec![vec![Value::Null]]]
-        ),
-        (refused.0, refused.1, 2),
-        "a target's join value"
+        (error.kind(), error.code(), connection.presented().len()),
+        (ErrorKind::InvalidData, "stored-value-invalid", 2)
     );
+}
+
+#[test]
+fn a_parent_s_join_value_a_fetch_cannot_read_reaches_nothing() {
+    let model = sales();
+    let parents = including(&model, &ORDER, "items");
+    let connection = Scripted::answering([vec![vec![Value::Boolean(true)]]]);
+    let graph = fetched(&model, &parents, &connection).unwrap();
+    assert_eq!(connection.presented().len(), 1);
+    let entries = graph.into_position_entries();
+    assert_eq!(entries[0].related_entries(0).many(0), &[] as &[u32]);
 }
 
 #[test]
@@ -684,7 +717,7 @@ fn unequal_observations_only_separate_roots_reach_each_stand_in_their_own_roots_
 }
 
 #[test]
-fn a_row_a_fetch_shares_with_another_fails_the_read_where_a_value_it_compares_is_unreadable() {
+fn a_row_whose_key_holds_a_null_or_whose_member_is_unreadable_is_an_object_of_its_own() {
     let model = sales();
     let plan = following(&model, &ORDER, &[&["items"], &["notes"]]);
     for notes in [
@@ -696,12 +729,30 @@ fn a_row_a_fetch_shares_with_another_fails_the_read_where_a_value_it_compares_is
         ]],
     ] {
         let connection = Scripted::answering([ids(&[1]), labelled(&[(10, 1, "a")]), notes]);
-        let Err(error) = fetched(&model, &plan, &connection) else {
-            panic!("an unreadable value is refused");
-        };
-        assert_eq!(
-            (error.kind(), error.code()),
-            (ErrorKind::InvalidData, "stored-value-invalid")
-        );
+        let graph = fetched(&model, &plan, &connection).unwrap();
+        let held: Vec<usize> = graph
+            .concrete_rows()
+            .map(|rows| rows.rows().count())
+            .collect();
+        assert_eq!(held, [1, 2]);
+        let entries = graph.into_position_entries();
+        assert_ne!(entries[1].location(0), entries[2].location(0));
     }
+}
+
+#[test]
+fn equal_observations_of_one_row_holding_a_float_that_is_not_a_number_are_one_object() {
+    let model = weighed();
+    let plan = following(&model, &ORDER, &[&["items"], &["notes"]]);
+    let weighed = || {
+        vec![vec![
+            Value::Int64(10),
+            Value::Int64(1),
+            Value::Float64(f64::NAN),
+        ]]
+    };
+    let connection = Scripted::answering([ids(&[1]), weighed(), weighed()]);
+    let graph = fetched(&model, &plan, &connection).unwrap();
+    let entries = graph.into_position_entries();
+    assert_eq!(entries[1].location(0), entries[2].location(0));
 }

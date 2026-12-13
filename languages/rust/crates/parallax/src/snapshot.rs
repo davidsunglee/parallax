@@ -15,7 +15,7 @@ use std::sync::Arc;
 use parallax_core::{
     AuthoredMembers, ClassifiedRoot, DomainModel, Edition, EntityId, EntityIdentity,
     EntityMetadata, EntityRow, Error, ErrorKind, FetchedConcreteRows, FetchedGraph, IncludeTree,
-    MemberCells, MemberPosition, ObjectLocation, Origin, RootId, StoredDataIssue,
+    MemberCells, MemberPosition, ObjectLocation, Origin, RootId, RootOutcomes, StoredDataIssue,
     TreePositionEntries, Value, Version, WIRE_TYPE_KEY,
 };
 
@@ -55,9 +55,10 @@ pub trait Representation: sealed::Sealed + Send + Sync + 'static {
     fn decode(cells: MemberCells<'_>) -> Result<Self::SnapshotObject, Error>;
 
     /// The arena holding an object for each row `rows` holds, each decoded
-    /// as the representation reads its entity.
+    /// as the representation reads its entity, or where a row does not
+    /// decode, the arena of each row that does.
     #[doc(hidden)]
-    fn arena(root: &Root, rows: FetchedConcreteRows<'_>) -> Result<AnyObjectArena, Error>;
+    fn arena(root: &Root, rows: FetchedConcreteRows<'_>) -> Result<AnyObjectArena, PartialArena>;
 
     /// The object's row as the type `row` reads it, where the object's
     /// entity is that type's or one of its subtypes, and the object's
@@ -94,7 +95,7 @@ impl<T: Entity> Representation for T {
 
     /// A Typed read decodes every entity it reaches with the struct its
     /// model registers for it.
-    fn arena(root: &Root, rows: FetchedConcreteRows<'_>) -> Result<AnyObjectArena, Error> {
+    fn arena(root: &Root, rows: FetchedConcreteRows<'_>) -> Result<AnyObjectArena, PartialArena> {
         root.decoder(rows.entity())(rows)
     }
 
@@ -145,7 +146,7 @@ impl Representation for Wire {
         cells.entity_row()
     }
 
-    fn arena(_: &Root, rows: FetchedConcreteRows<'_>) -> Result<AnyObjectArena, Error> {
+    fn arena(_: &Root, rows: FetchedConcreteRows<'_>) -> Result<AnyObjectArena, PartialArena> {
         AnyObjectArena::decoded::<Self>(rows)
     }
 
@@ -217,12 +218,82 @@ impl<R: Representation> UntypedArena for ObjectArena<R> {
     }
 }
 
+/// An arena some of whose rows did not decode, which holds no object for
+/// one. No root a read delivers reaches such a row.
+struct PartialObjectArena<R: Representation>(Vec<Option<R::SnapshotObject>>);
+
+impl<R: Representation> PartialObjectArena<R> {
+    fn object(&self, object: u32) -> &R::SnapshotObject {
+        let held = self.0[object as usize].as_ref();
+        held.unwrap_or_else(|| unreachable!("no delivered root reaches a row that did not decode"))
+    }
+}
+
+impl<R: Representation> UntypedArena for PartialObjectArena<R> {
+    fn wire(&self, object: u32, entity: EntityMetadata<'_>) -> Box<[Value]> {
+        R::wire(self.object(object), entity)
+    }
+
+    fn object_as(&self, object: u32, row: TypeId) -> Option<(&dyn Any, &dyn Any)> {
+        R::object_as(self.object(object), row)
+    }
+
+    fn source(&self, object: u32, entity: EntityMetadata<'_>) -> Cow<'_, EntityRow> {
+        R::source(self.object(object), entity)
+    }
+
+    fn reads_as(&self, row: TypeId) -> bool {
+        let first = self.0.iter().flatten().next();
+        first.is_none_or(|object| R::object_as(object, row).is_some())
+    }
+}
+
+/// The arena of an object for each row of one concrete's rows that
+/// decodes, and each other row's index among them and failure. Public only
+/// so that the representation's hidden items can name it; the module is
+/// private.
+pub struct PartialArena {
+    arena: AnyObjectArena,
+    undecoded: Vec<(u32, Error)>,
+}
+
+impl PartialArena {
+    /// The arena of each row of `rows` that decodes as `R`, by the decoder
+    /// a whole arena's rows are decoded by.
+    fn decoded<R: Representation>(rows: FetchedConcreteRows<'_>) -> Self {
+        let decoded: Vec<Result<R::SnapshotObject, Error>> = rows.rows().map(R::decode).collect();
+        let undecoded = decoded
+            .iter()
+            .enumerate()
+            .filter_map(|(object, decoded)| {
+                let error = decoded.as_ref().err()?;
+                Some((u32::try_from(object).unwrap_or(u32::MAX), error.clone()))
+            })
+            .collect();
+        let objects = decoded.into_iter().map(Result::ok).collect();
+        Self {
+            arena: AnyObjectArena {
+                entity: rows.entity(),
+                objects: Box::new(PartialObjectArena::<R>(objects)),
+            },
+            undecoded,
+        }
+    }
+}
+
 impl AnyObjectArena {
     /// The arena of an object for each row `rows` holds, each decoded as
-    /// `R`.
-    pub(crate) fn decoded<R: Representation>(rows: FetchedConcreteRows<'_>) -> Result<Self, Error> {
-        let objects = rows.rows().map(R::decode).collect::<Result<_, _>>()?;
-        Ok(Self::of::<R>(rows.entity(), objects))
+    /// `R`; where a row does not decode, the arena of each row that does,
+    /// its rows decoded again so that the whole arena's pays nothing for
+    /// them.
+    pub(crate) fn decoded<R: Representation>(
+        rows: FetchedConcreteRows<'_>,
+    ) -> Result<Self, PartialArena> {
+        rows.rows()
+            .map(R::decode)
+            .collect::<Result<_, _>>()
+            .map(|objects| Self::of::<R>(rows.entity(), objects))
+            .map_err(|_| PartialArena::decoded::<R>(rows))
     }
 
     fn of<R: Representation>(entity: EntityId, objects: Vec<R::SnapshotObject>) -> Self {
@@ -263,23 +334,37 @@ impl SnapshotGraph {
         }
     }
 
+    /// The graph `fetched` publishes, and what its roots come to: core
+    /// charges each object whose row did not decode to the roots reaching
+    /// it.
     fn publish<R: Representation>(
         root: &Root,
-        fetched: FetchedGraph,
+        mut fetched: FetchedGraph,
         origin: Origin,
-    ) -> Result<Self, Error> {
-        let arenas = fetched
+    ) -> (Self, RootOutcomes) {
+        let (arenas, undecoded): (Vec<_>, Vec<_>) = fetched
             .concrete_rows()
-            .map(|rows| R::arena(root, rows))
-            .collect::<Result<_, _>>()?;
+            .enumerate()
+            .map(|(arena, rows)| match R::arena(root, rows) {
+                Ok(decoded) => (decoded, Vec::new()),
+                Err(PartialArena {
+                    arena: partial,
+                    undecoded,
+                }) => {
+                    let arena = u32::try_from(arena).unwrap_or(u32::MAX);
+                    let undecoded = undecoded
+                        .into_iter()
+                        .map(|(object, error)| (ObjectLocation { arena, object }, error))
+                        .collect();
+                    (partial, undecoded)
+                }
+            })
+            .unzip();
+        let outcomes = fetched.charge_to_roots(undecoded.into_iter().flatten().collect());
         let includes = Arc::clone(fetched.includes());
         let position_entries = fetched.into_position_entries();
-        Ok(Self::new(
-            root,
-            includes,
-            (arenas, position_entries),
-            origin,
-        ))
+        let graph = Self::new(root, includes, (arenas.into(), position_entries), origin);
+        (graph, outcomes)
     }
 
     /// Where the object of the tree position's entry at `entry` is.
@@ -407,28 +492,30 @@ pub struct Snapshot<R: Representation>(NodeList<R>);
 
 impl<R: Representation> Snapshot<R> {
     /// Every root the read refuses none of: it fails at the first root its
-    /// stored data classifies, once every root is prepared.
+    /// stored data classifies, or else with the failure of the first root
+    /// that fails to decode, once every root is prepared.
     pub(crate) fn publish(
         root: &Root,
         fetched: FetchedGraph,
         origin: Origin,
     ) -> Result<Self, Error> {
-        let (snapshot, classified) = Self::classified(root, fetched, origin)?;
-        match classified.first() {
-            Some(root) => Err(InvalidRoot::of(root).into()),
-            None => Ok(snapshot),
+        let (snapshot, outcomes) = Self::classified(root, fetched, origin);
+        match (outcomes.classified.first(), outcomes.failure) {
+            (Some(root), _) => Err(InvalidRoot::of(root).into()),
+            (None, Some(failure)) => Err(failure),
+            (None, None) => Ok(snapshot),
         }
     }
 
-    /// The roots an object stands for, and the classification of each
-    /// other root, in result order.
+    /// The roots an object stands for, and what the other roots come to:
+    /// the classification of each in result order, and the failure of the
+    /// first that fails to decode, before which they are classified.
     pub(crate) fn classified(
         root: &Root,
         fetched: FetchedGraph,
         origin: Origin,
-    ) -> Result<(Self, Box<[ClassifiedRoot]>), Error> {
-        let classified = fetched.classified_roots().into();
-        let graph = SnapshotGraph::publish::<R>(root, fetched, origin)?;
+    ) -> (Self, RootOutcomes) {
+        let (graph, outcomes) = SnapshotGraph::publish::<R>(root, fetched, origin);
         let end = graph.position_entries[0].len();
         let snapshot = Self(NodeList::new(TreePositionEntrySpan {
             snapshot: Arc::new(graph),
@@ -437,7 +524,7 @@ impl<R: Representation> Snapshot<R> {
             start: 0,
             end,
         }));
-        Ok((snapshot, classified))
+        (snapshot, outcomes)
     }
 
     #[must_use]

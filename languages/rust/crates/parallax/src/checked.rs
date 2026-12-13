@@ -25,8 +25,12 @@ impl<R: Representation> CheckedSnapshot<R> {
         fetched: FetchedGraph,
         origin: Origin,
     ) -> Result<Self, Error> {
-        let (nodes, classified) = Snapshot::classified(root, fetched, origin)?;
-        let invalid = classified
+        let (nodes, outcomes) = Snapshot::classified(root, fetched, origin);
+        if let Some(failure) = outcomes.failure {
+            return Err(failure);
+        }
+        let invalid = outcomes
+            .classified
             .iter()
             .map(|root| (root.ordinal as usize, InvalidRoot::of(root)))
             .collect();
