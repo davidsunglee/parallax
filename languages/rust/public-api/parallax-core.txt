@@ -1896,11 +1896,11 @@ impl<'f> !core::panic::unwind_safe::UnwindSafe for parallax_core::FetchedConcret
 pub struct parallax_core::FetchedGraph
 impl parallax_core::FetchedGraph
 pub fn parallax_core::FetchedGraph::after_page(&self, parallax_core::ReadPlan) -> parallax_core::StreamAfterPage<parallax_core::ReadPlan>
-pub fn parallax_core::FetchedGraph::charge_to_roots(&mut self, alloc::vec::Vec<(parallax_core::ObjectLocation, parallax_core::Error)>) -> parallax_core::RootOutcomes
 pub fn parallax_core::FetchedGraph::concrete_rows(&self) -> impl core::iter::traits::exact_size::ExactSizeIterator<Item = parallax_core::FetchedConcreteRows<'_>>
 pub fn parallax_core::FetchedGraph::has_next(&self) -> bool
 pub fn parallax_core::FetchedGraph::includes(&self) -> &alloc::rcs::arc::Arc<parallax_core::IncludeTree>
 pub fn parallax_core::FetchedGraph::into_position_entries(self) -> alloc::boxed::Box<[parallax_core::TreePositionEntries]>
+pub fn parallax_core::FetchedGraph::resolve_roots(&mut self, alloc::vec::Vec<(parallax_core::ObjectLocation, parallax_core::Error)>) -> parallax_core::RootOutcomes
 impl core::marker::Forget for parallax_core::FetchedGraph
 impl core::marker::Freeze for parallax_core::FetchedGraph
 impl core::marker::Move for parallax_core::FetchedGraph

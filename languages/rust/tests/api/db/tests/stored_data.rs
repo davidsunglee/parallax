@@ -306,7 +306,7 @@ async fn a_valid_root_delivered_beside_an_invalid_one_backs_a_write() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn an_object_no_root_reaches_is_charged_to_no_root() {
+async fn an_object_no_root_reaches_affects_no_root() {
     let database = order_database().await;
     database
         .query(

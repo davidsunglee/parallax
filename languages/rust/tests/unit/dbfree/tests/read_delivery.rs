@@ -516,7 +516,7 @@ fn a_related_row_s_join_value_a_fetch_cannot_read_fails_the_read_as_invalid_stor
     let connection =
         Scripted::answering([items(&[(100, Some(1))]), vec![vec![Value::Boolean(true)]]]);
     let Err(error) = fetched(&model, &targets, &connection) else {
-        panic!("an unreadable join value no object is charged with is refused");
+        panic!("an unreadable join value no object's decoding covers is refused");
     };
     assert_eq!(
         (error.kind(), error.code(), connection.presented().len()),
@@ -649,7 +649,7 @@ fn unequal_observations_one_root_reaches_fail_that_root_naming_no_stored_value()
     let refusal = |paths: &[&[&'static str]], answers: [Vec<Vec<Value>>; 3]| {
         let plan = following(&model, &ORDER, paths);
         let mut graph = fetched(&model, &plan, &Scripted::answering(answers)).unwrap();
-        let Some(error) = graph.charge_to_roots(Vec::new()).failure else {
+        let Some(error) = graph.resolve_roots(Vec::new()).failure else {
             panic!("unequal observations one root reaches fail it");
         };
         assert_eq!(
@@ -760,7 +760,7 @@ fn equal_observations_of_one_row_holding_a_float_that_is_not_a_number_are_one_ob
 
 /// The ordinal and issue codes of each root `outcomes` classifies, and the
 /// code its failure carries.
-fn charged(outcomes: &RootOutcomes) -> (Vec<(u32, Vec<&'static str>)>, Option<&'static str>) {
+fn resolved(outcomes: &RootOutcomes) -> (Vec<(u32, Vec<&'static str>)>, Option<&'static str>) {
     let classified = outcomes
         .classified
         .iter()
@@ -798,12 +798,12 @@ fn a_root_reaching_an_issue_and_another_decode_failure_is_classified_and_the_nex
     let mut graph = fetched(&model, &plan, &connection).unwrap();
     let [unreadable_label, order] =
         [(0, 0), (1, 0)].map(|(arena, object)| ObjectLocation { arena, object });
-    let outcomes = graph.charge_to_roots(vec![
+    let outcomes = graph.resolve_roots(vec![
         (order, out_of_range()),
         (unreadable_label, out_of_range()),
     ]);
     assert_eq!(
-        charged(&outcomes),
+        resolved(&outcomes),
         (
             vec![(0, vec!["stored-data-leaf-undecodable"])],
             Some("field-value-out-of-range")
