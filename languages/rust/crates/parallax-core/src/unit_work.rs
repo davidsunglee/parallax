@@ -91,8 +91,9 @@ pub enum StatedKey {
 }
 
 /// What a write of an existing object does to it. Its payload is built,
-/// given the entity, only once the write's evidence is admitted, since a
-/// shape Parallax does not write may have no encoding.
+/// given the entity, only once the write's target and key are judged, and
+/// before any evidence it presents is admitted, since a shape Parallax does
+/// not write may have no encoding.
 pub enum WriteIntent<'p> {
     /// Assigns the members the payload states, leaving every other as
     /// stored.
