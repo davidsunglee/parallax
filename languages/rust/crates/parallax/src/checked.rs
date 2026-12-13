@@ -6,7 +6,7 @@ use std::fmt;
 use std::iter::FusedIterator;
 use std::sync::Arc;
 
-use parallax_core::{Edition, Error, FetchedGraph, Origin};
+use parallax_core::{ClassifiedRoot, Edition, Error, FetchedGraph, Origin};
 
 use crate::database::Root;
 use crate::snapshot::{InvalidRoot, Node, Representation, Snapshot};
@@ -15,26 +15,35 @@ use crate::snapshot::{InvalidRoot, Node, Representation, Snapshot};
 /// as a [`Snapshot`] is.
 pub struct CheckedSnapshot<R: Representation> {
     nodes: Snapshot<R>,
-    /// Each invalid root, by its index among the roots, in result order.
-    invalid: Arc<[(usize, InvalidRoot)]>,
+    /// The issues of each invalid root, by its index among the roots, in
+    /// result order.
+    invalid: Arc<[ClassifiedRoot]>,
 }
 
 impl<R: Representation> CheckedSnapshot<R> {
+    /// Every root `fetched` holds, refused whole where one fails.
     pub(crate) fn publish(
         root: &Root,
         fetched: FetchedGraph,
         origin: Origin,
     ) -> Result<Self, Error> {
+        let (roots, failure) = Self::prefix(root, fetched, origin);
+        failure.map_or(Ok(roots), Err)
+    }
+
+    /// The roots `fetched` holds before the first that fails, and that
+    /// root's failure.
+    pub(crate) fn prefix(
+        root: &Root,
+        fetched: FetchedGraph,
+        origin: Origin,
+    ) -> (Self, Option<Error>) {
         let (nodes, outcomes) = Snapshot::classified(root, fetched, origin);
-        if let Some(failure) = outcomes.failure {
-            return Err(failure);
-        }
-        let invalid = outcomes
-            .classified
-            .iter()
-            .map(|root| (root.ordinal as usize, InvalidRoot::of(root)))
-            .collect();
-        Ok(Self { nodes, invalid })
+        let roots = Self {
+            nodes,
+            invalid: outcomes.classified.into(),
+        };
+        (roots, outcomes.failure)
     }
 
     /// How many roots the read selected, invalid ones among them.
@@ -62,9 +71,13 @@ impl<R: Representation> CheckedSnapshot<R> {
     /// The root at `index`.
     #[must_use]
     pub fn get(&self, index: usize) -> Option<Result<Node<R>, InvalidRoot>> {
-        let before = self.invalid.partition_point(|(at, _)| *at < index);
+        let before = self
+            .invalid
+            .partition_point(|invalid| (invalid.ordinal as usize) < index);
         match self.invalid.get(before) {
-            Some((at, invalid)) if *at == index => Some(Err(invalid.clone())),
+            Some(invalid) if invalid.ordinal as usize == index => {
+                Some(Err(InvalidRoot::of(invalid)))
+            }
             _ => self.nodes.get(index - before).map(Ok),
         }
     }

@@ -42,18 +42,26 @@ pub struct FetchedGraph {
     concrete_rows: Vec<ConcreteRows>,
     /// Each tree position's entries, by tree position.
     position_entries: Vec<TreePositionEntries>,
-    /// Each root the read kept that its fetched rows classify, in result
-    /// order: a row's family tag. The root position has no entry for one.
+    /// Each root the read kept whose own row's family tag classifies it, in
+    /// result order. The root position has no entry for one.
     classified_roots: Box<[ClassifiedRoot]>,
+    /// Each entry of the root position reaching an included row whose
+    /// family tag classifies that row, in entry order, and what each such
+    /// row was found to be.
+    tagged_entries: Vec<(u32, Vec<StoredDataIssue>)>,
+    /// The first entry of the root position, in result order, that reaches
+    /// unequal observations of one logical row, and the refusal naming them.
+    first_conflict: Option<(u32, Error)>,
     /// Whether a root follows the page the read delivered.
     has_next: bool,
     after_page: StreamAfterPage<Continuation>,
 }
 
-/// What a read's roots come to once its objects are decoded: each root its
-/// stored data classifies, in result order, and the failure of the first
-/// root that reaches an object that failed to decode for any other reason,
-/// with only the roots before it classified.
+/// What a read's roots come to: each root its stored data classifies, in
+/// result order, and the failure of the first root that fails otherwise,
+/// by reaching unequal observations of one logical row or an object that
+/// failed to decode for another reason, with only the roots before it
+/// classified.
 #[derive(Debug)]
 pub struct RootOutcomes {
     pub classified: Box<[ClassifiedRoot]>,
@@ -150,7 +158,7 @@ impl FetchRows {
                         Some(concrete) => tagged.push((read_index(row), read_index(concrete))),
                         None => classified.push(ClassifiedRoot {
                             ordinal: read_index(row),
-                            issues: Box::new([StoredDataIssue::family_tag_unknown(
+                            issues: Arc::new([StoredDataIssue::family_tag_unknown(
                                 model, &template, tag,
                             )]),
                         }),
@@ -264,7 +272,7 @@ impl FetchRows {
 #[derive(Debug, Clone)]
 pub struct ClassifiedRoot {
     pub ordinal: u32,
-    pub issues: Box<[StoredDataIssue]>,
+    pub issues: Arc<[StoredDataIssue]>,
 }
 
 /// One diagnosis of stored data that contradicts the model: its code, the
@@ -1095,7 +1103,7 @@ pub(crate) async fn read(
     let (kept, after_page) = match &answer {
         Some(answer) if plan.streamed_delivery() => {
             let preceding = plan.continuation().map_or(0, |after| after.delivered);
-            streamed(model, plan, answer, preceding)?
+            streamed(model, plan, answer, preceding)
         }
         _ => (plan.kept(returned), StreamAfterPage::Exhausted),
     };
@@ -1125,22 +1133,33 @@ pub(crate) async fn read(
 /// delivered before it. Two adjacent roots at one coordinate end the
 /// stream: the page keeps the roots before the first of them, and the
 /// stream is then refused. The scan reaches the lookahead root, so a tie
-/// across a page boundary is found before a seek could pass over it.
+/// across a page boundary is found before a seek could pass over it. A
+/// kept root whose coordinate the provider cannot read ends the stream
+/// too, after the roots before it, unless a tie ends it first; a lookahead
+/// root's is read again as the next page's first root.
 fn streamed(
     model: &DomainModel,
     plan: &ReadPlan,
     root: &Answer,
     preceding: u64,
-) -> Result<(usize, StreamAfterPage<Continuation>), Error> {
+) -> (usize, StreamAfterPage<Continuation>) {
     let ordered: Vec<AttributeMetadata<'_>> = plan
         .root_fetch()
         .sort_keys
         .iter()
         .map(|key| model.entity_by_id(key.entity).member(key.member))
         .collect();
-    let coordinates = (0..root.len())
-        .map(|row| root.coordinate(&ordered, row))
-        .collect::<Result<Vec<_>, _>>()?;
+    let mut coordinates = Vec::with_capacity(root.len());
+    let mut unreadable = None;
+    for row in 0..root.len() {
+        match root.coordinate(&ordered, row) {
+            Ok(coordinate) => coordinates.push(coordinate),
+            Err(failure) => {
+                unreadable = Some(failure);
+                break;
+            }
+        }
+    }
     let delivered = |kept: usize| preceding.saturating_add(u64::try_from(kept).unwrap_or(u64::MAX));
     if let Some(tied) = (1..coordinates.len()).find(|&row| coordinates[row] == coordinates[row - 1])
     {
@@ -1161,10 +1180,13 @@ fn streamed(
                 coordinates[kept],
             ),
         );
-        return Ok((kept, StreamAfterPage::Fails(refusal)));
+        return (kept, StreamAfterPage::Fails(refusal));
     }
-    let kept = plan.kept(coordinates.len());
-    let next = if kept < coordinates.len() {
+    let kept = plan.kept(root.len());
+    if let Some(unreadable) = unreadable.filter(|_| coordinates.len() < kept) {
+        return (coordinates.len(), StreamAfterPage::Fails(unreadable));
+    }
+    let next = if kept < root.len() {
         StreamAfterPage::Continues(Continuation {
             delivered: delivered(kept),
             coordinate: coordinates[kept - 1].clone(),
@@ -1172,7 +1194,7 @@ fn streamed(
     } else {
         StreamAfterPage::Exhausted
     };
-    Ok((kept, next))
+    (kept, next)
 }
 
 /// A read under way: each fetch's rows and entry sources so far, and the
@@ -1380,30 +1402,29 @@ impl FetchedGraphBuilder<'_> {
 
     /// The graph the read fetched, each fetch's entries located in its
     /// concrete's arena and merged into its tree position's by object and
-    /// by the fetches that delivered it along one path,
-    /// refused where one root reaches unequal observations of one logical
-    /// row; `has_next` says whether a root follows its page, `after_page`
-    /// what a stream does after it, and `classified_roots` which of its
-    /// roots no object stands for.
+    /// by the fetches that delivered it along one path, recording the first
+    /// root that reaches unequal observations of one logical row and each
+    /// root an included row's family tag classifies; `has_next` says
+    /// whether a root follows its page, `after_page` what a stream does
+    /// after it, and `classified_roots` which of its roots no entry stands
+    /// for.
     fn finish(
-        self,
+        mut self,
         has_next: bool,
         after_page: StreamAfterPage<Continuation>,
         classified_roots: Box<[ClassifiedRoot]>,
     ) -> Result<FetchedGraph, Error> {
-        let mut invalid: Vec<(u32, Vec<StoredDataIssue>)> = Vec::new();
-        for (root, issue) in self.invalidated {
-            match invalid.iter_mut().find(|(entry, _)| *entry == root) {
-                Some((_, issues)) => issues.push(issue),
-                None => invalid.push((root, vec![issue])),
-            }
-        }
-        let mut classified_roots = classified_roots.into_vec();
-        classified_roots.extend(invalid.iter().map(|(root, issues)| ClassifiedRoot {
-            ordinal: read_index(self.fetch_rows[0].located(*root as usize).0),
-            issues: issues.clone().into(),
-        }));
-        classified_roots.sort_by_key(|root| root.ordinal);
+        self.invalidated.sort_by_key(|(root, _)| *root);
+        let tagged_entries: Vec<(u32, Vec<StoredDataIssue>)> =
+            self.invalidated
+                .into_iter()
+                .fold(Vec::new(), |mut grouped, (root, issue)| {
+                    match grouped.last_mut() {
+                        Some((held, issues)) if *held == root => issues.push(issue),
+                        _ => grouped.push((root, vec![issue])),
+                    }
+                    grouped
+                });
         let GroupedRows {
             concrete_rows,
             fetch_locations,
@@ -1436,24 +1457,20 @@ impl FetchedGraphBuilder<'_> {
             });
         }
         let below = below(self.plan);
-        if !invalid.is_empty() {
-            let kept: Vec<bool> = (0..fetch_entries[0].object_locations.len())
-                .map(|entry| invalid.iter().all(|(root, _)| *root != entry))
-                .collect();
-            prune(&mut fetch_entries, &below, 0, &kept);
-        }
         let position_entries = merged(self.plan, &below, &concrete_rows, &fetch_entries);
-        let graph = FetchedGraph {
+        let mut graph = FetchedGraph {
             model: self.model.clone(),
             includes: Arc::clone(self.plan.includes()),
             fetch_rows: self.fetch_rows,
             concrete_rows,
             position_entries,
-            classified_roots: classified_roots.into(),
+            classified_roots,
+            tagged_entries,
+            first_conflict: None,
             has_next,
             after_page,
         };
-        graph.refuse_conflicts(&conflicts)?;
+        graph.first_conflict = graph.conflicting_root(&conflicts)?;
         Ok(graph)
     }
 }
@@ -1475,37 +1492,6 @@ fn below(plan: &ReadPlan) -> Vec<Vec<u32>> {
         }
     }
     below
-}
-
-/// `entries` with only the entries of `fetch` that `kept` says, and below
-/// them only the entries they reach, by the fetches each fetch has `below`
-/// it: a root whose stored data is classified takes no part in the graph
-/// its read publishes.
-fn prune(entries: &mut [FetchEntries], below: &[Vec<u32>], fetch: u32, kept: &[bool]) {
-    for &child in &below[fetch as usize] {
-        let arrival = entries[child as usize].arrival.as_ref();
-        let arrival = arrival.unwrap_or_else(|| unreachable!());
-        let mut reached = vec![false; entries[child as usize].object_locations.len() as usize];
-        let mut starts = vec![0];
-        for (entry, _) in kept.iter().enumerate().filter(|(_, kept)| **kept) {
-            let targets = arrival.many(read_index(entry));
-            for target in targets.clone() {
-                reached[target as usize] = true;
-            }
-            starts.push(starts[starts.len() - 1] + read_index(targets.len()));
-        }
-        entries[child as usize].arrival = Some(EntryRuns(starts.into()));
-        prune(entries, below, child, &reached);
-    }
-    let picked = IndexList::At(
-        kept.iter()
-            .enumerate()
-            .filter(|(_, kept)| **kept)
-            .map(|(entry, _)| read_index(entry))
-            .collect(),
-    );
-    let entries = &mut entries[fetch as usize];
-    entries.object_locations = entries.object_locations.picked(&picked);
 }
 
 /// Each tree position's entries, merged from the entries of its fetches,
@@ -1929,13 +1915,15 @@ fn differing<'m>(
 }
 
 impl FetchedGraph {
-    /// Refuses the read where one root reaches unequal observations of one
-    /// logical row: the first such root and its first such row. Unequal
-    /// observations that only separate roots reach stand, each in its own
-    /// root's graph.
-    fn refuse_conflicts(&self, conflicts: &[FetchedRowConflict]) -> Result<(), Error> {
+    /// The first root that reaches unequal observations of one logical row,
+    /// and the refusal of its first such row. Unequal observations that
+    /// only separate roots reach stand, each in its own root's graph.
+    fn conflicting_root(
+        &self,
+        conflicts: &[FetchedRowConflict],
+    ) -> Result<Option<(u32, Error)>, Error> {
         if conflicts.is_empty() {
-            return Ok(());
+            return Ok(None);
         }
         let grouped: HashMap<ObjectLocation, usize> = conflicts
             .iter()
@@ -1964,10 +1952,10 @@ impl FetchedGraph {
                     (objects.len() > 1).then_some((index, objects))
                 });
             if let Some((index, objects)) = conflicting {
-                return Err(self.conflict(&conflicts[index], &objects)?);
+                return Ok(Some((root, self.conflict(&conflicts[index], &objects)?)));
             }
         }
-        Ok(())
+        Ok(None)
     }
 
     /// Visits the object of every entry the root position's entry at `root`
@@ -1994,17 +1982,23 @@ impl FetchedGraph {
     }
 
     /// What the read's roots come to, `undecoded` being each object whose
-    /// row failed to decode and why. An object whose row holds a stored
-    /// value its member does not admit classifies every root that reaches
-    /// it. Any other such object fails the first root, in result order,
-    /// that reaches it and no stored-data issue, with the first such object
-    /// that root's walk meets; no later root comes to anything. The root
-    /// position keeps only the roots before it that nothing classifies, and
-    /// the read's fetch-time classifications before it merge with these by
-    /// ordinal. A read where every object decoded walks no root.
+    /// row failed to decode and why, judged root by root in result order up
+    /// to the first root that reaches unequal observations of one logical
+    /// row, which fails with their refusal. An object whose row holds a
+    /// stored value its member does not admit classifies every root that
+    /// reaches it, as an included row's family tag classifies each root
+    /// reaching it. Any other undecoded object fails the first root that
+    /// reaches it and no stored-data issue, with the first such object that
+    /// root's walk meets. No root after the first that fails comes to
+    /// anything. The root position keeps only the roots before it that
+    /// nothing classifies, and the classifications of roots the root
+    /// position never held merge with these by ordinal. A read where
+    /// nothing failed walks no root.
     pub fn charge_to_roots(&mut self, undecoded: Vec<(ObjectLocation, Error)>) -> RootOutcomes {
         let fetched = std::mem::take(&mut self.classified_roots);
-        if undecoded.is_empty() {
+        let tagged = std::mem::take(&mut self.tagged_entries);
+        let conflict = self.first_conflict.take();
+        if undecoded.is_empty() && tagged.is_empty() && conflict.is_none() {
             return RootOutcomes {
                 classified: fetched,
                 failure: None,
@@ -2023,18 +2017,26 @@ impl FetchedGraph {
             })
             .collect();
         let roots = self.position_entries[0].len();
+        let judged = conflict.as_ref().map_or(roots, |(root, _)| *root);
+        let mut tagged = tagged.into_iter().peekable();
         let mut kept = Vec::new();
         let mut classified = Vec::new();
         let mut failure = None;
-        for root in 0..roots {
-            let mut issues = Vec::new();
+        for root in 0..judged {
+            let mut issues = tagged
+                .next_if(|(entry, _)| *entry == root)
+                .map_or_default(|(_, issues)| issues);
             let mut failed = None;
-            let mut seen = HashSet::new();
-            self.reached(root, |location| match charged.get(&location) {
-                Some(Ok(found)) if seen.insert(location) => issues.extend(found.iter().cloned()),
-                Some(Err(error)) if failed.is_none() => failed = Some(error),
-                _ => {}
-            });
+            if !charged.is_empty() {
+                let mut seen = HashSet::new();
+                self.reached(root, |location| match charged.get(&location) {
+                    Some(Ok(found)) if seen.insert(location) => {
+                        issues.extend(found.iter().cloned());
+                    }
+                    Some(Err(error)) if failed.is_none() => failed = Some(error),
+                    _ => {}
+                });
+            }
             match (issues.is_empty(), failed) {
                 (false, _) => classified.push((root, issues)),
                 (true, Some(error)) => {
@@ -2044,6 +2046,7 @@ impl FetchedGraph {
                 (true, None) => kept.push(root),
             }
         }
+        let failure = failure.or(conflict);
         if read_index(kept.len()) < roots {
             self.position_entries[0] = self.position_entries[0].picked(&kept);
         }

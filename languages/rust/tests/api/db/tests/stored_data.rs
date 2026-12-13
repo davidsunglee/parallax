@@ -1,17 +1,22 @@
 //! Stored data the model does not admit, written past the framework: each
 //! root that reaches it is classified, in both representations and views,
-//! whichever delivery reads it.
+//! whichever delivery reads it. A stream delivers the roots before the
+//! first root that fails, then that root's failure; an eager read or a page
+//! refuses whole.
 
 mod common;
 
 use common::{
-    AppError, Item, ItemFields, ItemRelationships, Order, TestDatabase, app_failure, drained,
-    drained_checked, failure, order_database, order_scope, retype_column, store_null,
+    AppError, Item, ItemFields, ItemRelationships, Order, TestDatabase, adapter, app_failure,
+    binding, drained, drained_checked, failure, order_database, order_scope, retype_column,
+    store_literal, store_null,
 };
 use parallax::prelude::*;
 use parallax::{
-    Concurrency, ErrorKind, InvalidRoot, Node, TypedQuery, Value, Version, Wire, WireQuery,
+    Concurrency, Database, Error, ErrorKind, InvalidRoot, Node, ScopedDatabase, Timestamp,
+    TypedQuery, Value, Version, Wire, WireQuery,
 };
+use parallax_fixture_db::{PINNED_POSTGRES, provisioner};
 use serde_json::json;
 
 /// What each issue of an invalid root says: its code, entity, field and
@@ -326,5 +331,264 @@ async fn an_object_no_root_reaches_is_charged_to_no_root() {
             Some("east".to_owned()),
         ],
         "a to-one relationship reaches the first of order 1's rows"
+    );
+}
+
+/// An event at an instant, which a stream orders by.
+#[derive(Entity, Debug)]
+#[parallax(table = "events")]
+pub struct Event {
+    #[parallax(primary_key)]
+    pub id: i64,
+    pub at: Timestamp,
+}
+
+fn event_model() -> TypedModel {
+    TypedModel::builder().entity::<Event>().build().unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stream_stops_at_a_coordinate_it_cannot_read_after_the_roots_before_it() {
+    let database = provisioner().provision(&PINNED_POSTGRES).await;
+    database
+        .create_tables(event_model().domain_model(), binding())
+        .await;
+    database
+        .query(
+            "insert into px.events (id, at) values (1, '2024-01-01T00:00:00Z'), \
+             (2, '2024-01-02T00:00:00Z'), (3, '2024-01-03T00:00:00Z'), \
+             (4, '2024-01-04T00:00:00Z')",
+        )
+        .await;
+    store_literal(&database, "events", "at", 3, "'infinity'").await;
+    let db = scope_of(&database, event_model()).await;
+    let by_instant = || Event::all().order_by(|e| e.at.asc());
+    let event_id = |event: &Node<Event>| event.id;
+    let checked = db.find(by_instant()).checked().await.unwrap();
+    let undecodable = issue("stored-data-leaf-undecodable", "Event", "at", Some(3));
+    assert_eq!(
+        outcomes(&checked, event_id),
+        [Ok(1), Ok(2), Ok(4), Err(undecodable)],
+        "an eager read captures no coordinate, so it classifies event 3"
+    );
+    let unreadable = Some((ErrorKind::InvalidData, "stored-value-invalid"));
+    for size in [1, 3, 9] {
+        let (roots, ended) = drained(&mut db.stream(by_instant()).page_size(size)).await;
+        let ids: Vec<i64> = roots.iter().map(event_id).collect();
+        assert_eq!(
+            (ids, ending(ended)),
+            (vec![1, 2, 4], unreadable),
+            "pages of {size}"
+        );
+        let checked = db.stream(by_instant()).page_size(size).checked();
+        let (roots, ended) = drained_checked(&mut { checked }).await;
+        assert_eq!(
+            (outcomes(roots, event_id), ending(ended)),
+            (vec![Ok(1), Ok(2), Ok(4)], unreadable),
+            "pages of {size}"
+        );
+    }
+}
+
+async fn scope_of(database: &TestDatabase, model: TypedModel) -> ScopedDatabase {
+    Database::connect(adapter(database), model, binding())
+        .await
+        .unwrap()
+        .using_database_login()
+}
+
+/// A basket holding entries, which an entry's read of its basket's entries
+/// reads a second time.
+#[derive(Entity, Debug)]
+#[parallax(table = "baskets")]
+#[parallax(one_to_many(entries: Entry, join(id = basket_id), order_by(id)))]
+pub struct Basket {
+    #[parallax(primary_key)]
+    pub id: i64,
+    pub name: String,
+}
+
+#[derive(Entity, Debug)]
+#[parallax(table = "entries")]
+#[parallax(reverse_of(basket: Basket.entries))]
+pub struct Entry {
+    #[parallax(primary_key)]
+    pub id: i64,
+    pub basket_id: i64,
+    pub label: String,
+}
+
+fn basket_model() -> TypedModel {
+    TypedModel::builder()
+        .entity::<Basket>()
+        .entity::<Entry>()
+        .build()
+        .unwrap()
+}
+
+/// Baskets 1, 2, 3 and 5, and entries 10 and 11 in basket 1, 20, 30 and 50
+/// in the others. The entries table is a view whose entry 30 holds a label
+/// no two statements read alike, so a read that fetches entry 30 twice
+/// observes unequal stored values for it.
+async fn basket_database() -> TestDatabase {
+    let database = provisioner().provision(&PINNED_POSTGRES).await;
+    database
+        .create_tables(basket_model().domain_model(), binding())
+        .await;
+    database
+        .query(
+            "insert into px.baskets (id, name) values (1, 'a'), (2, 'b'), (3, 'c'), (5, 'e'); \
+             insert into px.entries (id, basket_id, label) values \
+             (10, 1, 'x'), (11, 1, 'x'), (20, 2, 'x'), (30, 3, 'x'), (50, 5, 'x'); \
+             alter table px.entries rename to entry_rows; \
+             create sequence px.observed; \
+             create view px.entries as select id, basket_id, \
+             case when id = 30 then 'seen ' || nextval('px.observed') else label end as label \
+             from px.entry_rows",
+        )
+        .await;
+    database
+}
+
+/// Every entry in key order, with its basket's entries.
+fn siblings() -> TypedQuery<Entry> {
+    Entry::all()
+        .order_by(|e| e.id.asc())
+        .include(|e| e.basket().entries())
+}
+
+/// [`siblings`] as a Wire query.
+fn wire_siblings() -> WireQuery {
+    serde_json::from_value(json!({
+        "target": "Entry",
+        "predicate": { "true": {} },
+        "orderBy": [{ "attr": "Entry.id" }],
+        "includes": [{ "segments": [{ "rel": "Entry.basket" }, { "rel": "Basket.entries" }] }],
+    }))
+    .unwrap()
+}
+
+fn entry_id(entry: &Node<Entry>) -> i64 {
+    entry.id
+}
+
+/// The kind and code of a stream's terminal error.
+fn ending(ended: Option<Error>) -> Option<(ErrorKind, &'static str)> {
+    ended.map(|error| (error.kind(), error.code()))
+}
+
+const CONFLICT: (ErrorKind, &str) = (ErrorKind::InvalidData, "snapshot-fetched-row-conflict");
+
+/// What a checked stream of [`siblings`] delivers in each representation
+/// and at each page size, each the same.
+async fn checked_siblings(
+    db: &ScopedDatabase,
+) -> (Vec<Result<i64, Issues>>, Option<(ErrorKind, &'static str)>) {
+    let mut delivered = Vec::new();
+    for size in [2, 9] {
+        let typed = db.stream(siblings()).page_size(size).checked();
+        let (roots, ended) = drained_checked(&mut { typed }).await;
+        delivered.push((outcomes(roots, entry_id), ending(ended)));
+        let wire = db.stream(wire_siblings()).page_size(size).checked();
+        let (roots, ended) = drained_checked(&mut { wire }).await;
+        delivered.push((outcomes(roots, wire_id), ending(ended)));
+    }
+    let first = delivered[0].clone();
+    assert!(delivered.iter().all(|each| *each == first), "{delivered:?}");
+    first
+}
+
+/// What a default stream of [`siblings`] delivers in each representation
+/// and at each page size, each the same.
+async fn default_siblings(db: &ScopedDatabase) -> (Vec<i64>, Option<(ErrorKind, &'static str)>) {
+    let mut delivered = Vec::new();
+    for size in [2, 9] {
+        let (roots, ended) = drained(&mut db.stream(siblings()).page_size(size)).await;
+        delivered.push((roots.iter().map(entry_id).collect(), ending(ended)));
+        let (roots, ended) = drained(&mut db.stream(wire_siblings()).page_size(size)).await;
+        delivered.push((roots.iter().map(wire_id).collect(), ending(ended)));
+    }
+    let first = delivered[0].clone();
+    assert!(delivered.iter().all(|each| *each == first), "{delivered:?}");
+    first
+}
+
+/// How each eager read and counted page of [`siblings`] refuses, default
+/// then checked, each representation alike.
+async fn refusals(db: &ScopedDatabase) -> [(ErrorKind, &'static str); 2] {
+    let default = [
+        failure(db.find(siblings()).await),
+        failure(db.find(wire_siblings()).await),
+        failure(db.page(siblings(), 9).await),
+        failure(db.page(wire_siblings(), 9).await),
+    ];
+    let checked = [
+        failure(db.find(siblings()).checked().await),
+        failure(db.find(wire_siblings()).checked().await),
+        failure(db.page(siblings(), 9).checked().await),
+        failure(db.page(wire_siblings(), 9).checked().await),
+    ];
+    for refused in [default, checked] {
+        assert!(
+            refused.iter().all(|each| *each == refused[0]),
+            "{refused:?}"
+        );
+    }
+    [default[0], checked[0]]
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stream_delivers_the_roots_before_a_fetched_row_conflict_then_the_conflict() {
+    let database = basket_database().await;
+    let db = scope_of(&database, basket_model()).await;
+    assert_eq!(
+        default_siblings(&db).await,
+        (vec![10, 11, 20], Some(CONFLICT))
+    );
+    assert_eq!(
+        checked_siblings(&db).await,
+        (vec![Ok(10), Ok(11), Ok(20)], Some(CONFLICT))
+    );
+    assert_eq!(refusals(&db).await, [CONFLICT, CONFLICT]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_classified_root_before_a_conflict_is_delivered_in_band_and_the_conflict_ends_the_stream()
+{
+    let database = basket_database().await;
+    store_null(&database, "entry_rows", "label", 20).await;
+    let db = scope_of(&database, basket_model()).await;
+    let null = issue("stored-data-attribute-null", "Entry", "label", Some(20));
+    let refused = (ErrorKind::InvalidData, "stored-data-attribute-null");
+    assert_eq!(
+        checked_siblings(&db).await,
+        (vec![Ok(10), Ok(11), Err(null)], Some(CONFLICT))
+    );
+    assert_eq!(default_siblings(&db).await, (vec![10, 11], Some(refused)));
+    assert_eq!(refusals(&db).await, [refused, CONFLICT]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_root_reaching_a_conflict_and_a_stored_data_issue_fails_with_the_conflict() {
+    let database = basket_database().await;
+    store_null(&database, "baskets", "name", 3).await;
+    let db = scope_of(&database, basket_model()).await;
+    assert_eq!(
+        checked_siblings(&db).await,
+        (vec![Ok(10), Ok(11), Ok(20)], Some(CONFLICT))
+    );
+    assert_eq!(refusals(&db).await, [CONFLICT, CONFLICT]);
+
+    database
+        .query(
+            "create or replace view px.entries as \
+             select id, basket_id, label from px.entry_rows",
+        )
+        .await;
+    let null = issue("stored-data-attribute-null", "Basket", "name", Some(3));
+    assert_eq!(
+        checked_siblings(&db).await,
+        (vec![Ok(10), Ok(11), Ok(20), Err(null), Ok(50)], None),
+        "without the conflict, basket 3's issue classifies entry 30"
     );
 }
