@@ -8,7 +8,7 @@ mod goldens;
 
 use std::cmp::Ordering;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use goldens::{Read, emitted, get, root, sequence, stated, text};
 use parallax_conformance::Adapter;
@@ -738,21 +738,39 @@ fn replay_disagreements(case: &JsonValue, envelope: &JsonValue) -> Vec<String> {
     found
 }
 
+fn cases_starting_with(prefix: &str) -> impl Iterator<Item = PathBuf> {
+    claim::cases(&root()).into_iter().filter(move |path| {
+        path.file_name()
+            .unwrap()
+            .to_string_lossy()
+            .starts_with(prefix)
+    })
+}
+
 #[test]
 fn every_claimed_case_runs_as_it_states() {
+    check_claimed_runs("");
+}
+
+#[test]
+fn each_write_sequence_entry_takes_keys_only_from_blocks_it_reserved() {
+    check_claimed_runs("m-pk-gen-026-");
+}
+
+fn check_claimed_runs(prefix: &str) {
     let root = root();
     let adapter = Adapter::load(&root)
         .unwrap()
         .with_provisioner(provisioner());
     let capabilities = claim::capabilities(&adapter);
     let mut graded = 0;
-    let failures: Vec<String> = claim::cases(&root)
-        .iter()
+    let failures: Vec<String> = cases_starting_with(prefix)
         .filter_map(|path| {
-            let case = parse_yaml(&fs::read_to_string(path).unwrap()).unwrap();
+            let case = parse_yaml(&fs::read_to_string(&path).unwrap()).unwrap();
             claim::claims(&capabilities, "run", "postgres", &case).then_some((path, case))
         })
         .filter_map(|(path, case)| {
+            let path = &path;
             graded += 1;
             let envelope = parse_json(&adapter.run(path, "pg-full").unwrap().to_json()).unwrap();
             let name = path.file_stem().unwrap().to_string_lossy().into_owned();
@@ -803,15 +821,7 @@ fn every_claimed_case_runs_as_it_states() {
 /// `error` under `round` and `node` and every other stated step answering
 /// cleanly.
 fn replay_raising(prefix: &str, round: usize, node: &str, error: &str) -> (JsonValue, JsonValue) {
-    let path = claim::cases(&root())
-        .into_iter()
-        .find(|path| {
-            path.file_name()
-                .unwrap()
-                .to_string_lossy()
-                .starts_with(prefix)
-        })
-        .unwrap();
+    let path = cases_starting_with(prefix).next().unwrap();
     let case = parse_yaml(&fs::read_to_string(path).unwrap()).unwrap();
     let stated = sequence(
         get(&case, "when")

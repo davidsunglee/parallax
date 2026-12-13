@@ -1,0 +1,26 @@
+model: models/composed-beast-reader.yaml
+tags: [m-read-delivery, m-inheritance, m-snapshot-read, m-sql, paged-delivery, table-per-hierarchy, stored-data, partial-composition, graph, slice-snapshot-1]
+shape: read
+given:
+  provisioningModel: models/composed-beast-provisioning.yaml
+when:
+  objectQuery:
+    target: parallax.compatibility.Beast
+    predicate:
+      "true": {}
+    orderBy:
+      - attr: parallax.compatibility.Beast.id
+        direction: asc
+  page: { size: 1, offset: 0 }
+then:
+  statements:
+    - sql:
+        postgres: select t0.id, t0.kind, t0.name, t0.keeper_id, t0.howl from px.beast t0 order by t0.id asc limit ? offset ?
+        mariadb: select t0.id, t0.kind, t0.name, t0.keeper_id, t0.howl from px.beast t0 order by t0.id asc limit ? offset ?
+      binds: [2, 0]
+  referenceSql: select id, kind, name, keeper_id, howl from px.beast order by id
+  graph:
+    Beast:
+      - { id: 1, name: Akela, keeperId: 10, howl: aroo, _type: parallax.compatibility.Wolf }
+  page: { hasNext: true }
+  databaseCalls: 1
