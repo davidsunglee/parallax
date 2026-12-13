@@ -1,8 +1,9 @@
 # Both buckets differ from insertion order, so a missing ORDER BY cannot pass
 # accidentally. The nullable bucket also distinguishes null placement.
 model: models/orders.yaml
-tags: [m-read-planning, m-object-query, m-dialect, orderBy, ordering, nullable, relationship]
+tags: [m-read-planning, m-object-query, m-dialect, orderBy, ordering, nullable, relationship, slice-snapshot-1]
 shape: read
+compileEligibility: { mode: run-only, reason: query-result-dependent }
 when:
   objectQuery:
     target: parallax.compatibility.Order

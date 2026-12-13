@@ -2,8 +2,9 @@
 # exact one-hop prefix, while prefix materialization still plans items and statuses
 # as two child levels and therefore preserves the three-Database-Call observation.
 model: models/orders.yaml
-tags: [m-read-planning, m-object-query, includes-prefix-retention]
+tags: [m-read-planning, m-object-query, includes-prefix-retention, slice-snapshot-1]
 shape: read
+compileEligibility: { mode: run-only, reason: query-result-dependent }
 when:
   objectQuery:
     target: parallax.compatibility.Order

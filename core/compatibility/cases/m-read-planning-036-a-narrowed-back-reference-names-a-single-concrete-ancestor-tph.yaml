@@ -27,6 +27,7 @@ then:
     - sql:
         postgres: select t0.id, t0.crew_id, t0.label from px.crew_task t0 where t0.crew_id = any(cast(? as bigint[])) order by t0.id asc
       binds: [[1]]
+  referenceSql: select id, crew_id, label from px.crew_task
   graph:
     Task:
       - id: 21

@@ -2,8 +2,37 @@
 //! `m-conformance-adapter`'s capability filters applied here rather than by
 //! the adapter's own classification, so a sweep grades every selected case.
 
+use std::fs;
+use std::path::{Path, PathBuf};
+
 use parallax_conformance::Adapter;
 use parallax_yaml_json::{JsonValue, parse_json};
+
+/// The YAML files beneath `directory`, at any depth.
+fn yaml_files(directory: &Path) -> Vec<PathBuf> {
+    fs::read_dir(directory)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .flat_map(|path| {
+            if path.is_dir() {
+                yaml_files(&path)
+            } else if path
+                .extension()
+                .is_some_and(|extension| extension == "yaml")
+            {
+                vec![path]
+            } else {
+                Vec::new()
+            }
+        })
+        .collect()
+}
+
+pub fn cases(root: &Path) -> Vec<PathBuf> {
+    let mut paths = yaml_files(&root.join("core/compatibility/cases"));
+    paths.sort();
+    paths
+}
 
 /// The capabilities `adapter` describes.
 pub fn capabilities(adapter: &Adapter) -> JsonValue {

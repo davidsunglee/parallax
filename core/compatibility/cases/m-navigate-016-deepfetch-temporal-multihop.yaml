@@ -36,6 +36,7 @@ then:
     - sql:
         postgres: select t0.id, t0.coverage_id, t0.reserve, t0.from_z, t0.thru_z, t0.in_z, t0.out_z from px.claim t0 where t0.coverage_id = any(cast(? as bigint[])) and t0.thru_z = ? and t0.out_z = ?
       binds: [[10, 20], infinity, infinity]
+  referenceSql: select id, name, from_z, thru_z, in_z, out_z from px.policy where thru_z = 'infinity' and out_z = 'infinity'
   graph:
     Policy:
       - id: 1

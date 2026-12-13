@@ -32,6 +32,7 @@ then:
     - sql:
         postgres: select t0.id, t0.name, t0.from_z, t0.thru_z, t0.in_z, t0.out_z from px.policy t0 where t0.id = any(cast(? as bigint[])) and t0.thru_z = ? and t0.out_z = ?
       binds: [[1, 2], infinity, infinity]
+  referenceSql: select id, policy_id, amount, from_z, thru_z, in_z, out_z from px.coverage where thru_z = 'infinity' and out_z = 'infinity'
   graph:
     Coverage:
       - id: 10

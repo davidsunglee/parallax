@@ -27,6 +27,7 @@ then:
     - sql:
         postgres: select t0.id, t0.keeper_id, t0.label from px.keeper_charge t0 where t0.keeper_id = any(cast(? as bigint[])) order by t0.id asc
       binds: [[1]]
+  referenceSql: select id, keeper_id, label from px.keeper_charge
   graph:
     Charge:
       - id: 11

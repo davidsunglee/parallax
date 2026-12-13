@@ -113,6 +113,8 @@ def _read_corpus(
         "when": when,
         "then": {"statements": statements, "rows": [], "databaseCalls": len(statements)},
     }
+    if include is not None:
+        case["then"]["referenceSql"] = "select id, version from px.account"
     if default is not None:
         case["given"] = {"databaseOptions": {"concurrency": default}}
     return _store(root, case)

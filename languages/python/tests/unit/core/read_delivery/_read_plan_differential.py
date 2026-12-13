@@ -49,7 +49,14 @@ from parallax.core.internal.read_delivery._paging import PageRequest
 from parallax.core.internal.sql_gen._compile import CompiledRead
 from parallax.core.internal.temporal_read import scans_resolved_axis
 from tests._support.binary32 import narrowed
-from tests._support.sweep_goldens import COMPILE_EXERCISED, read_golden_statements
+from tests._support.case_corpus import reachable_cases
+from tests._support.sweep_goldens import read_golden_statements
+
+_COMPILED_READS = frozenset(
+    case.case_id
+    for case in reachable_cases()
+    if case.shape == "read" and "compileEligibility" not in case.document
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -66,7 +73,7 @@ class CorpusRead:
         alone: a compile-exercised, standalone read of no scanned axis, whose
         delivery orders its milestones first."""
         return (
-            self.case.case_id in COMPILE_EXERCISED
+            self.case.case_id in _COMPILED_READS
             and not isinstance(_when(self.case).get("uow"), Mapping)
             and not scans_resolved_axis(self.query.temporal)
             and len(read_golden_statements(self.case)) == 1

@@ -39,6 +39,9 @@ then:
         postgres: select t0.id, t0.policy_id, t0.amount, t0.from_z, t0.thru_z, t0.in_z, t0.out_z from px.coverage t0 where t0.policy_id = any(cast(? as bigint[])) and t0.from_z <= ? and t0.thru_z > ? and t0.out_z = ?
         mariadb: select t0.id, t0.policy_id, t0.amount, t0.from_z, t0.thru_z, t0.in_z, t0.out_z from px.coverage t0 where t0.policy_id in (?) and t0.from_z <= ? and t0.thru_z > ? and t0.out_z = ?
       binds: { postgres: [[1], "2024-03-01T00:00:00.000000Z", "2024-03-01T00:00:00.000000Z", infinity], mariadb: [1, "2024-03-01T00:00:00.000000Z", "2024-03-01T00:00:00.000000Z", infinity] }
+  referenceSql:
+    postgres: select id, name, from_z, thru_z, in_z, out_z from px.policy where '2024-03-01T00:00:00Z' >= from_z and '2024-03-01T00:00:00Z' < thru_z and out_z = 'infinity' order by id limit 1
+    mariadb: select id, name, from_z, thru_z, in_z, out_z from px.policy where '2024-03-01' >= from_z and '2024-03-01' < thru_z and out_z = '9999-12-31 23:59:59.999999' order by id limit 1
   graph:
     Policy:
       - id: 1

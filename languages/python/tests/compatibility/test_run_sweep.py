@@ -1,14 +1,4 @@
-"""The pg-full run sweep (m-conformance-adapter `run`, real Postgres).
-
-Every exercised reachable read case is compiled, executed against a freshly reset
-real database (``DROP SCHEMA … CASCADE`` → descriptor DDL → fixtures), and its
-observation (``then.rows`` / ``then.graph`` / ``then.graphs``, order-insensitive
-where the case format says so, wire space) compared against the golden; its
-emitted SQL and binds equal the golden keyed by the profile's own dialect, root
-and every deep-fetch child level alike. This is the tracer path proven end to end — compile (where
-eligible) to canonical SQL/binds, then run against a reset database. Docker-
-gated; a skip is reported, never silent.
-"""
+"""Grade run observations, SQL, binds and database calls against the active corpus."""
 
 from __future__ import annotations
 
@@ -19,12 +9,12 @@ from collections import Counter
 from collections.abc import Callable, Sequence
 from copy import deepcopy
 from dataclasses import replace
-from pathlib import Path
+from itertools import groupby
 from typing import Any, Final, cast
 
 import pytest
 
-from parallax.conformance import adapter, case_format, concurrency_runner, engine, models
+from parallax.conformance import adapter, case_format, concurrency_runner, engine
 from parallax.conformance._lifecycle_observation import (
     LifecycleRun,
     execution_lifecycle_observation,
@@ -34,7 +24,6 @@ from parallax.core.internal.database_binding import ResolvedBinding
 from parallax.core.internal.db_error import Category, DatabaseError
 from parallax.core.internal.metamodel import Metamodel
 from parallax.snapshot import SharingScope
-from tests._support.bind_positions import assert_zero_signs, statement_bind_positions
 from tests._support.case_corpus import reachable_cases
 from tests._support.corpus import (
     CollectionKinds,
@@ -53,12 +42,10 @@ from tests._support.driver_writes import (
 )
 from tests._support.repo import validate_adapter_envelope
 from tests._support.sweep_goldens import (
-    COMPILE_EXERCISED,
-    WRITE_EXERCISED,
     assert_wire_binds,
     assert_write_emissions_equal_goldens,
-    wire_binds,
-    write_golden_pointers,
+    is_adapter_write,
+    read_golden_statements,
     write_golden_statements,
 )
 from tests.compatibility._float_zero_support import (
@@ -66,49 +53,29 @@ from tests.compatibility._float_zero_support import (
     spell_float_zero_negative,
 )
 
-# The reachable read cases whose fixtures + observation this file runs end-to-
-# end: every compile-exercised read (including the instance-form-graph reads
-# m-value-object-023/-024/-028..-031, the multi-concrete polymorphic
-# m-inheritance-106/-107/-108/-109, and the milestone-set
-# m-snapshot-read-013/-014, which materialize
-# and grade their `then.graph` / `then.graphs` here) PLUS every case DECLARED
-# `compileEligibility: run-only` (the query-result-dependent deep-fetch tail:
-# `compile` can never emit their query-result-dependent child binds, so `run` is
-# the ONLY lane that ever grades them — derived from the corpus declaration at
-# collection time, never a hard-coded id list, m-conformance-adapter).
-RUN_EXERCISED = frozenset(COMPILE_EXERCISED)
+_REACHABLE = reachable_cases()
+_CASES = [case for case in _REACHABLE if case.shape == "read"]
 
 
-def _reachable_run_cases() -> list[case_format.Case]:
+@pytest.mark.parametrize(
+    "case",
+    [c for c in _CASES if "equivalentEncodings" in case_document(c)["when"]],
+    ids=lambda case: case.case_id,
+)
+def test_alternate_read_encodings_have_the_same_canonical_query(case: case_format.Case) -> None:
+    from parallax.core.internal.metamodel import TemporalDimension
+    from parallax.core.internal.object_query import AsOf
+    from parallax.core.internal.object_query.serde import deserialize, serialize
+    from parallax.core.internal.temporal_read import temporal_facet_of
 
-    reachable = reachable_cases()
-    return [
-        c
-        for c in reachable
-        if c.shape == "read" and (c.case_id in RUN_EXERCISED or engine.eligibility(c) is not None)
-    ]
-
-
-_CASES = _reachable_run_cases()
-
-
-def _read_golden_statements(
-    case: case_format.Case, dialect_name: str
-) -> list[tuple[str, list[Any]]]:
-    """A read case's ordered golden statements (root, then every deep-fetch
-    child level) — the same per-entry `{sql, binds}` extraction
-    `write_golden_statements` uses for a write case, applied to a read's own
-    `then.statements`."""
-    statements = case_document(case)["then"]["statements"]
-    out: list[tuple[str, list[Any]]] = []
-    for entry in cast("list[dict[str, Any]]", statements):
-        sql = entry["sql"]
-        text = cast("dict[str, str]", sql)[dialect_name] if isinstance(sql, dict) else sql
-        binds = entry.get("binds", [])
-        if isinstance(binds, dict):
-            binds = cast("dict[str, list[object]]", binds)[dialect_name]
-        out.append((cast("str", text), list(cast("list[object]", binds))))
-    return out
+    when = case_document(case)["when"]
+    canonical = serialize(deserialize(when["objectQuery"]))
+    temporal = temporal_facet_of(engine.load_case_metamodel(case))
+    for encoding in when["equivalentEncodings"]:
+        query = deserialize(encoding)
+        if temporal.axis(query.target, TemporalDimension.TRANSACTION_TIME) is not None:
+            query = replace(query, temporal={"transaction-time": AsOf("latest"), **query.temporal})
+        assert serialize(query) == canonical, encoding
 
 
 def _grade_execution_lifecycle(then: dict[str, Any], observations: dict[str, Any]) -> None:
@@ -158,23 +125,22 @@ def test_a_wrong_page_fact_fails_its_grade() -> None:
             _grade_page(then, observations)
 
 
-def _is_streamed(case: case_format.Case) -> bool:
-    when = case_document(case).get("when", {})
-    return isinstance(when, dict) and "stream" in when
-
-
 def _read_graph_kinds(case: case_format.Case, model: Metamodel) -> CollectionKinds:
-    return CollectionKinds(model, ordered_roots="page" in case_document(case)["when"])
+    return CollectionKinds(model, ordered_roots=_ordered_delivery(case_document(case)["when"]))
 
 
-def test_page_graph_grading_refuses_reversed_roots() -> None:
-    case = next(c for c in _CASES if c.case_id == "m-read-delivery-002")
+def _ordered_delivery(read: dict[str, Any]) -> bool:
+    return "stream" in read or "page" in read
+
+
+@pytest.mark.parametrize("case_id", ["m-read-delivery-002", "m-database-binding-015"])
+def test_delivery_grading_refuses_reversed_roots(case_id: str) -> None:
+    case = next(c for c in _CASES if c.case_id == case_id)
     graph = case_document(case)["then"]["graph"]
     kinds = _read_graph_kinds(case, engine.load_case_metamodel(case))
     compare_graph(graph, graph, kinds)
-
     with pytest.raises(AssertionError, match="graph mismatch"):
-        compare_graph({"Account": graph["Account"][::-1]}, graph, kinds)
+        compare_graph({name: roots[::-1] for name, roots in graph.items()}, graph, kinds)
 
 
 # A page's root statement carries the page's own bound; a child level inside one
@@ -240,10 +206,22 @@ def _stream_root_positions(case: case_format.Case, statements: Sequence[str]) ->
     return positions
 
 
-def _unordered_key_sets(binds: list[object]) -> list[object]:
+def _ordered_key_sets(binds: list[object]) -> list[object]:
+    """Canonicalize each gathered child key set, preserving branch and as-of positions."""
     return [
-        Counter(cast("list[object]", bind)) if isinstance(bind, list) else bind for bind in binds
+        sorted(cast("list[object]", bind), key=repr) if isinstance(bind, list) else bind
+        for bind in binds
     ]
+
+
+def test_read_grading_distinguishes_boolean_and_integer_binds(profile: Profile) -> None:
+    case = next(c for c in _CASES if c.case_id == "m-predicate-022")
+    model = engine.load_case_metamodel(case)
+    ((sql, binds),) = read_golden_statements(case)
+    emission = {"casePointer": "/objectQuery", "sql": sql, "binds": binds}
+    _grade_read_emissions(case, profile, model, [emission])
+    with pytest.raises(AssertionError):
+        _grade_read_emissions(case, profile, model, [{**emission, "binds": [1]}])
 
 
 def _grade_read_emissions(
@@ -253,7 +231,7 @@ def _grade_read_emissions(
     emissions: Sequence[dict[str, Any]],
 ) -> None:
     """A read's emissions against its golden statements, in order."""
-    golden_statements = _read_golden_statements(case, profile.dialect.name)
+    golden_statements = read_golden_statements(case, profile.dialect.name)
     assert len(emissions) == len(golden_statements), (case.case_id, emissions, golden_statements)
     # Which emissions carry user-authored binds: an eager read's is its one root
     # statement, and a streamed delivery's is every page's, each of which binds
@@ -262,36 +240,19 @@ def _grade_read_emissions(
     # are.
     roots = (
         _stream_root_positions(case, [sql for sql, _binds in golden_statements])
-        if _is_streamed(case)
+        if "stream" in case_document(case)["when"]
         else {0}
     )
     for index, (emission, (golden_sql, golden_binds)) in enumerate(
         zip(emissions, golden_statements, strict=True)
     ):
         assert emission["sql"] == golden_sql, (case.case_id, emission)
-        observed_binds = wire_binds(emission["binds"])
-        expected_binds = wire_binds(golden_binds)
-        if index in roots:
-            # The root statement's binds are user-authored (never gathered), so
-            # their order is defined and exact.
-            assert observed_binds == expected_binds, (case.case_id, emission)
-            assert_zero_signs(
-                observed_binds,
-                expected_binds,
-                statement_bind_positions(model, golden_sql, golden_binds),
-            )
-        else:
-            # A deep-fetch child level's key-set binds are the distinct keys
-            # GATHERED from the parent level's own returned rows — an unordered
-            # set (m-case-format fifth assertion layer): the gathered order
-            # depends on the parent query's own row order (itself possibly a
-            # declared, non-id `orderBy`), so each key set compares as a MULTISET,
-            # never by position. A `union all` level binds one key set per branch,
-            # and any propagated as-of suffix follows at its own position.
-            assert _unordered_key_sets(observed_binds) == _unordered_key_sets(expected_binds), (
-                case.case_id,
-                emission,
-            )
+        assert emission["casePointer"] == "/objectQuery", (case.case_id, emission)
+        observed_binds = emission["binds"]
+        if index not in roots:
+            golden_binds = _ordered_key_sets(golden_binds)
+            observed_binds = _ordered_key_sets(observed_binds)
+        assert_wire_binds(model, golden_sql, golden_binds, observed_binds)
 
 
 @pytest.mark.parametrize(
@@ -432,108 +393,23 @@ def test_a_streamed_graph_read_reads_at_the_scope_it_runs_at(profile_run: Any) -
     assert _orders_rendered(profile_run, "m-snapshot-read-062", "page") == 3
 
 
-# The scenario cases that ALSO declare `compileEligibility: run-only` and ALSO use
-# `uow` grouping (:func:`_case_uses_uow_grouping`) but whose groups INTERLEAVE —
-# one unit of work's read, a CONCURRENT unit of work's own write-and-commit, then
-# back to the first. `run_scenario_case`/`adapter.run_case` execute only CONTIGUOUS
-# `uow` groups (`scenario._scenario_uow_spans`; a genuinely interleaved group needs a
-# SECOND, independent connection this test's ordinary single-`DatabaseConnection` seam does not
-# hold open), so every one of them stays OUT of `_WRITE_CASES`/
-# `test_write_run_sweep`, and `test_interleaved_uow_group_run_sweep` drives each
-# through `engine.run_interleaved_scenario_case` over its own dedicated executions:
-# `m-concurrency-012`'s optimistic-lock race; the races of two temporal closes, each
-# group at its own instant — `m-temporal-read-010` over a Transaction-Time-Only
-# milestone, `m-temporal-write-021` over a Valid-Time-pinned bitemporal rectangle, and
-# `m-inheritance-105` over a table-per-hierarchy subtype's tag-guarded milestone;
-# the Read Committed proof `m-unit-work-031`, whose writer's find flushes its update
-# before the reader reads and keeps it uncommitted across that read; and the two
-# Repeatable Read proofs
-# `m-unit-work-032` (a plain object find) and `m-unit-work-034` (a streamed
-# delivery) — two units of work reading and writing one row, whose second read is
-# graded against the first. The isolation cases are what make the level reach a HELD
-# group through the shipped `db.transact` at all, so their `expectRows` is this
-# lane's only grading of `scenario.CaseContext.isolation`. A streamed case belongs
-# here because the turnstile hands off per authored STEP and a step's delivery is
-# drained WHOLE before it does: the peer's commit lands between the two deliveries,
-# exactly where the case authors it.
-_INTERLEAVED_UOW_GROUP_CASES: Final[frozenset[str]] = frozenset(
-    {
-        "m-temporal-write-021",
-        "m-inheritance-105",
-        "m-concurrency-012",
-        "m-temporal-read-010",
-        "m-unit-work-031",
-        "m-unit-work-032",
-        "m-unit-work-034",
-    }
-)
+def _interleaved(case: case_format.Case) -> bool:
+    """A unit resumed after another step needs a separate, still-open connection."""
+    if case.shape != "scenario":
+        return False
+    steps = cast("list[dict[str, Any]]", case_document(case)["when"]["scenario"])
+    groups = [label for label, _ in groupby(step.get("uow") for step in steps) if label is not None]
+    return len(groups) != len(set(groups))
 
 
-def _case_uses_uow_grouping(case: case_format.Case) -> bool:
-    """Whether the scenario names transaction-scoped unit-of-work groups."""
-    when = cast("dict[str, Any]", case_document(case).get("when", {}))
-    steps = cast("list[dict[str, Any]]", when.get("scenario", []))
-    return any(isinstance(step.get("uow"), str) for step in steps)
+_WRITE_CASES: list[case_format.Case] = []
+_INTERLEAVED_CASES: list[case_format.Case] = []
+for _case in _REACHABLE:
+    if is_adapter_write(_case):
+        (_INTERLEAVED_CASES if _interleaved(_case) else _WRITE_CASES).append(_case)
 
 
-# The snapshot-scenario cases whose own find step carries `objectQuery.includes`:
-# a deep-fetch child level's `IN`-list binds are the distinct root keys gathered
-# from that step's own root read, so each is `compileEligibility: run-only`
-# (query-result-dependent) exactly as every deep-fetch read case is — which keeps
-# them out of `WRITE_EXERCISED`, whose membership couples compile grading in and
-# which a run-only case would fail. Run grades them here in full: the per-step
-# emissions against the authored golden levels, the Database Calls, and the
-# `stepGraphs` observation each `access` step's `expectGraph` asserts
-# (`_grade_step_graphs`).
-#
-# `m-snapshot-read-017`/`-018` add the persisting write between the materializing
-# find and the access, so their emissions span both a read level and committed
-# DML. That is the composition the whole family exists to grade, and running it
-# here is what makes the claim more than an argument: the write really commits
-# against a real database, and the contents the access then reports are read off
-# the view the find materialized rather than off the rows the write left.
-# `-020`/`-021`/`-025` carry the destructive and temporal write shapes — a delete,
-# a Transaction-Time terminate, and a bitemporal bounded rectangle split — and
-# each closes with a read-back whose rows state what the database holds after the
-# write, so running them grades the access and the re-read against each other.
-# `-022`/`-023`/`-024` are the composite cases: a CHAIN of edits whose second hop
-# names the copy the first derived, a write rewriting the whole Value Object
-# document a loaded view carries, and a graph materialized over rows the scenario
-# itself inserted. `-026` carries no write at all — it states the fanned-out
-# multi-hop walk rule (`m-case-format`), which every other member exercises only
-# in its single-hop degenerate form.
-_SNAPSHOT_INCLUDE_SCENARIOS_EXERCISED: Final[frozenset[str]] = frozenset(
-    {
-        "m-snapshot-read-016",
-        "m-snapshot-read-017",
-        "m-snapshot-read-018",
-        "m-snapshot-read-020",
-        "m-snapshot-read-021",
-        "m-snapshot-read-022",
-        "m-snapshot-read-023",
-        "m-snapshot-read-024",
-        "m-snapshot-read-025",
-        "m-snapshot-read-026",
-    }
-)
-
-
-# The scenario cases a `given.apply` makes `compileEligibility: run-only`
-# (single-connection), graded here in full exactly as a `WRITE_EXERCISED` scenario
-# is, and kept out of that set because it couples compile grading in.
-# `m-predicate-write-054` stores a document key no member declares, which only
-# out-of-band SQL can, to show a replacement leaves it in place.
-_GIVEN_APPLY_SCENARIOS_EXERCISED: Final[frozenset[str]] = frozenset(
-    {"m-predicate-write-054", "m-storage-layout-024"}
-)
-
-
-# The writeSequence cases whose emissions read stored state: each is
-# `compileEligibility: run-only` (query-result-dependent), because a fixture or an
-# earlier entry left the milestone, range, or row its write reads. Graded here in
-# full exactly as a `WRITE_EXERCISED` case is, and kept out of that set because it
-# couples compile grading in.
-_STORED_STATE_WRITES_EXERCISED: Final[frozenset[str]] = frozenset(
+_STORED_STATE_WRITES: Final[frozenset[str]] = frozenset(
     {
         *(f"m-concurrency-{n:03d}" for n in (29, 40)),
         "m-database-binding-027",
@@ -550,31 +426,9 @@ _STORED_STATE_WRITES_EXERCISED: Final[frozenset[str]] = frozenset(
 )
 
 
-def _reachable_write_cases() -> list[case_format.Case]:
-
-    return [
-        c
-        for c in reachable_cases()
-        if (
-            c.case_id in WRITE_EXERCISED
-            or c.case_id in _SNAPSHOT_INCLUDE_SCENARIOS_EXERCISED
-            or c.case_id in _GIVEN_APPLY_SCENARIOS_EXERCISED
-            or c.case_id in _STORED_STATE_WRITES_EXERCISED
-            or (
-                c.case_id not in _INTERLEAVED_UOW_GROUP_CASES
-                and engine.eligibility(c) is not None
-                and _case_uses_uow_grouping(c)
-            )
-        )
-    ]
-
-
-_WRITE_CASES = _reachable_write_cases()
-
-
 def test_every_stored_state_write_is_run_only_and_graded_against_its_golden() -> None:
     graded = {case.case_id: case for case in _WRITE_CASES}
-    for case_id in _STORED_STATE_WRITES_EXERCISED:
+    for case_id in _STORED_STATE_WRITES:
         case = graded[case_id]
         assert engine.eligibility(case) is not None, case_id
         assert case.document.get("grading") != "state", case_id
@@ -583,30 +437,6 @@ def test_every_stored_state_write_is_run_only_and_graded_against_its_golden() ->
 
 @pytest.mark.parametrize("case", _WRITE_CASES, ids=[c.case_id for c in _WRITE_CASES])
 def test_write_run_sweep(case: case_format.Case, profile: Profile, profile_run: Any) -> None:
-    """Run each keyed unit-of-work write case end-to-end against a reset database.
-
-    An UNGROUPED scenario write commits (or, `rollback: true`, aborts) as its own
-    separate unit of work, and an ungrouped find reads committed state — today's
-    legacy semantics. A `uow`-GROUPED span of steps instead shares ONE held
-    transaction: a grouped write applies on it without its own per-step commit, and
-    a grouped find reads THROUGH that SAME transaction (read-your-own-writes,
-    possibly uncommitted mid-transaction state), committing or rolling back only at
-    the group's own last step. A writeSequence executes the whole FK-ordered
-    sequence in one transaction. Grading: the envelope's per-step emissions equal the
-    golden DML, each at the `casePointer` of the step its golden is authored at, and
-    its total Database Calls the case's `then.databaseCalls`; every scenario step's
-    `stepDatabaseCalls` observation its declared `databaseCalls`
-    (:func:`_grade_step_database_calls`); every scenario row-observing step's
-    `stepRows` observation equals its `expectRows`
-    (:func:`_grade_step_rows`), every direct predicate-write step's
-    `stepAffectedRows` observation its `expectAffectedRows`
-    (:func:`_grade_step_affected_rows`), each group's fate the one `then.units` states, and
-    the tables a scenario's `then.tableState` states hold its rows;
-    a writeSequence's committed `tableState` observation equals `then.tableState`,
-    table for table. The binds each golden write handed the driver carry the
-    golden's zero sign at every declared float position
-    (:func:`_grade_write_run`).
-    """
     model = engine.load_case_metamodel(case)
     profile_run.reset(
         engine.load_case_setup_metamodel(case), case_fixtures(case), engine.case_binding(case)
@@ -812,7 +642,7 @@ def test_write_run_grading_rejects_a_float_zero_turned_negative(
 
 
 def _run_answering_goldens(case: case_format.Case) -> dict[str, Any]:
-    """The run envelope of a writeSequence whose first entry emitted its goldens."""
+    statements = write_golden_statements(case)
     return {
         "schemaVersion": adapter.SCHEMA_VERSION,
         "command": "run",
@@ -823,18 +653,19 @@ def _run_answering_goldens(case: case_format.Case) -> dict[str, Any]:
         "dialect": "postgres",
         "caseShape": case.shape,
         "emissions": [
-            {"casePointer": "/writeSequence/0", "sql": sql, "binds": binds}
-            for sql, binds in write_golden_statements(case)
+            {"casePointer": f"/writeSequence/{entry}", "sql": sql, "binds": binds}
+            for entry, (sql, binds) in zip((0, 1, 1), statements, strict=True)
         ],
-        "observations": {"databaseCalls": len(write_golden_statements(case))},
+        "observations": {"databaseCalls": case_document(case)["then"]["databaseCalls"]},
     }
 
 
-def test_write_run_grading_refuses_a_write_attributed_to_a_read() -> None:
+@pytest.mark.parametrize("pointer", ["/objectQuery", "/writeSequence/0"])
+def test_write_run_grading_refuses_a_write_attributed_to_another_step(pointer: str) -> None:
     case = _write_case("m-temporal-write-002")
     envelope = _run_answering_goldens(case)
-    envelope["emissions"][1]["casePointer"] = "/objectQuery"
-    with pytest.raises(AssertionError, match=r"m-temporal-write-002.*/objectQuery"):
+    envelope["emissions"][1]["casePointer"] = pointer
+    with pytest.raises(AssertionError, match=pointer):
         _grade_write_run(case, engine.load_case_metamodel(case), envelope, _PORT_NEVER_REACHED)
 
 
@@ -868,7 +699,7 @@ def _grade_step_rows(
     :func:`_grade_step_graphs` follows.
     """
     expected = [
-        (f"/scenario/{index}", step.get("expectRows"), "stream" in step or "page" in step)
+        (f"/scenario/{index}", step.get("expectRows"), _ordered_delivery(step))
         for index, step in enumerate(steps)
         if "objectQuery" in step or (step.get("action") == "mutate" and "expectRows" in step)
     ]
@@ -1078,14 +909,6 @@ def _assert_layout_shaped_table_state(
             assert list(row) == layouts[table], (case.case_id, table, list(row))
 
 
-def _reachable_interleaved_uow_group_cases() -> list[case_format.Case]:
-
-    return [c for c in reachable_cases() if c.case_id in _INTERLEAVED_UOW_GROUP_CASES]
-
-
-_INTERLEAVED_CASES = _reachable_interleaved_uow_group_cases()
-
-
 @pytest.mark.parametrize("case", _INTERLEAVED_CASES, ids=[c.case_id for c in _INTERLEAVED_CASES])
 def test_interleaved_uow_group_run_sweep(case: case_format.Case, profile_run: Any) -> None:
     """The two-connection interleaved-group entry point: two units of work held
@@ -1153,49 +976,11 @@ def test_interleaved_uow_group_run_sweep(case: case_format.Case, profile_run: An
         _grade_table_state(case, model, observations)
 
 
-# The Wire `mutate` whole-occurrence replacement cases: a find, then edits whose
-# `expectRows` state the copy each derives. Python ships no Wire edit verb, so the
-# engine's own derivation is what this grades. Their find statement's SQL is not
-# graded: its golden omits the `marks` presence probe the other top-level `many`
-# goldens carry. Its pointer and every step's count still are.
-_EDIT_OCCURRENCE_CASES: Final[tuple[str, ...]] = ("m-edit-010", "m-edit-011")
-
-
-@pytest.mark.parametrize("case_id", _EDIT_OCCURRENCE_CASES)
-def test_edit_occurrence_run_grades_each_derived_copy(
-    case_id: str, profile: Profile, profile_run: Any
-) -> None:
-
-    (case,) = [c for c in reachable_cases() if c.case_id == case_id]
-    model = engine.load_case_metamodel(case)
-    profile_run.reset(
-        engine.load_case_setup_metamodel(case), case_fixtures(case), engine.case_binding(case)
-    )
-
-    envelope = adapter.run_case(case.path, profile_run)
-
-    validate_adapter_envelope(envelope)
-    assert envelope["status"] == "ok", envelope
-    assert envelope["observations"]["databaseCalls"] == case_document(case)["then"]["databaseCalls"]
-    assert [emission["casePointer"] for emission in envelope["emissions"]] == (
-        write_golden_pointers(case)
-    ), (case.case_id, envelope["emissions"])
-    steps = cast("list[dict[str, Any]]", case_document(case)["when"]["scenario"])
-    _grade_step_database_calls(case, steps, envelope["observations"])
-    _grade_step_rows(case, model, steps, envelope)
-
-
-def _reachable_error_cases() -> list[case_format.Case]:
-    """The single-connection error-shape cases (statement trigger, no choreography)."""
-
-    return [
-        c
-        for c in reachable_cases()
-        if c.shape == "error" and "concurrency" not in (case_document(c).get("when") or {})
-    ]
-
-
-_ERROR_CASES = _reachable_error_cases()
+_ERROR_CASES = [
+    c
+    for c in _REACHABLE
+    if c.shape == "error" and "concurrency" not in (case_document(c).get("when") or {})
+]
 
 
 @pytest.mark.parametrize("case", _ERROR_CASES, ids=[c.case_id for c in _ERROR_CASES])
@@ -1240,35 +1025,7 @@ def test_error_run_sweep(case: case_format.Case, profile: Profile, profile_run: 
         assert emission["binds"] == golden_binds, (case.case_id, emission)
 
 
-# --------------------------------------------------------------------------- #
-# Conflict — the optimistic-lock run lane (m-concurrency). Every reachable       #
-# conflict case declares `compileEligibility: run-only` (single-connection    #
-# concurrency intent), so `run` is the ONLY lane that ever grades it —        #
-# mirroring the pk-gen `sequence` run-only set below, neither joins           #
-# `WRITE_EXERCISED` (that set couples compile AND run grading; a run-only     #
-# case would fail `test_compile_sweep`'s `status == "ok"` assert). A case's  #
-# `when.attempts` sequence is production's own replay of one invocation,      #
-# each authored attempt one physical attempt of it. Every                     #
-# non-temporal conflict case here settles against a state a REAL read of this #
-# lane observed, so the concurrent writer commits between that read and the   #
-# write it invalidates. The zero-row shapes whose interference no correct     #
-# client can reach — a Locking-mode target whose row a concurrent writer      #
-# deleted while the required participating read held its shared lock — are    #
-# absent from this lane for that reason, and the classification they would    #
-# carry is pinned without a database by                                       #
-# `tests/unit/test_zero_row_write_classification.py`.                         #
-# --------------------------------------------------------------------------- #
-_CONFLICT_CASES_EXERCISED: Final[frozenset[str]] = frozenset(
-    {"m-concurrency-009", "m-auto-retry-017", "m-auto-retry-018"}
-)
-
-
-def _reachable_conflict_cases() -> list[case_format.Case]:
-
-    return [c for c in reachable_cases() if c.case_id in _CONFLICT_CASES_EXERCISED]
-
-
-_CONFLICT_CASES = _reachable_conflict_cases()
+_CONFLICT_CASES = [case for case in _REACHABLE if case.shape == "conflict"]
 
 
 def _conflict_golden_statements(
@@ -1340,81 +1097,31 @@ def test_conflict_run_sweep(case: case_format.Case, profile: Profile, profile_ru
         _compare_table_state(case, observed_state, then["tableState"])
 
 
-# --------------------------------------------------------------------------- #
-# The native key-sequence writeSequence cases (m-pk-gen): declared             #
-# `compileEligibility: run-only` (query-result-dependent — keyless inserts     #
-# bind the keys a native reservation answers), so `run` is the ONLY lane that #
-# ever grades them, same reasoning as the conflict cases above.                #
-# --------------------------------------------------------------------------- #
-_RUN_ONLY_WRITE_SEQUENCES_EXERCISED: Final[frozenset[str]] = frozenset(
-    {
-        *(f"m-pk-gen-{n:03d}" for n in (*range(4, 13), 14, *range(20, 24))),
-        "m-temporal-write-011",
-        "m-temporal-write-012",
-    }
-)
+_CONCURRENCY_CASES = [
+    c
+    for c in _REACHABLE
+    if c.shape in ("error", "concurrencySuccess")
+    and "concurrency" in (case_document(c).get("when") or {})
+]
 
 
-def _reachable_run_only_write_sequence_cases() -> list[case_format.Case]:
-
-    return [c for c in reachable_cases() if c.case_id in _RUN_ONLY_WRITE_SEQUENCES_EXERCISED]
-
-
-_RUN_ONLY_WRITE_SEQUENCE_CASES = _reachable_run_only_write_sequence_cases()
-
-
-@pytest.mark.parametrize(
-    "case", _RUN_ONLY_WRITE_SEQUENCE_CASES, ids=[c.case_id for c in _RUN_ONLY_WRITE_SEQUENCE_CASES]
-)
-def test_run_only_write_sequence_run_sweep(
-    case: case_format.Case, profile: Profile, profile_run: Any
-) -> None:
-    """Run each run-only pk-gen `sequence`-strategy writeSequence case end to end
-    against a reset real database — the SAME grading `test_write_run_sweep` applies
-    to a compile-eligible writeSequence case, parametrized separately because a
-    run-only case's compile envelope answers `status: "run-only"`, never `"ok"`
-    (`test_write_run_sweep`'s `WRITE_EXERCISED` set couples compile-time grading in
-    too, which a run-only member would fail)."""
-    model = engine.load_case_metamodel(case)
-    profile_run.reset(
-        engine.load_case_setup_metamodel(case), case_fixtures(case), engine.case_binding(case)
+def test_each_database_case_on_the_harness_lane_has_one_run_sweep() -> None:
+    sweeps = (
+        _CASES,
+        _WRITE_CASES,
+        _INTERLEAVED_CASES,
+        _ERROR_CASES,
+        _CONFLICT_CASES,
+        _CONCURRENCY_CASES,
     )
-
-    envelope = adapter.run_case(case.path, profile_run)
-    validate_adapter_envelope(envelope)
-    assert envelope["status"] == "ok", envelope
-
-    assert_write_emissions_equal_goldens(
-        case, model, write_golden_statements(case), envelope["emissions"]
-    )
-    assert envelope["observations"]["databaseCalls"] == case_document(case)["then"]["databaseCalls"]
-
-    _compare_table_state(
-        case, envelope["observations"]["tableState"], case_document(case)["then"]["tableState"]
-    )
-
-
-# --------------------------------------------------------------------------- #
-# The `when.concurrency` rounds runner: every two-session choreography the    #
-# corpus states, whatever module owns it — the m-concurrency behavioral matrix, #
-# `m-db-error`'s two-session error cases, and the isolation witnesses. Two    #
-# barrier-synchronized peer sessions run verbatim statements; the error shape #
-# classifies its one raised error, the success shape grades each read and    #
-# write, and either grades any stated table state. Each case's own           #
-# `when.uow.isolation` is what the sessions open at, read at ingress like     #
-# every other declared option.                                               #
-# --------------------------------------------------------------------------- #
-def _reachable_concurrency_rounds_cases() -> list[case_format.Case]:
-
-    return [
-        c
-        for c in reachable_cases()
-        if c.shape in ("error", "concurrencySuccess")
-        and "concurrency" in (case_document(c).get("when") or {})
-    ]
-
-
-_CONCURRENCY_CASES = _reachable_concurrency_rounds_cases()
+    selected = Counter(case.case_id for sweep in sweeps for case in sweep)
+    for case in _REACHABLE:
+        if (
+            case.shape in ("rejected", "evolution")
+            or case.document.get("lane") == "api-conformance"
+        ):
+            continue
+        assert selected[case.case_id] == 1, case.case_id
 
 
 @pytest.mark.parametrize("case", _CONCURRENCY_CASES, ids=[c.case_id for c in _CONCURRENCY_CASES])
@@ -1469,7 +1176,7 @@ def test_concurrency_rounds(case: case_format.Case, profile: Profile, profile_ru
     if expected_state is not None:
         observed_state = engine.read_table_state(
             profile_run.port,
-            ResolvedBinding(models.load_models()[Path(case.model).stem], engine.case_binding(case)),
+            ResolvedBinding(engine.load_case_metamodel(case), engine.case_binding(case)),
         )
         _compare_table_state(case, observed_state, expected_state)
 
@@ -1684,7 +1391,7 @@ def test_grade_execution_lifecycle_refuses_an_envelope_omitting_the_stated_strea
 
 def _two_page_stream() -> tuple[case_format.Case, list[str]]:
     case = next(c for c in _CASES if c.case_id == "m-snapshot-read-028")
-    return case, [sql for sql, _binds in _read_golden_statements(case, "postgres")]
+    return case, [sql for sql, _binds in read_golden_statements(case)]
 
 
 def test_stream_root_positions_finds_each_page_root() -> None:

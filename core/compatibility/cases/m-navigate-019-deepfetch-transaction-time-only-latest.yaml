@@ -27,6 +27,7 @@ then:
     - sql:
         postgres: select t0.id, t0.invoice_id, t0.amount, t0.in_z, t0.out_z from px.invoice_line t0 where t0.invoice_id = any(cast(? as bigint[])) and t0.out_z = ?
       binds: [[100], infinity]
+  referenceSql: select id, name, in_z, out_z from px.invoice where out_z = 'infinity'
   graph:
     Invoice:
       - id: 100

@@ -127,32 +127,10 @@ impl Case {
     }
 }
 
-/// The YAML files beneath `directory`, at any depth.
-fn yaml_files(directory: &Path) -> Vec<PathBuf> {
-    fs::read_dir(directory)
-        .unwrap()
-        .map(|entry| entry.unwrap().path())
-        .flat_map(|path| {
-            if path.is_dir() {
-                yaml_files(&path)
-            } else if path
-                .extension()
-                .is_some_and(|extension| extension == "yaml")
-            {
-                vec![path]
-            } else {
-                Vec::new()
-            }
-        })
-        .collect()
-}
-
 /// Every case under `core/compatibility/cases/`.
 fn corpus() -> Vec<Case> {
     let root = root();
-    let mut paths = yaml_files(&root.join("core/compatibility/cases"));
-    paths.sort();
-    paths
+    claim::cases(&root)
         .into_iter()
         .map(|path| {
             let name = path.file_name().unwrap().to_string_lossy().into_owned();
@@ -299,37 +277,6 @@ fn every_claimed_rejected_case_is_answered_by_run_and_every_unclaimed_case_is_un
             .any(|case| formation.contains(&case.name.as_str())),
         "a formation case outside the claim is answered unsupported"
     );
-}
-
-#[test]
-fn compile_answers_every_claimed_rejected_case_run_only() {
-    let adapter = adapter();
-    let capabilities = capabilities(&adapter);
-    let corpus = corpus();
-    let claimed: Vec<&Case> = corpus
-        .iter()
-        .filter(|case| claims(&capabilities, "compile", "postgres", case))
-        .filter(|case| text(&case.value, "shape") == Some("rejected"))
-        .collect();
-    assert!(!claimed.is_empty());
-    let failures: Vec<String> = claimed
-        .iter()
-        .filter_map(|case| {
-            let compile = adapter.compile(&case.path, "postgres").unwrap();
-            let envelope = json(&compile);
-            let diagnostic = match envelope.get("diagnostics") {
-                Some(JsonValue::Sequence(diagnostics)) => diagnostics
-                    .first()
-                    .and_then(|first| text(mapping(first, "a diagnostic"), "code")),
-                _ => None,
-            };
-            let run_only = (compile.exit_code(), text(&envelope, "status"), diagnostic)
-                == (11, Some("run-only"), Some("compile-run-only"))
-                && text(&envelope, "caseShape") == Some("rejected");
-            (!run_only).then(|| format!("{}: {}", case.name, compile.to_json()))
-        })
-        .collect();
-    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
 #[test]

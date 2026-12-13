@@ -2,8 +2,9 @@
 # independent paths canonicalizes to the one Relationship-Identity-ordered document
 # while preserving each path's segment order and the same three planned statements.
 model: models/orders.yaml
-tags: [m-read-planning, m-object-query, includes-canonical-order]
+tags: [m-read-planning, m-object-query, includes-canonical-order, slice-snapshot-1]
 shape: read
+compileEligibility: { mode: run-only, reason: query-result-dependent }
 when:
   objectQuery:
     target: parallax.compatibility.Order

@@ -22,6 +22,10 @@ then:
     - sql:
         postgres: select t0.id, t0.keeper_id, t0.label from px.keeper_charge t0 where t0.keeper_id = any(cast(? as bigint[])) order by t0.id asc
       binds: [[1, 2, 3]]
+  referenceSql: >-
+    select id, name, 'Ranger' as family_variant from px.keeper_ranger
+    union all select id, name, 'Vet' as family_variant from px.keeper_vet
+    union all select id, name, 'Warden' as family_variant from px.keeper_warden
   graph:
     Keeper:
       - id: 1

@@ -36,6 +36,7 @@ then:
         postgres: select t0.id, t0.item_id, not t0.profile is null, t0.profile from px.classification_twin_child t0 where t0.item_id = any(cast(? as bigint[])) order by t0.id asc
         mariadb: select t0.id, t0.item_id, not t0.profile is null, t0.profile from px.classification_twin_child t0 where t0.item_id in (?, ?, ?, ?) order by t0.id asc
       binds: { postgres: [[1, 2, 3, 4]], mariadb: [1, 2, 3, 4] }
+  referenceSql: select id, profile from px.classification_twin order by id
   graph:
     ClassificationTwinItem:
       - id: 1

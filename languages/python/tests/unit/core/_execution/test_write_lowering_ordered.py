@@ -18,7 +18,7 @@ from typing import Final
 
 import pytest
 
-from parallax.conformance import adapter, case_format
+from parallax.conformance import adapter
 from parallax.core._execution import _write_lowering
 from parallax.core._execution._planning import build_write_planner
 from parallax.core._execution._unit_work.preparation import (
@@ -76,11 +76,12 @@ from parallax.core.internal.unit_work import (
     WritePlanningRequest,
 )
 from tests._support.bindings import bound_model
+from tests._support.case_corpus import reachable_cases
 from tests._support.clock_probes import inert_instant
 from tests._support.errors import raises_code
 from tests._support.managed_rows import managed_row_of
 from tests._support.planner_probes import TEST_ACTOR_IDENTITY, plan_steps, unobserved_write
-from tests._support.sweep_goldens import WRITE_EXERCISED
+from tests._support.sweep_goldens import is_adapter_write
 from tests._support.write_preparation import prepare_instruction, write_preparation_of
 from tests.unit._corpus_model_support import model
 from tests.unit._corpus_model_support import target as entity_of
@@ -371,10 +372,9 @@ def test_every_single_key_non_temporal_effect_the_corpus_lowers_keeps_its_ceilin
         return statement
 
     monkeypatch.setattr(_write_lowering, "compile_write_step", checked)
-    cases = case_format.default_cases_dir()
-    for case_id in sorted(WRITE_EXERCISED):
-        (path,) = cases.glob(f"{case_id}-*.yaml")
-        assert adapter.compile_case(path, "postgres")["status"] == "ok", case_id
+    for case in reachable_cases():
+        if is_adapter_write(case) and "compileEligibility" not in case.document:
+            assert adapter.compile_case(case.path, "postgres")["status"] == "ok", case.case_id
     gated = [
         step
         for step in kept

@@ -152,7 +152,7 @@ def _assert_delivered(case: Case, reader: ReadExecutor, delivered: stream.Delive
     The delivery itself — a stream's page partition, a page's window, and the
     properties derived from either — is :mod:`.stream`'s or :mod:`.page`'s; what this
     adds is the case-level result oracle a `read` shape carries. The published roots
-    are compared to the case's own result member with ordered roots for a page.
+    are compared to the case's own result member in delivery order.
     The page oracle already grades the independent reference slice, so here the
     reference comparison applies to streams' whole row sets.
 
@@ -165,15 +165,14 @@ def _assert_delivered(case: Case, reader: ReadExecutor, delivered: stream.Delive
     dialect = reader.dialect
     root_entity = _graphs_root_entity(case)
     graph_specs = case.expected_graphs
-    ordered = case.page is not None
     if graph_specs is not None:
         graph.assert_milestone_partition(
-            case, root_entity, delivered.root_rows, delivered.nodes, graph_specs, ordered=ordered
+            case, root_entity, delivered.root_rows, delivered.nodes, graph_specs, ordered=True
         )
     else:
         assembled = {root_entity.name: delivered.nodes}
         expected = case.expected_graph or {}
-        if not graph.graphs_equal(assembled, expected, case.model, ordered_roots=ordered):
+        if not graph.graphs_equal(assembled, expected, case.model, ordered_roots=True):
             raise CaseFailure(
                 f"{case.path.name}: delivered graph != then.graph.\n"
                 f"  delivered: {assembled!r}\n"
@@ -181,7 +180,7 @@ def _assert_delivered(case: Case, reader: ReadExecutor, delivered: stream.Delive
             )
     graph.assert_family_tag_issues(case, delivered.issues)
 
-    reference_sql = case.reference_sql_for(dialect) if not ordered else None
+    reference_sql = case.reference_sql_for(dialect) if case.is_streamed else None
     if reference_sql is not None:
         reference = materialize.materialize_read(
             case, execute.reference_rows(reader, reference_sql)
