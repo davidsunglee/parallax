@@ -4,8 +4,8 @@ use std::time::Duration;
 
 use common::{column, database, eventually, open, statement};
 use parallax_core::{
-    AccessMode, Category, Invalidation, IsolationLevel, NeutralType, PortError, Release,
-    TransactionEnd, TxnMode, Value,
+    AccessMode, Category, DatabasePort, Invalidation, IsolationLevel, NeutralType, PortConnection,
+    PortError, Release, TransactionEnd, TxnMode, Value,
 };
 use tokio::time::timeout;
 
@@ -24,6 +24,27 @@ fn category(error: &PortError) -> Option<Category> {
         PortError::Database(error) => error.category(),
         _ => None,
     }
+}
+
+async fn notes_database() -> parallax_fixture_db::TestDatabase {
+    let database = database().await;
+    database
+        .query("create table notes (id bigint primary key)")
+        .await;
+    database
+}
+
+async fn transaction_with_note(runtime: &dyn DatabasePort) -> Box<dyn PortConnection> {
+    let lease = runtime.acquire().await.unwrap();
+    lease.begin(WRITABLE).await.unwrap();
+    lease
+        .execute_count(&statement(
+            "insert into notes values (?)",
+            [Value::Int64(1)],
+        ))
+        .await
+        .unwrap();
+    lease
 }
 
 async fn counted(database: &parallax_fixture_db::TestDatabase, sql: &str) -> String {
@@ -58,10 +79,7 @@ async fn a_transaction_begins_at_each_level_in_each_access_mode() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_repeatable_read_snapshot_is_taken_by_the_first_statement_not_the_begin() {
-    let database = database().await;
-    database
-        .query("create table notes (id bigint primary key)")
-        .await;
+    let database = notes_database().await;
     let runtime = open(database.endpoint()).await.unwrap();
     let lease = runtime.acquire().await.unwrap();
     lease
@@ -83,20 +101,9 @@ async fn a_repeatable_read_snapshot_is_taken_by_the_first_statement_not_the_begi
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_committed_transaction_persists_its_writes() {
-    let database = database().await;
-    database
-        .query("create table notes (id bigint primary key)")
-        .await;
+    let database = notes_database().await;
     let runtime = open(database.endpoint()).await.unwrap();
-    let lease = runtime.acquire().await.unwrap();
-    lease.begin(WRITABLE).await.unwrap();
-    lease
-        .execute_count(&statement(
-            "insert into notes values (?)",
-            [Value::Int64(1)],
-        ))
-        .await
-        .unwrap();
+    let lease = transaction_with_note(runtime.as_ref()).await;
     assert_eq!(
         lease.finish(TransactionEnd::Commit).await.unwrap(),
         Release::Returned
@@ -106,20 +113,9 @@ async fn a_committed_transaction_persists_its_writes() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_rolled_back_transaction_discards_its_writes() {
-    let database = database().await;
-    database
-        .query("create table notes (id bigint primary key)")
-        .await;
+    let database = notes_database().await;
     let runtime = open(database.endpoint()).await.unwrap();
-    let lease = runtime.acquire().await.unwrap();
-    lease.begin(WRITABLE).await.unwrap();
-    lease
-        .execute_count(&statement(
-            "insert into notes values (?)",
-            [Value::Int64(1)],
-        ))
-        .await
-        .unwrap();
+    let lease = transaction_with_note(runtime.as_ref()).await;
     assert_eq!(
         lease.finish(TransactionEnd::Rollback).await.unwrap(),
         Release::Returned
@@ -129,20 +125,9 @@ async fn a_rolled_back_transaction_discards_its_writes() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_commit_runs_to_completion_when_its_future_is_dropped() {
-    let database = database().await;
-    database
-        .query("create table notes (id bigint primary key)")
-        .await;
+    let database = notes_database().await;
     let runtime = open(database.endpoint()).await.unwrap();
-    let lease = runtime.acquire().await.unwrap();
-    lease.begin(WRITABLE).await.unwrap();
-    lease
-        .execute_count(&statement(
-            "insert into notes values (?)",
-            [Value::Int64(1)],
-        ))
-        .await
-        .unwrap();
+    let lease = transaction_with_note(runtime.as_ref()).await;
     drop(lease.finish(TransactionEnd::Commit));
     eventually("the dropped commit completing", || async {
         counted(&database, "select count(*) from notes").await == "1"
@@ -152,10 +137,7 @@ async fn a_commit_runs_to_completion_when_its_future_is_dropped() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_read_only_transaction_refuses_a_write() {
-    let database = database().await;
-    database
-        .query("create table notes (id bigint primary key)")
-        .await;
+    let database = notes_database().await;
     let runtime = open(database.endpoint()).await.unwrap();
     let lease = runtime.acquire().await.unwrap();
     lease.begin(READ_ONLY).await.unwrap();
@@ -199,20 +181,9 @@ async fn a_commit_the_server_refuses_fails_and_discards_the_connection() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_transaction_with_an_abandoned_statement_is_never_committed() {
-    let database = database().await;
-    database
-        .query("create table notes (id bigint primary key)")
-        .await;
+    let database = notes_database().await;
     let runtime = open(database.endpoint()).await.unwrap();
-    let lease = runtime.acquire().await.unwrap();
-    lease.begin(WRITABLE).await.unwrap();
-    lease
-        .execute_count(&statement(
-            "insert into notes values (?)",
-            [Value::Int64(1)],
-        ))
-        .await
-        .unwrap();
+    let lease = transaction_with_note(runtime.as_ref()).await;
     let abandoned = timeout(
         Duration::from_millis(100),
         lease.execute_rows(&statement("select pg_sleep(30)", [])),

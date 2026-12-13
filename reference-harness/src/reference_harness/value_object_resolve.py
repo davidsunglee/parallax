@@ -1,26 +1,7 @@
-"""Model-aware value-object resolution + the pre-SQL rejection vocabulary.
+"""Value-object lookup, typed literals and pre-SQL refusals.
 
-Shared primitives for the two negative-validation validators
-(:mod:`object_query_validate` for queries, :mod:`write_validate` for writes) that back
-the ``rejected`` case shape (m-case-format, resolved Q7). A ``rejected`` case
-asserts a model-aware validator refuses an input **before any SQL is emitted**,
-naming the violated normative rule in ``then.rejectedRule``.
-
-This module owns three things:
-
-* :class:`RejectionError` — raised by a validator with the ``rule`` it violated.
-* The closed **rule vocabulary** (:data:`REJECTED_RULES`) — the small set of
-  ``then.rejectedRule`` identifiers, each naming a normative MUST from
-  ``m-predicate`` (predicate bound ordering and the path and scope resolver) or
-  the ``m-value-object`` materialization/navigation contract. The schema pins the
-  SAME vocabulary in the ``then.rejectedRule`` enum; the two MUST agree.
-* The declared-structure lookups and the literal-level checks (declared-type
-  match, and range-bound ordering); predicate path resolution itself lives in
-  :mod:`predicate_paths`.
-
-These are non-normative grading machinery: they let the reference harness make the
-reference implementation actually reject what the ``rejected`` cases pin, exactly as
-each language implementation must.
+The runner combines these predicate and write rules with other validators'
+rules in ``case_runner.ALL_REJECTED_RULES``.
 """
 
 from __future__ import annotations
@@ -29,11 +10,6 @@ from typing import Any
 
 from .case import Entity
 from .portable_literal import PortableLiteralError, decode
-
-# --- rule vocabulary --------------------------------------------------------
-#
-# The closed set of `then.rejectedRule` identifiers. Kept in lockstep with the
-# `then.rejectedRule` enum in compatibility-case.schema.json (m-case-format).
 
 # PredicateNode rules (m-predicate bound-ordering and path/scope resolver MUSTs,
 # m-value-object materialization contract clauses 4/5).
@@ -87,27 +63,12 @@ REJECTED_RULES: frozenset[str] = frozenset(
 
 
 class RejectionError(Exception):
-    """A model-aware validator refused an input pre-SQL; ``rule`` names the reason.
-
-    ``rule`` is one of :data:`REJECTED_RULES`; the runner asserts it equals the
-    case's ``then.rejectedRule``.
-    """
+    """A pre-SQL refusal with the rule the runner compares to the expected one."""
 
     def __init__(self, rule: str, detail: str) -> None:
         super().__init__(f"{rule}: {detail}")
         self.rule = rule
         self.detail = detail
-
-
-# --- typed-literal checking -------------------------------------------------
-#
-# The neutral type vocabulary is CLOSED (`metamodel.schema.json` `$defs/attribute`
-# `type`): boolean, int32, int64, float32, float64, string, bytes, date, time,
-# timestamp, uuid, json, and numeric(precision,scale). Membership is decided per
-# type against the portable literal's own DECODE, never against a loose category: a
-# category guess leaves the vocabulary open, so a `numeric(12,2)` position admits a
-# truth value and a `bytes` position an array — spellings the space holds no value
-# for.
 
 
 def literal_matches_type(value: Any, neutral_type: str | None) -> bool:
@@ -173,11 +134,6 @@ def is_string_member(neutral_type: str | None) -> bool:
     return neutral_type == "string"
 
 
-def _is_number(value: Any) -> bool:
-    """Whether *value* is a JSON ``number`` — a bool is its own kind, never one."""
-    return isinstance(value, (int, float)) and not isinstance(value, bool)
-
-
 def bounds_inverted(lower: Any, upper: Any) -> bool:
     """Whether a range's ``lower`` bound is strictly greater than its ``upper``.
 
@@ -198,20 +154,4 @@ def find_top_value_object(entity: Entity, name: str) -> dict[str, Any] | None:
     for value_object in entity.value_objects:
         if value_object.get("name") == name:
             return value_object
-    return None
-
-
-def find_nested_value_object(value_object: dict[str, Any], name: str) -> dict[str, Any] | None:
-    """A nested value object *name* declared inside *value_object*, else ``None``."""
-    for nested in value_object.get("valueObjects", []):
-        if nested.get("name") == name:
-            return nested
-    return None
-
-
-def find_attribute(value_object: dict[str, Any], name: str) -> dict[str, Any] | None:
-    """A typed inner attribute *name* declared on *value_object*, else ``None``."""
-    for attribute in value_object.get("attributes", []):
-        if attribute.get("name") == name:
-            return attribute
     return None

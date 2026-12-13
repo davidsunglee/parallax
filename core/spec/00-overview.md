@@ -1,38 +1,15 @@
 # Core Specification — Overview
 
-This is the **language-neutral core specification** for a bitemporal
-object-relational mapping framework. It locks down the common feature set every
-language implementation must satisfy, while deliberately leaving the
-developer-facing surface to **per-language binding documents**. Bindings inherit
-core behavior and record additional public language choices. Types and signatures
-belong to code; private implementation structure needs no prose specification.
-
-The spec is paired with a **compatibility suite** (`core/compatibility/`) — the
-primary behavioral surface. Handed the core spec, a language spec, and this
-suite, an agent can build an implementation and prove parity by running the
-suite against real databases.
+The core defines portable ORM behavior. Bindings inherit that behavior and
+record additional public language choices. Code owns types and signatures.
 
 ## How to read this spec
 
-The spec is a set of **capability modules** with canonical `m-<slug>` identifiers
-(e.g. `m-predicate`, `m-unit-work`). Each active module is one file
-(`<module-id>.md`) defining its protocol surface, its observable behavior, and the
-compatibility cases that pin it down; a deferred module carries a short stub.
-Modules depend on one another only in the directions permitted by the **normative
-module-dependency graph**.
-
-A module is a **language-neutral behavioral module**, not a source module or a
-deployable artifact. A language implementation MAY group many behavioral modules
-in one source tree or artifact, so long as its declared source enforcement scopes
-preserve the module-dependency graph. Required deployable seams instead follow
-optional production dependencies: a lifecycle-neutral common runtime, separate
-lifecycle extensions, and separate concrete database adapters. The canonical
-vocabulary and topology rules live in [`modules.md`](modules.md).
-
-The catalog — every module, its status (`active` / `deferred`), its coverage
-source, and the normative dependency graph — lives in
-[`modules.md`](modules.md). **Slices**, the named compatibility-corpus claims
-that select covered behavior, live in [`slices.md`](slices.md).
+Find capability modules, their status, coverage and normative dependency
+graph in [`modules.md`](modules.md). Each `m-<slug>.md` defines one behavioral
+module. Implementations MAY group modules in source trees or artifacts
+while preserving the graph and required deployable boundaries.
+[`slices.md`](slices.md) defines the named compatibility claims.
 
 ## Normative vs. non-normative boundary (DQ3)
 
@@ -101,32 +78,11 @@ their ordinary English meaning and impose no requirement.
 
 ## How to read a compatibility case
 
-A compatibility case is a YAML file under `core/compatibility/cases/`. It binds
-a model descriptor, a canonical **Object Query** (an `m-object-query` document,
-carrying its selection as an `m-predicate` node), and the expected outcome. It
-carries **three independent things** the harness cross-checks against a
-freshly-provisioned real database:
-
-- **`then.statements`** — the *optimized* golden SQL an implementation is
-  **expected to emit** for the query, as an ordered list of `{sql, binds}`
-  statement entries. This is the normative SQL contract a real ORM is graded
-  against; each entry's `sql` is **keyed by dialect** (`postgres:`, with more
-  behind the `m-dialect` seam over time) and its `binds` are authored inline.
-- **`then.rows`** — the result the query must return, authored against the
-  small fixture dataset.
-- **`then.referenceSql`** — a deliberately *naive, obviously-correct* second
-  formulation of the same query, written so it is unlikely to share a bug with
-  the golden `then.statements`. It is an **independent oracle**. It is **REQUIRED
-  for non-trivial cases** (joins, deep fetch, temporal predicates)
-  and **OPTIONAL for trivial single-table predicate cases** where `then.rows` is
-  obviously verifiable by eye.
-
-The harness asserts, per case:
-`rows(then.statements[].sql[dialect]) == rows(then.referenceSql) == then.rows`,
-that the golden SQL is already in canonical normalized form, and that both the
-query and the model descriptor survive a serde round-trip. See
-[`m-case-format.md`](m-case-format.md) for the full
-contract and the case-envelope schema.
+Each [case](../compatibility/cases/) is a YAML document. Its `shape`
+determines the action and oracles. For instance, a [flat read](../compatibility/cases/m-predicate-002-eq.yaml)
+states golden SQL, expected rows and an independent reference query.
+[`m-case-format`](m-case-format.md) owns the assertions, their applicability
+and the division between the harness and the API Conformance Suite.
 
 Concrete language implementations prove themselves through the
 [`m-conformance-adapter.md`](m-conformance-adapter.md) seam: a
@@ -142,10 +98,8 @@ implementation lays out its test root, classifies each test, and exposes its
 verification commands is the normative contract in
 [`language-testing.md`](language-testing.md).
 
-> **Self-consistency proves correctness, not quality.** The harness can prove a
-> case is internally consistent and that its golden SQL returns the right rows.
-> Whether the golden SQL *reads* as idiomatic, well-optimized SQL is a
-> human-judgment spot check, reserved for manual review.
+The harness checks consistency against fixture data. SQL quality still
+requires human review.
 
 The reference harness's internals are non-normative and
 MUST NOT be used as design input for a language implementation; the binding

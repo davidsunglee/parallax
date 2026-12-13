@@ -107,241 +107,43 @@ refusal this entry describes.
 
 ### D-82 — A published dump builds the same presentation twice, and removing the second build needs no bracket
 
-*Medium — two identical mapping builds are 62% of a published `model_dump`, and
-1.55x of it is recoverable with retained memory measured flat.* Relates to
-`parallax.core.internal.entity._instance_state._DeclaredState.__get__`,
-`parallax.core.internal.entity._instance_state.plan_of`,
-`parallax.core.internal.entity._instance_state._PresentedState`.
+*Medium.* In the [original dump study](https://github.com/davidsunglee/parallax/blob/8a3650c91f990c876d644810a36903c55b53adc4/languages/python/docs/deferred-ledger.md#L108-L263),
+Pydantic's serializer checked for `__dict__` before fetching it. Both
+accesses built a mapping through
+[`_DeclaredState.__get__`](../packages/parallax-core/src/parallax/core/internal/entity/_instance_state.py).
+On CPython 3.14.7 and pydantic-core 2.46.4 those builds took 62% of dump
+time. The implementation and dependencies have changed. Recheck the access
+pattern and measure the current build before choosing an optimization.
 
-A published value's serialization cost is an accepted part of the Interface:
-`_DeclaredState`'s docstring states that a published value's presentation is
-built per read and paid twice per dump, so a published `model_dump` runs roughly
-twice an ordinary one. This entry is the optimization path for that stated cost,
-held here so the accepted fact and what is known about reducing it cannot drift
-apart.
-
-**What.** The two `__dict__` reads per instance per dump are both in
-pydantic-core's `ModelSerializer`, and the first one's value is discarded.
-`ModelSerializer::allow_value` answers the `SerCheck::None` case with
-`value.hasattr("__dict__")` and uses only the boolean;
-`ModelSerializer::get_inner_value` then performs the real
-`getattr(...).cast_into::<PyDict>()`. Because `hasattr` on a data descriptor
-invokes `__get__`, answering that boolean costs a whole presentation build.
-Measured on CPython 3.14.7 / pydantic 2.13.4 / pydantic-core 2.46.4, against real
-published values built through `allocate` and `publish` over the six canonical
-scenarios of the [historical instance-state reading](https://github.com/davidsunglee/parallax/blob/c7dd36498c31aed00647126bd9c6c99a8c9c5cc7/languages/python/docs/instance-state-baseline.md): one published
-`__dict__` read is 542–576 ns, and the two of them are 62% of the dump. Three
-independent readings agree — the Rust source at 2.41.5 and at 2.48.0, which
-bracket the installed 2.46.4 (whose own tag was not fetchable); a poison test on
-the installed binary, proving the first read's value is discarded and the second
-is the cast; and a union differential, where a plain union makes `SerCheck`
-`Strict`/`Lax`, answers by type, and drops the count to exactly one.
-
-**When these were read, and against what.** Every nanosecond and every factor in
-this entry — the retained-memory readings and the template-copy comparison aside —
-was taken against a presentation build that reached the auxiliary slot through a
-helper function and let `_PresentedState` inherit `dict`'s own initializer. That
-build has since been inlined into `_DeclaredState.__get__` and the class has been
-given an initializer of its own, so the per-read cost these figures divide has
-moved. They stand as readings of that earlier build rather than of the tree today,
-and a pass taking this entry re-baselines them before claiming any one of them.
-
-**The pair is structurally adjacent, and that is the load-bearing result.** No
-Python executes between the two reads, at any depth and inside any container. The
-scope that needs covering is therefore the pair rather than the run, and a pair
-disposes of itself on its second read: **no bracket is needed**, which is what
-makes every bracketing mechanism below unnecessary rather than merely expensive.
-
-**What it buys.** Three ingredients, measured over a `TypeAdapter(list[…])` dump
-of 1000 distinct published instances of one all-optional-member declared class —
-1557 µs published against 585 µs for the same class ordinarily backed:
-
-- **Drop `strict=True` from the `zip`** that builds the presentation — −50 ns per
-  read, **1.09x**, no behavior change. It is a redundant assertion, because the
-  widths cannot disagree: `PublicationPlan.field_values` is built from one index
-  per name in `plan.fields` and answers a tuple of exactly that width at each of
-  the three widths `_permutation` spells it at — `operator.itemgetter` at two or
-  more, and the lambdas that answer `()` and a one-tuple at the degenerate two —
-  while `install` already refuses a plan whose members and the class's collected
-  Pydantic fields name different sets. The same argument covers the sibling zips
-  in `declared` and `named_state`, which were not priced.
-- **Replace `plan_of`'s MRO `getattr` with a type-keyed dict lookup** — 66.5 ns
-  to 17.2 ns, a further **1.08x**. No lookup answers differently and no domain
-  value changes; what does change is observable elsewhere. The caveat to decide
-  rather than absorb: a `dict[type, PublicationPlan]` pins every published class
-  for the life of the process, and a `WeakKeyDictionary` costs more than the
-  `getattr` it replaces. Nothing pins one today. No registry holds a declared
-  class, so an Entity declared inside a function and composed into a Domain Model
-  is collected once that model and every reference to the class are dropped — a
-  weak reference to it clears on the next `gc.collect()`. The strong dict is
-  therefore a real change in class lifetime rather than a cost already paid.
-- **A one-slot, one-shot, `has_auxiliary`-gated memo on the presentation** — hit
-  returns the mapping and clears the slot, miss builds and stores, and a class
-  whose `PublicationPlan.has_auxiliary` is true never memoizes at all. The hit
-  rate is exactly 50.0% in every scenario, which is the adjacency above restated:
-  every pair hits. **1.39x alone**, **1.55x** with the two ingredients above, and
-  **1.65x** with the gated fourth below — taking a published dump from 2.66x an
-  ordinary value's to 1.62x.
-
-**Retained memory is O(1) and measured flat**, which is what distinguishes this
-memo from the per-node cache `_DeclaredState` forbids. `tracemalloc` after a full
-run with the output freed and `gc.collect()` called reads 656 / 592 / 512 B total
-at 1k / 5k / 20k nodes today and 624 / 544 / 480 B for the memo variant, and
-`gc.get_referents(node)` names zero `dict` referents on every node in every variant.
-The memo holds one `(instance, mapping)` pair in one module-level slot, never a
-node's own storage, so no node acquires an instance dictionary. A pass taking it
-must also reword the prohibition: `_DeclaredState`'s docstring forbids
-memoizing the presentation *on the value*, and a reader will apply that sentence
-to this memo unless it is restated as the per-node rule it means.
-
-**Hazards, each concrete and each to be carried forward whole.**
-
-- **A stale entry on a `has_auxiliary` class is reproducible and observable.**
-  Three reads leave a memoized mapping that a later auxiliary write does not
-  update, so a hit returns a mapping missing the warmed key while a fresh build
-  includes it. Because equality compares whole presented mappings, it surfaces as
-  a wrong `__eq__` rather than as a slow path. The `has_auxiliary` gate closes it
-  completely: auxiliary state is the only thing that can change between two reads
-  of a frozen published value.
-- **Presentation identity becomes observable.** `v.__dict__ is v.__dict__` is
-  always `False` today and sometimes `True` with the memo, so any assertion in the
-  Pydantic-floor corpus or the unit suites that depends on freshness will see it.
-- **An O(1) residue survives at odd-read sites.** A plain union, `__eq__`, and
-  `repr` each read once, leaving one `(instance, mapping)` pair alive — 424 B,
-  constant, and healed by the next run. It satisfies the letter of the
-  retained-memory rule while holding one arbitrary Typed node alive indefinitely
-  after a run finishes, which is a thing to decide deliberately rather than
-  discover.
-- **Free-threaded builds are reasoned about, not verified.** No free-threaded
-  interpreter was available. Eight threads on a GIL build showed no errors and an
-  unchanged hit rate, and the `entry[0] is value` identity gate degrades a lost
-  race to a miss rather than to a wrong answer — but a real free-threaded run is
-  owed before this ships.
-
-**A fourth ingredient that is not free, and is a decision rather than an
-optimization.** Returning a plain `dict` instead of `_PresentedState` for
-`has_auxiliary=False` classes buys another **1.09x**, and makes an unknown-key
-write to `v.__dict__` on such a class **silently evaporate** where today it
-refuses loudly: nothing seeds a presentation of such a class from the auxiliary
-slot, so `_PresentedState` answers that write with a `TypeError` naming the class
-fact rather than absorbing it into a slot no read consults. The rule that every
-write path ends as a documented demotion or a loud refusal, and that silently
-inert survives nowhere, is what makes this a decision — it may only be taken
-explicitly.
-
-**What is already closed, so no later pass re-explores it.** A
-`@model_serializer(mode="wrap")` bracket does bracket both reads at every depth,
-and is rejected anyway: it costs +394 ns per instance to save roughly 530,
-reintroduces the core-schema mechanism this seam exists without, and is silently
-displaced by any authored subclass `@model_serializer`. A `model_dump` /
-`model_dump_json` override bracket is never entered for a nested instance or for
-a `TypeAdapter` entry point. `__pydantic_serializer__` re-entry has the same
-reach problem. No lazier or cheaper mapping type helps, because
-`cast_into::<PyDict>()` followed by concrete dict C-API access bypasses every
-Python-level override; a template `.copy()` plus `update(zip(...))` measures
-300 ns against `dict(zip(...))`'s 299.
-
-**The order a pass should take.** The `strict=True` drop first: no behavior change,
-no new hazard, nothing to decide. The `plan_of` dictionary next — 1.18x with it,
-and no lookup or domain value changes with it either, but not before the
-class-lifetime question on it is answered, because a strong dictionary pins every
-published class for the life of the process, and a declared class that is
-collectable today — its weak references clearing, its finalizers running — would
-stop being collectable at all. That is observable behavior a caller can write a
-test against rather than an implementation cost. Then the memo behind its `has_auxiliary` gate, with the identity and
-residue hazards stated and a free-threaded run taken; and the plain-`dict` question
-only behind an explicit decision on silent evaporation.
-
-**Why it is deferred rather than fixed.** The cost it removes is stated at the
-seam as a settled trade, so taking it is a revision of the Interface's own
-performance statement and not only an implementation change.
-Two of the three ingredients need a decision that outlives them — pinning every
-published class in a strong dict, and what a one-entry process-lifetime memo may
-hold after a run — and the memo needs an interpreter nobody here has run it on.
-Each of those is cheap to answer and expensive to answer wrongly inside a change
-whose gates are about representation rather than about serialization speed.
+- First test whether the plan already guarantees equal widths for the strict
+  zip, including zero and one field. A strong cache for `plan_of` would pin
+  otherwise collectible classes. A weak cache cost more than the lookup.
+- A single-use memo between adjacent reads measured 1.39× faster alone,
+  with flat retained memory. It must exclude classes with auxiliary state
+  or warmed keys and equality can go stale. Mapping identity would change,
+  and odd reads such as `repr` could retain a node indefinitely. Decide
+  whether both are acceptable and verify free-threaded execution.
+- Keep the loud refusal of unsupported writes. A plain dictionary can
+  silently lose them. Serializer wrappers missed nested values or could be
+  displaced by application serializers. Lazy mappings failed because the
+  serializer reads a concrete dictionary through the C API.
 
 ### D-83 — A published value's declared-member read costs a Python frame where an ordinary value's costs a dictionary lookup
 
-*Medium — 4.3x on the read itself, structural, and the price of the retained-byte
-reduction rather than a defect in it.* Relates to
-`parallax.core.internal.entity._members.Attr.__get__`,
-`parallax.core.internal.entity._members.ElementAttr.__get__`,
-`parallax.core.internal.entity._instance_state.COMPACT_STATE_SLOT`.
+*Medium.* [Member descriptors](../packages/parallax-core/src/parallax/core/internal/entity/_members.py)
+index the compact row for published nodes. Ordinary instances resolve their
+fields directly. Giving the descriptor a setter would impose its cost on
+ordinary reads too.
 
-A published value's cost on serialization is stated at the seam and carried by
-D-82. This is the same fact from the other side, on the operation the claim was
-most careful not to make ordinary values pay for, and it is held here so the
-accepted fact and what is known about reducing it cannot drift apart.
+The [historical measurement and alternatives](https://github.com/davidsunglee/parallax/blob/8a3650c91f990c876d644810a36903c55b53adc4/languages/python/docs/deferred-ledger.md#L264-L345)
+record a 77 ns published read against 17.8 ns on the ordinary instance in
+the CPython 3.14.7 wide scenario. The full mix on 3.14 retained 56.2% fewer
+bytes than ordinary instances. A tuple-only benchmark misses the Python
+descriptor call. Direct slot access saved about 2 ns.
 
-**What.** A published node has no instance dictionary at all, so
-`object.__getattribute__` finds nothing at the instance and falls through to the
-non-data member descriptor, which reads the row off its slot and indexes it. An
-ordinary value's storage answers first and the descriptor is never entered.
-Measured on CPython 3.14.7 over the `wide` scenario of
-the [historical instance-state reading](https://github.com/davidsunglee/parallax/blob/c7dd36498c31aed00647126bd9c6c99a8c9c5cc7/languages/python/docs/instance-state-baseline.md), 200,000 repetitions, net of an 11.8 ns
-call floor measured the same way:
-
-```text
-ordinary member read                                 17.8 ns
-published member read                                77.0 ns      4.3x
-a Python non-data descriptor returning a constant    26.8 ns
-the slot descriptor's own __get__ plus a subscript   28.4 ns
-object.__getattribute__(value, slot) plus a subscript 30.4 ns
-```
-
-Over the whole canonical mix, and against the *ordinary* variant this entry's subject
-is — a published node's member read divided by an ordinary node's — the report
-reads 3.22x on CPython 3.14 and 3.34x on 3.13. The same operation against the
-*legacy* publication fixture, which is the pair the regression rule is stated
-over, reads 3.21x and 3.33x. All four are taken with one shared harness on every variant.
-
-**The floor is the frame, and it is not reachable from Python.** Roughly a third
-of the 77 ns is entering a Python-level `__get__` at all — the third line above is
-a descriptor whose whole body is `return 1` — and the rest is what the body does,
-which is itself two Python-level calls. The one in-Python saving located is
-holding the slot's member descriptor rather than naming it through
-`object.__getattribute__`, worth about 2 ns of the 77, which is not worth a
-second way to reach the row. Nothing else in the body is removable: the index is
-already resolved at class creation, the row is already a tuple, and there is no
-branch to hoist.
-
-**The ticket foresaw the distinction and measured the wrong half.** COR-111's own
-directional probe reads "about 4.5 ns for a direct tuple read, 8.7 ns with a
-sentinel identity check, 4.7 ns while ignoring a bitmap, and 9.3 ns with a bitmap
-check", and says in the same breath that these are not end-to-end descriptor
-benchmarks. They are not: they price the row access inside the frame, and the
-frame is four fifths of what a caller pays. What the probe was for still holds —
-presence stays off the read, and the bitmap check that would have cost another
-4.6 ns is not made — but a reader taking those figures as the read's cost will be
-wrong by an order of magnitude.
-
-**What it buys, and who pays it.** The frame is what makes the row the whole of a
-published node's state: 51.8% fewer retained bytes on 3.14 and 54.7% on 3.13 over
-the canonical mix against the legacy publication fixture, and 56.2% and 59.0%
-against an ordinary instance. It is confined to published values — an ordinary value's member
-read is a plain Pydantic model's, unchanged and equal to a hand-written twin's,
-which is the trade the claim forbids making silently and therefore makes
-explicitly. The seam is also what keeps the frame from spreading: giving `Attr` a
-`__set__` would turn it into a data descriptor and put this frame on every
-ordinary read too, which is why every published write path is closed some other
-way.
-
-**The two repairs that would actually move it, neither cheap.** A C accelerator
-for the member descriptor removes the frame and nothing else does; it is a build,
-a wheel matrix, and a second implementation of the read to keep in step, against a
-saving that only published values see. Materializing a published node's storage
-removes the frame by removing the representation, which is the whole of what this
-claim did. Anything between the two — caching a mapping on the node, or a
-per-instance fast path — reintroduces exactly the per-node retained slope
-`_instance_state._DeclaredState` forbids and D-82 records the prohibition for.
-
-**Why it is deferred rather than fixed.** It is not unfinished work: it is a
-measured consequence of the representation, surfaced for the human review the
-measurement contract requires and open until that review returns a decision on it.
-The entry exists so that a later pass reading the ratio in the report finds the
-decomposition, the two real repairs, and the reason the obvious third one is
-forbidden, rather than rediscovering all three.
+Revisit only if end-to-end measurements justify native descriptor and wheel
+maintenance or reopening the compact representation decision. Caching a
+mapping on each node gives back the memory saving.
 
 ### D-85 — The stability table has no portable case sequencing, and its insert/delete rows remain ungraded
 
@@ -482,8 +284,7 @@ dropped. That is a specification change before it is an adapter change: it
 reaches `m-case-format`, `compatibility-case.schema.json`, the harness loader
 (which matches corruptions at fixture load, where a milestone's identity is the
 fixture row it came from), and the Python engine's `where` clause. Nothing needs
-it today — the six corrupting cases in the corpus all address non-temporal
-Entities — so the restriction was taken instead of the locator, deliberately and
+it today — the corpus corrupts only non-temporal Entities — so the restriction was taken instead of the locator, deliberately and
 with the refusal graded on both sides.
 
 **When.** With the first case that wants a temporal stored-data verdict. Landing

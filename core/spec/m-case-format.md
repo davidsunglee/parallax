@@ -11,17 +11,9 @@ construction it harnesses (references) every behavioral module it grades.
 Serialized typed-literal meaning is never redefined here: `m-wire` is the
 authoritative codec and closed failure taxonomy this corpus observes.
 
-The canonical reference implementation is `reference-harness/` (Python + uv +
-sqlglot). Its *contract* is language-neutral; another ecosystem can re-implement
-the runner.
-
-**The harness is not an input to a language implementation.** The reference
-harness is an executable oracle for the compatibility corpus, not a reference
-architecture. Its internals — the SQL normalization strategy, the provider
-seam, the assertion layering, and the module layout — are non-normative and
-MUST NOT be used as design input for a language implementation. The binding
-inputs are the spec modules, `core/schemas/`, the compatibility corpus, and the
-conformance-adapter contract.
+The [reference harness](../../reference-harness/) proves corpus consistency.
+Its internals MUST NOT guide a language implementation
+([core overview](00-overview.md#how-to-read-a-compatibility-case)).
 
 ## The compatibility case
 
@@ -35,22 +27,9 @@ is read under the **YAML 1.2 core schema**. A plain scalar resolves to one of
 exactly four implicit types — `null`, boolean, integer, float, in the core schema's
 own spellings — and **every other plain scalar is a string**.
 
-Naming the schema is load-bearing, because "a YAML document" alone selects none and
-the readers do not agree by default. Under the YAML 1.1 types most host libraries
-still resolve, `yes` / `no` / `on` / `off` are booleans, so the ISO country code
-`NO` reads as `false`; `1_000` and the sexagesimal `1:30` are integers; and a bare
-`2024-01-01` becomes a host *date object* rather than the ISO string
-`m-wire` defines as that declared type's Wire spelling. Each is a different
-document, so two implementations reading one corpus file through two host defaults
-grade two different inputs — an `owner: on` at a `string` Attribute is a
-`neutral-literal-type-mismatch` for one reader and an accepted string for the other,
-and neither is wrong about the file it was handed.
-
-The corollary is that a corpus temporal, UUID, decimal, or `bytes` value is always
-its **portable literal** (`m-wire`), read as text and decoded against the
-declared type — never a value some loader happened to construct. Quoting such a
-scalar remains optional and changes nothing; under this schema it is a string
-either way.
+For example, `NO`, `on`, `1_000`, `1:30` and `2024-01-01` are strings.
+Read portable literals as `m-wire` specifies. Quote text that would resolve
+to a different implicit type, including numeric-looking decimal strings.
 
 A fixture document sits beside its model as `fixtures/<model-stem>.yaml` and maps
 each row-owning Entity to its rows. Its top-level keys are **canonical Entity
@@ -72,9 +51,8 @@ be unique per primary module — numbering is never coordinated across modules.
 
 `m-` is a **reserved tag namespace**: a `tags` entry matching
 `^m-[a-z0-9]+(-[a-z0-9]+)*$` names a module and is validated against the closed
-catalog in [`modules.md`](modules.md); every other tag is a free-form feature tag. A
-case ID (`m-pk-gen-001`) also matches that grammar — a harmless overlap, since module
-identity is only ever resolved against the catalog, never inferred from a filename.
+catalog in [`modules.md`](modules.md); every other tag is a feature tag.
+Module identity is resolved against the catalog, never inferred from a filename.
 
 One feature tag carries a contract. `ordered-write-transport` marks a case whose
 oracle holds only on a run connection holding ordered write transport
@@ -123,179 +101,47 @@ one descriptor under a layout it did not declare.
 
 ### Its fields — grouped `given` / `when` / `then`
 
-A case reads top-to-bottom as a behavioral sentence — **given** an ambient
-world-state, **when** an action is performed, **then** these things hold. Identity
-and routing (`model`, `tags`, `lane`) plus the explicit `shape` discriminator stay
-**top-level**; everything else buckets into three closed groups:
-
-- **`given`** — the world-state established BEFORE the action: `fixtures` (whether
-  the model's rows are pre-loaded), `apply` (out-of-band naive SQL run verbatim),
-  `corrupt` (stored state the model contradicts, written over the loaded fixtures),
-  `provisioningModel` (the model a read case's database is provisioned from, when
-  it is not the model the read executes through), `fault` (an injected fault
-  kind), and `databaseOptions` (the transaction option
-  defaults the Database Root the case runs through is configured with). Optional
-  — a case that starts from the model's default fixtures, injects nothing, and
-  configures no root omits `given` entirely.
-- **`when`** — the action under test and how the client performs it. Exactly one
-  **action** member per shape (`objectQuery` | `writeSequence` | `scenario` |
-  `concurrency` | `boundary` | `edit` | `attempts`, plus the
-  rejected case's `write`); the **context** members (`uow`, `stream`,
-  `page`, `equivalentEncodings`) describe the unit-of-work mode, the
-  streamed or paged delivery, and alternate surface encodings.
-- **`then`** — everything the case asserts: the golden `statements`, the naive
-  `referenceSql`, the observed data (`rows` / `graph` / the per-milestone `graphs` /
-  `tableState`), a paged read's `page`, the counts and codes (`errorClass` / `nativeCode` /
-  `databaseCalls`), the classified `storedDataIssues`, the portable boundary
-  `outcome`, the edit `result` / `carry` / preserved `source`, the described
-  `evolution` and its per-dialect `schema` or `migration`, and the numeric-comparison
-  `tolerance`.
-
-`model` / `tags` / `lane` stay top-level because they are routing/discovery fields
-read by the coverage gate and the language gate; grouping them buys no readability.
+The [case schema](../schemas/compatibility-case.schema.json) defines the
+envelope and which fields each `shape` admits. `given` establishes state
+before the action, `when` describes the action and its context, and `then`
+states the expected observations. A step or attempt can carry its own oracles.
 
 #### Case shapes
 
-A case is one of **ten shapes**, named by the required top-level `shape`:
-
-- **`read`** — a queryable `when.objectQuery` naming its own `target`,
-  asserting `then.rows` or a deep-fetch `then.graph`; a `when.stream` context
-  member makes the same read a **streamed** one (see *Streamed reads*, below), and a
-  `when.page` member a **paged** one (see *Paged reads*, below).
-- **`writeSequence`** — ordered DML under `when.writeSequence`, asserting the
-  resulting `then.tableState` (`m-temporal-write` temporal writes and
-  `m-unit-work` buffered collapse).
-- **`scenario`** — a `when.scenario` of ordered read, committed-write, *and*
-  lifecycle-**action** steps, golden SQL per step (`m-unit-work` and the
-  object-lifecycle modules — see *Lifecycle action steps*), or, under
-  `grading: state`, no golden at all and the complete final `then.tableState`
-  (see *State-graded scenarios*).
-- **`conflict`** — an ordered `when.attempts` retry sequence of
-  observation-requiring keyed `UPDATE`s against a non-temporal target, each
-  attempt asserting its own affected-row count (`m-concurrency`).
-- **`error`** — asserts `then.errorClass` + `then.nativeCode` (`m-db-error`),
-  triggered by top-level `then.statements` (single-connection `uniqueViolation`) or
-  a `when.concurrency` deadlock / lock-wait choreography.
-- **`concurrencySuccess`** — a `when.concurrency` choreography with **no**
-  `then.errorClass` — barrier-separated rounds on two held sessions that assert
-  no error is raised; every present step declares an explicit `kind`, a `read`
-  step's `expectRows` observed on its held session, a `write` step asserting that
-  it did not raise and any `affectedRows` it states, a `commit` step ending that
-  node's held transaction. It proves the shared read lock is compatible with a
-  second reader (`m-concurrency`), and carries the two-session isolation witnesses
-  whose schedules end without an error.
-- **`boundary`** — `when.boundary` ordered actions + `then.outcome`
-  (`m-auto-retry`, and a key handed out ahead of an insert for `m-pk-gen` — an
-  `api-conformance`-lane case the harness schema-validates but does not execute,
-  carrying no golden SQL).
-- **`edit`** — one native edited value derived from the constructed or read-produced
-  `when.edit.source`, with optional assignments under `when.edit.set`; asserts
-  `then.result`, the native carry witnesses in `then.carry`, and source preservation
-  in `then.source` (`m-edit` — an `api-conformance`-lane case the harness
-  schema-validates but does not execute, carrying no golden SQL).
-- **`rejected`** — a schema-valid `when.objectQuery`, a `when.write`, **or** an
-  inline `when.model` a model-aware validator MUST refuse **before any SQL**,
-  naming the violated normative rule in `then.rejectedRule` (`m-value-object` /
-  `m-predicate` / `m-inheritance` / `m-storage-layout` / `m-relationship` / `m-unit-work` negative
-  validation, carrying no golden SQL —
-  see *Rejected cases*, below).
-- **`evolution`** — the complete difference between the two accepted models
-  `when.evolve` names, asserted in `then.evolution` and — for a unilateral
-  expectation — in `then.schema`, or — for a coordinated one — in
-  `then.migration`, each keyed by Dialect Identity (`m-model-evolution`,
-  carrying no top-level `model` and no golden SQL — see *Evolution cases*,
-  below).
+| `shape` | Subject |
+|---|---|
+| `read` | Object Query results as rows, a graph, or milestone graphs |
+| `writeSequence` | Ordered mutations and resulting table state |
+| `scenario` | Read, write and lifecycle steps, graded by goldens or final state |
+| `conflict` | Affected rows on successive optimistic write attempts |
+| `error` | Classification and native code of a real database error |
+| `concurrencySuccess` | Two held sessions completing a schedule without error |
+| `boundary` | Transaction actions and their outcome |
+| `edit` | Native derivation, carry and source preservation |
+| `rejected` | The rule violated by a query, write, binding or inline model before SQL |
+| `evolution` | Two model endpoints and their Schema Delta or Coordinated Migration |
 
 #### The statement entry
 
-Every SQL statement in a case — golden or naive — is a **statement entry**: a
-closed `{sql, binds}` object carrying one statement together with its own
-binds. This is the single most load-bearing structure in the format: one shared
-vocabulary everywhere SQL appears (`then.statements`, every per-step `statements`
-list, and `given.apply`), so there is **no positional pairing convention** to learn
-— each statement's binds are attached to it structurally.
+Each entry carries one physical statement and its own binds. A multi-row
+insert or grouped effect is one entry regardless of the number of Planned
+Steps. A native key reservation carries `purpose: reservation`.
 
-At **golden locations** (`then.statements`, the per-step `statements` lists in
-scenario / attempts / concurrency) `sql` is a **dialect-keyed map**
-(`postgres` / `mariadb`), the dialect texts side by side, and `binds` is authored
-once wherever the dialects' bind holes agree, defaulting to `[]`:
+- In golden statements (top-level or per step or attempt), `sql` is a
+  dialect-keyed map. Omit `binds` when empty (default `[]`). Use one
+  [flat array](../compatibility/cases/m-predicate-002-eq.yaml) for shared
+  placeholders. Where the dialects' placeholders or values differ, use a
+  [dialect-keyed map](../compatibility/cases/m-value-object-001-nested-eq.yaml).
+- `then.referenceSql` is a plain string if one naive formulation works on
+  every dialect, otherwise a dialect-keyed map.
+- A `binds` or `then.referenceSql` map MUST have exactly the golden `sql`
+  map's keys. The harness checks the keys and uses the executing dialect's
+  entry.
+- `given.apply` entries use plain SQL strings run verbatim on every dialect.
 
-```yaml
-then:
-  statements:
-    - sql:
-        postgres: select t0.id, t0.name, t0.sku, t0.qty, t0.price, t0.active, t0.ordered_on from orders t0 where t0.qty > ?
-        mariadb: select t0.id, t0.name, t0.sku, t0.qty, t0.price, t0.active, t0.ordered_on from orders t0 where t0.qty > ?   # optional
-      binds: [5]
-```
-
-A golden statement that serves something other than its step's own read or
-write names it in `purpose`: a native key reservation is `purpose: reservation`
-(*Reservation statements*).
-
-**`binds` follows the same scalar-or-dialect-keyed form as `sql`.** The flat array
-above is the authored form wherever the bind holes are shared across dialects.
-Where the hole structure *diverges* — the structured-document extraction, where
-Postgres carries one bind per JSON path segment while MariaDB carries a single
-`'$.a.b'` path bind (`m-dialect`), a membership list, which Postgres binds as
-one array and MariaDB as one bind per value, or a multi-row insert, which
-Postgres binds as one array per Column and MariaDB as one bind per cell
-(`m-sql`) — `binds` is a
-**dialect-keyed map** whose keys **MUST** equal that statement's `sql` map's keys
-(harness-asserted):
-
-```yaml
-then:
-  statements:
-    - sql:
-        postgres: select t0.id from customer t0 where jsonb_extract_path_text(t0.address, ?, ?) = ?
-        mariadb: select t0.id from customer t0 where json_value(t0.address, ?) = ?
-      binds:
-        postgres: ['geo', 'country', 'US']
-        mariadb: ['$.geo.country', 'US']
-```
-
-`then.referenceSql` is polymorphic the same way: a plain string wherever one naive
-spelling runs verbatim on every dialect (the authored default), or a dialect-keyed
-map — whose keys **MUST** equal the golden `sql` map's keys (harness-asserted, exactly
-as for a `binds` map) — where the naive spelling itself is dialect-specific (Postgres
-reads the JSON with the `->>` operator and a bare key, MariaDB — a **different**
-function family from its `json_value` golden — with
-`nullif(json_unquote(json_extract(col, '$.path')), 'null')`). The harness runs the entry
-matching the executing dialect; a map that omits a dialect its golden `sql` declares is
-a **loud failure**, never a silently skipped oracle (which would let that dialect's
-golden SQL go unchecked by the independent oracle).
-
-At the **naive location** (`given.apply`) `sql` is a plain, dialect-agnostic
-**string** run verbatim on every dialect:
-
-```yaml
-given:
-  apply:
-    - sql: update account set balance = 999.00, version = 2 where id = 2
-```
-
-A multi-statement (deep fetch) golden is an ordered list of entries — one per
-deep-fetch level or per DML statement a write sequence executes, so openings one
-multi-row insert carries are one entry (`m-sql` *Requested ranges*), and so are
-the effects one grouped effect applies (`m-sql` *Grouped effects*), not one
-per Planned Step; each entry carries only its own
-`binds`, and a statement with no binds omits the `binds` key entirely:
-
-```yaml
-then:
-  statements:
-    - sql:
-        postgres: select t0.id, t0.order_id, t0.sku, t0.quantity, t0.shipped_on from order_item t0
-    - sql:
-        postgres: select t0.id, t0.name, t0.sku, t0.qty, t0.price, t0.active, t0.ordered_on from orders t0 where t0.id in (?, ?, ?)
-      binds: [1, 2, 42]
-```
-
-A deep-fetch child level's `IN`-list binds are an **unordered set** — authored
-sorted for readability, but compared order-insensitively (see the fifth assertion
-layer); an implementation MAY emit them in any order and MUST NOT sort at runtime
-to match the fixture.
+A deep-fetch child's parent keys are authored sorted for readability but
+compared as an unordered set (*The layered assertion model*). Implementations
+MAY emit these keys in any order and MUST NOT sort them to match the fixture.
 
 #### Row and table-state style
 
@@ -310,8 +156,8 @@ the open-bound `infinity` as the literal string `infinity`. A `bytes` cell under
 dialect, and the runner reads the cell itself by `m-dialect` *Bytes cell*.
 
 **A document-valued cell compares structurally, in every dialect.** Where a cell
-holds a structured document — a Value Object column, or a Relational Document
-Layout Structured Column — the comparison is by members and values, independent
+holds a structured document — a Value Object, scalar collection or shared
+Entity document — the comparison is by members and values, independent
 of key order and insignificant whitespace (`m-document-codec`). The rule covers
 both `then.tableState`, which asserts the document a write produced, and
 `given.fixtures`, which supplies the document a read starts from.
@@ -384,60 +230,31 @@ in decimal space under any authored `tolerance`.
 
 #### Field table
 
-| Field | Group | Required | Meaning |
-|---|---|---|---|
-| `model` | top-level | every shape but `evolution` | path (relative to `core/compatibility/`) to the model descriptor. An `evolution` case names two endpoints under `when.evolve` instead, and carries no top-level `model` beside them; its LATER endpoint is the model every per-case check reads |
-| `tags` | top-level | yes | module/feature tags (e.g. `["m-predicate", "eq"]`); drive coverage + test selection |
-| `lane` | top-level | no | which executor satisfies the case (default `harness`): `harness` — the harness runs it as today; `api-conformance` — schema-validated by the harness but satisfied by each language's API Conformance Suite (see *Case lanes*, below) |
-| `shape` | top-level | yes | the explicit shape discriminator — one of the ten shapes above; the schema `oneOf` keys on this `const` |
-| `grading` | top-level | no | scenario only: `state` grades the case on the state it states rather than on golden SQL per step (see *State-graded scenarios*, below); omitted, every step's golden is graded |
-| `given.fixtures` | `given` | no | load the model's fixtures BEFORE the action (default `false`), so a sequence can mutate pre-existing persisted rows |
-| `given.apply` | `given` | no | an ordered list of out-of-band **naive statement entries** (`sql` a plain string) the harness applies verbatim after the case's own provisioning and before its lane's first golden statement or step; admitted on `conflict`, `writeSequence`, and `scenario` cases. What the entries stand for is the lane's: a concurrent transaction's stale-version mutation or row removal on a conflict case, and otherwise state no authored member of the model could produce |
-| `given.corrupt` | `given` | no | an ordered list of stored-state corruptions applied after the model's conforming fixtures load and before the action, admitted on `read` cases; each entry addresses one occurrence by `entity` + primary `key` + logical `member` path and states the raw stored `value` that replaces it (see *Corrupting stored state*, below) |
-| `given.provisioningModel` | `given` | no | a `read` case only: the path (relative to `core/compatibility/`) of the model descriptor whose DDL and fixtures provision the database and against which `given.corrupt` resolves; the top-level `model` still owns the query, its execution, and every expectation. Absent, the top-level `model` provisions too (see *Provisioning through another model*, below) |
-| `given.fault` | `given` | boundary | an injected portable fault kind (`serialization-failure` / `deadlock` / `lock-wait-timeout` / `optimistic-lock-conflict`) driving the retry loop, or one of the four that are not failures of the work: `isolation-setup-failure` and `access-mode-setup-failure` — the session setup opening the boundary at its requested level, or in its requested access mode, failing, so the boundary never opens and the one attempt that adopted before it finishes `beginFailed`; `connection-acquisition-failure` — the attempt's Acquisition granting no connection, so the attempt finishes `beginFailed` caused by it; `connection-cleanup-failure` — the attempt's Release reaching `release-unconfirmed`, which is diagnostic and leaves the boundary committed |
-| `given.sessionDefault` | `given` | boundary | the Isolation Level the connection ALREADY defaults to when the adapter takes it (`read-uncommitted`), established before intake — the seam `m-db-port` puts the once-per-connection floor check at |
-| `given.databaseOptions` | `given` | no | the transaction option defaults the Database Root every unit of work of the case runs through is CONFIGURED with at connect — the same three fields as `when.uow` (`retry`, `concurrency`, `isolation`) under the same definitions; a field the case omits is the root's built-in default (the built-in Retry Policy / `optimistic` / `read-committed`), and no field may be `null`. Configuration, not a request: an outer invocation resolves each option as its explicit `when.uow` value, else this root value, and a joining call compares against the ACTIVE transaction's resolved values, never against this record (see *Root configuration*, below) |
-| `when.objectQuery` | `when` | read / rejected | a canonical `m-object-query` document, validated against the Object Query schema; it names its own queried `target` (see *Read targeting*, below) |
-| `when.writeSequence` | `when` | writeSequence | an ordered list of mutations a write case realizes: `insert` / `amend` / `terminate` (Transaction-Time-Only and Bitemporal; the plain Bitemporal writes are unbounded Valid-Time rectangle splits), `delete`, plus `insertUntil` / `amendUntil` / `terminateUntil` for bounded Bitemporal rectangle splits |
-| `when.scenario` | `when` | scenario | an ordered list of read / committed-write / lifecycle-**action** steps (`action` + `on`, plus `set` / `path` and the per-step lifecycle observables `expectRows` / `expectError` / `sameObjectAs`, plus `expectGraph` in either of its two placements — an `access` step or an include-bearing read step), each carrying its own per-step golden `statements`, and a `uow`-grouped find the Flush its call ran as its `flush` (see *Which step a statement belongs to*, below); a `uow`-grouped read step MAY carry `stream`, making its own statements the pages of a streamed delivery (see *Streamed read steps*, below), or `page`, making its one statement a paged read (see *Paged read steps*, below), and each submission of a `uow`-grouped write step MAY carry `on`, naming the read step it settles against or the insert whose value it writes through (see *Settling against a grouped find*, below) |
-| `when.concurrency` | `when` | error / concurrencySuccess | a two-connection, barrier-separated `rounds` choreography; each node step carries per-step golden `statements`, except a `kind: commit` step, which carries none because what it performs is that node's own commit. A statement step MAY declare `blocks`, a `write` step MAY state `affectedRows`, and an `error` case marks each step that MAY raise its error `raises` (see *Error cases*, below) |
-| `when.boundary` | `when` | boundary | an ordered list of portable unit-of-work actions (`read` / `amend`; `allocate` — hand out one key ahead of an insert — and `insert` — insert its `row` stating the key the latest `allocate` handed out (*Keys handed out ahead of an insert*, below); plus `join` — open a joined unit of work that shares the current one, the actions after it running inside that joined boundary, optionally naming the `accessMode` its entrypoint selects and any of the three transaction options — `retry`, `concurrency`, `isolation` — THAT joining call explicitly requests) |
-| `when.edit` | `when` | edit | the native edit under test: `source.origin` is `constructed` or `read`; a constructed source carries its whole authored `value`, while a read source carries the canonical `objectQuery` that produces its containing Entity; optional `source.path` names the Value Object occurrence to edit instead of that Entity. Optional `set` maps canonical member names to complete assigned values; omitting it spells a change-free edit |
-| `when.attempts` | `when` | conflict | an ordered retry sequence of optimistic-lock keyed `UPDATE` attempts, each carrying its own `statements` + `affectedRows` + `write` |
-| `when.write` | `when` | rejected | a write the validator MUST refuse pre-SQL — a row, or a predicate-selected, keyed, or target instruction, dispatched on the members it carries (see *Rejected cases*) |
-| `when.model` | `when` | rejected | an inline model descriptor whose accepted-model formation is invalid — a standalone/table-level defect, cross-entity family invariant, or relationship join type mismatch a model-aware validator MUST reject pre-SQL; kept inline so the shared `models/` registry stays loadable (see *Rejected cases*) |
-| `when.evolve` | `when` | evolution | the two accepted models the case evolves between: `earlier`, a model descriptor path or the explicit fresh-provisioning sentinel `null`, and `later`, a model descriptor path. It is an `evolution` case's ONLY `when` member (see *Evolution cases*, below) |
-| `when.uow` | `when` | no | the transaction options the action's outer invocation EXPLICITLY requests (`concurrency: locking \| optimistic`, `retry`, `isolation`); a field the case omits is omitted at the invocation and resolves to the Database Root's configured default — `given.databaseOptions`, else the built-in (`m-unit-work`, `m-auto-retry`, `m-db-port`) — and no field may be `null`; `concurrency` is the requested Concurrency Preference, not a claim that every Entity uses one strategy; descriptive apart from `isolation` |
-| `when.uow.accessMode` | `when.uow` | no | admitted on `read` and `boundary` cases alone: the Access Mode (`m-db-port`) the outer invocation's entrypoint selects (`m-execution` *Read-only transactions*) — `read-write`, the default when omitted, or `read-only`, whose request names no `concurrency`. **Prescriptive** like `isolation`: an API Conformance Suite invokes the matching entrypoint. No root configures it, because the mode is the entrypoint's rather than an option |
-| `when.uow.isolation` | `when.uow` | no | the portable Isolation Level (`m-db-port`) every held session or `uow` group the case opens is opened at — `read-committed` \| `repeatable-read` \| `serializable`, the core serialized values. **Prescriptive**: the harness opens each held session at it through the provider seam, and an API Conformance Suite passes it to each group's own transaction. Omitted means the invocation requests the Database Root's configured default (`given.databaseOptions.isolation`, built-in `read-committed`), which the harness resolves the same way for the sessions it holds. A case never names an engine's own level or a session variable |
-| `when.stream` | `when` or a scenario read step | no | the streamed delivery of a `read` case (`{batchSize}`) — its presence makes the read streamed rather than eager, and its `batchSize` is the page size in ROOT positions; admitted only beside `then.graph`, and in its second placement on a `uow`-grouped scenario read step whose own `statements` are the delivery's pages (see *Streamed reads* and *Streamed read steps*, below) |
-| `when.page` | `when` or a scenario read step | no | the paged delivery of a `read` case (`{size, offset}`) — its presence makes the read deliver one atomic page of the Continuation Order: the `size` roots after the first `offset`, within any declared `limit`. Admitted only beside `then.graph` / `then.graphs` and the required `then.page`, never beside `when.stream`, and in its second placement on a `uow`-grouped scenario read step whose one statement is the page (see *Paged reads* and *Paged read steps*, below) |
-| `when.equivalentEncodings` | `when` or a scenario read step | no | alternate authoring encodings of the sibling `objectQuery`; each MUST normalize and canonicalize to it |
-| `then.statements` | `then` | yes* | the golden SQL an impl must emit — an ordered list of `{sql, binds}` statement entries (dialect-keyed map form), one per deep-fetch level or write-sequence DML step; empty only for a read whose result position has no concrete subtype, or a page starting at or past its declared `limit` (see *Structurally empty reads*, below). *Absent for scenario / attempts cases, whose golden SQL lives per step; disallowed on boundary and edit cases |
-| `then.referenceSql` | `then` | conditional | an independent naive oracle (see below) — a plain string, OR a dialect-keyed map where the naive spelling is dialect-specific; for a deep fetch it is the naive single-statement oracle for the **root** row set |
-| `then.rows` | `then` | read | the rows the query must return (single-statement / flat-result cases) |
-| `then.graph` | `then` | read | the assembled object graph a deep fetch must produce (one of `then.rows` / `then.graph` / `then.graphs` is REQUIRED for a read case) |
-| `then.graphs` | `then` | read | an ORDERED array of per-milestone graphs a `history` / `asOfRange` snapshot read materializes (see *Milestone-set graphs*, below) — each entry `{pin, graph}`; coexists with `then.graph` exactly as `then.rows` does |
-| `then.page` | `then` | paged read | what a paged read observed beyond its roots, `{hasNext}`: whether a root follows the page. Required exactly beside `when.page` (see *Paged reads*, below) |
-| `then.storedDataIssues` | `then` | read | the stored-data diagnoses a graph-form read publishes for the result positions whose stored state contradicted the declared model — one `{ordinal, hydrated, issues}` entry per invalid position, in result order (see *Classified stored data*, below) |
-| `then.tableState` | `then` | writeSequence | the resulting table state a writeSequence, conflict, scenario, `when.concurrency`, or boundary case asserts once its writes have run, keyed by each table's resolved location qualifier and then its resolved physical name — `px` under the corpus default binding (REQUIRED for a writeSequence case and a state-graded scenario) |
-| `binding` | top level | no | the Database Binding every database-backed observation resolves the case's model under, keyed by Dialect Identity, each value a binding document (`m-database-binding`); a dialect it does not name, and every case without one, uses that dialect's corpus default binding (`bindings/default.yaml`, placing everything in `px`). Golden SQL, naive SQL, and `then.tableState` name every table exactly as the binding places it |
-| `when.evolve.earlierBinding` / `laterBinding` | `when.evolve` | no | evolution cases only: the dialect-keyed binding each endpoint resolves under, each independently inheriting the case `binding`, else the corpus default; an absent (`null`) earlier model has no earlier endpoint to bind |
-| `then.units` | `then` | state-graded scenario | each `uow` group's fate, keyed by its label: `outcome` `committed` or `rolledBack`, and for a group a flush failure ended, its `flushFailure` (see *Unit fates*, below); a golden-graded group stating none commits |
-| `then.errorClass` | `then` | error | the neutral `m-db-error` category a triggered error must classify to (`uniqueViolation` / `constraintViolation` / `deadlock` / `lockWaitTimeout`) |
-| `then.nativeCode` | `then` | error | the per-dialect native code each driver must surface (Postgres SQLSTATE string, MariaDB vendor errno) |
-| `then.outcome` | `then` | boundary | the portable expected outcome (`committed` / `aborted` / a surfaced error kind / a refused boundary option — `option-conflict`, `boundary-failed`, `connection-refused`), stated directly or as a dialect-keyed map whose omitted dialect the case makes no claim about |
-| `then.result` | `then` | edit | `members` is the complete expected declared-member observation of the edited value. Omission is meaningful for presence-aware Value Objects: a member absent from this map must remain unpopulated rather than becoming present with `null` |
-| `then.carry` | `then` | edit | native witnesses for `m-edit`'s complement contract: `auxiliary` requires a shared payload identity, independent source/result bindings, and no hook dispatch; `derivedCache` requires the expected recomputed `value` and exact evaluation count after the source cache was warmed |
-| `then.source` | `then` | edit | source preservation after derivation; `unchanged: true` requires all declared source members and warmed native witness state to remain unchanged |
-| `then.rejectedRule` | `then` | rejected | the normative rule the input violates, from the closed vocabulary a model-aware pre-SQL validator MUST enforce (see *Rejected cases*) |
-| `then.evolution` | `then` | evolution | the COMPLETE Evolution `evolve` returns for the two endpoints — its `kind`, `operations`, `behavioralImpacts`, `overlapVisibleOperations`, and `coordinationRequirements`, every member authored even when empty (see *Evolution cases*, below) |
-| `then.schema` | `then` | unilateral evolution | the Schema Delta expectation for every supported Dialect, keyed by Dialect Identity; each cell is exactly one of `delta` (that dialect's ordered `statements` and `createdIndices`) or `unsupported` (the complete ordered physical operations it cannot render). REQUIRED of a UNILATERAL `evolution` expectation, which is exactly what schema generation accepts, and FORBIDDEN on a coordinated one, which is not an accepted input |
-| `then.migration` | `then` | coordinated evolution | the Coordinated Migration expectation for every supported Dialect, keyed by Dialect Identity; each cell is exactly one of `steps` (that dialect's ordered steps, each a generated `statement` or a `manual` action, with its `causedBy` operations) or `unsupported` (the complete ordered physical operations it cannot render). REQUIRED of a COORDINATED `evolution` expectation, which is exactly what coordinated migration accepts, and FORBIDDEN on a unilateral one (see *Evolution cases*, below) |
-| `then.executionLifecycle` | `then` | no | the transient execution-lifecycle oracle (`m-execution-lifecycle`) — normalized Root Executions and their ordered Started and Finished events (see *The execution lifecycle oracle*, below); disallowed on a `rejected` case, which reaches no database |
-| `then.databaseCalls` | `then` | no | the DATABASE CALLS the case costs — every statement presented to the port, a FAILED, not-executed, or unconfirmed one included, with transaction demarcation (begin, commit, rollback) counting none, exactly as `m-execution-lifecycle` counts them, so a case authoring both this and `then.executionLifecycle` states one number twice and the two MUST agree. Default `1` for the shapes that reach the database, `0` for a `rejected` case and for an `evolution` case. For a deep-fetch case it MUST equal the authored/executed `then.statements` count (child SQL is omitted after an empty parent-key level, at a level whose target position has no concrete subtype, and at a back-reference level); for a write sequence it MUST equal the ordered DML statement count PLUS its reservation statements PLUS the resolving reads the sequence owes (see *Resolving reads a write owes*, below); for a scenario the SUM of per-step Database Calls — `0` where every step costs none; for a RETRY-shaped case (a `when.attempts` conflict, or a `boundary` case whose fault is retried) the sum across EVERY attempt, not the last one's alone, each attempt's own resolving read included. A `rejected` case is refused pre-SQL and an `evolution` case describes two accepted models without executing anything, so each costs `0` declared or not: the count a consumer derives for one that omits the field is `0`, not the global default, which is why every such case in the corpus omits it. Those three shapes, one outcome, and one read are the whole of the relaxation — a case whose `then.outcome` is `boundary-failed` costs `0` too, its boundary having never opened and its callback never run, in either form that outcome may be stated in: directly, or as a dialect-keyed map whose EVERY named dialect fails to open, since one count answers for every dialect the case claims anything about; and a read whose result position has no concrete subtype, or whose page starts at or past its declared `limit`, declares `0` beside its empty `then.statements` (see *Structurally empty reads*, below) — and every other case asserts one operation that reaches the database |
-| `then.tolerance` | `then` | no | absolute numeric comparison tolerance; omit for exact comparison (the default). Declare only where an inexact numeric representation requires it |
+| Field | Interpretation |
+|---|---|
+| `model` | Descriptor path relative to `core/compatibility/`. An evolution case uses `when.evolve.later` instead. An invalid model for rejection stays inline under `when.model`. |
+| `tags` | Coverage and case selection. [Case lanes](#case-lanes) select the executor. |
+| `binding` | Database Binding by Dialect Identity. A missing dialect inherits the corpus default (`bindings/default.yaml`). Golden and naive SQL and table state use the resolved placement. |
+| `when.evolve.earlierBinding` / `laterBinding` | Each endpoint independently inherits `binding`, then the corpus default. A null earlier model has no binding. |
+| `given.apply` | Ordered naive statements after provisioning, before the first golden statement or step, for `conflict`, `writeSequence` and `scenario`. See *Conflict cases* for the concurrent writer's timing. |
+| `given.fault` / `given.sessionDefault` | Optional boundary-only inputs. See *Boundary cases*. |
+| `when.uow.accessMode` | On `read` and `boundary` the runner selects the matching entrypoint, default `read-write`. A `read-only` invocation requests no `concurrency`. Access Mode is never a root option. |
+| `then.tableState` | Rows keyed by resolved location qualifier, then physical table name. Required for a write sequence and a state-graded scenario. |
+| `then.tolerance` | Absolute tolerance for inexact numerics only. Omission means exact comparison. |
+
+`then.databaseCalls` counts every statement presented to the port, including
+failed, not-executed and unconfirmed calls. Begin, commit and rollback count
+none. The count MUST agree with `then.executionLifecycle` wherever stated.
+Count every attempt of a retry, including its resolving reads. For a
+golden-graded scenario sum the steps. For a write sequence count DML,
+reservations and resolving reads. The sections below define those costs and
+the read page and deep-fetch counts. State-graded scenarios do not grade counts.
+
+Where graded, the count defaults to `1` except for `rejected` and `evolution`,
+which always cost `0`. A read with empty `then.statements` declares `0`. A golden-graded scenario
+can total `0` when every step costs nothing. A `boundary-failed` outcome costs
+`0` because the callback never runs. For a dialect-keyed outcome this applies
+only when every named dialect fails to open.
 
 #### How a case spells an Entity
 
@@ -667,7 +484,7 @@ history-with-includes is the `snapshot-history-includes` feature
 A read case is **streamed** when its `when` carries the context member
 **`stream`**, whose sole field **`batchSize`** is the page size the client asks
 for, counted in **root positions** and never in included relationship rows. The
-member is **prescriptive**, as `when.uow.concurrency` is: its presence states
+member is **prescriptive**: its presence states
 that the read is delivered one root at a time in the Continuation Order over
 keyset-paged root statements, not that an eager read happened to be executed
 that way.
@@ -1066,35 +883,20 @@ observation is what the reader makes of stored state.
 
 ### `then.statements`, `then.referenceSql`, `then.rows` (the oracle question)
 
-Each case carries **three independent things**, and the harness cross-checks all
-three:
+For a read, `then.statements` grades the implementation's SQL and the
+result member grades what the query returns. `then.referenceSql` independently
+checks the golden against a deliberately simple formulation of the query.
+For a deep fetch it checks the root rows in a single statement.
 
-- **`then.statements`** — the *optimized* golden SQL an implementation is
-  **expected to emit** (the per-dialect `sql` inside each statement entry). This is
-  the normative, per-dialect SQL contract a real ORM is graded against.
-- **`then.rows`** — the result the query must return, authored against the small
-  fixture dataset.
-- **`then.referenceSql`** — a deliberately *naive, obviously-correct* second
-  formulation of the same query (e.g. a plain `IN (subquery)` instead of an
-  optimized `EXISTS` join). An **independent oracle**.
-
-Why the oracle matters: if a human hand-authors the golden `then.statements` and
-`then.rows`, both can be wrong *in the same way*, and a harness that only runs the
-golden SQL and compares to `then.rows` would still pass — self-consistent but
-incorrect. The independent `then.referenceSql`, written naively, is unlikely to
-share the bug; if both return identical rows against real data, we have high
-confidence the golden SQL is correct. (This is Reladomo's own
-`validateMithraResult(op, rawSql)` discipline, made portable.)
-
-**Policy.** `then.referenceSql` is **REQUIRED for non-trivial cases** (joins, deep
-fetch, temporal predicates) and **OPTIONAL for trivial single-table
-predicate cases** where `then.rows` is obviously verifiable by eye. Paged cases
-follow [*Paged reads*](#paged-reads-whenpage).
+Where a read issues SQL, `then.referenceSql` is **REQUIRED** for non-trivial
+queries (joins, deep fetch, temporal predicates) and **OPTIONAL** for trivial
+single-table predicates whose rows are verifiable by inspection. [Paged
+reads](#paged-reads-whenpage) have their own rule.
 
 ## The layered assertion model
 
-Per case, against a freshly-provisioned database selected via the provider seam,
-the harness asserts:
+These layers describe a flat read against a freshly provisioned database.
+Graph reads and other shapes specialize them below.
 
 1. **Schema conformance** — the model descriptor validates against the metamodel
    schema; the `objectQuery` against the Object Query schema, which reaches the
@@ -1139,7 +941,7 @@ N; a deep fetch whose root is empty runs only the root statement, and one whose
 root position has no concrete subtype runs none). For these
 cases `then.statements` is an **ordered list** of statement entries (root plus
 the child levels that execute) rather than a single entry, and `then.graph`
-replaces (or accompanies) `then.rows`.
+states the assembled result.
 
 For a **streamed** read (*Streamed reads*, above) this layer applies **per page**
 rather than once over the whole list: the statements partition into the pages'
@@ -1866,31 +1668,15 @@ golden SQL executed verbatim, plus `tableState` / `expectRows`.
   databaseCalls: 1                             # same-object fold ⇒ ONE final-value INSERT (value 150)
 ```
 
-A case MAY carry a **`when.uow`** block (`{ concurrency: locking |
-optimistic }`) declaring the unit-of-work Concurrency Preference its golden SQL runs under
-(`m-unit-work` strategy selection). The block is **descriptive**: the harness
-executes the authored golden SQL either way — the block records which mode produced
-it, so an optimistic conflict case's gated `UPDATE` and a locking-strategy case's
-ungated version-advancing `UPDATE` are self-describing. Omitted, the preference is
-the Database Root's configured default (`given.databaseOptions.concurrency`, built-in
-`optimistic`); the target Entity's version source then decides whether that
-preference yields Optimistic or the mandatory Locking fallback. A case whose SQL
-depends on that effective choice SHOULD declare the preference that produces it —
-explicitly under `when.uow`, or as the root's default where the case is about the
-root: `m-concurrency-061` moves `m-concurrency-060`'s locking preference into
-`given.databaseOptions` and keeps its shared-lock goldens, proving the group's
-transaction inherits the root's preference, while `m-concurrency-062` overrides that
-locking root with an explicit `optimistic` request and expects the lock-free pages.
+A case whose SQL depends on the Effective Concurrency Strategy SHOULD state
+the Concurrency Preference that produces it, through `when.uow.concurrency`
+or the root default (*Root configuration*). The harness executes the authored
+SQL under either preference. `m-concurrency` determines the strategy per Entity.
 
-**`when.uow.isolation`** is the block's one prescriptive member. It names a
-portable Isolation Level (`m-db-port`) in the core serialized spelling, and every
-boundary the case opens is opened at it: each held session of a `when.concurrency`
-choreography, and each `uow` group of a scenario. It changes no authored SQL —
-setting a level is boundary mechanics like begin and commit, so it appears in no
-golden statement and costs no Database Call — and a runner that opens no boundary
-at all carries it nowhere. A case names the portable level only; which statements
-or session variables an engine needs to forbid that level's anomalies is the
-adapter's, and the harness provider's, own work.
+`when.uow.isolation` selects the portable level every boundary opens at,
+including held sessions and scenario groups. The adapter or provider maps it
+to engine operations. These cost no Database Call and appear in no golden SQL.
+A runner opening no boundary applies no level.
 
 #### State-graded scenarios (`grading: state`)
 
@@ -2005,27 +1791,14 @@ no statement of that flush addresses its object.
 
 #### Root configuration
 
-A case MAY carry **`given.databaseOptions`**, the transaction option defaults the
-Database Root its units of work run through is configured with at connect (ADR
-0065). It spells the same three fields as `when.uow` under the same definitions,
-and it is configuration rather than a request: how an outer invocation and a
-joining call resolve each option against it, and the built-in record an
-unconfigured root carries, are `m-execution`'s (*Option resolution*). A field
-the case omits from either
-placement is omitted, never authored as `null`, and a runner MUST carry each
-placement to its own seam: the root record to the connect that composes the
-case's Database, and only the fields `when.uow` authors to the transaction it
-opens, so that resolving the omission is the implementation's own work rather
-than the runner's. A runner that opens no transaction at all — a standalone read
-or a standalone stream — carries the root record nowhere, so a locking root does
-not turn a standalone read into a locking one (`m-concurrency-063`). What makes a
-`read` case transactional is the presence of its `when.uow` block, never any one
-field inside it: a block that requests nothing still puts the read inside a unit
-of work, whose preference is then resolved against the root (`m-concurrency-064`
-renders the shared-lock suffix under a locking root with an empty block). The harness
-resolves the same explicit-over-root-over-built-in values for the sessions it
-holds and the strategy it grades, and executes the authored golden SQL as it
-always has.
+`given.databaseOptions` configures `retry`, `concurrency` and `isolation` at
+connect. `when.uow` requests options at the outer invocation. A runner MUST
+pass each record to its own seam, preserving omissions and never supplying
+`null`. `m-execution` (*Option resolution*) owns built-in defaults, precedence
+and joins. The harness uses the same resolution for its sessions and strategy.
+
+A `read` runs in a transaction exactly when `when.uow` is present, even if
+empty. A standalone read or stream takes no transaction options from the root.
 
 #### Lifecycle action steps
 
@@ -2390,35 +2163,12 @@ goldens name only the dialect it describes.
 
 ### Boundary cases (`m-auto-retry`)
 
-A **boundary** case proves the unit-of-work **bounded automatic retry** contract
-(`m-auto-retry`): a loop-mechanics branch
-whose observable — a retriable failure auto-retried away, a conflict a zero
-bound leaves unreplayed, a disabled loop (a `maxRetries` of `0`), an exhausted bound, a callback
-value withheld on abort, a boundary option refused — a **single-connection**
-harness cannot provoke, because it needs an **injected failure**, a re-executed
-closure, or a connection configured before the adapter took it. It carries a
-portable `when.boundary` (the ordered unit-of-work actions), an OPTIONAL
-`given.fault` (a portable fault kind — `serialization-failure` / `deadlock` /
-`lock-wait-timeout` / `optimistic-lock-conflict` / `isolation-setup-failure` /
-`access-mode-setup-failure` / `connection-acquisition-failure` /
-`connection-cleanup-failure`, the first four aligned with the `m-db-error` `errorClass` vocabulary), an OPTIONAL
-`given.sessionDefault`, a `then.outcome` (the portable outcome — `committed`, a
-surfaced error kind, or a refused boundary option), and the transaction options
-its outer invocation explicitly requests under `when.uow` (`retry` /
-`concurrency` / `isolation`, beside the
-`accessMode` its entrypoint selects), every omitted option
-resolving to the Database Root's configured default — `given.databaseOptions`,
-else the built-in (*Root configuration*, above). It carries **no** golden SQL — the concrete DML and
-error types stay per-language. Every boundary case is on the `api-conformance`
-lane. The root-driven witnesses state each configured default through what the
-loop then does: a `maxRetries` of `0` on the root disables the loop for an invocation
-that names no policy (`m-auto-retry-007`) and an explicit policy overrides it
-(`-008`); a root level is the level the outer invocation reports and every attempt
-opens at (`-009`), and an explicit level overrides it (`-010`); a zero root bound
-leaves a conflict unreplayed (`m-concurrency-024`), and an explicit bound replays it
-(`-025`). A tuned root policy governs an invocation naming none and is reported
-whole (`m-auto-retry-011`), an explicit policy replaces it whole (`-012`), and a
-partial one takes built-in rather than inherited values (`-013`).
+A `boundary` case exercises transaction actions through the API Conformance
+Suite and asserts `then.outcome` without golden SQL. It may inject a portable
+`given.fault` or set `given.sessionDefault` before connection intake. The
+[case schema](../schemas/compatibility-case.schema.json) defines the vocabulary.
+Work faults exercise the retry policy (`m-auto-retry`). Setup and resource
+faults exercise the adapter obligations below.
 
 #### Retry policies
 
@@ -2447,17 +2197,10 @@ list's shape. A `join` step MAY carry any of the three transaction options —
 value **that joining call explicitly names**, spelled as `when.uow` spells it:
 omitted it inherits the active transaction's resolved value, equal to that value
 it is accepted, and different it is refused before the joined callback runs. A
-policy is compared whole once its built-in values are filled, so a policy spelled
-out in full may equal one that omitted them (`m-auto-retry-015`), and the same
-bound under another backoff is a different policy (`-016`). The
-root's default never enters that comparison on its own: a join naming the root's
-value under an outer call that overrode it is a conflict. No other action may
-carry one, because every other action runs inside a boundary that is already
-open. `m-unit-work-035` states the rule for an explicitly requested level;
-`m-unit-work-037` states it for all three fields inherited from a configured root
-at once, and `-038`, `-040`, and `-041` state it one field at a time under an outer
-call that overrode the root, each with an accepted outer-equal join and a refused
-root-equal one. An accepted join opens no Transaction Attempt of its own, and a
+policy is compared whole once its built-in values are filled. A root default
+overridden by the outer invocation has no bearing on this comparison.
+Only a `join` action can request transaction options.
+An accepted join opens no Transaction Attempt of its own, and a
 refused one leaves no joined activity in the stream.
 
 A `join` step MAY also carry `accessMode`, the entrypoint **that joining call**
@@ -2478,8 +2221,7 @@ The selector `{kind: subject, value: S}` requires a nonempty sibling
 value nor an authorization. The fixture name is provider-neutral test
 vocabulary; each provider owns its concrete Database Authorization values.
 
-Four elements of the grammar exist for the isolation obligations an adapter owes
-above the wire (`m-db-port` *Mapping obligations*), and all four are portable:
+Session defaults and setup faults exercise `m-db-port` *Mapping obligations*:
 
 - `given.sessionDefault` is the Isolation Level the connection **already defaults
   to** when the adapter takes it, established on that connection before intake.
@@ -2565,8 +2307,8 @@ The three required result oracles divide the observation by ownership:
 ### The execution lifecycle oracle (`m-execution-lifecycle`)
 
 `then.executionLifecycle` states the transient lifecycle events a run produces.
-It is optional on every shape that reaches the database and disallowed on a
-`rejected` case. It contains ordered `roots`; each root replaces its runtime
+It is optional on database-backed cases except state-graded scenarios,
+and disallowed on a `rejected` case. It contains ordered `roots`. Each root replaces its runtime
 UUID with a positive first-observation `execution` index, names its `kind`, and
 contains ordered events. Every event names its one-based `sequence`,
 `activity`, nullable `parent`, and exactly one concrete transition wrapper.
@@ -2582,8 +2324,7 @@ own errors is no more portable than its type name, so the projection retains a
 binding error's code only when it is one the core spec authors. A Database Call names its statement by
 zero-based index into the case's flattened authored golden statement order (for
 a scenario, as *Which step a statement belongs to* reads it).
-Four calls name none: every call on the `api-conformance` lane, where a case
-authors no golden SQL at all, a **resolving read** a write owes
+Four calls name none: every call on the `api-conformance` lane, a **resolving read** a write owes
 (*Resolving reads a write owes*), a Locking target's **acquisition**, the read
 inside the `row-acquisition` Read that runs it (`m-unit-work` *Target writes*),
 and a **coverage read** a flush makes, a read inside the Flush that issues it
@@ -2640,32 +2381,13 @@ identically shaped `executionLifecycle` observation (`m-conformance-adapter`).
 
 ### Rejected cases (`m-value-object` / `m-predicate` / `m-inheritance` / `m-storage-layout` / `m-relationship` / `m-unit-work`)
 
-A **rejected** case proves a **negative**: that a model-aware validator refuses an
-invalid input **before any SQL is emitted** (resolved question 7). It carries the
-invalid input under `when` — **exactly one** of an `objectQuery` (a schema-valid
-`m-object-query` document, its predicate included), a `write` (a neutral write
-row, ①), a `model` (an inline invalid model descriptor, below), **or** a
-`binding` (a dialect-keyed Database Binding, below) — and a
-`then.rejectedRule` naming the violated normative rule. A rejected read names its
-own queried position inside that document, so no lane falls back to a default
-root. A rejected case pins a **single** invalid input: carrying **more than one**
-of `objectQuery` / `write` / `model` / `binding`, or **none**, is
-invalid — enforced by the schema `oneOf` (paired with the `propertyNames` enum
-that forbids other keys) and mirrored by a harness guard, so the "exactly one
-invalid input" rule holds even for a caller that reaches the runner without schema
-validation. It carries **no** golden SQL (`then.statements` is disallowed): the
-assertion is that the input never *reaches* SQL. The harness (and every language
-implementation) resolves the input against the queried entity's **declared**
-value-object structure and asserts the refusal happens pre-SQL with **exactly** the
-named rule; a run that accepts the input, or rejects it with a different rule,
-**fails**. Rejection is **dialect-agnostic** — no dialect,
-provisioning, or execution — so a rejected case is checked once, with no database.
-The adapter-side answer for a rejected-case `run` is the `m-conformance-adapter`
-`rejectedRule` observation; see `m-conformance-adapter`.
-This is the portable analogue of Reladomo refusing a structurally-invalid
-embedded-value use (an embedded value is not a relationship target and cannot be
-reverse-navigated); Parallax pins the same "these operations are structurally
-invalid" semantics as a language-neutral pre-SQL rejection.
+A `rejected` case carries exactly one input under `when`, enforced both
+by the schema and by the runner. The input is an `objectQuery` naming its
+own target, a `write`, an inline `model` or a dialect-keyed `binding`.
+It carries no golden SQL. The harness and every claiming implementation
+MUST refuse the input before SQL with exactly the rule named by
+`then.rejectedRule`. Check the case once without provisioning a database.
+The adapter reports the actual rule in `rejectedRule`.
 
 A `when.write` is one of four inputs, and an implementation **MUST** dispatch on
 the members the input itself carries, in this order — never on the case's tags,
@@ -3238,72 +2960,38 @@ its scenario and expected behavior; do not repeat those in a required header.
 
 ## Case lanes
 
-Every case declares a **lane** (`lane`, default `harness`) naming which executor
-satisfies it:
+`lane` selects the executor:
 
-- **`harness`** — the harness executes the case as today: it runs the golden
-  SQL / data observables against a provisioned database.
-- **`api-conformance`** — the harness **schema-validates** the case (layer 1) but
-  does **not** execute it: its observable requires a native runtime value, a
-  runtime loop, or a read-lock-matrix branch (an edited value and its carried
-  state, an injected transient, retry counting, error surfacing, or the emitted
-  read-lock proof) that the serialized or single-connection harness cannot
-  provoke. **Each
-  language's API Conformance Suite MUST satisfy every `api-conformance`-lane
-  case**, with coverage enforced by the suite's own partition assertion. This
-  keeps every clarified branch specified in
-  core and executably covered, even the ones the harness itself cannot run. Every
-  `boundary`-shape and `edit`-shape case is `api-conformance`; the read-lock
-  matrix reads (locking object find, locking deep fetch, optimistic object find)
-  are `read`-shape `api-conformance` cases.
-
-Two shapes reach no database on the `harness` lane at all — a `rejected` case,
-refused pre-SQL, and an `evolution` case, which describes two accepted models —
-so each is executed once by its own dialect-independent runner rather than once
-per available dialect. That is a property of the shape, not a second lane: both
-stay `harness`-lane cases the harness itself satisfies.
+- `harness` (default) grades each case by shape. Rejection and evolution
+  are each judged once, without executing the operation against a database.
+  Migration DDL is checked separately (*Evolution cases*).
+- `api-conformance` cases are schema-validated by the harness and executed
+  through the public API. Every `boundary` and `edit` case uses this lane,
+  as do the read-lock matrix reads. Each language's API Conformance Suite
+  MUST satisfy the lane for its claim, with coverage enforced by the
+  [partition assertion](m-api-conformance.md#required-properties).
 
 ## Compile eligibility
 
-Beyond the `lane` routing above, a case declares whether an adapter's **`compile`**
-command can derive its emissions statically. By default a case is
-**compile-eligible**: `compile` emits its SQL without executing anything. A case is
-declared **run-only** — via a top-level **`compileEligibility`** block
-(`{ mode: run-only, reason, note? }`) — when its emissions cannot be derived without
-executing SQL, so only `run` grades it. Two criteria make a case run-only:
+`compile` emits SQL without executing it. [`m-conformance-adapter`](m-conformance-adapter.md#compile-eligibility)
+defines the response and the shapes implicitly graded by `run`. Otherwise
+a case defaults to compile-eligible. Mark a run-only case with top-level
+`compileEligibility` with `mode: run-only`, a `reason` and an optional `note`.
 
-- **`single-connection`** — the case intends to exercise database **concurrency or
-  locking** behavior: a `conflict` / `concurrencySuccess` / `boundary` shape, a
-  `when.concurrency` choreography, or a `given.apply` / `given.fault`. Such a case is
-  run-only **regardless** of whether its emissions happen to be statically derivable,
-  because its point is a runtime interaction a single `compile` cannot represent.
-- **`query-result-dependent`** — the emissions depend on a **query result**:
-  deep-fetch fan-out binds, keys a native reservation answers (*Reservation
-  statements*, below),
-  framework-owned observed-version / `in_z` binds, a close whose address is read
-  off the milestone a find of its own unit of work observed (*Settling against a
-  grouped find*, above), or a streamed read's **keyset seek** — a page after the
-  first binds the Continuation Order coordinates of the root the previous page
-  delivered last, so **every** case carrying a `stream` member — a streamed
-  `read` case or a scenario carrying a streamed read step — is run-only, including
-  one declaring no includes at all. A `page` member is not such a criterion: a page
-  binds its window, never a value its own result decides. Stored state is a query result whoever left it:
-  a write that settles against a stored milestone, binds a range to stored rows, or
-  acquires a stored row under Locking is run-only, whether `given` fixtures or an
-  earlier entry stored it. `then` expectations are never fed back.
+- `single-connection` is REQUIRED for `conflict`, `concurrencySuccess`,
+  `boundary`, `when.concurrency`, `given.apply` or `given.fault`, even if
+  SQL is statically derivable. The harness checks both presence and reason.
+- `query-result-dependent` covers emissions depending on query results,
+  including deep-fetch binds, native key reservations, observed versions or
+  milestone addresses, ranges bound to stored rows and Locking acquisitions.
+  Stored state counts whether from fixtures or earlier entries. Every stream,
+  including a scenario step, is run-only because its continuation depends on
+  the preceding page. A page window alone creates no such dependence.
 
-Eligibility is an **authored, reviewed** declaration — intent is a human judgment.
-The harness **mechanically backstops** the detectable `single-connection` cases: a
-case carrying a `given.apply` / `given.fault`, a `when.concurrency`, or a `conflict`
-/ `concurrencySuccess` / `boundary` shape **MUST** carry the run-only declaration with
-reason `single-connection`, and leaving it eligible (or mis-reasoning it) is a loud
-failure. The `query-result-dependent` criterion is **not** detectable from the case
-document; grading `compile` against the golden exposes a mis-declaration, short of a
-golden equal to what no rows would yield (`m-conformance-adapter`).
-
-The adapter's answer for a claimed-but-run-only case under `compile` is a defined
-`status: run-only` with a `compile-run-only` diagnostic, **not** `unsupported`
-(which is invalid for a claimed case command); see `m-conformance-adapter`.
+State-graded scenarios also declare run-only (*State-graded scenarios*).
+Authors review eligibility. A compile mismatch can expose a missed dependency
+unless the golden matches what no rows would yield. `then` expectations are
+never inputs.
 
 ## Provisioning ↔ runner seam (DQ15)
 

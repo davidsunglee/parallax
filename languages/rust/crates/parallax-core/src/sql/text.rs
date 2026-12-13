@@ -142,7 +142,6 @@ pub(super) fn table_reference<'b>(
 /// The tag column of the table a table-per-hierarchy family shares, and the
 /// tag of each concrete a statement addresses: at or below the participant
 /// a write names, or those a read selects.
-#[derive(Clone)]
 pub(super) struct FamilyTags<'m> {
     /// The column's place in table order.
     pub(super) position: usize,

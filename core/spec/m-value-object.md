@@ -19,126 +19,47 @@ After validation, the mandatory Metadata Compiler expands reusable shapes into
 distinct path-identified occurrence Metadata. `m-value-object` contributes no
 facet and never patches accepted Metadata.
 
-A `valueObject` is an embedded composite sub-value of an entity (an address, a
-money amount, a geo point) that has no identity of its own. Unlike Reladomo, which
-**column-flattens** an embedded value object into individual columns of the owning
-table, core maps the **whole value object to a single neutral `json` column**
-(`m-core`). The dialect seam (`m-dialect`) maps that neutral type to the database's
-structured-document storage, such as Postgres `jsonb`, MariaDB `json`, or a future
-Snowflake `VARIANT`. This deviation keeps the composite atomic and schema-flexible
-and lets the inner fields be filtered directly.
-
 ## Declared structure
 
-A value object is a **recursive, typed composite**, not an opaque blob. It
-declares typed `attributes`, further `valueObjects` nested inside it to arbitrary
-depth, and its own `multiplicity`. A **top-level** value object — one declared
-directly on an entity — additionally carries the single storage `column`; a
-**nested** value object carries no storage properties at all (it lives in its
-ancestor's column; see below).
-
-| Property | Values / meaning |
-|---|---|
-| `name` | value-object element name (REQUIRED) |
-| `column` | optional structured-document column override; omission means `m-descriptor`'s `defaultColumn(name)` (**top-level only**) |
-| `multiplicity` | `one` — a single embedded document (the default) — or `many` — an ordered JSON array of documents in the same column |
-| `nullable` | bool, default `false`; valid only with `one` |
-| `attributes` | this value object's typed inner fields (each a `valueObjectAttribute`); no per-field column |
-| `valueObjects` | value objects nested inside this one, to arbitrary depth (each a `nestedValueObject`) |
-
-There is no `mapping` discriminator. Structured-column storage is the only
-current representation, and each dialect selects its concrete JSON-like type.
-
-A `valueObjectAttribute` is a typed inner field. It carries **no per-field
-`column`** — the whole value object lives in one structured-document column, so an
-inner field has no column of its own.
-
-| Property | Values / meaning |
-|---|---|
-| `name` | attribute name (REQUIRED) |
-| `type` | m-core **scalar** neutral type (REQUIRED) — every variant except `Json`, which `m-core` reserves for the whole-value-object storage type; normative for nested-predicate literal typing, casting, and predicate applicability — a string predicate reads a `String` member only (`m-predicate` / `m-sql`) |
-| `nullable` | bool, default `false` |
-| `multiplicity` | `one` (default) or `many` — a scalar collection: an ordered array of `type` values inside the same document, never nullable (`m-metamodel`, `m-document-codec`) |
-
-A `nestedValueObject` has the same shape as a top-level value object **minus**
-`column`: `name`, `multiplicity`, `nullable`, its own typed `attributes`,
-and its own further-nested `valueObjects`. The schema forbids a nested member from
-carrying `column`. An entity MAY declare zero or more top-level
-`valueObjects`.
+An Entity MAY embed any number of Value Objects. Each occurrence is a typed,
+identity-free composite of scalar members and nested occurrences, to arbitrary
+depth. A `one` occurrence holds one document and may be nullable. A `many` holds
+an ordered array of documents and MUST NOT be nullable. Scalar members may
+themselves be collections. [`m-descriptor`](m-descriptor.md#valueobject--an-embedded-composite)
+owns the authoring shape and defaults.
 
 ## One column — never extra columns, rows, or joins
 
-The recursive shape does **not** change storage: there is **exactly one
-structured-document column per top-level value object**. Its canonical name
-selects `defaultColumn(name)` unless it declares a `column` override; every nested value object and every inner
-attribute, at any depth, lives **inside that same column**. Nested definitions
-MUST NOT carry a `column`, and MUST NOT introduce extra columns,
-extra rows, joins, or identity-bearing objects. A `one` member is a single
-embedded document and a `many` member is an ordered JSON array of documents —
-both within the one column. A `many` member MUST NOT be nullable; its empty array
-is the sole canonical representation an encoder produces for zero elements.
-Decoders also accept the non-canonical stored aliases defined by
-`m-document-codec`. The harness derives the concrete column type through `m-dialect`
-exactly as it does for a scalar attribute, and it MUST NOT emit a column for any
-nested value object or inner attribute. The column is part of the entity's column
-layout as one `Document`-tier Column, positioned after every scalar tier
-(`m-storage-layout`).
+Each top-level occurrence and its entire subtree occupy one Structured Column.
+[`m-storage-layout`](m-storage-layout.md) determines the placement:
 
-Each top-level occurrence makes its own physical Column claim. Its document
-column MUST NOT collide with another top-level Value Object, a scalar
-Attribute, or a table-per-hierarchy tag in the same physical table. Model
-Formation rejects that ambiguity as `storage-layout-column-collision` within
-`m-storage-layout`'s uniquely owned strategy-specific Table boundary; a storage
-or materialization consumer never chooses one member from a duplicate raw
-column key. Two independent owners declaring one table name are each their own
-claim set; whether they share a physical table is decided when a Database
-Binding resolves the model (`m-database-binding`).
+- Under `Columns` the occurrence claims its own `Document`-tier Column, named
+  by `defaultColumn(name)` unless overridden. Its physical name MUST NOT
+  collide with another claim in that Table (`storage-layout-column-collision`).
+  Database Binding resolves whether independent owners share a physical table.
+- Under `Document` the occurrence occupies a Document Path in the Entity's
+  shared Structured Column. It claims no Column and permits no override.
 
-The document's physical key and the occurrence's rendered graph key retain
-distinct provenance. A graph renders the decoded value under the occurrence's
-canonical name, not its storage override. Therefore a document storage column
-may equal a relationship's local name when the occurrence's canonical name is
-different; relationship attachment MUST preserve both values. The storage column
-spelling `m-inheritance` refuses on every Entity is a formation error under
-`m-inheritance`'s `inheritance-materialization-key-collision` rule.
+Nested occurrences and inner attributes MUST NOT declare a `column` or
+introduce extra columns, rows, joins, or identities. The harness derives the
+concrete document type through `m-dialect`.
 
-On read, that Structured Column is raw occurrence input rather than an already
-valid occurrence root. SQL `NULL` and every parsed document kind can reach
-materialization: JSON null, an object, an array, or a scalar, with an array
-possibly containing a non-object element. SQL projects the column's adjacent
-presence/value pair, and the database port returns one provider-neutral `m-core`
-`DocumentRead`. The codec classifies the top-level occurrence's declared
-nullability and multiplicity first, and only a conforming `One` object or `Many`
-array of objects opens the occurrence root. The same classification applies when
-Relational Document Layout locates the occurrence inside its shared Entity document.
+Graph keys use canonical occurrence names. A storage override may therefore
+equal a relationship's local name when the occurrence's name differs.
+Relationship attachment MUST preserve both values. `m-inheritance` owns
+`inheritance-materialization-key-collision`.
+
+The port returns one `DocumentRead` per projected Structured Column from its
+adjacent presence/value pair. Under either layout `m-document-codec` classifies
+the occurrence at its placement before descending. Only a conforming `One`
+object or `Many` array of objects opens the occurrence root.
 
 ## Inherited temporality
 
-A value object has **no independent temporality**. It declares no As-Of Axes —
-the schema does not admit `temporality` on a value object — and it owns no timeline.
-Its backing column is part of the owning Entity's Storage Layout, so it
-rides the owner's (possibly milestoned) row and inherits whatever temporal
-classification the entity declares (`m-temporal-read`). On a temporal owner the
-document is carried across milestone chaining exactly like any scalar column;
-there is **no value-object-specific temporal machinery** — the as-of read predicate
-and the milestone-chaining write are the *owner's*, and the document is simply the
-value in one more column.
-
-This is proven end to end on a Transaction-Time-Only owner and a Bitemporal owner,
-each declaring the same nested-plus-to-many value object. As-of `read` cases show
-the document is visible **per milestone** — reading the same owner at different
-Transaction-Time / Valid-Time instants returns a different document:
-`m-value-object-028` returns each supplier's current-milestone document while
-`m-value-object-029` returns a superseded Transaction-Time milestone's; `m-value-object-030`
-returns the fully-current (both-axes) document while `m-value-object-031` reconstructs
-the originally-believed document of a past audit read. `writeSequence` cases show the
-document is **carried across the chain** exactly like a scalar column: a Transaction-Time-Only
-update closes the current row and chains a new milestone whose golden DML binds the
-whole document in its layout position (`m-value-object-032`, `m-temporal-write`), and a
-bitemporal `amendUntil` rectangle split carries the document verbatim onto the
-head / middle / tail rectangles (`m-value-object-033`, `m-temporal-write`) — in both, the
-close / inactivating `UPDATE` sets only the interval bound and never touches the
-document column.
+A Value Object declares no As-Of Axes. Its owner's as-of predicate selects
+the milestone and its document. A close changes only the interval bound.
+Successors carry the occurrence like any other member, preserving unassigned
+state across rectangle splits (`m-temporal-write`).
 
 ## Reading and filtering inner fields
 
@@ -149,106 +70,36 @@ dialect-specific document extraction and array traversal. Because a value object
 has no identity of its own, it is accessed by value only and is never a
 relationship target.
 
-An extracted leaf is decoded by its **declared** Neutral Type through
-`m-document-codec`, never by inspecting the extracted JSON value's shape, and a
-compared literal follows the same split the extraction does (`m-dialect`): where
-the extraction compares as text, the bind is that type's **comparison text** from
-the same module; where the extraction is cast — the numeric family and `boolean` —
-the bind is the managed value in its declared type, so a `numeric` leaf binds the
-exact decimal and a `boolean` leaf the boolean. A to-many equality a dialect
-expresses by document **containment** rather than by extraction (`m-dialect`)
-binds a third form from the same module — the containment candidate, carrying
-each constrained leaf's **document encoding** — because what it must match is the
-element as stored. That is what makes a `date`,
-`numeric`, `bytes`, `time`, `timestamp`, `uuid`, or `boolean` leaf comparable at
-all: both sides of the comparison are the one form the codec and the dialect agree
-on, rather than whatever a host language would have rendered.
+The declared Neutral Type of the leaf governs extraction and predicate
+applicability. Casts bind the managed value directly. `m-document-codec` supplies
+comparison text for text extraction and document-encoded leaves for
+containment. [`m-sql`](m-sql.md) and [`m-dialect`](m-dialect.md)
+own the SQL and bind forms.
 
 ## Writing — one atomic document bind
 
-A top-level value object is **written atomically as one document**. On an insert
-or an update its backing column takes **exactly one bind** in the entity's
-Storage Layout position (the `Document` tier after every scalar tier), carrying the whole embedded
-composite — every inner attribute and every nested `one` / `many` value object,
-at every depth — as a single structured-document value. The write path **MUST
-NOT** decompose the document into path-level binds: a value-object column
-participates in insert/update DML **exactly like a scalar column** (one `?` in
-its layout position), and the concrete document value is adapted to the
-dialect's structured-document type at bind time (`m-dialect` — e.g. Postgres
-`jsonb`, MariaDB `json`). This mirrors Reladomo's embedded value riding the
-owner's row, expressed as one atomic document rather than flattened columns.
+An assignment replaces the **entire top-level occurrence**. A write MUST NOT
+assign nested paths independently or merge the assigned occurrence with its
+prior value. Its declared role determines how to interpret the value: an
+object is a literal document at a Value Object position and a type mismatch
+at a scalar leaf.
 
-**The bind is atomic; the document's contents are not this module's.** How each
-inner leaf is spelled inside that one document — and how presence, an empty
-`many`, and an explicit null are represented — is owned by `m-document-codec`,
-which owns the same question for a Relational Document Layout Entity document so
-the two representations cannot diverge. This module keeps the column count, the
-bind count, and the whole-document replace semantics; the codec keeps the bytes.
-Every leaf of a written document carries the storage form `m-document-codec`
-defines, whatever builds it; a host-language JSON serializer defines no such form
-for a `numeric`, `bytes`, `date`, `time`, `timestamp`, or `uuid` leaf.
+- Under `Columns` the occurrence takes one document bind in its Storage Layout
+  position. A null nullable `one` binds SQL `NULL`.
+- Under `Document` an update replaces the occurrence subtree and preserves
+  every unassigned key outside it. Inserts bind the full Entity document.
+  [`m-storage-layout`](m-storage-layout.md#assignment-paths-and-mutation-composition-order)
+  owns composition and `m-dialect` owns bind grouping.
 
-Typed and serialized ingress are one rule: the same authored document meets the
-same containment, required-member, and `many` normalization rules, stores the same
-document, and reports a structural finding at the same path. Only scalar conversion
-differs by surface (`m-core`).
-
-A **null** value object (`nullable: true`, written absent) binds SQL `NULL` — the
-whole column is null, not a document of nulls. A `nullable: false` `one`
-occurrence MUST be present at write time (`m-predicate` / the `rejected`
-write-validation cases). A `many` occurrence carries no such requirement, because
-it has no absent state to require: `m-document-codec` fixes `Missing` and `[]` as
-one logical zero state for a `Many`, so a write input that does not name one has
-said it holds no elements, and `[]` is what the write stores — at every depth, and
-whether the array rides its own structured-document column or a Relational
-Document Layout's shared Structured Column. Naming one explicitly **null** is
-still refused, because the model gives a `many` no null state to name (see [One
-column](#one-column--never-extra-columns-rows-or-joins)).
-
-A value-object column's write value is **always the literal document** — the
-object, the array, or the `NULL` above — whatever members it holds. An object at
-a **scalar attribute** column is no write value at all: the attribute's codec
-refuses it as a type mismatch. The two are disambiguated by the field's declared
-**metamodel role** — resolved from the member the Entity Mapping places on the
-Column (scalar Attribute vs Value Object) — **not** by the value's shape. This keeps the atomic-document guarantee total: a value object is
-bound as one document value regardless of what that value happens to look like.
-
-There are **no partial-document (path-level) writes**. A whole-document update
-**replaces** the value object's stored document with the newly bound one; there is
-no `UPDATE` of a path *inside* that document and no merge with the prior value.
-This matches the single-column storage model (`m-value-object` [one
-column](#one-column--never-extra-columns-rows-or-joins)): the document is the unit
-of write exactly as it is the unit of storage.
-
-The rule is the same under either Storage Layout, and so is the DML shape it
-implies where the occurrence has a column of its own: the update binds the whole
-document at the occurrence's position. Under Relational Document Layout the
-occupied position is a Document Path in the owner's shared Structured Column
-rather than a Column, so the statement leaves the rest of that Column standing —
-but what lands at the occurrence's own position is still the whole document, and
-still no merge (`m-storage-layout`). On a temporal owner the same
-atomic document rides milestone chaining like any scalar column (see [Inherited
-temporality](#inherited-temporality)): a Transaction-Time-Only update chains it onto the new
-current milestone (`m-value-object-032`) and a bitemporal `amendUntil` carries it
-across the rectangle split (`m-value-object-033`); there is no
-value-object-specific write machinery.
-
-Atomic writes are proven by `writeSequence` cases whose golden DML binds the
-document in its Storage Layout position and whose `then.tableState` reads it back
-(`m-case-format`): `m-value-object-025` inserts a Customer whose whole
-nested-plus-to-many `address` document binds as one value; `m-value-object-026`
-replaces that whole document with an update (`set address = ?`), proving no
-path-level merge; `m-value-object-027` nulls a nullable value object out to SQL
-`NULL`. A write omitting a required attribute or a required `one` occurrence is
-refused pre-SQL as a `rejected` case (`m-case-format`); a write omitting a `many`
-occurrence is neither, and `m-document-codec-002` is its `writeSequence` witness —
-the unnamed occurrence stores `[]` beside the members the input did name.
+Typed and serialized inputs follow the same structural rules and report
+findings at the same paths. Scalar conversion follows the input surface.
+A complete input missing a required authored attribute or required `one`
+MUST be refused before SQL. An omitted `many` encodes as `[]` at any depth. Explicitly
+authoring a null `many` is refused. [`m-document-codec`](m-document-codec.md)
+owns document encoding, presence, and the noncanonical stored aliases accepted
+on read.
 
 ## Materialization and navigation contract
-
-A value object is reached **only by value, through its owner** — never as a
-navigable, identity-bearing peer. The following is normative, stated positively
-rather than left true by omission:
 
 1. **Getters exist to arbitrary depth.** An implementation MUST expose a typed
    getter for every declared inner member — each `attribute` and each nested
@@ -291,16 +142,8 @@ rather than left true by omission:
    participates in **no unit-of-work semantics of its own** — it holds no
    independent transaction, lock, identity, cache, or dirty-tracking state.
 
-Materialization in one Database Call is proven by `read` cases carrying
-`then.graph` at `databaseCalls: 1`: the owning entity's assembled graph carries
-its nested to-one and to-many value-object values, decoded from the single
-document column, with **no** child statement (`m-value-object-023` materializes
-every row's full nested composite under `true`; `m-value-object-024` materializes
-the matching owners' composites under a value-object field filter). An Include
-Path through a value object is pinned as a pre-SQL `rejected` case
-(`m-case-format`): a value object's occurrence name is a legal *member* segment,
-so such a path is spellable and only a model-aware resolver knows the member it
-names is a value object.
+An Include Path through a Value Object is syntactically valid. A model-aware
+resolver must reject it before SQL.
 
 Rooting a `find()` at a value object is refused earlier, and by a different
 authority. An occurrence name begins lowercase while an Entity's local name is

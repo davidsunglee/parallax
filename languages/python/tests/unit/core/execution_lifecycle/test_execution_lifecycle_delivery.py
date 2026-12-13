@@ -21,7 +21,6 @@ from uuid import uuid4
 
 import pytest
 
-from parallax.conformance.scripted_clock import FixedClock
 from parallax.core import ExecutionLifecycleHandler, ExecutionLifecycleHandlerError, RootExecution
 from parallax.core.execution_lifecycle import ExecutionEvent, ReadStarted, _activity
 from parallax.core.execution_lifecycle._activity import (
@@ -30,29 +29,14 @@ from parallax.core.execution_lifecycle._activity import (
 )
 from parallax.core.internal.base import UsageError
 from parallax.core.internal.db_error import DatabaseError
-from parallax.core.internal.db_port import DatabaseAdapter
-from parallax.snapshot import ScopedDatabase, connect
+from parallax.snapshot import ScopedDatabase
 from tests._support import mirrored_models as mm
-from tests._support.bindings import TEST_BINDING
 from tests._support.db_port import (
     Read,
     ScriptedAdapter,
 )
 from tests._support.errors import raises_code
-from tests._support.root_ownership import own_root
-from tests.unit._transact_support import ACCOUNT, FIXED, NEW_ROW, read_account
-
-
-def _db(adapter: DatabaseAdapter, provider: Any) -> ScopedDatabase:
-    return own_root(
-        connect(
-            adapter,
-            ACCOUNT,
-            clock=FixedClock(FIXED),
-            lifecycle_provider=provider,
-            binding=TEST_BINDING,
-        )
-    ).using_database_login()
+from tests.unit._transact_support import NEW_ROW, account_db, read_account
 
 
 def _installed(provider: Any) -> InstalledLifecycle:
@@ -154,7 +138,7 @@ def test_an_accepted_root_carries_a_uuid4_descriptor_of_its_own_kind() -> None:
     handler = _FailingHandler(fail_at=0, failure=RuntimeError())
     provider = _Provider(handler)
     port = ScriptedAdapter(Read(rows=[NEW_ROW]))
-    _read(_db(port, provider))
+    _read(account_db(port, provider))
     started = handler.seen[0]
     assert isinstance(started, ReadStarted)
     assert started.execution_id.version == 4
@@ -164,7 +148,7 @@ def test_an_accepted_root_carries_a_uuid4_descriptor_of_its_own_kind() -> None:
 def test_an_ordinary_opening_failure_refuses_the_operation_before_any_work() -> None:
     cause = RuntimeError("the exporter is not configured")
     port = ScriptedAdapter()
-    db = _db(port, _RaisingOpen(cause))
+    db = account_db(port, _RaisingOpen(cause))
     with raises_code(UsageError, "lifecycle-provider-failed") as refusal:
         _read(db)
     assert refusal.value.__cause__ is cause
@@ -174,7 +158,7 @@ def test_an_ordinary_opening_failure_refuses_the_operation_before_any_work() -> 
 def test_a_control_flow_exception_from_opening_propagates_unchanged() -> None:
     interrupt = KeyboardInterrupt()
     port = ScriptedAdapter()
-    db = _db(port, _RaisingOpen(interrupt))
+    db = account_db(port, _RaisingOpen(interrupt))
     with pytest.raises(KeyboardInterrupt) as escaped:
         _read(db)
     assert escaped.value is interrupt
@@ -186,7 +170,10 @@ def test_an_ordinary_handler_failure_quarantines_only_that_handler() -> None:
     handler = _FailingHandler(fail_at=1, failure=failure)
     provider = _Provider(handler)
     port = ScriptedAdapter(Read(rows=[NEW_ROW]))
-    assert _db(port, provider).find(mm.Account.where(mm.Account.id == 7)).result() == read_account()
+    assert (
+        account_db(port, provider).find(mm.Account.where(mm.Account.id == 7)).result()
+        == read_account()
+    )
 
     # The query is unchanged; the Handler saw its first event and no later one.
     assert len(handler.seen) == 1
@@ -209,7 +196,7 @@ def test_a_handler_error_carries_no_event_statement_or_bind() -> None:
     handler = _FailingHandler(fail_at=4, failure=RuntimeError("boom"))
     provider = _Provider(handler)
     port = ScriptedAdapter(Read(rows=[NEW_ROW]))
-    _db(port, provider).find(mm.Account.where(mm.Account.owner == bind)).result()
+    account_db(port, provider).find(mm.Account.where(mm.Account.owner == bind)).result()
     (reported,) = provider.reported
     assert set(type(reported).__dataclass_fields__) == {
         "execution_id",
@@ -238,7 +225,7 @@ def test_a_failing_reporter_writes_one_correlation_only_line_and_stops(
     handler = _FailingHandler(fail_at=1, failure=RuntimeError("the exporter queue is full"))
     provider = _Provider(handler, reporting_failure=RuntimeError("the reporter is unreachable"))
     port = ScriptedAdapter(Read(rows=[NEW_ROW]))
-    _read(_db(port, provider))
+    _read(account_db(port, provider))
     line = stderr.getvalue()
     assert line.count("\n") == 1
     assert "sequence=1 activity=1" in line
@@ -254,7 +241,7 @@ def test_the_last_resort_path_is_dropped_silently_when_unavailable(
     handler = _FailingHandler(fail_at=1, failure=RuntimeError("handler"))
     provider = _Provider(handler, reporting_failure=RuntimeError("reporter"))
     port = ScriptedAdapter(Read(rows=[NEW_ROW]))
-    assert _read(_db(port, provider)) is None
+    assert _read(account_db(port, provider)) is None
 
 
 def test_a_closed_last_resort_stream_is_dropped_silently(
@@ -266,7 +253,7 @@ def test_a_closed_last_resort_stream_is_dropped_silently(
     handler = _FailingHandler(fail_at=1, failure=RuntimeError("handler"))
     provider = _Provider(handler, reporting_failure=RuntimeError("reporter"))
     port = ScriptedAdapter(Read(rows=[NEW_ROW]))
-    assert _read(_db(port, provider)) is None
+    assert _read(account_db(port, provider)) is None
 
 
 def test_a_base_exception_from_delivery_aborts_the_root_and_propagates_unchanged() -> None:
@@ -275,7 +262,7 @@ def test_a_base_exception_from_delivery_aborts_the_root_and_propagates_unchanged
     provider = _Provider(handler)
     port = ScriptedAdapter()
     with pytest.raises(KeyboardInterrupt) as escaped:
-        _read(_db(port, provider))
+        _read(account_db(port, provider))
     assert escaped.value is interrupt
     # No Handler Error is produced, and delivery for the root is deactivated —
     # the Read's own Finished never reaches the quarantined Handler.
@@ -291,7 +278,10 @@ def test_a_handler_type_that_refuses_to_name_itself_costs_only_its_name() -> Non
     handler = _NamelessHandler()
     provider = _Provider(handler)
     port = ScriptedAdapter(Read(rows=[NEW_ROW]))
-    assert _db(port, provider).find(mm.Account.where(mm.Account.id == 7)).result() == read_account()
+    assert (
+        account_db(port, provider).find(mm.Account.where(mm.Account.id == 7)).result()
+        == read_account()
+    )
     (reported,) = provider.reported
     assert reported.handler_type == "<unavailable>"
     assert reported.diagnostic.message == "the exporter queue is full"
@@ -305,7 +295,7 @@ def test_cleanup_after_a_fatal_deactivation_never_renders_the_interrupt() -> Non
     interrupt = _CountedInterrupt()
     provider = _Provider(_FailingHandler(fail_at=2, failure=interrupt))
     with pytest.raises(KeyboardInterrupt) as escaped:
-        _read(_db(ScriptedAdapter(), provider))
+        _read(account_db(ScriptedAdapter(), provider))
     assert escaped.value is interrupt
     assert interrupt.renders == 0
 
@@ -320,7 +310,7 @@ def test_a_quarantined_root_never_renders_a_failed_call() -> None:
     provider = _Provider(_FailingHandler(fail_at=2, failure=RuntimeError("queue full")))
     port = ScriptedAdapter(Read(raises=failure))
     with pytest.raises(DatabaseError) as raised:
-        _read(_db(port, provider))
+        _read(account_db(port, provider))
     assert raised.value is failure
     assert failure.renders == 0
     (reported,) = provider.reported

@@ -132,6 +132,20 @@ pub fn app_failure<T: fmt::Debug>(result: Result<T, AppError>) -> (ErrorKind, &'
     }
 }
 
+pub async fn stored_rows(database: &TestDatabase, sql: &str) -> Vec<String> {
+    database
+        .query(sql)
+        .await
+        .into_iter()
+        .map(|row| {
+            row.into_iter()
+                .map(|cell| cell.unwrap_or_else(|| "null".to_owned()))
+                .collect::<Vec<_>>()
+                .join(" ")
+        })
+        .collect()
+}
+
 /// Records the text of each statement that writes `table`'s rows, once per
 /// statement, in a log the server keeps beside it.
 pub async fn log_writes(database: &TestDatabase, table: &str) {

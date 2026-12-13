@@ -71,17 +71,11 @@ fn money(text: &str) -> Numeric {
 
 /// Each stored account as `id owner balance version`, in key order.
 async fn accounts(database: &TestDatabase) -> Vec<String> {
-    database
-        .query("select id, owner, balance, version from px.account order by id")
-        .await
-        .into_iter()
-        .map(|row| {
-            row.into_iter()
-                .map(|cell| cell.unwrap_or_else(|| "null".to_owned()))
-                .collect::<Vec<_>>()
-                .join(" ")
-        })
-        .collect()
+    common::stored_rows(
+        database,
+        "select id, owner, balance, version from px.account order by id",
+    )
+    .await
 }
 
 fn lin() -> Account {

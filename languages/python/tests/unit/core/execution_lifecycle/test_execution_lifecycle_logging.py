@@ -23,7 +23,6 @@ from uuid import UUID, uuid4
 
 import pytest
 
-from parallax.conformance.scripted_clock import FixedClock
 from parallax.core import ExecutionLifecycleHandlerError, LoggingLifecycleProvider, RootExecution
 from parallax.core.execution_lifecycle import (
     AcquisitionFailed,
@@ -81,7 +80,6 @@ from parallax.core.execution_lifecycle._logging import LifecycleLogDetail
 from parallax.core.internal.db_error import DatabaseError
 from parallax.core.internal.db_port import (
     CleanupIssue,
-    DatabaseAdapter,
     Invalidated,
     ReleaseUnconfirmed,
     Returned,
@@ -89,16 +87,14 @@ from parallax.core.internal.db_port import (
 from parallax.core.internal.diagnostics import diagnostic_for
 from parallax.core.internal.execution import AdaptiveBackoff, RetryPolicy
 from parallax.core.internal.sql_gen import LoweredStatement
-from parallax.snapshot import ScopedDatabase, TxnContext, connect
-from tests._support.bindings import TEST_BINDING
+from parallax.snapshot import TxnContext
 from tests._support.db_port import (
     ScriptedAdapter,
     Transact,
     Write,
 )
 from tests._support.retry import fast_retry
-from tests._support.root_ownership import own_root
-from tests.unit._transact_support import ACCOUNT, FIXED, deadlock, new_account
+from tests.unit._transact_support import account_db, deadlock, new_account
 
 EXECUTION = RootExecution(uuid4(), "read")
 TRANSACTION = RootExecution(uuid4(), "transaction_invocation")
@@ -183,18 +179,6 @@ def _failure(message: str = "the row vanished") -> DirectFailure:
 
 def _attempt_failure(*, retry_eligible: bool) -> AttemptFailure:
     return AttemptFailure("callback", _failure(), retry_eligible)
-
-
-def _db(adapter: DatabaseAdapter, provider: Any) -> ScopedDatabase:
-    return own_root(
-        connect(
-            adapter,
-            ACCOUNT,
-            clock=FixedClock(FIXED),
-            lifecycle_provider=provider,
-            binding=TEST_BINDING,
-        )
-    ).using_database_login()
 
 
 def test_a_started_transition_carries_its_correlation_and_its_own_payload(
@@ -1036,7 +1020,7 @@ def test_the_root_summary_totals_survive_a_level_that_dropped_every_debug_record
         port = ScriptedAdapter(
             Transact(Write(), commit=deadlock()), Transact(Write(), commit=deadlock())
         )
-        db = _db(port, LoggingLifecycleProvider(logger))
+        db = account_db(port, LoggingLifecycleProvider(logger))
         try:
             with pytest.raises(DatabaseError):
                 db.transact(lambda tx: tx.insert(new_account()), retry=fast_retry(1))
@@ -1071,7 +1055,7 @@ def test_a_whole_transaction_through_connect_reads_as_one_operation(
     # ``db.transact``.
     logger = _logger()
     port = ScriptedAdapter(Transact(Write(), commit=deadlock()), Transact(Write()))
-    db = _db(port, LoggingLifecycleProvider(logger))
+    db = account_db(port, LoggingLifecycleProvider(logger))
 
     def body(tx: TxnContext) -> None:
         tx.insert(new_account())

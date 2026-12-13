@@ -57,10 +57,6 @@ STRATEGY_TPH = "table-per-hierarchy"
 STRATEGY_TPCS = "table-per-concrete-subtype"
 
 
-def _short_entity_name(reference: str) -> str:
-    return reference.rsplit(".", 1)[-1]
-
-
 def effective_column(attribute: dict[str, Any]) -> str:
     """The storage column a raw declared Attribute binds to.
 

@@ -73,7 +73,7 @@ from parallax.core.internal.db_error import DatabaseError
 from parallax.core.internal.db_port import ArrayBind
 from parallax.core.internal.dialect import POSTGRES
 from parallax.core.internal.entity._model import model_of
-from parallax.core.internal.metamodel import Metamodel, entity_by_name
+from parallax.core.internal.metamodel import Metamodel
 from parallax.core.internal.planned_step import (
     PredecessorRow,
     TemporalObservation,
@@ -591,9 +591,6 @@ class RunnerTag(Entity, table="runner_tag", namespace="parallax.compatibility"):
 
 
 _PREDICATED: Final = model_of(DomainModel(WherePosition, RunnerTag))
-_PREDICATED_ENTITY: Final = entity_by_name(_PREDICATED, "WherePosition")
-assert _PREDICATED_ENTITY is not None
-_PREDICATED_POSITION: Final = _PREDICATED_ENTITY
 _T0: Final = dt.datetime(2023, 12, 1, tzinfo=dt.UTC)
 _FEB, _AUG = (dt.datetime(2024, month, 1, tzinfo=dt.UTC) for month in (2, 8))
 

@@ -365,25 +365,14 @@ def test_empty_fixture_directory_is_reported(tmp_path: Path) -> None:
 # --- export-determinism mutations ----------------------------------------------
 
 
+def test_plain_date_in_a_corpus_model_exports_as_text(tmp_path: Path) -> None:
+    (tmp_path / "dated.yaml").write_text("entity:\n  default: 2024-01-01\n")
+    assert export_determinism_errors(tmp_path) == []
+
+
 def test_unserializable_model_is_reported(tmp_path: Path) -> None:
-    # An unquoted YAML date decodes to a non-JSON scalar the canonical JSON
-    # writer cannot serialize: reported, never raised.
-    models = tmp_path / "models"
-    models.mkdir()
-    (models / "dated.yaml").write_text(
-        "entity:\n"
-        "  name: Reading\n"
-        "  table: reading\n"
-        "  attributes:\n"
-        "    - name: id\n"
-        "      type: int64\n"
-        "      primaryKey: true\n"
-        "    - name: day\n"
-        "      type: date\n"
-        "      default: 2024-01-01\n",
-        encoding="utf-8",
-    )
-    errors = export_determinism_errors(models)
+    (tmp_path / "dated.yaml").write_text("entity:\n  default: !!timestamp 2024-01-01\n")
+    errors = export_determinism_errors(tmp_path)
     assert any("dated.yaml" in e and "canonical json export failed" in e for e in errors)
 
 

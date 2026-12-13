@@ -110,10 +110,7 @@ variant to an equivalent concrete column type through the dialect seam
 | `Time` | time of day, no date | `time` | timezone-naive (wall-clock) |
 | `Timestamp` | absolute instant | `timestamptz` | UTC-normalized, microsecond precision (see below) |
 | `Uuid` | 128-bit UUID | `uuid` | in core (Postgres-native) |
-| `Json` | embedded composite value | `jsonb` | not declarable on a member — the `m-value-object` storage type only (see below); dialects map it to their native structured-document type |
-
-**Deferred (optional / extension, not in the core algebra yet):** `Int16`,
-`Int8`, `Char`.
+| `Json` | structured document | `jsonb` | derived for storage, never declared on a member |
 
 ## Managed values and logical value spaces
 
@@ -144,11 +141,8 @@ type from a carrier or implement a parallel string/number conversion table.
 | `Uuid` | 128-bit UUID values | equality on the 128-bit value; text case carries no information |
 | `Json` | structured content: any value of the JSON data model (boolean, number, string, array, object) except a bare top-level `null`; JSON `null` may appear only *inside* a value, as an array element or object member | structural equality |
 
-`Json` is the only type whose value space admits structured (non-scalar)
-content, and a member reaches that space only by declaring a `valueObject`
-(see "The `Json` embedded-value type"), never by declaring `Json` itself and
-never by packing a composite into a tagged scalar. Every other value space is
-scalar.
+`Json` is the only structured variant. A composite is modeled as a typed
+Value Object, never as a tagged scalar or a free-form document.
 
 The float value spaces are deliberately finite. NaN admits no total equality
 law and the non-finite values have no portable serialized encoding
@@ -231,40 +225,20 @@ exponent-sized allocation or work.
 
 ## The `Json` embedded-value type
 
-The `Json` neutral type is the storage type a `valueObject` element
-(`m-value-object`) maps to: an embedded composite value (e.g. an address, a money
-pair) is stored as a **single structured-document column** rather than
-column-flattened into the owning table. This is a **deliberate deviation from
-Reladomo**, which flattens an embedded value object into individual columns; a
-single document column keeps the composite atomic, schema-flexible, and directly
-queryable.
+Entity Attributes and Value Object fields **MUST NOT** declare `Json`.
+It is a derived storage type. [`m-storage-layout`](m-storage-layout.md)
+determines which Structured Columns hold complete Value Objects, scalar
+collections, or shared Entity documents, and their physical nullability.
 
-`Json` is **not a declarable attribute type**. It is the one variant no member
-names: an entity attribute **MUST NOT** declare it, and neither **MUST** a value
-object's inner field, so its only occurrence is the storage type core derives
-for a whole value object. Structured content therefore always has a declared
-shape — a composite is modeled as a `valueObject` with typed fields, nested
-to any depth, and free-form structured content is not modelable at all. The
-value space above exists to give that derived storage type its meaning:
-structural equality, the literal typing of nested predicates, and the dialect
-column mapping are all defined over it.
-
-The dialect seam (`m-dialect`) owns the concrete storage type and extraction
-functions. Examples include Postgres `jsonb`, MariaDB `json`, and Snowflake
-`VARIANT`.
-
-An implementation **MUST** read and filter a value object's inner fields through
-a dotted predicate path (`m-predicate` *Value-object fields*, lowered to a
-dialect-specific document extraction by `m-sql` / `m-dialect`). A
-`Json`-typed column **MAY** be `null` when the value object is declared
-`nullable`; otherwise it is `not null` and carries the embedded object.
+An implementation **MUST** read and filter inner fields through the paths
+defined by `m-predicate`. `m-dialect` owns concrete storage types and
+extraction functions.
 
 ## Timezone handling
 
-- All `Timestamp` (instant) columns **MUST** use `timestamp with time zone`
-  (`timestamptz`) and the framework **MUST** normalize values to **UTC** at the
-  boundary. Geographically distributed applications store and compare in UTC and
-  convert only at presentation.
+- The framework **MUST** normalize `Timestamp` values to **UTC** at the
+  boundary. Columns **MUST** preserve the instant using the dialect's
+  [timestamp mapping](m-dialect.md#mariadb-type-mapping-the-m-core-table-mariadb-column).
 - Core `Timestamp` values have **microsecond precision**: every member denotes an
   instant on an exact microsecond boundary. Developer-input coercion MUST NOT
   silently round or truncate non-zero sub-microsecond precision. `m-wire` alone

@@ -21,7 +21,7 @@ contract owners; this index does not add requirements.
 | Logical Allocator | A model-wide key-generation identity that equal keys share deliberately, placed apart from the tables drawing keys from it | [Key generation](core/spec/m-pk-gen.md#logical-allocators) |
 | Database Binding | One deployment's placement of a model's tables and sequences, distinct from Entity identity, the model's declared names, and adapter connectivity | [Database binding](core/spec/m-database-binding.md) |
 | Resolved Binding / Physical Table / Physical Sequence | A Database Binding resolved against one model, and the qualifier and raw local name it gives each Mapping Owner's table and each Logical Allocator's sequence | [Database binding](core/spec/m-database-binding.md#resolving-a-binding-against-a-model) |
-| Relocation | A table or sequence two resolved bindings both hold but place differently: refused by publication, coordinated by evolution | [Database binding](core/spec/m-database-binding.md#relocation-between-two-resolved-bindings) |
+| Relocation | A table or sequence two resolved bindings both hold but place differently: refused by publication, coordinated by evolution | [Database binding](core/spec/m-database-binding.md#breaking-changes-between-two-resolved-bindings) |
 | Value Object | A structured value embedded in an entity | [Value objects](core/spec/m-value-object.md) |
 | Predicate | The portable selection algebra | [Predicates](core/spec/m-predicate.md) |
 | Object Query | An authored read, including its result and traversal choices | [Queries](core/spec/m-object-query.md) |

@@ -1124,18 +1124,9 @@ coordinate `d`, with the exclusive `[in_z, out_z)` closure:
 | Latest | `t0.out_z = ?` | `[infinity]` |
 | finite instant `d` | `t0.in_z <= ? and t0.out_z > ?` | `[d, d]` |
 
-The open bound is the dialect's native infinity (`m-dialect`) — for Postgres the
-literal `infinity`, carried as a `?` bind exactly like every other literal
-(rule 4), so the current-row golden SQL is `… where t0.out_z = ?` with
-`binds: [infinity]`. The injected term composes with a user predicate via `and`
-and is appended **after** it (binds read user-first, then the as-of bind):
-
-```yaml
-# eq(Balance.acctNum,'A') with transaction-time: asOf(latest) lowers to the entry:
-- sql:
-    postgres: select t0.bal_id, t0.val from balance t0 where t0.acct_num = ? and t0.out_z = ?
-  binds: ['A', infinity]
-```
+Bind the dialect's infinity (`m-dialect`) for the open end of the interval.
+Append the injected predicate with `and` after any user predicate, so
+[the account bind precedes the as-of bind](../compatibility/cases/m-temporal-read-005-as-of-latest-with-predicate.yaml).
 
 A `history` selection injects **no** as-of predicate for its dimension — it
 returns every milestone — so its golden SQL is just the user predicate; its
@@ -1699,7 +1690,7 @@ select t0.id, t0.owner, t0.balance, t0.version from account t0 where t0.id = ?
 A `table-per-hierarchy` family stores every concrete subtype in one **shared
 table**; rows are told apart by the root's **tag column** (`tag.column`, carrying
 each concrete subtype's `tagValue`, `m-inheritance`). The tag is **framework-owned
-metadata, not a declared attribute** (resolved Q6), so it appears in the golden
+metadata, not a declared attribute**, so it appears in the golden
 SQL only where the lowering puts it, never because a user named it.
 
 #### Tag-predicate selection
@@ -1753,18 +1744,11 @@ binds `[5, 'dog']`.
 
 An **abstract-target** read must materialize complete concrete instances, so its
 projection selects the complete Concrete Selection Mapping superset reachable from the
-position plus the raw discriminator slot (resolved Q6). The slot sequence follows
+position plus the raw discriminator slot. The slot sequence follows
 the shared Table Layout's semantic tiers; canonical concrete order from
 `m-inheritance` remains the stable encounter order within a tier. A subtype slot
-not applicable to a returned row reads back `NULL`; SQL projects the discriminator
-because an abstract target must materialize each concrete variant:
-
-```yaml
-# target: Animal (root over Cat / Dog / WildBoar) — the Identity slot, raw
-# Discriminator slot, then Domain slots in stable declaration encounter order:
-- sql:
-    postgres: select t0.id, t0.kind, t0.name, t0.owner_id, t0.license_id, t0.indoor, t0.bark_volume, t0.tusk_length from animal t0
-```
+not applicable to a returned row reads back `NULL`. See the
+[Animal projection](../compatibility/cases/m-inheritance-004-tph-abstract-root-read-animal.yaml).
 
 `_type` is **not projected as SQL**. It is materialized from the tag metadata map
 (`tagValue` -> canonical Entity name) at row construction — the same independent,
@@ -1789,18 +1773,10 @@ Storage Layout.
 
 #### Concrete-subtype read
 
-A read whose queried position resolves to a **single** concrete subtype is an
-**ordinary single-table read** of that subtype's table — no tag predicate, no
-`union all`. The subtype is selected by *which* table is queried. The projection is
-the Columns its Entity Layout lists, and it projects **no
-`family_variant` literal**, because the queried concrete Entity supplies the result's
-`_type`:
-
-```yaml
-# target: Invoice — ordinary single-table read of the concrete table:
-- sql:
-    postgres: select t0.id, t0.title, t0.currency, t0.amount_due from invoice t0
-```
+When the queried position resolves to a **single** concrete subtype,
+[read only its table](../compatibility/cases/m-inheritance-005-tpcs-concrete-read-invoice.yaml)
+and project its Entity Layout columns. That subtype supplies `_type`, so
+omit the tag predicate, `union all` and `family_variant` literal.
 
 #### Abstract read — `union all` over the effective concrete tables
 
@@ -1850,18 +1826,10 @@ projects `family_variant` **as a subtype variant-spelling string literal** (the
 family-unique bare name or ambiguity-required canonical qualified spelling,
 `m-inheritance`, not the physical `tagValue` — there is none). Reading a row maps
 that literal to its branch's concrete Entity, whose canonical name is the result's
-`_type`. This is the settled asymmetry with table-per-hierarchy: TPH projects the raw
-tag column and derives `_type` from it at materialization (resolved Q6), whereas TPCS
-projects the variant literal directly:
-
-```yaml
-# target: Record (abstract root over two canonically qualified SharedVariant
-# entities) — case 120's reservation and collision-skipping witness. Physical
-# family_variant and parallax_attr_0 spellings are restored after alias remapping:
-- sql:
-    postgres: select t0.id, t0.family_variant parallax_attr_1, t0.parallax_attr_0 parallax_attr_2, cast(null as varchar(64)) parallax_attr_3, 'archive.SharedVariant' family_variant from archive_shared t0 union all select t0.id, t0.family_variant parallax_attr_1, cast(null as varchar(64)) parallax_attr_2, t0.parallax_attr_0 parallax_attr_3, 'catalog.SharedVariant' family_variant from catalog_shared t0
-    mariadb: select t0.id, t0.family_variant parallax_attr_1, t0.parallax_attr_0 parallax_attr_2, cast(null as char(64)) parallax_attr_3, 'archive.SharedVariant' family_variant from archive_shared t0 union all select t0.id, t0.family_variant parallax_attr_1, cast(null as char(64)) parallax_attr_2, t0.parallax_attr_0 parallax_attr_3, 'catalog.SharedVariant' family_variant from catalog_shared t0
-```
+`_type`. See the
+[qualified variants case](../compatibility/cases/m-inheritance-120-qualified-duplicate-local-variants-graph.yaml)
+for alias allocation when a physical column already uses `family_variant`
+or `parallax_attr_0`.
 
 The equivalent authored spellings of a narrowing collapse to the same lowering: a
 `narrowTo` naming an abstract subtype and one naming that subtype's explicit concrete
@@ -1879,15 +1847,8 @@ is parenthesized and ends with the read's ordering, taken against its own Table
 as a single-table read of that Table takes it, then `limit ?` binding the
 **branch bound** — the cap the outer select binds, plus an offset page's offset.
 The rows the outer window keeps are among the first that many rows of their own
-branches in that order, so each Table stops at its own first rows and the outer
-select still orders, caps, and skips the same page:
-
-```yaml
-# target: Document narrowed to Invoice / Memo, ordered by title desc, limit 2:
-- sql:
-    postgres: select u.id, u.title, u.currency, u.amount_due, u.body, u.paid_amount, u.family_variant from ((select t0.id, t0.title, t0.currency, t0.amount_due, cast(null as varchar(64)) body, cast(null as decimal(18, 2)) paid_amount, 'Invoice' family_variant from invoice t0 order by t0.title desc limit ?) union all (select t0.id, t0.title, cast(null as varchar(3)) currency, cast(null as decimal(18, 2)) amount_due, t0.body, cast(null as decimal(18, 2)) paid_amount, 'Memo' family_variant from memo t0 order by t0.title desc limit ?)) u order by u.title desc limit ?
-  binds: [2, 2, 2]
-```
+branches in that order. The [limited Document read](../compatibility/cases/m-inheritance-135-tpcs-union-limited.yaml)
+binds one limit for each concrete table and one for the union.
 
 Every clause but the tail stays where the unordered read puts it: the caller's
 predicate keeps lowering **inside** each branch, where that branch's own Entity Mapping
@@ -1964,16 +1925,9 @@ are named `p1`, `p2`, … in branch order. The read remains one statement and on
 atomic shared-lock acquisition, and each branch locks the rows it returns.
 
 **An uncapped read** — an eager read with no `limit`, ordered or not, and a deep-fetch
-level — encloses each branch exactly as the unlocked union renders it, with its
-projection, predicate, and gathered-key membership, and adds the suffix inside:
-
-```yaml
-# target: Vessel (abstract root over Barge / Ferry), where t0.id < 3, locking:
-- sql:
-    postgres: select * from (select t0.id, t0.name, t0.harbor_id, t0.cargo_tons, cast(null as int) seats, 'Barge' family_variant from px.vessel_barge t0 where t0.id < ? for share of t0) p1 union all select * from (select t0.id, t0.name, t0.harbor_id, cast(null as int) cargo_tons, t0.seats, 'Ferry' family_variant from px.vessel_ferry t0 where t0.id < ? for share of t0) p2
-    mariadb: select * from (select t0.id, t0.name, t0.harbor_id, t0.cargo_tons, cast(null as signed) seats, 'Barge' family_variant from px.vessel_barge t0 where t0.id < ? lock in share mode) p1 union all select * from (select t0.id, t0.name, t0.harbor_id, cast(null as signed) cargo_tons, t0.seats, 'Ferry' family_variant from px.vessel_ferry t0 where t0.id < ? lock in share mode) p2
-  binds: [3, 3]
-```
+level — [encloses each branch](../compatibility/cases/m-inheritance-180-a-locking-union-read-locks-inside-each-branch.yaml)
+with its unlocked projection, predicate and gathered-key membership, adding
+the suffix inside.
 
 An ordered read wraps that union as `u` and orders it as above, each enclosure
 holding the branch as a wrapped union projects it. Its binds are each branch's in
@@ -1991,15 +1945,9 @@ in canonical key order, then `family_variant`. Each branch of the statement then
 reads `p` and joins its own Table to it as `t0`, matching every column of that
 Table's primary key to the candidate's cell, in canonical key order, and then the
 candidate's `family_variant` to the branch's own variant spelling, so a key another
-concrete's Table also stores is never matched. The spelling is the literal the branch
-projects, not a bind:
-
-```yaml
-# target: Vessel, ordered by name and capped, locking:
-- sql:
-    postgres: with p as (select u.id, u.family_variant from ((select t0.id, t0.name, t0.harbor_id, t0.cargo_tons, cast(null as int) seats, 'Barge' family_variant from px.vessel_barge t0 order by t0.name asc limit ?) union all (select t0.id, t0.name, t0.harbor_id, cast(null as int) cargo_tons, t0.seats, 'Ferry' family_variant from px.vessel_ferry t0 order by t0.name asc limit ?)) u order by u.name asc limit ?) select u.id, u.name, u.harbor_id, u.cargo_tons, u.seats, u.family_variant from (select * from (select t0.id, t0.name, t0.harbor_id, t0.cargo_tons, cast(null as int) seats, 'Barge' family_variant from p join px.vessel_barge t0 on p.id = t0.id and p.family_variant = 'Barge' for share of t0) p1 union all select * from (select t0.id, t0.name, t0.harbor_id, cast(null as int) cargo_tons, t0.seats, 'Ferry' family_variant from p join px.vessel_ferry t0 on p.id = t0.id and p.family_variant = 'Ferry' for share of t0) p2) u order by u.name asc
-  binds: [3, 3, 3]
-```
+concrete's Table also stores is never matched. The
+[capped locking read](../compatibility/cases/m-inheritance-182-a-capped-locking-union-read-joins-its-candidates-back-per-branch.yaml)
+matches the same variant literal the branch projects.
 
 A join-back branch projects what the branch projects in the unlocked read — cells,
 typed placeholders, the variant literal, and a stream page's capture cells — from
@@ -2082,24 +2030,10 @@ pk (right after it). DML keeps its canonical DML shape (`m-sql` rule 1): an
 **unaliased** target table with **bare** columns, so the tag guard reads `kind`, not
 `t0.kind`.
 
-**Version-gate composition (`m-inheritance` × `m-concurrency`).** When the entity is
-versioned and the unit of work runs optimistic (`m-concurrency`), a concrete-subtype
-`UPDATE` advances the version in the `set` and **gates** on the observed version —
-and the gate still **binds last**. The tag guard rides with the identity predicates
-(after the pk); the version gate follows it:
-
-```yaml
-# concrete-subtype gated UPDATE (optimistic), the resolved Q9 bind order end to end:
-- sql:
-    postgres: update animal set name = ?, version = ? where id = ? and kind = ? and version = ?
-  binds: [<new-name>, <new-version>, <pk>, <tagValue>, <observed-version>]
-```
-
-That is `[…set values…, pk, tagValue, observed-version]`: the tag guard binds with
-the identity predicates immediately after the pk, and this module's invariant —
-**the version gate binds last** — survives inheritance composition verbatim (there
-is no inheritance exception to it). The locking-mode form drops the version gate and
-keeps `… where id = ? and kind = ?` (tag guard still present, no gate).
+**Version-gate composition.** A [versioned optimistic update](../compatibility/cases/m-inheritance-084-tph-optlock-composition.yaml)
+advances the version in the `set`. Bind the assigned values, primary key,
+tag and observed version in that order. A Locking update keeps the tag
+guard and omits the version gate.
 
 #### Table-per-concrete-subtype DML
 
@@ -2190,26 +2124,15 @@ carries its own as-of `where` fragment over its own alias, in the same
 Valid-Time-first bind order as a single-entity as-of read (`m-temporal-read` /
 `m-navigate` as-of propagation). Because every concrete branch inherits the same axes
 from the root, each branch's as-of fragment is identical, so the union's binds are
-the per-branch as-of binds repeated in **alphabetical branch order**:
-
-```yaml
-# target: Rate (Bitemporal abstract root over DepositRate / LoanRate), Valid Time
-# finite v, Transaction Time Latest — each branch injects `from_z <= ? and thru_z > ? and out_z = ?`
-# (Valid-Time-first) and the binds repeat per branch in alphabetical branch order:
-- sql:
-    postgres: select t0.id, t0.amount, t0.grade, cast(null as decimal(18, 2)) spread, t0.from_z, t0.thru_z, t0.in_z, t0.out_z, 'DepositRate' family_variant from deposit_rate t0 where t0.from_z <= ? and t0.thru_z > ? and t0.out_z = ? union all select t0.id, t0.amount, cast(null as varchar(8)) grade, t0.spread, t0.from_z, t0.thru_z, t0.in_z, t0.out_z, 'LoanRate' family_variant from loan_rate t0 where t0.from_z <= ? and t0.thru_z > ? and t0.out_z = ?
-  binds: [v, v, infinity, v, v, infinity]
-```
-
-The witness is `m-inheritance-093`. As with any abstract read, the projection is the
-stable superset (here the interval columns are part of the inherited chain) plus the
-per-branch `family_variant` literal; a column not applicable to a branch is the
-`cast(null as <type>)` placeholder in that dialect's type (`m-dialect`).
+the per-branch as-of binds repeated in **alphabetical branch order**.
+The [Rate read](../compatibility/cases/m-inheritance-093-tpcs-temporal-union-read.yaml)
+shows both dialects projecting the inherited interval columns and casting
+the placeholders for branch-specific columns.
 
 ### valueObject — structured-column read and filter
 
-A `valueObject` is stored in **one structured-document column** (`m-core` /
-`m-value-object`), not column-flattened. Reading the whole value object — an
+Under the `Columns` layout a top-level `valueObject` owns one Structured
+Column (`m-value-object`). Reading the whole value object — an
 **instance-form** read selecting its layout `Document` slot — projects that backing
 column through its presence/value pair (`not t0.address is null, t0.address`).
 Reading or filtering an **inner
@@ -2243,24 +2166,11 @@ per-dialect** (`m-dialect`): Postgres carries **one bind per path segment** (in
 `path` order) then the value; MariaDB carries **one `'$.a.b'` path bind** then the
 value — so a deeper path is three binds on Postgres but two on MariaDB. Because the
 hole structure diverges, the `binds` are authored as a **per-dialect map**
-(`m-case-format`):
+(`m-case-format`).
 
-```yaml
-# eq(Customer.address.city, 'Oslo'):
-- sql:
-    postgres: select t0.id, t0.name from customer t0 where jsonb_extract_path_text(t0.address, ?) = ?
-    mariadb: select t0.id, t0.name from customer t0 where json_value(t0.address, ?) = ?
-  binds:
-    postgres: ['city', 'Oslo']
-    mariadb: ['$.city', 'Oslo']
-# eq(Customer.address.geo.country, 'US'):
-- sql:
-    postgres: select t0.id from customer t0 where jsonb_extract_path_text(t0.address, ?, ?) = ?
-    mariadb: select t0.id from customer t0 where json_value(t0.address, ?) = ?
-  binds:
-    postgres: ['geo', 'country', 'US']
-    mariadb: ['$.geo.country', 'US']
-```
+Compare the [single-segment](../compatibility/cases/m-value-object-001-nested-eq.yaml)
+and [nested](../compatibility/cases/m-value-object-002-nested-deep-eq.yaml)
+equality cases for both dialects.
 
 The compared `value` is a **typed** `m-predicate` literal, and which form is bound
 follows `m-dialect`'s two typed-cast tables. An attribute in the **cast** table —
@@ -2324,24 +2234,10 @@ then `'\'`.
 column `isNotNull`/`notIn`/`notEq` forms use. Because every not-present state casts
 or compares SQL `NULL` (the absence-collapse rule, `m-predicate`), all of these
 exclude the four not-present states identically, and `isNull` matches
-exactly them:
+exactly them.
 
-```yaml
-# greaterThan(Customer.address.geo.elevation, 8) — a float64 two-level path, cast:
-- sql:
-    postgres: select t0.id, t0.name from customer t0 where cast(jsonb_extract_path_text(t0.address, ?, ?) as double precision) > ?
-    mariadb: select t0.id, t0.name from customer t0 where cast(json_value(t0.address, ?) as double) > ?
-  binds:
-    postgres: ['geo', 'elevation', 8]
-    mariadb: ['$.geo.elevation', 8]
-# isNull(Customer.address.geo.country) — the not-present collapse:
-- sql:
-    postgres: select t0.id, t0.name from customer t0 where jsonb_extract_path_text(t0.address, ?, ?) is null
-    mariadb: select t0.id, t0.name from customer t0 where json_value(t0.address, ?) is null
-  binds:
-    postgres: ['geo', 'country']
-    mariadb: ['$.geo.country']
-```
+See the [numeric cast](../compatibility/cases/m-value-object-009-nested-gt-cast.yaml)
+and [absence](../compatibility/cases/m-value-object-013-nested-is-null-collapse.yaml) cases.
 
 The `then.referenceSql` oracle for a numeric predicate coerces a **different** way
 per dialect (Postgres `(t0.address -> 'geo' ->> 'elevation')::double precision`,
@@ -2453,22 +2349,8 @@ with the capability diagnostic (`m-dialect`, "Scope of the containment golden").
 Postgres, whose element predicates ride one alias rather than one object, lowers it
 unchanged and answers with no rows.
 
-```yaml
-# any(Customer.address.phones, eq(type, 'home')):
-- sql:
-    postgres: select t0.id, t0.name from customer t0 where exists (select 1 from jsonb_array_elements(case when jsonb_typeof(jsonb_extract_path(t0.address, ?)) = ? then jsonb_extract_path(t0.address, ?) else cast(? as jsonb) end) t1 where jsonb_extract_path_text(t1.value, ?) = ?)
-    mariadb: select t0.id, t0.name from customer t0 where json_type(json_extract(t0.address, ?)) = ? and json_contains(t0.address, ?, ?)
-  binds:
-    postgres: [phones, 'array', phones, '[]', type, home]
-    mariadb: ['$.phones', 'ARRAY', { type: home }, '$.phones']
-# any(Customer.address.phones, type='home' AND number='555-9999') — one element:
-- sql:
-    postgres: select t0.id, t0.name from customer t0 where exists (select 1 from jsonb_array_elements(case when jsonb_typeof(jsonb_extract_path(t0.address, ?)) = ? then jsonb_extract_path(t0.address, ?) else cast(? as jsonb) end) t1 where jsonb_extract_path_text(t1.value, ?) = ? and jsonb_extract_path_text(t1.value, ?) = ?)
-    mariadb: select t0.id, t0.name from customer t0 where json_type(json_extract(t0.address, ?)) = ? and json_contains(t0.address, ?, ?)
-  binds:
-    postgres: [phones, 'array', phones, '[]', type, home, number, '555-9999']
-    mariadb: ['$.phones', 'ARRAY', { type: home, number: '555-9999' }, '$.phones']
-```
+Compare the [single equality](../compatibility/cases/m-value-object-017-nested-any-element-eq.yaml)
+and [same-element conjunction](../compatibility/cases/m-value-object-019-nested-exists-scoped-where.yaml).
 
 Two quantifiers joined by `and` — `and(any(phones, eq(type, 'home')), any(phones,
 eq(number, '555-9999')))` — lower to **two independent** checks (Postgres two
@@ -2495,25 +2377,11 @@ then `upper` for a range, the list for a membership (one array bind on Postgres)
 the pattern (then the
 escape character, when escaping applies) for a string predicate. Because the whole
 range, list, or pattern rides **one** element predicate on **one** alias, a single
-element must satisfy it (`m-predicate`):
+element must satisfy it (`m-predicate`).
 
-```yaml
-# any(Customer.address.phones, between(number, '555-0000', '555-1234')):
-- sql:
-    postgres: select t0.id, t0.name from customer t0 where exists (select 1 from jsonb_array_elements(case when jsonb_typeof(jsonb_extract_path(t0.address, ?)) = ? then jsonb_extract_path(t0.address, ?) else cast(? as jsonb) end) t1 where jsonb_extract_path_text(t1.value, ?) between ? and ?)
-  binds:
-    postgres: [phones, 'array', phones, '[]', number, '555-0000', '555-1234']
-# any(Customer.address.phones, startsWith(number, '555-1')):
-- sql:
-    postgres: select t0.id, t0.name from customer t0 where exists (select 1 from jsonb_array_elements(case when jsonb_typeof(jsonb_extract_path(t0.address, ?)) = ? then jsonb_extract_path(t0.address, ?) else cast(? as jsonb) end) t1 where jsonb_extract_path_text(t1.value, ?) like ?)
-  binds:
-    postgres: [phones, 'array', phones, '[]', number, '555-1%']
-# any(Customer.address.phones, notIn(type, [work])):
-- sql:
-    postgres: select t0.id, t0.name from customer t0 where exists (select 1 from jsonb_array_elements(case when jsonb_typeof(jsonb_extract_path(t0.address, ?)) = ? then jsonb_extract_path(t0.address, ?) else cast(? as jsonb) end) t1 where not jsonb_extract_path_text(t1.value, ?) = any(cast(? as text[])))
-  binds:
-    postgres: [phones, 'array', phones, '[]', type, [work]]
-```
+Examples cover a [range](../compatibility/cases/m-value-object-050-nested-any-element-between.yaml),
+a [prefix](../compatibility/cases/m-value-object-058-nested-any-element-starts-with.yaml)
+and [negated membership](../compatibility/cases/m-value-object-051-nested-any-element-not-in.yaml).
 
 The MariaDB `json_contains` golden expresses **equality/containment** element
 predicates only (`any` / `none` whose `where` is an equality or a conjunction of
@@ -2553,52 +2421,12 @@ answer. Only bare occupancy has a MariaDB form (`m-dialect`, *The MariaDB lane*)
 
 #### valueObject — atomic document write
 
-A `valueObject` is **written atomically as one document** (`m-value-object`). On
-an insert or an update the backing column takes **one bind** in the entity's
-layout `Document` position, carrying the whole embedded composite; the write path
-**never** decomposes it into path-level binds. Unlike the read extraction — whose
-per-dialect function family and bind holes diverge (`json_value` vs
-`jsonb_extract_path_text`, one `'$.a.b'` bind vs per-segment binds) — the write DML
-is **identical on both dialects**: a plain column bind, no JSON function. The
-document value itself is adapted to the dialect's structured-document type at bind
-time (Postgres wraps it as `jsonb`, MariaDB serializes it to `json` text), so the
-**hole structure is shared** and the `binds` are authored as a single flat array
-(`m-case-format` — the shared-hole form), the document riding as one element:
-
-```yaml
-# insert one Customer, binding the whole address document in layout position:
-- sql:
-    postgres: insert into customer(id, name, address) values (?, ?, ?)
-    mariadb: insert into customer(id, name, address) values (?, ?, ?)
-  binds:
-    - 100
-    - Solveig
-    - { street: 12 Aurora Ave, city: Tromso, geo: { country: 'NO' }, phones: [ { type: home, number: '555-0001' } ] }
-# replace the WHOLE document (no path-level update, no merge):
-- sql:
-    postgres: update customer set address = ? where id = ?
-    mariadb: update customer set address = ? where id = ?
-  binds:
-    - { street: 9 New Way, city: Stavanger }
-    - 100
-# null out a nullable value object → SQL NULL (the whole column, not a document of nulls):
-- sql:
-    postgres: update customer set address = ? where id = ?
-    mariadb: update customer set address = ? where id = ?
-  binds: [null, 100]
-```
-
-The value-object column appears in the `INSERT` column list and the `UPDATE`
-`set` clause **exactly like a scalar column** — one `?` in its layout position,
-after every scalar tier. A whole-document update **replaces** the column value;
-there is no `UPDATE` of a path inside the document (`m-value-object`). A null bind
-stores SQL `NULL`. On a temporal owner the same document rides milestone chaining
-like any scalar column (the milestone-chaining write sequences above); there is no
-value-object-specific write machinery. The harness proves each form by **applying**
-the golden DML and reading the resulting `then.tableState` document back (decoding
-the structured-document column to its JSON value so both dialects compare
-against the authored document), the write-sequence oracle (`m-case-format`) — corpus
-`m-value-object-025` (insert), `-026` (whole-document update), `-027` (null-out).
+Under `Columns` an assigned top-level occurrence takes one `?` in its
+`Document`-tier position. Both dialects bind the whole document or SQL `NULL`
+without a JSON function. The driver adapts the document to the dialect's
+storage type. Under `Document` the same atomic replacement uses the shared
+Column's mutation expression (`m-dialect`). See [`m-value-object`](m-value-object.md#writing--one-atomic-document-bind)
+for the replacement boundary.
 
 ### Relational Document Layout — document-path predicates and ordering
 

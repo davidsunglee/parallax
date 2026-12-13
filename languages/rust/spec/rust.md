@@ -1,11 +1,9 @@
 # Rust binding
 
-Rust names the canonical slice below and lists what it has not built as
-`unclaimed`. [slices.md](../../../core/spec/slices.md#adopting-a-slice) owns
-the claim and how that list narrows it, and core owns portable behavior. This
-binding records the public choices core leaves to Rust, and the dependency and
-artifact topology Rust declares for the whole slice, whatever it leaves
-unclaimed.
+[The manifest](../../../core/spec/slices.md#adopting-a-slice) narrows the
+behavior Rust claims. The API decisions and topology below cover the whole
+slice, including unclaimed features. For available signatures see the
+[public API listings](../public-api/).
 
 ```language-binding
 {
@@ -31,15 +29,8 @@ unclaimed.
 - [Execution](execution.md): connecting, identity, transactions, the write
   verbs, and errors.
 
-The [core module index](../../../core/spec/modules.md) routes portable
-semantics. These pages fix the spellings and the behavior choices of the public
-API, for what the manifest above leaves unclaimed as for what it claims; an
-example on them illustrates the spelling it fixes. Public signatures and types
-live in their defining crates, and private implementation structure needs no
-change here.
-
-The binding is asynchronous only and runs on tokio. It is a native peer of the
-Python binding, and the shared descriptor is the contract between them
+[Core](../../../core/spec/modules.md) owns portable behavior. Rust is
+asynchronous only, runs on tokio and shares the descriptor with Python
 ([ADR 0001](../docs/adr/0001-rust-is-a-native-peer-and-the-descriptor-is-the-contract-between-bindings.md)).
 
 ## What every public type promises
@@ -47,7 +38,7 @@ Python binding, and the shared descriptor is the contract between them
 | Promise | Statement |
 |---|---|
 | Shareable handles | `Database`, `ScopedDatabase`, `Node<T>` and `NodeList<T>` are cheap to clone, safe to share between tasks (`Clone + Send + Sync`), and print for debugging (`Debug`). A database and a scope can be stored in axum state. |
-| Futures | The future of an operation Parallax runs alone is `Send`. A transaction's future also runs the application's closure, and [Execution](execution.md#transactions) states when it is `Send`. Dropping a future is safe, and [Execution](execution.md#dropping-and-deadlines) states what dropping one before it completes does to a transaction and to a single operation. |
+| Futures | Standalone operations are `Send`. See [transactions](execution.md#transactions) for the closure bounds and [dropping and deadlines](execution.md#dropping-and-deadlines) for cancellation. |
 | Errors | `parallax::Error`, `Unloaded` and `InvalidRoot` are standard errors (`std::error::Error + Send + Sync + 'static`), and `Unloaded` and `InvalidRoot` convert into `Error`. The driver's own error is not reachable; database detail comes through Parallax's accessors. `ErrorKind` may gain kinds without a breaking release. |
 | Small types | Parallax's own value types, such as `Timestamp`, `Numeric` and `Version`, compare, order, hash, print and parse, and serialize behind a `serde` feature. |
 | Conversions | A stored value converts into the type of the field that declares it, because the compiler refuses a field type too small for its declaration ([Declarations](declarations.md#scalar-types)), with one exception: `jiff::Timestamp` ends before Parallax's last instant, so a read into such a field of a stored instant past `jiff::Timestamp::MAX` fails as `field-value-out-of-range`, while a `parallax::Timestamp` field and a Wire node hold the same value. The other direction can fail only where the field holds a value finer or wider than Parallax stores, and that failure arrives at the awaited call as `field-value-unstorable`, or `operand-invalid` for a query's operand. Outside a declaration, a conversion between a Parallax value type and a community type fails where the destination cannot represent the value. |
@@ -62,13 +53,9 @@ Python binding, and the shared descriptor is the contract between them
 
 ## Compile-time refusals
 
-Where a type can carry a rule, Rust refuses at compile time what core defines,
-and Python reports, as a run-time refusal. Each row names the API boundary at
-which the code fails to compile. What an entity has, its key sequence, its
-[explicit version](../../../core/spec/m-concurrency.md#version-sources) and its
-temporality, is what its
-[Inheritance Family](../../../core/spec/m-inheritance.md#inherited-members)
-gives it, declared on its own struct or on an ancestor's.
+The Typed API enforces the following rules, including key sequences,
+versions and temporality [inherited](../../../core/spec/m-inheritance.md#inherited-members)
+from ancestors.
 
 | Does not compile | Boundary |
 |---|---|
@@ -109,12 +96,9 @@ gives it, declared on its own struct or on an ancestor's.
 | A key on a value object, or on a value object's field, that only an entity or a scalar attribute takes: a header, `column`, `primary_key`, `key_sequence`, `read_only`, `max_length` or `parent` | `#[derive(ValueObject)]` ([Declarations](declarations.md#value-objects)). |
 | `primary_key`, `read_only` or `max_length` on an entity field whose type is a value object | The derive, whose generated declaration bounds a field carrying a scalar key by the scalar field types. |
 
-A row that rests on an entity's generated types does not reach Wire input,
-which has none, so core's run-time refusals apply to it unchanged. Every other
-row holds whatever the representation. A rule a type cannot carry stays a
-run-time refusal on the Typed surface too: a model issue, a range whose start
-is not before its end, an instant finer than a microsecond, a nested
-transaction, and a write backed by a value another attempt read or inserted.
+Only rows independent of generated entity types also apply to Wire.
+Other checks run at execution or model build, including invalid range
+ordering, sub-microsecond instants, nested transactions and attempt ownership.
 
 ### Refusals of composition
 
@@ -129,50 +113,23 @@ order.
 
 ## Where Rust differs from core and from Python
 
-- **Rust names the whole slice and lists what it has not built**, in the
-  manifest above. Python claims the slice whole.
-- **There is no ambient transaction.** A Rust function joins a transaction
-  by taking its context, the explicit value core's
-  [Join authority](../../../core/spec/m-execution-authority.md#join-authority)
-  admits: the context carries the transaction's own actor, access mode and
-  options, so no join compares them, and its rollback-only refusal stands. A
-  nested `transact` or `read_only` on the same task is refused at run time
-  ([Execution](execution.md#transactions)).
-- **A closure that catches a conflict still runs again.** The attempt, not
-  the closure's error, says what doomed it, since `transact` returns the
-  application's own error type
-  ([Execution](execution.md#transactions)). A closure that turns an
-  optimistic lock conflict into an error of its own runs again; Python
-  classifies the exception that escapes, so there it does not.
-- **A struct always holds its key, and a sequence key is allocated by its own
-  call.** The Typed API has no keyless draft
-  ([Keyless drafts](../../../core/spec/m-unit-work.md#keyless-drafts)): a
-  struct exists only with its key. `next_key` allocates a key ahead of the
-  insert, which core lets a binding offer
-  ([Native key sequences](../../../core/spec/m-pk-gen.md#native-key-sequences)),
-  and `insert` takes it as a supplied key ([Execution](execution.md#insert)).
-- **A stated target is a value the write verbs take, not a verb of its
-  own.** Python's `amend_if`, `replace_if` and `delete_if` are `amend`,
-  `replace` and `delete` of `Order::if_version(key, version)` in Rust
-  ([Execution](execution.md#stated-targets)).
-- **A read has no Sharing Scope option.** A node is a handle to a row of
-  its snapshot's one store, and a handle has no identity to compare, so
-  whether two roots reach one node is not observable
-  ([Node sharing](../../../core/spec/m-snapshot-read.md#node-sharing)).
-  Python's `sharing_scope` has no Rust counterpart.
-- **JSON is explicit.** `Node<T>` has no JSON form of its own, where a Python
-  Wire node serializes directly; `to_wire()` gives the canonical Wire value
-  ([Declarations](declarations.md#json)).
-- **Compile errors replace run-time refusals**, as the section above lists.
-- **Descriptor YAML is read as YAML 1.2.** A plain scalar is typed by the
-  YAML 1.2 core schema, which
-  [m-case-format](../../../core/spec/m-case-format.md) fixes for corpus
-  documents. Python reads descriptor YAML as YAML 1.1, so a hand-written
-  `nullable: yes` is a boolean to Python and a schema violation to Rust, and
-  `batchSize: 010` is 8 to Python and 10 to Rust. No corpus document reads
-  differently under the two.
-- **A repeated key is a syntax error**, in a YAML or a JSON descriptor. Core
-  does not say, and Python keeps the last value.
+- [Transactions](execution.md#transactions) join by passing the context
+  explicitly. It carries actor, mode and options, so there is no ambient
+  join or comparison of options. Rollback-only refusal still applies
+  ([Join authority](../../../core/spec/m-execution-authority.md#join-authority)).
+  The attempt determines retry even when a closure translates a conflict
+  into an application error.
+- Typed structs always contain their key. [Insert](execution.md#insert)
+  offers `next_key` instead of a keyless draft. [Stated targets](execution.md#stated-targets)
+  are arguments to ordinary verbs.
+- Rust exposes no [Sharing Scope](../../../core/spec/m-snapshot-read.md#node-sharing)
+  option or comparable node identity. [JSON](declarations.md#json) requires
+  explicit projection with `to_wire()`.
+- Descriptor YAML uses the [YAML 1.2 core schema](../../../core/spec/m-case-format.md).
+  For interoperability, avoid ambiguous plain scalars. Python treats
+  `nullable: yes` as a boolean and `batchSize: 010` as 8, while Rust rejects
+  the former and reads the latter as 10. Duplicate YAML or JSON descriptor
+  keys are syntax errors in Rust.
 
 ## 7. Source-enforcement topology
 

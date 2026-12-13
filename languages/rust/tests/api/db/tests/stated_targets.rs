@@ -124,17 +124,11 @@ fn version(version: i64) -> Version {
 
 /// Each stored purchase as `id status note opened_by version`, in key order.
 async fn purchases(database: &TestDatabase) -> Vec<String> {
-    database
-        .query("select id, status, note, opened_by, version from px.purchase order by id")
-        .await
-        .into_iter()
-        .map(|row| {
-            row.into_iter()
-                .map(|cell| cell.unwrap_or_else(|| "null".to_owned()))
-                .collect::<Vec<_>>()
-                .join(" ")
-        })
-        .collect()
+    common::stored_rows(
+        database,
+        "select id, status, note, opened_by, version from px.purchase order by id",
+    )
+    .await
 }
 
 /// Each purchase row some transaction holds a lock on, as `id modes`.

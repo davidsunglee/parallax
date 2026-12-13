@@ -77,17 +77,11 @@ async fn scope(database: &TestDatabase) -> ScopedDatabase {
 
 /// Each stored wallet as `id owner balance note`, in key order.
 async fn wallets(database: &TestDatabase) -> Vec<String> {
-    database
-        .query("select id, owner, balance, note from px.wallet order by id")
-        .await
-        .into_iter()
-        .map(|row| {
-            row.into_iter()
-                .map(|cell| cell.unwrap_or_else(|| "null".to_owned()))
-                .collect::<Vec<_>>()
-                .join(" ")
-        })
-        .collect()
+    common::stored_rows(
+        database,
+        "select id, owner, balance, note from px.wallet order by id",
+    )
+    .await
 }
 
 /// Makes every statement of `operations` on a wallet row fail.

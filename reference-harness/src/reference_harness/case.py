@@ -1390,12 +1390,7 @@ class Case:
 
     @property
     def rejected_rule(self) -> str | None:
-        """The normative rule a ``rejected`` case expects the input to violate.
-
-        One of the ``then.rejectedRule`` vocabulary
-        (:data:`value_object_resolve.REJECTED_RULES`); the runner asserts the
-        model-aware validator raises exactly this rule.
-        """
+        """The exact pre-SQL refusal expected from the model-aware validator."""
         return self.then.get("rejectedRule")
 
     @property
@@ -1560,22 +1555,8 @@ def _load_yaml(path: Path) -> Any:
     return read_corpus_yaml(path)
 
 
-# One parsed template per corpus artifact, for the life of the process.
-#
-# Un-memoized, ``discover_cases`` opens 1,186 YAML files to read a 463-file
-# corpus — every case re-reads its model descriptor and that model's fixtures —
-# and the harness suite calls it from ~40 sites. Memoizing is sound only because
-# the parsed graph is deeply frozen (see :func:`discover_cases`): every caller
-# gets the *same* objects, and a caller that needs to damage a case takes its own
-# ``copy.deepcopy`` first. This is a pure memoization of a pure function of the
-# filesystem, so it holds no semantic state.
-#
-# Every key is a ``.resolve()``d path, so a relative, symlinked, or
-# ``..``-containing spelling of the same root cannot produce a second parse. The
-# corollary is that these caches assume the corpus does not change on disk within
-# a process; nothing in the suite writes to a corpus it has already read, and a
-# test that builds a throwaway corpus gets a distinct ``tmp_path`` root and so a
-# distinct key.
+# Cache frozen templates by resolved path. The corpus must remain unchanged
+# during a run. Tests that mutate a case take a deep copy.
 _METADATA_CACHE: dict[Path, Model] = {}
 _MODEL_CACHE: dict[tuple[Path, str], Model] = {}
 _CASE_CACHE: dict[tuple[Path, Path], Case] = {}

@@ -22,14 +22,11 @@ from typing import Any
 
 import pytest
 
-from parallax.conformance.scripted_clock import FixedClock
 from parallax.core import ExecutionLifecycleHandler, ExecutionLifecycleHandlerError, RootExecution
 from parallax.core.execution_lifecycle import ExecutionEvent
 from parallax.core.internal.base import UsageError
-from parallax.core.internal.db_port import DatabaseAdapter
-from parallax.snapshot import ScopedDatabase, TxnContext, connect
+from parallax.snapshot import ScopedDatabase, TxnContext
 from tests._support import mirrored_models as mm
-from tests._support.bindings import TEST_BINDING
 from tests._support.db_port import (
     BeginCall,
     CommitCall,
@@ -41,8 +38,7 @@ from tests._support.db_port import (
     WriteCall,
 )
 from tests._support.errors import raises_code
-from tests._support.root_ownership import own_root
-from tests.unit._transact_support import ACCOUNT, FIXED, NEW_ROW, new_account
+from tests.unit._transact_support import FIXED, NEW_ROW, account_db, new_account
 
 type _Work = Callable[[], object]
 
@@ -60,18 +56,6 @@ something.
 NO_START: Any = None
 """A stated ``valid_from`` of ``None``, which every verb taking a start refuses
 as no start."""
-
-
-def _db(adapter: DatabaseAdapter, provider: Any) -> ScopedDatabase:
-    return own_root(
-        connect(
-            adapter,
-            ACCOUNT,
-            clock=FixedClock(FIXED),
-            lifecycle_provider=provider,
-            binding=TEST_BINDING,
-        )
-    ).using_database_login()
 
 
 def _query() -> Any:
@@ -175,7 +159,7 @@ def test_a_read_from_inside_opening_becomes_the_provider_errors_cause() -> None:
     port = ScriptedAdapter()
     handle: list[ScopedDatabase] = []
     provider = _Provider(opening=lambda: _read(handle[0]))
-    db = _db(port, provider)
+    db = account_db(port, provider)
     handle.append(db)
 
     with raises_code(UsageError, "lifecycle-provider-failed") as refusal:
@@ -188,7 +172,7 @@ def test_a_read_from_inside_a_handler_quarantines_it_like_any_other_failure() ->
     port = ScriptedAdapter(Read(rows=[NEW_ROW]))
     handle: list[ScopedDatabase] = []
     provider = _Provider(handling=lambda: _read(handle[0]))
-    db = _db(port, provider)
+    db = account_db(port, provider)
     handle.append(db)
 
     # The query is untouched: re-entry escaping a Handler is an ordinary
@@ -207,7 +191,7 @@ def test_a_read_from_inside_error_reporting_is_refused_and_changes_nothing() -> 
         handling=_raising(RuntimeError("the exporter queue is full")),
         reporting=lambda: _read(handle[0]),
     )
-    db = _db(port, provider)
+    db = account_db(port, provider)
     handle.append(db)
 
     _read(db)
@@ -220,10 +204,10 @@ def test_a_read_from_inside_error_reporting_is_refused_and_changes_nothing() -> 
 
 def test_the_refusal_is_per_handle_so_an_unrelated_handle_stays_usable() -> None:
     other_port = ScriptedAdapter(Read(rows=[NEW_ROW]))
-    other = _db(other_port, None)
+    other = account_db(other_port, None)
     port = ScriptedAdapter(Read(rows=[NEW_ROW]))
     provider = _Provider(handling=lambda: _read(other))
-    db = _db(port, provider)
+    db = account_db(port, provider)
 
     _read(db)
     # The handler's own read ran on the OTHER handle and was never refused, so
@@ -250,7 +234,7 @@ def test_the_refusal_is_per_thread_so_a_handler_may_hand_work_to_another() -> No
         worker.join()
 
     provider = _Provider(handling=elsewhere)
-    db = _db(port, provider)
+    db = account_db(port, provider)
     handle.append(db)
 
     _read(db)
@@ -261,7 +245,7 @@ def test_the_refusal_is_per_thread_so_a_handler_may_hand_work_to_another() -> No
 def test_the_state_is_cleared_however_a_lifecycle_context_is_left() -> None:
     port = ScriptedAdapter(Read(rows=[NEW_ROW]))
     provider = _Provider(handling=_raising(KeyboardInterrupt()))
-    db = _db(port, provider)
+    db = account_db(port, provider)
 
     with pytest.raises(KeyboardInterrupt):
         _read(db)
@@ -371,7 +355,7 @@ def test_every_public_entry_point_of_the_handle_and_its_transaction_refuses() ->
             refused["transaction"] = _refused(_transaction_entry_points(opened[0]))
 
     provider = _Provider(handler=_Reentering())
-    db = _db(port, provider)
+    db = account_db(port, provider)
     handle.append(db)
 
     def body(tx: TxnContext) -> None:

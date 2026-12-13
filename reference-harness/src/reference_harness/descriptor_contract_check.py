@@ -46,6 +46,7 @@ from jsonschema.exceptions import SchemaError
 from referencing.exceptions import Unresolvable
 
 from . import serde
+from .corpus_yaml import read_corpus_yaml
 from .paths import schemas_dir
 from .schemas import CoreSchemaValidator, load_json
 from .temporality import TEMPORALITY_PROFILES, declared_axes
@@ -437,7 +438,7 @@ def export_determinism_errors(models_dir: Path) -> list[str]:
         return [f"no corpus models found under {models_dir}"]
     for path in model_paths:
         try:
-            document = yaml.safe_load(path.read_text(encoding="utf-8"))
+            document = read_corpus_yaml(path)
         except (OSError, UnicodeDecodeError, yaml.YAMLError) as exc:
             errors.append(f"model {path.name}: unreadable: {exc}")
             continue

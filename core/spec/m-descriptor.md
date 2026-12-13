@@ -53,18 +53,9 @@ authoritative vectors are:
 | `already_snake` | `already_snake` |
 | `legacy_ID` | `legacy__i_d` |
 
-An explicit column always wins. A model that intends acronym-friendly storage
+Where a member claims a Column, an explicit name wins. A model that intends acronym-friendly storage
 such as `taxID -> tax_id`, or that intends to retain the former camelCase
 storage `personId -> personId`, declares that column explicitly.
-
-The base elements for a single non-temporal entity are `entity`, `attribute`,
-and `pkGeneration`. A descriptor may declare **multiple entities** so relationships
-can name sibling entities, plus **`temporality`** (the temporal profile), and
-the two metamodel extensions **`inheritance`** (a closed class tree —
-table-per-hierarchy with a `tag`/`tagValue` discriminator, or
-table-per-concrete-subtype; **never** table-per-leaf or table-per-class) and
-**`valueObject`** (an embedded composite element mapped to a single dialect-native
-structured-document column).
 
 ## Type spellings
 
@@ -72,11 +63,8 @@ structured-document column).
 algebra. The table below is the whole spelling vocabulary — one spelling per
 `NeutralType` variant — not the set a member may declare. An `attribute.type`
 or Value Object Attribute `type` carries a **scalar** spelling: every spelling
-below EXCEPT `json`. `json` is the value-object storage spelling — the type
-`m-core` maps a whole `valueObject` element to (`m-core` "The `Json`
-embedded-value type") — so it is reachable only as that derived storage type
-and is never declarable at either `type` position. The schema enforces this by
-drawing both `type` positions from `$defs/scalarType` (the `neutralType`
+below EXCEPT `json`, which is derived for storage (`m-core`).
+The schema draws both `type` positions from `$defs/scalarType` (the `neutralType`
 vocabulary minus `json`). The structured variant a spelling denotes never
 crosses the `m-metamodel` interface as text, and no behavioral module parses a
 type string.
@@ -153,13 +141,10 @@ at the same entity position for every family participant rather than
 structurally forbidding it on a descendant, because the family rule is not
 expressible per entity.
 
-A member's `column` under Relational Document Layout stays schema-valid and is
-judged semantically. A document-resident Attribute or top-level Value Object
-carrying a `column` is a schema-valid document whose *model* is defective, so it
-is rejected in formation as
-`storage-layout-document-member-column-override` — not by a descriptor phase.
-Ingestion refuses malformed authoring syntax and types; it never performs role
-classification, which needs the whole model.
+A document-resident Attribute or top-level Value Object may restate
+`defaultColumn(name)`. A different `column` passes schema validation but fails
+formation as `storage-layout-document-member-column-override`
+([`m-storage-layout`](m-storage-layout.md)).
 
 `persistence` describes whether Parallax accepts persistence writes. It does
 not describe object mutability, security access, transaction demarcation, or a
@@ -210,7 +195,7 @@ entity's **effective inherited classification** within its family.
 |---|---|
 | `name` | attribute name (REQUIRED) |
 | `type` | neutral **scalar** type spelling (REQUIRED; see "Type spellings" — every spelling except `json`); `numeric(p,s)` carries precision/scale |
-| `column` | optional DB column override; omission means `defaultColumn(name)` |
+| `column` | override for direct Columns only, default `defaultColumn(name)` |
 | `primaryKey` | bool, default `false` |
 | `nullable` | bool, default `false` |
 | `maxLength` | for `string` (⇒ `varchar(n)`) |
@@ -325,16 +310,16 @@ A top-level Value Object occurrence has this exact authoring shape:
 | Property | Values / meaning |
 |---|---|
 | `name` | local occurrence name (REQUIRED) |
-| `column` | optional structured-document column override; omission means `defaultColumn(name)` |
+| `column` | override under `Columns` layout only, default `defaultColumn(name)` |
 | `multiplicity` | `one` (default) \| `many` |
 | `nullable` | bool, default `false`; valid only with `one` |
 | `attributes` | ordered typed scalar members |
 | `valueObjects` | ordered nested Value Object occurrences |
 
 A nested occurrence has the same shape except that it MUST NOT carry `column`.
-Only the top-level occurrence owns storage; all descendants live inside the same
-structured-document column. There is no `mapping` discriminator: structured
-column storage is the only current representation.
+All descendants live in the top-level occurrence's document. There is no
+`mapping` discriminator. `m-storage-layout` determines whether the occurrence
+has its own Column or shares one with the Entity's other document members.
 
 Every occurrence is nonempty across `attributes` and `valueObjects`. A `many`
 occurrence is a non-null ordered collection that may be empty. A `one`

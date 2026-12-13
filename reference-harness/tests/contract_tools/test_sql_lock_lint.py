@@ -145,6 +145,19 @@ def _lock_errors(root: Path) -> list[str]:
     return [error for error in lint_tree(root) if "lock consistency:" in error]
 
 
+def test_lock_check_resolves_a_plain_yaml_target_named_no(tmp_path: Path) -> None:
+    account = {**_MODEL["entities"][0], "name": "NO", "relationships": []}
+    root = _corpus(
+        tmp_path, [_step(target="NO")], concurrency="locking", model={"entities": [account]}
+    )
+    case = root / "cases" / "lock.yaml"
+    case.write_text(case.read_text().replace("target: 'NO'", "target: NO"))
+    assert _lock_errors(root) == [
+        "case lock.yaml: when.scenario[0].statements[0].postgres "
+        "lock consistency: missing required 'for share of t0'"
+    ]
+
+
 @pytest.mark.parametrize("dialect", ["postgres", "mariadb"])
 def test_missing_required_lock_is_rejected_with_location(tmp_path: Path, dialect: str) -> None:
     root = _corpus(tmp_path, [_step(dialect=dialect)], concurrency="locking")
