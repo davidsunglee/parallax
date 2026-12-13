@@ -1,6 +1,9 @@
 mod common;
 
-use common::{AppError, Reading, Wallet, ada, connect, database, failure, grace, scope};
+use common::{
+    AppError, Reading, Wallet, ada, connect, database, failure, grace, retype_column, scope,
+    store_literal, store_null,
+};
 use parallax::prelude::*;
 use parallax::{ErrorKind, Node, Value, Wire};
 use serde_json::json;
@@ -175,9 +178,7 @@ async fn cardinality_is_strict() {
 #[tokio::test(flavor = "multi_thread")]
 async fn invalid_stored_data_fails_the_read_in_both_representations() {
     let database = database().await;
-    database
-        .query("alter table px.wallet alter column owner drop not null; update px.wallet set owner = null where id = 1")
-        .await;
+    store_null(&database, "wallet", "owner", 1).await;
     let db = scope(&database).await;
     let invalid = (ErrorKind::InvalidData, "stored-value-invalid");
     assert_eq!(
@@ -195,14 +196,13 @@ async fn invalid_stored_data_fails_the_read_in_both_representations() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_stored_float_that_is_not_finite_fails_the_read_and_a_negative_zero_reads_as_zero() {
     let database = database().await;
-    database
-        .query("update px.reading set ratio = '-0', measure = 'NaN'")
-        .await;
+    store_literal(&database, "reading", "ratio", 7, "'-0'").await;
+    store_literal(&database, "reading", "measure", 7, "'NaN'").await;
     let db = scope(&database).await;
     let invalid = (ErrorKind::InvalidData, "stored-value-invalid");
     assert_eq!(failure(db.find(Reading::all()).await), invalid);
     assert_eq!(failure(db.find(Wire::query("Reading")).await), invalid);
-    database.query("update px.reading set measure = '-0'").await;
+    store_literal(&database, "reading", "measure", 7, "'-0'").await;
     let reading = db.find(Reading::all()).one().await.unwrap();
     assert!(reading.ratio.is_sign_positive() && reading.measure.is_sign_positive());
     let wire = db.find(Wire::query("Reading")).one().await.unwrap();
@@ -252,9 +252,7 @@ async fn an_optional_member_compares_with_a_value_of_the_type_it_holds() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_cell_of_another_type_fails_the_read_as_invalid_data() {
     let database = database().await;
-    database
-        .query("alter table px.wallet alter column balance type text")
-        .await;
+    retype_column(&database, "wallet", "balance", "text").await;
     let db = scope(&database).await;
     assert_eq!(
         failure(db.find(Wallet::all()).await),

@@ -1,6 +1,8 @@
 mod common;
 
-use common::{AppError, TestDatabase, adapter, app_failure, binding, failure};
+use common::{
+    AppError, TestDatabase, adapter, app_failure, binding, failure, retype_column, store_literal,
+};
 use parallax::prelude::*;
 use parallax::{
     Database, Date, ErrorKind, Numeric, ScopedDatabase, Time, Timestamp, Uuid, Value, Wire,
@@ -562,15 +564,22 @@ async fn a_stored_value_outside_its_member_s_type_is_invalid_data() {
     let database = database().await;
     database
         .query(
-            "alter table px.sample alter column rate type numeric; \
-             insert into px.native_event values (1, 'infinity'); \
+            "insert into px.native_event values (1, '2024-01-01T00:00:00Z'); \
              insert into px.sample (id, amount, rate, payload, day, at, stamp, ratio) values \
-             ('00000000-0000-0000-0000-000000000001', 1, 1.2345, '', '2024-01-01', '00:00', \
+             ('00000000-0000-0000-0000-000000000001', 1, null, '', '2024-01-01', '00:00', \
              '2024-01-01T00:00:00Z', 1), \
              ('00000000-0000-0000-0000-000000000002', 1, null, '', '2024-01-01', '00:00', \
-             '2024-01-01T00:00:00Z', 'NaN')",
+             '2024-01-01T00:00:00Z', 1)",
         )
         .await;
+    retype_column(&database, "sample", "rate", "numeric").await;
+    store_literal(&database, "native_event", "at", 1, "'infinity'").await;
+    let [off_scale, not_finite] = [
+        "'00000000-0000-0000-0000-000000000001'",
+        "'00000000-0000-0000-0000-000000000002'",
+    ];
+    store_literal(&database, "sample", "rate", off_scale, "1.2345").await;
+    store_literal(&database, "sample", "ratio", not_finite, "'NaN'").await;
     let db = scope(&database).await;
     let infinite = db
         .transact(async |tx| {

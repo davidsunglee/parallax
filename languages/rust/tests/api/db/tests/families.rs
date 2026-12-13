@@ -1,6 +1,9 @@
 mod common;
 
-use common::{AppError, TestDatabase, adapter, app_failure, binding, failure, log_writes};
+use common::{
+    AppError, TestDatabase, adapter, app_failure, binding, drained, drained_checked, failure,
+    log_writes, store_literal,
+};
 use parallax::prelude::*;
 use parallax::{
     Concurrency, Database, ErrorKind, InvalidRoot, ScopedDatabase, Snapshot, Value, Version, Wire,
@@ -301,8 +304,9 @@ async fn an_abstract_root_reads_each_row_as_a_node_of_its_concrete_variant() {
 async fn a_row_whose_tag_names_no_concrete_fails_an_abstract_read_and_no_concrete_one() {
     let database = database().await;
     database
-        .query("insert into px.vehicle (id, kind, name, version) values (3, 'bus', 'shuttle', 1)")
+        .query("insert into px.vehicle (id, kind, name, version) values (3, 'car', 'shuttle', 1)")
         .await;
+    store_literal(&database, "vehicle", "kind", 3, "'bus'").await;
     let db = scope(&database).await;
     let error = db.find(Vehicle::all()).await.unwrap_err();
     let unknown = (ErrorKind::InvalidData, "stored-data-family-tag-unknown");
@@ -327,10 +331,11 @@ async fn a_row_whose_tag_names_no_concrete_fails_an_abstract_read_and_no_concret
 async fn with_a_bus() -> TestDatabase {
     let database = database().await;
     database
-        .query(
-            "insert into px.vehicle (id, kind, name, version, doors) values \
-             (3, 'bus', 'shuttle', 1, null), (4, 'car', 'sedan', 1, 4)",
-        )
+        .query("insert into px.vehicle (id, kind, name, version) values (3, 'car', 'shuttle', 1)")
+        .await;
+    store_literal(&database, "vehicle", "kind", 3, "'bus'").await;
+    database
+        .query("insert into px.vehicle (id, kind, name, version, doors) values (4, 'car', 'sedan', 1, 4)")
         .await;
     database
 }
@@ -463,14 +468,9 @@ async fn a_stream_ends_at_a_root_whose_tag_names_no_concrete_and_a_checked_one_c
     let database = with_a_bus().await;
     let db = scope(&database).await;
     let mut unchecked = db.stream(Vehicle::all()).page_size(2);
-    let mut delivered = Vec::new();
-    let refusal = loop {
-        match unchecked.try_next().await {
-            Ok(Some(vehicle)) => delivered.push(vehicle.id),
-            Ok(None) => panic!("the stream ended without its refusal"),
-            Err(refusal) => break refusal,
-        }
-    };
+    let (delivered, refusal) = drained(&mut unchecked).await;
+    let refusal = refusal.expect("the stream ends with its refusal");
+    let delivered: Vec<i64> = delivered.iter().map(|vehicle| vehicle.id).collect();
     assert_eq!(
         (delivered, refusal.kind(), refusal.code()),
         (
@@ -479,7 +479,6 @@ async fn a_stream_ends_at_a_root_whose_tag_names_no_concrete_and_a_checked_one_c
             "stored-data-family-tag-unknown"
         )
     );
-    assert!(unchecked.try_next().await.unwrap().is_none());
     assert!(unchecked.is_terminated());
     let polled: Vec<_> = db.stream(Vehicle::all()).page_size(2).collect().await;
     assert_eq!(
@@ -497,10 +496,8 @@ async fn a_stream_ends_at_a_root_whose_tag_names_no_concrete_and_a_checked_one_c
         format!("{checked:?}"),
         "CheckedSnapshotStream { page_size: 2, state: \"unread\" }"
     );
-    let mut roots = Vec::new();
-    while let Some(root) = checked.try_next().await.unwrap() {
-        roots.push(root);
-    }
+    let (roots, ended) = drained_checked(&mut checked).await;
+    assert!(ended.is_none());
     assert_eq!(
         checked_ids(roots),
         [Ok(1), Ok(2), Err(unknown_tag()), Ok(4)]

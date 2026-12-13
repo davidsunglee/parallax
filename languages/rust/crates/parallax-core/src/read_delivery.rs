@@ -58,9 +58,9 @@ pub enum StreamAfterPage<Next> {
     Exhausted,
     /// The next page follows, from where this one ended.
     Continues(Next),
-    /// The refusal of two roots tied in the Continuation Order, which the
-    /// stream reports once, after the roots before them.
-    StoppedAtTie(Error),
+    /// The error the stream reports once, after the roots before the root
+    /// it stops at.
+    Fails(Error),
 }
 
 /// What one statement returned: its template, which says which concretes
@@ -260,9 +260,30 @@ pub struct ClassifiedRoot {
 /// value is reached only by asking for it, and `Debug` leaves it out.
 #[derive(Clone, PartialEq)]
 pub struct StoredDataIssue {
-    code: &'static str,
+    code: StoredDataIssueCode,
     entity: EntityIdentity,
     rejected: Value,
+}
+
+/// Each of core's stored-data issue codes a Rust read reports.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StoredDataIssueCode {
+    FamilyTagUnknown,
+}
+
+impl StoredDataIssueCode {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::FamilyTagUnknown => "stored-data-family-tag-unknown",
+        }
+    }
+
+    /// What the stored row was found to hold, spelling no stored value.
+    fn found(self) -> &'static str {
+        match self {
+            Self::FamilyTagUnknown => "holds a tag that names no concrete subtype the read selects",
+        }
+    }
 }
 
 impl StoredDataIssue {
@@ -273,7 +294,7 @@ impl StoredDataIssue {
             .entity_by_id(template.concretes()[0].entity)
             .family_root();
         Self {
-            code: "stored-data-family-tag-unknown",
+            code: StoredDataIssueCode::FamilyTagUnknown,
             entity: family.identity().clone(),
             rejected: tag,
         }
@@ -282,7 +303,7 @@ impl StoredDataIssue {
     /// The issue's code, one of core's stored-data issue codes.
     #[must_use]
     pub fn code(&self) -> &'static str {
-        self.code
+        self.code.as_str()
     }
 
     /// The entity the issue is reported at.
@@ -303,8 +324,9 @@ impl std::fmt::Display for StoredDataIssue {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             formatter,
-            "a row of the {} family holds a tag that names no concrete subtype the read selects",
-            self.entity
+            "a row of the {} family {}",
+            self.entity,
+            self.code.found()
         )
     }
 }
@@ -313,7 +335,7 @@ impl std::fmt::Debug for StoredDataIssue {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
             .debug_struct("StoredDataIssue")
-            .field("code", &self.code)
+            .field("code", &self.code.as_str())
             .field("entity", &self.entity)
             .finish_non_exhaustive()
     }
@@ -415,8 +437,8 @@ impl FetchedGraph {
 
     /// What a stream does after the page this read fetched, whose plan was
     /// `plan`: it continues with the plan of the page after its last root,
-    /// it is exhausted, or it stops at the tie it found. A read that is no
-    /// stream page is followed by nothing.
+    /// it is exhausted, or it fails with the error it stopped at. A read
+    /// that is no stream page is followed by nothing.
     #[must_use]
     pub fn after_page(&self, plan: ReadPlan) -> StreamAfterPage<ReadPlan> {
         match &self.after_page {
@@ -424,9 +446,7 @@ impl FetchedGraph {
             StreamAfterPage::Continues(continuation) => {
                 StreamAfterPage::Continues(plan.continued(continuation.clone()))
             }
-            StreamAfterPage::StoppedAtTie(refusal) => {
-                StreamAfterPage::StoppedAtTie(refusal.clone())
-            }
+            StreamAfterPage::Fails(failure) => StreamAfterPage::Fails(failure.clone()),
         }
     }
 
@@ -973,7 +993,7 @@ fn streamed(
                 coordinates[kept],
             ),
         );
-        return Ok((kept, StreamAfterPage::StoppedAtTie(refusal)));
+        return Ok((kept, StreamAfterPage::Fails(refusal)));
     }
     let kept = plan.kept(coordinates.len());
     let next = if kept < coordinates.len() {

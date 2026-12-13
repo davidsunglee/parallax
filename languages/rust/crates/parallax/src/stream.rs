@@ -207,9 +207,7 @@ impl<R: Representation> PagedRoots<'_, R> {
                             self.state = State::Fetching(self.source.page(plan));
                         }
                         StreamAfterPage::Exhausted => return Poll::Ready(Ok(None)),
-                        StreamAfterPage::StoppedAtTie(refusal) => {
-                            return Poll::Ready(Err(refusal));
-                        }
+                        StreamAfterPage::Fails(failure) => return Poll::Ready(Err(failure)),
                     }
                 }
                 State::Fetching(mut page) => {
