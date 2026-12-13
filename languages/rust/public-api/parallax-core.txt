@@ -2082,6 +2082,18 @@ impl core::marker::Unpin for parallax_core::KeySequence
 impl core::marker::UnsafeUnpin for parallax_core::KeySequence
 impl core::panic::unwind_safe::RefUnwindSafe for parallax_core::KeySequence
 impl core::panic::unwind_safe::UnwindSafe for parallax_core::KeySequence
+pub struct parallax_core::KeyedChange
+impl core::fmt::Debug for parallax_core::KeyedChange
+pub fn parallax_core::KeyedChange::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Forget for parallax_core::KeyedChange
+impl core::marker::Freeze for parallax_core::KeyedChange
+impl core::marker::Move for parallax_core::KeyedChange
+impl core::marker::Send for parallax_core::KeyedChange
+impl core::marker::Sync for parallax_core::KeyedChange
+impl core::marker::Unpin for parallax_core::KeyedChange
+impl core::marker::UnsafeUnpin for parallax_core::KeyedChange
+impl core::panic::unwind_safe::RefUnwindSafe for parallax_core::KeyedChange
+impl core::panic::unwind_safe::UnwindSafe for parallax_core::KeyedChange
 pub struct parallax_core::LiteralNumber(_)
 impl core::clone::Clone for parallax_core::LiteralNumber
 pub fn parallax_core::LiteralNumber::clone(&self) -> Self
@@ -3302,6 +3314,7 @@ pub fn parallax_core::ResultSetRow::value(&self, usize, parallax_core::NeutralTy
 pub fn parallax_core::ResultSetRow::width(&self) -> usize
 pub fn parallax_core::entity_named<'m>(&'m parallax_core::DomainModel, &str) -> core::result::Result<parallax_core::EntityMetadata<'m>, parallax_core::Error>
 pub fn parallax_core::is_entity_spelling(&str) -> bool
+pub fn parallax_core::judge_keyed(parallax_core::EntityMetadata<'_>, parallax_core::StatedKey, parallax_core::WriteIntent<'_>) -> core::result::Result<core::option::Option<parallax_core::KeyedChange>, parallax_core::Error>
 pub fn parallax_core::resolve(&parallax_core::Binding, &parallax_core::DomainModel) -> core::result::Result<parallax_core::ResolvedBinding, parallax_core::BindingRefusal>
 pub type parallax_core::DeferredPayload<'p> = alloc::boxed::Box<(dyn core::ops::function::FnOnce(parallax_core::EntityMetadata<'_>) -> core::result::Result<parallax_core::AuthoredMembers, parallax_core::Error> + core::marker::Send + 'p)>
 pub type parallax_core::PortFuture<'a, T> = core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<T, parallax_core::PortError>> + core::marker::Send + 'a)>>

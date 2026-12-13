@@ -531,14 +531,14 @@ fn a_rejected_query_is_answered_by_the_rule_refusing_it_before_any_statement() {
 }
 
 #[test]
-fn a_rejected_keyed_write_is_answered_by_its_rule_whatever_rows_the_given_state_holds() {
-    let root = scratch("keyed-writes");
+fn a_rejected_write_is_answered_by_the_rule_refusing_it_before_any_statement() {
+    let root = scratch("writes");
     let adapter = adapter(&root, "");
     fs::create_dir_all(root.join("core/compatibility/models")).unwrap();
     fs::create_dir_all(root.join("core/compatibility/bindings")).unwrap();
     fs::write(
         root.join("core/compatibility/models/payments.yaml"),
-        "entities:\n  - name: Payment\n    table: payment\n    inheritance: { role: root, strategy: table-per-hierarchy, tag: { column: kind } }\n    attributes:\n      - { name: id, type: int64, primaryKey: true }\n      - { name: amount, type: 'numeric(18,2)' }\n      - { name: paidOn, type: date }\n  - name: Card\n    inheritance: { role: concrete-subtype, parent: Payment, tagValue: card }\n    attributes:\n      - { name: network, type: string, maxLength: 16, nullable: true }\n  - name: Cash\n    inheritance: { role: concrete-subtype, parent: Payment, tagValue: cash }\n    attributes:\n      - { name: tendered, type: 'numeric(18,2)', nullable: true }\n",
+        "entities:\n  - name: Payment\n    table: payment\n    inheritance: { role: root, strategy: table-per-hierarchy, tag: { column: kind } }\n    attributes:\n      - { name: id, type: int64, primaryKey: true }\n      - { name: amount, type: 'numeric(18,2)', nullable: true }\n  - name: Card\n    inheritance: { role: concrete-subtype, parent: Payment, tagValue: card }\n    attributes:\n      - { name: network, type: string, maxLength: 16, nullable: true }\n  - name: Cash\n    inheritance: { role: concrete-subtype, parent: Payment, tagValue: cash }\n    attributes:\n      - { name: tendered, type: 'numeric(18,2)', nullable: true }\n",
     )
     .unwrap();
     fs::write(
@@ -546,22 +546,53 @@ fn a_rejected_keyed_write_is_answered_by_its_rule_whatever_rows_the_given_state_
         "postgres: { format_version: 1, backend: postgres, default: { schema: px } }\n",
     )
     .unwrap();
-    let sibling = case(
-        &root,
+    let rejected = |name: &str, write: &str| {
+        case(
+            &root,
+            name,
+            &format!(
+                "shape: rejected\ntags: [slice-s-1, m-a]\nmodel: models/payments.yaml\nwhen:\n  write: {write}\nthen:\n  rejectedRule: subtype-write-sibling-attribute\n"
+            ),
+        )
+    };
+    let sibling = rejected(
         "sibling.yaml",
-        "shape: rejected\ntags: [slice-s-1, m-a]\nmodel: models/payments.yaml\nwhen:\n  write:\n    mutation: amend\n    entity: Card\n    row: { id: 10, tendered: 25.00 }\nthen:\n  rejectedRule: subtype-write-sibling-attribute\n",
+        "{ mutation: amend, entity: Card, row: { id: 10, tendered: 25.00 } }",
+    );
+    let admitted_amend = rejected(
+        "admitted-amend.yaml",
+        "{ mutation: amend, entity: Card, row: { id: 10, network: visa } }",
+    );
+    let admitted_insert = rejected(
+        "admitted-insert.yaml",
+        "{ mutation: insert, entity: Card, row: { id: 10, network: visa } }",
     );
 
     let refused = adapter.run(&sibling, "pg-full").unwrap();
-
     assert_eq!(refused.exit_code(), 0, "{}", refused.to_json());
-    assert!(
-        refused
-            .to_json()
-            .contains(r#""rejectedRule": "subtype-write-sibling-attribute""#),
-        "{}",
-        refused.to_json()
-    );
+    for observed in [
+        r#""rejectedRule": "subtype-write-sibling-attribute""#,
+        r#""databaseCalls": 0"#,
+    ] {
+        assert!(
+            refused.to_json().contains(observed),
+            "{}",
+            refused.to_json()
+        );
+    }
+    for (admitted, presented) in [(admitted_amend, 0), (admitted_insert, 1)] {
+        let run = adapter.run(&admitted, "pg-full").unwrap();
+        assert_eq!(
+            (run.exit_code(), diagnostic_code(&run)),
+            (1, "run-failed".to_owned())
+        );
+        assert!(
+            run.to_json()
+                .contains(&format!("presented {presented} statement(s)")),
+            "{}",
+            run.to_json()
+        );
+    }
 }
 
 #[test]

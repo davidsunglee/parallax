@@ -1,6 +1,7 @@
 //! A modeled case driven through the shipped Wire API and observed at the
-//! port: on a database the fixture crate provisions for `run`, and on the
-//! stand-in for `compile` and for the run of a rejected write.
+//! port: on a database the fixture crate provisions for `run`, on the
+//! stand-in for `compile`, and on a port that fails every statement for the
+//! run of a rejected write or query.
 
 mod conflict;
 mod options;
@@ -138,16 +139,6 @@ impl Context<'_> {
     fn expect_read(&self, entity: EntityMetadata<'_>, key: &str, keys: &[parallax::Value]) {
         if let Store::Offline(standin) = &self.store {
             standin.answer(entity, key, keys);
-        }
-    }
-
-    /// Before a rejected write addressing `entity`'s object keyed `keyed`,
-    /// has the stand-in hold one: a rejected case requires no provisioning
-    /// (`m-conformance-adapter`), so its refusal cannot hang on whether the
-    /// given state holds the row the write addresses.
-    fn hold_addressed(&self, entity: EntityMetadata<'_>, key: &str, keyed: &parallax::Value) {
-        if let Store::Offline(standin) = &self.store {
-            standin.hold(entity, key, keyed);
         }
     }
 
@@ -553,18 +544,22 @@ pub(crate) fn compile(root: &Path, case: &Case) -> Result<Vec<Emission>, Failure
 }
 
 /// The code of the refusal the shipped API answers the rejected write
-/// `write` with, through the stand-in.
+/// `write` with, through a port that fails every statement: a refusal
+/// counts only when it comes before any SQL.
 pub(crate) fn rejected_write(
     root: &Path,
     case: &Case,
     write: &JsonValue,
 ) -> Result<&'static str, Failure> {
     drive(async {
-        let context = offline(root, case).await?;
-        match writes::rejected(&context, write).await {
-            Err(Failure::Parallax(error)) => Ok(error.code()),
-            Err(failure) => Err(failure),
-            Ok(()) => Err(Failure::Case("the write was admitted".to_owned())),
+        let context = refusing(root, case).await?;
+        let refused = writes::rejected(&context, write).await;
+        match (refused, context.ledger.mark()) {
+            (Err(Failure::Parallax(error)), 0) => Ok(error.code()),
+            (Err(failure @ Failure::Case(_)), _) => Err(failure),
+            (_, calls) => Err(Failure::Case(format!(
+                "the write was admitted and presented {calls} statement(s)"
+            ))),
         }
     })
 }
@@ -579,16 +574,7 @@ pub(crate) fn rejected_query(
 ) -> Result<&'static str, Failure> {
     drive(async {
         let (_, query) = query(document)?;
-        let (model, binding, resolved) = placed(root, case)?;
-        let context = connect(
-            case,
-            model,
-            binding,
-            resolved,
-            Store::Offline(Arc::default()),
-            Refusing,
-        )
-        .await?;
+        let context = refusing(root, case).await?;
         let found = context.scoped.find(query).await;
         match (found, context.ledger.mark()) {
             (Err(error), 0) => Ok(error.code()),
@@ -597,6 +583,21 @@ pub(crate) fn rejected_query(
             ))),
         }
     })
+}
+
+/// The case connected to a port that fails every statement, holding no
+/// rows.
+async fn refusing<'c>(root: &Path, case: &'c Case) -> Result<Context<'c>, Failure> {
+    let (model, binding, resolved) = placed(root, case)?;
+    connect(
+        case,
+        model,
+        binding,
+        resolved,
+        Store::Offline(Arc::default()),
+        Refusing,
+    )
+    .await
 }
 
 /// Runs `work` to completion on a runtime of its own, whose tasks may hold

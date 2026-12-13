@@ -13,6 +13,7 @@ use parallax::{
     AttributeMetadata, DomainModel, EntityMetadata, InheritanceMetadata, Inserted, Node, Readable,
     TxnContext, Value, Version, Wire, WireDraft, WireRow,
 };
+use parallax_core::{AuthoredMembers, DeferredPayload, StatedKey, WriteIntent, judge_keyed};
 use parallax_yaml_json::{JsonValue, Mapping, to_value};
 
 use super::recording::Purpose;
@@ -302,8 +303,10 @@ pub(super) fn written<'c>(
         .map(move |call| Emission::of(pointer, call))
 }
 
-/// A rejected case's single write, submitted as a write-sequence entry of
-/// one row is: the refusal it meets is the lane's error.
+/// A rejected case's single write: a keyed write of an existing object
+/// judged against the model alone, since the instruction under test owes no
+/// read, and any other submitted as a write-sequence entry of one row is.
+/// The refusal it meets is the lane's error.
 pub(super) async fn rejected(context: &Context<'_>, write: &JsonValue) -> Result<(), Failure> {
     let JsonValue::Mapping(fields) = write else {
         return Err(Failure::Case(
@@ -311,15 +314,41 @@ pub(super) async fn rejected(context: &Context<'_>, write: &JsonValue) -> Result
         ));
     };
     let writes = Write::parse(&context.model, fields)?;
-    for write in writes.iter().filter(|write| write.owes_a_read()) {
-        if let Some(key) = write.key_value() {
-            context.hold_addressed(context.entity(&write.entity)?, &write.key, key);
-        }
+    if writes.iter().any(Write::owes_a_read) {
+        return writes.iter().try_for_each(|write| write.judged(context));
     }
     context
         .scoped
         .transact(async |tx| submit_all(context, tx, 0, &writes, |_, _| ()).await)
         .await
+}
+
+impl Write {
+    /// Judges this keyed write of an existing object against the model
+    /// alone, as preparation judges it before admitting a read of it.
+    fn judged(&self, context: &Context<'_>) -> Result<(), Failure> {
+        let entity = context.entity(&self.entity)?;
+        let key = StatedKey::Wire(self.key_value().cloned().unwrap_or(Value::Null));
+        let assigned: Vec<(String, Value)> = self
+            .row
+            .iter()
+            .filter(|(name, _)| *name != self.key)
+            .cloned()
+            .collect();
+        let payload: DeferredPayload<'_> = Box::new(move |_| Ok(AuthoredMembers::ByName(assigned)));
+        let intent = match self.mutation {
+            Mutation::Amend => WriteIntent::Amend(payload),
+            Mutation::Replace => WriteIntent::Replace(payload),
+            Mutation::Delete => WriteIntent::Delete,
+            Mutation::Insert => {
+                return Err(Failure::Case(
+                    "an insertion writes no existing object".to_owned(),
+                ));
+            }
+        };
+        judge_keyed(entity, key, intent)?;
+        Ok(())
+    }
 }
 
 /// Submits `writes`, the writes of step `step`, in `tx` after the resolving

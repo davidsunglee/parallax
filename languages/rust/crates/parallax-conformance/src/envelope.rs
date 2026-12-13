@@ -101,6 +101,8 @@ impl Envelope {
         }
     }
 
+    /// The answer of a case refused by `rule` before the run presented any
+    /// statement, which its observations report as no Database Call.
     pub(crate) fn rejected(echo: Echo, profile: &'static str, rule: &'static str) -> Self {
         Self {
             command: Command::Run,
