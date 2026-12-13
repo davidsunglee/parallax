@@ -282,15 +282,16 @@ fn every_claimed_rejected_case_is_answered_by_run_and_every_unclaimed_case_is_un
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 
     assert!(!claimed.is_empty(), "the claim selects a case");
-    let outside_formation: Vec<&str> = claimed
+    let owners = formation_owners();
+    let ownerless: Vec<&str> = claimed
         .iter()
         .filter(|case| case.is_rejected_model())
+        .filter(|case| !case.modules().any(|module| owners.contains(module)))
         .map(|case| case.name.as_str())
-        .filter(|name| !formation.contains(name))
         .collect();
     assert!(
-        outside_formation.is_empty(),
-        "every claimed rejected model is a formation case: {outside_formation:?}"
+        ownerless.is_empty(),
+        "every claimed rejected model names a formation owner: {ownerless:?}"
     );
     assert!(
         unclaimed
