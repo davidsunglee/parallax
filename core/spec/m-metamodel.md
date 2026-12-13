@@ -1,16 +1,8 @@
 # m-metamodel — Normalized Metamodel
 
-`m-metamodel` defines Parallax's representation-independent model contract.
-It owns normalized declarations, canonical model identities, foundational
-resolution, membership — what an Entity has through its ancestry — immutable
-accepted Metadata, document shapes derived from it, and model-relative lookup.
-It does not own JSON/YAML spelling, family meaning such as strategy, tables,
-tags, and concrete subtypes, query behavior, SQL lowering, lifecycle behavior,
-or database execution.
-
-The canonical descriptor (`m-descriptor`) and each native language declaration
-frontend are inputs to this contract. They do not become alternative accepted
-metamodel implementations.
+Descriptors and native declarations feed one normalized model. This
+module owns canonical identities, reference resolution, membership,
+immutable metadata, document shapes and model-relative lookup.
 
 ## Formation states
 
@@ -34,26 +26,17 @@ Neither formation input is behavioral authority. A frontend MAY expose native
 read-only objects at the Unresolved boundary, but MUST NOT bypass formation or
 present those objects as an accepted Metamodel.
 
-Every frontend resolves member storage before this boundary. A descriptor
-frontend applies `m-descriptor`'s `effectiveColumn(name, suppliedColumn)` after
-reading the canonical member name; a native frontend first resolves its own
-source spelling to a canonical member name and then applies the same portable
-default unless its language surface supplies an explicit override. Therefore
-every `AttributeMetadata.storage` and top-level
-`ValueObjectOccurrenceDeclaration.storage` entering an Unresolved Metamodel is
-a concrete `Column`. Nested Value Object occurrences and fields remain
-storage-neutral and acquire no column during formation.
+Before formation every frontend resolves each Attribute and top-level
+Value Object's `storage` to a concrete Column. Apply `m-descriptor`'s
+`effectiveColumn` to the canonical member name and any explicit override.
+Nested occurrences and fields have no Column.
 
 ## Sole accepted metadata ownership
 
-The mandatory Metadata Compiler produces one formation's **Compiled Metadata**:
-the immutable canonical Entity sequence and its accepted local lookup. One
-formation produces exactly one accepted Metamodel holding it, the sole authority
-for that formation's accepted Metadata and compiled facts, whichever frontend
-supplied the model. A language-level model object may add binding state around
-it, such as export context or class bindings, and answers every accepted-model
-question from it. Canonical descriptor export derives from the accepted
-Metamodel, never from a retained source document.
+One formation produces one accepted Metamodel. Its Metadata Compiler
+builds the immutable canonical Entity sequence and local lookup.
+Language wrappers may add binding state but answer all model questions,
+including descriptor export, from this Metamodel.
 
 ## Canonical identities and order
 
@@ -99,10 +82,7 @@ values.
 
 ### The identifier constraint and the parse rule
 
-Three character-level constraints hold over every Identity, and they exist
-together for one reason — to make a serialized dotted reference splittable into
-an Entity spelling and a member path **from the text alone**, without consulting
-a model:
+These constraints let a reader split a dotted reference without a model.
 
 - an Entity's **local name** MUST begin with an uppercase letter and continue
   with letters and digits; it is dot-free;
@@ -119,14 +99,10 @@ derived primary-key Index's name is folded from its Entity's table or name
 (`m-descriptor`), and an authored Index name that breaks the constraint is
 refused as `metamodel-invalid-index-identity`.
 
-**The parse rule.** Split a serialized reference on its dots. Because a
-namespace segment and a member identifier both begin lowercase and only an
-Entity's local name begins uppercase, at most one segment begins with an
-uppercase letter. **The last capitalized segment is the Entity's local name**:
-every segment before it is the namespace, and every segment after it is the
-member path. A reference with no capitalized segment names no Entity at all —
-it is element-relative, resolved against a subject supplied by its position
-rather than by its own text.
+**Parse rule.** Split on dots. The last segment starting with an uppercase
+letter is the Entity's local name. Earlier segments form the namespace
+and later ones the member path. With no such segment the path is
+relative to the subject supplied by its position.
 
 ```text
 parallax.compatibility.Order.id   ->  Entity parallax.compatibility.Order  member (id)
@@ -135,10 +111,7 @@ catalog.SharedVariant             ->  Entity catalog.SharedVariant        member
 address.city                      ->  no Entity                          member (address, city)
 ```
 
-The rule is total and position-independent: one implementation of it serves
-every reference position on every serialized surface. It is what allows a
-namespaced Entity to be named exactly where a bare local name would resolve to
-two Entities and therefore to none.
+Apply this rule to every serialized reference position.
 
 Entity sets enumerate by ascending `(namespace or "", name)` codepoint order.
 All local declared sequences preserve authoring order, including attributes,
@@ -220,11 +193,9 @@ EntityDeclaration
   indices: immutable sequence<IndexMetadata>
 ```
 
-Unresolved Metamodel is enumeration-only. It has no Entity or member lookup,
-facet access, effective view, uniqueness guarantee, or semantic source order.
-Its outer sequence MAY retain frontend order for diagnostics, but that order is
-not observable model semantics. Each Entity's local sequences preserve authored
-order. No Unresolved declaration exposes lookup.
+Unresolved declarations expose no lookup, effective view or facets.
+Frontend order MAY be retained for diagnostics only. Local sequences
+preserve authored order.
 
 Only reference-bearing or occurrence-relative facts have separate Declaration
 types. Attribute, As-Of Axis, and Index facts already have final Identities and
@@ -459,26 +430,14 @@ StorageLocation = Column(name: nonempty string)
 PersistenceMode = ReadWrite | ReadOnly
 ```
 
-`ReadWrite` is the standalone Entity and inheritance-root default. Persistence
-is family-wide and root-owned: a descendant's absent
-`declared_persistence` means inherit, while descendant presence is invalid.
-Persistence Mode is unrelated to in-memory mutation, security policy,
-Transaction Time, or Unit-of-Work demarcation.
+Standalone Entities and roots default to `ReadWrite`. Descendants inherit
+the root's Persistence Mode and may not declare their own. Persistence
+governs writes, independently of mutability, security or transaction scope.
 
-`Table` is the only constructible Storage Container and `Column` the only
-constructible Storage Location. The reserved future variants
-`DocumentCollection` and `ContainerDocument` are not constructible in this
-contract.
-
-`DocumentPath` was reserved alongside them and is no longer a reserved Storage
-Location. The name now belongs to `m-storage-layout`, where it is one arm of the
-compiled `MemberPlacement` union, and it is constructible there. The two are
-distinguished by kind rather than by spelling: a Storage Location is a
-**declared** fact a member carries, while a Document Path is a **derived** fact
-Storage Layout computes from the accepted model. Nothing declares a Document
-Path — there is no authoring form for one, and a member's `storage` remains
-`Column(name)` under every layout — so no declaration position ever needs the
-reserved variant this contract gave up.
+`Table` and `Column` are the only constructible variants. `DocumentCollection`
+and `ContainerDocument` remain reserved. Under either layout the declared
+Storage Location remains a Column. A `DocumentPath` is a derived
+[`MemberPlacement`](m-storage-layout.md), never a declaration.
 
 ## Attributes and primary keys
 
@@ -518,47 +477,29 @@ supply it or leave it unset for an insert to allocate (`m-pk-gen`), so it keeps
 `framework_owned` false and admits caller insert input as an application-assigned
 key does.
 
-`multiplicity` defaults to `One`. A `Many` Attribute is a **scalar
-collection**: an ordered, duplicate-preserving sequence of non-null values whose
-element type is `type`, which remains a scalar Neutral Type rather than a
-collection type. A scalar collection is never nullable, bounds no length, and
-holds no primary-key, generation, or optimistic-locking role; each combination
-fails the reference-free Attribute construction invariants below. Its remaining
-roles are refused by their owners: an As-Of Axis endpoint below, a relationship
-join endpoint by `m-relationship`, and an Index component by `m-storage-layout`.
-`column` and `read_only` keep their ordinary meaning for it.
+`multiplicity` defaults to `One`. A `Many` Attribute holds an ordered,
+duplicate-preserving sequence of non-null scalar values of its declared
+type. Construction excludes nullable collections, length bounds, primary
+keys, generation and optimistic locking. Axis endpoints, join endpoints
+and index components also exclude collections. `column` and `read_only`
+retain their usual meanings.
 
-`max_length` is at most 2147483647, the largest 32-bit signed integer, so
-every binding holds every bound in a native integer. The KeySequence terms lie
-within the 64-bit signed range for the same reason, and because the widest key
-a sequence allocates is Int64 (`m-pk-gen`).
+`max_length` cannot exceed 2147483647. KeySequence terms fit signed
+64-bit integers.
 
-An application-assigned primary key MUST have exactly one of the declared scalar types Int32, Int64, String, or Uuid. Boolean, Float32, Float64, Numeric, Bytes, Date, Time, and Timestamp remain valid ordinary scalar attributes but cannot be primary keys. Structured values and collections cannot be primary keys. KeySequence requires Int32 or Int64 as specified by [Primary-Key Generation](m-pk-gen.md); Uuid eligibility introduces no framework UUID generator.
+An application-assigned primary key MUST be a single Int32, Int64,
+String or Uuid Attribute. [KeySequence](m-pk-gen.md) accepts only Int32
+or Int64. There is no framework UUID generator. Check eligibility at
+Attribute construction before the Unresolved Metamodel. This check
+does not constrain declared nullability.
 
-These reference-free key invariants hold at normalized Attribute construction, before the Unresolved Metamodel seam. This policy does not add a primary-key nullability restriction or change the single-attribute key model.
-
-`framework_owned` is **derived, never authored**. It answers who supplies the
-value — the framework, never the caller — and is true exactly when the
-attribute carries `optimistic_locking`, or its `identity` appears as the
-`start_attribute` or `end_attribute` of one of the containing Entity's As-Of
-Axes (below). Further categories a later contract designates set the same
-member, so designating one is the whole cost of adding it: no assigning surface
-changes and no rejection joins the vocabulary.
-Because the fact is a function of two levels — a flag on the attribute, and
-axis membership knowable only from the Entity — a frontend derives it while
-normalizing an Entity's declarations, and one derivation serves every frontend.
-
-Derivation carries three consequences worth stating rather than inferring. The
-designation has **no authoring form**: no descriptor key, no schema property,
-no fixture, and no corpus record changes, and a frontend that accepted one
-would be accepting a fact it must compute. It is a member of accepted Metadata
-rather than a lookup a consumer performs, so a surface that resolves a member
-without the Entity around it — a language frontend judging an assignment
-against a class's own declared member — states the same verdict as one that
-has the whole model. And it is a **distinct** fact from the two designations
-beside it: `optimistic_locking` names a role, `read_only` says the caller
-supplies the value once and may not change it, and keeping the three apart is
-what lets a rejection say which of the three it is.
+Derive `framework_owned` during Entity normalization, identically across
+frontends. It is true exactly for an `optimistic_locking` Attribute
+or an endpoint of the containing Entity's As-Of Axes, by Attribute
+Identity. Store this on accepted Attribute Metadata so assignment
+checks need no Entity lookup. Callers cannot declare the flag or supply
+these values. A `read_only` Attribute instead permits an initial value
+but no later change.
 
 `NeutralType` and `NeutralValue` belong to `m-core`; descriptor type and value
 spellings do not cross this interface.
@@ -633,34 +574,23 @@ itself never null, so a nullable `Many` scalar is unconstructible. A scalar
 collection is not a synthetic Value Object and adds no third member variant:
 every consumer reads its multiplicity from this one definition.
 
-Every Index component is a distinct local Attribute of the Index's Entity and
-preserves declaration order. Indices are not inherited and do not repeat
-physical column names; storage consumers resolve those through Attribute
-Metadata. An authored Index never names an As-Of Axis endpoint of its Entity:
-the storage layout ends every Index of a temporal Table with the derived axis
-ends, so an authored end would restate one in an author-chosen position and an
-authored start would replace the end-keyed shape. The derived primary-key Index
-is not authored; its end components are the derivation's.
+An Index lists distinct local Attribute Identities in declaration order.
+Indices are never inherited. Authored indices cannot name As-Of Axis
+endpoints. [Storage Layout](m-storage-layout.md#physical-indices)
+selects physical Columns and appends temporal ends.
 
-`declared_primary_key_index` is the derived Index of the Entity that locally
-declares the key, or absent when it declares none. “Declared” means belonging
-to this Entity's declaration, not explicitly authored. A tableless root retains
-its derived Index; a subtype inheriting its key declares no additional one.
-An Entity's effective key is its membership's `primary_key`, and physical
-primary-key Indices belong to [Storage Layout](m-storage-layout.md).
+The Entity declaring the key, even a tableless root, owns the derived
+`declared_primary_key_index`. Otherwise it is absent. `indices` lists
+it first when present, then `authored_indices` in order. All views
+reuse the same immutable objects through resolution and acceptance.
+`EntityMetadata.index` looks up both kinds by name. Names must be
+distinct within the Entity regardless of components.
 
-`authored_indices` retains the authored sequence. `indices` combines the derived
-Index first, when present, followed by that sequence. All three views reuse the
-same immutable Index objects through resolution and accepted metadata.
-`EntityMetadata.index` looks up both kinds by name. Index Identities are distinct
-within one Entity: the derived Index claims its name against authored Indices,
-and matching components neither cause nor excuse a collision. Resolution checks
-every Index's structure regardless of its provenance. When local key, axis, and
-Index structure is valid, it also independently verifies that the retained
-primary-key Index has the canonical presence, identity, uniqueness, and ordered
-components for the declaration. A mismatch produces
-`metamodel-primary-key-index-noncanonical` at the Entity Location; invalid
-underlying structure retains its own diagnostics.
+Resolution checks every Index's structure. When the local key, axes and
+Index structure are valid, independently verify the derived Index's
+presence, identity, uniqueness and component order. Report
+`metamodel-primary-key-index-noncanonical` at the Entity Location on
+mismatch. Invalid underlying structure retains its own diagnostics.
 
 ## As-Of Axes
 

@@ -547,10 +547,7 @@ construction it may reference any behavioral module it harnesses.
   concrete position and its family-effective member set (`m-inheritance`), orders
   a node's views by accepted relationship declaration order (`m-relationship`),
   and carries the whole-graph pin and each node's milestone edge
-  (`m-temporal-read`). All four were previously reachable only through
-  `m-read-planning`; naming them directly is what makes the vocabulary a snapshot
-  graph is built from legible to every language target rather than an accident of
-  the planner's own closure.
+  (`m-temporal-read`).
 - **`m-snapshot-read --> m-execution-lifecycle`.** Snapshot's write doors refuse
   re-entry from inside a lifecycle handler before they accept a value, and its
   Publication states the representation (`typed` or `wire`) the Read or Stream
@@ -558,14 +555,8 @@ construction it may reference any behavioral module it harnesses.
   `m-read-delivery`, and returned graphs and stream values retain no observation
   record.
 - **`m-snapshot-read --> m-execution`, `--> m-read-delivery`.** A snapshot read
-  runs through the execution runtime and is published from read delivery's
-  judged Page: Snapshot is one Publication delivery invokes, and its publication
-  contract is stated over the Page states delivery owns. The delivery edge is
-  reachable through `m-execution` and is named for the reason the model edges
-  above are, so the vocabulary a snapshot graph is published from is legible
-  rather than an accident of the runtime's closure. Neither runtime module
-  depends on snapshot publication; execution conditions and Page assembly stay
-  separate from the values a snapshot publishes.
+  Execution supplies runtime conditions. Read delivery supplies the judged
+  Page. Neither depends on the Snapshot publication that consumes it.
 - **`m-read-delivery --> m-read-planning`, `--> m-sql`, `--> m-db-port`,
   `--> m-document-codec`, `--> m-temporal-read`, `--> m-execution-lifecycle`.**
   Read delivery turns a validated read into a judged Page: it requests flat-read
@@ -652,21 +643,13 @@ source is `cases` MUST have at least one compatibility fixture tagged to it
 execution port is proven by each language's
 [database-provider test contract](database-provider-test-contract.md).
 
-## Out of scope (round 1)
+## Out of scope
 
-The catalog describes the supported behavior. The following capabilities are
-explicitly outside it.
+Source attributes and sharding are excluded. The `m-dialect` /
+`m-db-port` seam MUST allow future per-tenant or per-source routing
+without restructuring SQL generation or transactions.
 
-| Excluded item | Decision | Rationale |
-|---|---|---|
-| **Source attributes / sharding** | Excluded — but **not a one-way door** | Threading a source through the database layer is pervasive; we don't build it now, but the `m-dialect` / `m-db-port` seam MUST stay able to grow a per-tenant / per-source routing hook. Nothing in the design may *preclude* it. |
-| **Conversation scope (a session spanning transactions)** | Excluded | Snapshot graphs carry values from their own read; no cross-transaction identity or query-result cache is promised. |
-| **Remote / client-server** | Excluded | Three-tier remoting is cleanly separable and not needed to prove the thesis. |
-| **Off-heap storage** | Excluded | An implementation detail with no observable-behavior contract; per-language if ever. |
-| **XML config as a mandate** | Excluded | The canonical YAML / JSON descriptor is the mandated model-input format. |
-| **Codegen as a mandate** | Excluded | The metamodel is mandated; codegen is a per-language technique, never a mandate. |
-
-**Source / tenant routing is not a one-way door.** The database seam is shaped so
-a future per-source routing hook can be added *without re-plumbing* SQL
-generation or the transaction layer. We do not build routing in round 1; we
-design nothing that forecloses it.
+The catalog excludes cross-transaction sessions, identity and query-result
+caching across transactions, three-tier remoting and off-heap storage
+contracts. It mandates the metamodel and YAML/JSON descriptor format
+without requiring XML configuration or code generation.

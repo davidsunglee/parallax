@@ -179,73 +179,20 @@ algebra: `Json` is the storage type a whole occurrence maps to, and where such a
 value is what is being written, its Wire Value is that value itself, whose
 object-member order is the value's own and is not observable state.
 
-**Exactness over convenience.** `numeric` and `timestamp` are strings precisely
-because JSON numbers cannot carry their contracts: a JSON number has no declared
-scale and no guaranteed precision, and a naive round trip through a binary float
-silently changes a value the database would have preserved. `float32`/`float64`
-are numbers because they *are* binary floats; a non-finite float is not a
-`m-core` value and never reaches this table.
+Encode a finite float as the decimal number with the fewest significant
+digits that decodes to the same value at its declared width. Among ties
+choose the nearest number, then the one with an even last significant digit.
+Thus binary64 `562949953421312.25` encodes as `562949953421312.2` and
+binary32 `1048576.25` as `1048576.2`. This fixes the number. Equivalent
+renderings such as `20` and `20.0` remain interchangeable.
 
-**A float's JSON number is the shortest one that decodes back to it.** "A JSON
-number" alone does not pin a binary float down: `0.1` and `0.10000000000000001`
-decode to the same binary64, so two conforming implementations could write two
-*different* JSON numbers for one value — and two different numbers are two
-different documents, so a `then.tableState` authored as `0.1` would pass against
-one implementation and fail against the other, and a whole-occurrence comparison
-(`m-unit-work`) against a subtree some other writer stored would report a change
-where the value never changed. The spelling is therefore the number with the
-**fewest significant digits** that decodes back to the value under the member's
-declared format — binary32 for `float32`, binary64 for `float64` — and, where
-several equally short numbers decode to it, the one **nearest** the value, and
-where two of those are equally near, the one whose **last significant digit is
-even**. All three levels are load-bearing: binary64 `562949953421312.25` is
-decoded from both `562949953421312.2` and `562949953421312.3` — sixteen
-significant digits each, `0.05` from the value each, with no fifteen-digit
-candidate in range — so the first two levels alone still admit two numbers, and
-the third selects `562949953421312.2`. (`1048576.2` / `1048576.3` is the same tie
-for binary32 `1048576.25`.) This fixes the *number*, not its rendering: `20` and
-`20.0` are one JSON number and either may be written, while `0.1` and
-`0.10000000000000001` are two numbers and only `0.1` is admissible. It is what a
-shortest-round-trip float formatter produces, the even-digit tie-break included;
-a fixed-width `17`-significant-digit rendering is not admissible, even though it
-also round-trips.
-
-**A JSON number names the float of the declared width nearest it.** The rule
-above is stated in terms of what a number *decodes back to*, so that decode
-belongs to this table too: a number at a `float32` names the binary32 value
-nearest it and a number at a `float64` the nearest binary64, under IEEE
-round-to-nearest-even, and only a magnitude that would round to an infinity —
-`1e39` at a `float32` — names no value at all. It is the *number* that is read,
-never its rendering or the carrier a host parser put it in: `20` and `20.0` are
-one JSON number, and so are `16777217` and `16777217.0`, so a consumer whose
-parser hands the first of each pair back as an integer and the second as a float
-MUST still answer the same value for both. The one distinction this rule does
-draw is the width, and it is the same one the spelling draws: `1048576.2` names
-binary32 `1048576.25` at a `float32` and a different, exactly-representable
-binary64 at a `float64`.
-
-**Rounding happens once, from the digits.** The number a Wire Value carries is
-the one its digits name, so the declared width is applied to *that* number and to
-nothing else. A consumer whose parser first rounds the digits into a wider
-carrier — a binary64, say — and then narrows that carrier to the declared width
-has rounded twice, and two roundings are not one: `1.0000000596046448` lies above
-the midpoint between binary32 `1.0` and `1.00000011920928955078125`, so rounding
-it once at binary32 names the upper value, while binary64-then-binary32 lands
-exactly on the midpoint and its tie-to-even names `1.0`. Both consumers used
-round-to-nearest-even at every step and answered different values, so a consumer
-that parses into a wider carrier MUST keep enough of the authored number to round
-from it. `float64` is unaffected only because its carrier is already the declared
-width.
-
-*What nearest-value decoding gives up, deliberately.* It is not exact. A number
-no float of the declared width represents exactly is still admitted, and it names
-a **different** value than the one written: `16777217` at a `float32` names
-`16777216`, and `9007199254740993` at a `float64` names `9007199254740992`.
-Refusing it instead cannot be spelled "the number must be exact", because a
-canonical spelling is routinely inexact — `1e30` is the number this table gives
-the binary32 value `1.0000000150474662e30` — so the honest refusing rule is
-"exact **or** already the canonical spelling of the value it rounds to", which
-narrows what a `float32` member may hold rather than how a number is read.
+Decode the authored number directly to binary32 or binary64 as declared,
+rounding once to nearest, ties to even. Reject only magnitudes rounding
+to infinity. Inexact inputs are valid, so `16777217` and `16777217.0`
+MUST both give binary32 `16777216` regardless of parser carrier.
+A parser using a wider carrier MUST preserve enough of the digits to
+avoid double rounding. For example, `1.0000000596046448` rounds up
+at binary32 but through binary64 would round down to `1.0`.
 
 **The codec laws are exhaustive.** For every declared type and managed member:
 
@@ -281,26 +228,10 @@ Json value.
 
 ## What this module does not own
 
-- **Structural shape and semantic location.** Schemas and surface adapters decide
-  where a literal may occur, then resolve a member and call this codec. They do
-  not duplicate the matrix's declared-type grammar.
-- **Where a value sits.** Document shape, presence, absence, unknown keys, and
-  patching belong to `m-document-codec`; the shape of a Wire Snapshot, the member
-  names its keys carry, and **which** members it carries belong to
-  `m-snapshot-read` (*What a materialized value carries*). This module spells the
-  value at a position that exists and grants no consumer a spelling for one that
-  does not: a declared member a Wire Snapshot has no key for has no Wire Value
-  here either, and inventing one — a null for a member the stored document never
-  held — would be reading a value out of this table for a position it was never
-  given. The Model Edition a Wire result was read under (`m-execution`) is
-  likewise no Wire Entity mapping entry and no key of any node: it rides the
-  same result envelope the language surface builds over a Typed result, so a
-  Wire Snapshot spells exactly the stored document's declared members and
-  nothing about the execution that read them.
-- **Comparison.** Which types SQL compares as extracted text and which it casts
-  is a `m-dialect` / `m-sql` decision, stated where the comparison is
-  (`m-document-codec` "Portable leaf encodings"). It is a *consequence* of the
-  spellings here, and the two MUST move together.
-- **Surface error location.** The codec classifies a literal; the consuming
-  predicate, write, case, or document seam adds its member/path location and maps
-  the reason into that surface's vocabulary.
+- Surface adapters resolve the position, invoke the codec and add location
+  and surface-specific error codes. Schemas govern structural shape.
+- `m-document-codec` owns document shape, presence, unknown keys and patches.
+  `m-snapshot-read` owns graph keys. Never invent a Wire Value for a
+  missing member. The Model Edition belongs on the result envelope.
+- SQL extraction and cast decisions (`m-dialect`, `m-sql`) MUST stay
+  consistent with these spellings and the codec's portable leaf encodings.

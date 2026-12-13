@@ -1,13 +1,7 @@
 # m-relationship — Relationship Formation
 
-`m-relationship` owns relationship-specific model-formation rules and the
-immutable symmetric Relationship Facet. It depends on `m-metamodel` and
-`m-model-formation`. It does not own runtime navigation, deep fetch,
-or SQL lowering.
-
-Accepted local Entity Metadata preserves the defining-versus-reverse
-Relationship Declaration union. The fixed resolver resolves references only;
-it does not pair directions, swap joins, or invert cardinality.
+The resolver preserves defining and reverse declarations. The Relationship
+Rule Set checks them and the compiler pairs their directions.
 
 ## Formation contribution
 
@@ -36,30 +30,17 @@ A type mismatch is reported only when both endpoints resolve. Its location is th
 
 ## Validation-time join-endpoint projection
 
-Rule Sets run in unspecified order over one Candidate Metamodel, so a Rule Set
-that needs relationship facts cannot consume the Relationship Facet. The join
-endpoints such a Rule Set needs are, for each **defining** declaration whose
-`join.source` names an Attribute declared on or inherited by the declaring
-Entity and whose `join.target` names an Attribute of the Entity its reference
-establishes, both Identities. Reading them emits no Issue and depends on no other Rule Set's
-outcome.
+Before facets exist, Storage Layout needs the Attributes that have a
+direct role through a join. Project from the Candidate Metamodel without
+emitting issues or relying on another Rule Set's result.
+[`m-model-formation`](m-model-formation.md#invocation-and-ordering)
+governs invocation and issue order.
 
-Restricting the projection to defining declarations loses nothing. A reverse
-declaration introduces no Attribute of its own; the compiler swaps the sides of
-the same join and inverts cardinality for it, so every Attribute any direction
-names is already named by some defining declaration. The projection therefore
-never depends on reverse resolution, which is where most of this module's
-rejections live.
-
-An endpoint of a malformed defining join is not locally resolvable and is
-excluded. Such a model is rejected by this module's own Rule Set, and a consumer
-that classified the excluded Attribute differently in the meantime has not
-changed that outcome — a consumer's own Issue on an already-rejected model is
-permitted and unordered with respect to this one.
-
-`m-storage-layout` is the projection's consumer: accepted Relationship Joins
-designate direct-role Attributes, and its Rule Set must know them before any
-facet exists.
+For each defining relationship resolve the source on its declaring Entity
+and the target on its referenced Entity, including inherited Attributes.
+If both resolve, contribute both Attributes' declaring Identities. Otherwise
+contribute neither. Reverse declarations add no endpoints. An excluded
+endpoint can still incur an independent Storage Layout issue.
 
 ## Facet
 

@@ -1,37 +1,20 @@
 # m-schema-delta — Schema Delta Generation
 
-`m-schema-delta` turns a **Unilateral Evolution** into the ordered dialect
-statements that carry a database from the earlier accepted Metamodel to the later
-one, and a **Coordinated Evolution** into the ordered steps of a **Coordinated
-Migration** (*Coordinated migration*, below). It generates; it never applies. The
-application executes the statements against its own database, performs the
-manual steps, and publishes the later Model Edition only after every one of them
-succeeds, so this module opens no connection, runs no preflight query, and
-schedules no rollout of its own.
+Generate ordered statements for a Unilateral Evolution and ordered
+migration steps for a Coordinated Evolution. Each generator takes only its
+own kind of Evolution. Reject the other kind statically or before planning,
+naming the correct generator. The application executes the plan. Generation
+opens no connection, queries no data and schedules no rollout.
 
-Each generator consumes one kind of Evolution and nothing else. A Coordinated
-Evolution is an equally complete description whose application needs authoring,
-data, or rollout coordination, so it is not an input to schema generation: one
-handed to the Schema Delta generator is refused, at run time where the
-language's types cannot refuse it statically, before anything is planned, naming
-the coordinated generator. A Unilateral Evolution handed to the coordinated
-generator is refused the same way, naming the Schema Delta generator.
+Read declarations, inheritance and Storage Layout from the two endpoints.
+Use the later binding's Dialect for all spellings without branching on
+Dialect Identity. Use the later binding for created or altered tables
+and the earlier one for dropped indices.
 
-It depends on `m-model-evolution` for the description it lowers, on `m-metamodel`
-for the declarations an operation names, on `m-inheritance` for the position each
-Table materializes, on `m-storage-layout` for every logical layout fact, on
-`m-database-binding` for each endpoint's resolved physical tables and their
-constraint names, and on `m-dialect` for every spelling. It composes no
-key, no Column order, and no nullability of its own, and it branches on no
-Dialect Identity: the later endpoint's binding names the backend, and its
-dialect determines the whole output. Every created or altered table is named as
-the later binding places it, and every dropped index where the earlier binding
-placed its table. It never emits a schema or database creation, a table move or
-rename, a data copy, or any sequence allocation. The one sequence statement a
-Schema Delta emits creates the native sequence of a `key-sequence` allocator the
-later binding resolves and the earlier one does not (`m-database-binding`
-*Resolved sequences*); a surviving allocator's sequence is never created, reset,
-altered, or positioned by a Schema Delta, however its consumers change.
+Never create schemas or databases, move or rename tables, copy data or
+allocate sequence values. A Schema Delta creates a native sequence only
+for a newly resolved `key-sequence` allocator. It leaves a surviving
+allocator's sequence untouched regardless of changes to its consumers.
 
 The decision records are
 [ADR 0063](../../docs/adr/0063-model-evolution-is-described-at-model-altitude-and-applied-by-the-application.md)
@@ -54,35 +37,20 @@ CreatedIndex
   unique                       whether it enforces uniqueness
 ```
 
-A Schema Delta is an immutable value. Statements have **no** wrapper and no
-per-statement causal metadata: the physical-operation algebra below is private
-except for the refusal record (*Errors*), and an application applying a delta already holds the Evolution and observes the
-statement that failed. Created-Index provenance is the sole exception, because
-only a physical name lets a host correlate a later uniqueness violation with the
-rollout that created the Index.
-
-Generation is total over its accepted input and deterministic: equal inputs give
-equal values, and equal models give an empty Schema Delta rather than an absent
-one.
+A Schema Delta is immutable and deterministic. Equal models give an
+empty delta. Return plain statements. Expose physical operations only
+on refusal and retain created-index provenance for correlating later
+uniqueness violations.
 
 ## Statements are prefix-safe and deliberately not idempotent
 
-The returned order is executable: every prefix of it can be applied to a database
-at the earlier edition. No statement uses `IF EXISTS` or `IF NOT EXISTS`, because
-a delta states what must happen to a database at a **known** edition rather than
-reconciling an unknown one, and a silently skipped statement would leave the
-later edition published over a schema that never received it.
+Every prefix is executable against the earlier edition. Omit `IF EXISTS`
+and `IF NOT EXISTS`. Only a provider prerequisite, such as an extension
+needed by a new Table's constraints, installs conditionally when absent.
+Never remove it.
 
-The one exception is a provider **prerequisite** — an extension the database
-must hold before a created Table's constraints can be spelled. It is not a
-model-owned object: no edition records it, another schema or an operator may
-already have installed it, and no delta ever removes it, so its statement
-installs it only if it is absent.
-
-Creating a unique Index is the authoritative validation of the data already
-stored. The generator performs no preflight data query: if existing rows violate
-the rule, the creating statement fails, the earlier definition is left intact, and
-the later edition is not published.
+Creating a unique Index validates existing rows. A violation fails that
+statement, leaves the earlier definition intact and prevents publication.
 
 ## The private physical-operation algebra
 
@@ -128,21 +96,10 @@ exactly two shapes, and both leave every stored value where it is:
   subtype still materializes the Columns it declares in its family's Table, and
   nothing is ever written against them.
 
-The second shape is the physical face of one classification rule and not a
-loophole beside it: an empty effective concrete set at both endpoints is exactly
-why `m-model-evolution` reads a value-domain contraction at such a position as
-unilateral, so the same fact that makes the evolution unilateral makes restating
-the Column destroy nothing. Narrowing a domain that rows ARE stored against is
-never unilateral and therefore never reaches this module — the distinction to
-draw is whether the Column stores a shape, never whether the domain grew.
-Moving a scalar member between `ONE` and `MANY` never reaches it either: under
-`Columns` it would move the member between a scalar Column and a
-Structured Column, and `m-model-evolution` classifies every multiplicity change
-as coordinated, so no statement here wraps or unwraps a stored value. Under
-`Columns` a scalar collection arriving in a unilateral evolution brings a
-Structured Column of its own (`m-storage-layout`), whatever element type it
-declares, because its declared Neutral Type names its elements rather than its
-Column.
+Only a position with no effective concrete subtype at either endpoint
+can narrow a value domain unilaterally. Multiplicity changes require
+coordination. A new scalar collection under `Columns` uses one Structured
+Column regardless of element type.
 
 Each physical operation a Dialect can refuse reports its **causal Evolution
 Operations** — all and only the operations whose changed facts asked for it, in
@@ -467,46 +424,23 @@ unsupported-operation refusal carrying every generated operation the Dialect
 cannot spell, a sequence's location being the physical sequence it acts on, and
 the Physical Index Name collision backstop.
 
-**Consumer.** A deploying application performs the steps in order, each only
-after the one before it completes: it drains, relocates, transforms, and updates
-its code where the steps say so, executes each statement, and publishes the later
-Model Edition — from replacement roots, where a drain was required — only after
-the last step. It grants access to created sequences itself. Production
-execution of a migration is the application's; Parallax runs none.
+**Consumer.** Complete each step in order. The application grants access
+to created sequences and publishes the later Model Edition only after
+the last step, using replacement roots when a drain was required.
 
 ## Rule Set boundary
 
-`m-schema-delta` contributes no Model Formation Rule Set, no Issue Codes, no
-Model Compiler, and no facet. Both endpoints are already accepted before an
-Evolution exists, and classification already decided which kind it is, so there
-is no model question left for this module to answer and no input it refuses on
-model grounds. Its two errors are about the selected Dialect
-and about generated names — never about the model.
-
-It also owns no physical fact. Table composition, canonical Column order,
-effective physical nullability, the physical primary key, and the mapping of each
-Index onto the Tables and Columns carrying it are all `m-storage-layout`'s, read
-through each endpoint's compiled facet and re-derived nowhere. What the later edition holds
-that the earlier one does not IS the physical difference; the Evolution decides
-which operations asked for it, and so whether a difference is described at all.
+This module contributes no formation rules, issues, compilers or facets.
+It compares the endpoints' compiled layouts for changes requested by
+the Evolution. Errors concern Dialect support and generated names.
 
 ## Consumer contract
 
-**A DDL-applying application.** Executes `statements` in the returned order,
-stopping at the first failure, and publishes the later Model Edition only after
-all of them succeed. It MUST NOT reorder, deduplicate, or make a statement
-idempotent, and MUST NOT treat a Schema Delta as reversible: no inverse delta is
-produced, because a Unilateral Evolution's inverse is not generally unilateral.
-It retains `createdIndices` as its own rollout ledger; correlating a later
-`m-db-error` uniqueness violation with an entry is what the provenance exists
-for.
+The application MUST NOT reorder, deduplicate, make statements idempotent
+or assume a Schema Delta is reversible. Execute in order, stop on the first
+failure and publish only after all statements succeed. Keep `createdIndices`
+to correlate reported Physical Index Names with the rollout. `m-db-error`
+passes through the driver-reported name without parsing messages or
+consulting this module. A name may have no match.
 
-**`m-db-error`.** Carries the violated Physical Index Name a driver reports, as a
-`m-dialect` value. It never parses a message and never asks this module anything:
-a name that matches no `createdIndices` entry — a primary key, or an Index some
-earlier rollout created — is an ordinary negative correlation.
-
-**A non-relational consumer.** Consumes the same Unilateral Evolution directly
-from `m-model-evolution` and produces no statements at all. That is why the
-description is at model altitude and why this module is a consumer of it rather
-than part of it.
+Non-relational consumers can use the Unilateral Evolution directly.

@@ -1,91 +1,30 @@
 # m-predicate — Predicate Algebra
 
-`m-predicate` defines the framework's recursive **Predicate algebra** and its
-**canonical serialization**: the selection grammar and nothing else. A Predicate
-answers *which objects*; it never states which position they are selected from,
-how they are ordered, how many come back, at which temporal coordinates, or what
-is fetched alongside them — every one of those is a sibling clause of the
-`m-object-query` value that CARRIES a predicate. Recursion therefore buys
-composition of selection logic alone, and the shapes a recursive query
-representation admits by accident — a row cap as a Boolean term, an ordering over
-an eager fetch — have no spelling here rather than a rejection rule.
-
-`m-predicate` depends on `m-metamodel` (resolved predicates are bound to
-canonical Entity, Attribute, Relationship, and Value Object Identities), on
-`m-inheritance` (the `narrow` node constrains a polymorphic entity position
-against the family's effective concrete-subtype set), on `m-relationship` (a
-relationship segment resolves to its compiled direction: oriented join, target,
-and target multiplicity), and on `m-wire` (for serialized typed-literal
-conversion and each scalar type's encoded JSON kind). Relationship navigation
-behavior belongs to `m-navigate`.
-
-The canonical schema is
+A recursive **Predicate** selects objects. Its surrounding clauses
+belong to `m-object-query`. The canonical schema is
 [`core/schemas/predicate.schema.json`](../schemas/predicate.schema.json).
 
-## Positioning (DQ13)
+## Positioning
 
-The core defines **its own higher-level, metamodel-bound algebra** rather than
-adopting a SQL-oriented IR (SQLGlot, Substrait) as the core representation. The
-algebra is deliberately *above* SQL:
-
-- Relationship traversal is a **single navigation** (`Order.items`), not a
-  user-written join with ON-conditions.
-- Temporal joins (the per-axis `<`/`<=`/`>`/`>=` as-of predicates) are
-  **auto-injected** from the as-of model, never written by the user.
-
-A SQL IR forces those joins and predicates to be explicit — the wrong
-abstraction level for a finder language. The algebra translates **down** to SQL
-(`m-sql`); a language **MAY** implement `m-sql` by lowering this algebra onto an
-external SQL IR to get many dialects "for free", but that is a per-language
-decision behind the `m-sql` seam, not a core mandate.
+The algebra binds to the metamodel. Users name navigations. `m-navigate`
+resolves joins and propagates automatically injected temporal predicates.
+`m-sql` lowers the algebra and may use an external SQL representation.
 
 ## Canonical Predicate encoding (serde seam)
 
-A Predicate is a tree of **nodes** with a **format-agnostic canonical
-serialization**. This serialized form is the suite's normative encoding — one
-source of truth so every implementation tests the same Predicate. JSON and YAML
-are two spellings of that one document, and which text formats an implementation
-reads or writes itself is its own decision.
+A Predicate is a tree of single-key objects tagged by predicate kind.
+The canonical document is format-independent. A language chooses which
+text formats it supports and where serde lives under [topology](modules.md).
+Serialization and deserialization execute no predicate.
 
-Every implementation **MUST** provide Predicate serialization/deserialization
-behavior, with **round-trip** tests:
-`serialize(deserialize(op)) == op`. This behavior executes no predicate; its source
-ownership, enforcement scope, and deployable-artifact placement are
-language-owned under the topology rules in [`modules.md`](modules.md). Idiomatic
-per-language re-expressions of a query (fluent builders, etc.) are **illustrative
-only** — never the normative encoding.
-
-The encoding is a tagged object: each node is a single-key object whose key names
-the predicate kind. A field is addressed by a `path` string resolved against the
-model. Examples:
-
-```json
-{ "true": {} }
-```
-
-```json
-{ "eq": { "path": "Order.id", "value": 42 } }
-```
-
-Serialized Predicate literal positions admit only non-null string, number, or
-boolean Wire Values. Arrays and objects remain valid at write and document seams
-for a member declared as Json, but they are not Predicate literals. Static
-Predicate schemas enforce only this model-free carrier shape; declared-type
-grammar is checked after member resolution.
+Serialized literals admit only non-null string, number or boolean Wire
+Values. The schema checks this carrier shape. Declared-type checks follow
+member resolution.
 
 ## Predicate set
 
-`m-predicate` is the canonical Predicate algebra. Its schema covers Boolean
-constants and composition, scalar operations over a field or a bound scalar
-element, explicit quantifiers over every collection kind, single-object presence
-and relationship matching, and Predicate-scoped subtype narrowing. Each node
-below carries a single canonical serialization; a conforming Predicate serde
-implementation **MUST** validate and round-trip every node in
-`predicate.schema.json` unchanged. Executing a node may depend on other core
-modules: `m-metamodel` supplies canonical attributes, relationship declarations,
-As-Of Axes, and Value Objects; `m-navigate` owns behavior over the compiled
-`m-relationship` facet; `m-sql` owns SQL lowering; `m-temporal-read` owns temporal
-interval behavior.
+Every implementation must validate every node in `predicate.schema.json`
+and test canonical round trips (`serialize(deserialize(op)) == op`).
 
 ### Entity spellings in a reference position
 
@@ -96,46 +35,16 @@ Entity-qualified `path`, plus each Subtype Selection alternative.
 `m-object-query`'s own reference positions — the queried `target`, a Sort Key's
 `attr`, an Include Segment's `rel` — carry the identical rule.
 
-**Input is permissive; output is exact.** A bare spelling remains legal at every
-one of those positions and MUST resolve whenever it names exactly one declared
-Entity model-wide. Everything an implementation **serializes** — every predicate
-or query document a frontend emits — MUST carry the resolved canonical Entity
-spelling.
-The two rules are not in tension: an implementation accepts what an author
-writes and emits what the model resolved it to.
+Accept a bare name whenever it identifies exactly one Entity model-wide.
+Serialize resolved Entity references canonically. Split a reference at
+its last capitalized segment, the Entity's local name (`m-metamodel`).
+A relative path has none.
 
-Splitting a reference into its Entity spelling and its member path is
-`m-metamodel`'s parse rule — *the last capitalized segment is the Entity's local
-name* — and needs no model: `parallax.compatibility.Order.id` names the Entity
-`parallax.compatibility.Order` and the member `id`, while `Order.address.city`
-names the Entity `Order` and the member path `address.city`. A relative path
-carries no capitalized segment and so names no Entity; its subject is the object
-the enclosing scope binds (*Paths and scopes*).
-
-Entity Identity is **namespace-qualified** (`m-metamodel`), so one model may
-declare the same local name in two namespaces. A **bare** reference naming such a
-name resolves to **no single Entity**, and a resolver **MUST** reject it
-(`reference-ambiguous-entity-name`) rather than answer it with the first matching
-declaration — that first match would be applicable, lowerable, and wrong,
-answering against one Entity's table for a spelling that names another's equally.
-The canonical spelling is the remedy: it names one of the two exactly, and a
-resolver MUST accept it.
-
-This rule and the two positional rules under *Subtype narrowing* partition one
-condition in resolution order: this one fires when a reference resolves to **more
-than one** Entity and therefore to none; those fire when a reference **did**
-resolve, to an Entity outside the active position.
-
-The refusal is a property of the **reference site**, not of the model. Both
-Entities remain declarable, remain materializable under their exact qualified
-identities, and remain readable through any position that names them
-unambiguously — the canonical spelling, a family root, or a relationship target a
-navigation resolves through a declaration rather than through the predicate's own
-spelling. A position carried **beside** a predicate rather than inside it — the
-queried position a read names, or the target entity of a predicate-selected
-write — admits the same two spellings and resolves by the same rule; the surface
-owning that position names the refusal in its own vocabulary rather than in this
-one.
+Reject an ambiguous bare reference with `reference-ambiguous-entity-name`
+before checking applicability to the active position. This does not
+invalidate either declaration or its qualified references. Query and
+write targets beside the predicate use the same resolution rule with
+their own refusal vocabulary.
 
 ### Paths and scopes
 
@@ -166,7 +75,7 @@ resolver **MUST** reject a path that
 - is spelled for another scope (`predicate-subject-outside-scope`): a relative
   path at the queried position, an Entity-qualified one inside a bound scope, a
   field inside a scalar-element scope, a subjectless operation outside one, or a
-  `narrow` without a target inside an element scope.
+  pathless `narrow` in a scalar or Value Object element scope.
 
 Each segment resolves against declared structure: an Entity's applicable members,
 a value object's declared members (`m-value-object` — a recursive, typed
@@ -189,32 +98,11 @@ still positioned, ordered, limited, and temporally selected by them.
 
 ### Equality and range
 
-Each takes `{ "path"?, "value": <literal> }`. The value becomes a bind placeholder
-in the golden SQL. `path` names an object field; it is omitted exactly when the
-subject is the scalar element a scalar-collection quantifier binds.
-
-| Predicate | SQL operator |
-|---|---|
-| `eq` | `=` |
-| `notEq` | `<>` |
-| `greaterThan` | `>` |
-| `greaterThanEquals` | `>=` |
-| `lessThan` | `<` |
-| `lessThanEquals` | `<=` |
-
-`between` is **one** canonical node over a bounded pair and takes
-`{ "path"?, "lower", "upper" }`; it lowers to `<subject> between ? and ?` (two
-ordered binds: lower, then upper). It is never rewritten into a pair of
-comparisons: inside a quantifier one element must satisfy both bounds together.
-
-**Bound-ordering rule.** The two bounds describe a range, so a `lower` strictly
-greater than its `upper` names an empty range no row can satisfy; a resolver
-**MUST** reject it (`between-bounds-inverted`) rather than emit a predicate that
-silently matches nothing (`m-case-format` rejected vocabulary). Resolution is
-ordered: resolve the subject, decode the lower bound, decode the upper bound,
-then compare the two managed values. A conversion failure therefore wins over
-`between-bounds-inverted`. Only a **strictly** greater lower bound is rejected;
-equal bounds name the single-value range and are legal.
+Use the [scalar operator forms](m-sql.md#per-operator-sql-emission).
+Bind each literal. `between` remains a single inclusive range evaluated
+on one subject. Resolve that subject, decode lower then upper, then
+reject `lower > upper` with `between-bounds-inverted`. Equal bounds
+are legal.
 
 After resolving the subject, a resolver decodes each typed literal with
 `m-wire.decodeWire(member.neutralType, literal)`. Wire failures map to
@@ -272,18 +160,9 @@ the pattern are folded with `lower(...)`: `lower(<subject>) like lower(?)`. The
 pattern binds as authored — an affix form's escaped, wrapped literal keeps its
 case — so the database's `lower` is the only fold either side receives.
 
-**Non-string-member rule.** A string predicate reads text, so its resolved
-member's declared neutral type **MUST** be `String`; a resolver **MUST** reject any
-other member (`string-predicate-non-string-member`, `m-case-format` rejected
-vocabulary), in every scope. This is a **separate** rule from the typed-literal
-one, and the two are checked in order — **subject first**, exactly as a range's
-bound ordering is: the subject resolves, its type is checked against the
-predicate, and only then is the pattern checked.
-
-Ordering them the other way would blame the pattern for the member's problem, and
-— because the algebra's portable literal vocabulary carries `Date` / `Time` /
-`Timestamp` / `Uuid` / `Bytes` as `string`s — would **accept** `startsWith` against
-a `Date` member rather than reject it.
+**Non-string-member rule.** In every scope, resolve the subject and
+reject a declared type other than `String` with
+`string-predicate-non-string-member` before checking the pattern.
 
 ### Membership
 
@@ -293,13 +172,8 @@ this schema revision.
 
 ### Value-object fields
 
-A field inside a value object is addressed by the same dotted `path` as any other
-field (`Order.address.city`, or `geo.country` inside a value-object quantifier).
-`m-sql` lowers it to a dialect-specific extraction from the structured-document
-column and, where the declared type requires one, **casts** it before comparing;
-the extraction spelling, which types cast and which compare as the canonical
-document text, the typed-cast form, and the **bind order** are `m-dialect`
-decisions (`m-sql`), not fixed by this algebra.
+Address a value-object field by dotted `path`, relative inside a
+quantifier. `m-dialect` determines extraction and typed casts.
 
 #### Absence-collapse rule
 
@@ -313,38 +187,13 @@ every operation over the field:
 - the selected value is an explicit **JSON `null`**;
 - an **intermediate segment is a non-object** (a scalar or array blocks descent).
 
-In every one of these the extraction yields SQL `NULL`, so a comparison, a range,
-a membership test, and a string predicate are neither true — the row is
-**excluded**, exactly as the scalar `notEq`/`notIn` null behavior above. The
-negative forms are not exceptions: `notEq`, `notIn`, and `notLike` over a
-not-present field yield `NULL`, not true, so absence never satisfies a negative
-predicate. `isNull` is true **exactly** on the rows a comparison excludes for this
-reason (all four not-present states); `isNotNull` is its complement. An
-implementation **MUST NOT** distinguish JSON `null` from a missing key or a null
-column at the predicate level — the states stay distinguishable in the stored data
-but are indistinguishable to the algebra.
+Each yields SQL `NULL` at any depth. Comparisons, ranges, membership
+and string predicates, including negative forms, yield unknown.
+`isNull` matches all four states and `isNotNull` matches none.
 
-This collapse is a **predicate observation**, not a stored-data-validity verdict.
-It decides whether a predicate matches and nothing else. In particular, it does
-not make a missing or JSON-null required member valid, authorize a result
-materializer to discard the contradiction, or turn a wrong-kind occurrence into
-conforming stored data. A read may therefore both exclude a row from an ordinary
-comparison for the reason above and report that the stored member violates its
-declared shape when that row is otherwise materialized. The predicate answer stays
-the same in either case.
-
-The distinction also fixes the judging boundary. SQL extraction never judges a
-document's declared shape: it follows the requested path and applies this collapse
-at any depth. Classified decoding starts at an `m-document-codec` Logical Judging
-Root: the Entity or one of its top-level Value Object occurrences. Materialization
-classifies each occurrence on a requested branch and advances a Logical Judging
-Cursor only through a conforming carrier, so a requested deeper member returns a
-finding for malformed stored state without scanning siblings. A multi-segment
-placement used only to lower a predicate creates no such cursor and performs no
-judgement. Consequently path depth and physical placement never select a second
-validity rule: every requested position within a logical root has the
-`m-document-codec` verdict under either layout, while every predicate extraction
-retains the collapse defined here.
+Predicate extraction creates no Logical Judging Cursor. Publication
+still judges requested positions under `m-document-codec`, including
+missing required members and malformed carriers, under either layout.
 
 ### Quantifiers
 
@@ -373,46 +222,10 @@ unknown               false true   false
 empty collection      false true   true
 ```
 
-`all` succeeds only when every evaluation is **true**: false and unknown both fail
-it, so `all(p)` is not `none(not p)` wherever `p` can be unknown. Matching a
-non-empty collection all of whose elements satisfy `p` is the explicit
-conjunction of a bare `any` with `all(p)`.
-
-Separate quantifiers bind separately, and their elements may differ: two `any`
-nodes over the same collection, joined by `and`, are satisfied by two different
-elements, while one `any` whose `where` is their conjunction requires one element
-carrying both. That distinction is observable and load-bearing:
-
-```yaml
-# two quantifiers — MATCHES when different phones satisfy each:
-and:
-  operands:
-    - any: { path: Customer.address.phones, where: { eq: { path: type, value: home } } }
-    - any: { path: Customer.address.phones, where: { eq: { path: number, value: '555-9999' } } }
-
-# one quantifier — matches only when ONE phone satisfies both:
-any:
-  path: Customer.address.phones
-  where:
-    and:
-      operands:
-        - eq: { path: type, value: home }
-        - eq: { path: number, value: '555-9999' }
-```
-
-Quantifiers nest: a `where` may quantify a collection of the element it binds,
-with a path relative to that element. Negation complements the complete predicate
-exactly where it is authored and never moves across a quantifier:
-
-```yaml
-# some line has no urgent tag — not "the order has no urgent tag anywhere":
-any:
-  path: Order.lines
-  where:
-    none:
-      path: tags
-      where: { eq: { value: urgent } }
-```
+`all` fails on unknown, so it differs from `none(not p)`.
+Separate quantifiers can match different elements. A nested quantifier
+addresses its collection relative to the enclosing element. Negation
+stays where authored and never moves across a quantifier.
 
 **Carriers.** A collection stored as SQL `NULL`, a missing key, an explicit JSON
 `null`, a JSON scalar, or a JSON object holds **zero elements** to a quantifier, as
@@ -431,13 +244,6 @@ string `"42"` does not satisfy `eq 42`, and that element fails `all`. A
 correct-kind element is compared through the ordinary typed projection; the kind
 check is not canonical stored-data validation, and a conversion the database
 cannot perform fails the statement through the execution error route.
-
-```text
-integer collection   any(eq 42)   none(eq 42)   all(eq 42)
-[42]                 true         false         true
-["42"]               false        true          false
-[42, "42"]           true         false         false
-```
 
 ### Presence
 
@@ -460,20 +266,9 @@ for **true** — false and unknown do not match. The match is existential over t
 visible candidates the relationship declares (correlation, propagated temporal
 visibility, and the target's family), so several candidates are inputs to match,
 not an error, and an operand-local `narrow` may decide which candidates match.
-`notExists` is the complement of the complete match:
-
-```text
-visible candidates                                exists(p)   notExists(p)
-none                                              false       true
-at least one makes the complete p true            true        false
-every one makes the complete p false or unknown   false       true
-```
-
-Matching is not a dotted comparison guarded by presence. `exists(p)` over a
-present target whose `p` is unknown is false, so `notExists(p)` admits it, as it
-admits an absent target; the negation of a dotted comparison stays unknown for
-both (*Single-valued traversal*). A dotted path inside `where`, and a dotted prefix
-before the matched relationship, remain single-valued traversals with their own
+`notExists` complements the complete match, including when every operand
+is unknown. A dotted path inside `where` and a dotted prefix
+before the matched relationship remain single-valued traversals with their own
 cardinality rule; an absent prefix reaches nothing to match, so `exists` is false
 and `notExists` true.
 
@@ -513,37 +308,20 @@ dotted traversal and are unchanged.
 | `not` | `{ "not": { "operand": op } }` |
 | `group` | `{ "group": { "operand": op } }` |
 
-Operand **order is significant** (it is preserved through serde and drives bind
-order). The first-class **`group`** node explicitly nests a sub-expression so
-precedence round-trips unambiguously: a *prefix* surface (`group(a.or(b)).and(c)`)
-and a *fluent* surface (`a.or(b).group().and(c)`) are per-language DX only and
-**MUST** serialize to the same canonical `group` node. Because `and` binds tighter
-than `or`, `(a or b) and c` requires a `group`, whereas `a or b and c` parses as
-`a or (b and c)` and needs none — the two are distinct canonical nodes with
-distinct golden SQL.
+Preserve operand order through serde and binding. Every surface must
+serialize explicit grouping as `group`. Since `and` binds tighter than
+`or`, `(a or b) and c` requires a group and `a or b and c` does not.
 
 ## Relationships
 
-Relationships are traversed **by canonical Relationship Identity** — never as a
-user-written join. A to-many relationship is a collection and is reached only
-through a quantifier, whose `where` resolves **against the related Entity**: its
-paths are relative to the bound Entity (`sku`, `product.category`). A to-one
-relationship is a single member: dotted paths continue through it, `exists` /
-`notExists` test its presence or match its target against a `where` resolved
-**against the related Entity**, and a path-targeted `narrow` tests its subtype.
-`m-navigate` owns relationship behavior over the compiled `m-relationship` facet,
-and `m-sql` lowers quantifiers to correlated sub-selects and to-one navigations to scalar
-subqueries or, where a target is proven unique, shared joins, so no traversal
-multiplies the queried entity's rows.
+Traverse by canonical Relationship Identity. Quantify to-many
+relationships. To-one relationships support dotted traversal, presence,
+matching and target-local narrowing. `m-navigate` owns join behavior.
 
 ## Subtype narrowing
 
-`m-inheritance` owns the shared **Subtype Selection** value, its canonical
-construction, and its model-aware resolution inside a polymorphic position. The
-`narrow` node here is **Predicate-scoped**: it narrows the active position for
-its own inner predicate and is therefore a filter. Whole-result narrowing is
-`narrowTo` on the Object Query and has no spelling in this grammar, so the two
-can never be confused for one another:
+A `narrow` filters within its own scope. `m-inheritance` owns Subtype
+Selection and `m-object-query` owns result narrowing.
 
 | Predicate | Encoding | Meaning |
 |---|---|---|
@@ -559,39 +337,11 @@ the selection's resolved position, so a concrete-subtype-declared attribute
 becomes referenceable there. A subtype test alone carries the constant `true`
 operand.
 
-```yaml
-# target: Animal (root); narrow to Pet (abstract subtype -> Dog, Cat):
-narrow:
-  to: [Pet]
-  operand: { "true": {} }
-```
-
-**Target-local narrowing.** With `path`, the Subtype Selection resolves against
-the to-one target that path reaches — through single members only — and `operand`
-reads that target with relative paths:
-
-```yaml
-narrow:
-  path: Order.customer
-  to: [VipCustomer]
-  operand:
-    greaterThan: { path: creditLimit, value: 100 }
-```
-
-An absent target, and one outside the selection, make the node **false**; a
-selected target keeps the operand's true, false, or **unknown** — narrowing does
-not truth-normalize it. Ordinary negation complements the completed node, so
-negating it includes absent and unselected targets but leaves an unknown operand
-unknown:
-
-```text
-reached target                     narrow     not(narrow)
-absent                             false      true
-present, outside the selection     false      true
-selected, operand true             true       false
-selected, operand false            false      true
-selected, operand unknown          unknown    unknown
-```
+**Target-local narrowing.** With `path`, resolve the selection against
+the to-one target reached through single members. Evaluate `operand`
+with relative paths. Absent or unselected targets give false. A
+selected target preserves the operand's truth, including unknown,
+which stays unknown under negation.
 
 The selection is a filter over one reached target, not a request for a narrowed
 Include view or a narrowing of the returned roots, and it applies the cardinality
@@ -601,51 +351,24 @@ needs no `path`: it tests the element, and it does not restrict which elements t
 quantifier ranges over — `all` over a subtype test requires every element to pass
 it.
 
-Subtype Selection construction and the clamp/resolve/union/subset rule are
-specified once in `m-inheritance`. This module adds these operand consequences:
+Apply `m-inheritance` resolution at the active position.
 
-- **Redundant narrowing is valid.** Narrowing a position to itself (an abstract
-  subtype `to` its own name, or `to` a list whose union equals the position's set)
-  is a no-op that still lowers to the tag/branch selection for those concretes.
-- **Broadening is invalid.** Narrowing the active position to a subtype **outside**
-  it — even one sharing the family root — is rejected (`narrow-outside-position`).
-  The check is against the **active** position, so a **nested** `narrow` cannot
-  broaden back out of the set the enclosing `narrow` established. A `to` list that resolves to the empty set
-  is rejected (`narrow-empty-effective-set`) (`m-case-format` rejected vocabulary).
-- **A concrete-subtype attribute needs a compatible narrowing scope.** Referencing
-  a concrete-subtype-declared attribute at a position whose effective set is not a
-  subset of that subtype's is rejected
-  (`subtype-attribute-outside-narrow-scope`); wrapping the predicate in a `narrow`
-  to that subtype makes it valid.
-- **An attribute reference outside the active position's family is rejected
-  outright.** The rule above is the **family** half of one positional rule: an
-  attribute reference is applicable only where the active position's effective set
-  is a subset of the referenced Entity's. When the referenced Entity and the active
-  position share **no** inheritance family — an unrelated Entity, or one in another
-  family — no `narrow` can make the reference applicable, so it is rejected as
-  `attribute-outside-active-position` rather than as a scope a narrow could fix. The
-  two rules partition one condition: same family, `subtype-attribute-outside-narrow-scope`;
-  different family, `attribute-outside-active-position`. Both presuppose a
-  reference that **resolved**; one whose bare spelling two namespaces share
-  resolves nowhere and is `reference-ambiguous-entity-name` (*Entity spellings in
-  a reference position*).
-- **An order key's attribute reference is checked at the position it orders.**
-  A Sort Key names an attribute exactly as a predicate does and takes the same
-  positional rule, but the position it is asked of is the one its **ordered rows**
-  occupy: the query's own `narrowTo` clause, which is a sibling of `orderBy`
-  rather than a node between them. A Predicate-scoped `narrow` is a filter and
-  moves nothing. So ordering an abstract position by a concrete subtype's
-  attribute is rejected, and ordering that same position **narrowed to** that
-  subtype is not (`m-object-query`).
+- Redundant narrowing is legal and still lowers to tag or branch
+  selection. Reject broadening, including inside a nested `narrow`,
+  with `narrow-outside-position`, and an empty resolved set with
+  `narrow-empty-effective-set`.
+- An Attribute applies only if the active position's effective set is
+  a subset of the referenced Entity's within the same family. Reject
+  failure as `subtype-attribute-outside-narrow-scope` within a family
+  and `attribute-outside-active-position` outside it.
+- Check Sort Keys against the result position after `narrowTo`.
+  Predicate-scoped narrowing cannot change that position.
 - **Serde writes canonical selection order.** Two selections are equal regardless
   of authored order, and serialization orders alternatives by
   `EntityIdentity.sort_key`. Distinct selections that resolve to the same effective
   set (`to: [Pet]` versus `to: [Cat, Dog]`) remain distinct canonical nodes.
 
-`narrow`'s lowering — tag-equality / `in` selection under `table-per-hierarchy`,
-`union all` over the selected concrete tables under `table-per-concrete-subtype`,
-and grouped branch predicates when a branch carries a concrete-subtype predicate —
-is fixed by `m-sql`.
+`m-sql` owns tag and branch lowering.
 
 ## Semantic elaboration boundary
 

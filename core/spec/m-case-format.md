@@ -162,13 +162,6 @@ of key order and insignificant whitespace (`m-document-codec`). The rule covers
 both `then.tableState`, which asserts the document a write produced, and
 `given.fixtures`, which supplies the document a read starts from.
 
-This is normative here rather than left to each provider because the two engines
-genuinely disagree: Postgres `jsonb` normalizes on storage and `=` is already
-structural, while MariaDB `json` is a text alias whose `=` is key-order and
-whitespace sensitive, so `=` cannot decide it. Under Relational Document Layout most
-of an asserted row is one document cell, so a case author must be able to write it
-in the order that reads best and get the same verdict on both dialects.
-
 **A document-valued bind is authored as the document, never as its rendered text.**
 Wherever a `?` carries a **composite** structured document — an object or an array:
 the atomic value-object write bind, a Relational Document Layout `INSERT`'s complete
@@ -258,165 +251,71 @@ only when every named dialect fails to open.
 
 #### How a case spells an Entity
 
-Every case field that ROUTES by model identity — an `objectQuery`'s own
-`target`, a `writeSequence[].entity`, a
-keyed or conflict write's `entity`, and a predicate write's `target.entity` —
-carries an Entity spelling under `m-metamodel`'s identifier constraint and parse
-rule: an Entity's local name begins capitalized and every namespace segment is
-lowercase. Each admits the two spellings a reference position admits
-(`m-predicate`) — the bare local name, legal wherever it names exactly one
-declared Entity of the case's model, or the canonical `<namespace>.<Entity>` —
-and resolves by the same rule.
-
-This is addressing vocabulary. It is distinct from the *result* vocabulary a
-case asserts — `then.graph` root keys, narrowed-view keys, and `_type` —
-which names what a read materialized rather than what it addressed, and keeps
-its own rule stated with each. The two are spelled differently on purpose, and a `then.graph` root key is where that is easiest to
-get wrong: it is the queried Entity's **local** name, derived by resolving the
-query's own `target` and taking the resolved Entity's local name, never the
-canonical spelling `target` itself now carries. `_type` is what disambiguates
-inside a graph whose family shares a local name across namespaces: it always states
-the node's canonical Entity name.
+Route queries and writes by Entity reference (`m-metamodel`, `m-predicate`):
+canonical `<namespace>.<Entity>` or a bare local name unique in the case
+model. The local name starts capitalized and namespace segments are lowercase.
+Result keys follow separate rules. `then.graph` uses the queried Entity's
+local name, while `_type` always names the node's canonical Entity.
 
 #### Read targeting (`objectQuery.target`)
 
-Every read names the entity it targets, **inside its own query**. A read case
-carries one `when.objectQuery`, and every **read step** of a scenario
-case carries one `objectQuery` of its own; each names its `target`. No envelope
-repeats it as a sibling field, so a read is ONE document and the pairing cannot be
-half-authored.
+A read case and every scenario read step carry `target` only inside
+`objectQuery`. It identifies the queried position (`m-inheritance`), which
+can be abstract.
 
-`target` names the **queried position** the query starts from. When an
-entity participates in an inheritance family (`m-inheritance`), that position may
-be abstract: an abstract **root** targets the whole family (its **effective
-concrete set**), an abstract **subtype** targets its concrete descendants, and a
-concrete subtype targets itself. A non-inheritance entity's effective concrete set
-is the entity itself.
+The harness MUST check every queried-entity reference against `target`:
+top-level predicates, Sort Keys, nested Value Object paths, navigation
+relationships and first Include Path segments. A reference class's
+effective concrete set MUST be a subset of the target's (equality for
+non-inheritance Entities). Navigation predicates resolve against the
+related Entity instead.
 
-`target` is a first-class, machine-checkable field, not documentation: a
-model-aware harness cross-checks the query against ITSELF — every queried-entity
-`Class.attribute` / `Class.relationship` reference it carries (the class part of
-each top-level predicate, Sort Key, nested-value-object path, navigation
-relationship, and the relationship of each Include Path's first segment) MUST be **consistent** with `target`; a
-navigation's inner predicate resolves against the *related* entity and is not
-cross-checked. The
-cross-check is **family-aware**: a reference class `C` is consistent with the
-target `T` when `C`'s effective concrete set is a **subset** of `T`'s — a subtype
-of an abstract target is consistent, a sibling or a broader position is not. For a
-non-inheritance entity the effective set is the entity itself, so "subset" reduces
-to the pre-inheritance "equal".
+Reads must also satisfy `m-predicate`'s stricter active-position rule
+after `narrowTo` and enclosing `narrow` clauses, including the ordered
+position for Sort Keys. Validate each Subtype Selection pre-SQL. Use
+`rejected` cases to assert refusals.
 
-This cross-check reads the query's declared `target` and is deliberately
-weaker than the rule it guards: `m-predicate`'s positional rule asks
-each reference of the **active position** — the queried position as narrowed by
-the query's `narrowTo` clause and re-narrowed by every enclosing `narrow`, and,
-for a Sort Key, the position the ordered rows
-occupy — and classifies a violation as `subtype-attribute-outside-narrow-scope`
-or `attribute-outside-active-position` (below). A read case whose references pass
-this cross-check can still be refused by that rule, and MUST be authored so it is
-not: a `rejected` case is the shape that pins the refusal.
+Abstract targets materialize complete concrete instances. Every
+materialized inheritance participant carries `_type` in `then.rows`,
+`expectRows` and graphs. Never project `_type` as SQL. For an abstract
+table-per-hierarchy target project the raw tag and derive `_type` from
+the `tagValue` map. Concrete-target reads project only the concrete
+instance's columns and derive `_type` from the target.
 
-An abstract-target read (an abstract `target`, or an abstract position constrained
-by the query's `narrowTo` clause) materializes complete concrete
-instances. Every leaf stating an inheritance participant, whatever its target — a
-`then.rows` entry, an `expectRows` entry, or a graph node — carries the
-**`_type`** key (`m-inheritance` *Materialized field keys*). It is **not
-projected as SQL**: under `table-per-hierarchy` an abstract target's golden SQL
-projects the **raw tag column** (`m-sql`, resolved Q6) and the harness materializes
-`_type` from the tag metadata map (`tagValue` -> canonical Entity name) — an
-independent, metadata-derived recomputation like the as-of and PK-allocation
-oracles. A **concrete-target** read projects only that concrete instance's columns,
-and the harness derives its `_type` from the target Entity. Every Subtype
-Selection a query carries is validated pre-SQL against the family's effective
-concrete-subtype set (`m-inheritance`); an invalid selection is a `rejected` case
-(see the narrow rules in *Rejected cases*).
+Both assertions use the same SQL (`m-sql` *Read projection*):
 
-**A "complete concrete instance" reads differently through each result
-member** (*Read result form*, below), so what ELSE a leaf carries beyond
-`_type` diverges by assertion over one and the same read:
+- `then.rows` states the full non-Document Concrete Selection Mapping in
+  table-wide semantic tier order (root-first ancestry, local declaration
+  and canonical concrete order within tiers). Inapplicable cells are null.
+- Graph nodes at every level, including `expectGraph`, carry only inherited
+  and own members. Omit sibling columns entirely.
 
-- **`then.rows`** is the flat view of the read's scalar columns: every leaf carries
-  the full non-Document **Concrete Selection Mapping** cell sequence in table-wide
-  semantic tier order, with root-first ancestry, local declaration order, and
-  canonical concrete order stable only within a tier. A cell whose member does not
-  apply to the row's concrete is `null`, the fixed superset every row of the
-  position occupies (`m-sql` *Read projection*).
-- **`then.graph`**, at **every level** — a root or an included level, of a read
-  or of a scenario step's `expectGraph` — is the
-  **per-variant node shape**: each node carries **only its own branch's
-  members** — its inherited chain plus its own declared attributes — and
-  **omits every sibling branch's column entirely**, with **no null sibling
-  padding** — a materialized `Dog` node has no `indoor` key to be null, exactly
-  as an ordinary (non-inheritance) instance never carries an undeclared member.
-  This per-variant reduction is **materialization-time** narrowing: the target
-  position fixes the family, physical Table/branch shape, and Concrete Selection
-  Mapping cells, and the read's SQL is the same under either assertion (`m-sql`
-  *Read projection*). Graph assembly — never branch shape or the sequence —
-  narrows values to the variant's own declared shape.
-  `m-inheritance-003`/`-013`/`-015`/`-052` (`then.rows`) and their `then.graph`
-  siblings `m-inheritance-106`/`-107`/`-108`/`-109` are this divergence's own
-  pair: one read, stated both ways.
+Key deep-fetch views by relationship name. For narrowed polymorphic
+navigation use `<rel>[<Concrete>,<Concrete>]` with the local relationship
+name and family variant spellings in canonical Entity Identity order
+without spaces ([view keys](m-read-planning.md#polymorphic-and-narrowed-deep-fetch)).
+Equivalent narrowings share a key distinct from the broad view. Use `narrow-outside-relationship-target` for a selection escaping
+the relationship target.
 
-A **deep-fetch `then.graph`** keys each eager-fetched related set under the
-**relationship name** — or, for a **narrowed polymorphic navigation** (`m-read-planning`,
-`m-inheritance`), under the **derived narrowed view key** `<rel>[<Concrete>,
-<Concrete>]` (the local relationship name, the effective concrete-subtype set in
-canonical alphabetical order by entity name, no spaces). Equivalent authored
-narrowings (`narrowTo: [Pet]` vs `[Cat, Dog]`) key the same view; a broad and a narrowed navigation over one relationship
-key **different** views. A segment `narrowTo` escaping the relationship target's effective set is a
-`rejected` case (`narrow-outside-relationship-target`).
-
-Graph comparison distinguishes collection kinds. Root result sets and
-relationship collections compare as multisets (relationship `orderBy` is graded
-separately), while a Value Object occurrence with `multiplicity: many` and a
-scalar collection — an Attribute or Value Object Attribute with
-`multiplicity: many` — compare positionally because their order is semantic.
-Duplicate Value Object elements and duplicate scalar elements remain distinct.
+Compare roots and relationships as multisets, grading relationship
+`orderBy` separately. Compare `multiplicity: many` Value Objects and
+scalar collections positionally, preserving duplicates.
 
 #### Structurally empty reads
 
-A read whose result position resolves to **no** concrete subtype — an
-unnarrowed abstract target with no composed concrete descendant (`m-inheritance`
-*Positions with no composed concrete subtype*) — issues no statement (`m-sql`
-*Inheritance — a position with no concrete subtype*). Its case authors that
-observation rather than omitting it:
+Only ordinary `read` cases can author an empty statement list. Model-
+and query-aware validation requires it exactly when the result position
+has no concrete subtype or a page starts at or beyond the declared
+`limit`. Every other read executes even if no stored row matches.
 
-```yaml
-shape: read
-when:
-  objectQuery:
-    target: parallax.compatibility.Concept   # composes no concrete subtype
-    predicate: { "true": {} }
-then:
-  statements: []
-  rows: []
-  databaseCalls: 0
-```
+Author `then.statements: []`, `then.databaseCalls: 0` and the empty result
+(`rows: []`, empty graph root list or `graphs: []`). Omit `referenceSql`
+and `storedDataIssues`. Includes and streams follow the same rule. A page
+also states `then.page: { hasNext: false }`.
 
-`then.statements` stays required and is empty, `then.databaseCalls` is required and
-`0`, and the result member is the empty observation its result form already has:
-`then.rows: []`, a `then.graph` whose root list is empty, or `then.graphs: []`.
-The case carries no `referenceSql`, since no naive statement can read a position
-no table describes, and no `storedDataIssues`, since no row reaches delivery.
-Includes and a `when.stream` or `when.page` member change none of this: there are
-no root rows to fetch beneath, a delivery ends at its first page, and a page states
-`then.page: { hasNext: false }`.
-
-A paged read is the one other read that issues no statement: a page whose
-`when.page.offset` is at or past the query's declared `limit` (`m-read-delivery`
-*Paged delivery*). Its case authors the same empty observation, for the same
-reasons — no statement runs for a naive one to cross-check, and no row reaches
-delivery — beside `then.page: { hasNext: false }`. Its emptiness follows from the
-declared limit and the position alone, which is what grades it.
-
-The relaxation is the ordinary `read` shape's alone, and the schema can only
-admit it. Model- and query-aware validation decides it: an empty statement list
-is valid exactly where the reader's result position is empty or its page starts at
-or past its declared limit, such a read authors no statement, and every other read
-authors and executes its statement even when no stored row matches. A live root whose Include targets an empty
-position needs nothing new: the root and every live level author their
-statements, the empty level authors none, and `then.graph` shows the requested
-view loaded empty (`[]`) or null.
+A live root with an empty Include position still authors statements for
+the root and each live level. The empty level has no statement and its
+loaded view is `[]` or null.
 
 #### Read result form
 
@@ -444,176 +343,63 @@ chooses is an **assertion over that read**, never the read itself, keyed on
   as its document. An `access` step navigates an already-materialized snapshot
   relationship and issues no read.
 
-`then.rows` and `then.graph` differ only in what they state of one read: the
-`then.rows` reads over `customer` state its scalars while their statements carry
-`address`. Abstract-target per-variant narrowing (`then.graph`'s per-variant
-node shape versus `then.rows`'s concrete-superset row) is a graph-assembly shape
-difference over the same Concrete Selection Mapping, not a projection difference.
-
 #### Milestone-set graphs (`then.graphs`)
 
-A single-instant read materializes **one** snapshot graph, asserted by
-`then.graph`. A **milestone-set** read — `history` (the full milestone set) or
-`asOfRange` (every milestone overlapping the window) — materializes **one graph
-per milestone**, asserted by **`then.graphs`**: an ordered array of `{pin, graph}`
-entries. `then.graphs` coexists with `then.graph` exactly as `then.rows` does — a
-single-instant read carries `graph`, a milestone-set read carries `graphs` — and a
-read case satisfies its `then` requirement with any one of `rows` / `graph` /
-`graphs`.
+Use `then.graph` for a single-instant graph. For `history` (all milestones)
+or `asOfRange` (all overlapping milestones), `then.graphs` is an ordered
+array of `{pin, graph}`. Each pin names the milestone's own from-instant
+per declared dimension (`valid-time` or `transaction-time`), never the
+window bounds. Each graph uses `then.graph`'s shape at that pin and query
+target without deep-fetch includes (`m-snapshot-read`).
 
-Each entry's **`pin`** is the milestone's OWN edge coordinate — its from-instant
-per declared dimension, keyed by `valid-time` or `transaction-time` — and its
-**`graph`** is the plain-value graph materialized at that
-pin, the same root-class-keyed shape as `then.graph`. The pins are **milestone
-pins, not a shared root pin**: `history` returns each milestone pinned to its own
-from-instant, and `asOfRange` returns every overlapping milestone independently
-pinned to its own from-instant (never to the window bounds) — the
-`m-temporal-read` edge-point read, now observed as a graph per milestone. The
-single root query returns the whole milestone set in one Database Call; the
-harness partitions those rows by milestone pin (matching each pin's per-axis
-from-instant to the row's from-column) and asserts each partition equals its
-declared graph. The pins are **pairwise disjoint** — every milestone belongs to
-**exactly one** declared graph, so an overlapping or duplicated pin (two graphs
-claiming the same milestone) is a loud failure, as is a milestone matched by no
-pin. (A v1 milestone-set graph carries **no** deep-fetch includes —
-history-with-includes is the `snapshot-history-includes` feature
-(`m-snapshot-read`) — so each graph is rooted at the read's own query `target`.)
+The eager root query fetches the set in one Database Call. The harness
+matches each row's per-axis from-columns to exactly one pin and checks
+each partition against its graph. Duplicate pins and unmatched rows fail.
 
 #### Streamed reads (`when.stream`)
 
-A read case is **streamed** when its `when` carries the context member
-**`stream`**, whose sole field **`batchSize`** is the page size the client asks
-for, counted in **root positions** and never in included relationship rows. The
-member is **prescriptive**: its presence states
-that the read is delivered one root at a time in the Continuation Order over
-keyset-paged root statements, not that an eager read happened to be executed
-that way.
+`when.stream.batchSize` prescribes keyset delivery of one root at a time
+in Continuation Order, independent of representation. Count root positions,
+never child rows. Author `then.graph` or `then.graphs` as for an eager read,
+preserving membership, order, contents and milestone partition. Do not
+use `then.rows`.
 
-It names **no representation**. Delivery is the verb and the namespace stays the
-surface's, so an implementation satisfies a streamed case through whichever
-streamed read it exposes; two surfaces over one materialization are `m-wire`'s
-subject, not this one's.
+Concatenate each page's statements in order in `then.statements` (or the
+scenario read step's `statements`). Each page costs `1 + L`: its root plus
+one statement per non-elided child level. Count every authored statement.
+Grade these properties independently of SQL text (`m-read-delivery`):
 
-`when.stream` is admitted beside `then.graph` and beside `then.graphs`, and never
-beside `then.rows`, which has no streamed peer: its flat observation states a whole
-result rather than roots delivered one at a time.
+- Bind `batchSize` plus one lookahead root, capped at the remaining
+  declared `limit`. Deliver at most `batchSize`, excluding the lookahead.
+- The first page has no seek. Each subsequent page continues from the
+  previous page's last delivered root, using all Continuation Order
+  coordinates (null tests for nulls). Milestone edges follow the key,
+  with each axis start bound as a canonical instant.
+- Stop on a short response or the declared limit. Otherwise continue
+  on a full response. Never issue a terminal probe.
 
-The member has a **second placement**: a scenario READ step (*Streamed read
-steps*, below). It means one thing in both — this read is delivered one root at a
-time — and is graded by the same properties in both. What differs is only where
-the pages are authored: a `read` case's whole `then.statements`, a step's own
-`statements`.
-
-**What the case asserts is the whole delivery, page boundaries included.**
-`then.statements` is the ordered concatenation of the pages' own statement
-groups: each page is an ordinary read of a bounded root query (`m-read-delivery`),
-so a page costs the ordinary `1 + L` — its root statement plus one statement per
-child level `m-read-planning` does not elide — and the page loop adds nothing to
-that ceiling. The root
-statements are **not one repeating text**: the first page's carries no seek
-conjunct, so it differs from every later page's; two continuing pages differ from
-each other wherever their coordinates differ in NULLNESS, a null one being sought
-through a null test rather than through a comparison; and two child levels of the
-same relationship differ whenever their pages gathered different numbers of
-parent keys. A flat ordered list of `{sql, binds}` states all of that with no new
-authoring form.
-
-Three properties of that list are graded independently of the SQL text:
-
-- **The page size is honored.** A page's root statement binds its requested size,
-  which is `batchSize` plus the one **lookahead** root a page reads past its batch
-  and never delivers — or, where a declared `limit` leaves no more than a batch
-  undelivered, exactly that remainder, which carries no lookahead because the
-  limit is a read boundary rather than a filter. The page delivers at most
-  `batchSize` roots either way.
-- **The continuation is the previous page's own last root.** A page after the
-  first binds the Continuation Order coordinates of the root the previous page
-  delivered last — one per term of that order. This is what makes a streamed case
-  `query-result-dependent` even when it declares no includes at all (see *Compile
-  eligibility*, below). A milestone-set read's order carries the milestone edge
-  after the key, so its coordinates include each declared axis's own start
-  instant, bound in the canonical instant spelling every other instant bind
-  carries.
-- **Exhaustion is proven, not assumed.** A page shorter than the size it
-  requested ends the delivery; one that came back full proves another page
-  follows. The lookahead root is what decides that, so exhaustion costs **no**
-  terminal statement of its own, not even where the delivered roots fill the
-  final page exactly. A final page the declared `limit` capped ends the delivery
-  on the limit alone, having read nothing the limit excludes.
-
-The result member is the one the same Object Query carries unstreamed, stating
-the same thing: `batchSize` changes neither membership nor order nor what a root
-carries, so a streamed case needs no authoring form of its own for its result.
-`then.graph` is the roots an **eager** read publishes, in the same order.
-`then.graphs` is a **streamed milestone-set read** (*Milestone-set graphs*,
-above), whose roots the delivery publishes one at a time, each standing at its
-own milestone pin: the graphs are recovered by partitioning the delivered roots by
-that pin under the same pairwise-disjointness rule the eager form states, so what
-the two forms assert is one milestone set either way.
-
-A **batch-size pair** — two cases sharing one model, one `when.objectQuery`, and one
-`then.graph`, differing only in `batchSize` and in the physical observations that
-follow from it — is how the corpus proves that invariance, on the file-based
-precedent *Cross-layout twin proofs* sets: the corpus executes authored goldens
-rather than compiling them, so a second page size needs authored goldens of its
-own, and a within-case re-run field would be ungradeable by the corpus's own
-primary oracle. Such a pair is named
-`<module>-NNN-<proof>-batch-size-twin-<batchSize>.yaml`, its pair identity is
-`<module>-<proof>`, and a static gate asserts the members agree on everything
-their shared claim covers.
-
-`then.databaseCalls` needs no rule of its own: every authored page statement
-executes, so the deep-fetch rule (the count equals the authored statement count)
-already holds across pages.
+A **batch-size pair** shares model, `when.objectQuery` and `then.graph`,
+differing only in size and consequent physical observations. Name members
+`<module>-NNN-<proof>-batch-size-twin-<batchSize>.yaml`. A static gate
+checks agreement on the shared claim by pair identity `<module>-<proof>`.
 
 #### Paged reads (`when.page`)
 
-A read case is **paged** when its `when` carries the context member **`page`**,
-whose fields **`size`** and **`offset`** state the window the client asks for: the
-`size` roots of the Continuation Order that follow the first `offset`, within any
-declared `limit` (`m-read-delivery` *Paged delivery*). Both are required and count
-root positions, never included relationship rows; `size` is at least `1` and
-`offset` at least `0`. Like `when.stream`, the member is **prescriptive** and names
-no representation, and a read is delivered one way, so a case never carries both.
+`when.page` prescribes one window in Continuation Order within the query's
+`limit`, independent of representation. Require `size` ≥ 1 and `offset` ≥ 0
+in root positions. Never combine with `when.stream` or `then.rows`.
+Author `then.graph` or `then.graphs` in Continuation Order plus `then.page`.
 
-`when.page` is admitted beside `then.graph` and beside a milestone-set
-`then.graphs`, never beside `then.rows`, and always beside **`then.page`**, the
-group of what the page observed beyond its roots. Its one member, **`hasNext`**,
-states whether a root follows the page; a later observation joins it additively.
+Except for [structurally empty reads](#structurally-empty-reads), author
+one root statement followed by one statement per reached child level.
+Independently of SQL text, check:
 
-```yaml
-when:
-  objectQuery: { target: parallax.compatibility.Order, predicate: { "true": {} } }
-  page: { size: 2, offset: 2 }
-then:
-  statements: [ … one root statement binding [ …, 3, 2 ] … ]
-  referenceSql: select id, … from px.orders order by id
-  graph: { Order: [ … the two roots … ] }
-  page: { hasNext: false }
-  databaseCalls: 1
-```
-
-`then.statements` is that one page's own `1 + L` group — its root statement and one
-statement per child level its kept roots reach — or empty where `offset` is at or
-past the declared `limit` (*Structurally empty reads*, above). The result member
-states the page's roots in the Continuation Order. What is graded independently of
-the SQL text:
-
-- **The window is bound.** The root statement binds its requested root count and
-  then the offset in its one `limit ? offset ?` window (`m-sql` *Offset pages*).
-  The count is `size` plus the one lookahead root, or — where the declared `limit`
-  leaves no more than a page after the offset — exactly that remainder. The
-  statement returns no more rows than it asked for, and the page keeps the first
-  `size`.
-- **The next root is derived.** `then.page.hasNext` is true exactly where the
-  statement returned more than `size` rows, so it is false for a page the limit
-  capped, a page issuing no statement, and a page of a position with no concrete
-  subtype.
-- **The lookahead reaches nothing.** Child levels gather keys from the kept roots
-  alone, so a level fetching the lookahead root's children binds keys the page does
-  not reach, and every listed child statement must run.
-- **No coordinate is captured.** A page is no page of a streamed delivery and its
-  statement carries no capture cell (`m-object-query` *Paging*).
+- Bind `size` plus one lookahead (capped at the remaining limit after
+  `offset`), then `offset` in one `limit ? offset ?` window. The root
+  returns at most the requested count, with no capture cell.
+- Keep the first `size` roots. `then.page.hasNext` is true exactly if
+  more than `size` returned.
+- Gather child keys only from kept roots and execute every listed statement.
 
 A paged case that issues a statement requires **`referenceSql`**, the **ordered
 whole** the page is a slice of. It is the naive read of the same query with its own
@@ -635,11 +421,6 @@ compares them with the rows the root statement returned **position by position**
 because which ordered slice arrived is the page's claim. The same comparison derives
 `hasNext` a second way and grades which root the lookahead is.
 
-A paged case needs no compile-eligibility declaration on account of paging: a page
-binds nothing its own result decides, so only what makes any read
-query-result-dependent — Include levels binding gathered keys — makes a paged one so
-(*Compile eligibility*, below).
-
 #### Sharing Scope invariance
 
 A Sharing Scope governs which published nodes are reused across a result's roots,
@@ -658,33 +439,11 @@ occurrence appears under its own declared name at every depth, a relationship un
 its local name (or its narrowed view key), and an inheritance participant
 additionally carries `_type`, and a node of any other Entity carries no such key.
 
-A snapshot graph is a plain-value tree, but an included **back-reference** can
-reach a node already on the current path — `[items, items.order]` navigates
-`Order → items → order`, and `items[0].order` is the ROOT `Order`. This is a legal
-in-memory cycle (`m-snapshot-read`). What keeps the graph JSON finite is the
-**requested include tree**, not a cycle detector: each level is unwound under the
-subtree still admitted below it, that subtree strictly shrinks with depth, and the
-walk therefore terminates. A back-reference level (`m-read-planning`) renders its
-target once, in full, and ends its path (`deep-fetch-past-back-reference`), so no
-level remains below it. A level reaching an ancestor through another association
-is unwound like any other, with whatever levels remain below it:
-
-```yaml
-then:
-  graph:
-    Order:
-      - id: 1
-        name: Ada
-        items:
-          - id: 11
-            orderId: 1
-            sku: A-100
-            order: { id: 1, name: Ada }   # the last level: rendered whole, no relationship left
-```
-
-A **diamond-shared** node at a non-cyclic position (two include paths reaching the
-same row that is not an ancestor, as in `m-snapshot-read-001`) is likewise rendered
-in full at each position.
+Render the requested Include tree, even through in-memory cycles.
+A back-reference renders its target in full once and ends the path
+(`deep-fetch-past-back-reference`). Reaching an ancestor through
+another association still renders the remaining requested subtree.
+Render diamond-shared nodes in full at every position.
 
 #### Classified stored data
 
@@ -732,154 +491,49 @@ themselves are graded per language, against the same stored states.
 
 #### Corrupting stored state
 
-A case that needs storage its own model contradicts names the corruption rather
-than authoring a fixture wrong. **`given.corrupt`** is an ordered list applied
-after the model's conforming fixtures load and before the action, and each entry
-addresses one occurrence with the vocabulary `then.storedDataIssues` reports one
-in:
+Apply `given.corrupt` in order after loading conforming fixtures and
+before the action. Each entry names the canonical `entity`, model primary
+`key`, entity-relative `member` path (declared names and integer array
+indices as in `StoredDataIssue.path`) and raw JSON `value`. Only this
+value bypasses the canonical-literal oracle. Write it without re-encoding.
 
-```yaml
-given:
-  corrupt:
-    - entity: parallax.compatibility.StreamCoordinate
-      key: 102
-      member: [day]
-      value: "0000-13-99"
-```
+The addressed Entity MUST be non-temporal. A model key alone cannot
+identify a milestone. Static validation and every adapter MUST check
+all Entities before any corruption. Other address failures may follow
+earlier writes, which need no undo.
 
-`entity` is the canonical Entity spelling, `key` the row's model primary-key value,
-`member` the entity-relative logical path — declared member names, with an integer
-for an array position — and `value` the raw stored value written there, authored
-as the JSON it becomes and never re-encoded. Sharing the addressing with
-`StoredDataIssue.path` is what makes a case read as one sentence: corrupt this
-location, expect a diagnosis at this location. Nothing is translated between the
-setup and the assertion, so a disagreement between them is a defect the case
-exposes rather than absorbs.
+Each address MUST reach a Structured Column. Replace the whole named
+occurrence, collection or element. Under `Columns` descend directly
+into a top-level occurrence's or scalar collection's own Structured
+Column. Under `Document` address only members beneath the shared object
+root. Never alter DDL.
 
-**An addressed Entity MUST be non-temporal.** `m-metamodel` admits no composite
-primary key, so one `key` value addresses one row — but only where the row's
-PHYSICAL key is that model key. A temporal Entity's rows are keyed by the model
-key together with each As-Of Axis's end instant (`m-storage-layout`), so one
-value there addresses a milestone CHAIN and names no single row in it. Left
-admitted, the same address would mean two different things — every milestone of
-the key corrupted, or none — so it is refused instead: by every adapter, in the
-same terms, and by the corpus's own static validation before any adapter runs.
-This refusal is about the CASE rather than about one entry, so an adapter judges
-every entry's Entity before it applies any entry: a legal entry standing before a
-temporal one leaves no corrupted state behind. Every other refusal this grammar
-states is reached by resolving one entry's own address, so it MAY follow earlier
-entries' writes; the case is ungradeable either way, and no adapter is required
-to undo them.
+The corpus grades the six document issues. Direct primary-key columns
+cannot be corrupted here. Grade `stored-data-primary-key-null` and
+`stored-data-primary-key-undecodable` per language against constructed
+rows. Family discriminators are framework-owned and unaddressable.
+Use another provisioning model for `stored-data-family-tag-unknown`.
 
-The consequence is deliberate and bounded: a temporal Entity's document-resident
-state has no corpus expression, and giving it one means adding a per-milestone
-locator to this grammar first, which is a specification change and the
-prerequisite for the first case that wants a temporal stored-data verdict.
-
-The address is **logical**, so it names one occurrence under either Storage
-Layout and stops wherever the case means it to. One that stops at a top-level
-Value Object occurrence names the OCCURRENCE, and `value` replaces what the whole
-occurrence is stored as — which is how a case states a wrong-kind verdict at a
-`One` or a `Many`. One that stops at a scalar collection names the whole
-collection in the same way, and one that adds an array position names one
-element. Under `Columns` such an occurrence or top-level scalar collection keeps a
-Structured Column of its own, whose stored root is the object or the array it is,
-so an address descending past it indexes that value directly rather than a member
-of a shared document.
-
-Each adapter realizes the step in its own way — the case states what is wrong
-once, portably. Raw post-load SQL would be authored per dialect, which is
-tolerable where `given.apply`'s statements arrange timing but not here, where the
-corrupt value is the subject of the assertion and must mean the same thing on
-every provider and in every language target.
-
-**The corrupt value bypasses the canonical-literal oracle, and only it.** A
-fixture leaf is authored in canonical Wire output and re-decoded at authoring
-time, which is why the six issue codes below the document level cannot be seeded
-from a fixture at all; a corruption is stated as raw storage and written as
-authored. Canonical fixtures and ordinary writes therefore stay conforming by
-construction, and relaxing the authoring oracle — which protects every fixture —
-is never traded for the few deliberately broken rows.
-
-**An addressed member MUST be stored in a Structured Column** — document-resident,
-or a top-level scalar collection's own structured Column. A member value inside a
-Structured Column, and a `Columns` occurrence's or scalar collection's own
-Structured Column, hold any JSON value. A generated `Document` Table's shared
-Structured Column constrains only its root to an object (`m-storage-layout`
-*Document root constraint*), and every address names a member beneath that root,
-never the root itself. Every corruption a case can state is therefore storable on
-both dialects without touching DDL. A typed, constrained Column can be made to hold a
-non-conforming value only by first removing the constraint that forbids it, and a
-case that altered its schema would no longer be reading the model it declares. Two
-consequences are deliberate and permanent: `stored-data-primary-key-null` and
-`stored-data-primary-key-undecodable` have no corpus expression, because a model
-primary key holds a direct-column role under either Storage Layout
-(`m-storage-layout` *Direct roles and document residency*), and neither does a
-`stored-data-family-tag-unknown`, whose discriminator is framework-owned and names
-no declared member. The two primary-key codes stay graded per language, against
-rows built directly, and the corpus grades the six a document can carry. An
-unknown family tag reaches the corpus another way, without corruption: a canonical
-row of a concrete subtype the reading model does not compose (*Provisioning
-through another model*, below).
-
-**A corrupted Continuation Order member stays reportable.** A streamed page rebinds
-each coordinate carrier in the form its own expression compares (`m-sql`
-*Continuation coordinates*), so a text-compared document extraction reports the
-stored text itself and a casting extraction reports the database's own cast result,
-which is in the declared value space by construction. A case may therefore corrupt
-a member the Continuation Order names and still author that page's binds — and the
-two values it then shows are deliberately different things: `given.corrupt` states
-the logical value the read rejects, and the page's coordinate bind states what the
-database's own `ORDER BY` expression evaluated.
+A corrupted Continuation Order member remains reportable. The seek bind
+uses the database's comparison value (stored text or cast result under
+`m-sql` *Continuation coordinates*), even when different from the raw
+logical value the read rejects.
 
 #### Provisioning through another model
 
-A read case normally provisions its database from the model it reads through.
-**`given.provisioningModel`** separates the two roles: it names a second model
-descriptor, by the same path convention as `model`, whose derived DDL and
-canonical fixtures establish the stored state, while the top-level `model` forms
-the query and executes it. This is how a case observes storage another accepted
-model legitimately wrote — such as rows of a concrete subtype a newer model
-composes and the reading model omits — rather than storage corrupted in place:
-
-```yaml
-model: models/composed-beast-reader.yaml        # Beast + Wolf: the reader
-given:
-  provisioningModel: models/composed-beast-provisioning.yaml  # Beast + Wolf + Bear
-```
-
-The roles do not overlap:
+Only `read` cases may name `given.provisioningModel`, using the same
+descriptor path convention as `model`.
 
 | Role | Model | Owns |
 |---|---|---|
 | setup | `given.provisioningModel`, else `model` | DDL, fixture validation and loading, `given.corrupt` addressing |
 | reader | `model` | query validation and execution, projection, discriminator interpretation, every `then` observation |
 
-Both descriptors are independently accepted models, and the pair is otherwise
-unconstrained: a provisioning model may add Entities, members, or concrete
-subtypes, and nothing requires the pair to be an evolution `m-model-evolution`
-classifies one way or another. The field states a freshly provisioned starting
-state, not a migration between the two, and no setup statement counts toward the
-read's statements or Database Calls. Storage the reader cannot execute against
-fails the case visibly; nothing repairs it. Expectations stay the reader's: an
-expected issue names the reader's Entities, never a subtype only the provisioning
-model declares, so an unknown tag is reported at the reader's family root:
-
-```yaml
-then:
-  graph:
-    Beast: [null]
-  storedDataIssues:
-    - ordinal: 0
-      hydrated: false
-      issues:
-        - code: stored-data-family-tag-unknown
-          entity: parallax.compatibility.Beast
-```
-
-An unknown tag names no member and no object key: the row resolved to no concrete
-identity. The member is admitted on `read` cases alone, the one shape whose
-observation is what the reader makes of stored state.
+Both models must be independently accepted. No Evolution relation is
+required. Exclude setup from statements and Database Calls. Fail visibly
+if the reader cannot execute against that storage. Name only reader
+Entities in issues. Report an unknown tag at the reader's family root
+without a member or object key.
 
 ### `then.statements`, `then.referenceSql`, `then.rows` (the oracle question)
 
@@ -923,63 +577,26 @@ Graph reads and other shapes specialize them below.
    dialect-agnostic check that proves precedence / serialization fidelity and
    authoring defaults (including omitted Transaction Time becoming explicit
    Latest) in the fixture itself.
+5. **Database Call count consistency** — for relationship and deep-fetch
+   cases `then.databaseCalls` equals the ordered list's length. Execute
+   every statement and compare the assembled graph against `then.graph`.
+   Apply these rules per page for streams, grading the page partition
+   separately (*Streamed reads*).
 
-A fifth layer — **Database Call count consistency** — applies to relationship /
-deep-fetch cases: the number of authored/executed golden SQL statements equals
-the declared `then.databaseCalls`, each non-empty child level executes keyed by the
-distinct parent keys gathered from the previous level (an **unordered set** — the
-`IN`-list bind order is *not* part of the contract, since it never changes which
-children match, and child result order is fixed by the level's own `orderBy`; the
-harness therefore compares each level's binds order-insensitively, consistent with
-the order-insensitive row comparison of layer 2, and an implementation MUST NOT
-sort these keys at runtime to match the fixture), empty parent-key levels,
-levels whose target position has no concrete subtype, and back-reference levels
-execute no child SQL, and the in-memory-assembled object graph equals the case's
-`then.graph`. This is what proves N+1 elimination automatically (a 1 → N → N
-deep fetch with non-empty levels must run in exactly 3 statements, not 1 + N +
-N; a deep fetch whose root is empty runs only the root statement, and one whose
-root position has no concrete subtype runs none). For these
-cases `then.statements` is an **ordered list** of statement entries (root plus
-the child levels that execute) rather than a single entry, and `then.graph`
-states the assembled result.
+For each live child level, compare its `IN` binds as the unordered set of
+distinct parent keys from the preceding level. Implementations MUST NOT
+sort keys at runtime to match the fixture. Execute no child SQL for empty
+keys, positions without concrete subtypes or back-references.
 
-For a **streamed** read (*Streamed reads*, above) this layer applies **per page**
-rather than once over the whole list: the statements partition into the pages'
-own `1 + L` groups, and a group's child levels are keyed by the distinct parent
-keys **that page's** roots gathered, never the whole result's. The partition
-itself is graded beside them — the requested size each root statement binds, the
-page size plus the one lookahead root a page reads past its batch; the
-Continuation Order coordinates a page after the first seeks from, which are the
-previous page's last KEPT root's; and whether a page that came back with every
-root it asked for is followed by another — so a delivery that reached the same
-rows through different pages fails the case rather than passing on its graph
-alone.
+A path-root guard (`appliesTo`) gathers only guarded roots' keys. Count
+paths with equal resolved source sets as one navigation and different sets
+separately even if they overlap or subsume one another. Guards create no
+view key. Omit the relationship for roots outside every guard.
 
-A **path-root guard** (`m-object-query`'s `appliesTo` beside a path's
-`segments`) participates in this layer twice, and both are declared rather than
-inferred. Its level's authored `IN` binds must equal the keys gathered from the
-**guarded** root objects alone, so a guard that a case declares but an
-implementation ignores fails on the bind comparison rather than passing quietly.
-And per-path statement counts follow the guard's **resolved source set**, so
-`then.databaseCalls` must be derived under the new shape rather than carried over:
-two paths whose guards resolve to the same set are **one** navigation, while every other
-relation between two guards — disjoint, overlapping, or one containing the other
-— is two, even where the second fetches nothing the first did not
-(`m-read-planning`). Since a guard creates no view key, a case whose extra navigation is
-subsumed observes it in `databaseCalls` and nowhere else: its `then.graph` is
-identical to the covering path's alone, and a root object outside every guard
-carries **no** entry for that path's relationship rather than an empty one.
-
-For each deep-fetch level whose child entity is temporal, the harness derives the
-**propagated as-of binds independently** (an oracle, parallel to the ordering
-oracle): it reads the root pin from the query's own Temporal Selections, matches
-each axis to the child entity's as-of dimension, and computes the expected child
-as-of binds (the `infinity` equality for latest, the `[D, D]` range for an
-instant, Valid Time first and Transaction Time second). It then splits the authored child binds into the
-IN-list slice and the as-of suffix, asserting the slice equals the gathered
-parent keys and the suffix equals the computed expectation — so a dropped or
-wrong propagated as-of fails the case automatically. A non-temporal child has an
-empty suffix.
+Check the child as-of suffix separately. Derive it independently from
+root Temporal Selections matched to child dimensions, Valid Time before
+Transaction Time: `infinity` for latest and `[D, D]` for an instant.
+Non-temporal children have no suffix.
 
 For a writeSequence case inserting keyless rows of a `key-sequence` entity, the
 harness derives the **PK-generation oracle** from the declared `pkGeneration`
@@ -1249,69 +866,28 @@ the case.
 
 ### Scenario cases (`m-unit-work`)
 
-A **scenario** case proves the unit-of-work contract as an ordered list of
-steps over one provisioned database. A **read step** issues an `objectQuery`
-(naming its own `target`, as a read case does) with its declared Database Call
-count. A **write step** (`write`) commits golden DML between finds, so later
-reads observe its effects. With **`rollback: true`** an ungrouped step's unit
-of work aborts once the step's call has run instead of committing: what that call
-presented — a predicate write's statement, the reads its writes owe — stands in
-its golden as a committed step's does, and its still-buffered writes issue
-nothing (`m-unit-work` *Abort*); a later find observes the original rows. A
-grouped step states no fate of its own: its group's is stated once, in
-`then.units` (*Unit fates*, below).
+Execute steps in authored order over one provisioned database. Optional
+`given.apply` runs after fixtures and before the first step as setup,
+making the case `single-connection` run-only. For golden grading the
+harness checks each step's Database Calls and executes authored SQL
+without compiling queries. Check final `then.tableState` when present.
 
-A write step with **`databaseCalls: 0`** and no golden SQL is a **no-op** write —
-a versioned `UPDATE` whose `set` changes no attribute issues no DML
-(`m-unit-work` *Empty updates issue no DML*), unless it is a grouped step whose
-writes a later step's Flush presents (*Which step a statement belongs to*, below),
-or a keyed write owing no read whose unit of work aborts with it still buffered.
-The harness checks per-step call / golden-SQL count consistency and executes each
-step; it never compiles a query to SQL. A scenario authoring `then.tableState`
-also grades the final table state.
-
-A scenario case MAY carry an out-of-band **`given.apply`**, applied after the
-model's fixtures load and **before the first step** — the same position the
-conflict and writeSequence lanes apply it in. Here it is setup rather than a
-concurrent writer: it is the only way to put state into a persisted row that no
-authored member of the model can produce, such as a key inside a Structured
-Column the model declares nowhere (`m-storage-layout`), which is what a newer
-version of an application writing that table leaves behind for an older one to
-read and carry forward. Carrying it makes the case `single-connection` run-only
-like any other (see *Compile eligibility*).
+An ungrouped write commits unless `rollback: true` aborts its unit after
+the call. Author statements already presented even on abort. A zero-call
+write without SQL may be an empty update, a deferred grouped write or an
+aborted buffered write owing no read.
 
 #### Grouping steps into one unit of work (`uow`)
 
-A read or write step MAY carry an OPTIONAL **`uow: <label>`** key — a
-string grouping label (an action step MAY NOT). Steps sharing one label execute
-inside **one held transaction** (one unit of work, one connection) instead of
-each step's own default boundary; a step carrying no `uow` key keeps **exactly** today's
-semantics (an ungrouped write step is its own commit/rollback boundary, an
-ungrouped find runs on the autocommit connection). This is what lets a story
-whose observing find, versioned write, and dependent find all belong to one
-unit of work (`m-unit-work`'s prior-observation rule) be authored as the SAME
-unit of work the story runs, rather than three separate ones. Grouping is
-opt-in: it changes the meaning of no existing (unlabeled) case.
+Only read and write steps MAY carry `uow: <label>`. A label holds one
+transaction on one connection across its steps, which may interleave
+with other groups. Grouped reads assert `expectRows` from that transaction
+including its own writes. Ungrouped finds run on the autocommit connection.
 
-Steps execute in **authored order**; a group's own steps need **not** be
-contiguous — two groups MAY interleave, which is how a scenario represents the
-classic optimistic-lock race as two competing units of work: one group's
-observing find, then a second (concurrent) group's own observe-and-commit,
-then back to the first group's conflicting write. Each group is one attempt of
-its own invocation, so a case whose `then.units` grades a group rolled back by an
-optimistic conflict resolves a `maxRetries` of `0`: under a positive bound the
-implementation would replay that conflict (`m-auto-retry`), and such a case is
-refused before either group runs. A group **commits** after its
-LAST step, **unless** `then.units` states it `rolledBack` — then the WHOLE GROUP
-rolls back after its last step instead, exactly the `m-unit-work` **abort
-contract** applied to the group rather than one step (*Unit fates*, below). This
-is what lets a step later in the SAME rolled-back group (a find re-issued to
-force-flush a pending write) observe the mid-transaction state the eventual
-abort then erases, before any find outside the group re-resolves the restored,
-pre-transaction rows. A **read step inside a group** reads THROUGH the group's
-own transaction (read-your-own-writes): its `expectRows` are what THAT
-connection observes mid-transaction, never the post-commit / post-rollback
-state a later, ungrouped find would see.
+Each group is one attempt. Commit after its last step unless `then.units`
+states `rolledBack` for the whole group. Never state a grouped step's
+fate individually. Reject before execution an optimistic-conflict rollback
+case resolving positive `maxRetries`: it requires zero retries.
 
 #### Which step a statement belongs to
 
@@ -1347,93 +923,31 @@ call presented — its `flush`, its `statements`, and the reads it owes. Whereve
 scenario's statements are read as one sequence, a step's `flush` precedes its
 `statements`.
 
-Attribution follows presentation, not queuing: admission folds, merges, and moves
-the writes a group queues, and Write Group formation (`m-unit-work`) orders and
-merges them further, so one statement of a Flush may carry writes several steps
-queued. Every Flush sits wholly inside one step, so no statement is ever split
-between steps.
+Never split a Flush between steps, even when Write Group formation
+reorders or combines queued writes.
 
 #### Settling against a grouped find
 
-Each keyed submission of a `uow`-grouped write step MAY carry **`on: <index>`**,
-naming the earlier find step of its OWN group whose result it settles against. The
-reference spells one thing the write row cannot: which of the group's reads handed
-over the value being written. It reuses the action step's own `on` spelling, and
-takes only the single index form — a keyed write settles against the one observed
-state its value came from, so a set of sources would name none. A write step
-carries no `on` of its own: the value a write is handed belongs to each
-submission.
+Only observed keyed submissions in a `uow` group may name `on`. It belongs
+to the submission, never the write step, and names one earlier source
+in that group:
 
-A submission's `on` MAY instead be the pointer `/scenario/<n>/write/<k>` of an
-earlier insert submission of its own group, naming the value that insert answered,
-which the write revises through the insertion's authority (`m-unit-work`
-*Insertion authority*). It names a submission the verb accepted: a refused insert
-answered no value. With no `on`, a write takes the value its group's own insert of
-the object answered, else the group's latest reading of it.
+- A find's step index. The find MUST have observed the key. Settle
+  against that observation's milestone or version, never case state or
+  another find. On a Bitemporal target `validFrom` MUST equal the find's
+  Valid-Time pin.
+- An accepted insert submission's pointer `/scenario/<n>/write/<k>`.
+  Revise its returned value under `m-unit-work` *Insertion authority*.
 
-Everywhere else, a keyed write's observed row comes from **case state**: an
-ungrouped existing-state write observes the persisted state the case's own fixtures
-and earlier entries left current through the counted resolving reads of its writing
-attempt (*Resolving reads a write owes*). All of that unit's reads precede its
-writes, grouped by Entity and Valid-Time pin; an insert, a write through the same
-unit's insertion, and caller-stated target and predicate writes retain their
-exemptions. These reads are adapter choreography, not reads public write verbs
-perform implicitly. A write whose emissions depend on that state is run-only (see
-*Compile eligibility*). This
-reference is the one place that rule is displaced. Where it appears, the write
-**MUST** settle against the state the named find observed in this unit of work, and
-**MUST NOT** settle against case state. Two obligations follow:
+Without `on` use the group's own insertion if present, else the latest
+reading of that key. Ungrouped existing-state writes follow *Resolving
+reads a write owes*. Cases settling against a find are
+`query-result-dependent` and run-only.
 
-- The named find MUST have observed a row of the write's own key, and the write
-  MUST settle against **that** row's observed state — its milestone on a temporal
-  target, its version on a versioned one. A write whose named find observed no
-  such row is refused; it names evidence that does not exist. On a Bitemporal
-  target the write's `validFrom` MUST equal the named find's Valid-Time pin,
-  where a write from that source starts.
-- Two finds of one key that observed different states — as-of coordinates
-  resolving to different milestones, or generations a write of the group moved
-  between — stay distinct evidence: a write naming the earlier find settles against
-  the earlier find's row, never the later find's.
-
-The reference is legal only where every part of it is meaningful: on an observed
-keyed submission (an insert opens its row, and a target or predicate
-submission names its own) of a step that declares `uow` (evidence is
-transaction-scoped, and an ungrouped write shares a unit of work with no find),
-naming an EARLIER step of the SAME group that is a find.
-
-Every profile a keyed write settles against is nameable, because on every one of
-them a unit of work may hold more than one piece of evidence about a key. A
-milestone chain holds several ROWS per key: a Bitemporal key may hold several
-disjoint rectangles current at once, and a **Transaction-Time-Only** key, though
-only one of its milestones is ever current, is read at as-of Transaction-Time
-coordinates that resolve to milestones of any age, so a group that reads such a
-key's current milestone and then reads the same key as of an earlier instant holds
-two. A **versioned Non-Temporal** key holds one row, but a group that observes it,
-writes it, and reads it again holds one observed **generation** per read, and the
-Object State Key `m-unit-work` files evidence under distinguishes them by the
-observed version. Naming the find is what says which of them the write was handed.
-
-An implementation keying by identity alone answers only one of the several, and
-which one it loses depends on the profile: a temporal write settles against a
-historical milestone while the current one its value came from is the one it can
-close, and a versioned write gates on a generation its value never saw. Where a
-write names no find, its evidence is the group's **latest** reading of that key,
-which is the only reading an unnamed reference could mean.
-
-The profiles differ only in **which bind** a misresolution moves. A Bitemporal
-close addresses the observed rectangle's Valid-Time exclusive upper bound, so
-naming the wrong milestone changes the address. A Transaction-Time-Only close
-addresses the key plus the invariant open Transaction-Time bound — an address every
-observation of that key shares — so there the whole of the difference lands on the
-optimistic **gate**, which binds the observed milestone's own Transaction-Time
-start. A versioned Non-Temporal write is addressed by its key alone, so the whole
-of the difference lands on its gate too, which binds the observed version.
-No profile is the weaker witness; the two whose difference lands on the gate grade
-its derivation.
-
-A write settling against a find's result is **query-result-dependent**: the state
-it settles against is read off a row no compile lane executes, so such a case
-declares `compileEligibility: run-only` (see *Compile eligibility*).
+Keep observations distinct even for one key. A Bitemporal close addresses
+the observed rectangle's exclusive Valid-Time end. Transaction-Time-Only
+and versioned Non-Temporal gates bind the observed Transaction-Time start
+and version respectively.
 
 #### Aligning a target submission
 
@@ -1459,105 +973,33 @@ run-only.
 
 #### Streamed read steps (`stream`)
 
-A scenario READ step MAY carry the same **`stream`** context member a `read`
-case's `when` does, with the same sole field `batchSize` and the same meaning
-(*Streamed reads*, above): the step's `objectQuery` is delivered one root at a
-time in the Continuation Order over keyset-paged root statements rather than
-resolved eagerly. Its own `statements` are that delivery's pages, in delivery
-order, exactly as a streamed `read` case's `then.statements` are — so its
-declared `databaseCalls` is the length of that list plus its `flush` (*Which step
-a statement belongs to*), and the per-step count rule needs no clause of its own. The three properties graded independently of the SQL
-text are the same three, derived the same way: the size each page asks for, the
-Continuation Order coordinates each page after the first seeks from, and the
-page that came back short of what it asked for and so ended the delivery. Its `expectRows` are the
-roots the delivery published, across every page, in delivery order.
+A scenario read step MAY declare `stream` as in [Streamed reads](#streamed-reads-whenstream).
+Require `uow` and omit `includes` and `expectGraph`. List one root statement
+per page in delivery order and count those calls plus the step's Flush.
+Grade the same page partition as for a streamed case. Compare `expectRows`
+positionally across all pages, unlike an eager find's unordered rows.
 
-That order is **compared positionally**, as a paged step's is and no whole-result
-row oracle is: `then.rows` and every find step's `expectRows` state a result set, whose order the case does
-not fix (*The layered assertion model*, layer 2), while a delivery's order IS the
-Continuation Order the stream exists to hold to. Its page partition alone cannot
-grade it — the seek coordinates pin only the root each page ended on, leaving a
-delivery free to publish a page's own roots in any order — so the step's rows are
-where a reordered delivery is refused.
-
-This placement is what makes a streamed root's **evidence** gradeable by the
-corpus rather than by one language's own tests. A `uow`-grouped write step naming
-such a step with `on` (*Settling against a grouped find*, above) settles against
-the observation the DELIVERY recorded, so a portable case states what would
-otherwise be a per-implementation claim: claim scope is derived structurally from
-evidence data rather than from the value it travelled on, and **which delivery a
-root arrived through does not change the write it licenses**. A root delivered on
-a page the stream has long since left licenses exactly what a root of the page
-still open does, and a delivery re-reading a key it already delivered files a
-second observation of it exactly as a second find does.
-
-A streamed step declares **`uow`**, for the reason `on` itself does: what a
-delivery retains is transaction-scoped evidence, and a scenario opens a streamed
-delivery to settle against it. It states its roots and nothing under them: its
-query declares no **`includes`** and the step no **`expectGraph`**. The step's
-own content oracle is `expectRows`, which carries roots; the format's step-level
-oracle for what a read materialized BELOW its roots is `expectGraph` in its read
-placement (*Relationship contents at a step*, below), which grades one read's
-whole graph as a single value — the eager result a delivery exists not to
-assemble. What a streamed delivery materializes below its roots is graded where a
-streamed `read` case states it, in `then.graph` (*Streamed reads*, above), so
-admitting a level HERE would add a shape the corpus does not grade rather than
-reaching one it cannot otherwise. Each page of a step's delivery is therefore one
-root statement and no more, which is what makes its `statements` a flat
-page-per-entry list.
-
-A case carrying a streamed step is **query-result-dependent** and therefore
-`run-only` (see *Compile eligibility*), for the reason a streamed `read` case is:
-each continuing page binds coordinates read off the previous page's own result.
+A write naming the step with `on` uses the recorded delivery evidence
+even after its page closes. Re-reading a key records another observation
+as a second find would. The case is run-only.
 
 #### Paged read steps (`page`)
 
-A scenario READ step MAY carry the same **`page`** context member a `read` case's
-`when` does, with the same fields and meaning (*Paged reads*, above): the step's
-`objectQuery` is delivered as one atomic page, and its one golden statement is that
-page's root statement, bound and graded as a paged case's is — inside the unit of
-work its `uow` group runs, so it observes the group's flushed writes and, under
-Locking, takes the shared lock in the page's own statement (`m-sql` *Offset pages*).
-A step states no `hasNext`: that observation is a `read` case's `then.page`. Its
-`expectRows` are the page's roots, compared positionally in the Continuation
-Order as a streamed step's are. Its required `referenceSql` follows *Paged reads*,
-including the uniquely determined window and positional slice comparison. The step
-carries the restrictions a streamed step does, for the same
-reasons: it declares `uow`, its query declares no `includes`, and it states no
-`expectGraph`. It carries `stream` or `page`, never both, and it issues its root
-statement, so a page at or past its declared `limit` is a `read` case's form.
+A scenario read step MAY declare `page` instead of `stream`. Require `uow`
+and omit `includes`, `expectGraph` and `hasNext`. Grade one atomic root
+statement and required `referenceSql` under [Paged reads](#paged-reads-whenpage),
+including window uniqueness and positional comparison. Compare `expectRows`
+in Continuation Order. The page sees its group's flushed writes and takes
+the shared lock in that statement under Locking. A page issuing no statement
+belongs in a `read` case.
 
 #### Predicate-selected write instruction
 
-A scenario write uses the canonical object form below. This object is the
-language-neutral requested write consumed by `compile`, `run`, and API no-drift
-checks; golden SQL remains the independent expected lowering, never the source
-from which an adapter deduces the write.
-
-The canonical write-instruction vocabulary — this predicate-selected shape and
-the keyed `writeSequence` shape — is **hosted in
-[`write-instruction.schema.json`](../schemas/write-instruction.schema.json)**
-(`m-unit-work`, the write-side analogue of `object-query.schema.json`); this document
-references that canonical shape rather than redefining it. A predicate-selected
-write's target is unversioned and non-temporal (`m-predicate-write`), so it carries no
-Valid-Time bound and no Transaction-Time context. The schema and corpus adopt
-these final spellings; no translation alias is conforming.
-
-```yaml
-- write:
-    mutation: amend                     # amend | replace | delete
-    target:
-      entity: Account
-      predicate:
-        lessThan: { path: Account.balance, value: 200.00 }
-    assignments:
-      - { attr: Account.balance, value: 100.00 }
-  databaseCalls: 1
-  expectAffectedRows: 2
-```
-
-The canonical case pointer for this input is **`/scenario/<n>/write`**. Its fields
-are deliberately small and structural:
+`compile`, `run` and API no-drift checks consume the canonical
+[write instruction](../schemas/write-instruction.schema.json) at
+`/scenario/<n>/write`, never aliases or operations inferred from goldens.
+A predicate write names an unversioned, non-temporal target with no
+Valid-Time bounds or Transaction-Time context.
 
 | Field | Required | Rule |
 |---|---|---|
@@ -1567,31 +1009,18 @@ are deliberately small and structural:
 | `assignments` | only `amend` | ordered `{attr, value}` data, unique, and empty for the empty amendment, which emits no statement (`m-predicate-write`); `attr` names an assignable qualified top-level attribute or value object. An attribute takes a neutral scalar/null literal; a value object takes its complete object/array document or null according to its declared multiplicity/nullability. |
 | `row` | only `replace` | the selected objects' complete writable state, keyed by member name like a keyed row and possibly `{}`; it is completed as every replacement is (`m-unit-work`), and a primary-key member it states is accepted and never written (`m-predicate-write`) |
 
-The step carrying this instruction states **`expectAffectedRows`**, the count
-its public verb returns at the call (`m-predicate-write`): the rows its one statement
-matched — an updated row whose values it left unchanged included — or deleted, and
-`0` for an empty mutation, which runs no statement. Every such step states it, and
-no other step carries it, a predicate submission inside a buffer included. An
-adapter reports the count as the step's `stepAffectedRows` observation
-(`m-conformance-adapter`), and a statement's own affected rows in the execution
-lifecycle are a separate observation. Inside a `uow` group the step's `statements`
-are the whole Flush its call ran — the writes its group had pending first, its own
-statement last (*Which step a statement belongs to*) — so the count is its last
-statement's.
+Exactly direct predicate-write steps require `expectAffectedRows`, never
+buffered submissions. Assert the verb's count of matched (including
+unchanged) or deleted rows, zero for an empty mutation. Compare against
+`stepAffectedRows` separately from lifecycle counts. A group's earlier
+pending writes contribute to its Flush but never to this count.
 
-A delete carries **no** assignments and no row, and a replace carries a row and
-no assignments. Neither assignment list order nor row member order is SQL
-order: the target's Entity Layout order determines the emitted `set` columns
-and assignment binds. The model-aware validator validates the predicate
-against `predicate.schema.json` and checks its entity scope, and rejects
-duplicate or framework-owned/unassignable assignments, and a replacement row
-naming an undeclared or unassignable member or omitting a required one. It states no rule refusing a query-wide
-clause: `write-instruction.schema.json` reaches the Predicate grammar directly,
-where ordering, the cap, Temporal Selections, result narrowing, and Includes have
-no spelling, so a result-shaping input never survives ingress to be classified. It rejects a predicate-selected
-write whose target is versioned or temporal before its predicate is judged
-(`set-based-write-target-unsupported`, `m-predicate-write`), and a predicate-selected
-inheritance-family write before SQL, as `m-inheritance` requires.
+Delete takes neither assignments nor row. Emit `set` columns and binds in
+Entity Layout order. Reject versioned or temporal targets before judging
+the predicate (`set-based-write-target-unsupported`) and inheritance-family
+writes before SQL. Validate predicate grammar and Entity scope, duplicate
+and unassignable assignments (including framework-owned ones), and
+undeclared, unassignable or missing required replacement members.
 
 A non-trivial scenario read without `page` MAY carry `referenceSql`,
 with the same string-or-dialect-map shape
@@ -1623,7 +1052,7 @@ with no Valid Time (*Resolving reads a write owes*). A find may have returned a
 row of every object of an inheritance family its include paths reach, whose rows
 its document need not state, and of an object of its root's family unless its
 stated root rows omit that object. Its golden aligns with the revision
-its caller states (*Aligning a target submission*, below). A state-graded case's
+its caller states ([target alignment](#aligning-a-target-submission)). A state-graded case's
 buffer MAY also carry such a replacement, whose coverage depends on what its
 flush reads, any other target submission, a submission its verb refuses, and a
 **predicate** write (*State-graded scenarios*, below). A predicate write executes
@@ -1638,35 +1067,11 @@ never the source an adapter deduces the writes from, so the step encodes
 the instructions themselves. Valid-Time bounds are `validFrom` and `until`; the
 Transaction-Time instant rides as Clock-context `at`, never an instruction field.
 
-The buffer is **general**: it spans a **single** keyed write (a buffer of one), a
-**mixed multi-object flush** — an `insert`, `amend`, and `delete` of **different**
-objects, foreign-key-ordered at flush — and the **same-object coalescing** case
-alike. **Same-object folding at flush is the coalescing rule**, a runtime/planner
-property rather than a structural one: when two buffered instructions name the
-**same** entity and primary-key identity the flush combines them — insert-then-amend
-writes the **final** value in place (`databaseCalls: 1`), insert-then-delete **cancels**
-to **no** DML (`databaseCalls: 0`, no `statements`). The two-keyed same-object
-insert-then-amend / insert-then-delete pair is that rule's **single-object special
-case**, not a separate shape. The JSON Schema pins only the structural shape (one or
-more keyed entries); it imposes **no** cross-entry same-object equality, and the
-retained static check is per-entry **member-name honesty** (each keyed row key
-names a declared attribute / value object of its entity), which is model-aware
-and so not expressible in the JSON Schema. Coalescing and
-foreign-key-ordering correctness are proven where they always were — the step's
-golden SQL executed verbatim, plus `tableState` / `expectRows`.
-
-```yaml
-- write:                                    # an ordered keyed buffer (here, the coalescing special case)
-    - mutation: insert
-      entity: Balance
-      row: { id: 9, acctNum: D, value: 100.00 }
-      at: "2024-06-01T00:00:00+00:00"       # Transaction-Time Clock context, not an instruction field
-    - mutation: amend
-      entity: Balance
-      row: { id: 9, value: 150.00 }
-      at: "2024-06-01T00:00:00+00:00"
-  databaseCalls: 1                             # same-object fold ⇒ ONE final-value INSERT (value 150)
-```
+A buffer can span one object or many. Check each keyed row's member
+names against its Entity independently. Grade coalescing and foreign-key
+ordering through the executed goldens and `tableState` or `expectRows`.
+For one identity an insert followed by amendment writes the final value
+once, and an insert followed by deletion cancels without DML.
 
 A case whose SQL depends on the Effective Concurrency Strategy SHOULD state
 the Concurrency Preference that produces it, through `when.uow.concurrency`
@@ -1850,120 +1255,38 @@ produced the value — but the value licenses no write (`m-unit-work`
 the value is unchanged, every such step is also the empty amendment that
 admission precedes.
 
-A case states the provenance and never how to obtain it. How an implementation
-retains which source produced a value is its own affair, so an adapter arranges a
-value of the stated provenance through its own managed reads — the same reason
-the vocabulary names sources rather than markers. `thisSource` is a read through
-the source under test, which every implementation has. `anotherSource` is a read
-through a **second** framework-managed source; an implementation whose runtime is
-one lifecycle **supplies** that second source for the arrangement — the source
-being machinery that materializes values from reads and recognizes its own
-(`m-unit-work`), not a shipped product. `unmanaged` is the one token no read
-arranges, being the absence of one. `invalidRoot` is arranged through a read
-whose checked result exposes hydratable diagnostic data; it names the first
-provenance answer, NotStored, rather than a fourth source relation.
+Arrange each managed provenance through actual reads, never a marker,
+stub, synthesized state or substituted classifier. Supply a second
+framework-managed source for `anotherSource` even in a single-lifecycle
+runtime. Report inability to witness it if none can be arranged.
+`invalidRoot` requires hydratable diagnostic data from a checked read
+and classifies as NotStored.
 
-A value the named read did not produce witnesses nothing, however the
-implementation's own classifier answers for it: a marker, a stub, a synthesized
-lifecycle state, and a substituted classifier all arrange the **token** rather
-than the value. An implementation that can arrange no second source therefore
-does not witness `anotherSource` at all, and says so, rather than presenting a
-value it built to be classified.
+The schema requires `lane: api-conformance` and only keyed write action
+steps throughout such a scenario. The API suite runs it as one ordered
+execution. No golden SQL is authored. Each step and the total state
+`databaseCalls: 0`, excluding arrangement reads. Verify no durable effect.
+An `insert` MUST declare `expectError`. Without `expectError` the verb
+must accept the value, possible here only for an unchanged `amend`.
+Author writes that emit SQL in a shape that grades it.
 
-Such a step carries **no golden SQL** and declares `databaseCalls: 0`: a refused
-value stops the verb before it buffers anything, and the one acceptance this
-shape admits — fixed below — buffers nothing either, so neither owes a statement.
-Its observable is the per-step `expectError`, and a step that declares no
-`expectError` asserts the value is **accepted**: the verb takes it and raises
-nothing.
+Only `mutate` admits `set`. Without it derive an unchanged copy. A later
+`mutate` can name that copy, leaving the source intact. Optional `expectRows`
+states the derived Wire value. Each assigned document or list replaces
+its binding whole without merging omitted children or elements. The API
+suite checks view identity on copies. `expectGraph` on access names the
+materializing read.
 
-A scenario carrying one is `lane: api-conformance` **throughout**, and the schema
-requires it. The wire harness holds no client value to hand a verb, so it can
-neither arrange the step's provenance nor execute the step; and a scenario is
-**one ordered execution**, not a set of steps to divide between executors — a
-`harness` lane would report the case run while the step it turns on never ran.
-So the API Conformance Suite runs the whole case (`m-conformance-adapter`,
-`m-api-conformance`), which is what makes grading it in part a reported pass for
-steps that never ran.
+**What a `set` may state.** Require each key to name a declared or inherited
+Attribute or Value Object occurrence other than a primary key, read-only
+or framework-owned member. Apply *What decides a bare write row* to its
+value. Invalid assignments fail case authoring before execution, never
+as `expectError`, even if the language also validates at runtime.
 
-Every step of such a scenario is a keyed write action step, and the schema
-requires that too. The suite that runs the case asserts no golden SQL
-(`m-api-conformance`) and a scenario asserts no `then.tableState`, so a
-neighbouring read / write / lifecycle step would carry an oracle nobody here can
-grade: the harness that owns golden SQL never runs the case, and the suite that
-runs it may not assert that SQL. The case's total is therefore the sum of its
-steps' zeros — **zero Database Calls end to end** — and that zero counts the
-statements the steps' own verbs cost, never the reads that arrange a value of the
-stated provenance, which are the adapter's own affair. The suite verifies it the
-only way this lane can, as the absence of any durable effect: a statement that ran
-would have left one. So an accepted step here is one whose write **materializes
-nothing** — an `amend` of a value no author changed, which buffers nothing. An
-accepted `insert` is never that: it opens a row, so the verb buffers a write the
-committing unit of work flushes, and the step emits DML the declared zero denies.
-An `insert` step therefore **MUST** declare an `expectError` — the refusal its
-value's provenance earns — and the schema requires it. A keyed write whose
-acceptance is observable as an emitted statement is authored where that statement
-has an oracle, never in this shape.
-
-```yaml
-- action: amend
-  value: unmanaged                          # no managed read produced it
-  databaseCalls: 0
-  expectError: write-value-not-stored       # ... so `amend` addresses no stored row
-```
-
-`set` is legal **only** on a `mutate` action, and a `mutate` carrying none is the
-**change-free** derivation: an edit that assigns nothing is legal and produces a
-copy of the value's own state, so the two forms are the two kinds of edit a case
-may compose (`m-edit`). Because a `mutate` derives a copy
-rather than rewriting the object it names, its own step is a source a later
-**`mutate`** may name in turn — a chain of edits is a chain of copies, and the
-step the chain starts from still answers what it held. An `access` stating
-relationship contents still names the **read** that materialized them (see
-*Relationship contents at a step*, below): a copy carries a view it never
-fetched, so what a case observes of a copy's own view is the reference-identity
-assertion each language's API Conformance Suite runs, not an `expectGraph`.
-A `mutate` MAY declare `expectRows`; when it does, those rows are the Wire value
-the step's derived copy publishes, not a re-read. This is the portable result
-oracle for whole-occurrence replacement: assigning a `one` document or a
-`many` list replaces that binding whole, so an omitted child is absent and no
-source element is merged into the result.
-
-**What a `set` may state.** Every key must name an **assignable member** of the
-Entity the edited node is — an **applicable** Attribute or Value Object
-occurrence, one the Entity declares or inherits from an ancestor
-(`m-inheritance`), that is not a primary key, a read-only member, or a
-framework-owned one — and every value must be one that member admits, judged
-exactly as a write row's value is (*What decides a bare write row*), a Value
-Object occurrence binding one whole document. A `set` that states otherwise is a
-**case-authoring failure**, refused before any executor runs the case, exactly as
-a bare write row naming an undeclared member is. It is deliberately **not** an
-`expectError`: that vocabulary is closed and carries no edit-validation member,
-so an edit refusal is not a declarable observation and a case states edits the
-model admits and nothing else.
-A language whose edit verb validates will reach the same verdict at run
-time, and MAY refuse there, but no case may depend on it — an executor that
-models `mutate` as its authored golden DML alone reaches no verdict at all, and
-two executors must agree on every case the corpus admits. The node an edit is
-about is the one its `on` chain reaches: a `mutate` result stands where the step
-it names stands, while an `access` stands at
-the **terminal** position of the `path` it navigated — so a `set` on an edit
-reached through an access on `items` states a member of an ITEM, and none of the
-object that access started from. Where that position is **polymorphic** — an
-abstract-targeted read, or a relationship whose target is abstract — the case does
-not say which concrete instance the node is, so the whole `set` must be one
-**every** concrete that position can answer admits; a read's position is its
-**result** position, `target` as narrowed by `narrowTo` (`m-object-query`). Only
-that keeps the run-time verdict above the same verdict: a set every candidate
-admits is admitted by whichever candidate the executor was handed, while one that
-merely SOME candidate admits describes a node the step may never reach. A member
-some concrete of the family does not have is therefore assignable only under a
-read **narrowed** to a position every concrete of which DOES have it — one
-concrete for a concrete's own member (`Cat`'s `indoor`), an abstract subtype for a
-member all of its concretes inherit (`Pet`'s `licenseId`, which `Pet` declares and
-both `Cat` and `Dog` inherit) — and a set drawing one key from one branch and
-another from a sibling names no node at all, exactly as a concrete-subtype write
-payload may carry no sibling field (`m-inheritance`).
+Follow `on` to determine the edited position. A mutation keeps its
+source's position, an access takes its `path` terminal and a read takes
+its `target` narrowed by `narrowTo`. Every concrete Entity the position
+admits must accept the entire `set`.
 
 `path` (the navigated relationship, e.g. `items` or `items.statuses`) is legal
 only on `access`. An access walks the retained snapshot graph and issues no SQL.
@@ -2012,77 +1335,23 @@ Conformance Suite (`m-conformance-adapter`, `m-api-conformance`).
 
 ##### Relationship contents at a step (`expectGraph`)
 
-A step's only content oracle is otherwise `expectRows`, which carries flat root
-rows and says nothing about what a relationship holds. **`expectGraph`** is the
-step-level analogue of `then.graph` exactly as `expectRows` is the step-level
-analogue of `then.rows`: it carries `then.graph`'s own shape — an
-entity-name-keyed map whose value is a list of nodes, every key a declared member
-name, every leaf a canonical Wire Value, a to-many member a list and a to-one
-member a single node or null. Collection kinds compare exactly as `then.graph`'s
-do (entity collections as multisets, a `multiplicity: many` Value Object
-positionally), and an unattached slot is authored **absent** rather than empty,
-because a key one side carries and the other does not is simply unequal.
+Use `then.graph` shape and comparison rules, with declared member names,
+canonical Wire leaves, to-many lists and to-one nodes or null. Omit
+unattached slots. A step may state `expectRows` or `expectGraph`, never
+both. Only these steps admit `expectGraph`:
 
-It has exactly **two placements**, and they state different things about
-different graphs. Both require Include Paths, because relationship contents are
-what the observable carries; no other step admits it, a write step and every
-other action verb materializing no graph and navigating no relationship.
+- A read with `objectQuery.includes` states the entire graph that read
+  materialized, keyed by the query target's local name, including its
+  transaction's own writes.
+- An `access` names one materializing read index with `on`. Its required
+  `path` MUST be covered by that read's Include Paths. Key the retained
+  contents by the path's target Entity, without re-reading. `expectRows`
+  would describe the source instead.
 
-**On an `action: access` step** the contents are the ones an
-**already-materialized** view still holds, so what the step proves is that the
-**view survived** whatever the steps in between did. The access names the read
-that materialized the view (`on`), and that read MUST carry
-`objectQuery.includes` covering the accessed path — an access over a relationship
-no read included has no materialized contents to state, and asserting some would
-be asserting a fresh read. It also names the navigated relationship itself
-(`path`), which is the path whose **target** entity keys the contents and whose
-coverage the source read's includes are judged against. The access requires a `path` naming the relationship it navigates.
-
-**On a read step carrying `objectQuery.includes`** the contents are the ones
-**that read materialized**: the whole graph it produced, keyed by its own
-`objectQuery.target` under the local name `then.graph` uses, each root carrying
-the relationship members its own Include Paths populated. What such a step proves
-is what its own connection **observed** — for an ungrouped read, that the
-**database** is right; for a read inside a `uow` group, what that transaction
-sees mid-flight, which is read-your-own-writes stated over a relationship rather
-than over a scalar (`m-unit-work`). It proves nothing about survival, because it
-re-queries: a step that re-read every row can satisfy it while holding no view at
-all. The two placements are therefore not interchangeable, and a case asking
-whether a materialized view outlived a write reaches for the access placement
-while one asking what a write left behind reaches for the read placement.
-
-A read step declaring no `includes` admits no `expectGraph`: it materializes root
-rows and no relationship, which is exactly what `expectRows` already states.
-
-An access `path` of several navigations is walked one navigation at a time over the materialized view, and a branch
-that reached **no row** contributes what the fetch left behind: such a branch
-hands its deeper levels an **empty parent set** (`m-read-planning`), so nothing
-below it was ever materialized to state. A path with **any to-many navigation** reaches
-a set of terminals, and the contents are its **non-null** ones — a null or empty
-branch drops out at the navigation it appears on, the **terminal** navigation included, because
-a fanned-out position carries the rows the fetch attached and a null is not one
-of them. A path whose navigations are **all to-one** reaches one terminal per object the
-source read produced, and that terminal is the node or the `null` the last navigation
-holds — the "single node or null" the shape gives a to-one member. An access over
-`statuses.orderItem` therefore states the order items its statuses reach and no
-null among them, while one over `orderItem` states `null` for a status that
-reaches none. This is the walk every executor performs and every conforming
-adapter reports (`m-conformance-adapter`), so one authored `expectGraph` grades
-the same contents in every lane.
-
-An access's `on` is a **single index** naming the read whose materialized
-view it observes. A case observing several views states each on its own access.
-
-A step declares `expectRows` or `expectGraph`, never both — one content oracle
-per step, in each placement for its own reason. On an access step they would
-describe two different entities: `expectRows` states the rows of the step's own
-source result while `expectGraph` states the contents of the relationship it
-navigated **to**. On a read step they describe the same roots in two
-vocabularies — `expectRows` in the projection's physical column spelling,
-`expectGraph` in declared member names — and the graph's roots already carry
-every value the rows do, so stating both restates one observation twice and lets
-the two drift. An author wanting the navigated entity's rows states them as
-`expectGraph` nodes.
+Walk an access path one navigation at a time. If any navigation is
+to-many, report only non-null terminals, dropping null and empty branches
+even at the last navigation. An all-to-one path reports one terminal
+per source root, null where the branch reached no row.
 
 ### Error cases (`m-db-error`)
 
@@ -2321,34 +1590,21 @@ category of the interruption that left it so. It omits UUIDs, durations and the
 timing identities calls share, implementation type names, messages, stack
 traces, and native database codes. A code a language binding authors for its
 own errors is no more portable than its type name, so the projection retains a
-binding error's code only when it is one the core spec authors. A Database Call names its statement by
-zero-based index into the case's flattened authored golden statement order (for
-a scenario, as *Which step a statement belongs to* reads it).
-Four calls name none: every call on the `api-conformance` lane, a **resolving read** a write owes
-(*Resolving reads a write owes*), a Locking target's **acquisition**, the read
-inside the `row-acquisition` Read that runs it (`m-unit-work` *Target writes*),
-and a **coverage read** a flush makes, a read inside the Flush that issues it
-(`m-sql` *Requested ranges*); each reaches the database and is counted, but the
-case authors no golden for it. The indices the remaining calls name ARE that order
-— in delivery order, once each — so a record naming a statement twice, or
-leaving one unnamed, contradicts its own goldens. Each index is named by a call
-of the KIND its own statement is — a query by a read, DML by a write — so a
-resolving read carrying a golden DML index leaves the write that ran it absent
-from a record whose coverage is otherwise complete. `then.statements` remains
-the sole SQL and bind oracle, and `then.databaseCalls` the sole count oracle.
+binding error's code only when it is one the core spec authors. Index Database Calls
+from zero in flattened golden statement order (*Which step a statement
+belongs to*), covering each index exactly once in delivery order with
+matching kind (query by read, DML by write). Omit indices for calls on
+the `api-conformance` lane, resolving reads, Locking target acquisitions
+inside a `row-acquisition` Read and coverage reads inside a Flush.
+Count those calls even without goldens. SQL, binds and counts retain
+their own oracles.
 
-An `outer` `transactionInvocationStarted` states the retry policy it runs
-under — and, for a read/write invocation, its resolved Concurrency Preference,
-which a read-only one does not have — together with the `accessMode` and the
-`isolation` it **requested**, spelled as `when.uow` spells them. A
-Database-driven invocation always states both, because its entrypoint fixes the
-mode and it always resolves a level — the case's explicit level, else the
-Database Root's default, `read-committed` on an unconfigured root. The two stay
-optional in the schema because the lifecycle vocabulary also serves a
-lower-level caller that can ask the port for neither; both are forbidden on a
-`joined` invocation for the reason the policy is: a joined boundary renegotiates
-none of them. They are stated once, above every Transaction Attempt, because
-every attempt of one invocation opens in the same requested mode and level.
+An `outer` `transactionInvocationStarted` states retry policy and, only
+for read/write, resolved Concurrency Preference. State requested
+`accessMode` and `isolation` as in `when.uow` once across all attempts.
+Database invocations require both (entrypoint mode and explicit isolation
+or Database Root default, `read-committed` when unconfigured). Lower-level
+callers may omit both. Joined invocations state none of these settings.
 
 An operation's connection is observable as two more activities. A standalone
 Read, a Transaction Attempt, and each Stream Batch of a standalone Stream each
@@ -2539,8 +1795,7 @@ rules:
   concrete-subtype set that is **not a subset** of the relationship target's
   effective concrete set — narrowing a
   polymorphic relationship to a concrete outside its reachable set, even a **sibling**
-  sharing the family root (`m-navigate` / `m-read-planning` × `m-inheritance`,
-  resolved Q10).
+  sharing the family root (`m-navigate` / `m-read-planning` × `m-inheritance`).
 
 **Write** rules (`m-value-object` write validation — a value object is written
 atomically as one whole document):
@@ -2565,10 +1820,11 @@ positions; using it for a resolved scalar leaf is a corpus or adapter error.
 schema-valid neutral write input a model-aware validator MUST refuse pre-SQL,
 checked payload-shape-first then target-validity):
 
-- `subtype-write-set-based-unsupported` — a **keyless** / predicate-driven write to
-  an inheritance family (a payload carrying no primary-key attribute): a per-object
-  concrete-subtype write is keyed (the tag guard rides with the identity predicates,
-  `m-sql`), so a keyless write is an unsupported **set-based** inheritance write.
+- `subtype-write-set-based-unsupported` — a keyless inheritance write
+  ([`m-inheritance`](m-inheritance.md#concrete-subtype-writes)).
+  A bare rejected row has neither a separately supplied key nor an
+  insert's key allocation. Omitting all primary-key attributes makes
+  that row keyless.
 - `subtype-write-metadata-field` — a payload carries **framework-owned metadata**:
   the tag column, `tag`, `tagValue`, or `_type`. A concrete-subtype write
   derives the tag from the subtype's `tagValue` and never accepts it (or the
@@ -2767,55 +2023,19 @@ takes — a root's `parent` or `tagValue`, an abstract subtype's `tag` or
 
 #### What decides a bare write row
 
-The four forms above close the **dispatch** question by construction: the schema
-admits exactly those objects, their discriminators are mutually reserved, and the
-array is refused outright, so every reader picks the same form for every admitted
-input. Nothing in the schema closes the question that follows it — *which rule an
-admitted bare row violates* — because the schema is model-blind: a row's members are
-attribute and value-object names it cannot know, and its values are the unrestricted
-`writeRowValue`. Two independent graders can agree there only if this specification
-decides every position a row can occupy, so it is enumerated rather than left to
-each implementation's reading of the three rules.
+A keyed instruction admits its target, operation and window under
+[`m-unit-work`](m-unit-work.md) before row checks. A bare row states a full
+document, with no operation or window. Apply these checks in order:
 
-A bare row is resolved **member by member against the target's declared structure**,
-in **declaration order** — every declared Attribute, then every declared Value
-Object, each document depth-first. Declaration order is normative: it makes the rule
-a row of two defects violates a property of the *model* rather than of the row's
-authoring order, so two implementations classify one row identically. The row is
-graded as a **full document** — it carries no mutation to make it sparse.
-
-Every key it names must name a declared member. A key that names none resolves to no
-position, so no rule of the closed vocabulary is *about* it, and grading the row
-regardless would report whichever rule some other member happens to violate — the
-case would pass while testing something it never claimed. Such a row is therefore a
-**case-authoring failure**, refused before the walk and never classified as a
-`rejectedRule`, exactly as a keyed instruction's row is. The one key that is
-not a member is `observedVersion`, which the shared row vocabulary admits as
-flush-time context. The refusal is asked **after** the Subtype-write rules below,
-which own the family-specific names a row may not carry and classify them, and
-after an authored framework-owned name (the table's last row), which is a
-declared member the row may not name.
-
-A keyed instruction first admits its target, operation, and window under
-[`m-unit-work`](m-unit-work.md). Only then is its row judged: subtype shape,
-assignment names and member honesty, then values. An admitted keyed `amend` of a concrete subtype carrying a sibling
-branch's attribute is therefore `subtype-write-sibling-attribute`, as a bare row
-carrying that name is. A bare row has no operation or window to admit and keeps
-the full-document grading above.
-
-That ordering only works because the two checks divide the names between them
-rather than both claiming every name. The Subtype-write rules are about names the
-**family declares**: the tag column and the `tag` / `tagValue` / `_type`
-handles are `subtype-write-metadata-field`, and a member declared on a sibling or
-unrelated branch is `subtype-write-sibling-attribute`. A name the family declares
-**nowhere** sits on no branch at all, so it is no part of the sibling comparison —
-including it would make every candidate ancestry chain fail and report a sibling
-attribute for a name that is simply not real. Restricted that way, a payload
-carrying a globally undeclared key falls through to the member-honesty refusal
-above, which is the judgement that key actually needs.
-
-Each position is one of six declared kinds, and the value authored at it falls in
-one of the classes below. The cells are the complete enumeration:
+1. Refuse a `ReadOnly` family as `read-only-write-target`.
+2. Apply the Subtype-write rules over the family-effective member set,
+   including inherited members. Only family-declared names count toward
+   sibling checks. The tag column belongs to the metadata refusal.
+3. Refuse framework-owned assignments before member honesty or values.
+4. Reject undeclared names as case-authoring failures, never `rejectedRule`.
+   `observedVersion` is allowed as flush-time context.
+5. Walk declared Attributes then Value Objects in declaration order,
+   descending depth-first into each document regardless of authored order.
 
 | declared position | absent | explicit `null` | admitted value | scalar codec failure | value the position cannot hold |
 | --- | --- | --- | --- | --- | --- |
@@ -2849,15 +2069,6 @@ Reading the columns:
   whatever value it states. A payload that *carries* the tag column violates the
   concrete-subtype protocol above instead.
 
-The kinds compose: a nested Attribute or Value Object inside a present document
-answers to its own row of the table, so the three rules hold "at any depth" by
-recursion rather than by a separate depth rule. Where the target participates in an
-inheritance family, the **Subtype-write** rules above run **first**
-and over the family-effective member set, so an inherited required member is
-required of a subtype write. Ahead of all of it — the Subtype-write rules, the
-member-honesty refusal, and the walk — a target whose family is `ReadOnly` is
-refused `read-only-write-target`, whatever the row carries.
-
 ### Evolution cases (`m-model-evolution`)
 
 An **evolution** case is the corpus's one **pure** shape over two models. It
@@ -2867,30 +2078,10 @@ descriptor path — and so carries no top-level `model`. The later endpoint IS t
 case's model: every per-case check written against one model keeps holding, and
 an evolution case's Entity spellings resolve against it.
 
-```yaml
-tags: [m-model-evolution, slice-snapshot-1]
-shape: evolution
-when:
-  evolve:
-    earlier: null                       # or models/<scenario>-v1.yaml
-    later: models/<scenario>-v2.yaml
-then:
-  evolution:
-    kind: unilateral
-    operations:
-      - { kind: EntityAdded, entity: parallax.compatibility.Widget }
-    behavioralImpacts: []
-    overlapVisibleOperations: []
-    coordinationRequirements: []
-```
-
-`then.evolution` asserts the **complete** value together — kind, ordered
-operations, ordered Behavioral Impacts, ordered Overlap-Visible Operations, and
-Coordination Requirements — with every member authored even when empty. Splitting
-one transition across classification-only or operation-only cases is **not
-conforming**, because the returned Evolution is one internally consistent value.
-The closed vocabularies each member draws from are `m-model-evolution`'s and equal
-the case schema's enums.
+Author `then.evolution` in full even for empty members: kind, ordered
+operations, ordered Behavioral Impacts, ordered Overlap-Visible Operations
+and Coordination Requirements. Use the closed `m-model-evolution` and
+case-schema vocabularies.
 
 An operation names its position by the identity kind its own `kind` fixes —
 `entity`, `attribute`, `relationship`, `valueObject`, `valueObjectAttribute`,
@@ -2900,41 +2091,24 @@ names a single-key `scope` object, because one dotted spelling is a legal
 Attribute, Relationship, and Value Object reference alike and the impact's own
 kind does not decide which.
 
-A **unilateral** expectation MUST carry `then.schema`, keyed by Dialect Identity.
-A Unilateral Evolution is exactly what schema generation accepts, so a case
-describing one and authoring no Schema Delta would leave the generator ungraded;
-that is a static failure rather than a quieter run later. Each cell is the closed
-choice of `delta` — that dialect's complete ordered `statements` as plain
-strings, plus its `createdIndices` provenance — or `unsupported`, the complete
-ordered physical operations that dialect cannot render. Statement count and
-support may differ between dialects, which is why evolution DDL does **not** use
-the dialect-keyed statement entry every DML golden uses. The keys under
-`then.schema` MUST equal the complete supported Dialect catalog: an omitted
-dialect is never an implicit skip, so adding a Dialect makes every unilateral
-evolution case incomplete until its cell is authored. A **coordinated**
-expectation MUST omit `then.schema` entirely.
+Each case MUST cover the complete supported Dialect catalog, keyed by
+Dialect Identity. A dialect cell can state `unsupported` with the complete
+ordered operations that dialect cannot render. The enclosing member
+is required even for unsupported cells:
 
-A **coordinated** expectation MUST carry `then.migration` instead, keyed the same
-way and complete over the same catalog, because a Coordinated Evolution is
-exactly what coordinated migration accepts (`m-schema-delta` *Coordinated
-migration*). Each cell is the closed choice of `steps` — the dialect's complete
-ordered Coordinated Migration, each step either one generated `statement` or one
-`manual` action (`DrainEarlierRoots`, `TransformStoredData`, `Relocate`,
-`UpdateAuthoringSurface`), each naming its `causedBy` operations as an impact
-does — or `unsupported`, the complete ordered operations that dialect cannot
-render. Manual steps are dialect-independent and repeat in every cell; a cell
-differs only in its statements.
+- A unilateral expectation MUST carry `then.schema`. Each supported cell
+  states a `delta` with
+  all ordered statement strings and `createdIndices` provenance, explicitly
+  empty for an empty Schema Delta. Missing `then.schema` fails statically.
+- A coordinated expectation MUST omit `then.schema` and carry
+  `then.migration`. In a supported cell report the complete ordered
+  `steps`. Each names its `causedBy` operations and carries either a
+  generated `statement` or a `manual` action (`DrainEarlierRoots`,
+  `TransformStoredData`, `Relocate`, `UpdateAuthoringSurface`). Repeat the
+  same manual steps in every supported cell.
 
-An evolution whose Schema Delta is empty authors that: both cells carry a `delta`
-with no statement and no created Index. Equal endpoints, and every unilateral
-change the physical schema is indifferent to, say so explicitly rather than by an
-absent member.
-
-An implementation that ships no dialect strategy for a catalog entry still
-answers for that cell: it reports an explicit **exclusion** naming its reason
-(`m-conformance-adapter`'s `schema` observation), never an omitted key and never
-a silent pass. The cell stays authored, so the day that dialect's strategy lands
-it is graded with no corpus change.
+A binding without a dialect strategy reports an explicit exclusion with
+a reason for that cell. Never omit the authored or reported key.
 
 Describing two accepted models reaches no database and emits no DML, so an
 evolution case carries **no** golden SQL, costs `0` Database Calls, and is graded
@@ -2993,33 +2167,18 @@ Authors review eligibility. A compile mismatch can expose a missed dependency
 unless the golden matches what no rows would yield. `then` expectations are
 never inputs.
 
-## Provisioning ↔ runner seam (DQ15)
+## Provisioning ↔ runner seam
 
-The harness keeps provisioning separate from its assertions, so a database can be
-added without touching the assertion layer. A provider yields a clean, isolated
-database for one dialect; [`database-provider-test-contract.md`](database-provider-test-contract.md)
-states what one proves.
-
-This seam is also the **database-provider seam** that grows the matrix: adding a
-dialect is a new provider behind the same protocol, and the
-**compatibility-matrix report** (implementations × databases) is produced by
-running the suite across every available provider.
+Keep provisioning separate from assertions. Each [database provider](database-provider-test-contract.md)
+yields a clean isolated database for one dialect. Run the suite across every
+available provider for the compatibility-matrix report (implementations × databases).
 
 ## Test-double integration
 
-Per DQ8, most tests **SHOULD** live at this compatibility-suite level — the suite
-is the primary behavioral surface across all languages — rather than buried in
-per-language unit tests.
+Most behavioral tests SHOULD live in this shared compatibility suite.
 
 ## Language implementation conformance adapter
 
-The reference harness proves the corpus itself is coherent. A concrete language
-implementation proves conformance through the adjacent adapter contract in
-[`m-conformance-adapter.md`](m-conformance-adapter.md).
-
-That adapter is the external seam between a corpus runner and a language
-implementation. It exposes a small command surface (`describe`, `compile`,
-and `run`) and emits JSON documents validated by
-[`../schemas/conformance-adapter.schema.json`](../schemas/conformance-adapter.schema.json).
-It MUST accept compatibility corpus files as input and MUST report SQL
-emissions or runtime observations without exposing implementation internals.
+The reference harness checks corpus coherence. Implementations MUST accept
+corpus files and report SQL emissions or runtime observations through the
+[adapter contract](m-conformance-adapter.md) without exposing internals.

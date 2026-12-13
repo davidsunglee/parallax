@@ -1,17 +1,9 @@
 # m-execution-lifecycle — Transient Execution Observability
 
-`m-execution-lifecycle` specifies the transient, synchronous lifecycle of modeled
-work performed through an Execution Scope or Transaction. It replaces retained execution history with
-a composition-level Provider that may open one fresh Handler for each accepted
-Root Execution. The Handler receives a closed stream of immutable Started and
-Finished events while execution proceeds; results, snapshots, streams, and
-transactions retain no lifecycle record.
-
-The module depends on `m-sql` for the Lowered Statement a database call executes,
-`m-db-port` for call and transaction outcomes, `m-db-error` for neutral database
-failure facts, `m-unit-work` for transaction and flush semantics, and
-`m-auto-retry` for retry policy and classification. None of the observed modules
-discovers a Provider or records history for this module.
+A Provider can open a fresh Handler per accepted Root Execution to
+receive immutable Started and Finished events synchronously. Results,
+snapshots, streams and transactions retain no lifecycle record. Observed
+modules neither discover Providers nor record history.
 
 ## Root execution and opening
 
@@ -125,52 +117,21 @@ An **Activity Failure** is exactly one of:
 - `CausedFailure(diagnostic, causeActivityId)` — it holds one, and
   `causeActivityId` is the child that attribution names.
 
-The two arms are one rule over one input, because a **failure is an exception
-value**: the same value is the same failure wherever it surfaces, however many
-times it is raised. An activity holds at most one **attribution**, pairing one
-value with one of its own DIRECT children — an activity whose `parentActivityId`
-is this one's. A direct child reports a value to its parent by finishing failed
-with it, and an explicit enforcement relation reports an already-finished child
-for the value the enforcement itself raised — never temporal proximity. A
-completed zero-row write call may therefore cause a Flush failure even
-though the call itself completed successfully.
+A **failure is an exception value**, even when caught and raised again.
+Each activity holds at most one **attribution** pairing a value with a
+direct child (`parentActivityId` names the activity). A child reports a
+value by finishing failed. Explicit enforcement can also report an
+already-finished child for the failure enforcement raised, including a
+successful zero-row Database Call. Never infer attribution from timing.
 
-Three rules fix the answer for every implementation. Each speaks only of the
-attribution an activity holds at the moment it is asked; a value it does not
-hold then takes no part in any of them, however recently it was held.
-
-- **Holding.** A report of a value other than the one held replaces the
-  attribution outright, dropping the value and the child it paired. A report of
-  the value already held replaces only the child named, and only when the new
-  report's Activity ID is HIGHER. So where several direct children report one
-  value with no report of a different value in between, `causeActivityId` is
-  the HIGHEST of their Activity IDs: among children of one parent, a child
-  reporting later but started earlier can only be a scope the value unwound out
-  through, so the higher ID is the more specific child. A report of a different
-  value ends that run of reports — the children that reported before it stop
-  being candidates, and the next report of the dropped value starts a fresh run
-  that can only name a child reporting from then on. One slot rather than a map
-  is what keeps live memory independent of failures already completed.
-- **Answering.** An activity failing with a value reports `CausedFailure` naming
-  the child of the attribution it holds for that value, and `DirectFailure`
-  otherwise. Whether the value unwound out of that child continuously or a
-  handler in between caught it and raised it again makes no difference: a caller
-  that catches a child's failure, does further work, and re-raises it still
-  reports that child, so long as no different value was reported in between.
-- **Chaining.** An activity that finishes failed reports the value of its own
-  Activity Failure to its parent under its own Activity ID, whichever arm it
-  answered with. Each level therefore names its direct child rather than the
-  deepest activity beneath it, and a consumer walks a cause one link at a time.
-
-Identifying a failure by value gives up the OCCURRENCE: while an activity holds
-a value's attribution, failing with that value reports Caused naming the child
-held, even when the raise is the activity's own and the child's occurrence was
-handled long before. Telling occurrences apart would require observing every
-raise and every handler, which this module's cost bound refuses, and would take
-the cause away from the ordinary catch-and-re-raise too. Holding one attribution
-gives up the converse case: a value stashed past a different child's failure
-reports Direct when it is finally raised, because that different value evicted
-the attribution that would have named its child.
+- **Holding.** Replace the attribution on a different value. For the
+  same value keep the reporting child with the highest Activity ID.
+  Displaced attributions no longer participate.
+- **Answering.** On failure use `CausedFailure` only for the value
+  currently held, even for a fresh raise of that value. Use
+  `DirectFailure` otherwise.
+- **Chaining.** Either way report the failed activity's own ID and
+  failure value to its parent.
 
 A failed Database Call carries a **Database Failure Diagnostic** containing its
 Failure Diagnostic plus the existing `m-db-error` Category or `None` and native
@@ -310,20 +271,10 @@ OuterInvocation(accessMode, concurrency, retry, isolation)
 JoinedInvocation()
 ```
 
-`accessMode` and `isolation` are the Access Mode and Isolation Level this
-invocation **requested**, in the `m-db-port` portable vocabulary, each
-**absent** when it requested none. A modeled outer invocation always requests
-both — the mode its entrypoint fixes and the level it resolved (`m-execution`
-*Option resolution*) — so it always states both here; absence is the form a
-lower-level caller takes when it asks the port for neither. Each is the
-request, not what the database used: a boundary requesting none opens at
-whatever its adapter defaults to, and that default is the adapter's own
-knowledge, so an implementation MUST NOT infer or report it here. Every attempt
-of one invocation opens in the same requested mode and at the same requested
-level, so both belong to the invocation and no attempt restates them.
-`concurrency` is the resolved Concurrency Preference of a writable invocation,
-and is **absent** for a read-only one, which resolves none. `retry` is the Retry
-Policy the invocation resolved (`m-execution` *Option resolution*).
+Report the requested `accessMode` and `isolation` once per invocation,
+absent where unrequested. Never infer adapter defaults. Modeled outer
+invocations always request both. Report resolved `retry` and, only for
+writable invocations, `concurrency` (`m-execution` *Option resolution*).
 
 An Outer Invocation is the root activity. It spans every physical attempt and
 finishes exactly once as:
@@ -360,18 +311,11 @@ AttemptRollbackFailed(triggeringFailure, rollbackFailure)
 AttemptBeginFailed(failure)
 ```
 
-`AttemptBeginFailed` is the boundary that never opened: the callback did not
-run, no child activity of the callback exists, and the outcome is terminal
-without retry however retriable the error's own category is. It carries an
-Activity Failure rather than an Attempt Failure, because there is no phase
-inside the attempt to locate and no classifier verdict to report. An attempt's
-Acquisition is settled only once its boundary has opened (*Resource events*),
-so a boundary that never opened — no connection granted, or one granted whose
-boundary refused to open — is that Acquisition's failure, and the attempt
-finishes `caused` naming it under the ordinary Holding rule. The invocation
-above finishes failed caused by that attempt under the ordinary chaining
-rule. A successful begin continues within the same
-attempt with no second Started transition.
+`AttemptBeginFailed` is terminal regardless of category. A boundary
+that never opened, with or without a connection, fails the Acquisition.
+Report an Activity Failure caused by it, without callback, callback
+children, attempt phase or retry verdict. The invocation fails caused by
+the attempt. A successful begin continues without another Started event.
 
 `failure` and `triggeringFailure` are **Attempt Failures** containing:
 
@@ -489,42 +433,25 @@ ReleaseStarted()
 ReleaseFinished(durationNs, holdDurationNs, cleanupResult)
 ```
 
-They are SIBLINGS of the execution activities beside them rather than a lease
-enclosing them. An eager Read's Database Calls stay its own direct children, an
-attempt keeps its Reads, Flushes, joined invocations, and streams, and a
-standalone stream keeps its Stream Batches; each standalone batch in turn keeps its
-resource children and Database Calls. What an owner asked the adapter for is one more
-thing it did, not a scope the rest of it runs inside. Nothing opens under an
-Acquisition or a Release, and no Read, Stream Batch, or Database Call is duplicated to
-carry one.
+Acquisition and Release are leaf activities, respectively the owner's
+first and last children. They neither wrap nor duplicate work. Preserve
+the ordinary parent of each execution activity.
 
-The Acquisition is its owner's FIRST child and the Release its LAST. A standalone
-Read acquires before its first statement; an attempt acquires before its boundary is
-asked to begin and settles that acquisition once the boundary has opened, before any
-child of its callback starts, so a boundary that never opened — on no connection or
-on one the adapter handed over — is a failed acquisition and the begin failure above;
-each standalone Stream Batch acquires after the batch opens and releases before that
-batch finishes. Root publication happens after the batch and therefore after release.
-Work that INHERITS a connection emits neither: a participating read, flush,
-stream batch, or joined invocation runs on the attempt's connection. Nor does a
-physical connection an adapter replaces beneath the lease (`m-db-port`): the
-replacement happens inside the owner's one hold, and a statement submitted again
-on it is still one Database Call.
+- A standalone Read acquires before its first statement.
+- An attempt acquires before begin and settles acquisition when the
+  boundary opens or fails, before any callback activity.
+- A standalone Stream Batch acquires and releases within the batch,
+  before root publication.
 
-`policy` is the Read Policy that acquisition requested (`m-execution` *Read
-routing*): `writer-only`, `reader-only`, or `reader-preferred`, and absent for a
-`reservation` Read's acquisition, which no Read Policy selects: the writer's
-reservation capacity serves it, on the writer. `route` is the
-`m-db-port` Route the lease landed on — `writer` or `reader` — and `fallback`
-the reason a preferred acquisition moved to the writer before any modeled work,
-`unavailable` or `connection-lost`, absent where it did not. Both are the
-lease's final selection: an attempt's is read once its boundary opened or
-failed, so a lease the adapter moved while opening it reports where it ended. A granted
-Acquisition always names its route; a failed one names the route whose failure
-was terminal, and names none where it was refused before any route was
-selected. These are portable routing roles, never connection identity: no
-endpoint, host, pool, or credential is observable here, so the redaction rule of
-`m-execution-authority` holds unchanged.
+Work inheriting a connection emits neither event pair. Physical
+replacement within a lease adds no resource activity or Database Call.
+
+Report the `policy` requested (`m-execution` *Read routing*), absent
+for a reservation Read using writer reservation capacity. Report the
+final `route` and any `fallback` reason from `m-db-port` Route Selection,
+after boundary opening or failure for an attempt. Name the granted or
+terminal failing route unless refused before selection. Expose only
+routing roles, never endpoints, hosts, pools or credentials.
 
 `reason` is the `m-db-port` acquisition-failure vocabulary — `timeout`,
 `queue-rejected`, `closed`, `unavailable`, `preparation-failed`,
@@ -547,12 +474,8 @@ as that failed Acquisition's cleanup, with `preparation-failed` as its reason
 unless the failure names a more specific acquisition reason; the boundary's own
 failure stays the one the attempt and the caller see.
 
-A cleanup fact never rewrites the outcome of the activity above it. A Read that
-published, a stream that exhausted or closed early, and an attempt that
-committed each keep what they established whatever the release ran into, and a
-Release is never the cause named by another activity's failure. This is the
-`m-db-port` rule that an ordinary post-execution cleanup problem is diagnostic
-rather than an outcome, stated where the events state it.
+Cleanup never changes an enclosing outcome. A Release never causes
+another activity's failure.
 
 `durationNs` follows the Database Call convention: monotonic elapsed time around
 the resource call alone, with the activity's own Started and Finished deliveries
@@ -569,69 +492,29 @@ opening. These measure composition-level calls: none of them claims exact
 physical occupancy, pure adapter time, or anything the adapter finishes in the
 background afterwards.
 
-Acquisition and release still happen where no Provider is installed, where one
-declined, and after a Handler was quarantined — resource handling is execution
-rather than observation. What does not happen there is the observation: no
-event, no Activity ID, and no lifecycle clock read. The one thing an
-implementation still reports without a Provider is a cleanup fact no Handler
-received, which reaches the restricted failure-only resource log described
-below.
+Without an active Handler (absent, declined or quarantined), resource
+handling continues without events, Activity IDs or lifecycle clock reads.
+The restricted log below still receives unreported cleanup failures.
 
 ## Pool observation is registered once and belongs to no root
 
-Every event above describes ONE operation. A pool describes none of them —
-capacity, idleness, and queue depth belong to the resource the operations share
-— so an interest in it is REGISTERED at composition rather than delivered as
-events to a Handler that would have to be retained for a root that never ends.
+Pool observation is independent of accepting roots and delivers no
+Handler events. After model preparation and runtime readiness but before
+Database Root publication, offer each Pool Metrics Source (`m-db-port`)
+once in publication order to each Provider implementing the optional
+**pool observation** method. No separate flag or argument selects it.
+Each source names its Route. Answer with a **Pool Observation** (a
+close-only registration) or decline by returning nothing.
 
-The seam is the Provider already named at composition. A Provider that also
-implements the optional **pool observation** method is offered each of the
-runtime's Pool Metrics Sources (`m-db-port`) once, in the order the runtime
-publishes them and before the Database Root is published, and answers each with
-a **Pool Observation** — a registration whose only verb is closing it — or with
-nothing, which declines that source. Each source names the Route whose pool it
-reads, so one Provider tells a writer pool from a reader pool without a second
-seam. Implementing the method is
-the whole declaration of interest: there is no capability flag and no second
-composition argument.
+An ordinary registration failure prevents publication. Close every
+registration already taken across sources and Providers and the runtime,
+and propagate the original exception.
 
-Both halves are required and neither is inferred. A runtime that publishes no
-source offers nothing to any Provider, and a Provider that does not implement
-the method is asked nothing. Interest in the pool is INDEPENDENT of accepting
-roots: a Provider may decline every root and observe the pool, or accept every
-root and ignore it.
-
-```text
-compose
-  prepare model -> open ready runtime
-  offer each source to an interested provider -> registration or decline
-  publish the Database Root
-
-close
-  close the runtime, which detaches the source
-  then close every registration, whatever the close before it did
-```
-
-Registration happens BEFORE publication, so a registration that fails ordinarily
-fails the composition: no Database Root is published, every registration already
-taken for an earlier source is closed, the runtime that was opened is closed, and
-the exception keeps its own identity rather than being wrapped or reinterpreted
-as a decline. Where several Providers are composed, the ones that
-already registered are closed on the way out — a registration nobody holds could
-never be closed — and every one of those closes is attempted.
-
-The Database Root owns the REGISTRATION and nothing behind it. Closing gives the
-interest up; it never closes the exporter, queue, or client the application
-built, which outlive the root. Closing the runtime comes first, because the
-runtime is what the interest was in, and the registrations are closed afterwards
-in every case, including one where closing the runtime itself failed. An
-ordinary failure to close a registration is contained and reaches the restricted
-failure-only resource log, which states that a registration would not close and
-nothing about why: what raised is application code holding application state.
-
-Sampling itself is the reader's, on its own cadence, and is described by
-`m-db-port`. Nothing here polls, schedules, caches a reading, or retains a
-sample: an interest is a lifetime, not a channel.
+The Database Root owns registrations, never application clients. On
+close, first close the runtime to detach sources, then attempt to close
+all registrations regardless of earlier failures. Contain ordinary
+registration close failures and log only that close failed in the
+restricted resource log. Readers alone schedule and retain samples.
 
 ## Handler failures, re-entry, and fan-out
 

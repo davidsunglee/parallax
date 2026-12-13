@@ -1,16 +1,9 @@
 # m-inheritance — Inheritance Mapping
 
-`m-inheritance` is the **class-hierarchy mapping** strategy a normalized Entity
-may declare. Its formation contribution consumes `m-metamodel` through
-`m-model-formation`; `m-descriptor` is only an authoring/serde adapter.
-
-Inheritance is a **closed tree** of entities: one abstract **root**, zero or more
-abstract intermediate nodes, and the concrete, instantiable **leaves**; a
-concrete subtype has no children. The family behaves conceptually like a
-**discriminated union** — every returned row has exactly one concrete variant —
-even when the physical strategy uses no discriminator column. An entity that
-participates declares an `inheritance` element naming its **role** and, for the
-root, the family **strategy**.
+An inheritance family is a closed tree of Entities. Each participant declares
+a role. Each returned row represents exactly one concrete variant, even when
+the strategy uses no discriminator column. Formation consumes the normalized
+Metamodel through `m-model-formation`.
 
 ## Roles
 
@@ -20,30 +13,18 @@ root, the family **strategy**.
 | `abstract-subtype` | an abstract interior node between the root and its concrete descendants | **tableless, rowless** — a polymorphic position naming its concrete descendants |
 | `concrete-subtype` | an instantiable participant, always a leaf, the only one that owns rows | uses the root table under TPH; owns its table under TPCS |
 
-The `root` and every `abstract-subtype` are **abstract**, rowless, and
-addressable only as polymorphic Entity positions. A TPH root nevertheless owns
-the family's one shared table mapping; owning a mapping does not make it
-instantiable or row-owning. Only a `concrete-subtype` owns rows.
-
 ## Strategies
 
-The **root alone** declares the family strategy; every descendant inherits it and
-**MUST NOT** redeclare it. Core admits exactly two strategies and **rejects the
-rest**:
+Only the root declares a strategy. Descendants inherit it and MUST NOT
+redeclare it. The schema admits exactly two strategies.
 
-| Strategy | Meaning | In core? |
-|---|---|---|
-| `table-per-hierarchy` | the whole family in **one** shared table; rows discriminated by the root's `tag` column carrying each concrete subtype's `tagValue` | **yes** |
-| `table-per-concrete-subtype` | one table **per concrete subtype**; no shared table, no tag | **yes** |
-| `table-per-leaf` | the pre-ADR name for per-concrete-subtype mapping | **REJECTED** — strictly replaced by `table-per-concrete-subtype`; not a canonical alias |
-| `table-per-class` | one table per class, joined at query time | **REJECTED** — the metamodel schema does not admit it |
+- `table-per-hierarchy` (TPH) stores all variants in the root's shared table.
+  The root's `tag` column carries each concrete subtype's `tagValue`.
+- `table-per-concrete-subtype` (TPCS) gives each concrete subtype its own
+  table, without a tag.
 
-`table-per-class` is intentionally excluded: per-query joins to assemble a single
-object are exactly the hidden N+1 / fan-out cost the suite exists to prevent, and
-the two admitted strategies cover the field's real use. `table-per-leaf` is the
-retired name; the descriptor vocabulary uses `table-per-concrete-subtype`. A
-descriptor declaring either **MUST** fail schema validation (negative
-metamodel-extension tests assert this).
+Other spellings, including `table-per-leaf` and `table-per-class`, MUST fail
+schema validation.
 
 ## Descriptor surface
 
@@ -55,148 +36,46 @@ metamodel-extension tests assert this).
 | `tag` | `{ column }`, the shared-table discriminator column — declared on the `table-per-hierarchy` ROOT only (FORBIDDEN elsewhere and under table-per-concrete-subtype) |
 | `tagValue` | the value the tag column carries for THIS concrete subtype's rows — a `concrete-subtype` under `table-per-hierarchy` only |
 
-The pre-ADR `discriminator` / `discriminatorValue` vocabulary is **strictly
-replaced** by `tag` / `tagValue`; the inheritance block is closed, so the retired
-keys fail validation.
-
-`parent` is an Entity Reference (`m-descriptor`): a bare name resolves relative
-to the declaring Entity's own namespace, and canonical export spells the
-resolved Entity Identity exactly. The blocks below show the inheritance property
-alone, so their bare parents are canonical only for an ownerless family; a
-namespaced family spells `parent: <namespace>.<LocalName>`.
+The inheritance block is closed. It rejects `discriminator` and
+`discriminatorValue`. A bare `parent` resolves in the declaring Entity's
+namespace. Canonical export writes the resolved Entity Identity
+(`m-descriptor`).
 
 ### Canonical descriptor blocks
 
-Table-per-hierarchy root (abstract and rowless, but mapping owner):
-
-```yaml
-table: animal
-inheritance:
-  role: root
-  strategy: table-per-hierarchy
-  tag:
-    column: kind
-```
-
-Abstract subtype (tableless):
-
-```yaml
-inheritance:
-  role: abstract-subtype
-  parent: Animal
-```
-
-Table-per-hierarchy concrete subtype:
-
-```yaml
-inheritance:
-  role: concrete-subtype
-  parent: Pet
-  tagValue: dog
-```
-
-Table-per-concrete-subtype concrete subtype:
-
-```yaml
-table: dog
-inheritance:
-  role: concrete-subtype
-  parent: Pet
-```
+See the [Animal hierarchy](../compatibility/models/animal.yaml) and
+[Document hierarchy](../compatibility/models/document.yaml) for the
+two strategies, each with an intermediate abstract subtype.
 
 ## Inherited members
 
-Attributes, Value Objects, relationships, and persistence declared on an abstract
-ancestor are **inherited by every descendant**. A concrete subtype descriptor
-**does not repeat** inherited attributes merely to satisfy
-`table-per-concrete-subtype`; validation and lowering **derive the full inherited
-attribute/column chain from the ancestry** (root → … → self). A concrete subtype
-whose members are entirely inherited declares no `attributes` of its own (the
-conditional requirement in `m-descriptor`).
+Every descendant inherits its ancestors' Attributes, Value Objects and
+relationships in root-to-self order. Derive the chain even for TPCS.
+A subtype with no local Attributes omits `attributes`.
 
-**The Temporality Profile is different: it is family-level metadata, not an
-ordinary inherited member.** Temporality is a property of the **whole inheritance
-family**, not of any one entity in it. Only the family **root** may declare
-`temporality`; every abstract and concrete descendant **inherits the profile and
-the axes it derives unchanged**. A descendant **MUST NOT** redeclare, widen,
-narrow, override, or shadow the profile — not even to repeat the root's own
-declaration verbatim. A family is therefore either **entirely non-temporal**
-(the root declares no profile, and no descendant may declare one) or **entirely
-temporal** (the root's profile derives one or two axes, and every descendant is
-temporal along exactly those axes). Mixed temporality within one family — some concrete
-subtypes temporal, others not, or descendants disagreeing on which axes apply —
-is **not supported**: it would leave the family's root-owned as-of coordinate
-system, root-result identity, and relationship-propagation target ill-defined
-(see *Family invariants* below and the family-wide rejection rule there). Every
-physical Table in a temporal family uses the root's axes when Storage Layout
-selects its temporal-end physical primary-key Columns (`m-storage-layout`);
-reads through the
-root, an intermediate abstract position, or a concrete subtype all resolve and
-inject the same root-owned axes (`m-temporal-read`, `m-navigate`).
+The root alone may declare the following family-wide facts. Descendants
+MUST NOT repeat or override them, even with the same value.
 
-This is a deliberate simplification relative to Reladomo, whose generator can
-merge inherited axes declared at multiple levels of a class hierarchy: Parallax's
-first-class abstract-root reads, family-normalized identity, whole-graph pins, and
-relationship propagation all need one uniform per-family coordinate system, so the
-root is made the family's single temporal-schema owner.
+| Root declaration | Effect throughout the family |
+|---|---|
+| `temporality` | All positions use the same profile and derived axes for reads, navigation and physical keys. Without a temporal profile the whole family is non-temporal. |
+| `optimisticLocking` Attribute | All variants inherit and advance the same version column and gate on it in optimistic mode. A temporal family uses its Transaction-Time start instead and cannot declare an explicit version (`m-concurrency`). |
+| `persistence` | All descendants inherit the root's normalized Persistence Mode. |
+| `layout` | The same layout applies to the shared table or to every concrete table, including the Structured Column name under Document layout. |
 
-**Optimistic-locking version attributes are root-owned in exactly the same way.**
-The version attribute (`optimisticLocking: true`, `m-descriptor` "attribute") is
-likewise family-level metadata, not an ordinary inherited member. Only the family
-**root** may declare it; every abstract and concrete descendant **inherits the
-root's version column unchanged**, and a descendant **MUST NOT** redeclare it, add
-a second version attribute of its own, or leave the family's version column
-undeclared while carrying one of its own — inheritance is never selective here
-(see *Family invariants*, below, for the rejection rule). A family is therefore
-either **entirely non-versioned** (the root declares no `optimisticLocking`
-attribute, and no descendant may declare one) or **entirely versioned together**
-(the root declares exactly one, and every descendant advances — and, in optimistic
-mode, gates on — that same inherited column, `m-concurrency`). Physically this needs
-no new machinery: table-per-hierarchy already lands the root's version column in
-the one shared table every concrete subtype's rows occupy, and table-per-concrete-
-subtype Storage Layout includes the root's version Attribute's Column in every
-concrete subtype's own table — the same composition that places the primary key
-and every ordinary inherited Attribute. Combining an explicit
-`optimisticLocking` Attribute with a temporal
-`temporality` profile on one Entity remains invalid (`m-descriptor`); a temporal family's
-root therefore derives its version from the Transaction-Time start
-Attribute (`m-concurrency`) rather than declaring a version Attribute, so a temporal family
-is never also an explicitly-versioned one. Unlike the temporal-axis narrowing
-above, this is not a simplification relative to a Reladomo feature Parallax
-declines to support as broadly: Reladomo has no considered design for optimistic
-locking composed with inheritance at all (ADR 0027).
-
-**Storage Layout is root-owned in the same way.** The `layout` selection
-(`m-storage-layout`) is family-level physical policy: only the family root may
-declare it, and every abstract and concrete descendant inherits the root's
-choice unchanged. A family is therefore either entirely conventional or entirely
-document-mapped; a descendant never mixes the two, and never repeats the root's
-declaration verbatim (see *Family invariants*, below, for the rejection rule).
-This module owns only the ownership rule. Which members the chosen layout keeps
-in direct Columns, and where the others live, is composed once by
-`m-storage-layout` from this same family topology.
+See [Family invariants](#family-invariants) for validation and
+[`m-storage-layout`](m-storage-layout.md) for placement.
 
 ## Physical mapping
 
-**Table-per-hierarchy.** The whole family maps to **one shared table** declared
-by the root; descendants never repeat it. The root's `tag` column distinguishes
-rows. The shared Table's Columns store the family's complete declaration
-sequence (*The family declaration sequence*); `m-storage-layout` composes their
-semantic tier order and effective physical nullability. A Column storing a
-declaration applicable only to one concrete branch is
-physically nullable so sibling rows can omit it, while Entity-level validation
-retains the declaration's nullability. The `tag` column is **framework-owned
-metadata, not a declared attribute**: a concrete-subtype read injects
-`t0.<tag> = ?` (its `tagValue`); an abstract-target read projects the tag column
-raw so `_type` can be materialized (`m-sql` / `m-case-format`). `m-sql`
-fixes the tag-filter golden SQL.
+TPH stores the [family declaration sequence](#the-family-declaration-sequence)
+in the shared table. Branch-only Columns permit SQL NULL for other
+branches without relaxing the declaring Entity's nullability. The tag is
+framework metadata. A concrete read filters on its `tagValue` and an
+abstract read projects the raw tag for materialization (`m-sql`).
 
-**Table-per-concrete-subtype.** Each concrete subtype maps to its **own table**;
-no shared table and no tag exist. A concrete read is an ordinary single-table read
-of that subtype's table — the subtype is selected by *which table* is queried.
-Each concrete table **physically contains columns for the full inherited attribute
-chain** plus the concrete subtype's own attributes, composed as one canonical
-layout by `m-storage-layout`.
+Each TPCS table stores the concrete subtype's own and inherited members
+under the family's Storage Layout. The table identifies the subtype.
 
 ### Validation-time table-group projection
 
@@ -216,11 +95,9 @@ its own owner. A group's mapping provenance is that owner's `EntityLocation`, th
 precise Model Location available for its Table declaration. TPH descendants are family
 participants and never appear as competing owners.
 
-The projection does not coalesce independent owners that name equal structural
-`Table(name)` values. Storage Layout uses the ordered owner stream to reject
-every later owner of an already-claimed Table at its mapping provenance, with
-the first owner's provenance related. After that validation succeeds, each
-Table has exactly one owner group and can produce exactly one coherent layout.
+Keep independent owners separate even when they declare equal `Table(name)`
+values. [Database Binding](m-database-binding.md) rejects owners that
+resolve to the same physical table (`binding-table-collision`).
 
 "Unambiguous" means that family membership, root, strategy, ancestry, and each
 group's intended Table are uniquely derivable. The projection omits a group
@@ -240,20 +117,12 @@ declaration sequence order (*The family declaration sequence*), dormant particip
 included; a candidate family with no concrete subtype visits its root first,
 then its other participants in canonical Entity Identity order. Every local
 category retains declaration order, and a declaration reached through several
-concrete chains appears once. This
-diagnostic encounter order does not define accepted physical order. The
-projection supplies mapping-owner boundaries and declaration sequences only.
-`m-storage-layout` owns structural Table-owner uniqueness, physical-column
-uniqueness within an owner, semantic tiers, final table order, effective
-nullability, Entity Mappings, and physical primary keys.
+concrete chains appears once.
 
-Disjoint table-per-concrete-subtype branches that declare structurally distinct
-Tables may therefore reuse a physical Column spelling because they remain
-different owner groups. An abstract union preserves per-branch declaration
-provenance even when two
-branch-local columns share that spelling; it never infers one declaration from
-the raw key. Sibling declarations in one shared table occupy one group and are
-subject to Storage Layout's physical collision rule.
+[Storage Layout](m-storage-layout.md) validates Columns per
+owner and determines physical order, nullability, Entity Mappings and keys.
+A union preserves branch provenance even when two tables use the same
+Column spelling.
 
 ### Materialized field keys
 
@@ -269,14 +138,9 @@ materialized Entity node has four provenance-bearing key categories:
    or under a narrowed-view key; and
 4. an inheritance participant renders the synthetic `_type` key.
 
-`_type` says what a node is, not how it was read. Wire has no class to
-answer that, so every Wire node of an inheritance participant carries it, whatever
-read reached the node: abstract or concrete target, broad or narrowed view, root or
-included level, eager or streamed. Its value is the canonical name of the node's
-concrete Entity, so a concrete read projects no tag column for it, and no change
-to the family's other members alters it. A node of an Entity outside a family
-carries no such key, because its query or relationship already names its type. A
-Typed result has no such key, because its class already answers.
+Every Wire node of a family member carries `_type`, the canonical name
+of its concrete Entity, regardless of position, view or delivery mode.
+A standalone Entity and a Typed result omit it.
 
 Those categories stay distinct in the rendered node. In
 particular, a Value Object document column whose physical name equals a
@@ -285,14 +149,9 @@ different: attaching the relationship MUST neither overwrite the document nor
 cause the relationship to be renamed as the Value Object. Every physical Column
 spelling, a document's included, is an input-row key, never a rendered graph key.
 
-Every key that can coexist on one concrete node MUST be distinct in the
-rendered mapping, and declared names already make it so. Declared member names
-are distinct across a node's members (`metamodel-local-member-collision`,
-`inheritance-member-shadowing`), a narrowed-view key contains `[`, which no
-member name does, and a member name begins with a lowercase letter
-(`m-metamodel`), so no member can spell `_type`. That key therefore always means
-the node's concrete Entity; whether a node carries it still depends on
-participation.
+Keys that coexist on a node MUST be distinct. Member names are unique
+across the ancestry, start with a lowercase letter and cannot contain
+`[`, leaving `_type` and narrowed-view keys unambiguous.
 
 Formation additionally constrains physical Column spellings against those key
 categories. This is a rule over physical Columns, not a guard against a rendered
@@ -358,68 +217,36 @@ The four consumers add only their own surrounding behavior:
 
 ## Abstract-position reads
 
-A read targeting an abstract position (the root or an abstract subtype,
-optionally narrowed by the query's `narrowTo`) is a **discriminated-union read**: it returns every
-concrete variant the position resolves to, each tagged by `_type` (the concrete
-subtype's canonical Entity name, materialized from the tag metadata — never an
-authored column, `m-sql` / `m-case-format`). Beyond that tag, every node
-of the read, at every level, is a **complete concrete instance** in the
-ordinary sense — only its own branch's inherited-plus-own members, never a
-sibling's null-padded column. Inheritance resolves one effective concrete set and
-branch applicability for the read, and `m-sql` owns its projection. How a case
-asserts that read, the flat row included, is
-`m-case-format`'s (*Read result form*). This is the read-side counterpart of *Concrete-
-subtype writes*, below: a discriminated union at both boundaries, with family
-semantics retained here and result projection retained by SQL.
+An abstract read covers the effective concrete set after any narrowing.
+Each node is a complete instance of its own branch, including inherited
+members and excluding sibling padding. Inheritance determines applicability,
+`m-sql` the projection, and `m-case-format` the result assertions.
 
-A concrete subtype's **variant spelling** names it where a statement or a view key
-states it, never on a node: a narrowed view key (`m-read-planning`) and a
-table-per-concrete-subtype branch literal (`m-sql`). It is the bare local Entity
-name when that name is unique among the family's concrete subtypes; when two
-concrete subtypes in one family share a local name across namespaces, each such
-subtype uses its canonical qualified Entity spelling. Thus `Dog` stays bare, while
-duplicate local names render, for example, `catalog.SharedVariant` and
-`archive.SharedVariant`.
+A narrowed view key and a TPCS branch literal use the concrete subtype's
+**variant spelling**. Use the local name if unique among the family's
+concrete subtypes, otherwise the canonical qualified name
+([example](../compatibility/cases/m-inheritance-120-qualified-duplicate-local-variants-graph.yaml)).
+The node's `_type` always uses its canonical name.
 
 ### Partially composed families
 
-Positions resolve against the family **as composed**. A model that composes only
-some of a family's concrete leaves knows nothing of the others: its tag
-vocabulary names exactly its composed concrete subtypes, and no external subtype
-registry supplements it. The model therefore cannot tell a stored tag another
-model composes from a corrupt one.
+Only composed concrete leaves are known to the model. Under TPH the
+unnarrowed root admits the whole shared table. All other positions,
+including an explicit selection of every composed leaf, admit only
+their effective tags. TPCS reads only the composed leaves' tables.
 
-Under `table-per-hierarchy`, an unnarrowed abstract-**root** read spans the whole
-shared table (`m-sql` *Tag-predicate selection*) however many of the family's
-leaves the model composes, so it can return a row whose stored tag names no
-composed concrete subtype. That row is **unrepresentable** in this model: once
-returned, it is neither skipped nor materialized as the abstract root, and no
-other model supplies its variant. Read delivery classifies it
-`stored-data-family-tag-unknown`, which is non-hydrating (`m-read-delivery`).
-Every other position — an abstract subtype, a concrete subtype, or an authored
-Subtype Selection, including one that resolves to every composed leaf — selects
-its own effective set's tags, so a composed equal set never stands in for the
-unnarrowed root. Under `table-per-concrete-subtype` a read selects the composed
-concrete subtypes' own tables, and an omitted leaf's table is never read.
-
-The same eligibility holds wherever a read reaches the family: a query's own
-target, an Include navigation's target (`m-read-planning`), and a relationship
-candidate in a predicate (`m-navigate`). Eligibility decides which rows a
-position admits; diagnosis happens only where an admitted row reaches delivery.
-A query target or Include navigation that delivers such a row diagnoses it, so
-introducing a concrete subtype is visible to a model composed without it rather
-than hidden. A predicate's candidate takes part in its answer without being
-materialized or diagnosed (`m-sql` *Polymorphic relationship quantifiers*), and
-a read partitioned by variant excludes the row as a known limitation of that
-shape (`m-sql` *Variant partitioning for a non-uniform path*).
+This applies to query targets, Includes and relationship predicates.
+An unknown tag may belong to an omitted leaf or be corrupt. Classify
+the row as `stored-data-family-tag-unknown` without hydration
+(`m-read-delivery`). Predicate candidates contribute without delivery or
+diagnosis. Variant-partitioned reads exclude unknown tags (`m-sql`,
+*Variant partitioning for a non-uniform path*).
 
 ### Positions with no composed concrete subtype
 
-A family composes at least one concrete subtype (*Family invariants*), but an
-abstract subtype may still have none beneath it in this model. Such a position
-is **dormant**: its effective concrete-subtype set is empty. Reading it is valid,
-not a refusal, and no stored row can occupy it — not even one in the shared
-table, because only the unnarrowed root admits the shared table's other tags.
+An abstract subtype with no composed concrete descendant is **dormant**.
+Its effective set is empty. Reading it is valid under either strategy
+and layout, and issues no statement.
 
 | Read targeting the dormant position | Result |
 |---|---|
@@ -427,128 +254,52 @@ table, because only the unnarrowed root admits the shared table's other tags.
 | a to-many Include navigation, for each admitted parent | the requested view loaded empty |
 | a to-one Include navigation, for each admitted parent | the requested view loaded null |
 
-Each holds under both strategies and both Storage Layouts. An Include navigation
-beneath a dormant one has no parent and attaches nothing, and an independent
-navigation beside it is unaffected. The result follows from the position alone:
-it depends on no stored row and on no parent key a navigation gathered, so
-reading the position issues no statement (`m-sql` *A position with no concrete
-subtype*). An authored Subtype Selection resolving to the empty set is still
-`narrow-empty-effective-set`, and a predicate whose relationship reaches a
-dormant position keeps its absent-candidate answers (`m-sql` *Correlated scalar
-subqueries*).
+Further Includes below that position attach nothing. Sibling navigations
+are unaffected. A selection resolving to no concrete subtype still fails
+with `narrow-empty-effective-set`. A predicate reaching a dormant target
+uses the absent-candidate rules in `m-sql` (*Correlated scalar subqueries*).
 
 ### The path root as a resolvable position
 
-A deep-fetch path's **root** is a resolvable position of exactly the kind above:
-the read's own queried position, which the path's optional `appliesTo`
-(`m-object-query`) may guard. That guard is the shared Subtype Selection
-above, resolved inside the queried position. It reuses the existing rejections:
-a selection resolving to nothing is `narrow-empty-effective-set`, and one
-escaping the queried position is `narrow-outside-position`.
-
-What the root position does **not** do is change the read. The guard selects
-which already-resolved root objects a path traverses from, so the read's own
-effective concrete set, its projection superset, and its `_type` tagging
-are exactly what they would be with no path authored at all. Relationship
-identity is likewise unchanged: a relationship declared on an ancestor is
-inherited by every concrete descendant under the **ancestor's** identity, so a
-guarded path names that one relationship and adds only the source restriction —
-never a per-subtype relationship. `m-read-planning` owns what the guard means for
-navigation identity and views.
+Resolve a path's `appliesTo` guard as a [Subtype Selection](#subtype-selection)
+inside the queried position. It restricts which roots the path traverses,
+leaving the read's effective set, projection and tagging unchanged.
+Inherited relationships keep the declaring ancestor's identity.
+`m-read-planning` defines navigation identity and views.
 
 ## Concrete-subtype writes
 
-A create / update / delete of an inheritance participant is a **concrete-subtype
-write**: it targets exactly one concrete subtype, and the family behaves as a
-discriminated union at the write boundary just as it does at the read boundary. The
-write protocol is the write-side counterpart of the read side's `target` / narrowing
-targeting; a model-aware validator **MUST** enforce it **before any SQL**, and the
-compatibility corpus pins each violation as a portable `rejected` / `when.write`
-case with a `then.rejectedRule` (`m-case-format`). `m-sql` fixes the resulting DML.
+A create, update, delete or terminate MUST name one concrete subtype.
+A write cannot change an existing row's subtype. Before SQL, a model-aware
+validator MUST apply these checks in order, reporting the first violation.
 
-- **Accepted fields are exactly the target's ancestry chain.** The fields a
-  concrete-subtype write payload may carry are precisely the attributes / value
-  objects on the target's ancestry (root → abstract ancestors → the concrete
-  subtype itself) — the same inherited chain reads and DDL derive. A field declared
-  on a **sibling** concrete branch, or on any **unrelated** branch of the family, is
-  invalid: no single concrete subtype in the target's effective set accepts it
-  (`subtype-write-sibling-attribute`). The rule ranges over the names the family
-  **declares somewhere**. A name declared nowhere in the family is on no branch, so
-  it is outside this comparison — reading it as a sibling field would fail every
-  candidate ancestry chain and report a branch conflict for a field that does not
-  exist. What such a name is instead is a question for the surface that admitted
-  it, not for this protocol.
-- **Metadata is framework-owned, never authored.** A payload **MUST NOT** carry the
-  `tag` column, `tag`, `tagValue`, or `_type`. Under table-per-hierarchy the
-  write **derives** the tag column from the concrete subtype's `tagValue` (exactly as
-  a version bump or a milestone bound is derived, `m-sql`); `_type` is a
-  read-time materialization, not an input (resolved Q6). Authoring any of these is
-  `subtype-write-metadata-field`.
-- **Writes are concrete-subtype only.** A create / update / delete / terminate
-  handle **MUST** name a concrete subtype. An abstract **root** or **abstract
-  subtype** is a polymorphic read position, not a write handle; aiming a write at one
-  is `abstract-write-target` — even when the payload is otherwise a well-formed
-  concrete-subtype write.
-- **Per-object writes are keyed; set-based inheritance writes are out of scope.** A
-  concrete-subtype existing-row write is **keyed** by the primary key (the tag guard
-  rides with the identity predicates, `m-sql` / resolved Q9), so a payload carrying
-  **no primary-key** field denotes a predicate-driven **set-based** write over a
-  result collection — unsupported for inheritance-family writes
-  (`subtype-write-set-based-unsupported`). Changing an existing row's concrete
-  subtype is likewise out of scope.
+| Check | Refusal |
+|---|---|
+| A write lacks a key. Count a key stated separately from the payload and, on insert, a key the Entity will allocate ([`m-pk-gen`](m-pk-gen.md#native-key-sequences)). | `subtype-write-set-based-unsupported` |
+| The payload names the tag column, `tag`, `tagValue` or `_type`. | `subtype-write-metadata-field` |
+| No single concrete subtype in the target's effective set accepts every family-declared field in the payload. | `subtype-write-sibling-attribute` |
+| The target is a root or abstract subtype. | `abstract-write-target` |
 
-A validator checks these **payload-shape** rules (keyless → metadata → sibling)
-before the **target-validity** rule (abstract handle), so a payload that trips more
-than one defect pins the more specific shape defect; the harness fixes the same
-order.
+A concrete subtype accepts the Attributes and Value Objects on its
+root-to-self chain. The sibling check considers names declared anywhere
+in the family. The admitting surface handles names declared nowhere.
 
-Physically: a **table-per-hierarchy** insert writes the shared table, setting the
-tag column from the subtype's `tagValue`, and every existing-row statement (update /
-delete / temporal close) carries a **tag guard** (`and <tag.column> = ?`) among the
-identity predicates so it touches only that subtype's rows. A
-**table-per-concrete-subtype** write targets the concrete subtype's **own table**
-(no shared table, no tag); the subtype is selected by *which* table the DML names.
-`m-sql` fixes the canonical DML, bind order, and the opt-lock composition.
+TPH inserts derive the tag from the subtype's `tagValue`. Updates, deletes
+and temporal closes guard the identity with the same tag. TPCS writes
+target the subtype's own table. `m-sql` defines DML, bind order and
+version gates.
 
 ## Canonical concrete-subtype ordering
 
-Whenever a family's concrete subtypes are **enumerated** in a canonical artifact,
-they appear in one fixed **total order**: ascending by canonical Entity Identity
-sort key `(namespace or "", name)`, compared codepoint-by-codepoint. For the
-ordinary one-namespace family this is the existing alphabetical order by local
-entity name. This order is a pure function of the Entity Identities and is
-**independent of the descriptor's declaration order and file layout**:
-reordering the subtype entries in a model file, or splitting them across files,
-never changes it. The **effective concrete-subtype set** of any polymorphic
-position (root, abstract subtype, concrete subtype, or a resolved Subtype
-Selection) is presented in this order; the set of a concrete position is the
-position itself.
+Enumerate effective concrete sets by ascending Entity Identity
+`(namespace or "", name)`, comparing codepoints independently of declaration
+order or file layout. This order governs tag binds, SQL branches, narrowed
+view keys and Storage Layout's per-subtype traversal.
 
-This canonical sibling-set order is the one every downstream module uses to
-enumerate a family's concretes:
-
-- the table-per-hierarchy tag predicate `in (…)` list and its binds (`m-sql`);
-- the table-per-concrete-subtype `union all` **branch order** (`m-sql`);
-- the grouped-`OR` per-branch `EXISTS` **branch order** of a polymorphic
-  relationship quantifier, and the `union all` branch order of a to-one navigation
-  (`m-navigate`, `m-sql`);
-- the derived **narrowed view key** `<rel>[<Concrete>,<Concrete>]` (`m-read-planning`);
-- the per-subtype declaration visitation order used by Storage Layout's shared
-  Table and cross-table Concrete Selection Mappings (`m-storage-layout`).
-
-Three orderings are deliberately **not** this alphabetical sibling order and are
-specified elsewhere:
-
-- An inherited declaration sequence stays **ancestry order**
-  (root → abstract-subtype → concrete), never alphabetical across the chain.
-  Storage Layout subsequently applies table-wide semantic tier precedence, so
-  ancestry order is not a promised physical prefix.
-- A **single entity's own members** keep their **declared order** within that
-  sequence and therefore remain stable within a Storage Layout tier.
-- A `narrow` node's `to` list keeps its authored alternatives in canonical
-  selection order (*Subtype Selection*) rather than the concrete set they resolve
-  to, so `to: [Pet]` and `to: [Cat, Dog]` round-trip as distinct spellings yet
-  resolve to the same ordered set.
+Inherited declarations retain root-to-self order and local members retain
+declaration order within each storage tier. A Subtype Selection serializes
+its alternatives in canonical selection order without expanding them.
+Thus `[Pet]` and `[Cat, Dog]` can resolve alike but round-trip distinctly.
 
 ## Family invariants
 
@@ -561,29 +312,14 @@ owns the complete code-set declaration; this module owns each code's meaning.
   an unknown parent is `metamodel-unresolved-entity-reference`, not a duplicate
   inheritance-owned code.
 - **Acyclicity** — parent links form no cycle (`inheritance-cycle`).
-- **Single root** — a family has **exactly one** root. A family is a position's own
-  ancestry, not the whole model: a descriptor MAY declare **several independent
-  families**, each with its own root and its own strategy, and each is judged alone.
-  A family with **no** root (a zero-root / abstract-orphan family) is rejected with
-  `inheritance-missing-root`. (A concrete participant that never tops out at a root
-  is the distinct concrete-without-abstract-root case below.)
+- **Single root** — judge each independent family separately. Each has
+  exactly one root. An abstract orphan is `inheritance-missing-root`.
 - **Concrete under an abstract root** — every concrete subtype has an abstract
   root ancestor (`inheritance-concrete-without-abstract-root`).
-- **Concrete subtypes are leaves** — a concrete subtype is the parent of no
-  position (`inheritance-concrete-subtype-with-children`). A concrete position's
-  effective concrete-subtype set is itself, and a position with descendants is
-  polymorphic over them, so a concrete subtype with a descendant would have to
-  be both; the rule is a question about the tree and holds under every
-  strategy. The issue is located at the concrete parent and relates its
-  children in canonical order, so one such parent is reported once however many
-  children it names.
-- **At least one concrete subtype** — a family contains at least one concrete
-  subtype (`inheritance-missing-concrete-subtype`). Only concrete subtypes own
-  rows, so a family of a root and abstract subtypes alone resolves **every** one
-  of its positions to an **empty** effective concrete set: no read selects a row,
-  no narrow has anything to narrow to, and no write names a target. The rule is
-  asked of the family as **composed** — a model is free to compose a family's
-  concrete leaves partially, but not to compose none of them.
+- **Concrete leaves** — report `inheritance-concrete-subtype-with-children`
+  once per concrete parent, relating all its children in canonical order.
+- **At least one concrete subtype** — a partially composed family is valid
+  only if it contains a concrete leaf (`inheritance-missing-concrete-subtype`).
 - **TPH table ownership** — the root declares exactly one table
   (`inheritance-tph-root-table-required`) and every descendant omits it
   (`inheritance-tph-descendant-table-forbidden`). The root remains abstract,
@@ -611,54 +347,21 @@ owns the complete code-set declaration; this module owns each code's meaning.
   (`inheritance-duplicate-tag-value`).
 - **Tag placement** — a table-per-concrete-subtype family declares no `tag` /
   `tagValue` anywhere (`inheritance-tag-on-concrete-subtype-strategy`).
-- **Temporality is root-owned** — an `abstract-subtype` or `concrete-subtype`
-  declares no `temporality` of its own, regardless of whether the root itself
-  is temporal (`inheritance-temporality-not-root-owned`). This holds for BOTH
-  malformed shapes: a non-temporal root with a descendant that declares a
-  profile, and a temporal root whose descendant repeats, widens, or narrows one.
-  Only the root may ever carry `temporality` (*Inherited members*, above). A
-  descendant that declares any profile, `nontemporal` included, is reported
-  once, at its Entity, relating the root. Its declared profile derives no As-Of
-  Axes, so a frontend carries the declaration itself into formation and the
-  descendant has no axis or endpoint of its own to report.
-- **Optimistic locking is root-owned** — an `abstract-subtype` or
-  `concrete-subtype` declares no `optimisticLocking` attribute of its own,
-  regardless of whether the root itself declares one
-  (`inheritance-optimistic-locking-not-root-owned`). This holds for BOTH
-  malformed shapes: a non-versioned root with a descendant that declares a
-  version attribute, and a versioned root whose descendant redeclares or adds a
-  second version attribute. Only the root may ever carry an `optimisticLocking`
-  attribute (*Inherited members*, above).
-- **Persistence is root-owned** — a descendant declares no `persistence`, even
-  when repeating the root value (`inheritance-persistence-not-root-owned`).
-  Absence means inherit.
-- **Storage Layout is root-owned** — an `abstract-subtype` or `concrete-subtype`
-  declares no `layout` of its own, regardless of whether the root itself
-  declares one (`inheritance-layout-not-root-owned`). This holds for BOTH
-  malformed shapes: a conventionally-mapped root with a descendant that declares
-  a layout, and a root declaring one whose descendant redeclares, repeats, or
-  overrides it. Only the root may ever carry `layout` (*Inherited members*,
-  above); one table-per-hierarchy family therefore has one shared Structured
-  Column and one table-per-concrete-subtype family applies the root's single
-  policy and Structured Column name to every concrete table. The consequences of
-  an accepted root-owned layout — placement, Column Overrides, Indices, and
-  Structured Column collisions — belong to `m-storage-layout`.
+- **Root-only declarations** — reject any descendant declaration of
+  `temporality` (`inheritance-temporality-not-root-owned`), a version
+  Attribute (`inheritance-optimistic-locking-not-root-owned`),
+  `persistence` (`inheritance-persistence-not-root-owned`) or `layout`
+  (`inheritance-layout-not-root-owned`), regardless of the root's choices.
+  Carry a descendant's profile, including explicit `nontemporal`, into
+  formation without deriving axes or endpoints. Report it once at the
+  descendant Entity and relate the root.
 - **Members do not shadow across ancestry** — a descendant cannot redeclare an
   ancestor Attribute, Relationship, or top-level Value Object name, including
   cross-category shadowing (`inheritance-member-shadowing`). Disjoint sibling
-  branches may reuse a name. This module's validation-time projection exposes
-  each independent mapping owner; `m-storage-layout` rejects a second owner of
-  one structural Table, then checks every physical Column claim within the
-  uniquely owned boundary.
-- **Physical Columns stay apart from materialized field keys** — an Attribute
-  physical column may not equal an applicable Value Object occurrence name or
-  broad relationship name, nor begin with a reserved `<relationshipName>[`
-  prefix, and no Attribute, Value Object or tag Column may be spelled `_type`,
-  as described under *Materialized field keys*
-  (`inheritance-materialization-key-collision`). Value
-  Object storage keys retain provenance and therefore do not collide merely
-  because a relationship has the same local name; only `_type` is refused to
-  them, on every Entity.
+  branches may reuse a name.
+- **Physical Columns and graph keys** — apply the
+  [materialization restrictions](#materialized-field-keys)
+  (`inheritance-materialization-key-collision`) to every Entity.
 
 ## The Inheritance Facet
 
@@ -697,7 +400,7 @@ retains its contextual Entity identity and storage metadata.
 - `root` names the family's root (the family identity); `ancestry` is the
   parent chain `root -> … -> entity` in that order.
 - `concrete_subtypes` is the position's **effective concrete-subtype set** in
-  the canonical alphabetical order above: the position itself when it is
+  the canonical Entity Identity order above: the position itself when it is
   concrete, otherwise every concrete leaf below it.
 - `strategy` is the root-declared family strategy, present on every
   participant's view.
@@ -742,7 +445,7 @@ that construction; a position whose effective set is empty returns empty
 sequences rather than absence so the validator can classify the empty selection.
 
 - `concrete_subtypes` is the position's effective concrete-subtype set — the
-  union of every member's effective set — in the canonical alphabetical order
+  union of every member's effective set — in the canonical Entity Identity order
   above.
 - `superset_attributes` and `superset_value_objects` are the projection
   supersets over that effective set. Ancestors contribute first: every
@@ -773,16 +476,9 @@ declared Attributes and top-level Value Objects, in the order below.
    Identity order. A dormant participant sorting before its dormant parent
    therefore contributes before it.
 
-Each participant contributes exactly once, its own members in declaration
-order, so every Attribute and Value Object appears exactly once with its
-declaring identity preserved. An abstract participant with a concrete
-descendant is never dormant and contributes through step 1; in an accepted
-model the root is never dormant, and a dormant participant is never an
-ancestor of a concrete one. The root's superset sequences are therefore
-prefixes of the corresponding complete sequences, equal to them whenever the
-family has no dormant participant, while each dormant participant's own
-superset sequences stay empty. A standalone Entity's sequence is its own
-declared members.
+Each participant contributes its own declarations once, in declaration
+order, preserving declaring identity. A dormant participant's projection
+supersets stay empty. A standalone Entity contributes its own declarations.
 
 `family(root)` answers the two complete sequences for a family root, including
 every standalone Entity, and is absent for any other identity. The sequences are
@@ -791,9 +487,7 @@ order.
 
 ## Prior art (Reladomo)
 
-Reladomo's `table-for-all-subclasses` and `table-per-subclass` correspond to the
-two admitted strategies; its own "not recommended" `table-per-class` mirrors this
-module's rejection. Parallax's declarative `tag` / `tagValue` metadata
-deliberately diverges from Reladomo's code-level `createObject` discriminator
-dispatch — the portable contract lives in descriptors and golden SQL, not
-generated code.
+See [ADR 0020](../../docs/adr/0020-inheritance-families-are-closed-trees-with-explicit-concrete-writes.md)
+for strategy and dispatch, [ADR 0026](../../docs/adr/0026-inheritance-family-temporal-axes-are-declared-only-by-the-root.md)
+for temporal ownership and [ADR 0027](../../docs/adr/0027-inheritance-family-optimistic-locking-is-declared-only-by-the-root.md)
+for versioning.

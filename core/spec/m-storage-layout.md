@@ -1,30 +1,13 @@
 # m-storage-layout - Canonical Physical Table Layout
 
-`m-storage-layout` owns the composed physical shape of every Table in an
-accepted Metamodel. It depends on `m-metamodel`, `m-model-formation`,
-`m-inheritance`, and `m-relationship`. Declarations continue to own member
-identity and local storage, Inheritance continues to own family topology,
-strategy, ancestry, concrete applicability, and discriminator semantics, and
-Relationship continues to own join resolution and direction pairing. Storage
-Layout combines those facts once so physical consumers never reconstruct a
-competing table shape.
+The Storage Layout Rule Set checks Column claims per mapping owner over
+the Candidate Metamodel. After validation, the Model Compiler combines
+Compiled Metadata with the Inheritance and Relationship Facets to publish
+an immutable `StorageLayoutFacet`. Every physical consumer uses that layout.
 
-The module contributes both a Model Formation Rule Set and a Model Compiler.
-The Rule Set validates physical Table ownership, Column claims, and the
-consequences of the declared Storage Layout over the Candidate Metamodel;
-whether that layout is declared where it may be is `m-inheritance`'s rule, not
-this one's. The compiler runs only after validation, consumes Compiled Metadata
-plus the Inheritance and Relationship Facets, and publishes the immutable
-`StorageLayoutFacet`.
-
-Storage Layout adds exactly one descriptor authoring form: the root-owned
-Storage Layout selection below. It adds no per-member placement authoring form —
-a member declares at most a Column Override, never a path — and no escape by
-which one ordinary member opts out of its layout. Temporal axes and optional
-Audit Metadata designate Attributes already declared in the Metamodel; they do
-not introduce storage declarations. Relationships, narrowed relationship views,
-SQL aliases, and `_type` are result or query concerns and never
-become physical Columns.
+A member may declare a Column Override but never its own placement policy
+or path. Temporal axes and Audit Metadata designate existing Attributes.
+Relationships, views, SQL aliases and `_type` add no Columns.
 
 ## Storage Layout selection
 
@@ -34,41 +17,23 @@ StorageLayout =
   | Document(column: Column)
 ```
 
-Storage Layout is a closed, root-owned mapping policy. `Columns` is the default
-and is the layout of every Entity whose accepted metadata declares none. It is
-the layout this module composed before the `Document` arm existed: each mapped
-Attribute contributes its own direct Column and each top-level Value Object
-occurrence contributes its own Structured Column. A scalar collection Attribute
-contributes a direct Column too, but that Column is a Structured Column holding
-the collection's encoded array.
+A standalone Entity or family root selects the layout. Descendants inherit
+it unchanged ([`m-inheritance`](m-inheritance.md#inherited-members)).
+The selection and any Structured Column name apply to every table in the
+family, including separate TPCS tables.
 
-`Document` selects Relational Document Layout. One Structured Column, named by
-the arm's `Column`, carries the document-resident state of every governed row;
-structurally significant members stay direct Columns. Each stored object remains
-one row of one relational Table, so nothing else in this module's contract —
-owner groups, tiers, effective nullability, the physical primary key, or the
-views — becomes conditional on the layout.
+- `Columns` (default) gives each Attribute a direct Column and each
+  top-level Value Object its own Structured Column. A scalar collection's
+  direct Column is structured and holds the encoded array.
+- `Document` keeps [direct roles](#direct-roles-and-document-residency)
+  in their own Columns and stores all remaining members in one Structured
+  Column per row. Frontends may supply a conventional name but must
+  resolve it before acceptance. Facets and diagnostics carry resolved names.
 
-The layout is one declaration per independent mapping owner:
-
-- a standalone Entity declares its own layout;
-- a table-per-hierarchy root declares one layout for its shared Table, covering
-  every abstract and concrete participant; and
-- a table-per-concrete-subtype root declares one layout policy and one
-  Structured Column name that every concrete Table in the family receives.
-
-Who may declare a layout is `m-inheritance`'s rule
-(`inheritance-layout-not-root-owned`).
-
-Accepted metadata always carries a resolved Structured Column name under
-`Document`. A frontend may supply a conventional name the author did not write,
-but no accepted layout value, facet value, or diagnostic ever carries an
-unresolved one.
-
-Two independent mapping owners may select different layouts in one Metamodel.
-Migrating an existing mapping between `Columns` and `Document` is an external
-database schema change: this module defines no dual layout, no fallback from a
-missing Document Path to a legacy Column, and no mixed accepted state.
+Each stored object occupies one relational row. Independent roots may
+differ in layout. Changing layouts requires an external schema migration.
+A mapping never mixes layouts or falls back to a legacy Column for a
+missing Document Path.
 
 ## Storage Layout transparency
 
@@ -106,27 +71,18 @@ root over its member tree (`m-document-codec`). The root set and member trees ar
 therefore equal under `Columns` and `Document`; neither a physical Structured
 Column boundary nor the depth of a derived Document Path is a judging boundary.
 
-Placement determines only how materialization reaches a requested position; the
-verdict belongs to the logical member. An absent or JSON-null non-nullable top-level
-Entity Attribute under `Document` and an SQL-null value for that Attribute under
-`Columns` both produce `stored-data-attribute-null` with unavailable hydration. The
-shared Structured Column's database type guarantees a non-SQL-null document, and a
-generated Table's root-object constraint (*Document root constraint*) an
-object-shaped one, but a Table created before that constraint can still hold another
-root: when its raw value is JSON null, an array, or a scalar, every
-requested document-resident member of that row reads as absent and takes that
-member's existing verdict and hydration, and the raw carrier creates no stored-data
-issue or recursive validation work. A top-level occurrence and a top-level scalar
-collection receive the same presence and kind verdict under either placement, and a
-scalar collection's Column is never read as a native scalar.
+For a requested non-nullable top-level Entity Attribute, SQL NULL under
+`Columns` and an absent or JSON-null member under `Document` both yield
+`stored-data-attribute-null` without hydration. A generated shared Column
+is non-SQL-null and constrained to a root object. In an older table with a
+JSON null, array or scalar root, treat every requested resident as absent.
+Do not diagnose the carrier separately. Judge occurrences and collections
+by the same presence and kind rules under both layouts. A scalar
+collection's Column is never a native scalar.
 
-Logical roots do not authorize subtree validation. Classification remains one
-requested branch at a time. A nested occurrence supplies no additional root, but
-a conforming requested carrier advances an `m-document-codec` Logical Judging
-Cursor anchored to the existing root. This makes a requested descendant
-classifiable without inspecting its siblings. Unrequested descendants are
-neither decoded nor judged. Predicate extraction may follow deeper physical paths
-without creating classification work.
+Only a conforming, requested nested carrier advances the existing root's
+Logical Judging Cursor (`m-document-codec`). Decode and judge only requested
+branches. Predicate extraction alone creates no classification work.
 
 ## Direct roles and document residency
 
@@ -139,89 +95,36 @@ Under `Document`, the direct-column role set is closed:
 5. an explicit Non-Temporal optimistic-lock Attribute; and
 6. the framework-owned table-per-hierarchy variant tag.
 
-Every other Attribute and every top-level Value Object occurrence is
-document-resident. A member occupies exactly one place: a direct-role member is
-never also written into the document, and a document-resident member never also
-receives a Column.
+A member has one placement. Overlapping roles still claim one Column.
+Join direction does not affect endpoint placement. With no accepted Audit
+Metadata, role 4 selects nothing. All remaining Attributes and top-level
+Value Objects reside in the document.
 
-Both endpoints of a Relationship Join are direct. This module does not infer a
-foreign-key orientation from cardinality or ownership and leave the other
-endpoint inside a document, so navigation, joins, referential DDL, and
-relationship validation keep one uniform relational shape.
-
-Role designations that overlap still produce one direct Column. A
-Transaction-Time start Attribute that also realizes an audit revision instant is
-one Attribute, one role, and one Column.
-
-Role 4 is specified against accepted Audit Metadata as the tier table already
-defines the `Audit` tier. Where a model supplies no accepted Audit Metadata the
-role selects nothing, exactly as the Audit tier is empty for such a model.
-
-Under `Columns` every applicable member is direct, so this role set is not
-consulted at all: the layout decides which members are document-resident, not
-which Columns exist.
+Under `Columns` every top-level member is direct and this role test is unused.
 
 ## Physical table ownership and groups
 
-`Table(name)` is a declared storage name, not a physical identity: it is the
-default local name a Database Binding gives the owner's physical table
-(`m-database-binding`). Every table this module lays out has exactly one
-independent mapping owner, and the mapping owner is the table's identity:
+A layout belongs to a mapping owner. The declared `Table(name)` supplies
+a default local name. Only [Database Binding](m-database-binding.md)
+resolves physical identity and rejects a collision between independent
+owners (`binding-table-collision`).
 
-- a standalone Entity is one owner of its declared Table;
-- one table-per-hierarchy root/family is one owner of its root-declared shared
-  Table, including all abstract and concrete family participants; and
-- each table-per-concrete-subtype concrete Entity is one owner of its declared
-  Table and ancestry-derived mapping.
+During validation use the issue-free projections over the Candidate Metamodel.
 
-Participants within one table-per-hierarchy family share their single family
-owner's Table; they are not competing mapping owners. By contrast, two standalone
-Entities, two different TPH families, two TPCS concrete mappings, or any mixture
-of those forms are independent owners even when they declare equal Table
-values; each lays out its own table.
+- [Inheritance](m-inheritance.md#validation-time-table-group-projection)
+  supplies unambiguous owner groups in canonical owner Identity order.
+  A standalone Entity owns its table, a TPH root the family table, and
+  each TPCS concrete subtype its own table. Inheritance diagnoses ambiguous
+  topology. Never guess a group or duplicate its issue.
+- [Relationship](m-relationship.md#validation-time-join-endpoint-projection)
+  supplies locally resolvable defining join endpoints for role 2, including
+  when deciding whether an Index component resides in a document.
 
-During validation, Storage Layout obtains one owner group per unambiguous
-standalone mapping, TPH family, or TPCS concrete mapping from Inheritance's
-table-group projection (`m-inheritance`). Each group exposes its structural
-Table, mapping owner, row owners, and complete declaration sequence. The mapping
-provenance is the
-`EntityLocation` of the standalone Entity, TPH root, or TPCS concrete Entity
-whose declaration supplies the Table. Descendant TPH participants have no
-separate Table mapping provenance.
-
-The projection preserves declaration provenance, emits no Issue, and depends on
-no other Rule Set's outcome. It returns only groups whose family, strategy,
-ancestry, and intended Table are unambiguous. The Inheritance Rule Set reports malformed topology or Table
-ownership; Storage Layout neither duplicates those issues nor guesses a group.
-Rule Sets therefore remain independent of invocation order and no validation-
-time facet exists. After validation the compiler reads each family's complete
-declaration sequence from the real `InheritanceFacet` instead.
-
-Relationship's join-endpoint projection likewise emits no Issue and depends on no
-other Rule Set's outcome, answering the locally-resolvable join endpoint
-Attributes of defining Relationship declarations (`m-relationship`). Storage
-Layout consumes it during validation to know which Attributes hold direct role 2
-before any facet exists, which is what lets the Rule Set decide whether an Index component
-is document-resident. After validation the compiler consumes the real
-`RelationshipFacet` instead.
-
-Storage Layout visits owner groups in canonical mapping-owner Entity Identity
-order. Independent owners are never merged into one physical key, one set of
-storing concretes, or one eventual layout, whatever names they declare: the
-compiler publishes exactly one coherent layout per mapping owner. Equal
-declared names are no formation defect; two owners resolving to one physical
-table is refused when a binding resolves the model
-(`binding-table-collision`, `m-database-binding`).
-
-Within a uniquely owned group, the declaration sequence is the one
-`m-inheritance` fixes: a standalone Entity's own declarations, a
-table-per-concrete-subtype concrete Entity's root-to-concrete ancestry, and a
-table-per-hierarchy family's complete family declaration sequence
-(`m-inheritance` "The family declaration sequence"), dormant participants
-included. Each Entity's local Attributes and top-level Value Objects retain
-their respective declaration orders. A declaration already encountered through
-another applicable concrete is retained once, and every concrete it applies to
-maps it to the same Column.
+After validation use the corresponding facets. Publish one layout per
+owner. Use local declaration order for a standalone Entity, root-to-leaf
+ancestry for TPCS and the complete family sequence (including dormant
+participants) for TPH. Keep local Attribute and Value Object order and
+map a declaration reached through multiple concretes once per table.
 
 ## Layout values
 
@@ -230,14 +133,9 @@ modules cite. Their field sets, accessor spellings, and representation are not a
 binding contract; the ordering, applicability, nullability, and placement rules
 stated over them are.
 
-Three layers keep each fact in one place. The **model** layer — Entities and
-their members — is the Metamodel's and knows nothing of Columns. The
-**physical** layer — Table Layouts and their Columns — says only what a database
-would: which Columns a Table has, in what order, of what type, and whether each
-admits `NULL`; it names no member. The **mapping** layer — one Entity Mapping per
-row-owning Entity, and the Concrete Selection Mapping a read builds from them —
-is the only statement of which Column stores which member, and therefore of
-which rows store it.
+The Metamodel holds declarations. Table Layouts describe ordered Columns,
+types and nullability. Entity and Concrete Selection Mappings associate
+those Columns with members and the rows storing them.
 
 The closed semantic tiers, in canonical order, are:
 
@@ -362,16 +260,9 @@ uniqueness makes a Column's lookup by name unambiguous.
 Member Placement is the one answer to where a logical member lives; *Storage
 Layout transparency* states what no consumer's use of it may change.
 
-Every member applicable to a row-owning Entity has exactly one location, in that
-Entity's Entity Mapping. A member has no
-Member Placement only when it is unknown or inapplicable — a lookup miss, never a
-"not resolved yet". There is no partial, provisional, or deferred placement value,
-and absence never means the compiler has more work to do.
-
-Every Rule Set judges the Candidate Metamodel; validation depends on nothing
-compilation produces.
-
-Placement follows the accepted layout of the member's mapping owner:
+Each applicable member of a row-owning Entity has exactly one placement.
+Only an unknown or inapplicable member returns absence. Consumers locate
+members through the Entity Mapping under either layout.
 
 - under `Columns`, a top-level Attribute — a scalar collection included — and a
   top-level Value Object occurrence are placed `DirectColumn(column)` over the
@@ -383,28 +274,13 @@ Placement follows the accepted layout of the member's mapping owner:
   and every other applicable member's placement is `DocumentPath(column, path)`
   over the Table's shared Structured Column.
 
-Conventional storage therefore already has Document Paths. A top-level Value
-Object occurrence has always been stored as a document and its leaves have always
-been addressed inside it (`m-value-object`); what the layout selects is how many
-documents a row carries and which members live in them, not whether a member can
-live inside one. That is why Member Placement covers every `MemberIdentity`
-— `ValueObjectAttributeIdentity` included — under both layouts, and why no
-consumer branches on the layout to locate a member.
-
-A Document Path is derived, never authored, and every path is relative to the
-root of the document its Column carries. Under `Document` that root is the shared
-Structured Column's object: a document-resident top-level Attribute's path is the
-one-segment sequence of its canonical Attribute name, a top-level Value Object
-occurrence's path is the one-segment sequence of its canonical occurrence name,
-and each contained member extends its container's path by one canonical segment,
-at every depth. Under `Columns` that root is the containing occurrence's own
-document, so the path begins at the first segment below that occurrence: the
-`city` of a top-level occurrence `address` is `("city")` over the `address`
-Structured Column, which is the location conventional nested access already
-reads. A `Many` occurrence contributes exactly one segment like any other: a
-`postalCode` inside a `Many` occurrence named `locations` is
-`("locations", "postalCode")`, and that the path crosses a collection is recorded
-by the occurrence's own declared multiplicity rather than by a synthetic segment.
+Derive every Document Path relative to the document in its Column.
+Under `Document`, start with the top-level member's canonical name.
+Under `Columns`, start just below the occurrence owning the Column.
+Thus `address.city` maps to `("address", "city")` in a shared document
+and `("city")` in the occurrence's own Column. Append one canonical
+name per contained member. A `Many` occurrence contributes one segment
+like any other. Its multiplicity records the collection boundary.
 
 Only a top-level Attribute or a complete top-level Value Object occurrence is
 assignable, so deeper paths exist for predicates, ordering, and materialization
@@ -427,27 +303,10 @@ one canonical name.
 
 ## Assignment paths and mutation composition order
 
-**Every assignment names a top-level member.** A scalar assignment reaches its
-one Document Path. A top-level Value Object occurrence assignment binds that
-occurrence's complete document at the occurrence's own Document Path, at either
-cardinality. Nested members remain unassignable on their own.
-
-Two consequences depend on it, and both are stated here so a later contract that
-made a nested member assignable would have to revisit them together.
-
-First, **canonical logical placement order is a sufficient mutation order.**
-When one statement applies several assignments to one Structured Column, it
-applies them in the order the assigned members appear in the Table's logical
-placement order — never caller mapping order, and never a per-statement
-arbitrary order — so the emitted expression is deterministic and stable to
-author as golden SQL. No dependency sort is needed because top-level assignments
-name disjoint subtrees.
-
-Second, **an assignment establishes no parent**, because it descends through
-none: a top-level member's Document Path is one segment, whose parent is the
-Structured Column's own root object, and every governed row carries that object.
-An assignment therefore creates only the final path segment, which is all a
-document-mutation expression is required to do (`m-dialect`).
+Only top-level members are assignable. Apply assignments to the shared
+Structured Column in logical placement order, independent of caller order.
+Their paths are disjoint and each has just one segment beneath the root
+object. A mutation creates only the final segment (`m-dialect`).
 
 | Assignment | Effect on the Structured Column | What survives |
 |---|---|---|
@@ -455,20 +314,10 @@ document-mutation expression is required to do (`m-dialect`).
 | a top-level Value Object occurrence, `one` or `many` | replaces the subtree at that one path | every key outside it; nothing inside it |
 | an insert, including a temporal successor | binds one complete document | whatever the bound document carries |
 
-No ordinary update replaces the whole Structured Column: the unit of replacement
-is the assigned occurrence, never the row. Changing a member nested inside a
-Value Object means assigning the whole occurrence, and what that stores is the
-document the author stated — an omitted declared member is absent afterwards and
-an undeclared key inside the occurrence does not survive, at any depth.
-
-The rule is therefore identical to conventional Value Object storage, where a
-top-level occurrence's own Structured Column is bound atomically and every update
-rewrites it whole (`m-value-object`). The two layouts differ only in whether the
-row as stored is one document or several columns; assigning an occurrence
-replaces its value under both, and neither layout merges an assigned occurrence
-into the stored one. What still distinguishes this layout is that an update
-leaves every key it does not assign standing, which is what makes a key written
-by a newer application version survive an unrelated write.
+An ordinary update never replaces the shared document. Replacing a
+Value Object discards every omitted or undeclared key within it at any
+depth, just as under `Columns` ([`m-value-object`](m-value-object.md)).
+Unassigned keys outside it survive, including those unknown to the writer.
 
 ## Tier classification and ordering
 
@@ -557,64 +406,29 @@ component order:
 2. each temporal dimension's **end** Attribute's Column, the Transaction-Time end
    first.
 
-The Index is the sole provenance: this module selects Columns for components
-`m-descriptor` already derived rather than composing a key of its own, so no
-consumer can observe a physical key no Index Metadata declares. Keying on the
-end Attributes is what makes a Latest predicate and a milestone close key hits,
-since both pin the exclusive upper bounds. Ending with the Transaction-Time end
-first serves reads at the present Transaction Time, which pin it by equality and
-bound the Valid-Time end by a range; that order is the index ending only, and
-`columns` keeps each dimension's endpoints in canonical dimension order.
-
-It may therefore span the Identity and Temporal tiers. A temporal-end Attribute
-remains at its one canonical position in `columns`; selecting it into
-`physicalPrimaryKey` does not create another Column. Inheritance owns the
-root-wide temporal applicability of a family, so a shared table and every
-concrete table use the same root axis designations — and, under
-`table-per-concrete-subtype`, the same root-declared Index, whose components
-each concrete table resolves to its own Columns through its concrete's Entity
-Mapping.
+Reuse those Columns in place, even across tiers. The temporal-end order
+applies to keys only. Every table in a temporal family uses the root's
+axes. Each TPCS table maps the same root Index onto its own Columns.
 
 ## Physical indices
 
-Index Metadata remains the owner of each Index's identity, ordered components,
-and uniqueness. The compiler maps every accepted Index once onto each Table
-carrying all of its components, and `indices` publishes the result: the derived
-primary-key Index first, then every other Index in the accepted model's
-canonical Entity order and, within one Entity, declaration order. Every other
-entry references its accepted declaration without copying it; the primary-key
-entry's declaration is instead derived from the declaring Entity's key and axes
-by `m-descriptor`'s rule, so it equals that Entity's derived Index without being
-looked up among its accepted Indices. Each entry selects the Table's existing
-Columns for its components in component order. On a Table carrying
-`temporalConstraints`, every other entry — unique and non-unique alike — then
-selects the Table's axis end Columns in the order the primary-key entry's own
-components close with them, the Transaction-Time end first; every Index of a
-temporal Table therefore ends with the same axis ends in the same order. An entry names a Column once where two temporal dimensions
-designate one end Attribute. It copies no Column and creates no other
-layout-owned column sequence. `primaryKeyIndex` is that first entry, whose
-`columns` are exactly `physicalPrimaryKey`; `uniqueKeys` selects the unique
-entries of `indices` in the same order.
+Map each accepted Index once onto every Table carrying its components.
+This includes all concrete tables below a TPCS declaration. An Index
+constrains rows within one table only.
 
-The appended ends are the layout's, not the author's: an authored Index's
-declaration keeps exactly its authored components, and the entry rather than
-the declaration describes the Columns a consumer emits, as
-`physicalPrimaryKey` does for a key. The family root's axes are resolved into
-each Table's own end Columns, so an Index a descendant declares ends with the
-root's ends there too. Whether a Table carries an Index is decided by its
-authored components alone, before the ends follow them: every Table of a
-temporal family carries the ends, and that never brings a sibling's Index onto
-it.
+1. Put the derived `primaryKeyIndex` first. Its declaration equals the
+   key owner's derived Index by `m-descriptor`'s rule, without looking it
+   up among accepted Indices. Its Columns are exactly `physicalPrimaryKey`.
+2. Follow with references to authored Indices in canonical declaring
+   Entity order, then declaration order.
+3. Select each entry's existing Columns in component order, preserving
+   `effectiveNullable`. On a temporal Table append the same axis ends as
+   the primary key to every secondary entry, unique or otherwise,
+   Transaction-Time end first. Include each end Column once. Decide
+   applicability before appending ends and leave authored components intact.
 
-An Index names only local Attributes of its declaring Entity, so it reaches
-exactly the Tables carrying that Entity's members: a standalone Entity's own
-Table, a table-per-hierarchy family's shared Table for any participant, and
-every concrete Table descending from the declaring position under
-table-per-concrete-subtype. A root-declared Index therefore has one entry per
-concrete Table, each over that Table's own Columns. An entry constrains rows of
-its own Table only; it is never a family-wide guarantee across concrete Tables.
-Each component Column keeps its own `effectiveNullable` answer. Consumers read
-these entries rather than resolving components themselves.
+`indices` exposes these entries and `uniqueKeys` selects the unique ones
+in the same order. Consumers use the entries directly.
 
 A DDL consumer creates **every** entry of `indices` except `primaryKeyIndex` —
 unique and non-unique alike — as a separately named statement of its own, never
@@ -748,83 +562,34 @@ shared-table discriminator is included and its derived concrete tag value is
 exposed by `discriminator`. The sequence references the Table Layout's Columns and
 creates no second physical order.
 
-`memberSelection` is the exact `m-inheritance` selection for this Entity, held by
-reference rather than copied. `documentResidents` is present exactly under
-`Document`. It selects the positions applicable to this concrete Entity whose
-placement is a `DocumentPath` over the Table's shared Structured Column, in
-logical placement order, and aligns those positions with their prepared paths.
-Its shape references the selected definitions from `memberSelection.shape`; it
-does not rebuild or copy member definitions or contextual bindings. Distinct
-concrete variants of one shared Table therefore carry their own complete resident
-selection. Under `Columns` it is absent, even though nested Value Object members
-still have Document Paths inside their occurrence-owned Structured Columns.
+`memberSelection` references the Entity's Inheritance selection.
+Only `Document` has `documentResidents`. It selects the concrete Entity's
+applicable positions in the shared document, in logical placement order,
+aligned with prepared paths. Reuse the definitions and bindings from
+`memberSelection`, including where variants share a table.
 
-A **Concrete Selection** is the canonical effective concrete-Entity sequence
-Inheritance resolves for a read's position. `selection(...)` answers its
-**Concrete Selection Mapping**, which names the selection and states how its
-concretes line up in one result: under table-per-hierarchy they share one Table,
-and under table-per-concrete-subtype each has its own Table, padded where it
-stores no Column for a cell another stores. An unknown Entity, a noncanonical
-sequence, or Entities from different families returns absent. An empty valid
-sequence returns an empty mapping.
+`selection(...)` maps the canonical effective concrete sequence of a
+read position. Unknown Entities, noncanonical sequences and mixed
+families return absence. A valid empty sequence returns an empty mapping.
 
-`cells` is one logical, declaration-provenance-bearing union for the selection:
-the family's complete declaration sequence (`m-inheritance`), keeping each
-Attribute or top-level Value Object that claims a Column and applies to at least
-one selected concrete, then stable tier partitioning, with an inherited member
-included once. Each cell names its Attribute or top-level Value Object, its tier,
-and its declaring owner. `cells` excludes physical discriminators because a TPCS
-selection has none and `_type` remains a result concern.
+A Concrete Selection Mapping names the selection and its mapped tables.
+TPH has one shared table, TPCS one per selected concrete in canonical
+order. Each mapped table names its owner's layout and the selected
+concretes it stores. Align two independent sequences per table.
 
-Each **mapped table** names one physical Table the selection reads, by its mapping
-owner's layout, and the selected concretes stored in it, and aligns its
-`cellColumns` with the logical `cells`. An entry is that Table's Column when the
-cell's member applies to at least one selected concrete stored there, and absent
-otherwise. TPH has one mapped table, the shared one; TPCS has one mapped table per
-selected concrete Table in canonical concrete order. `discriminatorColumn` names
-the TPH Table's discriminator Column independently so SQL can retain its
-abstract/concrete tag semantics. Typed `NULL` expressions, result aliases,
-synthetic variants, and the `union all` branches a statement renders are not
-layout values; one statement may read a mapped table in more than one branch
-(`m-sql`).
+| Logical sequence | Per-table answers |
+|---|---|
+| `members` — applicable top-level Attributes and Value Objects in complete family declaration order, each once | `placements` — reuse the member's placement from the applicable Entity Mapping |
+| `cells` — Column-claiming members of that union, stable-partitioned by tier, retaining tier and declaring owner | `cellColumns` — the corresponding Column |
 
-`members` is the selection's logical member union — every top-level Attribute and
-top-level Value Object occurrence applicable to at least one selected concrete —
-in the same derivation order `cells` uses, before tier partitioning is applied to
-the physical view. Each mapped table aligns its `placements` with `members`,
-answering *where does this member live in this table's row*: the entry is the
-member's Member Placement when the member applies to at least one selected
-concrete stored in the table, and absent otherwise.
+Each answer is absent when the member applies to no selected concrete
+in that table. Correlate the two sequences by declaration. Indices may
+differ and document residents have no cell. Locate nested leaves through
+the selected concrete's Entity Mapping.
 
-`placements` is a derived projection, not a second fact. Each entry **is** that
-member's Member Placement in the Entity Mappings of the table's selected
-concretes where the member applies, and absent where it does not, so there is one
-authority and the sequence can no more disagree with it than `cellColumns` can.
-
-What it adds is alignment, which is the selection mapping's whole shape. A
-polymorphic read walks one logical member order and emits or decodes each mapped
-table positionally, so it needs the per-table answers *in that order* — the same
-reason `cellColumns` exists for cells. The per-table answers genuinely differ:
-under table-per-concrete-subtype each mapped table has its own Structured Column,
-and under `Document` the applicable document shape differs per variant, so a
-polymorphic read that resolved placement once for the selection would be wrong for
-every table but one. Under `Columns` each entry is the `DirectColumn` over the
-Column the member claims — the Column `cellColumns` already names at that member's
-own index in `cells` — so the two sequences carry the same physical answers and the
-addition costs conventional consumers nothing.
-
-`cellColumns` and `placements` are each aligned with their own logical sequence
-and never with each other. `cells` is tier-partitioned and `members` is not, so
-equal indices name different declarations, and under `Document` the two
-sequences are not even the same length: a document-resident member appears in
-`members` and has no cell at all. A consumer that needs both answers for one
-declaration reaches them through that declaration, not through a shared index.
-
-The union carries top-level members only. A Value Object leaf is located
-through its Member Placement in a selected concrete's Entity Mapping, which covers
-every member applicable to that concrete; enumerating leaves per selection would
-grow the mapping without adding an answer the Entity Mapping does not already
-give.
+`discriminatorColumn` carries the TPH tag separately. SQL owns typed
+NULL padding, aliases, variant literals and branches, which may read a
+mapped table more than once.
 
 Facet and view indices are immutable and bounded by the accepted model, and public
 values preserve structural equality and immutable access.
@@ -932,23 +697,14 @@ Set assumes no other Rule Set has run and makes no topology decision. The
 post-validation Model Compiler
 emits no Issue and never chooses a winner for duplicate Table or Column claims.
 
-Because Rule Sets run in unspecified order over one Candidate Metamodel, a model
-may be rejected by this Rule Set **and** by another for independent reasons; a
-Storage Layout Issue on such a model is permitted, and no ordering, suppression,
-or precedence between the two is defined. In particular, an Attribute whose
-defining Relationship Join is itself malformed is not a locally-resolvable join
-endpoint, so it is classified document-resident here while `m-relationship`
-rejects the join. Formation reports both, and neither module waits for the
-other.
+[`m-model-formation`](m-model-formation.md#invocation-and-ordering)
+fixes invocation and issue order. Independent defects may coexist.
+An unresolved defining join contributes neither endpoint. Absent another
+direct role, its Attribute is document-resident under `Document`.
+Report any resulting layout issue alongside the relationship failure.
 
-`inheritance-layout-not-root-owned` remains owned by Inheritance, with the four
-other root-owned family policies. This module rejects the consequences of a
-valid root-owned layout, not its ownership.
-
-`inheritance-materialization-key-collision` remains owned by Inheritance.
-Relationship names, narrowed-view keys, Value Object rendered occurrence names,
-and `_type` occupy the materialized result keyspace even when one of
-their spellings equals a physical Column.
+Inheritance owns `inheritance-layout-not-root-owned` and
+`inheritance-materialization-key-collision`.
 
 ## Consumer contract
 

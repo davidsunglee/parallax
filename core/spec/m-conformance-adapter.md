@@ -23,9 +23,8 @@ integer, or float observation is an adapter failure even when it denotes the
 expected managed value. Dialect-native control binds that are not modeled values
 retain their owning SQL or dialect representation.
 
-The adapter SHOULD be implemented as a CLI because a CLI is portable across
-language ecosystems. A language MAY also expose the same interface as an
-in-process test helper, but the CLI is the shared contract.
+The adapter SHOULD implement the shared CLI contract and MAY also offer
+the same interface as an in-process test helper.
 
 ## Commands
 
@@ -38,23 +37,13 @@ parallax-conformance compile --case <case.yaml> --dialect <dialect>
 parallax-conformance run --case <case.yaml> --profile <profile>
 ```
 
-`compile` executes nothing, so it is asked for a dialect: there is no adapter to
-read one off. `run` executes, so it is asked for a **profile** —
-the declared database matrix profile
-([`database-provider-test-contract.md`](database-provider-test-contract.md)) naming
-the adapter configuration to run against — and the dialect they report is the one
-that adapter executes in rather than one the caller named beside it. One
-invocation runs one profile; running the matrix is the caller's loop, not a
-command-line option.
+`compile` takes a dialect. `run` takes one declared
+[database matrix profile](database-provider-test-contract.md) per invocation.
+The caller iterates the matrix.
 
-Each command writes exactly one JSON document to stdout. That JSON document MUST
-validate against
-[`core/schemas/conformance-adapter.schema.json`](../schemas/conformance-adapter.schema.json).
-That schema references the observation shapes it shares with the case format in
-[`compatibility-case.schema.json`](../schemas/compatibility-case.schema.json),
-and through it other core schemas, so a validator resolves each cross-file
-`$ref` by the referenced schema's `$id`.
-Human-readable logs MAY be written to stderr.
+Each command writes exactly one JSON document to stdout. It MUST validate
+against the [adapter schema](../schemas/conformance-adapter.schema.json),
+resolving cross-file `$ref`s by schema `$id`. Logs MAY go to stderr.
 
 ### Exit Codes
 
@@ -65,12 +54,6 @@ Human-readable logs MAY be written to stderr.
 | `11` | `compile` targets a claimed but compile-ineligible (run-only) case and stdout contains `status: "run-only"` |
 | `1` | Command failed and stdout contains `status: "error"` |
 | `2` | CLI usage error, such as a missing flag or unreadable file |
-
-The `unsupported` result is only valid when the adapter has not claimed the
-requested command, dialect, case shape, module tags, or case-tag selection in
-`describe`, or when a `run` names a profile the implementation does
-not declare. The `run-only` result is only valid for a `compile` command on a
-**claimed** case ineligible for compilation (see *Compile eligibility*).
 
 ## Common Output Envelope
 
@@ -83,12 +66,8 @@ as defined by the [schema](../schemas/conformance-adapter.schema.json).
 `describe` reports the adapter's claimed capability set. It does not read cases
 or connect to a database.
 
-An include-driven claim selects an
-exact case subset with `caseTags.include`, avoiding a fragile list of
-exclusions. A language binding selects a canonical claim rather than restating it.
-Its adapter describes the binding's effective claim ([slices.md](slices.md#adopting-a-slice))
-under its own `adapter` identity, adding the `ordered-write-transport` exclusion
-below when its run connections need it.
+The binding selects a canonical claim. The adapter describes its [effective claim](slices.md#adopting-a-slice)
+under its own `adapter` identity, adding the transport exclusion below if needed.
 
 A case command is claimed only when **all** of these are true:
 
@@ -105,33 +84,18 @@ A case command is claimed only when **all** of these are true:
   transport (`m-db-port`); an adapter whose run connections hold none lists the
   tag in `caseTags.exclude`
 
-`caseTags.include` and `caseTags.exclude` use exact tag strings from case files,
-including tags that contain spaces such as `document layout`. The filters are
-evaluated after the broad module/dialect/shape filters. If `caseTags` is omitted,
-then the module, dialect, and shape claims are all-or-nothing for matching cases.
+Apply the optional tag filters last, matching exact strings including spaces.
+Without them all otherwise matching cases are selected.
 
-For a claimed case command, returning `unsupported` is invalid: the adapter MUST
-return `ok` or `error` — or, for a `compile` on a case ineligible for compilation,
-the defined `run-only` answer (see [`compile`](#compile)). For an unclaimed case
-command, returning `unsupported` is valid and SHOULD include a diagnostic naming the
-first failed filter, such as `unsupported-case-tag` or `unsupported-case-shape`.
+A claimed command MUST return `ok` or `error`, or `run-only` for an
+[ineligible compile](#compile). Only unclaimed requests (including undeclared
+profiles) may return `unsupported`. The diagnostic SHOULD name the first
+failed filter.
 
-`provisioning` is one of:
-
-- `external-url`: `run` expects the caller to provide a database
-  URL or equivalent language-specific connection configuration.
-- `self-managed`: the adapter provisions its own clean database, for example
-  with Testcontainers. The adapter owns the reset lifecycle needed to make each
-  database-backed case isolated: reset to an empty state, apply the case model's
-  derived DDL, and load fixtures according to the core case lifecycle. The
-  contract does not assume any generic container snapshot API.
-
-The reusable provider-test obligations for `reset`, `applyDdl`, fixture loading,
-query/write execution, rollback execution, peer connections, and declared
-full/partial database matrix profiles are recorded in
-[`database-provider-test-contract.md`](database-provider-test-contract.md). That
-document guides implementation suites; this adapter contract remains the
-normative wire surface.
+With `provisioning: external-url` the caller supplies the database URL or
+equivalent. With `self-managed` the adapter provisions and resets its own
+database for each isolated case (empty state, derived DDL, fixtures).
+See the [provider test contract](database-provider-test-contract.md).
 
 ## `compile`
 
@@ -163,104 +127,49 @@ or `/writeSequence/0`). A conflict attempt uses `/when/attempts/<n>/write`
 and a single-connection error trigger uses `/then/statements/<n>`, both
 relative to the case root.
 
-A scenario emission's `casePointer` names the step whose call presented the
-statement, the step where its golden is authored (`m-case-format` *Which step a
-statement belongs to*): `/scenario/<n>/flush` for a statement of the Flush a find
-ran before it read, `/scenario/<n>/objectQuery` for that find's own read, and
-`/scenario/<n>/write` for a write step's statements — the whole Flush a predicate
-write ran, and the commit's Flush its group's last step presents. A runner compares
-each emission's pointer exactly against that step.
+Compare each scenario pointer exactly at the step that presented the
+statement ([step ownership](m-case-format.md#which-step-a-statement-belongs-to)):
+`/scenario/<n>/flush` before a find, `/scenario/<n>/objectQuery` for its
+read and `/scenario/<n>/write` for a write (including a predicate write's
+whole Flush or the group's last step presenting a commit Flush).
 
-For deep-fetch and write-sequence cases, `emissions` contains one item per
-statement in execution order — per physical statement, not per Planned Step, so
-openings one multi-row insert carries are one item (`m-sql` *Requested ranges*).
-A native key reservation a write makes is an item too, in that order, carrying
-`purpose: reservation` exactly as its golden statement does (`m-case-format`
-*Reservation statements*); no other emission carries a `purpose`.
+Deep-fetch and write-sequence emissions follow execution order, one per
+physical statement even for a multi-row insert spanning Planned Steps.
+Every native key reservation emits one item with `purpose: reservation`.
+No other emission carries `purpose`.
 
 ## `run`
 
-`run` executes a compatibility case through the language implementation and
-returns the observations required to compare against the case.
+Echo the requested `profile` and report the `dialect` of the adapter it
+opens. Compare against that dialect's goldens, including SQL and binds
+for predicate-selected and buffered writes. Multiple profiles may share
+a dialect. For an undeclared profile, return `unsupported` with a diagnostic
+naming it and provision nothing.
 
-Predicate-selected and buffered writes retain the same SQL and bind
-comparisons as `compile`.
+Run the implementation's public behavior on a clean database with schema
+and fixtures according to the provisioning mode. Report `databaseCalls`
+from execution (`m-execution-lifecycle`), including retries and failed,
+not-executed or unconfirmed calls, excluding begin, commit and rollback.
+Only `compile` uses the emitted-statement count. Report affected rows as
+returned. The adapter MUST NOT add dialect-specific row-returning clauses
+solely to compute them.
 
-`run` is asked for a **profile** rather than a dialect, and its envelope reports
-both. `profile` echoes the requested profile — the adapter configuration the case
-was run under. `dialect` is a **report of what executed**: the dialect the adapter
-that profile opened spells its SQL in, which is the key a runner resolves the
-case's per-dialect goldens under. The derivation runs one way only. A profile
-fixes its dialect, by reading it back off the adapter it declares
-(`database-provider-test-contract.md`); a dialect fixes no profile, because two
-profiles may execute in the same one. Both are reported because a consumer of the
-envelope holds neither the roster nor the adapter the derivation reaches through.
-An adapter asked for a profile it does not declare returns `unsupported` with a
-diagnostic naming it, exactly as an unclaimed dialect does under `compile`, and
-provisions nothing.
+Observations depend on case shape:
 
-The adapter is responsible for using a clean database according to its declared
-provisioning mode, applying schema and fixtures, executing the implementation's
-public behavior, and reporting observations. A runner may compare those
-observations to `then.rows`, `then.graph`, `then.graphs`, `then.tableState`,
-a conflict attempt's `affectedRows`, and `then.databaseCalls`.
-
-The `databaseCalls` a `run` reports is what its execution actually cost: every
-database call the run made, a failed, not-executed, or unconfirmed one included,
-with begin, commit, and rollback counting none (`m-execution-lifecycle`). It is
-therefore not a tally of the statements the adapter emitted — the two differ
-whenever a statement is planned but never presented to the port, and whenever a retry re-executes one — so an adapter reports
-the count its own execution recorded rather than the length of its `emissions`
-array. `compile`, which executes nothing, reports the emitted-statement count
-instead; that is the one place the two readings legitimately differ.
-
-An adapter reports the affected-row count its writes return and MUST NOT weaken the
-emitted SQL by adding dialect-specific row-returning clauses solely to compute
-affected rows.
-
-The observations object is intentionally shape-flexible because case shapes
-assert different things:
-
-- read cases report `rows`, `graph`, or `graphs`; `graphs` is the ordered
-  per-milestone `{pin, graph}` observation for a milestone-set snapshot read. A
-  graph-form read additionally reports `storedDataIssues` for the result positions
-  whose stored state contradicted the declared model, and omits the key entirely
-  when every position conformed. A read case carrying `when.stream` reports the
-  same result observation its unstreamed peer would — `graph`, or `graphs` for a
-  milestone-set read — delivered rather than materialized whole, and reports
-  `storedDataIssues` for it on the same terms (see *Streamed reads*, below). A
-  read case carrying `when.page` reports the page's roots the same way, plus its
-  `page` observation (see *Paged reads*, below)
+- reads report `rows`, `graph` or ordered per-milestone `graphs`. For graph
+  results report `storedDataIssues` at the diagnosed result positions,
+  omitting the key if none. See streamed and paged reads below.
 - write-sequence cases report `tableState`
 - conflict cases report `affectedRows`, the final attempt's count, and MAY report
   `tableState`
-- scenario cases report `databaseCalls`, plus
-  `stepDatabaseCalls` for each step of a golden-graded scenario (see *Per-step
-  Database Calls*, below),
-  `stepRows` for the values their read steps and row-observing `mutate` steps published,
-  `stepAffectedRows` for the count each direct predicate-write step's verb returned,
-  `errors` for any step or submission declaring
-  `expectError`, `units` for the fate of each `uow` group, and `tableState` where
-  the case states one; a state-graded scenario reports no emissions (see *Unit fates*,
-  below)
-- error cases with a single-connection trigger (top-level `then.statements`)
-  report `errorClass` — the neutral `m-db-error` category the final trigger
-  statement's raised failure classified to — paired with `nativeCode`, the
-  preserved native witness (Postgres SQLSTATE string, MariaDB vendor errno
-  integer), compared against the case's `then.errorClass` / per-dialect
-  `then.nativeCode`; `databaseCalls` counts the executed trigger statements,
-  including the raising one. This pair is distinct from the
-  application-lifecycle `errors` observation. An error case whose trigger is a
-  `when.concurrency` choreography needs two barrier-synchronized sessions
-  (`m-case-format`), which the single-connection `run` command cannot drive —
-  the harness's provider choreography proves it instead, and an adapter asked
-  to `run` one returns `error` with a diagnostic naming that lane.
-- concurrency-success cases are `when.concurrency` choreographies too, so
-  the same lane proves them and an adapter asked to `run` one answers
-  exactly as it answers such an error case.
-- any case authoring `then.executionLifecycle` additionally reports
-  `executionLifecycle` — the normalized transient Root Executions and events
-  (see *Execution lifecycle*, below)
+- scenarios report the per-step observations and unit fates below, and
+  `tableState` where authored
+- single-connection error cases report the final trigger failure's neutral
+  `m-db-error` category (`errorClass`) and preserved `nativeCode` (Postgres
+  SQLSTATE string or MariaDB vendor errno integer). Compare both against
+  `then` for the dialect. Count executed triggers including the raising one.
+- for `when.concurrency` (error or concurrency-success), return `error`
+  with a diagnostic naming the harness's two-session provider choreography
 - `rejected` and `evolution` require no provisioning. Both report
   `databaseCalls: 0` and no emissions. The envelope still identifies the
   requested profile and its dialect. A claimant MUST report the classified
@@ -270,110 +179,39 @@ assert different things:
 
 ### Streamed reads (`when.stream`)
 
-A `read` case carrying `when.stream` (`m-case-format`) is satisfied by the
-implementation's own **streamed** read, opened over the case's `when.objectQuery`
-with the declared `when.stream.batchSize`, and by nothing else. Running the eager
-read and reporting its result is a conformance failure even where the graph
-matches: what the case states is the page partition — the requested size each
-root statement binds, the Continuation Order coordinates each later page
-continues from, and the page that came back short of what it asked for and so
-ended the delivery — and an eager read produces none of it.
+Drive the implementation's own streamed read of `objectQuery` at the
+declared `batchSize` to exhaustion. Use the surface delivering classified
+roots in band. The API suite grades the refusing surface's fail-fast behavior.
+An eager read cannot satisfy the stream oracle.
 
-The case names **no representation**, because delivery is the verb and the
-namespace stays the surface's. An adapter drives whichever streamed read it
-exposes and reports:
+- Accumulate published roots in delivery order as `graph`. Reporting memory
+  belongs to the runner. For a scanned axis report `graphs` instead, grouping
+  roots by their milestone pins even across nonadjacent runs. Order entries
+  by milestone rank (Valid Time before Transaction Time), as for eager reads.
+- Report `storedDataIssues` at the same ordinals as for an eager read.
+- Report every Database Call and the entire delivery's `emissions` in
+  execution order, each page's root followed by its child levels. Use
+  canonical lowered statements, never driver text.
 
-- **`observations.graph`** — the roots the delivery published, in delivery order,
-  in the same root-class-keyed shape an eager graph read reports. Delivery
-  publishes one root at a time; the observation is what the case's `then.graph`
-  is compared against, so an adapter accumulates the delivered roots for
-  reporting and the memory that costs is the runner's, never a claim about the
-  implementation's own working set.
-- **`observations.graphs`** in its place, for a **milestone-set** delivery
-  (`history` / `asOfRange`), reported exactly as the eager milestone-set read
-  reports it: the ordered per-milestone `{pin, graph}` entries. A delivery has no
-  graphs to report directly — it publishes roots — so the entries are recovered
-  from each published root's own milestone pin, which is the coordinate the entry
-  states. Roots of one milestone are grouped wherever they fall in the delivery
-  and never only where they fall adjacently: a delivery arrives in the
-  Continuation Order, the key before the edge, so several objects standing at one
-  milestone reach the caller in as many runs as there are objects. The entries
-  are ordered by **milestone rank**, Valid Time before Transaction Time — the eager
-  order — because what a milestone-set result states is which milestones the read
-  reached, and an order the delivery happened to visit them in would make the
-  observation depend on the page size. An adapter reports whichever of the two
-  its case authors, and the choice is the query's: a scanned axis makes the read
-  milestone-set.
-- **`observations.storedDataIssues`** — the diagnoses the delivery published for
-  the result positions whose stored state contradicted the declared model, in the
-  same shape and at the same ordinals an eager graph read reports them, and
-  omitted entirely where every delivered position conformed. The adapter drives
-  the reading surface that delivers classified roots **in band**, because a
-  surface that refuses at the first one would end the delivery and report a
-  prefix; the roots a delivery publishes are the roots the eager read of the same
-  Object Query classifies, so the two observations agree position for position.
-  The refusing surface's own fail-fast is a language-surface divergence
-  (`m-read-delivery` *Where a stream diverges from a whole-result read*) and is graded by each
-  language's API Conformance Suite rather than here, where a result form has no
-  place to state a delivery that raised.
-- **`observations.databaseCalls`** — every database call the delivery made.
-- **`emissions`** — every statement the delivery executed, in execution order
-  across pages: each page's root statement followed by the child levels that page
-  ran. The list is the whole delivery's, not one page's. Each is the canonical
-  lowered statement the delivery ran, never text recovered from a driver.
-
-A **scenario read step** carrying `stream` (`m-case-format` *Streamed read
-steps*) is satisfied the same way, inside the unit of work its `uow` group runs
-in: the adapter opens its own streamed read over that step's `objectQuery` at
-that step's `batchSize`, drains it, and reports the delivery's own statements
-under the step's pointer — every page's, in execution order — exactly as an
-ordinary find step reports its one. The roots the delivery publishes are what
-the step's `expectRows` states, and the adapter reports them under the step's own
-pointer as its `stepRows` entry (*Per-step row observations*, below) — across
-every page, in delivery order — so a delivery that published its roots short,
-duplicated, altered, or **reordered** fails against the rows the case states.
-Those same roots are
-the evidence a later write step naming that step with `on` settles against, and
-that write's **gate** is the second observable holding an adapter to its own
-delivery: resolving it from anything but the observation that delivery recorded
-binds a generation the delivery never published, and the case fails there too.
-
-Under `compile`, a case carrying a `stream` member anywhere is **always**
-run-only: its later pages bind coordinates read off an earlier page's result,
-which is the `query-result-dependent` criterion, so the adapter answers the
-defined `status: "run-only"` envelope for one exactly as it does for a deep
-fetch.
+For a scenario stream, drain within its `uow`, reporting all pages under
+the step's pointer and all roots in delivery order as `stepRows`. A later
+`on` write settles against that delivery's recorded observation.
+Every stream makes its case run-only.
 
 ### Paged reads (`when.page`)
 
-A `read` case carrying `when.page` (`m-case-format` *Paged reads*) is satisfied by
-the implementation's own **paged** read, opened over the case's `when.objectQuery`
-with the declared `size` and `offset`, and by nothing else. Running an eager read and
-slicing its result, or a stream and stopping it, is a conformance failure even where
-the roots match: what the case states is the one page statement and its window. The
-case names no representation, and an adapter drives whichever paged read it exposes
-and reports:
+Use the implementation's own paged read with the declared `size` and
+`offset`, never an eager slice or stopped stream. Report the page's:
 
-- **`observations.graph`** or **`observations.graphs`** — the page's roots in
-  Continuation Order, in the shape an eager graph read reports; a milestone-set page
-  groups its roots by milestone rank exactly as a streamed milestone-set delivery
-  does.
-- **`observations.page`** — `{ hasNext }`, the implementation's own fact as its
-  public page result states it, never a value recomputed from the roots or the
-  statements. It is compared to `then.page`.
-- **`observations.storedDataIssues`**, **`observations.databaseCalls`**, and
-  **`emissions`** on the terms an eager graph read reports them: the page's one root
-  statement followed by the child levels its kept roots reached, or none for a page
-  issuing no statement.
+- `graph` in Continuation Order or `graphs` grouped as for a stream
+- `page: { hasNext }` from the public result, never recomputed
+- `storedDataIssues`, `databaseCalls` and `emissions` as for eager reads
+  (one root statement then child levels reached by kept roots, or none
+  for a page issuing no statement).
 
-A **scenario read step** carrying `page` (`m-case-format` *Paged read steps*) is
-satisfied the same way inside its `uow` group's unit of work: the adapter reads that
-step's page and reports its statement under the step's pointer and its roots as the
-step's `stepRows` entry, in Continuation Order. A step reports no `hasNext`.
-
-Under `compile`, a page is compiled as an eager read is: paging alone does not make a
-case run-only, because its statement binds its window rather than anything a result
-decides.
+Read a scenario page inside its `uow`. Report its statement and `stepRows`
+in Continuation Order under the step's pointer, without `hasNext`.
+Paging alone leaves compile eligibility unchanged.
 
 ### Sharing Scope
 
@@ -383,189 +221,78 @@ Sharing Scope is the binding's own runner's obligation, not the envelope's.
 
 ### Execution lifecycle (`executionLifecycle`)
 
-A case may author the `m-execution-lifecycle` oracle
-`then.executionLifecycle` (`m-case-format`). The adapter answers it with the
-same optional normalized `executionLifecycle` shape: ordered Root Executions
-whose UUIDs are replaced by positive first-observation indices, each carrying
-its kind and ordered correlated events. Mirroring the oracle lets a runner
-compare the two structurally without making portable assertions about UUIDs,
-durations or the timing identities calls share, runtime type names, or
-diagnostic text.
+An adapter claiming `m-execution-lifecycle` MUST report `executionLifecycle`
+whenever the case authors it. Compare structurally in the
+[oracle's normalized form](m-case-format.md#the-execution-lifecycle-oracle-m-execution-lifecycle)
+using events received by the installed recording Handler. The adapter
+MUST NOT synthesize them from goldens. Prepare one Model Edition for the entire
+case, using the model descriptor's file stem as the literal `edition` on
+applicable Started transitions. The API suite owns mid-run publication.
 
-The observation reports events the implementation's own installed recording
-Handler received, never a re-derivation from the case. The adapter prepares a
-case's model explicitly under one Model Edition, the model descriptor's file
-stem — `account` for `models/account.yaml` — and hands its modeled execution surfaces that
-prepared selection, so every Started transition that carries an `edition` states
-that literal and a case can assert it. A case runs one edition end to end; a
-publication landing mid-run is a language-level scenario the API Conformance
-Suite owns. A Database Call names its
-statement by index into this envelope's own `emissions` array, just as the oracle
-uses the case's flattened authored statements. A call the envelope emits no
-statement for — each read a case counts but authors no golden for, which
-`m-case-format` *The execution lifecycle oracle* names — names no index, and the
-indices the rest name are the emission order exactly, in delivery order and once
-each. Every present index must be in range and be named
-by a call of the kind its own emission is — a query by a read, DML by a write;
-JSON Schema cannot express those cross-array relations, so the adapter and
-reference harness enforce them semantically.
-
-The key is optional and additive, but an adapter claiming
-`m-execution-lifecycle` MUST report it for every case authoring the oracle. It
-MUST NOT synthesize the observation from authored goldens.
+Database Calls index this envelope's `emissions`. Calls without an emitted
+statement omit the index. The adapter and harness check that indices cover
+the array exactly once in delivery order, each in range and matching the
+call kind (read for query, write for DML).
 
 ### Application lifecycle errors (`errors`)
 
-The optional **`errors`** observation carries one entry per scenario step
-declaring `expectError`, and one per buffered submission declaring it, each
-  `{ at, errorClass, native? }`: `at` the step pointer, or the submission's own
-  `/scenario/<n>/write/<k>`, `errorClass` the neutral
-  application-lifecycle error the verb raised (`transaction-time-pin-read-only` /
-  `write-value-not-stored` / `write-value-already-stored` /
-  `write-value-foreign-lifecycle` / `write-evidence-unavailable`, and for a
-  submission `write-evidence-already-claimed` /
-  `write-evidence-inserted` / `write-evidence-consumed` /
-  `write-precondition-failed` — `m-temporal-write` /
-  `m-unit-work`, **distinct** from the
-  `m-db-error` taxonomy), and an optional `native` witness carrying the raw
-  implementation error. A refused submission is one its verb refused at the call,
-  which the adapter catches and continues past in the same unit of work, as the
-  case states (`m-case-format` *State-graded scenarios*).
-
-It is additive and optional: an adapter that observes no raised error simply
-omits it, so an existing `run` output (`databaseCalls` plus
-`rows` / `graph` / `storedDataIssues`) stays valid unchanged.
+Report `{ at, errorClass, native? }` for each scenario step or buffered
+submission declaring `expectError`, naming the step or submission pointer
+(`/scenario/<n>/write/<k>`). Use the neutral application-lifecycle class
+of the raised error (`m-case-format` *Per-step lifecycle observables*
+and *State-graded scenarios*),
+distinct from `m-db-error`. `native` may carry the raw implementation
+error. Catch a declared submission refusal at the verb and continue in
+the same unit of work. Omit `errors` if none.
 
 ### Unit fates (`units`)
 
-The optional **`units`** observation reports each `uow` group's fate as the run
-observed it, keyed by its label: `{ outcome, flushFailure? }`, `outcome` being
-`committed` or `rolledBack`, and `flushFailure` — for a group a flush failure ended —
-`{ at, entity, key, shortfall | error }`: where that flush ran (the step whose read or
-predicate write flushed, or `commit`), the canonical Entity spelling and primary key the failure reported,
-and its Shortfall (`m-planned-step` *Affected Rows Policy*) or, for a Temporal Conflict
-(`m-unit-work` *Closes the instant cannot follow*), the error `temporalConflict`. It is compared against the
-case's `then.units` (`m-case-format` *Unit fates*), where a group the case states
-no fate for commits. What is reported is what the failure itself carries, never a
-re-read: a failed flush ends the unit of work, so there is nothing left to read.
+Report each `uow` label's observed fate against `then.units` (default
+`committed`), omitting `units` without groups. For a flush failure use
+the failure's own canonical Entity, key and Shortfall or `temporalConflict`,
+never a re-read. Name the step whose read or predicate write flushed,
+or `commit`.
 
-A **state-graded** scenario (`m-case-format` *State-graded scenarios*) is run
-through the implementation's public verbs alone. The adapter hands each submission
-to the verb its form names — a keyed write through the value its `on` names, a
-target write with its caller's revision, a readless predicate write
-through its predicate verb — catches exactly the refusal a submission declares,
-abandons a group whose fate is a plain rollback once its last step has run, and
-otherwise runs each group to commit, recording a flush failure where the flush
-ran. It reports `units`, `errors`, `stepRows`, and the `tableState` it reads back
-once every step has run, and no emissions; its `databaseCalls` is reported and not
-graded.
-
-It is additive and optional in the same sense as `errors`: a run of a scenario
-declaring no group omits it, and every existing `run` output stays valid
-unchanged.
+Drive a state-graded scenario through public verbs alone. Use the value
+named by `on` for a keyed write, the caller's revision for a target write
+and the predicate verb for a readless predicate write. Catch exactly the
+declared submission refusals. Abandon a plain rollback group after its
+last step and otherwise run to commit, recording failures where the Flush
+ran. Read back `tableState` after all steps. Report no emissions. Report
+`databaseCalls` without grading it.
 
 ### Per-step row observations (`stepRows`)
 
-A scenario has no single whole-read result, so a step's rows cannot ride the
-`rows` key: they are one observation **per step**. `stepRows` is the optional
-`observations` array carrying them — one `{ at, rows }` entry per scenario read
-step, plus one per `mutate` step declaring `expectRows`; `at` is the JSON Pointer
-naming the step and `rows` are the values that step published, in the
-physically-keyed shape its `expectRows` is authored in (`m-case-format` *Row and
-table-state style*).
-Entries appear in step order.
+For all four per-step arrays below, report one entry per applicable step
+in step order. `at` is its JSON Pointer. Missing entries fail the grade.
+Omit an array with no applicable step.
 
-What is reported is what the step **published** — the roots the read handed over
-— never the result sets its statements returned. The two differ wherever a read
-publishes something other than its rows: a deep fetch's child levels return rows
-belonging UNDER the roots rather than beside them, and a streamed step returns one
-result set per page while publishing one root at a time. A streamed step's entry
-is therefore the roots of its whole delivery, across every page, in delivery order
-(`m-case-format` *Streamed read steps*); an eager step's is the roots of its one
-result, the child levels its Include Paths populated being graded by `stepGraphs`
-instead. An adapter answering this from a re-read, or from the rows its driver
-returned, reports that the database is right where the case asks what the caller
-was handed — the same distinction the `access` placement of `stepGraphs` draws.
-For a `mutate`, what is reported is the derived Wire mapping after its authored
-assignments replace their bindings whole, never a re-read of the unchanged row.
-
-Every read step owns an entry. A `mutate` owns one exactly when it
-declares `expectRows`, and any step that owns an entry and is missing it is an
-unanswered oracle rather than a pass.
-
-It is additive and optional in the same sense as `errors` /
-`stepGraphs`: a run reporting no such step omits it, and every existing `run`
-output stays valid unchanged.
+Report `{ at, rows }` for every read and each `mutate` declaring
+`expectRows`, in its physically keyed form. Use published roots (all pages
+in delivery order for a stream), never driver result sets or a re-read.
+For `mutate` report the derived Wire mapping after whole-binding replacement.
 
 ### Per-step affected-row counts (`stepAffectedRows`)
 
-A predicate-selected write's public verb executes at its call and returns a count
-(`m-predicate-write`), which is that step's own observation. `stepAffectedRows` is the
-optional `observations` array carrying it — one `{ at, affectedRows }` entry per
-direct predicate-write scenario step, `at` the JSON Pointer naming the step and
-`affectedRows` the integer the verb returned — in step order, compared exactly
-against the step's `expectAffectedRows` (`m-case-format` *Predicate-selected write
-instruction*). What is reported is the verb's return value, never a count read off
-the execution lifecycle or summed over the statements of the step's Flush, which
-also delivers the writes buffered before it. A step stating the oracle whose entry
-is missing is an unanswered oracle rather than a pass, and an entry naming a step
-that states none is a mismatch.
-
-It is additive and optional in the same sense as `errors`: a run reporting no such
-step omits it, and every existing `run` output stays valid unchanged.
+For every direct predicate-write step compare `{ at, affectedRows }`
+exactly against `expectAffectedRows`. Extra entries fail. Report the
+integer returned by the verb, never a lifecycle or Flush total.
 
 ### Per-step Database Calls (`stepDatabaseCalls`)
 
-A golden-graded scenario declares what each step costs, which the total alone
-cannot grade: a run presenting a Flush at the wrong step costs the same total.
-`stepDatabaseCalls` is the `observations` array carrying it — one
-`{ at, databaseCalls }` entry per step of a golden-graded scenario, `at` the JSON
-Pointer naming the step, in step order — compared exactly against each step's
-declared `databaseCalls`. A step's count is every Database Call its call presented,
-counted as the total `databaseCalls` is, so the entries sum to it. A Flush's calls
-belong to the step that presented it (`m-case-format` *Which step a statement
-belongs to*), its coverage reads included, and a resolving or acquisition read to
-the step whose call made it. Those reads have no emission, so the counts are
-reported from the run's own execution rather than derived from `emissions`. A
-golden-graded scenario run missing an entry for a step is an unanswered oracle
-rather than a pass. A state-graded scenario, whose per-step counts are not graded,
-reports none.
-
-It is additive and optional in the same sense as `errors`: a run of any other case
-omits it, and every existing `run` output stays valid unchanged.
+Compare `{ at, databaseCalls }` exactly for every golden-graded scenario
+step. Count actual calls as for the total, to which the entries must sum.
+Charge the presenting step for its Flush including coverage reads, and
+the calling step for resolving or acquisition reads even without emissions.
+State-graded scenarios omit this array.
 
 ### Per-step graph observations (`stepGraphs`)
 
-A scenario has no single whole-read graph, so a step's relationship contents
-cannot ride the `graph` key: they are one observation **per step**. `stepGraphs`
-is the optional `observations` array carrying them — one `{ at, graph }` entry
-per scenario step declaring `expectGraph` (`m-case-format`), `at` the JSON
-Pointer naming the step and `graph` the contents that step observed, in the same
-entity-keyed shape a `graph` observation carries. Entries appear in step order,
-and a step declaring the oracle whose entry is missing is an unanswered oracle
-rather than a pass.
-
-The contents reported are the ones **that step's own graph** holds, which the
-observable's two placements make two different things. For an **access** step
-they are what the already-materialized view the step navigates still holds —
-**never a re-read**: an adapter that re-queries to answer it reports that the
-database is right while the case asks whether the view survived, which is the
-distinction the oracle exists to draw. For a **read** step they are what that
-read itself materialized, roots and included relationships together — the same
-value a whole-read `graph` observation carries, reported per step because a
-scenario has many reads. An adapter answering a read step from some earlier
-step's retained view would report the same confusion from the other side.
-
-An access `path` of several navigations is walked under the null-branch rule `m-case-format` states:
-a path fanning out through any to-many navigation reports its **non-null** terminals,
-and an all-to-one path reports one terminal per root, `null` where its branch
-reached no row. That rule belongs to the observable rather than to any one
-language's traversal API, so every adapter reports the contents the case states
-instead of the shape its own inspection surface happens to answer.
-
-It is additive and optional in the same sense as `errors`: a run
-whose case declares no `expectGraph` omits it, and every existing `run` output
-stays valid unchanged.
+Report `{ at, graph }` for each `expectGraph` in entity-keyed graph form.
+A read reports its own roots and included relationships. An access reports
+the retained view it navigates, never a re-read. Apply the
+[null-branch rule](m-case-format.md#relationship-contents-at-a-step-expectgraph)
+independently of the language's traversal API.
 
 Each observed row and each `graph` node of an inheritance participant additionally
 carries the **`_type`** key (`m-inheritance` *Materialized field keys*),
@@ -574,26 +301,13 @@ observation objects, so the adapter output gains no field for it.
 
 ## Comparison Rules
 
-A conformance runner compares adapter output to the compatibility case using the
-same rules as `m-case-format`:
-
-- emitted SQL is normalized and compared to each `then.statements` entry's
-  `sql[dialect]`
-- binds compare in authored order except the unordered deep-fetch parent keys
-- rows compare using the case's row comparison rules
-- deep-fetch graphs compare to `then.graph`
-- milestone-set snapshot graphs compare in authored order to `then.graphs`, with
-  each observation's `pin` and `graph` compared to the corresponding oracle entry
-- a paged read's `page` observation compares member for member to `then.page`
-- write table state compares to `then.tableState`
-- conflict affected rows compare to the final `when.attempts` entry's `affectedRows`
-- Except for state-graded scenarios, `run` Database Calls compare to the
-  case's `then.databaseCalls` (including its default). For a
-  golden-graded scenario each `stepDatabaseCalls` entry compares to its step's
-  declared `databaseCalls`
-- a rejected case's `rejectedRule` compares **string-equal** to `then.rejectedRule`;
-  accepting the input, omitting the observation, or naming a different rule all
-  fail
+Apply [case comparison rules](m-case-format.md#the-layered-assertion-model)
+to every oracle. Normalize emitted SQL and compare each statement to the
+dialect's golden, with binds in authored order except for unordered
+deep-fetch parent keys. Compare milestone `{pin, graph}` entries in order
+and `page` member for member. Compare `run` calls against `then.databaseCalls` (including
+its default) except for state-graded scenarios. A rejected input MUST be
+refused with a `rejectedRule` string equal to `then.rejectedRule`.
 
 The adapter output is not allowed to weaken the core corpus. If an
 implementation disagrees with a case, fix the implementation or update the core

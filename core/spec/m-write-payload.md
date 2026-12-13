@@ -1,16 +1,9 @@
 # m-write-payload — Persisted Write Payloads
 
-`m-write-payload` specifies how the values a Planned Step stores are assembled:
-where each member is placed, how each document a row or assignment stores is
-composed, and how two prepared rows compare as persisted state. It is the one
-assembler of write payloads. Per the dependency graph it depends on
-`m-planned-step`, whose Write Rows and assignments it prepares and whose payload
-vocabulary it answers in; on `m-storage-layout`, which places every member; on
-`m-document-codec`, which encodes, patches, and compares documents; and on
-`m-core` and `m-metamodel` for values and identities. It chooses no authority,
-preservation, topology, or coalescing eligibility, and emits no SQL. The surface
-that executes writes constructs one preparer per accepted model and hands it to
-the Write Planner it configures; `m-sql` renders and binds what it prepares.
+Use one payload preparer per accepted model, supplied to the Write
+Planner by execution. It assembles stored values and compares persisted
+state without choosing authority, preservation, topology or coalescing
+eligibility. `m-sql` renders and binds the prepared payload.
 
 ## Preparation
 
@@ -43,10 +36,6 @@ from:
   an executed occurrence replaces its stored subtree whole even where its
   declared members equal what is stored, and the undeclared keys inside it are
   gone.
-
-A row's executed members are the only assignments preparation reads. It never
-infers them from value inequality or from whether a cell is its predecessor's
-own object.
 
 ## Assignment assembly
 

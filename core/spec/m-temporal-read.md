@@ -1,15 +1,7 @@
 # m-temporal-read — As-Of Temporal Reads
 
-`m-temporal-read` owns temporal coordinates and automatically injected as-of
-predicates over half-open intervals. The Temporal Selection clause and its
-canonical encoding belong to `m-object-query`, SQL emission belongs to `m-sql`,
-infinity representation belongs to `m-core`/`m-dialect`, and temporal writes
-belong to `m-temporal-write`.
-
-The supported temporal Entity shapes are **Transaction-Time-Only** and
-**Bitemporal**. Valid-Time-Only is not supported. The module's Model Compiler
-produces the immutable Temporal Facet ("The Temporal Facet", below), which
-derives each Entity's applicable root-owned As-Of Axes.
+`m-temporal-read` owns temporal coordinates and injected as-of predicates.
+`m-object-query` owns Temporal Selection and `m-sql` owns emission.
 
 ## Canonical terminology
 
@@ -70,47 +62,19 @@ TemporalShape =
                transaction_time: AsOfAxisMetadata)
 ```
 
-Both lookups are total and nonthrowing. The shape covers **every** accepted
-Entity and is absent only for an identity outside the accepted Metamodel: an
-Entity's shape derives from its membership's `as_of_axes`
-([m-metamodel](m-metamodel.md#entity-metadata)), which are its family root's
-declared axes, and a standalone Entity is its own root. The axis is
-absent for an unknown identity or a dimension the Entity's shape does not
-declare. The closed `TemporalShape` algebra makes the unsupported Valid-Time-Only
-formation unrepresentable: no variant declares Valid Time without Transaction
-Time.
-
-Each axis keeps the declaring root's Attribute Identities, so every position in
-one family returns the same values as its root.
+Both lookups are total and nonthrowing. Return no shape for an unknown
+identity and no axis for an unknown identity or undeclared dimension.
+Every accepted Entity derives its shape from its membership's
+[as_of_axes](m-metamodel.md#entity-metadata), retaining the declaring
+root's Attribute Identities. A standalone Entity is its own root.
+Valid-Time-Only is unsupported.
 
 ## Latest and Now
 
-Every canonical temporal read names exactly one selection for every dimension
-the queried Entity declares. A selection is an `asOf`, `asOfRange`, or `history`
-value in the query's Temporal Selection clause, keyed by dimension. At most one
-selection per dimension is structural — the clause is a map — while completeness
-is model-aware: validation against the queried Entity verifies that its declared
-dimensions are covered exactly once.
-
-**Latest** is the authoring default for an omitted Transaction-Time selection.
-The authoring surface normalizes that omission to an explicit
-`transaction-time: asOf(Latest)` selection before producing the canonical query.
-Latest is the infinity sentinel and lowers to the single current-row predicate
-`end = infinity`.
-
-Valid Time has no omission default on a Bitemporal Entity. Omitting it is an
-error because `Latest` would make a substantive claim about the business
-timeline rather than merely selecting the database's current knowledge. This
-asymmetry follows Parallax's own contract; Reladomo's temporal defaults are
-prior art rather than a second normative surface.
-
-There is no **Now** coordinate or selection variant. A caller may pass a finite
-instant obtained from its current clock, and that ordinary finite coordinate
-lowers to interval containment, `start <= d and end > d`. It is not synonymous
-with Latest, and canonical descriptor or query serde never uses `now` as a
-coordinate spelling.
-
-For a dimension pinned to coordinate `d`:
+Only omitted Transaction Time defaults to Latest, before canonical
+serialization. Bitemporal queries require explicit Valid Time. A current
+clock instant is an ordinary finite coordinate. Neither descriptor nor
+query serde accepts `now`.
 
 | Coordinate | Injected predicate | Binds |
 |---|---|---|
@@ -127,33 +91,10 @@ validates the query, before this injection step.
 
 ## Selections
 
-```text
-valid-time | transaction-time  ->  asOf(Latest | finite instant)
-                                 | asOfRange(start, end)
-                                 | history
-```
-
-- `asOf` pins one dimension. Every declared dimension carries its own explicit
-  selection in the canonical query.
-- `asOfRange` scans every milestone whose interval overlaps `[start, end)`.
-- `history` removes the injected predicate for its selected dimension and
-  returns the full milestone chain.
-
-For a Bitemporal Entity, a query selects both dimensions independently. The
-authoring surface may omit Transaction Time, which normalizes to explicit
-Latest, but it MUST select Valid Time. No selection encloses another — each is
-its dimension's own entry — so ordering comes from the declared axis rank, Valid
-Time before Transaction Time, which produces Valid-Time binds first.
-
-| Valid-Time coordinate | Transaction-Time coordinate | Physical predicate |
-|---|---|---|
-| Latest | Latest | `thru_z = ? and out_z = ?` |
-| finite `v` | Latest | `from_z <= ? and thru_z > ? and out_z = ?` |
-| Latest | finite `t` | `thru_z = ? and in_z <= ? and out_z > ?` |
-| finite `v` | finite `t` | `from_z <= ? and thru_z > ? and in_z <= ? and out_z > ?` |
-
-The final row means: at Transaction Time `t`, which fact was valid at Valid
-Time `v`?
+Apply [one selection per dimension](m-object-query.md#temporal--temporal-selection-per-dimension)
+independently. `asOf` pins one dimension, `asOfRange` scans milestones
+overlapping `[start, end)` and `history` scans the full chain without a
+predicate on that dimension.
 
 ## Pinning, edges, and relationships
 
@@ -164,14 +105,8 @@ results use the milestone's own start as their Edge coordinate. A **milestone
 pin** is the Pin of one history or range root: it holds that root's own Edge
 instants, so each root of the result stands at its own.
 
-Relationship traversal propagates selections by dimension, never by physical
-column or positional axis. A target that declares the same dimension receives
-the root's selection; a target without it receives no selection and does not
-interrupt propagation past it. An omitted
-Transaction-Time selection at the authoring root is first normalized to Latest
-and that normalized value propagates through the graph. A temporal target
-on a path whose root declares no matching dimension selects Latest for that
-unmatched dimension.
+Propagate normalized coordinates by dimension across relationships
+as specified in [`m-navigate`](m-navigate.md#as-of-propagation-across-relationships).
 
 ## Writes
 
