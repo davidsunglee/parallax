@@ -316,11 +316,11 @@ fn graphed<'m>(model: &'m DomainModel, steps: &[JsonValue], index: usize) -> Ent
     let read = &steps[read_step(steps, index)];
     let target = text(get(read, "objectQuery").and_then(|query| get(query, "target")));
     let mut entity = entity_named(model, target).unwrap();
-    for hop in text(get(&steps[index], "path"))
+    for navigation in text(get(&steps[index], "path"))
         .split('.')
-        .filter(|hop| !hop.is_empty())
+        .filter(|navigation| !navigation.is_empty())
     {
-        entity = entity.relationship(hop).unwrap().target();
+        entity = entity.relationship(navigation).unwrap().target();
     }
     entity
 }

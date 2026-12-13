@@ -739,13 +739,13 @@ fn a_hop_no_key_proves_unique_reads_through_a_correlated_scalar_subquery() {
         "px.item t0 left join px.orders t1 on t1.id = t0.order_id \
          where (select t2.label from px.region t2 \
          where t2.order_id = t1.id and t1.id = t0.order_id) = ?",
-        "past the shared hops, the subquery repeats the terms of the join it starts from"
+        "past the shared navigations, the subquery repeats the terms of the join it starts from"
     );
     assert_eq!(
         navigated(&ORDER, text_is("Order.region.manager.name", "Ada")).0,
         "px.orders t0 where (select (select t1.name from px.customer t1 \
          where t1.id = t2.manager_id) from px.region t2 where t2.order_id = t0.id) = ?",
-        "a proven hop past an unproven one shares nothing, and aliases follow the sources"
+        "a proven navigation past an unproven one shares nothing, and aliases follow the sources"
     );
 }
 
@@ -803,7 +803,7 @@ fn a_quantifier_is_a_correlated_existence_and_all_takes_unknown_as_a_counterexam
          left join px.orders t2 on t2.id = t1.order_id \
          left join px.customer t3 on t3.id = t2.customer_id \
          where t1.order_id = t0.id and t3.name = ?)",
-        "a quantifier's scope shares the hops its own condition reads"
+        "a quantifier's scope shares the navigations its own condition reads"
     );
 }
 
@@ -836,7 +836,7 @@ fn a_quantifier_through_a_to_one_shares_its_hops_only_where_its_condition_reads_
          where t1.order_id = t4.id and (select (select t2.name from px.customer t2 \
          where t2.id = t3.customer_id) from px.orders t3 where t3.id = t1.order_id) = ?) \
          from px.orders t4 where t4.id = t0.order_id), true)",
-        "inside a scalar subquery nothing is shared, and a missing hop leaves no element"
+        "inside a scalar subquery nothing is shared, and a missing navigation leaves no element"
     );
     assert_eq!(
         navigated(
@@ -1029,7 +1029,7 @@ fn a_match_reads_a_shared_join_only_where_its_condition_reads_that_row_alone() {
             presence("customer", Some(text_is("tier", "gold")), false),
             "a match",
         ),
-        (text_is("customer.name", "Ada"), "a further hop"),
+        (text_is("customer.name", "Ada"), "a further navigation"),
         (quantified(Quantifier::Any, "items", None), "a quantifier"),
     ] {
         let sql = joined(condition);
@@ -1050,7 +1050,7 @@ fn a_match_reads_a_shared_join_only_where_its_condition_reads_that_row_alone() {
         "px.item t0 left join px.orders t1 on t1.id = t0.order_id \
          left join px.customer t2 on t2.id = t1.customer_id \
          where t2.id is null and t2.name = ?",
-        "a presence past a shared hop reads the join of its target from that hop's join"
+        "a presence past a shared navigation reads the join of its target from that navigation's join"
     );
 }
 
@@ -1656,7 +1656,7 @@ fn a_relationship_reaching_a_dormant_position_keeps_its_absent_candidate_answers
                 .to_owned(),
             vec![Bind::Scalar(Value::Int64(1))]
         ),
-        "the hop before a navigation without candidates selects a null of the field's type"
+        "the navigation before one without candidates selects a null of the field's type"
     );
     let owner_id = |value| Predicate::Compare {
         operator: Comparison::Eq,
