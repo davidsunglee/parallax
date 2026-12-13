@@ -10,7 +10,7 @@ from parallax.core.internal.entity._authored_resolver import include_path_node
 from parallax.core.internal.entity._expressions import authored_include_path
 from parallax.core.internal.metamodel import EntityIdentity
 from parallax.core.internal.object_query.validate import validate_include_path
-from parallax.core.internal.predicate import root_position
+from parallax.core.internal.predicate import PositionScope
 from parallax.core.internal.read_delivery import InvalidData
 from parallax.core.internal.wire._facts import WireModelFacts
 from parallax.snapshot._inspection import (
@@ -236,18 +236,13 @@ def projection_position(
     if path is None:
         return includes.root
     meta = construction.cataloged.meta
-    root = meta.entity(includes.queried)
-    if root is None:  # pragma: no cover - the tree came from this exact model
-        raise inspection_refusal(
-            SNAPSHOT_WIRE_AT_UNREQUESTED,
-            operation,
-            f"the retained model declares no query root {includes.queried.canonical}",
-        )
     try:
         bound = include_path_node(
             authored_include_path(path), includes.queried, meta, construction.classes
         )
-        resolved = validate_include_path(bound, meta, root_position(meta, root))
+        roots = includes.position(includes.root).target
+        result = PositionScope(frozenset(entity.canonical for entity in roots))
+        resolved = validate_include_path(bound, meta, result)
         position = includes.requested_position(resolved)
     except Exception as error:
         raise inspection_refusal(

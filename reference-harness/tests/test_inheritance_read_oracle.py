@@ -1558,18 +1558,14 @@ def test_a_redundant_narrow_resolves_the_broad_set_and_still_declares_itself() -
     assert narrowed_view_key(family, "Person.pets", redundant_set) == "pets[Cat,Dog]"
 
 
-def test_root_source_set_resolves_a_guard_against_the_queried_position() -> None:
+def test_a_guard_covering_the_narrowed_result_shares_the_broad_hop() -> None:
+    from reference_harness.object_query_oracle.includes import deepfetch_root_position
+
     family = Family(_animal_defs())
-    # An unguarded path starts from the whole queried position, canonically ordered.
-    assert resolve_root_source_set(family, "Animal", {}) == ("Cat", "Dog", "WildBoar")
-    # A guard resolves to its own effective set — equivalent spellings converge on
-    # the SAME tuple, which is what makes them one hop at the root position.
-    pet_guard = {"appliesTo": ["Pet"]}
-    concrete_guard = {"appliesTo": ["Cat", "Dog"]}
-    assert resolve_root_source_set(family, "Animal", pet_guard) == ("Cat", "Dog")
-    assert resolve_root_source_set(family, "Animal", concrete_guard) == ("Cat", "Dog")
-    # A non-polymorphic queried position has no source set to distinguish hops by.
-    assert resolve_root_source_set(family, "Person", {}) is None
+    result = deepfetch_root_position(family, {"target": "Animal", "narrowTo": ["Dog", "Cat"]})
+    assert resolve_root_source_set(family, result, {}) == ("Cat", "Dog")
+    assert resolve_root_source_set(family, result, {"appliesTo": ["Pet"]}) == ("Cat", "Dog")
+    assert deepfetch_root_position(family, {"target": "Person"}) is None
 
 
 def test_a_root_guard_is_identified_by_the_source_set_it_resolves() -> None:
@@ -1581,7 +1577,7 @@ def test_a_root_guard_is_identified_by_the_source_set_it_resolves() -> None:
     family = Family(_animal_defs())
 
     def key(path: dict[str, Any]) -> Any:
-        return resolve_root_source_set(family, "Animal", path)
+        return resolve_root_source_set(family, family.effective_concrete_set("Animal"), path)
 
     broad = key({})
     pet_guard = key({"appliesTo": ["Pet"]})
@@ -1599,12 +1595,10 @@ def test_a_root_guard_is_identified_by_the_source_set_it_resolves() -> None:
     assert whole_guard == broad  # a full-set guard IS the broad path
 
 
-def test_root_guard_outside_the_queried_position_is_rejected() -> None:
+def test_root_guard_outside_the_result_position_is_rejected() -> None:
     family = Family(_animal_defs())
-    # A guard is clamped to the queried position exactly as result narrowing is:
-    # WildBoar is outside a read already narrowed to Pet's concretes.
     with pytest.raises(RejectionError) as exc:
-        resolve_clamped_narrow(family, ["Cat", "Dog"], ["WildBoar"])
+        resolve_root_source_set(family, ["Cat", "Dog"], {"appliesTo": ["WildBoar"]})
     assert exc.value.rule == NARROW_OUTSIDE_POSITION
     # An abstract subtype with no concrete descendants resolves to nothing, which
     # is the guard's own rejection rather than a position violation.

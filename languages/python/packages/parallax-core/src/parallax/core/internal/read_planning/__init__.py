@@ -252,14 +252,13 @@ def plan(
         root_selections=query.temporal,
         defer_execution_values=defer_execution_values,
     )
-    builder.seed_root(entity)
     for path in query.includes:
         builder.add_path(path)
     return ObjectQueryPlan(
         root=root,
         includes=build_include_tree(
             queried=entity.identity,
-            root=builder.root_admission(root.narrow_to),
+            root=tuple(root.position.concrete_subtypes),
             positions=builder.positions,
         ),
         fetch_steps=tuple(builder.steps),
@@ -518,10 +517,6 @@ def _new_arrivals() -> dict[int, RelationshipMetadata]:
     return {}
 
 
-def _new_owners() -> dict[int, CompiledEntity]:
-    return {}
-
-
 @dataclass(slots=True)
 class _PlanBuilder:
     model: Metamodel
@@ -535,21 +530,6 @@ class _PlanBuilder:
     # The relationship direction each trie node was REACHED by, absent for the root:
     # a segment is a back-reference only against its parent's own arrival edge.
     _arrivals: dict[int, RelationshipMetadata] = field(default_factory=_new_arrivals)
-    # Each trie node's own Entity: the position a segment beneath it writes its
-    # ``Class.relationship`` reference against.
-    _owners: dict[int, CompiledEntity] = field(default_factory=_new_owners)
-    # The queried position's own effective concrete set, against which a path's
-    # resolved root source set is measured for properness.
-    _root_position: tuple[EntityIdentity, ...] = ()
-
-    def seed_root(self, root_entity: CompiledEntity) -> None:
-        self._owners[_ROOT_ID] = root_entity
-        self._root_position = _resolve_root_source(self.model, self.families, root_entity)
-
-    def root_admission(
-        self, narrowed: tuple[EntityIdentity, ...] | None
-    ) -> tuple[EntityIdentity, ...]:
-        return self._root_position if narrowed is None else narrowed
 
     def add_path(self, path: ResolvedIncludePath) -> None:
         source = path.source_position
@@ -563,7 +543,6 @@ class _PlanBuilder:
         segment: ResolvedIncludeSegment,
         root_source: tuple[EntityIdentity, ...],
     ) -> int:
-        owner = self._owners[parent_id]
         direction = relationship.relationship_facet_of(self.model).relationship(
             segment.relationship
         )
@@ -600,13 +579,7 @@ class _PlanBuilder:
             column=_attribute_column(self.families, direction.join.source),
         )
         parent_ref: ParentRef = RootRef() if parent_id == _ROOT_ID else LevelRef(parent_id)
-        # Only a PROPER guard restricts anything; one admitting the whole queried
-        # position has already collapsed onto the broad path in the key above.
-        source_position = (
-            (self._root_position if source is None else source)
-            if parent_id == _ROOT_ID
-            else self.positions[parent_id].target
-        )
+        source_position = root_source if parent_id == _ROOT_ID else self.positions[parent_id].target
         position_id = len(self.steps) + 1
         parent_position = 0 if parent_id == _ROOT_ID else parent_id + 1
 
@@ -663,7 +636,6 @@ class _PlanBuilder:
         )
         self._children[key] = index
         self._arrivals[index] = direction
-        self._owners[index] = related_entity
         return index
 
     def _child_predicate(
@@ -795,26 +767,6 @@ def _attribute_metadata(facet: InheritanceFacet, attribute: AttributeIdentity) -
             f"{attribute.entity.canonical}: {attribute.name!r} names no declared attribute",
         )
     return declared
-
-
-def _resolve_root_source(
-    model: Metamodel,
-    facet: InheritanceFacet,
-    root: CompiledEntity,
-) -> tuple[EntityIdentity, ...]:
-    """The concrete source set ONE path starts from (m-read-planning's root hop identity).
-
-    Absent a root guard the path starts from every queried object, so the source set
-    is the queried position's own effective concrete set; a guard resolves its
-    shared Subtype Selection inside that position.
-
-    The result is the position's canonical effective set either way, so two guards
-    resolving to the same concretes yield the SAME tuple — which is what makes a
-    full-set guard indistinguishable from an unguarded path.
-    """
-    if root.inheritance is None:
-        return (root.identity,)
-    return tuple(_entity_view(facet, root.identity).concrete_subtypes)
 
 
 def _attach_key(

@@ -26,9 +26,8 @@ implementation serializes carries the resolved canonical spelling.
 
 Resolve predicate paths and Sort Keys at their active positions
 ([applicability](m-predicate.md#subtype-narrowing)). The referenced
-Entity must cover every concrete in that position. Resolve each Include
-segment from its source position, starting at `target` with any
-`appliesTo` guard.
+Entity must cover every concrete in that position. Resolve Includes from the result
+position, subject to each path's `appliesTo` guard.
 
 ## `predicate` — the selection
 
@@ -41,11 +40,7 @@ becomes referenceable exactly where the result narrowing establishes its scope.
 ## `narrowTo` — result narrowing
 
 `narrowTo` is the shared **Subtype Selection** (`m-inheritance`) constraining the
-query's RESULT position. It decides which objects come back and nothing else: it
-creates no relationship view, never restates `target`, and is not a recursive
-node. Its selection resolves inside `target`'s effective concrete set — outside
-it is `narrow-outside-position`, and a selection resolving to nothing is
-`narrow-empty-effective-set`.
+query's result position within `target`. It creates no relationship view.
 
 Redundant narrowing is valid: narrowing a position to itself still lowers to the
 tag/branch selection for those concretes.
@@ -115,7 +110,7 @@ key.
 ### Include Path grammar
 
 Each Include Path is a **closed object** whose required `segments` member is the
-ordered, non-empty chain to fetch, read left to right from the queried position.
+ordered, non-empty chain to fetch, read left to right from its source.
 Every segment is itself a closed object carrying the relationship to traverse
 under `rel` (a `Class.relationship` reference) and, for a **polymorphic**
 navigation (a relationship whose target is an abstract position,
@@ -128,17 +123,11 @@ past one is rejected with `deep-fetch-past-back-reference`.
 
 ### The two selection positions narrow opposite things
 
-A path may carry an `appliesTo` Subtype Selection beside `segments`.
-It leaves the root result unchanged.
-
-- An `appliesTo` guard restricts a navigation's SOURCE objects and creates
-  **no** view key — every navigation of a guarded path populates the view its
-  unguarded spelling would, on fewer objects. Identity at the root keys on the
-  **resolved source set** alone, so two guards resolving to the same concretes
-  are one navigation and a guard admitting every queried object *is* the broad
-  path. It resolves inside the QUERIED position (`target`), never the narrowed
-  result: result narrowing decides which objects come back, not which sources a
-  path may start from.
+- A path's optional `appliesTo` must resolve to a [nonempty subset](m-inheritance.md#subtype-selection)
+  of the concrete types left by the query's `narrowTo`, or of `target` when
+  omitted. It leaves the result unchanged and creates no view key. For the
+  same navigation, equal source sets share a fetch. A guard covering the
+  entire result position is equivalent to an unguarded path.
 - A segment's `narrowTo` restricts a navigation's TARGET and creates a distinct
   narrowed view keyed `<rel>[<Concrete>,<Concrete>]`. Identity there keys on
   whether a selection was **authored** as well as on the set it resolves to,

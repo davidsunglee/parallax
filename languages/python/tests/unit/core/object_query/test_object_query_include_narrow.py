@@ -390,15 +390,28 @@ def test_a_root_guard_outside_the_queried_position_is_rejected_at_the_gate() -> 
         accepted_read_query(Pet.where(Pet.all).include(WildBoar.owner))  # pyright: ignore[reportArgumentType]
 
 
-def test_a_query_narrow_does_not_restrict_which_root_guards_are_legal() -> None:
-    # `.narrow(...)` filters the RESULT while a guard selects sources, so legality
-    # is measured against the queried POSITION. A guard disjoint from the narrowed
-    # result is therefore accepted and simply admits no queried object — the same
-    # observation as a guard no result row happens to match.
-    includes = canonical_query(
-        Animal.where(Animal.all).narrow(Cat).include(Dog.owner), _ANIMAL_MODEL
-    ).includes
-    assert includes[0].applies_to == ("parallax.compatibility.Dog",)
+def test_a_query_narrow_restricts_source_guards_in_either_clause_order() -> None:
+    animals = Animal.where(Animal.all)
+    for query in (
+        animals.narrow(Cat).include(Dog.owner),
+        animals.include(Dog.owner).narrow(Cat),
+        animals.narrow(Cat).include(Pet.owner),
+        animals.include(Pet.owner).narrow(Cat),
+    ):
+        with raises_code(UsageError, "narrow-outside-position"):
+            typed_resolved(query, _ANIMAL_MODEL)
+        with raises_code(UsageError, "narrow-outside-position"):
+            canonical_query(query, _ANIMAL_MODEL)
+
+
+def test_an_include_can_guard_all_or_some_of_the_result() -> None:
+    animals = Animal.where(Animal.all)
+    for query in (
+        animals.narrow(Pet).include(Cat.owner),
+        animals.include(Cat.owner).narrow(Cat),
+    ):
+        (path,) = typed_resolved(query, _ANIMAL_MODEL).includes
+        assert path.source_position == (EntityIdentity("parallax.compatibility", "Cat"),)
 
 
 # --------------------------------------------------------------------------- #

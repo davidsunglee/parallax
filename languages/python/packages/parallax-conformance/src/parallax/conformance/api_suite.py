@@ -2721,6 +2721,16 @@ CASE_SKIP_REASONS: Final[dict[str, str]] = {
     "m-inheritance-089": _INHERITANCE_SET_BASED_UNSUPPORTED_UNREACHABLE_REASON,
     # -- m-inheritance: result narrow over an empty selection ----------------- #
     "m-inheritance-178": _NARROW_EMPTY_EFFECTIVE_SET_REASON,
+    **dict.fromkeys(
+        ("m-inheritance-185", "m-inheritance-186"),
+        "The rejected sweep checks the guard against the narrowed result before SQL. "
+        "test_object_query_include_narrow.py covers the same rule on typed queries.",
+    ),
+    **dict.fromkeys(
+        ("m-inheritance-187", "m-inheritance-188"),
+        "The run sweep checks loaded owners and the number of fetches. The graph stories "
+        "already exercise result narrowing and guarded includes.",
+    ),
     # -- m-navigate: relationship quantifier siblings -------------------------- #
     "m-navigate-001": _RELATIONSHIP_QUANTIFIER_SIBLING_REASON,
     "m-navigate-005": _RELATIONSHIP_QUANTIFIER_SIBLING_REASON,

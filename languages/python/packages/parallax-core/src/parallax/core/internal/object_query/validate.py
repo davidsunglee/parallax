@@ -88,14 +88,8 @@ def validate_object_query(
 ) -> ResolvedObjectQuery:
     """Validate ``query`` against ``model``, raising a model-aware refusal.
 
-    ``root`` is the queried position, already resolved to accepted Metadata by
-    the caller from the query's own ``target``. The clause rules run in the order
-    the canonical document fixes: temporal completeness, then result narrowing —
-    whose resolved position the predicate and the Sort Keys are both measured
-    against — then Includes, measured against the unnarrowed queried position.
-    A canonical query's predicate is validated where an interpreted query's
-    predicate adapter is invoked, once, at that same position; its Include adapter
-    is invoked once, at the Includes step.
+    Resolve temporal selections and result narrowing before checking the
+    predicate, sort keys and Include paths against the result position.
     """
     clauses: QueryClauses
     if isinstance(query, InterpretedQuery):
@@ -120,7 +114,7 @@ def validate_object_query(
             )
         order_terms.append(ResolvedOrderTerm(member, key.direction or "asc", key.nulls or "last"))
     paths = query.includes() if isinstance(query, InterpretedQuery) else query.includes
-    includes = tuple(validate_include_path(path, model, queried) for path in paths)
+    includes = tuple(validate_include_path(path, model, result) for path in paths)
     narrowed = (
         None
         if clauses.narrow_to is None
@@ -148,20 +142,11 @@ def _narrowed_position(
 
 
 def validate_include_path(
-    path: IncludePathNode, model: Metamodel, queried: PositionScope
+    path: IncludePathNode, model: Metamodel, result: PositionScope
 ) -> ResolvedIncludePath:
-    """Resolve ``path`` relative to the model's active queried position.
-
-    The source guard is constrained by ``queried`` and each segment is resolved
-    from the preceding relationship target. Narrowing, wrong-kind, and
-    past-back-reference violations raise a
-    :class:`~parallax.core.internal.base.UsageError` with their shared rule code. A relationship
-    direction that is unresolved, undeclared, or disconnected from the preceding
-    target raises ``ValueError`` because accepted metadata supplies no direction
-    to return from that position.
-    """
+    """Resolve the source guard against the result and each hop against its predecessor."""
     source_scope = (
-        queried if path.applies_to is None else validate_narrow(path.applies_to, queried, model)
+        result if path.applies_to is None else validate_narrow(path.applies_to, result, model)
     )
     source = _scope_identities(model, source_scope)
     segments: list[ResolvedIncludeSegment] = []

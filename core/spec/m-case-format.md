@@ -1759,13 +1759,8 @@ rules:
   Subtype Selection resolve to effective concrete-subtype sets with a non-empty
   intersection; alternatives must be pairwise disjoint (`m-inheritance`). The rule
   does not compare sibling selections.
-- `narrow-outside-position` — a result, predicate, or path-guard Subtype
-  Selection's resolved effective concrete-subtype set is not a **subset** of the
-  **active** polymorphic position supplied by context: the query's own `target`
-  for its `narrowTo` and for an Include Path's `appliesTo`, and for a `narrow`
-  node the target as narrowed by `narrowTo` or the enclosing `narrow`'s resolved
-  set, so a nested `narrow` cannot broaden back out
-  (`m-object-query` × `m-predicate` × `m-inheritance`).
+- `narrow-outside-position` — a result, predicate or Include guard selection
+  reaches outside its [active position](m-inheritance.md#subtype-selection).
 - `narrow-empty-effective-set` — an authored Subtype Selection — a `narrow`'s `to`
   list, the query's `narrowTo`, or an Include Path's `appliesTo` / a segment's
   `narrowTo` — resolves to the **empty** concrete-subtype set (`m-inheritance` ×

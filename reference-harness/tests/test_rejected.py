@@ -2106,10 +2106,6 @@ def test_a_range_subject_is_judged_before_its_bounds() -> None:
 
 
 def test_deep_fetch_path_root_narrow_naming_a_value_object_rejected() -> None:
-    # A path-root guard resolves at the queried position, so each selection member
-    # names an Entity. A value object has no identity, no position, and no concrete
-    # subtypes, so naming one there is the same refusal a value-object-rooted
-    # reference gets — reported against the guard, not against a segment.
     with pytest.raises(RejectionError) as exc:
         _validate_query(
             "customer",

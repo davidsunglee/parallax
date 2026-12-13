@@ -1,0 +1,46 @@
+model: models/animal.yaml
+tags: [m-inheritance, m-object-query, m-read-planning, m-sql, table-per-hierarchy, narrow, deep-fetch, graph, slice-snapshot-1]
+shape: read
+compileEligibility: { mode: run-only, reason: query-result-dependent }
+when:
+  objectQuery:
+    target: parallax.compatibility.Animal
+    predicate: { "true": {} }
+    narrowTo: [parallax.compatibility.Pet]
+    includes:
+      - segments: [{ rel: parallax.compatibility.Animal.owner }]
+      - appliesTo: [parallax.compatibility.Pet]
+        segments: [{ rel: parallax.compatibility.Animal.owner }]
+then:
+  statements:
+    - sql:
+        postgres: select t0.id, t0.kind, t0.name, t0.owner_id, t0.license_id, t0.indoor, t0.bark_volume from px.animal t0 where t0.kind in (?, ?)
+      binds: [cat, dog]
+    - sql:
+        postgres: select t0.id, t0.name from px.person t0 where t0.id = any(cast(? as bigint[]))
+      binds: [[10, 11]]
+  referenceSql: select id, kind, name, owner_id, license_id, indoor, bark_volume from px.animal where kind in ('cat', 'dog')
+  graph:
+    Animal:
+      - id: 1
+        name: Rex
+        ownerId: 10
+        licenseId: L-100
+        barkVolume: 7
+        _type: parallax.compatibility.Dog
+        owner: { id: 10, name: Alice }
+      - id: 2
+        name: Fido
+        ownerId: 11
+        licenseId: L-101
+        barkVolume: 3
+        _type: parallax.compatibility.Dog
+        owner: { id: 11, name: Bob }
+      - id: 3
+        name: Whiskers
+        ownerId: 10
+        licenseId: L-200
+        indoor: true
+        _type: parallax.compatibility.Cat
+        owner: { id: 10, name: Alice }
+  databaseCalls: 2
