@@ -141,6 +141,16 @@ impl Context<'_> {
         }
     }
 
+    /// Before a rejected write addressing `entity`'s object keyed `keyed`,
+    /// has the stand-in hold one: a rejected case requires no provisioning
+    /// (`m-conformance-adapter`), so its refusal cannot hang on whether the
+    /// given state holds the row the write addresses.
+    fn hold_addressed(&self, entity: EntityMetadata<'_>, key: &str, keyed: &parallax::Value) {
+        if let Store::Offline(standin) = &self.store {
+            standin.hold(entity, key, keyed);
+        }
+    }
+
     /// Before a lane's read, has the stand-in answer it with `rows`, each
     /// in the order its entity declares its attributes.
     fn answer(&self, rows: Vec<Vec<parallax::Value>>) {

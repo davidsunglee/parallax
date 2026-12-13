@@ -20,8 +20,8 @@ use std::time::Duration;
 
 use parallax::{EntityMetadata, NeutralType, Value};
 use parallax_core::{
-    Bind, CellError, DatabaseAdapter, DatabasePort, Dialect, PortConnection, PortError, PortFuture,
-    Release, ResultSet, ResultSetRow, Statement, TaskId, TransactionEnd, TxnMode,
+    Bind, CellError, DatabaseAdapter, DatabasePort, Dialect, Literal, PortConnection, PortError,
+    PortFuture, Release, ResultSet, ResultSetRow, Statement, TaskId, TransactionEnd, TxnMode,
 };
 
 /// One row a case states: each attribute's value by its name.
@@ -44,6 +44,32 @@ impl Standin {
             .entry(entity.to_owned())
             .or_default()
             .extend(rows);
+    }
+
+    /// Holds an object of `entity` keyed `keyed` where no row of it is: the
+    /// key, a null at each nullable attribute and a placeholder of its type
+    /// at every other. No refusal a rejected write meets reads those values.
+    pub(crate) fn hold(&self, entity: EntityMetadata<'_>, key: &str, keyed: &Value) {
+        let mut tables = self.tables.lock().unwrap_or_else(PoisonError::into_inner);
+        let stored = tables.entry(entity.identity().to_string()).or_default();
+        if stored.iter().any(|row| value(row, key) == Some(keyed)) {
+            return;
+        }
+        stored.push(
+            entity
+                .attributes()
+                .map(|attribute| {
+                    let held = if attribute.name() == key {
+                        keyed.clone()
+                    } else if attribute.nullable() {
+                        Value::Null
+                    } else {
+                        placeholder(attribute.neutral_type())
+                    };
+                    (attribute.name().to_owned(), held)
+                })
+                .collect(),
+        );
     }
 
     /// Assigns each of `rows`' values to the row of `entity` whose `key`
@@ -117,6 +143,29 @@ impl Standin {
             .unwrap_or_else(PoisonError::into_inner)
             .pop_front()
             .unwrap_or_default()
+    }
+}
+
+/// A value of `neutral_type`: zero, empty, or a round early instant.
+fn placeholder(neutral_type: NeutralType) -> Value {
+    let spelled = |text: &str| {
+        Literal::String(text.to_owned())
+            .decode(neutral_type)
+            .unwrap_or(Value::Null)
+    };
+    match neutral_type {
+        NeutralType::Boolean => Value::Boolean(false),
+        NeutralType::Int32 => Value::Int32(0),
+        NeutralType::Int64 => Value::Int64(0),
+        NeutralType::Float32 => Value::Float32(0.0),
+        NeutralType::Float64 => Value::Float64(0.0),
+        NeutralType::String => Value::String(String::new()),
+        NeutralType::Bytes => Value::Bytes(Vec::new()),
+        NeutralType::Numeric(_) => spelled("0"),
+        NeutralType::Date => spelled("2000-01-01"),
+        NeutralType::Time => spelled("00:00:00"),
+        NeutralType::Timestamp => spelled("2000-01-01T00:00:00Z"),
+        NeutralType::Uuid => spelled("00000000-0000-0000-0000-000000000000"),
     }
 }
 
