@@ -1,11 +1,7 @@
 # Rust declarations
 
-This page owns Rust authoring choices beyond the portable
-[Metamodel](../../../core/spec/m-metamodel.md),
-[Descriptor](../../../core/spec/m-descriptor.md),
-[Model Formation](../../../core/spec/m-model-formation.md), and
-[Wire](../../../core/spec/m-wire.md) contracts. Its examples illustrate the
-spellings it fixes.
+Rust maps the [Metamodel](../../../core/spec/m-metamodel.md) to structs
+and [descriptor](../../../core/spec/m-descriptor.md) keys to derive attributes.
 
 ## Structs and derives
 
@@ -89,30 +85,18 @@ pub struct Product {
 }
 ```
 
-A value object is a plain struct with no table and no key. A field of that
-type declares one, `Option` of it a nullable one, and `Vec` of it many. A
-value object reads as a plain field: `customer.billing.city`.
-
 ## Value objects
 
-`#[derive(ValueObject)]` takes no header, and a field of a value object takes
-`name = ".."` and `numeric(precision, scale)` alone. A value object's members
-live in the document of the occurrence that holds them, so the holding entity
-field alone declares a column, with `column = ".."` as `phones_doc` above, and
-nested occurrences declare none. Under `storage(document(..))` the occurrence
-lives in the storage policy's column, and formation refuses a `column = ".."` that
-names any column but the field's default. A value object has no key, version,
-read-only member or length bound; the derive refuses those keys and the
-compiler refuses `primary_key`, `read_only`, `max_length` and `numeric(..)` on
-an entity field whose type is a value object.
+A plain `T` with `#[derive(ValueObject)]` declares one occurrence,
+`Option<T>` a nullable one and `Vec<T>` many. Access is ordinary field
+access, e.g. `customer.billing.city`. Reusing a type reuses its shape.
 
-A value object type declares its shape once, however many fields hold it:
-`Address` is one shape under `billing` and `shipping`. A field may hold its own
-struct through `Vec`, spelled `Vec<Self>` or by name; it compiles, and
-formation refuses it with `value-object-containment-cycle`. A value object
-struct without fields, and `Option<Vec<T>>` of a value object, do not compile
-([Compile-time refusals](rust.md#compile-time-refusals)): a value object holds
-a member, and a collection of value objects is possibly empty and never null.
+The derive takes no header. Its fields accept only `name = ".."` and
+`numeric(precision, scale)`. Only the holding entity field can declare
+`column = ".."`. Under `storage(document(..))` formation refuses a
+nondefault column there. See [compile-time refusals](rust.md#compile-time-refusals)
+for field and collection constraints. Recursive `Vec<Self>` (or the type
+by name) compiles but fails formation with `value-object-containment-cycle`.
 
 ## The declaration grammar
 
@@ -198,35 +182,21 @@ let typed = TypedModel::builder()
     .build()?;
 ```
 
-Composition is explicit. Nothing registers at link time or at start-up, so one
-struct can sit in several models. Value objects are reached through the fields
-that hold them and are not added. `build()` runs
-[Model Formation](../../../core/spec/m-model-formation.md#invocation-and-ordering),
-and its `BuildError` keeps two refusals apart: the issues formation raises in
-one arm, and in the other the registered structs that disagree with the model
-formation accepted ([Rust binding](rust.md#refusals-of-composition)).
+Registration is explicit per model, with no link-time or start-up effects.
+Value objects enter through fields. `build()` returns a `TypedModel`
+or a `BuildError` distinguishing [formation](../../../core/spec/m-model-formation.md#invocation-and-ordering)
+from [registration](rust.md#refusals-of-composition) failures.
 
-A model is whole-model Typed or descriptor-only. A Typed model is a
-`TypedModel`, composed of derived structs, and offers Typed and Wire access. A
-descriptor-only model is a `DomainModel`, ingested from a YAML or JSON
-descriptor by the `parallax-descriptor` crate, and offers Wire access.
-Ingestion and formation are one call, and its `LoadError` keeps them apart: a
-[Descriptor Error](../../../core/spec/m-descriptor.md) in one arm, the issues
-formation raises in the other. A
-`TypedModel` holds the `DomainModel` formation accepted, which its
-`domain_model()` returns. Composing structs and descriptor-only entities into one
-model is a recorded direction that no surface offers. The descriptor crate
-also exports a model's canonical descriptor, and its drift check compares a
-compiled model with a shared descriptor.
+A `TypedModel` supports Typed and Wire access and exposes its accepted
+`DomainModel` through `domain_model()`. Descriptor-only models offer Wire
+access alone. `parallax-descriptor` loads YAML or JSON into a `DomainModel`
+in one call, with `LoadError` distinguishing ingestion from formation.
+It also exports canonical descriptors and checks a compiled model for drift.
 
-Publication works on whole
-[Model Editions](../../../core/spec/m-execution.md#model-editions). A Typed
-model publishes new editions composed of types already compiled in. A
-descriptor-only model publishes editions from descriptor text at run time and
-serves them through Wire. The library carries what a serving process needs for
-that: query documents and change documents deserialize, Wire results
-serialize, and an edition is published from descriptor text. It ships no
-server.
+[Model Editions](../../../core/spec/m-execution.md#model-editions) publish
+whole models, either compiled types or runtime descriptor text. A serving
+process can deserialize query and change documents and serialize Wire
+results. Parallax supplies no server.
 
 ### Issue Codes Rust never raises
 
@@ -298,10 +268,10 @@ pub struct CardPayment {
 }
 
 card.amount;                                   // inherited, read flat
-for payment in &db.find(Payment::all()).await? {
+for payment in &tx.find(Payment::all()).await? {
     payment.amount;                            // a Node<Payment>
     match payment.variant() {                  // exhaustive
-        PaymentVariant::CardPayment(card) => tx.amend(card.edit(..)).await?,
+        PaymentVariant::CardPayment(card) => tx.amend(card.edit(|c| c.card_last_four.set("4242"))).await?,
         PaymentVariant::BankTransfer(transfer) => tx.delete(&transfer).await?,
     }
 }
@@ -314,30 +284,19 @@ fn total<P: IsA<Payment>>(payments: &[Node<P>]) -> Decimal { .. }
   subtype implements `AsRef<Ancestor>` for each ancestor, its parent's
   ancestors included, and for itself. Generic code bounds on these and never
   on `Deref`.
-- A concrete subtype, like an entity outside any family, is a
-  `ConcreteEntity`, which `insert`, a replacement and `if_version` require;
-  the root and each abstract subtype are `AbstractEntity`, which no write
-  names. A subtype takes its root's key type, key sequence and version.
-- An abstract position lists the concrete subtypes at or below it in
-  `variants(..)`, and the derive generates `{Name}Variant`, an enum with one
-  variant per listed struct, named as the struct and holding its
-  `Node`. A `match` on `variant()` is therefore exhaustive, and the node it
-  holds is the same object as the abstract node, which edits, replaces and
-  deletes its concrete row. The listing is checked both ways at compile time:
-  each entry must be a concrete subtype at or below the position, and each
-  concrete subtype must be listed by its abstract parent, whose own parent,
-  when abstract, must list it too. A model may register a subset of the
-  listed structs; a read publishes only the concretes the model holds.
-- A node of an abstract position reads its ancestor's members, `version()`
-  and to-Wire form from the concrete object, and an edit through it writes
-  the members that ancestor declares to the concrete row.
-- The derive refuses what the descriptor schema refuses of one entity's
-  family keys: a key its role does not take, a table a standalone entity or a
-  table-per-hierarchy root lacks, a table an abstract subtype or a
-  table-per-concrete-subtype root declares, and a standalone entity without
-  members. A rule that depends on the
-  family, such as whether a concrete subtype declares a table, is the model
-  build's.
+- Standalone entities and concrete subtypes implement `ConcreteEntity`,
+  required by `insert`, `replace` and `if_version`. A subtype inherits its
+  root's key type, key sequence and version. Roots and abstract subtypes
+  implement `AbstractEntity`.
+- Each abstract position's `variants(..)` generates a `{Name}Variant` enum
+  with one variant per listed concrete struct, named after it and holding
+  its `Node`. A model may register a subset. An abstract node reads its
+  ancestor's members, version and Wire form from the concrete object.
+  Both that node and its variant can amend or delete the concrete row
+  ([examples](../tests/api/db/tests/families.rs)).
+- The derive [checks](rust.md#compile-time-refusals) variant membership
+  and schema rules local to one entity. Cross-entity rules such as whether
+  a concrete subtype declares a table are checked at model build.
 - The model build refuses a subtype member named like an inherited one, so no
   member is hidden. A field whose Rust name repeats an inherited one under
   another `name` hides it from flat access only.
@@ -395,14 +354,8 @@ The struct holds no milestone: `price.valid_start()` reads one from the
 handle, and `price.valid_end()` is a `TemporalBound`, an instant or
 [temporal infinity](../../../core/spec/m-core.md#temporal-infinity).
 
-The declaration decides which operations exist:
-
-| Operation | Exists only on |
-|---|---|
-| `valid_time` on a query | bitemporal entities |
-| `tx_time` on a query | temporal entities |
-| `terminate` | temporal entities |
-| `delete` | non-temporal entities |
+[Compile-time refusals](rust.md#compile-time-refusals) specify which
+operations each temporality supports.
 
 ## Scalar types
 
@@ -425,22 +378,10 @@ a scalar collection, so `Option<Vec<u8>>` holds nullable bytes, `Vec<String>`
 strings and `Vec<Vec<u8>>` byte strings. A collection is never nullable, so
 `Option` of a collection, such as `Option<Vec<String>>`, is no field type.
 
-Parallax's own value types cover what the framework hands out and what Wire
-carries. `Timestamp`, `Date`, `Time`, `Numeric` and `Uuid` keep core's
-[Neutral Type](../../../core/spec/m-core.md#the-neutraltype-algebra) names,
-and each is a valid field type too. A read or write of a community type
-converts through the Parallax value type of its Neutral Type. `Version` is no Neutral Type and no field
-type: it is what `version()` returns and `if_version` takes
-([Keys and versions](#keys-and-versions)), and the header that declares a
-version states its width ([The declaration grammar](#the-declaration-grammar)).
-A name a community crate or a web framework also exports is written with its
-path, as `parallax::Timestamp`; the prelude leaves those names out so that a
-glob import never decides which `Timestamp` a call site means
-([Rust binding](rust.md#what-every-public-type-promises)).
-
-A field type too small for its declaration does not compile: a
-`rust_decimal::Decimal` holds 28 digits, so `numeric(30, 2)` on one is refused
-by the compiler.
+Conversions between field types and stored values go through the
+corresponding Parallax value type. `Version` is neither a Neutral Type
+nor a field type. See [public type promises](rust.md#what-every-public-type-promises)
+for conversion failures and imports.
 
 An instant finer than a microsecond is refused at the write that carries it, as
 core's [Timestamp](../../../core/spec/m-core.md#timezone-handling) requires,

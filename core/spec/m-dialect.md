@@ -55,7 +55,7 @@ choices at each point; both are normative for their dialect (`m-sql`). The catal
 | Decision point | Postgres (first concrete) | MariaDB (second concrete) |
 |---|---|---|
 | `dialect` identifier | `postgres` | `mariadb` |
-| type mapping (neutral type → column type) | per the `m-core` Postgres column | per the `m-core` MariaDB column (see below) |
+| type mapping (neutral type → column type) | per the `m-core` Postgres column | see MariaDB type mapping below |
 | **bytes projection** (`m-sql`) | `encode(col, ?) col_hex`, binding `hex` — lowercase | `hex(col) col_hex`, no bind — uppercase |
 | **document-read parsing** | SQL-false presence → `SqlNull`; SQL-true presence + parsed `jsonb` datum → `StructuredDocument`, including JSON null | SQL-false presence → `SqlNull`; SQL-true presence + parsed `json` datum → `StructuredDocument`, including JSON null |
 | **nested extraction form** (`m-value-object` / `m-sql`) | `jsonb_extract_path_text(col, ?, …)` — one `?` bind per path segment | `json_value(col, ?)` — one `?` bind for the whole `'$.a.b'` path (see below) |

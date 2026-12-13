@@ -14,7 +14,6 @@ import dataclasses
 import datetime as dt
 import decimal
 from collections.abc import Callable, Mapping, Sequence
-from pathlib import Path
 from typing import Any, cast
 
 import pytest
@@ -40,23 +39,12 @@ from parallax.core.internal.metamodel import (
 from parallax.core.internal.temporal_read import Pin
 from tests._support.case_corpus import case as corpus_case
 from tests._support.db_port import body_outcome
+from tests.unit.conformance._lanes._cases import synthetic_write as _synthetic_write
 from tests.unit.conformance._recording_ports import FakeDbPort, FakeWritePort, QueueDbPort
 
 
 def _case(case_id: str) -> case_format.Case:
     return corpus_case(case_id, reachable=True)
-
-
-def _synthetic_write(shape: str, document: dict[str, object]) -> case_format.Case:
-    document.setdefault("model", "models/account.yaml")
-    return case_format.Case(
-        path=Path("m-unit-work-999-synthetic.yaml"),
-        case_id="m-unit-work-999",
-        shape=shape,
-        tags=("m-unit-work", "slice-snapshot-1"),
-        model="models/account.yaml",
-        document=document,
-    )
 
 
 def _compile(case: case_format.Case, dialect_name: str) -> tuple[list[Emission], int]:

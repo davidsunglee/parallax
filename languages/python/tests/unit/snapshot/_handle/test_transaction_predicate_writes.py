@@ -42,7 +42,7 @@ from parallax.core import (
     ValueObject,
     attr,
 )
-from parallax.core._execution._family import comparison_shape
+from parallax.core._execution._family import family_view
 from parallax.core._execution._planning import build_write_preparation
 from parallax.core._execution._publication import write_projection
 from parallax.core._execution._unit_work import instructions
@@ -363,7 +363,7 @@ def _managed_subscriber_shape() -> MemberShape:
     entity = next(
         entity for entity in meta.entities if entity.identity.name == "WhereManagedSubscriber"
     )
-    return comparison_shape(meta, entity)
+    return family_view(meta, entity).applicable_document_shape
 
 
 def _no_op(shape: MemberShape, assigned: Mapping[str, object], row: tuple[object, ...]) -> bool:
@@ -399,7 +399,7 @@ def test_a_no_op_occurrence_is_the_one_the_write_would_store_unchanged() -> None
     # every comparison are document-resident.
     model = document_model()
     person = document_layout_entity(model, "Person")
-    shape = comparison_shape(model, person)
+    shape = family_view(model, person).applicable_document_shape
     row = positional_row(
         shape,
         {
@@ -725,7 +725,7 @@ def test_a_positional_rows_absent_marker_is_compared_as_itself_never_as_the_obse
     # it is a change rather than a no-op.
     meta = model_of(_WHERE_VOYAGE_META)
     entity = next(entity for entity in meta.entities if entity.identity.name == "WhereVoyage")
-    shape = comparison_shape(meta, entity)
+    shape = family_view(meta, entity).applicable_document_shape
     layout = LayoutCatalog(meta).entity(entity.identity)
     assert layout.member_selection.shape is shape
     tx_start = dt.datetime(2024, 1, 1, tzinfo=dt.UTC)

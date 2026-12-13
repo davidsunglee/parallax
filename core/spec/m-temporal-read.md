@@ -13,9 +13,7 @@ derives each Entity's applicable root-owned As-Of Axes.
 
 ## Canonical terminology
 
-The following mapping is exhaustive and normative across core metadata,
-descriptor serde, queries, relationship propagation, language bindings,
-writes, and physical storage:
+The portable names below are normative. Each binding owns its API spellings.
 
 | Surface | Valid Time | Transaction Time |
 |---|---|---|
@@ -28,12 +26,9 @@ writes, and physical storage:
 | Derived end Attribute | `validEnd` | `txEnd` |
 | Framework-fixed start column | `from_z` | `in_z` |
 | Framework-fixed end column | `thru_z` | `out_z` |
-| Python query keyword | `valid_time` | `tx_time` |
-| Python Pin/Edge accessor | `valid_time` | `tx_time` |
-| Python framework base | supplied by `Bitemporal` | supplied by `TxTemporal` and `Bitemporal` |
 | Compatibility Pin key | `valid-time` | `transaction-time` |
 | Relationship propagation coordinate | root Valid-Time coordinate | root Transaction-Time coordinate |
-| Neutral / Python write lower-bound argument | `validFrom` / `valid_from` | transaction clock supplied by the Database Root |
+| Write lower-bound argument | `validFrom` | transaction clock supplied by the Database Root |
 | Bitemporal bounded-write upper bound | `until` (a Valid-Time bound) | not caller-authored |
 | Optimistic temporal observation | not a version | observed `txStart` / physical `in_z` |
 | Finite-pin mutation error | writable retroactive correction | `transaction-time-pin-read-only` |
@@ -180,20 +175,12 @@ unmatched dimension.
 
 ## Writes
 
-The Database Root's Clock Strategy supplies the finite Transaction-Time instant used to close and
-open Transaction-Time intervals. Callers do not author it as Latest or Now.
-Transaction-Time-Only writes use that clock and no Valid-Time argument.
-
-Bitemporal writes receive `valid_from`; bounded `insertUntil`, `amendUntil`,
-and `terminateUntil` additionally receive `until`, with
-`valid_from < until`. These are Valid-Time coordinates. Transaction-Time
-coordinates still come exclusively from the Database Root's clock. The physical DML
-continues to use `from_z`/`thru_z` and `in_z`/`out_z`.
+The Database Root's clock supplies the Transaction-Time instant. A
+Transaction-Time-Only write has no Valid-Time argument. For Bitemporal
+writes [`m-temporal-write`](m-temporal-write.md) determines `validFrom`
+from the write form and its source. A bounded write requires `validFrom < until`.
 
 ## Verification
 
-Compatibility cases distinguish authoring-defaulted/explicit Latest from finite
-Now, prove boundary behavior at `start` and `end`, exercise all four Bitemporal
-coordinate combinations, propagate pins across relationships, expose finite
-milestone Edges, and verify Transaction-Time-Only and Bitemporal writes without
-changing physical columns or canonical SQL shape.
+See the [half-open boundary case](../compatibility/cases/m-temporal-read-008-as-of-boundary-half-open.yaml)
+for a read at the instant one milestone replaces another.

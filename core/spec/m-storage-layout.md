@@ -274,8 +274,7 @@ immutable Column values from `columns`. A Column's structural identity is its
 Table's mapping owner together with its name. An inherited Attribute in two
 table-per-concrete-subtype Tables therefore has one distinct Column per Table
 even though both store the same declaration.
-Python object identity or any other implementation allocation identity is not
-contractual.
+Allocation identity is not contractual.
 
 ### Column claims
 

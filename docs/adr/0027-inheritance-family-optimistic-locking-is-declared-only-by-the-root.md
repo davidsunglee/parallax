@@ -78,6 +78,5 @@ members" and the "Optimistic locking is root-owned" family invariant), with a
 supporting clarification in
 [`core/spec/m-descriptor.md`](../../core/spec/m-descriptor.md) ("Composition
 with inheritance (declaration site)") and
-[`core/spec/m-opt-lock.md`](../../core/spec/m-opt-lock.md) ("The version
-column"), and the closed `rejectedRule` vocabulary in
+[`m-opt-lock` (now in `m-concurrency`)](../../core/spec/m-concurrency.md#version-sources), and the closed `rejectedRule` vocabulary in
 [`core/spec/m-case-format.md`](../../core/spec/m-case-format.md).

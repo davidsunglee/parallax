@@ -73,8 +73,6 @@ __all__ = [
     "Strategy",
     "matrix_entity",
     "resolved",
-    "wide_entity",
-    "wide_query",
 ]
 
 type Layout = Literal["columns", "document"]
@@ -103,21 +101,9 @@ def _wide_entity(layout: Layout) -> Any:
     )
 
 
-_ENTITIES: Final[Mapping[Layout, Any]] = {layout: _wide_entity(layout) for layout in LAYOUTS}
 WIDE_MODELS: Final[Mapping[Layout, DomainModel]] = {
-    layout: DomainModel(entity) for layout, entity in _ENTITIES.items()
+    layout: DomainModel(_wide_entity(layout)) for layout in LAYOUTS
 }
-
-
-def wide_entity(layout: Layout) -> Any:
-    """``layout``'s wide Entity Class."""
-    return _ENTITIES[layout]
-
-
-def wide_query(layout: Layout) -> ObjectQuery[Any, Any]:
-    """Every row of ``layout``'s wide Entity."""
-    entity = _ENTITIES[layout]
-    return entity.where(entity.all)
 
 
 type Strategy = Literal["tph", "tpcs"]

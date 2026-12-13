@@ -1374,9 +1374,8 @@ def child_grant_exceptions(adjacency: Mapping[str, frozenset[str]], scope: str) 
     """``ignore_imports`` entries for grants a declared descendant holds alone.
 
     A ``forbidden`` contract's source is package-scoped, so ``scope``'s row also
-    governs every module beneath it. A descendant granted a scope its ancestor
-    is not — ``parallax.descriptor._hub``'s Hub-construction seam is the only
-    such asymmetric grant — would therefore break the ancestor's row. Naming
+    governs every module beneath it. A descendant's additional grant would
+    therefore break the ancestor's row. Naming
     that one edge as an exception keeps the row tight for every other module in
     the subtree, which relaxing the row itself would not: import-linter reports
     indirect chains, so ignoring the first hop also withdraws every chain that

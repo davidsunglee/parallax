@@ -1,24 +1,4 @@
-"""Static SQL lint: every golden / reference SQL parses, golden SQL is canonical.
-
-Run as a module against the compatibility tree::
-
-    uv run python -m reference_harness.sql_lint ../core/compatibility
-
-For every case this checks, without touching a database, over every ``{sql, binds}``
-statement entry (``then.statements``, each per-step ``statements`` list under
-``when`` — scenario / attempts / concurrency rounds — and each
-``given.apply`` naive entry):
-
-* each golden entry's per-dialect ``sql`` parses under that dialect (sqlglot);
-* each golden entry's per-dialect ``sql`` is already a **fixed point** of m-sql
-  normalization (``normalize(sql) == sql``) — the m-case-format layer-3 property,
-  enforced statically so non-canonical golden SQL fails before any database run;
-* each entry's ``?`` placeholder count equals its ``binds`` count — the most common
-  authoring mistake, which the Docker-backed suite would otherwise only surface as
-  a driver exception;
-* a ``given.apply`` entry's plain-string ``sql`` and ``then.referenceSql`` (when
-  present) parse (both are naive by design, so NOT required to be canonical).
-"""
+"""Check SQL syntax and bind counts, plus normalization and locks for golden SQL."""
 
 from __future__ import annotations
 
@@ -27,20 +7,11 @@ from pathlib import Path
 from typing import Any
 
 import sqlglot
-import yaml
 
+from .corpus_yaml import read_corpus_yaml
 from .sql_canonical import sqlglot_dialect
 from .sql_lock_lint import LockConsistency, ReadLocks
 from .sql_normalize import normalize
-
-
-class SqlLintFailure(Exception):
-    pass
-
-
-def _load_yaml(path: Path) -> Any:
-    with path.open("r", encoding="utf-8") as handle:
-        return yaml.safe_load(handle)
 
 
 def lint_tree(compatibility_root: Path) -> list[str]:
@@ -50,7 +21,7 @@ def lint_tree(compatibility_root: Path) -> list[str]:
     cases_dir = compatibility_root / "cases"
 
     for case_path in sorted(cases_dir.glob("**/*.y*ml")):
-        case = _load_yaml(case_path)
+        case = read_corpus_yaml(case_path)
         if not isinstance(case, dict):
             continue
         name = case_path.name
@@ -182,17 +153,7 @@ def _lint_golden(
     *,
     read_locks: ReadLocks | None = None,
 ) -> None:
-    """Parse + canonical-check + bind-count-check every statement entry in *entries*.
-
-    *entries* is a list of ``{sql, binds}`` statement entries — a case's
-    ``then.statements``, a per-step ``statements`` list, a ``given.apply`` list, or a
-    benchmark workload's ``statements``. A GOLDEN entry's ``sql`` is a dialect-keyed
-    map (``postgres`` / ``mariadb``) whose every dialect text must parse AND be a fixed
-    point of m-sql normalization; a NAIVE ``given.apply`` entry's ``sql`` is a plain
-    string that must parse (naive by design, so NOT required to be canonical). Either
-    way each entry's ``?`` placeholder count MUST equal its bind count. *where* labels
-    the source (``then.statements``, ``when.scenario[i].statements``, ...).
-    """
+    """Check syntax and bind counts for all entries and canonical form for golden SQL."""
     if not isinstance(entries, list):
         return
     for index, entry in enumerate(entries):

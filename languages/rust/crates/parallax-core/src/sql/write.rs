@@ -42,6 +42,12 @@ enum Cell<'c> {
 struct WrittenColumns<'c>(Vec<(Cow<'c, str>, Cell<'c>)>);
 
 impl<'c> WrittenColumns<'c> {
+    fn keys(entity: EntityMetadata<'c>, dialect: &Dialect) -> Self {
+        Self::of(entity, dialect, |member| {
+            entity.member(member).is_primary_key()
+        })
+    }
+
     /// The columns `entity`'s mapping stores the members `written` names in,
     /// in table order.
     fn of(
@@ -171,15 +177,7 @@ pub(super) fn render_write(
     binding: &ResolvedBinding,
 ) -> StatementTemplate {
     let dialect = binding.dialect();
-    let columns =
-        |written: &dyn Fn(MemberPosition) -> bool| WrittenColumns::of(entity, dialect, written);
-    let keys = columns(&|member| entity.member(member).is_primary_key());
-    let guard = family_tags(entity);
-    let tag = WrittenColumns::guard(dialect, guard.clone());
     let mut placeholders = Vec::new();
-    let address = |target: Address, placeholders: &mut Vec<_>| {
-        render_address(target, (entity, dialect), (&keys, &tag), placeholders)
-    };
     let table = table_reference(model, entity, binding);
     let sql = match write {
         Write::Insert(stated, rows) => {
@@ -187,7 +185,7 @@ pub(super) fn render_write(
                 entity,
                 dialect,
                 |member| entity.member(member).is_primary_key() || stated.contains(member),
-                guard,
+                family_tags(entity),
             );
             let form = match rows {
                 Rows::One => Form::Scalar,
@@ -206,32 +204,25 @@ pub(super) fn render_write(
             format!("insert into {table}({}) {source}", written.names())
         }
         Write::Update(stated, target) => {
-            let written = columns(&|member| stated.contains(member));
+            let written = WrittenColumns::of(entity, dialect, |member| stated.contains(member));
             let assigned = written.parameters(
                 (entity, dialect),
                 Form::Scalar,
                 WriteInput::Member,
                 &mut placeholders,
             );
-            let addressed = address(target, &mut placeholders);
+            let addressed = render_address(target, (entity, dialect), &mut placeholders);
             format!(
                 "update {table} set {} where {addressed}",
                 written.pairs(&assigned, ", ")
             )
         }
         Write::Delete(target) => {
-            let addressed = address(target, &mut placeholders);
+            let addressed = render_address(target, (entity, dialect), &mut placeholders);
             format!("delete from {table} where {addressed}")
         }
     };
-    StatementTemplate {
-        sql: sql.into(),
-        concretes: Box::default(),
-        variant_cell: None,
-        capture_cells: Box::default(),
-        read_placeholders: Box::default(),
-        write_placeholders: placeholders.into(),
-    }
+    write_template(sql, placeholders)
 }
 
 /// The condition that addresses `target`'s rows by their key columns, a
@@ -239,15 +230,16 @@ pub(super) fn render_write(
 fn render_address(
     target: Address,
     (entity, dialect): (EntityMetadata<'_>, &Dialect),
-    (keys, tag): (&WrittenColumns<'_>, &WrittenColumns<'_>),
     placeholders: &mut Vec<Placeholder<WriteInput>>,
 ) -> String {
+    let keys = WrittenColumns::keys(entity, dialect);
+    let tag = WrittenColumns::guard(dialect, family_tags(entity));
     match target {
         Address::Key { gate } => {
             let gate = gate.map_or(WrittenColumns(Vec::new()), |version| {
                 WrittenColumns::of(entity, dialect, |member| member == version)
             });
-            let compared = [
+            let compared: Vec<String> = [
                 keys.parameters(
                     (entity, dialect),
                     Form::Scalar,
@@ -267,16 +259,11 @@ fn render_address(
                     placeholders,
                 ),
             ]
-            .concat();
-            WrittenColumns(
-                keys.0
-                    .iter()
-                    .chain(&tag.0)
-                    .chain(&gate.0)
-                    .cloned()
-                    .collect(),
-            )
-            .pairs(&compared, " and ")
+            .into_iter()
+            .flatten()
+            .collect();
+            WrittenColumns(keys.0.into_iter().chain(tag.0).chain(gate.0).collect())
+                .pairs(&compared, " and ")
         }
         Address::Keys => {
             let arrays = keys.parameters(
@@ -316,9 +303,7 @@ pub(super) fn render_grouped(
 ) -> StatementTemplate {
     let dialect = binding.dialect();
     let table = table_reference(model, entity, binding);
-    let keys = WrittenColumns::of(entity, dialect, |member| {
-        entity.member(member).is_primary_key()
-    });
+    let keys = WrittenColumns::keys(entity, dialect);
     let gated = gate.map_or(WrittenColumns(Vec::new()), |version| {
         WrittenColumns::of(entity, dialect, |member| member == version)
     });
@@ -346,7 +331,9 @@ pub(super) fn render_grouped(
             &mut placeholders,
         ),
     ]
-    .concat();
+    .into_iter()
+    .flatten()
+    .collect();
     let source = format!(
         "unnest({}) with ordinality v({}, ord)",
         arrays.join(", "),
@@ -396,6 +383,10 @@ pub(super) fn render_grouped(
         }
         None => format!("delete from {table} t using {source} where {predicate} returning v.ord"),
     };
+    write_template(sql, placeholders)
+}
+
+fn write_template(sql: String, placeholders: Vec<Placeholder<WriteInput>>) -> StatementTemplate {
     StatementTemplate {
         sql: sql.into(),
         concretes: Box::default(),

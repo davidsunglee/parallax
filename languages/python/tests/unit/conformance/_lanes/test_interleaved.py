@@ -30,6 +30,7 @@ from parallax.core.internal.execution import RetryPolicy, TxnOptions
 from parallax.snapshot import ScopedDatabase
 from tests._support.case_corpus import case as corpus_case
 from tests._support.root_ownership import own_root
+from tests.unit.conformance._lanes._cases import synthetic_write as _synthetic_write
 from tests.unit.conformance._lanes._scripted_port import ScriptedPort
 from tests.unit.conformance._wire_value_support import wire_value
 
@@ -44,18 +45,6 @@ def _load_case(case_id: str) -> case_format.Case:
 
 def _own_copy(case: case_format.Case) -> case_format.Case:
     return dataclasses.replace(case, document=copy.deepcopy(case.document))
-
-
-def _synthetic_write(shape: str, document: dict[str, object]) -> case_format.Case:
-    document.setdefault("model", "models/account.yaml")
-    return case_format.Case(
-        path=Path("m-unit-work-999-synthetic.yaml"),
-        case_id="m-unit-work-999",
-        shape=shape,
-        tags=("m-unit-work", "slice-snapshot-1"),
-        model="models/account.yaml",
-        document=document,
-    )
 
 
 class _ScriptedExecution:

@@ -33,7 +33,6 @@ __all__ = [
     "Temporality",
     "ValueObject",
     "ValueObjectAttribute",
-    "parent_identity",
 ]
 
 Persistence = Literal["read-write", "read-only"]
@@ -264,20 +263,6 @@ class Entity:
     def canonical_name(self) -> str:
         """The exact Entity spelling used for model-wide identity and lookup."""
         return self.name if self.namespace is None else f"{self.namespace}.{self.name}"
-
-
-def parent_identity(entity: Entity, parent: str | None) -> str | None:
-    """The CANONICAL name a ``parent`` reference authored on ``entity`` names,
-    or ``None`` when it names nothing.
-
-    A dot-qualified reference is exact and a bare one is relative to the
-    declaring entity's own namespace (`m-metamodel` "References and foundational
-    resolution"). There is no model-wide unique-name fallback, so a bare parent
-    never reaches a same-named entity of another namespace.
-    """
-    if parent is None or entity.namespace is None or "." in parent:
-        return parent
-    return f"{entity.namespace}.{parent}"
 
 
 @dataclass(frozen=True, slots=True)

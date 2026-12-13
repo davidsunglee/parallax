@@ -139,10 +139,6 @@ def _contact_entity():
     return load_model(_COMPATIBILITY_ROOT, "models/contact.yaml").root_entity
 
 
-def _order_entity():
-    return load_model(_COMPATIBILITY_ROOT, "models/orders.yaml").root_entity
-
-
 def _validate_query(model: str, query: dict[str, Any]) -> None:
     loaded = load_model(_COMPATIBILITY_ROOT, f"models/{model}.yaml")
     validate_object_query(loaded.entity_defs, loaded.entity(query["target"]), query)

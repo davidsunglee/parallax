@@ -20,7 +20,6 @@ from uuid import uuid4
 
 import pytest
 
-from parallax.conformance.scripted_clock import FixedClock
 from parallax.core import (
     ExecutionLifecycleHandler,
     ExecutionLifecycleHandlerError,
@@ -29,18 +28,14 @@ from parallax.core import (
 )
 from parallax.core.execution_lifecycle import ExecutionEvent, ReadStarted
 from parallax.core.internal.base import UsageError
-from parallax.core.internal.db_port import DatabaseAdapter
 from parallax.core.internal.diagnostics import diagnostic_for
-from parallax.snapshot import ScopedDatabase, connect
 from tests._support import mirrored_models as mm
-from tests._support.bindings import TEST_BINDING
 from tests._support.db_port import (
     Read,
     ScriptedAdapter,
 )
 from tests._support.errors import raises_code
-from tests._support.root_ownership import own_root
-from tests.unit._transact_support import ACCOUNT, FIXED, NEW_ROW
+from tests.unit._transact_support import NEW_ROW, account_db
 
 READ = RootExecution(uuid4(), "read")
 STARTED = ReadStarted(READ.id, 1, 1, None, "Account", "typed", "edition")
@@ -106,18 +101,6 @@ def _handler(*children: Any) -> ExecutionLifecycleHandler:
     opened = FanoutLifecycleProvider(children).open(READ)
     assert opened is not None
     return opened
-
-
-def _db(adapter: DatabaseAdapter, provider: Any) -> ScopedDatabase:
-    return own_root(
-        connect(
-            adapter,
-            ACCOUNT,
-            clock=FixedClock(FIXED),
-            lifecycle_provider=provider,
-            binding=TEST_BINDING,
-        )
-    ).using_database_login()
 
 
 def test_an_empty_fan_out_is_refused_at_construction() -> None:
@@ -196,7 +179,7 @@ def test_a_child_opening_failure_aborts_the_root_and_discards_what_opened() -> N
     failing = _Child("second", opening_failure=RuntimeError("the exporter is not configured"))
     later = _Child("third")
     port = ScriptedAdapter()
-    db = _db(port, FanoutLifecycleProvider([first, failing, later]))
+    db = account_db(port, FanoutLifecycleProvider([first, failing, later]))
 
     with raises_code(UsageError, "lifecycle-provider-failed"):
         db.find(mm.Account.where(mm.Account.id == 7)).result()
@@ -328,7 +311,7 @@ def test_a_report_about_the_composite_itself_reaches_every_composed_provider() -
 def test_a_fan_out_installed_through_connect_observes_a_whole_read() -> None:
     children = [_Child("metrics"), _Child("tracing")]
     port = ScriptedAdapter(Read(rows=[NEW_ROW]))
-    db = _db(port, FanoutLifecycleProvider(children))
+    db = account_db(port, FanoutLifecycleProvider(children))
     db.find(mm.Account.where(mm.Account.id == 7)).result()
 
     transitions = [type(event).__name__ for event in children[0].seen]

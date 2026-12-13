@@ -1,19 +1,9 @@
 # m-conformance-adapter — Conformance Adapter Contract
 
-The conformance adapter is the seam between the language-neutral compatibility
-corpus and a concrete language implementation. It gives an external runner a
-small interface for asking an implementation what it supports, what SQL it
-emits for a case, and what observations it produces when it runs a case.
-
-This contract is adjacent to `m-case-format`: the reference harness proves the
-core corpus is internally coherent; a language implementation proves itself by
-satisfying this adapter contract against that same corpus.
+A conformance runner grades a language implementation against the same
+corpus that [`m-case-format`](m-case-format.md) validates.
 
 ## Purpose
-
-The adapter exists so a conformance runner can validate a TypeScript, Java,
-Python, Rust, or other implementation without knowing that implementation's
-internal modules or public developer API.
 
 The adapter MUST NOT expose internal classes, finder builders, cache objects, or
 language-specific query surfaces. It accepts compatibility corpus files and
@@ -80,99 +70,20 @@ The `unsupported` result is only valid when the adapter has not claimed the
 requested command, dialect, case shape, module tags, or case-tag selection in
 `describe`, or when a `run` names a profile the implementation does
 not declare. The `run-only` result is only valid for a `compile` command on a
-**claimed** case the corpus declares run-only (`compileEligibility`, `m-case-format`).
+**claimed** case ineligible for compilation (see *Compile eligibility*).
 
 ## Common Output Envelope
 
-Every JSON output document has these common fields:
-
-```json
-{
-  "schemaVersion": "1",
-  "command": "compile",
-  "status": "ok",
-  "adapter": {
-    "language": "typescript",
-    "name": "@parallax/typescript",
-    "version": "0.1.0"
-  }
-}
-```
-
-`status` is one of:
-
-- `ok`: the command completed and command-specific fields are present.
-- `unsupported`: the request is outside the adapter's claimed capability set.
-- `run-only`: a `compile`-only status — the requested case is claimed but the
-  corpus declares it run-only (`compileEligibility`), so it can only be graded by
-  `run` (see [`compile`](#compile) below).
-- `error`: the adapter attempted the request and failed.
-
-`unsupported` and `error` outputs MUST include at least one diagnostic:
-
-```json
-{
-  "schemaVersion": "1",
-  "command": "compile",
-  "status": "unsupported",
-  "adapter": {
-    "language": "typescript",
-    "name": "@parallax/typescript",
-    "version": "0.1.0"
-  },
-  "diagnostics": [
-    {
-      "code": "unsupported-dialect",
-      "message": "mariadb is not claimed by this adapter"
-    }
-  ]
-}
-```
+Every response carries `schemaVersion`, `command`, `status` and `adapter`
+as defined by the [schema](../schemas/conformance-adapter.schema.json).
+`unsupported` and `error` responses MUST include at least one diagnostic.
 
 ## `describe`
 
 `describe` reports the adapter's claimed capability set. It does not read cases
 or connect to a database.
 
-Example:
-
-```json
-{
-  "schemaVersion": "1",
-  "command": "describe",
-  "status": "ok",
-  "adapter": {
-    "language": "typescript",
-    "name": "@parallax/typescript",
-    "version": "0.1.0"
-  },
-  "capabilities": {
-    "modules": ["m-core", "m-descriptor", "m-predicate", "m-sql", "m-dialect", "m-case-format"],
-    "dialects": ["postgres"],
-    "caseShapes": ["read"],
-    "caseTags": {
-      "exclude": ["snapshot-history-includes"]
-    },
-    "commands": ["describe", "compile", "run"],
-    "provisioning": "external-url"
-  }
-}
-```
-
-Capability claims are deliberately **case-tag aware**. `modules`,
-`dialects`, and `caseShapes` are broad filters; `caseTags` is an optional
-fine-grained filter over the compatibility case's own `tags` array. This lets a partial implementation claim a module while deferring an explicitly
-feature-tagged subset, such as history reads with includes.
-
-Inheritance capability follows this same shape and needs **no**
-inheritance-specific adapter surface. An adapter claims it by listing
-`m-inheritance` in `modules` and, where a claim defers part of the module, by the
-ordinary `caseTags` filter; abstract-target reads, subtype narrowing, polymorphic
-navigation, narrowed deep fetch, and concrete-subtype writes are all ordinary case
-commands under the existing `describe` / `compile` / `run` contract, with no new
-command, dialect, case shape, or observation field.
-
-The example above is intentionally minimal. An include-driven claim selects an
+An include-driven claim selects an
 exact case subset with `caseTags.include`, avoiding a fragile list of
 exclusions. A language binding selects a canonical claim rather than restating it.
 Its adapter describes the binding's effective claim ([slices.md](slices.md#adopting-a-slice))
@@ -200,7 +111,7 @@ evaluated after the broad module/dialect/shape filters. If `caseTags` is omitted
 then the module, dialect, and shape claims are all-or-nothing for matching cases.
 
 For a claimed case command, returning `unsupported` is invalid: the adapter MUST
-return `ok` or `error` — or, for a `compile` on a case the corpus declares run-only,
+return `ok` or `error` — or, for a `compile` on a case ineligible for compilation,
 the defined `run-only` answer (see [`compile`](#compile)). For an unclaimed case
 command, returning `unsupported` is valid and SHOULD include a diagnostic naming the
 first failed filter, such as `unsupported-case-tag` or `unsupported-case-shape`.
@@ -231,92 +142,26 @@ SQL.
 The command is valid for any case shape whose behavior can be represented as
 SQL emissions. A scenario step that performs no database work produces no
 emission and contributes `0` Database Calls.
-For a predicate-selected scenario write, the adapter consumes the structured
-`/scenario/<n>/write` instruction as the requested operation; it MUST NOT treat
-authored DML text as its only write input or reverse-engineer the operation from
-golden SQL.
 
-For a **buffered** scenario write — the **ordered keyed buffer** under
-`/scenario/<n>/write` (`m-case-format`) — the adapter submits **every** entry to
-**one** unit of work and lets the `m-unit-work` flush decide what it emits. It MUST
-NOT treat the authored golden SQL as its write input or reverse-engineer the
-operation from golden SQL, and under `compile` the buffer follows the same
-compile-eligibility rules as any other write.
+For scenario writes, both `compile` and `run` consume the structured
+`/scenario/<n>/write` input. They MUST NOT use or reverse-engineer golden SQL
+as the operation. Submit every buffered entry in order to one unit of work
+and let the `m-unit-work` flush determine emissions.
 
 ### Compile eligibility
 
-`compile` applies only to a **compile-eligible** case. A case the corpus declares
-**run-only** (`compileEligibility`, `m-case-format`) — because its emissions intend a
-single-connection concurrency/locking interaction or depend on a query result — cannot
-be compiled: the adapter neither derives its SQL (that would require executing a query)
-nor returns `unsupported` (invalid for a claimed case command). Instead it returns the
-defined **`status: "run-only"`** answer, exit code `11`, echoing the `case`, `dialect`,
-and `caseShape` and carrying at least one diagnostic whose `code` is
-**`compile-run-only`**:
+For a claimed case declared [run-only](m-case-format.md#compile-eligibility),
+`compile` returns `status: "run-only"`, exit code `11`, echoes `case`,
+`dialect` and `caseShape`, and includes a `compile-run-only` diagnostic.
+`rejected` and `evolution` cases implicitly receive this response because
+they carry no golden SQL. Eligibility belongs to the case, never to `describe`.
 
-```json
-{
-  "schemaVersion": "1",
-  "command": "compile",
-  "status": "run-only",
-  "adapter": { "language": "python", "name": "parallax-conformance", "version": "0.1.0" },
-  "case": "core/compatibility/cases/m-concurrency-009-conflict-auto-retry.yaml",
-  "dialect": "postgres",
-  "caseShape": "conflict",
-  "diagnostics": [
-    { "code": "compile-run-only", "message": "single-connection conflict case is run-only" }
-  ]
-}
-```
-
-Only `run` grades a run-only case. `compile` reads nothing from a database. An eligible
-case is graded by comparing what `compile` derives from `when` and `given` to its golden,
-so a case whose emissions need a query result fails there: `compile` errors, or what it
-emits differs. Only a golden equal to what no rows would yield, such as an empty root's,
-can pass while declared eligible, and `run` grades it either way. `describe` does not
-enumerate run-only cases — eligibility is a per-case property the runner reads from each
-case, not a capability claim.
-
-A **rejected**-shape case (`m-case-format`) is **implicitly** run-only, by construction
-rather than declaration: `then.statements` is disallowed for the shape, so it carries no
-golden SQL to compile. `compile` on a rejected case therefore answers the same
-`status: "run-only"` envelope with a `compile-run-only` diagnostic — a **shape-intrinsic**
-rule needing no per-case `compileEligibility` authoring, unlike the query-result-dependent
-run-only cases above.
-
-Example:
-
-```json
-{
-  "schemaVersion": "1",
-  "command": "compile",
-  "status": "ok",
-  "adapter": {
-    "language": "typescript",
-    "name": "@parallax/typescript",
-    "version": "0.1.0"
-  },
-  "case": "core/compatibility/cases/m-predicate-002-eq.yaml",
-  "dialect": "postgres",
-  "caseShape": "read",
-  "emissions": [
-    {
-      "casePointer": "/objectQuery",
-      "sql": "select t0.id, t0.name from account t0 where t0.id = ?",
-      "binds": [1]
-    }
-  ],
-  "databaseCalls": 1
-}
-```
-
-`casePointer` is a JSON Pointer into the compatibility case. Common values are:
-
-- `/objectQuery`
-- `/writeSequence/0`
-- `/scenario/0/objectQuery`
-- `/scenario/1/write`
-- `/scenario/2/flush`
+For an eligible case compare emissions derived from `when` and `given`
+against the golden. An emission's `casePointer` is a JSON Pointer relative
+to `when` for reads, write sequences and scenarios (for example `/objectQuery`
+or `/writeSequence/0`). A conflict attempt uses `/when/attempts/<n>/write`
+and a single-connection error trigger uses `/then/statements/<n>`, both
+relative to the case root.
 
 A scenario emission's `casePointer` names the step whose call presented the
 statement, the step where its golden is authored (`m-case-format` *Which step a
@@ -338,12 +183,8 @@ A native key reservation a write makes is an item too, in that order, carrying
 `run` executes a compatibility case through the language implementation and
 returns the observations required to compare against the case.
 
-It consumes the same structured predicate-write instruction as `compile`, then
-compares emitted SQL and binds to the authored golden unchanged. The instruction
-adds neutral write input; it does not relax SQL comparison.
-
-It consumes the same ordered keyed buffer as `compile`, and the DML that flush emits
-is compared to the authored golden unchanged.
+Predicate-selected and buffered writes retain the same SQL and bind
+comparisons as `compile`.
 
 `run` is asked for a **profile** rather than a dialect, and its envelope reports
 both. `profile` echoes the requested profile — the adapter configuration the case
@@ -376,41 +217,6 @@ instead; that is the one place the two readings legitimately differ.
 An adapter reports the affected-row count its writes return and MUST NOT weaken the
 emitted SQL by adding dialect-specific row-returning clauses solely to compute
 affected rows.
-
-Example:
-
-```json
-{
-  "schemaVersion": "1",
-  "command": "run",
-  "status": "ok",
-  "adapter": {
-    "language": "typescript",
-    "name": "@parallax/typescript",
-    "version": "0.1.0"
-  },
-  "case": "core/compatibility/cases/m-predicate-002-eq.yaml",
-  "profile": "pg-full",
-  "dialect": "postgres",
-  "caseShape": "read",
-  "emissions": [
-    {
-      "casePointer": "/objectQuery",
-      "sql": "select t0.id, t0.name from account t0 where t0.id = ?",
-      "binds": [1]
-    }
-  ],
-  "observations": {
-    "rows": [
-      {
-        "id": 1,
-        "name": "Alice"
-      }
-    ],
-    "databaseCalls": 1
-  }
-}
-```
 
 The observations object is intentionally shape-flexible because case shapes
 assert different things:
@@ -455,14 +261,12 @@ assert different things:
 - any case authoring `then.executionLifecycle` additionally reports
   `executionLifecycle` — the normalized transient Root Executions and events
   (see *Execution lifecycle*, below)
-- a rejected case executes **no SQL** and requires **no provisioning or
-  dialect**: an adapter whose claim includes the `rejected` caseShape **MUST**
-  report `rejectedRule` — the classified normative rule identifier
-  (`m-predicate` / `m-navigate` / `m-value-object` / `m-inheritance`) the
-  input was refused with — with `databaseCalls: 0`. This obligation is
-  unconditional for every claimant of the shape; the schema field itself stays
-  optional and additive, exactly like `errorClass` before it, so an existing
-  run output that never claims `rejected` stays valid unchanged.
+- `rejected` and `evolution` require no provisioning. Both report
+  `databaseCalls: 0` and no emissions. The envelope still identifies the
+  requested profile and its dialect. A claimant MUST report the classified
+  `rejectedRule` for a rejected case, or the complete `evolution` plus
+  `schema` or `migration` for an evolution case, including explicit exclusions
+  as specified in `m-case-format` *Evolution cases*.
 
 ### Streamed reads (`when.stream`)
 
@@ -775,7 +579,7 @@ same rules as `m-case-format`:
 
 - emitted SQL is normalized and compared to each `then.statements` entry's
   `sql[dialect]`
-- binds compare in authored order (each statement entry's own `binds`)
+- binds compare in authored order except the unordered deep-fetch parent keys
 - rows compare using the case's row comparison rules
 - deep-fetch graphs compare to `then.graph`
 - milestone-set snapshot graphs compare in authored order to `then.graphs`, with
@@ -783,7 +587,8 @@ same rules as `m-case-format`:
 - a paged read's `page` observation compares member for member to `then.page`
 - write table state compares to `then.tableState`
 - conflict affected rows compare to the final `when.attempts` entry's `affectedRows`
-- Database Calls compare to the case's declared `then.databaseCalls`, and for a
+- Except for state-graded scenarios, `run` Database Calls compare to the
+  case's `then.databaseCalls` (including its default). For a
   golden-graded scenario each `stepDatabaseCalls` entry compares to its step's
   declared `databaseCalls`
 - a rejected case's `rejectedRule` compares **string-equal** to `then.rejectedRule`;

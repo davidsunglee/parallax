@@ -1,16 +1,4 @@
-"""Shared fixtures for the `parallax.snapshot._handle` transaction suites.
-
-The two `Database` builders over a port, the mirrored model handles, and the
-SQL/row goldens that more than one suite drives. Shared by
-`test_database_transact.py` and the three `test_transaction_*.py` suites, split
-apart by observable behavior. The ports themselves come from
-`_support.db_port`.
-
-Exported names carry no leading underscore: importing an underscored name across
-modules is a `reportPrivateUsage` error under pyright strict, so privacy is
-carried by this MODULE's underscore — the same convention the private
-`parallax.snapshot._handle` modules follow. Never imported by production code.
-"""
+"""Scripted transactions over mirrored models."""
 
 from __future__ import annotations
 
@@ -78,10 +66,6 @@ SHIPMENT = MODELS["shipment"]
 PAYMENT = MODELS["payment"]
 PERSON = MODELS["person"]
 ORDERS = MODELS["orders"]
-# The BITEMPORAL inheritance family (`models/rate.yaml`, table-per-concrete-
-# subtype): the only corpus model whose target both participates in a family
-# AND materializes, so a predicate write on it takes the resolving-read route
-# rather than the readless one `payment.yaml` takes.
 RATE = MODELS["rate"]
 
 
@@ -129,12 +113,10 @@ def deadlock() -> DatabaseError:
     return DatabaseError(category="deadlock", native_code="40P01", message="deadlock detected")
 
 
-def account_db(adapter: DatabaseAdapter) -> ScopedDatabase:
-    # The spec §8 module-level `connect` is the classmethod's alias, so this
-    # covers both spellings.
-    return own_root(
-        connect(adapter, ACCOUNT, clock=FixedClock(FIXED), binding=TEST_BINDING)
-    ).using_database_login()
+def account_db(
+    adapter: DatabaseAdapter, provider: ExecutionLifecycleProvider | None = None
+) -> ScopedDatabase:
+    return db_for(ACCOUNT, adapter, lifecycle_provider=provider)
 
 
 def db_for(

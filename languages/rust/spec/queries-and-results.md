@@ -1,13 +1,7 @@
 # Rust queries and results
 
-Portable meaning belongs to [Object Query](../../../core/spec/m-object-query.md),
-[Predicate](../../../core/spec/m-predicate.md),
-[Temporal Read](../../../core/spec/m-temporal-read.md),
-[Read Delivery](../../../core/spec/m-read-delivery.md), and
-[Snapshot Publication](../../../core/spec/m-snapshot-read.md). This page owns
-the Rust authoring, delivery and result choices those contracts leave open. Its
-examples illustrate the spellings it fixes, over the entities
-[Declarations](declarations.md) declares.
+Rust builds [Object Queries](../../../core/spec/m-object-query.md) with
+closures over the [declared entities](declarations.md).
 
 ## Authoring
 
@@ -155,72 +149,34 @@ written for one scope, fails to compile with one of these errors:
 
 ## Delivery
 
-A read is chosen first and runs at the `.await`. Every setting before the
-`.await` belongs to a request not yet sent, and Rust has no keyword arguments,
-so optional arguments are chained methods. A `find` or a `page` runs once, and
-every failure arrives at that one `?`. A stream reads a page at a time, so
-each `try_next().await?` can fail after earlier results were delivered
-([Streamed delivery](../../../core/spec/m-read-delivery.md#streamed-delivery)).
+Chain settings before awaiting a `find` or `page`. Each resolves once.
+A stream starts on the first poll, and later pages may fail after delivery
+has begun. See [pages](../tests/api/db/tests/pages.rs) and
+[streams](../tests/api/db/tests/streams.rs) for executable examples.
 
-```rust
-let customers = db.find(query).await?;                                // Snapshot<Customer>: every result
-let order = db.find(Order::filter(|o| o.id.eq(id))).one().await?;      // Node<Order>
-let maybe = db.find(Order::filter(|o| o.id.eq(id))).optional().await?; // Option<Node<Order>>
-
-let page = db.page(Order::all().order_by(|o| o.id.asc()), 25).offset(50).await?;   // SnapshotPage<Order>
-let mut orders = db.stream(Order::filter(|o| o.status.eq("open"))).page_size(500);   // SnapshotStream<Order>
-while let Some(order) = orders.try_next().await? { .. }
-```
-
-- **Cardinality is strict.** `.one()` fails with the kind `NoResult` when the
-  query selects nothing, and `.one()` and `.optional()` fail with
-  `TooManyResults` when it selects more than one, before fetching anything the
-  query includes. Neither takes the first of several
-  ([Execution](execution.md#errors)).
-- **`.checked()`** hands back roots whose stored data is invalid as values in
-  place of failing the read
-  ([Invalid stored data](../../../core/spec/m-read-delivery.md#invalid-stored-data)).
-  It is the last setting of a `find`, a `page` or a stream, and each root it
-  delivers is a `Result<Node<T>, InvalidRoot>`, in result order. An
-  `InvalidRoot` lists its issues: each a code, the entity it is reported at,
-  and the rejected stored value, which only `rejected_value()` returns and
-  which no printing of the issue or the root shows. Unchecked, a `find` or a
-  `page` fails at its `?` with the kind `InvalidData` and the first invalid
-  root's code once every root is read, and a stream fails at the invalid
-  root after every root before it. The `InvalidRoot` converts into that
-  error, so `root?` inside a loop over a checked result is the unchecked
-  read's behavior.
-- **`page(query, size)`** reads one page
-  ([Paged delivery](../../../core/spec/m-read-delivery.md#paged-delivery));
-  `.offset(n)` counts results, and a page starts at the first unless it is
-  set. A page follows the query's Sort Keys, then its primary key ascending
-  unless a Sort Key orders by it, and the query's `.limit(..)` caps every
-  page. A page of size zero is refused when awaited, as
-  `query-clause-invalid`. Inside `transact`, a page of an entity whose
-  strategy under the transaction's concurrency preference is Locking locks
-  the roots its statement selects, and none its offset skips
-  ([Paged delivery](../../../core/spec/m-read-delivery.md#paged-delivery)).
-- **`stream(query)`** delivers results page by page, `.page_size(n)` results
-  to a page and 1024 unless it is set, in the order a page follows, the
-  query's `.limit(..)` capping the whole stream. The stream implements
-  `futures_core::Stream` and has a `try_next()` of its own, so a loop needs
-  no import, no further crate and no pinning step. Opening a stream reaches
-  no database: the first `try_next()` reads the first page, and refuses a
-  page size of zero as `query-clause-invalid`. Each failure is reported
-  once, after every result before it, and every call after it answers
-  `None`. Two results at one position of that order fail the stream with
-  the kind `InvalidData` and the code
-  `snapshot-stream-continuation-order-not-total`, after the results before
-  them.
-  - A scope's `stream` owns a clone of the scope, so the stream can be
-    returned, stored or moved into a task. Each page leases a connection and
-    releases it before the page's first result is handed out.
-  - A stream a transaction opened borrows that transaction's context, and
-    flushes its buffered writes before each page. Inside `transact`, each
-    page of a stream locks the roots it selects as a page does.
-
-  [Execution](execution.md#dropping-and-deadlines) states what dropping a
-  read's future or a stream's `try_next()` before it completes does.
+- `.one()` fails with `NoResult` for no matches. Both `.one()` and
+  `.optional()` fail with `TooManyResults` before fetching includes.
+- `.checked()` is the final setting on a find, page or stream.
+  [Invalid roots](../../../core/spec/m-read-delivery.md#invalid-stored-data)
+  arrive as `Err(InvalidRoot)` in result order. Each issue exposes a code
+  and entity. Only `rejected_value()` exposes the rejected value, which
+  printing the issue or root omits. Conversion with `?` yields `InvalidData`
+  with the first issue's code. An unchecked read reports the first invalid
+  root after reading the whole result or page, or at that root in a stream.
+- `page(query, size).offset(n)` starts at result `n` (default 0).
+  [Paged delivery](../../../core/spec/m-read-delivery.md#paged-delivery)
+  owns order, lookahead, locking and how the query limit applies.
+- `stream(query).page_size(n)` defaults to 1024 roots per page.
+  Zero size fails as `query-clause-invalid` on first poll or at await
+  for a page. A stream implements `futures_core::Stream` and
+  `FusedStream` and offers `try_next().await?` without an import or pin.
+  Each terminal error is reported once, then calls return `None`.
+  A [tie](../../../core/spec/m-read-delivery.md#ending-a-delivery-at-a-tie)
+  yields `InvalidData` with code `snapshot-stream-continuation-order-not-total`.
+- `ScopedDatabase::stream` owns a clone of the scope.
+  `Readable::stream` borrows its reader, including a transaction context.
+  See [connection lifetime](../../../core/spec/m-read-delivery.md#the-connection-a-delivery-holds)
+  and [cancellation](execution.md#dropping-and-deadlines).
 
 ## What a read returns
 
@@ -233,29 +189,17 @@ while let Some(order) = orders.try_next().await? { .. }
 | `stream(q)` | `SnapshotStream<T>` | Results, page by page |
 | `find(q).checked()`, `page(q, n).checked()`, `stream(q).checked()` | `CheckedSnapshot<T>`, `CheckedSnapshotPage<T>`, `CheckedSnapshotStream<T>` | The same, each root a `Result<Node<T>, InvalidRoot>` |
 
-A `Snapshot<T>` and a `SnapshotPage<T>` are frozen values and no database
-snapshot. An empty `Snapshot<T>` still carries the edition it was read under.
-A `SnapshotStream<T>` delivers such values and is not one consistent view
-across its pages:
-[Stability under concurrent writing](../../../core/spec/m-read-delivery.md#stability-under-concurrent-writing)
-owns what a delivery promises.
+Snapshots and pages are immutable. Even an empty snapshot carries its
+edition. A [stream](../../../core/spec/m-read-delivery.md#stability-under-concurrent-writing)
+can observe different database states across pages.
 
-`Node<T>` is a small handle into a snapshot, which tasks share, so an
-entity's struct is `Send + Sync`. It dereferences to the application's
-struct, and it carries what the struct does not hold: the relationships its
-read loaded at the node's path, the version and the milestone's bounds. A
-read publishes one store per snapshot, which every node and list of the
-snapshot reaches, so a node, a list and an iterator outlive the
-`Snapshot<T>` value. The store holds each fetched row once, except where
-separate roots reached unequal observations of it, which core's
-[Root View](../../../core/spec/m-snapshot-read.md#root-view) keeps apart. `Debug` prints a node's entity and
-attributes, and none of the graph it reaches. `version()`, `edit(..)` and
-`to_wire()` are methods of the handle, and relationship
-accessors come from the entity's generated trait
-([Declarations](declarations.md#relationships)). Core's
-[Page](../../../core/spec/m-read-delivery.md#entity-state-and-the-page) is no
-public type, so the word appears only in `page(..)`, the request `Page` it
-returns, `page_size(..)` and `SnapshotPage<T>`.
+`Node<T>` dereferences to the application's `Send + Sync` struct. Nodes,
+lists and iterators outlive the snapshot value. A handle carries version,
+milestone bounds and the relationships loaded at its path.
+`Debug` prints the entity and attributes only.
+[Relationship accessors](declarations.md#relationships) come from the
+generated trait. Core's [Page](../../../core/spec/m-read-delivery.md#entity-state-and-the-page)
+is internal. Public `Page` names the request.
 
 ## One helper for every reader
 
@@ -272,24 +216,8 @@ async fn open_orders(db: &impl Readable, customer: i64) -> Result<Snapshot<Order
     .await
 }
 
-let orders = open_orders(&db, customer).await?;                // through a scope
-for order in &orders {                                         // Node<Order>
-    total += order.total;                                      // reads the struct through the handle
-}
-db.read_only(async move |tx| open_orders(tx, customer).await).await?;   // in a transaction
-
-let first_page = db.page(Order::all().order_by(|o| o.id.asc()), 25).await?;   // SnapshotPage<Order>
-if first_page.has_next() { .. }
-
-async fn export_open(db: &impl Readable) -> Result<(), parallax::Error> {
-    let mut open = db.stream(Order::filter(|o| o.status.eq("open")));           // SnapshotStream<Order>; borrows a transaction's context
-    while let Some(order) = open.try_next().await? { .. }                       // Node<Order>, a page at a time
-    Ok(())
-}
-export_open(&db).await?;
-db.read_only(async move |tx| export_open(tx).await).await?;
-
-let wire = db.find(Wire::query("Order")).await?;               // Snapshot<Wire>, of Node<Wire>
+let orders = open_orders(&db, customer).await?;
+db.read_only(async move |tx| open_orders(tx, customer).await).await?;
 ```
 
 ## Temporal selection
@@ -328,8 +256,8 @@ Wire uses the same verbs, with the representation in the type: a Wire query
 passed to `find`, `page` or `stream` returns `Snapshot<Wire>`,
 `SnapshotPage<Wire>` or `SnapshotStream<Wire>`, whose elements are
 `Node<Wire>`. A Wire query has no generated type to start from, so it starts
-from the entity's name, `Wire::query("Order")`, and names a member as a
-string, `Wire::query("Order").eq("id", 42_i64)`. `TypedQuery<T>` and
+from the entity's name, `Wire::query("sales.Order")`, and names a member as a
+string, `Wire::query("sales.Order").eq("id", 42_i64)`. `TypedQuery<T>` and
 `WireQuery` are the two forms of the trait `parallax::Query`, which every read
 takes. A query document's `includes` plan what a Typed query's `.include(..)`
 plans. A Typed node projects to its Wire value with `to_wire()`
@@ -341,7 +269,7 @@ entity name, after its attributes
 ([Inheritance](../../../core/spec/m-inheritance.md#materialized-field-keys)).
 A `Node<Wire>` reaches an included relationship by its name, as a Typed
 node's generated accessor does: `node.one("customer")` answers an
-`Option<Node<Wire>>` and `node.many("items")` a `NodeList<Wire>`. Each
+`Option<Node<Wire>>` and `node.many("lines")` a `NodeList<Wire>`. Each
 answers for what the node's read included at the path that reached the node,
 and returns `Err(Unloaded)` naming the relationship where the read included
 no relationship of that name and cardinality there.

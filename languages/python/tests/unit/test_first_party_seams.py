@@ -519,14 +519,3 @@ _ORDER_ROW: MappingRow = {
     "active": True,
     "ordered_on": dt.date(2024, 7, 1),
 }
-
-
-_ORDER_PAYLOAD: dict[str, object] = {
-    "id": 2,
-    "name": "Order2",
-    "sku": "X-2",
-    "qty": 1,
-    "price": "9.99",
-    "active": True,
-    "orderedOn": "2024-07-01",
-}

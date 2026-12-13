@@ -24,7 +24,7 @@ from parallax.core import DomainModel
 from parallax.core._execution._unit_work.preparation import (
     PreparedKeyedInstruction,
 )
-from parallax.core.internal.base import INFINITY, SQL_NULL, UsageError
+from parallax.core.internal.base import INFINITY, UsageError
 from parallax.core.internal.db_port import MappingRow
 from parallax.core.internal.metamodel import Metamodel
 from parallax.core.internal.planned_step.managed_row import named_members
@@ -58,7 +58,6 @@ _ACCOUNT_ROW: Final[MappingRow] = {
     "balance": Decimal("100.00"),
     "version": 4,
 }
-_BLANK_CONTACT_ROW: Final[MappingRow] = {"id": 2, "name": "Ada", "address": SQL_NULL}
 
 
 def _query(entity: str, key: int) -> dict[str, object]:

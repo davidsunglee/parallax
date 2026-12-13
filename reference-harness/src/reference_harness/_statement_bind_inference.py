@@ -13,7 +13,6 @@ from ._sql_placeholders import (
     bound_placeholder_index,
     parse_indexed_statement,
     placeholder_index,
-    transparent_placeholder,
 )
 from .case import Case
 from .ddl_builder import declared_contributors, slot_neutral_type
@@ -242,19 +241,15 @@ def _update_targets(
         if not isinstance(assignment, exp.EQ) or not isinstance(assignment.this, exp.Column):
             continue
         slot, guarded = _column_slot(case, assignment.this, binds, dialect)
-        placeholders = tuple(assignment.expression.find_all(exp.Placeholder))
-        if isinstance(assignment.expression, exp.Placeholder):
-            placeholders = (assignment.expression,)
-        if len(placeholders) == 1 and transparent_placeholder(
-            assignment.expression, placeholders[0]
-        ):
-            index = placeholder_index(placeholders[0])
-            if index is not None and slot is not None:
-                targets[index] = _slot_target(case, slot, guarded)
-        elif slot is not None and isinstance(slot.contributor, RelationalDocument):
+        if slot is None:
+            continue
+        index = bound_placeholder_index(assignment.expression)
+        if index is not None:
+            targets[index] = _slot_target(case, slot, guarded)
+        elif isinstance(slot.contributor, RelationalDocument):
             members = _document_members(case, slot, guarded)
             merged = _merged_operand(assignment)
-            index = None if merged is None else _transparent_index(merged)
+            index = None if merged is None else bound_placeholder_index(merged)
             if index is not None:
                 targets[index] = DocumentBindTarget(members)
             else:
@@ -275,15 +270,6 @@ def _transparent(expression: Expr) -> Expr:
     while isinstance(expression, (exp.Cast, exp.Paren)):
         expression = expression.this
     return expression
-
-
-def _transparent_index(operand: Expr) -> int | None:
-    placeholders = tuple(operand.find_all(exp.Placeholder))
-    if isinstance(operand, exp.Placeholder):
-        placeholders = (operand,)
-    if len(placeholders) != 1 or not transparent_placeholder(operand, placeholders[0]):
-        return None
-    return placeholder_index(placeholders[0])
 
 
 @dataclass(frozen=True, slots=True)

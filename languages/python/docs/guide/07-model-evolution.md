@@ -543,7 +543,7 @@ Until a process publishes, its executions keep the placement its selection carri
   the coordinated migration and its manual actions, and
   [ADR 0098](../../../../docs/adr/0098-native-key-generation-rolls-out-through-publication-and-evolution.md)
   records which key changes publish and why every coordinated change now has one.
-- [Database binding](../../../../core/spec/m-database-binding.md#relocation-between-two-resolved-bindings)
+- [Database binding](../../../../core/spec/m-database-binding.md#breaking-changes-between-two-resolved-bindings)
   defines relocation, which publication refuses and evolution coordinates, and
   [ADR 0093](../../../../docs/adr/0093-a-database-binding-places-each-prepared-selection-and-publication-never-relocates.md)
   records why a binding changes through publication but never moves what survives.

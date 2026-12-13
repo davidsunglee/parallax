@@ -108,7 +108,8 @@ measurement budgets remain in their executable configuration.
 Python cost captures live under
 [`languages/python/evidence/cost/`](languages/python/evidence/cost/README.md).
 Keep the canonical portfolio, comparison bases that checks still read, and
-their provenance and collection durations. The portfolio owns its member
+their provenance and collection and member durations. Archive nested setup,
+workload and case timings with the raw run. The portfolio owns its member
 envelopes, including the samples required to verify their counts and medians;
 standalone member exports and generated summaries or comparisons are run
 artifacts. Keep concise conclusions and measurement limits beside the evidence

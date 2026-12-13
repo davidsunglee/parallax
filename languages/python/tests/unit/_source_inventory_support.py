@@ -32,21 +32,18 @@ from tests._support.repo import PY_ROOT
 __all__ = [
     "CONFORMANCE_SRC",
     "ENTITY_PACKAGE",
-    "SNAPSHOT_SRC",
     "Import",
     "declared_imports",
     "parsed",
     "production_sources",
     "reach",
     "site_of",
-    "snapshot_imports",
     "sources",
     "synthetic_site",
     "synthetic_sources",
 ]
 
 _PACKAGES = PY_ROOT / "packages"
-SNAPSHOT_SRC = _PACKAGES / "parallax-snapshot" / "src" / "parallax" / "snapshot"
 CONFORMANCE_SRC = _PACKAGES / "parallax-conformance" / "src" / "parallax" / "conformance"
 
 ENTITY_PACKAGE = "parallax.core.internal.entity"
@@ -189,8 +186,3 @@ def declared_imports(over: Iterator[tuple[Path, str]]) -> Iterator[Import]:
     """Every import statement's names, across the given sources."""
     for path, tree in parsed(over):
         yield from _module_imports(path, tree)
-
-
-def snapshot_imports() -> list[Import]:
-    """Every import the Snapshot distribution declares."""
-    return list(declared_imports(sources(SNAPSHOT_SRC)))

@@ -201,33 +201,20 @@ Every snippet on this page runs against a real PostgreSQL database in the test s
 
 ## Developing Parallax
 
-The implementation lives in [`languages/python/`](languages/python/).
-[`TESTING.md`](TESTING.md) explains verification;
-[`languages/python/TESTING.md`](languages/python/TESTING.md) covers Python test
-placement and fixtures. [`infra/`](infra/aws/README.md) holds the TypeScript
-infrastructure the cloud test environment is provisioned from. The repository's
-commands run through [just](https://github.com/casey/just), a command runner, after
-`pnpm install`. Run the merge gate from the root:
+The [Python binding](languages/python/spec/python.md) implements the Snapshot
+slice. The [Rust binding](languages/rust/spec/rust.md) lists its remaining
+gaps under `unclaimed`. See [Testing](TESTING.md) for the verification workflow
+and each language's test map. The [AWS infrastructure](infra/aws/README.md)
+provisions the cloud test environment.
+
+Install [just](https://github.com/casey/just) and the
+[Rust host tools](languages/rust/TESTING.md#host-tools), then run the merge
+gate from the repository root with a reachable Docker daemon.
 
 ```bash
+pnpm install
 just check
 ```
-
-The Rust binding's Cargo workspace lives in
-[`languages/rust/`](languages/rust/). Its
-[specification](languages/rust/spec/rust.md) lists what the binding has not
-built yet. The merge gate runs the Rust checks, so it needs the Rust toolchain
-and the cargo tools that
-[`languages/rust/TESTING.md`](languages/rust/TESTING.md#host-tools) names. The
-Rust commands are:
-
-```bash
-just rust-check
-just rust-test-unit
-just rust-format
-```
-
-That testing map says what each command owns and where a Rust test goes.
 
 To build distributions from a checkout instead of installing a published release,
 use [uv](https://docs.astral.sh/uv/) and a C compiler for the adapter:

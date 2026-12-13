@@ -1,39 +1,4 @@
-"""Schema validation: the schemas are valid, and every fixture conforms.
-
-Run as a module against the compatibility tree::
-
-    uv run python -m reference_harness.schema_validate ../core/compatibility
-
-It performs m-case-format layer 1 statically (no database needed):
-
-* **Meta-schema validation** — each core schema is itself a valid JSON Schema
-  (Draft 2020-12).
-* **Descriptor validation** — every model under ``models/`` validates against the
-  metamodel schema.
-* **Object Query validation** — every case's ``when.objectQuery`` (and each
-  scenario step's own) validates against the Object Query schema, which
-  reaches the Predicate and Subtype Selection grammars through it.
-* **Case validation** — every case validates against the compatibility-case
-  schema, and its referenced model + golden-SQL dialect keys are coherent. The
-  case-authoring rules JSON Schema cannot express are asked here too, where the
-  model is in hand and no executor has run yet: a buffered write's member honesty
-  and a scenario `mutate`'s own assignments (:func:`_validate_scenario_edit`),
-  both model-aware; the evolution matrix rule, which reaches across
-  ``then.evolution.kind`` into ``then.schema`` or ``then.migration`` and the
-  Dialect catalog — a unilateral Evolution's Schema Delta and a coordinated
-  one's Coordinated Migration each carry one cell per supported Dialect
-  (:func:`_schema_matrix_problems`); a Retry
-  Policy's finiteness and field order once its built-in values are filled
-  (:func:`~reference_harness.retry_policy_validate.retry_policy_problems`); and the
-  cross-references a scenario step makes — which find a
-  write settles against (:func:`_validate_settled_write`), which earlier step an
-  identity observable is anchored to (:func:`_validate_identity_anchor`), and
-  whether a step's dialect-keyed maps cover the dialects its own golden declares
-  (:func:`_scenario_statement_binds_keys`,
-  :func:`_validate_scenario_reference_sql`) — which are properties of the document
-  alone. Asked here, they hold for every case in the corpus whatever lane runs it,
-  rather than only for the cases some executor reaches.
-"""
+"""Validate schemas, corpus documents and cross-references before database execution."""
 
 from __future__ import annotations
 
@@ -80,10 +45,6 @@ from .temporal_selection_validate import validate_temporal_selections
 from .temporality import derive_temporal_structure, temporal_axes
 from .value_object_resolve import RejectionError
 from .write_validate import assignment_violation, target_write_violation, undeclared_members
-
-
-class ValidationFailure(Exception):
-    """Raised with a human-readable list of problems."""
 
 
 def _load_yaml(path: Path) -> Any:

@@ -347,9 +347,9 @@ be authored by construction, `edit`, assignments, or Wire changes.
 
 ## Observation and representation
 
-Lifecycle protocols and providers are exported by
-`parallax.core.execution_lifecycle`; the Snapshot package does not re-export
-them. Providers are installed at root composition. Results and transaction
+`parallax.core` exports the lifecycle protocols and providers.
+`parallax.core.execution_lifecycle` exports the events and diagnostics.
+Providers are installed at root composition. Results and transaction
 objects expose no retained lifecycle event record. Observer callbacks follow
 core re-entry and failure containment rules.
 

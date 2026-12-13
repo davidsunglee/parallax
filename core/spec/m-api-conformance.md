@@ -1,41 +1,15 @@
 # m-api-conformance — API Conformance Suite Contract
 
-The **API Conformance Suite** proves that a language implementation's idiomatic
-developer surface reproduces the compatibility corpus. It is the developer-surface
-sibling of the conformance adapter: the
-[conformance adapter](m-conformance-adapter.md) grades wire-level
-conformance through a narrow CLI envelope, while the suite proves that the *code an
-application developer actually writes* — run through the shipped adapter against a
-real database — produces the corpus's results.
-
-"API" here means the public developer surface a language spec pins down in its
-**API surface** section: the finders, predicates, transaction blocks, and result
-types a developer programs against. It is **not** the adapter's CLI envelope. The
-adapter's `describe` / `compile` / `run` commands are a conformance transport, not
-an API a developer uses; the suite tests the latter.
-
-The suite is **additive proof that sits beside the adapter grade — never a
-substitute for it, and it never touches the grader**. The official conformance
-grade stays contract-driven over the conformance adapter, comparing wire values to
-the corpus oracles. The suite exists because a wire grade deliberately ignores
-developer-facing guarantees — that a returned graph has the declared value shape,
-and that the idiomatic query canonicalizes to the corpus Object Query — which
-need their own proof.
+The **API Conformance Suite** exercises the developer surface described in
+the language binding. It supplements the official adapter grade. Passing it
+cannot compensate for a failed adapter grade.
 
 ## Two proof paths
 
-| | Conformance adapter grade | API Conformance Suite |
-| --- | --- | --- |
-| Subject under test | the CLI envelope (`describe` / `compile` / `run`) | the idiomatic public developer API |
-| Execution surface | corpus `objectQuery` YAML, compiled and run through the adapter | the developer DSL, run through the shipped adapter |
-| Compared against | the corpus oracles at wire level | the corpus oracles, plus developer-surface guarantees |
-| Golden SQL text | compared (compile lane) | out of scope |
-| Role | the official conformance grade | additive proof beside the grade |
-
-The two paths share the corpus, the compilers, and the comparison rules; they
-differ in what they exercise and what they additionally check. The suite does not
-weaken or replace the grade — an implementation that passes the suite but fails the
-adapter grade is not conformant.
+The [conformance adapter](m-conformance-adapter.md) accepts corpus files and
+reports wire observations. The API suite exercises idiomatic application code
+against the same oracles and checks query construction. It SHOULD also
+check public value shapes. It never changes the adapter grade.
 
 ## Required properties
 
@@ -91,8 +65,7 @@ satisfies each is language-local.
    behavior: a snippet that stops matching its case fails the build rather than
    silently drifting into a different query that happens to return the same rows.
 6. **Golden SQL text is out of scope.** The suite MUST NOT assert emitted SQL
-   text. SQL text is not a developer-facing surface; it is graded in the adapter's
-   compile lane. The suite proves developer-observable behavior and shape.
+   text. The adapter grade owns SQL comparison, including run-only cases.
 
 ## Optional properties
 
