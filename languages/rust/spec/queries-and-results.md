@@ -151,18 +151,27 @@ written for one scope, fails to compile with one of these errors:
 
 Chain settings before awaiting a `find` or `page`. Each resolves once.
 A stream starts on the first poll, and later pages may fail after delivery
-has begun. See [pages](../tests/api/db/tests/pages.rs) and
-[streams](../tests/api/db/tests/streams.rs) for executable examples.
+has begun. See [pages](../tests/api/db/tests/pages.rs),
+[streams](../tests/api/db/tests/streams.rs) and
+[stored data](../tests/api/db/tests/stored_data.rs) for executable examples.
 
 - `.one()` fails with `NoResult` for no matches. Both `.one()` and
   `.optional()` fail with `TooManyResults` before fetching includes.
 - `.checked()` is the final setting on a find, page or stream.
   [Invalid roots](../../../core/spec/m-read-delivery.md#invalid-stored-data)
-  arrive as `Err(InvalidRoot)` in result order. Each issue exposes a code
-  and entity. Only `rejected_value()` exposes the rejected value, which
-  printing the issue or root omits. Conversion with `?` yields `InvalidData`
-  with the first issue's code. An unchecked read reports the first invalid
-  root after reading the whole result or page, or at that root in a stream.
+  arrive as `Err(InvalidRoot)` in result order. Rust checks the native
+  scalar Columns core lets a host trust: a null in a field that is not an
+  `Option`, a float that is not finite, and a cell the provider cannot read
+  as the field's declared type classify every root that reaches the object,
+  each coded from core's vocabulary. A numeric's precision and scale are the
+  column's to keep. Each issue exposes `code()`, `entity()`, `field()`, the
+  model's field name, and `key()`, the affected object's key values. A
+  family tag issue has neither, and a primary-key issue has no key. Only
+  `rejected_value()` exposes the rejected value, absent where the provider
+  could not read the cell, and printing the issue or root omits it.
+  Conversion with `?` yields `InvalidData` with the first issue's code, so
+  an unchecked read refuses with a `stored-data-*` code: after reading the
+  whole result or page, or at that root in a stream.
 - `page(query, size).offset(n)` starts at result `n` (default 0).
   [Paged delivery](../../../core/spec/m-read-delivery.md#paged-delivery)
   owns order, lookahead, locking and how the query limit applies.
@@ -171,8 +180,15 @@ has begun. See [pages](../tests/api/db/tests/pages.rs) and
   for a page. A stream implements `futures_core::Stream` and
   `FusedStream` and offers `try_next().await?` without an import or pin.
   Each terminal error is reported once, then calls return `None`.
-  A [tie](../../../core/spec/m-read-delivery.md#ending-a-delivery-at-a-tie)
-  yields `InvalidData` with code `snapshot-stream-continuation-order-not-total`.
+  A stream [keeps every root before the first that fails](../../../core/spec/m-read-delivery.md#streamed-delivery)
+  and then reports that root's error: a fetched row conflict as
+  `snapshot-fetched-row-conflict`, an invalid
+  root in the unchecked view, a
+  [tie](../../../core/spec/m-read-delivery.md#ending-a-delivery-at-a-tie)
+  as `snapshot-stream-continuation-order-not-total`, or a sort-key capture
+  the provider cannot read as `stored-value-invalid`. An eager read or page
+  refuses whole with the same error. It captures no sort key, so it
+  classifies a root whose sort key the provider cannot read.
 - `ScopedDatabase::stream` owns a clone of the scope.
   `Readable::stream` borrows its reader, including a transaction context.
   See [connection lifetime](../../../core/spec/m-read-delivery.md#the-connection-a-delivery-holds)

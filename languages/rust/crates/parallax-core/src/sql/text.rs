@@ -884,7 +884,7 @@ impl<'t> Text<'t> {
 
     /// The narrowing of the to-one target `reach` leads to: present, one of
     /// `concretes`, and making `condition` true where it states one. A
-    /// joined target is tested at its row; otherwise each hop's subquery
+    /// joined target is tested at its row; otherwise each navigation's subquery
     /// selects the test, which an absent target answers false, and with a
     /// condition carries it in the Boolean result envelope, so a selected
     /// target's unknown stays apart from an absent one.

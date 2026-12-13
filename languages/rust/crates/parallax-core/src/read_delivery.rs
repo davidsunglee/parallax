@@ -128,11 +128,11 @@ struct FetchedStatement {
 /// The rows of a statement the read keeps as a concrete's, in fetched
 /// order.
 enum KeptRows {
-    /// Its first rows, each of the template's one concrete.
-    First(usize),
+    /// Its leading rows, each of the template's one concrete.
+    Leading(usize),
     /// Each row's index in the result set and its concrete's index among
     /// the template's.
-    Tagged(Box<[(u32, u32)]>),
+    Listed(Box<[(u32, u32)]>),
 }
 
 impl FetchRows {
@@ -145,9 +145,9 @@ impl FetchRows {
         let Answer { template, rows } = answer;
         let kept = kept.min(rows.len());
         let (kept, classified) = match template.variant_cell() {
-            None => (KeptRows::First(kept), Vec::new()),
+            None => (KeptRows::Leading(kept), Vec::new()),
             Some(cell) => {
-                let mut tagged = Vec::with_capacity(kept);
+                let mut listed = Vec::with_capacity(kept);
                 let mut classified = Vec::new();
                 for row in 0..kept {
                     let tag = rows.row(row).value(cell, NeutralType::String).ok();
@@ -155,7 +155,7 @@ impl FetchRows {
                         .as_ref()
                         .and_then(|tag| template.concrete_named(model, tag))
                     {
-                        Some(concrete) => tagged.push((read_index(row), read_index(concrete))),
+                        Some(concrete) => listed.push((read_index(row), read_index(concrete))),
                         None => classified.push(ClassifiedRoot {
                             ordinal: read_index(row),
                             issues: Arc::new([StoredDataIssue::family_tag_unknown(
@@ -164,7 +164,7 @@ impl FetchRows {
                         }),
                     }
                 }
-                (KeptRows::Tagged(tagged.into()), classified)
+                (KeptRows::Listed(listed.into()), classified)
             }
         };
         let statement = FetchedStatement {
@@ -173,14 +173,6 @@ impl FetchRows {
             kept,
         };
         (Self(Some(statement)), classified)
-    }
-
-    /// Every row of `answer`, an included position's fetch, and the
-    /// classification of each whose tag names no concrete it selects, by
-    /// its index in the result set.
-    fn whole(model: &DomainModel, answer: Answer) -> (Self, Vec<ClassifiedRoot>) {
-        let kept = answer.len();
-        Self::answered(model, answer, kept)
     }
 
     /// The value of `member`, which the fetch's tree position's entity
@@ -194,7 +186,7 @@ impl FetchRows {
     ) -> Result<Value, CellError> {
         let statement = self.statement();
         let concrete = &statement.template.concretes()[0];
-        MemberCells {
+        FetchedRow {
             row: statement.rows.row(fetched),
             entity: model.entity_by_id(concrete.entity),
             cells: &concrete.member_cells,
@@ -211,8 +203,8 @@ impl FetchRows {
         self.0
             .as_ref()
             .map_or(0, |statement| match &statement.kept {
-                KeptRows::First(kept) => *kept,
-                KeptRows::Tagged(rows) => rows.len(),
+                KeptRows::Leading(kept) => *kept,
+                KeptRows::Listed(rows) => rows.len(),
             })
     }
 
@@ -222,7 +214,7 @@ impl FetchRows {
     fn single_concrete(&self, position_entity: EntityMetadata<'_>) -> Option<EntityId> {
         match &self.0 {
             None => (!position_entity.is_abstract()).then(|| position_entity.id()),
-            Some(statement) => matches!(statement.kept, KeptRows::First(_))
+            Some(statement) => matches!(statement.kept, KeptRows::Leading(_))
                 .then(|| statement.template.concretes()[0].entity),
         }
     }
@@ -232,8 +224,8 @@ impl FetchRows {
     fn located(&self, row: usize) -> (usize, &MappedConcrete) {
         let statement = self.statement();
         let (fetched, concrete) = match &statement.kept {
-            KeptRows::First(_) => (row, 0),
-            KeptRows::Tagged(rows) => (rows[row].0 as usize, rows[row].1 as usize),
+            KeptRows::Leading(_) => (row, 0),
+            KeptRows::Listed(rows) => (rows[row].0 as usize, rows[row].1 as usize),
         };
         (fetched, &statement.template.concretes()[concrete])
     }
@@ -243,9 +235,9 @@ impl FetchRows {
         self.located(row).1
     }
 
-    fn members<'f>(&'f self, model: &'f DomainModel, row: usize) -> MemberCells<'f> {
+    fn fetched_row<'f>(&'f self, model: &'f DomainModel, row: usize) -> FetchedRow<'f> {
         let (fetched, concrete) = self.located(row);
-        MemberCells {
+        FetchedRow {
             row: self.statement().rows.row(fetched),
             entity: model.entity_by_id(concrete.entity),
             cells: &concrete.member_cells,
@@ -262,7 +254,7 @@ impl FetchRows {
         row: usize,
         member: MemberPosition,
     ) -> Result<Value, CellError> {
-        self.members(model, row).stored(member)
+        self.fetched_row(model, row).stored(member)
     }
 }
 
@@ -497,12 +489,12 @@ impl<'f> FetchedConcreteRows<'f> {
     }
 
     /// Each row's members, in object order.
-    pub fn rows(&self) -> impl Iterator<Item = MemberCells<'f>> + use<'f> {
+    pub fn rows(&self) -> impl Iterator<Item = FetchedRow<'f>> + use<'f> {
         let graph = self.graph;
         let concrete_rows = self.concrete_rows;
         (0..concrete_rows.len(&graph.fetch_rows)).map(move |object| {
             let RowLocation { fetch, row } = concrete_rows.at(read_index(object));
-            graph.fetch_rows[fetch as usize].members(&graph.model, row as usize)
+            graph.fetch_rows[fetch as usize].fetched_row(&graph.model, row as usize)
         })
     }
 }
@@ -551,6 +543,230 @@ impl FetchedGraph {
     #[must_use]
     pub fn into_position_entries(self) -> Box<[TreePositionEntries]> {
         self.position_entries.into()
+    }
+
+    /// The first root that reaches unequal observations of one logical row,
+    /// and the refusal of its first such row. Unequal observations that
+    /// only separate roots reach stand, each in its own root's graph.
+    fn conflicting_root(
+        &self,
+        conflicts: &[FetchedRowConflict],
+    ) -> Result<Option<(u32, Error)>, Error> {
+        if conflicts.is_empty() {
+            return Ok(None);
+        }
+        let grouped: HashMap<ObjectLocation, usize> = conflicts
+            .iter()
+            .enumerate()
+            .flat_map(|(index, conflict)| {
+                conflict
+                    .objects
+                    .iter()
+                    .map(move |&location| (location, index))
+            })
+            .collect();
+        for root in 0..self.position_entries[0].len() {
+            let mut reached: Vec<Vec<ObjectLocation>> =
+                conflicts.iter().map(|_| Vec::new()).collect();
+            self.reached(root, |location| {
+                if let Some(&index) = grouped.get(&location) {
+                    reached[index].push(location);
+                }
+            });
+            let conflicting = reached
+                .into_iter()
+                .enumerate()
+                .find_map(|(index, mut objects)| {
+                    objects.sort_unstable_by_key(|object| ordinal(*object));
+                    objects.dedup();
+                    (objects.len() > 1).then_some((index, objects))
+                });
+            if let Some((index, objects)) = conflicting {
+                return Ok(Some((root, self.conflict(&conflicts[index], &objects)?)));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Visits the object of every entry the root position's entry at `root`
+    /// reaches: its own, then each included relationship's targets, in the
+    /// order the include tree lists them and the relationship holds them,
+    /// depth first.
+    fn reached(&self, root: u32, mut visit: impl FnMut(ObjectLocation)) {
+        let mut pending = vec![(0, root)];
+        while let Some((tree_position, entry)) = pending.pop() {
+            let entries = &self.position_entries[tree_position as usize];
+            visit(entries.location(entry));
+            let included: Vec<_> = self.includes.included(tree_position).enumerate().collect();
+            for (index, included) in included.into_iter().rev() {
+                pending.extend(
+                    entries
+                        .related_entries(index)
+                        .many(entry)
+                        .iter()
+                        .rev()
+                        .map(|&target| (included.tree_position, target)),
+                );
+            }
+        }
+    }
+
+    /// What the read's roots come to, `undecoded` being each object whose
+    /// row failed to decode and why, judged root by root in result order up
+    /// to the first root that reaches unequal observations of one logical
+    /// row, which fails with their refusal. An object whose row holds a
+    /// stored value its member does not admit classifies every root that
+    /// reaches it, as an included row's family tag classifies each root
+    /// reaching it. Any other undecoded object fails the first root that
+    /// reaches it and no stored-data issue, with the first such object that
+    /// root's walk meets. No root after the first that fails comes to
+    /// anything. The root position keeps only the roots before it that
+    /// nothing classifies, and the classifications of roots the root
+    /// position never held merge with these by ordinal. A read where
+    /// nothing failed walks no root.
+    pub fn charge_to_roots(&mut self, undecoded: Vec<(ObjectLocation, Error)>) -> RootOutcomes {
+        let fetched = std::mem::take(&mut self.classified_roots);
+        let tagged = std::mem::take(&mut self.tagged_entries);
+        let conflict = self.first_conflict.take();
+        if undecoded.is_empty() && tagged.is_empty() && conflict.is_none() {
+            return RootOutcomes {
+                classified: fetched,
+                failure: None,
+            };
+        }
+        let charged: HashMap<ObjectLocation, Result<Vec<StoredDataIssue>, Error>> = undecoded
+            .into_iter()
+            .map(|(location, error)| {
+                let issues = self.object_row(location).stored_data_issues();
+                (
+                    location,
+                    Some(issues)
+                        .filter(|issues| !issues.is_empty())
+                        .ok_or(error),
+                )
+            })
+            .collect();
+        let roots = self.position_entries[0].len();
+        let judged = conflict.as_ref().map_or(roots, |(root, _)| *root);
+        let mut tagged = tagged.into_iter().peekable();
+        let mut kept = Vec::new();
+        let mut classified = Vec::new();
+        let mut failure = None;
+        for root in 0..judged {
+            let mut issues = tagged
+                .next_if(|(entry, _)| *entry == root)
+                .map_or_default(|(_, issues)| issues);
+            let mut failed = None;
+            if !charged.is_empty() {
+                let mut seen = HashSet::new();
+                self.reached(root, |location| match charged.get(&location) {
+                    Some(Ok(found)) if seen.insert(location) => {
+                        issues.extend(found.iter().cloned());
+                    }
+                    Some(Err(error)) if failed.is_none() => failed = Some(error),
+                    _ => {}
+                });
+            }
+            match (issues.is_empty(), failed) {
+                (false, _) => classified.push((root, issues)),
+                (true, Some(error)) => {
+                    failure = Some((root, error.clone()));
+                    break;
+                }
+                (true, None) => kept.push(root),
+            }
+        }
+        let failure = failure.or(conflict);
+        if read_index(kept.len()) < roots {
+            self.position_entries[0] = self.position_entries[0].picked(&kept);
+        }
+        let ordinals: Vec<u32> = entry_ordinals(&fetched).take(roots as usize).collect();
+        let failing = failure
+            .as_ref()
+            .map_or(u32::MAX, |(root, _)| ordinals[*root as usize]);
+        let mut classified: Vec<ClassifiedRoot> = fetched
+            .into_vec()
+            .into_iter()
+            .filter(|root| root.ordinal < failing)
+            .chain(classified.into_iter().map(|(root, issues)| ClassifiedRoot {
+                ordinal: ordinals[root as usize],
+                issues: issues.into(),
+            }))
+            .collect();
+        classified.sort_unstable_by_key(|root| root.ordinal);
+        RootOutcomes {
+            classified: classified.into(),
+            failure: failure.map(|(_, error)| error),
+        }
+    }
+
+    /// The row the object at `location` is decoded from.
+    fn object_row(&self, location: ObjectLocation) -> FetchedRow<'_> {
+        let RowLocation { fetch, row } =
+            self.concrete_rows[location.arena as usize].at(location.object);
+        self.fetch_rows[fetch as usize].fetched_row(&self.model, row as usize)
+    }
+
+    /// The refusal of a logical row whose unequal observations are decoded
+    /// to the objects `objects`, naming its family and key, what the two of
+    /// them first in stored-value order disagree on and where each was
+    /// fetched, and none of their values. Which two it names is independent
+    /// of the order rows arrive in and of the order Include Paths are
+    /// stated in.
+    fn conflict(
+        &self,
+        conflict: &FetchedRowConflict,
+        objects: &[ObjectLocation],
+    ) -> Result<Error, Error> {
+        let mut ordered = Vec::with_capacity(objects.len());
+        for location in objects {
+            let concrete_rows = &self.concrete_rows[location.arena as usize];
+            let entity = self.model.entity_by_id(concrete_rows.entity);
+            let fetched = concrete_rows.at(location.object);
+            let rows = &self.fetch_rows[fetched.fetch as usize];
+            let stored = (0..entity.attributes().count())
+                .map(|member| {
+                    rows.stored(
+                        &self.model,
+                        fetched.row as usize,
+                        MemberPosition::new(member),
+                    )
+                    .map_err(cell_refusal)
+                })
+                .collect::<Result<Vec<_>, _>>();
+            ordered.push((
+                format!("{} {:?}", entity.identity(), stored?),
+                fetched.fetch,
+                fetched.row,
+            ));
+        }
+        ordered.sort_unstable();
+        let [left, right] = [&ordered[0], &ordered[1]].map(|(_, fetch, row)| RowLocation {
+            fetch: *fetch,
+            row: *row,
+        });
+        let members = differing(&self.model, &self.fetch_rows, left, right)?.join(", ");
+        let family = self
+            .model
+            .entity_by_id(self.concrete_rows[objects[0].arena as usize].entity)
+            .family_root();
+        let mut fetched = [(left.fetch, left.row), (right.fetch, right.row)];
+        fetched.sort_unstable();
+        let [(left_fetch, left_row), (right_fetch, right_row)] = fetched;
+        Ok(Error::new(
+            ErrorKind::InvalidData,
+            "snapshot-fetched-row-conflict",
+            format!(
+                "{} {}: the rows fetched at ({}, {}) and ({}, {}), each a fetch and its row's \
+                 ordinal there, hold unequal stored values for {members}",
+                family.identity(),
+                conflict.key,
+                left_fetch,
+                left_row,
+                right_fetch,
+                right_row,
+            ),
+        ))
     }
 }
 
@@ -810,15 +1026,15 @@ impl EntryRuns {
     }
 }
 
-/// One fetched row's members, each read by its position.
-pub struct MemberCells<'f> {
+/// One row a read fetched, read member by member at each member's position.
+pub struct FetchedRow<'f> {
     row: &'f dyn ResultSetRow,
     entity: EntityMetadata<'f>,
     /// Each member's cell, in member order.
     cells: &'f [usize],
 }
 
-impl<'f> MemberCells<'f> {
+impl<'f> FetchedRow<'f> {
     /// The entity whose members the row holds.
     #[must_use]
     pub fn entity(&self) -> EntityMetadata<'f> {
@@ -1259,7 +1475,8 @@ impl FetchedGraphBuilder<'_> {
                     (FetchRows(None), Vec::new())
                 } else {
                     let answer = answers.next().unwrap_or_else(|| unreachable!());
-                    FetchRows::whole(self.model, answer)
+                    let kept = answer.len();
+                    FetchRows::answered(self.model, answer, kept)
                 };
                 self.invalidate(
                     parent,
@@ -1811,9 +2028,9 @@ fn compared_key(
     rows: &FetchRows,
     row: usize,
 ) -> Option<ObjectKey> {
-    let members = rows.members(model, row);
-    let key = ObjectKey::read(root, |member| members.stored(member)).ok()?;
-    (!key.values().contains(&Value::Null) && members.readable()).then_some(key)
+    let fetched = rows.fetched_row(model, row);
+    let key = ObjectKey::read(root, |member| fetched.stored(member)).ok()?;
+    (!key.values().contains(&Value::Null) && fetched.readable()).then_some(key)
 }
 
 /// Where the row at `fetched` is as an object: an object of its concrete
@@ -1912,232 +2129,6 @@ fn differing<'m>(
             }
         }))
         .collect()
-}
-
-impl FetchedGraph {
-    /// The first root that reaches unequal observations of one logical row,
-    /// and the refusal of its first such row. Unequal observations that
-    /// only separate roots reach stand, each in its own root's graph.
-    fn conflicting_root(
-        &self,
-        conflicts: &[FetchedRowConflict],
-    ) -> Result<Option<(u32, Error)>, Error> {
-        if conflicts.is_empty() {
-            return Ok(None);
-        }
-        let grouped: HashMap<ObjectLocation, usize> = conflicts
-            .iter()
-            .enumerate()
-            .flat_map(|(index, conflict)| {
-                conflict
-                    .objects
-                    .iter()
-                    .map(move |&location| (location, index))
-            })
-            .collect();
-        for root in 0..self.position_entries[0].len() {
-            let mut reached: Vec<Vec<ObjectLocation>> =
-                conflicts.iter().map(|_| Vec::new()).collect();
-            self.reached(root, |location| {
-                if let Some(&index) = grouped.get(&location) {
-                    reached[index].push(location);
-                }
-            });
-            let conflicting = reached
-                .into_iter()
-                .enumerate()
-                .find_map(|(index, mut objects)| {
-                    objects.sort_unstable_by_key(|object| ordinal(*object));
-                    objects.dedup();
-                    (objects.len() > 1).then_some((index, objects))
-                });
-            if let Some((index, objects)) = conflicting {
-                return Ok(Some((root, self.conflict(&conflicts[index], &objects)?)));
-            }
-        }
-        Ok(None)
-    }
-
-    /// Visits the object of every entry the root position's entry at `root`
-    /// reaches: its own, then each included relationship's targets, in the
-    /// order the include tree lists them and the relationship holds them,
-    /// depth first.
-    fn reached(&self, root: u32, mut visit: impl FnMut(ObjectLocation)) {
-        let mut pending = vec![(0, root)];
-        while let Some((tree_position, entry)) = pending.pop() {
-            let entries = &self.position_entries[tree_position as usize];
-            visit(entries.location(entry));
-            let included: Vec<_> = self.includes.included(tree_position).enumerate().collect();
-            for (index, included) in included.into_iter().rev() {
-                pending.extend(
-                    entries
-                        .related_entries(index)
-                        .many(entry)
-                        .iter()
-                        .rev()
-                        .map(|&target| (included.tree_position, target)),
-                );
-            }
-        }
-    }
-
-    /// What the read's roots come to, `undecoded` being each object whose
-    /// row failed to decode and why, judged root by root in result order up
-    /// to the first root that reaches unequal observations of one logical
-    /// row, which fails with their refusal. An object whose row holds a
-    /// stored value its member does not admit classifies every root that
-    /// reaches it, as an included row's family tag classifies each root
-    /// reaching it. Any other undecoded object fails the first root that
-    /// reaches it and no stored-data issue, with the first such object that
-    /// root's walk meets. No root after the first that fails comes to
-    /// anything. The root position keeps only the roots before it that
-    /// nothing classifies, and the classifications of roots the root
-    /// position never held merge with these by ordinal. A read where
-    /// nothing failed walks no root.
-    pub fn charge_to_roots(&mut self, undecoded: Vec<(ObjectLocation, Error)>) -> RootOutcomes {
-        let fetched = std::mem::take(&mut self.classified_roots);
-        let tagged = std::mem::take(&mut self.tagged_entries);
-        let conflict = self.first_conflict.take();
-        if undecoded.is_empty() && tagged.is_empty() && conflict.is_none() {
-            return RootOutcomes {
-                classified: fetched,
-                failure: None,
-            };
-        }
-        let charged: HashMap<ObjectLocation, Result<Vec<StoredDataIssue>, Error>> = undecoded
-            .into_iter()
-            .map(|(location, error)| {
-                let issues = self.object_row(location).stored_data_issues();
-                (
-                    location,
-                    Some(issues)
-                        .filter(|issues| !issues.is_empty())
-                        .ok_or(error),
-                )
-            })
-            .collect();
-        let roots = self.position_entries[0].len();
-        let judged = conflict.as_ref().map_or(roots, |(root, _)| *root);
-        let mut tagged = tagged.into_iter().peekable();
-        let mut kept = Vec::new();
-        let mut classified = Vec::new();
-        let mut failure = None;
-        for root in 0..judged {
-            let mut issues = tagged
-                .next_if(|(entry, _)| *entry == root)
-                .map_or_default(|(_, issues)| issues);
-            let mut failed = None;
-            if !charged.is_empty() {
-                let mut seen = HashSet::new();
-                self.reached(root, |location| match charged.get(&location) {
-                    Some(Ok(found)) if seen.insert(location) => {
-                        issues.extend(found.iter().cloned());
-                    }
-                    Some(Err(error)) if failed.is_none() => failed = Some(error),
-                    _ => {}
-                });
-            }
-            match (issues.is_empty(), failed) {
-                (false, _) => classified.push((root, issues)),
-                (true, Some(error)) => {
-                    failure = Some((root, error.clone()));
-                    break;
-                }
-                (true, None) => kept.push(root),
-            }
-        }
-        let failure = failure.or(conflict);
-        if read_index(kept.len()) < roots {
-            self.position_entries[0] = self.position_entries[0].picked(&kept);
-        }
-        let ordinals: Vec<u32> = entry_ordinals(&fetched).take(roots as usize).collect();
-        let failing = failure
-            .as_ref()
-            .map_or(u32::MAX, |(root, _)| ordinals[*root as usize]);
-        let mut classified: Vec<ClassifiedRoot> = fetched
-            .into_vec()
-            .into_iter()
-            .filter(|root| root.ordinal < failing)
-            .chain(classified.into_iter().map(|(root, issues)| ClassifiedRoot {
-                ordinal: ordinals[root as usize],
-                issues: issues.into(),
-            }))
-            .collect();
-        classified.sort_unstable_by_key(|root| root.ordinal);
-        RootOutcomes {
-            classified: classified.into(),
-            failure: failure.map(|(_, error)| error),
-        }
-    }
-
-    /// The row the object at `location` is decoded from.
-    fn object_row(&self, location: ObjectLocation) -> MemberCells<'_> {
-        let RowLocation { fetch, row } =
-            self.concrete_rows[location.arena as usize].at(location.object);
-        self.fetch_rows[fetch as usize].members(&self.model, row as usize)
-    }
-
-    /// The refusal of a logical row whose unequal observations are decoded
-    /// to the objects `objects`, naming its family and key, what the two of
-    /// them first in stored-value order disagree on and where each was
-    /// fetched, and none of their values. Which two it names is independent
-    /// of the order rows arrive in and of the order Include Paths are
-    /// stated in.
-    fn conflict(
-        &self,
-        conflict: &FetchedRowConflict,
-        objects: &[ObjectLocation],
-    ) -> Result<Error, Error> {
-        let mut ordered = Vec::with_capacity(objects.len());
-        for location in objects {
-            let concrete_rows = &self.concrete_rows[location.arena as usize];
-            let entity = self.model.entity_by_id(concrete_rows.entity);
-            let fetched = concrete_rows.at(location.object);
-            let rows = &self.fetch_rows[fetched.fetch as usize];
-            let stored = (0..entity.attributes().count())
-                .map(|member| {
-                    rows.stored(
-                        &self.model,
-                        fetched.row as usize,
-                        MemberPosition::new(member),
-                    )
-                    .map_err(cell_refusal)
-                })
-                .collect::<Result<Vec<_>, _>>();
-            ordered.push((
-                format!("{} {:?}", entity.identity(), stored?),
-                fetched.fetch,
-                fetched.row,
-            ));
-        }
-        ordered.sort_unstable();
-        let [left, right] = [&ordered[0], &ordered[1]].map(|(_, fetch, row)| RowLocation {
-            fetch: *fetch,
-            row: *row,
-        });
-        let members = differing(&self.model, &self.fetch_rows, left, right)?.join(", ");
-        let family = self
-            .model
-            .entity_by_id(self.concrete_rows[objects[0].arena as usize].entity)
-            .family_root();
-        let mut fetched = [(left.fetch, left.row), (right.fetch, right.row)];
-        fetched.sort_unstable();
-        let [(left_fetch, left_row), (right_fetch, right_row)] = fetched;
-        Ok(Error::new(
-            ErrorKind::InvalidData,
-            "snapshot-fetched-row-conflict",
-            format!(
-                "{} {}: the rows fetched at ({}, {}) and ({}, {}), each a fetch and its row's \
-                 ordinal there, hold unequal stored values for {members}",
-                family.identity(),
-                conflict.key,
-                left_fetch,
-                left_row,
-                right_fetch,
-                right_row,
-            ),
-        ))
-    }
 }
 
 /// Whether two stored values of one member are the same stored value: a

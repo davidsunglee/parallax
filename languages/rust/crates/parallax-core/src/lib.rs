@@ -55,7 +55,7 @@ pub use predicate::{
 };
 pub use provenance::{AttemptId, InsertionAuthority, Origin, ReadEvidence, RootId};
 pub use read_delivery::{
-    ClassifiedRoot, FetchedConcreteRows, FetchedGraph, MemberCells, ObjectLocation, RelatedEntries,
+    ClassifiedRoot, FetchedConcreteRows, FetchedGraph, FetchedRow, ObjectLocation, RelatedEntries,
     RootOutcomes, StoredDataIssue, StreamAfterPage, TreePositionEntries,
 };
 pub use read_planning::{IncludeTree, IncludedRelationship, ReadPlan, entity_named};

@@ -737,10 +737,10 @@ fn access(
         })
         .collect::<Result<_, _>>()?;
     let mut fanned = false;
-    for hop in path.split('.') {
+    for navigation in path.split('.') {
         let relationship = entity
-            .relationship(hop)
-            .ok_or_else(|| format!("{} has no relationship {hop}", entity.identity()))?;
+            .relationship(navigation)
+            .ok_or_else(|| format!("{} has no relationship {navigation}", entity.identity()))?;
         let many = super::reaches_many(relationship);
         fanned |= many;
         let mut next = Vec::new();
@@ -751,10 +751,10 @@ fn access(
                 }
                 continue;
             };
-            match members.get(hop) {
+            match members.get(navigation) {
                 None => {
                     return Err(format!(
-                        "the read retained no {path}: it did not include {hop}"
+                        "the read retained no {path}: it did not include {navigation}"
                     ));
                 }
                 Some(JsonValue::Sequence(targets)) => {

@@ -6,7 +6,7 @@ use std::pin::Pin;
 
 use parallax_core::{
     AuthoredMembers, Comparison, ConversionError, EntityMetadata, EntityRow, Error, ErrorKind,
-    FetchedGraph, IncludePath, MemberCells, MemberPosition, ObjectQuery, Operand, Origin, Path,
+    FetchedGraph, FetchedRow, IncludePath, MemberPosition, ObjectQuery, Operand, Origin, Path,
     ReadPlan, SubtypeSelection, Value,
 };
 
@@ -25,13 +25,13 @@ use crate::write::Assignment;
 /// order, passing over each framework-owned member.
 #[doc(hidden)]
 pub struct MemberReader<'f> {
-    cells: MemberCells<'f>,
+    row: FetchedRow<'f>,
     next: usize,
 }
 
 impl<'f> MemberReader<'f> {
-    pub(crate) fn new(cells: MemberCells<'f>) -> Self {
-        Self { cells, next: 0 }
+    pub(crate) fn new(row: FetchedRow<'f>) -> Self {
+        Self { row, next: 0 }
     }
 
     /// The next field's value, as the field's type.
@@ -40,7 +40,7 @@ impl<'f> MemberReader<'f> {
     ///
     /// When the stored value is not one the member admits.
     pub fn read<T: FieldType>(&mut self) -> Result<T, Error> {
-        let entity = self.cells.entity();
+        let entity = self.row.entity();
         while entity
             .member(MemberPosition::new(self.next))
             .framework_owned()
@@ -51,7 +51,7 @@ impl<'f> MemberReader<'f> {
         self.next += 1;
         // A read refuses an entity with a field no codec carries, and the
         // provider reads each cell as its field's declared type.
-        self.cells.decoded(member, |value| {
+        self.row.decoded(member, |value| {
             let codec = T::CODEC.unwrap_or_else(|| unreachable!());
             codec
                 .decode(value)
@@ -61,7 +61,7 @@ impl<'f> MemberReader<'f> {
 
     /// The values of the row's framework-owned members.
     pub(crate) fn framework_owned<F: FrameworkOwned>(&self) -> Result<F, Error> {
-        F::of(self.cells.entity(), |member| self.cells.value(member))
+        F::of(self.row.entity(), |member| self.row.value(member))
     }
 }
 

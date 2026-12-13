@@ -189,8 +189,14 @@ async fn invalid_stored_data_fails_the_read_in_both_representations() {
         failure(db.find(Wire::query("Wallet").eq("id", 1_i64)).await),
         invalid
     );
-    let error = db.find(Wallet::all()).await.unwrap_err();
-    assert!(error.to_string().contains("owner"), "{error}");
+    let checked = db.find(Wallet::all()).checked().await.unwrap();
+    let invalid = checked.iter().find_map(Result::err).unwrap();
+    let found: Vec<_> = invalid
+        .issues()
+        .iter()
+        .map(|issue| (issue.field(), issue.key()))
+        .collect();
+    assert_eq!(found, [(Some("owner"), Some(&[Value::Int64(1)][..]))]);
 }
 
 #[tokio::test(flavor = "multi_thread")]

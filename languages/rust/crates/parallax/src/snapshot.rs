@@ -14,8 +14,8 @@ use std::sync::Arc;
 
 use parallax_core::{
     AuthoredMembers, ClassifiedRoot, DomainModel, Edition, EntityId, EntityIdentity,
-    EntityMetadata, EntityRow, Error, ErrorKind, FetchedConcreteRows, FetchedGraph, IncludeTree,
-    MemberCells, MemberPosition, ObjectLocation, Origin, RootId, RootOutcomes, StoredDataIssue,
+    EntityMetadata, EntityRow, Error, ErrorKind, FetchedConcreteRows, FetchedGraph, FetchedRow,
+    IncludeTree, MemberPosition, ObjectLocation, Origin, RootId, RootOutcomes, StoredDataIssue,
     TreePositionEntries, Value, Version, WIRE_TYPE_KEY,
 };
 
@@ -52,7 +52,7 @@ pub trait Representation: sealed::Sealed + Send + Sync + 'static {
     type SnapshotObject: Send + Sync + 'static;
 
     #[doc(hidden)]
-    fn decode(cells: MemberCells<'_>) -> Result<Self::SnapshotObject, Error>;
+    fn decode(row: FetchedRow<'_>) -> Result<Self::SnapshotObject, Error>;
 
     /// The arena holding an object for each row `rows` holds, each decoded
     /// as the representation reads its entity, or where a row does not
@@ -87,8 +87,8 @@ impl<T: Entity> Representation for T {
     type Draft = T::Draft;
     type SnapshotObject = (T, T::FrameworkOwned);
 
-    fn decode(cells: MemberCells<'_>) -> Result<Self::SnapshotObject, Error> {
-        let mut reader = MemberReader::new(cells);
+    fn decode(row: FetchedRow<'_>) -> Result<Self::SnapshotObject, Error> {
+        let mut reader = MemberReader::new(row);
         let fields = T::decode(&mut reader)?;
         Ok((fields, reader.framework_owned()?))
     }
@@ -142,8 +142,8 @@ impl Representation for Wire {
     type Draft = WireDraft;
     type SnapshotObject = EntityRow;
 
-    fn decode(cells: MemberCells<'_>) -> Result<EntityRow, Error> {
-        cells.entity_row()
+    fn decode(row: FetchedRow<'_>) -> Result<EntityRow, Error> {
+        row.entity_row()
     }
 
     fn arena(_: &Root, rows: FetchedConcreteRows<'_>) -> Result<AnyObjectArena, PartialArena> {
