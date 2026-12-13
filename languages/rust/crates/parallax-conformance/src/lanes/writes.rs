@@ -311,6 +311,11 @@ pub(super) async fn rejected(context: &Context<'_>, write: &JsonValue) -> Result
         ));
     };
     let writes = Write::parse(&context.model, fields)?;
+    for write in writes.iter().filter(|write| write.owes_a_read()) {
+        if let Some(key) = write.key_value() {
+            context.hold_addressed(context.entity(&write.entity)?, &write.key, key);
+        }
+    }
     context
         .scoped
         .transact(async |tx| submit_all(context, tx, 0, &writes, |_, _| ()).await)

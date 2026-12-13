@@ -531,6 +531,40 @@ fn a_rejected_query_is_answered_by_the_rule_refusing_it_before_any_statement() {
 }
 
 #[test]
+fn a_rejected_keyed_write_is_answered_by_its_rule_whatever_rows_the_given_state_holds() {
+    let root = scratch("keyed-writes");
+    let adapter = adapter(&root, "");
+    fs::create_dir_all(root.join("core/compatibility/models")).unwrap();
+    fs::create_dir_all(root.join("core/compatibility/bindings")).unwrap();
+    fs::write(
+        root.join("core/compatibility/models/payments.yaml"),
+        "entities:\n  - name: Payment\n    table: payment\n    inheritance: { role: root, strategy: table-per-hierarchy, tag: { column: kind } }\n    attributes:\n      - { name: id, type: int64, primaryKey: true }\n      - { name: amount, type: 'numeric(18,2)' }\n      - { name: paidOn, type: date }\n  - name: Card\n    inheritance: { role: concrete-subtype, parent: Payment, tagValue: card }\n    attributes:\n      - { name: network, type: string, maxLength: 16, nullable: true }\n  - name: Cash\n    inheritance: { role: concrete-subtype, parent: Payment, tagValue: cash }\n    attributes:\n      - { name: tendered, type: 'numeric(18,2)', nullable: true }\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("core/compatibility/bindings/default.yaml"),
+        "postgres: { format_version: 1, backend: postgres, default: { schema: px } }\n",
+    )
+    .unwrap();
+    let sibling = case(
+        &root,
+        "sibling.yaml",
+        "shape: rejected\ntags: [slice-s-1, m-a]\nmodel: models/payments.yaml\nwhen:\n  write:\n    mutation: amend\n    entity: Card\n    row: { id: 10, tendered: 25.00 }\nthen:\n  rejectedRule: subtype-write-sibling-attribute\n",
+    );
+
+    let refused = adapter.run(&sibling, "pg-full").unwrap();
+
+    assert_eq!(refused.exit_code(), 0, "{}", refused.to_json());
+    assert!(
+        refused
+            .to_json()
+            .contains(r#""rejectedRule": "subtype-write-sibling-attribute""#),
+        "{}",
+        refused.to_json()
+    );
+}
+
+#[test]
 fn a_page_window_reads_any_count_the_page_api_accepts() {
     let window = |size: &str, offset: &str| {
         lanes::window(&parse_json(&format!(r#"{{"size": {size}, "offset": {offset}}}"#)).unwrap())
