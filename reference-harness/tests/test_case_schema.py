@@ -20,7 +20,9 @@ from typing import Any
 import pytest
 from jsonschema import Draft202012Validator
 
-from reference_harness.schema_validate import validate_tree
+from reference_harness.case import load_model
+from reference_harness.inheritance import Family
+from reference_harness.schema_validate import _check_object_query, validate_tree
 from reference_harness.schemas import build_registry, load_schemas
 
 _SCHEMA_PATH = (
@@ -45,6 +47,26 @@ def test_predicate_schema_resolves_the_shared_subtype_selection_reference() -> N
     predicate = load_schemas(_SCHEMA_PATH.parents[1])["predicate.schema.json"]
     validator = Draft202012Validator(predicate, registry=_REGISTRY)
     assert validator.is_valid({"narrow": {"to": ["Animal"], "operand": {"true": {}}}})
+
+
+@pytest.mark.parametrize(
+    "clause",
+    [
+        {"predicate": {"eq": {"path": "Cat.name", "value": "Rex"}}},
+        {"orderBy": [{"attr": "Cat.name"}]},
+    ],
+)
+def test_static_validation_rejects_sibling_references_after_result_narrowing(
+    clause: dict[str, Any],
+) -> None:
+    core = _SCHEMA_PATH.parents[1]
+    family = Family(load_model(core / "compatibility", "models/animal.yaml").entity_defs)
+    query = {"target": "Animal", "narrowTo": ["Dog"], "predicate": {"true": {}}, **clause}
+    errors: list[str] = []
+    schema = load_schemas(core)["object-query.schema.json"]
+    _check_object_query(query, schema, family, "query", errors, _REGISTRY)
+    assert len(errors) == 1
+    assert "subtype-attribute-outside-narrow-scope" in errors[0]
 
 
 def _is_valid(doc: dict[str, Any]) -> bool:

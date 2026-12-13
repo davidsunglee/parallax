@@ -46,11 +46,10 @@ from reference_harness.inheritance import (
     query_position,
     reads_no_concrete,
     tag_value_to_subtype,
-    validate_query_inheritance,
 )
 from reference_harness.object_query_oracle import assert_case_read
 from reference_harness.object_query_oracle import materialize as oracle_materialize
-from reference_harness.predicate_validate import validate_query_predicate
+from reference_harness.object_query_validate import validate_query_positions
 from reference_harness.schema_validate import _structurally_empty_read_problems
 from reference_harness.storage_layout import compile_storage_layout, position_projection
 from reference_harness.value_object_resolve import (
@@ -88,8 +87,7 @@ def _judge(defs: list[dict[str, Any]], position: str, **clauses: Any) -> None:
     that clause and letting every other take its unfiltered default.
     """
     query = {"target": position, "predicate": {"true": {}}, **clauses}
-    validate_query_inheritance(defs, query)
-    validate_query_predicate(defs, query)
+    validate_query_positions(Family(defs), query)
 
 
 # --- the family position a query reads --------------------------------------
@@ -354,9 +352,27 @@ def test_subtype_attribute_outside_narrow_scope_is_rejected() -> None:
 
 
 def test_inherited_attribute_is_always_in_scope() -> None:
-    # `name` is declared on the root Animal, so it is available to every concrete in
-    # any position — a root-position predicate on it is NOT a subtype-scope violation.
-    _judge(_animal_defs(), "Animal", predicate={"eq": {"path": "Animal.name", "value": "Rex"}})
+    _judge(_animal_defs(), "Dog", predicate={"eq": {"path": "Animal.name", "value": "Rex"}})
+
+
+def test_first_include_reference_must_cover_the_guarded_sources() -> None:
+    defs = load_model(_COMPATIBILITY_ROOT, "models/identifier-tph-document.yaml").entity_defs
+    defs = [
+        *defs,
+        {
+            "name": "Other",
+            "inheritance": {
+                "role": "concrete-subtype",
+                "parent": "parallax.compatibility.StringRoot",
+                "tagValue": "other",
+            },
+        },
+    ]
+    segments = [{"rel": "StringLeaf.children"}]
+    _judge(defs, "StringRoot", includes=[{"appliesTo": ["StringLeaf"], "segments": segments}])
+    with pytest.raises(RejectionError) as exc:
+        _judge(defs, "StringRoot", includes=[{"appliesTo": ["Other"], "segments": segments}])
+    assert exc.value.rule == SUBTYPE_ATTRIBUTE_OUTSIDE_NARROW_SCOPE
 
 
 def test_a_position_is_measured_against_the_entity_a_reference_names() -> None:
@@ -1676,6 +1692,13 @@ def _dormant_defs() -> list[dict[str, Any]]:
     return load_model(
         _COMPATIBILITY_ROOT, "models/dormant-position-layout-twin-columns.yaml"
     ).entity_defs
+
+
+def test_an_empty_position_still_distinguishes_unrelated_families() -> None:
+    _judge(_dormant_defs(), "Prototype", orderBy=[{"attr": "Gadget.id"}])
+    with pytest.raises(RejectionError) as exc:
+        _judge(_dormant_defs(), "Prototype", orderBy=[{"attr": "Craft.id"}])
+    assert exc.value.rule == ATTRIBUTE_OUTSIDE_ACTIVE_POSITION
 
 
 @pytest.mark.parametrize(

@@ -97,7 +97,6 @@ from .inheritance import (
     Family,
     reads_no_concrete,
     validate_family,
-    validate_query_inheritance,
 )
 from .keyed_write_validate import (
     KEYED_WRITE_REJECTED_RULES,
@@ -114,7 +113,7 @@ from .metamodel import validate_foundations
 from .object_query_oracle import assert_case_read
 from .object_query_oracle import row as object_query_row
 from .object_query_oracle.includes import refuse_path_past_back_reference
-from .object_query_validate import validate_object_query
+from .object_query_validate import validate_object_query, validate_query_positions
 from .pk_gen import (
     KEY_SEQUENCE,
     SEQUENCE_EXHAUSTION,
@@ -123,7 +122,6 @@ from .pk_gen import (
     validate_shared_allocators,
 )
 from .pk_gen import MODEL_REJECTED_RULES as PK_GEN_MODEL_REJECTED_RULES
-from .predicate_validate import validate_query_predicate
 from .predicate_write_validate import PREDICATE_WRITE_REJECTED_RULES, validate_predicate_write
 from .providers import Catalog, DatabaseProvider
 from .provisioning import apply_given, provision, provision_empty
@@ -745,9 +743,7 @@ def _assert_rejected(case: Case) -> None:
     A rejected case carries exactly one schema-valid ``when.objectQuery``,
     ``when.write``, inline ``when.model``, or dialect-keyed ``when.binding`` and
     names the violated rule in
-    ``then.rejectedRule``. A query runs ``validate_object_query``, Inheritance's
-    ``validate_query_inheritance``, and the back-reference rule over its Include
-    Paths, resolved against the position the query itself names.
+    ``then.rejectedRule``.
 
     A write is dispatched on the members it carries, in order, never on the rule
     the case names (`m-case-format` Rejected cases): a ``target`` is a
@@ -784,8 +780,7 @@ def _assert_rejected(case: Case) -> None:
             query = case.when["objectQuery"]
             # Inheritance selection / subtype-scope validation (m-object-query x
             # m-inheritance) decides the resolved position before typed literals.
-            validate_query_inheritance(case.model.entity_defs, query)
-            validate_query_predicate(case.model.entity_defs, query)
+            validate_query_positions(Family(case.model.entity_defs), query)
             validate_object_query(case.model.entity_defs, case.model.entity(query["target"]), query)
             refuse_path_past_back_reference(case.model, query)
         elif "write" in case.when:
@@ -3661,7 +3656,7 @@ def _run_statement_golden(case: Case, db: DatabaseProvider, dialect: str) -> Non
     # write-derivation oracle). It runs before provisioning because the rule it enforces
     # is a pre-SQL refusal: a read whose reference escapes its active position must fail
     # the case, not reach a database.
-    validate_query_inheritance(case.model.entity_defs, case.object_query)
+    validate_query_positions(Family(case.model.entity_defs), case.object_query)
     _assert_database_call_count(case, dialect)  # layer 5 (count)
     provision(case, db)
     assert_case_read(

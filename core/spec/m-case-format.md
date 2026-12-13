@@ -263,17 +263,9 @@ A read case and every scenario read step carry `target` only inside
 `objectQuery`. It identifies the queried position (`m-inheritance`), which
 can be abstract.
 
-The harness MUST check every queried-entity reference against `target`:
-top-level predicates, Sort Keys, nested Value Object paths, navigation
-relationships and first Include Path segments. A reference class's
-effective concrete set MUST be a subset of the target's (equality for
-non-inheritance Entities). Navigation predicates resolve against the
-related Entity instead.
-
-Reads must also satisfy `m-predicate`'s stricter active-position rule
-after `narrowTo` and enclosing `narrow` clauses, including the ordered
-position for Sort Keys. Validate each Subtype Selection pre-SQL. Use
-`rejected` cases to assert refusals.
+Before SQL, the harness checks references and Subtype Selections at
+their [active positions](m-object-query.md#target--the-queried-position).
+Use `rejected` cases to assert refusals.
 
 Abstract targets materialize complete concrete instances. Every
 materialized inheritance participant carries `_type` in `then.rows`,

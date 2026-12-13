@@ -79,9 +79,8 @@ from reference_harness.metamodel import (
 from reference_harness.metamodel import (
     MODEL_REJECTED_RULES as METAMODEL_MODEL_REJECTED_RULES,
 )
-from reference_harness.object_query_validate import validate_object_query
+from reference_harness.object_query_validate import validate_object_query, validate_query_positions
 from reference_harness.pk_gen import MODEL_REJECTED_RULES as PK_GEN_MODEL_REJECTED_RULES
-from reference_harness.predicate_validate import validate_query_predicate
 from reference_harness.relationship import (
     MODEL_REJECTED_RULES as RELATIONSHIP_MODEL_REJECTED_RULES,
 )
@@ -1599,7 +1598,7 @@ def test_a_member_named_row_inside_an_instruction_keeps_its_meaning() -> None:
 def _validate(model: str, target: str, predicate: dict[str, Any]) -> None:
     """Judge ``predicate`` at the queried position ``target`` of ``model``."""
     entity_defs = load_model(_COMPATIBILITY_ROOT, model).entity_defs
-    validate_query_predicate(entity_defs, {"target": target, "predicate": predicate})
+    validate_query_positions(Family(entity_defs), {"target": target, "predicate": predicate})
 
 
 def _customer(predicate: dict[str, Any]) -> None:
@@ -1752,7 +1751,9 @@ _SIBLING_REUSE: list[dict[str, Any]] = [
 
 
 def _holder(predicate: dict[str, Any]) -> None:
-    validate_query_predicate(_SIBLING_REUSE, {"target": "probe.Holder", "predicate": predicate})
+    validate_query_positions(
+        Family(_SIBLING_REUSE), {"target": "probe.Holder", "predicate": predicate}
+    )
 
 
 def test_a_reused_sibling_member_resolves_to_the_declaration_applicable_there() -> None:
