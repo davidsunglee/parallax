@@ -23,8 +23,8 @@ from .corpus_yaml import read_corpus_yaml
 from .execution_validate import validate_execution
 from .inheritance import (
     Family,
-    resolve_clamped_narrow,
     resolve_effective_definition,
+    resolve_query_result,
     validate_family_defs,
 )
 from .keyed_write_validate import (
@@ -33,10 +33,10 @@ from .keyed_write_validate import (
     validate_keyed_write,
 )
 from .metamodel import validate_foundations
+from .object_query_validate import validate_query_positions
 from .pk_gen import validate_shared_allocators
 from .predicate_write_validate import PredicateWriteValidationError, validate_predicate_write
 from .providers import DIALECT_CATALOG
-from .query_references import collect_query_reference_classes
 from .relationship import validate_relationship_declarations, validate_relationship_types
 from .retry_policy_validate import retry_policy_problems
 from .schemas import CoreSchemaValidator, build_registry, load_schemas
@@ -99,46 +99,6 @@ def _descriptor_entity_defs(descriptor: Any) -> list[dict[str, Any]]:
     return [entity] if isinstance(entity, dict) else []
 
 
-# --- Object Query self-consistency (m-case-format; m-inheritance) ------------
-#
-# A query names the entity it targets in its own `target`; the class part of every
-# queried-entity reference the query carries MUST be CONSISTENT with it. This is
-# one document checked against itself rather than two sibling fields reconciled.
-# It is FAMILY-AWARE (m-inheritance): a reference class is consistent when its
-# effective concrete-subtype set is a subset of the target's — an abstract root
-# names its whole family, an abstract subtype its concrete descendants, a concrete
-# subtype itself. For a non-inheritance entity the effective set is the entity
-# itself, so "subset" reduces to "equal". A navigation's INNER predicate resolves
-# against the RELATED entity, so it is intentionally not descended into.
-
-
-def _check_query_target(
-    query: Any,
-    family: Family | None,
-    label: str,
-    errors: list[str],
-) -> None:
-    """Assert every queried-entity reference class is family-consistent with ``target``."""
-    if not isinstance(query, dict):
-        return  # a malformed query is already a schema error
-    target = query.get("target")
-    if not isinstance(target, str):
-        return
-    classes: set[str] = set()
-    collect_query_reference_classes(query, classes)
-
-    def effective(name: str) -> set[str]:
-        return set(family.effective_concrete_set(name)) if family is not None else {name}
-
-    target_set = effective(target)
-    inconsistent = sorted(cls for cls in classes if not (effective(cls) <= target_set))
-    if inconsistent:
-        errors.append(
-            f"{label}: objectQuery target {target!r} is inconsistent with the "
-            f"queried-entity reference class(es) {inconsistent}"
-        )
-
-
 def _check_object_query(
     query: Any,
     schema: dict[str, Any],
@@ -151,15 +111,15 @@ def _check_object_query(
     encodings: Any = None,
     encodings_label: str | None = None,
 ) -> None:
-    """Validate one Object Query wherever a case carries one, plus its encodings.
-
-    *model_aware* is ``False`` for a `rejected` case, which authors a query a
-    model-aware rule refuses, so its own references are deliberately inconsistent
-    with its target.
-    """
-    _validate(query, schema, label, errors, registry)
-    if model_aware:
-        _check_query_target(query, family, label, errors)
+    """Leave model-aware validation of rejected queries to the rejection oracle."""
+    problem = validation_error(query, schema, registry)
+    if problem is not None:
+        errors.append(f"{label}: {problem}")
+    elif model_aware and family is not None:
+        try:
+            validate_query_positions(family, query)
+        except RejectionError as exc:
+            errors.append(f"{label}: {exc}")
         errors.extend(
             f"{label}: {problem}" for problem in validate_temporal_selections(query, family)
         )
@@ -551,39 +511,18 @@ never a ``_Position``, is a position this check cannot decide.
 """
 
 
-def _entity_position(entity: str, family: Family | None) -> _Position:
-    """*entity* as a position, over every concrete a node standing there could be."""
-    if family is None:
-        return (entity,)
-    return tuple(family.effective_concrete_set(entity))
-
-
 def _query_position(query: dict[str, Any], family: Family | None) -> _Position | None:
-    """An Object Query's **result** position — ``target`` as narrowed by ``narrowTo``.
-
-    `m-object-query` makes the Subtype Selection the position the query answers
-    at, so a narrowed read contributes only the concretes it can still return. An
-    abstract position contributes its whole effective concrete set, because such a
-    read materializes complete concrete instances and the case does not say which
-    one any node it hands over is.
-
-    A selection that does not resolve INSIDE the queried position states no
-    position, and falls back to the unnarrowed one: narrowing only ever removes
-    candidates, so the whole queried set is the strictest reading available and
-    cannot admit an assignment some coherent narrowing would refuse.
-    """
+    """Keep the full target for dependent checks if the query's narrowing is invalid."""
     target = query.get("target")
     if not isinstance(target, str):
         return None
-    queried = _entity_position(target, family)
-    narrow_to = query.get("narrowTo")
-    if family is None or not isinstance(narrow_to, list):
-        return queried
+    if family is None or target not in family.defs:
+        return (target,)
     try:
-        narrowed = resolve_clamped_narrow(family, list(queried), narrow_to)
+        result = resolve_query_result(family, query)
     except RejectionError:
-        return queried
-    return tuple(family.canonical_concrete_order(narrowed))
+        result = family.effective_concrete_set(target)
+    return tuple(family.canonical_concrete_order(result))
 
 
 def _structurally_empty_read_problems(case: dict[str, Any], family: Family | None) -> list[str]:

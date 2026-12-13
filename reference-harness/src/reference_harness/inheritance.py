@@ -1260,13 +1260,6 @@ def _check_reference_entity_name(family: Family, reference: Any, name: Any) -> N
         )
 
 
-def _check_member_reference(family: Family, reference: Any) -> None:
-    """Check the entity spelling of a ``Class.member`` reference (an ``attr`` or a
-    ``rel``), whose class part is the spelling up to its LAST dot."""
-    if isinstance(reference, str) and "." in reference:
-        _check_reference_entity_name(family, reference, reference.rpartition(".")[0])
-
-
 def resolve_subtype_selection(family: Family, to_list: Any) -> list[str]:
     """Resolve one Subtype Selection after duplicate and overlap checks."""
     names = [name for name in to_list if isinstance(name, str)] if isinstance(to_list, list) else []
@@ -1348,96 +1341,6 @@ def resolve_root_source_set(
     guard = path.get("appliesTo")
     source = resolve_clamped_narrow(family, result, guard) if isinstance(guard, list) else result
     return tuple(family.canonical_concrete_order(source))
-
-
-def validate_query_inheritance(entity_defs: list[dict[str, Any]], query: Any) -> None:
-    """Reject an Object Query that selects or references entities outside its position.
-
-    The read-side counterpart of the write-derivation oracle: it walks every clause
-    and raises :class:`RejectionError` with the violated ``m-inheritance`` selection
-    or positional-attribute rule. It runs on EVERY descriptor, not only one declaring
-    an inheritance family: a standalone entity's effective concrete set is itself, so
-    the same subset test rejects a reference naming an unrelated entity
-    (``attribute-outside-active-position``) with no special case.
-
-    Sort keys and Include guards share the predicate's result position.
-    """
-    family = Family(entity_defs)
-    if not isinstance(query, dict):
-        return
-    target = query.get("target")
-    if not isinstance(target, str) or target not in family.defs:
-        return
-    result = resolve_query_result(family, query)
-    for key in query.get("orderBy", []) or []:
-        if isinstance(key, dict):
-            _check_attribute_position(family, result, key.get("attr"))
-    _check_includes(family, result, query.get("includes", []) or [])
-
-
-def _check_includes(family: Family, result: list[str], paths: Any) -> None:
-    """A guard narrows result roots. A segment narrows its relationship target."""
-    for path in paths:
-        if not isinstance(path, dict):
-            continue
-        resolve_root_source_set(family, result, path)
-        segments = path.get("segments")
-        for segment in segments if isinstance(segments, list) else []:
-            rel = segment.get("rel") if isinstance(segment, dict) else None
-            _check_member_reference(family, rel)
-            narrow_to = segment.get("narrowTo") if isinstance(segment, dict) else None
-            if isinstance(rel, str) and isinstance(narrow_to, list):
-                for name in narrow_to:
-                    _check_reference_entity_name(family, name, name)
-                resolve_hop_effective_set(family, rel, narrow_to)
-
-
-def _check_attribute_position(family: Family, current_set: list[str], attr_ref: Any) -> None:
-    """Reject an attribute reference that is not applicable to the active position.
-
-    The rule is measured against the entity the reference NAMES, not the ancestor
-    that declares the member: ``m-predicate`` states it as "the active position's
-    effective set is a subset of the referenced Entity's". A reference is a claim
-    about which rows it addresses, so ``Dog.name`` addresses dogs whether or not
-    ``name`` is inherited — at a broader position it would lower to the shared
-    column and answer for cats and boars too, exactly the mis-answer the sibling
-    rules exist to prevent. The subset test is the whole rule and generalizes to a
-    standalone entity, whose effective set is itself; only the classification
-    splits, on whether a narrow could ever be the remedy — within the reference's
-    own inheritance family it can (``subtype-attribute-outside-narrow-scope``), and
-    outside it nothing can (``attribute-outside-active-position``).
-
-    The class part is the reference's spelling up to its LAST dot, so a canonically
-    spelled position (``<namespace>.<Entity>.<attribute>``) resolves to the entity it
-    names rather than to its leading namespace segment. A bare class part two
-    namespaces share resolves to no single entity and is refused before the position
-    is asked about at all.
-    """
-    if not isinstance(attr_ref, str) or "." not in attr_ref:
-        return
-    _check_member_reference(family, attr_ref)
-    cls, _, _attr_name = attr_ref.rpartition(".")
-    if cls not in family.defs:
-        return  # an unknown entity — other validation owns this
-    referenced = family.defs.canonical_key(cls)
-    possessing = set(family.effective_concrete_set(referenced))
-    if set(current_set) <= possessing:
-        return
-    root = family.root_of(referenced) or referenced
-    if set(current_set) <= set(family.effective_concrete_set(root)):
-        raise RejectionError(
-            SUBTYPE_ATTRIBUTE_OUTSIDE_NARROW_SCOPE,
-            f"attribute {attr_ref!r} names {referenced!r}, whose concrete-subtype set "
-            f"is {sorted(possessing)}; the current position {sorted(current_set)} is "
-            f"not narrowed within it, so the reference is not applicable to every "
-            f"concrete in scope",
-        )
-    raise RejectionError(
-        ATTRIBUTE_OUTSIDE_ACTIVE_POSITION,
-        f"attribute {attr_ref!r} names {referenced!r}, which shares no inheritance "
-        f"family with the active position {sorted(current_set)}, so no narrow makes "
-        f"it addressable here",
-    )
 
 
 # --- abstract-read materialization oracle (_type + projection) -----------------

@@ -1,21 +1,4 @@
-"""Independent predicate path and scope resolution over raw descriptor entities.
-
-A predicate path (`m-predicate`) is read from a SCOPE: the queried Entity
-position, which spells its paths Entity-qualified (`Order.customer.active`); an
-Entity position a scope binds — a to-many relationship's element or a
-path-targeted narrowing's target — which spells them relative (`sku`); the
-element a `many` value-object quantifier binds, also relative; or the scalar a
-scalar-collection quantifier binds, which has no fields at all. A path follows
-single value objects and to-one relationships and stops at the member it names:
-a scalar field, a value object, or a relationship.
-
-This module answers that resolution from the descriptor dictionaries a case's
-model declares, independently of any language implementation, for the harness
-callers that need it: the pre-SQL rejection walk, the literal preflight, and the
-reference-class collection. Each failure raises the
-:class:`~reference_harness.value_object_resolve.RejectionError` naming the rule
-`m-case-format` assigns it.
-"""
+"""Resolve Entity-qualified and relative predicate paths at their active positions."""
 
 from __future__ import annotations
 
@@ -47,6 +30,7 @@ __all__ = [
     "Terminal",
     "ValueObjectTerminal",
     "check_position",
+    "reference_entity",
     "resolve_path",
 ]
 
@@ -146,6 +130,12 @@ def resolve_path(family: Family, scope: Scope, path: str) -> Terminal:
             PREDICATE_SUBJECT_OUTSIDE_SCOPE,
             f"{path!r} is Entity-qualified inside a bound scope",
         )
+    key = reference_entity(family, named, path)
+    check_position(family, scope.key, scope.position, key, path)
+    return _walk_entity(family, path, members, key, scope.position, named_head=True)
+
+
+def reference_entity(family: Family, named: str, path: str) -> str:
     ambiguous = family.defs.ambiguous_spellings(named)
     if ambiguous:
         raise RejectionError(
@@ -154,19 +144,17 @@ def resolve_path(family: Family, scope: Scope, path: str) -> Terminal:
         )
     if named not in family.defs:
         raise RejectionError(PATH_UNKNOWN_MEMBER, f"{path!r} names no declared entity {named!r}")
-    key = family.defs.canonical_key(named)
-    check_position(family, key, scope.position, path)
-    return _walk_entity(family, path, members, key, scope.position, named_head=True)
+    return family.defs.canonical_key(named)
 
 
-def check_position(family: Family, key: str, position: tuple[str, ...], reference: str) -> None:
-    """Refuse a member of ``key`` addressed where ``position`` is not within it:
-    inside ``key``'s own family a narrowing could remedy it, outside nothing can."""
+def check_position(
+    family: Family, source: str, position: tuple[str, ...], key: str, reference: str
+) -> None:
+    """Only a reference within the same family can be made applicable by narrowing."""
     possessing = set(family.effective_concrete_set(key))
-    if set(position) <= possessing:
-        return
-    root = family.root_of(key) or key
-    if set(position) <= set(family.effective_concrete_set(root)):
+    if family.root_of(source) == family.root_of(key):
+        if set(position) <= possessing:
+            return
         raise RejectionError(
             SUBTYPE_ATTRIBUTE_OUTSIDE_NARROW_SCOPE,
             f"{reference!r} reads {key!r}, whose concrete-subtype set is {sorted(possessing)}; "
@@ -214,7 +202,7 @@ def _family_member(
             if member is None:
                 continue
             try:
-                check_position(family, candidate, position, path)
+                check_position(family, key, position, candidate, path)
             except RejectionError as outside:
                 refusal = refusal or outside
                 break

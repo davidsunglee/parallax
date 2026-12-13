@@ -1,33 +1,18 @@
-"""Model-aware Object Query clause validation for the ``rejected`` case shape.
-
-A query `rejected` case (m-case-format) carries a SCHEMA-VALID `m-object-query`
-document that a model-aware resolver MUST refuse **before any SQL is emitted**.
-The predicate is judged by :mod:`predicate_validate`; this module judges the
-value-object rules of the query's other clauses and raises
-:class:`~reference_harness.value_object_resolve.RejectionError` naming the
-violated rule:
-
-* an **Include Path** segment aimed at a value object — value objects are
-  reached only by value through their owner, never navigated to
-  (m-value-object contract 4, m-read-planning);
-* a **Sort Key** or a **Subtype Selection** rooted at a
-  value object — a value object is not a queryable root entity (m-value-object
-  contract 5);
-* a **Sort Key** over a scalar collection, which is not one scalar value;
-* a **Sort Key** repeating an attribute an earlier key already orders by,
-  compared by the Entity declaring it (m-object-query).
-
-The reference harness (a non-normative oracle) runs this so the reference
-implementation actually rejects what the `rejected` cases pin — the same refusal
-each language implementation must make.
-"""
+"""Resolve Object Query positions and classify invalid query clauses before SQL."""
 
 from __future__ import annotations
 
 from typing import Any
 
 from .case import Entity
-from .inheritance import Family
+from .inheritance import (
+    Family,
+    resolve_hop_effective_set,
+    resolve_query_result,
+    resolve_root_source_set,
+)
+from .predicate_paths import EntityScope, check_position, reference_entity
+from .predicate_validate import validate_predicate
 from .value_object_resolve import (
     DEEP_FETCH_VALUE_OBJECT_SEGMENT,
     FIND_ROOT_VALUE_OBJECT,
@@ -36,6 +21,28 @@ from .value_object_resolve import (
     RejectionError,
     find_top_value_object,
 )
+
+
+def validate_query_positions(family: Family, query: dict[str, Any]) -> None:
+    """Check each clause where it applies, before a predicate can narrow its own scope."""
+    target = query["target"]
+    key = reference_entity(family, target, target)
+    result = resolve_query_result(family, query)
+    scope = EntityScope(key, tuple(result), bound=False)
+    for sort in query.get("orderBy", []):
+        attr = sort["attr"]
+        owner = reference_entity(family, attr.rpartition(".")[0], attr)
+        check_position(family, key, scope.position, owner, attr)
+    for path in query.get("includes", []):
+        source = resolve_root_source_set(family, result, path)
+        for index, segment in enumerate(path["segments"]):
+            rel = segment["rel"]
+            owner = reference_entity(family, rel.rpartition(".")[0], rel)
+            if index == 0 and source is not None:
+                check_position(family, key, source, owner, rel)
+            if "narrowTo" in segment:
+                resolve_hop_effective_set(family, rel, segment["narrowTo"])
+    validate_predicate(family, scope, query.get("predicate"))
 
 
 def validate_object_query(entity_defs: list[dict[str, Any]], entity: Entity, query: Any) -> None:

@@ -1,14 +1,4 @@
-"""Model-aware predicate validation for the ``rejected`` case shape.
-
-A rejected predicate (`m-case-format` Rejected cases) is schema-valid but
-violates an `m-predicate` rule a model-aware resolver MUST apply before any SQL.
-This walk judges every node in tree order at the scope it is written in, each
-operation subject first: its path and scope, then the operator's applicability
-to the member reached, then each typed literal, then a range's bound order.
-Quantifiers and relationship matches bind the scope their ``where`` is judged
-in, and a ``narrow`` narrows the position its operand is judged at. The first violation raises the
-:class:`~reference_harness.value_object_resolve.RejectionError` naming its rule.
-"""
+"""Validate predicates in their active scope before SQL execution."""
 
 from __future__ import annotations
 
@@ -18,7 +8,6 @@ from .inheritance import (
     NARROW_OUTSIDE_RELATIONSHIP_TARGET,
     Family,
     resolve_clamped_narrow,
-    resolve_query_result,
 )
 from .predicate_paths import (
     ElementScope,
@@ -43,7 +32,7 @@ from .value_object_resolve import (
     is_string_member,
 )
 
-__all__ = ["SCALAR_OPERATION_TAGS", "validate_predicate", "validate_query_predicate"]
+__all__ = ["SCALAR_OPERATION_TAGS", "validate_predicate"]
 
 _COMPARISON_TAGS = frozenset(
     {"eq", "notEq", "greaterThan", "greaterThanEquals", "lessThan", "lessThanEquals"}
@@ -225,19 +214,3 @@ def _narrow(family: Family, scope: Scope, body: dict[str, Any]) -> None:
             terminal.target, tuple(narrowed), True, NARROW_OUTSIDE_RELATIONSHIP_TARGET
         )
     validate_predicate(family, inner, body.get("operand"))
-
-
-def validate_query_predicate(entity_defs: list[dict[str, Any]], query: Any) -> None:
-    """Reject an Object Query's predicate pre-SQL, judged at the queried
-    position its result narrowing leaves."""
-    if not isinstance(query, dict):
-        return
-    family = Family(entity_defs)
-    target = query.get("target")
-    if not isinstance(target, str) or target not in family.defs:
-        return
-    key = family.defs.canonical_key(target)
-    position = resolve_query_result(family, query)
-    validate_predicate(
-        family, EntityScope(key, tuple(position), bound=False), query.get("predicate")
-    )

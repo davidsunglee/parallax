@@ -1,0 +1,19 @@
+model: models/animal.yaml
+tags: [m-inheritance, m-object-query, m-predicate, m-sql, table-per-hierarchy, slice-snapshot-1]
+shape: read
+when:
+  objectQuery:
+    target: parallax.compatibility.Dog
+    predicate:
+      eq: { path: parallax.compatibility.Animal.name, value: Rex }
+    orderBy:
+      - attr: parallax.compatibility.Animal.id
+then:
+  statements:
+    - sql:
+        postgres: select t0.id, t0.name, t0.owner_id, t0.license_id, t0.bark_volume from px.animal t0 where t0.name = ? and t0.kind = ? order by t0.id asc
+      binds: [Rex, dog]
+  referenceSql: select id, name, owner_id, license_id, bark_volume from px.animal where name = 'Rex' and kind = 'dog' order by id
+  rows:
+    - { id: 1, name: Rex, owner_id: 10, license_id: L-100, bark_volume: 7, _type: parallax.compatibility.Dog }
+  databaseCalls: 1

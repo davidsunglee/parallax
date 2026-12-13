@@ -2579,6 +2579,7 @@ CASE_SKIP_REASONS: Final[dict[str, str]] = {
     "m-pk-gen-025": _KEY_AHEAD_OF_INSERT_REASON,
     # -- m-inheritance: rows-form representative siblings ------------------- #
     "m-inheritance-002": _TPH_ROW_SIBLING_REASON,
+    "m-inheritance-191": _TPH_ROW_SIBLING_REASON,
     "m-inheritance-004": _TPH_ROW_SIBLING_REASON,
     "m-inheritance-011": _TPH_ROW_SIBLING_REASON,
     "m-inheritance-014": _TPH_ROW_SIBLING_REASON,
