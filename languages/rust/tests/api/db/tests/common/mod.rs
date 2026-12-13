@@ -4,9 +4,13 @@
 )]
 
 use std::fmt;
+use std::time::Duration;
 
 use parallax::prelude::*;
-use parallax::{Database, ErrorKind, ScopedDatabase};
+use parallax::{
+    CheckedSnapshotStream, Database, Error, ErrorKind, InvalidRoot, Node, Representation,
+    ScopedDatabase, SnapshotStream,
+};
 pub use parallax_fixture_db::TestDatabase;
 use parallax_fixture_db::{PINNED_POSTGRES, provisioner};
 use parallax_postgres::{PostgresAdapter, PostgresBinding};
@@ -169,4 +173,148 @@ pub async fn logged_writes(database: &TestDatabase) -> Vec<String> {
         .into_iter()
         .filter_map(|row| row.into_iter().next().flatten())
         .collect()
+}
+
+#[derive(Entity, Debug)]
+#[parallax(table = "orders", optimistic_locking(version: i32))]
+#[parallax(one_to_many(items: Item, join(id = order_id), order_by(id)))]
+pub struct Order {
+    #[parallax(primary_key)]
+    pub id: i64,
+    pub region: Option<String>,
+}
+
+/// No version member: a writable transaction's read of it takes a shared
+/// row lock.
+#[derive(Entity, Debug)]
+#[parallax(table = "items")]
+#[parallax(reverse_of(order: Order.items))]
+pub struct Item {
+    #[parallax(primary_key)]
+    pub id: i64,
+    pub order_id: i64,
+}
+
+pub fn order_model() -> TypedModel {
+    TypedModel::builder()
+        .entity::<Order>()
+        .entity::<Item>()
+        .build()
+        .unwrap()
+}
+
+/// Orders 1 to 5 in the regions east, none, west, none and east. Order 1
+/// holds items 10 and 11, orders 2, 3 and 5 hold one item each, and order 4
+/// holds none.
+pub async fn order_database() -> TestDatabase {
+    let database = provisioner().provision(&PINNED_POSTGRES).await;
+    database
+        .create_tables(order_model().domain_model(), binding())
+        .await;
+    database
+        .query(
+            "create extension if not exists pgrowlocks; \
+             insert into px.orders (id, region, version) values \
+             (1, 'east', 1), (2, null, 1), (3, 'west', 1), (4, null, 1), (5, 'east', 1); \
+             insert into px.items (id, order_id) values \
+             (10, 1), (11, 1), (20, 2), (30, 3), (50, 5)",
+        )
+        .await;
+    database
+}
+
+/// A scope of the order model whose adapter holds `connections`
+/// connections and waits a moment at most for one.
+pub async fn order_scope(database: &TestDatabase, connections: usize) -> ScopedDatabase {
+    let adapter = PostgresAdapter::builder(database.endpoint().max_size(connections))
+        .acquire_timeout(Duration::from_secs(2))
+        .build();
+    Database::connect(adapter, order_model(), binding())
+        .await
+        .unwrap()
+        .using_database_login()
+}
+
+/// The rows of `table` a transaction holds a row lock on, by key.
+pub async fn locked(database: &TestDatabase, table: &str) -> Vec<i64> {
+    database
+        .query(&format!(
+            "select r.id from pgrowlocks('px.{table}') l \
+             join px.{table} r on r.ctid = l.locked_row order by r.id"
+        ))
+        .await
+        .into_iter()
+        .filter_map(|row| row.into_iter().next().flatten())
+        .map(|id| id.parse().unwrap())
+        .collect()
+}
+
+/// Every root `stream` delivers and the error it ends with, asserting that
+/// it then yields nothing.
+pub async fn drained<R: Representation>(
+    stream: &mut SnapshotStream<'_, R>,
+) -> (Vec<Node<R>>, Option<Error>) {
+    drain(async || stream.try_next().await).await
+}
+
+/// Every root or invalid root `stream` delivers and the error it ends with,
+/// asserting that it then yields nothing.
+pub async fn drained_checked<R: Representation>(
+    stream: &mut CheckedSnapshotStream<'_, R>,
+) -> (Vec<Result<Node<R>, InvalidRoot>>, Option<Error>) {
+    drain(async || stream.try_next().await).await
+}
+
+async fn drain<T>(
+    mut next: impl AsyncFnMut() -> Result<Option<T>, Error>,
+) -> (Vec<T>, Option<Error>) {
+    let mut roots = Vec::new();
+    let error = loop {
+        match next().await {
+            Ok(Some(root)) => roots.push(root),
+            Ok(None) => break None,
+            Err(error) => break Some(error),
+        }
+    };
+    assert!(next().await.unwrap().is_none(), "the stream ends once");
+    (roots, error)
+}
+
+/// Stores SQL NULL in `column` of the row of `table` whose `id` is the SQL
+/// literal `id`, after dropping the column's not-null constraint: stored
+/// state written past the framework.
+pub async fn store_null(database: &TestDatabase, table: &str, column: &str, id: impl fmt::Display) {
+    database
+        .query(&format!(
+            "alter table px.{table} alter column {column} drop not null; \
+             update px.{table} set {column} = null where id = {id}"
+        ))
+        .await;
+}
+
+/// Stores the SQL literal `literal` in `column` of the row of `table`
+/// whose `id` is the SQL literal `id`: stored state written past the
+/// framework.
+pub async fn store_literal(
+    database: &TestDatabase,
+    table: &str,
+    column: &str,
+    id: impl fmt::Display,
+    literal: &str,
+) {
+    database
+        .query(&format!(
+            "update px.{table} set {column} = {literal} where id = {id}"
+        ))
+        .await;
+}
+
+/// Changes the stored type of `column` of `table` to `sql_type`, which may
+/// end in the `using` clause converting its stored values.
+pub async fn retype_column(database: &TestDatabase, table: &str, column: &str, sql_type: &str) {
+    database
+        .query(&format!(
+            "alter table px.{table} alter column {column} type {sql_type}"
+        ))
+        .await;
 }

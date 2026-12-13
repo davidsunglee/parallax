@@ -3,62 +3,16 @@
 
 mod common;
 
-use common::{AppError, failure};
+use common::{
+    AppError, Item, Order, OrderFields, OrderRelationships, TestDatabase, failure, locked,
+    order_database, order_scope,
+};
 use parallax::prelude::*;
-use parallax::{Concurrency, Database, ErrorKind, Node, ScopedDatabase, SnapshotPage, Value, Wire};
-use parallax_fixture_db::{PINNED_POSTGRES, TestDatabase, provisioner};
-use parallax_postgres::PostgresBinding;
+use parallax::{Concurrency, ErrorKind, Node, ScopedDatabase, SnapshotPage, Value, Wire};
 
-#[derive(Entity, Debug)]
-#[parallax(table = "pg_order", optimistic_locking(version: i32))]
-#[parallax(one_to_many(items: Item, join(id = order_id), order_by(id)))]
-pub struct Order {
-    #[parallax(primary_key)]
-    pub id: i64,
-    pub region: Option<String>,
-}
-
-/// No version member: a writable transaction's read of it takes a shared
-/// row lock.
-#[derive(Entity, Debug)]
-#[parallax(table = "pg_item")]
-#[parallax(reverse_of(order: Order.items))]
-pub struct Item {
-    #[parallax(primary_key)]
-    pub id: i64,
-    pub order_id: i64,
-}
-
-fn model() -> TypedModel {
-    TypedModel::builder()
-        .entity::<Order>()
-        .entity::<Item>()
-        .build()
-        .unwrap()
-}
-
-/// Orders 1 to 5 in the regions east, none, west, none and east. Order 1
-/// holds items 10 and 11, orders 2, 3 and 5 hold one item each, and order 4
-/// holds none.
 async fn orders() -> (TestDatabase, ScopedDatabase) {
-    let database = provisioner().provision(&PINNED_POSTGRES).await;
-    let binding = PostgresBinding::default().default_schema("px");
-    database
-        .create_tables(model().domain_model(), binding.clone())
-        .await;
-    database
-        .query(
-            "create extension if not exists pgrowlocks; \
-             insert into px.pg_order (id, region, version) values \
-             (1, 'east', 1), (2, null, 1), (3, 'west', 1), (4, null, 1), (5, 'east', 1); \
-             insert into px.pg_item (id, order_id) values \
-             (10, 1), (11, 1), (20, 2), (30, 3), (50, 5)",
-        )
-        .await;
-    let db = Database::connect(common::adapter(&database), model(), binding)
-        .await
-        .unwrap()
-        .using_database_login();
+    let database = order_database().await;
+    let db = order_scope(&database, 2).await;
     (database, db)
 }
 
@@ -162,8 +116,8 @@ async fn a_page_delivers_roots_tied_where_storage_lost_its_key_constraint() {
     let (database, db) = orders().await;
     database
         .query(
-            "alter table px.pg_order drop constraint pg_order_pkey; \
-             insert into px.pg_order (id, region, version) values (2, 'north', 1)",
+            "alter table px.orders drop constraint orders_pkey; \
+             insert into px.orders (id, region, version) values (2, 'north', 1)",
         )
         .await;
     let page = db.page(Order::all(), 3).await.unwrap();
@@ -194,27 +148,13 @@ async fn a_page_includes_for_its_roots_and_its_nodes_outlive_it() {
     assert!(!wire.has_next());
 }
 
-/// The rows of `table` a transaction holds a row lock on, by key.
-async fn locked(database: &TestDatabase, table: &str) -> Vec<i64> {
-    database
-        .query(&format!(
-            "select r.id from pgrowlocks('px.{table}') l \
-             join px.{table} r on r.ctid = l.locked_row order by r.id"
-        ))
-        .await
-        .into_iter()
-        .filter_map(|row| row.into_iter().next().flatten())
-        .map(|id| id.parse().unwrap())
-        .collect()
-}
-
 #[tokio::test(flavor = "multi_thread")]
 async fn a_page_s_lookahead_root_contributes_no_key_to_what_its_roots_include() {
     let (database, db) = orders().await;
     let (page, locked) = db
         .transact(async |tx| {
             let page = tx.page(Order::all().include(OrderFields::items), 1).await?;
-            Ok::<_, AppError>((keys(&page), locked(&database, "pg_item").await))
+            Ok::<_, AppError>((keys(&page), locked(&database, "items").await))
         })
         .await
         .unwrap();
@@ -232,7 +172,7 @@ async fn every_reader_reads_a_page_and_a_locking_one_locks_the_roots_it_selects_
             Ok::<_, AppError>((
                 page.iter().map(|item| item.id).collect::<Vec<_>>(),
                 page.has_next(),
-                locked(&database, "pg_item").await,
+                locked(&database, "items").await,
             ))
         })
         .await
@@ -241,7 +181,7 @@ async fn every_reader_reads_a_page_and_a_locking_one_locks_the_roots_it_selects_
     let optimistic = db
         .transact(async |tx| {
             let page = tx.page(Order::all(), 2).offset(3).await?;
-            Ok::<_, AppError>((keys(&page), locked(&database, "pg_order").await))
+            Ok::<_, AppError>((keys(&page), locked(&database, "orders").await))
         })
         .await
         .unwrap();
@@ -255,7 +195,7 @@ async fn every_reader_reads_a_page_and_a_locking_one_locks_the_roots_it_selects_
         .transact(async |tx| {
             let page = tx.page(Item::all(), 2).offset(1).await?;
             let read = page.iter().map(|item| item.id).collect::<Vec<_>>();
-            let locked = locked(&database, "pg_item").await;
+            let locked = locked(&database, "items").await;
             let item = page.first().unwrap();
             tx.amend(item.edit(|item| item.order_id.set(2))).await?;
             Ok::<_, AppError>((read, page.has_next(), locked))
@@ -281,7 +221,7 @@ async fn every_reader_reads_a_page_and_a_locking_one_locks_the_roots_it_selects_
         .with_concurrency_preference(Concurrency::Locking)
         .transact(async |tx| {
             let page = tx.page(Order::all(), 2).offset(1).await?;
-            Ok::<_, AppError>((keys(&page), locked(&database, "pg_order").await))
+            Ok::<_, AppError>((keys(&page), locked(&database, "orders").await))
         })
         .await
         .unwrap();
@@ -290,5 +230,5 @@ async fn every_reader_reads_a_page_and_a_locking_one_locks_the_roots_it_selects_
         ((vec![2, 3], true), vec![2, 3, 4]),
         "a versioned root read under Locking locks as an unversioned one does"
     );
-    assert_eq!(locked(&database, "pg_order").await, Vec::<i64>::new());
+    assert_eq!(locked(&database, "orders").await, Vec::<i64>::new());
 }

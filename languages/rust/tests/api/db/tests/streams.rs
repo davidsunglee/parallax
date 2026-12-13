@@ -6,119 +6,44 @@ mod common;
 
 use std::time::Duration;
 
-use common::{AppError, app_failure};
+use common::{
+    AppError, Item, Order, OrderFields, OrderRelationships, TestDatabase, app_failure, drained,
+    locked, order_database, order_scope, retype_column,
+};
 use futures_util::StreamExt;
 use futures_util::stream::FusedStream;
 use parallax::prelude::*;
-use parallax::{
-    Concurrency, Database, Error, ErrorKind, Node, Readable, ScopedDatabase, SnapshotStream, Value,
-    Wire,
-};
-use parallax_fixture_db::{PINNED_POSTGRES, TestDatabase, provisioner};
-use parallax_postgres::{PostgresAdapter, PostgresBinding};
+use parallax::{Concurrency, Error, ErrorKind, Node, ScopedDatabase, SnapshotStream, Value, Wire};
 use tokio::time::{sleep, timeout};
 
-#[derive(Entity, Debug)]
-#[parallax(table = "st_order", optimistic_locking(version: i32))]
-#[parallax(one_to_many(items: Item, join(id = order_id), order_by(id)))]
-pub struct Order {
-    #[parallax(primary_key)]
-    pub id: i64,
-    pub region: Option<String>,
-}
-
-/// No version member: a writable transaction's read of it takes a shared
-/// row lock.
-#[derive(Entity, Debug)]
-#[parallax(table = "st_item")]
-#[parallax(reverse_of(order: Order.items))]
-pub struct Item {
-    #[parallax(primary_key)]
-    pub id: i64,
-    pub order_id: i64,
-}
-
-fn model() -> TypedModel {
-    TypedModel::builder()
-        .entity::<Order>()
-        .entity::<Item>()
-        .build()
-        .unwrap()
-}
-
-fn binding() -> PostgresBinding {
-    PostgresBinding::default().default_schema("px")
-}
-
-/// Orders 1 to 5 in the regions east, none, west, none and east. Order 1
-/// holds items 10 and 11, orders 2, 3 and 5 hold one item each, and order 4
-/// holds none.
-async fn database() -> TestDatabase {
-    let database = provisioner().provision(&PINNED_POSTGRES).await;
-    database
-        .create_tables(model().domain_model(), binding())
-        .await;
-    database
-        .query(
-            "create extension if not exists pgrowlocks; \
-             insert into px.st_order (id, region, version) values \
-             (1, 'east', 1), (2, null, 1), (3, 'west', 1), (4, null, 1), (5, 'east', 1); \
-             insert into px.st_item (id, order_id) values \
-             (10, 1), (11, 1), (20, 2), (30, 3), (50, 5)",
-        )
-        .await;
-    database
-}
-
-/// A scope whose adapter holds `connections` connections and waits a
-/// moment at most for one.
-async fn scope(database: &TestDatabase, connections: usize) -> ScopedDatabase {
-    let adapter = PostgresAdapter::builder(database.endpoint().max_size(connections))
-        .acquire_timeout(Duration::from_secs(2))
-        .build();
-    Database::connect(adapter, model(), binding())
-        .await
-        .unwrap()
-        .using_database_login()
-}
-
-/// Every key `stream` delivers, and what it answers after its last root.
-async fn drained<R: Readable>(
-    mut stream: SnapshotStream<'_, Order>,
-    _: &R,
-) -> (Vec<i64>, Result<Option<Node<Order>>, Error>) {
-    let mut keys = Vec::new();
-    loop {
-        match stream.try_next().await {
-            Ok(Some(order)) => keys.push(order.id),
-            ended => return (keys, ended.and(stream.try_next().await)),
-        }
-    }
+fn ids(orders: &[Node<Order>]) -> Vec<i64> {
+    orders.iter().map(|order| order.id).collect()
 }
 
 /// The keys `query` delivers through streams of pages of one, two, three
 /// and nine roots, and of the default size, which must agree.
 async fn keys(db: &ScopedDatabase, query: impl Fn() -> parallax::TypedQuery<Order>) -> Vec<i64> {
-    let (whole, ended) = drained(db.stream(query()), db).await;
-    assert!(matches!(ended, Ok(None)));
+    let (whole, ended) = drained(&mut db.stream(query())).await;
+    assert!(ended.is_none());
+    let whole = ids(&whole);
     for size in [1, 2, 3, 9] {
-        let (keys, ended) = drained(db.stream(query()).page_size(size), db).await;
-        assert_eq!(keys, whole, "pages of {size}");
-        assert!(matches!(ended, Ok(None)));
+        let (roots, ended) = drained(&mut db.stream(query()).page_size(size)).await;
+        assert_eq!(ids(&roots), whole, "pages of {size}");
+        assert!(ended.is_none());
     }
     whole
 }
 
 /// The kind and code of a failure a stream reported.
-fn refused(ended: Result<Option<Node<Order>>, Error>) -> (ErrorKind, &'static str) {
-    let error = ended.unwrap_err();
+fn refused(error: Option<Error>) -> (ErrorKind, &'static str) {
+    let error = error.unwrap();
     (error.kind(), error.code())
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_stream_delivers_every_root_in_the_order_a_page_follows_whatever_its_page_size() {
-    let database = database().await;
-    let db = scope(&database, 2).await;
+    let database = order_database().await;
+    let db = order_scope(&database, 2).await;
     assert_eq!(keys(&db, Order::all).await, [1, 2, 3, 4, 5]);
     assert_eq!(
         keys(&db, || Order::all().order_by(|o| o.region.asc())).await,
@@ -153,11 +78,12 @@ async fn a_stream_delivers_every_root_in_the_order_a_page_follows_whatever_its_p
         [5, 4, 3],
         "the cap bounds every page"
     );
-    let mut wire = db.stream(Wire::query("Order")).page_size(2);
-    let mut wire_keys = Vec::new();
-    while let Some(order) = wire.try_next().await.unwrap() {
-        wire_keys.push(order.to_wire().get("id").cloned());
-    }
+    let (wire, ended) = drained(&mut db.stream(Wire::query("Order")).page_size(2)).await;
+    let wire_keys: Vec<_> = wire
+        .iter()
+        .map(|order| order.to_wire().get("id").cloned())
+        .collect();
+    assert!(ended.is_none());
     assert_eq!(wire_keys, [1, 2, 3, 4, 5].map(|id| Some(Value::Int64(id))));
 }
 
@@ -181,8 +107,8 @@ mod elsewhere {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_stream_opens_from_any_module_on_any_reader() {
-    let database = database().await;
-    let db = scope(&database, 2).await;
+    let database = order_database().await;
+    let db = order_scope(&database, 2).await;
     let east = || Some("east".to_owned());
     let expected = vec![east(), None, Some("west".to_owned()), None, east()];
     assert_eq!(elsewhere::regions(&db).await.unwrap(), expected);
@@ -195,11 +121,11 @@ async fn a_stream_opens_from_any_module_on_any_reader() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn opening_a_stream_reaches_nothing_and_a_page_failure_follows_the_roots_before_it() {
-    let database = database().await;
-    let db = scope(&database, 2).await;
-    let (keys, ended) = drained(db.stream(Order::all()).page_size(0), &db).await;
+    let database = order_database().await;
+    let db = order_scope(&database, 2).await;
+    let (roots, ended) = drained(&mut db.stream(Order::all()).page_size(0)).await;
     assert_eq!(
-        (keys, refused(ended)),
+        (ids(&roots), refused(ended)),
         (vec![], (ErrorKind::Usage, "query-clause-invalid"))
     );
 
@@ -208,10 +134,10 @@ async fn opening_a_stream_reaches_nothing_and_a_page_failure_follows_the_roots_b
         .page_size(2);
     let first = orders.try_next().await.unwrap().unwrap();
     let second = orders.try_next().await.unwrap().unwrap();
-    database.query("drop table px.st_item").await;
-    let unopened = db.stream(Order::all().include(OrderFields::items));
+    database.query("drop table px.items").await;
+    let mut unopened = db.stream(Order::all().include(OrderFields::items));
     assert_eq!(
-        refused(orders.try_next().await),
+        refused(orders.try_next().await.err()),
         (ErrorKind::Database, "database-statement-failed")
     );
     assert!(
@@ -219,9 +145,9 @@ async fn opening_a_stream_reaches_nothing_and_a_page_failure_follows_the_roots_b
         "a failure is reported once"
     );
     assert!(orders.is_terminated());
-    let (keys, ended) = drained(unopened, &db).await;
+    let (roots, ended) = drained(&mut unopened).await;
     assert_eq!(
-        (keys, refused(ended).0),
+        (ids(&roots), refused(ended).0),
         (vec![], ErrorKind::Database),
         "the stream opened before the table was dropped first reads after it"
     );
@@ -231,8 +157,8 @@ async fn opening_a_stream_reaches_nothing_and_a_page_failure_follows_the_roots_b
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_stream_shows_its_progress_and_reads_a_stored_coordinate_as_find_reads_it() {
-    let database = database().await;
-    let db = scope(&database, 2).await;
+    let database = order_database().await;
+    let db = order_scope(&database, 2).await;
     let mut orders = db.stream(Order::all()).page_size(9);
     assert_eq!(
         format!("{orders:?}"),
@@ -240,26 +166,30 @@ async fn a_stream_shows_its_progress_and_reads_a_stored_coordinate_as_find_reads
     );
     orders.try_next().await.unwrap();
     assert!(format!("{orders:?}").contains("\"ready\""));
-    while orders.try_next().await.unwrap().is_some() {}
+    assert!(drained(&mut orders).await.1.is_none());
     assert!(format!("{orders:?}").contains("\"ended\""));
 
-    database
-        .query("alter table px.st_order alter column region type integer using length(region)")
-        .await;
+    retype_column(
+        &database,
+        "orders",
+        "region",
+        "integer using length(region)",
+    )
+    .await;
     let by_region = || Order::all().order_by(|o| o.region.asc());
     let found = db.find(by_region()).await.unwrap_err();
-    let (keys, ended) = drained(db.stream(by_region()), &db).await;
-    let streamed = ended.unwrap_err();
+    let (roots, ended) = drained(&mut db.stream(by_region())).await;
+    let streamed = ended.unwrap();
     assert_eq!(
-        (keys, streamed.kind(), streamed.code()),
+        (ids(&roots), streamed.kind(), streamed.code()),
         (vec![], found.kind(), found.code())
     );
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_scope_stream_holds_no_connection_between_pages_and_owns_its_scope() {
-    let database = database().await;
-    let db = scope(&database, 1).await;
+    let database = order_database().await;
+    let db = order_scope(&database, 1).await;
     let mut orders = db.stream(Order::all()).page_size(2);
     let mut keys = Vec::new();
     while let Some(order) = orders.try_next().await.unwrap() {
@@ -295,17 +225,21 @@ async fn a_scope_stream_holds_no_connection_between_pages_and_owns_its_scope() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn each_page_includes_for_its_own_roots_and_a_retained_node_keeps_its_page() {
-    let database = database().await;
-    let db = scope(&database, 2).await;
+    let database = order_database().await;
+    let db = order_scope(&database, 2).await;
     let mut orders = db
         .stream(Order::all().include(OrderFields::items))
         .page_size(1);
     let first = orders.try_next().await.unwrap().unwrap();
-    let mut rest = Vec::new();
-    while let Some(order) = orders.try_next().await.unwrap() {
-        let items: Vec<i64> = order.items().unwrap().iter().map(|item| item.id).collect();
-        rest.push((order.id, items));
-    }
+    let (rest, ended) = drained(&mut orders).await;
+    assert!(ended.is_none());
+    let rest: Vec<_> = rest
+        .iter()
+        .map(|order| {
+            let items: Vec<i64> = order.items().unwrap().iter().map(|item| item.id).collect();
+            (order.id, items)
+        })
+        .collect();
     let items: Vec<i64> = first.items().unwrap().iter().map(|item| item.id).collect();
     assert_eq!(items, [10, 11]);
     assert!(first.to_wire().member("items").is_some());
@@ -315,33 +249,19 @@ async fn each_page_includes_for_its_own_roots_and_a_retained_node_keeps_its_page
     );
 }
 
-/// The rows of `table` a transaction holds a row lock on, by key.
-async fn locked(database: &TestDatabase, table: &str) -> Vec<i64> {
-    database
-        .query(&format!(
-            "select r.id from pgrowlocks('px.{table}') l \
-             join px.{table} r on r.ctid = l.locked_row order by r.id"
-        ))
-        .await
-        .into_iter()
-        .filter_map(|row| row.into_iter().next().flatten())
-        .map(|id| id.parse().unwrap())
-        .collect()
-}
-
 #[tokio::test(flavor = "multi_thread")]
 async fn a_stream_s_lookahead_root_contributes_no_key_to_what_its_page_includes() {
-    let database = database().await;
-    let db = scope(&database, 2).await;
+    let database = order_database().await;
+    let db = order_scope(&database, 2).await;
     let locked = db
         .transact(async |tx| {
             let mut orders = tx
                 .stream(Order::all().include(OrderFields::items))
                 .page_size(1);
             orders.try_next().await?;
-            let first = locked(&database, "st_item").await;
+            let first = locked(&database, "items").await;
             orders.try_next().await?;
-            Ok::<_, AppError>((first, locked(&database, "st_item").await))
+            Ok::<_, AppError>((first, locked(&database, "items").await))
         })
         .await
         .unwrap();
@@ -354,16 +274,14 @@ async fn a_stream_s_lookahead_root_contributes_no_key_to_what_its_page_includes(
 
 #[tokio::test(flavor = "multi_thread")]
 async fn every_reader_streams_and_a_writable_one_flushes_each_page_under_either_preference() {
-    let database = database().await;
-    let db = scope(&database, 2).await;
+    let database = order_database().await;
+    let db = order_scope(&database, 2).await;
     let read_only = db
         .read_only(async |tx| {
-            let mut items = tx.stream(Item::all()).page_size(2);
-            let mut keys = Vec::new();
-            while let Some(item) = items.try_next().await? {
-                keys.push(item.id);
-            }
-            Ok::<_, AppError>((keys, locked(&database, "st_item").await))
+            let (items, ended) = drained(&mut tx.stream(Item::all()).page_size(2)).await;
+            assert!(ended.is_none());
+            let keys: Vec<i64> = items.iter().map(|item| item.id).collect();
+            Ok::<_, AppError>((keys, locked(&database, "items").await))
         })
         .await
         .unwrap();
@@ -413,12 +331,12 @@ async fn locked_per_root<T: Entity>(
 
 #[tokio::test(flavor = "multi_thread")]
 async fn each_page_of_a_locking_stream_locks_its_roots_and_lookahead_and_nothing_past_them() {
-    let database = database().await;
-    let db = scope(&database, 2).await;
+    let database = order_database().await;
+    let db = order_scope(&database, 2).await;
     let unversioned = db
         .transact(async |tx| {
             let items = tx.stream(Item::all()).page_size(1);
-            Ok::<_, AppError>(locked_per_root(&database, "st_item", items).await?)
+            Ok::<_, AppError>(locked_per_root(&database, "items", items).await?)
         })
         .await
         .unwrap();
@@ -433,7 +351,7 @@ async fn each_page_of_a_locking_stream_locks_its_roots_and_lookahead_and_nothing
     let versioned = locking
         .transact(async |tx| {
             let orders = tx.stream(Order::all()).page_size(1);
-            Ok::<_, AppError>(locked_per_root(&database, "st_order", orders).await?)
+            Ok::<_, AppError>(locked_per_root(&database, "orders", orders).await?)
         })
         .await
         .unwrap();
@@ -447,7 +365,7 @@ async fn each_page_of_a_locking_stream_locks_its_roots_and_lookahead_and_nothing
             let orders = tx
                 .stream(Order::all().order_by(|o| o.id.desc()))
                 .page_size(1);
-            Ok::<_, AppError>(locked_per_root(&database, "st_order", orders).await?)
+            Ok::<_, AppError>(locked_per_root(&database, "orders", orders).await?)
         })
         .await
         .unwrap();
@@ -459,7 +377,7 @@ async fn each_page_of_a_locking_stream_locks_its_roots_and_lookahead_and_nothing
     let optimistic = db
         .transact(async |tx| {
             let orders = tx.stream(Order::all()).page_size(1);
-            Ok::<_, AppError>(locked_per_root(&database, "st_order", orders).await?)
+            Ok::<_, AppError>(locked_per_root(&database, "orders", orders).await?)
         })
         .await
         .unwrap();
@@ -468,17 +386,21 @@ async fn each_page_of_a_locking_stream_locks_its_roots_and_lookahead_and_nothing
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_stream_delivers_the_roots_before_two_tied_roots_then_refuses_once() {
-    let database = database().await;
-    let db = scope(&database, 2).await;
+    let database = order_database().await;
+    let db = order_scope(&database, 2).await;
     database
         .query(
-            "alter table px.st_order drop constraint st_order_pkey; \
-             insert into px.st_order (id, region, version) values (4, 'north', 1)",
+            "alter table px.orders drop constraint orders_pkey; \
+             insert into px.orders (id, region, version) values (4, 'north', 1)",
         )
         .await;
-    let (keys, ended) = drained(db.stream(Order::all()).page_size(2), &db).await;
-    assert_eq!(keys, [1, 2, 3], "the tie spans the second page's lookahead");
-    let refusal = ended.unwrap_err();
+    let (roots, ended) = drained(&mut db.stream(Order::all()).page_size(2)).await;
+    assert_eq!(
+        ids(&roots),
+        [1, 2, 3],
+        "the tie spans the second page's lookahead"
+    );
+    let refusal = ended.unwrap();
     assert_eq!(
         (refusal.kind(), refusal.code()),
         (
@@ -486,11 +408,15 @@ async fn a_stream_delivers_the_roots_before_two_tied_roots_then_refuses_once() {
             "snapshot-stream-continuation-order-not-total"
         )
     );
-    let (keys, ended) = drained(db.stream(Order::all()).page_size(9), &db).await;
-    assert_eq!(keys, [1, 2, 3], "a tie inside one page");
+    let (roots, ended) = drained(&mut db.stream(Order::all()).page_size(9)).await;
+    assert_eq!(ids(&roots), [1, 2, 3], "a tie inside one page");
     assert_eq!(refused(ended).0, ErrorKind::InvalidData);
-    let (keys, ended) = drained(db.stream(Order::all()).page_size(3), &db).await;
-    assert_eq!(keys, [1, 2, 3], "a tie starting at a page's first root");
+    let (roots, ended) = drained(&mut db.stream(Order::all()).page_size(3)).await;
+    assert_eq!(
+        ids(&roots),
+        [1, 2, 3],
+        "a tie starting at a page's first root"
+    );
     assert_eq!(refused(ended).0, ErrorKind::InvalidData);
 }
 
@@ -498,7 +424,7 @@ async fn a_stream_delivers_the_roots_before_two_tied_roots_then_refuses_once() {
 /// that any later read of it outside a transaction holding it waits.
 async fn lock_orders(database: &TestDatabase) {
     database
-        .query("begin; lock table px.st_order in access exclusive mode")
+        .query("begin; lock table px.orders in access exclusive mode")
         .await;
 }
 
@@ -522,8 +448,8 @@ async fn no_waiting_statement(database: &TestDatabase) {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_try_next_dropped_mid_page_cancels_it_and_the_next_call_reports_it_once() {
-    let database = database().await;
-    let db = scope(&database, 2).await;
+    let database = order_database().await;
+    let db = order_scope(&database, 2).await;
     let mut orders = db.stream(Order::all()).page_size(1);
     assert_eq!(orders.try_next().await.unwrap().unwrap().id, 1);
     lock_orders(&database).await;
@@ -536,7 +462,7 @@ async fn a_try_next_dropped_mid_page_cancels_it_and_the_next_call_reports_it_onc
     database.query("rollback").await;
     assert!(format!("{orders:?}").contains("\"abandoned\""));
     assert_eq!(
-        refused(orders.try_next().await),
+        refused(orders.try_next().await.err()),
         (ErrorKind::Usage, "stream-abandoned")
     );
     assert!(matches!(orders.try_next().await, Ok(None)));
@@ -545,10 +471,10 @@ async fn a_try_next_dropped_mid_page_cancels_it_and_the_next_call_reports_it_onc
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_try_next_dropped_mid_page_in_a_transaction_also_makes_it_rollback_only() {
-    let database = database().await;
-    let db = scope(&database, 2).await;
+    let database = order_database().await;
+    let db = order_scope(&database, 2).await;
     database
-        .query("begin; insert into px.st_order (id, region, version) values (6, null, 1)")
+        .query("begin; insert into px.orders (id, region, version) values (6, null, 1)")
         .await;
     let outcome = db
         .transact(async |tx| {
@@ -567,7 +493,7 @@ async fn a_try_next_dropped_mid_page_in_a_transaction_also_makes_it_rollback_onl
             );
             database.query("rollback").await;
             assert_eq!(
-                refused(orders.try_next().await),
+                refused(orders.try_next().await.err()),
                 (ErrorKind::Usage, "stream-abandoned")
             );
             assert!(matches!(orders.try_next().await, Ok(None)));
@@ -585,8 +511,8 @@ async fn a_try_next_dropped_mid_page_in_a_transaction_also_makes_it_rollback_onl
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_dropped_poll_leaves_its_page_in_flight_for_the_next_poll() {
-    let database = database().await;
-    let db = scope(&database, 2).await;
+    let database = order_database().await;
+    let db = order_scope(&database, 2).await;
     let mut orders = db.stream(Order::all()).page_size(1);
     assert_eq!(orders.next().await.unwrap().unwrap().id, 1);
     lock_orders(&database).await;

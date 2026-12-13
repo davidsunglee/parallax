@@ -936,7 +936,7 @@ impl core::panic::unwind_safe::UnwindSafe for parallax_core::StorageLayout
 pub enum parallax_core::StreamAfterPage<Next>
 pub parallax_core::StreamAfterPage::Continues(Next)
 pub parallax_core::StreamAfterPage::Exhausted
-pub parallax_core::StreamAfterPage::StoppedAtTie(parallax_core::Error)
+pub parallax_core::StreamAfterPage::Fails(parallax_core::Error)
 impl<Next: core::fmt::Debug> core::fmt::Debug for parallax_core::StreamAfterPage<Next>
 pub fn parallax_core::StreamAfterPage<Next>::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl<Next> core::marker::Forget for parallax_core::StreamAfterPage<Next>
