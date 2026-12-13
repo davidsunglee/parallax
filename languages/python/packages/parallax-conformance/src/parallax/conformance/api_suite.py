@@ -1871,12 +1871,8 @@ _ISOLATION_SCENARIO_REASON: Final[str] = (
     "`db.transact`"
 )
 _PK_GEN_UNIT_PER_ROOT_REASON: Final[str] = (
-    "a write sequence whose every entry is a unit of work of its own, so each reserves a block "
-    "of its own (m-case-format *Reservation statements*), under a case binding placing the "
-    "leaves and the allocator in schemas of their own: one developer root inserting the three "
-    "drafts would hand the second and third keys out of the first block, which is the root's "
-    "sharing the live suite proves (`tests/api/test_primary_key_generation.py`), while the "
-    "per-unit blocks are graded end-to-end by the run lane and the reference harness"
+    "The write sequence reserves a fresh block per unit. The run sweep checks the reservations "
+    "and keys. tests/api/test_primary_key_generation.py covers block reuse on a shared root."
 )
 
 _KEY_AHEAD_OF_INSERT_REASON: Final[str] = (
@@ -2587,8 +2583,12 @@ CASE_SKIP_REASONS: Final[dict[str, str]] = {
         ("m-unit-work-101", "m-unit-work-102", "m-unit-work-103"), _KEYED_WRITE_BATCHING_REASON
     ),
     "m-unit-work-104": _VERSIONED_DELETE_MATERIALIZE_REASON,
+    "m-unit-work-107": (
+        "The run sweep checks the failing find and rollback across two flushes. "
+        "tests/api/test_target_writes.py exercises the public conditional write."
+    ),
     # -- m-pk-gen: per-unit blocks --------------------------------------------- #
-    "m-pk-gen-023": _PK_GEN_UNIT_PER_ROOT_REASON,
+    **dict.fromkeys(("m-pk-gen-023", "m-pk-gen-026"), _PK_GEN_UNIT_PER_ROOT_REASON),
     "m-pk-gen-025": _KEY_AHEAD_OF_INSERT_REASON,
     # -- m-inheritance: rows-form representative siblings ------------------- #
     "m-inheritance-002": _TPH_ROW_SIBLING_REASON,
@@ -2604,6 +2604,11 @@ CASE_SKIP_REASONS: Final[dict[str, str]] = {
     "m-inheritance-134": _TPCS_UNION_RESULT_SHAPE_REASON,
     "m-inheritance-135": _TPCS_UNION_RESULT_SHAPE_REASON,
     "m-read-delivery-020": _TPCS_UNION_PAGE_REASON,
+    **dict.fromkeys(
+        ("m-read-delivery-021", "m-read-delivery-022"),
+        "The run sweep checks which page reports the unknown family tag and its ordinal. "
+        "tests/api/test_offset_page.py covers checked page access.",
+    ),
     **dict.fromkeys(
         (
             "m-inheritance-180",
