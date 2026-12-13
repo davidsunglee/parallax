@@ -1,0 +1,10 @@
+model: models/dormant-position-layout-twin-columns.yaml
+tags: [m-inheritance, m-unit-work, table-per-concrete-subtype, write, rejected, dormant-position, slice-snapshot-1]
+shape: rejected
+when:
+  write:
+    mutation: amend
+    entity: parallax.compatibility.Sloop
+    row: { id: 1, sketch: preliminary }
+then:
+  rejectedRule: subtype-write-sibling-attribute

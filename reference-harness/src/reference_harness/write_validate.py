@@ -44,7 +44,7 @@ what the `rejected` cases pin — the refusal each language implementation must 
 from __future__ import annotations
 
 import datetime as dt
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from typing import Any
 
 from .case import Entity
@@ -608,27 +608,14 @@ def validate_subtype_write(
                 f"(m-inheritance), never accepts as input",
             )
 
-    # (3) Sibling / unrelated-branch member. The accepted fields are exactly the
-    #     target's ancestry chain, so every authored member the FAMILY declares MUST fit
-    #     the ancestry chain of a SINGLE concrete subtype in the target's effective set.
-    #     The comparison is restricted to family-declared names: a name the family
-    #     declares nowhere sits on no branch, sibling or otherwise, so including it
-    #     would make every ancestry chain fail and report a sibling attribute for a
-    #     member honesty owns (`m-case-format` "What decides a bare write row").
-    #
-    #     That restriction ranges over the WHOLE family, never over the target's
-    #     effective set (`m-inheritance`: "The rule ranges over the names the family
-    #     declares somewhere"). A concrete target's effective set is the target alone,
-    #     so measuring against it would make every sibling name look undeclared and
-    #     hand the family's own conflict to member honesty — the one judgement that
-    #     cannot name it.
+    root = family.root_of(name)
+    participants = (key for key in family.order if family.root_of(key) == root)
+    domain_fields = _write_member_names(family, participants).intersection(payload_fields)
     effective = family.effective_concrete_set(name)
-    accepted = {concrete: _ancestry_member_names(family, concrete) for concrete in effective}
-    declared_anywhere = _family_member_names(family, name)
-    domain_fields = {
-        key for key in payload_fields if key not in metadata_fields and key in declared_anywhere
-    }
-    if effective and not any(domain_fields <= names for names in accepted.values()):
+    if effective and not any(
+        domain_fields <= _write_member_names(family, family.ancestry(concrete))
+        for concrete in effective
+    ):
         raise RejectionError(
             SUBTYPE_WRITE_SIBLING_ATTRIBUTE,
             f"the write input to {name!r} carries fields {sorted(domain_fields)} that no "
@@ -647,38 +634,14 @@ def validate_subtype_write(
         )
 
 
-def _family_member_names(family: Family, name: str) -> frozenset[str]:
-    """Every member NAME declared anywhere in *name*'s family.
-
-    The union over the family ROOT's concrete set, so an abstract interior node's
-    declarations arrive through the ancestry chains that pass through it. This is
-    the domain of the sibling comparison, and it does not depend on which position
-    in the family the write targets.
-    """
-    root = family.root_of(name) or name
-    concretes = family.effective_concrete_set(root)
-    names = [_ancestry_member_names(family, concrete) for concrete in concretes]
-    return frozenset[str]().union(*names) if names else frozenset()
-
-
-def _ancestry_member_names(family: Family, concrete: str) -> frozenset[str]:
-    """The declared member NAMES in *concrete*'s ancestry chain (root -> ... -> self).
-
-    Attributes and top-level Value Objects alike, because both are members a payload
-    aimed at *concrete* may name.
-
-    Reads the RAW ancestor definitions, so the synthesized framework-owned tag column
-    (added only by the flattened definition) is excluded — it is metadata, not an
-    accepted payload field.
-    """
-    names: set[str] = set()
-    for ancestor in family.ancestry(concrete):
-        definition = family.defs.get(ancestor, {})
-        for member in (definition.get("attributes") or []) + (definition.get("valueObjects") or []):
-            member_name = member.get("name")
-            if isinstance(member_name, str):
-                names.add(member_name)
-    return frozenset(names)
+def _write_member_names(family: Family, participants: Iterable[str]) -> set[str]:
+    return {
+        name
+        for entity in participants
+        for kind in ("attributes", "valueObjects")
+        for member in family.defs[entity].get(kind) or []
+        if isinstance(name := member.get("name"), str)
+    }
 
 
 def _primary_key_names(family: Family, name: str) -> list[str]:

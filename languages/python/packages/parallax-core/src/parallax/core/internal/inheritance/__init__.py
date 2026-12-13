@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping
 from typing import Final, Literal
 
 from parallax.core.internal.base import UnsupportedError, UsageError
@@ -102,30 +102,11 @@ _FORBIDDEN_METADATA_KEYS: frozenset[str] = frozenset({"tag", "tagValue", WIRE_TY
 def validate_subtype_write(
     model: AcceptedMetamodel, entity: CompiledEntity, row: Mapping[str, object]
 ) -> None:
-    """Validate a concrete-subtype write payload's SHAPE, raising the refusal
-    coded with the rule it breaks.
-
-    A no-op for a non-participant ``entity`` (every entity outside an inheritance
-    family accepts any well-formed row shape here). For a participant, checks in
-    the normative order (m-inheritance "A validator checks these payload-shape
-    rules... before the target-validity rule"): **keyless**
-    (``subtype-write-set-based-unsupported`` -- ``row`` carries none of the
-    family's root-owned primary-key attributes, denoting an unsupported
-    set-based write), **metadata** (``subtype-write-metadata-field`` -- ``row``
-    carries the framework-owned tag column / ``tag`` / ``tagValue`` /
-    ``_type``), **sibling** (``subtype-write-sibling-attribute`` -- no
-    single concrete subtype in ``entity``'s effective set accepts every
-    FAMILY-DECLARED field ``row`` carries; a name the family declares nowhere sits
-    on no branch, so it belongs to the caller's own member-honesty check and is
-    excluded here rather than failing every ancestry chain), then **target-validity**
-    (``abstract-write-target`` -- ``entity`` itself is not a concrete subtype).
-    A payload tripping more than one defect pins the earliest, most specific one.
-    """
+    """Check payload errors before target validity. The caller handles unknown names."""
     if entity.inheritance is None:
         return
     facet = inheritance_facet_of(model)
     position = _entity_view(facet, entity.identity)
-    root = _entity_view(facet, position.root)
     key = position.primary_key.identity.name
     name = entity.identity.name
     if key not in row:
@@ -146,20 +127,17 @@ def validate_subtype_write(
             f"{carried_metadata} -- the tag / tagValue / _type are derived, never "
             "authored",
         )
-    effective = tuple(concrete.name for concrete in position.concrete_subtypes)
-    accepted = _concrete_accepted_field_names(facet, position.concrete_subtypes)
-    # The domain of the comparison is every name the FAMILY declares somewhere, so
-    # it is taken from the ROOT's concrete set rather than the target's effective
-    # set (`m-inheritance`: "The rule ranges over the names the family declares
-    # somewhere"). A concrete target's effective set is the target alone, so
-    # measuring against it would make every sibling name look undeclared and hand
-    # the family's own branch conflict to the member-honesty gate, which cannot
-    # name it.
-    family_declared = frozenset[str]().union(
-        *_concrete_accepted_field_names(facet, root.concrete_subtypes), frozenset()
-    )
-    candidate_fields = frozenset(row) & family_declared
-    if not any(candidate_fields <= names for names in accepted):
+    family = facet.family(position.root)
+    if family is None:  # pragma: no cover - every accepted root has a family
+        raise ValueError(f"{position.root.canonical}: the model declares no such family")
+    declared = {attribute.identity.name for attribute in family.attributes}
+    declared.update(value.identity.path[0] for value in family.value_objects)
+    candidate_fields = declared.intersection(row)
+    if not any(
+        candidate_fields <= _entity_view(facet, concrete).member_selection.shape.by_name.keys()
+        for concrete in position.concrete_subtypes
+    ):
+        effective = tuple(concrete.name for concrete in position.concrete_subtypes)
         raise UsageError(
             SUBTYPE_WRITE_SIBLING_ATTRIBUTE,
             f"{name}: no single concrete subtype in the effective set {sorted(effective)} "
@@ -221,22 +199,4 @@ def reject_predicate_write(entity: CompiledEntity) -> None:
         "entity is unsupported (subtype-write-set-based-unsupported) — per-object writes "
         "are keyed (m-inheritance 'Per-object writes are keyed; set-based inheritance "
         "writes are out of scope')",
-    )
-
-
-def _concrete_accepted_field_names(
-    facet: InheritanceFacet, effective: Sequence[EntityIdentity]
-) -> tuple[frozenset[str], ...]:
-    """Each concrete subtype in ``effective`` mapped to its OWN accepted field set.
-
-    A concrete position's applicable members are exactly its own ancestry chain's
-    declarations, which is the set a write targeting it may name; a sibling
-    branch's member is absent from every one of them. Called with the FAMILY
-    ROOT's concrete set, the union is every name the family declares anywhere —
-    the domain the sibling rule is about, which is a property of the family and
-    not of the position being written.
-    """
-    return tuple(
-        frozenset(position.member_selection.shape.by_name)
-        for position in (_entity_view(facet, concrete) for concrete in effective)
     )

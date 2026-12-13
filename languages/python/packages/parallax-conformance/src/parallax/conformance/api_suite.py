@@ -1883,19 +1883,6 @@ _KEY_AHEAD_OF_INSERT_REASON: Final[str] = (
 )
 
 
-_INHERITANCE_SIBLING_ATTRIBUTE_UNREACHABLE_REASON: Final[str] = (
-    "a payload combining two SIBLING branches' own columns (CardPayment's `cardNetwork` AND "
-    "CashPayment's `tendered`) has no idiomatic spelling: each concrete mirror class declares "
-    "only its OWN branch's fields, and Pydantic's default `extra='ignore'` policy SILENTLY "
-    "DROPS a field the target class does not declare (empirically verified: "
-    "`CardPayment(..., tendered=...)` constructs successfully but never carries `tendered`), "
-    "so no single typed instance can reproduce this payload's cross-branch shape to drive "
-    "`tx.insert`/`tx.amend` through it — `test_write_instructions.py` exercises the "
-    "classified rule directly at the write preparation seam (`prepare_insert`) instead. "
-    "The same holds for the keyed-instruction twin (m-inheritance-131), whose row carries the "
-    "sibling column alone: the typed surface reaches write preparation only through an "
-    "instance, and the instance cannot carry the field"
-)
 _INHERITANCE_METADATA_FIELD_UNREACHABLE_REASON: Final[str] = (
     "an authored `tagValue` or `_type` has no idiomatic spelling: each is framework-owned "
     'metadata (m-inheritance "Metadata is framework-owned, never authored"), derived from '
@@ -2714,8 +2701,11 @@ CASE_SKIP_REASONS: Final[dict[str, str]] = {
     "m-inheritance-096": _INHERITANCE_BITEMPORAL_TERMINATE_REASON,
     "m-inheritance-097": _INHERITANCE_BITEMPORAL_TERMINATE_REASON,
     "m-inheritance-105": _INHERITANCE_COMPOSED_CONFLICT_REASON,
-    "m-inheritance-086": _INHERITANCE_SIBLING_ATTRIBUTE_UNREACHABLE_REASON,
-    "m-inheritance-131": _INHERITANCE_SIBLING_ATTRIBUTE_UNREACHABLE_REASON,
+    **dict.fromkeys(
+        ("m-inheritance-086", "m-inheritance-131", "m-inheritance-189", "m-inheritance-190"),
+        "Typed instances drop fields declared only on sibling branches. The rejected sweep "
+        "passes the original row to write preparation.",
+    ),
     "m-inheritance-087": _INHERITANCE_METADATA_FIELD_UNREACHABLE_REASON,
     "m-inheritance-169": _INHERITANCE_METADATA_FIELD_UNREACHABLE_REASON,
     "m-inheritance-089": _INHERITANCE_SET_BASED_UNSUPPORTED_UNREACHABLE_REASON,
