@@ -398,10 +398,11 @@ async fn scope_of(database: &TestDatabase, model: TypedModel) -> ScopedDatabase 
 }
 
 /// A basket holding entries, which an entry's read of its basket's entries
-/// reads a second time.
+/// reads a second time, and stickers.
 #[derive(Entity, Debug)]
 #[parallax(table = "baskets")]
 #[parallax(one_to_many(entries: Entry, join(id = basket_id), order_by(id)))]
+#[parallax(one_to_many(stickers: Sticker, join(id = basket_id), order_by(id)))]
 pub struct Basket {
     #[parallax(primary_key)]
     pub id: i64,
@@ -418,10 +419,28 @@ pub struct Entry {
     pub label: String,
 }
 
+#[derive(Entity, Debug)]
+#[parallax(table = "stickers", strategy = table_per_hierarchy, tag(column = "kind"))]
+#[parallax(variants(Star))]
+pub struct Sticker {
+    #[parallax(primary_key)]
+    pub id: i64,
+    pub basket_id: i64,
+}
+
+#[derive(Entity, Debug)]
+#[parallax(tag_value = "star")]
+pub struct Star {
+    #[parallax(parent)]
+    pub sticker: Sticker,
+}
+
 fn basket_model() -> TypedModel {
     TypedModel::builder()
         .entity::<Basket>()
         .entity::<Entry>()
+        .entity::<Sticker>()
+        .entity::<Star>()
         .build()
         .unwrap()
 }
@@ -450,11 +469,12 @@ async fn basket_database() -> TestDatabase {
     database
 }
 
-/// Every entry in key order, with its basket's entries.
+/// Every entry in key order, with its basket's entries and stickers.
 fn siblings() -> TypedQuery<Entry> {
     Entry::all()
         .order_by(|e| e.id.asc())
         .include(|e| e.basket().entries())
+        .include(|e| e.basket().stickers())
 }
 
 /// [`siblings`] as a Wire query.
@@ -463,7 +483,10 @@ fn wire_siblings() -> WireQuery {
         "target": "Entry",
         "predicate": { "true": {} },
         "orderBy": [{ "attr": "Entry.id" }],
-        "includes": [{ "segments": [{ "rel": "Entry.basket" }, { "rel": "Basket.entries" }] }],
+        "includes": [
+            { "segments": [{ "rel": "Entry.basket" }, { "rel": "Basket.entries" }] },
+            { "segments": [{ "rel": "Entry.basket" }, { "rel": "Basket.stickers" }] },
+        ],
     }))
     .unwrap()
 }
@@ -550,6 +573,22 @@ async fn a_stream_delivers_the_roots_before_a_fetched_row_conflict_then_the_conf
         (vec![Ok(10), Ok(11), Ok(20)], Some(CONFLICT))
     );
     assert_eq!(refusals(&db).await, [CONFLICT, CONFLICT]);
+    for size in [2, 9] {
+        let (roots, _) = drained(&mut db.stream(siblings()).page_size(size)).await;
+        let held: Vec<(i64, Vec<i64>)> = roots
+            .iter()
+            .map(|entry| {
+                let basket = entry.basket().unwrap().unwrap();
+                let entries = basket.entries().unwrap();
+                (entry.id, entries.iter().map(|each| each.id).collect())
+            })
+            .collect();
+        assert_eq!(
+            held,
+            [(10, vec![10, 11]), (11, vec![10, 11]), (20, vec![20])],
+            "pages of {size}"
+        );
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -590,5 +629,37 @@ async fn a_root_reaching_a_conflict_and_a_stored_data_issue_fails_with_the_confl
         checked_siblings(&db).await,
         (vec![Ok(10), Ok(11), Ok(20), Err(null), Ok(50)], None),
         "without the conflict, basket 3's issue classifies entry 30"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_root_reaching_a_conflict_and_an_unknown_tag_fails_with_the_conflict() {
+    let database = basket_database().await;
+    database
+        .query("insert into px.stickers (id, basket_id, kind) values (7, 3, 'moon')")
+        .await;
+    let db = scope_of(&database, basket_model()).await;
+    assert_eq!(
+        checked_siblings(&db).await,
+        (vec![Ok(10), Ok(11), Ok(20)], Some(CONFLICT))
+    );
+    assert_eq!(refusals(&db).await, [CONFLICT, CONFLICT]);
+
+    database
+        .query(
+            "create or replace view px.entries as \
+             select id, basket_id, label from px.entry_rows",
+        )
+        .await;
+    let unknown = vec![(
+        "stored-data-family-tag-unknown",
+        "Sticker".to_owned(),
+        None,
+        None,
+    )];
+    assert_eq!(
+        checked_siblings(&db).await,
+        (vec![Ok(10), Ok(11), Ok(20), Err(unknown), Ok(50)], None),
+        "without the conflict, sticker 7's tag classifies entry 30"
     );
 }
