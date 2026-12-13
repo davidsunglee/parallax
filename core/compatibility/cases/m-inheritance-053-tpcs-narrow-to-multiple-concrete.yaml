@@ -1,7 +1,7 @@
 # Table-per-concrete-subtype narrow to MULTIPLE concrete subtypes across branches
 # (m-inheritance, m-object-query, m-sql).
 model: models/document.yaml
-tags: [m-inheritance, m-predicate, m-object-query, m-sql, table-per-concrete-subtype, union-all, narrow, type-key, slice-snapshot-1]
+tags: [m-inheritance, m-value-object, m-predicate, m-object-query, m-sql, table-per-concrete-subtype, union-all, narrow, type-key, slice-snapshot-1]
 shape: read
 when:
   objectQuery:

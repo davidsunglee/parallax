@@ -4,7 +4,7 @@
 # The narrows keep Folder 100's Receipt 1 out, which would be a conflict within one
 # root. The Page is incompatible, so it does not share and each root keeps its document.
 model: models/document.yaml
-tags: [m-snapshot-read, m-inheritance, sharing-scope, table-per-concrete-subtype, narrow, to-many, relationship, graph, slice-snapshot-1]
+tags: [m-snapshot-read, m-inheritance, m-value-object, sharing-scope, table-per-concrete-subtype, narrow, to-many, relationship, graph, slice-snapshot-1]
 shape: read
 compileEligibility:
   mode: run-only

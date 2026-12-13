@@ -1,5 +1,5 @@
 model: models/document.yaml
-tags: [m-inheritance, m-object-query, m-sql, table-per-concrete-subtype, union-all, root, orderBy, ordering, limit, directive, type-key, slice-snapshot-1]
+tags: [m-inheritance, m-value-object, m-object-query, m-sql, table-per-concrete-subtype, union-all, root, orderBy, ordering, limit, directive, type-key, slice-snapshot-1]
 shape: read
 when:
   objectQuery:
