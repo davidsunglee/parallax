@@ -170,8 +170,8 @@ def test_temporal_write_input_at_corruption_is_rejected() -> None:
     # Corrupt the transaction instant: the DERIVED in_z bind no longer matches the
     # golden in_z bind, so the ① ↔ ② temporal gate MUST fail (in_z is derived from
     # `at`, never read from the golden).
-    step["at"] = "1999-12-31T00:00:00+00:00"
-    with pytest.raises(CaseFailure):
+    step["at"] = "2024-01-02T00:00:00.000000Z"
+    with pytest.raises(CaseFailure, match="neutral write input value .* != golden bind"):
         assert_write_judged(case, "postgres")
 
 
@@ -396,8 +396,8 @@ def test_until_write_input_window_corruption_is_rejected() -> None:
     # Corrupt the Valid-Time window end: the derived middle / tail windows no longer
     # match the chained inserts' Valid-Time binds, so the `*Until` ① ↔ ② window gate
     # MUST fail (the windows are DERIVED from `until`, never read from the golden).
-    step["until"] = "1999-12-31T00:00:00+00:00"
-    with pytest.raises(CaseFailure):
+    step["until"] = "2024-10-01T00:00:00.000000Z"
+    with pytest.raises(CaseFailure, match="chained rows' Valid-Time windows"):
         assert_write_judged(case, "postgres")
 
 
@@ -493,8 +493,8 @@ def test_gated_rectangle_split_gate_bind_corruption_is_rejected() -> None:
     # Corrupt the golden's observed-in_z gate bind so it no longer matches the
     # reconstructed rectangle: the gate is cross-checked against the row it inactivates
     # (drawn from the replayed history), so the ① ↔ ② gate MUST fail.
-    case.then["statements"][1]["binds"][4] = "1999-12-31T00:00:00+00:00"
-    with pytest.raises(CaseFailure):
+    case.then["statements"][1]["binds"][4] = "2024-01-02T00:00:00.000000Z"
+    with pytest.raises(CaseFailure, match="neutral write input value .* != golden bind"):
         assert_write_judged(case, "postgres")
 
 
@@ -503,8 +503,8 @@ def test_gated_rectangle_split_address_bind_corruption_is_rejected() -> None:
     # Corrupt the golden's addressed Valid-Time end — the coordinate the pre-ADR-0046
     # shape never bound at all. It is reconstructed from the same replayed rectangle as
     # the gate, so an address that names no stored rectangle MUST fail.
-    case.then["statements"][1]["binds"][2] = "1999-12-31T00:00:00+00:00"
-    with pytest.raises(CaseFailure):
+    case.then["statements"][1]["binds"][2] = "2024-12-31T00:00:00.000000Z"
+    with pytest.raises(CaseFailure, match="neutral write input value 'infinity' != golden bind"):
         assert_write_judged(case, "postgres")
 
 
@@ -571,15 +571,17 @@ def test_close_weaving_the_gate_into_the_address_is_rejected() -> None:
     case = copy.deepcopy(_gated_split_case())
     assert_write_judged(case, "postgres")  # sanity: valid as authored
     close = case.then["statements"][1]
-    authored = close["sql"]["postgres"]
-    woven = authored.replace(
-        " and thru_z = ? and out_z = ? and in_z = ?",
-        " and in_z = ? and thru_z = ? and out_z = ?",
-    )
-    assert woven != authored
-    assert woven.count("?") == authored.count("?") == 5 == len(close["binds"])
-    close["sql"]["postgres"] = woven
-    with pytest.raises(CaseFailure):
+    for dialect, authored in close["sql"].items():
+        woven = authored.replace(
+            " and thru_z = ? and out_z = ? and in_z = ?",
+            " and in_z = ? and thru_z = ? and out_z = ?",
+        )
+        assert woven != authored
+        assert woven.count("?") == authored.count("?") == 5 == len(close["binds"])
+        close["sql"][dialect] = woven
+    binds = close["binds"]
+    binds.insert(2, binds.pop())
+    with pytest.raises(CaseFailure, match="ungated bitemporal close"):
         assert_write_judged(case, "postgres")
 
 
@@ -889,8 +891,8 @@ def test_tph_temporal_close_missing_tag_guard_is_rejected() -> None:
     assert_write_judged(case, "postgres")  # sanity: valid as authored
     close = case.then["statements"][1]
     close["sql"]["postgres"] = "update px.reading set out_z = ? where id = ? and out_z = ?"
-    close["binds"] = ["2024-08-01T00:00:00+00:00", 1, "infinity"]
-    with pytest.raises(CaseFailure):
+    del close["binds"][2]
+    with pytest.raises(CaseFailure, match="supplies 4 write .*golden binds carry 3"):
         assert_write_judged(case, "postgres")
 
 
