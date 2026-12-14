@@ -300,17 +300,6 @@ def test_boundary_case_runs_through_the_shipped_surface(
 
 
 def test_reachable_boundary_cases_cover_the_expected_population() -> None:
-    # Grep-verified complete set (the corpus's complete boundary
-    # population): `m-auto-retry-001` and `-004..016`, `m-concurrency-010/011/024/025`, its
-    # Transaction-Time-Only analogue `m-temporal-read-011`,
-    # `m-unit-work-004`, the isolation pair `m-unit-work-035/036`, the four
-    # root-configured join cases `m-unit-work-037/038/040/041`, the root-default
-    # resolution case `m-execution-001`, the four read-only and access-mode
-    # cases `m-execution-002..005`, and the six
-    # `m-execution-lifecycle` spine cases whose observables need an injected
-    # fault or a joined boundary — never a hand list at the RUNNER level (the
-    # corpus itself drives `_CASES` above); this is a coverage assertion only.
-    assert _CASE_IDS
     assert set(_CASE_IDS) == {
         "m-auto-retry-001",
         "m-auto-retry-004",
@@ -337,11 +326,14 @@ def test_reachable_boundary_cases_cover_the_expected_population() -> None:
         "m-execution-lifecycle-008",
         "m-execution-lifecycle-009",
         "m-execution-lifecycle-010",
+        "m-execution-lifecycle-016",
         "m-execution-authority-001",
         "m-execution-authority-002",
         "m-execution-authority-003",
         "m-execution-authority-004",
         "m-execution-authority-005",
+        "m-execution-authority-006",
+        "m-execution-authority-007",
         "m-concurrency-010",
         "m-concurrency-011",
         "m-concurrency-024",
