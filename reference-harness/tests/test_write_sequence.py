@@ -209,6 +209,17 @@ def test_target_delete_checks_the_key_and_version_before_setup(key: int, revisio
         case_runner.run_case(case, SimpleNamespace(dialect="postgres"))
 
 
+@pytest.mark.parametrize("column", ["id", "version"])
+def test_a_bare_column_cannot_address_a_case_distinct_key_or_guard(column: str) -> None:
+    case = copy.deepcopy(_write_case_by_id("m-concurrency-039"))
+    attributes = case.model.entity_defs[0]["attributes"]
+    original = next(attr for attr in attributes if attr["name"] == column)
+    original["column"] = column.upper()
+    attributes.append({"name": "external", "column": column, "type": original["type"]})
+    with pytest.raises(CaseFailure, match="expected a predicate binding"):
+        case_runner.run_case(case, SimpleNamespace(dialect="postgres"))
+
+
 @pytest.mark.parametrize(
     ("predicate", "binds"),
     [
