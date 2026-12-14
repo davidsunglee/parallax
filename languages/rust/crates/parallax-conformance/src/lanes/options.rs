@@ -130,6 +130,15 @@ impl Options {
     }
 }
 
+/// How many replays an optimistic conflict can cause in one invocation.
+pub(super) fn optimistic_retries(policy: RetryPolicy) -> u32 {
+    if policy.retry_optimistic_conflicts() {
+        policy.max_retries()
+    } else {
+        0
+    }
+}
+
 /// The options `fields`, a placement of `$defs/transactionOptions`, authors.
 fn settings(fields: &Mapping) -> Result<Vec<Setting>, Failure> {
     let isolation = fields
@@ -193,7 +202,26 @@ fn retry_policy(policy: &JsonValue) -> Result<RetryPolicy, Failure> {
         )?,
         Some(_) => return Err(Failure::Case("a backoff is not a mapping".to_owned())),
     };
-    Ok(RetryPolicy::new(max_retries).with_backoff(backoff))
+    let enabled = |field: &str, default| match policy.get(field) {
+        None => Ok(default),
+        Some(JsonValue::Bool(value)) => Ok(*value),
+        Some(_) => Err(format!("{field} is not a boolean")),
+    };
+    Ok(RetryPolicy::new(max_retries)
+        .with_backoff(backoff)
+        .with_retry_deadlocks(enabled("retryDeadlocks", built_in.retry_deadlocks())?)
+        .with_retry_optimistic_conflicts(enabled(
+            "retryOptimisticConflicts",
+            built_in.retry_optimistic_conflicts(),
+        )?)
+        .with_retry_temporal_conflicts(enabled(
+            "retryTemporalConflicts",
+            built_in.retry_temporal_conflicts(),
+        )?)
+        .with_retry_exclusion_conflicts(enabled(
+            "retryExclusionConflicts",
+            built_in.retry_exclusion_conflicts(),
+        )?))
 }
 
 /// The delay `backoff` authors at `field`, in seconds.

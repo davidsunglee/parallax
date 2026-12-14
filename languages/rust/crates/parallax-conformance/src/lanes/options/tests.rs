@@ -4,7 +4,7 @@ use std::time::Duration;
 use parallax::{AdaptiveBackoff, Concurrency, IsolationLevel, RetryPolicy};
 use parallax_core::AccessMode;
 
-use super::Options;
+use super::{Options, optimistic_retries};
 use crate::case::Case;
 
 /// The options of a case whose `given` and `when` are `given` and `when`.
@@ -48,7 +48,7 @@ fn a_transaction_resolves_what_its_unit_of_work_requests_over_the_root() {
 fn a_retry_policy_takes_the_built_in_value_of_each_field_it_omits() {
     let options = options(
         "retry",
-        "{ databaseOptions: { retry: { maxRetries: 3 } } }",
+        "{ databaseOptions: { retry: { maxRetries: 3, retryDeadlocks: false } } }",
         "{ uow: { retry: { backoff: { baseDelay: 0.5 } } } }",
     )
     .unwrap();
@@ -61,6 +61,39 @@ fn a_retry_policy_takes_the_built_in_value_of_each_field_it_omits() {
                 .unwrap()
         )
     );
+}
+
+#[test]
+fn only_the_optimistic_switch_limits_optimistic_replays_within_the_bound() {
+    let root = "{ databaseOptions: { retry: { maxRetries: 2, retryOptimisticConflicts: false, \
+                  retryExclusionConflicts: false } } }";
+    let inherited = options("inherited", root, "{ uow: {} }")
+        .unwrap()
+        .resolved()
+        .retry_policy();
+    assert_eq!(
+        inherited,
+        RetryPolicy::new(2)
+            .with_retry_optimistic_conflicts(false)
+            .with_retry_exclusion_conflicts(false)
+    );
+    assert_eq!(optimistic_retries(inherited), 0);
+
+    let requested = options(
+        "requested",
+        root,
+        "{ uow: { retry: { maxRetries: 3, retryDeadlocks: false, retryTemporalConflicts: false } } }",
+    )
+    .unwrap()
+    .resolved()
+    .retry_policy();
+    assert_eq!(
+        requested,
+        RetryPolicy::new(3)
+            .with_retry_deadlocks(false)
+            .with_retry_temporal_conflicts(false)
+    );
+    assert_eq!(optimistic_retries(requested), 3);
 }
 
 #[test]
@@ -79,6 +112,7 @@ fn an_option_no_vocabulary_spells_is_refused() {
         ("isolation", "{ uow: { isolation: snapshot } }"),
         ("preference", "{ uow: { concurrency: pessimistic } }"),
         ("access", "{ uow: { accessMode: write-only } }"),
+        ("switch", "{ uow: { retry: { retryDeadlocks: 1 } } }"),
         ("bound", "{ uow: { retry: { maxRetries: -1 } } }"),
         (
             "backoff",

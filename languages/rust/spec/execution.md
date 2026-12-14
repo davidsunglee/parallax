@@ -58,7 +58,12 @@ the corresponding method is `with_read_policy`.
 `&TxnOptions` (including `concurrency_preference()`) or `ReadOnlyTxnOptions`
 (isolation and retry policy only).
 
-`RetryPolicy::new(max_retries)` takes a `u32`. Override the
+`RetryPolicy::new(max_retries)` takes a `u32`. Set an individual
+[conflict switch](../../../core/spec/m-auto-retry.md#the-retry-policy)
+with a builder such as `.with_retry_optimistic_conflicts(false)` and read it
+with `.retry_optimistic_conflicts()`. The temporal and exclusion switches
+round-trip on the policy even though Rust does not support temporal writes.
+Override the
 [built-in backoff](../../../core/spec/m-auto-retry.md#the-retry-policy)
 with `.with_backoff(AdaptiveBackoff::new(base, max)?)`. Invalid
 `Duration` pairs return `Usage` with code `retry-policy-invalid`.

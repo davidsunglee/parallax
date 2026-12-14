@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::Poll;
 use std::time::Duration;
 
-use crate::auto_retry::{Attempted, Failure, RetryPolicy, retry_eligible, run_with_retry};
+use crate::auto_retry::{Attempted, Failure, RetryPolicy, run_with_retry};
 use crate::concurrency::Concurrency;
 use crate::database_binding::{Binding, ResolvedBinding, resolve};
 use crate::database_call::{Pace, call};
@@ -168,8 +168,8 @@ impl Runtime {
     /// attempt, runs the application's closure over it and hands it back
     /// with what the closure returned. An attempt commits when the closure
     /// returns `Ok` and nothing doomed it, and rolls back otherwise. An
-    /// attempt doomed by a recoverable conflict runs again, whatever the
-    /// closure returned, once its rollback has completed and its connection
+    /// attempt doomed by a conflict the policy enables runs again, whatever
+    /// the closure returned, once its rollback has completed and its connection
     /// is released, after a wait drawn from the policy's backoff.
     ///
     /// # Errors
@@ -231,8 +231,8 @@ enum TxnOutcome {
     RollbackFailed(Verdict),
 }
 
-/// What doomed an attempt that did not commit, and whether that was a
-/// recoverable conflict. No failure is held when only the closure's own
+/// What doomed an attempt that did not commit, and whether its policy
+/// permits replay. No failure is held when only the closure's own
 /// error rolled it back.
 struct Verdict {
     failure: Option<Error>,
@@ -427,8 +427,10 @@ impl TxnAttempt {
         {
             let mut state = self.state();
             if state.is_none() {
-                let retry_eligible =
-                    matches!(&doom, Doom::Failed(failure) if retry_eligible(failure));
+                let retry_eligible = match &doom {
+                    Doom::Failed(failure) => self.options.retry_policy.retry_eligible(failure),
+                    Doom::Abandoned => false,
+                };
                 *state = Some(Doomed {
                     doom,
                     retry_eligible,
