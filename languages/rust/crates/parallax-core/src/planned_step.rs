@@ -34,7 +34,7 @@ pub(crate) enum ChangeKind {
     Delete,
 }
 
-/// What makes writes of one entity alike, fixed when a write is admitted:
+/// What makes writes of one entity alike, fixed at planning:
 /// alike writes may share a statement, which renders from this shape.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct EffectShape<'s> {

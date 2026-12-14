@@ -1,13 +1,13 @@
-# Observed-State Coalescing (m-unit-work): an update followed by a delete of ONE
-# observed state is one delete — the destructive intent supersedes the assignments
-# buffered before it.
 model: models/account.yaml
 tags: [m-unit-work, m-concurrency, m-sql, coalescing, delete, scenario, slice-snapshot-1]
 shape: scenario
 compileEligibility:
   mode: run-only
-  reason: query-result-dependent
-  note: "the surviving delete's gate binds the observed version the group's own find returned — a query result (m-concurrency)"
+  reason: single-connection
+  note: "given.apply places the observed row at the Int32 maximum"
+given:
+  apply:
+    - sql: update px.account set version = 2147483647 where id = 1
 when:
   scenario:
     - uow: superseded-assignment
@@ -18,13 +18,13 @@ when:
             path: parallax.compatibility.Account.id
             value: 1
       databaseCalls: 1
-      note: observe account 1 (balance 100.00, version 1) — the ONE state both buffered writes settle against
+      note: both writes observe the last representable version
       statements:
         - sql:
             postgres: select t0.id, t0.owner, t0.balance, t0.version from px.account t0 where t0.id = ?
           binds: [1]
       expectRows:
-        - { id: 1, owner: Ada, balance: "100.00", version: 1 }
+        - { id: 1, owner: Ada, balance: "100.00", version: 2147483647 }
     - uow: superseded-assignment
       write:
         - mutation: amend
@@ -49,7 +49,7 @@ when:
       flush:
         - sql:
             postgres: delete from px.account where id = ? and version = ?
-          binds: [1, 1]
+          binds: [1, 2147483647]
       statements:
         - sql:
             postgres: select t0.id, t0.owner, t0.balance, t0.version from px.account t0 where t0.id = ?

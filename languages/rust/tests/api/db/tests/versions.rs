@@ -276,28 +276,29 @@ async fn a_version_at_its_width_s_maximum_cannot_advance() {
         .await;
     let root = scope(&database).await;
     let revision: Version = i64::MAX.to_string().parse().unwrap();
-    for preference in [Concurrency::Optimistic, Concurrency::Locking] {
+    for (preference, replacement) in [
+        (Concurrency::Optimistic, false),
+        (Concurrency::Locking, false),
+        (Concurrency::Optimistic, true),
+        (Concurrency::Locking, true),
+    ] {
         let db = root.with_concurrency_preference(preference);
-        for replacement in [false, true] {
-            let runs = AtomicUsize::new(0);
-            let result = db
-                .transact(async |tx| {
-                    runs.fetch_add(1, Ordering::SeqCst);
-                    if replacement {
-                        tx.replace(
-                            Ledger::if_version(1, revision).with(Ledger { id: 1, entries: 3 }),
-                        )
+        let runs = AtomicUsize::new(0);
+        let result = db
+            .transact(async |tx| {
+                runs.fetch_add(1, Ordering::SeqCst);
+                if replacement {
+                    tx.replace(Ledger::if_version(1, revision).with(Ledger { id: 1, entries: 3 }))
                         .await?;
-                    } else {
-                        let ada = tx.find(Account::filter(|a| a.id.eq(1))).one().await?;
-                        tx.amend(ada.edit(|a| a.balance.set(money("1")))).await?;
-                    }
-                    Ok::<_, AppError>(())
-                })
-                .await;
-            assert_eq!(app_failure(result), (USAGE, "version-exhausted"));
-            assert_eq!(runs.into_inner(), 1);
-        }
+                } else {
+                    let ada = tx.find(Account::filter(|a| a.id.eq(1))).one().await?;
+                    tx.amend(ada.edit(|a| a.balance.set(money("1")))).await?;
+                }
+                Ok::<_, AppError>(())
+            })
+            .await;
+        assert_eq!(app_failure(result), (USAGE, "version-exhausted"));
+        assert_eq!(runs.into_inner(), 1);
     }
 }
 
@@ -327,6 +328,9 @@ async fn the_last_advance_leaves_empty_amendments_and_deletions_available() {
             tx.amend(Ledger::if_version(1, wide.version()).edit(|_| {}))
                 .await?;
             tx.find(Ledger::all()).await?;
+            tx.amend(ada.edit(|a| a.balance.set(money("1")))).await?;
+            let refused = tx.find(Account::all()).await.unwrap_err();
+            assert_eq!(refused.code(), "version-exhausted");
             tx.delete(&ada).await?;
             tx.delete(Ledger::if_version(1, wide.version())).await?;
             Ok::<_, AppError>(())
@@ -334,7 +338,8 @@ async fn the_last_advance_leaves_empty_amendments_and_deletions_available() {
         .await
         .unwrap();
         assert_eq!(accounts(&database).await, ["2 grace 250.50 1"]);
-        assert!(database.query("select id from px.ledger").await.is_empty());
+        let count = database.query("select count(*) from px.ledger").await;
+        assert_eq!(count[0][0].as_deref(), Some("0"));
     }
 }
 

@@ -122,6 +122,7 @@ pub(super) async fn run(context: &Context<'_>) -> Result<Ran, Failure> {
         return Err(Failure::Case("the case authors no scenario".to_owned()));
     };
     refuse_a_replayable_conflict(context)?;
+    super::given::apply(context).await?;
     let state_graded = context.case.state_graded();
     let labels: Vec<Option<String>> = steps.iter().map(label).collect();
     let mut groups: BTreeMap<String, Group> = BTreeMap::new();
