@@ -17,6 +17,7 @@ use parallax::{ColumnType, DomainModel, Node, ScopedDatabase, TxnContext, Value,
 use parallax_yaml_json::{JsonValue, Mapping, to_value};
 use tokio::sync::{Mutex, mpsc, oneshot};
 
+use super::options::optimistic_retries;
 use super::recording::Purpose;
 use super::writes::{self, Evidence, Write};
 use super::{
@@ -217,7 +218,7 @@ pub(super) async fn run(context: &Context<'_>) -> Result<Ran, Failure> {
 }
 
 /// Refuses, before any group runs, a case grading a group an optimistic
-/// conflict rolls back under a bound that would replay it
+/// conflict rolls back under a policy that would replay it
 /// (`m-case-format` *Grouping steps into one unit of work*).
 fn refuse_a_replayable_conflict(context: &Context<'_>) -> Result<(), Failure> {
     let Some(JsonValue::Mapping(units)) = context.case.then().get("units") else {
@@ -227,7 +228,7 @@ fn refuse_a_replayable_conflict(context: &Context<'_>) -> Result<(), Failure> {
         member(unit, "flushFailure").and_then(|failure| member(failure, "shortfall"))
             == Some(&JsonValue::String("optimisticConflict".to_owned()))
     });
-    let bound = context.options.resolved().retry_policy().max_retries();
+    let bound = optimistic_retries(context.options.resolved().retry_policy());
     if graded && bound > 0 {
         return Err(Failure::Case(format!(
             "the case grades a group an optimistic conflict rolls back, and its transactions \

@@ -123,6 +123,32 @@ async fn a_conflict_the_closure_swallows_still_runs_it_again() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn disabling_optimistic_replay_returns_the_conflict_at_either_flush() {
+    for flush_inside in [false, true] {
+        let database = database().await;
+        let db = scope(&database)
+            .await
+            .with_retry_policy(RetryPolicy::new(2).with_retry_optimistic_conflicts(false));
+        let runs = AtomicUsize::new(0);
+        let failure = db
+            .transact(async |tx| {
+                runs.fetch_add(1, Ordering::SeqCst);
+                add_one(tx, &database, true).await?;
+                if flush_inside {
+                    tx.find(Account::all()).await?;
+                }
+                Ok::<_, parallax::Error>(())
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(failure.code(), "optimistic-lock-conflict");
+        assert!(!failure.to_string().contains("bounded retry exhausted"));
+        assert_eq!(runs.into_inner(), 1);
+        assert_eq!(account(&database).await, "500 2");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_spent_bound_returns_the_last_conflict_noting_the_attempts() {
     let database = database().await;
     let db = scope(&database)
@@ -235,9 +261,12 @@ async fn a_lock_wait_timeout_ends_the_invocation_after_one_run() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_transaction_reads_back_the_retry_policy_its_root_or_scope_carries() {
     let database = database().await;
-    let patient = RetryPolicy::new(20).with_backoff(
-        AdaptiveBackoff::new(Duration::from_millis(20), Duration::from_secs(2)).unwrap(),
-    );
+    let patient = RetryPolicy::new(20)
+        .with_retry_deadlocks(false)
+        .with_retry_temporal_conflicts(false)
+        .with_backoff(
+            AdaptiveBackoff::new(Duration::from_millis(20), Duration::from_secs(2)).unwrap(),
+        );
     let root = connect(&database).await;
     let policies = async |db: &ScopedDatabase| {
         let writable = db

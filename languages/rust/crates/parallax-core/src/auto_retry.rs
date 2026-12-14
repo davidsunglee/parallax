@@ -84,12 +84,20 @@ pub(crate) fn draw(window: Duration) -> Duration {
     Duration::from_nanos(u64::try_from((random * span) >> 64).unwrap_or(u64::MAX))
 }
 
-/// How many times a transaction's closure may run again after a recoverable
-/// conflict, and how long it waits before each run.
+/// Which conflicts may replay a transaction's closure, how many times it may
+/// run again, and how long it waits before each run.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "the four conflict categories are independently selectable"
+)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct RetryPolicy {
     max_retries: u32,
     backoff: AdaptiveBackoff,
+    retry_deadlocks: bool,
+    retry_optimistic_conflicts: bool,
+    retry_temporal_conflicts: bool,
+    retry_exclusion_conflicts: bool,
 }
 
 impl Default for RetryPolicy {
@@ -100,19 +108,56 @@ impl Default for RetryPolicy {
 }
 
 impl RetryPolicy {
-    /// A policy allowing `max_retries` runs after the first, with the
-    /// built-in backoff; 0 runs the closure once.
+    /// Enables all conflict categories with the built-in backoff and up to
+    /// `max_retries` runs after the first. Zero runs the closure once.
     #[must_use]
     pub const fn new(max_retries: u32) -> Self {
         Self {
             max_retries,
             backoff: AdaptiveBackoff::BUILT_IN,
+            retry_deadlocks: true,
+            retry_optimistic_conflicts: true,
+            retry_temporal_conflicts: true,
+            retry_exclusion_conflicts: true,
         }
     }
 
     #[must_use]
     pub const fn with_backoff(self, backoff: AdaptiveBackoff) -> Self {
         Self { backoff, ..self }
+    }
+
+    /// Controls both deadlocks and serialization failures.
+    #[must_use]
+    pub const fn with_retry_deadlocks(self, enabled: bool) -> Self {
+        Self {
+            retry_deadlocks: enabled,
+            ..self
+        }
+    }
+
+    #[must_use]
+    pub const fn with_retry_optimistic_conflicts(self, enabled: bool) -> Self {
+        Self {
+            retry_optimistic_conflicts: enabled,
+            ..self
+        }
+    }
+
+    #[must_use]
+    pub const fn with_retry_temporal_conflicts(self, enabled: bool) -> Self {
+        Self {
+            retry_temporal_conflicts: enabled,
+            ..self
+        }
+    }
+
+    #[must_use]
+    pub const fn with_retry_exclusion_conflicts(self, enabled: bool) -> Self {
+        Self {
+            retry_exclusion_conflicts: enabled,
+            ..self
+        }
     }
 
     #[must_use]
@@ -124,15 +169,35 @@ impl RetryPolicy {
     pub const fn backoff(&self) -> AdaptiveBackoff {
         self.backoff
     }
-}
+    #[must_use]
+    pub const fn retry_deadlocks(&self) -> bool {
+        self.retry_deadlocks
+    }
 
-/// Whether `failure` is a recoverable conflict: a database failure in the
-/// `deadlock` category or an Optimistic Lock Conflict.
-pub(crate) fn retry_eligible(failure: &Error) -> bool {
-    (failure.kind() == ErrorKind::Conflict && failure.code() == OPTIMISTIC_LOCK_CONFLICT)
-        || failure
-            .as_database_error()
-            .is_some_and(|database| database.category() == Some(Category::Deadlock))
+    #[must_use]
+    pub const fn retry_optimistic_conflicts(&self) -> bool {
+        self.retry_optimistic_conflicts
+    }
+
+    #[must_use]
+    pub const fn retry_temporal_conflicts(&self) -> bool {
+        self.retry_temporal_conflicts
+    }
+
+    #[must_use]
+    pub const fn retry_exclusion_conflicts(&self) -> bool {
+        self.retry_exclusion_conflicts
+    }
+
+    pub(crate) fn retry_eligible(&self, failure: &Error) -> bool {
+        (self.retry_optimistic_conflicts
+            && failure.kind() == ErrorKind::Conflict
+            && failure.code() == OPTIMISTIC_LOCK_CONFLICT)
+            || (self.retry_deadlocks
+                && failure
+                    .as_database_error()
+                    .is_some_and(|database| database.category() == Some(Category::Deadlock)))
+    }
 }
 
 /// What one attempt came to.

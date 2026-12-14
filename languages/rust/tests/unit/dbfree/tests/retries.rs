@@ -274,6 +274,27 @@ fn deadlock_category(error: &Error) -> bool {
 }
 
 #[test]
+fn disabling_deadlock_replay_returns_the_commit_failure_without_a_wait() {
+    let options =
+        TxnOptions::default().with_retry_policy(RetryPolicy::new(3).with_retry_deadlocks(false));
+    for code in ["40P01", "40001"] {
+        let script = Arc::new(Script::default());
+        script
+            .finish
+            .lock()
+            .unwrap()
+            .push_back(Some(Fault::Sqlstate(code)));
+        let (runs, outcome) = committing(&runtime(&script), AccessMode::ReadWrite, &options);
+        let error = outcome.unwrap_err();
+        assert_eq!(error.as_database_error().unwrap().native_code(), Some(code));
+        assert!(error.is_transient());
+        assert!(!error.to_string().contains("bounded retry exhausted"));
+        assert_eq!(runs, 1);
+        assert_eq!(script.log(), ["acquire", "begin", "Commit", "released"]);
+    }
+}
+
+#[test]
 fn a_commit_serialization_failure_runs_again_only_once_the_connection_is_released() {
     let script = Arc::new(Script::default());
     script

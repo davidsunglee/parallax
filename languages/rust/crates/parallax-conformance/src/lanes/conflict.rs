@@ -8,9 +8,10 @@
 
 use std::cell::{Cell, RefCell};
 
-use parallax::{Concurrency, EntityMetadata, IsolationLevel};
+use parallax::{Concurrency, EntityMetadata, IsolationLevel, RetryPolicy};
 use parallax_yaml_json::JsonValue;
 
+use super::options::optimistic_retries;
 use super::recording::Purpose;
 use super::writes::{self, Mutation, Write};
 use super::{Context, Emission, Failure, Ran, count};
@@ -22,9 +23,7 @@ struct Attempt {
     affected: u64,
 }
 
-/// The code a gated write that comes up short fails with, which the retry
-/// loop replays and which leaves a final attempt short once its bound is
-/// spent.
+/// The code a gated write that comes up short fails with.
 const CONFLICT: &str = "optimistic-lock-conflict";
 
 pub(super) async fn run(context: &Context<'_>) -> Result<Ran, Failure> {
@@ -43,8 +42,8 @@ pub(super) async fn run(context: &Context<'_>) -> Result<Ran, Failure> {
             let index = starts.borrow().len();
             let attempt = attempts.get(index).ok_or_else(|| {
                 Failure::Case(format!(
-                    "the invocation ran attempt {} of a case authoring {}, so the case \
-                     resolves a bound that leaves its last attempt unreplayed",
+                    "the invocation ran attempt {} of a case authoring {}. Its policy \
+                     must leave its last attempt unreplayed",
                     index + 1,
                     attempts.len()
                 ))
@@ -160,8 +159,24 @@ fn attempts(
         .collect()
 }
 
+fn admit_attempts(policy: RetryPolicy, count: usize, ends_short: bool) -> Result<(), Unassembled> {
+    let admitted = u64::from(optimistic_retries(policy)) + 1;
+    let count = u64::try_from(count).unwrap_or(u64::MAX);
+    if count > admitted {
+        return Err(format!(
+            "the case authors {count} attempts, and its resolved policy admits {admitted}"
+        ));
+    }
+    if ends_short && count < admitted {
+        return Err(
+            "the last authored attempt ends in a conflict the policy would replay".to_owned(),
+        );
+    }
+    Ok(())
+}
+
 /// Refuses, before any read, a case describing what one invocation cannot
-/// run: more attempts than its resolved bound admits, a target the attempt
+/// run: an attempt count inconsistent with the policy, a target the attempt
 /// cannot race (unversioned, or Locking under the resolved preference),
 /// an interference staged above Read Committed, or an attempt declaring no
 /// observed version (`m-case-format` *Conflict cases*).
@@ -171,15 +186,11 @@ fn refuse(
     attempts: &[Attempt],
 ) -> Result<(), Unassembled> {
     let resolved = context.options.resolved();
-    let admitted = usize::try_from(resolved.retry_policy().max_retries())
-        .unwrap_or(usize::MAX)
-        .saturating_add(1);
-    if admitted < attempts.len() {
-        return Err(format!(
-            "the case authors {} attempts, and its resolved bound admits {admitted}",
-            attempts.len()
-        ));
-    }
+    admit_attempts(
+        resolved.retry_policy(),
+        attempts.len(),
+        attempts.last().is_some_and(|attempt| attempt.affected == 0),
+    )?;
     if !target
         .attributes()
         .any(|attribute| attribute.optimistic_locking())
@@ -214,3 +225,6 @@ fn refuse(
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests;

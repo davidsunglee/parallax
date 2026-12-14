@@ -4,9 +4,7 @@ use std::pin::pin;
 use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
-use super::{
-    AdaptiveBackoff, Attempted, Failure, RetryPolicy, draw, retry_eligible, run_with_retry,
-};
+use super::{AdaptiveBackoff, Attempted, Failure, RetryPolicy, draw, run_with_retry};
 use crate::db_error::{DatabaseError, NativeFailure};
 use crate::dialect::Dialect;
 use crate::error::{Error, ErrorKind};
@@ -96,9 +94,10 @@ fn a_draw_lands_within_its_window() {
 
 #[test]
 fn only_a_deadlock_category_failure_or_an_optimistic_lock_conflict_is_recoverable() {
-    assert!(retry_eligible(&database_failure("40P01")));
-    assert!(retry_eligible(&database_failure("40001")));
-    assert!(retry_eligible(&conflict()));
+    let policy = RetryPolicy::default();
+    assert!(policy.retry_eligible(&database_failure("40P01")));
+    assert!(policy.retry_eligible(&database_failure("40001")));
+    assert!(policy.retry_eligible(&conflict()));
     for refused in [
         database_failure("55P03"),
         database_failure("23505"),
@@ -107,8 +106,21 @@ fn only_a_deadlock_category_failure_or_an_optimistic_lock_conflict_is_recoverabl
         Error::new(ErrorKind::Usage, OPTIMISTIC_LOCK_CONFLICT, "not a conflict"),
         Error::new(ErrorKind::Usage, "attempt-rollback-only", "abandoned"),
     ] {
-        assert!(!retry_eligible(&refused), "{refused:?}");
+        assert!(!policy.retry_eligible(&refused), "{refused:?}");
     }
+}
+
+#[test]
+fn eligibility_depends_on_the_category_independently_of_the_bound() {
+    let optimistic = RetryPolicy::new(0).with_retry_deadlocks(false);
+    let deadlocks = RetryPolicy::new(0).with_retry_optimistic_conflicts(false);
+    for code in ["40P01", "40001"] {
+        let failure = database_failure(code);
+        assert!(!optimistic.retry_eligible(&failure));
+        assert!(deadlocks.retry_eligible(&failure));
+    }
+    assert!(optimistic.retry_eligible(&conflict()));
+    assert!(!deadlocks.retry_eligible(&conflict()));
 }
 
 /// What a scripted loop did: each attempt's position among the attempts,

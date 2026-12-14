@@ -2670,7 +2670,15 @@ impl parallax_core::RetryPolicy
 pub const fn parallax_core::RetryPolicy::backoff(&self) -> parallax_core::AdaptiveBackoff
 pub const fn parallax_core::RetryPolicy::max_retries(&self) -> u32
 pub const fn parallax_core::RetryPolicy::new(u32) -> Self
+pub const fn parallax_core::RetryPolicy::retry_deadlocks(&self) -> bool
+pub const fn parallax_core::RetryPolicy::retry_exclusion_conflicts(&self) -> bool
+pub const fn parallax_core::RetryPolicy::retry_optimistic_conflicts(&self) -> bool
+pub const fn parallax_core::RetryPolicy::retry_temporal_conflicts(&self) -> bool
 pub const fn parallax_core::RetryPolicy::with_backoff(self, parallax_core::AdaptiveBackoff) -> Self
+pub const fn parallax_core::RetryPolicy::with_retry_deadlocks(self, bool) -> Self
+pub const fn parallax_core::RetryPolicy::with_retry_exclusion_conflicts(self, bool) -> Self
+pub const fn parallax_core::RetryPolicy::with_retry_optimistic_conflicts(self, bool) -> Self
+pub const fn parallax_core::RetryPolicy::with_retry_temporal_conflicts(self, bool) -> Self
 impl core::clone::Clone for parallax_core::RetryPolicy
 pub fn parallax_core::RetryPolicy::clone(&self) -> Self
 impl core::cmp::Eq for parallax_core::RetryPolicy
