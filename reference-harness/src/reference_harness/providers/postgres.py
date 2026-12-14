@@ -266,6 +266,30 @@ def _register_stable_loaders(conn: psycopg.Connection[Any]) -> None:
     conn.adapters.register_loader("jsonb", _AuthoredJsonbBinaryLoader)
 
 
+def _dispatch(cursor: psycopg.Cursor[Any], sql: str, binds: Sequence[Any]) -> None:
+    if binds:
+        cursor.execute(
+            _trusted_query(bound_driver_sql(sql, "postgres")), _statement_binds(sql, binds)
+        )
+    else:
+        cursor.execute(_trusted_query(sql))
+
+
+def _execute(conn: psycopg.Connection[Any], sql: str, binds: Sequence[Any]) -> int:
+    with conn.cursor() as cursor:
+        _dispatch(cursor, sql, binds)
+        return cursor.rowcount
+
+
+def _query(conn: psycopg.Connection[Any], sql: str, binds: Sequence[Any]) -> list[dict[str, Any]]:
+    with conn.cursor() as cursor:
+        _dispatch(cursor, sql, binds)
+        if cursor.description is None:
+            raise RuntimeError("query produced no result columns")
+        names = [desc.name for desc in cursor.description]
+        return [dict(zip(names, row, strict=True)) for row in cursor.fetchall()]
+
+
 class PostgresProvider:
     """A clean, migrated, isolated Postgres database for one suite run."""
 
@@ -373,37 +397,10 @@ class PostgresProvider:
             )
 
     def query(self, sql: str, binds: Sequence[Any] = ()) -> list[dict[str, Any]]:
-        with self._conn.cursor() as cur:
-            if binds:
-                cur.execute(
-                    _trusted_query(bound_driver_sql(sql, self.dialect)),
-                    _statement_binds(sql, binds),
-                )
-            else:
-                # No binds: execute the SQL verbatim with NO params, so psycopg
-                # does not treat literal `%` (e.g. a `like '%a%'` pattern in a
-                # naive referenceSql) as a parameter placeholder.
-                cur.execute(_trusted_query(sql))
-            description = cur.description
-            if description is None:
-                raise RuntimeError("query produced no result columns")
-            column_names = [desc.name for desc in description]
-            return [dict(zip(column_names, row, strict=True)) for row in cur.fetchall()]
+        return _query(self._conn, sql, binds)
 
     def execute(self, sql: str, binds: Sequence[Any] = ()) -> int:
-        # Golden DML stores `?` placeholders (m-sql); psycopg uses `%s`. Translate
-        # positional placeholders for execution, mirroring `query`. A value-object
-        # document bind (dict/list) is wrapped in `Jsonb` via `_adapt` so a
-        # whole-document write binds correctly (m-value-object).
-        with self._conn.cursor() as cur:
-            if binds:
-                cur.execute(
-                    _trusted_query(bound_driver_sql(sql, self.dialect)),
-                    _statement_binds(sql, binds),
-                )
-            else:
-                cur.execute(_trusted_query(sql))
-            return cur.rowcount
+        return _execute(self._conn, sql, binds)
 
     def native_error_code(self, exc: Exception) -> str | None:
         """The SQLSTATE psycopg attaches to a database error (else None)."""
@@ -476,30 +473,10 @@ class _PgTxSession:
         self._conn = conn
 
     def execute(self, sql: str, binds: Sequence[Any] = ()) -> int:
-        with self._conn.cursor() as cur:
-            if binds:
-                cur.execute(
-                    _trusted_query(bound_driver_sql(sql, self.dialect)),
-                    _statement_binds(sql, binds),
-                )
-            else:
-                cur.execute(_trusted_query(sql))
-            return cur.rowcount
+        return _execute(self._conn, sql, binds)
 
     def query(self, sql: str, binds: Sequence[Any] = ()) -> list[dict[str, Any]]:
-        with self._conn.cursor() as cur:
-            if binds:
-                cur.execute(
-                    _trusted_query(bound_driver_sql(sql, self.dialect)),
-                    _statement_binds(sql, binds),
-                )
-            else:
-                cur.execute(_trusted_query(sql))
-            description = cur.description
-            if description is None:
-                raise RuntimeError("query produced no result columns")
-            column_names = [desc.name for desc in description]
-            return [dict(zip(column_names, row, strict=True)) for row in cur.fetchall()]
+        return _query(self._conn, sql, binds)
 
     def commit(self) -> None:
         self._conn.commit()

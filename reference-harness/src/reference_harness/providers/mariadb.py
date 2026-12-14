@@ -290,8 +290,6 @@ def _decode_rows(
 
     Reads each result column's ``tinyint`` (``boolean``) flag from the cursor
     ``description`` once, then adapts every value through :func:`_from_db_value`.
-    Shared verbatim by :meth:`MariaDbProvider.query` and :meth:`_MariaTxSession.query`
-    so a future canonicalization change updates one decoding path.
     """
     columns = [(desc[0], _is_boolean_field(desc[1], desc[3])) for desc in description]
     return [
@@ -301,6 +299,23 @@ def _decode_rows(
         }
         for row in rows
     ]
+
+
+def _dispatch(
+    cursor: pymysql.cursors.Cursor, sql: str, binds: Sequence[Any], *, write: bool
+) -> int:
+    if not binds:
+        return cursor.execute(sql)
+    values = _statement_binds(sql, binds) if write else tuple(_to_db_bind(value) for value in binds)
+    return cursor.execute(bound_driver_sql(sql, "mariadb"), values)
+
+
+def _query(
+    conn: pymysql.connections.Connection, sql: str, binds: Sequence[Any]
+) -> list[dict[str, Any]]:
+    with conn.cursor() as cursor:
+        _dispatch(cursor, sql, binds, write=False)
+        return _decode_rows(cursor.description, cursor.fetchall())
 
 
 class MariaDbProvider:
@@ -415,29 +430,11 @@ class MariaDbProvider:
         self._conn.commit()
 
     def query(self, sql: str, binds: Sequence[Any] = ()) -> list[dict[str, Any]]:
-        # The harness stores golden SQL with `?` placeholders (m-sql); pymysql uses
-        # `%s`. Translate positional placeholders for execution, then adapt already-managed
-        # declared values and temporal-infinity markers to MariaDB forms. No raw string
-        # carrier is interpreted here.
-        with self._conn.cursor() as cur:
-            if binds:
-                cur.execute(
-                    bound_driver_sql(sql, self.dialect),
-                    tuple(_to_db_bind(value) for value in binds),
-                )
-            else:
-                cur.execute(sql)
-            return _decode_rows(cur.description, cur.fetchall())
+        return _query(self._conn, sql, binds)
 
     def execute(self, sql: str, binds: Sequence[Any] = ()) -> int:
-        with self._conn.cursor() as cur:
-            if binds:
-                affected = cur.execute(
-                    bound_driver_sql(sql, self.dialect),
-                    _statement_binds(sql, binds),
-                )
-            else:
-                affected = cur.execute(sql)
+        with self._conn.cursor() as cursor:
+            affected = _dispatch(cursor, sql, binds, write=True)
             self._conn.commit()
             return affected
 
@@ -529,27 +526,13 @@ class _MariaTxSession:
 
     def execute(self, sql: str, binds: Sequence[Any] = ()) -> int:
         self._state = "open"
-        with self._conn.cursor() as cur:
-            if binds:
-                cur.execute(
-                    bound_driver_sql(sql, self.dialect),
-                    _statement_binds(sql, binds),
-                )
-            else:
-                cur.execute(sql)
-            return cur.rowcount
+        with self._conn.cursor() as cursor:
+            _dispatch(cursor, sql, binds, write=True)
+            return cursor.rowcount
 
     def query(self, sql: str, binds: Sequence[Any] = ()) -> list[dict[str, Any]]:
         self._state = "open"
-        with self._conn.cursor() as cur:
-            if binds:
-                cur.execute(
-                    bound_driver_sql(sql, self.dialect),
-                    tuple(_to_db_bind(value) for value in binds),
-                )
-            else:
-                cur.execute(sql)
-            return _decode_rows(cur.description, cur.fetchall())
+        return _query(self._conn, sql, binds)
 
     def commit(self) -> None:
         self._conn.commit()
