@@ -36,7 +36,6 @@ import ast
 import inspect
 import os
 import re
-import shlex
 import sys
 import tomllib
 from collections.abc import Iterator, Mapping, Sequence
@@ -48,6 +47,7 @@ from typing import Any, Literal
 import yaml
 
 from reference_harness import ci_workflow
+from reference_harness._shell_commands import simple_commands
 from reference_harness.diagnostics import Diagnostic, report_failures
 from reference_harness.gate_graph import GateGraphError, load_graph
 
@@ -63,7 +63,6 @@ _STUBS_SUFFIX = "-stubs"
 _IMPORT_FUNCTIONS = frozenset({"import_module", "__import__"})
 _SCRIPT_ENTRY_POINT_GROUPS = frozenset({"console_scripts", "gui_scripts"})
 _SCRIPT_DIRECTORIES = frozenset({"bin", "Scripts"})
-_SHELL_SEPARATORS = frozenset({"&&", "||", ";", "|", "&", "(", ")"})
 _UV_PROJECT_OPTIONS = frozenset({"--directory", "--project"})
 _UV_MODULE_OPTIONS = frozenset({"-m", "--module"})
 _UV_VALUE_OPTIONS = frozenset(
@@ -95,8 +94,6 @@ _UV_VALUE_OPTIONS = frozenset(
 _PYTHON_EXECUTABLE_RE = re.compile(r"python(?:3(?:\.\d+)?)?")
 _REQUIREMENT_NAME_RE = re.compile(r"\s*([A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?)")
 _EXTRAS_RE = re.compile(r"\s*\[([^\]]*)\]")
-_ENVIRONMENT_ASSIGNMENT_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
-_ENV_UNSET_OPTIONS = frozenset({"-u", "--unset"})
 
 
 @dataclass(frozen=True)
@@ -262,45 +259,6 @@ def _imported_modules(project: Path) -> dict[str, str]:
     return found
 
 
-def _without_environment(words: list[str]) -> list[str]:
-    """*words* with what only shapes the command's environment dropped: leading
-    assignments, and an ``env`` utility together with its options and its own
-    assignments, so the command ``env`` runs is what remains."""
-    remaining = iter(words)
-    for word in remaining:
-        if _ENVIRONMENT_ASSIGNMENT_RE.match(word):
-            continue
-        if word != "env":
-            return [word, *remaining]
-        for argument in remaining:
-            if argument in _ENV_UNSET_OPTIONS:
-                next(remaining, None)
-            elif not (argument.startswith("-") or _ENVIRONMENT_ASSIGNMENT_RE.match(argument)):
-                return [argument, *remaining]
-    return []
-
-
-def _simple_commands(script: str) -> Iterator[list[str]]:
-    """Each simple command in a shell *script*, as words, without what only
-    shapes its environment."""
-    for line in script.replace("\\\n", " ").splitlines():
-        lexer = shlex.shlex(line, posix=True, punctuation_chars=True)
-        lexer.whitespace_split = True
-        try:
-            words = list(lexer)
-        except ValueError:
-            words = line.split()
-        command: list[str] = []
-        for word in [*words, ";"]:
-            if word not in _SHELL_SEPARATORS:
-                command.append(word)
-                continue
-            command = _without_environment(command)
-            if command:
-                yield command
-            command = []
-
-
 def _python_module(arguments: Iterator[str]) -> str | None:
     for argument in arguments:
         if argument == "-m":
@@ -341,7 +299,7 @@ def _project_invocations(
     """Each ``uv run`` in *script* that runs against *project*, following the
     ``cd`` commands that move the script out of *directory*."""
     current = directory
-    for words in _simple_commands(script):
+    for words in simple_commands(script):
         if words[0] == "cd" and len(words) == 2:
             current = current / words[1]
             continue

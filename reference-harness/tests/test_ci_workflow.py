@@ -60,6 +60,22 @@ def test_dependencies_conditions_outputs_and_the_matrix_are_read(tmp_path: Path)
     assert relevance.matrix is None and relevance.condition is None
 
 
+def test_only_commands_in_a_script_contribute_to_ci_coverage(tmp_path: Path) -> None:
+    workflow = _read(
+        tmp_path,
+        """jobs:
+  evidence:
+    steps:
+      - run: |
+          echo "just check-gates"
+          # just lint-markdown
+          export RESULT=ready && just python-check-db ${{ matrix.shard }}
+          just python-check-evidence 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"
+""",
+    )
+    assert workflow.jobs[0].invoked == ("python-check-db", "python-check-evidence")
+
+
 def test_a_document_that_is_no_mapping_has_no_jobs(tmp_path: Path) -> None:
     assert _read(tmp_path, "- just a list\n") == ci_workflow.Workflow(frozenset(), ())
     assert ci_workflow.read(tmp_path / "absent.yml") is None

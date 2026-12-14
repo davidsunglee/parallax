@@ -31,6 +31,7 @@ from typing import NamedTuple
 import yaml
 
 from reference_harness import ci_workflow, cloud_verdict, runner_config
+from reference_harness._shell_commands import simple_commands
 from reference_harness.diagnostics import Diagnostic, report_failures
 from reference_harness.gate_graph import (
     BLOCKING_OPERATIONS,
@@ -680,11 +681,11 @@ def _check_merge_gate_runs(
 
 def _runs_graph_check(repository: _Repository, owners: set[str]) -> bool:
     return any(
-        _invokes_module(_shell_tokens(command), "reference_harness.check_gates")
+        _invokes_module(words, "reference_harness.check_gates")
         for owner in owners
         if (recipe := repository.graph.recipe(owner)).operation == "check"
         for line in recipe.body
-        for command in _COMMAND_SEPARATOR_RE.split(line)
+        for words in simple_commands(line)
     )
 
 
