@@ -134,6 +134,8 @@ Steps. A native key reservation carries `purpose: reservation`.
   [dialect-keyed map](../compatibility/cases/m-value-object-001-nested-eq.yaml).
 - `then.referenceSql` is a plain string if one naive formulation works on
   every dialect, otherwise a dialect-keyed map.
+- Every entry in a nonempty `then.statements` sequence MUST declare the
+  same set of dialects. Each named dialect executes the complete sequence.
 - A `binds` or `then.referenceSql` map MUST have exactly the golden `sql`
   map's keys. The harness checks the keys and uses the executing dialect's
   entry.

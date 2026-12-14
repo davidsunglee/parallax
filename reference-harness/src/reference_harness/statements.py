@@ -54,3 +54,36 @@ def statement_groups(case: dict[str, Any]) -> Iterator[StatementGroup]:
             step = turn.get(node)
             if isinstance(step, dict):
                 yield StatementGroup(step, f"when.concurrency.rounds[{index}].{node}")
+
+
+def dialect_problems(case: dict[str, Any]) -> Iterator[str]:
+    """Check authored dialect coverage independently of selected providers."""
+    for group in statement_groups(case):
+        if group.member == "apply":
+            continue
+        dialects: set[str] = set()
+        for index, entry in enumerate(group.entries):
+            if not isinstance(entry, dict) or not isinstance(entry.get("sql"), dict):
+                continue
+            keys = set(entry["sql"])
+            location = f"{group.location}[{index}]"
+            if group.owner is case.get("then") and dialects and keys != dialects:
+                yield (
+                    f"{location}: sql map keys {sorted(keys)} != first statement's "
+                    f"sql map keys {sorted(dialects)}"
+                )
+            else:
+                dialects.update(keys)
+            binds = entry.get("binds")
+            if isinstance(binds, dict) and set(binds) != keys:
+                yield f"{location}: binds map keys {sorted(binds)} != sql map keys {sorted(keys)}"
+        reference = group.owner.get("referenceSql")
+        if (
+            group.member == "statements"
+            and isinstance(reference, dict)
+            and set(reference) != dialects
+        ):
+            yield (
+                f"{group.path}: referenceSql map keys {sorted(reference)} != golden sql "
+                f"map keys {sorted(dialects)}"
+            )

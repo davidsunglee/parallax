@@ -129,6 +129,7 @@ from .schemas import registry_for, validator_for
 from .sql_canonical import sqlglot_dialect
 from .sql_normalize import normalize
 from .sql_tables import physical_table_of
+from .statements import dialect_problems
 from .storage_layout import (
     MODEL_REJECTED_RULES as STORAGE_LAYOUT_MODEL_REJECTED_RULES,
 )
@@ -216,8 +217,6 @@ def _assert_schema(case: Case) -> None:
         raise CaseFailure(f"{case.path.name}: missing objectQuery")
     if not case.model.class_name:
         raise CaseFailure(f"{case.path.name}: model has no class name")
-    _assert_binds_dialect_keys(case)
-    _assert_reference_sql_dialect_keys(case)
 
 
 def _assert_write_sequence_shape(case: Case) -> None:
@@ -339,54 +338,6 @@ _SHAPE_ASSERTIONS: dict[str, Callable[[Case], None]] = {
     "rejected": _assert_rejected_shape,
     "evolution": _assert_evolution_shape,
 }
-
-
-def _assert_binds_dialect_keys(case: Case) -> None:
-    """A golden entry's dialect-keyed ``binds`` map MUST cover the same dialects as
-    its ``sql`` map (m-case-format resolved question 12). A flat-array ``binds`` is
-    dialect-agnostic and imposes no constraint. This is the cross-field invariant
-    JSON Schema alone cannot express — resolve-per-dialect would otherwise silently
-    miss a dialect whose binds were never authored.
-    """
-    for index, entry in enumerate(case.golden_entries()):
-        binds = entry.get("binds")
-        if not isinstance(binds, dict):
-            continue
-        sql = entry.get("sql")
-        sql_keys = set(sql) if isinstance(sql, dict) else set()
-        if set(binds) != sql_keys:
-            raise CaseFailure(
-                f"{case.path.name}: then.statements[{index}] binds map keys "
-                f"{sorted(binds)} != sql map keys {sorted(sql_keys)}; a dialect-keyed "
-                f"binds map MUST cover exactly the dialects its sql map declares."
-            )
-
-
-def _assert_reference_sql_dialect_keys(case: Case) -> None:
-    """A dialect-keyed ``then.referenceSql`` map MUST cover exactly the dialects the
-    case's golden ``sql`` maps declare (m-case-format resolved question 12) — the
-    ``referenceSql`` analogue of :func:`_assert_binds_dialect_keys`. A plain-string
-    ``referenceSql`` is dialect-agnostic and imposes no constraint; an absent one
-    (a trivial case with no oracle) is likewise unconstrained.
-
-    Enforcing this closes a silent gap: without it, a ``referenceSql`` map that omits
-    a dialect the golden ``sql`` declares would drop the INDEPENDENT oracle for that
-    dialect unnoticed — the run would still pass on the golden-vs-``then.rows`` check
-    alone, exactly the self-consistent-but-wrong failure the oracle exists to catch.
-    ``golden_dialects`` is the set the run loop keys execution on, so matching against
-    it guarantees every executed dialect has its oracle.
-    """
-    reference_sql = case.then.get("referenceSql")
-    if not isinstance(reference_sql, dict):
-        return
-    sql_keys = case.golden_dialects
-    if set(reference_sql) != sql_keys:
-        raise CaseFailure(
-            f"{case.path.name}: then.referenceSql map keys {sorted(reference_sql)} "
-            f"!= golden sql map keys {sorted(sql_keys)}; a dialect-keyed referenceSql "
-            f"map MUST cover exactly the dialects its golden sql declares, so no "
-            f"executed dialect runs without its independent oracle."
-        )
 
 
 def _assert_normalization(case: Case, dialect: str) -> None:
@@ -3327,6 +3278,9 @@ def run_case(case: Case, db: DatabaseProvider | None) -> None:
     is the one shape that runs either way, because its Evolution is graded
     without a database and the Schema Delta beside it is graded with one.
     """
+    problem = next(dialect_problems(case.raw), None)
+    if problem is not None:
+        raise CaseFailure(f"{case.path.name}: {problem}")
     if case.lane == "api-conformance":
         _run_api_conformance(case)
         return

@@ -26,13 +26,13 @@ from typing import Any
 import yaml
 
 from reference_harness.schema_validate import (
-    _scenario_statement_binds_keys,
     _validate_identity_anchor,
     _validate_scenario_reference_sql,
     _validate_settled_write,
     validate_tree,
 )
 from reference_harness.schemas import load_schemas
+from reference_harness.statements import dialect_problems
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 _CORE = _REPO_ROOT / "core"
@@ -55,6 +55,7 @@ def _settled(step: dict[str, Any], before: list[dict[str, Any]]) -> list[str]:
 def _reference_sql(step: dict[str, Any]) -> list[str]:
     errors: list[str] = []
     _validate_scenario_reference_sql(step, _CASE_SCHEMA, "probe", errors)
+    errors.extend(dialect_problems({"when": {"scenario": [step]}}))
     return errors
 
 
@@ -134,11 +135,11 @@ def test_a_reference_sql_map_covers_exactly_the_dialects_its_golden_executes_on(
     keyed = {"postgres": "p", "mariadb": "m"}
     assert not _reference_sql({"referenceSql": keyed, "statements": both})
     assert _reference_sql({"referenceSql": {"postgres": "p"}, "statements": both}) == [
-        "probe: referenceSql map keys ['postgres'] != scenario golden sql map keys "
+        "when.scenario[0]: referenceSql map keys ['postgres'] != golden sql map keys "
         "['mariadb', 'postgres']"
     ]
     assert _reference_sql({"referenceSql": keyed, "statements": postgres_only}) == [
-        "probe: referenceSql map keys ['mariadb', 'postgres'] != scenario golden sql map keys "
+        "when.scenario[0]: referenceSql map keys ['mariadb', 'postgres'] != golden sql map keys "
         "['postgres']"
     ]
 
@@ -153,7 +154,7 @@ def test_a_streamed_deliverys_oracle_covers_every_dialect_a_page_declares() -> N
     step = {"stream": {"batchSize": 2}, "statements": pages}
     assert not _reference_sql({**step, "referenceSql": {"postgres": "p", "mariadb": "m"}})
     assert _reference_sql({**step, "referenceSql": {"postgres": "p"}}) == [
-        "probe: referenceSql map keys ['postgres'] != scenario golden sql map keys "
+        "when.scenario[0]: referenceSql map keys ['postgres'] != golden sql map keys "
         "['mariadb', 'postgres']"
     ]
 
@@ -175,11 +176,9 @@ def test_a_dialect_keyed_binds_map_covers_its_own_statements_sql_map() -> None:
         {"sql": sql, "binds": {"postgres": [1], "mariadb": [2]}},
         {"sql": sql, "binds": {"postgres": [1]}},
     ]
-    errors: list[str] = []
-    _scenario_statement_binds_keys({"statements": statements}, "probe", errors)
-    assert errors == [
-        "probe statements[1]: binds map keys ['postgres'] != sql map keys ['mariadb', 'postgres']"
-    ]
+    for member in ("flush", "statements"):
+        (error,) = dialect_problems({"when": {"scenario": [{member: statements}]}})
+        assert f"when.scenario[0].{member}[1]: binds map keys" in error
 
 
 # --- every rule reaches the lane no executor runs ----------------------------

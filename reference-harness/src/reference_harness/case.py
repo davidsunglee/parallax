@@ -1496,8 +1496,7 @@ class Case:
         ``nullif(json_unquote(json_extract(col, '$.path')), 'null')`` — a different
         function family from the ``json_value`` golden, with ``nullif(…, 'null')``
         collapsing the JSON ``null`` leaf).
-        When a map, its keys MUST equal the golden ``sql`` map's keys
-        (``case_runner._assert_reference_sql_dialect_keys``), so resolving a dialect
+        When a map, its keys MUST equal the golden ``sql`` map's keys, so resolving a dialect
         the golden ``sql`` declares always succeeds. A request for a *dialect* the map
         does NOT carry is a loud :class:`KeyError` — never a silently skipped oracle,
         which would let a per-dialect golden go unchecked. An entirely UNAUTHORED
