@@ -80,6 +80,7 @@ def test_write_grading_offers_operations_and_no_lexical_primitive() -> None:
         "OPENING_MUTATIONS",
         "ObjectAddress",
         "assert_inheritance_write_routing",
+        "assert_keyed_effect",
         "assigns_nothing",
         "assert_write_values",
         "binds_from_stated_start",

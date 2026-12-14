@@ -774,6 +774,19 @@ class Case:
         default_factory=dict, init=False, repr=False, compare=False
     )
 
+    def __deepcopy__(self, memo: dict[int, Any]) -> Case:
+        """Rebuild placements and normalized target steps from the copy's mutable inputs."""
+        copied = Case(
+            path=self.path,
+            raw=copy.deepcopy(self.raw, memo),
+            model=copy.deepcopy(self.model, memo),
+            earlier_model=copy.deepcopy(self.earlier_model, memo),
+            provisioning_model=copy.deepcopy(self.provisioning_model, memo),
+            default_bindings=copy.deepcopy(self.default_bindings, memo),
+        )
+        memo[id(self)] = copied
+        return copied
+
     def binding_document(self, dialect: str, endpoint: str | None = None) -> Mapping[str, Any]:
         """The binding document *dialect* resolves this case under.
 

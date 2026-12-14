@@ -13,6 +13,7 @@ from __future__ import annotations
 import copy
 from collections.abc import Callable, Sequence
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
@@ -193,9 +194,47 @@ def test_a_grouped_effect_whose_source_disagrees_with_its_rows_is_refused(
         _assert_write_input_columns(_grouped_case("m-unit-work-102", binds), "postgres")
 
 
-def test_a_grouped_delete_must_remove_each_rows_own_key() -> None:
-    with pytest.raises(CaseFailure, match="appear in none of the DELETE binds"):
-        _assert_write_input_columns(_grouped_case("m-unit-work-104", [[1, 3]]), "postgres")
+@pytest.mark.parametrize(
+    ("key", "revision"),
+    [pytest.param(1, 1, id="key-matches-revision"), pytest.param(2, 9, id="wrong-revision")],
+)
+def test_target_delete_checks_the_key_and_version_before_setup(key: int, revision: int) -> None:
+    original = _write_case_by_id("m-concurrency-039")
+    assert original.write_sequence[0]["rows"] == [{"id": 2, "observedVersion": 1}]
+    case = copy.deepcopy(original)
+    step = case.when["writeSequence"][0]
+    step["row"]["id"] = key
+    step["ifVersion"] = revision
+    with pytest.raises(CaseFailure, match="!= golden bind"):
+        case_runner.run_case(case, SimpleNamespace(dialect="postgres"))
+
+
+@pytest.mark.parametrize(
+    ("predicate", "binds"),
+    [
+        ("id = ?", [2]),
+        ("id = ? and id = ?", [2, 1]),
+        ("version = ? and id = ?", [2, 1]),
+    ],
+)
+def test_optimistic_delete_requires_the_key_then_the_gate(predicate: str, binds: list[int]) -> None:
+    case = copy.deepcopy(_write_case_by_id("m-concurrency-039"))
+    case.then["statements"][0] = {
+        "sql": {"postgres": f"delete from px.account where {predicate}"},
+        "binds": binds,
+    }
+    with pytest.raises(CaseFailure, match="predicate"):
+        case_runner.run_case(case, SimpleNamespace(dialect="postgres"))
+
+
+@pytest.mark.parametrize(
+    ("prefix", "dialect"), [("m-unit-work-104", "postgres"), ("m-unit-work-106", "mariadb")]
+)
+def test_each_delete_must_remove_its_own_key(prefix: str, dialect: str) -> None:
+    case = copy.deepcopy(_write_case_by_id(prefix))
+    case.when["writeSequence"][0]["rows"].reverse()
+    with pytest.raises(CaseFailure, match="!= golden bind"):
+        case_runner.run_case(case, SimpleNamespace(dialect=dialect))
 
 
 def test_a_versioned_grouped_effect_must_gate_each_row_on_its_own_observation() -> None:
@@ -717,7 +756,6 @@ def test_fk_delete_ordering_deletes_child_before_parent() -> None:
     assert sqls.index("delete from px.order_item where id = ?") < sqls.index(
         "delete from px.orders where id = ?"
     )
-    # Must not raise: each delete ①'s pk value appears in its DELETE binds.
     _assert_write_input_columns(case, "postgres")
 
 
