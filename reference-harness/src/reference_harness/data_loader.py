@@ -99,6 +99,18 @@ def _fixture_document(
     return document
 
 
+def fixture_members(view: EntityLayoutView) -> tuple[set[str], tuple[str, ...]]:
+    """Return authorable row members and the ordered subset stored in the shared document."""
+    slots = view.columns
+    document_slot = next(
+        (slot for slot in slots if isinstance(slot.contributor, RelationalDocument)), None
+    )
+    document_names = () if document_slot is None else _document_member_names(view, document_slot)
+    members = {name for slot in slots if (name := _member_name(slot)) is not None}
+    members.update(document_names)
+    return members, document_names
+
+
 def _load_entity(
     entity: Entity,
     view: EntityLayoutView,
@@ -112,12 +124,7 @@ def _load_entity(
         return set()
 
     slots = view.columns
-    document_slot = next(
-        (slot for slot in slots if isinstance(slot.contributor, RelationalDocument)), None
-    )
-    document_names = () if document_slot is None else _document_member_names(view, document_slot)
-    members = {name for slot in slots if (name := _member_name(slot)) is not None}
-    members.update(document_names)
+    members, document_names = fixture_members(view)
     columns = [slot.column for slot in slots]
 
     applied: set[int] = set()
