@@ -308,3 +308,17 @@ def test_metadata_and_fixture_models_keep_their_own_rows() -> None:
     loaded = load_model(COMPATIBILITY_ROOT, document)
     assert loaded.entity("Account").rows
     assert metadata.entity("Account").rows == []
+
+
+def test_shared_entity_views_cannot_poison_other_reads() -> None:
+    model = load_model(COMPATIBILITY_ROOT, "models/animal.yaml")
+    dog = model.entity("Dog")
+    with pytest.raises(TypeError):
+        dog.definition["attributes"].clear()
+    with pytest.raises(TypeError):
+        dog.runtime_facts["attributes"][0]["column"] = "corrupt"
+    animal = model.entity("Animal")
+    with pytest.raises(TypeError):
+        animal.relationship_metadata_by_name("owner")["join"]["target"].clear()
+    with pytest.raises(TypeError):
+        animal.rows.append({})
