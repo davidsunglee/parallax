@@ -2320,3 +2320,30 @@ def test_independent_reads_cannot_declare_snapshot_view_identity() -> None:
     first = doc["when"]["scenario"][0]
     first["sameObjectAs"] = 0
     assert not _is_valid(doc)
+
+
+@pytest.mark.parametrize(
+    ("rows", "expected"),
+    [
+        ({"parallax.compatibility.Account": [{"balance": "3.001"}]}, "[0].balance"),
+        ({"parallax.compatibility.Account": [{"balance": {"increment": 1}}]}, "[0].balance"),
+        ({"parallax.compatibility.Account": [{"mystery": 3}]}, "mystery"),
+        ({"parallax.compatibility.Account": [42]}, "[0]"),
+        ({"parallax.compatibility.Account": {}}, "array"),
+        ({"parallax.compatibility.Missing": []}, "Missing"),
+        ([{"balance": 3}], "mapping"),
+    ],
+)
+def test_static_validation_checks_fixtures_without_a_case(
+    tmp_path: Path, rows: object, expected: str
+) -> None:
+    core = tmp_path / "core"
+    compat = core / "compatibility"
+    (compat / "fixtures").mkdir(parents=True)
+    (compat / "models").mkdir()
+    shutil.copytree(_SCHEMA_PATH.parent, core / "schemas")
+    model = Path("models/account.yaml")
+    shutil.copyfile(_SCHEMA_PATH.parents[1] / "compatibility" / model, compat / model)
+    (compat / "fixtures" / "account.yaml").write_text(json.dumps(rows))
+    errors = validate_tree(compat)
+    assert any("account.yaml" in error and expected in error for error in errors), errors

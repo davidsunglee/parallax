@@ -24,7 +24,7 @@ from ._statement_bind_inference import (
     column_array_rows,
     infer_statement_bind_targets,
 )
-from .case import Case, Entity
+from .case import Case, Entity, Model
 from .case_assertions import CaseFailure
 from .database_binding import PhysicalTable
 from .inheritance import TYPE_KEY, Family
@@ -64,13 +64,7 @@ def preflight_case_literals(case: Case) -> None:
     """
     for entity in case.setup_model.entities:
         for index, row in enumerate(entity.rows):
-            _entity_row(
-                case,
-                entity,
-                row,
-                f"fixtures.{entity.canonical_name}[{index}]",
-                canonical=True,
-            )
+            preflight_fixture_row(case, entity, row, index)
 
     when = case.when
     query = when.get("objectQuery")
@@ -369,8 +363,14 @@ def _write_selection(
             )
 
 
+def preflight_fixture_row(
+    source: Case | Model, entity: Entity, row: Mapping[str, object], index: int
+) -> None:
+    _entity_row(source, entity, row, f"fixtures.{entity.canonical_name}[{index}]", canonical=True)
+
+
 def _entity_row(
-    case: Case,
+    case: Case | Model,
     entity: Entity,
     row: Mapping[str, object],
     where: str,
@@ -399,7 +399,7 @@ def _entity_row(
 
 
 def _value_object(
-    case: Case,
+    case: Case | Model,
     occurrence: Mapping[str, object],
     value: object,
     where: str,
@@ -419,7 +419,7 @@ def _value_object(
 
 
 def _value_object_element(
-    case: Case,
+    case: Case | Model,
     occurrence: Mapping[str, object],
     value: object,
     where: str,
@@ -778,7 +778,7 @@ def _expected_entity_row(
 
 
 def _nullable_literal(
-    case: Case,
+    case: Case | Model,
     value: object,
     neutral_type: str,
     where: str,
@@ -790,7 +790,7 @@ def _nullable_literal(
 
 
 def _attribute_literal(
-    case: Case,
+    case: Case | Model,
     entity: Entity,
     attribute: Mapping[str, object],
     value: object,
@@ -798,7 +798,11 @@ def _attribute_literal(
     *,
     canonical: bool = False,
 ) -> None:
-    if isinstance(value, Mapping) and ("computed" in value or "increment" in value):
+    if (
+        not canonical
+        and isinstance(value, Mapping)
+        and ("computed" in value or "increment" in value)
+    ):
         return
     temporal_end_columns = {axis["end_column"] for axis in entity.temporal_runtime_axes}
     if value == "infinity" and attribute.get("column") in temporal_end_columns:
@@ -816,7 +820,7 @@ def _attribute_literal(
 
 
 def _declared_literal(
-    case: Case,
+    case: Case | Model,
     value: object,
     neutral_type: str,
     where: str,
@@ -839,7 +843,7 @@ def _declared_literal(
 
 
 def _literal(
-    case: Case,
+    case: Case | Model,
     value: object,
     neutral_type: str,
     where: str,

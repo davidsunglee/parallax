@@ -13,13 +13,17 @@ from referencing import Registry
 
 from .case import (
     Entity,
+    Model,
     PageWindow,
     names_earlier_step,
     object_query_limit,
     states_revision,
     temporal_corruption_refusal,
 )
+from .case_assertions import CaseFailure
+from .case_preflight import preflight_fixture_row
 from .corpus_yaml import read_corpus_yaml
+from .data_loader import fixture_members
 from .execution_validate import validate_execution
 from .inheritance import (
     Family,
@@ -885,7 +889,7 @@ def _schema_matrix_problems(case: dict[str, Any]) -> list[str]:
 
 
 def validate_tree(compatibility_root: Path) -> list[str]:
-    """Validate schemas, model descriptors and compatibility cases."""
+    """Validate schemas, model descriptors, fixture rows and compatibility cases."""
     compatibility_root = compatibility_root.resolve()
     schema_map = load_schemas(compatibility_root)
     registry = build_registry(schema_map)
@@ -925,15 +929,61 @@ def validate_tree(compatibility_root: Path) -> list[str]:
     return errors
 
 
+def _validate_fixture(model: Model, path: Path, errors: list[str]) -> None:
+    label = f"fixture {path.name}"
+    fixtures = _load_yaml(path)
+    if not isinstance(fixtures, dict):
+        errors.append(f"{label}: expected a mapping from Entity names to rows")
+        return
+    entities = {entity.canonical_name: entity for entity in model.entities}
+    for name, rows in fixtures.items():
+        entity = entities.get(name)
+        if entity is None or entity.is_abstract:
+            errors.append(f"{label}: {name!r} is not a row-owning Entity")
+            continue
+        if not isinstance(rows, list):
+            errors.append(f"{label}: {name}: expected an array of rows")
+            continue
+        _validate_fixture_rows(model, entity, rows, errors)
+
+
+def _validate_fixture_rows(
+    model: Model, entity: Entity, rows: list[Any], errors: list[str]
+) -> None:
+    view = model.storage_layout.entity(entity.canonical_name)
+    if view is None:
+        errors.append(f"fixture {model.path.name}: {entity.canonical_name} has no storage")
+        return
+    members, _ = fixture_members(view)
+    for index, row in enumerate(rows):
+        label = f"fixture {model.path.name}: {entity.canonical_name}[{index}]"
+        if not isinstance(row, dict):
+            errors.append(f"{label}: expected a row mapping")
+            continue
+        unknown = set(row) - members
+        if unknown:
+            errors.append(f"{label}: unknown member(s) {sorted(unknown, key=str)}")
+        try:
+            preflight_fixture_row(model, entity, row, index)
+        except CaseFailure as exc:
+            errors.append(f"fixture {exc}")
+
+
 def _validate_models(
     compatibility_root: Path, metamodel_schema: dict[str, Any], errors: list[str]
 ) -> tuple[dict[str, Family], dict[str, list[dict[str, Any]]]]:
     families: dict[str, Family] = {}
     model_entities: dict[str, list[dict[str, Any]]] = {}
+    fixtures = set((compatibility_root / "fixtures").rglob("*.y*ml"))
     for model_path in sorted((compatibility_root / "models").glob("**/*.y*ml")):
+        fixture_path = compatibility_root / "fixtures" / f"{model_path.stem}.yaml"
+        has_fixture = fixture_path in fixtures
+        fixtures.discard(fixture_path)
+        before = len(errors)
         descriptor = _load_yaml(model_path)
         _validate(descriptor, metamodel_schema, f"model {model_path.name}", errors)
-        entity_defs = _descriptor_entity_defs(derive_temporal_structure(descriptor))
+        derived = derive_temporal_structure(descriptor)
+        entity_defs = _descriptor_entity_defs(derived)
         families[model_path.name] = Family(entity_defs)
         model_entities[model_path.name] = entity_defs
         try:
@@ -945,6 +995,10 @@ def _validate_models(
             validate_relationship_declarations(entity_defs)
         except RejectionError as exc:
             errors.append(f"model {model_path.name}: {exc.rule}: {exc.detail}")
+        if has_fixture and len(errors) == before:
+            _validate_fixture(Model(model_path, derived), fixture_path, errors)
+    for path in sorted(fixtures):
+        errors.append(f"fixture {path.name}: no matching model")
     return families, model_entities
 
 
@@ -1113,7 +1167,7 @@ def main(argv: list[str]) -> int:
         for error in errors:
             print(f"  - {error}", file=sys.stderr)
         return 1
-    print("schema validation OK: schemas, models and cases conform")
+    print("schema validation OK: schemas, models, fixture rows and cases conform")
     return 0
 
 
