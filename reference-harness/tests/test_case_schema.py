@@ -21,6 +21,7 @@ import pytest
 from jsonschema import Draft202012Validator
 
 from reference_harness.case import load_model
+from reference_harness.corpus_yaml import read_corpus_yaml
 from reference_harness.inheritance import Family
 from reference_harness.schema_validate import _check_object_query, validate_tree
 from reference_harness.schemas import build_registry, load_schemas
@@ -1083,6 +1084,42 @@ def _scenario_find_missing_query() -> dict[str, Any]:
     doc = _scenario_case()
     del doc["when"]["scenario"][0]["objectQuery"]
     return doc
+
+
+@pytest.mark.parametrize(
+    "mutate",
+    [
+        pytest.param(
+            lambda case: case["then"].update(rejectedRule="path-unknown-member"), id="both"
+        ),
+        pytest.param(lambda case: case.update(when=_rejected_query_case()["when"]), id="query"),
+        pytest.param(
+            lambda case: case["when"]["model"]["entities"][1].update(persistence="read-write"),
+            id="invalid-descriptor",
+        ),
+        pytest.param(lambda case: case["then"]["rejectedIssues"].pop(), id="single"),
+        pytest.param(
+            lambda case: case["then"]["rejectedIssues"][0]["location"].update(
+                attribute="billing.Payment.id"
+            ),
+            id="two-location-kinds",
+        ),
+        pytest.param(
+            lambda case: case["then"]["rejectedIssues"][0].pop("related"), id="missing-related"
+        ),
+        pytest.param(
+            lambda case: case["then"]["rejectedIssues"].append(case["then"]["rejectedIssues"][0]),
+            id="repeated-issue",
+        ),
+    ],
+)
+def test_multi_issue_case_requires_an_exclusive_complete_model_diagnosis(mutate) -> None:
+    (path,) = (_SCHEMA_PATH.parents[1] / "compatibility" / "cases").glob("m-pk-gen-027-*.yaml")
+    case = read_corpus_yaml(path)
+    validator = _validator()
+    assert validator.is_valid(case)
+    mutate(case)
+    assert not validator.is_valid(case)
 
 
 def _rejected_without_rule() -> dict[str, Any]:

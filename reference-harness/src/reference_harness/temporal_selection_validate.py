@@ -7,7 +7,13 @@ from typing import Any
 from .inheritance import Family
 from .temporality import temporal_axes
 
-__all__ = ["normalize_authored_temporal_selections", "validate_temporal_selections"]
+TEMPORAL_READ_DIMENSION_SELECTION_CARDINALITY = "temporal-read-dimension-selection-cardinality"
+
+__all__ = [
+    "TEMPORAL_READ_DIMENSION_SELECTION_CARDINALITY",
+    "normalize_authored_temporal_selections",
+    "validate_temporal_selections",
+]
 
 
 def _declared_dimensions(target: Any, family: Family | None) -> set[str] | None:

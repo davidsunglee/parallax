@@ -31,13 +31,14 @@ from .database_binding import (
 from .ddl_builder import ddl_for, quote_identifier
 from .evolution_validate import validate_evolution
 from .family_shapes import family_shape
+from .formation import validate_formation
+from .formation_issues import MultipleIssues
 from .inheritance import (
     MODEL_REJECTED_RULES,
     PREDICATE_REJECTED_RULES,
     WRITE_REJECTED_RULES,
     Family,
     reads_no_concrete,
-    validate_family,
 )
 from .keyed_write_validate import (
     KEYED_WRITE_REJECTED_RULES,
@@ -49,27 +50,28 @@ from .keyed_write_validate import (
 from .metamodel import (
     MODEL_REJECTED_RULES as METAMODEL_MODEL_REJECTED_RULES,
 )
-from .metamodel import validate_foundations
 from .object_query_oracle import assert_case_read
 from .object_query_oracle import row as object_query_row
 from .object_query_oracle.includes import refuse_path_past_back_reference
 from .object_query_validate import validate_object_query, validate_query_positions
 from .pk_gen import MODEL_REJECTED_RULES as PK_GEN_MODEL_REJECTED_RULES
-from .pk_gen import native_sequences, validate_shared_allocators
+from .pk_gen import native_sequences
 from .predicate_write_validate import PREDICATE_WRITE_REJECTED_RULES, validate_predicate_write
 from .providers import Catalog, DatabaseProvider
 from .provisioning import apply_given, provision, provision_empty
 from .relationship import MODEL_REJECTED_RULES as RELATIONSHIP_MODEL_REJECTED_RULES
-from .relationship import validate_relationship_declarations, validate_relationship_types
 from .schemas import registry_for, validator_for
 from .sql_normalize import normalize
 from .statements import dialect_problems
 from .storage_layout import (
     MODEL_REJECTED_RULES as STORAGE_LAYOUT_MODEL_REJECTED_RULES,
 )
-from .storage_layout import validate_storage_layout
 from .table_state import assert_table_state
-from .temporal_selection_validate import normalize_authored_temporal_selections
+from .temporal_selection_validate import (
+    TEMPORAL_READ_DIMENSION_SELECTION_CARDINALITY,
+    normalize_authored_temporal_selections,
+    validate_temporal_selections,
+)
 from .temporality import derive_temporal_structure
 from .unit_work_scenario import assert_unit_work_scenario
 from .value_object_resolve import REJECTED_RULES, RejectionError
@@ -109,6 +111,7 @@ ALL_REJECTED_RULES = (
     | PREDICATE_WRITE_REJECTED_RULES
     | WRITE_PERSISTENCE_REJECTED_RULES
     | BINDING_REJECTED_RULES
+    | {TEMPORAL_READ_DIMENSION_SELECTION_CARDINALITY}
 )
 
 
@@ -203,7 +206,15 @@ def _assert_edit_shape(case: Case) -> None:
 
 
 def _assert_rejected_shape(case: Case) -> None:
-    if case.rejected_rule not in ALL_REJECTED_RULES:
+    if "rejectedIssues" in case.then:
+        issues = case.then["rejectedIssues"]
+        if "rejectedRule" in case.then or "model" not in case.when:
+            raise CaseFailure(
+                f"{case.path.name}: rejectedIssues requires a model and no rejectedRule"
+            )
+        if not isinstance(issues, list) or len(issues) < 2:
+            raise CaseFailure(f"{case.path.name}: rejectedIssues requires at least two issues")
+    elif case.rejected_rule not in ALL_REJECTED_RULES:
         raise CaseFailure(
             f"{case.path.name}: rejected case then.rejectedRule "
             f"{case.rejected_rule!r} is not a known rule"
@@ -367,96 +378,78 @@ def _assert_database_call_count(case: Case, dialect: str) -> None:
 # --- negative validation (the `rejected` shape) ----------------------------------------
 
 
+def _validate_rejected_input(case: Case) -> None:
+    """Dispatch on the single input, independently of the expected refusal."""
+    if "objectQuery" in case.when:
+        query = case.when["objectQuery"]
+        # Inheritance selection / subtype-scope validation (m-object-query x
+        # m-inheritance) decides the resolved position before typed literals.
+        family = Family(case.model.entity_defs)
+        validate_query_positions(family, query)
+        if problems := validate_temporal_selections(query, family):
+            raise RejectionError(TEMPORAL_READ_DIMENSION_SELECTION_CARDINALITY, " ".join(problems))
+        validate_object_query(case.model.entity_defs, case.model.entity(query["target"]), query)
+        refuse_path_past_back_reference(case.model, query)
+    elif "write" in case.when:
+        form, write = _rejected_write_input(case)
+        if form == "predicateWriteInstruction":
+            _validate_rejected_predicate_write(case, write)
+            raise CaseFailure(
+                f"{case.path.name}: predicate write did not match its pre-SQL refusal"
+            )
+        if form == "keyedWriteInstruction":
+            _validate_rejected_keyed_write(case, write)
+            raise CaseFailure(
+                f"{case.path.name}: keyed instruction did not match its pre-SQL refusal"
+            )
+        if form == "targetWriteInstruction":
+            _validate_rejected_target_write(case, write)
+            raise CaseFailure(
+                f"{case.path.name}: target instruction did not match its pre-SQL refusal"
+            )
+        # Persistence admission runs first, as it does for every instruction
+        # form (`m-unit-work` "Writes to a ReadOnly family"). The
+        # concrete-subtype payload-shape and target-validity rules run next,
+        # unconditionally (`m-inheritance` "A validator checks these
+        # payload-shape rules... before the target-validity rule"): a malformed
+        # inheritance payload has no well-defined target for the declared-member
+        # walk to run against. A no-op on a non-inheritance model.
+        #
+        # The default write root is resolved HERE rather than up front: the
+        # three instruction forms above name their own handle, so a model with no
+        # default is only a defect for the bare row, which names none.
+        entity = _rejected_default_root(case)
+        validate_write_persistence(entity)
+        validate_subtype_write(entity, case.model.entity_defs, write)
+        validate_keyed_assignment_members(entity, "insert", write)
+        _assert_bare_row_members_declared(case, entity, write)
+        validate_write(entity, write)
+    elif "model" in case.when:
+        _validate_rejected_model(case)
+    elif "binding" in case.when:
+        _validate_rejected_binding(case)
+    else:  # pragma: no cover - guarded by _assert_schema
+        raise CaseFailure(
+            f"{case.path.name}: rejected case needs when.objectQuery / when.write / "
+            f"when.model / when.binding"
+        )
+
+
 def _assert_rejected(case: Case) -> None:
-    """Assert one of the four rejected inputs is refused before SQL.
-
-    A rejected case carries exactly one schema-valid ``when.objectQuery``,
-    ``when.write``, inline ``when.model``, or dialect-keyed ``when.binding`` and
-    names the violated rule in
-    ``then.rejectedRule``.
-
-    A write is dispatched on the members it carries, in order, never on the rule
-    the case names (`m-case-format` Rejected cases): a ``target`` is a
-    predicate-selected instruction, whose replacement also carries a ``row``;
-    otherwise a singular ``row`` stating a revision (``ifVersion`` or
-    ``ifTxStart``) is a whole TARGET instruction judged by
-    ``target_write_violation``, and one stating none a whole KEYED instruction
-    judged by :func:`_validate_rejected_keyed_write` against the entity IT
-    names; and anything else is the bare neutral write row, an opening run
-    through Inheritance's ``validate_subtype_write``, then its authored
-    framework-owned names, then ``validate_write``, against the model's default
-    write root. Both discriminators are RESERVED from a bare row at this position
-    (`compatibility-case.schema.json` ``$defs/bareWriteRow``), so a domain member
-    can never be mistaken for one and this dispatch cannot re-read a row as an
-    instruction. :func:`_rejected_write_input` dispatches the form and validates
-    each explicit one whole against its own definition before any judgement. Inline
-    models run the foundational resolver oracles (``validate_foundations``) before
-    the semantic rule sets — Primary-Key Generation's shared-allocator rule,
-    Inheritance's ``validate_family``, and Storage Layout’s
-    ``validate_storage_layout``, including standalone Table ownership and Column
-    claims, then defining-join type equality and each relationship declaration's
-    own coherence. An inline model those rules accept is then resolved under the
-    case binding, so a binding-resolution refusal such as equal declared names
-    in one location is graded there. A ``when.binding`` is read by every dialect
-    it names and resolved against the top-level model. The referenced top-level
-    model remains valid and loadable.
-
-    The raised rule must match exactly. No rejected variant reaches dialect
-    selection, provisioning, SQL emission, or database execution.
-    """
     expected = case.rejected_rule
     try:
-        if "objectQuery" in case.when:
-            query = case.when["objectQuery"]
-            # Inheritance selection / subtype-scope validation (m-object-query x
-            # m-inheritance) decides the resolved position before typed literals.
-            validate_query_positions(Family(case.model.entity_defs), query)
-            validate_object_query(case.model.entity_defs, case.model.entity(query["target"]), query)
-            refuse_path_past_back_reference(case.model, query)
-        elif "write" in case.when:
-            form, write = _rejected_write_input(case)
-            if form == "predicateWriteInstruction":
-                _validate_rejected_predicate_write(case, write)
-                raise CaseFailure(
-                    f"{case.path.name}: predicate write did not match its pre-SQL refusal"
-                )
-            if form == "keyedWriteInstruction":
-                _validate_rejected_keyed_write(case, write)
-                raise CaseFailure(
-                    f"{case.path.name}: keyed instruction did not match its pre-SQL refusal"
-                )
-            if form == "targetWriteInstruction":
-                _validate_rejected_target_write(case, write)
-                raise CaseFailure(
-                    f"{case.path.name}: target instruction did not match its pre-SQL refusal"
-                )
-            # Persistence admission runs first, as it does for every instruction
-            # form (`m-unit-work` "Writes to a ReadOnly family"). The
-            # concrete-subtype payload-shape and target-validity rules run next,
-            # unconditionally (`m-inheritance` "A validator checks these
-            # payload-shape rules... before the target-validity rule"): a malformed
-            # inheritance payload has no well-defined target for the declared-member
-            # walk to run against. A no-op on a non-inheritance model.
-            #
-            # The default write root is resolved HERE rather than up front: the
-            # three instruction forms above name their own handle, so a model with no
-            # default is only a defect for the bare row, which names none.
-            entity = _rejected_default_root(case)
-            validate_write_persistence(entity)
-            validate_subtype_write(entity, case.model.entity_defs, write)
-            validate_keyed_assignment_members(entity, "insert", write)
-            _assert_bare_row_members_declared(case, entity, write)
-            validate_write(entity, write)
-        elif "model" in case.when:
-            _validate_rejected_model(case)
-        elif "binding" in case.when:
-            _validate_rejected_binding(case)
-        else:  # pragma: no cover - guarded by _assert_schema
+        _validate_rejected_input(case)
+    except MultipleIssues as exc:
+        if exc.issues != case.then.get("rejectedIssues"):
             raise CaseFailure(
-                f"{case.path.name}: rejected case needs when.objectQuery / when.write / "
-                f"when.model / when.binding"
-            )
+                f"{case.path.name}: formation returned {exc.issues!r}, expected {case.then!r}"
+            ) from exc
+        return
     except RejectionError as exc:
+        if "rejectedIssues" in case.then:
+            raise CaseFailure(
+                f"{case.path.name}: expected multiple formation issues, got {exc}"
+            ) from exc
         if exc.rule != expected:
             raise CaseFailure(
                 f"{case.path.name}: input was rejected with rule {exc.rule!r} "
@@ -473,22 +466,20 @@ _BINDING_DIALECTS: Final = ("postgres", "mariadb")
 
 
 def _validate_rejected_model(case: Case) -> None:
-    """Run every formation rule over the inline ``when.model``, then resolve the
-    model it describes under the case binding.
-
-    A schema-valid model round-trips through descriptor serde first. A
-    schema-invalid one is graded only as one admitted family shape whose
-    declarations, formed as written, are refused with a rule the shape admits.
-    That the refusal is formation's one issue, at the violating Entity, is
-    graded by the bindings that collect every issue with its location: these
-    validators stop at the first issue and carry no location.
-    """
+    """Only a schema-valid inline model may assert multiple formation issues."""
     document = case.when["model"]
     shape = family_shape(case.path.name, document)
     if shape is None:
         serde.assert_roundtrip(document)
+    model = Model(path=case.path, descriptor=derive_temporal_structure(document))
     try:
-        _refuse_binding(case, _formed_inline(case, document), _rejected_model_bindings(case))
+        validate_formation(model.entity_defs)
+    except MultipleIssues as exc:
+        if shape is not None:
+            raise CaseFailure(
+                f"{case.path.name}: a family shape requires exactly one issue"
+            ) from exc
+        raise
     except RejectionError as exc:
         if shape is not None and exc.rule not in shape.rules:
             raise CaseFailure(
@@ -496,27 +487,13 @@ def _validate_rejected_model(case: Case) -> None:
                 f"{sorted(shape.rules)!r}, but formation answered {exc.rule!r}"
             ) from exc
         raise
+    if shape is not None:
+        raise CaseFailure(f"{case.path.name}: formation accepted a schema-invalid family")
+    _refuse_binding(case, model, _rejected_model_bindings(case))
 
 
 def _rejected_model_bindings(case: Case) -> dict[str, Mapping[str, Any]]:
     return {dialect: case.binding_document(dialect) for dialect in _BINDING_DIALECTS}
-
-
-def _formed_inline(case: Case, document: Mapping[str, Any]) -> Model:
-    """The model the inline *document* describes, raising :class:`RejectionError`
-    with the first formation rule it breaks."""
-    inline_model = derive_temporal_structure(document)
-    inline_entities = inline_model.get("entities")
-    if not isinstance(inline_entities, list):
-        inline_entity = inline_model.get("entity")
-        inline_entities = [inline_entity] if isinstance(inline_entity, dict) else []
-    validate_foundations(inline_entities)
-    validate_shared_allocators(inline_entities)
-    validate_family(inline_model)
-    validate_storage_layout(inline_entities)
-    validate_relationship_types(inline_entities)
-    validate_relationship_declarations(inline_entities)
-    return Model(path=case.path, descriptor=inline_model)
 
 
 def _validate_rejected_binding(case: Case) -> None:

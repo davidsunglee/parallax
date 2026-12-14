@@ -10,12 +10,13 @@ namespace segment as the Entity and resolves to the wrong Entity in silence.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Any
 
 __all__ = ["entity_identity", "entity_spelling", "resolve_definition", "split_reference"]
 
 
-def entity_identity(definition: dict[str, Any]) -> str:
+def entity_identity(definition: Mapping[str, Any]) -> str:
     namespace = definition.get("namespace")
     return definition["name"] if namespace is None else f"{namespace}.{definition['name']}"
 

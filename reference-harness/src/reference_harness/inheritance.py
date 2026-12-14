@@ -40,7 +40,9 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, NamedTuple
 
+from .formation_issues import FormationIssue, reject_issues
 from .naming import default_column_name
+from .references import entity_identity
 from .value_object_resolve import RejectionError
 
 if TYPE_CHECKING:
@@ -219,11 +221,6 @@ def parent_of(definition: dict[str, Any]) -> str | None:
     return block.get("parent") if block else None
 
 
-def _qualified_name(definition: dict[str, Any]) -> str:
-    namespace = definition.get("namespace")
-    return definition["name"] if namespace is None else f"{namespace}.{definition['name']}"
-
-
 def is_abstract(definition: dict[str, Any]) -> bool:
     """True for a tableless/rowless abstract node (``root`` / ``abstract-subtype``)."""
     return role_of(definition) in ABSTRACT_ROLES
@@ -302,7 +299,7 @@ class Family:
 
     def __init__(self, entity_defs: list[dict[str, Any]]) -> None:
         definitions = [d for d in entity_defs if isinstance(d, dict) and "name" in d]
-        self._keys = {id(definition): _qualified_name(definition) for definition in definitions}
+        self._keys = {id(definition): entity_identity(definition) for definition in definitions}
         self.defs = _IdentityDefinitions(
             {self._keys[id(definition)]: definition for definition in definitions}
         )
@@ -662,7 +659,7 @@ def resolve_effective_definition(entity_defs: list[dict[str, Any]], name: str) -
     Temporality Profile and its effective ``persistence``, ``read-write`` unless
     the root declares otherwise.
     """
-    exact = [d for d in entity_defs if _qualified_name(d) == name]
+    exact = [d for d in entity_defs if entity_identity(d) == name]
     local = [d for d in entity_defs if d.get("name") == name]
     matches = exact or local
     definition = matches[0] if len(matches) == 1 else None
@@ -749,8 +746,9 @@ def validate_family(descriptor: dict[str, Any]) -> None:
     invalid) inline family — the checks are ordered structural-first so a case that
     pins one defect fires exactly that rule.
     """
-    defs = _entity_defs(descriptor)
-    validate_family_defs(defs)
+    issues: list[FormationIssue] = []
+    validate_family_defs(_entity_defs(descriptor), issues)
+    reject_issues(issues)
 
 
 class _MaterializedKeyClaims:
@@ -858,7 +856,7 @@ def _independent_families(
     return list(grouped.items())
 
 
-def validate_family_defs(entity_defs: list[dict[str, Any]]) -> None:
+def validate_family_defs(entity_defs: list[dict[str, Any]], issues: list[FormationIssue]) -> None:
     """The list-of-definitions form of :func:`validate_family`.
 
     A descriptor may declare several independent families; the root-scoped and
@@ -876,7 +874,7 @@ def validate_family_defs(entity_defs: list[dict[str, Any]]) -> None:
 
     family = Family(entity_defs)
     _check_parents_acyclic(family, participants)
-    _check_root_owned_declarations(participants)
+    _check_root_owned_declarations(participants, issues)
     _check_concrete_root_ancestry(family, participants)
     families = _independent_families(participants, family)
     _check_family_roots(family, families)
@@ -892,17 +890,19 @@ def validate_family_defs(entity_defs: list[dict[str, Any]]) -> None:
             _check_table_per_concrete_subtype_family(family, members)
         if strategy == STRATEGY_TPH:
             _check_table_per_hierarchy_family(family, root_definition, members)
-    _check_family_primary_keys(family, participants)
+    _check_family_primary_keys(family, participants, issues)
     _check_member_shadowing(family, participants)
 
 
-def _check_family_primary_keys(family: Family, participants: list[dict[str, Any]]) -> None:
+def _check_family_primary_keys(
+    family: Family, participants: list[dict[str, Any]], issues: list[FormationIssue]
+) -> None:
     """Every position's ancestry chain, abstract positions included, carries
     exactly one primary-key Attribute."""
     for definition in participants:
         chain = family.ancestry(family.key_of(definition))
         keys = [
-            attribute
+            {"attribute": f"{ancestor}.{attribute['name']}"}
             for ancestor in chain
             for attribute in _declared(family.defs[ancestor], "attributes")
             if attribute.get("primaryKey") is True
@@ -913,10 +913,12 @@ def _check_family_primary_keys(family: Family, participants: list[dict[str, Any]
                 f"the ancestry chain of {definition['name']!r} carries no primary-key Attribute",
             )
         if len(keys) > 1:
-            raise RejectionError(
-                INHERITANCE_PRIMARY_KEY_MULTIPLE,
-                f"the ancestry chain of {definition['name']!r} carries {len(keys)} primary-key "
-                f"Attributes",
+            issues.append(
+                FormationIssue(
+                    code=INHERITANCE_PRIMARY_KEY_MULTIPLE,
+                    location={"entity": family.key_of(definition)},
+                    related=keys,
+                )
             )
 
 
@@ -1018,10 +1020,21 @@ _ROOT_OWNED_DECLARATIONS = (
 )
 
 
-def _check_root_owned_declarations(participants: list[dict[str, Any]]) -> None:
+def _check_root_owned_declarations(
+    participants: list[dict[str, Any]], issues: list[FormationIssue]
+) -> None:
     for declaration in _ROOT_OWNED_DECLARATIONS:
         for definition in participants:
             if role_of(definition) != ROLE_ROOT and declaration.declares(definition):
+                if declaration.rule == INHERITANCE_PERSISTENCE_NOT_ROOT_OWNED:
+                    issues.append(
+                        FormationIssue(
+                            code=declaration.rule,
+                            location={"entity": entity_identity(definition)},
+                            related=[],
+                        )
+                    )
+                    continue
                 raise RejectionError(
                     declaration.rule, declaration.message.format(name=definition["name"])
                 )
