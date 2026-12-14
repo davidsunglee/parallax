@@ -2347,3 +2347,43 @@ def test_static_validation_checks_fixtures_without_a_case(
     (compat / "fixtures" / "account.yaml").write_text(json.dumps(rows))
     errors = validate_tree(compat)
     assert any("account.yaml" in error and expected in error for error in errors), errors
+
+
+@pytest.mark.parametrize("embedded", [False, True], ids=["attribute", "value-object"])
+@pytest.mark.parametrize("first_type", ["numeric(8,2)", "string"])
+def test_fixture_member_cannot_be_shadowed_by_a_column(
+    tmp_path: Path, embedded: bool, first_type: str
+) -> None:
+    core = tmp_path / "core"
+    compat = core / "compatibility"
+    (compat / "fixtures").mkdir(parents=True)
+    (compat / "models").mkdir()
+    shutil.copytree(_SCHEMA_PATH.parent, core / "schemas")
+
+    def member(name: str, column: str, kind: str) -> dict[str, Any]:
+        shape = {"attributes": [{"name": "value", "type": kind}]} if embedded else {"type": kind}
+        return {"name": name, "column": column, **shape}
+
+    second_type = "numeric(8,2)" if first_type == "string" else "string"
+    entity: dict[str, Any] = {
+        "name": "Account",
+        "namespace": "example",
+        "table": "account",
+        "attributes": [{"name": "id", "type": "int64", "primaryKey": True}],
+    }
+    entity.setdefault("valueObjects" if embedded else "attributes", []).extend(
+        [member("label", "label_number", first_type), member("balance", "label", second_type)]
+    )
+    (compat / "models/account.yaml").write_text(json.dumps({"entity": entity}))
+    row = {
+        "id": 1,
+        "label": {"value": "3.001"} if embedded else "3.001",
+        "balance": {"value": "1.00"} if embedded else "1.00",
+    }
+    (compat / "fixtures/account.yaml").write_text(json.dumps({"example.Account": [row]}))
+    errors = validate_tree(compat)
+    if first_type == "string":
+        assert errors == []
+    else:
+        location = "[0].label.value" if embedded else "[0].label"
+        assert len(errors) == 1 and location in errors[0], errors
