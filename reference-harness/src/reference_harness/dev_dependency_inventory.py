@@ -47,7 +47,7 @@ from typing import Any, Literal
 import yaml
 
 from reference_harness import ci_workflow
-from reference_harness._shell_commands import simple_commands
+from reference_harness._shell_commands import simple_commands, uv_run
 from reference_harness.diagnostics import Diagnostic, report_failures
 from reference_harness.gate_graph import GateGraphError, load_graph
 
@@ -63,35 +63,6 @@ _STUBS_SUFFIX = "-stubs"
 _IMPORT_FUNCTIONS = frozenset({"import_module", "__import__"})
 _SCRIPT_ENTRY_POINT_GROUPS = frozenset({"console_scripts", "gui_scripts"})
 _SCRIPT_DIRECTORIES = frozenset({"bin", "Scripts"})
-_UV_PROJECT_OPTIONS = frozenset({"--directory", "--project"})
-_UV_MODULE_OPTIONS = frozenset({"-m", "--module"})
-_UV_VALUE_OPTIONS = frozenset(
-    {
-        "--cache-dir",
-        "--color",
-        "--config-file",
-        "--default-index",
-        "--env-file",
-        "--exclude-newer",
-        "--extra",
-        "--extra-index-url",
-        "--group",
-        "--index",
-        "--index-url",
-        "--link-mode",
-        "--no-group",
-        "--only-group",
-        "--package",
-        "--prerelease",
-        "--python",
-        "--resolution",
-        "--with",
-        "--with-editable",
-        "--with-requirements",
-        "-p",
-    }
-)
-_PYTHON_EXECUTABLE_RE = re.compile(r"python(?:3(?:\.\d+)?)?")
 _REQUIREMENT_NAME_RE = re.compile(r"\s*([A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?)")
 _EXTRAS_RE = re.compile(r"\s*\[([^\]]*)\]")
 
@@ -259,40 +230,6 @@ def _imported_modules(project: Path) -> dict[str, str]:
     return found
 
 
-def _python_module(arguments: Iterator[str]) -> str | None:
-    for argument in arguments:
-        if argument == "-m":
-            return next(arguments, None)
-        if argument.startswith("-m"):
-            return argument[2:]
-        if argument == "-c" or not argument.startswith("-"):
-            return None
-    return None
-
-
-def _uv_run(words: Sequence[str], directory: Path) -> tuple[Path, str | None, str | None] | None:
-    """The project directory, executable, and module a ``uv run`` command
-    resolves to, or ``None`` when *words* is not one."""
-    if list(words[:2]) != ["uv", "run"]:
-        return None
-    project = directory
-    arguments = iter(words[2:])
-    for word in arguments:
-        option, _, attached = word.partition("=")
-        if option in _UV_PROJECT_OPTIONS:
-            project = directory / (attached or next(arguments, ""))
-        elif option in _UV_MODULE_OPTIONS:
-            return project, None, attached or next(arguments, None)
-        elif option in _UV_VALUE_OPTIONS and not attached:
-            next(arguments, None)
-        elif not word.startswith("-"):
-            name = Path(word).name
-            if _PYTHON_EXECUTABLE_RE.fullmatch(name):
-                return project, name, _python_module(arguments)
-            return project, name, None
-    return None
-
-
 def _project_invocations(
     script: str, directory: Path, project: Path, witness: str
 ) -> Iterator[_Invocation]:
@@ -303,11 +240,11 @@ def _project_invocations(
         if words[0] == "cd" and len(words) == 2:
             current = current / words[1]
             continue
-        resolved = _uv_run(words, current)
+        resolved = uv_run(words)
         if resolved is None:
             continue
         target, executable, module = resolved
-        if target.resolve().is_relative_to(project):
+        if (current / target).resolve().is_relative_to(project):
             yield _Invocation(
                 executable, None if module is None else module.partition(".")[0], witness
             )

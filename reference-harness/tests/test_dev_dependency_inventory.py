@@ -175,6 +175,14 @@ def test_a_console_script_run_by_a_recipe_is_invoked(tree: _Tree) -> None:
     assert _evidence(inventory, "cli-tool") == {"invoked"}
 
 
+def test_an_echoed_console_script_is_not_invoked(tree: _Tree) -> None:
+    tree.declare("cli-tool")
+    tree.install("cli-tool", ["cli_tool/__init__.py"], console_scripts=["cli-tool"])
+    tree.recipes(f"lint:\n    cd {_PROJECT} && echo '&&' uv run cli-tool\n")
+
+    assert _codes(tree.audit()) == ["dev-dependency-unclassified"]
+
+
 def test_an_installed_executable_without_an_entry_point_is_invoked(tree: _Tree) -> None:
     tree.declare("binary-tool")
     tree.install("binary-tool", ["binary_tool/__init__.py", "../../../bin/binary-tool"])
