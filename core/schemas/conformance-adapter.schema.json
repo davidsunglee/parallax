@@ -545,9 +545,6 @@
           "$ref": "compatibility-case.schema.json#/$defs/rejectedIssues"
         }
       },
-      "not": { "required": ["rejectedRule", "rejectedIssues"] },
-      "if": { "required": ["rejectedIssues"] },
-      "then": { "properties": { "databaseCalls": { "const": 0 } } },
       "dependentRequired": {
         "errorClass": ["nativeCode"],
         "nativeCode": ["errorClass"]
@@ -702,6 +699,27 @@
         "caseShape": { "$ref": "#/$defs/caseShape" },
         "emissions": { "$ref": "#/$defs/emissions" },
         "observations": { "$ref": "#/$defs/observations" }
+      },
+      "if": { "properties": { "caseShape": { "const": "rejected" } } },
+      "then": {
+        "properties": {
+          "emissions": { "maxItems": 0 },
+          "observations": {
+            "properties": { "databaseCalls": { "const": 0 } },
+            "propertyNames": { "enum": ["databaseCalls", "rejectedRule", "rejectedIssues"] },
+            "oneOf": [
+              { "required": ["rejectedRule"] },
+              { "required": ["rejectedIssues"] }
+            ]
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "observations": {
+            "propertyNames": { "not": { "enum": ["rejectedRule", "rejectedIssues"] } }
+          }
+        }
       }
     },
     "nonOk": {

@@ -233,26 +233,30 @@ def test_run_rejects_unpaired_error_classification() -> None:
         assert list(_validator().iter_errors(_valid_run(observations)))
 
 
-# --- rejected-shape run observation: rejectedRule ------------------------------
-
-
-def test_run_accepts_rejected_rule_observation() -> None:
-    # A rejected-case run touches no database: it reports the classified rule
-    # with databaseCalls: 0 (m-conformance-adapter, resolved DQ3/DQ8).
-    observations = {"databaseCalls": 0, "rejectedRule": "narrow-outside-position"}
-    assert list(_validator().iter_errors(_valid_run(observations))) == []
-
-
-def test_multi_issue_observation_excludes_single_rules_and_database_calls() -> None:
-    (path,) = (_COMPATIBILITY_ROOT / "cases").glob("m-relationship-017-*.yaml")
+@pytest.mark.parametrize("prefix", ["m-relationship-016", "m-relationship-017"])
+def test_rejected_run_reports_only_its_refusal_without_sql(prefix: str) -> None:
+    (path,) = (_COMPATIBILITY_ROOT / "cases").glob(f"{prefix}-*.yaml")
     observations = {"databaseCalls": 0, **read_corpus_yaml(path)["then"]}
     result = {**_valid_run(observations), "caseShape": "rejected"}
     validator = _validator()
     assert validator.is_valid(result)
-    assert not validator.is_valid(
-        {**result, "observations": {**observations, "rejectedRule": "relationship-reverse-cycle"}}
-    )
-    assert not validator.is_valid({**result, "observations": {**observations, "databaseCalls": 1}})
+    assert not validator.is_valid(_valid_run(observations))
+    emission = {"casePointer": "", "sql": "select 1", "binds": []}
+    assert not validator.is_valid({**result, "emissions": [emission]})
+    for invalid in [
+        {"databaseCalls": 0},
+        {"databaseCalls": 0, "rejectedRule": 12345},
+        {**observations, "databaseCalls": 1},
+        {**observations, "rows": []},
+    ]:
+        assert not validator.is_valid({**result, "observations": invalid})
+
+
+def test_multi_issue_observation_excludes_single_rules() -> None:
+    (path,) = (_COMPATIBILITY_ROOT / "cases").glob("m-relationship-017-*.yaml")
+    observations = {"databaseCalls": 0, **read_corpus_yaml(path)["then"]}
+    observations["rejectedRule"] = "relationship-reverse-cycle"
+    assert not _validator().is_valid({**_valid_run(observations), "caseShape": "rejected"})
 
 
 def test_run_still_valid_without_rejected_rule_observation() -> None:
@@ -260,11 +264,6 @@ def test_run_still_valid_without_rejected_rule_observation() -> None:
     # claims the `rejected` shape stays valid unchanged.
     observations = {"databaseCalls": 1, "rows": [{"id": 1}]}
     assert list(_validator().iter_errors(_valid_run(observations))) == []
-
-
-def test_run_rejects_non_string_rejected_rule() -> None:
-    observations = {"databaseCalls": 0, "rejectedRule": 12345}
-    assert list(_validator().iter_errors(_valid_run(observations)))
 
 
 # --- per-step affected-row counts: stepAffectedRows ---------------------------
