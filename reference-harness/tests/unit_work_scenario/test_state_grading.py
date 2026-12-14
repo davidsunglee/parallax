@@ -224,6 +224,32 @@ def test_an_already_claimed_refusal_needs_an_earlier_pending_write(
         _grade(case)
 
 
+def test_empty_amendments_leave_no_claim_for_a_later_refusal(damaged_case: CaseLoader) -> None:
+    case = damaged_case(_REFUSALS)
+    for entry in case.scenario[3]["write"][:2]:
+        entry["row"] = {"id": 2}
+    with pytest.raises(CaseFailure, match="no earlier write of its object is pending"):
+        assert_judged(case)
+
+
+def test_empty_amendments_cannot_explain_changes_to_their_key(damaged_case: CaseLoader) -> None:
+    case = damaged_case(_REFUSALS)
+    entries = case.scenario[3]["write"]
+    entries.pop()
+    for entry in entries:
+        entry["row"] = {"id": 2}
+    with pytest.raises(CaseFailure, match="changes key 2"):
+        _grade(case)
+
+
+def test_a_group_can_abandon_work_still_pending_at_a_refusal(damaged_case: CaseLoader) -> None:
+    case = damaged_case(_REFUSALS)
+    case.then["units"]["third"]["outcome"] = "rolledBack"
+    rows = _rows(case, "sequence_span")
+    rows[:] = [row for row in rows if row["id"] != 2] + [dict(_STARTING_SPANS[1])]
+    _grade(case)
+
+
 def test_a_find_between_two_writes_leaves_nothing_pending(damaged_case: CaseLoader) -> None:
     case = damaged_case(_REFUSALS)
     steps = case.when["scenario"]

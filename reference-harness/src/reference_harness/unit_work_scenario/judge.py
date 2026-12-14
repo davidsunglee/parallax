@@ -29,7 +29,6 @@ from ..write_plan import (
     address_valid_end,
     assert_inheritance_write_routing,
     assert_write_values,
-    assigns_nothing,
     binds_from_stated_start,
     classify_write_row,
     close_address_binds,
@@ -142,7 +141,7 @@ def _resolving_reads(case: Case, step: Any) -> int:
                 for submission in step.submissions
                 if submission.kind == "target"
                 and submission.refusal is None
-                and not _is_empty_target(submission)
+                and not submission.empty
             }
             if case.concurrency_mode == "locking"
             else set()
@@ -161,12 +160,11 @@ def _flushed_step_coverage(
 ) -> dict[int, _StepCoverage]:
     """The coverage of each write step authoring a flushed submission, keyed by
     its index (:func:`_step_coverage`)."""
-    by_pointer = {submission.pointer: submission for submission in scenario.submissions()}
     by_step: dict[int, _StepCoverage] = {}
     for unit in scenario.units.values():
         for flush in unit.flushes:
-            for pointer in flush.flushed:
-                index = by_pointer[pointer].step
+            for submission in flush.flushed:
+                index = submission.step
                 if index not in by_step:
                     step = scenario.steps[index]
                     assert isinstance(step, _GroupedWrite)  # a submission is a grouped entry
@@ -189,11 +187,10 @@ def _coverage_by_site(
     (:func:`write_plan.flush_coverage_reads`; `m-temporal-write` *Observed
     writes span their requested extent*; `m-sql` *Requested ranges*).
     """
-    by_pointer = {submission.pointer: submission for submission in scenario.submissions()}
     charged: dict[int, int] = {}
     for unit in scenario.units.values():
         for flush in unit.flushes:
-            writers = {by_pointer[pointer].step for pointer in flush.flushed}
+            writers = {submission.step for submission in flush.flushed}
             reads = sum(flush_coverage_reads(scenario.case, *by_step[index]) for index in writers)
             charged[flush.site] = charged.get(flush.site, 0) + reads
     return charged
@@ -228,7 +225,7 @@ def _step_coverage(
         if submission.entity is None or key is None:
             settled.append(_unkeyed(submission.pointer))
             continue
-        if submission.refusal is not None or assigns_nothing(submission.entity, entry):
+        if submission.refusal is not None or submission.empty:
             continue
         region = (entry.get("validFrom"), entry.get("until"))
         settled.append(settled_object(key, submission.mutation, region))
@@ -282,35 +279,19 @@ def _writes_through_flushed_inserts(scenario: CompiledScenario) -> frozenset[str
     through: set[str] = set()
     for unit in scenario.units.values():
         inserted: dict[tuple[str, tuple[Any, ...]] | None, str] = {}
-        for index in unit.steps:
-            step = scenario.steps[index]
-            if not isinstance(step, _GroupedWrite):
-                continue
-            flushed = {
-                pointer
-                for flush in unit.flushes
-                if flush.at != "commit" and flush.at < index
-                for pointer in flush.flushed
-            }
-            for submission in step.submissions:
+        flushed: set[str] = set()
+        for flush in unit.flushes:
+            for submission in flush.flushed:
+                if submission.inserts:
+                    inserted[_object_key(submission)] = submission.pointer
+                    continue
                 source = submission.entry.get("on")
-                if source is None and submission.kind == "keyed" and not submission.inserts:
+                if source is None and submission.kind == "keyed":
                     source = inserted.get(_object_key(submission))
                 if source in flushed:
                     through.add(submission.pointer)
-                if submission.inserts and submission.refusal is None:
-                    inserted[_object_key(submission)] = submission.pointer
+            flushed.update(item.pointer for item in flush.flushed if item.inserts)
     return frozenset(through)
-
-
-def _is_empty_target(submission: Submission) -> bool:
-    """Whether *submission* is a target amendment naming nothing beside its key,
-    which is dropped once validated (`m-unit-work` *Target writes*)."""
-    return (
-        submission.kind == "target"
-        and submission.entity is not None
-        and assigns_nothing(submission.entity, submission.entry)
-    )
 
 
 def _object_key(submission: Submission) -> tuple[str, tuple[Any, ...]] | None:
@@ -333,12 +314,10 @@ def _assert_one_step_owns_each_shared_read(
     read two steps' writes share would be counted once for each of them.
     """
     case = scenario.case
-    by_pointer = {submission.pointer: submission for submission in scenario.submissions()}
     for unit in scenario.units.values():
         for flush in unit.flushes:
             authors: dict[str, set[int]] = {}
-            for pointer in flush.flushed:
-                submission = by_pointer[pointer]
+            for submission in flush.flushed:
                 _, deferred = by_step[submission.step]
                 key = _object_key(submission)
                 if key is not None and key in deferred:
@@ -421,11 +400,10 @@ def _assert_settled_write(scenario: CompiledScenario, dialect: str) -> None:
     one is asked.
     """
     case = scenario.case
-    by_pointer = {submission.pointer: submission for submission in scenario.submissions()}
     for unit in scenario.units.values():
         failure = unit.flush_failure
         for flush in unit.flushes:
-            submissions = tuple(by_pointer[pointer] for pointer in flush.flushed)
+            submissions = flush.flushed
             if not any(_aligns(submission) for submission in submissions):
                 continue
             refused = (
@@ -468,9 +446,8 @@ def _assert_settled_flush(
     statement belongs to an entry once every entry aligns; a Flush whose other
     entries name no find leaves their statements to the table state. A grouped
     effect is graded as the lone statement each of its source rows stands for
-    (:func:`ungrouped_effect`). An entry that emits no statement aligns with
-    none: an empty target amendment, dropped with no database work, and a write
-    a Temporal Conflict of its flush (*refused*) stops (:func:`_stopped_by`)."""
+    (:func:`ungrouped_effect`). A Temporal Conflict stops the affected write
+    before it emits a statement (:func:`_stopped_by`)."""
     settling = [
         (_statement_address(case, index, statement, binds, dialect), statement, binds)
         for statement, binds in _ungrouped_pairs(case, index, pairs)
@@ -479,9 +456,7 @@ def _assert_settled_flush(
     aligned: set[int] = set()
     every_entry_settles = all(_aligns(submission) for submission in submissions)
     for submission in submissions:
-        if _is_empty_target(submission) or (
-            refused is not None and _stopped_by(case, submission, refused, settling, dialect)
-        ):
+        if refused is not None and _stopped_by(case, submission, refused, settling, dialect):
             continue
         if submission.kind == "target":
             _assert_target_statement(case, index, submission, settling, aligned, dialect)
