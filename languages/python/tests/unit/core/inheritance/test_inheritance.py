@@ -3,14 +3,12 @@ predicate-write assignment checking."""
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable
 from decimal import Decimal
-from pathlib import Path
-from typing import Any, Final, cast
+from typing import Any, Final
 
 import pytest
 
-from parallax.conformance import case_format
 from parallax.core import UnsupportedError
 from parallax.core._formation_profile import form_metamodel
 from parallax.core.internal import inheritance
@@ -23,24 +21,15 @@ from parallax.core.internal.document_codec._plan import (
 from parallax.core.internal.inheritance._rules import (
     CONCRETE_SUBTYPE_WITH_CHILDREN,
     CONCRETE_WITHOUT_ABSTRACT_ROOT,
-    CYCLE,
     DUPLICATE_TAG_VALUE,
-    LAYOUT_NOT_ROOT_OWNED,
     MATERIALIZATION_KEY_COLLISION,
     MEMBER_SHADOWING,
     MISSING_CONCRETE_SUBTYPE,
     MISSING_ROOT,
-    MISSING_TAG_VALUE,
-    OPTIMISTIC_LOCKING_NOT_ROOT_OWNED,
     PERSISTENCE_NOT_ROOT_OWNED,
     PRIMARY_KEY_MISSING,
     PRIMARY_KEY_MULTIPLE,
-    STRATEGY_REDECLARED,
-    TAG_ON_CONCRETE_SUBTYPE_STRATEGY,
-    TEMPORALITY_NOT_ROOT_OWNED,
-    TPCS_ABSTRACT_TABLE_FORBIDDEN,
     TPCS_CONCRETE_TABLE_REQUIRED,
-    TPH_DESCENDANT_TABLE_FORBIDDEN,
     TPH_ROOT_TABLE_REQUIRED,
 )
 from parallax.core.internal.metamodel import (
@@ -78,7 +67,6 @@ from parallax.core.internal.metamodel import (
     sort_issues,
 )
 from parallax.core.internal.metamodel import Metamodel as AcceptedMetamodel
-from parallax.core.internal.metamodel._resolve import UNRESOLVED_ENTITY_REFERENCE
 from parallax.core.internal.model_formation import MetamodelValidationError
 from parallax.core.internal.unit_work import KeyedWriteInstruction
 from parallax.descriptor._adapter import unresolved_metamodel
@@ -91,6 +79,7 @@ from parallax.descriptor._records import (
     ValueObject,
     ValueObjectAttribute,
 )
+from tests._support.case_corpus import inheritance_model_rejections
 from tests._support.errors import raises_code
 from tests._support.write_preparation import prepare_instruction, write_preparation_of
 from tests.unit._corpus_model_support import formed
@@ -98,27 +87,7 @@ from tests.unit._corpus_model_support import model as corpus_model
 from tests.unit._metamodel_support import Declaration, accepted, attribute, identity, key, source
 from tests.unit.core._dormant_family_support import LIVE, dormant_family
 
-_REPO = case_format.find_repo_root()
-_CASES = _REPO / "core" / "compatibility" / "cases"
-
-
-def _descriptor_rejection_cases() -> list[tuple[str, dict[str, Any], str]]:
-    found: list[tuple[str, dict[str, Any], str]] = []
-    # `*` (not `0*`): the root-ownership witnesses (m-inheritance-102/103)
-    # are the first `when.model` cases numbered past 099, so the glob must not
-    # assume every id stays in the 0xx range.
-    for path in sorted(_CASES.glob("m-inheritance-*-rejected-*.yaml")):
-        loaded = case_format.safe_load_yaml(Path(path).read_text(encoding="utf-8"))
-        document = cast("dict[str, Any]", loaded)
-        when = document.get("when")
-        if isinstance(when, dict) and "model" in when:
-            model = cast("dict[str, Any]", when["model"])
-            then = cast("dict[str, Any]", document["then"])
-            found.append((path.stem, model, str(then["rejectedRule"])))
-    return found
-
-
-_REJECTIONS = _descriptor_rejection_cases()
+_REJECTIONS = inheritance_model_rejections()
 
 
 def _metadata(stem: str, name: str) -> CompiledEntity:
@@ -401,64 +370,6 @@ def test_both_write_entry_points_share_the_exact_scalar_type_contract(
 # `(code, location, related)` an Issue carries rather than message text.       #
 # --------------------------------------------------------------------------- #
 
-_RULE_SET_REJECTIONS: Final[Mapping[str, IssueCode]] = {
-    "m-inheritance-021-rejected-cycle": CYCLE,
-    "m-inheritance-023-rejected-concrete-without-abstract-root": CONCRETE_WITHOUT_ABSTRACT_ROOT,
-    "m-inheritance-024-rejected-abstract-root-with-table": TPCS_ABSTRACT_TABLE_FORBIDDEN,
-    "m-inheritance-025-rejected-strategy-redeclared": STRATEGY_REDECLARED,
-    "m-inheritance-026-rejected-tpcs-concrete-tag-value": TAG_ON_CONCRETE_SUBTYPE_STRATEGY,
-    "m-inheritance-027-rejected-duplicate-tag-value": DUPLICATE_TAG_VALUE,
-    "m-inheritance-028-rejected-inconsistent-hierarchy-table": TPH_DESCENDANT_TABLE_FORBIDDEN,
-    "m-inheritance-029-rejected-abstract-subtype-with-table": TPH_DESCENDANT_TABLE_FORBIDDEN,
-    "m-inheritance-030-rejected-tpcs-root-tag": TAG_ON_CONCRETE_SUBTYPE_STRATEGY,
-    "m-inheritance-031-rejected-tph-missing-tag-value": MISSING_TAG_VALUE,
-    "m-inheritance-032-rejected-missing-root": MISSING_ROOT,
-    "m-inheritance-121-rejected-missing-concrete-subtype": MISSING_CONCRETE_SUBTYPE,
-    "m-inheritance-138-rejected-concrete-subtype-with-children": CONCRETE_SUBTYPE_WITH_CHILDREN,
-    "m-inheritance-098-rejected-temporality-declared-on-abstract-subtype": (
-        TEMPORALITY_NOT_ROOT_OWNED
-    ),
-    "m-inheritance-099-rejected-temporality-declared-on-concrete-subtype": (
-        TEMPORALITY_NOT_ROOT_OWNED
-    ),
-    "m-inheritance-102-rejected-optlock-declaring-descendant": OPTIMISTIC_LOCKING_NOT_ROOT_OWNED,
-    "m-inheritance-103-rejected-optlock-second-version": OPTIMISTIC_LOCKING_NOT_ROOT_OWNED,
-    "m-inheritance-115-rejected-attribute-relationship-materialization-key-collision": (
-        MATERIALIZATION_KEY_COLLISION
-    ),
-    "m-inheritance-116-rejected-narrowed-view-materialization-key-collision": (
-        MATERIALIZATION_KEY_COLLISION
-    ),
-    "m-inheritance-117-rejected-attribute-type-column": (MATERIALIZATION_KEY_COLLISION),
-    "m-inheritance-119-rejected-value-object-column-materialization-key-collision": (
-        MATERIALIZATION_KEY_COLLISION
-    ),
-    "m-inheritance-122-rejected-layout-declared-on-descendant": LAYOUT_NOT_ROOT_OWNED,
-    "m-inheritance-129-rejected-temporality-declared-under-a-temporal-root": (
-        TEMPORALITY_NOT_ROOT_OWNED
-    ),
-    "m-inheritance-165-rejected-standalone-attribute-type-column": (MATERIALIZATION_KEY_COLLISION),
-    "m-inheritance-166-rejected-dormant-attribute-type-column": (MATERIALIZATION_KEY_COLLISION),
-    "m-inheritance-167-rejected-standalone-value-object-type-column": (
-        MATERIALIZATION_KEY_COLLISION
-    ),
-    "m-inheritance-168-rejected-dormant-value-object-type-column": (MATERIALIZATION_KEY_COLLISION),
-    "m-inheritance-171-rejected-tag-type-column": MATERIALIZATION_KEY_COLLISION,
-    "m-inheritance-172-rejected-primary-key-missing": PRIMARY_KEY_MISSING,
-    "m-inheritance-173-rejected-primary-key-multiple": PRIMARY_KEY_MULTIPLE,
-    "m-inheritance-174-rejected-member-shadowing": MEMBER_SHADOWING,
-    "m-inheritance-175-rejected-tph-root-without-table": TPH_ROOT_TABLE_REQUIRED,
-    "m-inheritance-176-rejected-tpcs-concrete-without-table": TPCS_CONCRETE_TABLE_REQUIRED,
-    "m-inheritance-177-rejected-tpcs-abstract-subtype-with-table": TPCS_ABSTRACT_TABLE_FORBIDDEN,
-}
-"""The fixtures this module's Rule Set rejects, with the one code each yields."""
-
-_RESOLVER_REJECTIONS: Final[Mapping[str, IssueCode]] = {
-    "m-inheritance-020-rejected-unknown-parent": UNRESOLVED_ENTITY_REFERENCE,
-}
-"""An unknown parent is foundational reference resolution's answer, so the
-model never reaches a Rule Set and no inheritance-owned code duplicates it."""
-
 
 def _formation_error(model: dict[str, Any]) -> MetamodelValidationError:
     with pytest.raises(MetamodelValidationError) as caught:
@@ -495,27 +406,14 @@ def _relationship(
     )
 
 
-def test_every_corpus_rejection_fixture_is_classified() -> None:
-    classified = {
-        *_RULE_SET_REJECTIONS,
-        *_RESOLVER_REJECTIONS,
-    }
-    assert classified == {stem for stem, _, _ in _REJECTIONS}
-
-
-@pytest.mark.parametrize(
-    ("stem", "code"),
-    sorted({**_RULE_SET_REJECTIONS, **_RESOLVER_REJECTIONS}.items()),
-)
-def test_a_rejection_fixture_forms_into_its_one_issue(stem: str, code: IssueCode) -> None:
-    (model,) = [inline for name, inline, _ in _REJECTIONS if name == stem]
+@pytest.mark.parametrize("case_id", _REJECTIONS)
+def test_a_rejection_fixture_forms_into_its_one_issue(case_id: str) -> None:
+    model, code = _REJECTIONS[case_id]
     assert [issue.code for issue in _formation_error(model).issues] == [code]
 
 
 def test_a_cycle_is_reported_once_from_its_canonically_first_member() -> None:
-    (model,) = [
-        inline for name, inline, _ in _REJECTIONS if name == "m-inheritance-021-rejected-cycle"
-    ]
+    model, _ = _REJECTIONS["m-inheritance-021"]
     (issue,) = _formation_error(model).issues
     assert issue.location == EntityLocation(EntityIdentity(None, "Paw"))
     assert issue.related == (EntityLocation(EntityIdentity(None, "Pet")),)
@@ -568,20 +466,20 @@ def test_a_rootless_family_is_reported_beside_a_rooted_one() -> None:
 
 
 @pytest.mark.parametrize(
-    ("stem", "subtype", "root"),
+    ("case_id", "subtype", "root"),
     [
-        ("m-inheritance-098-rejected-temporality-declared-on-abstract-subtype", "Pet", "Animal"),
+        ("m-inheritance-098", "Pet", "Animal"),
         (
-            "m-inheritance-129-rejected-temporality-declared-under-a-temporal-root",
+            "m-inheritance-129",
             "CardLedger",
             "Ledger",
         ),
     ],
 )
 def test_a_descendant_temporality_nontemporal_included_is_one_issue_at_the_descendant(
-    stem: str, subtype: str, root: str
+    case_id: str, subtype: str, root: str
 ) -> None:
-    (model,) = [inline for name, inline, _ in _REJECTIONS if name == stem]
+    model, _ = _REJECTIONS[case_id]
     (issue,) = _formation_error(model).issues
     assert issue.location == EntityLocation(EntityIdentity(None, subtype))
     assert issue.related == (EntityLocation(EntityIdentity(None, root)),)
@@ -593,7 +491,7 @@ def test_a_model_without_participants_reports_nothing() -> None:
 
 
 # --------------------------------------------------------------------------- #
-# Family invariants the corpus carries no inline-model fixture for.            #
+# Family invariants on hand-built declarations.                              #
 # --------------------------------------------------------------------------- #
 
 _ROOT = identity("Ledger")

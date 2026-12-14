@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import copy
 import functools
+from typing import Any
 
 from parallax.conformance import case_format, sweep
+from tests._support.corpus import case_document
 
 
 @functools.cache
@@ -41,3 +43,17 @@ def reachable_cases() -> list[case_format.Case]:
     return copy.deepcopy(
         [case for case_id, case in _by_id().items() if case_id in _reachable_ids()]
     )
+
+
+def inheritance_model_rejections() -> dict[str, tuple[dict[str, Any], str]]:
+    """Inline inheritance models with a single expected rule, keyed by case ID."""
+    found: dict[str, tuple[dict[str, Any], str]] = {}
+    for item in _by_id().values():
+        if item.shape == "rejected" and item.primary_module == "m-inheritance":
+            document = case_document(item)
+            if "model" in document["when"] and "rejectedRule" in document["then"]:
+                found[item.case_id] = (
+                    copy.deepcopy(document["when"]["model"]),
+                    document["then"]["rejectedRule"],
+                )
+    return found

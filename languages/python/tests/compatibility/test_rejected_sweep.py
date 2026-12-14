@@ -1,18 +1,8 @@
 """Docker-free rejected-case run sweep (m-conformance-adapter `run`, m-case-format
 `rejected` cases).
 
-A rejected case executes no SQL and touches no database (m-case-format "Rejected
-cases"): grading its `run` envelope needs no provisioning, so — unlike
-`test_run_sweep.py`, whose every test function threads the Testcontainers
-`profile_run` fixture — this sweep runs entirely in-process. `when.objectQuery` /
-`when.model` / `when.write` inputs are all exercised end-to-end: the classified
-`rejectedRule` observation is compared against the case's own
-`then.rejectedRule`, and a :class:`_RefusingPort` proves the "no database"
-contract structurally.
-
-Pure, Docker-free, in-process behaviour, so it classifies `dbfree` and
-contributes to the database-free branch-coverage gate even though the rest of
-`tests/compatibility/` needs a database.
+The complete ordered refusal must match the case. The refusing port makes
+every attempt to touch the database fail.
 """
 
 from __future__ import annotations
@@ -84,9 +74,7 @@ def test_rejected_sweep(case: case_format.Case) -> None:
 
     assert envelope["status"] == "ok", envelope
     assert envelope["emissions"] == []
-    observations = envelope["observations"]
-    assert observations["databaseCalls"] == 0
-    assert observations["rejectedRule"] == case_document(case)["then"]["rejectedRule"]
+    assert envelope["observations"] == {**case_document(case)["then"], "databaseCalls": 0}
 
 
 def test_reachable_rejected_population_is_non_empty() -> None:
@@ -135,7 +123,7 @@ def test_framework_owned_assignment_witnesses_are_in_the_rejected_population() -
     witnesses = [
         case
         for case in _REACHABLE_REJECTED
-        if case_document(case)["then"]["rejectedRule"] == "framework-owned-member-assigned"
+        if case_document(case)["then"].get("rejectedRule") == "framework-owned-member-assigned"
     ]
 
     assert {

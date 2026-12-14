@@ -51,7 +51,7 @@ def _run_self_managed(
 
     A `rejected`-shape case is provisioning-free by contract
     (m-conformance-adapter): its run answer is the classified
-    `rejectedRule`, touching no SQL, so it is dispatched BEFORE any
+    rule or issue report, touching no SQL, so it is dispatched BEFORE any
     provisioner is constructed — no container starts for it at all (the shape
     dispatch already lives in :func:`~parallax.conformance.adapter.run_case`; this
     only decides whether that call is preceded by provisioning).

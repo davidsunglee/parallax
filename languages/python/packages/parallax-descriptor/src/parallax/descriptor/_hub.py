@@ -81,13 +81,9 @@ def diagnose_document(document: Mapping[str, object]) -> MetamodelIssue | None:
 
     Returns ``None`` when ``document`` forms. A schema-valid document is ingested and formed as
     :func:`domain_model_from_document` does it. A schema-invalid one is
-    diagnosed only when its single violation is a family shape the schema
-    refuses for one Entity, which core's case format admits: a
-    table-per-hierarchy root without a table, an abstract subtype or a
-    table-per-concrete-subtype root with one, a subtype that declares the
-    strategy, or a table-per-concrete-subtype root that declares a tag. Its
-    declarations are formed as written, and the answer is the one issue
-    formation reports at that Entity under a rule the shape admits.
+    diagnosed only when its single violation is a family shape admitted by
+    core's case format. Its declarations are formed as written, and the answer
+    must be the one issue formation reports at that Entity under an admitted rule.
 
     Raises :class:`~parallax.descriptor.DescriptorError` when an ingestion phase
     refuses the document, including every schema refusal the family shapes do

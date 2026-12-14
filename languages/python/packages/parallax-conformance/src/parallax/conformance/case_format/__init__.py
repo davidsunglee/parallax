@@ -40,6 +40,7 @@ __all__ = [
     "load_cases",
     "raised_error_codes",
     "read_only_keywords",
+    "rejected_issue_codes",
     "rejected_rules",
     "request_keywords",
     "safe_load_yaml",
@@ -680,9 +681,22 @@ def rejected_rules() -> frozenset[str]:
 
 
 @functools.cache
-def _schema_admitted_codes(properties: frozenset[str]) -> frozenset[str]:
+def _case_schema() -> dict[str, Any]:
     path = find_repo_root() / "core" / "schemas" / "compatibility-case.schema.json"
-    schema = cast("dict[str, Any]", json.loads(path.read_text(encoding="utf-8")))
+    return cast("dict[str, Any]", json.loads(path.read_text(encoding="utf-8")))
+
+
+@functools.cache
+def rejected_issue_codes() -> frozenset[str]:
+    """The formation codes the case schema admits in a complete issue report."""
+    definitions = _case_schema()["$defs"]
+    code = definitions["rejectedIssues"]["items"]["properties"]["code"]
+    return frozenset(_admitted_values(code, definitions))
+
+
+@functools.cache
+def _schema_admitted_codes(properties: frozenset[str]) -> frozenset[str]:
+    schema = _case_schema()
     definitions = cast("dict[str, Any]", schema["$defs"])
     codes: set[str] = set()
     pending: list[object] = [schema]

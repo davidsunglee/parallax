@@ -2432,6 +2432,16 @@ SKIP_FAMILIES: Final[tuple[SkipFamily, ...]] = (
         lambda case: bool(write_value_runner.reachable_write_value_cases([case])),
         _WRITE_VALUE_RUNNER_REASON,
     ),
+    SkipFamily(
+        "multiple formation issues",
+        lambda case: (
+            case.shape == "rejected"
+            and "model" in _when(case)
+            and "rejectedIssues" in cast("Mapping[str, object]", case.document["then"])
+        ),
+        "The rejected sweep grades the complete formation report for an inline descriptor. "
+        "There is no query or write to express through the public API.",
+    ),
     _model_refusal_family(
         "m-metamodel",
         "the fixed Metamodel resolver refuses at model construction (a "
