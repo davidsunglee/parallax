@@ -199,6 +199,23 @@ def test_a_row_no_committed_group_opened_is_refused(damaged_case: CaseLoader) ->
         _grade(case)
 
 
+@pytest.mark.parametrize("instant", [_T0, "2023-11-30T00:00:00.000000Z"])
+def test_a_committed_close_must_follow_its_starting_milestone(
+    damaged_case: CaseLoader, instant: str
+) -> None:
+    case = damaged_case(_REFUSALS)
+    entries = case.scenario[2]["write"]
+    original = entries[0]["at"]
+    for entry in entries:
+        entry["at"] = instant
+    for row in _rows(case, "sequence_span"):
+        for edge in ("in_z", "out_z"):
+            if row[edge] == original:
+                row[edge] = instant
+    with pytest.raises(CaseFailure, match="neither a starting row"):
+        _grade(case)
+
+
 def test_a_starting_milestone_is_closed_and_never_removed(damaged_case: CaseLoader) -> None:
     case = damaged_case(_TEMPORAL)
     rows = _rows(case, "sequence_span")
