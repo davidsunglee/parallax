@@ -232,7 +232,7 @@
 - name: merge-gate-without-a-graph-check
   file: justfile
   old: "cd {{harness}} && uv run python -m reference_harness.check_gates .."
-  new: "echo skipped"
+  new: 'echo "|" uv run python -m reference_harness.check_gates ..'
   code: missing-graph-check
   message: "`check` must run the blocking graph check"
   problems: 1

@@ -103,6 +103,32 @@ def test_a_language_dbfree_class_command_may_also_run_documentation_examples(
     assert "gate check OK" in capsys.readouterr().out
 
 
+def test_uv_options_can_precede_the_graph_check_and_cloud_verdict(
+    conforming_repository: Path, tmp_path: Path
+) -> None:
+    root = _copy(conforming_repository, tmp_path / "uv-options")
+    _mutate(
+        root,
+        {
+            "name": "explicit-project",
+            "file": "justfile",
+            "old": "cd {{harness}} && uv run python -m reference_harness.check_gates ..",
+            "new": "uv run --project {{harness}} python -m reference_harness.check_gates .",
+        },
+    )
+    _mutate(
+        root,
+        {
+            "name": "frozen",
+            "file": CI_WORKFLOW,
+            "old": "run: uv run python -m reference_harness.cloud_verdict",
+            "new": "run: uv run --frozen python -m reference_harness.cloud_verdict",
+        },
+    )
+
+    assert main([str(root)]) == 0
+
+
 def test_each_drift_reports_its_own_code(
     conforming_repository: Path,
     tmp_path: Path,

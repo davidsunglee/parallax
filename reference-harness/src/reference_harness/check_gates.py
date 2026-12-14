@@ -31,7 +31,7 @@ from typing import NamedTuple
 import yaml
 
 from reference_harness import ci_workflow, cloud_verdict, runner_config
-from reference_harness._shell_commands import simple_commands
+from reference_harness._shell_commands import invokes_module, simple_commands
 from reference_harness.diagnostics import Diagnostic, report_failures
 from reference_harness.gate_graph import (
     BLOCKING_OPERATIONS,
@@ -681,7 +681,7 @@ def _check_merge_gate_runs(
 
 def _runs_graph_check(repository: _Repository, owners: set[str]) -> bool:
     return any(
-        _invokes_module(words, "reference_harness.check_gates")
+        invokes_module(words, "reference_harness.check_gates")
         for owner in owners
         if (recipe := repository.graph.recipe(owner)).operation == "check"
         for line in recipe.body
@@ -1225,8 +1225,8 @@ def _check_verdict_job(
     supervised = {
         argument
         for command in job.commands
-        for line in command.splitlines()
-        if _invokes_module(tokens := _shell_tokens(line), _VERDICT_MODULE)
+        for tokens in simple_commands(command)
+        if invokes_module(tokens, _VERDICT_MODULE)
         for flag, argument in itertools.pairwise(tokens)
         if flag == "--job"
     }
@@ -1236,12 +1236,6 @@ def _check_verdict_job(
             f"job `{job.identifier}` must run `{_VERDICT_MODULE}` over "
             f"{', '.join(f'`{name}`' for name in class_jobs)}",
         )
-
-
-def _invokes_module(tokens: Sequence[str], module: str) -> bool:
-    if tuple(tokens[:2]) == ("uv", "run"):
-        tokens = tokens[2:]
-    return tuple(tokens[:3]) == ("python", "-m", module)
 
 
 def _event_conditioned(condition: str | None, *, scheduled_database: bool = False) -> bool:

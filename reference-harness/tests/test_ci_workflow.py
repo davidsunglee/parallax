@@ -68,6 +68,10 @@ def test_only_commands_in_a_script_contribute_to_ci_coverage(tmp_path: Path) -> 
     steps:
       - run: |
           echo "just check-gates"
+          echo ";" just check-gates
+          echo "next steps
+          just check-gates
+          end"
           # just lint-markdown
           export RESULT=ready && just python-check-db ${{ matrix.shard }}
           just python-check-evidence 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"
