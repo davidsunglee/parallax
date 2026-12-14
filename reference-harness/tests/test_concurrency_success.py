@@ -18,7 +18,7 @@ from typing import Any
 import pytest
 from jsonschema import Draft202012Validator
 
-from reference_harness.case import Case, Model
+from reference_harness.case import Case, Model, complete_retry_policy
 from reference_harness.case_assertions import CaseFailure
 from reference_harness.case_runner import _assert_schema
 from reference_harness.schemas import build_registry, load_schemas
@@ -624,13 +624,18 @@ def test_a_policy_resolves_whole_and_fills_only_its_own_omitted_fields() -> None
     raw = _serializable_error_case()
     raw["given"] = {
         "databaseOptions": {
-            "retry": {"maxRetries": 3, "backoff": {"baseDelay": 0.002, "maxDelay": 0.05}}
+            "retry": {
+                "maxRetries": 3,
+                "retryDeadlocks": False,
+                "backoff": {"baseDelay": 0.002, "maxDelay": 0.05},
+            }
         }
     }
-    raw["when"]["uow"] = {"retry": {"backoff": {"maxDelay": 0.5}}}
+    raw["when"]["uow"] = {"retry": {"retryTemporalConflicts": False, "backoff": {"maxDelay": 0.5}}}
     case = _concurrency_case(raw)
     assert case.retry_policy == {
-        "maxRetries": 10,
+        **complete_retry_policy({}),
+        "retryTemporalConflicts": False,
         "backoff": {"baseDelay": 0.008, "maxDelay": 0.5},
     }
 
@@ -640,9 +645,6 @@ def test_an_unconfigured_case_has_no_root_and_resolves_the_built_ins() -> None:
     del raw["when"]["uow"]
     case = _concurrency_case(raw)
     assert case.database_options == {}
-    assert case.retry_policy == {
-        "maxRetries": 10,
-        "backoff": {"baseDelay": 0.008, "maxDelay": 1.0},
-    }
+    assert case.retry_policy == complete_retry_policy({})
     assert case.concurrency_mode == "optimistic"
     assert case.isolation == "read-committed"

@@ -1,0 +1,19 @@
+model: models/account.yaml
+tags: [m-auto-retry, m-concurrency, m-api-conformance, transient, slice-snapshot-1]
+lane: api-conformance
+shape: boundary
+compileEligibility:
+  mode: run-only
+  reason: single-connection
+given:
+  fault: serialization-failure
+when:
+  uow:
+    concurrency: locking
+    retry: {maxRetries: 2, retryDeadlocks: false}
+  boundary:
+    - action: read
+    - action: amend
+then:
+  outcome: serialization-failure
+  databaseCalls: 2

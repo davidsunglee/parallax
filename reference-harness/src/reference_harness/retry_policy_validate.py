@@ -1,6 +1,5 @@
 """The Retry Policy rules JSON Schema cannot state (`m-case-format` *Retry
-policies*): a delay is finite, and a policy's ``maxDelay`` is at least its
-``baseDelay`` once a field it omits takes its built-in value.
+policies*): finite, ordered delays and replay consistent with the resolved policy.
 
 ``exclusiveMinimum`` admits a YAML ``.inf`` and ``.nan``, and no schema keyword
 compares two members or sees the built-in a member omitted, so a base delay
@@ -15,7 +14,7 @@ import math
 from collections.abc import Iterator
 from typing import Any
 
-from .case import complete_retry_policy
+from .case import complete_retry_policy, resolved_retry_policy
 
 __all__ = ["retry_policy_problems"]
 
@@ -26,9 +25,36 @@ def retry_policy_problems(case: dict[str, Any]) -> list[str]:
     The caller has already validated *case* against the case schema, so this
     reads only the members the schema guarantees.
     """
-    return [
+    problems = [
         problem for where, authored in _policies(case) for problem in _problems(where, authored)
     ]
+    if case.get("shape") in ("conflict", "scenario"):
+        problems.extend(_optimistic_replay_problems(case))
+    return problems
+
+
+def _optimistic_replay_problems(case: dict[str, Any]) -> Iterator[str]:
+    policy = resolved_retry_policy(case)
+    limit = policy["maxRetries"] if policy["retryOptimisticConflicts"] else 0
+    if case["shape"] == "scenario":
+        for group, unit in case.get("then", {}).get("units", {}).items():
+            failure = unit.get("flushFailure", {})
+            if limit and failure.get("shortfall") == "optimisticConflict":
+                yield (
+                    f"then.units.{group}.flushFailure ends on an optimistic conflict "
+                    f"but the policy allows {limit} retries"
+                )
+        return
+
+    attempts = case["when"].get("attempts", [])
+    for index, attempt in enumerate(attempts[:-1]):
+        if attempt["affectedRows"] != 0:
+            yield f"when.attempts[{index}] is replayed without a shortfall"
+    retries = len(attempts) - 1
+    if retries > limit:
+        yield f"when.attempts authors {retries} optimistic retries but the policy allows {limit}"
+    elif attempts and retries < limit and attempts[-1]["affectedRows"] == 0:
+        yield "when.attempts ends on an optimistic conflict with retries remaining"
 
 
 def _policies(case: dict[str, Any]) -> Iterator[tuple[str, dict[str, Any]]]:

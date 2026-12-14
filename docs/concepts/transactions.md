@@ -161,18 +161,18 @@ configured with
 
 ## Retry
 
-A failed attempt is classified once, after its rollback, and that one verdict decides
-whether the invocation re-runs it
-([bounded automatic retry](../../core/spec/m-auto-retry.md#bounded-automatic-retry),
-[ADR 0073](../adr/0073-internal-optimistic-conflicts-replay-automatically.md)). The
-failures a re-run against fresh state or with a fresh Transaction Instant can resolve are
-the **recoverable conflicts**:
+The [Retry Policy](../../core/spec/m-auto-retry.md#the-retry-policy) lets
+you decide which conflicts justify running the callback again. For example,
+you can surface a stale observation to a user who must confirm a price change
+while still letting Parallax recover from a deadlock. A policy replaces the
+inherited one in full. All four categories are enabled by default.
 
-| Failure | Retried? | Why |
+| Failure | Retried by default? | Why |
 | -- | -- | -- |
 | Deadlock or serialization failure | yes | transient; a re-run can succeed |
 | Optimistic Lock Conflict: a version or Transaction-Time start the framework observed in this attempt moved | yes | the re-run reads the newer state and applies the change to it |
 | Temporal Conflict: the attempt's instant does not follow the start of a stored row it would close | yes | the re-run reads again at a fresh instant ([a close follows the row's start](temporal-model.md#a-close-follows-the-rows-start)) |
+| Recognized temporal exclusion violation | yes | a new attempt can see a concurrent insertion or get a later Transaction Instant |
 | Any of the above caught by the callback, leaving a rollback-only refusal | yes, on the original failure's terms | the failure that doomed the attempt decides |
 | Target write precondition failed: the revision the caller stated no longer matches | no | re-running would state the same revision again |
 | Connection acquisition failure | no | no attempt began, so nothing can be replayed |
@@ -185,13 +185,10 @@ re-execution the boundary waits a bounded randomized delay, which grows per atte
 widens with how long the failed attempt took, so that invocations which collided spread
 out instead of colliding again
 ([waiting between attempts](../../core/spec/m-auto-retry.md#waiting-between-attempts)).
-Which failures are retried is fixed policy. The bound and the delay's base and maximum
-are one option, the [Retry Policy](../../core/spec/m-auto-retry.md#the-retry-policy),
-and naming one replaces the inherited policy whole.
 
 ### Observed and stated revisions
 
-The table's second and fourth rows look alike: in both, a revision no longer matches.
+Optimistic conflicts and failed target preconditions both involve a revision that no longer matches.
 The difference is who supplied it.
 
 ```text

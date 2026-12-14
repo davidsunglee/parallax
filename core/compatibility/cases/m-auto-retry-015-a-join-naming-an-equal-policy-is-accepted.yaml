@@ -13,7 +13,7 @@ when:
     - action: read
       note: the outer body observes the row
     - action: join
-      retry: {maxRetries: 2, backoff: {baseDelay: 0.008, maxDelay: 1.0}}
+      retry: {retryDeadlocks: true, retryOptimisticConflicts: true, retryTemporalConflicts: true, retryExclusionConflicts: true, maxRetries: 2, backoff: {baseDelay: 0.008, maxDelay: 1.0}}
       note: a joining call spelling the same policy out in full is accepted
     - action: read
       note: the joined body reads on the shared attempt
@@ -25,7 +25,7 @@ then:
       - execution: 1
         kind: transaction-invocation
         events:
-          - { sequence: 1, activity: 1, parent: null, transactionInvocationStarted: { invocation: outer, accessMode: read-write, concurrency: optimistic, retry: {maxRetries: 2, backoff: {baseDelay: 0.008, maxDelay: 1.0}}, isolation: read-committed } }
+          - { sequence: 1, activity: 1, parent: null, transactionInvocationStarted: { invocation: outer, accessMode: read-write, concurrency: optimistic, retry: {retryDeadlocks: true, retryOptimisticConflicts: true, retryTemporalConflicts: true, retryExclusionConflicts: true, maxRetries: 2, backoff: {baseDelay: 0.008, maxDelay: 1.0}}, isolation: read-committed } }
           - { sequence: 2, activity: 2, parent: 1, transactionAttemptStarted: { edition: account } }
           - { sequence: 3, activity: 3, parent: 2, acquisitionStarted: { policy: writer-only } }
           - { sequence: 4, activity: 3, parent: 2, acquisitionFinished: { outcome: acquired, route: writer } }

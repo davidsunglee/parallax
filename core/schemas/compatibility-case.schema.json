@@ -1967,6 +1967,10 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
+        "retryDeadlocks": {"type": "boolean", "default": true},
+        "retryOptimisticConflicts": {"type": "boolean", "default": true},
+        "retryTemporalConflicts": {"type": "boolean", "default": true},
+        "retryExclusionConflicts": {"type": "boolean", "default": true},
         "maxRetries": {
           "description": "A bound on automatic re-executions of a unit-of-work body after a retriable failure: re-executions rather than attempts, so `0` runs the body once and `N` admits at most `N + 1` attempts.",
           "type": "integer",
@@ -1985,7 +1989,7 @@
     "resolvedRetryPolicy": {
       "description": "A Retry Policy as an outer invocation observed it: every field stated, because resolution is complete by then.",
       "$ref": "#/$defs/retryPolicy",
-      "required": ["maxRetries", "backoff"],
+      "required": ["maxRetries", "backoff", "retryDeadlocks", "retryOptimisticConflicts", "retryTemporalConflicts", "retryExclusionConflicts"],
       "properties": {
         "backoff": {"required": ["baseDelay", "maxDelay"]}
       }

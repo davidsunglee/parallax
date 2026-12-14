@@ -24,6 +24,7 @@ from reference_harness.case import (
     Case,
     DatabaseLoginSelection,
     SubjectSelection,
+    complete_retry_policy,
     load_case,
 )
 from reference_harness.corpus_yaml import read_corpus_yaml
@@ -346,8 +347,21 @@ def _lifecycle_case(started: dict[str, object]) -> dict[str, Any]:
     return case
 
 
-_COMPLETE_POLICY = {"maxRetries": 10, "backoff": {"baseDelay": 0.008, "maxDelay": 1.0}}
+_COMPLETE_POLICY = complete_retry_policy({})
 _OUTER = {"invocation": "outer", "concurrency": "optimistic"}
+
+
+@pytest.mark.parametrize("switch", [key for key in _COMPLETE_POLICY if key.startswith("retry")])
+@pytest.mark.parametrize("value", [False, True, 0, 1, "false", None])
+def test_retry_switches_accept_only_booleans(switch: str, value: Any) -> None:
+    policy = {switch: value}
+    case = _valid_boundary_case()
+    case["given"] = {"databaseOptions": {"retry": policy}}
+    case["when"]["uow"] = {"retry": policy}
+    case["when"]["boundary"] = [{"action": "join", "retry": policy}]
+    observed = _lifecycle_case({**_OUTER, "retry": {**_COMPLETE_POLICY, **policy}})
+    for document in (case, observed):
+        assert _case_validator().is_valid(document) == isinstance(value, bool)
 
 
 def test_schema_requires_an_outer_observation_to_state_the_complete_policy() -> None:
@@ -357,10 +371,9 @@ def test_schema_requires_an_outer_observation_to_state_the_complete_policy() -> 
     )
     assert list(_case_validator().iter_errors(_lifecycle_case(_OUTER)))
     for partial in (
-        {"maxRetries": 10},
-        {"backoff": {"baseDelay": 0.008, "maxDelay": 1.0}},
-        {"maxRetries": 10, "backoff": {"baseDelay": 0.008}},
-        {"maxRetries": 10, "backoff": {"maxDelay": 1.0}},
+        *({k: v for k, v in _COMPLETE_POLICY.items() if k != field} for field in _COMPLETE_POLICY),
+        {**_COMPLETE_POLICY, "backoff": {"baseDelay": 0.008}},
+        {**_COMPLETE_POLICY, "backoff": {"maxDelay": 1.0}},
     ):
         assert list(_case_validator().iter_errors(_lifecycle_case({**_OUTER, "retry": partial}))), (
             partial

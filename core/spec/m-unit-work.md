@@ -1302,15 +1302,15 @@ deferred range binds inside the flush is refused while that flush executes,
 which dooms the attempt with the refusal as its first cause. Either way the
 attempt cannot commit the refused write. The instant is never clamped or
 replaced within an attempt: the Temporal Conflict Error is a recoverable
-conflict, so the bounded retry loop replays it (`m-auto-retry`) as a new
+conflict. A replay under the resolved policy (`m-auto-retry`) starts a new
 attempt with its own lazy instant and fresh reads.
 
 This guard protects closes alone. A new lineage still opens at the attempt's
 instant without reading the key's closed history. Where the table carries the
 exclusion (`m-storage-layout` *Temporal history constraints*), storage refuses
 an opening that would overlap stored history, and the refusal is a recoverable
-conflict the bounded retry loop replays at a fresh instant (`m-auto-retry`);
-elsewhere such an opening, or concurrent creation inside a gap, can still store
+conflict eligible for a fresh instant under the exclusion policy (`m-auto-retry`).
+Elsewhere such an opening, or concurrent creation inside a gap, can still store
 an overlap (`m-temporal-write` *Concurrent creation in gaps*).
 
 ## Actor Identity

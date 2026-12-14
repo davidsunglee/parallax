@@ -26,6 +26,7 @@ from typing import Any
 import pytest
 from jsonschema import Draft202012Validator
 
+from reference_harness.case import complete_retry_policy
 from reference_harness.corpus_yaml import read_corpus_yaml
 from reference_harness.execution_validate import (
     validate_execution,
@@ -37,10 +38,7 @@ _REPO_ROOT = Path(__file__).resolve().parents[2]
 _SCHEMAS = _REPO_ROOT / "core" / "schemas"
 _CASES = _REPO_ROOT / "core" / "compatibility" / "cases"
 _REGISTRY = build_registry(load_schemas(_SCHEMAS.parent))
-_BUILT_IN_RETRY: dict[str, Any] = {
-    "maxRetries": 10,
-    "backoff": {"baseDelay": 0.008, "maxDelay": 1.0},
-}
+_BUILT_IN_RETRY = complete_retry_policy({})
 
 
 def _valid_against(schema_name: str, doc: dict[str, Any]) -> bool:
@@ -1390,9 +1388,43 @@ def _retry_case(root: dict[str, Any]) -> dict[str, Any]:
     """A case whose stream reaches the database not at all, so it authors no
     golden statement either: what these fixtures state is attempt history."""
     case = _case(_lifecycle(root))
+    started = root["events"][0].get("transactionInvocationStarted", {})
+    if "retry" in started:
+        case["when"]["uow"] = {"retry": started["retry"]}
     case["then"]["databaseCalls"] = 0
     del case["then"]["statements"]
     return case
+
+
+def test_the_observed_policy_must_be_the_whole_resolved_policy() -> None:
+    case = read_corpus_yaml(next(_CASES.glob("m-auto-retry-012-*")))
+    events = case["then"]["executionLifecycle"]["roots"][0]["events"]
+    events[0]["transactionInvocationStarted"]["retry"]["retryDeadlocks"] = False
+    assert any("retry policy" in problem for problem in validate_execution(case))
+
+
+@pytest.mark.parametrize(
+    "prefix", ["m-auto-retry-007", "m-auto-retry-020", "m-execution-lifecycle-016"]
+)
+def test_a_call_verdict_is_independent_of_the_remaining_budget(prefix: str) -> None:
+    case = read_corpus_yaml(next(_CASES.glob(f"{prefix}-*")))
+    lifecycle = case["then"]["executionLifecycle"]
+    events = lifecycle["roots"][0]["events"]
+    finish = next(
+        e["transactionAttemptFinished"] for e in events if "transactionAttemptFinished" in e
+    )
+    finish["retryEligible"] = not finish["retryEligible"]
+    assert any("retryEligible=" in problem for problem in validate_execution(case))
+    envelope = {"emissions": [], "observations": case["then"]}
+    assert any("retryEligible=" in problem for problem in validate_execution_observation(envelope))
+
+
+def test_a_disabled_optimistic_conflict_cannot_be_classified_eligible() -> None:
+    case = read_corpus_yaml(next(_CASES.glob("m-execution-lifecycle-004-*")))
+    events = case["then"]["executionLifecycle"]["roots"][0]["events"]
+    case["when"].setdefault("uow", {})["retry"] = {"retryOptimisticConflicts": False}
+    events[0]["transactionInvocationStarted"]["retry"]["retryOptimisticConflicts"] = False
+    assert any("retryEligible=False" in problem for problem in validate_execution(case))
 
 
 def test_a_committed_attempt_followed_by_another_is_flagged() -> None:
@@ -1608,6 +1640,8 @@ def test_every_authored_oracle_in_the_corpus_is_internally_consistent() -> None:
         "m-auto-retry-014-a-read-only-invocation-reports-its-tuned-policy.yaml",
         "m-auto-retry-015-a-join-naming-an-equal-policy-is-accepted.yaml",
         "m-auto-retry-016-a-join-differing-only-in-backoff-conflicts.yaml",
+        "m-auto-retry-020-disabled-deadlock-reports-a-terminal-verdict.yaml",
+        "m-auto-retry-022-a-join-differing-only-in-exclusion-policy-conflicts.yaml",
         "m-concurrency-009-conflict-auto-retry.yaml",
         "m-execution-001-an-invocation-naming-no-option-resolves-every-root-default.yaml",
         "m-execution-002-a-read-only-invocation-at-an-explicit-level-joins-read-only.yaml",

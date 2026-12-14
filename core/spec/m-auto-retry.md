@@ -2,9 +2,9 @@
 
 ## Bounded automatic retry
 
-The unit-of-work boundary **MUST** offer bounded automatic retry. On a
-recoverable conflict within budget, roll back, invalidate stale cached
-state and re-execute the entire closure in a fresh atomic scope. Rebuild
+The unit-of-work boundary **MUST** offer bounded automatic retry. On an
+enabled recoverable conflict within budget, roll back, invalidate stale
+cached state and re-execute the entire closure in a fresh atomic scope. Rebuild
 reads and work derived from them inside the closure. Values captured
 outside it are not refreshed. A stream may redeliver roots.
 
@@ -24,8 +24,8 @@ The **recoverable conflicts** are exactly:
   that statement wrote (`m-storage-layout` *Temporal history constraints*).
   See `m-db-error` for constraint identity. Preserve the original
   `constraintViolation` and constraint name.
-  Even persistent conflicts such as an insert over current coverage
-  consume the retry budget.
+  When enabled, even persistent conflicts such as an insert over current
+  coverage consume the retry budget.
 - A rollback-only refusal caused by any of these (`m-unit-work` *Abort*).
 
 All other failures are terminal, including `lockWaitTimeout`, every other
@@ -36,11 +36,16 @@ the invocation without waiting or reacquisition, regardless of cause.
 
 ## One verdict per attempt
 
-The boundary classifies an attempt's failure **once**, and that one verdict is
-both what the attempt reports (`m-execution-lifecycle` `retryEligible`) and what
-decides a re-execution. It does not consider the remaining bound. A recoverable
-conflict is re-executed only once the failed attempt has rolled back, released
-its connection, and finished reporting, and only if none of those failed: a
+The boundary classifies an attempt's failure **once**. The verdict
+(`m-execution-lifecycle` `retryEligible`) is true only for a recoverable
+conflict enabled by the invocation's resolved policy. A rollback-only
+refusal uses the switch for its cause. The same rule applies inside the
+callback, at the pre-commit flush and at commit. Disabling a category leaves
+the original failure intact and ends the invocation without a retry wait.
+
+The verdict is independent of the remaining bound. All enabled categories
+share one budget. With budget left, replay an eligible attempt only after
+rollback, connection release and reporting have all succeeded. A
 rollback that did not complete, or a failure raised while releasing the connection or
 finishing the attempt, ends the invocation instead, whatever the verdict was. A
 lifecycle handler's own failure, which `m-execution-lifecycle` quarantines,
@@ -54,17 +59,21 @@ about the loop:
 
 | Field | Meaning | Built-in |
 |---|---|---|
+| `retryDeadlocks` | deadlocks and serialization failures | `true` |
+| `retryOptimisticConflicts` | optimistic lock conflicts | `true` |
+| `retryTemporalConflicts` | temporal conflicts on closing a row | `true` |
+| `retryExclusionConflicts` | recognized temporal exclusion conflicts | `true` |
 | `maxRetries` | the bound: re-executions after the first attempt, a nonnegative integer | `10` |
 | `backoff.baseDelay` | the first attempt's fixed window, in seconds | `0.008` |
 | `backoff.maxDelay` | the longest window, in seconds | `1` |
 
-Each delay is finite and positive, and `baseDelay` **MUST NOT** exceed
-`maxDelay`. A value outside these rules is refused before anything is acquired
-or observed.
+Each category switch **MUST** be a boolean. Each delay is finite and
+positive, and `baseDelay` **MUST NOT** exceed `maxDelay`. Refuse an invalid
+policy before acquiring or observing anything.
 
 A policy is **one value**. A field it omits takes the built-in above, never a
 value from a policy it replaces, so an explicit policy replaces an inherited one
-whole and two policies are equal exactly when all three fields are.
+whole. Equality compares every resolved field, including each switch.
 
 ## Waiting between attempts
 

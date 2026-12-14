@@ -323,7 +323,7 @@ the attempt. A successful begin continues without another Started event.
 |---|---|
 | `phase` | `callback`, `pre-commit`, or `commit` |
 | `failure` | Direct or Caused Activity Failure |
-| `retryEligible` | classifier verdict, independent of remaining budget |
+| `retryEligible` | verdict under the resolved Retry Policy, independent of remaining budget |
 
 `callback` includes the callback, joined invocations, reads, and
 read-dependency and predicate-write Flushes. `pre-commit` is the final automatic nonempty Flush
