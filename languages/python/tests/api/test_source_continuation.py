@@ -50,6 +50,7 @@ from parallax.core.internal.base import UsageError
 from parallax.core.internal.entity._model import model_of
 from parallax.core.internal.unit_work import WritePreconditionError
 from parallax.snapshot import ScopedDatabase, TxnContext, WireEntity, connect
+from tests._support import mirrored_models as mm
 from tests._support.bindings import TEST_BINDING
 from tests._support.errors import raises_code
 from tests._support.root_ownership import own_root
@@ -291,6 +292,28 @@ def test_an_equal_assignment_advances_the_version_and_an_empty_one_changes_nothi
 
     db.transact(fn, concurrency=concurrency)
     assert _stored(db, entity) == ("seed", "after", 3)
+
+
+def test_a_subtype_advances_only_within_its_inherited_version_width(profile_run: Any) -> None:
+    model = mm.VERSIONED_PAYMENT_DOCUMENT_MODEL
+    maximum = 2**31 - 1
+    row = {"id": 1, "version": maximum - 1, "detail": "seed"}
+    profile_run.reset(
+        model_of(model), {"parallax.compatibility.VersionedCardPayment": [row]}, TEST_BINDING
+    )
+    db = own_root(connect(profile_run.port, model, binding=TEST_BINDING)).using_database_login()
+    card = mm.DocumentVersionedCardPayment
+    query = card.where(card.id == 1)
+
+    def advance(tx: TxnContext) -> None:
+        source = tx.find(query).result()
+        tx.amend(source.edit(detail="last"))
+        assert tx.find(query).result().version == maximum
+        tx.amend(source.edit(detail="overflow"))
+
+    with raises_code(UsageError, "version-exhausted"):
+        db.transact(advance)
+    assert db.find(query).result().version == maximum - 1
 
 
 _VERSION_WIDTHS = pytest.mark.parametrize(

@@ -9,9 +9,8 @@ the installed ``parallax.conformance`` package, so the API-suite's own execution
 and this proof measure the same composition rather than a second one over a
 second copy of the same classes — a redundancy the guard gains nothing from,
 not a composition a class could not join.
-The families declared below are the ones no story or example needs — a
-declaration feature the guard must cover whose corpus carrier nothing else
-exercises — so they live with the proof that is their only reader.
+Families without a corresponding conformance story live here, where the
+descriptor guard and database-backed API proofs can share them.
 
 ``UNMIRRORED`` names every corpus model this module does *not* mirror, with the
 reason, so the pair partitions the corpus exactly and a new model cannot be
@@ -503,6 +502,11 @@ class DocumentVersionedCashPayment(
     detail: Attr[Decimal] = attr(precision=18, scale=2)
 
 
+VERSIONED_PAYMENT_DOCUMENT_MODEL = DomainModel(
+    DocumentVersionedPayment, DocumentVersionedCardPayment, DocumentVersionedCashPayment
+)
+
+
 class DocumentPublication(
     Entity,
     name="Publication",
@@ -586,12 +590,7 @@ MIRRORED: list[tuple[str, DomainModel]] = [
     ("scalar-collection-layout-twin-columns", SCALAR_COLLECTION_COLUMNS_MODEL),
     ("scalar-collection-layout-twin-document", SCALAR_COLLECTION_DOCUMENT_MODEL),
     ("document-layout", DOCUMENT_LAYOUT_MODEL),
-    (
-        "versioned-payment-document",
-        DomainModel(
-            DocumentVersionedPayment, DocumentVersionedCardPayment, DocumentVersionedCashPayment
-        ),
-    ),
+    ("versioned-payment-document", VERSIONED_PAYMENT_DOCUMENT_MODEL),
     ("note", NOTE_MODEL),
     ("composed-beast-reader", COMPOSED_BEAST_READER),
     ("composed-beast-document-reader", COMPOSED_BEAST_DOCUMENT_READER),
