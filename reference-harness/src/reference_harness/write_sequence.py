@@ -12,7 +12,7 @@ from sqlglot import exp
 from ._case_execution import CaseExecution
 from ._grouped_effects import GroupedEffectShapeError, ungrouped_effect
 from ._sql_placeholders import placeholder_count
-from .case import Case, Entity
+from .case import Case, Entity, entry_pairs
 from .case_assertions import CaseFailure, write_value_equal
 from .database_binding import PhysicalTable
 from .ddl_builder import qualified_table, quote_identifier
@@ -52,12 +52,63 @@ def assert_write_sequence(case: Case, db: DatabaseProvider) -> None:
 
     The caller has selected a dialect with goldens and checked common case layers.
     """
-    _assert_write_step_count(case, db.dialect)
-    _assert_write_input_columns(case, db.dialect)
+    sequence = _sequence(case, db.dialect)
+    _assert_write_input_columns(case, db.dialect, sequence)
     provision_empty(case, db)
     apply_given(case, db)
-    _execute_sequence(case, db)
-    _assert_native_positions(case, db)
+    execution = CaseExecution(case, db)
+    _execute_sequence(case, execution, sequence)
+    assert_table_state(case, db, after="the write sequence")
+    _assert_native_positions(case, db, execution, sequence.allocation.next_blocks)
+
+
+class _Step(NamedTuple):
+    entry: dict[str, Any]
+    entity: Entity
+    reservations: range
+    writes: range
+    guard: bool
+
+
+class _Sequence(NamedTuple):
+    statements: list[tuple[str, list[Any]]]
+    steps: list[_Step]
+    allocation: _NativeAllocation
+
+
+def _sequence(case: Case, dialect: str) -> _Sequence:
+    entries = case.golden_entries()
+    statements = entry_pairs(entries, dialect)
+    if len(statements) != len(entries):
+        raise CaseFailure(f"{case.path.name}: incomplete write sequence for {dialect}")
+    reservations = case.reservations
+    _assert_write_step_count(case, dialect, len(statements), len(reservations))
+
+    steps = []
+    cursor = 0
+    for position, entry in enumerate(case.write_sequence):
+        start = cursor
+        while cursor in reservations:
+            cursor += 1
+        writes = range(cursor, cursor + entry.get("statements", 1))
+        for index in writes:
+            if index in reservations:
+                raise CaseFailure(
+                    f"{case.path.name}: then.statements[{index}] reserves keys after "
+                    f"writeSequence step {position} already wrote, so its rows were bound before "
+                    "their keys were reserved"
+                )
+        entity = case.model.entity(entry["entity"])
+        steps.append(
+            _Step(entry, entity, range(start, cursor), writes, _is_milestone_guard(entity, entry))
+        )
+        cursor = writes.stop
+    if cursor != len(statements):
+        raise CaseFailure(
+            f"{case.path.name}: then.statements[{cursor}] reserves keys after the "
+            "sequence's last write, so no keyless row takes them"
+        )
+    return _Sequence(statements, steps, _native_allocation(case, dialect, steps))
 
 
 # --- primary-key generation (m-pk-gen native key sequence oracle) -----------
@@ -74,8 +125,8 @@ class _NativeAllocation(NamedTuple):
     """
 
     first_keys: Mapping[int, int]
-    step_keys: Mapping[int, list[int]]
-    next_blocks: Mapping[str, int]
+    step_keys: Mapping[int, tuple[str, list[int]]]
+    next_blocks: Mapping[NativeSequence, int]
 
 
 def _key_sequence_key(entity: Entity) -> tuple[str, str] | None:
@@ -88,42 +139,7 @@ def _key_sequence_key(entity: Entity) -> tuple[str, str] | None:
     return None
 
 
-def _keyless_rows(case: Case, step: Mapping[str, Any]) -> int:
-    key = _key_sequence_key(case.model.entity(step["entity"]))
-    if key is None or step["mutation"] not in OPENING_MUTATIONS:
-        return 0
-    return sum(1 for row in step.get("rows") or [] if key[0] not in row)
-
-
-def _reservation_steps(case: Case) -> dict[int, int]:
-    """Each reservation's golden statement index to the step whose writes follow
-    it: a step's keys are allocated at its calls, before its flush writes any of
-    them."""
-    steps = case.write_sequence
-    owners: dict[int, int] = {}
-    step, written = 0, 0
-    for index in range(len(case.golden_entries())):
-        if index in case.reservations:
-            if step >= len(steps):
-                raise CaseFailure(
-                    f"{case.path.name}: then.statements[{index}] reserves keys after the "
-                    "sequence's last write, so no keyless row takes them"
-                )
-            if written:
-                raise CaseFailure(
-                    f"{case.path.name}: then.statements[{index}] reserves keys after "
-                    f"writeSequence step {step} already wrote, so its rows were bound before "
-                    "their keys were reserved"
-                )
-            owners[index] = step
-            continue
-        written += 1
-        if step < len(steps) and written == steps[step].get("statements", 1):
-            step, written = step + 1, 0
-    return owners
-
-
-def _native_allocation(case: Case, dialect: str) -> _NativeAllocation:
+def _native_allocation(case: Case, dialect: str, steps: list[_Step]) -> _NativeAllocation:
     """The native key sequence oracle (m-case-format *Reservation statements*).
 
     Each reservation of an allocator answers the block after the one its
@@ -133,55 +149,51 @@ def _native_allocation(case: Case, dialect: str) -> _NativeAllocation:
     keys only from the blocks its own reservations reserve, in order, and it
     reserves exactly as many as they need.
     """
-    owners = _reservation_steps(case)
     sequences = native_sequences(case.model.entity_defs)
-    reserved: dict[str, int] = {}
+    reserved: dict[NativeSequence, int] = {}
     first_keys: dict[int, int] = {}
-    step_keys: dict[int, list[int]] = {}
-    for position, step in enumerate(case.write_sequence):
-        indices = sorted(index for index, owner in owners.items() if owner == position)
-        keyless = _keyless_rows(case, step)
-        if not indices and not keyless:
+    step_keys: dict[int, tuple[str, list[int]]] = {}
+    for position, step in enumerate(steps):
+        key = _key_sequence_key(step.entity)
+        keyless = 0
+        if key is not None and step.entry["mutation"] in OPENING_MUTATIONS:
+            keyless = sum(1 for row in step.entry.get("rows") or [] if key[0] not in row)
+        if not step.reservations and not keyless:
             continue
-        key = _key_sequence_key(case.model.entity(step["entity"]))
         if key is None:
             raise CaseFailure(
                 f"{case.path.name}: writeSequence step {position} reserves keys, but "
-                f"{step['entity']}'s key is no key-sequence key"
+                f"{step.entry['entity']}'s key is no key-sequence key"
             )
         sequence: NativeSequence = sequences[key[1]]
         blocks: list[list[int]] = []
-        for index in indices:
-            first = sequence.block_start(reserved.get(sequence.allocator, 0))
-            reserved[sequence.allocator] = reserved.get(sequence.allocator, 0) + 1
+        for index in step.reservations:
+            block = reserved.get(sequence, 0)
+            first = sequence.block_start(block)
+            reserved[sequence] = block + 1
             first_keys[index] = first
             blocks.append(sequence.block(first, dialect))
         keys = [allocated for block in blocks for allocated in block]
         if len(keys) < keyless or (blocks and len(keys) - len(blocks[-1]) >= keyless):
             raise CaseFailure(
-                f"{case.path.name}: writeSequence step {position} authors {len(indices)} "
+                f"{case.path.name}: writeSequence step {position} authors {len(step.reservations)} "
                 f"reservation(s) for {keyless} keyless row(s) of {sequence.allocator!r}, whose "
                 f"blocks hold {[len(block) for block in blocks]} key(s); a step reserves a "
                 "block only when the one before it runs out"
             )
-        step_keys[position] = keys[:keyless]
-    next_blocks = {
-        allocator: sequences[allocator].block_start(count) for allocator, count in reserved.items()
-    }
+        step_keys[position] = key[0], keys[:keyless]
+    next_blocks = {sequence: sequence.block_start(count) for sequence, count in reserved.items()}
     return _NativeAllocation(first_keys, step_keys, next_blocks)
 
 
 def _with_allocated_keys(
-    entity: Entity, rows: list[dict[str, Any]], keys: list[int]
+    rows: list[dict[str, Any]], allocation: tuple[str, list[int]] | None
 ) -> list[dict[str, Any]]:
-    """*rows* with each keyless row stating, in order, the key the oracle derives
-    for it, so the golden binds are cross-checked against those keys."""
-    if not keys:
+    if allocation is None:
         return rows
-    key = _key_sequence_key(entity)
-    assert key is not None  # only a key-sequence step derives keys
+    name, keys = allocation
     pending = iter(keys)
-    return [row if key[0] in row else {key[0]: next(pending), **row} for row in rows]
+    return [row if name in row else {name: next(pending), **row} for row in rows]
 
 
 def _assert_reservation(
@@ -203,18 +215,22 @@ def _assert_reservation(
         )
 
 
-def _assert_native_positions(case: Case, db: DatabaseProvider) -> None:
+def _assert_native_positions(
+    case: Case,
+    db: DatabaseProvider,
+    execution: CaseExecution,
+    next_blocks: Mapping[NativeSequence, int],
+) -> None:
     """Every allocator the sequence reserved from now answers the block after its
     last reservation's: its native position is the declarations' too. Where that
     block lies past the key range the sequence is exhausted, and its next
     reservation fails with the dialect's own exhaustion code rather than wrapping."""
-    next_blocks = _native_allocation(case, db.dialect).next_blocks
-    sequences = native_sequences(case.model.entity_defs)
+    if not next_blocks:
+        return
     placement = case.setup_placement(db.dialect)
-    execution = CaseExecution(case, db)
-    for allocator, expected in next_blocks.items():
-        sequence = qualified_table(placement.sequences[allocator], db.dialect)
-        exhausted = expected > sequences[allocator].key_range(db.dialect)[1]
+    for declaration, expected in next_blocks.items():
+        sequence = qualified_table(placement.sequences[declaration.allocator], db.dialect)
+        exhausted = expected > declaration.key_range(db.dialect)[1]
         try:
             observed = (
                 execution.query("select nextval(cast(? as regclass))", [sequence])
@@ -265,27 +281,8 @@ class _DocumentAssignment(NamedTuple):
 # --- write sequences (m-temporal-write) ---------------------------------------------------
 
 
-def _assert_write_step_count(case: Case, dialect: str) -> None:
-    """The DML statement count MUST equal the sum of the steps' declared counts,
-    and the Database Calls MUST be that plus every reservation and resolving read
-    the sequence owes.
-
-    Each ``writeSequence`` step declares how many golden DML statements it emits
-    (default 1); the total over the sequence is the DML statement count, which
-    MUST equal the number of then.statements for the dialect that are not
-    reservations. ``databaseCalls`` counts every call that reached the database,
-    so it is that total plus every reservation plus one
-    resolving read per entry writing against existing state
-    (:func:`write_plan.unit_resolving_reads`) — the read a keyed write verb's source
-    requires, which is work the framework genuinely does. A Locking
-    target Bitemporal entry's acquisition holds the rectangle the
-    case's own history leaves current at its ``validFrom``
-    (:func:`_acquired_start`), which decides whether its flush reads any
-    coverage beyond it.
-    """
-    statements = case.golden_statements(dialect)
-    reservations = len(case.reservations)
-    written = len(statements) - reservations
+def _assert_write_step_count(case: Case, dialect: str, statements: int, reservations: int) -> None:
+    written = statements - reservations
     step_total = sum(step.get("statements", 1) for step in case.write_sequence)
     if written != step_total:
         raise CaseFailure(
@@ -299,7 +296,7 @@ def _assert_write_step_count(case: Case, dialect: str) -> None:
         )
         for entry in case.write_sequence
     )
-    if len(statements) + reads != case.database_calls:
+    if statements + reads != case.database_calls:
         raise CaseFailure(
             f"{case.path.name}: then.statements ({dialect}) has {written} DML "
             f"statement(s) and {reservations} reservation(s), and the sequence owes {reads} "
@@ -460,47 +457,14 @@ def _assert_carried_value(case: Case, derived: Any, golden: Any, statement: str,
         )
 
 
-def _assert_write_input_columns(case: Case, dialect: str) -> None:
-    """Cross-check each non-temporal write step's neutral input (①) against golden (②).
-
-    The corpus is self-validating regardless of any adapter: a GENERATING adapter
-    derives the emitted column list from ① (``rows``) classified against the model,
-    so the harness asserts that same classification agrees with the authored golden.
-    Per non-temporal write step the columns ① resolves to — in Table Layout
-    order, filtered to the present attributes — MUST equal the golden's INSERT / SET
-    column list, and ①'s values, keys and required guards MUST account for the
-    golden binds. Comparing against the golden is legitimate: the harness compares two
-    AUTHORED representations, never grading its own generation.
-
-    A TEMPORAL step is Family B: it ALWAYS writes the entity's full physical row, so
-    the column list stays layout-sourced (``write_column_order``) and ① carries only the
-    domain values (``rows``) plus the handle-supplied transaction instant ``at``
-    (→ ``in_z``), with the ``start_column = instant`` / ``end_column = infinity``
-    bookkeeping DERIVED, never authored (:func:`_assert_temporal_input`). A
-    full-bitemporal ``*Until`` step is the rectangle-split analogue: its ① carries the
-    valid-time window (``at`` / ``until`` / ``validFrom``), cross-checked by
-    :func:`_assert_until_input`. A keyless row of a key-sequence step is cross-checked
-    as stating the key the native allocation oracle derives for it
-    (:func:`_native_allocation`).
-
-    ① is REQUIRED on every writeSequence step (the permanent Family A + Family B
-    contract, enforced in the schema): a keyed step authors ``rows`` and a target
-    step its one ``row``, which :attr:`~reference_harness.case.Case.write_sequence`
-    states as the keyed update's ``rows``, so there is no presence-tolerance here.
-    Family C — scenario write steps and boundary cases — carries no writeSequence,
-    so it is exempt by construction.
-    """
-    statements = case.golden_statements(dialect)
-    written = [index for index in range(len(statements)) if index not in case.reservations]
-    allocated = _native_allocation(case, dialect).step_keys
-    stmt_index = 0
-    for position, (step, authored) in enumerate(
-        zip(case.write_sequence, case.when.get("writeSequence", []), strict=True)
+def _assert_write_input_columns(case: Case, dialect: str, sequence: _Sequence) -> None:
+    for position, (part, authored) in enumerate(
+        zip(sequence.steps, case.when.get("writeSequence", []), strict=True)
     ):
-        count = step.get("statements", 1)
-        entity = case.model.entity(step["entity"])
+        step = part.entry
+        entity = part.entity
         rows = _with_allocated_keys(
-            entity, _step_input_rows(case, step, entity), allocated.get(position, [])
+            _step_input_rows(case, step, entity), sequence.allocation.step_keys.get(position)
         )
         mutation = step["mutation"]
         # Whether ① describes a row being OPENED whole or a sparse revision. The
@@ -528,11 +492,8 @@ def _assert_write_input_columns(case: Case, dialect: str) -> None:
             raise CaseFailure(
                 f"{case.path.name}: writeSequence step on {step['entity']}: {exc}"
             ) from exc
-        indices = written[stmt_index : stmt_index + count]
         step_statements, step_binds = _ungrouped_effects(
-            case,
-            [statements[index] for index in indices],
-            [case.statement_binds(index, dialect) for index in indices],
+            case, sequence.statements[part.writes.start : part.writes.stop]
         )
         # A full-bitemporal step is a RECTANGLE SPLIT: the windowed `*Until` trio, or
         # a plain (unbounded) `update` / `terminate` on a two-axis entity (the everyday
@@ -546,7 +507,7 @@ def _assert_write_input_columns(case: Case, dialect: str) -> None:
             _assert_until_input(
                 case, entity, classified, step, step_statements, step_binds, dialect
             )
-        elif _is_milestone_guard(entity, step):
+        elif part.guard:
             _assert_milestone_guard(
                 case, entity, step, classified[0][1], step_statements[0], step_binds[0], dialect
             )
@@ -569,7 +530,6 @@ def _assert_write_input_columns(case: Case, dialect: str) -> None:
             )
         if entity.is_temporal or mutation == "insert":
             assert_inheritance_write_routing(case, entity, step_statements, step_binds, dialect)
-        stmt_index += count
 
 
 def _step_input_rows(case: Case, step: Mapping[str, Any], entity: Entity) -> list[dict[str, Any]]:
@@ -594,14 +554,14 @@ def _step_input_rows(case: Case, step: Mapping[str, Any], entity: Entity) -> lis
 
 
 def _ungrouped_effects(
-    case: Case, statements: list[str], binds: list[list[Any]]
+    case: Case, statements: list[tuple[str, list[Any]]]
 ) -> tuple[list[str], list[list[Any]]]:
     """*statements* with each PostgreSQL grouped effect spelled as the keyed
     updates it applies, one per source row (:func:`ungrouped_effect`), so a step's
     per-row cross-check grades every row it writes whichever form executes them."""
     expanded: list[str] = []
     expanded_binds: list[list[Any]] = []
-    for statement, statement_binds in zip(statements, binds, strict=True):
+    for statement, statement_binds in statements:
         try:
             rows = ungrouped_effect(statement, statement_binds)
         except GroupedEffectShapeError as exc:
@@ -1488,43 +1448,18 @@ def _current_rectangles(
     return rectangles
 
 
-def _execute_sequence(case: Case, db: DatabaseProvider) -> None:
-    """Apply the ordered DML golden SQL, then assert the resulting table state.
-
-    This is the observable form of the milestone-chaining write contract (m-temporal-write):
-    rather than introspecting the implementation, we APPLY the documented golden
-    DML in order and assert the rows it leaves behind — including the current-row
-    state where the open bound ``to`` equals native ``infinity``.
-    """
-    dialect = db.dialect
-    execution = CaseExecution(case, db)
-    statements = case.golden_statements(dialect)
-
-    guards = set(_milestone_guard_indices(case))
-    first_keys = _native_allocation(case, dialect).first_keys
-
-    for index, statement in enumerate(statements):
-        binds = case.statement_binds(index, dialect)
-        if index in first_keys:
-            _assert_reservation(case, execution, index, statement, binds, first_keys[index])
-            continue
-        affected = execution.execute(statement, binds)
-        if index in guards and affected != 1:
-            raise CaseFailure(
-                f"{case.path.name}: the milestone guard then.statements[{index}] matched "
-                f"{affected} row(s), so it proves no milestone; a guard matches exactly the "
-                f"one it keeps."
-            )
-
-    assert_table_state(case, db, after="the write sequence")
-
-
-def _milestone_guard_indices(case: Case) -> Iterator[int]:
-    written = [
-        index for index in range(len(case.golden_entries())) if index not in case.reservations
-    ]
-    index = 0
-    for step in case.write_sequence:
-        if _is_milestone_guard(case.model.entity(step["entity"]), step):
-            yield written[index]
-        index += step.get("statements", 1)
+def _execute_sequence(case: Case, execution: CaseExecution, sequence: _Sequence) -> None:
+    for step in sequence.steps:
+        for index in step.reservations:
+            statement, binds = sequence.statements[index]
+            first = sequence.allocation.first_keys[index]
+            _assert_reservation(case, execution, index, statement, binds, first)
+        for index in step.writes:
+            statement, binds = sequence.statements[index]
+            affected = execution.execute(statement, binds)
+            if step.guard and affected != 1:
+                raise CaseFailure(
+                    f"{case.path.name}: the milestone guard then.statements[{index}] matched "
+                    f"{affected} row(s), so it proves no milestone; a guard matches exactly the "
+                    f"one it keeps."
+                )
