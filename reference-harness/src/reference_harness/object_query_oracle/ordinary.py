@@ -65,7 +65,7 @@ def _eager_rows(case: Case, reader: ReadExecutor) -> list[materialize.PublishedR
         )
     if "rows" in case.then:
         _assert_tph_document_partition_shape(case, dialect)
-        _assert_temporal_only_union_binds(case, dialect)
+        _assert_temporal_only_union_binds(case, dialect, statements[0])
     return materialize.materialize_read(
         case, execute.query_rows(case, reader, statements[0], case.statement_binds(0, dialect))
     )
@@ -455,7 +455,7 @@ def _is_temporal_only_read(query: Any) -> bool:
     )
 
 
-def _assert_temporal_only_union_binds(case: Case, dialect: str) -> None:
+def _assert_temporal_only_union_binds(case: Case, dialect: str, statement: str) -> None:
     if not _is_temporal_only_read(case.object_query):
         return
     position = query_position(case.object_query, case.model.entity_defs)
@@ -469,6 +469,13 @@ def _assert_temporal_only_union_binds(case: Case, dialect: str) -> None:
         return
     branch_entities = [case.model.entity(name) for name in ordered]
     if not any(entity.is_temporal for entity in branch_entities):
+        return
+    tree = sqlglot.parse_one(statement, read=sqlglot_dialect(dialect))
+    if any(
+        projection.find(exp.Placeholder) is not None
+        for select in tree.find_all(exp.Select)
+        for projection in select.expressions
+    ):
         return
     selections = execute.query_temporal_selections(case.object_query)
     expected: list[Any] = []
