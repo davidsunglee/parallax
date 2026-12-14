@@ -108,11 +108,21 @@ pub fn grace() -> Wallet {
 pub enum AppError {
     Parallax(parallax::Error),
     Declined,
+    PriceChanged(parallax::Error),
 }
 
 impl From<parallax::Error> for AppError {
     fn from(error: parallax::Error) -> Self {
         Self::Parallax(error)
+    }
+}
+
+impl parallax::TransactionError for AppError {
+    fn parallax_error(&self) -> Option<&parallax::Error> {
+        match self {
+            Self::Parallax(error) => Some(error),
+            Self::Declined | Self::PriceChanged(_) => None,
+        }
     }
 }
 

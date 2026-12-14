@@ -54,6 +54,7 @@ pub use parallax::TemporalDimension
 pub use parallax::Temporality
 pub use parallax::Time
 pub use parallax::Timestamp
+pub use parallax::TransactionError
 pub use parallax::TxnOptions
 pub use parallax::Uuid
 pub use parallax::Value
@@ -803,9 +804,9 @@ impl<'s, T> core::panic::unwind_safe::RefUnwindSafe for parallax::Scope<'s, T> w
 impl<'s, T> core::panic::unwind_safe::UnwindSafe for parallax::Scope<'s, T> where <T as parallax::Entity>::Fields: core::panic::unwind_safe::UnwindSafe
 pub struct parallax::ScopedDatabase(_)
 impl parallax::ScopedDatabase
-pub async fn parallax::ScopedDatabase::read_only<E, T>(&self, impl core::ops::async_function::AsyncFn(&parallax::ReadOnlyTxnContext) -> core::result::Result<T, E>) -> core::result::Result<T, E> where E: core::convert::From<parallax_core::error::Error>
+pub async fn parallax::ScopedDatabase::read_only<E, T>(&self, impl core::ops::async_function::AsyncFn(&parallax::ReadOnlyTxnContext) -> core::result::Result<T, E>) -> core::result::Result<T, E> where E: parallax_core::execution::TransactionError
 pub fn parallax::ScopedDatabase::stream<Q: parallax::Query + 'static>(&self, Q) -> parallax::SnapshotStream<'static, <Q as parallax::Query>::Target>
-pub async fn parallax::ScopedDatabase::transact<E, T>(&self, impl core::ops::async_function::AsyncFn(&parallax::TxnContext) -> core::result::Result<T, E>) -> core::result::Result<T, E> where E: core::convert::From<parallax_core::error::Error>
+pub async fn parallax::ScopedDatabase::transact<E, T>(&self, impl core::ops::async_function::AsyncFn(&parallax::TxnContext) -> core::result::Result<T, E>) -> core::result::Result<T, E> where E: parallax_core::execution::TransactionError
 pub fn parallax::ScopedDatabase::with_concurrency_preference(&self, parallax_core::concurrency::Concurrency) -> Self
 pub fn parallax::ScopedDatabase::with_isolation(&self, parallax_core::port::IsolationLevel) -> Self
 pub fn parallax::ScopedDatabase::with_retry_policy(&self, parallax_core::auto_retry::RetryPolicy) -> Self

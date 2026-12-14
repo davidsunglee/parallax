@@ -11,7 +11,7 @@ use std::sync::Arc;
 use parallax_core::{
     AccessMode, Binding, Concurrency, DatabaseAdapter, DomainModel, Edition, EntityId,
     EntityIdentity, EntityMetadata, Error, ErrorKind, IsolationLevel, Origin, ReadPlan,
-    RetryPolicy, RootId, Runtime, TaskId, TxnAttempt, TxnOptions, entity_named,
+    RetryPolicy, RootId, Runtime, TaskId, TransactionError, TxnAttempt, TxnOptions, entity_named,
 };
 
 use crate::entity::Entity;
@@ -432,7 +432,7 @@ impl Drop for Polling {
 /// while another task polled there, as by a `LocalSet`, has an identity of
 /// its own. Each poll names its task afresh, since a `Send` transaction may
 /// move to another task between polls.
-async fn exclusive<T, E: From<Error>>(
+async fn exclusive<T, E: TransactionError>(
     runtime: &Runtime,
     transaction: impl Future<Output = Result<T, E>>,
 ) -> Result<T, E> {
@@ -494,10 +494,10 @@ impl ScopedDatabase {
     }
 
     /// Runs `work` in a writable transaction, which commits when `work`
-    /// returns `Ok` and rolls back when it returns `Err`. An attempt doomed
-    /// by a deadlock, a serialization failure or an optimistic lock conflict
-    /// runs `work` again in a fresh transaction, whatever `work` returned,
-    /// as the scope's retry policy allows.
+    /// returns `Ok` and the attempt is still healthy. A conflict may run
+    /// `work` again under the scope's retry policy if `work` propagates
+    /// that failure or returns `Ok`. Returning a different error ends the
+    /// invocation (see [`TransactionError`]).
     ///
     /// # Errors
     ///
@@ -509,7 +509,7 @@ impl ScopedDatabase {
         work: impl AsyncFn(&TxnContext) -> Result<T, E>,
     ) -> Result<T, E>
     where
-        E: From<Error>,
+        E: TransactionError,
     {
         exclusive(&self.0.root.runtime, self.run_txn(work)).await
     }
@@ -524,14 +524,14 @@ impl ScopedDatabase {
         work: impl AsyncFn(&ReadOnlyTxnContext) -> Result<T, E>,
     ) -> Result<T, E>
     where
-        E: From<Error>,
+        E: TransactionError,
     {
         exclusive(&self.0.root.runtime, self.run_txn(work)).await
     }
 
     /// Runs every attempt of a transaction in the context's access mode at
     /// the scope's options, handing each attempt's context to `work`.
-    async fn run_txn<C: Context, T, E: From<Error>>(
+    async fn run_txn<C: Context, T, E: TransactionError>(
         &self,
         work: impl AsyncFn(&C) -> Result<T, E>,
     ) -> Result<T, E> {

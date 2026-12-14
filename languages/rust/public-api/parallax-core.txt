@@ -1868,6 +1868,8 @@ impl core::fmt::Debug for parallax_core::Error
 pub fn parallax_core::Error::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::fmt::Display for parallax_core::Error
 pub fn parallax_core::Error::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl parallax_core::TransactionError for parallax_core::Error
+pub fn parallax_core::Error::parallax_error(&self) -> core::option::Option<&parallax_core::Error>
 impl core::marker::Forget for parallax_core::Error
 impl core::marker::Freeze for parallax_core::Error
 impl core::marker::Move for parallax_core::Error
@@ -2745,7 +2747,7 @@ pub fn parallax_core::Runtime::id(&self) -> parallax_core::RootId
 pub fn parallax_core::Runtime::model(&self) -> &parallax_core::DomainModel
 pub async fn parallax_core::Runtime::open(&dyn parallax_core::DatabaseAdapter, parallax_core::DomainModel, &parallax_core::Binding, usize) -> core::result::Result<Self, parallax_core::Error>
 pub async fn parallax_core::Runtime::read(&self, &dyn parallax_core::PortConnection, &parallax_core::ReadPlan, core::option::Option<parallax_core::Concurrency>) -> core::result::Result<parallax_core::FetchedGraph, parallax_core::Error>
-pub async fn parallax_core::Runtime::run_txn<T, E: core::convert::From<parallax_core::Error>, B>(&self, parallax_core::AccessMode, &parallax_core::TxnOptions, impl core::ops::function::Fn(parallax_core::TxnAttempt) -> B) -> core::result::Result<T, E> where B: core::future::future::Future<Output = (parallax_core::TxnAttempt, core::result::Result<T, E>)>
+pub async fn parallax_core::Runtime::run_txn<T, E: parallax_core::TransactionError, B>(&self, parallax_core::AccessMode, &parallax_core::TxnOptions, impl core::ops::function::Fn(parallax_core::TxnAttempt) -> B) -> core::result::Result<T, E> where B: core::future::future::Future<Output = (parallax_core::TxnAttempt, core::result::Result<T, E>)>
 impl core::fmt::Debug for parallax_core::Runtime
 pub fn parallax_core::Runtime::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::marker::Forget for parallax_core::Runtime
@@ -3336,6 +3338,10 @@ pub fn parallax_core::ResultSet::row(&self, usize) -> &dyn parallax_core::Result
 pub trait parallax_core::ResultSetRow: core::marker::Send + core::marker::Sync
 pub fn parallax_core::ResultSetRow::value(&self, usize, parallax_core::NeutralType) -> core::result::Result<parallax_core::Value, parallax_core::CellError>
 pub fn parallax_core::ResultSetRow::width(&self) -> usize
+pub trait parallax_core::TransactionError: core::convert::From<parallax_core::Error>
+pub fn parallax_core::TransactionError::parallax_error(&self) -> core::option::Option<&parallax_core::Error>
+impl parallax_core::TransactionError for parallax_core::Error
+pub fn parallax_core::Error::parallax_error(&self) -> core::option::Option<&parallax_core::Error>
 pub fn parallax_core::entity_named<'m>(&'m parallax_core::DomainModel, &str) -> core::result::Result<parallax_core::EntityMetadata<'m>, parallax_core::Error>
 pub fn parallax_core::is_entity_spelling(&str) -> bool
 pub fn parallax_core::judge_keyed(parallax_core::EntityMetadata<'_>, parallax_core::StatedKey, parallax_core::WriteIntent<'_>) -> core::result::Result<core::option::Option<parallax_core::KeyedChange>, parallax_core::Error>

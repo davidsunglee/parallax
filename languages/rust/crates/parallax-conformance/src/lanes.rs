@@ -88,6 +88,15 @@ impl From<parallax::Error> for Failure {
     }
 }
 
+impl parallax::TransactionError for Failure {
+    fn parallax_error(&self) -> Option<&parallax::Error> {
+        match self {
+            Self::Parallax(error) => Some(error),
+            Self::Case(_) => None,
+        }
+    }
+}
+
 impl From<Unassembled> for Failure {
     fn from(message: Unassembled) -> Self {
         Self::Case(message)

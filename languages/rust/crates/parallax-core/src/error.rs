@@ -35,7 +35,7 @@ pub enum ErrorKind {
 /// A Parallax failure: its kind, a stable code, and the detail its kind
 /// carries.
 #[derive(Clone)]
-pub struct Error(Box<Detail>);
+pub struct Error(Arc<Detail>);
 
 #[derive(Clone)]
 struct Detail {
@@ -53,7 +53,7 @@ impl Error {
     #[doc(hidden)]
     #[must_use]
     pub fn new(kind: ErrorKind, code: &'static str, message: impl Into<String>) -> Self {
-        Self(Box::new(Detail {
+        Self(Arc::new(Detail {
             kind,
             code,
             message: message.into(),
@@ -65,19 +65,23 @@ impl Error {
         }))
     }
 
+    pub(crate) fn same_failure(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+
     pub(crate) fn transient(mut self) -> Self {
-        self.0.transient = true;
+        Arc::make_mut(&mut self.0).transient = true;
         self
     }
 
     /// This failure with `note` after its message.
     pub(crate) fn noting(mut self, note: &str) -> Self {
-        self.0.message = format!("{}; {note}", self.0.message);
+        Arc::make_mut(&mut self.0).message = format!("{}; {note}", self.0.message);
         self
     }
 
     pub(crate) fn with_write_effect(mut self, effect: WriteEffect) -> Self {
-        self.0.write_effect = Some(effect);
+        Arc::make_mut(&mut self.0).write_effect = Some(effect);
         self
     }
 
@@ -85,7 +89,7 @@ impl Error {
         mut self,
         source: impl std::error::Error + Send + Sync + 'static,
     ) -> Self {
-        self.0.source = Some(Arc::new(source));
+        Arc::make_mut(&mut self.0).source = Some(Arc::new(source));
         self
     }
 
@@ -181,7 +185,7 @@ impl From<BindingRefusal> for Error {
             BindingPhase::Resolution => "binding-resolution-rejected",
         };
         let mut error = Self::new(ErrorKind::Usage, code, refusal.to_string());
-        error.0.binding = Some(refusal);
+        Arc::make_mut(&mut error.0).binding = Some(refusal);
         error
     }
 }
@@ -199,8 +203,9 @@ impl From<PortError> for Error {
                     "database-statement-failed",
                     database.to_string(),
                 );
-                error.0.transient = transient;
-                error.0.database = Some(database);
+                let detail = Arc::make_mut(&mut error.0);
+                detail.transient = transient;
+                detail.database = Some(database);
                 error
             }
             PortError::Acquisition(acquisition) => {

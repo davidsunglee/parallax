@@ -70,6 +70,33 @@ with `.with_backoff(AdaptiveBackoff::new(base, max)?)`. Invalid
 
 ## Transactions
 
+A closure can return `parallax::Error` directly. For an application error,
+implement `From<parallax::Error>` for `?` and `TransactionError` to distinguish
+propagation from a business decision. For an error type from another crate,
+use a local wrapper or convert the error after the transaction returns.
+
+```rust
+enum AppError {
+    Parallax(parallax::Error),
+    OverLimit,
+}
+
+impl From<parallax::Error> for AppError {
+    fn from(error: parallax::Error) -> Self {
+        Self::Parallax(error)
+    }
+}
+
+impl parallax::TransactionError for AppError {
+    fn parallax_error(&self) -> Option<&parallax::Error> {
+        match self {
+            Self::Parallax(error) => Some(error),
+            Self::OverLimit => None,
+        }
+    }
+}
+```
+
 ```rust
 let sku = sku.to_owned();
 db.transact(async move |tx| {
@@ -84,12 +111,12 @@ db.transact(async move |tx| {
 - `transact` and `read_only` run an async closure with a fresh
   `&TxnContext` or `&ReadOnlyTxnContext` per attempt. There is no
   manual begin/commit pair.
-- [Automatic Retry](../../../core/spec/m-auto-retry.md) classifies the
-  failure that doomed the attempt, including at commit. The closure can
-  therefore run again even if it caught the failure and returned `Ok`
-  or its own error. An application error alone never requests a retry.
-  On exhaustion the closure's error is returned unchanged if present.
-  Otherwise the failure that doomed the attempt names the attempt count.
+- For [Automatic Retry](../../../core/spec/m-auto-retry.md), return
+  `Some` only for the Parallax failure being propagated. A clone preserves
+  its identity. Return `None` for a business decision even if it carries
+  the failure as a source. On exhaustion the closure's error is returned
+  unchanged if present. Otherwise the failure that ended the attempt
+  names the attempt count.
 - **The transaction's future is `Send` when what the application gives it
   is.** For a closure that owns what it captures, that is the closure, the
   future it returns, and that future's output, which the transaction keeps
@@ -342,8 +369,8 @@ detail accessors. A kind exists only where handling differs: `Usage`,
   counts. Its code is `optimistic-lock-conflict`, `stale-write` or
   `missing-target`, of kind `Conflict`, `write-precondition-failed`, of kind
   `Precondition`, for a stated target's gate, or `cardinality-corruption`, of
-  kind `Internal`. Only the first is transient, and only it runs the closure
-  again.
+  kind `Internal`. Only the first is transient and eligible for replay
+  under the resolved retry policy.
 - `NoResult` and `TooManyResults` come only from a read that asked for a
   fixed number ([Queries and results](queries-and-results.md#delivery)). No
   kind says "not found" for a write: where
