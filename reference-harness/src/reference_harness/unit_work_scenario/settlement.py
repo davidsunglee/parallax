@@ -23,12 +23,6 @@ rows is. The proofs read the document and those rows alone:
   or closed by a later one; and every starting row survives;
 - **overlap** — no two current rows of one key overlap in Valid Time, and a
   Transaction-Time-Only key has at most one;
-- **refusals** — each declared refusal has the structure its code needs: an
-  already-claimed submission meets an earlier pending write of its object in its
-  group, an inserted-object refusal is a target write of an object
-  the group inserted earlier, and a consumed-evidence refusal is a keyed write
-  of an object an earlier write of its group wrote and a find or a flushing
-  predicate submission of the group has since flushed;
 - **flush failures** — the object a failure names is one the failing flush
   writes, by a submission still pending when it began that the Shortfall can
   arise from; a Temporal Conflict names an object one of them would close, a
@@ -230,20 +224,17 @@ def assert_settled_state(
     """
     case = scenario.case
     submissions = scenario.submissions()
-    for submission in submissions:
-        if submission.refusal is not None:
-            _assert_refusal(scenario, submission)
     for fate in scenario.units.values():
         if fate.flush_failure is not None:
             closers = _assert_failure_subject(scenario, fate, fate.flush_failure)
             if fate.flush_failure.error == "temporalConflict":
                 _assert_overtaken(scenario, fate, fate.flush_failure, closers, starting)
-    group_of = {step.index: step.group for step in scenario.steps}
     committed = [
         submission
-        for submission in submissions
-        if submission.refusal is None
-        and not scenario.units[_group(group_of, submission)].rolls_back
+        for fate in scenario.units.values()
+        if not fate.rolls_back
+        for flush in fate.flushes
+        for submission in flush.flushed
     ]
     instants = sorted(
         {
@@ -260,12 +251,6 @@ def assert_settled_state(
         if "transaction-time" in axes:
             _assert_milestones(case, table, axes, before, final, instants)
             _assert_no_overlap(case, table, entity, axes, final)
-
-
-def _group(group_of: Mapping[int, str | None], submission: Submission) -> str:
-    label = group_of[submission.step]
-    assert label is not None  # a submission is an entry of a grouped write step
-    return label
 
 
 def _placed(case: Case, entity: Entity) -> PhysicalTable:
@@ -317,7 +302,7 @@ def _assert_frame(
         started = [row for row in before if _identity(row.get(column)) == identity]
         if not rows_equal(kept, started, case.tolerance):
             reason = (
-                "only rolled-back or refused submissions name it, so it keeps its starting rows"
+                "only rolled-back or refused submissions name it, or empty writes"
                 if identity in abandoned
                 else "no committed submission names it"
             )
@@ -425,105 +410,16 @@ def _assert_no_overlap(
                 )
 
 
-def _assert_refusal(scenario: CompiledScenario, submission: Submission) -> None:
-    case = scenario.case
-    earlier = _earlier_in_group(scenario, submission)
-    if submission.refusal == "write-evidence-already-claimed":
-        pending = [
-            other
-            for other in earlier
-            if _names_same_object(other, submission) and _pending_at(scenario, other, submission)
-        ]
-        if not pending:
-            raise CaseFailure(
-                f"{case.path.name}: {submission.pointer} is refused as already claimed, but no "
-                f"earlier write of its object is pending in its group — a claim is held only by "
-                f"pending work."
-            )
-    elif submission.refusal == "write-evidence-inserted":
-        inserted = [
-            other for other in earlier if other.inserts and _names_same_object(other, submission)
-        ]
-        if submission.kind != "target" or not inserted:
-            raise CaseFailure(
-                f"{case.path.name}: {submission.pointer} is refused as a write of an inserted "
-                f"object, which only a target write of an object its group inserted "
-                f"earlier is."
-            )
-    elif submission.refusal == "write-evidence-consumed":
-        flushed = [
-            other
-            for other in earlier
-            if not other.inserts
-            and _names_same_object(other, submission)
-            and not _pending_at(scenario, other, submission)
-        ]
-        if submission.kind != "keyed" or not flushed:
-            raise CaseFailure(
-                f"{case.path.name}: {submission.pointer} is refused as consumed evidence, which "
-                f"only a keyed write of an object an earlier write of its group wrote, flushed "
-                f"since by a find or a predicate submission of the group, is."
-            )
-
-
-def _earlier_in_group(scenario: CompiledScenario, submission: Submission) -> list[Submission]:
-    group_of = {step.index: step.group for step in scenario.steps}
-    label = group_of[submission.step]
-    return [
-        other
-        for other in scenario.submissions()
-        if other.refusal is None
-        and group_of[other.step] == label
-        and (other.step, other.position) < (submission.step, submission.position)
-    ]
-
-
-def _names_same_object(first: Submission, second: Submission) -> bool:
-    return (
-        second.entity is not None
-        and second.key is not None
-        and first.names(second.entity, second.key)
-    )
-
-
-def _pending_at(scenario: CompiledScenario, earlier: Submission, later: Submission) -> bool:
-    """Whether *earlier* is still pending when *later* is submitted: *earlier*
-    is not a predicate submission, which is never buffered, and neither a find
-    nor a flushing predicate submission of their group runs between them, since
-    each flushes what is pending."""
-    group_of = {step.index: step.group for step in scenario.steps}
-    label = group_of[later.step]
-    span = ((earlier.step, earlier.position), (later.step, later.position))
-    return (
-        earlier.kind != "predicate"
-        and not any(
-            isinstance(step, _RowPublishingStep)
-            and step.group == label
-            and earlier.step < step.index < later.step
-            for step in scenario.steps
-        )
-        and not any(
-            other.flushes
-            and group_of[other.step] == label
-            and span[0] < (other.step, other.position) < span[1]
-            for other in scenario.submissions()
-        )
-    )
-
-
 def _assert_failure_subject(
     scenario: CompiledScenario, fate: UnitFate, failure: FlushFailure
 ) -> list[Submission]:
     """The submissions pending at the failing flush that write its object so
     that they could fail as it states; refused when there are none."""
     case = scenario.case
-    flushed = [
-        submission
-        for submission in scenario.submissions()
-        if submission.refusal is None and submission.pointer in failure.flushed
-    ]
     writers = [
-        submission for submission in flushed if submission.names(failure.entity, failure.key)
+        submission
+        for submission in failure.flushed
+        if submission.names(failure.entity, failure.key)
     ]
     if failure.error == "temporalConflict":
         able = [
@@ -640,15 +536,20 @@ def _recorded_predecessor(
     find its ``on`` names recorded, else its group's latest reading of it at its
     ``validFrom``. ``None`` where it writes through its group's own insertion,
     which it owns rather than closes."""
+    label = scenario.steps[submission.step].group
+    assert label is not None
     if submission.settles_on is not None:
         sources = [(submission.settles_on.object_query, submission.settles_on.observed_rows)]
     elif submission.entry.get("on") is not None or any(
-        other.inserts and _names_same_object(other, submission)
-        for other in _earlier_in_group(scenario, submission)
+        other.inserts
+        and submission.key is not None
+        and other.names(entity, submission.key)
+        and (other.step, other.position) < (submission.step, submission.position)
+        for flush in scenario.units[label].flushes
+        for other in flush.flushed
     ):
         return None
     else:
-        label = scenario.steps[submission.step].group
         sources = [
             (
                 scenario.case.scenario[step.index].get("objectQuery"),

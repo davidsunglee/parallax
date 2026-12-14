@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass
+from itertools import chain
 from typing import Any, Literal
 
 from ..case import (
@@ -233,7 +234,7 @@ class GroupFlush:
     ``"commit"`` — and ``site`` the step whose call presented it, which lists its
     golden (`m-case-format` *Which step a statement belongs to*): ``at`` itself,
     or the group's last step for the commit's Flush. ``flushed`` holds the
-    pointers of the submissions it ran: those still pending when it began, and a
+    submissions it ran: those still pending when it began, and a
     buffered predicate submission's own, which executes in the Flush its call
     runs. A direct predicate write's own statement is its step's, not a
     submission's.
@@ -241,7 +242,7 @@ class GroupFlush:
 
     site: int
     at: int | Literal["commit"]
-    flushed: tuple[str, ...]
+    flushed: tuple[Submission, ...]
 
 
 @dataclass(frozen=True)
@@ -249,9 +250,8 @@ class FlushFailure:
     """The failure a rolled-back group's flush reports: where the flush ran — a
     step index, or ``"commit"`` — and the object it names, beside exactly one of
     its Shortfall and an ``error`` that is no Shortfall. ``site`` is the step
-    whose golden lists the failing Flush, and ``flushed`` holds the pointers of
-    the submissions it ran, the ones still pending when it began — when several
-    flushes run at one step, when any of them began."""
+    whose golden lists the failing Flush, and ``flushed`` holds the submissions
+    of the last Flush at that site."""
 
     at: int | Literal["commit"]
     site: int
@@ -259,7 +259,7 @@ class FlushFailure:
     key: Mapping[str, Any]
     shortfall: Shortfall | None
     error: FlushError | None
-    flushed: tuple[str, ...]
+    flushed: tuple[Submission, ...]
 
 
 @dataclass(frozen=True)
@@ -677,7 +677,7 @@ def _unit_fates(
     for label, members in groups.items():
         fate = authored.get(label) or {}
         abandoned = fate.get("outcome") == "rolledBack" and "flushFailure" not in fate
-        flushes = _group_flushes(members, commits=not abandoned)
+        flushes = _group_flushes(case, members, commits=not abandoned)
         fates[label] = UnitFate(
             label=label,
             steps=tuple(step.index for step in members),
@@ -724,7 +724,9 @@ def _flush_failure(
     )
 
 
-def _group_flushes(members: list[_CompiledStep], *, commits: bool) -> tuple[GroupFlush, ...]:
+def _group_flushes(
+    case: Case, members: list[_CompiledStep], *, commits: bool
+) -> tuple[GroupFlush, ...]:
     """Each nonempty Flush a group runs, in order.
 
     A find flushes what is pending before it reads; a predicate write that
@@ -736,16 +738,19 @@ def _group_flushes(members: list[_CompiledStep], *, commits: bool) -> tuple[Grou
     abandons discards it unsent.
     """
     flushes: list[GroupFlush] = []
-    pending: list[str] = []
+    pending: list[Submission] = []
     for step in members:
         if isinstance(step, _GroupedWrite):
             if step.runs_flush:
                 flushes.append(GroupFlush(step.index, step.index, tuple(pending)))
                 pending = []
             for submission in step.submissions:
-                if submission.refusal is not None or submission.empty:
+                if submission.refusal is not None:
+                    _assert_refusal(case, submission, pending, flushes)
                     continue
-                pending.append(submission.pointer)
+                if submission.empty:
+                    continue
+                pending.append(submission)
                 if submission.flushes:
                     flushes.append(GroupFlush(step.index, step.index, tuple(pending)))
                     pending = []
@@ -755,6 +760,38 @@ def _group_flushes(members: list[_CompiledStep], *, commits: bool) -> tuple[Grou
     if pending and commits:
         flushes.append(GroupFlush(members[-1].index, "commit", tuple(pending)))
     return tuple(flushes)
+
+
+def _assert_refusal(
+    case: Case, submission: Submission, pending: list[Submission], flushes: list[GroupFlush]
+) -> None:
+    where = f"{case.path.name}: {submission.pointer}"
+    entity, key = submission.entity, submission.key
+    if entity is None or key is None:
+        raise CaseFailure(f"{where} states a refusal without naming an object.")
+    flushed = (other for flush in flushes for other in flush.flushed)
+    if submission.refusal == "write-evidence-already-claimed":
+        if not any(other.names(entity, key) for other in pending):
+            raise CaseFailure(
+                f"{where} is refused as already claimed, but no earlier write of its object "
+                "is pending in its group."
+            )
+    elif submission.refusal == "write-evidence-inserted":
+        if submission.kind != "target" or not any(
+            other.inserts and other.names(entity, key) for other in chain(pending, flushed)
+        ):
+            raise CaseFailure(
+                f"{where} is refused as a write of an inserted object, which requires "
+                "a target write of an object its group inserted earlier."
+            )
+    elif submission.refusal == "write-evidence-consumed":
+        if submission.kind != "keyed" or not any(
+            not other.inserts and other.names(entity, key) for other in flushed
+        ):
+            raise CaseFailure(
+                f"{where} is refused as consumed evidence, which requires a keyed write "
+                "of an object its group already wrote and flushed."
+            )
 
 
 def _assert_statement_placement(
