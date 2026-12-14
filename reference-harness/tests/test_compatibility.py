@@ -306,6 +306,24 @@ def test_lock_waits_reports_a_session_waiting_on_its_peers_row_lock(provider) ->
     assert provider.lock_waits() == 0
 
 
+def test_bound_sql_preserves_literals_and_transaction_scope(provider) -> None:
+    provider.reset([("px",)])
+    provider.apply_ddl(["create table px.gauge (id bigint primary key, label varchar(64))"])
+    provider.execute("insert into px.gauge values (1, '10%?')")
+    select = "select label, 'it''s ?%s' as marker from px.gauge where id = ?"
+    quoted = "select label from px.gauge where label like '%?'"
+    assert provider.query(select, [1]) == [{"label": "10%?", "marker": "it's ?%s"}]
+    provider.execute("update px.gauge set label = '25%?' where id = ?", [1])
+    with provider.open_session("read-committed") as session:
+        assert session.query(quoted) == [{"label": "25%?"}]
+        session.execute("update px.gauge set label = '50%?' where id = ?", [1])
+        assert session.query(select, [1]) == [{"label": "50%?", "marker": "it's ?%s"}]
+        session.execute("update px.gauge set label = '75%?'")
+        assert session.query(quoted) == [{"label": "75%?"}]
+        session.rollback()
+    assert provider.query(quoted) == [{"label": "25%?"}]
+
+
 def test_every_connection_counts_matched_rows_unchanged_ones_included(provider) -> None:
     # `m-dialect` *Unchanged-row count*: an UPDATE reports every row its
     # predicate matched, a row it left unchanged included; one matching nothing

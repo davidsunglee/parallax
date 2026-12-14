@@ -39,7 +39,6 @@ from reference_harness.providers.mariadb import (
     _from_db_value,
     _is_boolean_field,
     _to_db_bind,
-    _to_pymysql,
 )
 from reference_harness.providers.postgres import _load_authored_json
 from reference_harness.sql_canonical import sqlglot_dialect
@@ -506,17 +505,3 @@ def test_tinyint_one_reads_back_as_bool() -> None:
     # flag is off (the default), so ordinary integer columns pass through unchanged.
     assert _from_db_value(None, is_boolean=True) is None
     assert _from_db_value(250, is_boolean=False) == 250
-
-
-def test_placeholder_translation_escapes_percent() -> None:
-    # `?` -> `%s`. A literal `%` is escaped only when pymysql will receive an args
-    # tuple; bindless SQL must preserve the literal because no formatting runs.
-    assert _to_pymysql("select t0.id from t0 where t0.id = ?") == (
-        "select t0.id from t0 where t0.id = %s"
-    )
-    assert _to_pymysql("select id from t where sku like '%50%'") == (
-        "select id from t where sku like '%50%'"
-    )
-    assert _to_pymysql("select id from t where sku like '%50%'", escape_percent=True) == (
-        "select id from t where sku like '%%50%%'"
-    )

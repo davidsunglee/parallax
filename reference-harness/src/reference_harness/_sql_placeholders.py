@@ -3,40 +3,32 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Iterator
 
 import sqlglot
 from sqlglot import exp
 from sqlglot.expressions.core import Expr
+from sqlglot.tokenizer_core import TokenType
+
+from .sql_canonical import sqlglot_dialect
 
 _PLACEHOLDER_PREFIX = "__parallax_bind_"
 
-# One array parameter compared through `any`, bare or cast to an array type
-# (`any(?)`, `any(cast(? as bigint[]))`).
-_ANY_ARRAY_PARAMETER = re.compile(
-    r"\bany\s*\(\s*(?:\?|cast\s*\(\s*\?\s+as\s+[a-z ]+\[\s*\]\s*\))\s*\)",
-    flags=re.IGNORECASE,
-)
-
-_UNNEST = re.compile(r"\bunnest\s*\(", flags=re.IGNORECASE)
+_ARRAY_CALL = re.compile(r"\b(?:any|unnest)\s*\(", flags=re.IGNORECASE)
 
 
 def array_bind_indices(statement: str) -> frozenset[int]:
-    """The positional indices of the binds the PostgreSQL *statement* passes as one
-    array each: compared through ``any``, or read apart as an ``unnest`` argument
-    that binds one placeholder through casts and parentheses alone, as the
-    column-array INSERT recognizer reads it."""
-    indices = {
-        statement[: match.start()].count("?") for match in _ANY_ARRAY_PARAMETER.finditer(statement)
-    }
-    tree = parse_indexed_statement(statement, "postgres") if _UNNEST.search(statement) else None
-    if tree is not None:
-        indices.update(
-            index
-            for unnest in tree.find_all(exp.Unnest)
-            for argument in unnest.expressions
-            if (index := bound_placeholder_index(argument)) is not None
-        )
-    return frozenset(indices)
+    """The PostgreSQL binds compared through ANY or read apart by UNNEST."""
+    if not _ARRAY_CALL.search(statement):
+        return frozenset()
+    tree = parse_indexed_statement(statement, "postgres")
+    if tree is None:
+        return frozenset()
+    arguments = [call.this for call in tree.find_all(exp.Any)]
+    arguments.extend(arg for call in tree.find_all(exp.Unnest) for arg in call.expressions)
+    return frozenset(
+        index for argument in arguments if (index := bound_placeholder_index(argument)) is not None
+    )
 
 
 def bound_placeholder_index(expression: Expr) -> int | None:
@@ -64,8 +56,8 @@ def transparent_placeholder(expression: Expr, placeholder: exp.Placeholder) -> b
 def parse_indexed_statement(statement: str, dialect: str) -> Expr | None:
     try:
         return sqlglot.parse_one(
-            _indexed_placeholders(statement),
-            read="mysql" if dialect == "mariadb" else dialect,
+            _indexed_placeholders(statement, dialect),
+            read=sqlglot_dialect(dialect),
         )
     except sqlglot.ParseError, sqlglot.TokenError:
         return None
@@ -81,28 +73,28 @@ def placeholder_index(placeholder: exp.Placeholder) -> int | None:
         return None
 
 
-def _indexed_placeholders(statement: str) -> str:
-    parts: list[str] = []
-    quote = ""
-    index = 0
-    cursor = 0
-    while cursor < len(statement):
-        character = statement[cursor]
-        if quote:
-            parts.append(character)
-            if character == quote:
-                if cursor + 1 < len(statement) and statement[cursor + 1] == quote:
-                    parts.append(statement[cursor + 1])
-                    cursor += 1
-                else:
-                    quote = ""
-        elif character in "\"'`":
-            quote = character
-            parts.append(character)
-        elif character == "?":
-            parts.append(f":{_PLACEHOLDER_PREFIX}{index}")
-            index += 1
-        else:
-            parts.append(character)
-        cursor += 1
-    return "".join(parts)
+def _sql_parts(statement: str, dialect: str) -> Iterator[str]:
+    """Verbatim SQL spans separated by positional bind tokens."""
+    start = 0
+    for token in sqlglot.tokenize(statement, read=sqlglot_dialect(dialect)):
+        if token.token_type == TokenType.PLACEHOLDER and token.text == "?":
+            yield statement[start : token.start]
+            start = token.end + 1
+    yield statement[start:]
+
+
+def placeholder_count(statement: str, dialect: str) -> int:
+    return sum(1 for _ in _sql_parts(statement, dialect)) - 1
+
+
+def bound_driver_sql(statement: str, dialect: str) -> str:
+    """Only a driver call with parameters interprets percent formatting."""
+    return "%s".join(part.replace("%", "%%") for part in _sql_parts(statement, dialect))
+
+
+def _indexed_placeholders(statement: str, dialect: str) -> str:
+    parts = _sql_parts(statement, dialect)
+    result = [next(parts)]
+    for index, part in enumerate(parts):
+        result.extend((f":{_PLACEHOLDER_PREFIX}{index}", part))
+    return "".join(result)

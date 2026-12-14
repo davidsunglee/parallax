@@ -18,6 +18,9 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
+from sqlglot import exp
+
+from .._sql_placeholders import parse_indexed_statement, placeholder_count
 from ..case import Case, Entity
 from ..case_assertions import CaseFailure, coerce_identity_key, scalars_equal
 from . import execute, graph, includes, materialize, seek
@@ -141,6 +144,7 @@ def _continuing_page_binds(
     composed: seek.ComposedSeek,
     requested: int,
     *,
+    dialect: str,
     null_tail: bool,
     locking: seek.LockingContinuationFacts | None,
 ) -> tuple[list[Any], list[str | None]]:
@@ -153,7 +157,7 @@ def _continuing_page_binds(
     join, physical ordering, and cap after them.
     """
     spliced_at, _spliced_to = seek.seek_splice(first_root_sql, range_arm)
-    seek_bind_position = range_arm[:spliced_at].count("?")
+    seek_bind_position = placeholder_count(range_arm[:spliced_at], dialect)
     expected_binds: list[Any] = [
         *carried_binds[:seek_bind_position],
         *composed.binds,
@@ -170,9 +174,13 @@ def _continuing_page_binds(
         projection_binds: list[Any] = []
         ordering_binds: list[Any] = []
         if locking is not None:
-            projection_width = first_root_sql.split(" from ", 1)[0].count("?")
-            order = first_root_sql.rsplit(" order by ", 1)[-1].split(" limit ", 1)[0]
-            ordering_width = order.count("?")
+            tree = parse_indexed_statement(first_root_sql, dialect)
+            if tree is None or (order := tree.args.get("order")) is None:
+                raise CaseFailure("A locking stream requires an ordered first page.")
+            projection_width = sum(
+                1 for item in tree.expressions for _ in item.find_all(exp.Placeholder)
+            )
+            ordering_width = sum(1 for _ in order.find_all(exp.Placeholder))
             projection_binds = carried_binds[:projection_width]
             ordering_binds = carried_binds[-ordering_width:] if ordering_width else []
         expected_binds = [
@@ -344,6 +352,7 @@ def deliver_stream(case: Case, reader: ReadExecutor, source: str) -> DeliveredRo
                 carried_binds,
                 composed,
                 requested,
+                dialect=dialect,
                 null_tail=wants_null_tail,
                 locking=locking,
             )
