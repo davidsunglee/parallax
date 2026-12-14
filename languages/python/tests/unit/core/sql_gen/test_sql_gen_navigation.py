@@ -155,21 +155,6 @@ def test_tpcs_relationship_narrow_to_a_single_concrete_is_one_exists_no_grouping
     )
 
 
-def test_a_universal_over_tpcs_keeps_every_branch_as_a_counterexample_source() -> None:
-    # Branch selection by the interior narrow would drop the branches holding the
-    # counterexamples, so `all` searches every declared branch and lets the
-    # narrow decide each branch's verdict.
-    op = oa.Quantifier("all", "Folder.documents", oa.Narrow(to=("Invoice",), operand=oa.TrueNode()))
-    compiled = compile_read(op, bound_model(DOCUMENT), POSTGRES, target(DOCUMENT, "Folder"))
-    assert compiled.statement.sql.endswith(
-        "where not (exists (select 1 from px.invoice t1 where t1.folder_id = t0.id "
-        "and not (1 = 1) is true) "
-        "or exists (select 1 from px.memo t2 where t2.folder_id = t0.id and not (1 = 0) is true) "
-        "or exists (select 1 from px.receipt t3 where t3.folder_id = t0.id "
-        "and not (1 = 0) is true))"
-    )
-
-
 def test_tpcs_branches_take_their_aliases_as_each_branch_opens() -> None:
     # A grouped TPCS hop allocates each branch's alias AT THE POINT THAT BRANCH
     # OPENS, not all branches up front: branch 2's number follows everything

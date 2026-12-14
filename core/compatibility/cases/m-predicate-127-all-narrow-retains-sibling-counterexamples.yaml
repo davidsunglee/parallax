@@ -1,0 +1,30 @@
+model: models/document.yaml
+tags: [m-predicate, m-inheritance, m-navigate, m-value-object, m-sql, table-per-concrete-subtype, polymorphic, quantifier, all, narrow, slice-snapshot-1]
+shape: read
+when:
+  objectQuery:
+    target: parallax.compatibility.Folder
+    predicate:
+      all:
+        path: parallax.compatibility.Folder.documents
+        where:
+          narrow:
+            to: [parallax.compatibility.Invoice]
+            operand:
+              "true": {}
+then:
+  statements:
+    - sql:
+        postgres: >-
+          select t0.id, t0.name from px.folder t0 where not
+          (exists (select 1 from px.invoice t1 where t1.folder_id = t0.id and not (1 = 1) is true)
+          or exists (select 1 from px.memo t2 where t2.folder_id = t0.id and not (1 = 0) is true)
+          or exists (select 1 from px.receipt t3 where t3.folder_id = t0.id and not (1 = 0) is true))
+  referenceSql: >-
+    select id, name from px.folder
+    except select f.id, f.name from px.folder f join px.memo m on m.folder_id = f.id
+    except select f.id, f.name from px.folder f join px.receipt r on r.folder_id = f.id
+  rows:
+    - { id: 101, name: Beta }
+    - { id: 103, name: Empty }
+  databaseCalls: 1

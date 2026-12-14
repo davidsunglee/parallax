@@ -2723,21 +2723,26 @@ CASE_SKIP_REASONS: Final[dict[str, str]] = {
         "The run sweep checks loaded owners and the number of fetches. The graph stories "
         "already exercise result narrowing and guarded includes.",
     ),
-    # -- m-navigate: relationship quantifier siblings -------------------------- #
-    "m-navigate-001": _RELATIONSHIP_QUANTIFIER_SIBLING_REASON,
-    "m-navigate-005": _RELATIONSHIP_QUANTIFIER_SIBLING_REASON,
-    "m-navigate-029": _RELATIONSHIP_QUANTIFIER_SIBLING_REASON,
-    # -- m-navigate / m-snapshot-read: temporal deep-fetch graph siblings ---- #
-    "m-navigate-012": _TEMPORAL_DEEPFETCH_GRAPH_SIBLING_REASON,
-    "m-navigate-014": _TEMPORAL_DEEPFETCH_GRAPH_SIBLING_REASON,
-    "m-navigate-015": _TEMPORAL_DEEPFETCH_GRAPH_SIBLING_REASON,
-    "m-navigate-016": _TEMPORAL_DEEPFETCH_GRAPH_SIBLING_REASON,
-    "m-navigate-017": _TEMPORAL_DEEPFETCH_GRAPH_SIBLING_REASON,
-    "m-navigate-019": _TEMPORAL_DEEPFETCH_GRAPH_SIBLING_REASON,
-    "m-navigate-020": _TEMPORAL_DEEPFETCH_GRAPH_SIBLING_REASON,
-    "m-navigate-021": _TEMPORAL_DEEPFETCH_GRAPH_SIBLING_REASON,
-    "m-navigate-022": _TEMPORAL_DEEPFETCH_GRAPH_SIBLING_REASON,
-    "m-navigate-024": _TEMPORAL_DEEPFETCH_GRAPH_SIBLING_REASON,
+    **dict.fromkeys(
+        ("m-navigate-001", "m-navigate-005", "m-navigate-029", "m-navigate-030"),
+        _RELATIONSHIP_QUANTIFIER_SIBLING_REASON,
+    ),
+    **dict.fromkeys(
+        (
+            "m-navigate-012",
+            "m-navigate-014",
+            "m-navigate-015",
+            "m-navigate-016",
+            "m-navigate-017",
+            "m-navigate-019",
+            "m-navigate-020",
+            "m-navigate-021",
+            "m-navigate-022",
+            "m-navigate-024",
+            "m-navigate-031",
+        ),
+        _TEMPORAL_DEEPFETCH_GRAPH_SIBLING_REASON,
+    ),
     # -- m-navigate / m-read-planning: Relational Document Layout traversals ----- #
     "m-navigate-025": _DOCUMENT_LAYOUT_RELATIONSHIP_REASON,
     "m-read-planning-024": _DOCUMENT_LAYOUT_RELATIONSHIP_REASON,

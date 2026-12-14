@@ -1,0 +1,39 @@
+parallax.compatibility.Tariff:
+  - { id: 1, name: Urban, txStart: "2024-01-01T00:00:00.000000Z", txEnd: infinity }
+  - { id: 2, name: Rural, txStart: "2024-01-01T00:00:00.000000Z", txEnd: infinity }
+parallax.compatibility.TariffRate:
+  - id: 10
+    tariffId: 1
+    cents: 20
+    validStart: "2024-03-01T00:00:00.000000Z"
+    validEnd: infinity
+    txStart: "2024-01-15T00:00:00.000000Z"
+    txEnd: "2024-04-01T00:00:00.000000Z"
+  - id: 10
+    tariffId: 1
+    cents: 10
+    validStart: "2024-03-01T00:00:00.000000Z"
+    validEnd: infinity
+    txStart: "2024-04-01T00:00:00.000000Z"
+    txEnd: infinity
+  - id: 20
+    tariffId: 2
+    cents: 20
+    validStart: "2024-01-01T00:00:00.000000Z"
+    validEnd: "2024-03-01T00:00:00.000000Z"
+    txStart: "2024-01-15T00:00:00.000000Z"
+    txEnd: infinity
+  - id: 20
+    tariffId: 2
+    cents: 10
+    validStart: "2024-03-01T00:00:00.000000Z"
+    validEnd: infinity
+    txStart: "2024-01-15T00:00:00.000000Z"
+    txEnd: "2024-04-01T00:00:00.000000Z"
+  - id: 20
+    tariffId: 2
+    cents: 20
+    validStart: "2024-03-01T00:00:00.000000Z"
+    validEnd: infinity
+    txStart: "2024-04-01T00:00:00.000000Z"
+    txEnd: infinity

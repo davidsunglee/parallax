@@ -967,6 +967,10 @@ UNMIRRORED: Mapping[str, str] = MappingProxyType(
             "cross-layout Value Object write proof, and the twin-layout gate compares its "
             "logical model directly with the Columns twin"
         ),
+        "tariff": (
+            "the balance and position mirrors cover both temporal declarations. "
+            "The shared reads exercise how the query propagates time across the join."
+        ),
         "temporal-authored-index": (
             "behavioral-only model: it exists to observe authored indices on temporal tables, "
             "and it composes the mirrored `balance` and `position` axes with the "
