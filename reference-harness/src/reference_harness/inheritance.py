@@ -12,10 +12,7 @@ Per-entity structure is validated by ``metamodel.schema.json``; the genuinely
 CROSS-ENTITY family invariants (parent resolution, acyclicity, single root,
 concrete-under-abstract-root, family-wide ``tagValue`` uniqueness, shared-table
 consistency, tag placement, temporal-axis root ownership) are semantic and live
-here — the same non-normative grading pattern the value-object resolvers
-follow, raising the shared
-:class:`~reference_harness.value_object_resolve.RejectionError` with the violated
-``then.rejectedRule``.
+here.
 
 Temporality is a FAMILY-WIDE property, not an ordinary inherited member: only
 the root may declare ``temporality``, and every descendant inherits the profile
@@ -40,7 +37,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, NamedTuple
 
-from .formation_issues import FormationIssue, reject_issues
+from .formation_issues import FormationIssues
 from .naming import default_column_name
 from .references import entity_identity
 from .value_object_resolve import RejectionError
@@ -738,17 +735,10 @@ def assert_no_abstract_fixture_rows(model: Model) -> None:
 
 
 def validate_family(descriptor: dict[str, Any]) -> None:
-    """Reject a descriptor whose inheritance family violates a closed-tree invariant.
-
-    Runs the cross-entity checks the per-entity metamodel schema cannot express
-    (resolved Q3/Q4), raising :class:`RejectionError` with the first violated rule.
-    Operates on the raw descriptor so it is safe on a malformed (cyclic / schema-
-    invalid) inline family — the checks are ordered structural-first so a case that
-    pins one defect fires exactly that rule.
-    """
-    issues: list[FormationIssue] = []
+    """Check the raw family declarations, including cyclic and schema-invalid inputs."""
+    issues = FormationIssues()
     validate_family_defs(_entity_defs(descriptor), issues)
-    reject_issues(issues)
+    issues.reject()
 
 
 class _MaterializedKeyClaims:
@@ -856,7 +846,7 @@ def _independent_families(
     return list(grouped.items())
 
 
-def validate_family_defs(entity_defs: list[dict[str, Any]], issues: list[FormationIssue]) -> None:
+def validate_family_defs(entity_defs: list[dict[str, Any]], issues: FormationIssues) -> None:
     """The list-of-definitions form of :func:`validate_family`.
 
     A descriptor may declare several independent families; the root-scoped and
@@ -864,17 +854,22 @@ def validate_family_defs(entity_defs: list[dict[str, Any]], issues: list[Formati
     root never answers for another's.
     """
     for definition in entity_defs:
-        _reject_the_type_column(definition)
+        issues.check(_reject_the_type_column, definition)
         if inheritance_of(definition) is None:
-            _validate_materialization_keys([definition])
+            issues.check(_validate_materialization_keys, [definition])
 
     participants = [d for d in entity_defs if inheritance_of(d) is not None]
     if not participants:
         return
 
     family = Family(entity_defs)
-    _check_parents_acyclic(family, participants)
+    _check_family_primary_keys(family, participants, issues)
     _check_root_owned_declarations(participants, issues)
+    issues.check(_check_family_structure, family, participants)
+
+
+def _check_family_structure(family: Family, participants: list[dict[str, Any]]) -> None:
+    _check_parents_acyclic(family, participants)
     _check_concrete_root_ancestry(family, participants)
     families = _independent_families(participants, family)
     _check_family_roots(family, families)
@@ -890,17 +885,18 @@ def validate_family_defs(entity_defs: list[dict[str, Any]], issues: list[Formati
             _check_table_per_concrete_subtype_family(family, members)
         if strategy == STRATEGY_TPH:
             _check_table_per_hierarchy_family(family, root_definition, members)
-    _check_family_primary_keys(family, participants, issues)
     _check_member_shadowing(family, participants)
 
 
 def _check_family_primary_keys(
-    family: Family, participants: list[dict[str, Any]], issues: list[FormationIssue]
+    family: Family, participants: list[dict[str, Any]], issues: FormationIssues
 ) -> None:
     """Every position's ancestry chain, abstract positions included, carries
     exactly one primary-key Attribute."""
     for definition in participants:
         chain = family.ancestry(family.key_of(definition))
+        if role_of(family.defs[chain[0]]) != ROLE_ROOT:
+            continue
         keys = [
             {"attribute": f"{ancestor}.{attribute['name']}"}
             for ancestor in chain
@@ -908,17 +904,15 @@ def _check_family_primary_keys(
             if attribute.get("primaryKey") is True
         ]
         if not keys:
-            raise RejectionError(
+            issues.refuse(
                 INHERITANCE_PRIMARY_KEY_MISSING,
                 f"the ancestry chain of {definition['name']!r} carries no primary-key Attribute",
             )
         if len(keys) > 1:
-            issues.append(
-                FormationIssue(
-                    code=INHERITANCE_PRIMARY_KEY_MULTIPLE,
-                    location={"entity": family.key_of(definition)},
-                    related=keys,
-                )
+            issues.record(
+                code=INHERITANCE_PRIMARY_KEY_MULTIPLE,
+                location={"entity": family.key_of(definition)},
+                related=keys,
             )
 
 
@@ -1021,23 +1015,19 @@ _ROOT_OWNED_DECLARATIONS = (
 
 
 def _check_root_owned_declarations(
-    participants: list[dict[str, Any]], issues: list[FormationIssue]
+    participants: list[dict[str, Any]], issues: FormationIssues
 ) -> None:
     for declaration in _ROOT_OWNED_DECLARATIONS:
         for definition in participants:
             if role_of(definition) != ROLE_ROOT and declaration.declares(definition):
                 if declaration.rule == INHERITANCE_PERSISTENCE_NOT_ROOT_OWNED:
-                    issues.append(
-                        FormationIssue(
-                            code=declaration.rule,
-                            location={"entity": entity_identity(definition)},
-                            related=[],
-                        )
+                    issues.record(
+                        code=declaration.rule,
+                        location={"entity": entity_identity(definition)},
+                        related=[],
                     )
                     continue
-                raise RejectionError(
-                    declaration.rule, declaration.message.format(name=definition["name"])
-                )
+                issues.refuse(declaration.rule, declaration.message.format(name=definition["name"]))
 
 
 def _check_concrete_root_ancestry(family: Family, participants: list[dict[str, Any]]) -> None:

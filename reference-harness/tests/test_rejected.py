@@ -1141,6 +1141,35 @@ def test_model_changes_cannot_be_hidden_by_the_expected_issues() -> None:
         run_case(case, None)
 
 
+@pytest.mark.parametrize(
+    "prefix",
+    [
+        "m-pk-gen-015",
+        "m-inheritance-031",
+        "m-storage-layout-003",
+        "m-relationship-005",
+        "m-relationship-010",
+    ],
+)
+@pytest.mark.parametrize("reverse_first", [False, True])
+def test_a_single_rule_cannot_hide_independent_reverse_issues(
+    prefix: str, reverse_first: bool
+) -> None:
+    case = _mutable_rejection(prefix)
+    entities = case.when["model"]["entities"]
+    reverse = _mutable_rejection("m-relationship-017").when["model"]["entities"]
+    case.when["model"]["entities"] = reverse + entities if reverse_first else entities + reverse
+    with pytest.raises(CaseFailure, match="relationship-reverse-cycle"):
+        run_case(case, None)
+
+
+def test_a_missing_tag_cannot_hide_an_extra_family_key() -> None:
+    case = _mutable_rejection("m-inheritance-031")
+    case.when["model"]["entities"][1]["attributes"][0]["primaryKey"] = True
+    with pytest.raises(CaseFailure, match="inheritance-primary-key-multiple"):
+        run_case(case, None)
+
+
 def test_formation_still_checks_materialization_for_a_model_with_reverse_issues() -> None:
     case = _mutable_rejection("m-relationship-017")
     case.when["model"]["entities"][1]["attributes"].append(
