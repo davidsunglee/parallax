@@ -336,7 +336,7 @@ def _assert_milestones(
             (
                 position
                 for position, origin in enumerate(survivors)
-                if _survives_as(case, origin, row, end, instants)
+                if _survives_as(case, origin, row, tx, instants)
             ),
             None,
         )
@@ -349,7 +349,7 @@ def _assert_milestones(
             continue
         raise CaseFailure(
             f"{case.path.name}: then.tableState.{table} states {row!r}, which is neither a "
-            f"starting row, unchanged or closed at a committed group's instant, nor a row a "
+            f"starting row, unchanged or closed at a later committed instant, nor a row a "
             f"committed group opened."
         )
     if survivors:
@@ -363,12 +363,18 @@ def _survives_as(
     case: Case,
     origin: Mapping[str, Any],
     row: Mapping[str, Any],
-    end: str,
+    tx: Axis,
     instants: Sequence[tuple[int, dt.datetime]],
 ) -> bool:
     if rows_equal([dict(row)], [dict(origin)], case.tolerance):
         return True
-    if _instant(origin.get(end)) != _OPEN or _instant(row.get(end)) not in instants:
+    end = tx.end.column
+    closed = _instant(row.get(end))
+    if (
+        _instant(origin.get(end)) != _OPEN
+        or closed not in instants
+        or closed <= _instant(origin.get(tx.start.column))
+    ):
         return False
     return rows_equal(
         [{name: value for name, value in row.items() if name != end}],
