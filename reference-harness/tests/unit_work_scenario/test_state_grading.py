@@ -445,21 +445,33 @@ def test_a_later_rectangle_with_its_own_target_start_is_caller_gated(
         _grade(case)
 
 
-def test_an_earlier_flush_of_the_failed_group_can_supply_the_starting_rectangle(
-    damaged_case: CaseLoader,
-) -> None:
+def _conflict_after_flush(damaged_case: CaseLoader, earlier_until: str) -> Case:
     case = damaged_case(_ROLLBACK)
     earlier = case.scenario[7]["write"][0]
     earlier["row"]["id"] = 3
     earlier["ifTxStart"] = _T0
+    earlier["until"] = earlier_until
     read = case.scenario[8]
     read["objectQuery"]["predicate"]["eq"]["value"] = 3
-    read["expectRows"][0].update(id=3, label="c", memo={"note": "n3"})
+    read["expectRows"][0].update(id=3, label="c", memo={"note": "n3"}, thru_z=earlier_until)
     later = case.scenario[9]["write"][0]
     later["row"]["id"] = 3
     later.update(validFrom=earlier["validFrom"], ifTxStart=earlier["at"])
     failure = case.then["units"]["stale"]["flushFailure"]
     failure.update(key={"id": 3}, shortfall="optimisticConflict")
+    return case
+
+
+@pytest.mark.parametrize(
+    "earlier_until", ["2024-03-01T00:00:00.000000Z", "2024-06-01T00:00:00.000000Z"]
+)
+def test_an_earlier_flush_of_the_failed_group_can_supply_the_starting_rectangle(
+    damaged_case: CaseLoader,
+    earlier_until: str,
+) -> None:
+    case = _conflict_after_flush(damaged_case, earlier_until)
+    earlier = case.scenario[7]["write"][0]
+    later = case.scenario[9]["write"][0]
     _grade(case)
     later["ifTxStart"] = _T0
     with pytest.raises(CaseFailure, match="no submission pending"):
@@ -468,6 +480,56 @@ def test_an_earlier_flush_of_the_failed_group_can_supply_the_starting_rectangle(
     later["until"] = "2024-06-01T00:00:00.000000Z"
     with pytest.raises(CaseFailure, match="no submission pending"):
         _grade(case)
+
+
+@pytest.mark.parametrize(
+    "earlier_until",
+    ["2024-06-15T00:00:00.000000Z", "2024-07-01T00:00:00.000000Z", "2024-08-01T00:00:00.000000Z"],
+)
+def test_an_earlier_flush_replacing_the_later_predecessor_leaves_no_conflict(
+    damaged_case: CaseLoader,
+    earlier_until: str,
+) -> None:
+    case = _conflict_after_flush(damaged_case, earlier_until)
+    with pytest.raises(CaseFailure, match="no submission pending"):
+        _grade(case)
+
+
+def test_a_write_through_the_attempts_own_read_can_only_conflict_beyond_its_coverage(
+    damaged_case: CaseLoader,
+) -> None:
+    case = _conflict_after_flush(damaged_case, "2024-06-01T00:00:00.000000Z")
+    later = case.scenario[9]["write"][0]
+    del later["ifTxStart"]
+    later["on"] = 8
+    _grade(case)
+    later["until"] = case.scenario[7]["write"][0]["until"]
+    with pytest.raises(CaseFailure, match="no submission pending"):
+        _grade(case)
+
+
+def test_a_peer_filling_a_gap_after_the_earlier_flush_can_still_supply_a_gate(
+    damaged_case: CaseLoader,
+) -> None:
+    case = _conflict_after_flush(damaged_case, "2024-07-01T00:00:00.000000Z")
+    june = "2024-06-01T00:00:00.000000Z"
+    case.scenario[8]["expectRows"][0]["thru_z"] = june
+    peer = {
+        "mutation": "insert",
+        "entity": "parallax.compatibility.SequenceSpan",
+        "row": {"id": 3, "amount": 200, "label": "c", "memo": {"note": "n3"}},
+        "validFrom": june,
+        "at": "2024-11-02T12:00:00.000000Z",
+    }
+    case.scenario.insert(9, {"uow": "peer", "write": [peer]})
+    case.then["units"]["peer"] = {"outcome": "committed"}
+    _find(_rows(case, "sequence_span"), id=3, in_z=_T1)["in_z"] = peer["at"]
+    script = [
+        Rows(tuple(row for row in result.rows if not (row["id"] == 3 and row.get("in_z") == _T1)))
+        for result in _starting(case)
+    ]
+    with ScriptedProvider(script=script) as db:
+        assert_unit_work_scenario(case, db)
 
 
 def test_an_optimistic_target_can_conflict_only_on_a_later_rectangle_in_its_window(

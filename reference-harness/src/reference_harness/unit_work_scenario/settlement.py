@@ -418,16 +418,15 @@ def _assert_no_overlap(
 
 def _committed_rows_at_flush(
     scenario: CompiledScenario,
-    fate: UnitFate,
+    flushed_at: int,
     failure: FlushFailure,
     starting: Mapping[PhysicalTable, list[dict[str, Any]]],
     tx_axis: Axis,
     identity: str,
 ) -> tuple[set[tuple[int, dt.datetime]], list[dict[str, Any]]]:
-    """Known prior starts and current rows of the failed object at its flush."""
+    """Known prior starts and committed coverage of the failed object at a flush."""
     case, entity = scenario.case, failure.entity
     tx_start, tx_end = tx_axis.start.column, tx_axis.end.column
-    flushed_at = fate.last_step if failure.at == "commit" else failure.at
     committed = [
         other
         for other in scenario.units.values()
@@ -450,6 +449,29 @@ def _committed_rows_at_flush(
     return prior, current
 
 
+def _protected_rows(
+    scenario: CompiledScenario,
+    fate: UnitFate,
+    failure: FlushFailure,
+    starting: Mapping[PhysicalTable, list[dict[str, Any]]],
+    tx: Axis,
+    valid: Axis,
+    identity: str,
+) -> list[dict[str, Any]]:
+    # An earlier successful flush either replaced a reached predecessor or
+    # kept it under a guard's write lock. A peer can still fill a gap afterward.
+    protected: list[dict[str, Any]] = []
+    for flush in fate.flushes[:-1]:
+        writes = [s for s in flush.flushed if s.names(failure.entity, failure.key)]
+        if not writes:
+            continue
+        _, visible = _committed_rows_at_flush(scenario, flush.site, failure, starting, tx, identity)
+        protected.extend(
+            row for row in visible if any(_within_window(row, s, valid) for s in writes)
+        )
+    return protected
+
+
 def _has_observed_gate(
     scenario: CompiledScenario,
     fate: UnitFate,
@@ -460,26 +482,19 @@ def _has_observed_gate(
     """A caller's start owns its whole predecessor's gate, across all writes
     of the object in this flush. Only a separate predecessor can conflict."""
     targets = [s for s in writers if s.kind == "target"]
-    if not targets:
-        return bool(writers)
     entity = failure.entity
     axes = {axis.dimension: axis for axis in temporal_axes(entity.runtime_facts)}
     valid = axes.get("valid-time")
     tx = axes.get("transaction-time")
     if valid is None or tx is None:
-        return False
+        return bool(writers) and not targets
     identity = _identity(_identity_value(entity, failure.key))
-    _, current = _committed_rows_at_flush(scenario, fate, failure, starting, tx, identity)
-    # A successful flush can replace a predecessor with the attempt's own
-    # successors. Rollback leaves no trace of those starts in the final table.
-    earlier = [
-        submission
-        for flush in fate.flushes[:-1]
-        for submission in flush.flushed
-        if submission.names(entity, failure.key)
-    ]
+    _, current = _committed_rows_at_flush(scenario, failure.site, failure, starting, tx, identity)
+    protected = _protected_rows(scenario, fate, failure, starting, tx, valid, identity)
+    if not targets and not protected:
+        return bool(writers)
     own = _instant(fate.instant)
-    unclaimed = list(current)
+    unclaimed = [row for row in current if row not in protected]
     for target in targets:
         start = _instant(target.entry.get("validFrom"))
         stated = _instant(target.entry.get("ifTxStart"))
@@ -491,14 +506,15 @@ def _has_observed_gate(
             ),
             None,
         )
-        seen = _recorded_predecessor(scenario, target, entity, identity, valid) if earlier else None
+        seen = (
+            _recorded_predecessor(scenario, target, entity, identity, valid) if protected else None
+        )
         possible = set[tuple[int, dt.datetime]]()
         if row is not None:
             possible.add(_instant(row.get(tx.start.column)))
-            if any(_within_window(row, other, valid) for other in earlier):
+            if row in protected:
                 possible.add(own)
-            if row in unclaimed:
-                unclaimed.remove(row)
+            unclaimed = [candidate for candidate in unclaimed if candidate is not row]
         if seen is not None and _instant(seen.get(tx.start.column)) == own:
             possible = {own}
         if stated not in possible:
@@ -574,7 +590,9 @@ def _assert_overtaken(
     tx_start = tx_axis.start.column
     valid_axis = axes.get("valid-time")
     identity = _identity(_identity_value(entity, failure.key))
-    prior, current = _committed_rows_at_flush(scenario, fate, failure, starting, tx_axis, identity)
+    prior, current = _committed_rows_at_flush(
+        scenario, failure.site, failure, starting, tx_axis, identity
+    )
     stated = binds_from_stated_start(
         case, entity, [closer.mutation for closer in closers if closer.kind == "target"]
     )
