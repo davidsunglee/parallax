@@ -1,23 +1,4 @@
-"""Negative-validation (`rejected` shape) tests — DB-free (m-value-object, Q7).
-
-A `rejected` case (m-case-format resolved Q7) asserts a model-aware validator
-refuses a query OR a write **before any SQL is emitted**, naming the violated
-normative rule in `then.rejectedRule`. These tests exercise, without a database:
-
-* every authored `rejected` case runs through :func:`run_case` with NO provider —
-  the pre-SQL refusal needs no dialect / provisioning / execution — and its named
-  rule is the one the validator raises. This module is their sole runner, and the
-  partition against the dialect-parametrized collection is pinned here;
-* the model-aware validators (:mod:`object_query_validate` / :mod:`write_validate`) ACCEPT
-  valid queries / documents and RAISE the exact rule for each misuse;
-* the runner FAILS loudly when a valid input is (mis)authored as rejected or the
-  wrong rule is named; and
-* the purely regex-level negatives (an empty path after the value-object name, a
-  bad-cased segment, a reference rooted at a value object rather than an Entity)
-  are the PREDICATE SCHEMA's job — they are rejected by `predicate.schema.json`'s
-  reference grammars, NOT by a `rejected` case (resolved Q7 keeps them as
-  schema-validation unit tests).
-"""
+"""A rejected case must receive the exact pre-SQL refusal without a provider."""
 
 from __future__ import annotations
 
@@ -44,6 +25,7 @@ from reference_harness.case import (
     load_model,
 )
 from reference_harness.case_assertions import CaseFailure
+from reference_harness.case_format_vocab_check import schema_rejected_rules
 from reference_harness.case_runner import ALL_REJECTED_RULES, run_case
 from reference_harness.database_binding import BINDING_REJECTED_RULES
 from reference_harness.inheritance import (
@@ -146,14 +128,22 @@ def _validate_query(model: str, query: dict[str, Any]) -> None:
 # --- the authored corpus runs DB-free and rejects with the named rule -------
 
 
+def _rejection_codes(case: Case) -> set[str]:
+    if case.rejected_rule is not None:
+        return {case.rejected_rule}
+    return {issue["code"] for issue in case.then["rejectedIssues"]}
+
+
+def test_runner_implements_the_complete_rejection_vocabulary() -> None:
+    schema = _REPO_ROOT / "core" / "schemas" / "compatibility-case.schema.json"
+    assert ALL_REJECTED_RULES == schema_rejected_rules(json.loads(schema.read_text()))
+
+
 def test_rejected_cases_exist() -> None:
     cases = _rejected_cases()
     assert cases, "no rejected-shape cases discovered"
-    # Every named rule is a member of the closed owner vocabularies.
     for case in cases:
-        assert case.rejected_rule in ALL_REJECTED_RULES, (
-            f"{case.path.name}: {case.rejected_rule!r} is not a known rejectedRule"
-        )
+        assert _rejection_codes(case) <= ALL_REJECTED_RULES, case.path.name
 
 
 def test_every_rejected_case_costs_zero_database_calls() -> None:
@@ -170,7 +160,7 @@ def test_model_negatives_use_closed_owner_vocabularies() -> None:
     """Every model rejection belongs to a closed formation owner vocabulary."""
     model_cases = [c for c in _rejected_cases() if "model" in c.when]
     assert model_cases, "no `when.model` rejected cases discovered"
-    used = {c.rejected_rule for c in model_cases}
+    used = {code for case in model_cases for code in _rejection_codes(case)}
     allowed = (
         METAMODEL_MODEL_REJECTED_RULES
         | PK_GEN_MODEL_REJECTED_RULES
@@ -1090,6 +1080,112 @@ def test_a_family_shape_beside_another_violation_leaves_the_schemas_refusal_stan
     mutate(raw["when"]["model"]["entities"])
     with pytest.raises(CaseFailure, match="schema's refusal stands"):
         run_case(dataclasses.replace(case, raw=raw), None)
+
+
+def _mutable_rejection(prefix: str) -> Case:
+    (path,) = (_COMPATIBILITY_ROOT / "cases").glob(f"{prefix}-*.yaml")
+    return copy.deepcopy(load_case(_COMPATIBILITY_ROOT, path))
+
+
+@pytest.mark.parametrize(
+    "mutate",
+    [
+        pytest.param(lambda issues: issues.pop(), id="missing"),
+        pytest.param(lambda issues: issues.append(issues[0]), id="duplicate"),
+        pytest.param(
+            lambda issues: issues.append({**issues[0], "location": {"entity": "billing.Other"}}),
+            id="extra",
+        ),
+        pytest.param(lambda issues: issues.reverse(), id="order"),
+        pytest.param(lambda issues: issues[0].update(code=issues[1]["code"]), id="code"),
+        pytest.param(
+            lambda issues: issues[0].update(location={"entity": "Refund"}), id="namespace"
+        ),
+        pytest.param(lambda issues: issues[0]["related"].reverse(), id="related-order"),
+        pytest.param(lambda issues: issues[0].pop("related"), id="missing-related"),
+        pytest.param(lambda issues: issues[0].update(message="unexpected"), id="message"),
+    ],
+)
+def test_formation_requires_the_complete_ordered_issues(
+    mutate: Callable[[list[dict[str, Any]]], None],
+) -> None:
+    case = _mutable_rejection("m-pk-gen-027")
+    mutate(case.then["rejectedIssues"])
+    with pytest.raises(CaseFailure):
+        run_case(case, None)
+
+
+def test_one_rule_cannot_stand_for_multiple_occurrences_of_that_rule() -> None:
+    case = _mutable_rejection("m-relationship-017")
+    case.then["rejectedRule"] = case.then.pop("rejectedIssues")[0]["code"]
+    with pytest.raises(CaseFailure, match="formation returned"):
+        run_case(case, None)
+
+
+def test_reverse_issues_use_canonical_identity_and_order_for_relative_peers() -> None:
+    case = _mutable_rejection("m-relationship-017")
+    entities = case.when["model"]["entities"]
+    entities.reverse()
+    for entity in entities:
+        entity["namespace"] = "billing"
+    for issue in case.then["rejectedIssues"]:
+        for location in (issue["location"], *issue["related"]):
+            location["relationship"] = "billing." + location["relationship"]
+    run_case(case, None)
+
+
+def test_model_changes_cannot_be_hidden_by_the_expected_issues() -> None:
+    case = _mutable_rejection("m-pk-gen-027")
+    del case.when["model"]["entities"][1]["attributes"][0]["pkGeneration"]
+    with pytest.raises(CaseFailure, match="inheritance-primary-key-multiple"):
+        run_case(case, None)
+
+
+def test_formation_still_checks_materialization_for_a_model_with_reverse_issues() -> None:
+    case = _mutable_rejection("m-relationship-017")
+    case.when["model"]["entities"][1]["attributes"].append(
+        {"name": "another", "type": "int64", "column": "id"}
+    )
+    with pytest.raises(CaseFailure, match=INHERITANCE_MATERIALIZATION_KEY_COLLISION):
+        run_case(case, None)
+
+
+@pytest.mark.parametrize("single_rule", [False, True])
+def test_an_allocator_conflict_cannot_displace_or_hide_located_issues(single_rule: bool) -> None:
+    case = _mutable_rejection("m-pk-gen-027")
+    root = case.when["model"]["entities"][0]
+    root["attributes"][0]["pkGeneration"] = {
+        "strategy": "key-sequence",
+        "name": "refund_seq",
+        "batchSize": 2,
+    }
+    if single_rule:
+        case.raw["then"] = {"rejectedRule": "pk-gen-key-sequence-conflict"}
+    with pytest.raises(CaseFailure, match="pk-gen-key-sequence-conflict"):
+        run_case(case, None)
+
+
+def test_descendant_persistence_requires_exactly_one_refusal() -> None:
+    case = _mutable_rejection("m-inheritance-192")
+    case.when["model"]["entities"][1]["attributes"] = [
+        {"name": "secondId", "type": "int64", "primaryKey": True}
+    ]
+    with pytest.raises(CaseFailure, match="exactly one issue"):
+        run_case(case, None)
+
+
+def test_table_and_persistence_prohibitions_at_the_same_path_are_two_violations() -> None:
+    case = _mutable_rejection("m-inheritance-029")
+    case.when["model"]["entities"][1]["persistence"] = "read-write"
+    with pytest.raises(CaseFailure, match="schema's refusal stands"):
+        run_case(case, None)
+
+
+def test_restoring_the_missing_dimension_removes_the_temporal_refusal() -> None:
+    case = _mutable_rejection("m-temporal-read-024")
+    case.when["objectQuery"]["temporal"]["valid-time"] = {"asOf": "2024-03-01T00:00:00.000000Z"}
+    with pytest.raises(CaseFailure, match="ACCEPTED"):
+        run_case(case, None)
 
 
 @pytest.mark.parametrize("case", _rejected_cases(), ids=[c.path.stem for c in _rejected_cases()])

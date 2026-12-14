@@ -25,27 +25,24 @@ from .case_preflight import preflight_fixture_row
 from .corpus_yaml import read_corpus_yaml
 from .data_loader import fixture_members
 from .execution_validate import validate_execution
+from .formation import validate_formation
+from .formation_issues import MultipleIssues
 from .inheritance import (
     Family,
     resolve_effective_definition,
     resolve_query_result,
-    validate_family_defs,
 )
 from .keyed_write_validate import (
     KeyedWriteApplicabilityError,
     undeclared_row_members,
     validate_keyed_write,
 )
-from .metamodel import validate_foundations
 from .object_query_validate import validate_query_positions
-from .pk_gen import validate_shared_allocators
 from .predicate_write_validate import PredicateWriteValidationError, validate_predicate_write
 from .providers import DIALECT_CATALOG
-from .relationship import validate_relationship_declarations, validate_relationship_types
 from .retry_policy_validate import retry_policy_problems
 from .schemas import CoreSchemaValidator, build_registry, load_schemas
 from .statements import dialect_problems
-from .storage_layout import validate_storage_layout
 from .temporal_selection_validate import validate_temporal_selections
 from .temporality import derive_temporal_structure, temporal_axes
 from .value_object_resolve import RejectionError
@@ -987,14 +984,9 @@ def _validate_models(
         families[model_path.name] = Family(entity_defs)
         model_entities[model_path.name] = entity_defs
         try:
-            validate_foundations(entity_defs)
-            validate_shared_allocators(entity_defs)
-            validate_family_defs(entity_defs)
-            validate_storage_layout(entity_defs)
-            validate_relationship_types(entity_defs)
-            validate_relationship_declarations(entity_defs)
-        except RejectionError as exc:
-            errors.append(f"model {model_path.name}: {exc.rule}: {exc.detail}")
+            validate_formation(entity_defs)
+        except (RejectionError, MultipleIssues, CaseFailure) as exc:
+            errors.append(f"model {model_path.name}: {exc}")
         if has_fixture and len(errors) == before:
             _validate_fixture(Model(model_path, derived), fixture_path, errors)
     for path in sorted(fixtures):

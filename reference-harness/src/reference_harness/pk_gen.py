@@ -12,46 +12,52 @@ keys and the position its reservations reach from the declaration alone.
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
+from .formation_issues import FormationIssue
+from .references import entity_identity
 from .value_object_resolve import RejectionError
 
 KEY_SEQUENCE = "key-sequence"
 PK_GEN_KEY_SEQUENCE_CONFLICT = "pk-gen-key-sequence-conflict"
-MODEL_REJECTED_RULES: frozenset[str] = frozenset({PK_GEN_KEY_SEQUENCE_CONFLICT})
-
-_SEQUENCE_DEFAULTS = (("batchSize", 100), ("initialValue", 1), ("incrementSize", 1))
-
-
-def _canonical_order(definition: Mapping[str, Any]) -> tuple[str, str]:
-    return (definition.get("namespace") or "", definition["name"])
+PK_GEN_KEY_SEQUENCE_SUBTYPE_OVERRIDE = "pk-gen-key-sequence-subtype-override"
+MODEL_REJECTED_RULES: frozenset[str] = frozenset(
+    {PK_GEN_KEY_SEQUENCE_CONFLICT, PK_GEN_KEY_SEQUENCE_SUBTYPE_OVERRIDE}
+)
 
 
-def validate_shared_allocators(entity_defs: Sequence[Mapping[str, Any]]) -> None:
-    """Reject the first declaration disagreeing with its allocator key's first declaration."""
-    first: dict[str, tuple[str, tuple[Any, ...]]] = {}
-    for definition in sorted(entity_defs, key=_canonical_order):
-        namespace, name = _canonical_order(definition)
-        owner = f"{namespace}.{name}" if namespace else name
-        for attribute in definition.get("attributes", []) or []:
+def _key_sequences(
+    entity_defs: Sequence[Mapping[str, Any]],
+) -> Iterator[tuple[Mapping[str, Any], str, NativeSequence]]:
+    for owner in sorted(entity_defs, key=lambda item: (item.get("namespace") or "", item["name"])):
+        for attribute in owner.get("attributes", []) or []:
             generation = attribute.get("pkGeneration") if isinstance(attribute, dict) else None
-            if not isinstance(generation, dict) or generation.get("strategy") != KEY_SEQUENCE:
-                continue
-            terms = (
-                *(generation.get(key, default) for key, default in _SEQUENCE_DEFAULTS),
-                attribute.get("type"),
-            )
-            declared = f"{owner}.{attribute['name']}"
-            earlier = first.setdefault(generation["name"], (declared, terms))
-            if earlier[1] != terms:
-                raise RejectionError(
-                    PK_GEN_KEY_SEQUENCE_CONFLICT,
-                    f"{declared} declares allocator {generation['name']!r} with "
-                    f"(batchSize, initialValue, incrementSize, type) {terms}, but "
-                    f"{earlier[0]} declares {earlier[1]}",
+            if isinstance(generation, dict) and generation.get("strategy") == KEY_SEQUENCE:
+                yield owner, attribute["name"], native_sequence(attribute)
+
+
+def validate_shared_allocators(
+    entity_defs: Sequence[Mapping[str, Any]], issues: list[FormationIssue]
+) -> None:
+    first: dict[str, tuple[str, NativeSequence]] = {}
+    for owner, name, sequence in _key_sequences(entity_defs):
+        declared = f"{entity_identity(owner)}.{name}"
+        if (owner.get("inheritance") or {}).get("parent") is not None:
+            issues.append(
+                FormationIssue(
+                    code=PK_GEN_KEY_SEQUENCE_SUBTYPE_OVERRIDE,
+                    location={"attribute": declared},
+                    related=[],
                 )
+            )
+        earlier, terms = first.setdefault(sequence.allocator, (declared, sequence))
+        if terms != sequence:
+            raise RejectionError(
+                PK_GEN_KEY_SEQUENCE_CONFLICT,
+                f"{declared} declares {sequence}, but {earlier} declares {terms}",
+            )
 
 
 _SEQUENCE_BOUNDS: Mapping[str, tuple[int, int]] = {
@@ -111,11 +117,8 @@ def native_sequences(entity_defs: Sequence[Mapping[str, Any]]) -> dict[str, Nati
     off its first declaration in canonical Entity order (formation makes every
     declaration of one key agree)."""
     sequences: dict[str, NativeSequence] = {}
-    for definition in sorted(entity_defs, key=_canonical_order):
-        for attribute in definition.get("attributes", []) or []:
-            generation = attribute.get("pkGeneration") if isinstance(attribute, dict) else None
-            if isinstance(generation, dict) and generation.get("strategy") == KEY_SEQUENCE:
-                sequences.setdefault(generation["name"], native_sequence(attribute))
+    for _, _, sequence in _key_sequences(entity_defs):
+        sequences.setdefault(sequence.allocator, sequence)
     return sequences
 
 

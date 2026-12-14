@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from .formation_issues import FormationIssue
 from .inheritance import resolve_effective_definition
 from .references import entity_identity, resolve_definition
 from .value_object_resolve import RejectionError
@@ -9,6 +10,8 @@ from .value_object_resolve import RejectionError
 RELATIONSHIP_JOIN_SOURCE_INVALID = "relationship-join-source-invalid"
 RELATIONSHIP_JOIN_TYPE_MISMATCH = "relationship-join-type-mismatch"
 RELATIONSHIP_CARDINALITY_JOIN_MISMATCH = "relationship-cardinality-join-mismatch"
+RELATIONSHIP_REVERSE_CYCLE = "relationship-reverse-cycle"
+RELATIONSHIP_REVERSE_NOT_DEFINING = "relationship-reverse-not-defining"
 RELATIONSHIP_REVERSE_INCONSISTENT = "relationship-reverse-inconsistent"
 RELATIONSHIP_DEFINING_DUPLICATE = "relationship-defining-duplicate"
 RELATIONSHIP_ORDER_ON_TO_ONE = "relationship-order-on-to-one"
@@ -18,26 +21,14 @@ MODEL_REJECTED_RULES: frozenset[str] = frozenset(
         RELATIONSHIP_JOIN_SOURCE_INVALID,
         RELATIONSHIP_JOIN_TYPE_MISMATCH,
         RELATIONSHIP_CARDINALITY_JOIN_MISMATCH,
+        RELATIONSHIP_REVERSE_CYCLE,
+        RELATIONSHIP_REVERSE_NOT_DEFINING,
         RELATIONSHIP_REVERSE_INCONSISTENT,
         RELATIONSHIP_DEFINING_DUPLICATE,
         RELATIONSHIP_ORDER_ON_TO_ONE,
         RELATIONSHIP_ORDER_ATTRIBUTE_INVALID,
     }
 )
-
-
-def _endpoint_type(
-    entity_defs: list[dict[str, Any]], owner: dict[str, Any], name: str
-) -> str | None:
-    effective = resolve_effective_definition(entity_defs, entity_identity(owner))
-    return next(
-        (
-            attribute["type"]
-            for attribute in effective.get("attributes", [])
-            if attribute["name"] == name
-        ),
-        None,
-    )
 
 
 def validate_relationship_types(entity_defs: list[dict[str, Any]]) -> None:
@@ -54,9 +45,12 @@ def validate_relationship_types(entity_defs: list[dict[str, Any]]) -> None:
                 target = resolve_definition(entity_defs, owner, join["target"]["entity"])
             except KeyError:
                 continue
-            source_type = _endpoint_type(entity_defs, owner, join["source"])
-            target_type = _endpoint_type(entity_defs, target, join["target"]["attribute"])
-            if source_type is not None and target_type is not None and source_type != target_type:
+            source = _endpoint(entity_defs, owner, join["source"])
+            destination = _endpoint(entity_defs, target, join["target"]["attribute"])
+            if source is None or destination is None:
+                continue
+            source_type, target_type = source["type"], destination["type"]
+            if source_type != target_type:
                 raise RejectionError(
                     RELATIONSHIP_JOIN_TYPE_MISMATCH,
                     f"{entity_identity(owner)}.{relationship['name']}: "
@@ -135,46 +129,70 @@ def _check_defining(
     _check_order(entity_defs, site, relationship, target_entity, target_side)
 
 
-def _check_reverse(
+def _reverse_peer(
     entity_defs: list[dict[str, Any]], owner: dict[str, Any], relationship: dict[str, Any]
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    reference, _, name = relationship["reverseOf"].rpartition(".")
+    target = resolve_definition(entity_defs, owner, reference)
+    return target, next(item for item in target["relationships"] if item["name"] == name)
+
+
+def _reverse_chain_rule(
+    entity_defs: list[dict[str, Any]], owner: dict[str, Any], relationship: dict[str, Any]
+) -> str:
+    seen: set[int] = set()
+    while "reverseOf" in relationship:
+        if id(relationship) in seen:
+            return RELATIONSHIP_REVERSE_CYCLE
+        seen.add(id(relationship))
+        owner, relationship = _reverse_peer(entity_defs, owner, relationship)
+    return RELATIONSHIP_REVERSE_NOT_DEFINING
+
+
+def _check_reverse(
+    entity_defs: list[dict[str, Any]],
+    owner: dict[str, Any],
+    relationship: dict[str, Any],
+    claims: dict[str, str],
+    issues: list[FormationIssue],
 ) -> None:
     site = f"{entity_identity(owner)}.{relationship['name']}"
-    peer_reference, _, peer_name = relationship["reverseOf"].rpartition(".")
-    peer_owner = resolve_definition(entity_defs, owner, peer_reference)
-    peer = next(item for item in peer_owner.get("relationships", []) if item["name"] == peer_name)
+    peer_owner, peer = _reverse_peer(entity_defs, owner, relationship)
+    peer_site = f"{entity_identity(peer_owner)}.{peer['name']}"
     if "join" not in peer:
+        issues.append(
+            FormationIssue(
+                code=_reverse_chain_rule(entity_defs, peer_owner, peer),
+                location={"relationship": site},
+                related=[{"relationship": peer_site}],
+            )
+        )
         return
     defining_target = resolve_definition(entity_defs, peer_owner, peer["join"]["target"]["entity"])
     if defining_target is not owner:
         raise RejectionError(
             RELATIONSHIP_REVERSE_INCONSISTENT,
-            f"{site}: its defining peer {entity_identity(peer_owner)}.{peer_name} targets "
+            f"{site}: its defining peer {peer_site} targets "
             f"{entity_identity(defining_target)}, not {entity_identity(owner)}",
         )
     reverse_target_side, _ = _SIDES[peer["cardinality"]]
     _check_order(entity_defs, site, relationship, peer_owner, reverse_target_side)
+    if peer_site in claims:
+        raise RejectionError(
+            RELATIONSHIP_DEFINING_DUPLICATE,
+            f"{site} and {claims[peer_site]} both reverse {peer_site}",
+        )
+    claims[peer_site] = site
 
 
-def validate_relationship_declarations(entity_defs: list[dict[str, Any]]) -> None:
-    """Judge each resolved relationship declaration's own coherence.
-
-    Runs after the foundational resolver, so every reference here resolves. A
-    reverse naming another reverse derives nothing from it and is judged no
-    further.
-    """
-    claims: dict[tuple[int, str], str] = {}
+def validate_relationship_declarations(
+    entity_defs: list[dict[str, Any]], issues: list[FormationIssue]
+) -> None:
+    """Check declarations after the foundational resolver has resolved all references."""
+    claims: dict[str, str] = {}
     for owner in entity_defs:
         for relationship in owner.get("relationships", []):
             if "join" in relationship:
                 _check_defining(entity_defs, owner, relationship)
-                continue
-            _check_reverse(entity_defs, owner, relationship)
-            peer_reference, _, peer_name = relationship["reverseOf"].rpartition(".")
-            claim = (id(resolve_definition(entity_defs, owner, peer_reference)), peer_name)
-            site = f"{entity_identity(owner)}.{relationship['name']}"
-            if claim in claims:
-                raise RejectionError(
-                    RELATIONSHIP_DEFINING_DUPLICATE,
-                    f"{site} and {claims[claim]} both reverse {relationship['reverseOf']}",
-                )
-            claims[claim] = site
+            else:
+                _check_reverse(entity_defs, owner, relationship, claims, issues)

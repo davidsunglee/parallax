@@ -1368,14 +1368,7 @@ class Case:
 
     @property
     def is_rejected(self) -> bool:
-        """True for a negative-validation case (m-value-object / m-predicate, Q7).
-
-        A ``rejected`` case carries the invalid input under ``when.objectQuery`` (a
-        schema-valid m-object-query document) OR ``when.write`` (a neutral write row) and
-        a ``then.rejectedRule`` naming the violated normative rule. A model-aware
-        validator MUST refuse it BEFORE any SQL is emitted — no golden SQL, no
-        dialect, no provisioning; :func:`case_runner.run_case` runs it dialect-free.
-        """
+        """Whether the runner must establish a pre-SQL refusal without a provider."""
         return self.shape == "rejected"
 
     @property
@@ -1421,7 +1414,7 @@ class Case:
 
     @property
     def rejected_rule(self) -> str | None:
-        """The exact pre-SQL refusal expected from the model-aware validator."""
+        """The expected rule for a single pre-SQL refusal."""
         return self.then.get("rejectedRule")
 
     @property

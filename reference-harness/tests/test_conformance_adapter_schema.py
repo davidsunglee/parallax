@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 from jsonschema import Draft202012Validator
 
+from reference_harness.corpus_yaml import read_corpus_yaml
 from reference_harness.schemas import load_json, registry_for, retrieving_registry, validator_for
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -240,6 +241,18 @@ def test_run_accepts_rejected_rule_observation() -> None:
     # with databaseCalls: 0 (m-conformance-adapter, resolved DQ3/DQ8).
     observations = {"databaseCalls": 0, "rejectedRule": "narrow-outside-position"}
     assert list(_validator().iter_errors(_valid_run(observations))) == []
+
+
+def test_multi_issue_observation_excludes_single_rules_and_database_calls() -> None:
+    (path,) = (_COMPATIBILITY_ROOT / "cases").glob("m-relationship-017-*.yaml")
+    observations = {"databaseCalls": 0, **read_corpus_yaml(path)["then"]}
+    result = {**_valid_run(observations), "caseShape": "rejected"}
+    validator = _validator()
+    assert validator.is_valid(result)
+    assert not validator.is_valid(
+        {**result, "observations": {**observations, "rejectedRule": "relationship-reverse-cycle"}}
+    )
+    assert not validator.is_valid({**result, "observations": {**observations, "databaseCalls": 1}})
 
 
 def test_run_still_valid_without_rejected_rule_observation() -> None:

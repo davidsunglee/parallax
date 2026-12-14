@@ -243,10 +243,7 @@ def prose_expect_errors(case_format_markdown: str) -> set[str]:
 def schema_rejected_rules(schema: dict[str, object]) -> set[str]:
     """The `rejectedRule` enum `compatibility-case.schema.json` declares.
 
-    Lives once, shared across every case shape, under the schema's top-level
-    ``properties.then.properties.rejectedRule`` (the per-shape ``oneOf``
-    branches only ADD shape-specific requirements — e.g. that a `rejected`
-    case's `then` requires `rejectedRule` — never redeclare the enum itself).
+    The shape branches share the enum at ``properties.then.properties.rejectedRule``.
     """
     properties = schema.get("properties", {})
     then = properties.get("then", {}) if isinstance(properties, dict) else {}
