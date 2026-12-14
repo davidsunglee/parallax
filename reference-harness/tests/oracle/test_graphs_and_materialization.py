@@ -780,9 +780,28 @@ def test_a_milestone_set_partitions_its_rows_into_milestone_pinned_graphs(
     assert len(reads.calls) == 2
 
 
+def test_an_eager_read_requires_milestone_rank_order(damaged_case: CaseLoader) -> None:
+    case = damaged_case(_HISTORY_GRAPHS)
+    case.then["graphs"].reverse()
+
+    with pytest.raises(CaseFailure, match="milestone rank order"):
+        assert_case_read(case, ScriptedReads(results=[_MILESTONES, _MILESTONES]))
+
+
+def test_an_eager_read_keeps_roots_unordered_within_a_milestone(damaged_case: CaseLoader) -> None:
+    case = damaged_case(_HISTORY_GRAPHS)
+    lines = case.then["graphs"][0]["graph"]["InvoiceLine"]
+    lines.append(dict(lines[0], id=1001))
+    rows = [dict(_MILESTONES[0], id=1001), *_MILESTONES]
+
+    assert_case_read(case, ScriptedReads(results=[rows, rows]))
+
+
 def test_a_repeated_milestone_pin_is_refused(damaged_case: CaseLoader) -> None:
     case = damaged_case(_HISTORY_GRAPHS)
-    case.then["graphs"].append(copy.deepcopy(case.then["graphs"][0]))
+    repeated = copy.deepcopy(case.then["graphs"][0])
+    repeated["pin"]["transaction-time"] = "2024-01-01T00:00:00Z"
+    case.then["graphs"].append(repeated)
     reads = ScriptedReads(results=[_MILESTONES, _MILESTONES])
 
     with pytest.raises(CaseFailure, match="repeats the pin declared by"):
@@ -1034,7 +1053,7 @@ _INSTRUMENT_MILESTONES: list[dict[str, Any]] = [
         "ticker": None,
         "from_z": _JANUARY_INSTANT,
         "thru_z": _JUNE_INSTANT,
-        "in_z": _JANUARY_INSTANT,
+        "in_z": _JUNE_INSTANT,
         "out_z": "infinity",
     },
     {
@@ -1066,7 +1085,7 @@ def _as_a_milestone_set_read(case: Case) -> Case:
     del case.raw["then"]["rows"]
     case.raw["then"]["graphs"] = [
         {
-            "pin": {"valid-time": _JANUARY_INSTANT},
+            "pin": {"transaction-time": _JUNE_INSTANT, "valid-time": _JANUARY_INSTANT},
             "graph": {
                 "Instrument": [
                     {
@@ -1076,14 +1095,14 @@ def _as_a_milestone_set_read(case: Case) -> Case:
                         "_type": "parallax.compatibility.Bond",
                         "validStart": _JANUARY_INSTANT,
                         "validEnd": _JUNE_INSTANT,
-                        "txStart": _JANUARY_INSTANT,
+                        "txStart": _JUNE_INSTANT,
                         "txEnd": "infinity",
                     }
                 ]
             },
         },
         {
-            "pin": {"valid-time": _JUNE_INSTANT},
+            "pin": {"transaction-time": _JANUARY_INSTANT, "valid-time": _JUNE_INSTANT},
             "graph": {
                 "Instrument": [
                     {
