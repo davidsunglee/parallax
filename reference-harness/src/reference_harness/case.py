@@ -418,6 +418,19 @@ class Entity:
         raise KeyError(f"{self.name} has no value object {name!r}")
 
 
+class _EntityIndex:
+    def __init__(self, entities: list[Entity]) -> None:
+        self.ordered = tuple(entities)
+        self.by_name: dict[str, Entity] = {}
+        local: dict[str, Entity | None] = {}
+        for entity in entities:
+            self.by_name.setdefault(entity.canonical_name, entity)
+            local[entity.name] = None if entity.name in local else entity
+        for name, entity in local.items():
+            if entity is not None:
+                self.by_name.setdefault(name, entity)
+
+
 @dataclass(frozen=True)
 class Model:
     """A parsed model descriptor plus its fixture rows.
@@ -462,49 +475,55 @@ class Model:
         return copied
 
     @property
-    def entities(self) -> list[Entity]:
-        # Present each entity as its FLATTENED (inheritance-resolved) definition: a
-        # concrete subtype does not repeat inherited attributes, so the harness
-        # derives the full inherited chain (root -> ... -> self) plus, for
-        # table-per-hierarchy, the synthesized tag column (m-inheritance). A
-        # non-inheritance entity is returned unchanged. Imported lazily to avoid the
-        # case <- value_object_resolve <- inheritance import cycle.
+    def _index(self) -> _EntityIndex:
+        # A thawed model can change between any two lookups.
+        if isinstance(self.descriptor, FrozenDict) and isinstance(self.fixtures, FrozenDict):
+            return self._shared_index
+        return self._compile_index(shared=False)
+
+    @cached_property
+    def _shared_index(self) -> _EntityIndex:
+        return self._compile_index(shared=True)
+
+    def _compile_index(self, *, shared: bool) -> _EntityIndex:
         from .inheritance import resolve_effective_definition
 
         defs = self.entity_defs
         entities: list[Entity] = []
         for definition in defs:
+            name = _entity_identity(definition)
             effective = (
-                resolve_effective_definition(defs, _entity_identity(definition))
+                resolve_effective_definition(defs, name)
                 if isinstance(definition.get("inheritance"), dict)
                 else definition
             )
-            entities.append(
-                Entity(
-                    definition=_compile_definition(definition),
-                    effective_definition=_compile_definition(effective),
-                    relationship_facet=tuple(_compile_relationships(defs, effective)),
-                    rows=self.fixtures.get(
-                        _entity_identity(definition), self.fixtures.get(definition["name"], [])
-                    ),
-                )
-            )
-        return entities
+            declared = _compile_definition(definition)
+            facts = declared if effective is definition else _compile_definition(effective)
+            relationships = _compile_relationships(defs, effective)
+            rows = self.fixtures.get(name, self.fixtures.get(definition["name"], []))
+            if shared:
+                declared = frozen_view(declared)
+                facts = declared if effective is definition else frozen_view(facts)
+                relationships = frozen_view(relationships)
+                rows = frozen_view(rows)
+            entities.append(Entity(declared, facts, tuple(relationships), rows))
+        return _EntityIndex(entities)
+
+    @property
+    def entities(self) -> list[Entity]:
+        return list(self._index.ordered)
 
     def entity(self, name: str) -> Entity:
-        entities = self.entities
-        for entity in entities:
-            if entity.canonical_name == name:
-                return entity
-        local = [entity for entity in entities if entity.name == name]
-        if len(local) == 1:
-            return local[0]
-        raise KeyError(f"model {self.path.name} has no entity {name!r}")
+        index = self._index
+        try:
+            return index.by_name[name]
+        except KeyError:
+            raise KeyError(f"model {self.path.name} has no entity {name!r}") from None
 
     @property
     def root_entity(self) -> Entity:
         """The first declared entity — the one single-entity cases query."""
-        return self.entities[0]
+        return self._index.ordered[0]
 
     # --- single-entity convenience (root entity) ---------------------------
 
@@ -1594,7 +1613,9 @@ def load_model_metadata(compatibility_root: Path, model_rel: str) -> Model:
     model_path = (compatibility_root / model_rel).resolve()
     if model_path not in _METADATA_CACHE:
         descriptor = frozen_view(derive_temporal_structure(_load_yaml(model_path)))
-        _METADATA_CACHE[model_path] = Model(path=model_path, descriptor=descriptor)
+        _METADATA_CACHE[model_path] = Model(
+            path=model_path, descriptor=descriptor, fixtures=FrozenDict()
+        )
     return _METADATA_CACHE[model_path]
 
 
