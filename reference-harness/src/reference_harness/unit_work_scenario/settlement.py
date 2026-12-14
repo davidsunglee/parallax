@@ -226,7 +226,7 @@ def assert_settled_state(
     submissions = scenario.submissions()
     for fate in scenario.units.values():
         if fate.flush_failure is not None:
-            closers = _assert_failure_subject(scenario, fate, fate.flush_failure)
+            closers = _assert_failure_subject(scenario, fate, fate.flush_failure, starting)
             if fate.flush_failure.error == "temporalConflict":
                 _assert_overtaken(scenario, fate, fate.flush_failure, closers, starting)
     committed = [
@@ -410,33 +410,94 @@ def _assert_no_overlap(
                 )
 
 
+def _rows_at_flush(
+    scenario: CompiledScenario,
+    fate: UnitFate,
+    failure: FlushFailure,
+    starting: Mapping[PhysicalTable, list[dict[str, Any]]],
+    tx_axis: Axis,
+    identity: str,
+) -> tuple[set[tuple[int, dt.datetime]], list[dict[str, Any]]]:
+    """Known prior starts and current rows of the failed object at its flush."""
+    case, entity = scenario.case, failure.entity
+    tx_start, tx_end = tx_axis.start.column, tx_axis.end.column
+    flushed_at = fate.last_step if failure.at == "commit" else failure.at
+    committed = [
+        other
+        for other in scenario.units.values()
+        if not other.rolls_back and other.instant is not None
+    ]
+    before = {_instant(other.instant) for other in committed if other.last_step < flushed_at}
+    after = {_instant(other.instant) for other in committed if other.last_step > flushed_at}
+    prior = {
+        _instant(row.get(tx_start))
+        for row in starting.get(_placed(case, entity), [])
+        if _identity(row.get(entity.identity_column)) == identity
+    } | before
+    current = [
+        row
+        for row in case.expected_table_state.get(_placed(case, entity), [])
+        if _identity(row.get(entity.identity_column)) == identity
+        and _instant(row.get(tx_start)) in prior
+        and (_instant(row.get(tx_end)) == _OPEN or _instant(row.get(tx_end)) in after)
+    ]
+    return prior, current
+
+
+def _has_later_gate(
+    submission: Submission,
+    current: list[dict[str, Any]],
+    tx_axis: Axis,
+    valid_axis: Axis,
+) -> bool:
+    """Only the rectangle at validFrom binds the caller's stated revision.
+    Later rectangles in the window gate on the starts the flush reads."""
+    start = _instant(submission.entry.get("validFrom"))
+    until = _instant(submission.entry.get("until"))
+    stated = _instant(submission.entry.get("ifTxStart"))
+    first = any(
+        _instant(row.get(valid_axis.start.column))
+        <= start
+        < _instant(row.get(valid_axis.end.column))
+        and _instant(row.get(tx_axis.start.column)) == stated
+        for row in current
+    )
+    return first and any(
+        start < _instant(row.get(valid_axis.start.column)) < until for row in current
+    )
+
+
 def _assert_failure_subject(
-    scenario: CompiledScenario, fate: UnitFate, failure: FlushFailure
+    scenario: CompiledScenario,
+    fate: UnitFate,
+    failure: FlushFailure,
+    starting: Mapping[PhysicalTable, list[dict[str, Any]]],
 ) -> list[Submission]:
-    """The submissions pending at the failing flush that write its object so
-    that they could fail as it states; refused when there are none."""
-    case = scenario.case
+    """The pending submissions whose write could fail as stated."""
+    case, entity = scenario.case, failure.entity
     writers = [
         submission
         for submission in failure.flushed
-        if submission.names(failure.entity, failure.key)
+        if submission.names(entity, failure.key) and not submission.inserts
     ]
     if failure.error == "temporalConflict":
-        able = [
-            submission
-            for submission in writers
-            if submission.kind != "predicate" and not submission.inserts
-        ]
+        able = writers
+    elif not entity.is_temporal and version_column(entity) is None:
+        able = [s for s in writers if s.kind == "keyed" and failure.shortfall == "missingTarget"]
+    elif case.concurrency_mode == "locking":
+        able = writers if failure.shortfall == "staleWrite" else []
     elif failure.shortfall == "failedPrecondition":
-        able = [submission for submission in writers if submission.kind == "target"]
-    elif failure.shortfall == "missingTarget":
-        able = [submission for submission in writers if not submission.inserts]
+        able = [s for s in writers if s.kind == "target"]
+    elif failure.shortfall == "optimisticConflict":
+        able = [s for s in writers if s.kind == "keyed"]
+        axes = {axis.dimension: axis for axis in temporal_axes(entity.runtime_facts)}
+        if not able and writers and "valid-time" in axes and "transaction-time" in axes:
+            tx = axes["transaction-time"]
+            identity = _identity(_identity_value(entity, failure.key))
+            _, current = _rows_at_flush(scenario, fate, failure, starting, tx, identity)
+            able = [s for s in writers if _has_later_gate(s, current, tx, axes["valid-time"])]
     else:
-        able = [
-            submission
-            for submission in writers
-            if submission.kind == "keyed" and not submission.inserts
-        ]
+        able = []
     if not able:
         raise CaseFailure(
             f"{case.path.name}: then.units.{fate.label}.flushFailure names "
@@ -477,29 +538,10 @@ def _assert_overtaken(
             f"{case.path.name}: then.units.{fate.label}.flushFailure is a Temporal Conflict "
             f"on {entity.name}, which only a temporal write stating its instant can raise."
         )
-    tx_start, tx_end = tx_axis.start.column, tx_axis.end.column
+    tx_start = tx_axis.start.column
     valid_axis = axes.get("valid-time")
-    flushed_at = fate.last_step if failure.at == "commit" else failure.at
-    committed = [
-        other
-        for other in scenario.units.values()
-        if not other.rolls_back and other.instant is not None
-    ]
-    before = {_instant(other.instant) for other in committed if other.last_step < flushed_at}
-    after = {_instant(other.instant) for other in committed if other.last_step > flushed_at}
     identity = _identity(_identity_value(entity, failure.key))
-    prior = {
-        _instant(row.get(tx_start))
-        for row in starting.get(_placed(case, entity), [])
-        if _identity(row.get(entity.identity_column)) == identity
-    } | before
-    current = [
-        row
-        for row in case.expected_table_state.get(_placed(case, entity), [])
-        if _identity(row.get(entity.identity_column)) == identity
-        and _instant(row.get(tx_start)) in prior
-        and (_instant(row.get(tx_end)) == _OPEN or _instant(row.get(tx_end)) in after)
-    ]
+    prior, current = _rows_at_flush(scenario, fate, failure, starting, tx_axis, identity)
     stated = binds_from_stated_start(
         case, entity, [closer.mutation for closer in closers if closer.kind == "target"]
     )

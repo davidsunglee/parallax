@@ -31,6 +31,10 @@ _NON_TEMPORAL = (
 _REFUSALS = (
     "m-unit-work-047-a-refused-submission-leaves-earlier-work-pending-layout-twin-columns.yaml"
 )
+_LOCKING_REFUSAL = (
+    "m-temporal-write-093-a-locking-target-write-refuses-a-stale-start-at-the-call"
+    "-layout-twin-columns.yaml"
+)
 _TEMPORAL = (
     "m-temporal-write-046-operations-on-either-side-of-a-predicate-write-layout-twin-columns.yaml"
 )
@@ -108,7 +112,9 @@ def _find(rows: list[dict[str, Any]], **cells: Any) -> dict[str, Any]:
 # --- what a state-graded run asks the database for ---------------------------
 
 
-@pytest.mark.parametrize("name", [_NON_TEMPORAL, _REFUSALS, _TEMPORAL, _ROLLBACK, _CONFLICT])
+@pytest.mark.parametrize(
+    "name", [_NON_TEMPORAL, _REFUSALS, _LOCKING_REFUSAL, _TEMPORAL, _ROLLBACK, _CONFLICT]
+)
 def test_a_state_graded_case_reads_back_its_starting_rows_and_executes_nothing(
     corpus_case: CaseLoader, name: str
 ) -> None:
@@ -314,6 +320,72 @@ def test_a_consumed_evidence_refusal_follows_a_flushed_write_of_its_object(
 # --- flush failures ----------------------------------------------------------
 
 
+def test_a_source_write_cannot_be_refused_as_a_failed_precondition(
+    damaged_case: CaseLoader,
+) -> None:
+    case = damaged_case(_REFUSALS)
+    case.scenario[2]["write"][2]["expectError"] = "write-precondition-failed"
+    with pytest.raises(CaseFailure, match="Locking target"):
+        _grade(case)
+
+
+def test_an_optimistic_target_cannot_fail_its_precondition_at_the_call(
+    damaged_case: CaseLoader,
+) -> None:
+    case = damaged_case(_REFUSALS)
+    case.scenario[3]["write"][2]["expectError"] = "write-precondition-failed"
+    with pytest.raises(CaseFailure, match="Locking target"):
+        _grade(case)
+
+
+def test_an_empty_locking_target_has_no_precondition_to_refuse(damaged_case: CaseLoader) -> None:
+    case = damaged_case(_LOCKING_REFUSAL)
+    case.scenario[0]["write"][1]["row"] = {"id": 4}
+    with pytest.raises(CaseFailure, match="Locking target"):
+        _grade(case)
+
+
+@pytest.mark.parametrize(
+    ("group", "entity", "preference", "shortfall"),
+    [
+        ("same-state", "SequenceTag", "optimistic", "missingTarget"),
+        ("versioned", "SequenceAccount", "locking", "staleWrite"),
+        ("versioned", "SequenceAccount", "optimistic", "optimisticConflict"),
+    ],
+)
+def test_a_keyed_shortfall_follows_the_objects_effective_strategy(
+    damaged_case: CaseLoader, group: str, entity: str, preference: str, shortfall: str
+) -> None:
+    case = damaged_case(_NON_TEMPORAL)
+    case.when["uow"]["concurrency"] = preference
+    if group == "versioned":
+        _rows(case, "sequence_account")[:] = [dict(_STARTING_ACCOUNTS[0])]
+    failure = {"at": "commit", "entity": entity, "key": {"id": 1}, "shortfall": shortfall}
+    case.then["units"][group] = {"outcome": "rolledBack", "flushFailure": failure}
+    _grade(case)
+    failure["shortfall"] = (
+        "staleWrite" if shortfall == "optimisticConflict" else "optimisticConflict"
+    )
+    with pytest.raises(CaseFailure, match="no submission pending at that flush writes it"):
+        _grade(case)
+
+
+def test_an_optimistic_target_can_conflict_only_on_a_later_rectangle_in_its_window(
+    damaged_case: CaseLoader,
+) -> None:
+    case = damaged_case(_ROLLBACK)
+    entry = case.scenario[9]["write"][0]
+    entry["row"]["id"] = 3
+    entry["ifTxStart"] = _T0
+    entry["validFrom"] = "2024-05-01T00:00:00.000000Z"
+    failure = case.then["units"]["stale"]["flushFailure"]
+    failure.update(key={"id": 3}, shortfall="optimisticConflict")
+    _grade(case)
+    entry["until"] = "2024-06-01T00:00:00.000000Z"
+    with pytest.raises(CaseFailure, match="no submission pending at that flush writes it"):
+        _grade(case)
+
+
 def test_a_flush_failure_names_an_object_its_group_writes(damaged_case: CaseLoader) -> None:
     case = damaged_case(_ROLLBACK)
     case.then["units"]["stale"]["flushFailure"]["key"] = {"id": 3}
@@ -332,11 +404,14 @@ def test_a_flush_failure_names_an_object_its_flush_writes(damaged_case: CaseLoad
         _grade(case)
 
 
-def test_a_flush_failure_names_a_shortfall_its_group_can_reach(damaged_case: CaseLoader) -> None:
+@pytest.mark.parametrize("shortfall", ["optimisticConflict", "missingTarget", "staleWrite"])
+def test_a_flush_failure_names_a_shortfall_its_group_can_reach(
+    damaged_case: CaseLoader, shortfall: str
+) -> None:
     # Only target writes of span 4 stand in the group, and their gate's
     # shortfall is a failed precondition, never an observed write's conflict.
     case = damaged_case(_ROLLBACK)
-    case.then["units"]["stale"]["flushFailure"]["shortfall"] = "optimisticConflict"
+    case.then["units"]["stale"]["flushFailure"]["shortfall"] = shortfall
     with pytest.raises(CaseFailure, match="no submission pending at that flush writes it"):
         _grade(case)
 
