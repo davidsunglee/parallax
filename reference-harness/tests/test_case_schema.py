@@ -697,13 +697,6 @@ def _rejected_keyed_write_nesting_a_row_member() -> dict[str, Any]:
 
 
 def _graphs_read_case() -> dict[str, Any]:
-    """A read case carrying per-milestone `then.graphs`.
-
-    A `history` snapshot read materializes one graph per milestone: the
-    `then.graphs` array pairs each milestone's `pin` (its own from-instant, keyed by
-    the as-of attribute) with the graph materialized at it, coexisting with the
-    single-graph `then.graph` exactly as `then.rows` does.
-    """
     return {
         "model": "models/invoice.yaml",
         "tags": ["m-snapshot-read", "m-read-planning"],
@@ -1432,6 +1425,18 @@ def _expect_graph_stating_no_entity() -> dict[str, Any]:
     doc = _action_expect_graph_case()
     doc["when"]["scenario"][2]["expectGraph"] = {}
     return doc
+
+
+@pytest.mark.parametrize(
+    ("first", "second"), [("rows", "graph"), ("rows", "graphs"), ("graph", "graphs")]
+)
+def test_a_read_cannot_declare_competing_results(first: str, second: str) -> None:
+    doc = _graphs_read_case()
+    results = {"rows": [], "graph": {"InvoiceLine": []}, "graphs": doc["then"].pop("graphs")}
+    doc["then"][first] = results[first]
+    assert _is_valid(doc)
+    doc["then"][second] = results[second]
+    assert not _is_valid(doc)
 
 
 def _graphs_entry_missing_pin() -> dict[str, Any]:
