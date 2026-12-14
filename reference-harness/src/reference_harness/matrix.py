@@ -17,34 +17,40 @@ from __future__ import annotations
 
 import json
 import sys
+from collections import Counter
 from pathlib import Path
 from typing import Any
 
 from .case import discover_cases
+from .case_assertions import Grading
 from .case_runner import run_case
 from .providers import available_dialects, provider_for
 
 
 def build_matrix(compatibility_root: Path) -> dict[str, Any]:
+    """Report per-dialect successes by the grading reached.
+
+    The existing ``passed`` total counts every case that completed without an
+    assertion failure, including checks with no applicable dialect golden.
+    """
     compatibility_root = compatibility_root.resolve()
     cases = discover_cases(compatibility_root)
     dialects = available_dialects()
 
-    # reference x {dialects}: pass/fail counts per dialect.
     results: dict[str, dict[str, Any]] = {}
     for dialect in dialects:
-        passed = 0
+        successes: Counter[Grading] = Counter()
         failures: list[str] = []
         with provider_for(dialect) as db:
             for case in cases:
                 try:
-                    run_case(case, db)
-                    passed += 1
+                    successes[run_case(case, db)] += 1
                 except AssertionError as exc:  # noqa: PERF203 - per-case reporting
                     failures.append(f"{case.path.name}: {exc}")
         results[dialect] = {
             "total": len(cases),
-            "passed": passed,
+            "passed": successes.total(),
+            **{grading.value: successes[grading] for grading in Grading},
             "failed": len(failures),
             "failures": failures,
             "green": not failures,
@@ -70,6 +76,9 @@ def _print_grid(matrix: dict[str, Any]) -> None:
             mark = "OK" if result["green"] else f"FAIL({result['failed']})"
             cells.append(f"{mark:>10}")
         print(f"  {impl:<15}  " + "  ".join(cells))
+        for grading in Grading:
+            counts = [matrix["results"][impl][db][grading.value] for db in databases]
+            print(f"    {grading.value:<13}  " + "  ".join(f"{count:>10}" for count in counts))
 
 
 def main(argv: list[str]) -> int:
