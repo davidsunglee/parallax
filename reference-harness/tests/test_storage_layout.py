@@ -18,6 +18,7 @@ import reference_harness._statement_bind_inference as statement_bind_inference
 import reference_harness.case_preflight as case_preflight
 import reference_harness.case_runner as case_runner
 import reference_harness.ddl_builder as ddl_builder
+import reference_harness.formation as formation
 import reference_harness.object_query_oracle as object_query_oracle
 import reference_harness.storage_layout as storage_layout
 import reference_harness.unit_work_scenario as unit_work_scenario
@@ -1631,7 +1632,7 @@ def test_a_fixture_row_naming_no_document_member_is_still_refused() -> None:
 
 
 def _storage_layout_importers() -> list[Path]:
-    """The runner, write grading, and every module of the read oracle and the Unit
+    """Formation, the runner, write grading, the read oracle, and the Unit
     Work Scenario package, which import as one boundary.
 
     Each package is asked as a PACKAGE rather than module by module, so its private
@@ -1643,6 +1644,7 @@ def _storage_layout_importers() -> list[Path]:
     return [
         Path(case_preflight.__file__),
         Path(case_runner.__file__),
+        Path(formation.__file__),
         Path(statement_bind_inference.__file__),
         Path(write_plan.__file__),
         Path(write_sequence.__file__),
