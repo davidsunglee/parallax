@@ -1719,8 +1719,8 @@ def run_case(case: Case, db: DatabaseProvider | None) -> None:
 
 
 def _run_executed(case: Case, db: DatabaseProvider | None) -> None:
-    """Run a shape whose observable needs a database, after its literal preflight."""
-    preflight_case_literals(case)
+    if not case.is_scenario:
+        preflight_case_literals(case)
     if db is None:
         raise CaseFailure(
             f"{case.path.name}: a {case.shape} case executes against a database, and this "
@@ -1809,7 +1809,7 @@ def _run_scenario(case: Case, db: DatabaseProvider) -> None:
     # provisioning, ordered execution, and the diagnostics that name a step —
     # is one operation. This contributes only the layers every case shape shares.
     _assert_dialect_agnostic_layers(case)
-    assert_unit_work_scenario(case, db, literals_preflighted=True)
+    assert_unit_work_scenario(case, db)
 
 
 def _run_conflict_retry(case: Case, db: DatabaseProvider, dialect: str) -> None:

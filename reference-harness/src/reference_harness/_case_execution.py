@@ -32,10 +32,6 @@ class _SessionSource(Protocol):
     def open_session(self, isolation: str | None = None) -> AbstractContextManager[Session]: ...
 
 
-class _PeerSource(Protocol):
-    def open_peer(self) -> AbstractContextManager[_StatementExecutor]: ...
-
-
 class CaseExecution:
     """Execute logical case statements after metadata-directed bind conversion."""
 
@@ -75,12 +71,6 @@ class CaseExecution:
         source = cast(_SessionSource, self._executor)
         with source.open_session(isolation) as session:
             yield CaseExecution(self._case, session)
-
-    @contextmanager
-    def open_peer(self) -> Iterator[CaseExecution]:
-        source = cast(_PeerSource, self._executor)
-        with source.open_peer() as peer:
-            yield CaseExecution(self._case, peer)
 
     def _provider_binds(self, statement: str, binds: Sequence[Any]) -> tuple[Any, ...]:
         provider_binds = list(binds)

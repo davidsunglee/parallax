@@ -13,6 +13,9 @@ from reference_harness._case_execution import CaseExecution
 from reference_harness.case import Case, Model, load_case, load_model
 from reference_harness.case_assertions import CaseFailure
 from reference_harness.case_preflight import preflight_case_literals
+from reference_harness.case_runner import run_case
+from reference_harness.unit_work_scenario import assert_unit_work_scenario
+from scripted_provider import RefusingProvider
 
 _COMPATIBILITY_ROOT = Path(__file__).resolve().parents[2] / "core" / "compatibility"
 _DIALECTS = ("postgres", "mariadb")
@@ -904,8 +907,10 @@ def test_preflight_checks_a_document_path_occurrence_through_its_declaration(
 
 
 @pytest.mark.parametrize("dialect", _DIALECTS)
+@pytest.mark.parametrize("grade", [run_case, assert_unit_work_scenario])
 def test_preflight_types_the_scenario_occurrence_path_values_of_a_corpus_case(
     dialect: str,
+    grade,
 ) -> None:
     case = _damaged("m-storage-layout-034-chained-occurrence-edits-layout-twin-document")
     statement = case.when["scenario"][0]["statements"][0]
@@ -918,7 +923,7 @@ def test_preflight_types_the_scenario_occurrence_path_values_of_a_corpus_case(
         match=rf"when\.scenario\[0\]\.statements\[0\]\.binds\.{dialect}{value_at}"
         r"\.stops\[1\]\.port: 42 is type-mismatch for string",
     ):
-        preflight_case_literals(case)
+        grade(case, RefusingProvider(dialect))
 
 
 @pytest.mark.parametrize("dialect", _DIALECTS)
