@@ -16,9 +16,8 @@ from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from .formation_issues import FormationIssue
+from .formation_issues import FormationIssues
 from .references import entity_identity
-from .value_object_resolve import RejectionError
 
 KEY_SEQUENCE = "key-sequence"
 PK_GEN_KEY_SEQUENCE_CONFLICT = "pk-gen-key-sequence-conflict"
@@ -39,22 +38,20 @@ def _key_sequences(
 
 
 def validate_shared_allocators(
-    entity_defs: Sequence[Mapping[str, Any]], issues: list[FormationIssue]
+    entity_defs: Sequence[Mapping[str, Any]], issues: FormationIssues
 ) -> None:
     first: dict[str, tuple[str, NativeSequence]] = {}
     for owner, name, sequence in _key_sequences(entity_defs):
         declared = f"{entity_identity(owner)}.{name}"
         if (owner.get("inheritance") or {}).get("parent") is not None:
-            issues.append(
-                FormationIssue(
-                    code=PK_GEN_KEY_SEQUENCE_SUBTYPE_OVERRIDE,
-                    location={"attribute": declared},
-                    related=[],
-                )
+            issues.record(
+                code=PK_GEN_KEY_SEQUENCE_SUBTYPE_OVERRIDE,
+                location={"attribute": declared},
+                related=[],
             )
         earlier, terms = first.setdefault(sequence.allocator, (declared, sequence))
         if terms != sequence:
-            raise RejectionError(
+            issues.refuse(
                 PK_GEN_KEY_SEQUENCE_CONFLICT,
                 f"{declared} declares {sequence}, but {earlier} declares {terms}",
             )

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from .formation_issues import FormationIssue
+from .formation_issues import FormationIssues
 from .inheritance import resolve_effective_definition
 from .references import entity_identity, resolve_definition
 from .value_object_resolve import RejectionError
@@ -154,18 +154,16 @@ def _check_reverse(
     owner: dict[str, Any],
     relationship: dict[str, Any],
     claims: dict[str, str],
-    issues: list[FormationIssue],
+    issues: FormationIssues,
 ) -> None:
     site = f"{entity_identity(owner)}.{relationship['name']}"
     peer_owner, peer = _reverse_peer(entity_defs, owner, relationship)
     peer_site = f"{entity_identity(peer_owner)}.{peer['name']}"
     if "join" not in peer:
-        issues.append(
-            FormationIssue(
-                code=_reverse_chain_rule(entity_defs, peer_owner, peer),
-                location={"relationship": site},
-                related=[{"relationship": peer_site}],
-            )
+        issues.record(
+            code=_reverse_chain_rule(entity_defs, peer_owner, peer),
+            location={"relationship": site},
+            related=[{"relationship": peer_site}],
         )
         return
     defining_target = resolve_definition(entity_defs, peer_owner, peer["join"]["target"]["entity"])
@@ -186,13 +184,13 @@ def _check_reverse(
 
 
 def validate_relationship_declarations(
-    entity_defs: list[dict[str, Any]], issues: list[FormationIssue]
+    entity_defs: list[dict[str, Any]], issues: FormationIssues
 ) -> None:
     """Check declarations after the foundational resolver has resolved all references."""
     claims: dict[str, str] = {}
     for owner in entity_defs:
         for relationship in owner.get("relationships", []):
             if "join" in relationship:
-                _check_defining(entity_defs, owner, relationship)
+                issues.check(_check_defining, entity_defs, owner, relationship)
             else:
-                _check_reverse(entity_defs, owner, relationship, claims, issues)
+                issues.check(_check_reverse, entity_defs, owner, relationship, claims, issues)
