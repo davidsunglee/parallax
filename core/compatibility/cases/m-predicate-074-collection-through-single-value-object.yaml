@@ -14,6 +14,13 @@ then:
     binds:
       postgres: [labels, array, labels, '[]']
       mariadb: [$.labels, ARRAY, $.labels, 0]
+  referenceSql:
+    postgres: >-
+      select id, label, owner_id, tags, scores, prices, flags from px.basket
+      where jsonb_array_length(meta -> 'labels') > 0
+    mariadb: >-
+      select id, label, owner_id, tags, scores, prices, flags from px.basket
+      where json_length(meta, '$.labels') > 0
   graph:
     Basket:
     - id: 1
