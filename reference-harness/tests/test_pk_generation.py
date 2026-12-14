@@ -20,7 +20,14 @@ from reference_harness.case_assertions import CaseFailure
 from reference_harness.case_runner import run_case
 from reference_harness.ddl_builder import ddl_for
 from reference_harness.pk_gen import NativeSequence
-from scripted_provider import Affected, Queried, Rows, ScriptedProvider, assert_write_judged
+from scripted_provider import (
+    Affected,
+    Executed,
+    Queried,
+    Rows,
+    ScriptedProvider,
+    assert_write_judged,
+)
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 COMPATIBILITY_ROOT = _REPO_ROOT / "core" / "compatibility"
@@ -124,8 +131,9 @@ def _run_sequence(
     tables = [Rows(tuple(rows)) for rows in case.expected_table_state.values()]
     with _SequenceProvider([*writes, *tables, next_block], dialect) as db:
         run_case(case, db)
-    queries = [call for call in db.chronology if isinstance(call, Queried)]
-    assert "nextval" in queries[-1].sql
+    sql = [call.sql for call in db.chronology if isinstance(call, (Queried, Executed))]
+    assert sql[: len(writes)] == case.golden_statements(dialect)
+    assert "nextval" in sql[-1]
 
 
 @pytest.mark.parametrize("dialect", ["postgres", "mariadb"])

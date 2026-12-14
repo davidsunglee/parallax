@@ -22,6 +22,7 @@ import pytest
 
 from reference_harness.case import Case, Model, discover_cases, load_model
 from reference_harness.case_assertions import CaseFailure
+from reference_harness.case_runner import run_case
 from reference_harness.database_binding import LOCATION_KEYS, PhysicalTable, resolve_binding
 from reference_harness.ddl_builder import ddl_for, declared_contributors
 from reference_harness.object_query_oracle import assert_case_read
@@ -29,7 +30,16 @@ from reference_harness.storage_layout import derived_primary_key_index
 from reference_harness.table_state import read_table
 from reference_harness.write_plan import has_temporal_gate, insert_value_rows, write_column_order
 from reference_harness.write_sequence import _observed_milestone_start
-from scripted_provider import assert_write_judged
+from scripted_provider import (
+    Affected,
+    Ddl,
+    Executed,
+    Queried,
+    Reset,
+    Rows,
+    ScriptedProvider,
+    assert_write_judged,
+)
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 COMPATIBILITY_ROOT = _REPO_ROOT / "core" / "compatibility"
@@ -192,6 +202,21 @@ def test_setup_insert_independently_establishes_a_temporal_predecessor(
     prefix: str, dialect: str
 ) -> None:
     assert_write_judged(_setup_document_case(prefix), dialect)
+
+
+@pytest.mark.parametrize("dialect", ["postgres", "mariadb"])
+def test_setup_runs_once_before_the_golden_history_and_table_check(dialect: str) -> None:
+    case = _setup_document_case()
+    (rows,) = case.expected_table_state.values()
+    with ScriptedProvider([Affected(), Affected(), Affected(), Rows(tuple(rows))], dialect) as db:
+        run_case(case, db)
+    reset, ddl, setup, close, insert, observed = db.chronology
+    assert isinstance(reset, Reset)
+    assert isinstance(ddl, Ddl)
+    assert isinstance(setup, Executed) and setup.sql == case.apply[0]["sql"]
+    assert isinstance(close, Executed) and isinstance(insert, Executed)
+    assert [close.sql, insert.sql] == case.golden_statements(dialect)
+    assert isinstance(observed, Queried)
 
 
 @pytest.mark.parametrize("dialect", ["postgres", "mariadb"])
