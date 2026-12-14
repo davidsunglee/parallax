@@ -919,6 +919,38 @@ def _tuple_widths(values: str) -> list[int]:
     return widths
 
 
+def write_column_order(case: Case, entity: Entity) -> tuple[str, ...]:
+    """The Table-Layout Columns a row-owning *entity* writes, in canonical order.
+
+    Every golden write-shape check reads its column sequence here, so the
+    independently compiled layout — not a second effective-definition walk — is
+    what the authored DML is graded against.
+    """
+    view = case.model.storage_layout.entity(entity.canonical_name)
+    if view is None:
+        raise CaseFailure(
+            f"{case.path.name}: {entity.name} owns no rows, so it has no Table Layout to "
+            f"write through."
+        )
+    return tuple(slot.column for slot in view.columns)
+
+
+def golden_set_columns(case: Case, statement: str) -> list[str]:
+    """The columns a golden UPDATE assigns, refusing a statement that assigns none.
+
+    The write lanes reach this having already decided the step emits an UPDATE, so
+    a statement with no `set` clause is an unparseable golden rather than the
+    ordinary "assigns nothing" answer :func:`write_plan.parse_set_columns` gives a
+    caller that has not.
+    """
+    columns = parse_set_columns(statement)
+    if columns is None:
+        raise CaseFailure(
+            f"{case.path.name}: could not parse the SET clause from golden {statement!r}."
+        )
+    return columns
+
+
 def parse_set_columns(statement: str) -> list[str] | None:
     """The columns an UPDATE assigns, in the order its `set` clause renders them, or
     ``None`` when the statement carries no `set` clause at all.
