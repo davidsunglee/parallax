@@ -419,4 +419,6 @@ binary64 spells the written number. A format that hands over a binary64
 alone, such as `serde_json` without that feature, gives the binary64 nearest the number: at
 an integer member an integral binary64 of 2^53 or more is refused, since it
 stands for several integers, and a `float32` member may round twice, once to
-the binary64 and again from it.
+the binary64 and again from it. For authored Wire text, use a deserializer
+that preserves the digits needed for [single rounding](../../../core/spec/m-wire.md),
+such as `serde_json::from_str` with `arbitrary_precision`.

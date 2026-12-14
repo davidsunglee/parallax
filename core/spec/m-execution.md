@@ -83,8 +83,11 @@ snapshot.
 
 A **Model Selection** is a fully prepared, process-local, immutable selection of
 one accepted model, placed by one Database Binding, under one **Model
-Edition**, an opaque nonempty token compared only for equality. Preparation
-requires the binding — no connection default or search path stands in for an
+Edition**, an opaque nonempty token compared only for equality. Within one
+publication history, the publisher MUST NOT reuse an edition token for a
+changed model.
+
+Preparation requires the binding — no connection default or search path stands in for an
 omitted one — and resolves it against the model (`m-database-binding`), so an
 invalid binding or one that cannot place the model is refused before anything
 is served or any runtime opens. Preparation completes every fallible derivation

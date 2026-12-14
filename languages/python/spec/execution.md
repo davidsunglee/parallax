@@ -20,9 +20,9 @@ Supporting a new PostgreSQL major requires a separate compatibility decision.
 `ModelSelection` or raises without exposing a partial selection. `binding` is a
 required `DatabaseBinding` such as `parallax.postgres.PostgresBinding`; omitting
 it raises `UsageError` code `binding-required`, and an invalid or unplaceable
-binding raises `BindingError`. Its `model` is the original Domain Model. Its edition is a nonempty opaque string compared only for equality;
-applications must not reuse a token for a changed model within one publication
-history. A `ServingModel` holds one selection. `publish(candidate, expected=...)`
+binding raises `BindingError`. Its `model` is the original Domain Model. Its
+[Model Edition](../../../core/spec/m-execution.md#model-editions) is a string.
+A `ServingModel` holds one selection. `publish(candidate, expected=...)`
 atomically compares the held selection by identity and either replaces it or
 raises `PublicationConflictError` with the exact `expected` and `held` values.
 Before that, against `expected`, a candidate for another backend raises
