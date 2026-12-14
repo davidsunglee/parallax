@@ -1,0 +1,45 @@
+model: models/account.yaml
+tags: [m-unit-work, m-read-delivery, m-concurrency, m-sql, scenario, paged-delivery, observed-state, slice-snapshot-1]
+shape: scenario
+compileEligibility: { mode: run-only, reason: query-result-dependent }
+given:
+  fixtures: true
+when:
+  uow:
+    concurrency: optimistic
+  scenario:
+    - uow: paged
+      objectQuery:
+        target: parallax.compatibility.Account
+        predicate:
+          "true": {}
+      page: { size: 1, offset: 1 }
+      databaseCalls: 1
+      statements:
+        - sql:
+            postgres: select t0.id, t0.owner, t0.balance, t0.version from px.account t0 order by t0.id asc limit ? offset ?
+            mariadb: select t0.id, t0.owner, t0.balance, t0.version from px.account t0 order by t0.id asc limit ? offset ?
+          binds: [2, 1]
+      referenceSql: select id, owner, balance, version from px.account order by id
+      expectRows:
+        - { id: 2, owner: Linus, balance: "250.00", version: 1 }
+    - uow: paged
+      write:
+        - mutation: amend
+          "on": 0
+          entity: parallax.compatibility.Account
+          row: { id: 2, balance: "225.00" }
+      databaseCalls: 1
+      statements:
+        - sql:
+            postgres: update px.account set balance = ?, version = ? where id = ? and version = ?
+            mariadb: update px.account set balance = ?, version = ? where id = ? and version = ?
+          binds: ["225.00", 2, 2, 1]
+then:
+  databaseCalls: 2
+  tableState:
+    px:
+      account:
+        - { id: 1, owner: Ada, balance: "100.00", version: 1 }
+        - { id: 2, owner: Linus, balance: "225.00", version: 2 }
+        - { id: 3, owner: Grace, balance: "10.00", version: 1 }

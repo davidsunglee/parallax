@@ -1,0 +1,37 @@
+model: models/binding-identifiers.yaml
+tags: [m-unit-work, scenario, observed-state, slice-snapshot-1]
+shape: scenario
+grading: state
+compileEligibility: { mode: run-only, reason: query-result-dependent }
+given:
+  fixtures: true
+when:
+  uow:
+    concurrency: locking
+  scenario:
+    - uow: reassign
+      objectQuery:
+        target: parallax.compatibility.Tick
+        predicate:
+          "true": {}
+      expectRows:
+        - { id: 11, entry_id: 1, note: x }
+        - { id: 12, entry_id: 1, note: "y" }
+    - uow: reassign
+      write:
+        - mutation: replace
+          "on": 0
+          entity: parallax.compatibility.Tick
+          row: { id: 11, entryId: 2 }
+        - mutation: amend
+          "on": 0
+          entity: parallax.compatibility.Tick
+          row: { id: 12, entryId: 2 }
+then:
+  units:
+    reassign: { outcome: committed }
+  tableState:
+    px:
+      tick:
+        - { id: 11, entry_id: 2, note: null }
+        - { id: 12, entry_id: 2, note: "y" }
