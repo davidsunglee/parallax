@@ -416,7 +416,7 @@ def _assert_no_overlap(
                 )
 
 
-def _rows_at_flush(
+def _committed_rows_at_flush(
     scenario: CompiledScenario,
     fate: UnitFate,
     failure: FlushFailure,
@@ -450,27 +450,60 @@ def _rows_at_flush(
     return prior, current
 
 
-def _has_later_gate(
-    submission: Submission,
-    current: list[dict[str, Any]],
-    tx_axis: Axis,
-    valid_axis: Axis,
+def _has_observed_gate(
+    scenario: CompiledScenario,
+    fate: UnitFate,
+    failure: FlushFailure,
+    writers: list[Submission],
+    starting: Mapping[PhysicalTable, list[dict[str, Any]]],
 ) -> bool:
-    """Only the rectangle at validFrom binds the caller's stated revision.
-    Later rectangles in the window gate on the starts the flush reads."""
-    start = _instant(submission.entry.get("validFrom"))
-    until = _instant(submission.entry.get("until"))
-    stated = _instant(submission.entry.get("ifTxStart"))
-    first = any(
-        _instant(row.get(valid_axis.start.column))
-        <= start
-        < _instant(row.get(valid_axis.end.column))
-        and _instant(row.get(tx_axis.start.column)) == stated
-        for row in current
-    )
-    return first and any(
-        start < _instant(row.get(valid_axis.start.column)) < until for row in current
-    )
+    """A caller's start owns its whole predecessor's gate, across all writes
+    of the object in this flush. Only a separate predecessor can conflict."""
+    targets = [s for s in writers if s.kind == "target"]
+    if not targets:
+        return bool(writers)
+    entity = failure.entity
+    axes = {axis.dimension: axis for axis in temporal_axes(entity.runtime_facts)}
+    valid = axes.get("valid-time")
+    tx = axes.get("transaction-time")
+    if valid is None or tx is None:
+        return False
+    identity = _identity(_identity_value(entity, failure.key))
+    _, current = _committed_rows_at_flush(scenario, fate, failure, starting, tx, identity)
+    # A successful flush can replace a predecessor with the attempt's own
+    # successors. Rollback leaves no trace of those starts in the final table.
+    earlier = [
+        submission
+        for flush in fate.flushes[:-1]
+        for submission in flush.flushed
+        if submission.names(entity, failure.key)
+    ]
+    own = _instant(fate.instant)
+    unclaimed = list(current)
+    for target in targets:
+        start = _instant(target.entry.get("validFrom"))
+        stated = _instant(target.entry.get("ifTxStart"))
+        row = next(
+            (
+                r
+                for r in current
+                if _instant(r.get(valid.start.column)) <= start < _instant(r.get(valid.end.column))
+            ),
+            None,
+        )
+        seen = _recorded_predecessor(scenario, target, entity, identity, valid) if earlier else None
+        possible = set[tuple[int, dt.datetime]]()
+        if row is not None:
+            possible.add(_instant(row.get(tx.start.column)))
+            if any(_within_window(row, other, valid) for other in earlier):
+                possible.add(own)
+            if row in unclaimed:
+                unclaimed.remove(row)
+        if seen is not None and _instant(seen.get(tx.start.column)) == own:
+            possible = {own}
+        if stated not in possible:
+            return False
+    return any(_within_window(row, writer, valid) for writer in writers for row in unclaimed)
 
 
 def _assert_failure_subject(
@@ -495,13 +528,7 @@ def _assert_failure_subject(
     elif failure.shortfall == "failedPrecondition":
         able = [s for s in writers if s.kind == "target"]
     elif failure.shortfall == "optimisticConflict":
-        able = [s for s in writers if s.kind == "keyed"]
-        axes = {axis.dimension: axis for axis in temporal_axes(entity.runtime_facts)}
-        if not able and writers and "valid-time" in axes and "transaction-time" in axes:
-            tx = axes["transaction-time"]
-            identity = _identity(_identity_value(entity, failure.key))
-            _, current = _rows_at_flush(scenario, fate, failure, starting, tx, identity)
-            able = [s for s in writers if _has_later_gate(s, current, tx, axes["valid-time"])]
+        able = writers if _has_observed_gate(scenario, fate, failure, writers, starting) else []
     else:
         able = []
     if not able:
@@ -547,7 +574,7 @@ def _assert_overtaken(
     tx_start = tx_axis.start.column
     valid_axis = axes.get("valid-time")
     identity = _identity(_identity_value(entity, failure.key))
-    prior, current = _rows_at_flush(scenario, fate, failure, starting, tx_axis, identity)
+    prior, current = _committed_rows_at_flush(scenario, fate, failure, starting, tx_axis, identity)
     stated = binds_from_stated_start(
         case, entity, [closer.mutation for closer in closers if closer.kind == "target"]
     )
@@ -580,10 +607,8 @@ def _recorded_predecessor(
     identity: str,
     valid_axis: Axis | None,
 ) -> Mapping[str, Any] | None:
-    """The row of *identity* an observed keyed write was handed: the one the
-    find its ``on`` names recorded, else its group's latest reading of it at its
-    ``validFrom``. ``None`` where it writes through its group's own insertion,
-    which it owns rather than closes."""
+    """The row a named find recorded, else the group's latest reading of
+    this object at ``validFrom``. An insertion supplies no predecessor."""
     label = scenario.steps[submission.step].group
     assert label is not None
     if submission.settles_on is not None:

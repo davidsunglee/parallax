@@ -387,6 +387,89 @@ def test_a_keyed_shortfall_follows_the_objects_effective_strategy(
         _grade(case)
 
 
+def test_a_pending_locking_write_protects_the_same_target_window(damaged_case: CaseLoader) -> None:
+    case = damaged_case(_LOCKING_REFUSAL)
+    held, refused = case.scenario[0]["write"]
+    refused["row"]["id"] = held["row"]["id"]
+    with pytest.raises(CaseFailure, match="pending"):
+        _grade(case)
+
+
+def test_a_disjoint_locking_target_can_fail_its_own_acquisition(damaged_case: CaseLoader) -> None:
+    case = damaged_case(_LOCKING_REFUSAL)
+    held, refused = case.scenario[0]["write"]
+    held["row"]["id"] = refused["row"]["id"] = 3
+    held.update(mutation="amendUntil", until="2024-06-01T00:00:00.000000Z")
+    refused["validFrom"] = held["until"]
+    _grade(case)
+
+
+@pytest.mark.parametrize("target_first", [True, False])
+def test_a_composed_version_gate_keeps_the_callers_precondition(
+    damaged_case: CaseLoader, target_first: bool
+) -> None:
+    case = damaged_case(_NON_TEMPORAL)
+    writes = case.scenario[3]["write"]
+    observed, _, target = writes
+    del target["on"]
+    target["ifVersion"] = 1
+    writes[:] = [target, observed] if target_first else [observed, target]
+    _rows(case, "sequence_account")[:] = [dict(_STARTING_ACCOUNTS[0])]
+    failure = {
+        "at": "commit",
+        "entity": "SequenceAccount",
+        "key": {"id": 1},
+        "shortfall": "failedPrecondition",
+    }
+    case.then["units"]["versioned"] = {"outcome": "rolledBack", "flushFailure": failure}
+    _grade(case)
+    failure["shortfall"] = "optimisticConflict"
+    with pytest.raises(CaseFailure, match="no submission pending"):
+        _grade(case)
+
+
+def test_a_later_rectangle_with_its_own_target_start_is_caller_gated(
+    damaged_case: CaseLoader,
+) -> None:
+    case = damaged_case(_ROLLBACK)
+    writes = case.scenario[9]["write"]
+    first = writes[0]
+    first["row"]["id"] = 3
+    first.update(ifTxStart=_T0, validFrom="2024-05-01T00:00:00.000000Z")
+    writes.append(
+        dict(first, ifTxStart=_T1, validFrom=first["until"], until="2024-08-01T00:00:00.000000Z")
+    )
+    failure = case.then["units"]["stale"]["flushFailure"]
+    failure.update(key={"id": 3}, shortfall="optimisticConflict")
+    with pytest.raises(CaseFailure, match="no submission pending"):
+        _grade(case)
+
+
+def test_an_earlier_flush_of_the_failed_group_can_supply_the_starting_rectangle(
+    damaged_case: CaseLoader,
+) -> None:
+    case = damaged_case(_ROLLBACK)
+    earlier = case.scenario[7]["write"][0]
+    earlier["row"]["id"] = 3
+    earlier["ifTxStart"] = _T0
+    read = case.scenario[8]
+    read["objectQuery"]["predicate"]["eq"]["value"] = 3
+    read["expectRows"][0].update(id=3, label="c", memo={"note": "n3"})
+    later = case.scenario[9]["write"][0]
+    later["row"]["id"] = 3
+    later.update(validFrom=earlier["validFrom"], ifTxStart=earlier["at"])
+    failure = case.then["units"]["stale"]["flushFailure"]
+    failure.update(key={"id": 3}, shortfall="optimisticConflict")
+    _grade(case)
+    later["ifTxStart"] = _T0
+    with pytest.raises(CaseFailure, match="no submission pending"):
+        _grade(case)
+    later["ifTxStart"] = earlier["at"]
+    later["until"] = "2024-06-01T00:00:00.000000Z"
+    with pytest.raises(CaseFailure, match="no submission pending"):
+        _grade(case)
+
+
 def test_an_optimistic_target_can_conflict_only_on_a_later_rectangle_in_its_window(
     damaged_case: CaseLoader,
 ) -> None:
