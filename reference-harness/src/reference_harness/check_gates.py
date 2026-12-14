@@ -601,7 +601,7 @@ def _check_scope_merge_gate(
                 f"`{merge}` does not compose `{aggregate}`; §7 excludes only the classes "
                 f"it names, and `{scheduling_class}` is not one of them",
             )
-    yield from _check_scope_merge_gate_runs(repository, scope, reached)
+    yield from _check_merge_gate_runs(repository, scope)
     omitted = [cls for cls in known if not _SCHEDULING_CLASSES[cls].merge_gate]
     if omitted:
         yield from _check_scope_complete_aggregate(repository, scope, omitted)
@@ -633,34 +633,59 @@ def _check_language_gates_composed_by_repository(
                 )
 
 
-def _check_scope_merge_gate_runs(
-    repository: _Repository, scope: str, reached: set[str]
+def _check_merge_gate_runs(
+    repository: _Repository, scope: str | None = None
 ) -> Iterator[Diagnostic]:
-    """What `<scope>-check` runs against `check`: the scope's coverage commands
-    `check` runs, and no command an excluded class's aggregate owns."""
-    merge = f"{scope}-check"
-    if repository.declares(MERGE_AGGREGATE):
-        for owner in repository.execution_owners(MERGE_AGGREGATE):
-            recipe = repository.graph.recipe(owner)
-            if recipe.scope == scope and recipe.operation == "coverage" and owner not in reached:
-                yield Diagnostic(
-                    "incomplete-merge-gate",
-                    f"`{merge}` does not run `{owner}`; a merge gate composes the coverage "
-                    f"commands reading its classes, as `{MERGE_AGGREGATE}` does",
-                )
-    runs = set(repository.execution_owners(merge))
+    """Check execution owners as well as class names: a gate can reach a class's
+    work directly, and coverage and graph checks can live outside all classes."""
+    merge = MERGE_AGGREGATE if scope is None else f"{scope}-check"
+    runs = repository.blocking_owners(merge)
+    excluded: set[str] = set()
     for scheduling_class in repository.scheduling_classes:
         aggregate = f"check-{scheduling_class}"
         known = _SCHEDULING_CLASSES.get(scheduling_class)
         if known is None or known.merge_gate or not repository.declares(aggregate):
             continue
-        excluded = runs & set(repository.execution_owners(aggregate))
-        if excluded:
+        owners = repository.blocking_owners(aggregate)
+        excluded.update(owners)
+        if leaked := runs & owners:
             yield Diagnostic(
                 "excluded-class-in-merge-gate",
-                f"`{merge}` runs {', '.join(sorted(excluded))}, which the `{scheduling_class}` "
+                f"`{merge}` runs {', '.join(sorted(leaked))}, which the `{scheduling_class}` "
                 f"class owns; §7 excludes that class from a merge gate",
             )
+
+    if scope is None:
+        required = repository.blocking_owners(COMPLETE_AGGREGATE) - excluded
+        if not _runs_graph_check(repository, runs):
+            yield Diagnostic(
+                "missing-graph-check",
+                f"`{merge}` must run the blocking graph check (§8)",
+            )
+    elif repository.declares(MERGE_AGGREGATE):
+        required = {
+            owner
+            for owner in repository.blocking_owners(MERGE_AGGREGATE)
+            if (recipe := repository.graph.recipe(owner)).scope == scope
+            and recipe.operation == "coverage"
+        }
+    else:
+        return
+    for missing in sorted(required - runs):
+        yield Diagnostic(
+            "incomplete-merge-gate",
+            f"`{merge}` does not run `{missing}`, a required blocking command",
+        )
+
+
+def _runs_graph_check(repository: _Repository, owners: set[str]) -> bool:
+    return any(
+        _invokes_module(_shell_tokens(command), "reference_harness.check_gates")
+        for owner in owners
+        if (recipe := repository.graph.recipe(owner)).operation == "check"
+        for line in recipe.body
+        for command in _COMMAND_SEPARATOR_RE.split(line)
+    )
 
 
 def _check_scope_complete_aggregate(
@@ -777,6 +802,7 @@ def _check_repository_aggregates(repository: _Repository) -> Iterator[Diagnostic
             )
             return
     yield from _check_top_level_aggregates(repository)
+    yield from _check_merge_gate_runs(repository)
     yield from _check_class_aggregate_overlap(repository)
 
 
@@ -1146,12 +1172,6 @@ _RELEVANT_OUTPUT = "relevant"
 _VERDICT_MODULE = "reference_harness.cloud_verdict"
 """The supervisor a verdict job runs."""
 
-_VERDICT_INVOCATIONS = (
-    ("python", "-m", _VERDICT_MODULE),
-    ("uv", "run", "python", "-m", _VERDICT_MODULE),
-)
-"""The command lines that run the supervisor, as they begin."""
-
 _EVENT_CONDITION_RE = re.compile(r"^github\.event_name\s*==\s*'([a-z_]+)'$")
 _ORDINARY_TRIGGERS = frozenset({"push", "pull_request"})
 
@@ -1205,7 +1225,7 @@ def _check_verdict_job(
         argument
         for command in job.commands
         for line in command.splitlines()
-        if _invokes_verdict(tokens := _shell_tokens(line))
+        if _invokes_module(tokens := _shell_tokens(line), _VERDICT_MODULE)
         for flag, argument in itertools.pairwise(tokens)
         if flag == "--job"
     }
@@ -1217,8 +1237,10 @@ def _check_verdict_job(
         )
 
 
-def _invokes_verdict(tokens: Sequence[str]) -> bool:
-    return any(tuple(tokens[: len(start)]) == start for start in _VERDICT_INVOCATIONS)
+def _invokes_module(tokens: Sequence[str], module: str) -> bool:
+    if tuple(tokens[:2]) == ("uv", "run"):
+        tokens = tokens[2:]
+    return tuple(tokens[:3]) == ("python", "-m", module)
 
 
 def _event_conditioned(condition: str | None, *, scheduled_database: bool = False) -> bool:

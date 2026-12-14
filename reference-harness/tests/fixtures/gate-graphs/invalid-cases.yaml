@@ -229,6 +229,30 @@
   message: "`python-check-all` does not compose `python-check`"
   problems: 1
 
+- name: merge-gate-without-a-graph-check
+  file: justfile
+  old: "cd {{harness}} && uv run python -m reference_harness.check_gates .."
+  new: "echo skipped"
+  code: missing-graph-check
+  message: "`check` must run the blocking graph check"
+  problems: 1
+
+- name: merge-gate-reaching-cost-without-class-aggregate
+  file: justfile
+  old: "check: check-gates check-lanes"
+  new: "check: check-gates check-lanes python-test-cost"
+  code: excluded-class-in-merge-gate
+  message: "`check` runs python-test-cost, which the `cost` class owns"
+  problems: 1
+
+- name: merge-gate-reaching-cloud-without-class-aggregate
+  file: justfile
+  old: "check: check-gates check-lanes"
+  new: "check: check-gates check-lanes python-test-cloud"
+  code: excluded-class-in-merge-gate
+  message: "`check` runs python-test-cloud, which the `cloud` class owns"
+  problems: 1
+
 - name: class-aggregate-omitting-a-scope
   file: justfile
   old: "check-dbfree: core-check lint-markdown lint-duplication harness-check-dbfree infra-check-dbfree python-check-dbfree"
