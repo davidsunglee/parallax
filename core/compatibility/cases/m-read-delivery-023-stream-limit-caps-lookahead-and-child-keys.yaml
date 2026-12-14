@@ -1,0 +1,73 @@
+model: models/orders.yaml
+tags: [m-read-delivery, m-snapshot-read, m-object-query, m-read-planning, stream, streamed-delivery, limit, to-many, relationship, graph, materialization, slice-snapshot-1]
+shape: read
+compileEligibility:
+  mode: run-only
+  reason: query-result-dependent
+  note: "Continuation binds use the last delivered key and child fetches use the kept roots."
+when:
+  objectQuery:
+    target: parallax.compatibility.Order
+    predicate:
+      in:
+        path: parallax.compatibility.Order.id
+        values:
+          - 1
+          - 2
+          - 3
+          - 42
+    limit: 3
+    includes:
+      - segments:
+          - rel: parallax.compatibility.Order.items
+  stream:
+    batchSize: 2
+then:
+  statements:
+    - sql:
+        postgres: select t0.id, t0.name, t0.sku, t0.qty, t0.price, t0.active, t0.ordered_on, t0.id parallax_seek_0 from px.orders t0 where t0.id = any(cast(? as bigint[])) order by t0.id asc limit ?
+        mariadb: select t0.id, t0.name, t0.sku, t0.qty, t0.price, t0.active, t0.ordered_on, t0.id parallax_seek_0 from px.orders t0 where t0.id in (?, ?, ?, ?) order by t0.id asc limit ?
+      binds: { postgres: [[1, 2, 3, 42], 3], mariadb: [1, 2, 3, 42, 3] }
+    - sql:
+        postgres: select t0.id, t0.order_id, t0.sku, t0.quantity, t0.shipped_on from px.order_item t0 where t0.order_id = any(cast(? as bigint[])) order by t0.id desc
+        mariadb: select t0.id, t0.order_id, t0.sku, t0.quantity, t0.shipped_on from px.order_item t0 where t0.order_id in (?, ?) order by t0.id desc
+      binds: { postgres: [[1, 2]], mariadb: [1, 2] }
+    - sql:
+        postgres: select u.id, u.name, u.sku, u.qty, u.price, u.active, u.ordered_on, u.parallax_seek_0 from ((select t0.id, t0.name, t0.sku, t0.qty, t0.price, t0.active, t0.ordered_on, t0.id parallax_seek_0 from px.orders t0 where t0.id = any(cast(? as bigint[])) and t0.id >= ? and (t0.id > ? or t0.id is null) order by t0.id asc limit ?) union all (select t0.id, t0.name, t0.sku, t0.qty, t0.price, t0.active, t0.ordered_on, t0.id parallax_seek_0 from px.orders t0 where t0.id = any(cast(? as bigint[])) and t0.id is null order by t0.id asc limit ?)) u order by u.parallax_seek_0 asc limit ?
+        mariadb: select t0.id, t0.name, t0.sku, t0.qty, t0.price, t0.active, t0.ordered_on, t0.id parallax_seek_0 from px.orders t0 where t0.id in (?, ?, ?, ?) and t0.id >= ? and t0.id > ? order by t0.id asc limit ?
+      binds: { postgres: [[1, 2, 3, 42], 2, 2, 1, [1, 2, 3, 42], 1, 1], mariadb: [1, 2, 3, 42, 2, 2, 1] }
+    - sql:
+        postgres: select t0.id, t0.order_id, t0.sku, t0.quantity, t0.shipped_on from px.order_item t0 where t0.order_id = any(cast(? as bigint[])) order by t0.id desc
+        mariadb: select t0.id, t0.order_id, t0.sku, t0.quantity, t0.shipped_on from px.order_item t0 where t0.order_id in (?) order by t0.id desc
+      binds: { postgres: [[3]], mariadb: [3] }
+  referenceSql: select id, name, sku, qty, price, active, ordered_on from px.orders where id in (1, 2, 3, 42) order by id limit 3
+  graph:
+    Order:
+      - id: 1
+        name: Ada
+        sku: A-100
+        qty: 5
+        price: "10.50"
+        active: true
+        orderedOn: 2024-01-05
+        items:
+          - { id: 12, orderId: 1, sku: B-200, quantity: 1, shippedOn: 2024-02-15 }
+          - { id: 11, orderId: 1, sku: A-100, quantity: 2, shippedOn: null }
+      - id: 2
+        name: Linus
+        sku: B-200
+        qty: 10
+        price: "20.00"
+        active: true
+        orderedOn: 2024-02-10
+        items:
+          - { id: 21, orderId: 2, sku: A-300, quantity: 4, shippedOn: 2024-02-20 }
+      - id: 3
+        name: ada
+        sku: A-300
+        qty: 15
+        price: "30.25"
+        active: false
+        orderedOn: 2024-03-15
+        items: []
+  databaseCalls: 4

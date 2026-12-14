@@ -1,0 +1,40 @@
+model: models/document-codec.yaml
+tags: [m-document-codec, m-wire, m-value-object, m-sql, write-sequence, insert, json, slice-snapshot-1]
+shape: writeSequence
+when:
+  writeSequence:
+    - mutation: insert
+      entity: parallax.compatibility.Sample
+      statements: 1
+      note: the integer and decimal round to the same even Float32, and the shortest spelling of the last value breaks a decimal tie
+      rows:
+        - {id: 180, label: Integer, profile: {ratio: 16777217}}
+        - {id: 181, label: Decimal, profile: {ratio: 16777217.0}}
+        - {id: 182, label: Shortest, profile: {ratio: 1048576.25}}
+then:
+  statements:
+    - sql:
+        postgres: insert into px.sample(id, label, profile) select * from unnest(cast(? as bigint[]), cast(? as text[]), cast(? as jsonb[]))
+        mariadb: insert into px.sample(id, label, profile) values (?, ?, ?), (?, ?, ?), (?, ?, ?)
+      binds:
+        postgres:
+          - [180, 181, 182]
+          - [Integer, Decimal, Shortest]
+          - [{ratio: 16777216, entries: []}, {ratio: 16777216, entries: []}, {ratio: 1048576.2, entries: []}]
+        mariadb:
+          - 180
+          - Integer
+          - {ratio: 16777216, entries: []}
+          - 181
+          - Decimal
+          - {ratio: 16777216, entries: []}
+          - 182
+          - Shortest
+          - {ratio: 1048576.2, entries: []}
+  tableState:
+    px:
+      sample:
+        - {id: 180, label: Integer, profile: {ratio: 16777216, entries: []}}
+        - {id: 181, label: Decimal, profile: {ratio: 16777216, entries: []}}
+        - {id: 182, label: Shortest, profile: {ratio: 1048576.2, entries: []}}
+  databaseCalls: 1

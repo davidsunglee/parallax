@@ -1,0 +1,26 @@
+model: models/tariff.yaml
+tags: [m-navigate, m-object-query, m-temporal-read, m-predicate, temporal, bitemporal, relationship, propagation, mixed, slice-snapshot-1]
+shape: read
+when:
+  objectQuery:
+    target: parallax.compatibility.Tariff
+    predicate:
+      any:
+        path: parallax.compatibility.Tariff.rates
+        where:
+          eq: { path: cents, value: 20 }
+    temporal:
+      transaction-time:
+        asOf: "2024-02-01T00:00:00.000000Z"
+then:
+  statements:
+    - sql:
+        postgres: select t0.id, t0.name, t0.in_z, t0.out_z from px.tariff t0 where exists (select 1 from px.tariff_rate t1 where t1.tariff_id = t0.id and t1.cents = ? and t1.thru_z = ? and t1.in_z <= ? and t1.out_z > ?) and t0.in_z <= ? and t0.out_z > ?
+        mariadb: select t0.id, t0.name, t0.in_z, t0.out_z from px.tariff t0 where exists (select 1 from px.tariff_rate t1 where t1.tariff_id = t0.id and t1.cents = ? and t1.thru_z = ? and t1.in_z <= ? and t1.out_z > ?) and t0.in_z <= ? and t0.out_z > ?
+      binds: [20, infinity, "2024-02-01T00:00:00.000000Z", "2024-02-01T00:00:00.000000Z", "2024-02-01T00:00:00.000000Z", "2024-02-01T00:00:00.000000Z"]
+  referenceSql:
+    postgres: select id, name, in_z, out_z from px.tariff where in_z <= '2024-02-01T00:00:00Z' and out_z > '2024-02-01T00:00:00Z' and id in (select tariff_id from px.tariff_rate where cents = 20 and thru_z = 'infinity' and in_z <= '2024-02-01T00:00:00Z' and out_z > '2024-02-01T00:00:00Z')
+    mariadb: select id, name, in_z, out_z from px.tariff where in_z <= '2024-02-01' and out_z > '2024-02-01' and id in (select tariff_id from px.tariff_rate where cents = 20 and thru_z = '9999-12-31 23:59:59.999999' and in_z <= '2024-02-01' and out_z > '2024-02-01')
+  rows:
+    - { id: 1, name: Urban, in_z: "2024-01-01T00:00:00.000000Z", out_z: infinity }
+  databaseCalls: 1

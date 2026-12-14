@@ -1,0 +1,22 @@
+entities:
+  - name: Tariff
+    namespace: parallax.compatibility
+    table: tariff
+    temporality: transaction-time
+    attributes:
+      - { name: id, type: int64, primaryKey: true }
+      - { name: name, type: string, maxLength: 64 }
+    relationships:
+      - name: rates
+        cardinality: one-to-many
+        join:
+          source: id
+          target: { entity: parallax.compatibility.TariffRate, attribute: tariffId }
+  - name: TariffRate
+    namespace: parallax.compatibility
+    table: tariff_rate
+    temporality: bitemporal
+    attributes:
+      - { name: id, type: int64, primaryKey: true }
+      - { name: tariffId, type: int64 }
+      - { name: cents, type: int64 }

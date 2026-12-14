@@ -1,0 +1,60 @@
+model: models/tariff.yaml
+tags: [m-navigate, m-object-query, m-temporal-read, m-read-planning, temporal, bitemporal, relationship, propagation, mixed, slice-snapshot-1]
+shape: read
+compileEligibility:
+  mode: run-only
+  reason: query-result-dependent
+  note: The child statement binds the tariff IDs returned by the root read.
+when:
+  objectQuery:
+    target: parallax.compatibility.Tariff
+    predicate:
+      "true": {}
+    temporal:
+      transaction-time:
+        asOf: "2024-02-01T00:00:00.000000Z"
+    includes:
+      - segments:
+          - rel: parallax.compatibility.Tariff.rates
+then:
+  statements:
+    - sql:
+        postgres: select t0.id, t0.name, t0.in_z, t0.out_z from px.tariff t0 where t0.in_z <= ? and t0.out_z > ?
+        mariadb: select t0.id, t0.name, t0.in_z, t0.out_z from px.tariff t0 where t0.in_z <= ? and t0.out_z > ?
+      binds: ["2024-02-01T00:00:00.000000Z", "2024-02-01T00:00:00.000000Z"]
+    - sql:
+        postgres: select t0.id, t0.tariff_id, t0.cents, t0.from_z, t0.thru_z, t0.in_z, t0.out_z from px.tariff_rate t0 where t0.tariff_id = any(cast(? as bigint[])) and t0.thru_z = ? and t0.in_z <= ? and t0.out_z > ?
+        mariadb: select t0.id, t0.tariff_id, t0.cents, t0.from_z, t0.thru_z, t0.in_z, t0.out_z from px.tariff_rate t0 where t0.tariff_id in (?, ?) and t0.thru_z = ? and t0.in_z <= ? and t0.out_z > ?
+      binds:
+        postgres: [[1, 2], infinity, "2024-02-01T00:00:00.000000Z", "2024-02-01T00:00:00.000000Z"]
+        mariadb: [1, 2, infinity, "2024-02-01T00:00:00.000000Z", "2024-02-01T00:00:00.000000Z"]
+  referenceSql:
+    postgres: select id, name, in_z, out_z from px.tariff where '2024-02-01T00:00:00Z' >= in_z and '2024-02-01T00:00:00Z' < out_z
+    mariadb: select id, name, in_z, out_z from px.tariff where '2024-02-01' >= in_z and '2024-02-01' < out_z
+  graph:
+    Tariff:
+      - id: 1
+        name: Urban
+        txStart: "2024-01-01T00:00:00.000000Z"
+        txEnd: infinity
+        rates:
+          - id: 10
+            tariffId: 1
+            cents: 20
+            validStart: "2024-03-01T00:00:00.000000Z"
+            validEnd: infinity
+            txStart: "2024-01-15T00:00:00.000000Z"
+            txEnd: "2024-04-01T00:00:00.000000Z"
+      - id: 2
+        name: Rural
+        txStart: "2024-01-01T00:00:00.000000Z"
+        txEnd: infinity
+        rates:
+          - id: 20
+            tariffId: 2
+            cents: 10
+            validStart: "2024-03-01T00:00:00.000000Z"
+            validEnd: infinity
+            txStart: "2024-01-15T00:00:00.000000Z"
+            txEnd: "2024-04-01T00:00:00.000000Z"
+  databaseCalls: 2
