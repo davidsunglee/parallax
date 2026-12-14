@@ -1,6 +1,6 @@
 # Contracting a value domain at a position that denotes no stored shape
 # (m-schema-delta): unilateral, and still one physical statement.
-tags: [m-model-evolution, m-schema-delta, evolution, inheritance, slice-snapshot-1]
+tags: [m-schema-delta, m-model-evolution, evolution, inheritance, slice-snapshot-1]
 shape: evolution
 when:
   evolve:

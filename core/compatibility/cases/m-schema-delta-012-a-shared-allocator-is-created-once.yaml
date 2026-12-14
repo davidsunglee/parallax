@@ -1,7 +1,7 @@
 # Provisioning two Entities that share one native allocator (m-schema-delta,
 # m-pk-gen): the allocator's sequence is created once, before the tables that
 # draw from it, however many Entities consume it.
-tags: [m-model-evolution, m-schema-delta, m-pk-gen, evolution, provisioning, slice-snapshot-1]
+tags: [m-schema-delta, m-model-evolution, m-pk-gen, evolution, provisioning, slice-snapshot-1]
 shape: evolution
 when:
   evolve:

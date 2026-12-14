@@ -1,6 +1,6 @@
 # Two expansions at one Column (m-schema-delta): one physical operation, however
 # many facts it widens.
-tags: [m-model-evolution, m-schema-delta, evolution, attribute, slice-snapshot-1]
+tags: [m-schema-delta, m-model-evolution, evolution, attribute, slice-snapshot-1]
 shape: evolution
 when:
   evolve:
