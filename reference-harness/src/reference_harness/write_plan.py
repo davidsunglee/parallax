@@ -35,6 +35,7 @@ import sqlglot
 from sqlglot import exp
 from sqlglot.expressions.core import Expr
 
+from ._sql_placeholders import transparent_placeholder
 from ._statement_bind_inference import ColumnArrayShapeError, column_array_rows
 from .case import Case, Entity, states_revision, write_entry_rows
 from .case_assertions import CaseFailure, write_value_equal
@@ -1082,6 +1083,7 @@ class _ExistingRowWrite(NamedTuple):
 
     table: exp.Table
     conjuncts: tuple[Expr, ...]
+    deletes: bool
 
 
 def _existing_row_write(statement: str, dialect: str) -> _ExistingRowWrite | None:
@@ -1107,7 +1109,9 @@ def _existing_row_write(statement: str, dialect: str) -> _ExistingRowWrite | Non
             return None
         table, where = _dml_target_of(tree), tree.args.get("where")
         if table is not None and isinstance(where, exp.Where):
-            return _ExistingRowWrite(table, tuple(_conjuncts(where.this)))
+            return _ExistingRowWrite(
+                table, tuple(_conjuncts(where.this)), isinstance(tree, exp.Delete)
+            )
     return None
 
 
@@ -1347,6 +1351,68 @@ def assert_write_values(case: Case, expected: list[Any], actual: list[Any], stat
                 f"{case.path.name}: neutral write input value {want!r} != golden bind "
                 f"{got!r} for {statement!r}."
             )
+
+
+def _key_binds(predicate: Expr, column: str, keys: list[Any]) -> list[Any] | None:
+    if len(keys) == 1:
+        return keys if _gates_on(predicate, column) else None
+    left = predicate.this
+    if not isinstance(left, exp.Column) or not _names(left.this, column):
+        return None
+    if isinstance(predicate, exp.In) and len(predicate.expressions) == len(keys):
+        return (
+            keys
+            if all(isinstance(item, exp.Placeholder) for item in predicate.expressions)
+            else None
+        )
+    if isinstance(predicate, exp.EQ) and isinstance(predicate.right, exp.Any):
+        array = predicate.right.this
+        parameter = array.find(exp.Placeholder)
+        if parameter is not None and transparent_placeholder(array, parameter):
+            return [keys]
+    return None
+
+
+def assert_keyed_effect(
+    case: Case,
+    entity: Entity,
+    statement: str,
+    binds: list[Any],
+    dialect: str,
+    *,
+    keys: list[Any],
+    observed: Any = None,
+) -> None:
+    """Check a non-temporal delete against its ordered keys and required guards."""
+    write = _existing_row_write(statement, dialect)
+    table = case.entity_table(entity.canonical_name, dialect)
+    if write is None or not write.deletes or not _names_table(write.table, table):
+        raise CaseFailure(
+            f"{case.path.name}: {entity.name} DELETE must target its own table {table} "
+            f"with a keyed predicate, got {statement!r}."
+        )
+    expected = _key_binds(write.conjuncts[0], entity.identity_column, keys)
+    guards = []
+    if discriminator := tag(entity):
+        guards.append(discriminator)
+    version = version_column(entity)
+    if version is not None and case.concurrency_mode == "optimistic":
+        if observed is None:
+            raise CaseFailure(f"{case.path.name}: an optimistic DELETE requires a version.")
+        guards.append((version, observed))
+    if (
+        expected is None
+        or len(write.conjuncts) != 1 + len(guards)
+        or any(
+            not _gates_on(operand, column)
+            for operand, (column, _) in zip(write.conjuncts[1:], guards, strict=True)
+        )
+    ):
+        raise CaseFailure(
+            f"{case.path.name}: expected a predicate binding {entity.identity_column} "
+            f"then {[column for column, _ in guards]}, got {statement!r}."
+        )
+    assert_write_values(case, expected + [value for _, value in guards], binds, statement)
 
 
 # --- inheritance routing and the tag guard ---------------------------------------

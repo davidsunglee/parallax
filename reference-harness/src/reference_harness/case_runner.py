@@ -61,7 +61,6 @@ from sqlglot import exp
 from . import errors, serde
 from ._case_execution import CaseExecution
 from ._grouped_effects import GroupedEffectShapeError, ungrouped_effect
-from ._sql_placeholders import array_bind_indices
 from .case import (
     Case,
     Entity,
@@ -145,6 +144,7 @@ from .value_object_resolve import REJECTED_RULES, RejectionError
 from .write_plan import (
     OPENING_MUTATIONS,
     assert_inheritance_write_routing,
+    assert_keyed_effect,
     assert_write_values,
     classify_write_row,
     close_address_binds,
@@ -1426,8 +1426,8 @@ def _assert_write_input_columns(case: Case, dialect: str) -> None:
             )
         elif mutation == "insert":
             _assert_insert_input(case, entity, classified, step_statements, step_binds)
-        elif mutation in ("delete",):
-            _assert_delete_input(case, classified, step_statements, step_binds)
+        elif mutation == "delete":
+            _assert_delete_input(case, entity, classified, step_statements, step_binds, dialect)
         elif version_column(entity) is not None:
             _assert_versioned_update_input(
                 case,
@@ -1455,7 +1455,8 @@ def _assert_write_input_columns(case: Case, dialect: str) -> None:
         # the subtype's own table. A no-op on a non-inheritance entity and on a chained
         # INSERT (whose tag COLUMN is cross-checked by _assert_insert_statement /
         # _assert_temporal_input).
-        assert_inheritance_write_routing(case, entity, step_statements, step_binds, dialect)
+        if mutation != "delete":
+            assert_inheritance_write_routing(case, entity, step_statements, step_binds, dialect)
         stmt_index += count
 
 
@@ -1759,53 +1760,25 @@ def _assert_uniform_assignments(
 
 def _assert_delete_input(
     case: Case,
+    entity: Entity,
     classified: list[tuple[dict[str, Any], Any, dict[str, Any], Any]],
     step_statements: list[str],
     step_binds: list[list[Any]],
+    dialect: str,
 ) -> None:
-    # A delete row carries only the pk (the `where` key — no written
-    # columns), so ① supplies no INSERT/SET column list to cross-check; assert the
-    # pk value(s) appear in the DELETE binds.
-    pk_values = [pk for _, pk, _, _ in classified]
-    # A collapsed delete addresses every buffered key in one membership predicate;
-    # a per-row statement needs only the key of the row it deletes.
-    collapsed = len(step_binds) == 1 and len(pk_values) > 1
-    if collapsed:
-        binds = _array_elements(step_statements[0], step_binds[0])
-        # A collapsed membership binds EXACTLY the buffered pks, in ① order — the
-        # same exact-bind discipline the insert/update input cross-checks apply. Require
-        # positional bind equality against the pk list, rejecting a reordered, duplicated,
-        # or extra bind (not the weaker "every pk appears somewhere", which tolerated all
-        # three): the golden's binds MUST equal the pk list one-for-one and in order.
-        if len(binds) != len(pk_values) or any(
-            not write_value_equal(pk, bind) for pk, bind in zip(pk_values, binds, strict=False)
-        ):
-            raise CaseFailure(
-                f"{case.path.name}: the collapsed DELETE binds {binds} MUST equal the "
-                f"neutral write input pk value(s) {pk_values} exactly and in order "
-                f"(no reorder, duplicate, or extra bind)."
-            )
+    if len(step_statements) == 1 and len(classified) > 1 and version_column(entity) is None:
+        keys = [pk for _, pk, _, _ in classified]
+        assert_keyed_effect(case, entity, step_statements[0], step_binds[0], dialect, keys=keys)
         return
-    for binds in step_binds:
-        if not any(write_value_equal(pk, bind) for pk in pk_values for bind in binds):
-            raise CaseFailure(
-                f"{case.path.name}: the neutral write input pk value(s) {pk_values} appear "
-                f"in none of the DELETE binds {binds}."
-            )
-
-
-def _array_elements(statement: str, binds: list[Any]) -> list[Any]:
-    """*binds* with each array the PostgreSQL *statement* binds whole spread into
-    its elements in place, so a key membership bound as one array reads as the
-    same keys its expanded `in (?, …)` form binds one by one."""
-    arrays = array_bind_indices(statement)
-    spread: list[Any] = []
-    for index, bind in enumerate(binds):
-        if index in arrays and isinstance(bind, list):
-            spread.extend(bind)
-        else:
-            spread.append(bind)
-    return spread
+    if len(step_statements) != len(classified):
+        raise CaseFailure(
+            f"{case.path.name}: expected one DELETE per key, found {len(step_statements)} "
+            f"statements for {len(classified)} keys."
+        )
+    for (_, pk, _, observed), statement, binds in zip(
+        classified, step_statements, step_binds, strict=True
+    ):
+        assert_keyed_effect(case, entity, statement, binds, dialect, keys=[pk], observed=observed)
 
 
 def _assert_temporal_input(
