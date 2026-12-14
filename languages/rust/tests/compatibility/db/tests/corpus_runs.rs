@@ -3,6 +3,8 @@
 
 #[path = "../../claim.rs"]
 mod claim;
+#[path = "../../comparison.rs"]
+mod comparison;
 #[path = "../../goldens.rs"]
 mod goldens;
 
@@ -10,6 +12,7 @@ use std::cmp::Ordering;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use comparison::canonical;
 use goldens::{Read, emitted, get, root, sequence, stated, text};
 use parallax_conformance::Adapter;
 use parallax_core::{
@@ -41,23 +44,6 @@ fn stated_calls(steps: &[JsonValue]) -> JsonValue {
             })
             .collect(),
     )
-}
-
-/// `value` as a comparison reads it: every mapping's entries in key order,
-/// since a mapping's equality ignores the order its keys are written in.
-fn canonical(value: &JsonValue) -> JsonValue {
-    match value {
-        JsonValue::Mapping(mapping) => {
-            let mut entries: Vec<(String, JsonValue)> = mapping
-                .iter()
-                .map(|(key, value)| (key.to_owned(), canonical(value)))
-                .collect();
-            entries.sort_by(|(left, _), (right, _)| left.cmp(right));
-            JsonValue::Mapping(Mapping::from_entries(entries).unwrap())
-        }
-        JsonValue::Sequence(items) => JsonValue::Sequence(items.iter().map(canonical).collect()),
-        other => other.clone(),
-    }
 }
 
 /// Rows as their order-insensitive comparison reads them, where `rows` is
@@ -526,8 +512,8 @@ fn disagreements(path: &Path, case: &JsonValue, envelope: &JsonValue) -> Vec<Str
     let shape = text(get(case, "shape"));
     if shape == "rejected" {
         check(
-            observed("rejectedRule") == get(&then, "rejectedRule"),
-            "rejectedRule",
+            comparison::refused(&then, observations, get(envelope, "emissions")),
+            &format!("rejection: observed {observations:?}, stated {then:?}"),
         );
         return found;
     }

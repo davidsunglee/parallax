@@ -1,6 +1,9 @@
 //! The adapter's command line: one JSON envelope per command on stdout, and
 //! the contract's exit status.
 
+#[path = "../../comparison.rs"]
+mod comparison;
+
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
@@ -155,6 +158,49 @@ fn run_answers_a_claimed_rejected_model_with_its_rule_and_no_database_call() {
         observations.get("databaseCalls"),
         Some(&JsonValue::Integer(Integer::from(0)))
     );
+}
+
+#[test]
+fn a_model_refusal_grades_exactly_the_ordered_issues_and_related_locations() {
+    let path =
+        "core/compatibility/cases/m-pk-gen-027-subtype-sequence-redeclares-the-family-key.yaml";
+    let answer = invoke(&["run", "--case", path, "--profile", "pg-full"]);
+    let run = envelope(&answer);
+    assert_eq!(answer.exit_code, 0);
+    common(&run, "run", "ok");
+
+    let agrees = |issues: &str| {
+        let then = parallax_yaml_json::parse_yaml(&format!("rejectedIssues: [{issues}]")).unwrap();
+        comparison::refused(&then, run.get("observations"), run.get("emissions"))
+    };
+    let family = |related: &str| {
+        format!(
+            "{{location: {{entity: billing.Refund}}, code: inheritance-primary-key-multiple, related: [{related}]}}"
+        )
+    };
+    let inherited = "{attribute: billing.Payment.id}";
+    let local = "{attribute: billing.Refund.refundId}";
+    let first = family(&format!("{inherited}, {local}"));
+    let second =
+        format!("{{code: pk-gen-key-sequence-subtype-override, location: {local}, related: []}}");
+    assert!(agrees(&format!("{first}, {second}")));
+    for wrong in [
+        first.clone(),
+        format!("{first}, {second}, {second}"),
+        format!("{second}, {first}"),
+        format!("{}, {second}", family(inherited)),
+        format!(
+            "{}, {second}",
+            family(&format!("{inherited}, {local}, {local}"))
+        ),
+        format!(
+            "{}, {second}",
+            family(&format!("{inherited}, {{attribute: Other.id}}"))
+        ),
+        format!("{}, {second}", family(&format!("{local}, {inherited}"))),
+    ] {
+        assert!(!agrees(&wrong), "{wrong}");
+    }
 }
 
 #[test]

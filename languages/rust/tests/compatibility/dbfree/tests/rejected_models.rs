@@ -1,10 +1,12 @@
 //! Rejected cases through the adapter. Every rejected case the adapter's claim
-//! selects is answered by `run` with exactly its rule, and every unclaimed
+//! selects is answered by `run` with exactly its refusal, and every unclaimed
 //! case is unsupported. Every model rejection of the slice whose modules are formation's
-//! owners and frontends is graded with the same rule function, claimed or not.
+//! owners and frontends is graded with the same diagnosis, claimed or not.
 
 #[path = "../../claim.rs"]
 mod claim;
+#[path = "../../comparison.rs"]
+mod comparison;
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -23,13 +25,14 @@ const PROFILE: &str = "pg-full";
 /// The cases whose inline model breaks a family shape the schema itself
 /// refuses, which strict ingestion reports as a schema error and the family
 /// diagnosis answers with the case's rule.
-const SCHEMA_REFUSED_FAMILY_SHAPES: [&str; 6] = [
+const SCHEMA_REFUSED_FAMILY_SHAPES: [&str; 7] = [
     "m-inheritance-024-rejected-abstract-root-with-table.yaml",
     "m-inheritance-025-rejected-strategy-redeclared.yaml",
     "m-inheritance-029-rejected-abstract-subtype-with-table.yaml",
     "m-inheritance-030-rejected-tpcs-root-tag.yaml",
     "m-inheritance-175-rejected-tph-root-without-table.yaml",
     "m-inheritance-177-rejected-tpcs-abstract-subtype-with-table.yaml",
+    "m-inheritance-192-descendant-repeats-default-persistence.yaml",
 ];
 
 /// The storage-layout cases whose models need value objects.
@@ -113,13 +116,12 @@ impl Case {
             .filter(|tag| claim::names_a_module(tag))
     }
 
-    fn model(&self) -> Option<&Mapping> {
-        let when = mapping(self.value.get("when")?, "when");
-        when.get("model").map(|model| mapping(model, "the model"))
+    fn model(&self) -> Option<&JsonValue> {
+        mapping(self.value.get("when")?, "when").get("model")
     }
 
-    fn rule(&self) -> Option<&str> {
-        text(mapping(self.value.get("then")?, "then"), "rejectedRule")
+    fn then(&self) -> &JsonValue {
+        self.value.get("then").unwrap()
     }
 
     fn is_rejected_model(&self) -> bool {
@@ -174,7 +176,7 @@ fn formation_owners() -> BTreeSet<String> {
 }
 
 /// The slice's model rejections whose every module is a formation owner or
-/// frontend, selected without reading the rule they expect.
+/// frontend, selected without reading the refusal they expect.
 fn formation_cases<'c>(corpus: &'c [Case], slices: &[&str]) -> Vec<&'c Case> {
     let owners = formation_owners();
     corpus
@@ -202,36 +204,16 @@ fn claims(capabilities: &Mapping, command: &str, dialect: &str, case: &Case) -> 
 fn run_mismatch(adapter: &Adapter, case: &Case) -> Option<String> {
     let run = adapter.run(&case.path, PROFILE).unwrap();
     let envelope = json(&run);
-    let observations = envelope
-        .get("observations")
-        .map(|observations| mapping(observations, "observations"));
-    let answered = (
-        run.exit_code(),
-        text(&envelope, "status"),
-        text(&envelope, "case"),
-        text(&envelope, "profile"),
-        envelope.get("emissions"),
-        observations.and_then(|observations| observations.get("databaseCalls")),
-        observations.and_then(|observations| text(observations, "rejectedRule")),
-    );
-    match answered {
-        (
-            0,
-            Some("ok"),
-            Some(echoed),
-            Some(PROFILE),
-            Some(JsonValue::Sequence(emissions)),
-            Some(JsonValue::Integer(calls)),
-            Some(rule),
-        ) if echoed == case.reference
-            && emissions.is_empty()
-            && calls.as_i64() == Some(0)
-            && Some(rule) == case.rule() =>
-        {
-            None
-        }
-        _ => Some(run.to_json()),
-    }
+    let matches = run.exit_code() == 0
+        && text(&envelope, "status") == Some("ok")
+        && text(&envelope, "case") == Some(&case.reference)
+        && text(&envelope, "profile") == Some(PROFILE)
+        && comparison::refused(
+            case.then(),
+            envelope.get("observations"),
+            envelope.get("emissions"),
+        );
+    (!matches).then(|| run.to_json())
 }
 
 #[test]
@@ -280,22 +262,20 @@ fn every_claimed_rejected_case_is_answered_by_run_and_every_unclaimed_case_is_un
 }
 
 #[test]
-fn every_formation_case_is_refused_with_exactly_its_rule() {
+fn every_formation_case_is_refused_with_exactly_its_diagnosis() {
     let capabilities = capabilities(&adapter());
     let corpus = corpus();
     let judged = formation_cases(&corpus, &slices(&capabilities));
     let failures: Vec<String> = judged
         .iter()
         .filter_map(|case| {
-            let model = JsonValue::Mapping(case.model().unwrap().clone());
-            match (parallax_conformance::rejected_rule(&model), case.rule()) {
-                (Ok(rule), Some(expected)) if rule == expected => None,
-                (Ok(rule), expected) => Some(format!(
-                    "{}: refused with {rule}, expected {expected:?}",
-                    case.name
-                )),
-                (Err(undiagnosed), _) => Some(format!(
-                    "{}: no single rule refuses it: {undiagnosed}",
+            let expected = comparison::rejection(case.then());
+            match parallax_conformance::rejected_model(case.model().unwrap()) {
+                Ok((field, value)) if expected == Some((field, comparison::canonical(&value))) => {
+                    None
+                }
+                actual => Some(format!(
+                    "{}: refused with {actual:?}, expected {expected:?}",
                     case.name
                 )),
             }
@@ -338,8 +318,7 @@ fn strict_ingestion_refuses_each_schema_refused_family_shape_by_the_schema() {
         .iter()
         .filter(|case| SCHEMA_REFUSED_FAMILY_SHAPES.contains(&case.name.as_str()))
         .map(|case| {
-            let model = JsonValue::Mapping(case.model().unwrap().clone());
-            let text = parallax_yaml_json::to_json(&model).unwrap();
+            let text = parallax_yaml_json::to_json(case.model().unwrap()).unwrap();
             (
                 case.name.as_str(),
                 parallax_descriptor::from_json(&text).err(),

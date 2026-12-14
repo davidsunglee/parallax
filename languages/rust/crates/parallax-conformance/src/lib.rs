@@ -161,8 +161,8 @@ impl Adapter {
     }
 
     /// The `run` envelope of the case at `case` under the profile named
-    /// `profile`. A claimed rejected case is answered with its rule, with no
-    /// emission and no database call: a model by [`rejected_rule`], a binding
+    /// `profile`. A claimed rejected case is answered with its rule or issues,
+    /// with no emission or database call: a model by [`rejected_model`], a binding
     /// by resolving it, a write by the shipped API over a stand-in, and a
     /// query by the shipped API over a port that fails every statement.
     ///
@@ -188,30 +188,28 @@ impl Adapter {
         let failed = |message: String| {
             Envelope::failed(Command::Run, Diagnostic::new("run-failed", message))
         };
-        let rejected = |rule| Envelope::rejected(Echo::new(&case, dialect), profile.name, rule);
+        let rejected = |field| Envelope::rejected(Echo::new(&case, dialect), profile.name, field);
+        let refused_by = |rule| rejected(envelope::rule_field(rule));
         Ok(match (case.shape.as_str(), case.rejected_input()) {
             _ if case.on_api_lane() => failed(API_LANE.to_owned()),
             _ if case.choreographed() => failed(ROUNDS_LANE.to_owned()),
-            ("rejected", Some(("model", model))) => match rejected_rule(model) {
-                Ok(rule) => rejected(rule),
-                Err(undiagnosed) => {
-                    failed(format!("no single rule refuses the model: {undiagnosed}"))
-                }
-            },
+            ("rejected", Some(("model", model))) => {
+                rejected_model(model).map_or_else(failed, rejected)
+            }
             ("rejected", Some(("write", write))) => {
                 match lanes::rejected_write(&self.root, &case, write) {
-                    Ok(rule) => rejected(rule),
+                    Ok(rule) => refused_by(rule),
                     Err(failure) => failed(format!("no rule refuses the write: {failure}")),
                 }
             }
             ("rejected", Some(("objectQuery", document))) => {
                 match lanes::rejected_query(&self.root, &case, document) {
-                    Ok(rule) => rejected(rule),
+                    Ok(rule) => refused_by(rule),
                     Err(failure) => failed(format!("no rule refuses the query: {failure}")),
                 }
             }
             ("rejected", Some(("binding", document))) => match self.binding_rule(&case, document) {
-                Ok(rule) => rejected(rule),
+                Ok(rule) => refused_by(rule),
                 Err(message) => failed(message),
             },
             ("rejected", input) => failed(format!(
@@ -346,6 +344,21 @@ impl Adapter {
         } else {
             None
         }
+    }
+}
+
+/// The refusal field for an inline model, as observed by `run` even when
+/// grading formation ahead of the adapter's claim.
+///
+/// # Errors
+///
+/// Formation accepted the model, ingestion failed outside the admitted
+/// shapes, or an issue location has no representation in the case format.
+pub fn rejected_model(model: &JsonValue) -> Result<(&'static str, JsonValue), String> {
+    match rejected_rule(model) {
+        Ok(rule) => Ok(envelope::rule_field(rule)),
+        Err(Undiagnosed::Several(issues)) => envelope::issues_field(&issues),
+        Err(reason) => Err(format!("no rule refuses the model: {reason}")),
     }
 }
 
