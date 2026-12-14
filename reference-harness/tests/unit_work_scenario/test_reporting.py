@@ -18,8 +18,7 @@ from reference_harness.case_assertions import CaseFailure
 from reference_harness.case_runner import run_case
 from reference_harness.object_query_oracle import execute as oracle_execute
 from reference_harness.unit_work_scenario import assert_unit_work_scenario
-
-from .conftest import Affected, RefusingProvider, Rows, ScriptedProvider
+from scripted_provider import Affected, RefusingProvider, Rows, ScriptedProvider
 
 _SETTLED = "m-unit-work-015-close-settles-against-the-milestone-its-own-find-observed.yaml"
 _RYOW = "m-unit-work-005-ryow-update.yaml"

@@ -28,8 +28,9 @@ import pytest
 from reference_harness.case import Case, Model, load_model
 from reference_harness.case_assertions import CaseFailure
 from reference_harness.unit_work_scenario import assert_unit_work_scenario
+from scripted_provider import RefusingProvider
 
-from .conftest import COMPATIBILITY_ROOT, RefusingProvider, assert_judged
+from .conftest import COMPATIBILITY_ROOT, assert_judged
 
 _SETTLED = "m-unit-work-015-close-settles-against-the-milestone-its-own-find-observed.yaml"
 

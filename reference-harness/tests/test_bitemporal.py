@@ -23,8 +23,6 @@ import pytest
 from reference_harness.case import Case, Model, discover_cases, load_model
 from reference_harness.case_assertions import CaseFailure
 from reference_harness.case_runner import (
-    _assert_write_input_columns,
-    _assert_write_step_count,
     _observed_milestone_start,
     _write_column_order,
 )
@@ -34,6 +32,7 @@ from reference_harness.object_query_oracle import assert_case_read
 from reference_harness.storage_layout import derived_primary_key_index
 from reference_harness.table_state import read_table
 from reference_harness.write_plan import has_temporal_gate, insert_value_rows
+from scripted_provider import assert_write_judged
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 COMPATIBILITY_ROOT = _REPO_ROOT / "core" / "compatibility"
@@ -130,7 +129,7 @@ def test_until_trio_write_step_counts_are_consistent() -> None:
     for case in write_cases:
         # Must not raise: per-step counts sum to the DML count and databaseCalls,
         # including the 4-statement updateUntil and 3-statement terminateUntil.
-        _assert_write_step_count(case, "postgres")
+        assert_write_judged(case, "postgres")
 
 
 def _selection_body(tag: str, fields: dict[str, str]) -> Any:
@@ -167,7 +166,7 @@ def test_temporal_write_input_at_corruption_is_rejected() -> None:
     # `at`, never read from the golden).
     step["at"] = "1999-12-31T00:00:00+00:00"
     with pytest.raises(CaseFailure):
-        _assert_write_input_columns(case, "postgres")
+        assert_write_judged(case, "postgres")
 
 
 def test_a_temporal_write_step_of_several_rows_is_not_graded_from_its_first() -> None:
@@ -181,7 +180,7 @@ def test_a_temporal_write_step_of_several_rows_is_not_graded_from_its_first() ->
     step = next(s for s in case.write_sequence if s.get("rows"))
     step["rows"] = [*step["rows"], dict(step["rows"][0])]
     with pytest.raises(CaseFailure, match="author a temporal step per row"):
-        _assert_write_input_columns(case, "postgres")
+        assert_write_judged(case, "postgres")
 
 
 def _setup_document_case(prefix: str = "m-temporal-write-011") -> Case:
@@ -195,7 +194,7 @@ def _setup_document_case(prefix: str = "m-temporal-write-011") -> Case:
 def test_setup_insert_independently_establishes_a_temporal_predecessor(
     prefix: str, dialect: str
 ) -> None:
-    _assert_write_input_columns(_setup_document_case(prefix), dialect)
+    assert_write_judged(_setup_document_case(prefix), dialect)
 
 
 @pytest.mark.parametrize("dialect", ["postgres", "mariadb"])
@@ -204,7 +203,7 @@ def test_setup_predecessor_columns_need_not_follow_layout_order(dialect: str) ->
     setup = case.apply[0]
     setup["sql"] = "insert into px.voyage(payload, out_z, id, in_z) values (?, ?, ?, ?)"
     setup["binds"] = [setup["binds"][index] for index in (3, 2, 0, 1)]
-    _assert_write_input_columns(case, dialect)
+    assert_write_judged(case, dialect)
 
 
 @pytest.mark.parametrize(
@@ -219,14 +218,14 @@ def test_setup_predecessor_must_match_the_key_start_and_open_end(index: int, val
     case = _setup_document_case()
     case.apply[0]["binds"][index] = value
     with pytest.raises(CaseFailure):
-        _assert_write_input_columns(case, "postgres")
+        assert_write_judged(case, "postgres")
 
 
 def test_setup_predecessor_does_not_trust_the_golden_gate_bind() -> None:
     case = _setup_document_case()
     case.then["statements"][0]["binds"][-1] = "2025-12-01T00:00:00.000000Z"
     with pytest.raises(CaseFailure):
-        _assert_write_input_columns(case, "postgres")
+        assert_write_judged(case, "postgres")
 
 
 @pytest.mark.parametrize("setup_kind", ["missing", "wrong-table", "duplicate", "fixture"])
@@ -244,7 +243,7 @@ def test_setup_must_leave_exactly_one_predecessor_of_the_entity(setup_kind: str)
             {"id": 7, "txStart": "2026-01-01T00:00:00.000000Z", "txEnd": "infinity"}
         ]
     with pytest.raises(CaseFailure, match="leave exactly one milestone"):
-        _assert_write_input_columns(case, "postgres")
+        assert_write_judged(case, "postgres")
 
 
 @pytest.mark.parametrize(
@@ -258,7 +257,7 @@ def test_later_setup_mutations_cannot_leave_stale_insert_evidence(sql: str) -> N
     case = _setup_document_case()
     case.apply.append({"sql": sql, "binds": []})
     with pytest.raises(CaseFailure, match="setup predecessor"):
-        _assert_write_input_columns(case, "postgres")
+        assert_write_judged(case, "postgres")
 
 
 @pytest.mark.parametrize(
@@ -272,13 +271,10 @@ def test_later_setup_mutations_cannot_leave_stale_insert_evidence(sql: str) -> N
 )
 def test_aliased_setup_mutations_cannot_leave_stale_insert_evidence(sql: str) -> None:
     case = _setup_document_case()
-    case.apply.append({"sql": sql, "binds": [7]})
-    current = case.write_sequence[0]
-    entity = case.model.entity(current["entity"])
+    value = "2026-01-01T00:00:00.000000Z" if sql.startswith("update") else 7
+    case.apply.append({"sql": sql, "binds": [value]})
     with pytest.raises(CaseFailure, match="setup predecessor"):
-        _observed_milestone_start(case, entity, current, 7, "mariadb")
-    with pytest.raises(CaseFailure, match="setup predecessor"):
-        _assert_write_input_columns(case, "mariadb")
+        assert_write_judged(case, "mariadb")
 
 
 @pytest.mark.parametrize("dialect", ["postgres", "mariadb"])
@@ -295,14 +291,20 @@ def test_unrelated_single_table_setup_preserves_predecessor_evidence(
 ) -> None:
     case = _setup_document_case()
     case.apply.append({"sql": sql, "binds": [7]})
-    _assert_write_input_columns(case, dialect)
+    assert_write_judged(case, dialect)
 
 
 @pytest.mark.parametrize(
     ("sql", "binds"),
     [
-        ("insert into px.voyage(id, in_z, out_z) values (?, ?, ?)", [7, "infinity"]),
-        ("insert into px.voyage(id, in_z, out_z) values (?, ?, ?)", [7, "infinity", "infinity", 4]),
+        (
+            "insert into px.voyage(id, in_z, out_z) values (?, ?, ?)",
+            [7, "2026-01-01T00:00:00.000000Z"],
+        ),
+        (
+            "insert into px.voyage(id, in_z, out_z) values (?, ?, ?)",
+            [7, "2026-01-01T00:00:00.000000Z", "infinity", 4],
+        ),
         ("insert into px.voyage(id, in_z, out_z) values (?, now(), ?)", [7, "infinity"]),
         ("insert into px.voyage(id, id, out_z) values (?, ?, ?)", [7, 7, "infinity"]),
         ("insert into px.voyage select * from other_table", []),
@@ -313,14 +315,14 @@ def test_setup_predecessor_refuses_unaccounted_insert_values(sql: str, binds: li
     case = _setup_document_case()
     case.given["apply"] = [{"sql": sql, "binds": binds}]
     with pytest.raises(CaseFailure, match="setup predecessor"):
-        _assert_write_input_columns(case, "postgres")
+        assert_write_judged(case, "postgres")
 
 
 def test_setup_predecessor_refuses_a_second_statement_in_one_entry() -> None:
     case = _setup_document_case()
     case.apply[0]["sql"] += "; delete from px.voyage"
     with pytest.raises(CaseFailure, match="setup predecessor"):
-        _assert_write_input_columns(case, "postgres")
+        assert_write_judged(case, "postgres")
 
 
 @pytest.mark.parametrize("mutation", ["amend", "terminate"])
@@ -363,7 +365,7 @@ def test_until_write_input_window_corruption_is_rejected() -> None:
     # MUST fail (the windows are DERIVED from `until`, never read from the golden).
     step["until"] = "1999-12-31T00:00:00+00:00"
     with pytest.raises(CaseFailure):
-        _assert_write_input_columns(case, "postgres")
+        assert_write_judged(case, "postgres")
 
 
 def _plain_split_write_cases():
@@ -390,7 +392,7 @@ def test_plain_two_way_split_and_plain_terminate_statement_shapes() -> None:
     assert len(split.golden_statements("postgres")) == 3
     chained = split.golden_statements("postgres")[2]
     assert len(insert_value_rows(split, chained, split.statement_binds(2, "postgres"))) == 2
-    _assert_write_step_count(split, "postgres")
+    assert_write_judged(split, "postgres")
 
     # The plain terminate is inactivate + head (old) only — no tail: the `terminate`
     # step is 2 statements, 3 with the opening insert.
@@ -400,7 +402,7 @@ def test_plain_two_way_split_and_plain_terminate_statement_shapes() -> None:
     terminate_step = next(s for s in terminate.write_sequence if s["mutation"] == "terminate")
     assert terminate_step["statements"] == 2
     assert len(terminate.golden_statements("postgres")) == 3
-    _assert_write_step_count(terminate, "postgres")
+    assert_write_judged(terminate, "postgres")
 
 
 def test_ungated_close_with_a_trailing_bind_but_no_gate_predicate_is_rejected() -> None:
@@ -414,7 +416,7 @@ def test_ungated_close_with_a_trailing_bind_but_no_gate_predicate_is_rejected() 
         )
     )
     # Sanity: as authored the plain split cross-checks cleanly.
-    _assert_write_input_columns(case, "postgres")
+    assert_write_judged(case, "postgres")
     observed_in = next(s for s in case.write_sequence if s["mutation"] == "insert")["at"]
     # The close is the second golden statement — confirm it renders the address alone,
     # with no `in_z = ?` gate, before corrupting its binds.
@@ -423,7 +425,7 @@ def test_ungated_close_with_a_trailing_bind_but_no_gate_predicate_is_rejected() 
     assert "in_z = ?" not in close["sql"]["postgres"]
     close["binds"] = [*close["binds"], observed_in]
     with pytest.raises(CaseFailure):
-        _assert_write_input_columns(case, "postgres")
+        assert_write_judged(case, "postgres")
 
 
 def _gated_split_case():
@@ -450,7 +452,7 @@ def test_gated_rectangle_split_close_reconstructs_the_observed_rectangle() -> No
     assert str(close_binds[4]) == str(opening["at"])  # the observed in_z, gated LAST
     assert str(close_binds[4]) != str(split["at"])
     # The whole cross-check holds as authored.
-    _assert_write_input_columns(case, "postgres")
+    assert_write_judged(case, "postgres")
 
 
 def test_gated_rectangle_split_gate_bind_corruption_is_rejected() -> None:
@@ -460,7 +462,7 @@ def test_gated_rectangle_split_gate_bind_corruption_is_rejected() -> None:
     # (drawn from the replayed history), so the ① ↔ ② gate MUST fail.
     case.then["statements"][1]["binds"][4] = "1999-12-31T00:00:00+00:00"
     with pytest.raises(CaseFailure):
-        _assert_write_input_columns(case, "postgres")
+        assert_write_judged(case, "postgres")
 
 
 def test_gated_rectangle_split_address_bind_corruption_is_rejected() -> None:
@@ -470,7 +472,7 @@ def test_gated_rectangle_split_address_bind_corruption_is_rejected() -> None:
     # the gate, so an address that names no stored rectangle MUST fail.
     case.then["statements"][1]["binds"][2] = "1999-12-31T00:00:00+00:00"
     with pytest.raises(CaseFailure):
-        _assert_write_input_columns(case, "postgres")
+        assert_write_judged(case, "postgres")
 
 
 def test_has_temporal_gate_requires_the_transaction_start_column_itself() -> None:
@@ -534,7 +536,7 @@ def test_close_weaving_the_gate_into_the_address_is_rejected() -> None:
     # upper bounds. Placeholders and binds still both number five, so only the
     # gate-is-trailing rule separates it from the authored shape — it MUST raise.
     case = copy.deepcopy(_gated_split_case())
-    _assert_write_input_columns(case, "postgres")  # sanity: valid as authored
+    assert_write_judged(case, "postgres")  # sanity: valid as authored
     close = case.then["statements"][1]
     authored = close["sql"]["postgres"]
     woven = authored.replace(
@@ -545,7 +547,7 @@ def test_close_weaving_the_gate_into_the_address_is_rejected() -> None:
     assert woven.count("?") == authored.count("?") == 5 == len(close["binds"])
     close["sql"]["postgres"] = woven
     with pytest.raises(CaseFailure):
-        _assert_write_input_columns(case, "postgres")
+        assert_write_judged(case, "postgres")
 
 
 def test_close_gating_on_the_valid_time_start_instead_of_in_z_is_rejected() -> None:
@@ -558,7 +560,7 @@ def test_close_gating_on_the_valid_time_start_instead_of_in_z_is_rejected() -> N
     # reports the close ungated, and its five placeholders mismatch the derived four-bind
     # ungated shape, so it MUST raise.
     case = copy.deepcopy(_gated_split_case())
-    _assert_write_input_columns(case, "postgres")  # sanity: valid as authored
+    assert_write_judged(case, "postgres")  # sanity: valid as authored
     close = case.then["statements"][1]
     authored = close["sql"]["postgres"]
     assert has_temporal_gate(authored, "in_z", "postgres")  # authored is the gated shape
@@ -566,7 +568,7 @@ def test_close_gating_on_the_valid_time_start_instead_of_in_z_is_rejected() -> N
     assert not has_temporal_gate(decoy, "in_z", "postgres")  # the decoy is NOT gated
     close["sql"]["postgres"] = decoy  # binds unchanged — still the five gated binds
     with pytest.raises(CaseFailure):
-        _assert_write_input_columns(case, "postgres")
+        assert_write_judged(case, "postgres")
 
 
 def test_gated_close_with_extra_placeholder_arity_mismatch_is_rejected() -> None:
@@ -578,7 +580,7 @@ def test_gated_close_with_extra_placeholder_arity_mismatch_is_rejected() -> None
     # still sees five == five, so ONLY the placeholder-vs-derived-shape arity check
     # catches the surplus placeholder — which MUST raise rather than tolerate it.
     case = copy.deepcopy(_gated_split_case())
-    _assert_write_input_columns(case, "postgres")  # sanity: valid as authored
+    assert_write_judged(case, "postgres")  # sanity: valid as authored
     close = case.then["statements"][1]
     authored = close["sql"]["postgres"]
     assert has_temporal_gate(authored, "in_z", "postgres")
@@ -588,7 +590,7 @@ def test_gated_close_with_extra_placeholder_arity_mismatch_is_rejected() -> None
     assert close["sql"]["postgres"].count("?") == 6
     assert has_temporal_gate(close["sql"]["postgres"], "in_z", "postgres")  # still gated-shaped
     with pytest.raises(CaseFailure):
-        _assert_write_input_columns(case, "postgres")
+        assert_write_judged(case, "postgres")
 
 
 def test_rectangle_split_has_inactivate_plus_one_three_row_insert() -> None:
@@ -628,8 +630,9 @@ def test_a_split_rendering_its_chained_rows_as_separate_inserts_is_refused() -> 
     statements[2:] = [{"sql": dict(single), "binds": row} for row in rows]
     step = next(s for s in case.write_sequence if s["mutation"] == "amendUntil")
     step["statements"] = 4
+    case.then["databaseCalls"] = len(statements) + 1
     with pytest.raises(CaseFailure, match="share ONE multi-row INSERT"):
-        _assert_write_input_columns(case, "postgres")
+        assert_write_judged(case, "postgres")
 
 
 _POSITION_COLUMN_ARRAYS = (
@@ -663,7 +666,7 @@ def _split_as_column_arrays(arrays: list[list[Any]]) -> Case:
 
 
 def test_a_split_chaining_its_successors_as_column_arrays_is_graded_row_by_row() -> None:
-    _assert_write_input_columns(_split_as_column_arrays(_SPLIT_SUCCESSOR_ARRAYS), "postgres")
+    assert_write_judged(_split_as_column_arrays(_SPLIT_SUCCESSOR_ARRAYS), "postgres")
 
 
 @pytest.mark.parametrize(
@@ -680,7 +683,7 @@ def test_a_split_successor_damaged_inside_one_column_array_is_refused(
     arrays = copy.deepcopy(_SPLIT_SUCCESSOR_ARRAYS)
     arrays[column][position] = damaged
     with pytest.raises(CaseFailure, match=refusal):
-        _assert_write_input_columns(_split_as_column_arrays(arrays), "postgres")
+        assert_write_judged(_split_as_column_arrays(arrays), "postgres")
 
 
 def test_a_split_whose_column_arrays_disagree_in_length_is_refused() -> None:
@@ -689,7 +692,7 @@ def test_a_split_whose_column_arrays_disagree_in_length_is_refused() -> None:
     arrays = copy.deepcopy(_SPLIT_SUCCESSOR_ARRAYS)
     arrays[4] = arrays[4][:2]
     with pytest.raises(CaseFailure, match="unequal lengths"):
-        _assert_write_input_columns(_split_as_column_arrays(arrays), "postgres")
+        assert_write_judged(_split_as_column_arrays(arrays), "postgres")
 
 
 # --- temporal inheritance composition -----------------------------------------
@@ -742,7 +745,7 @@ def test_tph_txtime_terminate_close_is_tag_guarded() -> None:
     close = case.golden_statements("postgres")[1]
     assert close == "update px.reading set out_z = ? where id = ? and kind = ? and out_z = ?"
     assert case.statement_binds(1)[1:3] == [1, "meter"]  # pk then the derived tagValue
-    _assert_write_input_columns(case, "postgres")
+    assert_write_judged(case, "postgres")
 
 
 def test_tph_bitemporal_inactivation_is_tag_guarded() -> None:
@@ -755,7 +758,7 @@ def test_tph_bitemporal_inactivation_is_tag_guarded() -> None:
         "update px.instrument set out_z = ? where id = ? and kind = ? and thru_z = ? and out_z = ?"
     )
     assert case.statement_binds(1)[1:3] == [1, "bond"]
-    _assert_write_input_columns(case, "postgres")
+    assert_write_judged(case, "postgres")
 
 
 def test_tph_bitemporal_milestones_write_the_layout_slot_sequence() -> None:
@@ -850,12 +853,12 @@ def test_tph_temporal_close_missing_tag_guard_is_rejected() -> None:
     # Dropping the `and kind = ?` guard from a table-per-hierarchy temporal close leaves the
     # subtype's milestones indistinguishable in the shared table — it MUST fail.
     case = copy.deepcopy(_inheritance_case("m-inheritance-090"))
-    _assert_write_input_columns(case, "postgres")  # sanity: valid as authored
+    assert_write_judged(case, "postgres")  # sanity: valid as authored
     close = case.then["statements"][1]
     close["sql"]["postgres"] = "update px.reading set out_z = ? where id = ? and out_z = ?"
     close["binds"] = ["2024-08-01T00:00:00+00:00", 1, "infinity"]
     with pytest.raises(CaseFailure):
-        _assert_write_input_columns(case, "postgres")
+        assert_write_judged(case, "postgres")
 
 
 def test_tph_temporal_close_wrong_tag_bind_is_rejected() -> None:
@@ -864,7 +867,7 @@ def test_tph_temporal_close_wrong_tag_bind_is_rejected() -> None:
     case = copy.deepcopy(_inheritance_case("m-inheritance-090"))
     case.then["statements"][1]["binds"][2] = "cash"
     with pytest.raises(CaseFailure):
-        _assert_write_input_columns(case, "postgres")
+        assert_write_judged(case, "postgres")
 
 
 def test_tpcs_temporal_terminate_routes_to_own_table_no_tag() -> None:
@@ -876,19 +879,19 @@ def test_tpcs_temporal_terminate_routes_to_own_table_no_tag() -> None:
         "update px.deposit_rate set out_z = ? where id = ? and thru_z = ? and out_z = ?"
     )
     assert "kind" not in inactivate
-    _assert_write_input_columns(case, "postgres")
+    assert_write_judged(case, "postgres")
 
 
 def test_tpcs_temporal_close_routed_to_wrong_table_is_rejected() -> None:
     # A table-per-concrete-subtype temporal close MUST target the subtype's own table;
     # routing it elsewhere MUST fail the routing oracle.
     case = copy.deepcopy(_inheritance_case("m-inheritance-091"))
-    _assert_write_input_columns(case, "postgres")  # sanity
+    assert_write_judged(case, "postgres")  # sanity
     case.then["statements"][1]["sql"]["postgres"] = (
         "update wrong_table set out_z = ? where id = ? and out_z = ?"
     )
     with pytest.raises(CaseFailure):
-        _assert_write_input_columns(case, "postgres")
+        assert_write_judged(case, "postgres")
 
 
 class _RefusedRead(Exception):

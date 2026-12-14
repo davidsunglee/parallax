@@ -24,8 +24,7 @@ import pytest
 from reference_harness.case import Case
 from reference_harness.case_assertions import CaseFailure
 from reference_harness.unit_work_scenario import assert_unit_work_scenario
-
-from .conftest import (
+from scripted_provider import (
     Affected,
     Committed,
     Executed,

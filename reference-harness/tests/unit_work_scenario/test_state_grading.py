@@ -11,16 +11,9 @@ from reference_harness.case import Case
 from reference_harness.case_assertions import CaseFailure
 from reference_harness.database_binding import PhysicalTable
 from reference_harness.unit_work_scenario import assert_unit_work_scenario
+from scripted_provider import Affected, Executed, Opened, Queried, Rows, ScriptedProvider
 
-from .conftest import (
-    Affected,
-    Executed,
-    Opened,
-    Queried,
-    Rows,
-    ScriptedProvider,
-    assert_judged,
-)
+from .conftest import assert_judged
 
 type CaseLoader = Callable[[str], Case]
 

@@ -24,9 +24,6 @@ from reference_harness.case import Case, Model, discover_cases, load_model
 from reference_harness.case_assertions import CaseFailure
 from reference_harness.case_runner import (
     _assert_carried_document,
-    _assert_write_input_columns,
-    _assert_write_sequence,
-    _assert_write_step_count,
     _write_column_order,
 )
 from reference_harness.database_binding import LOCATION_KEYS, PhysicalTable, resolve_binding
@@ -36,6 +33,7 @@ from reference_harness.providers.postgres import _statement_binds as postgres_st
 from reference_harness.storage_layout import derived_primary_key_index
 from reference_harness.table_state import read_table, table_layout
 from reference_harness.write_plan import classify_write_row, tag, unit_resolving_reads
+from scripted_provider import Affected, ScriptedProvider, assert_write_judged
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 COMPATIBILITY_ROOT = _REPO_ROOT / "core" / "compatibility"
@@ -78,7 +76,7 @@ def test_write_step_count_mismatch_is_rejected() -> None:
     # the then.statements DML count; the consistency check MUST fail.
     case.when["writeSequence"][0]["statements"] += 1
     with pytest.raises(CaseFailure):
-        _assert_write_step_count(case, "postgres")
+        assert_write_judged(case, "postgres")
 
 
 def test_one_entity_spelled_two_ways_owes_one_resolving_read() -> None:
@@ -133,7 +131,7 @@ def _collapsed_batch_as_column_arrays(arrays: list[list[Any]]) -> Case:
 
 def test_a_collapsed_batch_bound_as_column_arrays_is_graded_row_by_row() -> None:
     arrays: list[list[Any]] = [[10, 11, 12], ["Mira", "Omar", "Nell"], ["100.00", "20.00", "30.00"]]
-    _assert_write_input_columns(_collapsed_batch_as_column_arrays(arrays), "postgres")
+    assert_write_judged(_collapsed_batch_as_column_arrays(arrays), "postgres")
 
 
 @pytest.mark.parametrize(
@@ -160,7 +158,7 @@ def test_a_collapsed_batch_whose_column_arrays_disagree_with_its_rows_is_refused
     arrays: list[list[Any]], refusal: str
 ) -> None:
     with pytest.raises(CaseFailure, match=refusal):
-        _assert_write_input_columns(_collapsed_batch_as_column_arrays(arrays), "postgres")
+        assert_write_judged(_collapsed_batch_as_column_arrays(arrays), "postgres")
 
 
 def _grouped_case(prefix: str, binds: list[Any]) -> Case:
@@ -176,7 +174,7 @@ def _grouped_case(prefix: str, binds: list[Any]) -> Case:
 )
 def test_a_grouped_effect_is_graded_row_by_row(prefix: str) -> None:
     case = next(c for c in discover_cases(COMPATIBILITY_ROOT) if c.path.stem.startswith(prefix))
-    _assert_write_input_columns(case, "postgres")
+    assert_write_judged(case, "postgres")
 
 
 @pytest.mark.parametrize(
@@ -191,7 +189,7 @@ def test_a_grouped_effect_whose_source_disagrees_with_its_rows_is_refused(
     binds: list[Any], refusal: str
 ) -> None:
     with pytest.raises(CaseFailure, match=refusal):
-        _assert_write_input_columns(_grouped_case("m-unit-work-102", binds), "postgres")
+        assert_write_judged(_grouped_case("m-unit-work-102", binds), "postgres")
 
 
 @pytest.mark.parametrize(
@@ -285,7 +283,7 @@ def test_an_update_must_use_the_key_column_for_membership() -> None:
 def test_a_versioned_grouped_effect_must_gate_each_row_on_its_own_observation() -> None:
     case = _grouped_case("m-concurrency-042", [[1, 2], [4, 1], [2, 5], [["c", "c"], ["d"]]])
     with pytest.raises(CaseFailure, match="!= golden bind"):
-        _assert_write_input_columns(case, "postgres")
+        assert_write_judged(case, "postgres")
 
 
 def _account_case(raw: dict) -> Case:
@@ -358,7 +356,7 @@ def test_a_temporal_target_steps_stated_start_must_be_the_one_its_history_leaves
     prefix: str, token: str | None
 ) -> None:
     case = _temporal_target_case(prefix)
-    _assert_write_input_columns(case, "postgres")
+    assert_write_judged(case, "postgres")
     raw = copy.deepcopy(case.raw)
     step = next(step for step in raw["when"]["writeSequence"] if "row" in step)
     if token is None:
@@ -366,7 +364,7 @@ def test_a_temporal_target_steps_stated_start_must_be_the_one_its_history_leaves
     else:
         step["ifTxStart"] = token
     with pytest.raises(CaseFailure, match="ifTxStart"):
-        _assert_write_input_columns(Case(path=case.path, raw=raw, model=case.model), "postgres")
+        assert_write_judged(Case(path=case.path, raw=raw, model=case.model), "postgres")
 
 
 def _guard_case(mutate: Callable[[dict[str, Any]], None]) -> Case:
@@ -377,7 +375,7 @@ def _guard_case(mutate: Callable[[dict[str, Any]], None]) -> Case:
 
 
 def test_a_one_statement_transaction_time_update_is_the_guard_its_history_proves() -> None:
-    _assert_write_input_columns(_temporal_target_case("m-temporal-write-015"), "postgres")
+    assert_write_judged(_temporal_target_case("m-temporal-write-015"), "postgres")
 
 
 def _changed_value(raw: dict[str, Any]) -> None:
@@ -389,6 +387,11 @@ def _stale_gate(raw: dict[str, Any]) -> None:
 
 
 def _close_shape(raw: dict[str, Any]) -> None:
+    entry = raw["then"]["statements"][1]
+    entry["binds"] = {
+        "postgres": [raw["when"]["writeSequence"][1]["at"], *entry["binds"]],
+        "mariadb": entry["binds"],
+    }
     raw["then"]["statements"][1]["sql"]["postgres"] = (
         "update px.balance set out_z = ? where bal_id = ? and out_z = ? and in_z = ?"
     )
@@ -415,7 +418,7 @@ def _extra_predicate(raw: dict[str, Any]) -> None:
 
 def _derived_source(raw: dict[str, Any]) -> None:
     raw["then"]["statements"][1]["sql"]["postgres"] = (
-        "update px.balance set in_z = in_z from (values (1, 'infinity')) as fake(bal_id, out_z) "
+        "update px.balance set in_z = in_z from (values (1, 'infinity')) fake(bal_id, out_z) "
         "where fake.bal_id = ? and fake.out_z = ? and balance.in_z = ?"
     )
 
@@ -445,11 +448,11 @@ def test_a_guard_golden_its_history_does_not_prove_is_refused(
     mutate: Callable[[dict[str, Any]], None], message: str
 ) -> None:
     with pytest.raises(CaseFailure, match=message):
-        _assert_write_input_columns(_guard_case(mutate), "postgres")
+        assert_write_judged(_guard_case(mutate), "postgres")
 
 
 def test_a_guard_golden_is_graded_on_mariadb_whose_count_includes_an_unchanged_match() -> None:
-    _assert_write_input_columns(_temporal_target_case("m-temporal-write-015"), "mariadb")
+    assert_write_judged(_temporal_target_case("m-temporal-write-015"), "mariadb")
 
 
 def test_a_guard_golden_is_refused_for_a_dialect_whose_count_cannot_prove_it(
@@ -457,26 +460,13 @@ def test_a_guard_golden_is_refused_for_a_dialect_whose_count_cannot_prove_it(
 ) -> None:
     monkeypatch.setattr(case_runner, "_COUNTS_UNCHANGED_ROWS", frozenset({"postgres"}))
     with pytest.raises(CaseFailure, match="does not report an unchanged row"):
-        _assert_write_input_columns(_temporal_target_case("m-temporal-write-015"), "mariadb")
-
-
-class _CountingExecutor:
-    dialect = "postgres"
-
-    def __init__(self, counts: Sequence[int]) -> None:
-        self._counts = list(counts)
-
-    def query(self, sql: str, binds: Sequence[Any] = ()) -> list[dict[str, Any]]:
-        raise AssertionError(sql)
-
-    def execute(self, sql: str, binds: Sequence[Any] = ()) -> int:
-        return self._counts.pop(0)
+        assert_write_judged(_temporal_target_case("m-temporal-write-015"), "mariadb")
 
 
 def test_a_guard_golden_matching_no_row_is_refused_where_it_executes() -> None:
-    executor = _CountingExecutor([1, 0])
+    executor = ScriptedProvider([Affected(1), Affected(0)])
     with pytest.raises(CaseFailure, match=r"then\.statements\[1\] matched 0 row"):
-        _assert_write_sequence(_temporal_target_case("m-temporal-write-015"), cast(Any, executor))
+        case_runner.run_case(_temporal_target_case("m-temporal-write-015"), executor)
 
 
 def test_a_target_step_owes_a_read_only_where_it_is_acquired() -> None:
@@ -586,7 +576,7 @@ def test_write_input_column_corruption_is_rejected() -> None:
     key = next(iter(row))
     row["not_an_attribute"] = row.pop(key)
     with pytest.raises(CaseFailure):
-        _assert_write_input_columns(case, "postgres")
+        assert_write_judged(case, "postgres")
 
 
 def _write_case_by_id(prefix: str):
@@ -721,7 +711,7 @@ def test_multi_attribute_audit_update_chains_all_new_values() -> None:
     # The chained INSERT binds carry BOTH corrected attributes (acct B, value 250.00).
     assert case.statement_binds(2)[:3] == [1, "B", "250.00"]
     # Must not raise: ① (the update row carrying both new attributes) cross-checks ②.
-    _assert_write_input_columns(case, "postgres")
+    assert_write_judged(case, "postgres")
 
 
 def test_plural_temporal_step_is_rejected() -> None:
@@ -735,7 +725,7 @@ def test_plural_temporal_step_is_rejected() -> None:
     step = case.write_sequence[0]
     step["rows"].append({"id": 2, "acctNum": "B", "value": "999.00"})
     with pytest.raises(CaseFailure, match="carries 2 rows"):
-        _assert_write_input_columns(case, "postgres")
+        assert_write_judged(case, "postgres")
 
 
 @pytest.mark.parametrize(
@@ -782,10 +772,10 @@ def test_a_collapsed_update_requires_uniform_assigned_values() -> None:
     # would let a later row's changed value ride the first row's golden — the case
     # would pass on a statement that never writes it.
     case = copy.deepcopy(_write_case_by_id("m-unit-work-101"))
-    _assert_write_input_columns(case, "postgres")
+    assert_write_judged(case, "postgres")
     case.write_sequence[1]["rows"][1]["balance"] = "999.00"
     with pytest.raises(CaseFailure, match="identical non-key values"):
-        _assert_write_input_columns(case, "postgres")
+        assert_write_judged(case, "postgres")
 
 
 def test_fk_delete_ordering_deletes_child_before_parent() -> None:
@@ -801,7 +791,7 @@ def test_fk_delete_ordering_deletes_child_before_parent() -> None:
     assert sqls.index("delete from px.order_item where id = ?") < sqls.index(
         "delete from px.orders where id = ?"
     )
-    _assert_write_input_columns(case, "postgres")
+    assert_write_judged(case, "postgres")
 
 
 def test_collapsed_delete_input_requires_exact_ordered_binds() -> None:
@@ -815,14 +805,14 @@ def test_collapsed_delete_input_requires_exact_ordered_binds() -> None:
         "delete from px.wallet where id = any(cast(? as bigint[]))"
     ]
     # As authored (one array [1, 2, 3] == the pk order) it passes.
-    _assert_write_input_columns(case, "postgres")
+    assert_write_judged(case, "postgres")
 
     for corrupted in ([3, 2, 1], [1, 2, 3, 4], [1, 2, 2]):
         # Reordered, extra, and duplicated keys MUST be rejected.
         broken = copy.deepcopy(_write_case_by_id("m-unit-work-103"))
         broken.then["statements"][0]["binds"] = [corrupted]
         with pytest.raises(CaseFailure):
-            _assert_write_input_columns(broken, "postgres")
+            assert_write_judged(broken, "postgres")
 
     # The expanded `in (?, …)` form a dialect without arrays spells binds the same
     # keys one by one, under the same exact-order discipline.
@@ -831,17 +821,17 @@ def test_collapsed_delete_input_requires_exact_ordered_binds() -> None:
         "delete from px.wallet where id in (?, ?, ?)"
     )
     expanded.then["statements"][0]["binds"] = [1, 2, 3]
-    _assert_write_input_columns(expanded, "postgres")
+    assert_write_judged(expanded, "postgres")
     expanded.then["statements"][0]["binds"] = [3, 2, 1]
     with pytest.raises(CaseFailure):
-        _assert_write_input_columns(expanded, "postgres")
+        assert_write_judged(expanded, "postgres")
 
     # A list bound where the statement compares no array is not read as keys.
     unspread = copy.deepcopy(expanded)
     unspread.then["statements"][0]["sql"]["postgres"] = "delete from px.wallet where id in (?)"
     unspread.then["statements"][0]["binds"] = [[1, 2, 3]]
     with pytest.raises(CaseFailure):
-        _assert_write_input_columns(unspread, "postgres")
+        assert_write_judged(unspread, "postgres")
 
 
 # --- table-per-hierarchy tag on write (m-inheritance) ------------------------
@@ -860,7 +850,7 @@ def test_tph_insert_writes_tag_from_tag_value() -> None:
     assert insert == "insert into px.payment(id, kind, amount, card_network) values (?, ?, ?, ?)"
     assert case.statement_binds(0) == [10, "card", "200.00", "Mastercard"]
     assert "kind" not in case.write_sequence[0]["rows"][0]  # kind is derived, not authored
-    _assert_write_input_columns(case, "postgres")
+    assert_write_judged(case, "postgres")
 
 
 def test_tag_helper_reads_the_inheritance_metadata() -> None:
@@ -879,7 +869,7 @@ def test_tph_insert_rejects_wrong_tag_bind() -> None:
     case = copy.deepcopy(_write_case_by_id("m-inheritance-007"))
     case.then["statements"][0]["binds"][1] = "cash"
     with pytest.raises(CaseFailure):
-        _assert_write_input_columns(case, "postgres")
+        assert_write_judged(case, "postgres")
 
 
 def test_tph_insert_rejects_tag_authored_in_row() -> None:
@@ -888,7 +878,7 @@ def test_tph_insert_rejects_tag_authored_in_row() -> None:
     case = copy.deepcopy(_write_case_by_id("m-inheritance-007"))
     case.write_sequence[0]["rows"][0]["kind"] = "card"
     with pytest.raises(CaseFailure):
-        _assert_write_input_columns(case, "postgres")
+        assert_write_judged(case, "postgres")
 
 
 def test_tpcs_insert_targets_concrete_table_without_tag() -> None:
@@ -900,7 +890,7 @@ def test_tpcs_insert_targets_concrete_table_without_tag() -> None:
     (insert,) = case.golden_statements("postgres")
     assert insert == "insert into px.invoice(id, title, currency, amount_due) values (?, ?, ?, ?)"
     assert "kind" not in insert and "payment" not in insert
-    _assert_write_input_columns(case, "postgres")
+    assert_write_judged(case, "postgres")
 
 
 # --- concrete-subtype existing-row tag guard + table routing ------------------
@@ -918,7 +908,7 @@ def test_tph_update_carries_tag_guard_after_pk() -> None:
     (update,) = case.golden_statements("postgres")
     assert update == "update px.payment set amount = ? where id = ? and kind = ?"
     assert case.statement_binds(0) == ["130.00", 1, "card"]
-    _assert_write_input_columns(case, "postgres")
+    assert_write_judged(case, "postgres")
 
 
 def test_tph_delete_carries_tag_guard_after_pk() -> None:
@@ -927,7 +917,7 @@ def test_tph_delete_carries_tag_guard_after_pk() -> None:
     (delete,) = case.golden_statements("postgres")
     assert delete == "delete from px.payment where id = ? and kind = ?"
     assert case.statement_binds(0) == [2, "card"]
-    _assert_write_input_columns(case, "postgres")
+    assert_write_judged(case, "postgres")
 
 
 def test_tph_optlock_composition_binds_gate_last_after_tag_guard() -> None:
@@ -940,7 +930,7 @@ def test_tph_optlock_composition_binds_gate_last_after_tag_guard() -> None:
         "update px.vehicle set name = ?, version = ? where id = ? and kind = ? and version = ?"
     )
     assert case.statement_binds(0) == ["Coupe", 6, 1, "car", 5]
-    _assert_write_input_columns(case, "postgres")
+    assert_write_judged(case, "postgres")
 
 
 def test_tph_update_missing_tag_guard_is_rejected() -> None:
@@ -951,7 +941,7 @@ def test_tph_update_missing_tag_guard_is_rejected() -> None:
     case.then["statements"][0]["sql"]["postgres"] = "update px.payment set amount = ? where id = ?"
     case.then["statements"][0]["binds"] = ["130.00", 1]
     with pytest.raises(CaseFailure):
-        _assert_write_input_columns(case, "postgres")
+        assert_write_judged(case, "postgres")
 
 
 def test_tph_update_wrong_tag_bind_is_rejected() -> None:
@@ -960,7 +950,7 @@ def test_tph_update_wrong_tag_bind_is_rejected() -> None:
     case = copy.deepcopy(_write_case_by_id("m-inheritance-008"))
     case.then["statements"][0]["binds"][2] = "cash"
     with pytest.raises(CaseFailure):
-        _assert_write_input_columns(case, "postgres")
+        assert_write_judged(case, "postgres")
 
 
 def test_tph_tag_guard_is_read_under_each_dialects_own_quoting() -> None:
@@ -974,13 +964,13 @@ def test_tph_tag_guard_is_read_under_each_dialects_own_quoting() -> None:
         "postgres": 'update px.payment set amount = ? where "id" = ? and "kind" = ?',
         "mariadb": "update px.payment set amount = ? where `id` = ? and `kind` = ?",
     }
-    _assert_write_input_columns(case, "postgres")
-    _assert_write_input_columns(case, "mariadb")
+    assert_write_judged(case, "postgres")
+    assert_write_judged(case, "mariadb")
 
     sibling = copy.deepcopy(case)
     sibling.then["statements"][0]["binds"][2] = "cash"
     with pytest.raises(CaseFailure, match="!= golden bind"):
-        _assert_write_input_columns(sibling, "postgres")
+        assert_write_judged(sibling, "postgres")
 
 
 def test_tpcs_delete_targets_concrete_table() -> None:
@@ -989,7 +979,7 @@ def test_tpcs_delete_targets_concrete_table() -> None:
     (delete,) = case.golden_statements("postgres")
     assert delete == "delete from px.invoice where id = ?"
     assert "kind" not in delete
-    _assert_write_input_columns(case, "postgres")
+    assert_write_judged(case, "postgres")
 
 
 def test_tpcs_write_routed_to_wrong_table_is_rejected() -> None:
@@ -998,7 +988,7 @@ def test_tpcs_write_routed_to_wrong_table_is_rejected() -> None:
     case = copy.deepcopy(_write_case_by_id("m-inheritance-085"))
     case.then["statements"][0]["sql"]["postgres"] = "delete from px.receipt where id = ?"
     with pytest.raises(CaseFailure):
-        _assert_write_input_columns(case, "postgres")
+        assert_write_judged(case, "postgres")
 
 
 def test_tpcs_routing_is_read_under_each_dialects_own_quoting() -> None:
@@ -1011,13 +1001,13 @@ def test_tpcs_routing_is_read_under_each_dialects_own_quoting() -> None:
         "postgres": 'delete from "px"."invoice" where id = ?',
         "mariadb": "delete from `px`.`invoice` where id = ?",
     }
-    _assert_write_input_columns(case, "postgres")
-    _assert_write_input_columns(case, "mariadb")
+    assert_write_judged(case, "postgres")
+    assert_write_judged(case, "mariadb")
 
     sibling = copy.deepcopy(case)
     sibling.then["statements"][0]["sql"]["postgres"] = 'delete from "px"."receipt" where id = ?'
     with pytest.raises(CaseFailure, match="target its own table"):
-        _assert_write_input_columns(sibling, "postgres")
+        assert_write_judged(sibling, "postgres")
 
 
 # --- value-object documents bind whole -----------------------------------------
@@ -1066,6 +1056,7 @@ def _customer_update_case(address, sql: str, binds: list) -> Case:
                 ]
             },
             "then": {
+                "databaseCalls": 2,
                 "statements": [{"sql": {"postgres": sql}, "binds": binds}],
                 "tableState": {"px": {"customer": [{"id": 1, "name": "Ada", "address": address}]}},
             },
@@ -1093,7 +1084,7 @@ def test_a_value_object_insert_binds_the_whole_document(document) -> None:
         "insert into px.customer(id, name, address) values (?, ?, ?)",
         [1, "Ada", document],
     )
-    _assert_write_input_columns(case, "postgres")
+    assert_write_judged(case, "postgres")
 
 
 @pytest.mark.parametrize(
@@ -1107,7 +1098,7 @@ def test_a_value_object_update_replaces_the_whole_document(document) -> None:
         "update px.customer set address = ? where id = ?",
         [document, 1],
     )
-    _assert_write_input_columns(case, "postgres")
+    assert_write_judged(case, "postgres")
 
 
 def test_temporal_ddl_primary_key_spans_the_as_of_to_column() -> None:
