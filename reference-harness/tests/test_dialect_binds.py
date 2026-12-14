@@ -11,8 +11,7 @@ database:
   map is asked for without a dialect);
 * ``Case.reference_sql_for`` picks the right oracle per dialect, and fails LOUDLY
   (never a silent ``None``) for a dialect a map does not carry;
-* ``_assert_binds_dialect_keys`` and ``_assert_reference_sql_dialect_keys`` enforce
-  the keys-match invariant for ``binds`` and ``referenceSql`` respectively; and
+* every statement pairs binds and references with its declared dialects, and
 * the frozen ``m-value-object-*`` corpus authors its binds by whether the golden SQL
   DIVERGES per dialect: a per-dialect binds map exactly when the SQL diverges (the
   nested-extraction reads), and the flat shared-hole form when it is dialect-identical
@@ -23,6 +22,7 @@ database:
 
 from __future__ import annotations
 
+import copy
 import json
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
@@ -40,12 +40,10 @@ from reference_harness._declared_contributor import TEMPORAL_INFINITY
 from reference_harness._sql_placeholders import array_bind_indices
 from reference_harness.case import Case, Model, discover_cases, load_model
 from reference_harness.case_assertions import CaseFailure
-from reference_harness.case_runner import (
-    _assert_binds_dialect_keys,
-    _assert_reference_sql_dialect_keys,
-)
+from reference_harness.case_runner import run_case
 from reference_harness.providers.postgres import _statement_binds as postgres_statement_binds
 from reference_harness.schemas import build_registry, load_schemas
+from reference_harness.statements import dialect_problems
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 _COMPATIBILITY_ROOT = _REPO_ROOT / "core" / "compatibility"
@@ -340,67 +338,45 @@ def test_reference_sql_for_absent_is_none() -> None:
 # --- keys-match invariant ---------------------------------------------------
 
 
-def test_assert_binds_dialect_keys_accepts_matching_map() -> None:
-    case = _make_case(
-        [
-            {
-                "sql": {"postgres": "select 1", "mariadb": "select 1"},
-                "binds": {"postgres": [1], "mariadb": [2]},
-            }
-        ]
+@pytest.mark.parametrize("second", [{"postgres": "p"}, {"mariadb": "m", "postgres": "p"}])
+def test_incomplete_top_level_sequences_fail_before_provider_selection(second) -> None:
+    case = _make_case([{"sql": {"mariadb": "m"}}, {"sql": second}])
+    with pytest.raises(CaseFailure, match=r"then\.statements\[1\].*postgres.*mariadb"):
+        run_case(case, None)
+
+
+@pytest.mark.parametrize("keys", [{"postgres"}, {"postgres", "mariadb"}])
+def test_each_statement_owns_its_bind_and_reference_dialects(keys: set[str]) -> None:
+    sql = dict.fromkeys(keys, "select 1")
+    binds = {dialect: [] for dialect in keys}
+    assert not list(dialect_problems(_make_case([{"sql": sql, "binds": binds}], sql).raw))
+    other = {"postgres"} if len(keys) == 2 else {"postgres", "mariadb"}
+    with pytest.raises(CaseFailure, match="binds map keys"):
+        run_case(_make_case([{"sql": sql, "binds": dict.fromkeys(other, [])}]), None)
+    with pytest.raises(CaseFailure, match="referenceSql map keys"):
+        run_case(_make_case([{"sql": sql}], dict.fromkeys(other, "select 1")), None)
+
+
+def test_extra_attempt_bind_dialect_fails_before_execution() -> None:
+    case = copy.deepcopy(
+        next(
+            c
+            for c in discover_cases(_COMPATIBILITY_ROOT)
+            if c.is_conflict and c.path.name.startswith("m-concurrency-009")
+        )
     )
-    _assert_binds_dialect_keys(case)  # no raise
+    entry = case.attempts[0]["statements"][0]
+    entry["binds"] = {"postgres": entry["binds"], "mariadb": []}
+    with pytest.raises(CaseFailure, match=r"when.attempts\[0\].statements\[0\].*mariadb"):
+        run_case(case, None)
 
 
-def test_assert_binds_dialect_keys_rejects_missing_dialect() -> None:
-    case = _make_case(
-        [{"sql": {"postgres": "select 1", "mariadb": "select 1"}, "binds": {"postgres": [1]}}]
-    )
-    with pytest.raises(CaseFailure):
-        _assert_binds_dialect_keys(case)
-
-
-def test_assert_binds_dialect_keys_ignores_flat_binds() -> None:
-    case = _make_case([{"sql": {"postgres": "select 1", "mariadb": "select 1"}, "binds": [1]}])
-    _assert_binds_dialect_keys(case)  # flat binds impose no key constraint
-
-
-def test_assert_reference_sql_dialect_keys_accepts_matching_map() -> None:
-    case = _make_case(
-        [{"sql": {"postgres": "select 1", "mariadb": "select 1"}}],
-        reference_sql={"postgres": "pg oracle", "mariadb": "maria oracle"},
-    )
-    _assert_reference_sql_dialect_keys(case)  # keys == golden sql dialects: no raise
-
-
-def test_assert_reference_sql_dialect_keys_rejects_divergent_keys() -> None:
-    # The golden sql declares postgres AND mariadb, but the oracle only carries
-    # postgres — mariadb would execute with NO independent oracle. Must be rejected.
-    case = _make_case(
-        [{"sql": {"postgres": "select 1", "mariadb": "select 1"}}],
-        reference_sql={"postgres": "pg oracle"},
-    )
-    with pytest.raises(CaseFailure):
-        _assert_reference_sql_dialect_keys(case)
-
-
-def test_assert_reference_sql_dialect_keys_rejects_extra_dialect() -> None:
-    # The oracle carries a dialect (mariadb) the golden sql does not declare — an
-    # oracle with no golden to grade against is equally inconsistent.
-    case = _make_case(
-        [{"sql": {"postgres": "select 1"}}],
-        reference_sql={"postgres": "pg oracle", "mariadb": "maria oracle"},
-    )
-    with pytest.raises(CaseFailure):
-        _assert_reference_sql_dialect_keys(case)
-
-
-def test_assert_reference_sql_dialect_keys_ignores_string() -> None:
-    case = _make_case(
-        [{"sql": {"postgres": "select 1", "mariadb": "select 1"}}],
-        reference_sql="select id from px.customer",
-    )
-    _assert_reference_sql_dialect_keys(case)  # a plain string imposes no key constraint
+@pytest.mark.parametrize("node", ["A", "B"])
+def test_concurrency_statements_require_their_own_bind_keys(node: str) -> None:
+    step = {"statements": [{"sql": {"postgres": "select 1"}, "binds": {"mariadb": []}}]}
+    case = {"when": {"concurrency": {"rounds": [{node: step}]}}}
+    (problem,) = dialect_problems(case)
+    assert f"when.concurrency.rounds[0].{node}.statements[0]" in problem
 
 
 # --- the frozen value-object corpus ----------------------------------------
@@ -492,12 +468,7 @@ def test_value_object_cases_carry_both_dialects_and_per_dialect_binds() -> None:
             f"{case.path.name}: expected {sorted(expected)} golden, "
             f"got {sorted(_golden_dialects(entries))}"
         )
-        # The keys-match invariant holds for every value-object case, for both the
-        # per-dialect binds and the per-dialect referenceSql oracle. (The helpers key
-        # off top-level golden entries; a scenario's per-step keyed binds are covered
-        # by the inline keys-match in the loop below.)
-        _assert_binds_dialect_keys(case)
-        _assert_reference_sql_dialect_keys(case)
+        assert not list(dialect_problems(case.raw))
         for index, entry in enumerate(entries):
             binds = entry.get("binds")
             sql = entry.get("sql")

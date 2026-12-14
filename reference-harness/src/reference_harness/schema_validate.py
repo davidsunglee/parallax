@@ -40,6 +40,7 @@ from .providers import DIALECT_CATALOG
 from .relationship import validate_relationship_declarations, validate_relationship_types
 from .retry_policy_validate import retry_policy_problems
 from .schemas import CoreSchemaValidator, build_registry, load_schemas
+from .statements import dialect_problems
 from .storage_layout import validate_storage_layout
 from .temporal_selection_validate import validate_temporal_selections
 from .temporality import derive_temporal_structure, temporal_axes
@@ -127,50 +128,6 @@ def _check_object_query(
         return
     for index, encoding in enumerate(encodings or []):
         _validate(encoding, schema, f"{encodings_label}[{index}]", errors, registry)
-
-
-def _golden_dialects(statements: list[Any]) -> set[str]:
-    """Every dialect ANY golden entry in *statements* declares (empty if none does).
-
-    The union, NOT the intersection
-    :attr:`~reference_harness.case.Case.golden_dialects` computes at ``then``. At
-    ``then`` the intersection is the set the run loop keys execution on, so it is
-    also the set an oracle must cover. A Scenario is keyed differently: it executes
-    on a dialect as soon as ONE of its steps lowers for it, and a streamed step's
-    pages are ONE delivery that runs whenever the Scenario does. So a map covering
-    only the dialects every page shares would leave a page's own dialect
-    unresolvable at the moment the delivery asks for it.
-    """
-    dialect_sets = [
-        set(entry["sql"])
-        for entry in statements
-        if isinstance(entry, dict) and isinstance(entry.get("sql"), dict)
-    ]
-    return set().union(*dialect_sets) if dialect_sets else set()
-
-
-def _scenario_statement_binds_keys(step: dict[str, Any], label: str, errors: list[str]) -> None:
-    """Ensure each golden statement's dialect-keyed ``binds`` covers its own ``sql``.
-
-    Scenario golden SQL is stored under each step rather than at ``then``, so the
-    per-dialect coverage rule governing ``then.statements`` governs it again at that
-    location, independently per step and per statement: binds authored for one
-    dialect of a two-dialect statement would resolve to nothing on the other.
-    """
-    for member in ("flush", "statements"):
-        statements = step.get(member)
-        if not isinstance(statements, list):
-            continue
-        for index, entry in enumerate(statements):
-            if not isinstance(entry, dict) or not isinstance(entry.get("binds"), dict):
-                continue
-            sql = entry.get("sql")
-            sql_keys = set(sql) if isinstance(sql, dict) else set()
-            if set(entry["binds"]) != sql_keys:
-                errors.append(
-                    f"{label} {member}[{index}]: binds map keys {sorted(entry['binds'])} "
-                    f"!= sql map keys {sorted(sql_keys)}"
-                )
 
 
 def _validate_predicate_write(
@@ -400,22 +357,6 @@ def _check_compile_eligibility(case: Any, label: str, errors: list[str]) -> None
 def _validate_scenario_reference_sql(
     step: dict[str, Any], case_schema: dict[str, Any], label: str, errors: list[str]
 ) -> None:
-    """Validate the independent naive oracle a scenario read may carry.
-
-    `m-case-format` gives it the same shape and the same duty as
-    ``then.referenceSql``, at the step's own location. It is the naive spelling of
-    ONE golden read, so it needs that read to exist: exactly one statement for an
-    ordinary find, and a STREAMED step's whole page list for one delivery, whose
-    naive oracle answers the roots every page of it published.
-
-    A plain string is dialect-neutral; a dialect-keyed map MUST cover exactly the
-    dialects the step's own golden declares (:func:`_golden_dialects`), which is
-    what guarantees no executed dialect runs with its golden checked against
-    nothing but itself. Both directions are refused: a map omitting a dialect the
-    golden declares would be asked for that dialect at execution and have no answer
-    to give, and one naming a dialect the golden does not carry states an oracle
-    for a read that never runs.
-    """
     if "referenceSql" not in step:
         return
     reference_sql = step["referenceSql"]
@@ -430,14 +371,6 @@ def _validate_scenario_reference_sql(
             f"for one delivery"
         )
         return
-    if not isinstance(reference_sql, dict):
-        return
-    golden_dialects = _golden_dialects(entries)
-    if set(reference_sql) != golden_dialects:
-        errors.append(
-            f"{label}: referenceSql map keys {sorted(reference_sql)} != scenario golden sql "
-            f"map keys {sorted(golden_dialects)}"
-        )
 
 
 def _validate_settled_write(steps: list[Any], index: int, label: str, errors: list[str]) -> None:
@@ -1061,6 +994,7 @@ def _validate_case(
         errors.append(f"{scope.label}: {case_problem}")
     _check_compile_eligibility(case, scope.label, errors)
     if case_problem is None and isinstance(case, dict):
+        errors.extend(f"{scope.label}: {problem}" for problem in dialect_problems(case))
         errors.extend(f"{scope.label}: {problem}" for problem in validate_execution(case))
         errors.extend(f"{scope.label}: {problem}" for problem in retry_policy_problems(case))
         errors.extend(
@@ -1111,7 +1045,6 @@ def _validate_scenario_step(
 ) -> None:
     step_label = f"{scope.label} scenario[{index}]"
     _validate_identity_anchor(step, index, step_label, errors)
-    _scenario_statement_binds_keys(step, step_label, errors)
     _validate_scenario_reference_sql(step, scope.case_schema, step_label, errors)
     if "objectQuery" in step:
         scope.check_object_query(
