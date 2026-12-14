@@ -21,6 +21,19 @@ when:
             lessThan:
               path: parallax.compatibility.Wallet.balance
               value: "200.00"
+        assignments: []
+      databaseCalls: 0
+      expectAffectedRows: 0
+      note: the empty amendment leaves the insert pending
+    - uow: counted
+      write:
+        mutation: amend
+        target:
+          entity: parallax.compatibility.Wallet
+          predicate:
+            lessThan:
+              path: parallax.compatibility.Wallet.balance
+              value: "200.00"
         assignments:
           - { attr: parallax.compatibility.Wallet.owner, value: Ada }
       databaseCalls: 2
@@ -52,19 +65,6 @@ when:
             postgres: delete from px.wallet where balance < ?
             mariadb: delete from px.wallet where balance < ?
           binds: ["-1.00"]
-    - uow: counted
-      write:
-        mutation: amend
-        target:
-          entity: parallax.compatibility.Wallet
-          predicate:
-            lessThan:
-              path: parallax.compatibility.Wallet.balance
-              value: "200.00"
-        assignments: []
-      databaseCalls: 0
-      expectAffectedRows: 0
-      note: the empty amendment runs no statement and opens no Flush; the group commits after this, its last step
 then:
   databaseCalls: 3
   tableState:

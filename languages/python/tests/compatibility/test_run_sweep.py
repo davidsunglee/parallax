@@ -1247,15 +1247,15 @@ def _counted_envelope(counts: list[tuple[int, int]]) -> dict[str, Any]:
 
 def test_grade_step_affected_rows_accepts_the_counts_each_predicate_step_states() -> None:
     case, steps = _counted_case()
-    _grade_step_affected_rows(case, steps, _counted_envelope([(1, 3), (2, 0), (3, 0)]))
+    _grade_step_affected_rows(case, steps, _counted_envelope([(1, 0), (2, 3), (3, 0)]))
 
 
 @pytest.mark.parametrize(
     "counts",
     [
-        [(1, 2), (2, 0), (3, 0)],
-        [(1, 3), (2, 0)],
-        [(0, 1), (1, 3), (2, 0), (3, 0)],
+        [(1, 0), (2, 2), (3, 0)],
+        [(1, 0), (2, 3)],
+        [(0, 1), (1, 0), (2, 3), (3, 0)],
         [],
     ],
     ids=["a-changed-count", "a-missing-step", "an-invented-step", "no-counts"],

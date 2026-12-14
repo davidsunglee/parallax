@@ -1,0 +1,24 @@
+model: models/account.yaml
+tags: [m-execution-authority, m-execution, m-api-conformance, authority, join, slice-snapshot-1]
+lane: api-conformance
+shape: boundary
+compileEligibility:
+  mode: run-only
+  reason: single-connection
+when:
+  actorIdentity: {kind: subject, value: alice}
+  databaseAuthorization: role-a
+  uow:
+    accessMode: read-only
+    retry: {maxRetries: 1}
+  boundary:
+    - action: read
+    - action: join
+      actorIdentity: {kind: subject, value: bob}
+      databaseAuthorization: role-a
+      accessMode: read-write
+      retry: {maxRetries: 3}
+    - action: read
+then:
+  outcome: authority-mismatch
+  databaseCalls: 1

@@ -1627,6 +1627,7 @@ def test_every_authored_oracle_in_the_corpus_is_internally_consistent() -> None:
         "m-execution-lifecycle-013-a-shared-coverage-read-is-one-unindexed-call-of-its-flush-document-layout.yaml",
         "m-execution-lifecycle-014-an-ordered-invocation-presents-effects-of-distinct-shapes-together.yaml",
         "m-execution-lifecycle-015-a-locking-target-write-acquires-its-row-in-a-read-serving-rows.yaml",
+        "m-execution-lifecycle-016-lock-wait-timeout-is-terminal.yaml",
         "m-read-delivery-001-a-whole-result-read-delivers-every-selected-row-in-one-read.yaml",
         "m-unit-work-035-a-join-may-not-renegotiate-the-isolation-level.yaml",
         "m-unit-work-037-a-join-inherits-every-root-configured-option.yaml",
