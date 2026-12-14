@@ -15,17 +15,12 @@ from typing import Any
 
 import pytest
 
-from reference_harness._case_execution import CaseExecution
-from reference_harness.case import discover_cases
+from reference_harness.case import Case, discover_cases
 from reference_harness.case_assertions import CaseFailure
-from reference_harness.case_runner import (
-    _assert_native_positions,
-    _assert_reservation,
-    _assert_write_input_columns,
-    _native_allocation,
-)
+from reference_harness.case_runner import run_case
 from reference_harness.ddl_builder import ddl_for
 from reference_harness.pk_gen import NativeSequence
+from scripted_provider import Affected, Queried, Rows, ScriptedProvider, assert_write_judged
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 COMPATIBILITY_ROOT = _REPO_ROOT / "core" / "compatibility"
@@ -50,7 +45,7 @@ def test_every_reserving_case_binds_the_keys_its_declarations_derive(dialect: st
     cases = _reserving_cases()
     assert {case.path.stem[:12] for case in cases} >= {"m-pk-gen-004", "m-pk-gen-023"}
     for case in cases:
-        _assert_write_input_columns(case, dialect)
+        assert_write_judged(case, dialect)
 
 
 # --- native key sequences (m-pk-gen-020) ----------------------------------------
@@ -79,20 +74,11 @@ def test_the_harness_provisions_each_native_sequence_where_its_binding_places_it
     )
 
 
-def test_keyless_rows_take_the_keys_their_steps_reservations_reserve() -> None:
-    case = _pkgen_case("m-pk-gen-020")
-    allocation = _native_allocation(case, "postgres")
-    assert allocation.first_keys == {0: 100}
-    assert allocation.step_keys == {0: [100, 110]}
-    assert allocation.next_blocks == {"pass_ids": 130}
-    _assert_write_input_columns(case, "postgres")
-
-
 def test_a_keyless_insert_binding_another_key_is_rejected() -> None:
     case = copy.deepcopy(_pkgen_case("m-pk-gen-020"))
     case.then["statements"][1]["binds"]["postgres"][0] = [100, 120]
     with pytest.raises(CaseFailure, match="110 != golden bind 120"):
-        _assert_write_input_columns(case, "postgres")
+        assert_write_judged(case, "postgres")
 
 
 @pytest.mark.parametrize(
@@ -108,8 +94,9 @@ def test_reservations_a_steps_keyless_rows_do_not_need_are_rejected(
 ) -> None:
     case = copy.deepcopy(_pkgen_case("m-pk-gen-020"))
     case.then["statements"] = statements(case.then["statements"])
+    case.then["databaseCalls"] = len(case.then["statements"])
     with pytest.raises(CaseFailure, match=message):
-        _native_allocation(case, "postgres")
+        assert_write_judged(case, "postgres")
 
 
 def test_a_reservation_after_its_steps_first_write_is_rejected() -> None:
@@ -117,71 +104,58 @@ def test_a_reservation_after_its_steps_first_write_is_rejected() -> None:
     case.when["writeSequence"][0]["statements"] = 2
     reservation, insert = case.then["statements"]
     case.then["statements"] = [insert, reservation, copy.deepcopy(insert)]
+    case.then["databaseCalls"] = 3
     with pytest.raises(CaseFailure, match="after writeSequence step 0 already wrote"):
-        _native_allocation(case, "postgres")
+        assert_write_judged(case, "postgres")
 
 
-class _AnsweringDb:
-    """Answers every query with one row holding *value*, recording what it ran."""
-
-    def __init__(self, dialect: str, value: int) -> None:
-        self.dialect = dialect
-        self.value = value
-        self.queries: list[tuple[str, tuple[Any, ...]]] = []
-
-    def query(self, sql: str, binds: Any = ()) -> list[dict[str, Any]]:
-        self.queries.append((sql, tuple(binds)))
-        return [{"first_key": self.value}]
+def _key(value: int) -> Rows:
+    return Rows(({"first_key": value},))
 
 
-@pytest.mark.parametrize(("answer", "passes"), [(100, True), (130, False)])
-def test_a_reservation_must_answer_the_declared_blocks_first_key(answer: int, passes: bool) -> None:
-    case = _pkgen_case("m-pk-gen-020")
-    execution = CaseExecution(case, _AnsweringDb("postgres", answer))
-    if passes:
-        _assert_reservation(case, execution, 0, "select 1", [], 100)
-    else:
-        with pytest.raises(CaseFailure, match=r"answered first key\(s\) \[130\]"):
-            _assert_reservation(case, execution, 0, "select 1", [], 100)
+class _SequenceProvider(ScriptedProvider):
+    def native_error_code(self, exc: Exception) -> str | int:
+        return exc.args[0]
+
+
+def _run_sequence(
+    case: Case, dialect: str, writes: list[Rows | Affected], next_block: Rows | Exception
+) -> None:
+    tables = [Rows(tuple(rows)) for rows in case.expected_table_state.values()]
+    with _SequenceProvider([*writes, *tables, next_block], dialect) as db:
+        run_case(case, db)
+    queries = [call for call in db.chronology if isinstance(call, Queried)]
+    assert "nextval" in queries[-1].sql
 
 
 @pytest.mark.parametrize("dialect", ["postgres", "mariadb"])
-@pytest.mark.parametrize(("answer", "passes"), [(130, True), (120, False)])
-def test_a_reserved_sequence_must_stand_at_the_declared_next_block(
-    dialect: str, answer: int, passes: bool
-) -> None:
+def test_a_reservation_must_answer_the_declared_blocks_first_key(dialect: str) -> None:
+    with pytest.raises(CaseFailure, match=r"answered first key\(s\) \[130\]"):
+        run_case(_pkgen_case("m-pk-gen-020"), ScriptedProvider([_key(130)], dialect))
+
+
+@pytest.mark.parametrize("dialect", ["postgres", "mariadb"])
+def test_a_reserved_sequence_must_stand_at_the_declared_next_block(dialect: str) -> None:
     case = _pkgen_case("m-pk-gen-020")
-    db = _AnsweringDb(dialect, answer)
-    if passes:
-        _assert_native_positions(case, db)
-    else:
-        with pytest.raises(CaseFailure, match=r"next answers \[120\]"):
-            _assert_native_positions(case, db)
-    assert len(db.queries) == 1
+    _run_sequence(case, dialect, [_key(100), Affected()], _key(130))
+    with pytest.raises(CaseFailure, match=r"next answers \[120\]"):
+        _run_sequence(case, dialect, [_key(100), Affected()], _key(120))
 
 
 @pytest.mark.parametrize(
-    ("prefix", "first_keys", "step_keys", "next_blocks"),
+    ("prefix", "writes", "next_key"),
     [
-        ("m-pk-gen-009", {0: 1, 1: 4}, {0: [1, 2, 3, 4]}, {"pass_seq": 7}),
-        ("m-pk-gen-012", {0: 100, 2: 120}, {0: [100, 110], 1: [120, 130]}, {"voucher_seq": 140}),
-        ("m-pk-gen-021", {0: 1}, {0: [1]}, {"badge_seq": 2}),
-        (
-            "m-pk-gen-023",
-            {0: 1, 2: 101, 4: 201},
-            {0: [1], 1: [101], 2: [201]},
-            {"fleetIds": 301},
-        ),
+        ("m-pk-gen-009", [_key(1), _key(4), Affected()], 7),
+        ("m-pk-gen-012", [_key(100), Affected(), _key(120), Affected()], 140),
+        ("m-pk-gen-021", [_key(1), Affected()], 2),
+        ("m-pk-gen-023", [_key(1), Affected(), _key(101), Affected(), _key(201), Affected()], 301),
     ],
     ids=["refill-within-a-step", "a-block-per-step", "supplied-keys-spend-none", "one-stream"],
 )
 def test_the_declarations_derive_each_reservation_and_key(
-    prefix: str, first_keys: dict, step_keys: dict, next_blocks: dict
+    prefix: str, writes: list[Rows | Affected], next_key: int
 ) -> None:
-    allocation = _native_allocation(_pkgen_case(prefix), "postgres")
-    assert allocation.first_keys == first_keys
-    assert allocation.step_keys == step_keys
-    assert allocation.next_blocks == next_blocks
+    _run_sequence(_pkgen_case(prefix), "postgres", writes, _key(next_key))
 
 
 @pytest.mark.parametrize(("dialect", "integer"), [("postgres", "integer"), ("mariadb", "int")])
@@ -194,9 +168,6 @@ def test_an_int32_allocator_is_provisioned_within_the_int32_range(
         f"create sequence px.wristband_seq as {integer} increment by 3 "
         f"minvalue {-(2**31)} maxvalue {2**31 - 1} start with {2**31 - 2} {no_cycle}"
     ) in ddl_for(case.setup_model, case.setup_placement(dialect))
-    allocation = _native_allocation(case, dialect)
-    assert allocation.step_keys == {0: [2**31 - 2, 2**31 - 1]}
-    assert allocation.next_blocks == {"wristband_seq": 2**31 + 1}
 
 
 def test_a_family_allocator_is_provisioned_where_its_binding_places_it() -> None:
@@ -210,21 +181,7 @@ def test_a_clipped_block_binding_a_key_past_the_range_is_rejected() -> None:
     case = copy.deepcopy(_pkgen_case("m-pk-gen-022"))
     case.when["writeSequence"][0]["rows"].append({"gate": "north"})
     with pytest.raises(CaseFailure, match="reservation"):
-        _native_allocation(case, "postgres")
-
-
-class _ExhaustedDb:
-    """Refuses every query with *code*, as a sequence past its bound does."""
-
-    def __init__(self, dialect: str, code: str | int) -> None:
-        self.dialect = dialect
-        self.code = code
-
-    def query(self, sql: str, binds: Any = ()) -> list[dict[str, Any]]:
-        raise RuntimeError(sql)
-
-    def native_error_code(self, exc: Exception) -> str | int:
-        return self.code
+        assert_write_judged(case, "postgres")
 
 
 @pytest.mark.parametrize(("dialect", "code"), [("postgres", "2200H"), ("mariadb", 4084)])
@@ -232,13 +189,16 @@ def test_an_exhausted_sequence_must_refuse_its_next_reservation_natively(
     dialect: str, code: str | int
 ) -> None:
     case = _pkgen_case("m-pk-gen-022")
-    _assert_native_positions(case, _ExhaustedDb(dialect, code))
+    writes = [_key(2**31 - 2), Affected()]
+    _run_sequence(case, dialect, writes, RuntimeError(code))
     with pytest.raises(CaseFailure, match="exhaustion code"):
-        _assert_native_positions(case, _ExhaustedDb(dialect, "42501"))
+        _run_sequence(case, dialect, writes, RuntimeError("42501"))
     with pytest.raises(CaseFailure, match="leave it exhausted"):
-        _assert_native_positions(case, _AnsweringDb(dialect, 2**31 + 1))
+        _run_sequence(case, dialect, writes, _key(2**31 + 1))
 
 
 def test_a_sequence_short_of_exhaustion_must_answer_rather_than_fail() -> None:
     with pytest.raises(CaseFailure, match="the declaration-derived block 130"):
-        _assert_native_positions(_pkgen_case("m-pk-gen-020"), _ExhaustedDb("postgres", "2200H"))
+        _run_sequence(
+            _pkgen_case("m-pk-gen-020"), "postgres", [_key(100), Affected()], RuntimeError("2200H")
+        )

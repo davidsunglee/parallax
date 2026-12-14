@@ -15,8 +15,9 @@ import pytest
 
 from reference_harness.case_assertions import CaseFailure
 from reference_harness.unit_work_scenario import assert_unit_work_scenario
+from scripted_provider import DatabaseRefused, RefusingProvider
 
-from .conftest import DatabaseRefused, RefusingProvider, assert_judged
+from .conftest import assert_judged
 
 
 # The api-conformance lane is schema-validated but never executed by the wire

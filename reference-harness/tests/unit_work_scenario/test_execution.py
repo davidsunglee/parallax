@@ -23,9 +23,7 @@ from reference_harness.case import Case
 from reference_harness.case_assertions import CaseFailure
 from reference_harness.database_binding import PhysicalTable
 from reference_harness.unit_work_scenario import assert_unit_work_scenario
-
-from .conftest import (
-    COMPATIBILITY_ROOT,
+from scripted_provider import (
     Affected,
     Committed,
     Ddl,
@@ -37,8 +35,9 @@ from .conftest import (
     RolledBack,
     Rows,
     ScriptedProvider,
-    assert_judged,
 )
+
+from .conftest import COMPATIBILITY_ROOT, assert_judged
 
 
 def _observed(case: Case) -> list[Rows]:

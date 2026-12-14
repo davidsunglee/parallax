@@ -28,7 +28,6 @@ import pytest
 from jsonschema import Draft202012Validator
 
 from reference_harness.case import Model, discover_cases, load_model
-from reference_harness.case_runner import _assert_write_input_columns
 from reference_harness.database_binding import LOCATION_KEYS, resolve_binding
 from reference_harness.ddl_builder import ddl_for
 from reference_harness.inheritance import (
@@ -39,6 +38,7 @@ from reference_harness.paths import schemas_dir
 from reference_harness.temporality import derive_temporal_structure
 from reference_harness.value_object_resolve import RejectionError
 from reference_harness.write_plan import tag
+from scripted_provider import assert_write_judged
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 COMPATIBILITY_ROOT = _REPO_ROOT / "core" / "compatibility"
@@ -620,7 +620,7 @@ def test_table_per_hierarchy_write_derives_the_tag_column() -> None:
     (insert,) = tph_insert.golden_statements("postgres")
     assert "kind" in insert
     assert tph_insert.statement_binds(0)[1] == "card"
-    _assert_write_input_columns(tph_insert, "postgres")
+    assert_write_judged(tph_insert, "postgres")
 
 
 def test_table_per_concrete_subtype_write_has_no_tag() -> None:
@@ -632,7 +632,7 @@ def test_table_per_concrete_subtype_write_has_no_tag() -> None:
     assert tag(tpcs_insert.model.entity("Invoice")) is None
     (insert,) = tpcs_insert.golden_statements("postgres")
     assert insert.startswith("insert into px.invoice(")
-    _assert_write_input_columns(tpcs_insert, "postgres")
+    assert_write_judged(tpcs_insert, "postgres")
 
 
 # --- fixture rows are keyed to concrete subtypes only ------------------------
