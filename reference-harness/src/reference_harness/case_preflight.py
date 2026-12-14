@@ -41,6 +41,7 @@ from .predicate_paths import (
 )
 from .predicate_validate import SCALAR_OPERATION_TAGS
 from .references import split_reference
+from .statements import statement_groups
 from .storage_layout import (
     AttributeContributor,
     ColumnContributor,
@@ -629,26 +630,9 @@ def _path_where(where: str, path: Sequence[str]) -> str:
 
 
 def _preflight_statement_binds(case: Case) -> None:
-    _statement_tree(case, case.then, "then")
-    _statement_tree(case, case.when, "when")
-
-
-# The members holding statement entries: every golden or naive SQL list, and a
-# scenario find's `flush`.
-_STATEMENT_LISTS = frozenset({"statements", "flush"})
-
-
-def _statement_tree(case: Case, value: object, where: str) -> None:
-    if isinstance(value, Mapping):
-        for name, nested in value.items():
-            if name in _STATEMENT_LISTS:
-                if isinstance(nested, Sequence) and not isinstance(nested, (str, bytes)):
-                    _statement_entries(case, nested, f"{where}.{name}")
-            else:
-                _statement_tree(case, nested, f"{where}.{name}")
-    elif isinstance(value, Sequence) and not isinstance(value, (str, bytes)):
-        for index, nested in enumerate(value):
-            _statement_tree(case, nested, f"{where}[{index}]")
+    for group in statement_groups(case.raw):
+        if group.member != "apply":
+            _statement_entries(case, group.entries, group.location)
 
 
 def _statement_entries(case: Case, entries: Sequence[object], where: str) -> None:

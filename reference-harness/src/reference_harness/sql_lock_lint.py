@@ -78,9 +78,9 @@ class LockConsistency:
         self.root = compatibility_root
         self.models: dict[Path, _ModelReads] = {}
 
-    def read(self, raw: dict[str, Any], step: dict[str, Any], sequence: str) -> ReadLocks | None:
+    def read(self, raw: dict[str, Any], step: dict[str, Any]) -> ReadLocks | None:
         """The lock expectation of one scenario step's read, if it emits SQL."""
-        if sequence not in ("scenario",) or "objectQuery" not in step:
+        if "objectQuery" not in step:
             return None
         # A statementless or refused read emits nothing for this rule to grade.
         if not step.get("statements"):
@@ -88,7 +88,7 @@ class LockConsistency:
         metadata = self._metadata(raw)
         case = Case(Path(""), raw, metadata.model)
         preference = None
-        if sequence == "scenario" and isinstance(step.get("uow"), str):
+        if isinstance(step.get("uow"), str):
             preference = case.concurrency_mode
         return _read_locks(metadata, case, step["objectQuery"], preference)
 
