@@ -521,7 +521,7 @@ def test_a_pending_reinsertion_claims_from_the_version_an_insert_stores() -> Non
     stored = admission.admit_insert(_account_insert(9), insertion_advice=None)
     assert stored is not None
     admission.drain_planned()
-    registry.complete_write(WriteEffects(advanced=(VersionedObjectStateKey(_account(9), 1),)))
+    registry.complete_write(WriteEffects(advanced=((VersionedObjectStateKey(_account(9), 1), 2),)))
     _admit(admission, _account_delete_through(stored))
     again = admission.admit_insert(_account_insert(9), insertion_advice=None)
     assert again is not None

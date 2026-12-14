@@ -35,12 +35,23 @@ import pytest
 
 from parallax.conformance._lifecycle_observation import LifecycleObservation
 from parallax.conformance.scripted_clock import FixedClock, ScriptedClock
-from parallax.core import LATEST, Attr, Bitemporal, Document, DomainModel, Entity, TxTemporal, attr
+from parallax.core import (
+    LATEST,
+    Attr,
+    Bitemporal,
+    Document,
+    DomainModel,
+    Entity,
+    Int32,
+    TxTemporal,
+    attr,
+)
 from parallax.core.internal.base import UsageError
 from parallax.core.internal.entity._model import model_of
 from parallax.core.internal.unit_work import WritePreconditionError
 from parallax.snapshot import ScopedDatabase, TxnContext, WireEntity, connect
 from tests._support.bindings import TEST_BINDING
+from tests._support.errors import raises_code
 from tests._support.root_ownership import own_root
 
 _NAMESPACE = "source.continuation"
@@ -51,7 +62,7 @@ class ColumnsAccount(Entity, table="sc_columns_account", namespace=_NAMESPACE):
     id: Attr[int] = attr(primary_key=True)
     label: Attr[str] = attr(max_length=16)
     note: Attr[str | None] = attr(max_length=16)
-    version: Attr[int] = attr(optimistic_locking=True)
+    version: Attr[int] = attr(type=Int32, optimistic_locking=True)
 
 
 class DocumentAccount(Entity, table="sc_document_account", namespace=_NAMESPACE, layout=Document()):
@@ -91,10 +102,16 @@ _REPRESENTATIONS = pytest.mark.parametrize("representation", ["typed", "wire"])
 type _Source = Any
 
 
-def _seeded(profile_run: Any) -> ScopedDatabase:
+def _seeded(profile_run: Any, observation: LifecycleObservation | None = None) -> ScopedDatabase:
     profile_run.reset(model_of(_MODEL), {}, TEST_BINDING)
     db = own_root(
-        connect(profile_run.port, _MODEL, clock=FixedClock(_AT), binding=TEST_BINDING)
+        connect(
+            profile_run.port,
+            _MODEL,
+            clock=FixedClock(_AT),
+            binding=TEST_BINDING,
+            lifecycle_provider=observation.provider if observation else None,
+        )
     ).using_database_login()
 
     def seed(tx: TxnContext) -> None:
@@ -274,6 +291,69 @@ def test_an_equal_assignment_advances_the_version_and_an_empty_one_changes_nothi
 
     db.transact(fn, concurrency=concurrency)
     assert _stored(db, entity) == ("seed", "after", 3)
+
+
+_VERSION_WIDTHS = pytest.mark.parametrize(
+    ("entity", "table", "maximum"),
+    [
+        pytest.param(ColumnsAccount, "sc_columns_account", 2**31 - 1, id="int32"),
+        pytest.param(DocumentAccount, "sc_document_account", 2**63 - 1, id="int64"),
+    ],
+)
+
+
+@_VERSION_WIDTHS
+@_STRATEGIES
+def test_a_source_continues_to_the_maximum_then_only_empty_edits_and_deletion_survive(
+    profile_run: Any, entity: type[Any], table: str, maximum: int, concurrency: _Concurrency
+) -> None:
+    db = _seeded(profile_run)
+    profile_run.port.execute(f"update px.{table} set version = ? where id = 1", [maximum - 1])
+
+    def advance(tx: TxnContext) -> None:
+        source = _read(tx, entity, "typed")
+        tx.amend(source.edit(label="last"))
+        _flush(tx, entity)
+        tx.amend(source.edit())
+        _flush(tx, entity)
+
+    db.transact(advance, concurrency=concurrency)
+    assert _stored(db, entity) == ("last", "kept", maximum)
+
+    def remove(tx: TxnContext) -> None:
+        source = _read(tx, entity, "typed")
+        tx.amend(source.edit(label=source.label))
+        with raises_code(UsageError, "version-exhausted"):
+            _flush(tx, entity)
+        tx.delete(source)
+
+    db.transact(remove, concurrency=concurrency)
+    assert _stored(db, entity) is None
+
+
+@_VERSION_WIDTHS
+@_STRATEGIES
+def test_a_replacement_at_the_maximum_fails_before_any_update_or_retry(
+    profile_run: Any, entity: type[Any], table: str, maximum: int, concurrency: _Concurrency
+) -> None:
+    observation = LifecycleObservation()
+    db = _seeded(profile_run, observation)
+    profile_run.port.execute(f"update px.{table} set version = ? where id = 1", [maximum])
+    attempts = 0
+
+    def replace(tx: TxnContext) -> None:
+        nonlocal attempts
+        attempts += 1
+        tx.wire.replace_if(
+            _name(entity), {"id": 1, "label": "changed", "note": None}, version=maximum
+        )
+
+    mark = observation.database_calls
+    with raises_code(UsageError, "version-exhausted"):
+        db.transact(replace, concurrency=concurrency)
+    assert attempts == 1
+    assert observation.since(mark, "write") == ()
+    assert _stored(db, entity) == ("seed", "kept", maximum)
 
 
 @_ENTITY_AXES

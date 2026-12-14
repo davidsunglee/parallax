@@ -267,6 +267,9 @@ writing transaction, whose shared lock the Locking fallback takes. The keyword
 names a revision, never a value to store; the canonical instruction keeps
 `ifVersion` and `ifTxStart`.
 
+When a surviving update cannot [advance its version](../../../core/spec/m-concurrency.md#version-arithmetic),
+flush planning raises `UsageError` with code `version-exhausted`.
+
 Every windowed verb — `insert`, `amend`, `amend_if`, `replace`, `replace_if`,
 `terminate`, and `terminate_if`, on the `TxnContext` and on `tx.wire` — takes a
 keyword-only `until`. Omitting it selects the core unbounded

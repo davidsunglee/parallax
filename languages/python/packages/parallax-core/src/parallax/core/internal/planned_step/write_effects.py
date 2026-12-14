@@ -249,9 +249,10 @@ class WriteEffects:
     Object Key for each unversioned Non-Temporal one — for the freshness of
     reads that acquired rows before it; executing a step changes nothing by
     itself, so a guard proving a milestone unchanged names none. ``advanced``
-    names the protected state each surviving versioned Non-Temporal update
-    advanced from, and ``destroyed`` every Non-Temporal object a keyed deletion
-    removed. ``removed`` and ``opened`` are the owned rows it retires and
+    pairs the protected state each surviving versioned Non-Temporal update
+    advanced from with the version it assigned. ``destroyed`` names every
+    Non-Temporal object a keyed deletion removed.
+    ``removed`` and ``opened`` are the owned rows it retires and
     registers. ``derived`` describes what the write left of each temporal
     predecessor a source of the attempt may still continue from, and
     ``current_outputs`` the rows among them that execution captures as it
@@ -259,7 +260,7 @@ class WriteEffects:
     """
 
     changed: Iterable[ObjectKey | ObjectStateKey] = ()
-    advanced: tuple[VersionedObjectStateKey, ...] = ()
+    advanced: tuple[tuple[VersionedObjectStateKey, int], ...] = ()
     destroyed: tuple[ObjectKey, ...] = ()
     removed: Iterable[TemporalRowCoordinates] = ()
     opened: Openings = NO_OPENINGS
