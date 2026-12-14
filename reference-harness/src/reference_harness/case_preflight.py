@@ -366,7 +366,14 @@ def _write_selection(
 def preflight_fixture_row(
     source: Case | Model, entity: Entity, row: Mapping[str, object], index: int
 ) -> None:
-    _entity_row(source, entity, row, f"fixtures.{entity.canonical_name}[{index}]", canonical=True)
+    _entity_row(
+        source,
+        entity,
+        row,
+        f"fixtures.{entity.canonical_name}[{index}]",
+        canonical=True,
+        allow_columns=False,
+    )
 
 
 def _entity_row(
@@ -376,17 +383,15 @@ def _entity_row(
     where: str,
     *,
     canonical: bool = False,
+    allow_columns: bool = True,
 ) -> None:
-    attributes = {
-        key: attribute
-        for attribute in entity.attributes
-        for key in (attribute["name"], attribute["column"])
-    }
+    keys = ("name", "column") if allow_columns else ("name",)
+    attributes = {attribute[key]: attribute for attribute in entity.attributes for key in keys}
     value_objects = {
-        key: occurrence
+        occurrence[key]: occurrence
         for occurrence in entity.value_objects
-        for key in (occurrence["name"], occurrence.get("column"))
-        if key is not None
+        for key in keys
+        if occurrence.get(key) is not None
     }
     for name, value in row.items():
         attribute = attributes.get(name)
