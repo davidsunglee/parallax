@@ -1,9 +1,9 @@
 """One Unit Work Scenario, graded whole.
 
 One Scenario is one operation: a caller states a case and a provider and nothing
-else. It either returns without a value or raises
+else. It returns the grading reached or raises
 :class:`..case_assertions.CaseFailure` naming the case path — there is no partial
-pass and no result to inspect. A failure a step is answerable for names that
+pass. A failure a step is answerable for names that
 step's authored position exactly once; a defect of the Scenario as a whole — a
 case declaring no steps at all, a case-level Database Call total disagreeing with
 its steps' — names the case alone, because there is no one step it belongs to. A

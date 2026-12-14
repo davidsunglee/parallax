@@ -1384,10 +1384,9 @@ class Case:
 
         An ``evolution`` case names its two accepted endpoints under
         ``when.evolve`` instead of one top-level ``model``, and asserts the
-        COMPLETE Evolution between them in ``then.evolution``. It reaches no
-        database — describing a difference between two accepted models is pure —
-        so it carries no golden SQL and :func:`case_runner.run_case` grades it
-        dialect-free.
+        COMPLETE Evolution between them in ``then.evolution``. The Evolution is graded
+        dialect-free. The Schema Delta or Coordinated Migration beside it may
+        additionally require a database.
         """
         return self.shape == "evolution"
 
@@ -1718,9 +1717,8 @@ def discover_cases(compatibility_root: Path) -> list[Case]:
     return list(cached)
 
 
-# The shapes whose whole observable is reached without a database, and which are
-# therefore graded once rather than once per dialect.
-_DIALECT_FREE_SHAPES = frozenset({"rejected", "evolution"})
+# Separate suites own these shapes, including the database phase of evolution.
+_SEPARATELY_GRADED_SHAPES = frozenset({"rejected", "evolution"})
 
 # The keyed mutation each target writeSequence mutation is graded as:
 # a replacement's golden states its completed row, so it grades as the update of
@@ -1737,27 +1735,15 @@ _TARGET_STEP_MUTATIONS: Final[Mapping[str, str]] = {
 
 
 def dialect_executed_cases(compatibility_root: Path) -> list[Case]:
-    """The discovered cases a dialect-parametrized runner executes, one run per dialect.
+    """Cases for the per-dialect compatibility sweep.
 
-    Two exclusions, for unrelated reasons.
-
-    An ``api-conformance``-lane case (boundary retry cases, native edit cases,
-    and read-lock matrix reads) is schema-validated by the harness but satisfied by each language's
-    API Conformance Suite, so no harness runner executes it —
-    :func:`case_runner.run_case` early-returns for that lane.
-
-    A ``rejected``-shape case is refused before the dialect is read, and an
-    ``evolution``-shape case describes two accepted models without executing
-    anything, so a dialect axis proves nothing about either: running one per
-    available dialect repeats an identical database-free assertion. Their own
-    dialect-independent runners own them, and the selections partition the
-    harness lane — every case outside the api-conformance lane belongs to exactly
-    one of them.
+    The API suite owns API-conformance cases. Dedicated suites cover rejection
+    and evolution, including database checks for executable evolution cells.
     """
     return [
         case
         for case in discover_cases(compatibility_root)
-        if case.lane != "api-conformance" and case.shape not in _DIALECT_FREE_SHAPES
+        if case.lane != "api-conformance" and case.shape not in _SEPARATELY_GRADED_SHAPES
     ]
 
 

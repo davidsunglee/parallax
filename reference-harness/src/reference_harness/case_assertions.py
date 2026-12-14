@@ -16,12 +16,26 @@ import contextlib
 import math
 from collections.abc import Iterator, Mapping, Sequence
 from decimal import Decimal
+from enum import StrEnum
 from typing import Any
 
 from . import multiset
 from ._structural import is_structural_sequence
 from .case import Case
 from .portable_literal import DeclaredFloat
+
+
+class Grading(StrEnum):
+    """The strongest check completed for one successful case and provider.
+
+    Executed includes provisioning for a legitimate empty observation.
+    Inapplicable means the provider's dialect has no golden to run.
+    Structural includes evolution cells that cannot be tested on a provisioned database.
+    """
+
+    STRUCTURAL = "structural"
+    INAPPLICABLE = "inapplicable"
+    EXECUTED = "executed"
 
 
 class CaseFailure(AssertionError):

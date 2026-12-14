@@ -19,7 +19,7 @@ from jsonschema.exceptions import best_match
 from . import errors, serde
 from ._case_execution import CaseExecution
 from .case import Case, Entity, Model, entry_pairs, entry_statements, states_revision
-from .case_assertions import CaseFailure
+from .case_assertions import CaseFailure, Grading
 from .case_preflight import preflight_case_literals
 from .database_binding import (
     BINDING_REJECTED_RULES,
@@ -1551,7 +1551,7 @@ def _assert_evolution(case: Case) -> None:
         raise CaseFailure("\n".join(findings))
 
 
-def _assert_evolution_schema(case: Case, db: DatabaseProvider) -> None:
+def _assert_evolution_schema(case: Case, db: DatabaseProvider) -> bool:
     """The authored ``delta`` cell really carries the earlier database to the later
     model's physical schema.
 
@@ -1571,7 +1571,7 @@ def _assert_evolution_schema(case: Case, db: DatabaseProvider) -> None:
     cell = case.schema_cell(db.dialect) or {}
     delta = cell.get("delta")
     if not isinstance(delta, dict):
-        return
+        return False
     applied, provisioned = _applied_and_provisioned(
         case, db, [str(statement) for statement in delta.get("statements") or []]
     )
@@ -1582,6 +1582,7 @@ def _assert_evolution_schema(case: Case, db: DatabaseProvider) -> None:
             f"\n  after provisioning: {provisioned}"
         )
     _assert_created_indices(case, delta, applied)
+    return True
 
 
 _UNEXECUTABLE_STEPS: Final = frozenset({"TransformStoredData", "Relocate"})
@@ -1589,7 +1590,7 @@ _UNEXECUTABLE_STEPS: Final = frozenset({"TransformStoredData", "Relocate"})
 statement after one may depend on the data or placement it leaves."""
 
 
-def _assert_evolution_migration(case: Case, db: DatabaseProvider) -> None:
+def _assert_evolution_migration(case: Case, db: DatabaseProvider) -> bool:
     """The authored ``migration`` cell's statements really carry the earlier
     database's sequences, and where nothing else is manual its tables too, to
     the later model's own provisioning.
@@ -1607,7 +1608,7 @@ def _assert_evolution_migration(case: Case, db: DatabaseProvider) -> None:
     steps = [step for step in cell.get("steps") or [] if isinstance(step, dict)]
     manual = {str(step["manual"]) for step in steps if "manual" in step}
     if not steps or manual & _UNEXECUTABLE_STEPS:
-        return
+        return False
     applied, provisioned = _applied_and_provisioned(
         case, db, [str(step["statement"]) for step in steps if "statement" in step]
     )
@@ -1621,6 +1622,7 @@ def _assert_evolution_migration(case: Case, db: DatabaseProvider) -> None:
             f"own DDL does not.\n  after the migration: {compared[0]}"
             f"\n  after provisioning:  {compared[1]}"
         )
+    return True
 
 
 def _applied_and_provisioned(
@@ -1694,31 +1696,29 @@ def _assert_created_indices(case: Case, delta: dict[str, Any], applied: Catalog)
             )
 
 
-def run_case(case: Case, db: DatabaseProvider | None) -> None:
+def run_case(case: Case, db: DatabaseProvider | None) -> Grading:
     """Run all available assertion layers for *case* against *db*.
 
-    ``db`` is absent for a runner that binds no provider. Every shape whose whole
-    observable is database-free returns before it is read; an ``evolution`` case
-    is the one shape that runs either way, because its Evolution is graded
-    without a database and the Schema Delta beside it is graded with one.
+    The grading records the work completed after all applicable checks pass.
+    A provider-free run can grade an Evolution structurally. With a provider,
+    its Schema Delta or Coordinated Migration may also reach the database.
     """
     problem = next(dialect_problems(case.raw), None)
     if problem is not None:
         raise CaseFailure(f"{case.path.name}: {problem}")
     if case.lane == "api-conformance":
         _run_api_conformance(case)
-        return
+        return Grading.STRUCTURAL
     if case.is_evolution:
-        _run_evolution(case, db)
-        return
+        return _run_evolution(case, db)
     if case.is_rejected:
         _run_rejected(case)
-        return
+        return Grading.STRUCTURAL
 
-    _run_executed(case, db)
+    return _run_executed(case, db)
 
 
-def _run_executed(case: Case, db: DatabaseProvider | None) -> None:
+def _run_executed(case: Case, db: DatabaseProvider | None) -> Grading:
     if not case.is_scenario:
         preflight_case_literals(case)
     if db is None:
@@ -1729,22 +1729,21 @@ def _run_executed(case: Case, db: DatabaseProvider | None) -> None:
     dialect = db.dialect
 
     if case.is_scenario:
-        _run_scenario(case, db)
-    elif case.is_conflict:
-        _run_conflict_retry(case, db, dialect)
-    elif case.is_error:
-        _run_error(case, db, dialect)
-    elif case.is_concurrency_success:
-        _run_concurrency_success(case, db, dialect)
-    elif dialect in case.golden_dialects or _issues_no_statement(case):
+        return _run_scenario(case, db)
+    if case.is_conflict:
+        return _run_conflict_retry(case, db, dialect)
+    if case.is_error:
+        return _run_error(case, db, dialect)
+    if case.is_concurrency_success:
+        return _run_concurrency_success(case, db, dialect)
+    if dialect in case.golden_dialects or _issues_no_statement(case):
         # A read of a position with no concrete subtype, and a page at or past its
         # declared limit, author no statement in any dialect, and their empty
         # observation is graded like any other read's.
         _run_statement_golden(case, db, dialect)
-    else:
-        # No golden SQL for this dialect: nothing to execute against it. The
-        # serde + (dialect-agnostic) checks still run so coverage is not skipped.
-        _assert_dialect_agnostic_layers(case)
+        return Grading.EXECUTED
+    _assert_dialect_agnostic_layers(case)
+    return Grading.INAPPLICABLE
 
 
 def _issues_no_statement(case: Case) -> bool:
@@ -1776,7 +1775,7 @@ def _run_api_conformance(case: Case) -> None:
             _assert_equivalent_encodings(case)
 
 
-def _run_evolution(case: Case, db: DatabaseProvider | None) -> None:
+def _run_evolution(case: Case, db: DatabaseProvider | None) -> Grading:
     # A model evolution (m-model-evolution) is a pure description of two accepted
     # models: no dialect, no provisioning, no execution. The
     # authored Evolution is a golden the harness grades STRUCTURALLY — a
@@ -1789,9 +1788,11 @@ def _run_evolution(case: Case, db: DatabaseProvider | None) -> None:
     # endpoint to the other, so it is executed and its result compared against
     # the later model's own provisioning. A cell naming an unsupported operation
     # has nothing to execute.
-    if db is not None:
-        _assert_evolution_schema(case, db)
-        _assert_evolution_migration(case, db)
+    if db is None:
+        return Grading.STRUCTURAL
+    schema_executed = _assert_evolution_schema(case, db)
+    migration_executed = _assert_evolution_migration(case, db)
+    return Grading.EXECUTED if schema_executed or migration_executed else Grading.STRUCTURAL
 
 
 def _run_rejected(case: Case) -> None:
@@ -1804,20 +1805,20 @@ def _run_rejected(case: Case) -> None:
     _assert_rejected(case)  # the pre-SQL refusal, asserting the named rule
 
 
-def _run_scenario(case: Case, db: DatabaseProvider) -> None:
+def _run_scenario(case: Case, db: DatabaseProvider) -> Grading:
     # Everything Scenario-specific — normalization, accounting, settlement,
     # provisioning, ordered execution, and the diagnostics that name a step —
     # is one operation. This contributes only the layers every case shape shares.
     _assert_dialect_agnostic_layers(case)
-    assert_unit_work_scenario(case, db)
+    return assert_unit_work_scenario(case, db)
 
 
-def _run_conflict_retry(case: Case, db: DatabaseProvider, dialect: str) -> None:
+def _run_conflict_retry(case: Case, db: DatabaseProvider, dialect: str) -> Grading:
     # Retry conflict (m-concurrency): golden SQL lives PER ATTEMPT, so there is no
     # top-level then.statements to key on, mirroring the scenario per-step shape.
     if not _conflict_retry_has_golden(case, dialect):
         _assert_dialect_agnostic_layers(case)
-        return
+        return Grading.INAPPLICABLE
     _assert_schema(case)
     _assert_conflict_retry_normalization(case, dialect)  # layer 3
     _assert_serde(case)  # layer 4
@@ -1825,21 +1826,23 @@ def _run_conflict_retry(case: Case, db: DatabaseProvider, dialect: str) -> None:
     _assert_conflict_input(case, dialect)  # layer 5c (① ↔ ② per attempt)
     provision(case, db)  # fixtures loaded: the versioned row exists
     _assert_conflict_retry(case, db)  # given.apply + ordered attempts
+    return Grading.EXECUTED
 
 
-def _run_error(case: Case, db: DatabaseProvider, dialect: str) -> None:
+def _run_error(case: Case, db: DatabaseProvider, dialect: str) -> Grading:
     # A two-connection (concurrency) error case has no top-level then.statements,
     # like the per-step shapes.
     _assert_schema(case)
     _assert_serde(case)  # descriptor serde only (error cases carry no query)
     _assert_equivalent_encodings(case)
     if not _error_has_golden(case, dialect):
-        return  # no golden for this dialect: dialect-agnostic checks only
+        return Grading.INAPPLICABLE
     _assert_error_normalization(case, dialect)  # layer 3
     _assert_error_classification(case, db)
+    return Grading.EXECUTED
 
 
-def _run_concurrency_success(case: Case, db: DatabaseProvider, dialect: str) -> None:
+def _run_concurrency_success(case: Case, db: DatabaseProvider, dialect: str) -> Grading:
     # A concurrency-success case (m-concurrency behavioral read-lock:
     # m-concurrency-051) also carries its golden per round inside
     # `concurrency.rounds` (no top-level then.statements), as a sibling of the
@@ -1848,9 +1851,10 @@ def _run_concurrency_success(case: Case, db: DatabaseProvider, dialect: str) -> 
     _assert_serde(case)  # descriptor serde only (no query)
     _assert_equivalent_encodings(case)
     if not _concurrency_has_golden(case, dialect):
-        return  # no golden for this dialect: dialect-agnostic checks only
+        return Grading.INAPPLICABLE
     _assert_concurrency_normalization(case, dialect)  # layer 3
     _assert_concurrency_success(case, db)  # layer 2 (two held sessions, no error)
+    return Grading.EXECUTED
 
 
 def _run_statement_golden(case: Case, db: DatabaseProvider, dialect: str) -> None:
