@@ -557,16 +557,17 @@ class SourceRegistry:
         self._ownership.complete(effects.removed, effects.opened, effects.derived, captured)
 
     def _continue_sources(
-        self, advanced: Iterable[VersionedObjectStateKey], destroyed: Iterable[ObjectKey]
+        self,
+        advanced: Iterable[tuple[VersionedObjectStateKey, int]],
+        destroyed: Iterable[ObjectKey],
     ) -> None:
         """Each versioned state a completed write ``advanced`` from now stands
         at the version it produced, and each object it ``destroyed`` ends every
         source read before it, so no later state of the object, a reinserted
         one's included, revives them."""
         versions = self._current_versions
-        for state in advanced:
+        for state, produced in advanced:
             target = state.object
-            produced = concurrency.next_version(state.version)
             held = versions.get(target)
             first = held[0] if held is not None and held[1] == state.version else state.version
             versions[target] = (first, produced)

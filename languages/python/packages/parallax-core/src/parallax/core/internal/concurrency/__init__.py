@@ -62,6 +62,6 @@ def concurrency_preference(value: object) -> ConcurrencyPreference:
     raise ValueError(f"concurrency must be one of {known}, got {value!r}")
 
 
-def next_version(observed: int) -> int:
-    """The version a successful write of a row observed at ``observed`` stores."""
-    return observed + 1
+def next_version(observed: int, *, maximum: int) -> int | None:
+    """The next storable version, or ``None`` when the declared width is exhausted."""
+    return observed + 1 if observed < maximum else None

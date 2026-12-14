@@ -1,8 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Final
 
 from parallax.core._execution._unit_work._errors import VERSION_UNOBSERVED
 from parallax.core._execution._unit_work.flush_facts import FlushFacts
@@ -22,7 +20,7 @@ from parallax.core._execution._unit_work.write_items import (
     VersionConditioned,
 )
 from parallax.core._execution._unit_work.write_plan import SettledWrite
-from parallax.core.internal.base import InternalError, UsageError
+from parallax.core.internal.base import Int32, Int64, InternalError, UsageError, integer_bounds
 from parallax.core.internal.concurrency import INITIAL_VERSION, ConcurrencyFacet, next_version
 from parallax.core.internal.inheritance import InheritanceEntityView, InheritanceFacet
 from parallax.core.internal.metamodel import AttributeIdentity, CompiledEntity, EntityIdentity
@@ -41,15 +39,12 @@ from parallax.core.internal.planned_step.steps import (
     NEW_LINEAGE,
     UNGATED,
     UNVERSIONED,
-    AffectedRows,
     ExactCount,
     NonTemporalConcurrency,
     PlannedAssignments,
     PlannedDelete,
     PlannedInsert,
-    PlannedStep,
     PlannedUpdate,
-    Shortfall,
     Versioned,
     VersionGate,
     WriteRow,
@@ -84,112 +79,20 @@ class NonTemporalFacts:
     version_attribute: AttributeIdentity | None
 
 
-@dataclass(frozen=True, slots=True)
-class AddressedFacts:
-    """What addressing rows that already exist settles, once per non-temporal
-    update or delete, by Write Settlement alone.
-
-    An insert opens a new lineage and addresses nothing, so none of this is a
-    fact about one: it has no key to address by, nothing observed to gate
-    against, and no shortfall a missing row could produce.
-    """
-
-    key_attributes: tuple[AttributeIdentity, ...]
-    gated: bool
-    shortfall: Shortfall
-
-
-@dataclass(frozen=True, slots=True)
-class Deletion:
-    """What a settled non-temporal delete emits: nothing beyond its address.
-
-    A delete assigns no value at all, so its emission carries none — the
-    absence is the shape rather than a null field every reader re-checks.
-    """
-
-
-@dataclass(frozen=True, slots=True)
-class Revision:
-    """What a settled non-temporal update emits: the replacement values every
-    row of the mutation writes, and the version Attribute an update against a
-    versioned target advances over them."""
-
-    base_assignments: PlannedAssignments
-    version: AttributeIdentity | None
-
-
-type NonTemporalEmission = Deletion | Revision
-"""Which non-temporal step one settled mutation emits, and what it assigns.
-
-Decided once per mutation, from the authored verb, by whichever case settled it
-— which is what leaves the verb behind at settlement: no emitter re-reads it,
-and a delete carrying assignments or an update missing them is unconstructable
-rather than merely asserted against.
-"""
-
-DELETION: Final[Deletion] = Deletion()
-
-
-def non_temporal_step(
-    facts: NonTemporalFacts,
-    addressed: AddressedFacts,
-    *,
-    emission: NonTemporalEmission,
-    key_rows: Sequence[ManagedRow],
-    observed_version: int | None,
-    affected_rows: AffectedRows,
-) -> PlannedStep:
-    """The rows ``key_rows`` addresses as the step ``emission`` settled.
-
-    Pure in its settled values: everything it reads was decided by the facts
-    Write Settlement settles a mutation through and by the case that settled
-    the authored verb, so this reaches no clock, strategy, model, or facet, and
-    re-reads no verb.
-
-    An addressed write hands every key it addresses to one call and receives
-    ONE aggregate step.
-    """
-    target = key_target(facts.entity, addressed.key_attributes, key_rows)
-    concurrency = _non_temporal_concurrency(
-        facts.version_attribute, observed_version, addressed.gated
-    )
-    match emission:
-        case Deletion():
-            return PlannedDelete(
-                entity=facts.entity.identity,
-                target=target,
-                concurrency=concurrency,
-                affected_rows=affected_rows,
-            )
-        case Revision(base_assignments, version):
-            return PlannedUpdate(
-                entity=facts.entity.identity,
-                target=target,
-                assignments=_versioned_assignments(base_assignments, version, observed_version),
-                concurrency=concurrency,
-                affected_rows=affected_rows,
-            )
-
-
-def _versioned_assignments(
-    base: PlannedAssignments, version: AttributeIdentity | None, observed_version: int | None
-) -> PlannedAssignments:
-    """``base`` with the advanced version at the target's own version Attribute.
-
-    A versioned target advances in BOTH concurrency modes, which is why the new
-    version is an assignment rather than a gate member, and the advance happens
-    HERE, while an addressed write settles, so no advanced version is ever
-    stored.
-    """
-    if version is None or observed_version is None:
-        return base
-    return adopt_planned_assignments(
-        {
-            **base.attributes,
-            version: next_version(observed_version),
-        },
-        base.value_objects,
-    )
+def _advance_version(
+    view: InheritanceEntityView, attribute: AttributeIdentity, observed: int
+) -> int:
+    member = view.applicable_attribute(attribute.name)
+    assert member is not None and isinstance(member.type, Int32 | Int64)
+    _, maximum = integer_bounds(member.type)
+    produced = next_version(observed, maximum=maximum)
+    if produced is None:
+        raise UsageError(
+            "version-exhausted",
+            f"{view.entity.canonical}: {attribute.name} cannot advance from version {observed} "
+            f"beyond its maximum {maximum}",
+        )
+    return produced
 
 
 def _non_temporal_concurrency(
@@ -248,15 +151,14 @@ class NonTemporalSettlement:
             version_attribute=self._versioning.version_attribute(entity.identity),
         )
         if isinstance(item, (KeyedInsert, InsertBatch)):
-            return SettledWrite.from_bound(
-                BoundRange(steps=(_insert(facts, item.instruction, flush.audit),)),
-                source_evidence=item.source_evidence,
-            )
-        return self._addressed(item, facts, flush)
+            bound = BoundRange(steps=(_insert(facts, item.instruction, flush.audit),))
+        else:
+            bound = self._addressed(item, facts, flush)
+        return SettledWrite.from_bound(bound, source_evidence=item.source_evidence)
 
     def _addressed(
         self, item: _AddressedWrite, facts: NonTemporalFacts, flush: FlushFacts
-    ) -> SettledWrite:
+    ) -> BoundRange:
         """One ordered write of existing objects, one per row: its steps and
         completion.
 
@@ -286,60 +188,56 @@ class NonTemporalSettlement:
                 own_version = scope.version
             conditioned = isinstance(authority, VersionConditioned)
         gated = self._versioning.gates(entity.identity, flush.preference)
-        addressed = AddressedFacts(
-            key_attributes=(facts.view.primary_key.identity,),
-            gated=gated,
-            shortfall=(
+        version = facts.version_attribute
+        key = facts.view.primary_key.identity
+        target = key_target(entity, (key,), instruction.rows)
+        affected = ExactCount(
+            expected=len(instruction.rows),
+            on_shortfall=(
                 FAILED_PRECONDITION
                 if conditioned and gated
-                else shortfall_classification(
-                    observing=facts.version_attribute is not None, gated=gated
-                )
+                else shortfall_classification(observing=version is not None, gated=gated)
             ),
         )
-        observed_version = (
-            _observed_version(entity, instruction, facts.version_attribute, observation)
-            if observation is not None or own_version is None
-            else None
-        )
-        if own_version is not None:
-            observed_version = own_version
-        step = _decorated(
-            flush.audit,
-            non_temporal_step(
-                facts,
-                addressed,
-                emission=(
-                    DELETION
-                    if instruction.mutation == "delete"
-                    else Revision(
-                        _addressed_assignments(addressed, instruction.rows[0]),
-                        facts.version_attribute,
-                    )
-                ),
-                key_rows=instruction.rows,
-                observed_version=observed_version,
-                # One addressed instruction is ONE step however many keys it
-                # addresses, so its expectation is the whole batch's (ADR 0044)
-                # rather than a per-row one.
-                affected_rows=ExactCount(
-                    expected=len(instruction.rows), on_shortfall=addressed.shortfall
-                ),
-            ),
-        )
-        destroyed = objects if instruction.mutation == "delete" else ()
-        if observed_version is None:
-            bound = BoundRange(steps=(step,), changed=objects, destroyed=destroyed)
-        else:
-            (target,) = objects  # an observed version addresses exactly one row
-            state = VersionedObjectStateKey(target, observed_version)
-            bound = BoundRange(
-                steps=(step,),
-                changed=(state,),
-                advanced=() if destroyed else (state,),
-                destroyed=destroyed,
+        observed = own_version
+        if observation is not None or observed is None:
+            initial = _observed_version(entity, instruction, version, observation)
+            if observed is None:
+                observed = initial
+        concurrency = _non_temporal_concurrency(version, observed, gated)
+        state = None
+        if observed is not None:
+            (target_object,) = objects
+            state = VersionedObjectStateKey(target_object, observed)
+        changed = objects if state is None else (state,)
+
+        if instruction.mutation == "delete":
+            deletion = PlannedDelete(
+                entity=entity.identity,
+                target=target,
+                concurrency=concurrency,
+                affected_rows=affected,
             )
-        return SettledWrite.from_bound(bound, source_evidence=item.source_evidence)
+            return BoundRange(steps=(deletion,), changed=changed, destroyed=objects)
+
+        assignments = _addressed_assignments(key, instruction.rows[0])
+        advanced = ()
+        if state is not None and version is not None:
+            produced = _advance_version(facts.view, version, state.version)
+            assignments = adopt_planned_assignments(
+                {**assignments.attributes, version: produced}, assignments.value_objects
+            )
+            advanced = ((state, produced),)
+        update = PlannedUpdate(
+            entity=entity.identity,
+            target=target,
+            assignments=assignments,
+            concurrency=concurrency,
+            affected_rows=affected,
+        )
+        return BoundRange(
+            steps=(flush.audit.decorate_update(update),), changed=changed, advanced=advanced
+        )
 
 
 def _insert(
@@ -362,7 +260,7 @@ def _insert(
     return PlannedInsert(entity=facts.entity.identity, entries=entries)
 
 
-def _addressed_assignments(addressed: AddressedFacts, row: ManagedRow) -> PlannedAssignments:
+def _addressed_assignments(key: AttributeIdentity, row: ManagedRow) -> PlannedAssignments:
     """The replacement values an addressed update writes, before its version
     overlay.
 
@@ -373,17 +271,7 @@ def _addressed_assignments(addressed: AddressedFacts, row: ManagedRow) -> Planne
     the first row settles the whole step's assignments. Every admitted write
     is single-row, so no multi-row update arrives here any other way.
     """
-    index = row.selection.members.index
-    keys = 0
-    for attribute in addressed.key_attributes:
-        keys |= 1 << index[attribute]
-    return planned_assignments(row, without=keys)
-
-
-def _decorated(audit: AuditDecoration, step: PlannedStep) -> PlannedStep:
-    """An addressed Non-Temporal step as audit leaves it: an update decorated
-    once, a delete as it is."""
-    return audit.decorate_update(step) if isinstance(step, PlannedUpdate) else step
+    return planned_assignments(row, without=1 << row.selection.members.index[key])
 
 
 def _observed_version(

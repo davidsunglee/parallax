@@ -70,7 +70,7 @@ def test_a_settled_write_from_its_bound_range_keeps_every_effect_and_its_steps()
     bound = BoundRange(
         steps=(_delete(1),),
         changed=(state,),
-        advanced=(state,),
+        advanced=((state, 4),),
         destroyed=(key,),
         # Settling carries each effect as it is, so opaque ones stand in.
         removed=cast("tuple[TemporalRowCoordinates, ...]", (object(),)),

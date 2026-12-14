@@ -781,6 +781,16 @@ def test_recorded_observations_bind_to_their_own_planned_update() -> None:
     assert advanced == {1: 4, 2: 11}  # each advances from its OWN recorded observation
 
 
+def test_a_subtype_advances_only_within_its_inherited_version_width() -> None:
+    model = corpus_model("versioned-payment-document")
+    write = KeyedWriteInstruction("amend", "VersionedCardPayment", {"id": 1, "detail": "new"})
+    key = object_key(write, model)
+    assert key is not None
+    maximum = 2**31 - 1
+    with raises_code(UsageError, "version-exhausted"):
+        _plan([write], model, observations={key: VersionObservation(observed_version=maximum)})
+
+
 def test_an_observation_on_an_unversioned_non_temporal_update_is_refused() -> None:
     # `m-unit-work`: "unversioned Non-Temporal writes have no observation", and
     # that absence is structural. The observed write can only refuse the half it can
@@ -1499,7 +1509,7 @@ def test_only_surviving_writes_carry_their_sources_into_settled_writes() -> None
     assert (update.source_evidence, delete.source_evidence) == ((sources[1],), (sources[0],))
     assert [
         (tuple(write.changed), write.advanced, write.destroyed) for write in (update, delete)
-    ] == [((state,), (state,), ()), ((state,), (), (one,))]
+    ] == [((state,), ((state, 8),), ()), ((state,), (), (one,))]
 
 
 # --------------------------------------------------------------------------- #
