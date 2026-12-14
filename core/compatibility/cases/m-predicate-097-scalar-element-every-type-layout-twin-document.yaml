@@ -65,6 +65,11 @@ then:
         when jsonb_typeof(jsonb_extract_path(t0.payload, ?)) = ? then jsonb_extract_path(t0.payload, ?) else cast(? as jsonb) end) t8 where case when jsonb_typeof(t8.value) = ? then t8.value #>> ? end = ?) and exists (select 1 from jsonb_array_elements(case when jsonb_typeof(jsonb_extract_path(t0.payload, ?)) = ? then jsonb_extract_path(t0.payload, ?) else cast(? as jsonb) end) t9 where case when jsonb_typeof(t9.value) = ? then t9.value #>> ? end = ?) and exists (select 1 from jsonb_array_elements(case when jsonb_typeof(jsonb_extract_path(t0.payload, ?)) = ? then jsonb_extract_path(t0.payload, ?) else cast(? as jsonb) end) t10 where case when jsonb_typeof(t10.value) = ? then t10.value #>> ? end = ?) and exists (select 1 from jsonb_array_elements(case when jsonb_typeof(jsonb_extract_path(t0.payload, ?)) = ? then jsonb_extract_path(t0.payload, ?) else cast(? as jsonb) end) t11 where case when jsonb_typeof(t11.value) = ? then t11.value #>> ? end = ?) and exists (select 1 from jsonb_array_elements(case
         when jsonb_typeof(jsonb_extract_path(t0.payload, ?)) = ? then jsonb_extract_path(t0.payload, ?) else cast(? as jsonb) end) t12 where case when jsonb_typeof(t12.value) = ? then t12.value #>> ? end = ?)'}
     binds: [flags, array, flags, '[]', boolean, '{}', true, smalls, array, smalls, '[]', number, '{}', 3, counts, array, counts, '[]', number, '{}', 9007199254740993, ratios, array, ratios, '[]', number, '{}', 0.0, scores, array, scores, '[]', number, '{}', 2.5, amounts, array, amounts, '[]', string, '{}', '7.00', tags, array, tags, '[]', string, '{}', a, blobs, array, blobs, '[]', string, '{}', 0aff, days, array, days, '[]', string, '{}', '2024-02-29', clocks, array, clocks, '[]', string, '{}', '13:05:07.000250', instants, array, instants, '[]', string, '{}', '2024-06-01T10:00:00.000000Z', tokens, array, tokens, '[]', string, '{}', 12345678-1234-5678-1234-567812345678]
+  referenceSql: >-
+    select id, payload from px.collection_twin
+    where payload @> '{"flags":[true],"smalls":[3],"counts":[9007199254740993],"ratios":[0],"scores":[2.5],
+    "amounts":["7.00"],"tags":["a"],"blobs":["0aff"],"days":["2024-02-29"],"clocks":["13:05:07.000250"],
+    "instants":["2024-06-01T10:00:00.000000Z"],"tokens":["12345678-1234-5678-1234-567812345678"]}'
   graph:
     CollectionTwinItem:
     - id: 1

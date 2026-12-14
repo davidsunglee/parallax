@@ -360,6 +360,7 @@ def _assert_single_statement_graph(
         reference = materialize.materialize_read(
             case, execute.reference_rows(reader, reference_sql)
         )
+        reference = [materialize.reference_identity_row(item) for item in reference]
         if not row.rows_equal(reference, identity_rows, case.model, entity, case.tolerance):
             raise CaseFailure(
                 f"{case.path.name}: referenceSql rows != golden rows (identity).\n"

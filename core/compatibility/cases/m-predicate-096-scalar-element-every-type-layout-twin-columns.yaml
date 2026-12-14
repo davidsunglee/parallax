@@ -65,6 +65,11 @@ then:
         = ? then t7.value #>> ? end = ?) and exists (select 1 from jsonb_array_elements(case when jsonb_typeof(t0.blobs) = ? then t0.blobs else cast(? as jsonb) end) t8 where case when jsonb_typeof(t8.value) = ? then t8.value #>> ? end = ?) and exists (select 1 from jsonb_array_elements(case when jsonb_typeof(t0.days) = ? then t0.days else cast(? as jsonb) end) t9 where case when jsonb_typeof(t9.value) = ? then t9.value #>> ? end = ?) and exists (select 1 from jsonb_array_elements(case when jsonb_typeof(t0.clocks) = ? then t0.clocks else cast(? as jsonb) end) t10 where case when jsonb_typeof(t10.value) = ? then t10.value #>> ? end = ?) and exists (select 1 from jsonb_array_elements(case when jsonb_typeof(t0.instants) = ? then t0.instants else cast(? as jsonb) end) t11 where case when jsonb_typeof(t11.value) = ? then t11.value #>> ? end = ?) and exists (select 1 from jsonb_array_elements(case when jsonb_typeof(t0.tokens) = ? then t0.tokens else cast(? as jsonb) end) t12 where case when jsonb_typeof(t12.value)
         = ? then t12.value #>> ? end = ?)'}
     binds: [array, '[]', boolean, '{}', true, array, '[]', number, '{}', 3, array, '[]', number, '{}', 9007199254740993, array, '[]', number, '{}', 0.0, array, '[]', number, '{}', 2.5, array, '[]', string, '{}', '7.00', array, '[]', string, '{}', a, array, '[]', string, '{}', 0aff, array, '[]', string, '{}', '2024-02-29', array, '[]', string, '{}', '13:05:07.000250', array, '[]', string, '{}', '2024-06-01T10:00:00.000000Z', array, '[]', string, '{}', 12345678-1234-5678-1234-567812345678]
+  referenceSql: >-
+    select id, flags, smalls, counts, ratios, scores, amounts, tags, blobs, days, clocks, instants, tokens from px.collection_twin item
+    where to_jsonb(item) @> '{"flags":[true],"smalls":[3],"counts":[9007199254740993],"ratios":[0],"scores":[2.5],
+    "amounts":["7.00"],"tags":["a"],"blobs":["0aff"],"days":["2024-02-29"],"clocks":["13:05:07.000250"],
+    "instants":["2024-06-01T10:00:00.000000Z"],"tokens":["12345678-1234-5678-1234-567812345678"]}'
   graph:
     CollectionTwinItem:
     - id: 1
