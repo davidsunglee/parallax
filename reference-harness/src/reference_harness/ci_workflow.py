@@ -11,16 +11,17 @@ reading it never touch the workflow format.
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 import yaml
 
+from reference_harness._shell_commands import simple_commands
+
 __all__ = ["Job", "RunStep", "Workflow", "jobs", "read"]
 
-_JUST_INVOCATION_RE = re.compile(r"\bjust\s+(?P<recipe>[a-z][a-z0-9-]*)")
 _EXPRESSION_RE = re.compile(r"^\$\{\{\s*(?P<body>.*?)\s*\}\}$", re.DOTALL)
 
 
@@ -31,6 +32,11 @@ class RunStep:
 
     command: str
     working_directory: str | None
+
+    def invoked_recipes(self) -> Iterator[str]:
+        for words in simple_commands(self.command):
+            if len(words) >= 2 and words[0] == "just" and not words[1].startswith("-"):
+                yield words[1]
 
 
 @dataclass(frozen=True)
@@ -120,11 +126,7 @@ def _job(identifier: str, definition: Any, workflow_directory: str | None) -> Jo
     runs_on: Any = mapping.get("runs-on")
     return Job(
         identifier=identifier,
-        invoked=tuple(
-            match.group("recipe")
-            for step in steps
-            for match in _JUST_INVOCATION_RE.finditer(step.command)
-        ),
+        invoked=tuple(name for step in steps for name in step.invoked_recipes()),
         steps=steps,
         name=None if name is None else str(name),
         needs=_needs(mapping),

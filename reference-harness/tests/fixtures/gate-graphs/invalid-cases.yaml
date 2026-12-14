@@ -402,6 +402,23 @@
   code: ci-missing-invocation
   message: "job `lint-markdown` names a command but does not invoke it"
 
+- name: ci-job-echoing-its-command
+  file: .github/workflows/ci.yml
+  old: "        run: just check-gates"
+  new: '        run: echo "just check-gates"'
+  code: ci-missing-invocation
+  message: "job `check-gates` names a command but does not invoke it"
+
+- name: ci-job-commenting-out-its-command
+  file: .github/workflows/ci.yml
+  old: "        run: just python-check-db ${{ matrix.shard }}"
+  new: |2-
+            run: |
+              echo skipped
+              # just python-check-db ${{ matrix.shard }}
+  code: ci-uncovered-gate
+  message: "no job runs `python-test-db`"
+
 - name: ci-job-that-invokes-an-unknown-command
   file: .github/workflows/ci.yml
   old: "        run: just check-gates"
