@@ -2585,6 +2585,22 @@ CASE_SKIP_REASONS: Final[dict[str, str]] = {
         "The run sweep checks the failing find and rollback across two flushes. "
         "tests/api/test_target_writes.py exercises the public conditional write."
     ),
+    "m-unit-work-108": (
+        "The run sweep checks how each write stores an omitted field. "
+        "tests/api/test_guide_recipes.py exercises both verbs on read results."
+    ),
+    "m-unit-work-109": (
+        "The run sweep checks zero calls between buffering and flush. "
+        "tests/api/test_target_writes.py already exercises empty patches."
+    ),
+    "m-unit-work-110": (
+        "The run sweep checks refusal after cancellation and deletion. "
+        "tests/api/test_target_writes.py exercises the public error before and after flush."
+    ),
+    "m-unit-work-111": (
+        "The run sweep checks the update gate and call count. "
+        "tests/api/test_offset_page.py amends a delivered root across a retry."
+    ),
     # -- m-pk-gen: per-unit blocks --------------------------------------------- #
     **dict.fromkeys(("m-pk-gen-023", "m-pk-gen-026"), _PK_GEN_UNIT_PER_ROOT_REASON),
     "m-pk-gen-025": _KEY_AHEAD_OF_INSERT_REASON,
