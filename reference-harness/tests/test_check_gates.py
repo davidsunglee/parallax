@@ -126,6 +126,32 @@ def test_each_drift_reports_its_own_code(
             assert f"FAILED ({expected} problem(s))" in error, (scenario["name"], error)
 
 
+@pytest.mark.parametrize(
+    ("dependency", "owner"),
+    [("check-gates", "check-gates"), ("python-check-coverage", "python-coverage-diff")],
+)
+def test_only_running_a_blocking_command_in_the_complete_aggregate_is_reported(
+    conforming_repository: Path,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    dependency: str,
+    owner: str,
+) -> None:
+    root = _copy(conforming_repository, tmp_path / "incomplete-merge")
+    path = root / "justfile"
+    lines = path.read_text(encoding="utf-8").splitlines(keepends=True)
+    for index, line in enumerate(lines):
+        if line.startswith("check: "):
+            assert dependency in line.split()
+            lines[index] = line.replace(f" {dependency}", "")
+        elif line.startswith("check-all: "):
+            lines[index] = line.replace("check-all:", f"check-all: {dependency}")
+    path.write_text("".join(lines), encoding="utf-8")
+
+    assert main([str(root)]) == 1
+    assert f"[incomplete-merge-gate] `check` does not run `{owner}`" in capsys.readouterr().err
+
+
 def test_a_renamed_surface_directory_is_reported(
     conforming_repository: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
