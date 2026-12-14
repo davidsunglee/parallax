@@ -20,7 +20,7 @@ from ..case_assertions import CaseFailure, write_value_equal
 from ..database_binding import PhysicalTable
 from ..inheritance import Family
 from ..temporality import temporal_axes
-from ..write_plan import assigns_nothing, version_column
+from ..write_plan import assigns_nothing, version_column, window_instant
 
 # A mutate publishes rows conditionally, only when it declares expectRows.
 _ALWAYS_ROW_PUBLISHING_ACTIONS = frozenset({"access"})
@@ -762,6 +762,15 @@ def _group_flushes(
     return tuple(flushes)
 
 
+def _overlap(left: Submission, right: Submission) -> bool:
+    a, b = left.entry, right.entry
+    if a.get("validFrom") is None or b.get("validFrom") is None:
+        return True
+    return window_instant(a["validFrom"]) < window_instant(b.get("until")) and window_instant(
+        b["validFrom"]
+    ) < window_instant(a.get("until"))
+
+
 def _assert_refusal(
     case: Case, submission: Submission, pending: list[Submission], flushes: list[GroupFlush]
 ) -> None:
@@ -782,10 +791,12 @@ def _assert_refusal(
             or submission.empty
             or case.concurrency_mode != "locking"
             or (not entity.is_temporal and version_column(entity) is None)
+            or any(other.names(entity, key) and _overlap(other, submission) for other in pending)
         ):
             raise CaseFailure(
                 f"{where} states a failed precondition at the call, which requires "
-                "a nonempty Locking target write of a versioned or temporal object."
+                "a nonempty Locking target write of a versioned or temporal object "
+                "with no overlapping pending write."
             )
     elif submission.refusal == "write-evidence-inserted":
         if submission.kind != "target" or not any(
