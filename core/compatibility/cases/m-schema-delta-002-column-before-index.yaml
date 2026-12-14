@@ -1,6 +1,6 @@
 # A Column and an Index over it in one evolution (m-schema-delta): the Column is
 # added before the Index that references it.
-tags: [m-model-evolution, m-schema-delta, evolution, index, slice-snapshot-1]
+tags: [m-schema-delta, m-model-evolution, evolution, index, slice-snapshot-1]
 shape: evolution
 when:
   evolve:

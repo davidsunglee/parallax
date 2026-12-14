@@ -1,6 +1,6 @@
 # A physical operation one Dialect cannot render (m-schema-delta): the cell is the
 # refusal, and the Evolution stays unilateral.
-tags: [m-model-evolution, m-schema-delta, evolution, index, slice-snapshot-1]
+tags: [m-schema-delta, m-model-evolution, evolution, index, slice-snapshot-1]
 shape: evolution
 when:
   evolve:

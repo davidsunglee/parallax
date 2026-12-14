@@ -4,7 +4,7 @@
 # `assignment` — on both dialects, and each Physical Index Name hashes the
 # Attribute behind every one of those columns, so the authored components alone
 # would derive a different name.
-tags: [m-model-evolution, m-schema-delta, m-storage-layout, evolution, provisioning, index, temporal, bitemporal, unique-index, slice-snapshot-1]
+tags: [m-schema-delta, m-model-evolution, m-storage-layout, evolution, provisioning, index, temporal, bitemporal, unique-index, slice-snapshot-1]
 shape: evolution
 when:
   evolve:

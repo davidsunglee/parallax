@@ -2,7 +2,7 @@
 # layout compiled. PostgreSQL installs the exclusion's prerequisite first, then
 # names the key and spells both interval checks and the exclusion inline. MariaDB
 # spells none of them.
-tags: [m-model-evolution, m-schema-delta, m-storage-layout, evolution, entity, temporal, bitemporal, slice-snapshot-1]
+tags: [m-schema-delta, m-model-evolution, m-storage-layout, evolution, entity, temporal, bitemporal, slice-snapshot-1]
 shape: evolution
 when:
   evolve:

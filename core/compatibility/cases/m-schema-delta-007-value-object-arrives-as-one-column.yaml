@@ -1,6 +1,6 @@
 # A Value Object occurrence arriving (m-schema-delta): one Structured Column, not
 # a Column per member.
-tags: [m-model-evolution, m-schema-delta, evolution, valueObject, slice-snapshot-1]
+tags: [m-schema-delta, m-model-evolution, evolution, valueObject, slice-snapshot-1]
 shape: evolution
 when:
   evolve:

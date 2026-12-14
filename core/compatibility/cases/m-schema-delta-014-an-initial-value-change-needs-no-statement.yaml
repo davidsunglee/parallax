@@ -1,7 +1,7 @@
 # A surviving allocator's initial value changes (m-schema-delta, m-pk-gen,
 # m-model-evolution): the initial value places only a sequence not yet created,
 # so the evolution is unilateral and its delta is empty on every dialect.
-tags: [m-model-evolution, m-schema-delta, m-pk-gen, evolution, slice-snapshot-1]
+tags: [m-schema-delta, m-model-evolution, m-pk-gen, evolution, slice-snapshot-1]
 shape: evolution
 when:
   evolve:

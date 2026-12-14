@@ -1,4 +1,4 @@
-tags: [m-model-evolution, m-schema-delta, evolution, inheritance, slice-snapshot-1]
+tags: [m-schema-delta, m-model-evolution, evolution, inheritance, slice-snapshot-1]
 shape: evolution
 when:
   evolve:

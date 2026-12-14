@@ -1,7 +1,7 @@
 # Identifier-limit truncation (m-schema-delta): a derived Physical Index Name that
 # does not fit is cut to exactly the dialect's limit, and the database keeps what
 # it was given byte for byte.
-tags: [m-model-evolution, m-schema-delta, evolution, provisioning, slice-snapshot-1]
+tags: [m-schema-delta, m-model-evolution, evolution, provisioning, slice-snapshot-1]
 shape: evolution
 when:
   evolve:

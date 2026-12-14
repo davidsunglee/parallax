@@ -2,7 +2,7 @@
 # (m-schema-delta, m-pk-gen): an empty table joining an allocator is unilateral,
 # and the delta creates the table alone, neither recreating nor resetting the
 # surviving sequence.
-tags: [m-model-evolution, m-schema-delta, m-pk-gen, evolution, slice-snapshot-1]
+tags: [m-schema-delta, m-model-evolution, m-pk-gen, evolution, slice-snapshot-1]
 shape: evolution
 when:
   evolve:

@@ -1,6 +1,6 @@
 # A Column no addition names (m-schema-delta): a declaration both editions carry
 # starts reaching a Table it did not reach before.
-tags: [m-model-evolution, m-schema-delta, evolution, inheritance, slice-snapshot-1]
+tags: [m-schema-delta, m-model-evolution, evolution, inheritance, slice-snapshot-1]
 shape: evolution
 when:
   evolve:

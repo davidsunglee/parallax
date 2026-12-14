@@ -1,6 +1,6 @@
 # Every operation a Dialect cannot render, at once (m-schema-delta): a refusal is
 # an aggregated value, never the first finding.
-tags: [m-model-evolution, m-schema-delta, evolution, index, slice-snapshot-1]
+tags: [m-schema-delta, m-model-evolution, evolution, index, slice-snapshot-1]
 shape: evolution
 when:
   evolve:
