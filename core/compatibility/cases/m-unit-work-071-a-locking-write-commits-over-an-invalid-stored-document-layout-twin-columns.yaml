@@ -9,10 +9,9 @@ compileEligibility:
 given:
   fixtures: true
   apply:
-    - sql: update px.sequence_account set memo = ? where id = ?
-      binds:
-        - { note: 7 }
-        - 1
+    - sql: >-
+        update px.sequence_account set memo = '{"note":7}' where id = ?
+      binds: [1]
 when:
   uow:
     concurrency: locking

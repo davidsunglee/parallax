@@ -140,6 +140,7 @@ Steps. A native key reservation carries `purpose: reservation`.
   map's keys. The harness checks the keys and uses the executing dialect's
   entry.
 - `given.apply` entries use plain SQL strings run verbatim on every dialect.
+  Omit empty binds or supply one flat array shared by every dialect.
 
 A deep-fetch child's parent keys are authored sorted for readability but
 compared as an unordered set (*The layered assertion model*). Implementations

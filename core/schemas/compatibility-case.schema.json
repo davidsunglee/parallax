@@ -3210,7 +3210,7 @@
       "items": { "$ref": "#/$defs/submission" }
     },
     "statementEntry": {
-      "description": "One logical statement in the execution sequence: a closed `{sql, binds}` object, which a golden statement may tag with its `purpose`. `sql` is a plain string at naive locations (`given.apply`) or a dialect-keyed map (`postgres` / `mariadb`) at golden locations (`then.statements`, per-step `statements`); `binds` is authored once per statement (dialect-agnostic) and defaults to `[]`. The `{sql, binds}` wrapper keeps dialect keys and entry-level keys in separate namespaces, so the schema needs no reserved-key carve-outs. Golden and naive locations narrow `sql` to the map / string form respectively via `goldenStatements` / `naiveStatements`.",
+      "description": "One logical statement in the execution sequence: a closed `{sql, binds}` object, which a golden statement may tag with its `purpose`. `sql` is a plain string at naive locations (`given.apply`) or a dialect-keyed map (`postgres` / `mariadb`) at golden locations (`then.statements`, per-step `statements`); `binds` defaults to `[]`. The `{sql, binds}` wrapper keeps dialect keys and entry-level keys in separate namespaces, so the schema needs no reserved-key carve-outs. Golden and naive locations narrow `sql` to the map / string form respectively via `goldenStatements` / `naiveStatements`.",
       "type": "object",
       "additionalProperties": false,
       "required": ["sql"],
@@ -3271,7 +3271,10 @@
       "items": {
         "allOf": [
           { "$ref": "#/$defs/statementEntry" },
-          { "properties": { "sql": { "type": "string" } }, "not": { "required": ["purpose"] } }
+          {
+            "properties": { "sql": { "type": "string" }, "binds": { "type": "array" } },
+            "not": { "required": ["purpose"] }
+          }
         ]
       }
     },

@@ -473,6 +473,17 @@ def _concurrency_success_case() -> dict[str, Any]:
     }
 
 
+def test_setup_binds_are_shared_across_dialects() -> None:
+    case = _conflict_retry_case()
+    entry = case["given"]["apply"][0]
+    entry["sql"] = "update account set version = 2 where id = ?"
+    entry["binds"] = [2]
+    validator = _validator()
+    assert validator.is_valid(case)
+    entry["binds"] = {"postgres": [2], "mariadb": [2]}
+    assert not validator.is_valid(case)
+
+
 def _conflict_retry_case() -> dict[str, Any]:
     """The conflict RETRY form (`when.attempts`): each attempt asserts `affectedRows`.
 
