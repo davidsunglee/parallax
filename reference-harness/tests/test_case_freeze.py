@@ -22,7 +22,7 @@ import pytest
 
 import reference_harness.case as case_module
 from reference_harness.case import discover_cases, load_case, load_model
-from reference_harness.inheritance import resolve_effective_definition
+from reference_harness.inheritance import Family, resolve_effective_definition
 
 COMPATIBILITY_ROOT = Path(__file__).resolve().parents[2] / "core" / "compatibility"
 
@@ -262,3 +262,49 @@ def test_discovery_hands_each_caller_its_own_list() -> None:
     assert first is not second
     first.clear()
     assert second, "one caller emptying its list must not empty another's"
+
+
+def test_model_lookups_keep_declared_and_inherited_members_distinct() -> None:
+    model = load_model(COMPATIBILITY_ROOT, "models/animal.yaml")
+    dog = model.entity("parallax.compatibility.Dog")
+    assert model.entity("Dog") == dog
+    assert "owner" not in {rel["name"] for rel in dog.definition.get("relationships", [])}
+    animal = model.entity("Animal")
+    owner = animal.relationship_metadata_by_name("owner")
+    assert owner["join"]["source"]["entity"] == animal.canonical_name
+    family = Family(model.entity_defs)
+    assert (
+        family.applicable_relationship_target(dog.canonical_name, "owner")
+        == model.entity("Person").canonical_name
+    )
+    assert "ownerId" in {a["name"] for a in dog.attributes}
+    model.entities.clear()
+    assert model.entity("Dog") == dog
+
+
+def test_copied_model_uses_the_current_descriptor_even_after_lookup() -> None:
+    model = load_model(COMPATIBILITY_ROOT, "models/account.yaml")
+    original = model.entity("Account")
+    copied = copy.deepcopy(model)
+    assert copied.entity("Account").table == original.table
+    copied.descriptor["entity"]["table"] = "other"
+    assert copied.entity("Account").table == "other"
+    assert model.entity("Account").table == original.table
+
+
+def test_ambiguous_local_names_do_not_shadow_canonical_names() -> None:
+    definitions = [{"name": "Item", "namespace": ns} for ns in ["left", "right"]]
+    model = case_module.Model(Path("items.yaml"), {"entities": definitions})
+    with pytest.raises(KeyError, match="Item"):
+        model.entity("Item")
+    assert model.entity("right.Item").canonical_name == "right.Item"
+    definitions.append({"name": "Item"})
+    assert model.entity("Item").canonical_name == "Item"
+
+
+def test_metadata_and_fixture_models_keep_their_own_rows() -> None:
+    document = "models/account.yaml"
+    metadata = case_module.load_model_metadata(COMPATIBILITY_ROOT, document)
+    loaded = load_model(COMPATIBILITY_ROOT, document)
+    assert loaded.entity("Account").rows
+    assert metadata.entity("Account").rows == []
