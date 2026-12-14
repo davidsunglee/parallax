@@ -999,6 +999,33 @@ def test_tpcs_temporal_union_oracle_does_not_derive_user_predicate_binds() -> No
         assert_case_read(case, _NoReads())
 
 
+def test_tpcs_temporal_union_oracle_excludes_projection_binds() -> None:
+    case = copy.deepcopy(_inheritance_case("m-inheritance-093"))
+    case.model.entity_defs[0]["attributes"].insert(
+        2, {"name": "payload", "type": "bytes", "nullable": True}
+    )
+    statement = case.then["statements"][0]
+    statement["sql"]["postgres"] = statement["sql"]["postgres"].replace(
+        "t0.amount,", "t0.amount, encode(t0.payload, ?) payload_hex,"
+    )
+    statement["sql"]["mariadb"] = statement["sql"]["mariadb"].replace(
+        "t0.amount,", "t0.amount, hex(t0.payload) payload_hex,"
+    )
+    temporal = statement["binds"]
+    statement["binds"] = {
+        "postgres": ["hex", *temporal[:3], "hex", *temporal[3:]],
+        "mariadb": temporal,
+    }
+    reader = _NoReads()
+    with pytest.raises(_RefusedRead):
+        assert_case_read(case, reader)
+
+    reader.dialect = "mariadb"
+    temporal[3] = "1999-12-31T00:00:00.000000Z"
+    with pytest.raises(CaseFailure, match="temporal contributions"):
+        assert_case_read(case, reader)
+
+
 def test_tpcs_temporal_union_oracle_does_not_derive_result_shaping_binds() -> None:
     case = copy.deepcopy(_inheritance_case("m-inheritance-093"))
     case.object_query["limit"] = 1
