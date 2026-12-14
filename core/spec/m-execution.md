@@ -140,6 +140,21 @@ before the port commits. A callback or completion failure withholds the
 callback's value, discards a writable attempt's buffered state, fences the
 attempt, and the port rolls back.
 
+### Cancellation
+
+Where a binding supports cancellation, abandoning the invocation before
+commit begins prevents commit and replay. Discard buffered work, fence the
+attempt and roll back any open transaction. Cancellation during a retry wait
+ends the invocation without starting another attempt.
+
+Abandoning an in-flight operation inside a transaction makes the attempt
+rollback-only even if the callback continues. Refuse further work on it.
+Caller cancellation is never a recoverable conflict.
+
+Once commit begins, losing the result does not establish rollback. Never
+replay the invocation on that basis. In every phase the provider remains
+responsible for [connection cleanup](m-db-port.md#what-releasing-a-connection-establishes).
+
 ### Read-only transactions
 
 The entrypoint fixes access mode for the invocation. Request an explicit

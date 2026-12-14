@@ -143,13 +143,11 @@ Dropping a future is safe. A future never polled did nothing, and one that
 ran to completion abandons nothing: the rest of this section is about a future
 dropped after its first poll and before it completes.
 
-A transaction's future dropped before the commit begins abandons the
-transaction: its running statement is cancelled, nothing commits, the role is
-reset, and the connection returns to the pool clean or is discarded. Once the
-commit has begun it runs to completion in the background, and the caller does
-not learn the outcome. Dropped while it waits to run the closure again, it
-holds nothing: the failed attempt has rolled back and released its
-connection, and the closure does not run again.
+Dropping the transaction future is
+[caller cancellation](../../../core/spec/m-execution.md#cancellation).
+The provider cancels any running statement and handles cleanup in the
+background. A commit already in progress runs to completion in the
+background, and the caller does not learn the outcome.
 
 The future of a single operation, a connect, a read, a `try_next()`, a
 `next_key` or a write, abandons that operation when so dropped: its running
@@ -160,11 +158,8 @@ is finished: its next `try_next()` fails with the kind `Usage` and the code
 `futures_core::Stream` cannot tell a dropped poll from a paused one, so a
 `next()` dropped while a page is read leaves that page in flight, and the
 stream's next poll, through either interface, resumes it. Dropping the stream
-abandons the page it was reading. Inside a transaction an abandoned operation
-also makes the attempt rollback-only
-([Attempts](../../../core/spec/m-execution.md#attempts)): later operations on
-its context are refused and nothing commits. Dropping is the caller's own
-cancellation, so the closure does not run again.
+abandons the page it was reading. In a transaction, dropping an in-flight
+operation counts as [cancellation](../../../core/spec/m-execution.md#cancellation).
 
 A deadline is tokio's own timeout, and Parallax adds no timeout option:
 
