@@ -800,10 +800,11 @@ impl UnitOfWork {
                         .entity_by_id(step.entity())
                         .version_member()
                         .and_then(|member| step.row().get(member))
-                        .and_then(Version::of)
-                        .unwrap_or_else(|| unreachable!());
-                    self.revised
-                        .insert(ObjectStateKey::new(step.key().clone(), version), produced);
+                        .and_then(Version::of);
+                    self.revised.extend(
+                        produced
+                            .map(|next| (ObjectStateKey::new(step.key().clone(), version), next)),
+                    );
                 }
                 (ChangeKind::Delete, _) => {
                     self.deleted.insert(step.key().clone(), deleted);
