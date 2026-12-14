@@ -726,15 +726,14 @@ impl TxnAttempt {
 
     /// Runs every buffered write as the Write Plan its unit of work makes,
     /// Write Group by Write Group, completing each group's writes once every
-    /// one of its steps met its count and before a later group runs. Any
-    /// failure dooms the attempt, and so does dropping the flush before it
-    /// completes.
+    /// one of its steps met its count and before a later group runs. A planning
+    /// refusal leaves the attempt open. Failed or abandoned execution dooms it.
     async fn flush(&self, runtime: &Runtime) -> Result<(), Error> {
         if let Some(doomed) = self.doomed() {
             return Err(doomed);
         }
         let plan = match self.unit_of_work() {
-            Some(mut unit) if !unit.is_empty() => unit.plan(runtime.model()),
+            Some(mut unit) if !unit.is_empty() => unit.plan(runtime.model())?,
             _ => return Ok(()),
         };
         self.in_flight(self.run(runtime, &plan), |_| true).await
@@ -746,7 +745,7 @@ impl TxnAttempt {
                 self.submit(runtime, group.steps(span), span.is_membership())
                     .await?;
             }
-            self.written().completed(group);
+            self.written().completed(runtime.model(), group);
         }
         Ok(())
     }
@@ -793,8 +792,10 @@ impl TxnAttempt {
     /// commit runs to completion even if this future is dropped. The
     /// outcome is known only once the connection is released.
     async fn end(mut self, runtime: &Runtime, commit: bool) -> TxnOutcome {
-        let commits = commit && self.flush(runtime).await.is_ok();
-        let end = if commits {
+        if commit && let Err(error) = self.flush(runtime).await {
+            self.doom(Doom::Failed(error));
+        }
+        let end = if commit && self.state().is_none() {
             TransactionEnd::Commit
         } else {
             TransactionEnd::Rollback

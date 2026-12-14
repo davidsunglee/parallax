@@ -187,7 +187,7 @@ source is never changed. `order.edit(..)` is the input of `amend` and
   awaited: a draft accepts `f64::NAN`, and `amend` refuses it as
   `field-value-unstorable`.
 - An [exhausted version](../../../core/spec/m-concurrency.md#version-arithmetic)
-  fails with kind `Usage` and code `version-exhausted`.
+  fails during flush planning with kind `Usage` and code `version-exhausted`.
 
 ### Wire
 

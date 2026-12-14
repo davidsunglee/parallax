@@ -495,7 +495,7 @@ impl UnitOfWork {
                 at: self.settled(),
             }));
         }
-        self.apply(prepared.entity, prepared.write, join)?;
+        self.apply(prepared.write, join);
         Ok(Buffered::Joined)
     }
 
@@ -710,33 +710,25 @@ impl UnitOfWork {
     /// Buffers `write` as `join` says. A write that folds into a pending
     /// one passes on its caller's condition, so a gated shortfall of the
     /// folded write is that caller's failed precondition.
-    fn apply(
-        &mut self,
-        entity: EntityMetadata<'_>,
-        write: PendingWrite,
-        join: Join,
-    ) -> Result<(), Error> {
+    fn apply(&mut self, write: PendingWrite, join: Join) {
         let authorized = matches!(write.authority, WriteAuthority::InsertionAuthorized(..));
         let (key, change) = (write.key.clone(), write.change);
         let fold = |pending: &mut PendingWrite, authority: WriteAuthority| {
             pending.barrier |= authorized;
-            pending.hands_unique_value = hands_unique_value(entity, pending.shape());
             if authority.is_conditioned() {
                 pending.authority = authority;
             }
         };
         match join {
             Join::Open => {
-                let write = match change {
-                    ChangeKind::Update => advanced(entity, write)?,
-                    _ => write,
-                };
-                if change == ChangeKind::Update && write.row.present().next().is_none() {
-                    return Ok(());
+                if change == ChangeKind::Update
+                    && write.authority.version().is_none()
+                    && write.row.present().next().is_none()
+                {
+                    return;
                 }
                 self.pending.push(PendingWrite {
                     barrier: authorized,
-                    hands_unique_value: hands_unique_value(entity, write.shape()),
                     ..write
                 });
             }
@@ -764,12 +756,18 @@ impl UnitOfWork {
         if change == ChangeKind::Delete {
             self.standing.remove(&key);
         }
-        Ok(())
     }
 
-    /// Takes every buffered write as the Write Plan a flush runs: its
-    /// memberships, ordered into mutation phases, grouped phase by phase.
-    pub(crate) fn plan(&mut self, model: &DomainModel) -> WritePlan {
+    /// Settle only surviving updates before draining the buffer. A planning
+    /// refusal leaves the caller free to supersede the update with a delete.
+    pub(crate) fn plan(&mut self, model: &DomainModel) -> Result<WritePlan, Error> {
+        for write in &mut self.pending {
+            let entity = model.entity_by_id(write.key.entity());
+            if write.change == ChangeKind::Update {
+                advance(entity, write)?;
+            }
+            write.hands_unique_value = hands_unique_value(entity, write.shape());
+        }
         let units = memberships(self.pending.drain(..));
         let same_row = |left: &ObjectKey, right: &ObjectKey| same_row(model, left, right);
         let groups: Vec<WriteGroup> = phases(
@@ -785,23 +783,28 @@ impl UnitOfWork {
             .iter()
             .map(|group| group.steps.len() as u64)
             .sum::<u64>();
-        WritePlan { groups }
+        Ok(WritePlan { groups })
     }
 
     /// Records a Write Group the flush completed: each completed update
     /// carries the state it started from to the version it wrote, and each
     /// completed deletion ends every source of its object and every state it
     /// reached.
-    pub(crate) fn completed(&mut self, group: &WriteGroup) {
+    pub(crate) fn completed(&mut self, model: &DomainModel, group: &WriteGroup) {
         self.changes += group.steps.len() as u64;
         let deleted = Stamp::now();
         for step in &group.steps {
             match (step.shape().change, step.version()) {
-                (ChangeKind::Update, Some(version)) => self.revised.extend(
-                    version
-                        .next()
-                        .map(|next| (ObjectStateKey::new(step.key().clone(), version), next)),
-                ),
+                (ChangeKind::Update, Some(version)) => {
+                    let produced = model
+                        .entity_by_id(step.entity())
+                        .version_member()
+                        .and_then(|member| step.row().get(member))
+                        .and_then(Version::of)
+                        .unwrap_or_else(|| unreachable!());
+                    self.revised
+                        .insert(ObjectStateKey::new(step.key().clone(), version), produced);
+                }
                 (ChangeKind::Delete, _) => {
                     self.deleted.insert(step.key().clone(), deleted);
                     self.revised.retain(|state, _| state.key() != step.key());
@@ -1133,12 +1136,11 @@ fn same_row(model: &DomainModel, left: &ObjectKey, right: &ObjectKey) -> bool {
     left.values() == right.values() && root(left) == root(right)
 }
 
-/// `write` stating a versioned object's version member advanced past the
-/// version its authority starts from, which an update stores under either
-/// strategy.
-fn advanced(entity: EntityMetadata<'_>, write: PendingWrite) -> Result<PendingWrite, Error> {
+/// Derive the assignment from the starting revision even when planning
+/// resumes after another update was refused.
+fn advance(entity: EntityMetadata<'_>, write: &mut PendingWrite) -> Result<(), Error> {
     let Some(member) = entity.version_member() else {
-        return Ok(write);
+        return Ok(());
     };
     let start = write.authority.version();
     let next = start
@@ -1155,10 +1157,10 @@ fn advanced(entity: EntityMetadata<'_>, write: PendingWrite) -> Result<PendingWr
                 ),
             )
         })?;
-    Ok(PendingWrite {
-        row: write.row.with(member, next),
-        ..write
-    })
+    write
+        .row
+        .overlay(&std::iter::once((member, next)).collect());
+    Ok(())
 }
 
 fn refusal(code: &'static str, entity: EntityMetadata<'_>, key: &ObjectKey, why: &str) -> Error {

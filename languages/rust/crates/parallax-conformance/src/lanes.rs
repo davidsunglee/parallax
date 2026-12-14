@@ -4,6 +4,7 @@
 //! run of a rejected write or query.
 
 mod conflict;
+mod given;
 mod options;
 mod recording;
 mod scenario;
