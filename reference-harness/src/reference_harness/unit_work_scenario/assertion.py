@@ -15,9 +15,7 @@ from .settlement import assert_settled_state
 __all__ = ["assert_unit_work_scenario"]
 
 
-def assert_unit_work_scenario(
-    case: Case, db: DatabaseProvider, *, literals_preflighted: bool = False
-) -> None:
+def assert_unit_work_scenario(case: Case, db: DatabaseProvider) -> None:
     """Grade *case*'s Unit Work Scenario against *db*.
 
     Compilation runs on every dialect, because everything it decides is a
@@ -28,8 +26,7 @@ def assert_unit_work_scenario(
     to execute — exactly as a step's own golden is what says whether it is
     executable at all.
     """
-    if not literals_preflighted:
-        preflight_case_literals(case)
+    preflight_case_literals(case)
     scenario = compile_scenario(case)
     if scenario.state_graded:
         provision(case, db)

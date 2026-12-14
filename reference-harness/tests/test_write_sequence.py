@@ -34,7 +34,6 @@ from reference_harness.write_plan import (
     unit_resolving_reads,
     write_column_order,
 )
-from reference_harness.write_sequence import _assert_carried_document
 from scripted_provider import Affected, ScriptedProvider, assert_write_judged
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -1183,49 +1182,31 @@ def test_document_null_mutation_renders_from_the_neutral_null() -> None:
 
 
 def test_a_carried_document_admits_a_key_the_write_input_names_nowhere() -> None:
-    case = _write_case_by_id("m-temporal-write-010")
-    _assert_carried_document(
-        case,
-        {"title": "Southern Run", "manifest": {"cargo": "timber"}},
-        {
-            "title": "Southern Run",
-            "charterCode": "NB-118",
-            "manifest": {"cargo": "timber", "sealNumber": "S-4021"},
-        },
-        "insert into px.voyage(id, in_z, out_z, payload) values (?, ?, ?, ?)",
-    )
+    case = copy.deepcopy(_write_case_by_id("m-temporal-write-010"))
+    payload = case.then["statements"][-1]["binds"][-1]
+    payload["charterCode"] = "NB-118"
+    payload["manifest"]["sealNumber"] = "S-4021"
+    assert_write_judged(case, "postgres")
+
+
+def _carried_legs(legs: list[dict[str, str]]) -> Case:
+    case = copy.deepcopy(_write_case_by_id("m-temporal-write-010"))
+    case.when["writeSequence"][-1]["rows"][0]["legs"] = [{"port": "Bergen"}, {"port": "Tromso"}]
+    case.then["statements"][-1]["binds"][-1]["legs"] = legs
+    return case
 
 
 def test_a_carried_array_grades_element_by_element_and_admits_an_unknown_key() -> None:
-    # A `many` occurrence's array is ordered and equal-length, so position pairs the
-    # two sides; each element is a document and admits a key ① names nowhere just as
-    # the document around it does.
-    case = _write_case_by_id("m-temporal-write-010")
-    _assert_carried_document(
-        case,
-        {"stops": [{"port": "Bergen"}, {"port": "Tromso"}]},
-        {"stops": [{"port": "Bergen", "berth": "7"}, {"port": "Tromso"}]},
-        "insert into px.voyage(id, in_z, out_z, payload) values (?, ?, ?, ?)",
-    )
+    case = _carried_legs([{"port": "Bergen", "berth": "7"}, {"port": "Tromso"}])
+    assert_write_judged(case, "postgres")
 
 
 def test_a_carried_array_of_a_different_length_is_refused() -> None:
-    case = _write_case_by_id("m-temporal-write-010")
     with pytest.raises(CaseFailure, match="array carries"):
-        _assert_carried_document(
-            case,
-            {"stops": [{"port": "Bergen"}, {"port": "Tromso"}]},
-            {"stops": [{"port": "Bergen"}]},
-            "insert into px.voyage(id, in_z, out_z, payload) values (?, ?, ?, ?)",
-        )
+        assert_write_judged(_carried_legs([{"port": "Bergen"}]), "postgres")
 
 
 def test_a_carried_array_element_whose_named_value_differs_is_refused() -> None:
-    case = _write_case_by_id("m-temporal-write-010")
-    with pytest.raises(CaseFailure, match="stops\\[0\\].port"):
-        _assert_carried_document(
-            case,
-            {"stops": [{"port": "Bergen"}]},
-            {"stops": [{"port": "Oslo"}]},
-            "insert into px.voyage(id, in_z, out_z, payload) values (?, ?, ?, ?)",
-        )
+    case = _carried_legs([{"port": "Oslo"}, {"port": "Tromso"}])
+    with pytest.raises(CaseFailure, match=r"legs\[0\].port"):
+        assert_write_judged(case, "postgres")

@@ -29,7 +29,6 @@ from reference_harness.object_query_oracle import assert_case_read
 from reference_harness.storage_layout import derived_primary_key_index
 from reference_harness.table_state import read_table
 from reference_harness.write_plan import has_temporal_gate, insert_value_rows, write_column_order
-from reference_harness.write_sequence import _observed_milestone_start
 from scripted_provider import (
     Affected,
     Ddl,
@@ -355,12 +354,24 @@ def test_prior_temporal_steps_take_precedence_over_setup(mutation: str) -> None:
     current["at"] = "2026-09-01T00:00:00.000000Z"
     prior["mutation"] = mutation
     case.when["writeSequence"].append(current)
-    entity = case.model.entity(current["entity"])
+    statements = case.then["statements"]
+    close, opening = copy.deepcopy(statements)
+    close["binds"][0] = opening["binds"][1] = current["at"]
+    close["binds"][-1] = prior["at"]
+    if mutation == "terminate":
+        prior["statements"] = 1
+        prior["rows"] = [{"id": 7}]
+        statements.pop()
+    statements.extend([close, opening])
+    case.then["databaseCalls"] = len(statements) + 2
     if mutation == "terminate":
         with pytest.raises(CaseFailure, match="leave exactly one milestone"):
-            _observed_milestone_start(case, entity, current, 7, "postgres")
+            assert_write_judged(case, "postgres")
     else:
-        assert _observed_milestone_start(case, entity, current, 7, "postgres") == prior["at"]
+        assert_write_judged(case, "postgres")
+        close["binds"][-1] = case.apply[0]["binds"][1]
+        with pytest.raises(CaseFailure, match="golden bind"):
+            assert_write_judged(case, "postgres")
 
 
 def _until_write_cases():
