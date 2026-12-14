@@ -31,10 +31,6 @@ def assert_case_read(case: Case, reader: ReadExecutor) -> None:
     Delivery is chosen here and stated nowhere else: a caller supplies a case and a
     reader, never a strategy.
     """
-    # The branch order is a precedence declaration: a streamed or paged delivery wins
-    # over Includes, Includes over milestone sets, milestone sets over single graphs,
-    # and everything over flat rows. Delivery precedes every result member because the
-    # delivery, not the member, decides how `then.statements` reads.
     if reads_no_concrete(case.object_query, case.model.entity_defs):
         _assert_no_concrete_read(case)
         return
@@ -50,13 +46,29 @@ def assert_case_read(case: Case, reader: ReadExecutor) -> None:
     if includes.query_has_includes(case.object_query):
         _assert_deep_fetch(case, reader)
         return
+    rows = _eager_rows(case, reader)
     if case.expected_graphs is not None:
-        _assert_graphs(case, reader)
-        return
-    if case.expected_graph is not None:
-        _assert_single_statement_graph(case, reader)
-        return
-    _assert_flat_equivalence(case, reader)
+        _assert_graphs(case, reader, rows)
+    elif case.expected_graph is not None:
+        _assert_single_statement_graph(case, reader, rows)
+    else:
+        _assert_flat_equivalence(case, reader, rows)
+
+
+def _eager_rows(case: Case, reader: ReadExecutor) -> list[materialize.PublishedRow]:
+    dialect = reader.dialect
+    statements = case.golden_statements(dialect)
+    if len(statements) != 1:
+        raise CaseFailure(
+            f"{case.path.name}: eager read without Includes requires exactly one statement "
+            f"for {dialect}, found {len(statements)}."
+        )
+    if "rows" in case.then:
+        _assert_tph_document_partition_shape(case, dialect)
+        _assert_temporal_only_union_binds(case, dialect)
+    return materialize.materialize_read(
+        case, execute.query_rows(case, reader, statements[0], case.statement_binds(0, dialect))
+    )
 
 
 def _assert_no_concrete_read(case: Case) -> None:
@@ -92,36 +104,11 @@ def _assert_no_concrete_read(case: Case) -> None:
     graph.assert_family_tag_issues(case, [])
 
 
-def _assert_flat_equivalence(case: Case, reader: ReadExecutor) -> None:
-    """Assert a flat read: one golden statement, materialized, against ``then.rows``.
-
-    The two shape refusals run first and issue no SQL: an authored golden whose
-    lowering is already wrong must fail the case rather than reach a database.
-    ``then.rows`` chooses no read form, so the statement is the instance-form read
-    any other result member grades, and the assertion's scalar-column view is taken
-    after it, of the golden and the independent oracle alike.
-    """
+def _assert_flat_equivalence(
+    case: Case, reader: ReadExecutor, rows: list[materialize.PublishedRow]
+) -> None:
     dialect = reader.dialect
-    (golden,) = case.golden_statements(dialect)
-
-    _assert_tph_document_partition_shape(case, dialect)
-
-    # Temporal composition (m-sql / m-temporal-read): the dedicated temporal-only
-    # table-per-concrete-subtype witness carries each branch's selected temporal
-    # contribution, while history contributes no predicate or bind.
-    _assert_temporal_only_union_binds(case, dialect)
-
-    # The seam derives the whole logical result from the physical rows: the
-    # Relational Document Layout fan-out under the names a Column of each would
-    # have had (m-storage-layout / m-sql), and `_type` from the tag
-    # metadata map rather than from any projected column (m-inheritance / m-sql,
-    # resolved Q6).
-    golden_rows = materialize.scalar_columns(
-        case,
-        materialize.materialize_read(
-            case, execute.query_rows(case, reader, golden, case.statement_binds(0, dialect))
-        ),
-    )
+    golden_rows = materialize.scalar_columns(case, rows)
     expected = case.expected_rows
     tolerance = case.tolerance
 
@@ -270,7 +257,9 @@ def _graphs_root_entity(case: Case) -> Entity:
     return case.model.entity(case.object_query["target"])
 
 
-def _assert_graphs(case: Case, reader: ReadExecutor) -> None:
+def _assert_graphs(
+    case: Case, reader: ReadExecutor, root_rows: list[materialize.PublishedRow]
+) -> None:
     """Assert a `history` / `asOfRange` read's per-milestone graphs.
 
     The single root statement returns the FULL milestone set in one query. Each
@@ -297,14 +286,8 @@ def _assert_graphs(case: Case, reader: ReadExecutor) -> None:
     whole milestone row set.
     """
     dialect = reader.dialect
-    statements = case.golden_statements(dialect)
     graph_specs = case.expected_graphs or []
     root_entity = _graphs_root_entity(case)
-
-    # Level 0: the single history / asOfRange query — every milestone in one Database Call.
-    root_rows = materialize.materialize_read(
-        case, execute.query_rows(case, reader, statements[0], case.statement_binds(0, dialect))
-    )
 
     reference_sql = case.reference_sql_for(dialect)
     if reference_sql is not None:
@@ -329,7 +312,9 @@ def _assert_graphs(case: Case, reader: ReadExecutor) -> None:
     graph.assert_family_tag_issues(case, graph.root_issues(root_rows))
 
 
-def _assert_single_statement_graph(case: Case, reader: ReadExecutor) -> None:
+def _assert_single_statement_graph(
+    case: Case, reader: ReadExecutor, rows: list[materialize.PublishedRow]
+) -> None:
     """Assert a top-level ``then.graph`` read with no Includes and no milestone set.
 
     Two independently-conditional kinds of case route here, and either, both, or
@@ -353,16 +338,7 @@ def _assert_single_statement_graph(case: Case, reader: ReadExecutor) -> None:
     JSON document through row comparison.
     """
     dialect = reader.dialect
-    (golden,) = case.golden_statements(dialect)
     entity = case.model.entity(case.object_query["target"])
-
-    # The seam publishes the unnarrowed rows, which is what the referenceSql
-    # identity check below compares against — the matched ROW SET, unrelated to
-    # per-variant field narrowing. The per-variant COLUMN narrowing is a separate,
-    # graph-assembly-only step.
-    rows = materialize.materialize_read(
-        case, execute.query_rows(case, reader, golden, case.statement_binds(0, dialect))
-    )
     assembled = {entity.name: [graph.graph_node(case, entity, row) for row in rows]}
 
     expected = case.expected_graph or {}

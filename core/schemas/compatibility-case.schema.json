@@ -21,7 +21,7 @@
         },
         "then": {
           "required": ["statements"],
-          "anyOf": [
+          "oneOf": [
             { "required": ["rows"] },
             { "required": ["graph"] },
             { "required": ["graphs"] }

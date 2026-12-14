@@ -746,6 +746,24 @@ def test_the_deep_fetch_reference_oracle_grades_the_root_rows(corpus_case: CaseL
         assert_case_read(case, reads)
 
 
+@pytest.mark.parametrize(
+    "name", ["m-predicate-001-find-all.yaml", _VALUE_OBJECT_GRAPH, _HISTORY_GRAPHS]
+)
+@pytest.mark.parametrize("count", [0, 2])
+def test_an_eager_read_without_includes_requires_one_statement_before_execution(
+    damaged_case: CaseLoader, name: str, count: int
+) -> None:
+    case = damaged_case(name)
+    case.then["statements"] *= count
+    case.then["databaseCalls"] = count
+    reads = ScriptedReads()
+
+    with pytest.raises(CaseFailure, match="exactly one statement"):
+        assert_case_read(case, reads)
+
+    assert not reads.calls
+
+
 # --- milestone sets -----------------------------------------------------------
 
 
