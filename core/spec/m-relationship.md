@@ -14,12 +14,15 @@ Compiler, which requires no other facet. Its complete Issue Code set is:
 | `relationship-join-target-invalid` | A defining join's target Attribute does not belong to the target Entity established by the declaration reference. |
 | `relationship-join-type-mismatch` | Resolved defining join endpoints have unequal declared neutral types or multiplicities. |
 | `relationship-cardinality-join-mismatch` | Cardinality and join orientation cannot identify the required one/many sides. |
-| `relationship-reverse-cycle` | A reverse declaration names another reverse declaration, directly or transitively. |
-| `relationship-reverse-not-defining` | A reverse declaration does not resolve to one defining declaration. |
+| `relationship-reverse-cycle` | Following the reverse chain revisits a declaration. |
+| `relationship-reverse-not-defining` | A reverse names a reverse whose chain reaches a defining declaration. |
 | `relationship-reverse-inconsistent` | A reverse declaration's source/target orientation is inconsistent with the defining direction. |
 | `relationship-defining-duplicate` | More than one reverse declaration claims the same defining declaration. |
 | `relationship-order-on-to-one` | Ordering is declared for a direction whose target multiplicity is One. |
 | `relationship-order-attribute-invalid` | An ordering term does not name an Attribute declared on or inherited by the target Entity, or names a scalar collection. |
+
+For both reverse-chain failures, report each offending Relationship at its
+own declaration and relate only its immediate peer, including for a self-cycle.
 
 Reference absence is a foundational `m-metamodel` issue, not a second
 relationship-owned missing-reference code.

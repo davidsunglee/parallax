@@ -327,7 +327,9 @@ owns the complete code-set declaration; this module owns each code's meaning.
   Issue because fixtures are not Candidate Metamodel input.
 - **One family primary key** — the applicable ancestry chain contains exactly
   one primary-key Attribute (`inheritance-primary-key-missing` /
-  `inheritance-primary-key-multiple`). Declaration identity stays with the
+  `inheritance-primary-key-multiple`). Locate multiple keys at the affected
+  Entity and relate all key Attributes in root-to-position order, preserving
+  local declaration order. Declaration identity stays with the
   ancestor that introduced it, and so does the key's generation: every
   position inherits that one declaration, so a family draws its generated keys
   from one logical allocator (`m-pk-gen`).

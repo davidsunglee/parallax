@@ -1,0 +1,4 @@
+entity:
+  name: Child
+  inheritance: {role: concrete-subtype, parent: Parent, tagValue: child}
+  persistence: read-only

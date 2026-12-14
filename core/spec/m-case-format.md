@@ -1636,9 +1636,19 @@ A `rejected` case carries exactly one input under `when`, enforced both
 by the schema and by the runner. The input is an `objectQuery` naming its
 own target, a `write`, an inline `model` or a dialect-keyed `binding`.
 It carries no golden SQL. The harness and every claiming implementation
-MUST refuse the input before SQL with exactly the rule named by
-`then.rejectedRule`. Check the case once without provisioning a database.
-The adapter reports the actual rule in `rejectedRule`.
+MUST refuse the input before SQL. Check the case once without provisioning a
+database. Derive the refusal from the input alone and compare it exactly:
+
+- A single refusal reports `rejectedRule` equal to `then.rejectedRule`.
+- For a schema-valid inline `when.model` with multiple formation issues,
+  `rejectedIssues` MUST match `then.rejectedIssues` in full. Project each
+  [Metamodel Issue](m-metamodel.md) to its code, location and ordered related
+  locations, preserving canonical issue order. A location names the Entity,
+  Attribute or Relationship by its qualified identity. Omit messages.
+  The case schema limits the codes and locations this form can express.
+
+Never select one issue from several, omit an unsupported issue or reorder the
+related declarations to match the expectation.
 
 A `when.write` is one of four inputs, and an implementation **MUST** dispatch on
 the members the input itself carries, in this order — never on the case's tags,
@@ -1858,11 +1868,17 @@ against any row's contents):
   predicate, inheritance family, and assignments, because no predicate or payload
   could make the write admissible.
 
+**Temporal reads**:
+
+- `temporal-read-dimension-selection-cardinality` — the selection does not
+  name exactly the target's effective axes (`m-object-query`).
+
 **Model** rules (accepted-model formation — foundational, Inheritance, Storage Layout, and Relationship invariants that per-entity schema validation cannot express,
 carried inline under `when.model`):
 `relationship-join-type-mismatch`: a defining join's resolved endpoints have
 unequal declared neutral types, `relationship-join-source-invalid`,
 `relationship-cardinality-join-mismatch`,
+`relationship-reverse-cycle`, `relationship-reverse-not-defining`,
 `relationship-reverse-inconsistent`, `relationship-defining-duplicate`,
 `relationship-order-on-to-one`, `relationship-order-attribute-invalid`
 (see `m-relationship`),
@@ -1995,14 +2011,14 @@ of these shapes:
 | Schema violation | Admitted rules |
 |---|---|
 | `required` at an Entity | `inheritance-tph-root-table-required` |
-| `not` at an Entity | `inheritance-tph-descendant-table-forbidden`, `inheritance-tpcs-abstract-table-forbidden` |
+| `not` at an Entity | `inheritance-tph-descendant-table-forbidden`, `inheritance-tpcs-abstract-table-forbidden`, `inheritance-persistence-not-root-owned` |
 | `not` at an Entity's `inheritance` | `inheritance-strategy-redeclared`, `inheritance-tag-on-concrete-subtype-strategy` |
 
 Strict ingestion is unchanged: an application's descriptor with such a shape is
 refused as `descriptor-schema-invalid` and never forms, and the case is not
 round-tripped. A language's rejected-model lane diagnoses the case instead. It
-forms the declarations as written, carrying a strategy a subtype states or a tag
-column a table-per-concrete-subtype root states into formation, and passes only
+forms the declarations as written, including an explicit subtype `persistence`
+even when it repeats the default. The diagnosis passes only
 when formation reports exactly one issue, located at the violating Entity, under
 the case's rule, which is one its shape admits. Any other violation, a second
 violation, or any other formation answer leaves the schema's refusal standing,

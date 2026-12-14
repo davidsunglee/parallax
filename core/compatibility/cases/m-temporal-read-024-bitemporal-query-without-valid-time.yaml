@@ -1,0 +1,11 @@
+model: models/position.yaml
+tags: [m-temporal-read, m-object-query, temporal, bitemporal, rejected, slice-snapshot-1]
+shape: rejected
+when:
+  objectQuery:
+    target: parallax.compatibility.Position
+    predicate: {"true": {}}
+    temporal:
+      transaction-time: {asOf: latest}
+then:
+  rejectedRule: temporal-read-dimension-selection-cardinality

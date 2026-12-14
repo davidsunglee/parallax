@@ -1,0 +1,23 @@
+model: models/person.yaml
+tags: [m-relationship, m-model-formation, m-descriptor, rejected, slice-snapshot-1]
+shape: rejected
+when:
+  model:
+    entities:
+      - name: Parent
+        table: parent
+        attributes: [{name: id, type: int64, primaryKey: true}]
+        relationships:
+          - name: children
+            cardinality: one-to-many
+            join: {source: id, target: {entity: Child, attribute: parentId}}
+          - {name: otherChildren, reverseOf: Child.parent}
+      - name: Child
+        table: child
+        attributes:
+          - {name: id, type: int64, primaryKey: true}
+          - {name: parentId, type: int64}
+        relationships:
+          - {name: parent, reverseOf: Parent.children}
+then:
+  rejectedRule: relationship-reverse-not-defining
