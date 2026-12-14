@@ -21,8 +21,7 @@ from collections.abc import Callable, Iterable, Mapping
 from pathlib import Path
 from typing import Any
 
-from reference_harness.corpus_yaml import read_corpus_yaml
-from reference_harness.dep_graph_check import DepGraphFailure, parse_catalog
+from reference_harness.case_identity_check import parse_case_name
 
 __all__ = [
     "TOP_LEVEL_PHYSICAL_KEYS",
@@ -30,10 +29,6 @@ __all__ = [
     "case_twin_arms",
     "is_physical_case_member",
     "logical_case",
-    "mapping_document",
-    "module_and_body",
-    "module_ids",
-    "primary_module",
     "twin_arms",
     "yaml_paths",
 ]
@@ -54,47 +49,6 @@ _STEP_STATEMENT_PATHS = frozenset(
 
 def yaml_paths(directory: Path) -> list[Path]:
     return sorted({*directory.glob("*.yaml"), *directory.glob("*.yml")})
-
-
-def mapping_document(path: Path, kind: str, errors: list[str]) -> dict[str, Any] | None:
-    """Read one corpus document, recording rather than raising a parse failure."""
-    try:
-        document = read_corpus_yaml(path)
-    except Exception as exc:
-        errors.append(f"{path.name}: cannot parse {kind}: {exc}")
-        return None
-    if not isinstance(document, dict):
-        errors.append(f"{path.name}: {kind} is not a mapping")
-        return None
-    return document
-
-
-def module_ids(compatibility_root: Path, errors: list[str]) -> frozenset[str]:
-    """The canonical module catalog, or an empty set with the reason recorded."""
-    modules_path = compatibility_root.parent / "spec" / "modules.md"
-    try:
-        markdown = modules_path.read_text(encoding="utf-8")
-        return frozenset(parse_catalog(markdown))
-    except (OSError, DepGraphFailure) as exc:
-        errors.append(f"cannot read the canonical module catalog {modules_path}: {exc}")
-        return frozenset()
-
-
-def module_and_body(prefix: str, modules: frozenset[str]) -> tuple[str, str] | None:
-    """Split a case-name *prefix* into its catalog module and everything after it.
-
-    The module is resolved against the catalog longest-first, before the
-    three-digit sequence is separated, so a proof slug containing numeric
-    segments cannot be mistaken for the sequence.
-    """
-    for module in sorted(modules, key=len, reverse=True):
-        module_prefix = f"{module}-"
-        if not prefix.startswith(module_prefix):
-            continue
-        body = prefix.removeprefix(module_prefix)
-        if len(body) > 4 and body[:3].isdigit() and body[3] == "-":
-            return module, body[4:]
-    return None
 
 
 def twin_arms[K](
@@ -139,23 +93,15 @@ def case_twin_arms(
         match = pattern.match(path.name)
         if match is None:
             continue
-        parsed = module_and_body(match.group("prefix"), modules)
+        parsed = parse_case_name(match.group("prefix"), modules)
         if parsed is None:
             errors.append(
                 f"{path.name}: {kind} twin name must begin with a catalog module and "
                 "three-digit case sequence"
             )
             continue
-        candidates.append((parsed, match.group("arm"), path))
+        candidates.append(((parsed.module, parsed.slug), match.group("arm"), path))
     return twin_arms(candidates, kind, errors)
-
-
-def primary_module(document: Mapping[str, Any], is_module_tag: Callable[[str], bool]) -> str | None:
-    """The first module tag — the module the case chiefly proves."""
-    tags = document.get("tags")
-    if not isinstance(tags, list):
-        return None
-    return next((tag for tag in tags if isinstance(tag, str) and is_module_tag(tag)), None)
 
 
 def is_physical_case_member(path: tuple[str, ...], key: str) -> bool:

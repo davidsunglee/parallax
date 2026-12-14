@@ -14,21 +14,21 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
+from reference_harness.case_identity_check import (
+    check_case_module_tag,
+    mapping_document,
+    module_ids,
+)
 from reference_harness.case_twins import (
     case_twin_arms,
     logical_case,
-    mapping_document,
-    module_ids,
-    primary_module,
     twin_arms,
     yaml_paths,
 )
-from reference_harness.dep_graph_check import MODULE_SLUG
 
 _ARM = r"columns|document"
 _MODEL_RE = re.compile(rf"^(?P<proof>.+)-layout-twin-(?P<arm>{_ARM})\.ya?ml$")
 _CASE_TWIN_RE = re.compile(rf"^(?P<prefix>.+)-layout-twin-(?P<arm>{_ARM})\.ya?ml$")
-_MODULE_TAG_RE = re.compile(rf"^{MODULE_SLUG}$")
 _ARMS = ("columns", "document")
 
 
@@ -130,10 +130,6 @@ def _normalize_model_reference(value: Any) -> Any:
     return str(path.with_name(f"{match.group('proof')}-layout-twin-<arm>.yaml"))
 
 
-def _is_module_tag(tag: str) -> bool:
-    return _MODULE_TAG_RE.fullmatch(tag) is not None
-
-
 def _logical_case(document: Mapping[str, Any]) -> Any:
     """A layout twin's case document reduced to its layout-INVARIANT behavior.
 
@@ -224,7 +220,7 @@ def _check_case_twin(
         if case is None:
             continue
         documents[arm] = case
-        _check_case_module_tag(path, case, key[0], modules, errors)
+        check_case_module_tag(path, case, key[0], modules, errors)
         model_proof = _case_model_proof(path, arm, case, descriptor_proofs, errors)
         if model_proof is not None:
             model_proofs[arm] = model_proof
@@ -239,25 +235,6 @@ def _check_case_twin(
     ) != _logical_case(documents["document"]):
         errors.append(f"case twin {key!r} differs in layout-invariant authored behavior")
     return used
-
-
-def _check_case_module_tag(
-    path: Path,
-    case: Mapping[str, Any],
-    filename_module: str,
-    modules: frozenset[str],
-    errors: list[str],
-) -> None:
-    module_tag = primary_module(case, _is_module_tag)
-    if module_tag is not None and module_tag not in modules:
-        errors.append(
-            f"{path.name}: first module tag {module_tag!r} is not in the canonical module catalog"
-        )
-    elif module_tag != filename_module:
-        errors.append(
-            f"{path.name}: filename module {filename_module!r} does not match first "
-            f"module tag {module_tag!r}"
-        )
 
 
 def _case_model_proof(

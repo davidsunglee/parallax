@@ -26,12 +26,11 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
+from reference_harness.case_identity_check import mapping_document, module_ids
 from reference_harness.case_twins import (
     case_twin_arms,
     is_physical_case_member,
     logical_case,
-    mapping_document,
-    module_ids,
     yaml_paths,
 )
 
