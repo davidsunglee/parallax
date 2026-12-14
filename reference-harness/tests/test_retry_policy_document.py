@@ -4,20 +4,30 @@ policies*), asked of whole documents where every other case-authoring rule is.
 
 from __future__ import annotations
 
+import copy
 import math
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from reference_harness.case import complete_retry_policy
+from reference_harness.case import complete_retry_policy, load_case
+from reference_harness.case_assertions import CaseFailure
+from reference_harness.case_runner import run_case
 from reference_harness.corpus_yaml import load_corpus_yaml, read_corpus_yaml
 from reference_harness.retry_policy_validate import retry_policy_problems
 from reference_harness.schema_validate import validate_tree, validation_error
 from reference_harness.schemas import build_registry, load_schemas
 
 _CORE = Path(__file__).resolve().parents[2] / "core"
-_COMPLETE = {"maxRetries": 10, "backoff": {"baseDelay": 0.008, "maxDelay": 1.0}}
+_COMPLETE = {
+    "retryDeadlocks": True,
+    "retryOptimisticConflicts": True,
+    "retryTemporalConflicts": True,
+    "retryExclusionConflicts": True,
+    "maxRetries": 10,
+    "backoff": {"baseDelay": 0.008, "maxDelay": 1.0},
+}
 
 
 def _at_root(policy: dict[str, Any]) -> dict[str, Any]:
@@ -123,9 +133,52 @@ def test_a_document_naming_no_policy_has_no_problem() -> None:
 def test_built_ins_fill_one_policy_alone() -> None:
     assert complete_retry_policy({}) == _COMPLETE
     assert complete_retry_policy({"maxRetries": 3, "backoff": {"maxDelay": 2}}) == {
+        **_COMPLETE,
         "maxRetries": 3,
         "backoff": {"baseDelay": 0.008, "maxDelay": 2},
     }
+
+
+@pytest.mark.parametrize("prefix", ["m-auto-retry-019", "m-concurrency-012"])
+def test_an_optimistic_shortfall_requires_a_policy_that_stops_replay(prefix: str) -> None:
+    root = _CORE / "compatibility"
+    case = copy.deepcopy(load_case(root, next((root / "cases").glob(f"{prefix}-*"))))
+    case.uow["retry"] = {"maxRetries": 1, "retryOptimisticConflicts": False}
+    assert retry_policy_problems(case.raw) == []
+    del case.uow["retry"]["retryOptimisticConflicts"]
+    with pytest.raises(CaseFailure, match="optimistic conflict"):
+        run_case(case, None)
+
+
+def test_a_conflict_script_cannot_replay_a_success_or_exceed_the_effective_bound() -> None:
+    case = read_corpus_yaml(next((_CORE / "compatibility" / "cases").glob("m-auto-retry-017-*")))
+    when = case["when"]
+    for policy in ({"maxRetries": 0}, {"retryOptimisticConflicts": False}):
+        when["uow"]["retry"] = policy
+        assert any("allows 0" in problem for problem in retry_policy_problems(case))
+    when["uow"]["retry"] = {}
+    when["attempts"][0]["affectedRows"] = 1
+    assert any("without a shortfall" in problem for problem in retry_policy_problems(case))
+
+
+def test_a_conflict_script_may_end_on_a_shortfall_after_spending_the_bound() -> None:
+    case = read_corpus_yaml(next((_CORE / "compatibility" / "cases").glob("m-auto-retry-017-*")))
+    case["when"]["attempts"][-1]["affectedRows"] = 0
+    assert retry_policy_problems(case) == []
+    case["when"]["uow"]["retry"]["maxRetries"] += 1
+    assert any("retries remaining" in problem for problem in retry_policy_problems(case))
+
+
+def test_the_runner_refuses_a_wrong_verdict_before_dispatching_the_case() -> None:
+    root = _CORE / "compatibility"
+    case = copy.deepcopy(load_case(root, next((root / "cases").glob("m-auto-retry-007-*"))))
+    events = case.then["executionLifecycle"]["roots"][0]["events"]
+    finish = next(
+        e["transactionAttemptFinished"] for e in events if "transactionAttemptFinished" in e
+    )
+    finish["retryEligible"] = False
+    with pytest.raises(CaseFailure, match="retryEligible=True"):
+        run_case(case, None)
 
 
 def test_a_yaml_non_finite_carrier_survives_the_schema_and_is_refused_here() -> None:

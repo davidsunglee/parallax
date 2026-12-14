@@ -75,6 +75,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
+from .case import resolved_retry_policy
+
 __all__ = ["validate_execution", "validate_execution_observation"]
 
 _STARTED_FINISHED: dict[str, str] = {
@@ -215,10 +217,10 @@ def validate_execution(case: dict[str, Any]) -> list[str]:
     schema guarantees and reports one message per distinct problem.
     """
     then = case.get("then")
-    if not isinstance(then, dict):
+    if not isinstance(then, dict) or "executionLifecycle" not in then:
         return []
     space = _StatementSpace(_authored_golden_kinds(case), "golden statement", "the case authors")
-    return _check_record(then.get("executionLifecycle"), space, then.get("databaseCalls", 1))
+    return _check_record(then.get("executionLifecycle"), space, then.get("databaseCalls", 1), case)
 
 
 def validate_execution_observation(envelope: dict[str, Any]) -> list[str]:
@@ -239,7 +241,9 @@ def validate_execution_observation(envelope: dict[str, Any]) -> list[str]:
     )
 
 
-def _check_record(lifecycle: Any, space: _StatementSpace, declared: Any) -> list[str]:
+def _check_record(
+    lifecycle: Any, space: _StatementSpace, declared: Any, case: dict[str, Any] | None = None
+) -> list[str]:
     if not isinstance(lifecycle, dict):
         return []
     roots = lifecycle.get("roots")
@@ -255,13 +259,15 @@ def _check_record(lifecycle: Any, space: _StatementSpace, declared: Any) -> list
                 f"root {index + 1} in the order this record states them; the index IS that "
                 f"order, so a record authoring the two differently names two orders"
             )
-        calls.extend(_check_root(root, f"roots[{index}]", problems))
+        calls.extend(_check_root(root, f"roots[{index}]", problems, case))
     _check_statements(calls, space, problems)
     _check_total(len(calls), declared, problems)
     return problems
 
 
-def _check_root(root: dict[str, Any], label: str, problems: list[str]) -> list[_Call]:
+def _check_root(
+    root: dict[str, Any], label: str, problems: list[str], case: dict[str, Any] | None
+) -> list[_Call]:
     """Report *root*'s own problems and return the Database Calls it opened, in
     delivery order."""
     events = root.get("events")
@@ -304,7 +310,7 @@ def _check_root(root: dict[str, Any], label: str, problems: list[str]) -> list[_
     _check_triggers(activities, problems)
     _check_resources(activities, problems)
     _check_routing(activities, problems)
-    _check_history(activities, root_activity, label, problems)
+    _check_history(activities, root_activity, label, problems, case)
     return calls
 
 
@@ -930,7 +936,11 @@ def _check_balance(
 
 
 def _check_history(
-    activities: dict[int, _Activity], root_activity: int | None, label: str, problems: list[str]
+    activities: dict[int, _Activity],
+    root_activity: int | None,
+    label: str,
+    problems: list[str],
+    case: dict[str, Any] | None,
 ) -> None:
     """The attempt history a TERMINAL transaction stream admits."""
     invocation = activities.get(root_activity) if root_activity is not None else None
@@ -950,7 +960,23 @@ def _check_history(
     policy = invocation.started_payload.get("retry")
     if policy is None:
         return
-    bound = policy["maxRetries"]
+    if case is not None and policy != resolved_retry_policy(case):
+        problems.append(f"{label} reports a retry policy different from the one the case resolves")
+    for attempt in attempts:
+        if "retryEligible" not in attempt.finished_payload:
+            continue
+        verdict = _retry_verdict(attempt, activities, policy, case)
+        if verdict is not None and attempt.finished_payload["retryEligible"] != verdict:
+            problems.append(
+                f"{attempt.label} must report retryEligible={verdict} for its failure "
+                "under the resolved policy, independent of remaining retries"
+            )
+    _check_retry_budget(attempts, policy["maxRetries"], label, problems)
+
+
+def _check_retry_budget(
+    attempts: list[_Activity], bound: int, label: str, problems: list[str]
+) -> None:
     if len(attempts) > bound + 1:
         problems.append(
             f"{label} ran {len(attempts)} attempt(s), but its invocation resolved {bound} "
@@ -966,6 +992,39 @@ def _check_history(
                 f"ran; a failure the classifier admitted re-executes the closure until the "
                 f"bound is spent, so a stream terminates on one only at exhaustion"
             )
+
+
+def _retry_verdict(
+    attempt: _Activity,
+    activities: dict[int, _Activity],
+    policy: dict[str, Any],
+    case: dict[str, Any] | None,
+) -> bool | None:
+    """Return a verdict only where the reported cause or authored fault identifies it."""
+    cause = attempt
+    while (child := cause.finished_payload.get("cause")) in cause.children:
+        cause = activities[child]
+    if "category" in cause.finished_payload:
+        category = cause.finished_payload["category"]
+        if category == "deadlock":
+            return policy["retryDeadlocks"]
+        if category == "constraintViolation" and policy["retryExclusionConflicts"]:
+            # The call reports no constraint name to distinguish a recognized exclusion.
+            return None
+        return False
+    if case is None:
+        return None
+    fault = case.get("given", {}).get("fault")
+    if case.get("shape") == "conflict" or fault == "optimistic-lock-conflict":
+        return policy["retryOptimisticConflicts"]
+    if fault in ("deadlock", "serialization-failure"):
+        return policy["retryDeadlocks"]
+    if fault == "lock-wait-timeout" or case["then"].get("outcome") in (
+        "option-conflict",
+        "access-mode-mismatch",
+    ):
+        return False
+    return None
 
 
 def _check_attemptless(invocation: _Activity, label: str, problems: list[str]) -> None:

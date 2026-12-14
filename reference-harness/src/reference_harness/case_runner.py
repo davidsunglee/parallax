@@ -30,6 +30,7 @@ from .database_binding import (
 )
 from .ddl_builder import ddl_for, quote_identifier
 from .evolution_validate import validate_evolution
+from .execution_validate import validate_execution
 from .family_shapes import family_shape
 from .formation import validate_formation
 from .formation_issues import MultipleIssues
@@ -60,6 +61,7 @@ from .predicate_write_validate import PREDICATE_WRITE_REJECTED_RULES, validate_p
 from .providers import Catalog, DatabaseProvider
 from .provisioning import apply_given, provision, provision_empty
 from .relationship import MODEL_REJECTED_RULES as RELATIONSHIP_MODEL_REJECTED_RULES
+from .retry_policy_validate import retry_policy_problems
 from .schemas import registry_for, validator_for
 from .sql_normalize import normalize
 from .statements import dialect_problems
@@ -878,7 +880,7 @@ def _assert_conflict_retry(case: Case, db: DatabaseProvider) -> None:
     stale attempt gates on the version the caller read before writing, so it
     affects ZERO rows (the ``updatedRows != 1`` conflict signal); a retry re-reads
     the now-fresh version and re-applies, affecting exactly ONE row; a final
-    attempt comes up short only under a bound that leaves it unreplayed. The
+    attempt comes up short only under a policy that leaves it unreplayed. The
     harness asserts every attempt's affected-row count and (when authored) the
     committed table state the attempts leave.
     """
@@ -1680,9 +1682,10 @@ def run_case(case: Case, db: DatabaseProvider | None) -> Grading:
     A provider-free run can grade an Evolution structurally. With a provider,
     its Schema Delta or Coordinated Migration may also reach the database.
     """
-    problem = next(dialect_problems(case.raw), None)
-    if problem is not None:
-        raise CaseFailure(f"{case.path.name}: {problem}")
+    for check in (dialect_problems, retry_policy_problems, validate_execution):
+        problem = next(iter(check(case.raw)), None)
+        if problem is not None:
+            raise CaseFailure(f"{case.path.name}: {problem}")
     if case.lane == "api-conformance":
         _run_api_conformance(case)
         return Grading.STRUCTURAL

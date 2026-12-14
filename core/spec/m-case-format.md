@@ -805,10 +805,10 @@ fixtures (the versioned row exists), applies an OPTIONAL out-of-band
 **`given.apply`** (naive statement entries simulating a concurrent transaction
 that bumped the version or removed the row), then applies each attempt in order
 and asserts its affected-row count: a stale-version attempt affects `0`
-rows (the zero-row shortfall, the `updatedRows != 1` signal) and is replayed, and
+rows (the zero-row shortfall, the `updatedRows != 1` signal), and
 a retry that re-reads the now-fresh version and re-applies affects `1`. Every
 attempt but the last therefore comes up short; the last comes up short only under
-a bound that leaves it unreplayed (below). The final
+a policy that leaves it unreplayed (below). The final
 `then.tableState`, when authored, states the committed rows the attempts leave —
 the retried write's when the last attempt meets its count, the concurrent
 writer's when it comes up short. Golden SQL lives per attempt, so there is no top-level
@@ -852,12 +852,11 @@ two interleaved `uow` groups whose losing group's fate `then.units` states
 
 The authored attempts are the attempts of **one** outer invocation: an
 implementation's own bounded retry loop replays the conflicting attempt, and each
-replay is the next authored attempt (`m-auto-retry`). Because a gated shortfall is
-replayed within the bound, a case whose final attempt comes up short resolves the
-bound that leaves it unreplayed, and a case whose bound admits fewer attempts than
-it authors is refused before any read. An
-invocation that replays past the last authored attempt, or ends before it, fails
-the case.
+replay is the next authored attempt (`m-auto-retry`). The effective bound for
+these shortfalls is zero when the policy disables optimistic conflicts and
+`maxRetries` otherwise. Refuse a case before any read if it authors more retries
+than that bound or ends with a shortfall while a retry remains. An invocation
+that replays past the last authored attempt, or ends before it, fails the case.
 
 ### Scenario cases (`m-unit-work`)
 
@@ -882,7 +881,7 @@ including its own writes. Ungrouped finds run on the autocommit connection.
 Each group is one attempt. Commit after its last step unless `then.units`
 states `rolledBack` for the whole group. Never state a grouped step's
 fate individually. Reject before execution an optimistic-conflict rollback
-case resolving positive `maxRetries`: it requires zero retries.
+case that would replay. Disable optimistic conflict retries or set the bound to zero.
 
 #### Which step a statement belongs to
 
@@ -1171,9 +1170,9 @@ Shortfall — `temporalConflict`, a close the attempt's instant cannot follow
 (`m-unit-work` *Closes the instant cannot follow*) — matching the error's own
 payload rather than a statement index. A failed flush ends the unit of work, so
 the group rolls back and nothing it did stands. A Temporal Conflict is a
-recoverable conflict, replayed within the case's resolved bound (`m-auto-retry`):
-each replay runs at the group's same `at` and refuses again, so the group reports
-the failure once the bound is exhausted.
+recoverable conflict. When the policy enables temporal retries (`m-auto-retry`),
+each replay runs at the group's same `at` and refuses again. Report the failure
+when no replay remains.
 
 A golden-graded group's flush failure is graded on the golden of the step that
 presented the failing flush (*Which step a statement belongs to*): the step `at`
@@ -1436,8 +1435,8 @@ faults exercise the adapter obligations below.
 
 #### Retry policies
 
-Every placement of `retry` is one Retry Policy (`m-auto-retry`), spelled in
-seconds as `{maxRetries, backoff: {baseDelay, maxDelay}}`. On a configuring or
+Every placement of `retry` is one [Retry Policy](m-auto-retry.md#the-retry-policy)
+with delays in seconds. On a configuring or
 requesting placement — `given.databaseOptions`, `when.uow`, a `join` step — every
 field is optional and takes its built-in value, never one from another
 placement, so a policy resolves whole. The outer `transactionInvocationStarted`

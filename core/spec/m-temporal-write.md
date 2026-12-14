@@ -317,15 +317,15 @@ Which concurrent coverage a write covers follows the isolation level:
 - **Serializable**: the two transactions' outcome is one some serial order of
   them produces. The database may order the write before the concurrent
   creation, so the write still does not reach the new rectangle, or refuse one
-  of them with a serialization failure, which the bounded retry loop replays.
+  of them with a serialization failure, subject to the deadlock retry policy.
 
 Where the two transactions' rows would overlap, storage decides. On a table
 carrying the exclusion, the later statement is refused, after waiting for the
 other transaction where that one has not yet committed; the refusal of a
-framework write is a recoverable conflict, so its re-execution reads the other
-transaction's committed coverage and plans against it, and a caller insert over
-coverage that is now current is refused on every attempt until the bound is
-spent (`m-auto-retry`). On a table without the exclusion both commits can leave
+framework write is a recoverable conflict. When the policy allows replay
+(`m-auto-retry`), the new attempt reads the other transaction's committed
+coverage and plans against it. A caller insert over coverage that remains
+current fails on every attempt. On a table without the exclusion both commits can leave
 overlapping coverage, which breaks *Milestones of one object never overlap*: it
 is invalid storage, not a second valid state.
 

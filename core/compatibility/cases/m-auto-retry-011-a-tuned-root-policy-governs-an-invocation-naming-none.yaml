@@ -31,7 +31,7 @@ then:
               invocation: outer
               accessMode: read-write
               concurrency: optimistic
-              retry: {maxRetries: 2, backoff: {baseDelay: 0.002, maxDelay: 0.05}}
+              retry: {retryDeadlocks: true, retryOptimisticConflicts: true, retryTemporalConflicts: true, retryExclusionConflicts: true, maxRetries: 2, backoff: {baseDelay: 0.002, maxDelay: 0.05}}
               isolation: read-committed
           - sequence: 2
             activity: 2
