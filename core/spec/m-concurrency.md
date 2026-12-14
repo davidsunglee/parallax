@@ -99,7 +99,10 @@ The framework sets an explicit version to **1** on insert. Refuse
 authored version members regardless of value and overwrite internally
 carried versions (`m-unit-work` *Serialized write elaboration*).
 Every successful `UPDATE` stores the starting version **plus one**
-under either strategy.
+under either strategy. At the declared `Int32` or `Int64` maximum,
+refuse an advance as `version-exhausted` before issuing the `UPDATE`.
+This failure is terminal. Never wrap, widen or reuse the version.
+An empty amendment and a deletion require no advance.
 
 ## What the suite pins down
 
