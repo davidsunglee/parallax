@@ -43,6 +43,7 @@ from reference_harness.case_assertions import CaseFailure
 from reference_harness.case_runner import run_case
 from reference_harness.providers.postgres import _statement_binds as postgres_statement_binds
 from reference_harness.schemas import build_registry, load_schemas
+from reference_harness.sql_lint import lint_tree
 from reference_harness.statements import dialect_problems
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -199,6 +200,24 @@ def test_case_execution_converts_each_element_of_an_authored_array_bind() -> Non
     CaseExecution(case, provider).execute(statement, [["10.50", "99.99"]])
 
     assert provider.executed == [(statement, ([Decimal("10.50"), Decimal("99.99")],))]
+
+
+def test_quoted_question_marks_do_not_shift_array_binds() -> None:
+    sql = """select "thing?" from item where label = 'it''s any(?)' and x = ? and id = any(?)"""
+    assert array_bind_indices(sql) == {1}
+
+
+def test_setup_lint_counts_only_parameters(tmp_path: Path) -> None:
+    cases = tmp_path / "cases"
+    cases.mkdir()
+    setup = {"sql": "update px.account set owner = 'it''s ?%' where id = ? /* ? */", "binds": [1]}
+    path = cases / "setup.yaml"
+    path.write_text(json.dumps({"given": {"apply": [setup]}}))
+    assert lint_tree(tmp_path) == []
+    setup["binds"] = []
+    path.write_text(json.dumps({"given": {"apply": [setup]}}))
+    (error,) = lint_tree(tmp_path)
+    assert "1 ? placeholder(s) but 0 bind(s)" in error
 
 
 def test_an_array_bind_is_found_bare_or_cast_to_an_array_type() -> None:

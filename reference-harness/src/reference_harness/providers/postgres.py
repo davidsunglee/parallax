@@ -22,7 +22,7 @@ from testcontainers.community.postgres import PostgresContainer
 
 from .. import errors
 from .._declared_contributor import TEMPORAL_INFINITY
-from .._sql_placeholders import array_bind_indices
+from .._sql_placeholders import array_bind_indices, bound_driver_sql
 from ..database_binding import PhysicalTable
 from ..ddl_builder import qualified_table, quote_identifier
 from ..document_codec import ParsedJsonString, is_document
@@ -363,22 +363,20 @@ class PostgresProvider:
         if not rows:
             return
         col_list = ", ".join(quote_identifier(column, self.dialect) for column in columns)
-        placeholders = ", ".join(["%s"] * len(columns))
+        placeholders = ", ".join(["?"] * len(columns))
         target = qualified_table(table, self.dialect)
         sql = f"insert into {target} ({col_list}) values ({placeholders})"
         with self._conn.cursor() as cur:
             cur.executemany(
-                _trusted_query(sql), [tuple(_adapt(value) for value in row) for row in rows]
+                _trusted_query(bound_driver_sql(sql, self.dialect)),
+                [tuple(_adapt(value) for value in row) for row in rows],
             )
 
     def query(self, sql: str, binds: Sequence[Any] = ()) -> list[dict[str, Any]]:
-        # The harness stores golden SQL with `?` placeholders (m-sql); psycopg uses
-        # `%s`. Translate positional placeholders for execution. `?` never
-        # appears literally in our SQL outside a placeholder position.
         with self._conn.cursor() as cur:
             if binds:
                 cur.execute(
-                    _trusted_query(sql.replace("?", "%s")),
+                    _trusted_query(bound_driver_sql(sql, self.dialect)),
                     _statement_binds(sql, binds),
                 )
             else:
@@ -399,7 +397,10 @@ class PostgresProvider:
         # whole-document write binds correctly (m-value-object).
         with self._conn.cursor() as cur:
             if binds:
-                cur.execute(_trusted_query(sql.replace("?", "%s")), _statement_binds(sql, binds))
+                cur.execute(
+                    _trusted_query(bound_driver_sql(sql, self.dialect)),
+                    _statement_binds(sql, binds),
+                )
             else:
                 cur.execute(_trusted_query(sql))
             return cur.rowcount
@@ -477,7 +478,10 @@ class _PgTxSession:
     def execute(self, sql: str, binds: Sequence[Any] = ()) -> int:
         with self._conn.cursor() as cur:
             if binds:
-                cur.execute(_trusted_query(sql.replace("?", "%s")), _statement_binds(sql, binds))
+                cur.execute(
+                    _trusted_query(bound_driver_sql(sql, self.dialect)),
+                    _statement_binds(sql, binds),
+                )
             else:
                 cur.execute(_trusted_query(sql))
             return cur.rowcount
@@ -486,7 +490,7 @@ class _PgTxSession:
         with self._conn.cursor() as cur:
             if binds:
                 cur.execute(
-                    _trusted_query(sql.replace("?", "%s")),
+                    _trusted_query(bound_driver_sql(sql, self.dialect)),
                     _statement_binds(sql, binds),
                 )
             else:

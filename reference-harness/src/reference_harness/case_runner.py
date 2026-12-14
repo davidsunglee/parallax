@@ -61,6 +61,7 @@ from sqlglot import exp
 from . import errors, serde
 from ._case_execution import CaseExecution
 from ._grouped_effects import GroupedEffectShapeError, ungrouped_effect
+from ._sql_placeholders import placeholder_count
 from .case import (
     Case,
     Entity,
@@ -1956,7 +1957,7 @@ def _assert_until_input(
         gated = has_temporal_gate(statement, in_z, dialect)
         if gated:
             expected.append(observed.tx_start)
-        placeholders = statement.count("?")
+        placeholders = placeholder_count(statement, dialect)
         if placeholders != len(expected) or len(binds) != len(expected):
             raise CaseFailure(
                 f"{case.path.name}: the {'gated' if gated else 'ungated'} bitemporal close "

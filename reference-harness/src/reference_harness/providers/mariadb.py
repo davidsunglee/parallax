@@ -43,6 +43,7 @@ from testcontainers.community.mysql import MySqlContainer
 
 from .. import errors
 from .._declared_contributor import TEMPORAL_INFINITY
+from .._sql_placeholders import bound_driver_sql
 from ..database_binding import PhysicalTable
 from ..ddl_builder import qualified_table, quote_identifier
 from ..document_codec import is_document
@@ -403,11 +404,14 @@ class MariaDbProvider:
         if not rows:
             return
         col_list = ", ".join(quote_identifier(column, self.dialect) for column in columns)
-        placeholders = ", ".join(["%s"] * len(columns))
+        placeholders = ", ".join(["?"] * len(columns))
         target = qualified_table(table, self.dialect)
         sql = f"insert into {target} ({col_list}) values ({placeholders})"
         with self._conn.cursor() as cur:
-            cur.executemany(sql, [tuple(_to_db_bind(value) for value in row) for row in rows])
+            cur.executemany(
+                bound_driver_sql(sql, self.dialect),
+                [tuple(_to_db_bind(value) for value in row) for row in rows],
+            )
         self._conn.commit()
 
     def query(self, sql: str, binds: Sequence[Any] = ()) -> list[dict[str, Any]]:
@@ -418,22 +422,22 @@ class MariaDbProvider:
         with self._conn.cursor() as cur:
             if binds:
                 cur.execute(
-                    _to_pymysql(sql, escape_percent=True),
+                    bound_driver_sql(sql, self.dialect),
                     tuple(_to_db_bind(value) for value in binds),
                 )
             else:
-                cur.execute(_to_pymysql(sql))
+                cur.execute(sql)
             return _decode_rows(cur.description, cur.fetchall())
 
     def execute(self, sql: str, binds: Sequence[Any] = ()) -> int:
         with self._conn.cursor() as cur:
             if binds:
                 affected = cur.execute(
-                    _to_pymysql(sql, escape_percent=True),
+                    bound_driver_sql(sql, self.dialect),
                     _statement_binds(sql, binds),
                 )
             else:
-                affected = cur.execute(_to_pymysql(sql))
+                affected = cur.execute(sql)
             self._conn.commit()
             return affected
 
@@ -528,11 +532,11 @@ class _MariaTxSession:
         with self._conn.cursor() as cur:
             if binds:
                 cur.execute(
-                    _to_pymysql(sql, escape_percent=True),
+                    bound_driver_sql(sql, self.dialect),
                     _statement_binds(sql, binds),
                 )
             else:
-                cur.execute(_to_pymysql(sql))
+                cur.execute(sql)
             return cur.rowcount
 
     def query(self, sql: str, binds: Sequence[Any] = ()) -> list[dict[str, Any]]:
@@ -540,11 +544,11 @@ class _MariaTxSession:
         with self._conn.cursor() as cur:
             if binds:
                 cur.execute(
-                    _to_pymysql(sql, escape_percent=True),
+                    bound_driver_sql(sql, self.dialect),
                     tuple(_to_db_bind(value) for value in binds),
                 )
             else:
-                cur.execute(_to_pymysql(sql))
+                cur.execute(sql)
             return _decode_rows(cur.description, cur.fetchall())
 
     def commit(self) -> None:
@@ -650,18 +654,6 @@ def _close_after_failed_setup(conn: pymysql.connections.Connection, failure: Bas
         failure.add_note(
             f"MariaDB session cleanup also failed while closing the connection: {close_failure!r}"
         )
-
-
-def _to_pymysql(sql: str, *, escape_percent: bool = False) -> str:
-    """Translate `?` positional placeholders to pymysql's `%s`.
-
-    pymysql treats a literal `%` (e.g. a `like '%a%'` pattern in a naive
-    referenceSql) as a format token only when an args tuple is supplied. Escape
-    literal percent signs on that path, then expand the placeholders. Bindless
-    SQL must keep `%` unchanged because pymysql will not format it back.
-    """
-    escaped = sql.replace("%", "%%") if escape_percent else sql
-    return escaped.replace("?", "%s")
 
 
 @contextmanager

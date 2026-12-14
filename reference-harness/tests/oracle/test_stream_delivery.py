@@ -1344,7 +1344,7 @@ def test_a_streamed_position_with_no_concrete_ends_without_a_page_statement(
 
 
 def test_a_locking_wrapper_repeats_projection_and_ordering_binds_in_text_order() -> None:
-    coordinate = "cast(jsonb_extract_path_text(t0.payload, ?) as bigint)"
+    coordinate = 'cast(jsonb_extract_path_text(t0."value? from source", ?) as bigint)'
     first = (
         "select encode(t0.id, ?) id_hex, "
         f"{coordinate} parallax_seek_1 from px.account t0 where t0.owner = ? "
@@ -1359,6 +1359,7 @@ def test_a_locking_wrapper_repeats_projection_and_ordering_binds_in_text_order()
         ["hex", "score", "Ada", "score"],
         stream_oracle.seek.ComposedSeek("id > ?", (b"\x02",), ("bytes",)),
         3,
+        dialect="postgres",
         null_tail=True,
         locking=stream_oracle.seek.LockingContinuationFacts(
             "account", (("id_hex", "id"),), ("hex",)

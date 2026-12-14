@@ -10,6 +10,7 @@ import sqlglot
 from sqlglot import exp
 from sqlglot.expressions.core import Expr
 
+from ._sql_placeholders import placeholder_count
 from .corpus_yaml import read_corpus_yaml
 from .sql_canonical import sqlglot_dialect
 from .sql_lock_lint import LockConsistency, ReadLocks
@@ -200,7 +201,7 @@ def _lint_statement(
                 f"      stored:     {text!r}\n"
                 f"      normalized: {canonical!r}"
             )
-    placeholders = text.count("?")
+    placeholders = placeholder_count(text, dialect)
     if placeholders != bind_count:
         errors.append(f"{subject} has {placeholders} ? placeholder(s) but {bind_count} bind(s)")
 

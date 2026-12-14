@@ -140,6 +140,24 @@ def test_a_session_saves_configures_restores_and_closes(
     assert not driver.connections[0].open
 
 
+def test_session_sends_unbound_sql_verbatim_and_only_substitutes_bind_tokens(
+    driver: _Driver, owner: MariaDbProvider
+) -> None:
+    query = "select 'is this 10%?' as value"
+    with owner.open_session() as session:
+        session.query(query)
+        session.execute("update gauge set `why?` = 'it''s 20%?' where id = ?", [1])
+        session.rollback()
+    assert driver.calls == [
+        *_setup(None),
+        query,
+        "update gauge set `why?` = 'it''s 20%?' where id = 1",
+        "rollback",
+        _restore(0),
+        "close",
+    ]
+
+
 def test_read_committed_disables_and_repeatable_read_enables_snapshot_isolation_after_saving_it(
     driver: _Driver, owner: MariaDbProvider
 ) -> None:
