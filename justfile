@@ -219,6 +219,7 @@ core-check-schemas:
 [metadata("runtime:fast")]
 [doc("Every language-contract diagnostic against the real core spec and corpus.")]
 core-check-contract-tools:
+    cd {{harness}} && uv run python -m reference_harness.case_identity_check ../core/compatibility
     cd {{harness}} && uv run python -m reference_harness.slice_inspect --check-all ../core/spec ../core/compatibility
     cd {{harness}} && uv run python -m reference_harness.case_format_vocab_check ../core/spec
     cd {{harness}} && uv run python -m reference_harness.neutral_type_vocab_check ../core/spec
