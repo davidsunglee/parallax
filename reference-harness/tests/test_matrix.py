@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import copy
+from contextlib import nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 from typing import cast
 
 import pytest
 
+from reference_harness import matrix
 from reference_harness.case import Case, discover_cases
 from reference_harness.case_assertions import Grading
 from reference_harness.case_runner import run_case
@@ -67,3 +70,33 @@ def test_database_grading_includes_cases_without_golden_sql(
     case_id: str, provider: DatabaseProvider
 ) -> None:
     assert run_case(_case(case_id), provider) is Grading.EXECUTED
+
+
+def test_matrix_partitions_successes_and_preserves_failures(
+    provider: DatabaseProvider, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    broken = copy.deepcopy(_case("m-core-004"))
+    broken.then["statements"][0]["binds"] = {"postgres": []}
+    cases = [
+        _case("m-auto-retry-001"),
+        _case("m-concurrency-044"),
+        _case("m-model-evolution-004"),
+        _case("m-inheritance-154"),
+        _case("m-core-004"),
+        _case("m-concurrency-045"),
+        broken,
+    ]
+    monkeypatch.setattr(matrix, "discover_cases", lambda root: cases)
+    monkeypatch.setattr(matrix, "available_dialects", lambda: [provider.dialect])
+    monkeypatch.setattr(matrix, "provider_for", lambda dialect: nullcontext(provider))
+    report = matrix.build_matrix(Path.cwd())
+    cell = report["results"]["reference"][provider.dialect]
+    assert report["cases"] == cell["total"] == 7
+    assert cell["structural"] == 3
+    assert cell["executed"] == 2
+    assert cell["inapplicable"] == 1
+    assert cell["passed"] == 6
+    assert cell["failed"] == 1
+    assert cell["green"] is False
+    (failure,) = cell["failures"]
+    assert broken.path.name in failure and "binds map keys" in failure
