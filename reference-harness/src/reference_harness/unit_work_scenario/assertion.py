@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from ..case import Case
+from ..case_assertions import Grading
 from ..case_preflight import preflight_case_literals
 from ..providers import DatabaseProvider
 from ..provisioning import apply_given, provision
@@ -15,7 +16,7 @@ from .settlement import assert_settled_state
 __all__ = ["assert_unit_work_scenario"]
 
 
-def assert_unit_work_scenario(case: Case, db: DatabaseProvider) -> None:
+def assert_unit_work_scenario(case: Case, db: DatabaseProvider) -> Grading:
     """Grade *case*'s Unit Work Scenario against *db*.
 
     Compilation runs on every dialect, because everything it decides is a
@@ -32,12 +33,13 @@ def assert_unit_work_scenario(case: Case, db: DatabaseProvider) -> None:
         provision(case, db)
         apply_given(case, db)
         assert_settled_state(scenario, read_tables(case, db, tuple(case.expected_table_state)))
-        return
+        return Grading.EXECUTED
     if not scenario.has_golden(db.dialect):
-        return
+        return Grading.INAPPLICABLE
     judge_document(scenario, db.dialect)
     provision(case, db)
     # The out-of-band setup puts state into a row no authored member could produce
     # — a Structured Column key the model declares nowhere included.
     apply_given(case, db)
     execute_scenario(scenario, db)
+    return Grading.EXECUTED
