@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import threading
-from collections.abc import Collection, Generator
+from collections.abc import Generator
 from contextlib import contextmanager
 from typing import Final, Literal
 
@@ -55,18 +55,24 @@ class TxnAttemptLifetime:
     one object, so no second flag can disagree with it.
     """
 
-    __slots__ = ("_closed", "_first_cause", "_recognized_conflicts", "_rollback_only")
+    __slots__ = ("_closed", "_first_cause", "_recognized_conflicts")
 
     def __init__(self) -> None:
         self._closed = False
-        self._rollback_only = False
         self._first_cause: BaseException | None = None
         self._recognized_conflicts: list[BaseException] = []
 
-    @property
-    def recognized_conflicts(self) -> Collection[BaseException]:
-        """The statement failures execution recognized as recoverable conflicts."""
-        return tuple(self._recognized_conflicts)
+    def retry_cause(self, failure: BaseException) -> BaseException | None:
+        """An error replacing the first failure ends replay, even if chained to it."""
+        first = self._first_cause
+        if first is None or failure is first:
+            return failure
+        if isinstance(failure, _RollbackOnlyRefusal) and failure.__cause__ is first:
+            return first
+        return None
+
+    def recognizes(self, failure: BaseException) -> bool:
+        return any(failure is error for error in self._recognized_conflicts)
 
     def recognize_conflict(self, failure: BaseException) -> None:
         """Record that execution recognized ``failure`` as a recoverable conflict."""
@@ -74,7 +80,6 @@ class TxnAttemptLifetime:
 
     def doom(self, cause: BaseException) -> None:
         """Make the attempt rollback-only, keeping the first cause."""
-        self._rollback_only = True
         if self._first_cause is None:
             self._first_cause = cause
 
@@ -88,21 +93,21 @@ class TxnAttemptLifetime:
             raise UsageError(
                 TRANSACTION_ESCAPED, "the transaction has ended; a reference escaped its attempt"
             )
-        if self._rollback_only:
+        if self._first_cause is not None:
             raise _RollbackOnlyRefusal(
                 "the transaction is rollback-only; it accepts no further work"
             ) from self._first_cause
 
     def refuse_join(self) -> None:
         """Refuse a joining invocation into a rollback-only attempt."""
-        if self._rollback_only:
+        if self._first_cause is not None:
             raise _RollbackOnlyRefusal(
                 "cannot join a rollback-only transaction"
             ) from self._first_cause
 
     def refuse_commit(self) -> None:
         """Refuse to commit an attempt a caught failure left rollback-only."""
-        if self._rollback_only:
+        if self._first_cause is not None:
             raise _RollbackOnlyRefusal(
                 "transaction is rollback-only; commit refused"
             ) from self._first_cause

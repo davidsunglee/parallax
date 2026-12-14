@@ -34,6 +34,22 @@ exclusions), Missing Target, Stale Write and Cardinality Corruption.
 Acquire a connection afresh per attempt. Failed acquisition always ends
 the invocation without waiting or reacquisition, regardless of cause.
 
+## Which failure decides replay
+
+The first failure that made an attempt rollback-only prevents commit
+([Abort](m-unit-work.md#abort)). If the callback propagates that failure
+or returns normally, judge replay on that failure. A binding may carry it
+through a typed error or a framework rollback-only refusal.
+
+If a **different** error escapes the callback, return it after successful
+rollback and do not replay. This includes a business error that cites the
+conflict as its cause. Matching a code or finding a conflict in a cause
+chain does not establish propagation of the original failure.
+
+When the callback has already returned and its buffered writes fail at
+the pre-commit flush, classify that failure directly. Translating the final
+error outside the invocation cannot change which attempts ran.
+
 ## One verdict per attempt
 
 The boundary classifies an attempt's failure **once**. The verdict

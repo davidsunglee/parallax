@@ -186,9 +186,15 @@ refusal, whether the flush served a dependent read or a commit —
 likewise marks the transaction rollback-only before it escapes the operation
 that triggered the flush. Once rollback-only, every further read, write, or
 joining callback raises `UsageError(transaction-rollback-only)` with the original
-cause, and a
-callback that caught the failure and returned normally still rolls back with its
-result withheld. Preparation, evidence, and planning refusals raised by a write
+cause. A callback that catches the failure and returns normally still rolls
+back with its result withheld.
+
+For [retry](../../../core/spec/m-auto-retry.md#which-failure-decides-replay),
+a bare `raise` propagates the same exception. Raising a new exception with
+`raise error from conflict` translates it, even if the new exception has the
+same type and code.
+
+Preparation, evidence, and planning refusals raised by a write
 verb leave the transaction usable when caught. Transaction context references
 are not thread-safe, and execution through an escaped reference after the
 invocation ends is refused.

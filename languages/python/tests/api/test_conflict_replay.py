@@ -7,15 +7,20 @@ retry bound.
 
 from __future__ import annotations
 
+import contextlib
 import threading
 from decimal import Decimal
-from typing import Any
+from typing import Any, Literal
+
+import pytest
 
 from parallax.conformance import conflict_replay_stories, engine, provision
 from parallax.conformance.case_format import default_cases_dir, load_case
 from parallax.conformance.class_models import MODELS
 from parallax.conformance.story_models import Account
+from parallax.core import ConflictError, UsageError
 from parallax.core.internal.execution import TxnOptions
+from parallax.core.internal.unit_work import OPTIMISTIC_LOCK_CONFLICT, TRANSACTION_ROLLBACK_ONLY
 from parallax.snapshot import TxnContext, connect
 from tests._support.bindings import TEST_BINDING
 
@@ -42,6 +47,59 @@ def test_the_conflict_replay_usage_guide_story_runs_against_a_real_database(
     )
     assert report.balances_read == (Decimal("250.00"), Decimal("999.00"))
     assert report.balance == Decimal("1024.00")
+
+
+@pytest.mark.parametrize(
+    "replacement",
+    [
+        "propagate",
+        "swallow",
+        pytest.param(ValueError("declined"), id="translate"),
+        pytest.param(
+            ConflictError(OPTIMISTIC_LOCK_CONFLICT, "different failure", transient=True),
+            id="same-code",
+        ),
+        pytest.param(UsageError(TRANSACTION_ROLLBACK_ONLY, "application"), id="same-refusal-code"),
+    ],
+)
+def test_only_the_original_conflict_can_replay_a_doomed_attempt(
+    profile_run: Any, replacement: Exception | Literal["propagate", "swallow"]
+) -> None:
+    _seeded(profile_run)
+    query = Account.where(Account.id == 2)
+    seen: list[int] = []
+    caught: list[ConflictError] = []
+
+    def credit(tx: TxnContext) -> None:
+        account = tx.find(query).result()
+        seen.append(account.version)
+        if len(seen) == 1:
+            with contextlib.closing(profile_run.control()) as peer:
+                peer.execute_write("update px.account set version = 2 where id = 2", ())
+        tx.amend(account.edit(balance=account.balance + Decimal("1.00")))
+        try:
+            tx.find(query).result()
+        except ConflictError as conflict:
+            caught.append(conflict)
+            if replacement == "propagate":
+                raise
+            if isinstance(replacement, Exception):
+                raise replacement from conflict
+
+    with connect(profile_run.port, MODELS["account"], binding=TEST_BINDING) as database:
+        db = database.using_database_login()
+        if isinstance(replacement, Exception):
+            with pytest.raises(type(replacement)) as failure:
+                db.transact(credit)
+            assert failure.value is replacement
+            assert failure.value.__cause__ is caught[0]
+            assert seen == [1]
+            assert db.find(query).result().balance == Decimal("250.00")
+        else:
+            db.transact(credit)
+            assert seen == [1, 2]
+            assert db.find(query).result().balance == Decimal("251.00")
+    assert [failure.code for failure in caught] == [OPTIMISTIC_LOCK_CONFLICT]
 
 
 def test_writers_contending_for_one_row_all_commit_within_the_default_bound(

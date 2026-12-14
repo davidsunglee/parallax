@@ -11,14 +11,14 @@ from __future__ import annotations
 
 import random
 import time
-from collections.abc import Callable, Collection
+from collections.abc import Callable
 from dataclasses import dataclass
 from math import frexp, isfinite, ldexp
 from typing import Final
 
-from parallax.core._execution._transaction._lifetime import TRANSACTION_ROLLBACK_ONLY
+from parallax.core._execution._transaction._lifetime import TxnAttemptLifetime
 from parallax.core._execution._unit_work.effects import OPTIMISTIC_LOCK_CONFLICT
-from parallax.core.internal.base import ConflictError, UsageError
+from parallax.core.internal.base import ConflictError
 from parallax.core.internal.db_error import DatabaseError, is_retriable
 from parallax.core.internal.temporal_write.expansion import TEMPORAL_CONFLICT
 
@@ -165,15 +165,14 @@ _SYSTEM_TIMING: Final = RetryTiming()
 
 
 def retry_eligible(
-    failure: BaseException, /, *, policy: RetryPolicy, recognized: Collection[BaseException] = ()
+    failure: BaseException, /, *, policy: RetryPolicy, lifetime: TxnAttemptLifetime | None = None
 ) -> bool:
     """Whether the resolved policy enables this conflict, regardless of budget.
 
     A rollback-only refusal inherits its cause's verdict. Only the exact
     exclusion failure attributed to a temporal statement is recognized.
     """
-    rollback_only = isinstance(failure, UsageError) and failure.code == TRANSACTION_ROLLBACK_ONLY
-    cause = failure.__cause__ if rollback_only else failure
+    cause = lifetime.retry_cause(failure) if lifetime is not None else failure
     if isinstance(cause, ConflictError) and cause.is_transient:
         if cause.code == OPTIMISTIC_LOCK_CONFLICT:
             return policy.retry_optimistic_conflicts
@@ -182,7 +181,9 @@ def retry_eligible(
     if isinstance(cause, DatabaseError):
         if is_retriable(cause.category):
             return policy.retry_deadlocks
-        return policy.retry_exclusion_conflicts and any(cause is error for error in recognized)
+        return (
+            policy.retry_exclusion_conflicts and lifetime is not None and lifetime.recognizes(cause)
+        )
     return False
 
 
