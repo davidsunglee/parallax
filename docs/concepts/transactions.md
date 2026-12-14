@@ -240,9 +240,19 @@ and leaves the active transaction usable.
 Rollback-only exists because the caller can't know what a failed joined callback left
 behind: some of its writes may already be buffered or flushed. Letting the outer
 callback catch the failure and commit would save part of a unit of work that failed.
-Once an attempt is rollback-only it stays so until it rolls back. If its first cause
-was a recoverable conflict, the invocation still retries, on that cause's terms
-([abort](../../core/spec/m-unit-work.md#abort)).
+Once an attempt is rollback-only it stays so until it rolls back.
+
+Suppose a dependent read flushes an amendment and finds a stale version.
+Propagating that conflict or catching it and returning normally leaves
+[replay](../../core/spec/m-auto-retry.md#which-failure-decides-replay) to
+the retry policy. Returning a business error such as `PriceChanged` ends
+the invocation after rollback, even if it carries the conflict as its cause.
+
+Without the dependent read, the conflict may first appear at the pre-commit
+flush, after the callback has returned. To require confirmation in both
+paths, disable optimistic retries and translate the failure at the call to
+the transaction. Disable deadlock retries as well if a serialization failure
+must also reach the caller on the first attempt.
 
 ## Read-only transactions
 

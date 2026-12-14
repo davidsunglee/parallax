@@ -377,6 +377,13 @@ connection string; the lifecycle guide's [session
 settings](../postgresql-lifecycle.md#session-settings) explain which settings Parallax
 leaves to you.
 
+If a read flushes a pending amendment and you catch the conflict, a bare
+`raise` leaves the retry decision to Parallax. Raising a business error with
+`raise PriceChanged() from conflict` ends the invocation after rollback.
+With no such read, the amendment can fail after your callback returns.
+To show the user a changed price in either case, disable optimistic retries
+and catch the conflict around `db.transact(...)`.
+
 ### Observed and stated revisions
 
 The difference between the second row and the fourth is who supplied the revision.

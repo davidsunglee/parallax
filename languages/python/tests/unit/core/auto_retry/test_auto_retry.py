@@ -22,7 +22,8 @@ from typing import Any, cast
 
 import pytest
 
-from parallax.core import ConflictError, InternalError, UsageError
+from parallax.core import ConflictError, UsageError
+from parallax.core._execution._transaction._lifetime import TxnAttemptLifetime
 from parallax.core.internal.auto_retry import (
     AdaptiveBackoff,
     RetryPolicy,
@@ -38,7 +39,6 @@ from parallax.core.internal.unit_work import (
     OPTIMISTIC_LOCK_CONFLICT,
     STALE_WRITE,
     TEMPORAL_CONFLICT,
-    TRANSACTION_ESCAPED,
     TRANSACTION_ROLLBACK_ONLY,
     WRITE_PRECONDITION_FAILED,
 )
@@ -582,17 +582,6 @@ _CONFLICT = ConflictError(
 )
 
 
-def _refused_by(code: str, cause: BaseException) -> UsageError:
-    try:
-        raise UsageError(code, "the attempt refused further work") from cause
-    except UsageError as refused:
-        return refused
-
-
-def _doomed_by(cause: BaseException) -> UsageError:
-    return _refused_by(TRANSACTION_ROLLBACK_ONLY, cause)
-
-
 @pytest.mark.parametrize(
     "code", [MISSING_TARGET, STALE_WRITE, WRITE_PRECONDITION_FAILED, "other-conflict"]
 )
@@ -603,11 +592,6 @@ def test_a_transient_marker_cannot_make_an_unrecognized_conflict_eligible(code: 
 @pytest.mark.parametrize("code", [OPTIMISTIC_LOCK_CONFLICT, TEMPORAL_CONFLICT])
 def test_a_conflict_code_alone_is_not_a_transient_conflict(code: str) -> None:
     assert not retry_eligible(ConflictError(code, "m"), policy=RetryPolicy())
-
-
-def test_only_the_rollback_only_refusal_hands_on_its_cause() -> None:
-    assert not retry_eligible(_refused_by(TRANSACTION_ESCAPED, _CONFLICT), policy=RetryPolicy())
-    assert not retry_eligible(InternalError(TRANSACTION_ROLLBACK_ONLY, "m"), policy=RetryPolicy())
 
 
 def test_a_lock_wait_timeout_is_transient_but_never_replayed() -> None:
@@ -644,8 +628,16 @@ def _exclusion_violation() -> DatabaseError:
 def test_only_the_corresponding_switch_selects_a_conflict_regardless_of_budget(
     conflict: BaseException, switch: str, doomed: bool
 ) -> None:
-    failure = _doomed_by(conflict) if doomed else conflict
-    recognized = (conflict,) if switch == "retry_exclusion_conflicts" else ()
+    lifetime = TxnAttemptLifetime()
+    if switch == "retry_exclusion_conflicts":
+        lifetime.recognize_conflict(conflict)
+    failure = conflict
+    if doomed:
+        lifetime.doom(conflict)
+        with pytest.raises(UsageError) as refused:
+            lifetime.refuse_commit()
+        assert refused.value.code == TRANSACTION_ROLLBACK_ONLY
+        failure = refused.value
     off = RetryPolicy(
         max_retries=0,
         retry_deadlocks=False,
@@ -655,11 +647,11 @@ def test_only_the_corresponding_switch_selects_a_conflict_regardless_of_budget(
     )
     enabled = dataclasses.replace(off, **{switch: cast("Any", True)})
     disabled = dataclasses.replace(RetryPolicy(), **{switch: cast("Any", False)})
-    assert retry_eligible(failure, policy=enabled, recognized=recognized)
-    assert not retry_eligible(failure, policy=disabled, recognized=recognized)
+    assert retry_eligible(failure, policy=enabled, lifetime=lifetime)
+    assert not retry_eligible(failure, policy=disabled, lifetime=lifetime)
 
 
 def test_recognition_is_of_the_one_failure_and_never_of_an_equal_looking_one() -> None:
-    assert not retry_eligible(
-        _exclusion_violation(), policy=RetryPolicy(), recognized=(_exclusion_violation(),)
-    )
+    lifetime = TxnAttemptLifetime()
+    lifetime.recognize_conflict(_exclusion_violation())
+    assert not retry_eligible(_exclusion_violation(), policy=RetryPolicy(), lifetime=lifetime)

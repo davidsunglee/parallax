@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Callable, Collection, Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Final, Literal, cast
 
@@ -460,7 +460,7 @@ class TransactionRunner:
                                 physical,
                                 replayable,
                                 retry,
-                                lifetime.recognized_conflicts,
+                                lifetime,
                             )
                         except BaseException as failure:
                             if preparation.releasable:
@@ -599,7 +599,7 @@ def _attempted[T](
     attempt: TransactionAttemptActivity,
     replayable: list[Exception],
     policy: RetryPolicy,
-    recognized: Collection[BaseException],
+    lifetime: TxnAttemptLifetime,
 ) -> T:
     """Report one policy verdict, including when rollback itself failed.
 
@@ -613,7 +613,7 @@ def _attempted[T](
 
     trigger = outcome.trigger
     error = trigger.error
-    eligible = retry_eligible(error, policy=policy, recognized=recognized)
+    eligible = retry_eligible(error, policy=policy, lifetime=lifetime)
     if isinstance(outcome, RollbackFailed):
         rollback_error = outcome.rollback_error
         attempt.rollback_failed(trigger, rollback_error, eligible)
