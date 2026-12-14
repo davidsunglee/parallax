@@ -378,29 +378,40 @@ async fn a_dropped_operation_makes_the_attempt_rollback_only() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_transaction_dropped_before_its_commit_is_cleaned_up_in_the_background() {
+async fn dropping_a_blocked_transaction_cancels_the_read_and_rolls_back_the_flushed_delete() {
     let database = database().await;
     let db = scope(&database).await;
     database
         .query("begin; select * from px.wallet where id = 1 for update")
         .await;
-    let abandoned = timeout(
-        Duration::from_millis(200),
-        db.transact(async |tx| {
-            tx.find(Wallet::filter(|w| w.id.eq(1))).one().await?;
-            Ok::<_, AppError>(())
-        }),
-    )
-    .await;
-    assert!(abandoned.is_err());
-    eventually("the abandoned statement being cancelled", || async {
+    let blocked = || async {
         database
-            .query("select count(*) from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock'")
+            .query(
+                "select exists (select from pg_locks where not granted \
+                 and pg_backend_pid() = any(pg_blocking_pids(pid)))",
+            )
             .await[0][0]
             .as_deref()
-            == Some("0")
+            == Some("t")
+    };
+    let runs = AtomicUsize::new(0);
+    let transaction = db.transact(async |tx| {
+        runs.fetch_add(1, Ordering::SeqCst);
+        let grace = tx.find(Wallet::filter(|w| w.id.eq(2))).one().await?;
+        tx.delete(&grace).await?;
+        assert!(tx.find(Wallet::filter(|w| w.id.eq(2))).await?.is_empty());
+        tx.find(Wallet::filter(|w| w.id.eq(1))).one().await?;
+        Ok::<_, AppError>(())
+    });
+    tokio::select! {
+        result = transaction => panic!("the read should block, got {result:?}"),
+        () = eventually("the read waiting on the row lock", blocked) => {}
+    }
+    eventually("the abandoned statement being cancelled", || async {
+        !blocked().await
     })
     .await;
+    assert_eq!(runs.into_inner(), 1);
     database.query("rollback").await;
     let wallets = db
         .transact(async |tx| Ok::<_, AppError>(tx.find(Wallet::all()).await?.len()))
