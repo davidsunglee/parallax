@@ -1381,14 +1381,23 @@ def assert_keyed_effect(
     dialect: str,
     *,
     keys: list[Any],
-    observed: Any = None,
+    observed: Any,
+    assignments: list[Any] | None,
 ) -> None:
-    """Check a non-temporal delete against its ordered keys and required guards."""
+    """Check one non-temporal effect after expanding grouped DML.
+
+    An update binds its assignments before its ordered keys and guards.
+    A deletion (``assignments=None``) binds only the predicate.
+    """
     write = _existing_row_write(statement, dialect)
     table = case.entity_table(entity.canonical_name, dialect)
-    if write is None or not write.deletes or not _names_table(write.table, table):
+    if (
+        write is None
+        or write.deletes != (assignments is None)
+        or not _names_table(write.table, table)
+    ):
         raise CaseFailure(
-            f"{case.path.name}: {entity.name} DELETE must target its own table {table} "
+            f"{case.path.name}: {entity.name} write must target its own table {table} "
             f"with a keyed predicate, got {statement!r}."
         )
     expected = _key_binds(write.conjuncts[0], entity.identity_column, keys)
@@ -1398,10 +1407,12 @@ def assert_keyed_effect(
     version = version_column(entity)
     if version is not None and case.concurrency_mode == "optimistic":
         if observed is None:
-            raise CaseFailure(f"{case.path.name}: an optimistic DELETE requires a version.")
+            raise CaseFailure(f"{case.path.name}: an optimistic write requires a version.")
         guards.append((version, observed))
+    prefix = assignments or []
     if (
         expected is None
+        or _predicate_bind_offset(statement) != len(prefix)
         or len(write.conjuncts) != 1 + len(guards)
         or any(
             not _gates_on(operand, column)
@@ -1412,7 +1423,7 @@ def assert_keyed_effect(
             f"{case.path.name}: expected a predicate binding {entity.identity_column} "
             f"then {[column for column, _ in guards]}, got {statement!r}."
         )
-    assert_write_values(case, expected + [value for _, value in guards], binds, statement)
+    assert_write_values(case, prefix + expected + [value for _, value in guards], binds, statement)
 
 
 # --- inheritance routing and the tag guard ---------------------------------------

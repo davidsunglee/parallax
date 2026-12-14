@@ -1338,8 +1338,8 @@ def _assert_write_input_columns(case: Case, dialect: str) -> None:
     so the harness asserts that same classification agrees with the authored golden.
     Per non-temporal write step the columns ① resolves to — in Table Layout
     order, filtered to the present attributes — MUST equal the golden's INSERT / SET
-    column list, and ①'s values MUST equal the write-value prefix of the golden
-    binds. Comparing against the golden HERE is legitimate: the harness compares two
+    column list, and ①'s values, keys and required guards MUST account for the
+    golden binds. Comparing against the golden is legitimate: the harness compares two
     AUTHORED representations, never grading its own generation.
 
     A TEMPORAL step is Family B: it ALWAYS writes the entity's full physical row, so
@@ -1426,21 +1426,8 @@ def _assert_write_input_columns(case: Case, dialect: str) -> None:
             )
         elif mutation == "insert":
             _assert_insert_input(case, entity, classified, step_statements, step_binds)
-        elif mutation == "delete":
-            _assert_delete_input(case, entity, classified, step_statements, step_binds, dialect)
-        elif version_column(entity) is not None:
-            _assert_versioned_update_input(
-                case,
-                entity,
-                case.concurrency_mode,
-                classified,
-                step_statements,
-                step_binds,
-                dialect=dialect,
-                rows=rows,
-            )
         else:
-            _assert_update_input(
+            _assert_keyed_input(
                 case,
                 entity,
                 classified,
@@ -1448,14 +1435,9 @@ def _assert_write_input_columns(case: Case, dialect: str) -> None:
                 step_binds,
                 dialect=dialect,
                 rows=rows,
+                delete=mutation == "delete",
             )
-        # Inheritance write routing: a TABLE-PER-HIERARCHY
-        # existing-row statement (a plain update/delete OR a temporal close/inactivation)
-        # carries the tag guard after the pk; a TABLE-PER-CONCRETE-SUBTYPE write targets
-        # the subtype's own table. A no-op on a non-inheritance entity and on a chained
-        # INSERT (whose tag COLUMN is cross-checked by _assert_insert_statement /
-        # _assert_temporal_input).
-        if mutation != "delete":
+        if entity.is_temporal or mutation == "insert":
             assert_inheritance_write_routing(case, entity, step_statements, step_binds, dialect)
         stmt_index += count
 
@@ -1583,152 +1565,85 @@ def _assert_insert_statement(
     assert_write_values(case, expected, row_major, statement)
 
 
-def _assert_versioned_update_input(
+def _assert_keyed_input(
     case: Case,
     entity: Entity,
-    mode: str,
     classified: list[tuple[dict[str, Any], Any, dict[str, Any], Any]],
     step_statements: list[str],
     step_binds: list[list[Any]],
     *,
     dialect: str,
     rows: list[dict[str, Any]],
+    delete: bool,
 ) -> None:
-    """Cross-check a VERSIONED writeSequence update step's ① against its golden (②).
-
-    The golden SET clause is the domain set columns + the framework-owned ``version``
-    column (advanced ``observedVersion + 1``, DERIVED — never authored in ①). The
-    binds are ``[…set values…, newVersion, pk]`` under the Locking strategy a
-    declared ``locking`` preference imposes (``m-concurrency-002`` — the
-    shared read lock makes the write correct, so no
-    ``and version = ?`` gate) or ``[…, newVersion, pk, observedVersion]`` under
-    the Optimistic strategy a versioned target takes by default. One golden
-    statement per ① row.
-
-    Under Relational Document Layout the Structured Column is one further `set`
-    term, carrying the dialect's mutation expression and contributing its binds
-    in the layout's own order — the same contribution :func:`_assert_update_input`
-    derives for an unversioned row. The version Column stays a plain assignment
-    after it, because an explicit optimistic-lock Attribute keeps a Column of its
-    own under either layout.
-    """
-    version_col = version_column(entity)
-    document_column = case.model.storage_layout.document(entity.canonical_name).column
-    assignments = (
-        [_document_assignments(case, entity, row) for row in rows] if document_column else []
-    )
-    patches_document = any(assignments)
-    for (_, pk, set_cols, observed), patches, statement, binds in zip(
-        classified,
-        assignments or [()] * len(classified),
-        step_statements,
-        step_binds,
-        strict=True,
-    ):
-        golden_set = _golden_set_columns(case, statement)
-        set_present = [
-            c
-            for c in _write_column_order(case, entity)
-            if c in set_cols or (patches_document and c == document_column)
-        ]
-        expected_cols = [*set_present, version_col]
-        if golden_set != expected_cols:
-            raise CaseFailure(
-                f"{case.path.name}: the golden versioned-UPDATE SET column list "
-                f"{golden_set} != the domain set columns + version {expected_cols} the "
-                f"neutral write input resolves to."
+    version = version_column(entity)
+    assignments = [] if delete else [_document_assignments(case, entity, row) for row in rows]
+    collapsed = len(step_statements) == 1 and len(classified) > 1 and version is None
+    if collapsed:
+        if not delete:
+            _assert_uniform_assignments(case, entity, classified, assignments)
+    elif len(step_statements) != len(classified):
+        raise CaseFailure(
+            f"{case.path.name}: expected one effect per key, found {len(step_statements)} "
+            f"effects for {len(classified)} keys."
+        )
+    for index, (statement, binds) in enumerate(zip(step_statements, step_binds, strict=True)):
+        _, pk, set_cols, observed = classified[index]
+        keys = [key for _, key, _, _ in classified] if collapsed else [pk]
+        values = (
+            None
+            if delete
+            else _update_values(
+                case, entity, statement, dialect, set_cols, assignments[index], version, observed
             )
+        )
+        assert_keyed_effect(
+            case,
+            entity,
+            statement,
+            binds,
+            dialect,
+            keys=keys,
+            observed=observed,
+            assignments=values,
+        )
+
+
+def _update_values(
+    case: Case,
+    entity: Entity,
+    statement: str,
+    dialect: str,
+    set_cols: dict[str, Any],
+    patches: tuple[_DocumentAssignment, ...],
+    version: str | None,
+    observed: Any,
+) -> list[Any]:
+    document_column = case.model.storage_layout.document(entity.canonical_name).column
+    columns: list[str] = []
+    values: list[Any] = []
+    for column in _write_column_order(case, entity):
+        if column == document_column and patches:
+            columns.append(column)
+            values.extend(_document_assignment_binds(patches, dialect))
+        elif column in set_cols:
+            columns.append(column)
+            values.append(set_cols[column])
+    if version is not None:
         if observed is None:
             raise CaseFailure(
-                f"{case.path.name}: a versioned update's neutral write input (①) MUST "
+                f"{case.path.name}: a versioned update's neutral write input MUST "
                 f"carry observedVersion — the version advance is derived from it."
             )
-        set_values: list[Any] = []
-        for column in set_present:
-            if column == document_column and patches_document:
-                set_values.extend(_document_assignment_binds(patches, dialect))
-                continue
-            set_values.append(set_cols[column])
-        expected = [*set_values, observed + 1, pk]
-        # A TABLE-PER-HIERARCHY concrete subtype's existing-row UPDATE carries the tag
-        # GUARD among the identity predicates — canonically right after the primary key
-        # (m-inheritance, m-sql; resolved Q9). The optimistic gate still binds LAST, so
-        # the tag value slots between the pk and the observed-version gate.
-        discriminator = tag(entity)
-        if discriminator is not None:
-            expected.append(discriminator[1])
-        if mode == "optimistic":
-            expected.append(observed)  # the optimistic gate bind — always LAST
-        assert_write_values(case, expected, binds, statement)
-
-
-def _assert_update_input(
-    case: Case,
-    entity: Entity,
-    classified: list[tuple[dict[str, Any], Any, dict[str, Any], Any]],
-    step_statements: list[str],
-    step_binds: list[list[Any]],
-    *,
-    dialect: str,
-    rows: list[dict[str, Any]],
-) -> None:
-    """Cross-check a plain (unversioned, non-temporal) update step's ① against ②.
-
-    Under Relational Document Layout the Structured Column is one `set` term
-    carrying the dialect's mutation expression, so its contribution to the golden
-    binds is the Postgres object of assigned members or one MariaDB ``(path,
-    value)`` pair per assigned Document Path, in the layout's own order.
-    Everything else — which columns the `set` clause names, and in what order —
-    is unchanged, because a document assignment is still one column assignment.
-    """
-    document_column = case.model.storage_layout.document(entity.canonical_name).column
-    assignments = (
-        [_document_assignments(case, entity, row) for row in rows] if document_column else []
-    )
-    patches_document = any(assignments)
-    set_present = [
-        c
-        for c in _write_column_order(case, entity)
-        if any(c in set_cols for _, _, set_cols, _ in classified)
-        or (patches_document and c == document_column)
-    ]
-    for statement in step_statements:
-        golden_set = _golden_set_columns(case, statement)
-        if golden_set != set_present:
-            raise CaseFailure(
-                f"{case.path.name}: the golden SET column list {golden_set} != the domain "
-                f"columns the neutral write input resolves to {set_present}."
-            )
-    per_key = len(step_statements) == len(classified) and len(step_statements) > 1
-
-    def expected_values(
-        set_cols: dict[str, Any], patches: tuple[_DocumentAssignment, ...]
-    ) -> list[Any]:
-        values: list[Any] = []
-        for column in set_present:
-            if column == document_column and patches_document:
-                values.extend(_document_assignment_binds(patches, dialect))
-                continue
-            values.append(set_cols[column])
-        return values
-
-    if per_key:
-        for (_, _, set_cols, _), patches, binds, statement in zip(
-            classified,
-            assignments or [()] * len(classified),
-            step_binds,
-            step_statements,
-            strict=True,
-        ):
-            expected = expected_values(set_cols, patches)
-            assert_write_values(case, expected, binds[: len(expected)], statement)
-        return
-    _assert_uniform_assignments(case, entity, classified, assignments)
-    first_set = classified[0][2] if classified else {}
-    expected = expected_values(first_set, assignments[0] if assignments else ())
-    binds = step_binds[0] if step_binds else []
-    statement = step_statements[0] if step_statements else ""
-    assert_write_values(case, expected, binds[: len(expected)], statement)
+        columns.append(version)
+        values.append(observed + 1)
+    golden = _golden_set_columns(case, statement)
+    if golden != columns:
+        raise CaseFailure(
+            f"{case.path.name}: the golden SET column list {golden} != the columns "
+            f"the neutral write input resolves to {columns}."
+        )
+    return values
 
 
 def _assert_uniform_assignments(
@@ -1747,8 +1662,8 @@ def _assert_uniform_assignments(
     statement that never writes it.
     """
     for position, (_columns, pk, set_cols, _observed) in enumerate(classified[1:], start=1):
-        patches = assignments[position] if assignments else ()
-        if set_cols == classified[0][2] and patches == (assignments[0] if assignments else ()):
+        patches = assignments[position]
+        if set_cols == classified[0][2] and patches == assignments[0]:
             continue
         raise CaseFailure(
             f"{case.path.name}: a collapsed {entity.name} UPDATE is ONE statement over several "
@@ -1756,29 +1671,6 @@ def _assert_uniform_assignments(
             f"{position} (pk {pk!r}) assigns {sorted(set_cols.items())!r} against row 0's "
             f"{sorted(classified[0][2].items())!r}; incompatible values stay separate steps."
         )
-
-
-def _assert_delete_input(
-    case: Case,
-    entity: Entity,
-    classified: list[tuple[dict[str, Any], Any, dict[str, Any], Any]],
-    step_statements: list[str],
-    step_binds: list[list[Any]],
-    dialect: str,
-) -> None:
-    if len(step_statements) == 1 and len(classified) > 1 and version_column(entity) is None:
-        keys = [pk for _, pk, _, _ in classified]
-        assert_keyed_effect(case, entity, step_statements[0], step_binds[0], dialect, keys=keys)
-        return
-    if len(step_statements) != len(classified):
-        raise CaseFailure(
-            f"{case.path.name}: expected one DELETE per key, found {len(step_statements)} "
-            f"statements for {len(classified)} keys."
-        )
-    for (_, pk, _, observed), statement, binds in zip(
-        classified, step_statements, step_binds, strict=True
-    ):
-        assert_keyed_effect(case, entity, statement, binds, dialect, keys=[pk], observed=observed)
 
 
 def _assert_temporal_input(

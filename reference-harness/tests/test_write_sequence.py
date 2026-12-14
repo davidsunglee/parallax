@@ -237,6 +237,40 @@ def test_each_delete_must_remove_its_own_key(prefix: str, dialect: str) -> None:
         case_runner.run_case(case, SimpleNamespace(dialect=dialect))
 
 
+@pytest.mark.parametrize("dialect", ["postgres", "mariadb"])
+def test_an_update_must_address_the_key_in_the_neutral_input(dialect: str) -> None:
+    case = copy.deepcopy(_write_case_by_id("m-value-object-026"))
+    case.when["writeSequence"][1]["rows"][0]["id"] = 201
+    with pytest.raises(CaseFailure, match="!= golden bind"):
+        case_runner.run_case(case, SimpleNamespace(dialect=dialect))
+
+
+@pytest.mark.parametrize(
+    ("prefix", "dialect"),
+    [
+        ("m-unit-work-101", "postgres"),
+        ("m-unit-work-102", "postgres"),
+        ("m-unit-work-105", "mariadb"),
+    ],
+)
+def test_batched_updates_check_key_order_independently_of_assignments(
+    prefix: str, dialect: str
+) -> None:
+    case = copy.deepcopy(_write_case_by_id(prefix))
+    first, second = case.when["writeSequence"][-1]["rows"]
+    first["id"], second["id"] = second["id"], first["id"]
+    with pytest.raises(CaseFailure, match="!= golden bind"):
+        case_runner.run_case(case, SimpleNamespace(dialect=dialect))
+
+
+def test_an_update_must_use_the_key_column_for_membership() -> None:
+    case = copy.deepcopy(_write_case_by_id("m-unit-work-101"))
+    sql = case.then["statements"][-1]["sql"]
+    sql["postgres"] = sql["postgres"].replace("where id =", "where other_id =")
+    with pytest.raises(CaseFailure, match="predicate"):
+        case_runner.run_case(case, SimpleNamespace(dialect="postgres"))
+
+
 def test_a_versioned_grouped_effect_must_gate_each_row_on_its_own_observation() -> None:
     case = _grouped_case("m-concurrency-042", [[1, 2], [4, 1], [2, 5], [["c", "c"], ["d"]]])
     with pytest.raises(CaseFailure, match="!= golden bind"):
@@ -934,7 +968,7 @@ def test_tph_tag_guard_is_read_under_each_dialects_own_quoting() -> None:
 
     sibling = copy.deepcopy(case)
     sibling.then["statements"][0]["binds"][2] = "cash"
-    with pytest.raises(CaseFailure, match="tagValue"):
+    with pytest.raises(CaseFailure, match="!= golden bind"):
         _assert_write_input_columns(sibling, "postgres")
 
 
