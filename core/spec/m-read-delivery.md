@@ -227,21 +227,18 @@ takes no lock (`m-execution`).
 
 ## Whole-result delivery
 
-An eager read has one whole-result publication boundary. It reads and prepares
-every result root before any published value or classified root crosses that
-boundary. A failure while judging or publishing any later root — including a
-Publication's own refusal, such as a Snapshot Fetched Row Conflict
-(`m-snapshot-read`), or a lifecycle-state construction failure — therefore
-publishes no root. Successfully classified `InvalidData` is a
-result root rather than such a failure: a checked eager result contains every
-valid and invalid root in result order, and a default accessor reports every
-invalid root from that same fully prepared sequence.
+An eager read or [counted page](#paged-delivery) prepares every result
+root before publishing any. A failure during preparation or publication,
+including a Snapshot Fetched Row Conflict (`m-snapshot-read`) or a failure
+to construct lifecycle state, withholds the whole result.
 
-Paged delivery publishes its one Page with this same atomicity (*Paged
-delivery*). A stream retains the root-local publication boundary stated below: once one root has crossed it, a later root's
-failure cannot recall the published prefix. A Shared Graph's roots
-(`m-snapshot-read` *Node sharing*) are built together, and each still crosses its
-own delivery boundary.
+The checked view returns every root in result order, including classified
+`InvalidData`. If any roots are invalid, the default accessor refuses the
+whole result and reports at least the first invalid root in result order.
+
+A stream publishes one root at a time, even when it builds a Shared Graph's
+roots together (`m-snapshot-read` *Node sharing*). A later failure cannot
+recall the published prefix.
 
 ## Streamed delivery
 
