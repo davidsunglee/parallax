@@ -65,7 +65,6 @@ from .case import (
     Case,
     Entity,
     Model,
-    entry_bind_values,
     entry_pairs,
     entry_statements,
     states_revision,
@@ -203,28 +202,6 @@ ALL_REJECTED_RULES = (
     | WRITE_PERSISTENCE_REJECTED_RULES
     | BINDING_REJECTED_RULES
 )
-
-
-# --- statement-entry readers ------------------------------------------------
-#
-# Every per-step SQL location (scenario / attempts / concurrency
-# rounds) carries its golden SQL as an ordered list of `{sql, binds}` statement
-# entries, mirroring the top-level `then.statements`. Binds are attached to their
-# statement structurally — there is no positional pairing convention to interpret.
-
-
-def _entry_binds(entries: Any, index: int, dialect: str) -> list[Any]:
-    """The authored binds of statement *index* in a `statements` entry list for
-    *dialect* (default ``[]``).
-
-    Resolved through :func:`~reference_harness.case.entry_bind_values`, so a
-    dialect-keyed ``binds`` map answers with the executing dialect's own array
-    rather than with its keys.
-    """
-    if not isinstance(entries, list) or index >= len(entries):
-        return []
-    entry = entries[index]
-    return entry_bind_values(entry, dialect) if isinstance(entry, dict) else []
 
 
 def _assert_schema(case: Case) -> None:
@@ -2382,8 +2359,7 @@ def _assert_conflict_input(case: Case, dialect: str) -> None:
             entity,
             version_col,
             attempt.get("write"),
-            _attempt_statements(attempt, dialect),
-            _entry_binds(attempt.get("statements"), 0, dialect),
+            entry_pairs(attempt.get("statements"), dialect),
             f"attempts[{index}].write",
             dialect,
         )
@@ -2394,8 +2370,7 @@ def _assert_versioned_conflict_input(
     entity: Entity,
     version_col: str | None,
     write: dict[str, Any] | None,
-    statements: list[str],
-    binds: list[Any],
+    pairs: list[tuple[str, list[Any]]],
     pointer: str,
     dialect: str,
 ) -> None:
@@ -2413,12 +2388,12 @@ def _assert_versioned_conflict_input(
             f"{case.path.name}: a versioned conflict ({pointer}) carries no neutral write "
             f"input (① `write`) — required on every conflict attempt."
         )
-    if len(statements) != 1:
+    if len(pairs) != 1:
         raise CaseFailure(
             f"{case.path.name}: a versioned conflict ({pointer}) has exactly one golden "
-            f"statement, but {len(statements)} were listed."
+            f"statement, but {len(pairs)} were listed."
         )
-    statement = statements[0]
+    statement, binds = pairs[0]
     _, pk, set_cols, observed = classify_write_row(
         case, entity, write, mutation="amend", opening=False
     )
@@ -2561,14 +2536,13 @@ def _assert_conflict_retry(case: Case, db: DatabaseProvider) -> None:
     apply_given(case, db)
 
     for index, attempt in enumerate(case.attempts):
-        statements = _attempt_statements(attempt, dialect)
-        if len(statements) != 1:
+        pairs = entry_pairs(attempt.get("statements"), dialect)
+        if len(pairs) != 1:
             raise CaseFailure(
                 f"{case.path.name}: attempts[{index}] must list exactly one golden "
-                f"write for {dialect}, found {len(statements)}."
+                f"write for {dialect}, found {len(pairs)}."
             )
-        binds = _entry_binds(attempt.get("statements"), 0, dialect)
-        affected = execution.execute(statements[0], binds)
+        affected = execution.execute(*pairs[0])
         expected = attempt["affectedRows"]
         if affected != expected:
             raise CaseFailure(

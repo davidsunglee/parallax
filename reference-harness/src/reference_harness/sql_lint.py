@@ -12,6 +12,7 @@ from .corpus_yaml import read_corpus_yaml
 from .sql_canonical import sqlglot_dialect
 from .sql_lock_lint import LockConsistency, ReadLocks
 from .sql_normalize import normalize
+from .statements import statement_groups
 
 
 def lint_tree(compatibility_root: Path) -> list[str]:
@@ -25,89 +26,23 @@ def lint_tree(compatibility_root: Path) -> list[str]:
         if not isinstance(case, dict):
             continue
         name = case_path.name
-        raw_given = case.get("given")
-        given = raw_given if isinstance(raw_given, dict) else {}
-        raw_when = case.get("when")
-        when = raw_when if isinstance(raw_when, dict) else {}
-        raw_then = case.get("then")
-        then = raw_then if isinstance(raw_then, dict) else {}
-
-        # The golden SQL an implementation is expected to emit.
-        _lint_golden(
-            then.get("statements"),
-            "then.statements",
-            name,
-            errors,
-            read_locks=locks.top_level_read(case),
-        )
-
-        # A conflict case's out-of-band setup: dialect-agnostic naive statement
-        # entries (plain-string sql). Like referenceSql they are NOT required to be
-        # canonical, but each must parse — and its ? count must match its binds.
-        _lint_golden(given.get("apply"), "given.apply", name, errors)
-
-        _lint_step_sequences(when, name, errors, locks, case)
-        _lint_concurrency_rounds(when, name, errors)
-
-        _lint_reference_sql(
-            then.get("referenceSql"), then.get("statements"), "referenceSql", name, errors
-        )
-
-    return errors
-
-
-def _lint_step_sequences(
-    when: dict[str, Any],
-    name: str,
-    errors: list[str],
-    locks: LockConsistency,
-    case: dict[str, Any],
-) -> None:
-    """The per-step golden SQL of a scenario / conflict-retry case,
-    and each scenario read's own naive oracle."""
-    for step_key in ("scenario", "attempts"):
-        steps = when.get(step_key)
-        if not isinstance(steps, list):
-            continue
-        for index, step in enumerate(steps):
-            if not isinstance(step, dict):
-                continue
-            _lint_golden(
-                step.get("statements"),
-                f"when.{step_key}[{index}].statements",
-                name,
-                errors,
-                read_locks=locks.read(case, step, step_key),
-            )
-            if step_key == "scenario":
-                _lint_golden(step.get("flush"), f"when.scenario[{index}].flush", name, errors)
+        for group in statement_groups(case):
+            read_locks = None
+            if group.member == "statements":
+                read_locks = (
+                    locks.top_level_read(case)
+                    if group.owner is case.get("then")
+                    else locks.read(case, group.owner)
+                )
                 _lint_reference_sql(
-                    step.get("referenceSql"),
-                    step.get("statements"),
-                    f"when.scenario[{index}].referenceSql",
+                    group.owner.get("referenceSql"),
+                    group.entries,
+                    f"{group.path}.referenceSql",
                     name,
                     errors,
                 )
-
-
-def _lint_concurrency_rounds(when: dict[str, Any], name: str, errors: list[str]) -> None:
-    """An error case (m-db-error) or read-lock case may carry its golden SQL inside
-    a two-connection `concurrency` choreography; lint each node step's."""
-    concurrency = when.get("concurrency")
-    if not isinstance(concurrency, dict):
-        return
-    for r_index, rnd in enumerate(concurrency.get("rounds", [])):
-        if not isinstance(rnd, dict):
-            continue
-        for node in ("A", "B"):
-            step = rnd.get(node)
-            if isinstance(step, dict):
-                _lint_golden(
-                    step.get("statements"),
-                    f"when.concurrency.rounds[{r_index}].{node}.statements",
-                    name,
-                    errors,
-                )
+            _lint_golden(group.entries, group.location, name, errors, read_locks=read_locks)
+    return errors
 
 
 def _first_golden_dialect(entries: Any) -> str:

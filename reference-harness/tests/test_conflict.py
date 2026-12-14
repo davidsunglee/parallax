@@ -79,6 +79,14 @@ def test_conflict_input_holds_for_authored_versioned_cases() -> None:
         _assert_conflict_input(case, "postgres")
 
 
+def test_conflict_grades_the_binds_of_the_selected_statement() -> None:
+    case = copy.deepcopy(_versioned_conflict_cases()[0])
+    case.attempts[0]["statements"].insert(
+        0, {"sql": {"mariadb": "update px.account set balance = ?"}, "binds": ["0.00"]}
+    )
+    _assert_conflict_input(case, "postgres")
+
+
 def test_conflict_input_observed_version_corruption_is_rejected() -> None:
     case = copy.deepcopy(_versioned_conflict_cases()[0])
     # Corrupt the observed version in ①: the derived advance (`observedVersion + 1`)
