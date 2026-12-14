@@ -14,6 +14,7 @@ from __future__ import annotations
 import copy
 import re
 from collections.abc import Sequence
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, cast
 
@@ -1008,11 +1009,10 @@ def test_tpcs_temporal_union_oracle_does_not_derive_result_shaping_binds() -> No
 
 
 def test_tpcs_temporal_union_read_corrupt_temporal_selection_bind_is_rejected() -> None:
-    # Corrupting the second branch's Valid-Time-start selection bind breaks the
-    # independently derived per-branch vector, so the oracle MUST fail.
-    case = copy.deepcopy(_inheritance_case("m-inheritance-093"))
+    original = _inheritance_case("m-inheritance-093")
+    case = replace(copy.deepcopy(original), path=original.path.with_name("renamed.yaml"))
     case.then["statements"][0]["binds"][3] = "1999-12-31T00:00:00+00:00"
-    with pytest.raises(CaseFailure):
+    with pytest.raises(CaseFailure, match="temporal contributions"):
         assert_case_read(case, _NoReads())
 
 
