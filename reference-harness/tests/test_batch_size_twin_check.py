@@ -129,3 +129,12 @@ def test_a_missing_corpus_directory_is_reported(tmp_path: Path) -> None:
     assert batch_size_twin_errors(tmp_path / "absent") == [
         f"not a directory: {tmp_path / 'absent'}"
     ]
+
+
+def test_distinct_spellings_do_not_prove_distinct_sizes(tmp_path: Path) -> None:
+    _corpus(tmp_path)
+    small = tmp_path / "cases" / "m-snapshot-read-900-page-invariance-batch-size-twin-1.yaml"
+    duplicate = small.with_name("m-snapshot-read-900-page-invariance-batch-size-twin-02.yaml")
+    small.rename(duplicate)
+    _write(duplicate, _case(2, pages=2))
+    assert any("repeat batch size 2" in error for error in batch_size_twin_errors(tmp_path))

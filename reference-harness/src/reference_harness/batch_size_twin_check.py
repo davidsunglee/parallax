@@ -59,6 +59,25 @@ def _declared_batch_size(document: Mapping[str, Any]) -> object:
     return stream.get("batchSize") if isinstance(stream, Mapping) else None
 
 
+def _read_arms(arms: dict[str, Path], errors: list[str]) -> dict[int, dict[str, Any]]:
+    documents: dict[int, dict[str, Any]] = {}
+    for arm, path in sorted(arms.items()):
+        document = mapping_document(path, "compatibility case", errors)
+        if document is None:
+            continue
+        declared = _declared_batch_size(document)
+        size = int(arm)
+        if size in documents:
+            errors.append(f"{path.name}: batch-size twin arms repeat batch size {size}")
+        if declared != size:
+            errors.append(
+                f"{path.name}: filename declares batch size {arm} but "
+                f"when.stream.batchSize is {declared!r}"
+            )
+        documents[size] = document
+    return documents
+
+
 def batch_size_twin_errors(compatibility_root: Path) -> list[str]:
     """Return every batch-size twin inconsistency under *compatibility_root*."""
     errors: list[str] = []
@@ -77,18 +96,7 @@ def batch_size_twin_errors(compatibility_root: Path) -> list[str]:
                 "page size changes nothing, which one page size cannot state"
             )
             continue
-        documents: dict[str, dict[str, Any]] = {}
-        for arm, path in sorted(arms.items()):
-            document = mapping_document(path, "compatibility case", errors)
-            if document is None:
-                continue
-            declared = _declared_batch_size(document)
-            if declared != int(arm):
-                errors.append(
-                    f"{path.name}: filename declares batch size {arm} but "
-                    f"when.stream.batchSize is {declared!r}"
-                )
-            documents[arm] = document
+        documents = _read_arms(arms, errors)
         if len(documents) != len(arms):
             continue
         baseline_arm, baseline = sorted(documents.items())[0]
