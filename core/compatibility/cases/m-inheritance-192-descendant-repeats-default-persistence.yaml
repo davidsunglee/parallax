@@ -1,0 +1,18 @@
+model: models/payment.yaml
+tags: [m-inheritance, m-model-formation, m-descriptor, table-per-hierarchy, rejected, slice-snapshot-1]
+shape: rejected
+when:
+  model:
+    entities:
+      - name: Payment
+        table: payment
+        inheritance:
+          role: root
+          strategy: table-per-hierarchy
+          tag: {column: kind}
+        attributes: [{name: id, type: int64, primaryKey: true}]
+      - name: Refund
+        inheritance: {role: concrete-subtype, parent: Payment, tagValue: refund}
+        persistence: read-write
+then:
+  rejectedRule: inheritance-persistence-not-root-owned

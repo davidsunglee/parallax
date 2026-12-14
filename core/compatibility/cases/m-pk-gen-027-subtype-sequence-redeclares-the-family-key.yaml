@@ -1,0 +1,31 @@
+model: models/pk-sequence.yaml
+tags: [m-pk-gen, m-inheritance, m-model-formation, m-descriptor, rejected, slice-snapshot-1]
+shape: rejected
+when:
+  model:
+    entities:
+      - name: Payment
+        namespace: billing
+        table: payment
+        inheritance:
+          role: root
+          strategy: table-per-hierarchy
+          tag: {column: kind}
+        attributes:
+          - {name: id, type: int64, primaryKey: true}
+      - name: Refund
+        namespace: billing
+        inheritance: {role: concrete-subtype, parent: billing.Payment, tagValue: refund}
+        attributes:
+          - name: refundId
+            type: int64
+            primaryKey: true
+            pkGeneration: {strategy: key-sequence, name: refund_seq}
+then:
+  rejectedIssues:
+    - code: inheritance-primary-key-multiple
+      location: {entity: billing.Refund}
+      related: [{attribute: billing.Payment.id}, {attribute: billing.Refund.refundId}]
+    - code: pk-gen-key-sequence-subtype-override
+      location: {attribute: billing.Refund.refundId}
+      related: []

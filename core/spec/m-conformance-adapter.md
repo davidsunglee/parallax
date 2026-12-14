@@ -172,8 +172,8 @@ Observations depend on case shape:
   with a diagnostic naming the harness's two-session provider choreography
 - `rejected` and `evolution` require no provisioning. Both report
   `databaseCalls: 0` and no emissions. The envelope still identifies the
-  requested profile and its dialect. A claimant MUST report the classified
-  `rejectedRule` for a rejected case, or the complete `evolution` plus
+  requested profile and its dialect. Report `rejectedRule` or `rejectedIssues`
+  for a rejected case, or the complete `evolution` plus
   `schema` or `migration` for an evolution case, including explicit exclusions
   as specified in `m-case-format` *Evolution cases*.
 
@@ -307,7 +307,8 @@ dialect's golden, with binds in authored order except for unordered
 deep-fetch parent keys. Compare milestone `{pin, graph}` entries in order
 and `page` member for member. Compare `run` calls against `then.databaseCalls` (including
 its default) except for state-graded scenarios. A rejected input MUST be
-refused with a `rejectedRule` string equal to `then.rejectedRule`.
+refused with exactly the single rule or complete ordered issue list specified
+by the [rejected case](m-case-format.md).
 
 The adapter output is not allowed to weaken the core corpus. If an
 implementation disagrees with a case, fix the implementation or update the core

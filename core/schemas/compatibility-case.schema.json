@@ -227,7 +227,7 @@
       }
     },
     {
-      "description": "A rejected case (m-value-object / m-predicate / m-inheritance / m-storage-layout negative validation, resolved Q7 + Q3): a model-aware validator MUST refuse the input BEFORE emitting any SQL, and `then.rejectedRule` names the violated normative rule. `when` carries EXACTLY ONE invalid input — an `objectQuery` (a SCHEMA-VALID m-object-query document, predicate included, that violates a resolver MUST or the m-value-object materialization/navigation contract), a `write` (a neutral write row whose value-object document is invalid, a predicate-selected instruction, or a whole KEYED or TARGET instruction a model-aware validator refuses), OR a `model` (an inline descriptor whose accepted-model formation has a standalone/table-level defect or a cross-entity family-invariant defect, or that breaks one of the family shapes m-case-format admits beside the schema's own refusal). The inline `model` stays quarantined inside the case so the shared models registry remains loadable and, when schema-valid, is round-tripped through descriptor serde before semantic validation asserts the rejection. The `oneOf` below, paired with the `propertyNames` enum that forbids other keys, admits EXACTLY ONE of `objectQuery`/`write`/`model`/`binding`. A `binding` is a dialect-keyed Database Binding the validator reads and resolves against the case's top-level `model`, refused by one binding definition or resolution rule; an inline `model` is resolved under the corpus default binding once formation accepts it. A rejected read names its own queried position inside its `objectQuery`, so no lane falls back to a default root. It carries NO golden SQL because rejection is asserted pre-SQL, on no dialect. Purely schema-level negatives stay schema-validation unit tests, not rejected cases.",
+      "description": "A rejected case grades one invalid input before SQL. An inline model may report several formation issues.",
       "required": ["shape", "when", "then"],
       "properties": {
         "shape": { "const": "rejected" },
@@ -236,7 +236,10 @@
           "properties": { "binding": { "$ref": "#/$defs/caseBinding" } }
         },
         "then": {
-          "required": ["rejectedRule"],
+          "oneOf": [
+            { "required": ["rejectedRule"] },
+            { "required": ["rejectedIssues"] }
+          ],
           "allOf": [
             { "not": { "required": ["statements"] } },
             { "not": { "required": ["executionLifecycle"] } }
@@ -286,6 +289,21 @@
     }
   ],
   "allOf": [
+    {
+      "if": {
+        "required": ["then"],
+        "properties": { "then": { "required": ["rejectedIssues"] } }
+      },
+      "then": {
+        "properties": {
+          "shape": { "const": "rejected" },
+          "when": {
+            "required": ["model"],
+            "properties": { "model": { "$ref": "metamodel.schema.json#" } }
+          }
+        }
+      }
+    },
     {
       "description": "Only a writeSequence's `then.statements` tags a golden statement with its `purpose` (m-case-format *Reservation statements*); every per-step location refuses one through `goldenStatements`.",
       "if": { "not": { "properties": { "shape": { "const": "writeSequence" } } } },
@@ -877,7 +895,7 @@
           "$ref": "object-query.schema.json#"
         },
         "model": {
-          "description": "rejected cases only (accepted-model formation, including m-inheritance / m-storage-layout / m-relationship). An INLINE model descriptor document (an instance of metamodel.schema.json, or one with exactly one violation of a family shape m-case-format admits, 'Family shapes the schema also refuses') carrying an accepted-model formation defect a model-aware semantic validator MUST reject before any SQL. This includes cross-entity inheritance-family invariants, a second independent owner of one structural Table, physical-column collisions within a uniquely owned Table, rendered-key collisions, and unequal declared defining-join endpoint types that per-entity schema validation cannot express. Kept inline (never in the shared `models/` registry) so an invalid model cannot break sibling cases that load real models; a schema-valid one is round-tripped through descriptor serde before semantic validation asserts `then.rejectedRule`.",
+          "description": "A descriptor isolated from the shared model registry. See the family diagnosis exceptions in m-case-format.",
           "type": "object"
         },
         "binding": {
@@ -1737,9 +1755,11 @@
             "unchanged": { "const": true }
           }
         },
+        "rejectedIssues": { "$ref": "#/$defs/rejectedIssues" },
         "rejectedRule": {
           "description": "The stable pre-SQL validation rule violated by a rejected case. The closed enum below is authoritative. Resolved serialized scalar leaves use the carrier-neutral m-wire taxonomy uniformly across depth-0, nested, predicate, and write ingress; structural document and model rules retain separate identifiers.",
           "enum": [
+            "temporal-read-dimension-selection-cardinality",
             "between-bounds-inverted",
             "null-check-non-nullable-member",
             "scalar-collection-unquantified",
@@ -1826,6 +1846,8 @@
             "relationship-join-source-invalid",
             "relationship-join-type-mismatch",
             "relationship-cardinality-join-mismatch",
+            "relationship-reverse-cycle",
+            "relationship-reverse-not-defining",
             "relationship-reverse-inconsistent",
             "relationship-defining-duplicate",
             "relationship-order-on-to-one",
@@ -1875,6 +1897,40 @@
     }
   },
   "$defs": {
+    "issueLocation": {
+      "type": "object",
+      "minProperties": 1,
+      "maxProperties": 1,
+      "additionalProperties": false,
+      "properties": {
+        "entity": { "$ref": "identity.schema.json#/$defs/entityName" },
+        "attribute": { "$ref": "identity.schema.json#/$defs/attributeRef" },
+        "relationship": { "$ref": "identity.schema.json#/$defs/relationshipRef" }
+      }
+    },
+    "rejectedIssues": {
+      "description": "Complete formation issue identities in canonical model order.",
+      "type": "array",
+      "minItems": 2,
+      "uniqueItems": true,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["code", "location", "related"],
+        "properties": {
+          "code": {
+            "enum": [
+              "inheritance-primary-key-multiple",
+              "pk-gen-key-sequence-subtype-override",
+              "relationship-reverse-cycle",
+              "relationship-reverse-not-defining"
+            ]
+          },
+          "location": { "$ref": "#/$defs/issueLocation" },
+          "related": { "type": "array", "items": { "$ref": "#/$defs/issueLocation" } }
+        }
+      }
+    },
     "caseBinding": {
       "description": "Binding documents keyed by Dialect Identity. Each document is validated against `database-binding.schema.json` for its own backend; a rejected case's `when.binding` may carry a definition-invalid one on purpose.",
       "type": "object",

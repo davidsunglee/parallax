@@ -538,10 +538,16 @@
           "$ref": "#/$defs/migrationObservation"
         },
         "rejectedRule": {
-          "description": "The classified normative rule identifier a rejected-case run refused the input with (m-predicate / m-navigate / m-value-object / m-inheritance / m-storage-layout / m-relationship), compared against the case's `then.rejectedRule`. An adapter whose claim includes the `rejected` caseShape MUST report this observation on a rejected-case run, with `databaseCalls: 0` and no provisioning or dialect. Optional and additive at the schema layer — only rejected-shape runs report it, and existing run outputs stay valid.",
+          "description": "The single rule that refused the input before SQL.",
           "type": "string"
+        },
+        "rejectedIssues": {
+          "$ref": "compatibility-case.schema.json#/$defs/rejectedIssues"
         }
       },
+      "not": { "required": ["rejectedRule", "rejectedIssues"] },
+      "if": { "required": ["rejectedIssues"] },
+      "then": { "properties": { "databaseCalls": { "const": 0 } } },
       "dependentRequired": {
         "errorClass": ["nativeCode"],
         "nativeCode": ["errorClass"]

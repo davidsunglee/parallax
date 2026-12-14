@@ -1,0 +1,22 @@
+model: models/person.yaml
+tags: [m-relationship, m-model-formation, m-descriptor, rejected, slice-snapshot-1]
+shape: rejected
+when:
+  model:
+    entities:
+      - name: B
+        table: b
+        attributes: [{name: id, type: int64, primaryKey: true}]
+        relationships: [{name: toA, reverseOf: A.toB}]
+      - name: A
+        table: a
+        attributes: [{name: id, type: int64, primaryKey: true}]
+        relationships: [{name: toB, reverseOf: B.toA}]
+then:
+  rejectedIssues:
+    - code: relationship-reverse-cycle
+      location: {relationship: A.toB}
+      related: [{relationship: B.toA}]
+    - code: relationship-reverse-cycle
+      location: {relationship: B.toA}
+      related: [{relationship: A.toB}]

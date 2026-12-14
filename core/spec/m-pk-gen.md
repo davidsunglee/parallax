@@ -22,8 +22,9 @@ disagreeing Attribute, relating the first declaration.
 
 Count the inherited declaration once per family, even across separate
 concrete tables. Reject a subtype's own sequence with
-`pk-gen-key-sequence-subtype-override`. This Rule Set reads declarations
-only, consults no database and contributes no facet.
+`pk-gen-key-sequence-subtype-override` at the subtype Attribute with no
+related locations, even when the family also has multiple keys. This Rule
+Set reads declarations only, consults no database and contributes no facet.
 
 ## Native key sequences
 
