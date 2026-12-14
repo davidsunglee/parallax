@@ -455,18 +455,7 @@ def _is_temporal_only_read(query: Any) -> bool:
 
 
 def _assert_temporal_only_union_binds(case: Case, dialect: str) -> None:
-    """Assert the temporal contributions of the abstract-TPCS temporal witness.
-
-    This deliberately narrow m-sql / m-temporal-read oracle applies only to
-    ``m-inheritance-093`` while its query filters on nothing but Temporal Selections.
-    It derives each branch's temporal predicates in Valid-Time-first order; ``history``
-    contributes none. Canonical SQL/bind goldens, compile sweeps, execution checks, and
-    focused compatibility cases own complete predicate, projection, and result-clause
-    bind vectors. A no-op for every case outside that temporal-only boundary.
-    """
-    if not case.path.stem.startswith("m-inheritance-093-") or not _is_temporal_only_read(
-        case.object_query
-    ):
+    if not _is_temporal_only_read(case.object_query):
         return
     position = query_position(case.object_query, case.model.entity_defs)
     if position is None or position.strategy != STRATEGY_TPCS:
@@ -475,6 +464,8 @@ def _assert_temporal_only_union_binds(case: Case, dialect: str) -> None:
     ordered = family.canonical_concrete_order(
         materialize.read_effective_set(case, family, position.target)
     )
+    if len(ordered) < 2:
+        return
     branch_entities = [case.model.entity(name) for name in ordered]
     if not any(entity.is_temporal for entity in branch_entities):
         return
