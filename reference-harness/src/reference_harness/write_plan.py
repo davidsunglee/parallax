@@ -43,6 +43,7 @@ from .database_binding import PhysicalTable
 from .document_codec import encode_collection, encode_document, encode_leaf
 from .inheritance import tag_of
 from .sql_canonical import sqlglot_dialect
+from .sql_tables import physical_name, physical_table_of
 from .storage_layout import DocumentMember, is_scalar_collection
 from .temporality import TEMPORAL_DIMENSION_RANK
 
@@ -1051,7 +1052,7 @@ def _dml_target(statement: str, dialect: str) -> exp.Table | None:
     :func:`_existing_row_write` does not: table-per-concrete-subtype routing asks it of
     every statement a write emits, because there the table IS the concrete subtype
     (`m-inheritance`). Taken from the parse so the identifier keeps its own quoting,
-    which is what decides whether the spelling is the model's table (:func:`_names`) —
+    which is what decides whether the spelling is the model's table (:func:`physical_table_of`) —
     a reserved or otherwise non-simple physical name is rendered QUOTED (`m-dialect`).
     """
     with contextlib.suppress(sqlglot.ParseError):
@@ -1134,7 +1135,7 @@ def _conjuncts(predicate: Expr) -> Iterator[Expr]:
 def _gates_on(operand: Expr, column: str) -> bool:
     """Whether *operand* is the ``<column> = ?`` equality a gate renders."""
     bound = _bound_equality_identifier(operand)
-    return bound is not None and _names(bound, column)
+    return bound is not None and physical_name(bound) == column
 
 
 def _bound_equality_identifier(operand: Expr) -> exp.Identifier | None:
@@ -1143,7 +1144,7 @@ def _bound_equality_identifier(operand: Expr) -> exp.Identifier | None:
 
     The one predicate shape both a gate and an address are written in, either way
     round, taken from the parse so the identifier keeps its own quoting — which is
-    what decides whether the spelling is the model's column (:func:`_names`).
+    what decides whether the spelling is the model's column (:func:`physical_name`).
     """
     if not isinstance(operand, exp.EQ):
         return None
@@ -1153,36 +1154,6 @@ def _bound_equality_identifier(operand: Expr) -> exp.Identifier | None:
     if isinstance(left, exp.Column) and isinstance(right, exp.Placeholder):
         return left.this if isinstance(left.this, exp.Identifier) else None
     return None
-
-
-def _names(identifier: exp.Identifier, declared: str) -> bool:
-    """Whether *identifier*, as a golden spells it, is the physical *declared* name.
-
-    A QUOTED identifier keeps exactly the name it spells — quoting is what a
-    reserved or otherwise non-simple physical name is rendered with, and the
-    normalizer preserves it (`m-dialect`) — while an UNQUOTED one is folded by the
-    database, so it names *declared* whenever the two differ only in case.
-    Lowercasing both sides instead would read a quoted ``"Order"`` and a bare
-    ``order``, two names one model may declare separately, as one identifier.
-    """
-    return identifier.name == declared or (
-        not identifier.quoted and identifier.name.lower() == declared.lower()
-    )
-
-
-def _names_table(reference: exp.Table, table: PhysicalTable) -> bool:
-    """Whether *reference*, as a golden spells it, is the physical *table*: each
-    qualifier component and the local name read as :func:`_names` reads one."""
-    spelled = [
-        part
-        for part in (reference.args.get("catalog"), reference.args.get("db"), reference.this)
-        if part is not None
-    ]
-    components = (*table.qualifier, table.name)
-    return len(spelled) == len(components) and all(
-        isinstance(part, exp.Identifier) and _names(part, component)
-        for part, component in zip(spelled, components, strict=True)
-    )
 
 
 # --- which object an existing-row statement addresses ----------------------------
@@ -1216,11 +1187,11 @@ class ObjectAddress:
 
     def names_table(self, table: PhysicalTable) -> bool:
         """Whether this address's target table is the physical *table*."""
-        return _names_table(self._table, table)
+        return physical_table_of(self._table) == table
 
     def names_key_column(self, declared: str) -> bool:
         """Whether this address's key column is the physical *declared* one."""
-        return _names(self._key_column, declared)
+        return physical_name(self._key_column) == declared
 
 
 def statement_object(statement: str, binds: list[Any], dialect: str) -> ObjectAddress | None:
@@ -1317,14 +1288,14 @@ def is_milestone_guard_statement(
         return (
             {arm for arm, value in tree.args.items() if value} == {"this", "expressions", "where"}
             and not tree.this.args.get("joins")
-            and _names_table(table, table_placed)
+            and physical_table_of(table) == table_placed
             and len(assignments) == 1
             and isinstance(assignments[0], exp.EQ)
             and all(
                 isinstance(side, exp.Column)
                 and not side.table
                 and isinstance(side.this, exp.Identifier)
-                and _names(side.this, in_z)
+                and physical_name(side.this) == in_z
                 for side in (assignments[0].left, assignments[0].right)
             )
             and len(conjuncts) == len(predicate)
@@ -1357,7 +1328,7 @@ def _key_binds(predicate: Expr, column: str, keys: list[Any]) -> list[Any] | Non
     if len(keys) == 1:
         return keys if _gates_on(predicate, column) else None
     left = predicate.this
-    if not isinstance(left, exp.Column) or not _names(left.this, column):
+    if not isinstance(left, exp.Column) or physical_name(left.this) != column:
         return None
     if isinstance(predicate, exp.In) and len(predicate.expressions) == len(keys):
         return (
@@ -1394,7 +1365,7 @@ def assert_keyed_effect(
     if (
         write is None
         or write.deletes != (assignments is None)
-        or not _names_table(write.table, table)
+        or physical_table_of(write.table) != table
     ):
         raise CaseFailure(
             f"{case.path.name}: {entity.name} write must target its own table {table} "
@@ -1527,7 +1498,7 @@ def _assert_concrete_table_routing(
     There is no shared table and no tag column (m-inheritance), so the concrete
     subtype is selected by WHICH table the DML targets: an insert / delete of that
     subtype MUST name its own table. The golden's target is compared to the model by
-    the identifier it SPELLS (:func:`_dml_target`, :func:`_names`), so a reserved
+    the identifier it SPELLS (:func:`physical_table_of`), so a reserved
     physical table routes correctly under the quoting each dialect renders it with.
     """
     target = _dml_target(statement, dialect)
@@ -1536,7 +1507,7 @@ def _assert_concrete_table_routing(
             f"{case.path.name}: could not read the DML target table from golden {statement!r}."
         )
     own = case.entity_table(entity.canonical_name, dialect)
-    if not _names_table(target, own):
+    if physical_table_of(target) != own:
         raise CaseFailure(
             f"{case.path.name}: a table-per-concrete-subtype write of {entity.name} MUST "
             f"target its own table {str(own)!r} (no shared table), but the golden "

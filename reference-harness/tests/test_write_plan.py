@@ -292,18 +292,20 @@ def test_an_address_is_read_under_each_dialects_own_quoting(dialect: str, statem
 
 
 def test_a_quoted_identifier_names_only_what_it_spells() -> None:
-    # Quoting is what a non-simple name is rendered with and the normalizer keeps
-    # it, so a quoted `"Order"` and a bare `order` are two names one model may
-    # declare separately rather than one identifier read two ways. An UNQUOTED
-    # spelling is folded by the database instead, so it names the declared column
-    # whenever the two differ only in case.
-    quoted = statement_object('update "Order" set note = ? where id = ?', ["hi", 4], "postgres")
+    quoted = statement_object('delete from "Px"."Order" where "ID" = ?', [4], "postgres")
     assert quoted is not None
-    assert quoted.names_table(PhysicalTable((), "Order"))
-    assert not quoted.names_table(PhysicalTable((), "order"))
-    bare = statement_object("update t set note = ? where ID = ?", ["hi", 4], "postgres")
+    assert quoted.names_table(PhysicalTable(("Px",), "Order"))
+    assert not quoted.names_table(PhysicalTable(("Px",), "order"))
+    assert quoted.names_key_column("ID")
+    assert not quoted.names_key_column("id")
+
+    bare = statement_object("delete from PX.Account where ID = ?", [4], "postgres")
     assert bare is not None
+    assert bare.names_table(PhysicalTable(("px",), "account"))
+    assert not bare.names_table(PhysicalTable(("PX",), "account"))
+    assert not bare.names_table(PhysicalTable(("px",), "Account"))
     assert bare.names_key_column("id")
+    assert not bare.names_key_column("ID")
 
 
 @pytest.mark.parametrize("dialect", _DIALECTS)
