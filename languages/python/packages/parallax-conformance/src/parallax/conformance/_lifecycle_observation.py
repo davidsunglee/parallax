@@ -789,6 +789,10 @@ def _invocation(invocation: OuterInvocation | JoinedInvocation) -> dict[str, obj
                 observed["concurrency"] = concurrency
             observed["retry"] = {
                 "maxRetries": retry.max_retries,
+                "retryDeadlocks": retry.retry_deadlocks,
+                "retryOptimisticConflicts": retry.retry_optimistic_conflicts,
+                "retryTemporalConflicts": retry.retry_temporal_conflicts,
+                "retryExclusionConflicts": retry.retry_exclusion_conflicts,
                 "backoff": {
                     "baseDelay": retry.backoff.base_delay,
                     "maxDelay": retry.backoff.max_delay,

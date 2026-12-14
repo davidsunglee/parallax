@@ -38,6 +38,7 @@ __all__ = [
     "isolation_literal",
     "load_case",
     "load_cases",
+    "optimistic_retries",
     "raised_error_codes",
     "read_only_keywords",
     "rejected_issue_codes",
@@ -487,12 +488,22 @@ def request_keywords(request: Mapping[str, object], *, where: str) -> Transactio
     return keywords
 
 
+_RETRY_SWITCHES: Final = {
+    "retryDeadlocks": "retry_deadlocks",
+    "retryOptimisticConflicts": "retry_optimistic_conflicts",
+    "retryTemporalConflicts": "retry_temporal_conflicts",
+    "retryExclusionConflicts": "retry_exclusion_conflicts",
+}
+
+
 def _retry_policy(authored: object, where: str) -> RetryPolicy:
     """``authored`` constructed as the policy it spells, a field it omits at the
     policy's own built-in value; what the value rules refuse is re-raised at
     ``where``."""
-    policy = _closed_mapping(authored, ("maxRetries", "backoff"), where)
-    arguments: dict[str, Any] = {}
+    policy = _closed_mapping(authored, ("maxRetries", "backoff", *_RETRY_SWITCHES), where)
+    arguments: dict[str, Any] = {
+        field: policy[key] for key, field in _RETRY_SWITCHES.items() if key in policy
+    }
     if "maxRetries" in policy:
         arguments["max_retries"] = _exact_bound(policy["maxRetries"])
     try:
@@ -571,6 +582,11 @@ def effective_options(case: Case) -> TxnOptions:
     only on the grading side.
     """
     return dataclasses.replace(database_options(case), **transaction_keywords(case))
+
+
+def optimistic_retries(policy: RetryPolicy) -> int:
+    """Number of replays an authored optimistic shortfall may consume."""
+    return policy.max_retries if policy.retry_optimistic_conflicts else 0
 
 
 def _option_block_keywords(

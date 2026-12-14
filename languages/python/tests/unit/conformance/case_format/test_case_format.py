@@ -189,6 +189,10 @@ def test_a_policy_decodes_field_for_field_in_seconds() -> None:
     [
         ({}, RetryPolicy()),
         ({"maxRetries": 3}, RetryPolicy(max_retries=3)),
+        ({"retryDeadlocks": False}, RetryPolicy(retry_deadlocks=False)),
+        ({"retryOptimisticConflicts": False}, RetryPolicy(retry_optimistic_conflicts=False)),
+        ({"retryTemporalConflicts": False}, RetryPolicy(retry_temporal_conflicts=False)),
+        ({"retryExclusionConflicts": False}, RetryPolicy(retry_exclusion_conflicts=False)),
         ({"backoff": {}}, RetryPolicy()),
         (
             {"backoff": {"baseDelay": 0.5}},
@@ -199,7 +203,17 @@ def test_a_policy_decodes_field_for_field_in_seconds() -> None:
             RetryPolicy(backoff=AdaptiveBackoff(max_delay=0.5)),
         ),
     ],
-    ids=["empty", "bound-only", "empty-backoff", "base-only", "maximum-only"],
+    ids=[
+        "empty",
+        "bound-only",
+        "deadlocks",
+        "optimistic",
+        "temporal",
+        "exclusion",
+        "empty-backoff",
+        "base-only",
+        "maximum-only",
+    ],
 )
 def test_a_field_a_policy_omits_takes_its_built_in_value(
     authored: dict[str, object], policy: RetryPolicy

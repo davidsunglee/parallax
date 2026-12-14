@@ -281,7 +281,7 @@ def test_boundary_case_runs_through_the_shipped_surface(
     # call above.
     effective = case_format.effective_options(case)
     assert attempts == boundary_runner.expected_attempts(
-        fault=fault, outcome_kind=outcome, max_retries=effective.retry.max_retries
+        fault=fault, outcome_kind=outcome, policy=effective.retry
     ), case.case_id
 
     then = cast("dict[str, Any]", case_document(case)["then"])
@@ -315,6 +315,9 @@ def test_reachable_boundary_cases_cover_the_expected_population() -> None:
         "m-auto-retry-014",
         "m-auto-retry-015",
         "m-auto-retry-016",
+        "m-auto-retry-020",
+        "m-auto-retry-021",
+        "m-auto-retry-022",
         "m-execution-001",
         "m-execution-002",
         "m-execution-003",

@@ -2074,11 +2074,18 @@ class _LiveTransactionAttempt(_LiveConnectionOwner):
     it and consumes its ID.
     """
 
-    __slots__ = ("_edition", "_outcome", "_pre_commit_failure")
+    __slots__ = ("_edition", "_outcome", "_pre_commit_failure", "_retry")
 
-    def __init__(self, publisher: _Publisher, parent: _LiveActivity, edition: str) -> None:
+    def __init__(
+        self,
+        publisher: _Publisher,
+        parent: _LiveActivity,
+        edition: str,
+        retry: auto_retry.RetryPolicy,
+    ) -> None:
         super().__init__(publisher, parent)
         self._edition = edition
+        self._retry = retry
         self._outcome: TransactionAttemptOutcome | None = None
         self._pre_commit_failure: BaseException | None = None
 
@@ -2118,7 +2125,9 @@ class _LiveTransactionAttempt(_LiveConnectionOwner):
             # replayed.
             error = exc if exc is not None else RuntimeError()
             outcome = AttemptRolledBack(
-                self._attempt_failure("callback", error, auto_retry.retry_eligible(error))
+                self._attempt_failure(
+                    "callback", error, auto_retry.retry_eligible(error, policy=self._retry)
+                )
             )
         publisher.deliver(
             TransactionAttemptFinished(
@@ -2316,7 +2325,7 @@ class _LiveOuterInvocation(_LiveActivity):
         )
 
     def attempt(self, edition: str, /) -> _LiveTransactionAttempt:
-        return _LiveTransactionAttempt(self._publisher, self, edition)
+        return _LiveTransactionAttempt(self._publisher, self, edition, self._invocation.retry)
 
 
 def _opened(

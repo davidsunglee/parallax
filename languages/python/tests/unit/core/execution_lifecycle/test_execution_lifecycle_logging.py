@@ -674,7 +674,10 @@ def test_an_outer_invocation_states_the_policy_it_resolved(
                 1,
                 None,
                 OuterInvocation(
-                    "read_write", "locking", RetryPolicy(max_retries=10), "serializable"
+                    "read_write",
+                    "locking",
+                    RetryPolicy(retry_deadlocks=False, retry_temporal_conflicts=False),
+                    "serializable",
                 ),
             ),
             TransactionInvocationStarted(TRANSACTION.id, 2, 3, 2, JoinedInvocation()),
@@ -688,7 +691,10 @@ def test_an_outer_invocation_states_the_policy_it_resolved(
     assert outer.fields["backoff_base_delay"] == 0.008
     assert outer.fields["backoff_max_delay"] == 1.0
     assert "retries" not in outer.fields
-    assert "retry_optimistic_conflicts" not in outer.fields
+    assert outer.fields["retry_deadlocks"] is False
+    assert outer.fields["retry_optimistic_conflicts"] is True
+    assert outer.fields["retry_temporal_conflicts"] is False
+    assert outer.fields["retry_exclusion_conflicts"] is True
     assert outer.fields["isolation"] == "serializable"
     assert joined.fields["invocation"] == "joined"
     assert "concurrency" not in joined.fields, "a joined call resolved no policy of its own"
@@ -905,6 +911,8 @@ def test_a_transition_the_logger_would_drop_is_never_described() -> None:
     # drop the record leaves the policy unread entirely.
     class _CountingPolicy:
         backoff = AdaptiveBackoff()
+        retry_deadlocks = retry_optimistic_conflicts = True
+        retry_temporal_conflicts = retry_exclusion_conflicts = True
 
         def __init__(self) -> None:
             self.read = 0

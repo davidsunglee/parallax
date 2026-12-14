@@ -1970,23 +1970,21 @@ def _implied_shortfall_code(
     return OPTIMISTIC_LOCK_CONFLICT if strategy == "optimistic" else STALE_WRITE
 
 
-def _refuse_a_bound_short_of_the_authored_attempts(case: case_format.Case, authored: int) -> None:
-    """Refuse a conflict case whose resolved retry bound admits fewer
-    production attempts than it authors.
-
-    The case's attempts are production's own: one ``db.transact`` call runs
-    them, and each replay the bounded retry loop makes is the next authored
-    attempt. A bound of ``N`` admits ``N + 1`` attempts, so a sequence longer
-    than that describes replays production would never make.
-    """
-    bound = case_format.effective_options(case).retry.max_retries
-    if bound + 1 >= authored:
-        return
-    raise UnclassifiedEngineError(
-        f"{case.path.name}: the case authors {authored} attempts and its transaction resolves "
-        f"`maxRetries: {bound}`, which admits {bound + 1} — every authored attempt is one "
-        "production attempt of a single invocation (m-case-format 'Conflict cases')"
-    )
+def _check_conflict_attempts(
+    case: case_format.Case, attempts: Sequence[Mapping[str, object]]
+) -> None:
+    bound = case_format.optimistic_retries(case_format.effective_options(case).retry)
+    retries = len(attempts) - 1
+    if retries > bound:
+        raise UnclassifiedEngineError(
+            f"{case.path.name}: the case authors {len(attempts)} attempts and its transaction "
+            f"resolves to at most {bound} optimistic retries"
+        )
+    if retries < bound and attempts[-1]["affectedRows"] == 0:
+        raise UnclassifiedEngineError(
+            f"{case.path.name}: the last authored attempt comes up short with optimistic "
+            "retries remaining"
+        )
 
 
 def _conflict_attempt_affected(
@@ -2233,11 +2231,12 @@ def run_conflict_case(
             "non-temporal Entity — a temporal write's race is an interleaved scenario "
             "(m-case-format 'Conflict cases')"
         )
+    authored = cast("list[Mapping[str, object]]", when["attempts"])
+    _check_conflict_attempts(case, authored)
     attempts = [
         (f"/when/attempts/{index}/write", cast("Mapping[str, object]", attempt["write"]))
-        for index, attempt in enumerate(cast("list[Mapping[str, object]]", when["attempts"]))
+        for index, attempt in enumerate(authored)
     ]
-    _refuse_a_bound_short_of_the_authored_attempts(case, len(attempts))
     interfered = False
 
     def interfere() -> None:

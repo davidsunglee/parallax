@@ -123,8 +123,8 @@ class DatabaseError(ParallaxError):
 
     @property
     def is_transient(self) -> bool:
-        """A deadlock or serialization failure, which the retry loop replays,
-        and a lock-wait timeout, which it does not, may each succeed later."""
+        """Deadlocks, serialization failures and lock-wait timeouts may succeed
+        later regardless of the transaction's retry policy."""
         return is_retriable(self.category) or is_timed_out(self.category)
 
     @property

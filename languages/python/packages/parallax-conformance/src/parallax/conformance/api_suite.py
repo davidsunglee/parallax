@@ -2553,6 +2553,7 @@ CASE_SKIP_REASONS: Final[dict[str, str]] = {
     # -- m-auto-retry: conflict replays the run sweep grades ------------------ #
     "m-auto-retry-017": _CONFLICT_RUN_GRADED_REASON,
     "m-auto-retry-018": _CONFLICT_RUN_GRADED_REASON,
+    "m-auto-retry-019": _CONFLICT_RUN_GRADED_REASON,
     # -- m-concurrency: races and goldens --------------------------------------- #
     "m-concurrency-012": _OPT_LOCK_INTERLEAVED_RACE_REASON,
     "m-temporal-read-010": _OPT_LOCK_INTERLEAVED_RACE_REASON,

@@ -381,6 +381,34 @@ def test_a_failure_in_a_dependency_flush_is_still_the_callback_phase() -> None:
     assert rolled_back.failure.phase == "callback"
 
 
+@pytest.mark.parametrize("enabled", [True, False])
+@pytest.mark.parametrize("rollback_fails", [True, False])
+def test_commit_failure_reports_the_resolved_switch_even_if_rollback_fails(
+    enabled: bool, rollback_fails: bool
+) -> None:
+    recorder = RecordingLifecycleProvider()
+    failure = deadlock()
+    rollback = (
+        DatabaseError(category="connectionDead", native_code="08006", message="gone")
+        if rollback_fails
+        else None
+    )
+    port = ScriptedAdapter(Transact(commit=failure, rollback=rollback))
+    policy = RetryPolicy(max_retries=0 if enabled else 2, retry_deadlocks=enabled)
+
+    with pytest.raises(TransactionRollbackError if rollback_fails else DatabaseError):
+        _db(port, recorder).transact(lambda _tx: None, retry=policy)
+
+    (outcome,) = _attempt_outcomes(_only(recorder))
+    if rollback_fails:
+        assert isinstance(outcome, AttemptRollbackFailed)
+        assert outcome.triggering_failure.retry_eligible is enabled
+    else:
+        assert isinstance(outcome, AttemptRolledBack)
+        assert outcome.failure.retry_eligible is enabled
+    assert failure.is_transient
+
+
 def test_a_rollback_failure_reports_both_live_failures() -> None:
     recorder = RecordingLifecycleProvider()
     port = ScriptedAdapter(

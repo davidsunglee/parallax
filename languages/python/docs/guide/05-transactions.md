@@ -3,7 +3,7 @@
 Every write in Parallax runs inside a transaction, and a transaction is a callback.
 `db.transact(callback)` runs it and commits when it returns. When something a second try
 can fix ends the attempt, such as a deadlock or a row another transaction changed,
-Parallax rolls back and runs the whole callback again.
+Parallax rolls back and, by default, runs the whole callback again.
 
 This chapter starts with that callback: what it returns, and what happens when a
 transaction calls code that opens another. It then covers the choices a transaction
@@ -312,7 +312,7 @@ write doesn't check the version, though it still advances it.
 Choose locking for rows that many transactions write at once, where a re-run costs more
 than a wait. Its cost is that writers wait for each other, and transactions waiting on
 each other's locks can deadlock. The database then ends one of them with a
-`DatabaseError` whose `category` is `"deadlock"`, and Parallax retries it. Optimistic is
+`DatabaseError` whose `category` is `"deadlock"`, and Parallax retries it by default. Optimistic is
 the default because most rows are rarely written at the same moment, and a check costs
 nothing until they are.
 
@@ -340,16 +340,21 @@ stated stays exactly what you stated. The next section turns on that difference.
 
 ## Retries
 
-When an attempt fails, Parallax decides once, after rolling it back, whether a re-run
-could succeed. If it could, Parallax waits a short random delay, so that transactions
+When an attempt fails, Parallax checks whether the policy allows a retry.
+After a successful rollback, if budget remains and the failure is eligible,
+Parallax waits a short random delay, so that transactions
 that just collided don't collide again, and runs the whole callback again. The new
 attempt has its own connection, its own transaction instant and its own reads. A value
 captured outside the callback isn't refreshed, and a stream the callback reads starts
 again from the beginning.
 
-Which failures are retried is fixed:
+The policy enables four categories by default. Set any of
+`retry_deadlocks` (including serialization failures),
+`retry_optimistic_conflicts`, `retry_temporal_conflicts` and
+`retry_exclusion_conflicts` to `False` to surface that failure immediately.
+The enabled categories share one retry budget.
 
-| Failure | Retried? | Why |
+| Failure | Retried by default? | Why |
 | -- | -- | -- |
 | A deadlock or a serialization failure: a `DatabaseError` whose `category` is `"deadlock"` | Yes | It is transient: a re-run can succeed |
 | An optimistic lock conflict: a version or Transaction-Time start a read in this attempt observed has moved | Yes | The re-run reads the newer state and applies the change to it |
@@ -435,9 +440,9 @@ is usually permanent, such as an insert over coverage that is already current: e
 attempt is refused again, so the error arrives only after every retry and the waits
 between them. At the default those waits add up to at most about 4 seconds when attempts
 fail quickly and at most 10 seconds when they're slow, on top of the attempts themselves.
-A transaction that expects such a refusal can pass a lower `max_retries` to see it
-sooner, but can't take it to mean the coverage is current: an insert by a clock behind
-closed history is refused the same way, and only a retry recovers it. To answer for
+A transaction expecting an overlap can set `retry_exclusion_conflicts=False`
+to see the first refusal. That refusal alone cannot establish that the coverage
+is current. An insert by a clock behind closed history is refused the same way. To answer for
 current coverage, read it before inserting, as
 [Errors](08-errors.md#failures-the-database-reports) shows.
 `RetryPolicy(max_retries=0)` turns retries off, and the callback runs once:
@@ -457,7 +462,9 @@ def add_to_an_order_once(db: ScopedDatabase, order_id: int, amount: Decimal) -> 
 
 If another transaction changes the order between the read and the write, this raises a
 `ConflictError` with the `code` `"optimistic-lock-conflict"`, and the job queue
-runs the job again later. Which failures are retried isn't an option.
+runs the job again later. To handle just that conflict in the queue while
+allowing Parallax to recover from a deadlock, pass
+`RetryPolicy(retry_optimistic_conflicts=False)` instead.
 
 ### How long between attempts
 
@@ -525,8 +532,9 @@ explains. Pass `a_scope_for_reports` a scope of that root, such as
 `isolation="repeatable_read"`, and a call through it that passes
 `retry=RetryPolicy(max_retries=0)` changes only that. A `RetryPolicy` is one value, so
 naming one replaces the inherited policy whole: `RetryPolicy(max_retries=0)` has the
-default backoff, whatever the root's policy said. Only leaving a keyword out
-inherits; passing `None` raises `ValueError` before anything runs. `tx.options` holds the resolved `TxnOptions`, the same for every
+default backoff and all four switches enabled, whatever the root's policy said.
+Omitting `retry` inherits the root's policy. Passing `None` raises `ValueError` before
+anything runs. `tx.options` holds the resolved `TxnOptions`, the same for every
 attempt and every joined call. In a read-only transaction, `rtx.options` holds a
 `ReadOnlyTxnOptions`, which has no concurrency preference.
 

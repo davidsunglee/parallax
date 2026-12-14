@@ -315,13 +315,25 @@ def test_a_failure_keeps_only_a_code_that_is_portable() -> None:
     )
 
 
+_DEFAULT_RETRY_SWITCHES = {
+    "retryDeadlocks": True,
+    "retryOptimisticConflicts": True,
+    "retryTemporalConflicts": True,
+    "retryExclusionConflicts": True,
+}
+
+
 def test_an_outer_invocation_states_the_policy_a_joined_one_inherits() -> None:
     outer = OuterInvocation(None, "locking", RetryPolicy(max_retries=3), None)
     assert _transition(TransactionInvocationStarted(_EXECUTION, 1, 1, None, outer)) == {
         "transactionInvocationStarted": {
             "invocation": "outer",
             "concurrency": "locking",
-            "retry": {"maxRetries": 3, "backoff": {"baseDelay": 0.008, "maxDelay": 1.0}},
+            "retry": {
+                **_DEFAULT_RETRY_SWITCHES,
+                "maxRetries": 3,
+                "backoff": {"baseDelay": 0.008, "maxDelay": 1.0},
+            },
         }
     }
     assert _transition(
@@ -330,13 +342,24 @@ def test_an_outer_invocation_states_the_policy_a_joined_one_inherits() -> None:
 
 
 def test_a_tuned_policy_is_observed_whole() -> None:
-    policy = RetryPolicy(max_retries=2, backoff=AdaptiveBackoff(base_delay=0.002, max_delay=0.05))
+    policy = RetryPolicy(
+        max_retries=2,
+        backoff=AdaptiveBackoff(base_delay=0.002, max_delay=0.05),
+        retry_exclusion_conflicts=False,
+        retry_optimistic_conflicts=False,
+    )
     outer = OuterInvocation(None, "locking", policy, None)
     assert _transition(TransactionInvocationStarted(_EXECUTION, 1, 1, None, outer)) == {
         "transactionInvocationStarted": {
             "invocation": "outer",
             "concurrency": "locking",
-            "retry": {"maxRetries": 2, "backoff": {"baseDelay": 0.002, "maxDelay": 0.05}},
+            "retry": {
+                **_DEFAULT_RETRY_SWITCHES,
+                "retryOptimisticConflicts": False,
+                "retryExclusionConflicts": False,
+                "maxRetries": 2,
+                "backoff": {"baseDelay": 0.002, "maxDelay": 0.05},
+            },
         }
     }
 
@@ -354,7 +377,11 @@ def test_a_requested_level_and_mode_are_observed_in_the_spelling_the_corpus_uses
             "invocation": "outer",
             "accessMode": "read-write",
             "concurrency": "optimistic",
-            "retry": {"maxRetries": 10, "backoff": {"baseDelay": 0.008, "maxDelay": 1.0}},
+            "retry": {
+                **_DEFAULT_RETRY_SWITCHES,
+                "maxRetries": 10,
+                "backoff": {"baseDelay": 0.008, "maxDelay": 1.0},
+            },
             "isolation": "repeatable-read",
         }
     }
@@ -366,7 +393,11 @@ def test_a_read_only_invocation_is_observed_with_no_preference() -> None:
         "transactionInvocationStarted": {
             "invocation": "outer",
             "accessMode": "read-only",
-            "retry": {"maxRetries": 10, "backoff": {"baseDelay": 0.008, "maxDelay": 1.0}},
+            "retry": {
+                **_DEFAULT_RETRY_SWITCHES,
+                "maxRetries": 10,
+                "backoff": {"baseDelay": 0.008, "maxDelay": 1.0},
+            },
             "isolation": "read-committed",
         }
     }

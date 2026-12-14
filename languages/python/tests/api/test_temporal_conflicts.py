@@ -237,8 +237,10 @@ def test_a_bounded_bitemporal_amendment_behind_its_stored_start_opens_no_piece(
         db.transact(
             lambda tx: _amend_until(tx, _find(tx, entity, representation), representation),
             concurrency=concurrency,
-            retry=RetryPolicy(max_retries=0),
+            retry=RetryPolicy(retry_temporal_conflicts=False),
         )
+    assert failed.value.is_transient
+    assert retry_notes(failed.value) == []
     assert f"stored start {_SEEDED.isoformat()}" in str(failed.value)
     assert _span_rows(profile_run, entity) == [(_SEEDED, None, _JAN, None, 100)]
 
