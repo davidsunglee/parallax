@@ -19,8 +19,14 @@ from parallax.core._execution._planning import build_write_preparation
 from parallax.core._execution._unit_work import instructions
 from parallax.core.internal.base import ParallaxError
 from parallax.core.internal.database_binding import BindingError, ResolvedBinding
+from parallax.core.internal.metamodel import (
+    AttributeLocation,
+    EntityLocation,
+    MetamodelIssue,
+    ModelLocation,
+    RelationshipLocation,
+)
 from parallax.core.internal.metamodel import Metamodel as AcceptedMetamodel
-from parallax.core.internal.metamodel import MetamodelIssue
 from parallax.core.internal.model_formation import MetamodelValidationError
 from parallax.core.internal.object_query import deserialize as deserialize_query
 from parallax.core.internal.unit_work import KeyedWriteInstruction
@@ -88,54 +94,19 @@ def _rejected_when_kind(case: case_format.Case, when: Mapping[str, object]) -> s
     return present[0]
 
 
-def run_rejected_case(case: case_format.Case) -> str:
-    """Grade a `rejected` case's pre-SQL refusal, returning the classified rule.
+def run_rejected_case(case: case_format.Case) -> str | list[dict[str, object]]:
+    """Return the pre-SQL refusal the input produces, independent of its oracle.
 
-    A `rejected` case carries EXACTLY ONE of `when.objectQuery` / `when.model` /
-    `when.write` (m-case-format schema `oneOf`) — enforced by
-    :func:`_rejected_when_kind` before dispatch, since the schema `oneOf` cannot
-    protect a caller that reaches this engine without schema validation. An
-    `objectQuery` input is deserialized through the same `m-object-query` serde
-    every read uses, then checked by production's own read gate
-    (`execution._read_query.resolve_read_query`), which owns target resolution, so
-    the two paths cannot drift. A `model` input is diagnosed by the descriptor
-    frontend's :func:`~parallax.descriptor.diagnose_document` door, which
-    applies `m-case-format`'s admission rule: the canonical schema first, then
-    formation, except that a single violation of an admitted family shape is
-    formed as written and answered by formation's one issue at that Entity. A
-    model it forms is resolved under the case binding.
-
-    A `write` input is one of four, dispatched in order on the members the input
-    itself carries (`m-case-format` Rejected cases) — never on the case's tags or
-    filename — and adapted once to the instruction it denotes
-    (:func:`_rejected_instruction`). Every form is then graded through the one
-    case-format preparation seam, which normalizes carriers and hands the
-    instruction to its family's Wire preparation, so the rejected lane cannot
-    drift from ordinary Wire write ingress.
-
-    Whatever the input, a refusal is graded by :func:`rejected_rule`, except a
-    formation refusal, which is graded by its single issue: a refusal whose code
-    the case schema names a rule by is that rule, and any other refusal, or
-    acceptance, fails the case.
-
-    Membership can decide the form only because `target` and `row` are
-    RESERVED from a bare row at this position (`compatibility-case.schema.json`
-    `$defs/bareWriteRow`): none is a domain member name here, so no row can be
-    re-read as an instruction and no instruction as a row. It can decide it only
-    for an OBJECT at all, so anything else is refused here by shape, before any
-    member is asked for.
-
-    Raises :class:`UnclassifiedEngineError` if the input is unexpectedly accepted
-    (no rule violation detected) — the caller compares the returned rule against
-    the case's `then.rejectedRule`.
+    Descriptor diagnosis returns one issue for an admitted schema-invalid
+    family shape. Only schema-valid models can report multiple formation issues.
     """
     when = case_document.when(case)
     kind = _rejected_when_kind(case, when)
+    if kind == "model":
+        return _rejected_model(case, cast("Mapping[str, object]", when["model"]))
     model = load_case_metamodel(case)
     if kind == "objectQuery":
         return _rejected_object_query(case, when["objectQuery"], model)
-    if kind == "model":
-        return _rejected_model(case, cast("Mapping[str, object]", when["model"]))
     if kind == "binding":
         return _rejected_binding(case, when["binding"], model)
     return _rejected_write(case, when["write"], model)
@@ -155,15 +126,37 @@ def _rejected_object_query(
     )
 
 
-def _rejected_model(case: case_format.Case, inline_model: Mapping[str, object]) -> str:
+def _issue_location(location: ModelLocation) -> dict[str, str]:
+    match location:
+        case EntityLocation(entity):
+            return {"entity": entity.canonical}
+        case AttributeLocation(attribute):
+            return {"attribute": f"{attribute.entity.canonical}.{attribute.name}"}
+        case RelationshipLocation(relationship):
+            return {"relationship": f"{relationship.source_entity.canonical}.{relationship.name}"}
+        case _:
+            raise UnclassifiedEngineError(f"unsupported formation issue location: {location!r}")
+
+
+def _rejected_model(
+    case: case_format.Case, inline_model: Mapping[str, object]
+) -> str | list[dict[str, object]]:
     try:
         diagnosis = diagnosed_document(inline_model)
     except MetamodelValidationError as exc:
-        codes = tuple(issue.code for issue in exc.issues)
-        raise UnclassifiedEngineError(
-            f"{case.path.name}: inline model produced {len(codes)} formation issues "
-            f"{codes!r}; a rejected case must isolate exactly one rule"
-        ) from exc
+        admitted = case_format.rejected_issue_codes()
+        if any(issue.code not in admitted for issue in exc.issues):
+            raise UnclassifiedEngineError(
+                f"{case.path.name}: unsupported issue report: {exc}"
+            ) from exc
+        return [
+            {
+                "code": issue.code,
+                "location": _issue_location(issue.location),
+                "related": [_issue_location(location) for location in issue.related],
+            }
+            for issue in exc.issues
+        ]
     except ParallaxError as exc:
         return rejected_rule(exc, case)
     if isinstance(diagnosis, MetamodelIssue):

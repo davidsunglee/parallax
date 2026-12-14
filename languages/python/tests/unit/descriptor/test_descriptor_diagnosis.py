@@ -11,9 +11,15 @@ import pytest
 from parallax.conformance import case_format
 from parallax.core.internal.metamodel import EntityIdentity, EntityLocation
 from parallax.core.internal.model_formation import MetamodelValidationError
-from parallax.descriptor import DescriptorError, DescriptorViolation, diagnose_document
+from parallax.descriptor import (
+    DescriptorError,
+    DescriptorViolation,
+    diagnose_document,
+    domain_model_from_document,
+)
 from parallax.descriptor._diagnosis import admitted_family_shape
 from parallax.descriptor._errors import DESCRIPTOR_SCHEMA_INVALID
+from tests._support.case_corpus import inheritance_model_rejections
 from tests._support.errors import raises_code
 
 _COMPATIBILITY = case_format.find_repo_root() / "core" / "compatibility"
@@ -23,19 +29,7 @@ def _load(path: Path) -> dict[str, Any]:
     return cast("dict[str, Any]", case_format.safe_load_yaml(path.read_text(encoding="utf-8")))
 
 
-def _inheritance_rejections() -> list[tuple[str, dict[str, Any], str]]:
-    found: list[tuple[str, dict[str, Any], str]] = []
-    for path in sorted((_COMPATIBILITY / "cases").glob("m-inheritance-*-rejected-*.yaml")):
-        document = _load(path)
-        when = document.get("when")
-        if isinstance(when, dict) and "model" in when:
-            model = cast("dict[str, Any]", when["model"])
-            then = cast("dict[str, Any]", document["then"])
-            found.append((path.stem, model, str(then["rejectedRule"])))
-    return found
-
-
-_REJECTIONS: Final = _inheritance_rejections()
+_REJECTIONS: Final = inheritance_model_rejections()
 
 _ROOT: Final[dict[str, Any]] = {
     "name": "Animal",
@@ -58,10 +52,9 @@ def _dog(**inheritance: object) -> dict[str, Any]:
     }
 
 
-@pytest.mark.parametrize("stem, model, rule", _REJECTIONS, ids=[r[0] for r in _REJECTIONS])
-def test_each_inheritance_rejection_case_is_diagnosed_with_its_rule(
-    stem: str, model: dict[str, Any], rule: str
-) -> None:
+@pytest.mark.parametrize("case_id", _REJECTIONS)
+def test_each_inheritance_rejection_case_is_diagnosed_with_its_rule(case_id: str) -> None:
+    model, rule = _REJECTIONS[case_id]
     issue = diagnose_document(model)
     assert issue is not None
     assert issue.code == rule
@@ -87,12 +80,14 @@ def test_a_second_schema_violation_leaves_the_schemas_refusal_standing() -> None
         diagnose_document({"entities": [misspelled, _dog(strategy="table-per-hierarchy")]})
 
 
-def test_a_shape_the_schema_refuses_outside_the_admitted_rules_stays_the_schemas() -> None:
-    # Persistence on a descendant is refused by `not` at the Entity, the shape a
-    # descendant's table takes, but formation answers it with a rule that shape
-    # does not admit.
+def test_descendant_persistence_is_diagnosable_but_still_invalid_at_ingress() -> None:
+    document = {"entities": [_ROOT, {**_dog(), "persistence": "read-only"}]}
     with raises_code(DescriptorError, DESCRIPTOR_SCHEMA_INVALID):
-        diagnose_document({"entities": [_ROOT, {**_dog(), "persistence": "read-only"}]})
+        domain_model_from_document(document)
+    issue = diagnose_document(document)
+    assert issue is not None
+    assert issue.code == "inheritance-persistence-not-root-owned"
+    assert issue.location == EntityLocation(EntityIdentity(None, "Dog"))
 
 
 _TPCS_ROOT: Final[dict[str, Any]] = {
@@ -213,6 +208,7 @@ def test_a_bare_parent_is_never_read_across_a_namespace_boundary() -> None:
             (
                 2,
                 {
+                    "inheritance-persistence-not-root-owned",
                     "inheritance-tph-descendant-table-forbidden",
                     "inheritance-tpcs-abstract-table-forbidden",
                 },

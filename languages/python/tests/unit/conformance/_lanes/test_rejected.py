@@ -1,10 +1,4 @@
-"""The rejected lane, driven database-free over inputs no corpus case authors:
-the three-way ``when`` dispatch and the four-form ``when.write`` inside it, and
-every refusal the lane translates into an ``UnclassifiedEngineError`` naming the
-case — an input the validators accept, a malformed input, and a ``when``
-carrying none or several of the three inputs. The rule each corpus case
-classifies to is graded by the rejected-case sweep.
-"""
+"""Rejection dispatch and classification independent of the expected observation."""
 
 from __future__ import annotations
 
@@ -17,6 +11,8 @@ from parallax.conformance import case_format
 from parallax.conformance._lanes import rejected
 from parallax.conformance._mechanism.envelope import UnclassifiedEngineError
 from parallax.core.internal.base import UsageError
+from tests._support.case_corpus import case as corpus_case
+from tests._support.corpus import case_document
 
 
 def _synthetic_rejected(when: dict[str, object]) -> case_format.Case:
@@ -34,7 +30,6 @@ def _synthetic_rejected(when: dict[str, object]) -> case_format.Case:
     "code",
     [
         "query-clause-invalid",
-        "temporal-read-dimension-selection-cardinality",
         "write-instruction-invalid",
         "predicate-document-invalid",
     ],
@@ -295,12 +290,14 @@ def test_run_rejected_case_raises_for_an_inline_model_the_schema_refuses() -> No
         rejected.run_rejected_case(_synthetic_rejected(schema_invalid))
 
 
-def test_run_rejected_case_raises_for_an_inline_model_with_several_formation_issues() -> None:
-    # A rejected case names one rule, and formation reports every defect it
-    # finds, so an inline model with two defects reaches the formation door and
-    # is an authoring failure rather than a graded rule: no one code is the
-    # case's. Two concrete parents in one chain are two issues of the same code,
-    # which the guard counts as issues, never collapses into one rule.
+@pytest.mark.parametrize("case_id", ["m-pk-gen-027", "m-relationship-017"])
+def test_a_single_rule_expectation_cannot_hide_a_complete_issue_report(case_id: str) -> None:
+    document = case_document(corpus_case(case_id, reachable=True))
+    synthetic = _synthetic_rejected(document["when"])
+    assert rejected.run_rejected_case(synthetic) == document["then"]["rejectedIssues"]
+
+
+def test_an_issue_outside_the_schema_vocabulary_refuses_the_whole_report() -> None:
     def concrete(name: str, parent: str, column: str) -> dict[str, object]:
         return {
             "name": name,
@@ -329,11 +326,11 @@ def test_run_rejected_case_raises_for_an_inline_model_with_several_formation_iss
             ]
         }
     }
-    with pytest.raises(UnclassifiedEngineError, match="produced 2 formation issues"):
+    with pytest.raises(UnclassifiedEngineError, match="unsupported issue report"):
         rejected.run_rejected_case(_synthetic_rejected(two_concrete_parents))
 
 
-def test_run_rejected_case_raises_when_when_carries_none_of_the_three_inputs() -> None:
+def test_run_rejected_case_raises_when_when_carries_no_input() -> None:
     with pytest.raises(UnclassifiedEngineError, match="EXACTLY ONE"):
         rejected.run_rejected_case(_synthetic_rejected({}))
 

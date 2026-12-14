@@ -818,13 +818,16 @@ def test_raised_error_codes_are_every_value_the_schema_names_a_raised_error_by()
 
 def test_rejected_rules_are_the_values_the_schema_admits_for_rejected_rule() -> None:
     rules = case_format.rejected_rules()
-    assert {"between-bounds-inverted", "neutral-literal-type-mismatch"} <= rules
+    assert {
+        "between-bounds-inverted",
+        "neutral-literal-type-mismatch",
+        "temporal-read-dimension-selection-cardinality",
+    } <= rules
     assert rules < case_format.raised_error_codes()
     assert rules.isdisjoint(
         {
             "write-value-not-stored",
             "transaction-time-pin-read-only",
             "query-clause-invalid",
-            "temporal-read-dimension-selection-cardinality",
         }
     )

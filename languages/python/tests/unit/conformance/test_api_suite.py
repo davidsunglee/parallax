@@ -257,6 +257,11 @@ _GRADED_BY: dict[str, Callable[[list[case_format.Case]], set[str]]] = {
         _ids(write_value_runner.reachable_write_value_cases(corpus))
         & _ids([case for case in corpus if _hands_a_value(case)])
     ),
+    "multiple formation issues": lambda corpus: {
+        case.case_id
+        for case in corpus
+        if case.shape == "rejected" and "model" in _when(case) and _rejected_rule(case) is None
+    },
     "m-metamodel model refusal": _graded_by_owner("m-metamodel"),
     "m-inheritance model refusal": _graded_by_owner("m-inheritance"),
     "m-pk-gen model refusal": _graded_by_owner("m-pk-gen"),

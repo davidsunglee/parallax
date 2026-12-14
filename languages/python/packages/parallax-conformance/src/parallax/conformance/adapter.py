@@ -358,7 +358,7 @@ def _run(
     ``stepDatabaseCalls`` entry per step, carrying the Database Calls its call
     presented). A rejected run
     touches no database and no port: it reports
-    the classified ``rejectedRule`` with ``databaseCalls: 0`` (m-conformance-
+    the rule or complete issue report with ``databaseCalls: 0`` (m-conformance-
     adapter), and an evolution run reports the complete described ``evolution``
     the same way, for the same reason — describing the difference between two
     accepted models is pure — together with the ``schema`` matrix a unilateral
@@ -398,8 +398,9 @@ def _run(
     if case.shape == "boundary":
         raise _boundary_lane_error(case)
     if case.shape == "rejected":
-        rule = engine.run_rejected_case(case)
-        return [], {"rejectedRule": rule, "databaseCalls": 0}
+        refusal = engine.run_rejected_case(case)
+        key = "rejectedRule" if isinstance(refusal, str) else "rejectedIssues"
+        return [], {key: refusal, "databaseCalls": 0}
     if case.shape == "evolution":
         return [], {**engine.run_evolution_case(case), "databaseCalls": 0}
     result = _read_observations(case, port, lifecycle)
